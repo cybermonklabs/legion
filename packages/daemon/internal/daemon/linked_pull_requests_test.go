@@ -423,7 +423,7 @@ func linkedPullRow(issue, repo string, number int, branch, head string) record.P
 // request acme/widgets#86 and links acme/deploy#86, a pull request of the same number in the second
 // repository, so a read that names the number in the other repository answers the wrong pull
 // request. One row each for the merge state (readPullRequest, the ladder, the batch with its head
-// rollup), the permission read (readPermission), the merge-queue read and its
+// rollup), the merge-queue read and its
 // message, the conflict's second read and its base's rules, the link read, the repository a live
 // link makes the daemon hear in the same pass, a link to a repository whose Legion App is not
 // installed (refused as unserved, one notice, the close held), and hearing a linked repository in
@@ -491,19 +491,6 @@ func TestTheDaemonReadsEachPullRequestInItsOwnRepository(t *testing.T) {
 		testwait.Eventually(t, "the linked pull request's merge state recorded", func() bool {
 			return !linkedRow(t, rig.pool, linkedDeploy, 86).StateReadAt.IsZero()
 		})
-	})
-
-	t.Run("the permission read: readPermission", func(t *testing.T) {
-		t.Parallel()
-		github := newLinkedGitHub(t, pulls()...)
-		rig := seed(t, github)
-		if can, err := rig.w.readPermission(context.Background(), ghrepo.MustParse(linkedDeploy), "a-person"); err != nil || !can {
-			t.Fatalf("readPermission = %t, %v; want write access", can, err)
-		}
-		if want := "GET /repos/acme/deploy/collaborators/a-person/permission"; !slices.Contains(github.asked(), want) {
-			t.Errorf("GitHub was asked %q, want %q among them", github.asked(), want)
-		}
-		notInWidgets(t, github, "the permission read")
 	})
 
 	t.Run("the merge-queue read and its message", func(t *testing.T) {
@@ -648,27 +635,23 @@ func TestTheDaemonReadsEachPullRequestInItsOwnRepository(t *testing.T) {
 // A pull request a link names under a repository's old name, which GitHub renamed with no
 // configured rename, takes its GitHub events under the name GitHub answers it in. CAPTURE-1, in
 // merging, links acme/deploy-legacy#7001, and GitHub answers the read of it there with a redirect to
-// acme/deploy#7001, open on fix/renamed, its head and its base both in acme/deploy. The runtime's
-// intake consumers run over the package's NATS, with the runtime's read of a reviewer's permission
-// (reviewerCanWrite), which GitHub answers as write access.
+// acme/deploy#7001, open on fix/renamed, its head and its base both in acme/deploy.
 //
 //   - A first read of the link, whose fact fails to apply, hears acme/deploy, and GitHub's
 //     synchronize of acme/deploy#7001, delivered then, is decoded as an event of the link, as an
 //     event of a boot's read or of a read the outbox runs again is before its fact lands.
 //   - After the read that records the pull request under the link's name, GitHub intake hears
-//     acme/deploy, and GitHub's events of acme/deploy#7001 each reach that row: the workflow core
-//     applies a person's approval on it (at the merge, in no review round, the approval records
-//     nothing), a CI settlement of its head records its check run, a push of fix/renamed records
-//     the head on its way, and the merge moves it to merged.
+//     acme/deploy: the review asks for a fresh merge-state read, a CI settlement records its check
+//     run, a push of fix/renamed records the head on its way, and the merge moves it to merged.
 //   - CAPTURE-2, recorded on acme/deploy, has its own pull request acme/deploy#7002 on
 //     legion/CAPTURE-2 and links it by its old URL, acme/deploy-legacy#7002. After the read of that
-//     link, a person's approval of acme/deploy#7002 reaches the task's own row.
+//     link, a review of acme/deploy#7002 still names the task's own row.
 //
 // The faults it catches: a read that hears only another case spelling of the link's repository,
 // under which no event of acme/deploy reaches the daemon; a decoder's index that knows the pull
 // request by the link's name alone, under which an event of its branch, which no issue's name
 // gives, decodes to nothing; a fact that names acme/deploy, under which the workflow finds no row:
-// a review or a settlement is then dropped before any transaction, and a push is taken as a push
+// the review refresh names no recorded row, a settlement is kept, and a push is taken as a push
 // onto a base; a decoder that takes the answered name only once a read's fact has committed,
 // under which an event delivered between the hearing and that commit is acknowledged as nobody's
 // and never delivered again; and an answered name taken for a task's own pull request, under which
@@ -679,10 +662,11 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 	t.Parallel()
 	ctx := context.Background()
 	const legacy = "acme/deploy-legacy"
+	const renamedHead = "0123456789abcdef0123456789abcdef01234567"
 	pool := isolatedOutboxPool(t)
 	seedCapture(t, pool, phase.Merging, "needs_review")
 	seedLinks(t, pool, "CAPTURE-1", []record.PullRequestLink{{Issue: "CAPTURE-1", Repo: legacy, Number: 7001}})
-	github := &linkedGitHub{t: t, pulls: []linkedPull{{repo: linkedDeploy, number: 7001, branch: "fix/renamed", base: "main", head: "renamed-head", state: "open"},
+	github := &linkedGitHub{t: t, pulls: []linkedPull{{repo: linkedDeploy, number: 7001, branch: "fix/renamed", base: "main", head: renamedHead, state: "open"},
 		{repo: linkedDeploy, number: 7002, branch: "legion/CAPTURE-2", base: "main", head: "own-head", state: "open"}}}
 	github.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if pull, renamed := strings.CutPrefix(r.URL.Path, "/repos/"+legacy+"/pulls/"); renamed {
@@ -698,7 +682,7 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 	}
 	js := workflowJetStream(t, workflowNATS(t))
 	consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{Project: "CAPTURE", Repositories: heard,
-		AckWait: hangGuardAckWait(t), NakDelay: 10 * time.Millisecond, Logger: quietLogger(), ReviewPermission: rig.w.reviewerCanWrite,
+		AckWait: hangGuardAckWait(t), NakDelay: 10 * time.Millisecond, Logger: quietLogger(),
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the renamed link's consumers"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the renamed link's consumers")})
 	if err != nil {
@@ -710,7 +694,17 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 	}
 	run, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
-	go func() { done <- consumers.Run(run, rig.w.handlers...) }()
+	var refreshes []intake.PullRequestReviewRequests
+	var refreshMu sync.Mutex
+	observe := applyFunc(func(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+		if refresh, ok := fact.(intake.PullRequestReviewRequests); ok {
+			refreshMu.Lock()
+			refreshes = append(refreshes, refresh)
+			refreshMu.Unlock()
+		}
+		return intake.Result{}, nil
+	})
+	go func() { done <- consumers.Run(run, append(rig.w.handlers, observe)...) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {
@@ -739,7 +733,7 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 		t.Fatalf("the read of the link to %s#7001 whose fact cannot apply answered no error", legacy)
 	}
 	publish("notifications.github.acme.deploy.pr.7001", "renamed-7001-heard", map[string]any{"kind": "pr", "repo": linkedDeploy, "number": "7001",
-		"action": "synchronize", "head_sha": "renamed-head", "base_ref": "main", "head_ref": "fix/renamed", "head_repo": linkedDeploy})
+		"action": "synchronize", "head_sha": renamedHead, "base_ref": "main", "head_ref": "fix/renamed", "head_repo": linkedDeploy})
 	requireDaemonGrantAcknowledged(t, stream, "legion-go-CAPTURE-github")
 	var decoded bool
 	if err := pool.QueryRow(ctx, `select exists(select 1 from processed_events where source = 'github' and event_id = 'renamed-7001-heard')`).Scan(&decoded); err != nil {
@@ -780,13 +774,13 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 		"number": "7002", "action": "submitted", "state": "approved", "commit_id": "own-head", "head_sha": "own-head", "author": "a-person",
 		"body": "approved", "body_truncated": "false", "review_id": "52", "submitted_at": time.Now().UTC().Format(time.RFC3339)})
 	publish("notifications.github.acme.deploy.pr.7001.review", "renamed-7001-review", map[string]any{"kind": "review", "repo": linkedDeploy,
-		"number": "7001", "action": "submitted", "state": "approved", "commit_id": "renamed-head", "head_sha": "renamed-head", "author": "a-person",
+		"number": "7001", "action": "submitted", "state": "approved", "commit_id": renamedHead, "head_sha": renamedHead, "author": "a-person",
 		"body": "approved", "body_truncated": "false", "review_id": "51", "submitted_at": time.Now().UTC().Format(time.RFC3339)})
 	publish("notifications.github.acme.deploy.pr.7001.checks", "renamed-7001-checks", map[string]any{"kind": "checks", "repo": linkedDeploy,
-		"number": "7001", "sha": "renamed-head", "check_runs": []map[string]any{{"name": "deploy-ci", "id": 7}}, "generation": 1,
+		"number": "7001", "sha": renamedHead, "check_runs": []map[string]any{{"name": "deploy-ci", "id": 7}}, "generation": 1,
 		"snapshot": "renamed-settled", "failed": none(), "cancelled": none(), "skipped": none()})
 	publish("notifications.github.acme.deploy.push.branch.fix/renamed", "renamed-push", map[string]any{"kind": "push", "repo": linkedDeploy,
-		"ref": "refs/heads/fix/renamed", "before": "renamed-head", "after": "pushed-head", "pusher": "a-person"})
+		"ref": "refs/heads/fix/renamed", "before": renamedHead, "after": "pushed-head", "pusher": "a-person"})
 	// The merge names no head, so it keeps the pushes the row holds (workflow's merged).
 	publish("notifications.github.acme.deploy.pr.7001", "renamed-7001-merged", map[string]any{"kind": "pr", "repo": linkedDeploy, "number": "7001",
 		"action": "closed", "merged": "true", "merge_commit_sha": "merge-renamed-head", "base_ref": "main", "head_ref": "fix/renamed",
@@ -796,15 +790,25 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 		row = linkedRow(t, pool, legacy, 7001)
 		return row != nil && row.State == record.PullRequestMerged
 	})
-	// GitHub intake handles a consumer's messages in the order they were published, so the rows
-	// read at the merge have been through every event published before it. Each issue waits at its
-	// merge, in no review round, so the workflow core applies each approval on the row it reached and
-	// the row records nothing of it (INFRA-3570 S3: a review outside a standing round does nothing).
-	if !coreReviewApplied(t, pool, "CAPTURE-1", legacy, 7001, 51) {
-		t.Errorf("the workflow core applied no review 51 on the row of %s#7001, want GitHub's approval of acme/deploy#7001 applied there", legacy)
+	requireDaemonGrantAcknowledged(t, stream, "legion-go-CAPTURE-github")
+	refreshMu.Lock()
+	got := slices.Clone(refreshes)
+	refreshMu.Unlock()
+	want := []intake.PullRequestReviewRequests{
+		{Repo: linkedDeploy, Number: 7002, HeadSHA: "own-head"},
+		{Repo: legacy, Number: 7001, HeadSHA: renamedHead},
 	}
-	if seen := row.ReviewSeen; seen.ID != 0 || !seen.SubmittedAt.IsZero() {
-		t.Errorf("the row of %s#7001 has seen the deciding review %+v, want none: CAPTURE-1 waits at its merge, where a review records nothing", legacy, seen)
+	if !slices.Equal(got, want) {
+		t.Errorf("review refreshes = %+v, want %+v in stream order", got, want)
+	}
+	for _, event := range []string{"own-7002-review", "renamed-7001-review"} {
+		var applied bool
+		if err := pool.QueryRow(ctx, `select exists(select 1 from processed_events where source = 'github' and event_id = $1)`, event).Scan(&applied); err != nil || !applied {
+			t.Fatalf("review event %s processed = %t, %v, want true", event, applied, err)
+		}
+	}
+	if row.ReviewDecision != nil || row.ReviewSeen != (record.ReviewOrder{}) {
+		t.Errorf("the row of %s#7001 recorded a review verdict from GitHub: decision %+v, seen %+v", legacy, row.ReviewDecision, row.ReviewSeen)
 	}
 	if !slices.ContainsFunc(row.CheckRuns, func(run record.AttemptRun) bool { return run.Name == "deploy-ci" && run.ID == 7 }) {
 		t.Errorf("the row of %s#7001 holds the check runs %+v, want deploy-ci 7 of the settlement of acme/deploy#7001", legacy, row.CheckRuns)
@@ -816,11 +820,8 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 	if own == nil {
 		t.Fatalf("the record holds no row of CAPTURE-2's own pull request %s#7002", linkedDeploy)
 	}
-	if !coreReviewApplied(t, pool, "CAPTURE-2", linkedDeploy, 7002, 52) {
-		t.Errorf("the workflow core applied no review 52 on CAPTURE-2's own pull request %s#7002, want it applied there: a task's own pull request on legion/<KEY> keeps its reviews whatever name a link gives it", linkedDeploy)
-	}
-	if seen := own.ReviewSeen; seen.ID != 0 || !seen.SubmittedAt.IsZero() {
-		t.Errorf("CAPTURE-2's own pull request %s#7002 has seen the deciding review %+v, want none: CAPTURE-2 waits at its merge, where a review records nothing", linkedDeploy, seen)
+	if own.ReviewDecision != nil || own.ReviewSeen != (record.ReviewOrder{}) {
+		t.Errorf("CAPTURE-2's own pull request %s#7002 recorded a review verdict from GitHub: decision %+v, seen %+v", linkedDeploy, own.ReviewDecision, own.ReviewSeen)
 	}
 }
 

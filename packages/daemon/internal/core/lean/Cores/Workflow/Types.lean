@@ -68,6 +68,8 @@ structure Attestation where
   attester : String
   position : Int64
   entry : Int64
+  /-- The step record ID of the run that supplied this evidence. -/
+  stepID : String := ""
   attempt : Int64
   sourceHead : String
   readHead : String
@@ -131,6 +133,16 @@ structure ReviewDecision where
   toldHead : String
   toldState : String
   told : List StuckTold
+  review : Int64 := 0
+  entry : Int64 := 0
+  base : String := ""
+  stuck : List String := []
+  deriving DecidableEq, Repr, Inhabited
+
+/-- The approval keeps the reviewed commit even after a forward merge moves the head. -/
+structure Approval where
+  yes : Bool
+  head : String := ""
   deriving DecidableEq, Repr, Inhabited
 
 structure PullRequest where
@@ -159,6 +171,12 @@ structure PullRequest where
   conflictRead : String
   conflictingHead : String
   decision : ReviewDecision
+  base : String := ""
+  seenAt : Core.Time := 0
+  seenId : Int64 := 0
+  approval : Approval := default
+  resetWhy : String := ""
+  mergerTold : String := ""
   /-- `workflow.PullRequest.CommentReviews`: the project's `review_on_github: comment`, which the loader gives every pull
   request, so a round stuck on it names the reviewer's verdict at its completion as what ends it. -/
   commentReviews : Bool := false
@@ -249,6 +267,14 @@ structure Task where
   return: it merged by itself, or a person merged it outside Legion's
   merge. The one fact `onMain` reads beside the task's own pull request. -/
   passedHeadOnMain : Bool := false
+  /-- The task was carried into the issue's next change from the run before it, which ended, and its work did not merge
+  there: its steps had passed and its passed head was empty or not on main (`onMain`, read on the ended change before the
+  change's clear deletes its merged pull request rows). The loader reads it from the plan row
+  (`record.PlanTask.EndedUnmerged`, `corerun/workflowcore/load.go` `task`). Such a need joins as nothing (`joinIds`) and
+  no step attests it (`attestedInputs`), so a task that needs it joins only what merged. The mark ends where the task
+  goes back to its own work (`returnInput`, `rejoinAttester`; the record's move of it to running), so its next pass is
+  joined and attested as any task's. -/
+  endedUnmerged : Bool := false
   /-- The inputs the read of the task's own head compared, in key order, where the loader can name them
   (`readComparedKnown`). The engine writes beside a read's answer the key `read:<task>`, the digest of the inputs that
   read compared (`record.StoredPlan.ReadInputs`: the join's inputs and the heads at which its inputs were attested,
@@ -270,6 +296,19 @@ structure Task where
   (`record.PullRequest.ForwardRead`): the answer to the read a pass of the task asked (`EffectReadForward`), `from` ""
   where none is. -/
   forward : Forward := default
+  /-- The task's explicit `attests` list. `none` and `some []` both name no other task. -/
+  attestationTargets : Option (List String) := none
+  /-- Stale step places to run again, in line order, while the task stands at its merge. -/
+  reruns : List Int64 := []
+  /-- The episode of the open review round, or zero when no round is open. -/
+  round : Int64 := 0
+  deriving DecidableEq, Repr, Inhabited
+
+/-- A linked pull request and its head in the run's launch snapshot. -/
+structure PullRead where
+  repo : String
+  number : Int64
+  head : String
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where
@@ -278,12 +317,18 @@ structure Run where
   role : String
   claim : String
   entry : Int64
+  /-- The run's step record ID; empty until the store starts the run. -/
+  stepID : String := ""
   movedBack : Bool
   given : Bool
   reviewed : String
   phase : Phase
   reviewType : Bool
   beforeWait : Bool
+  raisedAt : Core.Time := 0
+  pullRequest : Int64 := 0
+  /-- No snapshot and an empty snapshot both give no linked verdict. -/
+  linkedPulls : List PullRead := []
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.ReviewRead` (`review.go`). -/
@@ -578,6 +623,23 @@ structure WorkPoint where
   episode : Int64
   deriving DecidableEq, Repr, Inhabited
 
+/-- A GitHub review carried by a pull request event. -/
+structure Review where
+  repo : String
+  number : Int64
+  id : Int64
+  state : String
+  head : String
+  base : String
+  author : String
+  canWrite : Bool
+  byApp : Bool
+  claim : String
+  entry : Int64
+  submitted : Core.Time
+  body : String
+  deriving DecidableEq, Repr, Inhabited
+
 /-- `workflow.PullRequestEvent`: an opened, a reopen, a synchronize, a merge or a close of a pull request. Whether the
 pull request is the task's own is the core's judgement, from `State.PullRequest` (`State.ownsPullRequest`, `Held.lean`;
 Go's `State.OwnsPullRequest`). -/
@@ -585,6 +647,9 @@ structure PullRequestEvent where
   task : String
   pullRequest : PullRequest
   tells : Bool
+  cause : String := ""
+  review : Review := default
+  newWork : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.Backward`: a move back (`request_backward_move`) of `task`, asked by the worker of its step in `role`,
@@ -807,6 +872,8 @@ structure LateReview where
   report : Handoff
   reviewHead : String
   reviewBody : String
+  reworkHead : String := ""
+  reworkPlace : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.ReadInputs` (`attest.go`). -/
@@ -844,6 +911,14 @@ structure Message where
   body : String
   deriving DecidableEq, Repr, Inhabited
 
+/-- The task, commit, review entry and pull request of the approval that let a task move on. -/
+structure ApprovalBinding where
+  task : String
+  head : String
+  entry : Int64
+  pullRequest : Int64
+  deriving DecidableEq, Repr, Inhabited
+
 structure Effect where
   id : Core.EffectID
   kind : EffectKind
@@ -863,6 +938,7 @@ structure Effect where
   agentWait : AgentWaitIdentity := default
   message : Message
   forward : ReadForward := default
+  bind : ApprovalBinding := default
   deriving DecidableEq, Repr, Inhabited
 
 def ObligationStep : String := "step"

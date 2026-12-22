@@ -95,10 +95,9 @@ func RoleReferences() promptrefs.Names {
 type Review string
 
 const (
-	// ReviewApprove is the reviewer's APPROVE or REQUEST_CHANGES deciding its round.
+	// ReviewApprove lets the reviewer post a separate GitHub approval when required.
 	ReviewApprove Review = "approve"
-	// ReviewComment is the reviewer's COMMENT, which decides nothing, beside the verdict its
-	// completion carries.
+	// ReviewComment limits GitHub review posts to findings. In both modes the completion decides.
 	ReviewComment Review = "comment"
 )
 

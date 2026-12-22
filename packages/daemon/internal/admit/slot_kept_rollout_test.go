@@ -57,9 +57,7 @@ func TestWorkPastReviewAtTheReleaseKeepsItsOldRule(t *testing.T) {
 		// Each reviewing fixture uses a distinct index, including the late writer
 		// that starts while the current approval's slot is still present.
 		slot := reviewedRootOnPR(t, pool, key, number, number)
-		review := pwReview("APPROVED", "the change is right")
-		review.Number = number
-		pwApplied(t, pool, writer, "github", "approval-"+key, review)
+		pwApplied(t, pool, writer, "api", "approval-"+key, approvingCompletion(t, pool, key))
 		standsIn(t, pool, key, phase.Accepting, "the current head was approved")
 		return slot
 	}
@@ -121,9 +119,7 @@ func TestWorkPastReviewAtTheReleaseKeepsItsOldRule(t *testing.T) {
 	// Deliver the old writer's two facts without a project-wide old pass. That pass
 	// would release the current approval's slot, which is the rollback control below.
 	reviewedRootOnPR(t, pool, late, 45, 45)
-	lateReview := pwReview("APPROVED", "the change is right")
-	lateReview.Number = 45
-	accepted(t, pool, "late-old-approval", lateReview, old.engine)
+	accepted(t, pool, "late-old-approval", approvingCompletion(t, pool, late), old.engine)
 	standsIn(t, pool, late, phase.Accepting, "the old writer approved the late issue")
 	by, generation, entry := rootArchitectsRead(t, pool, late)
 	accepted(t, pool, "late-old-sign-off", intake.SignOff{Issue: late, By: by, Generation: generation, Entry: entry}, old.engine)

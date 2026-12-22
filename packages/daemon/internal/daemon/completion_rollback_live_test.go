@@ -159,7 +159,7 @@ func proveCompletionRollbackTrace(t *testing.T, backend runtime.Backend, input *
 		r.finishedImplementerRepeats()
 		r.testerCompletes()
 		r.finishedTesterRepeats()
-		r.reviewerCompletesLate()
+		r.reviewerCompletes()
 		r.eachAnswerIsTheBranchs()
 		r.rollbackReviewerCompletion()
 		if subcase == "rollback-merger" {
@@ -235,7 +235,7 @@ func proveCompletionRollbackTrace(t *testing.T, backend runtime.Backend, input *
 			}) {
 				t.Fatalf("r-served-next-start: R never launched the reviewer its tester completion started\n%s", r.twoTree.logs.String())
 			}
-			r.heldTurn(claim.RoleReviewer, phase.Reviewing, r.reviewerApproval)
+			r.heldTurn(claim.RoleReviewer, phase.Reviewing, r.reviewerCall)
 			r.rollbackDelivered(claim.RoleReviewer, phase.Reviewing)
 			reviewer := r.twoTree.pane(r.token(claim.RoleReviewer))
 			if reviewer.PluginCommit != input.Server.Commit || reviewer.Claim.PluginContract != input.Server.Contract {
@@ -274,7 +274,7 @@ func proveCompletionRollbackTrace(t *testing.T, backend runtime.Backend, input *
 		held := r.heldTurn(claim.RoleTester, phase.Testing, r.testerCall)
 		r.rollbackRecord(claim.RoleTester, phase.Testing, "reapplied-record")
 		r.testRecord = r.rollbackReleaseCompletion(r.testerCall, claim.RoleTester, held.Session, "test", phase.Reviewing, claim.RoleReviewer)
-		r.heldTurn(claim.RoleReviewer, phase.Reviewing, r.reviewerApproval)
+		r.heldTurn(claim.RoleReviewer, phase.Reviewing, r.reviewerCall)
 		r.rollbackDelivered(claim.RoleReviewer, phase.Reviewing)
 		if got := r.dispatch.latest(r.key, "implement"); got.ID != r.implementRecord.ID || got.Version != r.implementRecord.Version || recordHeadOf(got.Body) != r.head {
 			t.Fatalf("reapplied-record-completion-and-next-start: implementing handoff changed: %+v", got)
@@ -332,6 +332,13 @@ func (r *lateCompletionLive) rollbackLatePaneAtSupport(role claim.Role) {
 		completionPhase := phase.Reviewing
 		if role == claim.RoleMerger {
 			completionPhase = phase.Merging
+		} else {
+			r.reviewerApproval.release()
+			result := r.reviewerApproval.awaitResult(r.t, 2*time.Minute)
+			if result.isError {
+				r.t.Fatalf("the support daemon refused the reviewer's GitHub approval: %s", result.text)
+			}
+			r.waitPhase(phase.Accepting)
 		}
 		r.rollbackRecord(role, completionPhase, "support-"+string(role)+"-record")
 	})

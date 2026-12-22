@@ -17,15 +17,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The owner's sign-off of an acceptance-first task X before the join of its needs ends. Before
-// signoff-joined-head the engine's move cleared every wait (line.go's moveTask), so a sign-off taken
-// there on a plan that does not attest would move X out of its join wait into merging, its joined
-// head empty: the join's task_branch row would then finish without acting
-// (daemon/outbox_task_branch.go), and the merger and the retro would start on a branch that never
-// took X's needs' work. The workflow core's sign-off judgement (core/workflow's signOffJudged)
-// refuses a sign-off while the task waits for the join of its needs, 409 SIGNOFF_JOIN_WAITING with
-// that reason, and writes no sign-off mark; the owner signs off once the join lands (LEGION,
-// 2026-12-19 11:10:53Z).
+// The owner's sign-off of an acceptance-first task X before its join ends would clear the wait
+// and start the merge and retro on a branch that does not contain X's inputs. The workflow core
+// refuses with 409 SIGNOFF_JOIN_WAITING instead and writes no sign-off mark.
 
 // joinWaitHeld fails the test unless task id of key still waits for its join at place, at the
 // attempt before, and the last task_branch row queued for it would act.
@@ -160,7 +154,7 @@ func TestTheOwnersSignOffOfATaskWaitingForItsJoinIsRefused(t *testing.T) {
 			if judged == nil || judged.Code != "SIGNOFF_JOIN_WAITING" {
 				t.Errorf("the route's judgement of the sign-off before X's join = %+v, want SIGNOFF_JOIN_WAITING", judged)
 			}
-			if lines := refusedLines(); len(lines) != 2 {
+			if lines := refusedLines(); len(lines) != 2 || lines[1]["issue"] != key || lines[1]["task"] != "x" || lines[1]["code"] != "SIGNOFF_JOIN_WAITING" {
 				t.Errorf("after the judgement, the refused sign-offs' log lines = %+v, want two, one for each refused call; the log:\n%s", lines, logged.String())
 			}
 		})

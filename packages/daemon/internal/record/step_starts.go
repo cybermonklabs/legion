@@ -137,6 +137,21 @@ type RunPullRequest struct {
 	Number int
 }
 
+// AttestationPull is a pull request and the head the attesting step was given at launch. In a
+// verdict's publication list (task_attestations.publication_pulls), Carried marks a pull request
+// only an earlier verdict of the key named: it takes this verdict only when it is a fail.
+type AttestationPull struct {
+	Repo    string `json:"repo"`
+	Number  int    `json:"pull_request"`
+	Head    string `json:"head"`
+	Carried bool   `json:"carried,omitempty"`
+}
+
+// Named reports whether the snapshot has both a canonical pull request and a head.
+func (p AttestationPull) Named() bool {
+	return p.Number > 0 && p.Head != "" && validateAttestationPullRequest(p.Repo, p.Number) == nil
+}
+
 // PullRequestSnapshot keeps the selection made when saved task text was composed.
 // Known distinguishes a selected row, or a known absence (empty Repo and zero Number),
 // from legacy text whose selection was not recorded. It is not a run's mutable identity.
@@ -228,6 +243,9 @@ type Run struct {
 	StartCommit   string
 	EndCommit     string
 	Wait          *RunWait
+	// AttestationPulls is independent of the run's mutable PullRequest. Nil means no
+	// launch snapshot was recorded; a non-nil empty slice means no pull request was read.
+	AttestationPulls []AttestationPull
 }
 
 // ClaimOf is the claim that runs r, and true, where that claim is a claim of project, the project's
@@ -328,8 +346,9 @@ type RunStart struct {
 	Record    func(StepRef) StepRecord
 
 	// PullRequestRead distinguishes a decided nil from a start that leaves the choice to the store.
-	PullRequestRead bool
-	PullRequest     *PullRequest
+	PullRequestRead  bool
+	PullRequest      *PullRequest
+	AttestationPulls []AttestationPull
 }
 
 // runRoleSQL is the role a run's step runs as, over row, the SQL name of its step_starts row: the
@@ -515,7 +534,7 @@ func queuedStartStandsSQL(row string) string {
 var runColumns builtSQL = `issue, generation, task, kind, place, starts, claim, entry, entry_task, given_task, entry_from,
 	entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number, started_at, run, record, start_totals,
 	start_commit, end_commit, owner_told_launch, owner_told_session, owner_notice_ended_at, declared_wait,
-	given_pull_known, given_pull_repo, given_pull_number, ` + runRole
+	given_pull_known, given_pull_repo, given_pull_number, attestation_pulls, ` + runRole
 
 // runKey is the condition that names one run's row by its key, on the parameters $1 to $6 (keyArgs).
 const runKey = `issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`
@@ -597,6 +616,13 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, pla
 	if err != nil {
 		return Run{}, fmt.Errorf("%s: %w", describe, err)
 	}
+	var attestationPulls []byte
+	if start.AttestationPulls != nil {
+		attestationPulls, err = json.Marshal(start.AttestationPulls)
+		if err != nil {
+			return Run{}, fmt.Errorf("%s: encode attestation pulls: %w", describe, err)
+		}
+	}
 	var at *time.Time
 	if !start.StartedAt.IsZero() {
 		at = new(start.StartedAt.UTC())
@@ -623,18 +649,20 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, pla
 		delete from step_sign_offs where issue = $1 and task = $3 and kind = $4 and place = $5)
 		insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run,
 		record, entry, entry_task, given_task, entry_from, entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number,
-		start_commit, end_commit, given_pull_known, given_pull_repo, given_pull_number, role)
+		start_commit, end_commit, given_pull_known, given_pull_repo, given_pull_number, attestation_pulls, role, block_id)
 		select $1::text, $2::bigint, $3::text, $4::text, $5::integer, $6::bigint, $7::text, $8::timestamptz, 'open', $9::jsonb,
 			$10::bigint, $11::text, $12::text, $13::text, $14::boolean,
 			coalesce(given.artifact_id, ''), coalesce(given.version, 0), $15::text, $16::text, $17::integer,
-			$18::text, '', $19::boolean, $20::text, $21::integer, step_run_role($1, $2, $3, $4, $5)
+			$18::text, '', $19::boolean, $20::text, $21::integer, $22::jsonb, step_run_role($1, $2, $3, $4, $5),
+			coalesce((select block_id from plan_tasks
+				where issue = $1 and generation = $2 and task = $3), '')
 		from (select 1) one
 		left join lateral (select plan.artifact_id, plan.version from issue_plans plan
 			where plan.issue = $1 and plan.generation = $2 order by plan.version desc limit 1) given on true
 		returning `+string(runColumns),
 		task.issue, int64(task.generation), task.id, place.Kind, place.Position, starts, string(start.Claim), at, kept,
 		start.Entry.Entry, storetext.Text(start.Entry.Task), storetext.Text(start.Entry.Given), string(start.Entry.From), start.Entry.MovedBack,
-		branch, prRepo, prNumber, textOf(written.StartCommit), start.Entry.GivenPull.Known, start.Entry.GivenPull.Repo, start.Entry.GivenPull.Number))
+		branch, prRepo, prNumber, textOf(written.StartCommit), start.Entry.GivenPull.Known, start.Entry.GivenPull.Repo, start.Entry.GivenPull.Number, attestationPulls))
 	if err != nil {
 		return Run{}, fmt.Errorf("%s: %w", describe, err)
 	}
@@ -1202,11 +1230,11 @@ func scanRun(row pgx.Row) (Run, error) {
 	var repo *string
 	var number *int
 	var at, ended *time.Time
-	var kept, totals, waiting []byte
+	var kept, totals, waiting, attestationPulls []byte
 	if err := row.Scan(&run.Ref.task.issue, &generation, &run.Ref.task.id, &run.Ref.kind, &run.Ref.place, &run.Ref.starts, &run.Claim,
 		&run.Entry.Entry, &run.Entry.Task, &run.Entry.Given, &run.Entry.From, &run.Entry.MovedBack, &run.PlanArtifact, &run.PlanVersion,
 		&run.Branch, &repo, &number, &at, &run.Mark, &kept, &totals, &run.StartCommit, &run.EndCommit, &launch, &run.OwnerTold.Session, &ended,
-		&waiting, &run.Entry.GivenPull.Known, &run.Entry.GivenPull.Repo, &run.Entry.GivenPull.Number, &run.Role); err != nil {
+		&waiting, &run.Entry.GivenPull.Known, &run.Entry.GivenPull.Repo, &run.Entry.GivenPull.Number, &attestationPulls, &run.Role); err != nil {
 		return Run{}, err
 	}
 	run.Ref.task.generation = uint64(generation)
@@ -1235,6 +1263,11 @@ func scanRun(row pgx.Row) (Run, error) {
 		run.Wait = new(RunWait)
 		if err := json.Unmarshal(waiting, run.Wait); err != nil {
 			return Run{}, fmt.Errorf("read the declared wait of %s: %w", run.Ref.describe(), err)
+		}
+	}
+	if attestationPulls != nil {
+		if err := json.Unmarshal(attestationPulls, &run.AttestationPulls); err != nil {
+			return Run{}, fmt.Errorf("read the attestation pulls of %s: %w", run.Ref.describe(), err)
 		}
 	}
 	return run, nil

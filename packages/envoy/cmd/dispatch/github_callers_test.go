@@ -280,7 +280,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	// c2's branch, so c1, a check of the whole issue, is not yet due there, and that read lists no
 	// check run. c2's pass at botResultCommit, a commit no stored head names, has that read ask
 	// GitHub for the commit's pull requests in acme/results, the issue's own repository
-	// (serverRateGitHub.serve answers none). This build, at block schema 19, creates a check's
+	// (serverRateGitHub.serve answers none). This build creates a check's
 	// branches, so the document is written as any other.
 	botHead, botResultCommit := fmt.Sprintf("%040d", 4), fmt.Sprintf("%040d", 14)
 	var botIssue struct{ Key string }

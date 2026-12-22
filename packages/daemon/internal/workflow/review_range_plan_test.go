@@ -1,11 +1,5 @@
 package workflow
 
-// The review step of an owner's stored plan `implementer tester reviewer` requests changes at
-// headOne, the implementer and the tester run again, and the second review step's task names
-// headOne as the commit the review before it read; the first review step names none (` Last
-// reviewed commit: none.`). The control removes the record of the first review, and the second
-// step's task then names none too.
-
 import (
 	"context"
 	"strings"
@@ -55,7 +49,7 @@ func TestAReviewStepOfAnOwnersPlanIsToldTheCommitTheReviewBeforeItRead(t *testin
 			if !strings.Contains(first.Entry.Task, reviewedPartOf("none")) {
 				t.Fatalf("the first review step's task = %q, want it to name no reviewed commit (%q): no review came before it", first.Entry.Task, reviewedPartOf("none"))
 			}
-			apply("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
+			mustTake(t, "review completion", apply("request-changes", reviewCompletionOfRun("LEGION-208", first, headOne, "fail")))
 			assertWalksAt(t, pool, engine, "LEGION-208", phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
 			if tc.removed {
 				if _, err := pool.Exec(context.Background(), "update phases set reviewed_head = '', reviewed_heads = '{}'::jsonb where issue = 'LEGION-208' and role = 'reviewer'"); err != nil {

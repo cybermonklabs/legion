@@ -10,23 +10,19 @@ import (
 
 // c-unrecorded-replay's nak path, through startDaemon and its consumer, with no hold in any
 // transaction: the opened of a pull request the daemon does not record is held at the start of
-// its first apply until a dequeue of the same pull request (then a close, then a person's review)
+// its first apply until a dequeue or a close of the same pull request
 // is stored after it, and that apply then fails, so the consumer naks the opened with its delay
 // and handles the next message: the dequeue finds the pull request unrecorded and is kept. On its
 // redelivery the opened records the pull request and applies the kept fact after it, in its own
 // transaction, so the final record is the two applied in stream order: the issue, in merging at
-// the pull request's head, holds the dequeue's merge-queue read; the pull request ends closed; the
-// review decides the round. The facts apply in that order (the apply hook), and nothing stays kept.
-//
-// The minute line's count of the kept fact (counted once, in the minute it is kept) lands with
-// C3's TakeApplied, which this head does not have (plan §7, step 2), so this run does not read it.
+// its head, holds the dequeue's merge-queue read or ends closed. Nothing stays kept.
 //
 // Control: let a fact of a pull request the daemon does not record write nothing, as main does, or
 // keep it and never apply it, and each run ends with the fact lost.
 func TestAFactNakedBehindItsOpenedIsKeptAndApplied(t *testing.T) {
 	t.Parallel()
 	b := newReplayBoot(t)
-	kinds := []string{"dequeue", "close", "review"}
+	kinds := []string{"dequeue", "close"}
 	rows := map[string]*replayRow{}
 	for _, kind := range kinds {
 		spec := replayMatrixSpec("opened", kind, false, true)
@@ -74,8 +70,6 @@ func replayFactOfKind(kind string) intake.Fact {
 		return intake.PullRequestClosed{}
 	case "merge":
 		return intake.PullRequestMerged{}
-	case "review":
-		return intake.PullRequestReview{}
 	}
 	return nil
 }

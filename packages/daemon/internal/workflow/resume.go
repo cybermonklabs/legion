@@ -550,7 +550,7 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 	if OwedEntry(owner.run, owner.root, owner.role, entry.Entry.Entry) {
 		return true, e.sendOwedEntry(ctx, tx, owner.scope, owner.role, entry, nil, startMarks{ruleResume: true})
 	}
-	resume, err := e.ResumeTask(ctx, tx, owner.scope.of(owner.role))
+	resume, err := e.resumeTaskFrom(ctx, tx, owner.scope.of(owner.role), nil, entry)
 	if err != nil {
 		return false, err
 	}

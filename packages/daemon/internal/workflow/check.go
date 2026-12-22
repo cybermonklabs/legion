@@ -73,14 +73,18 @@ func (e *Engine) checkRole() claim.Role { return e.cfg.ProductionCheckRole }
 // run and keep their rows (closeEarlierChecks). The opening is truncated to Postgres's
 // microsecond precision. If that microsecond is occupied, take the next free one.
 func (e *Engine) openCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, merge record.Merge, wake bool) error {
-	return e.openCheckWithSeq(ctx, tx, issue, merge, wake, 0, wakeMerge, merge.SHA)
+	return e.openTaskCheck(ctx, tx, issue, "", merge, wake)
+}
+
+func (e *Engine) openTaskCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, merge record.Merge, wake bool) error {
+	return e.openCheckWithSeq(ctx, tx, issue, task, merge, wake, 0, wakeMerge, merge.SHA)
 }
 
 // openCheckWithSeq is openCheck for an opening a recorded result asks (reassessAfterResult): seq,
 // the result's event sequence, is kept as the check's RelookSeq, so a redelivery of that result
 // opens no second look, and cause and detail are the first look's wake as startLook tells it.
 // openCheck opens with seq 0 and the merge as that wake.
-func (e *Engine) openCheckWithSeq(ctx context.Context, tx pgx.Tx, issue record.Issue, merge record.Merge, wake bool, seq int64, cause, detail string) error {
+func (e *Engine) openCheckWithSeq(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, merge record.Merge, wake bool, seq int64, cause, detail string) error {
 	checks, err := e.store.ProductionChecksOfIssue(ctx, tx, issue.Key)
 	if err != nil {
 		return err
@@ -116,9 +120,11 @@ func (e *Engine) openCheckWithSeq(ctx context.Context, tx pgx.Tx, issue record.I
 			now = now.Add(time.Microsecond)
 		}
 	}
-	task, err := e.mergingTask(ctx, tx, issue)
-	if err != nil {
-		return err
+	if task == "" {
+		task, err = e.mergingTask(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
 	}
 	check := record.ProductionCheck{
 		Issue: issue.Key, Project: issue.Project, Tree: issue.Tree, Repo: merge.Repo, Number: merge.Number, MergeSHA: merge.SHA,
@@ -781,8 +787,15 @@ func (e *Engine) judgeCheckIssue(ctx context.Context, tx pgx.Tx, key string) err
 // outcome alone, as it did.
 func (e *Engine) productionFail(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, summary string) error {
 	issue, err := e.store.Issue(ctx, tx, check.Issue)
-	if err != nil || issue == nil || issue.Phase != phase.Verifying || issue.Generation != check.Generation {
+	if err != nil || issue == nil || !InWorkflow(*issue) || issue.Generation != check.Generation {
 		return err
+	}
+	early := issue.Phase != phase.Verifying
+	if early {
+		merged, err := e.hasEarlyMerge(ctx, tx, *issue, check.Task)
+		if err != nil || check.Task == "" || !merged {
+			return err
+		}
 	}
 	id, err := e.store.PutDefect(ctx, tx, record.Defect{Issue: issue.Key, Generation: issue.Generation, Kind: record.DefectKindProduction,
 		Text: summary, Role: check.Role, Head: check.MergeSHA, ReportedAt: e.now()})
@@ -791,6 +804,14 @@ func (e *Engine) productionFail(ctx context.Context, tx pgx.Tx, check *record.Pr
 	}
 	e.logOnCommit(ctx, "workflow: a production check's fail is a reason of the next change", "issue", issue.Key,
 		"generation", issue.Generation, "mergeCommit", check.MergeSHA, "defect", id)
+	if early {
+		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "defect-reported", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
+			"The production check after the merge of task %s reported defect %d of %s at %s. It waits until the other tasks finish.",
+			check.Task, id, issue.Key, check.MergeSHA)}); err != nil {
+			return err
+		}
+		return e.rememberEarlyCheckWait(ctx, tx, *issue, nil)
+	}
 	_, err = e.startChangeIfDue(ctx, tx, issue.Key)
 	return err
 }
@@ -1066,11 +1087,11 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 			return err
 		}
 		if record.Lingering(root, e.now()) && !claim.IsTreeRoot(issue.Key, issue.Tree) && len(openChecks) == 0 {
-			retro, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
+			retros, err := e.store.OpenTaskRetrosOfIssue(ctx, tx, issue.Key)
 			if err != nil {
 				return err
 			}
-			if retro == nil {
+			if len(retros) == 0 {
 				if err := e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.TreeRun()}); err != nil {
 					return err
 				}
@@ -1253,7 +1274,7 @@ func (e *Engine) checkWakeDue(ctx context.Context, tx pgx.Tx, fact intake.CheckW
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if record.RunsAgain(issue) && !check.Reassesses(issue) {
+	if record.RunsAgain(issue) && !check.OfCurrentTaskMerge(issue) && !check.Reassesses(issue) {
 		e.logOnCommit(ctx, "workflow: production check wake deferred while its issue runs again", "issue", issue.Key,
 			"mergeCommit", check.MergeSHA, "look", check.Looks, "phase", issue.Phase, "reason", fact.Reason)
 		check.WakeAt = e.clampWake(*check, e.lookRetry())
@@ -1296,7 +1317,7 @@ func (e *Engine) checkBound(ctx context.Context, tx pgx.Tx, fact intake.CheckBou
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if record.RunsAgain(issue) && !check.Reassesses(issue) {
+	if record.RunsAgain(issue) && !check.OfCurrentTaskMerge(issue) && !check.Reassesses(issue) {
 		e.logOnCommit(ctx, "workflow: production check bound came due while its issue runs again", "issue", issue.Key, "mergeCommit", check.MergeSHA, "phase", issue.Phase)
 		return intake.Result{}, e.closeCheck(ctx, tx, check, record.CheckNotRun)
 	}

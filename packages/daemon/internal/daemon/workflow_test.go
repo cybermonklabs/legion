@@ -203,14 +203,7 @@ func openWorkflowLoggedOnLogins(t *testing.T, apps config.GitHubApps, tokens log
 	return err
 }
 
-// The engine reads every push and review against the review App's login (workflow's
-// byReviewApp): a review by it decides a round only when its Legion footer names the reviewer's
-// session and the pull request's current head, the daemon reads its whole body and never asks
-// GitHub for its author's write access (reviewBody, reviewerCanWrite), and a push by it is recorded
-// as the review App's (record.ClassifiedPush.ByReviewApp, which nothing outside internal/record and
-// classify's tests reads). Two Apps keep a review from coming from the account that wrote the
-// change, so where the file leaves github_apps.one_app_for_both_roles unset, boot refuses a review
-// App with no login before anything else opens. A boot that took it would end at the key proof instead.
+// Without the one-App setting, the App that posts a review must not be the one that wrote the change.
 func TestOpenWorkflowRefusesAReviewLoginItCannotTellFromTheImplementers(t *testing.T) {
 	t.Parallel()
 	err := openWorkflowOnLogins(t, config.GitHubApps{}, loginTokens{appauth.Implement: "legion-implementer[bot]"})
@@ -219,16 +212,8 @@ func TestOpenWorkflowRefusesAReviewLoginItCannotTellFromTheImplementers(t *testi
 	}
 }
 
-// github_apps.one_app_for_both_roles runs one App in both roles, so the boot reads that App's login
-// alone, as the implement App's, and the engine tells the reviewer's reviews by it: the review
-// role names that App too, and a read of it as the review App would read the one App again. With
-// the setting off the boot reads two Apps' logins and refuses one login for both, as it always
-// has. A row past the logins read ends at the key proof, the next step (openWorkflow), where the
-// test stops it (errKeyProofStops), and by then the boot has said in one line which Apps the
-// project's roles work as: the project, the setting, each role's App id and the reviewer's login.
-// An App that names no login is refused, since an empty login is no one's. The whole boot of each
-// file shape, through the key proof and a mint of the review role's lease, is
-// bootAndMintTheReviewSet's.
+// In one-App mode, reading the review login separately would query the same App twice.
+// Stop at key proof to isolate login validation; bootAndMintTheReviewSet covers the full boot.
 func TestOpenWorkflowTakesOneAppForBothRolesUnderTheSetting(t *testing.T) {
 	t.Parallel()
 	twoApps := config.GitHubApps{Implement: config.GitHubApp{AppID: "1"}, Review: config.GitHubApp{AppID: "2"}}

@@ -32,18 +32,27 @@ func TestARoundIsNotSentAtOnce(t *testing.T) {
 	}
 }
 
-// roundRig is the issue at its review, the reviewer given entry 1, its pull request open at c3, and
-// the reviewer's completion under key at c3 with no decision: the round it leaves answers nothing.
-func roundRig(t *testing.T) (*rig, func(key string) workflow.Report) {
+// reviewingRig records the pull request, if any, before the reviewer starts so entry 1 reads it.
+func reviewingRig(t *testing.T, pr *record.PullRequest) (*rig, func(key string) intake.HandoffComplete) {
 	t.Helper()
 	r := newRig(t, phase.Reviewing, nil)
+	if pr != nil {
+		r.seedPullRequest(*pr)
+	}
 	r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "review", Given: "review"})
-	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c3"})
-	reviewer := runOf(t, r.load(workflow.Event{}), string(claim.RoleReviewer))
-	return r, func(key string) workflow.Report {
-		return workflow.Report{Key: key, Claim: reviewer.Claim, Role: string(claim.RoleReviewer), Task: "default", Generation: 7,
-			Serving: 7, Entry: 1, Commit: "c3", Body: `{"head":"c3"}`, Record: "rec-" + key,
-			Version: 1, Session: "ses-reviewer"}
+	reviewer := runOf(t, r.load(workflow.Event{}), workflow.Reviewer)
+	return r, func(key string) intake.HandoffComplete {
+		return intake.HandoffComplete{Issue: issueKey, Claim: claim.Token(reviewer.Claim), Role: claim.RoleReviewer, Task: "default",
+			Generation: 7, Serving: 7, Entry: 1, Commit: "c3", Verdict: workflow.VerdictPass, Report: `{"head":"c3"}`,
+			HandoffRecord: "rec-" + key, HandoffVersion: 1, Session: "ses-reviewer", OwnClaim: true, Received: r.clock.Now()}
+	}
+}
+
+func applyReviewCompletion(r *rig, key string, fact intake.HandoffComplete) {
+	r.t.Helper()
+	result, err := intake.ApplyFact(r.t.Context(), r.facts, "api", key, fact, workflowcore.Completion(r.runner(), key))
+	if err != nil || result.Refusal != nil || result.Duplicate || result.Unspent {
+		r.t.Fatalf("apply review completion %s: result %+v, refusal %+v, error %v", key, result, result.Refusal, err)
 	}
 }
 
@@ -75,18 +84,21 @@ func ownerNotices(r *rig, id composed.ID) int {
 	return n
 }
 
-// The reviewer gone: a round that answers nothing opens its obligation at the completion, owed by the
-// issue's architect with the start limit (R7's "s + 1 minute, the start limit"), and at its work point,
-// the completion plus that limit, the runner delivers the point and the architect is told; a moment
-// before it nobody is.
+// Without a pull request the approving completion cannot advance. Its round opens for the
+// architect, who is told at the start limit, but not a moment before it.
 func TestARoundThatAnswersNothingTellsItsOwnerAtTheStartLimit(t *testing.T) {
 	t.Parallel()
-	r, report := roundRig(t)
+	r, completion := reviewingRig(t, nil)
 	runner := r.daemon()
-	completed := report("handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:")
-	got, err := runner.Apply(t.Context(), issueKey, completed.Key, workflowcore.Event(issueKey, workflow.NewReport(0, completed)))
+	const key = "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:pass"
+	fact := completion(key)
+	got, err := runner.Apply(t.Context(), issueKey, key, workflowcore.Event(issueKey,
+		workflow.NewReport(workflowcore.TimeOf(fact.Received), workflowcore.ReportOf(key, fact))))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if answer := workflowcore.AnswerOf(got); answer.Refusal != nil {
+		t.Fatalf("review completion refused: %+v", answer.Refusal)
 	}
 	for _, f := range workflowEffects(got.Effects) {
 		if f.Kind == workflow.EffectOpen && f.Open.Kind == "round" || f.Kind == workflow.EffectRoleMessage {
@@ -111,25 +123,21 @@ func TestARoundThatAnswersNothingTellsItsOwnerAtTheStartLimit(t *testing.T) {
 	}
 }
 
-// The control: the reviewer reports again before the work point. The report closes the round
-// obligation answered (the runner loads the task's round from the table's entry, which the core
-// clears at the report), the round, answering nothing again, opens the next, and the first's work
-// point tells nobody.
 func TestARoundTheReviewerAnswersInTimeClosesAndTellsNoOne(t *testing.T) {
 	t.Parallel()
-	r, report := roundRig(t)
+	r, completion := reviewingRig(t, nil)
 	runner := r.daemon()
-	first := report("handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:")
-	if _, err := runner.Apply(t.Context(), issueKey, first.Key, workflowcore.Event(issueKey, workflow.NewReport(0, first))); err != nil {
-		t.Fatal(err)
-	}
+	const first = "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:pass"
+	applyReviewCompletion(r, first, completion(first))
 	entry := roundEntry(t, r)
 	r.clock.Advance(time.Minute)
-	again := report("handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:again")
-	if _, err := runner.Apply(t.Context(), issueKey, again.Key, workflowcore.Event(issueKey, workflow.NewReport(0, again))); err != nil {
-		t.Fatal(err)
-	}
-	if next := roundEntry(t, r); next.ID == entry.ID || next.ID.Episode <= entry.ID.Episode {
+	r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 2, Task: "review again", Given: "review again"})
+	const second = "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:2:c3:pass"
+	report := completion(second)
+	report.Entry = 2
+	applyReviewCompletion(r, second, report)
+	next := roundEntry(t, r)
+	if next.ID == entry.ID || next.ID.Episode <= entry.ID.Episode {
 		t.Fatalf("after the reviewer's next report the table holds %+v; want %+v closed and a later round open", next, entry.ID)
 	}
 	for _, e := range r.projectState().Table.Entries {
@@ -144,6 +152,70 @@ func TestARoundTheReviewerAnswersInTimeClosesAndTellsNoOne(t *testing.T) {
 	if told := ownerNotices(r, entry.ID); told != 0 {
 		t.Fatalf("the answered round's work point told the architect %d times; want none", told)
 	}
+	if told := ownerNotices(r, next.ID); told != 1 {
+		t.Fatalf("the replacement round's work point told the architect %d times; want once", told)
+	}
+}
+
+func TestAnApprovingCompletionWaitsForItsOwnPullRequestAtASharedHead(t *testing.T) {
+	t.Parallel()
+	const repo, head = "sjawhar/legion", "c3"
+	r, completion := reviewingRig(t, &record.PullRequest{
+		State: record.PullRequestOpen, Number: 42, Base: "main", HeadSHA: head,
+	})
+	key := "review-42"
+	applyReviewCompletion(r, key, completion(key))
+
+	records := record.NewStore()
+	check := func(pr int, wantPhase phase.Phase) {
+		t.Helper()
+		r.write(func(ctx context.Context, tx pgx.Tx) error {
+			issue, err := records.Issue(ctx, tx, issueKey)
+			if err != nil {
+				return err
+			}
+			if issue == nil || issue.Phase != wantPhase {
+				return fmt.Errorf("read of #%d left issue %+v, want %s", pr, issue, wantPhase)
+			}
+			return nil
+		})
+	}
+	check(42, phase.Reviewing)
+	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, Number: 41, Base: "main", HeadSHA: head,
+		Approval: &record.Approval{Yes: true, Head: head}})
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		plan, err := records.Plan(ctx, tx, issueKey, 7)
+		if err != nil {
+			return err
+		}
+		task, found := plan.TaskOf("default")
+		if !found {
+			return fmt.Errorf("the review's task is not recorded")
+		}
+		ranked, err := records.PullRequestRowOfTask(ctx, tx, task.ID)
+		if err != nil {
+			return err
+		}
+		run, found, err := records.LatestRun(ctx, tx, issueKey, task.Place.StepPlace(task.Task))
+		if err != nil {
+			return err
+		}
+		if ranked == nil || ranked.Number != 41 || !found || !run.PullRequest.Names(repo, 42) {
+			return fmt.Errorf("preferred PR %+v, reviewer run %+v; want preference #41 and the recorded review still of #42", ranked, run)
+		}
+		return nil
+	})
+	for _, tc := range []struct {
+		number int
+		want   phase.Phase
+	}{{41, phase.Reviewing}, {42, phase.Accepting}} {
+		r.clock.Advance(time.Second)
+		applyRoundLoadFact(r, fmt.Sprintf("merge-state-%d", tc.number), intake.PullRequestMergeability{
+			Repo: repo, Number: tc.number, HeadSHA: head, Base: "main", Mergeable: record.MergeabilityMergeable,
+			MergeState: record.MergeStateClean, ReadAt: r.clock.Now(),
+		})
+		check(tc.number, tc.want)
+	}
 }
 
 func TestReviewApprovalBindsThePullRequestItsRunRead(t *testing.T) {
@@ -155,21 +227,37 @@ func TestReviewApprovalBindsThePullRequestItsRunRead(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			r, report := roundRig(t)
-			r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, Number: 42, Base: "main", HeadSHA: "c3",
+			r, completion := reviewingRig(t, &record.PullRequest{State: record.PullRequestOpen, Number: 42, Base: "main", HeadSHA: "c3",
 				Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
-			completed := report("handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:")
-			r.apply(completed.Key, workflow.NewReport(0, completed))
 			records := record.NewStore()
+			var task record.PlanTask
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
-				// Ended runs keep their pull request when the task's preferred row changes.
-				tag, err := tx.Exec(ctx, `update step_starts set run = 'ended', end_commit = 'c3'
-					where issue = $1 and generation = 7 and task = 'default' and role = 'reviewer' and pr_number = 42`, issueKey)
+				plan, err := records.Plan(ctx, tx, issueKey, 7)
 				if err != nil {
 					return err
 				}
-				if tag.RowsAffected() != 1 {
-					return fmt.Errorf("ended %d review runs naming PR #42, want one", tag.RowsAffected())
+				var ok bool
+				task, ok = plan.TaskOf("default")
+				if !ok {
+					return fmt.Errorf("the plan has no default task")
+				}
+				if !anotherPull {
+					return nil
+				}
+				// The store retargets open runs when a pull request outranks the one they name.
+				// End this entry without recording a review so a later write cannot retarget it.
+				run, found, err := records.LatestRun(ctx, tx, issueKey, task.Place.StepPlace(task.Task))
+				if err != nil {
+					return err
+				}
+				if !found || run.Role != claim.RoleReviewer || run.Entry.Entry != 1 ||
+					run.PullRequest == nil || run.PullRequest.Number != 42 {
+					return fmt.Errorf("latest run = %+v (found %t), want reviewer entry 1 bound to #42", run, found)
+				}
+				if _, ended, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+					return err
+				} else if !ended {
+					return fmt.Errorf("reviewer entry 1 was not open before recording competing pull request #41")
 				}
 				return nil
 			})
@@ -179,14 +267,6 @@ func TestReviewApprovalBindsThePullRequestItsRunRead(t *testing.T) {
 				wantRanked = 41
 			}
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
-				plan, err := records.Plan(ctx, tx, issueKey, 7)
-				if err != nil {
-					return err
-				}
-				task, ok := plan.TaskOf("default")
-				if !ok {
-					return fmt.Errorf("the plan has no default task")
-				}
 				ranked, err := records.PullRequestRowOfTask(ctx, tx, task.ID)
 				if err != nil {
 					return err
@@ -206,20 +286,55 @@ func TestReviewApprovalBindsThePullRequestItsRunRead(t *testing.T) {
 				Repo: "sjawhar/legion", Number: 42, ID: 11, State: "approved", CommitID: "c3", HeadSHA: "c3",
 				Author: "maintainer", AuthorCanWrite: true, SubmittedAt: r.clock.Now(),
 			}, flow)
-			if err != nil || result.Refusal != nil {
-				t.Fatalf("apply approval of PR #42: result %+v, error %v", result, err)
+			if err != nil || result.Refusal != nil || result.Duplicate || result.Unspent {
+				t.Fatalf("apply GitHub approval of PR #42: result %+v, error %v", result, err)
 			}
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
 				issue, err := records.Issue(ctx, tx, issueKey)
 				if err != nil {
 					return err
 				}
+				if issue == nil || issue.Phase != phase.Reviewing || issue.LiveSlotBinding() != nil {
+					return fmt.Errorf("GitHub approval alone changed the phase or bound a slot: %+v", issue)
+				}
+				pull, err := records.PullRequestRowByNumber(ctx, tx, "sjawhar/legion", 42)
+				if err != nil {
+					return err
+				}
+				if pull == nil || pull.Approval != nil && pull.Approval.Yes {
+					return fmt.Errorf("GitHub approval alone left PR #42 as %+v, want it recorded but unapproved", pull)
+				}
+				return nil
+			})
+			const key = "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:pass"
+			applyReviewCompletion(r, key, completion(key))
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				issue, err := records.Issue(ctx, tx, issueKey)
+				if err != nil {
+					return err
+				}
 				if issue == nil || issue.Phase != phase.Accepting {
-					return fmt.Errorf("approval of PR #42 did not move the issue to accepting: %+v", issue)
+					return fmt.Errorf("the approving completion of PR #42 did not move the issue to accepting: %+v", issue)
 				}
 				bound := issue.LiveSlotBinding()
 				if bound == nil || bound.Task != "default" || bound.PullRequest != 42 || bound.Head != "c3" || bound.ReviewEntry != 1 {
 					return fmt.Errorf("approval bound the slot to %+v, want task default, PR #42 at c3, entry 1", bound)
+				}
+				pull, err := records.PullRequestRowByNumber(ctx, tx, "sjawhar/legion", 42)
+				if err != nil {
+					return err
+				}
+				if pull == nil || pull.Approval == nil || !pull.Approval.Yes || pull.Approval.Head != "c3" {
+					return fmt.Errorf("PR #42 = %+v, want recorded approval at c3", pull)
+				}
+				if anotherPull {
+					preferred, err := records.PullRequestRowByNumber(ctx, tx, "sjawhar/legion", 41)
+					if err != nil {
+						return err
+					}
+					if preferred == nil || preferred.Approval != nil && preferred.Approval.Yes {
+						return fmt.Errorf("the issue's preferred PR #41 = %+v, want it still unapproved", preferred)
+					}
 				}
 				return nil
 			})

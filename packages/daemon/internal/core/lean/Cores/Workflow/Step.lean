@@ -1,6 +1,7 @@
 import Cores.Workflow.Techread
 import Cores.Workflow.Tree
 import Cores.Workflow.Merger
+import Cores.Workflow.ReportEffects
 import Cores.Workflow.RequestWords
 
 /-!
@@ -452,15 +453,18 @@ def waitVerifying (st : Stepping) (ti : Nat) : Stepping :=
   else { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := WaitVerifying } }
 
 /-- Go's `returnInput`: the input `id` goes back to `place`, its last implementing place, running, its
-Pass raised, and that place entered moved back, its owed start carrying `why`. An input that leaves its place for
-it leaves no start owed there: each is mooted, no longer wanted (`leftFrom`, LEGION 2026-12-19 04:37:14Z). -/
+Pass raised, and that place entered moved back, its owed start carrying `why`. The return is the task's own work again,
+so it no longer stands as an ended change left it: its carried mark ends (`endedUnmerged`), and a join or an attester
+reads its next pass. An input that leaves its place for it leaves no start owed there: each is mooted, no longer wanted
+(`leftFrom`, LEGION 2026-12-19 04:37:14Z). -/
 def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff) :
     Stepping := Id.run do
   let mut st := st
   let (ii, _) := taskIndex st.s.tasks id
   let mut input := st.s.tasks.getD ii default
   st := leftFrom st input place
-  input := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1 }
+  input := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1,
+                        endedUnmerged := false }
   st := { st with s.tasks := putTask st.s.tasks ii input }
   let owed := st.effects.length
   st := enter st input true carried "" default
@@ -474,15 +478,17 @@ def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput
 /-- Go's `returnInputs`: each input of `ids` that is `revocable` (its steps passed: passed, verifying or done, and its
 work is not on main by its own pull request: a merge into another issue's branch is no merge of it, spec v105) and has
 an implementing place returns there (`returnInput`), its owed start carrying `base` with its id and passed head. It
-becomes done again only as any task does, through `finishAttested`. -/
-def returnInputs (st : Stepping) (ids : List String) (base : FailedInput) (carried : Handoff) :
-    Stepping := Id.run do
+becomes done again only as any task does, through `finishAttested`. For each input that does not move, `onKeep`
+handles that input in the same order. -/
+def returnInputs (st : Stepping) (ids : List String) (base : FailedInput) (carried : Handoff)
+    (onKeep : Stepping → String → Stepping := fun p _ => p) : Stepping := Id.run do
   let mut st := st
   for id in ids do
     let (ii, _) := taskIndex st.s.tasks id
     let input := st.s.tasks.getD ii default
     let place := lastImplementation input
     if !revocable input || place == 0 then
+      st := onKeep st id
       continue
     st := returnInput st id place { base with input := id, head := input.passedHead } carried
   return st
@@ -502,9 +508,10 @@ def holdInputs (st : Stepping) : List String → Stepping
 (`false`, the stepping unchanged): the failure falls to `returnPlace` in `returnWork`, and the step runs again, or the
 first implementation step before it is entered (LEGION's decision of 2026-12-16 11:25Z). Else the task waits for
 attestation and each revocable failed input goes back to its last implementation step (`returnInputs`), or, while a task
-of the stepping verifies, stays where it stands (`holdInputs`, the hold Go's `returnInput` makes): the status
-change of the owner's model, which `enter` starts, with no rerun of the task at the same failing head. LEGION's
-decision of 2026-12-16 16:46Z (INFRA-3570), on the owner's comment
+of the stepping verifies, stays where it stands (`holdInputs`, the hold Go's `returnInput` makes). A failed input
+already reworking the head the attester read stays in place and receives the carried report, if any
+(`shareFailedInput`), whether or not a task verifies (`shareFailedInputs`). Returning revocable inputs follows LEGION's
+decision of 2026-12-16 16:46Z (INFRA-3570):
 dispatch://INFRA-3570/comment/55f56ed3-548c-4b43-b08d-b4ed7da355a1; a failure every failed input of which is on main
 by its own pull request never reaches here, since `attestationOf` refuses it (FAILED_INPUTS_ON_MAIN). The tasks that
 need a failed input are told its failed head only where it can go back: an input whose work is on main (`onMain`) is
@@ -525,8 +532,10 @@ def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Step
   for id in failed.filter (fun id => !onMain (taskOf st.s.tasks id).1) do
     let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
     st := tellInputHead st id a.sourceHead "failed" a.readHead
-  st := if verifies then holdInputs st failed else returnInputs st failed { (default : FailedInput) with
-    task := t.id, place := t.«at», reviewHead := row.decision.head, reviewBody := row.decision.body } carried
+  st := if verifies then holdInputs (shareFailedInputs st t row carried failed) failed
+    else returnInputs st failed { (default : FailedInput) with
+      task := t.id, place := t.«at», reviewHead := row.decision.head, reviewBody := row.decision.body } carried
+      (fun p id => shareFailedInput p t row carried id)
   return (true, st)
 
 /-- Go's `returnPlace`: the place a fail of `t`'s step returns the work to: `returnTo` where the report
@@ -641,7 +650,8 @@ def releasedTask (t : Task) : Task :=
   else { t with wait := if (t.state == TaskPassed) = true then "" else WaitAttestation }
 
 /-- Go's `rejoinAttester` (`attest.go`): the task at `ti`, which attests and implements nothing, goes back to its first
-attesting step to read its inputs' corrected work: a pass is counted, the task's owed tasks are withdrawn, and the
+attesting step to read its inputs' corrected work: a pass is counted, the task's owed tasks are withdrawn, its carried
+mark ends (`endedUnmerged`: the rejoin is the task's own work again), and the
 step's start waits for the join of its needs at the next attempt. The rejoin enters that step, so it clears the step's
 round as an entry does (`clearRejoinedRound`: as `enteredRow` does, and at the reviewer's step every linked pull
 request's decision), but its row keeps of the report it held the completion's time and verdict, which the settle's
@@ -664,7 +674,8 @@ def rejoinAttester (st : Stepping) (ti : Nat) (carried : Bool := false) : Steppi
     return waitVerifying st ti
   let «from» := standing t
   st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
-  t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1, joinAttempt := t.joinAttempt + 1 }
+  t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1, joinAttempt := t.joinAttempt + 1,
+                endedUnmerged := false }
   st := { st with s.tasks := putTask st.s.tasks ti t }
   st := clearRejoinedRound st t place step
   st := (emit st { (default : Effect) with

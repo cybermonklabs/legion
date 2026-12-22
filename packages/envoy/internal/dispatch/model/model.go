@@ -2295,6 +2295,7 @@ type ArtifactHumanEditedEventPayload struct {
 // sets and nothing that only indexes blocks does.
 type ArtifactBlock struct {
 	ID            string                `json:"id"`
+	BlockID       string                `json:"block_id,omitempty"`
 	Type          string                `json:"type"`
 	From          int                   `json:"from"`
 	To            int                   `json:"to"`
@@ -4613,35 +4614,40 @@ type StepPlanDocument struct {
 	Version    int    `json:"version"`
 }
 
-// AttestationRecord is one attestation of an issue as the routes give it: the verdict one testing
-// or review step of the Legion daemon gave on the work of one task (PUT
-// /issues/{key}/attestations/{generation}/{task}/{attester}/{place}, which /api/v1 and /api/v2
-// both serve, writes it). Generation, Task, Attester and Place are its key: the plan's generation,
-// the attested task, the attesting task and the place of the attesting step in that task. Step is
-// the attesting run's step record id, Entry and Attempt that run's entry and join attempt, SourceHead
-// the attested task's head the step read, ReadHead the head it read it at, Verdict its verdict
-// (read is a reviewer's completed read, no approval), and Report the handoff its completion named,
-// null for none. Writer and WrittenAt are the actor and the moment of the write that last set it.
+// AttestationRecord is the verdict a testing or review step gave on a task's work. The key names
+// the issue, plan generation, attested and attesting task slugs, and the attesting step's place.
+// TaskBlockID and AttesterBlockID distinguish tasks that reuse those slugs. A named pull request
+// adds Repo and PullRequest to the key. Both fields are nil when no pull request is named.
+// Step is the step record ID. Entry and Attempt are its entry and join attempt. SourceHead is the
+// attested task's head and ReadHead is the head the step read. For a named pull request, ReadHead
+// is that pull request's head. A read verdict records a completed review, not an approval.
+// Report is the handoff UUID or nil. Writer and WrittenAt identify the last write that set the fact.
 type AttestationRecord struct {
-	Issue      string    `json:"issue"`
-	Generation int64     `json:"generation"`
-	Task       string    `json:"task"`
-	Attester   string    `json:"attester"`
-	Place      int       `json:"place"`
-	Step       string    `json:"step"`
-	Entry      int64     `json:"entry"`
-	Attempt    int64     `json:"attempt"`
-	SourceHead string    `json:"source_head"`
-	ReadHead   string    `json:"read_head"`
-	Verdict    string    `json:"verdict" enum:"pass,fail,read"`
-	Report     *string   `json:"report"`
-	Writer     Actor     `json:"writer"`
-	WrittenAt  time.Time `json:"written_at"`
+	Issue           string    `json:"issue"`
+	Generation      int64     `json:"generation"`
+	Task            string    `json:"task"`
+	Attester        string    `json:"attester"`
+	TaskBlockID     string    `json:"task_block_id,omitempty"`
+	AttesterBlockID string    `json:"attester_block_id,omitempty"`
+	Place           int       `json:"place"`
+	Repo            *string   `json:"repo"`
+	PullRequest     *int      `json:"pull_request"`
+	Step            string    `json:"step"`
+	Entry           int64     `json:"entry"`
+	Attempt         int64     `json:"attempt"`
+	SourceHead      string    `json:"source_head"`
+	ReadHead        string    `json:"read_head"`
+	Verdict         string    `json:"verdict" enum:"pass,fail,read"`
+	Report          *string   `json:"report"`
+	Writer          Actor     `json:"writer"`
+	WrittenAt       time.Time `json:"written_at"`
 }
 
-// IssueAttestations is every attestation of one issue (GET /issues/{key}/attestations, which
-// /api/v1 and /api/v2 both serve), in the order of their generation, attested task, attesting task
-// and place; [] for an issue no daemon attested.
+// IssueAttestations is GET /issues/{key}/attestations on /api/v1 and /api/v2. It orders visible
+// verdicts by generation, attested task, attesting task, place, repository and pull request number.
+// If the latest plan of a generation gives any task a block ID, a verdict needs both block IDs
+// and both must match. If the plan has no block IDs or has not arrived, only verdicts without
+// block IDs are visible. An issue with no matching evidence answers [].
 type IssueAttestations struct {
 	Issue        string              `json:"issue"`
 	Attestations []AttestationRecord `json:"attestations"`
@@ -4703,6 +4709,7 @@ type IssueSteps struct {
 // workflowstore.PlanTask, which the route converts it from.
 type PlanTask struct {
 	ID        string          `json:"id"`
+	BlockID   string          `json:"block_id,omitempty"`
 	Steps     []string        `json:"steps"`
 	Needs     *[]string       `json:"needs"`
 	Attesters *[]PlanAttester `json:"attesters"`
@@ -4736,7 +4743,8 @@ type PlanRecord struct {
 // carries the plan as the write's route answers it (PlanRecord), and Changed, each field of the
 // plan that write set, named as the plan names it and in the order the store states them; the
 // first write of a plan names `issue` among them. A write that sets no field of the plan appends
-// no event, so a write sent again, or one of a version at or below the one the plan holds, is none.
+// no event, so a write sent again, one of a version below the one the plan holds, or one at that
+// version that fills no task's missing attesters or block id, is none.
 type PlanRecordedEventPayload struct {
 	PlanRecord
 	Changed []string `json:"changed"`

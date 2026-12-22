@@ -514,6 +514,29 @@ theorem Rf.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason
   ok_unfold [Workflow.enterReady]
   repeat' rf_step
 
+/-- S3: telling the merger emits a role message and writes the approval's told mark. -/
+theorem Rf.tellMerger {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (tellMerger st ti) := by
+  ok_unfold [Workflow.tellMerger]
+  repeat' rf_step
+
+theorem Rf.holdRerun {st : Stepping} {view : Task} {step : LineStep} {claim reason : String} (h : Rf X G st) :
+    Rf X G (holdRerun st view step claim reason) := by
+  ok_unfold [Workflow.holdRerun]
+  repeat' rf_step
+
+theorem Rf.rerunStart {st : Stepping} {view : Task} {step : LineStep} {claim reason : String} (h : Rf X G st) :
+    Rf X G (rerunStart st view step claim reason) := by
+  ok_unfold [Workflow.rerunStart]
+  repeat' rf_step
+
+theorem Rf.oweRerun {st : Stepping} {ti : Nat} {why : String} (h : Rf X G st) : Rf X G (oweRerun st ti why) := by
+  ok_unfold [Workflow.oweRerun]
+  repeat' rf_step
+
+theorem Rf.afterEntry {st : Stepping} {t : Task} {step : LineStep} (h : Rf X G st) : Rf X G (afterEntry st t step) := by
+  ok_unfold [Workflow.afterEntry]
+  repeat' rf_step
+
 theorem Rf.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice} {fresh : Bool}
     (h : Rf X G st) : Rf X G (enter st t mb c reason n fresh) := by
   ok_unfold [Workflow.enter]
@@ -546,6 +569,14 @@ theorem Rf.returnInputs {st : Stepping} {ids : List String} {base : FailedInput}
   ok_unfold [Workflow.returnInputs]
   repeat' rf_step
 
+theorem Rf.shareFailedInput {st : Stepping} {t : Task} {row : Row} {c : Handoff} {id : String}
+    (h : Rf X G st) : Rf X G (Workflow.shareFailedInput st t row c id) :=
+  shareFailedInput_preserves h fun _ _ => rf_emit h
+
+theorem Rf.shareFailedInputs {st : Stepping} {t : Task} {row : Row} {c : Handoff} {ids : List String}
+    (h : Rf X G st) : Rf X G (Workflow.shareFailedInputs st t row c ids) :=
+  shareFailedInputs_preserves (fun _ _ hp _ => rf_emit hp) ids st h
+
 /-- The hold of the inputs while a task verifies holds one task at a time (`waitVerifying`). -/
 theorem Rf.holdInputs {st : Stepping} {ids : List String} (h : Rf X G st) : Rf X G (Workflow.holdInputs st ids) := by
   induction ids generalizing st with
@@ -553,11 +584,10 @@ theorem Rf.holdInputs {st : Stepping} {ids : List String} (h : Rf X G st) : Rf X
   | cons id ids ih =>
     unfold Workflow.holdInputs
     exact ih (by split <;> first | exact h | exact Rf.waitVerifying h)
-
 theorem Rf.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Rf X G st) :
     Rf X G (returnAttested st ti c).2 := by
   show RfP X G _
-  ok_unfold [Workflow.returnAttested]
+  ok_unfold [Workflow.returnAttested, Workflow.returnInputs]
   repeat' rf_step
 
 theorem Rf.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
@@ -840,8 +870,8 @@ theorem step_runs_sublist (s : State) (e : Event) :
   · rw [if_pos h7]; exact settleStart_runsKept s e.«at» e.starting
   rw [if_neg h7]
   by_cases h8 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
-  · rw [if_pos h8]; exact agentAvailable_runsKept s e.«at» s.generation (some e.point)
-  rw [if_neg h8]
+  · rw [ite_eq_left h8]; exact agentAvailable_runsKept s e.«at» s.generation (some e.point)
+  rw [ite_eq_right h8]
   by_cases h9 : (e.kind == EventSignOff) = true
   · rw [if_pos h9]; exact signOff_runsKept s e.«at» e.signOffTask
   rw [if_neg h9]

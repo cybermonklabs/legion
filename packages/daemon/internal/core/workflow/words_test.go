@@ -72,31 +72,27 @@ func TestThePhaseAndRoleWordsAreTheDaemons(t *testing.T) {
 	}
 }
 
-// Under `review_on_github: comment` (PullRequest.CommentReviews) no review of the review App decides
-// a round, so each round a completion finds stuck names the reviewer's verdict at its completion as
-// what ends it: no decision, the reviewer's approval of an earlier head, and a person's approval of
-// the head the reviewer did not complete at. Control: at approve, none names the verdict.
-func TestARoundStuckUnderCommentReviewsNamesTheVerdict(t *testing.T) {
+func TestAStuckRoundNamesTheCompletionVerdictInBothGitHubModes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
-		d     ReviewDecision
+		row   Row
 		cause stuckCause
-		names string
 	}{
-		{"no decision", ReviewDecision{}, stuckUndecided, commentReviewsDecideNothing},
-		{"the reviewer's approval of an earlier head", ReviewDecision{State: DecisionApproved, Head: "h1"}, stuckApprovedOtherCode, verdictEnds("h2")},
-		{"a person's approval of the head the reviewer did not complete at", ReviewDecision{State: DecisionApproved, Head: "h2", Person: true},
-			stuckApprovedOtherCode, verdictEnds("h2")},
+		{"a legacy completion with no decision", Row{Commit: "h1", Completed: 50}, stuckUndecided},
+		{"a completion approving the earlier head", Row{Commit: "h1", Completed: 50, Verdict: VerdictPass,
+			Decision: ReviewDecision{State: DecisionApproved, Head: "h1", Entry: 1}}, stuckApprovedOtherCode},
+		{"a legacy person's approval at the current head", Row{Commit: "h1", Completed: 50,
+			Decision: ReviewDecision{State: DecisionApproved, Head: "h2", Person: true}}, stuckUndecided},
 	} {
 		for _, comment := range []bool{true, false} {
 			pr := PullRequest{State: PullRequestOpen, Repo: "o/r", Number: 9, Head: "h2", CommentReviews: comment}
-			r := pullRound(100, Row{Commit: "h1"}, tc.d, &pr, true)
+			r := pullRound(100, tc.row, tc.row.Decision, &pr, true)
 			if r.outcome != roundStuck || r.cause != tc.cause {
 				t.Fatalf("%s, comment reviews %t: the round is %+v, want it stuck with cause %d", tc.name, comment, r, tc.cause)
 			}
-			if named := strings.Contains(r.reason, tc.names); named != comment {
-				t.Errorf("%s, comment reviews %t: the words name %q: %t, want %t: %q", tc.name, comment, tc.names, named, comment, r.reason)
+			if !strings.Contains(r.reason, "approve or changes and commit h2 through handoff_complete") {
+				t.Errorf("%s, comment reviews %t: the notice does not name the verdict and head to report: %q", tc.name, comment, r.reason)
 			}
 		}
 	}

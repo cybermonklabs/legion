@@ -441,12 +441,6 @@ func TestARetrysTaskNamesThePullRequest(t *testing.T) {
 // time, and writes todo again: the second release runs as the first did, because the first
 // recorded the event it took with the recorded status kept rather than leaving the record to
 // say the issue is todo.
-//
-// The last two rows are releases whose own path moves the issue — a hold from testing whose
-// head is red, and a hold from reviewing whose round is decided — where the phase the issue
-// ends in is not the phase the hold came from. The status written is that phase's either way,
-// which is the whole of R7: the move's own write reaches Dispatch at a status it does not show,
-// or is never queued at all, and the release's is the write the board stands on.
 func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-208"
@@ -540,41 +534,36 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		})
 	}
 
-	// The release's own path can move the issue, and then the status it writes is of the phase
-	// the issue ends in rather than of the phase the hold came from: that is what R7 asks for,
-	// and the board would otherwise stand at the todo the release answered until the hourly
-	// status repair. A red head is no such release on this contract — a red moves no issue at
-	// all, whoever reads it (R1) — so the review round below is the one row left.
-	t.Run("a hold from reviewing whose round is decided", func(t *testing.T) {
+	t.Run("an approving completion whose merge-state answer arrives during the hold", func(t *testing.T) {
 		pool := migratedPool(t)
+		seedMergeStateRound(t, pool, record.MergeStateUnread)
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		apply := applyFacts(t, pool, engine)
-		// The reviewer completed before the stored hold (heldByFailure). The approval arrives
-		// while the issue is held, so releasing it finds both halves of the round and moves
-		// the issue to accepting.
-		seedReview(t, pool, "green")
-		// GitHub reports the head one it would merge, which is what the settle asks of it: the
-		// release below decides the round rather than the merge state.
-		apply("merge-state", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
-			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
-		complete(t, pool, engine, "reviewer-completed", intake.HandoffComplete{Generation: 1, Issue: root, Role: claim.RoleReviewer, Claim: reviewClaim,
-			Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1})
-		heldByFailure(t, pool, engine, root, claim.RoleReviewer, "")
-		apply("approved", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "approved", CommitID: headOne, Author: testReviewApp, Body: "the review", Submitted: reviewerSubmitted(headOne)})
+		report := reviewCompletion(t, pool, root, headOne, "pass")
+		mustTake(t, "reviewer approval", apply("reviewer-completed", report))
+		assertPhase(t, pool, phase.Reviewing)
+		heldByFailure(t, pool, engine, root, report.Role, report.Claim)
+		assertPhase(t, pool, phase.Held)
+
+		mustTake(t, "merge-state answer", apply("merge-state", intake.PullRequestMergeability{
+			Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
+			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean}))
 		if held := storedIssue(t, pool, root); held.Phase != phase.Held || held.Hold == nil || held.Hold.From != phase.Reviewing {
-			t.Fatalf("the root after the review = %#v, want it still held from reviewing: a held round decides nothing", held)
+			t.Fatalf("the root after the merge-state answer = %#v, want it still held from reviewing", held)
 		}
 
-		apply("todo", intake.DispatchIssue{Key: root, ResolvedRepo: "sjawhar/legion", Seq: 5, Type: "issue.updated", Status: "todo",
-			Title: "root", Rank: "U", HandedOver: true})
+		mustTake(t, "todo releases the hold", apply("todo", intake.DispatchIssue{Key: root, ResolvedRepo: "sjawhar/legion", Seq: 5, Type: "issue.updated", Status: "todo",
+			Title: "root", Rank: "U", HandedOver: true}))
 
 		released := storedIssue(t, pool, root)
 		if released.Phase != phase.Accepting || released.Hold != nil || released.DispatchStatus != "todo" {
 			t.Fatalf("the root after the todo = %#v, want the round to have settled it into accepting, its hold cleared and the todo recorded", released)
 		}
-		// The move itself wrote nothing: reviewing and accepting show the same status, and
-		// Engine.status drops a write of the status the record already holds. This row is the
-		// only one, and without it the board would stand at todo.
+		for _, start := range superviseRowsOf(t, pool, root, "start") {
+			if start.Role == claim.RoleReviewer {
+				t.Fatalf("release restarted the reviewer despite the existing completion: %+v", start)
+			}
+		}
 		want := []record.StatusWrite{record.OrdinaryStatusWrite("needs_review", "todo", "")}
 		if got := statusWrites(t, pool, root); !reflect.DeepEqual(got, want) {
 			t.Fatalf("status writes = %+v, want the one %+v: the status of the phase the issue ends in", got, want)
@@ -664,29 +653,6 @@ func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 	}
 }
 
-// A person's todo on a root held from reviewing, by its reviewer's failed claim, ends a hold no plan
-// made (releaseHeldRoot, retryPhase). It opens no new generation: the root keeps its generation and
-// its one slot. The counts of its returns, on its one task where the workflow keeps them
-// (record.Store.ReturnCounts), stand as the hold left them until a review round settles,
-// and the round's move back raises them by one pass and one move back under
-// reviewing-implementing (recordPass). The round settles in one of two places.
-//
-// In the first case the reviewer left its round open, so the release settles nothing and starts the
-// reviewer again, and the counts stand after it. The review that requests changes comes after the
-// todo and settles the round as it is recorded.
-//
-// In the second case the review that requests changes is recorded while the root is held: a hold
-// from reviewing counts as standing there for the review (record.StandsIn), and a held round decides
-// nothing (reviewRound), so the counts stand after the review too. The todo's release settles the
-// round itself (retryPhase's settleRound): the counts rise there and the root moves into
-// implementing. The release writes the status of the phase it ends in, in_progress over the todo
-// Dispatch shows, beside the move's own row, which observes the record's needs_review.
-//
-// A todo on a root held for its stopped task is no such release either (planHold), and it takes
-// one of two roads. A task whose work ran starts again at its first step and raises its pass
-// (startAtFirstStep; TestATodoOnAStoppedRootStartsItsTaskAtStepOne). A task stopped before its first
-// step went out waits for that step again and raises nothing (waitForFirstStep;
-// TestAStopBeforeTheFirstStepSettlesThePlanAndStopsItsTask reads where it then stands).
 func TestATodoOnARootWithAHoldNoPlanMadeKeepsTheCountsUntilAReviewRoundSettles(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-208"
@@ -701,91 +667,73 @@ func TestATodoOnARootWithAHoldNoPlanMadeKeepsTheCountsUntilAReviewRoundSettles(t
 	// heldByFailure dates the hold at testEngine's fixed clock. A review recorded while held
 	// must not replace that timestamp.
 	wantHold := &record.Hold{From: phase.Reviewing, Since: new(time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC))}
-	// heldFromReviewing is the root in reviewing with the rounds before behind it, held from
-	// reviewing with a stored failed-claim hold (heldByFailure), its counts and its one slot read.
-	heldFromReviewing := func(t *testing.T) (*pgxpool.Pool, func(string, intake.Fact) intake.Result, record.Issue) {
-		t.Helper()
-		pool := migratedPool(t)
-		engine := testEngine(config.DesignGateRootIssues, nil)
-		apply := applyFacts(t, pool, engine)
-		seedReview(t, pool, "green")
-		seedSlot(t, pool, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
-		seedPhase(t, pool, record.PhaseRow{Issue: root, Role: claim.RoleImplementer, Claim: "implement-claim"})
-		seedReturnCounts(t, pool, root, before)
-		heldByFailure(t, pool, engine, root, claim.RoleReviewer, "")
-		held := storedIssue(t, pool, root)
-		if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, wantHold) {
-			t.Fatalf("the root after its reviewer failed stands in %s with hold %+v, want held with %+v", held.Phase, held.Hold, wantHold)
-		}
-		if got := returnCountsOf(t, pool, root); !reflect.DeepEqual(got, before) {
-			t.Fatalf("the counts before the todo = %+v, want the %+v seeded", got, before)
-		}
-		if got := slotCount(t, pool, root); got != 1 {
-			t.Fatalf("%s holds %d slots before the todo, want 1", root, got)
-		}
-		return pool, apply, held
+	for _, tc := range []struct {
+		name      string
+		whileHeld bool
+	}{
+		{"the GitHub review arrives after the todo", false},
+		{"the GitHub review arrives while the issue is held", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			apply := applyFacts(t, pool, engine)
+			deliver := githubFacts(t, pool, engine)
+			seedReview(t, pool, "green")
+			seedSlot(t, pool, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
+			seedReturnCounts(t, pool, root, before)
+			heldByFailure(t, pool, engine, root, claim.RoleReviewer, "")
+			held := storedIssue(t, pool, root)
+			if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, wantHold) {
+				t.Fatalf("the root after its reviewer failed stands in %s with hold %+v, want held with %+v", held.Phase, held.Hold, wantHold)
+			}
+			if got := returnCountsOf(t, pool, root); !reflect.DeepEqual(got, before) {
+				t.Fatalf("the counts before the todo = %+v, want the %+v seeded", got, before)
+			}
+			if got := slotCount(t, pool, root); got != 1 {
+				t.Fatalf("%s holds %d slots before the todo, want 1", root, got)
+			}
+			if tc.whileHeld {
+				lateChangesNothing(t, pool, deliver, "held-github-review", changesRequested)
+			}
+
+			mustTake(t, "todo releases the hold", apply("todo", todo))
+
+			released := storedIssue(t, pool, root)
+			if released.Phase != phase.Reviewing || released.Hold != nil || released.Generation != held.Generation || released.DispatchStatus != "todo" {
+				t.Fatalf("the root after the todo = %+v, want reviewing, no hold, generation %d and the todo observed", released, held.Generation)
+			}
+			if got := slotCount(t, pool, root); got != 1 {
+				t.Fatalf("%s holds %d slots after the todo, want the 1 it held", root, got)
+			}
+			if got := returnCountsOf(t, pool, root); !reflect.DeepEqual(got, before) {
+				t.Fatalf("the counts after the todo = %+v, want the %+v the hold left", got, before)
+			}
+			if !tc.whileHeld {
+				lateChangesNothing(t, pool, deliver, "released-github-review", changesRequested)
+			}
+
+			report := reviewCompletion(t, pool, root, headOne, "fail")
+			report.Summary, report.Report = "Name the rollback path.", `{"findings":"Name the rollback path."}`
+			mustTake(t, "retried reviewer's completion", apply("reviewer-completed", report))
+
+			moved := storedIssue(t, pool, root)
+			if moved.Phase != phase.Implementing || moved.Hold != nil || moved.Generation != held.Generation {
+				t.Fatalf("the root after completion stands in %s with hold %+v at generation %d, want implementing, no hold and generation %d",
+					moved.Phase, moved.Hold, moved.Generation, held.Generation)
+			}
+			if got := slotCount(t, pool, root); got != 1 {
+				t.Fatalf("%s holds %d slots after completion, want the 1 it held", root, got)
+			}
+			if got := returnCountsOf(t, pool, root); !reflect.DeepEqual(got, raised) {
+				t.Fatalf("the counts after completion = %+v, want %+v", got, raised)
+			}
+			want := []record.StatusWrite{record.OrdinaryStatusWrite("needs_review", "todo", ""), record.OrdinaryStatusWrite("in_progress", "needs_review", "")}
+			if got := statusWrites(t, pool, root); !reflect.DeepEqual(got, want) {
+				t.Fatalf("status writes = %+v, want the release's %+v and then the completion's %+v", got, want[0], want[1])
+			}
+		})
 	}
-
-	t.Run("the review that requests changes comes after the todo", func(t *testing.T) {
-		pool, apply, held := heldFromReviewing(t)
-
-		apply("todo", todo)
-
-		released := storedIssue(t, pool, root)
-		if released.Phase != phase.Reviewing || released.Hold != nil || released.Generation != held.Generation {
-			t.Fatalf("the root after the todo stands in %s with hold %+v at generation %d, want reviewing, no hold and generation %d",
-				released.Phase, released.Hold, released.Generation, held.Generation)
-		}
-		if got := slotCount(t, pool, root); got != 1 {
-			t.Fatalf("%s holds %d slots after the todo, want the 1 it held", root, got)
-		}
-		if got := returnCountsOf(t, pool, root); !reflect.DeepEqual(got, before) {
-			t.Fatalf("the counts after the todo = %+v, want the %+v the hold left", got, before)
-		}
-
-		apply("changes-requested", changesRequested)
-
-		if moved := storedIssue(t, pool, root); moved.Phase != phase.Implementing || moved.Generation != held.Generation {
-			t.Fatalf("the root after the request for changes stands in %s at generation %d, want implementing at generation %d", moved.Phase, moved.Generation, held.Generation)
-		}
-		if got := returnCountsOf(t, pool, root); !reflect.DeepEqual(got, raised) {
-			t.Fatalf("the counts after the round settled = %+v, want %+v", got, raised)
-		}
-	})
-
-	t.Run("the review that requests changes comes while the root is held, and the todo settles it", func(t *testing.T) {
-		pool, apply, held := heldFromReviewing(t)
-
-		apply("changes-requested", changesRequested)
-
-		if still := storedIssue(t, pool, root); still.Phase != phase.Held || !reflect.DeepEqual(still.Hold, wantHold) {
-			t.Fatalf("the root after the request for changes stands in %s with hold %+v, want held with %+v: a held round decides nothing", still.Phase, still.Hold, wantHold)
-		}
-		if decision := reviewerDecision(t, pool); decision == nil || decision.State != "changes_requested" {
-			t.Fatalf("the reviewer's decision after the request for changes = %+v, want changes_requested recorded on the held round", decision)
-		}
-		if got := returnCountsOf(t, pool, root); !reflect.DeepEqual(got, before) {
-			t.Fatalf("the counts after the request for changes, before the todo = %+v, want the %+v the hold left: the round has not settled", got, before)
-		}
-
-		apply("todo", todo)
-
-		moved := storedIssue(t, pool, root)
-		if moved.Phase != phase.Implementing || moved.Hold != nil || moved.Generation != held.Generation {
-			t.Fatalf("the root after the todo stands in %s with hold %+v at generation %d, want implementing, no hold and generation %d",
-				moved.Phase, moved.Hold, moved.Generation, held.Generation)
-		}
-		if got := slotCount(t, pool, root); got != 1 {
-			t.Fatalf("%s holds %d slots after the todo, want the 1 it held", root, got)
-		}
-		if got := returnCountsOf(t, pool, root); !reflect.DeepEqual(got, raised) {
-			t.Fatalf("the counts after the todo settled the round = %+v, want %+v", got, raised)
-		}
-		want := []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "needs_review", ""), record.OrdinaryStatusWrite("in_progress", "todo", "")}
-		if got := statusWrites(t, pool, root); !reflect.DeepEqual(got, want) {
-			t.Fatalf("status writes = %+v, want the move's %+v and the release's %+v, the status of the phase the root ends in over the todo", got, want[0], want[1])
-		}
-	})
 }
 
 // storedIssue is the record of key.

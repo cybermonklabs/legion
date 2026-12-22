@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -18,12 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// workBackEngine is the engine the work-back proofs drive: the hooks each proof configures, and
-// the review App's login, since a review that requests changes is one of the moves back they make.
 func workBackEngine(hooks ...Hook) *Engine {
 	return New(record.NewStore(), Config{
 		Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp,
+		Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
 		Repositories: testRepositories, Hooks: hooks,
 		Clock: func() time.Time { return time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC) },
 	}, nil, testCore)
@@ -63,28 +62,23 @@ func testerFails(t *testing.T, pool *pgxpool.Pool, engine *Engine, round string)
 		HandoffRecord: "test-" + round, HandoffVersion: 1})
 }
 
-// reviewerRequestsChanges is the review App's request for changes at head on a review round the
-// reviewer has completed, which sends the work back from reviewing: the issue stands in reviewing,
-// the reviewer's row holds its completed round, and the review App decides it
-// (reviewAppRequestsChanges).
-func reviewerRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, round, head string) {
+func startWorkBackReview(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
+	const key = "LEGION-208"
 	standsIn(t, pool, phase.Reviewing, "needs_review")
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
-		HandoffCommit: "review-" + round})
-	reviewAppRequestsChanges(t, pool, engine, round, head)
+	entry := entryOf(t, pool, key, claim.RoleReviewer).Entry.Entry + 1
+	entryOnOpenRun(t, pool, key, placeOf("step", 4), record.RunEntry{Entry: entry, Task: "Review #42."})
+	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 }
 
-// reviewAppRequestsChanges is the review App's request for changes at head, the half that ends a
-// review round the reviewer has completed, on the reviewer's row as it stands. Its body carries the
-// Legion footer naming the head it read, which is what lets a review-App review decide a round at
-// all (the workflow core's reviewOn).
-func reviewAppRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, round, head string) {
+func reviewerRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, round, head string) {
 	t.Helper()
-	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-	applyRefusingNothing(t, pool, engine, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42,
-		State: "changes_requested", CommitID: head, HeadSHA: head, Author: testReviewApp,
-		Body: "the round " + round + " findings", Submitted: reviewerSubmitted(head)})
+	startWorkBackReview(t, pool)
+	report := reviewCompletion(t, pool, "LEGION-208", head, "fail")
+	report.HandoffRecord = "review-changes-" + round
+	report.Summary = "the round " + round + " findings"
+	report.Report = fmt.Sprintf(`{"head":%q,"findings":%q}`, head, report.Summary)
+	applyRefusingNothing(t, pool, engine, report)
 }
 
 // architectMovesBack is the architect's own move of the issue out of accepting, the one phase it
@@ -122,9 +116,9 @@ func marksConflicting(t *testing.T, pool *pgxpool.Pool, engine *Engine, head str
 }
 
 // asksMergeAfterTechnicalReview drives the one merge request this daemon makes in reviewing, of a
-// head the record already holds in a confirmed conflict (marksConflicting). The reviewer completes
-// its technical review at head with no decision, which asks for a read of GitHub's merge state
-// before anyone is told. The read finds head still CONFLICTING with a
+// head the record already holds in a confirmed conflict (marksConflicting). The reviewer's passing
+// completion of its technical review at head asks for a read of GitHub's merge state before anyone
+// is told. The read finds head still CONFLICTING with a
 // base that requires ci, which has no result at head, so the implementer is asked to merge main
 // forward and the issue stays in reviewing (classify.ConflictNeedsMerge, mergeForward). The
 // request stays open until its merge lands; a move into testing or reviewing withdraws it, and a
@@ -135,23 +129,24 @@ func asksMergeAfterTechnicalReview(t *testing.T, pool *pgxpool.Pool, engine *Eng
 	if held := recordedPR(t, pool, "LEGION-208").ConflictingHead; held != head {
 		t.Fatalf("the record holds %q conflicting, want %q: the merge request is asked of a confirmed conflict", held, head)
 	}
-	standsIn(t, pool, phase.Reviewing, "needs_review")
-	reviewer := wakeTokenOf(t, "LEGION-208", claim.RoleReviewer)
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewer})
+	startWorkBackReview(t, pool)
 	var reads []PullRequestKey
 	reading := engine.cfg
 	reading.ReadMergeState = func(pr PullRequestKey) { reads = append(reads, pr) }
-	applyRefusingNothing(t, pool, New(engine.store, reading, engine.log, testCore), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-		Role: claim.RoleReviewer, Claim: reviewer, Summary: "technical review finished; the required ci cannot run on the conflicting head",
-		Commit: head, HandoffRecord: "review-" + round, HandoffVersion: 1})
+	report := reviewCompletion(t, pool, "LEGION-208", head, "pass")
+	report.HandoffRecord = "review-" + round
+	report.Summary = "technical review finished; the required ci cannot run on the conflicting head"
+	report.Received = engine.now().Add(conflictConfirmWait + time.Second)
+	applyRefusingNothing(t, pool, New(engine.store, reading, engine.log, testCore), report)
 	if !slices.Equal(reads, []PullRequestKey{{Repo: "sjawhar/legion", Number: 42}}) {
 		t.Fatalf("the technical review at %s asked for reads of %v, want one read of sjawhar/legion#42", head, reads)
 	}
 	applyRefusingNothing(t, pool, engine, intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: head,
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, HeadChecks: record.HeadChecksConcluded,
-		Rules: &record.BaseRules{Required: []string{"ci"}}})
+		Rules: &record.BaseRules{Required: []string{"ci"}}, ReadAt: report.Received.Add(time.Second)})
 	asked, open := record.OpenMergeForward(recordedPR(t, pool, "LEGION-208"))
-	if !open || asked.Withdrawn || asked.Asked() != claim.RoleImplementer || asked.Phase != phase.Reviewing || asked.Why != record.ConflictCheckNotGreen {
+	if !open || asked.Withdrawn || asked.Head != head || asked.Asked() != claim.RoleImplementer || asked.Phase != phase.Reviewing ||
+		asked.Why != record.ConflictCheckNotGreen {
 		t.Fatalf("after the technical review at %s and the read, the merge request = %+v (open %t), want the implementer's open request of that head, asked in reviewing for %s",
 			head, asked, open, record.ConflictCheckNotGreen)
 	}
@@ -160,25 +155,6 @@ func asksMergeAfterTechnicalReview(t *testing.T, pool *pgxpool.Pool, engine *Eng
 	}
 }
 
-// Every move back is counted under its own "<from>-<to>" pair, and the pass the daemon has always
-// kept rises with all of them.
-//
-// Four moves are driven here, each of a different pair: a tester's fail (testing-implementing),
-// the review App's request for changes (reviewing-implementing), the architect's own move back to
-// the implementer (accepting-implementing) and the architect's move back to the plan
-// (accepting-planning). Each pair's count is read on its own, so a build that kept one number for
-// every move back reads 4 under the first pair and nothing under the others, and a build that
-// counted only the moves that end in implementing reads nothing under accepting-planning. The
-// architect's two moves are the same role's, made from the same phase: what tells them apart is
-// the phase they send the work to, which is half of what a pair is.
-//
-// The fifth move is the review App's request for changes, made while the daemon's merge request
-// of the head is open: the reviewer completed its technical review at the confirmed conflict, and
-// the read after it asked the implementer to merge main forward (asksMergeAfterTechnicalReview).
-// It raises no pair (recordPass). The pass still rises because the phase completion key uses it.
-//
-// A review that requests changes sends the work back as any other move does, and the daemon
-// counts no review rounds of its own.
 func TestEveryBackwardMoveIsCountedByItsPair(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -200,7 +176,7 @@ func TestEveryBackwardMoveIsCountedByItsPair(t *testing.T) {
 		by    string
 	}{
 		{pair: "testing-implementing", count: 1, by: "the tester's fail"},
-		{pair: "reviewing-implementing", count: 1, by: "the review App's request for changes"},
+		{pair: "reviewing-implementing", count: 1, by: "the reviewer's failing completion"},
 		{pair: "accepting-implementing", count: 1, by: "the architect's move back to the implementer"},
 		{pair: "accepting-planning", count: 1, by: "the architect's move back to the plan"},
 	} {
@@ -215,7 +191,10 @@ func TestEveryBackwardMoveIsCountedByItsPair(t *testing.T) {
 
 	marksConflicting(t, pool, engine, headOne)
 	asksMergeAfterTechnicalReview(t, pool, engine, "2", headOne)
-	reviewAppRequestsChanges(t, pool, engine, "2", headOne)
+	reviewerRequestsChanges(t, pool, engine, "2", headOne)
+	if got := issuePhase(t, pool); got != phase.Implementing {
+		t.Fatalf("the failing completion left the issue in %s, want implementing even with an open merge request", got)
+	}
 
 	if pass := implementerPass(t, pool); pass != 5 {
 		t.Fatalf("after the request for changes made while the merge request is open the implementer's row counts %d passes, want 5: the pass rises on a move no pair counts, since the completion key is built from it", pass)

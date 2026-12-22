@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
@@ -63,9 +64,9 @@ var closers = map[string]closer{
 		event: "the next reviewer report (workflow.NewReport)",
 		entry: "workflowcore.Completion applies the report through the runner",
 		liveAfter: func(t *testing.T) int {
-			r, report := roundRig(t)
-			first := report("handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:")
-			r.apply(first.Key, workflow.NewReport(0, first))
+			r, completion := reviewingRig(t, nil)
+			const first = "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:pass"
+			applyReviewCompletion(r, first, completion(first))
 			id := roundEntry(t, r).ID
 			liveEpisode := func() int {
 				return r.count(`select count(*) from core_live_obligations
@@ -75,8 +76,11 @@ var closers = map[string]closer{
 			if live := liveEpisode(); live != 1 {
 				t.Fatalf("the first review report left %d live rows for %+v, want 1", live, id)
 			}
-			again := report("handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:again")
-			r.apply(again.Key, workflow.NewReport(0, again))
+			r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 2, Task: "review again", Given: "review again"})
+			const again = "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:2:c3:pass"
+			report := completion(again)
+			report.Entry = 2
+			applyReviewCompletion(r, again, report)
 			return liveEpisode()
 		},
 	},
@@ -183,10 +187,9 @@ func TestSettleWithdrawsATechnicalReadWhoseRowWasCleared(t *testing.T) {
 
 func openedTechnicalRead(t *testing.T) (*rig, composed.ID) {
 	t.Helper()
-	r, report := roundRig(t)
-	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c3", ConflictingHead: "c3"})
-	completed := report("handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:")
-	r.apply(completed.Key, workflow.NewReport(0, completed))
+	r, report := reviewingRig(t, &record.PullRequest{Number: 42, State: record.PullRequestOpen, HeadSHA: "c3", ConflictingHead: "c3"})
+	const key = "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:pass"
+	applyReviewCompletion(r, key, report(key))
 	select {
 	case read := <-r.reads:
 		if read.Repo != "sjawhar/legion" || read.Number != 42 {

@@ -362,11 +362,11 @@ func (r *ownerStepsRig) runStep(step string, answer stepAnswer, next phase.Phase
 	case step == "tester":
 		r.work(claim.RoleTester, "test", api.HandoffCompleteRequest{Summary: "the criteria read " + string(answer), Verdict: string(answer), Commit: stepRecordsHead}, next)
 	case step == "reviewer":
-		state := "APPROVED"
+		verdict := "approve"
 		if answer == answerFail {
-			state = "CHANGES_REQUESTED"
+			verdict = "changes"
 		}
-		r.review(state, next)
+		r.review(verdict, next)
 	case step == "acceptance:owner" && answer == answerPass:
 		if into := r.signOff(r.key); into != next {
 			t.Fatalf("the architect's sign-off of %s moved it into %s, want %s", r.key, into, next)

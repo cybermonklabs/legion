@@ -1279,7 +1279,7 @@ theorem KeepsMain.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carri
   unfold Workflow.returnInputStep
   dsimp only
   split
-  · exact h
+  · exact shareFailedInput_preserves h fun _ _ => KeepsMain.emit h
   · have hT : TaskMain a.s (taskIndex p.s.tasks id).1 (returnedInput p.s id) := by
       unfold returnedInput
       exact TaskMain.plain (h.task _) rfl rfl rfl (by kmn_dec) (by kmn_dec) (by kmn_dec)
@@ -1359,9 +1359,10 @@ theorem KeepsMain.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : 
     unfold failedTells
     exact forIn_inv (KeepsMain a) (KeepsMain.waitAttestation h hph) fun _ _ p hp => KeepsMain.tellInputHead hp
   rcases Bool.eq_false_or_eq_true (aTaskVerifies x.s.tasks) with hv | hv
-  -- while a task verifies the failed inputs are held, each hold writing one task's wait
+  -- while a task verifies the reports are shared and the failed inputs held, each hold writing one task's wait
   · rw [returnAttested_held_trace x ti c ha himp hins hf' hv]
-    exact holdInputs_inv (KeepsMain a) (fun _ _ hp => KeepsMain.waitVerifying hp) _ _ htells
+    exact holdInputs_inv (KeepsMain a) (fun _ _ hp => KeepsMain.waitVerifying hp) _ _
+      (shareFailedInputs_preserves (fun _ _ hp _ => KeepsMain.emit hp) _ _ htells)
   · rw [returnAttested_input_trace x ti c ha himp hins hf' hv, returnInputTrace_loop]
     exact forIn_inv (KeepsMain a) htells fun _ _ p hp => KeepsMain.returnInputStep hp
 

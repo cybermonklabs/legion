@@ -578,7 +578,7 @@ type heldParentReader struct {
 func heldParentReaders() []heldParentReader {
 	const key = "LEGION-208"
 	roles := []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger}
-	steps := []record.MergeForwardStep{record.MergeForwardAsk, record.MergeForwardHold, record.MergeForwardLanded, record.MergeForwardReview, record.MergeForwardWithdrawn}
+	steps := []record.MergeForwardStep{record.MergeForwardAsk, record.MergeForwardHold, record.MergeForwardLanded, record.MergeForwardWithdrawn}
 	noneAndEachAsk := []*record.MergeForward{nil}
 	for _, ask := range heldParentAsks {
 		noneAndEachAsk = append(noneAndEachAsk, &ask)

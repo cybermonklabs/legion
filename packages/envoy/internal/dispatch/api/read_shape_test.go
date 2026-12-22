@@ -168,6 +168,7 @@ var familyQueryMembers = map[string]familyQueryMember{
 	"include_deleted":     {changesTheRead: true, send: "true"},
 	"exclude":             {changesTheRead: true},
 	"blocks":              {changesTheRead: true, send: "true"},
+	"task-identities":     {changesTheRead: true, send: "true"},
 	"download":            {changesTheRead: true, send: "true"},
 	"limit":               {changesTheRead: true, send: "20"},
 	"referenced_by_count": {changesTheRead: true, send: "none"},

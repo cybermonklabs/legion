@@ -244,7 +244,7 @@ func TestAnIssueOfTheReleaseBeforeGoesOn(t *testing.T) {
 	r := newReleaseBeforeRig(t)
 	walked := r.walks[0]
 	r.on(walked.key)
-	r.review("CHANGES_REQUESTED", phase.Implementing)
+	r.review("changes", phase.Implementing)
 	r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Reviewing)
 	if err := r.approvedIntoRetro(); err != nil {
 		t.Fatal(err)
@@ -290,16 +290,16 @@ func TestAnIssueOfTheReleaseBeforeGoesOn(t *testing.T) {
 	t.Logf("control: %v", err)
 }
 
-// approvedIntoRetro is the reviewer of the walk's issue taking its round in the session it was
-// resumed in and approving the pull request (approve), and says whether the approval moved the
-// issue into its retro, the step after the review on the plan `implementer reviewer`. The error
-// names where the issue stands instead.
 func (r *inFlightRig) approvedIntoRetro() error {
 	r.t.Helper()
 	reviewer := r.worker(claim.RoleReviewer)
 	reviewer.take()
+	req := reviewCompletion("approve", stepRecordsHead)
+	req.Report = r.report(reviewer.session, "review")
+	if status, body := r.complete(reviewer, req); status != http.StatusOK {
+		return fmt.Errorf("the reviewer's approval completion of %s = %d %s, want 200", r.key, status, body)
+	}
 	reviewer.endTurn()
-	r.approve(reviewer, r.number)
 	var stands string
 	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave reviewing at its reviewer's approval", func() bool {
 		stands = string(r.d.state().Issues[r.key].Phase)

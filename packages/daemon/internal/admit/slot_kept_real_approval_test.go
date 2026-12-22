@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// reviewedRoot records key as a root of a live tree of its own in reviewing, holding the cap's
-// slot index since keptAdmittedAt and waiting on the Dispatch issues waits names, with what a
-// review of its round reads: its approved design gate, its pull request #42 open at head-42 and
-// mergeable, and its reviewer's round completed on that head. It answers the slot.
 func reviewedRoot(t *testing.T, pool *pgxpool.Pool, key string, index int, waits ...string) record.Slot {
 	t.Helper()
 	return reviewedRootOnPR(t, pool, key, index, 42, waits...)
@@ -32,17 +28,13 @@ func reviewedRootOnPR(t *testing.T, pool *pgxpool.Pool, key string, index, numbe
 	slot := slottedRoot(t, pool, key, phase.Reviewing, "needs_review", "B", index, waits...)
 	seedGate(t, pool, record.DesignGate{Issue: key, ArtifactID: "spec-" + key, LatestVersion: 1, ApprovedVersion: new(1)})
 	pwPullRequestNumbered(t, pool, key, number, record.PullRequestOpen)
-	seedStandingEntry(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: roleToken(t, key, claim.RoleReviewer), Summary: pwReviewSummary,
-		HandoffCommit: "head-42", HandoffRecord: "review-1", HandoffVersion: 1, CompletedAt: fixedNow.Add(-time.Hour)}, 1, "", fixedNow.Add(-2*time.Hour))
+	seedReviewEntry(t, pool, key)
 	return slot
 }
 
-// approve applies a maintainer's approval of head-42 as the daemon applies a GitHub fact: through
-// the mirror of Dispatch's issues, the workflow engine and the admission pass, in one transaction
-// (pwApplied). It fails unless the approval moves key from reviewing to accepting.
 func approve(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string) {
 	t.Helper()
-	pwApplied(t, pool, admission, "github", "approval-"+key, pwReview("APPROVED", "the change is right"))
+	pwApplied(t, pool, admission, "api", "approval-"+key, approvingCompletion(t, pool, key))
 	standsIn(t, pool, key, phase.Accepting, "the approval of the head the reviewer completed its round on moves it to its acceptance")
 }
 
@@ -75,10 +67,7 @@ func startsNoQueuedWork(t *testing.T, pool *pgxpool.Pool, why string) {
 	}
 }
 
-// TestARealApprovalKeepsApprovedWorkMovingUnderTheCap applies GitHub approvals in the same
-// transaction as admission. An approval of the current head keeps the old slot or restores one
-// even under a full cap. The approved work's next start can be claimed, but no new work takes
-// a slot. An old-head approval and an owner's sign-off without a review restore nothing.
+// The full cap must block new work without blocking the continuation of approved work.
 func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 	t.Parallel()
 	t.Run("the approval keeps the slot, and a send-back runs on it before any pass", func(t *testing.T) {
@@ -203,9 +192,11 @@ func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 		heldWithNoSlot(t, pool, reviewed)
 		holders := slots(t, pool)
 
-		review := pwReview("APPROVED", "the earlier head is right")
-		review.HeadSHA = "head-after-the-review"
-		pwApplied(t, pool, admission, "github", "approval-of-earlier-head", review)
+		result := pwApply(t, pool, admission, "api", "approval-of-earlier-head", approvingCompletion(t, pool, reviewed))
+		pwRefused(t, result, "REVIEW_HEAD_MOVED", "the completion at the earlier head")
+		if !result.Unspent {
+			t.Fatalf("the completion at the earlier head = %+v, want an unspent refusal", result)
+		}
 		standsIn(t, pool, reviewed, phase.Reviewing, "the reviewer's round and the approval concern an earlier head")
 		heldWithNoSlot(t, pool, reviewed)
 		assertSlots(t, pool, holders)
@@ -282,14 +273,8 @@ func seedKeptSlotPlan(t *testing.T, pool *pgxpool.Pool, key string, position int
 			t.Fatalf("place %s on its owner's plan: %v", key, err)
 		}
 		if at == phase.Reviewing {
-			if _, err := recordtest.SeedEntry(ctx, tx, records, key, claim.RoleReviewer, record.RunEntry{Entry: 1}, fixedNow.Add(-2*time.Hour)); err != nil {
+			if _, err := recordtest.SeedEntry(ctx, tx, records, key, claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "Review head-42."}, fixedNow.Add(-2*time.Hour)); err != nil {
 				t.Fatalf("seed task a's review entry: %v", err)
-			}
-			row := record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: roleToken(t, key, claim.RoleReviewer),
-				StepTask: "a", StepPlace: position, Summary: pwReviewSummary, HandoffCommit: "head-42",
-				HandoffRecord: "review-1", HandoffVersion: 1, CompletedAt: fixedNow.Add(-time.Hour)}
-			if err := records.PutPhase(ctx, tx, row); err != nil {
-				t.Fatalf("seed task a's completed review: %v", err)
 			}
 		}
 	})

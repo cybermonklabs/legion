@@ -57,18 +57,23 @@ func (l CheckLook) newerThan(other CheckLook) bool {
 	return l.Look > other.Look
 }
 
-// RetroRun names the retro Legion runs as a task of no phase, after an issue's close or beside its
-// merge, by the run it is of (the issue's generation, record.SuperviseRequest.RetroRun): the one
-// number the start row that delivers the retro's task carries. A claim serves it as it serves a
-// production check's look (Claim.ServingRetro, beside ServingCheck), so a completion from the
-// claim that names no check (api/handoff.go, checkOpenedAt) is the retro's report and not a phase
-// completion, but for one that carries no rating once the record holds that retro's own report,
-// which is no report of that retro. The zero value is a task, or a claim, of no such retro: every
-// phase task, a look's, an operator's own, a resume. It is comparable, so the one rule that picks
-// what a claim is serving reads it as it reads the run, the entry and the look (serving).
-// Machine.queue copies it from the request onto the delivery, and the retire of a confirmed
-// delivery leaves it on the claim (Claim.ServingRetroRun), as it leaves the look.
+// RetroRun is the issue generation of a retro delivered as a task of no phase. Zero means the
+// delivery or claim carries no such retro.
 type RetroRun uint64
+
+// RetroRef identifies a retro within an issue. A nonzero run with an empty task does not
+// identify a plan task.
+type RetroRef struct {
+	Run  RetroRun
+	Task string
+}
+
+func deliveredRetroRef(d Delivery) RetroRef {
+	if d.RetroRun == 0 {
+		return RetroRef{}
+	}
+	return RetroRef{Run: d.RetroRun, Task: d.PlanTask}
+}
 
 // retroWakeTaskPrefix starts the delivery id of the task of a retro's wake of a tree root's
 // architect (record.SuperviseRequest.RetroWake): the wake a finding of a retro after a close brings
@@ -200,17 +205,16 @@ type Delivery struct {
 	// RetroRun is the run of the retro of no phase, after the close or beside the merge, this task
 	// is of, from the start row that queued it (record.SuperviseRequest.RetroRun). It says a turn's
 	// completion that names no check is that retro's report, but for one that carries no rating
-	// once the record holds that retro's own report: the API routes on the run the claim's worker
-	// took (Claim.ServingRetro). The zero value is a task of no retro: every phase task, a look's,
-	// an operator's own, a resume.
+	// once the record holds that retro's own report. The API routes on the run and plan task the
+	// worker took (Claim.ServingRetroRef). Zero marks a delivery of no retro.
 	RetroRun RetroRun
 	// PlanTask is the id of the plan task whose step this task starts, or whose retro beside the
 	// merge it is, from the start row that queued it (RequestDeliver.PlanTask,
 	// record.SuperviseRequest.PlanTask). The send-time read of a held task's text reads its own task
 	// by it (Deps.TaskText), so no word of the task's text is read for which task it is, and a
 	// phase worker's untaken task gives way to the start of a step of another plan task of its run
-	// by it (SupersededByPlanTask). A task of a run with no plan rows, a retro after a close, an
-	// operator's own, the daemon's own and one an earlier release queued carry none.
+	// by it (SupersededByPlanTask). For a retro, the plan task and RetroRun identify the report
+	// the worker owes. A task with no recorded plan task, including a legacy retro, carries none.
 	PlanTask    string
 	Phase       phase.Phase
 	QueuedAt    time.Time
@@ -2226,17 +2230,16 @@ func (m *Machine) retroWakeHolds(ctx context.Context) (bool, error) {
 	return holds, nil
 }
 
-// retroAfterCloseHolds asks whether the retro of no phase of the claim's issue that d is the task
-// of, after the issue's close or beside its merge, on the run it names, is still open and the
-// issue still takes its task (Deps.RetroAfterCloseHolds). It is asked only about such a task
-// (Delivery.RetroRun). A daemon with no workflow configured supplies no answer, and the task holds.
+// retroAfterCloseHolds asks whether the retro named by the delivery is still open and accepts its
+// task. Only a delivery with a retro run reaches this check. Without a workflow, the task holds.
 func (m *Machine) retroAfterCloseHolds(ctx context.Context, d Delivery) (bool, error) {
 	if m.deps.RetroAfterCloseHolds == nil {
 		return true, nil
 	}
-	holds, err := m.deps.RetroAfterCloseHolds(ctx, m.claim.Issue, d.RetroRun)
+	retro := deliveredRetroRef(d)
+	holds, err := m.deps.RetroAfterCloseHolds(ctx, m.claim.Issue, retro)
 	if err != nil {
-		return false, fmt.Errorf("read whether the retro of no phase of run %d of %s is open: %w", d.RetroRun, m.claim.Token, err)
+		return false, fmt.Errorf("read whether the retro of no phase of run %d task %q of %s is open: %w", retro.Run, retro.Task, m.claim.Token, err)
 	}
 	return holds, nil
 }
@@ -2358,15 +2361,15 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	}
 	other := retired.RoleEntries[p.Role]
 	switch {
-	case !p.ConfirmedAt.IsZero() && p.Role != "":
-		retired.ServingGeneration, retired.ServingCheckLook, retired.ServingRetroRun =
-			m.claim.ServingRun(), m.claim.ServingCheck(), m.claim.ServingRetro()
-		if served := m.claim.ServingEntry(p.Role); served != other.Served {
+	case !p.ConfirmedAt.IsZero():
+		retired.ServingGeneration, retired.ServingCheckLook = m.claim.ServingRun(), m.claim.ServingCheck()
+		retro := m.claim.ServingRetroRef()
+		retired.ServingRetroRun, retired.ServingRetroTask = retro.Run, retro.Task
+		if served := m.claim.ServingEntry(p.Role); p.Role == "" {
+			retired.ServedEntry = served
+		} else if served != other.Served {
 			retired.RoleEntries = retired.RoleEntries.with(p.Role, RoleEntry{Given: other.Given, Served: served})
 		}
-	case !p.ConfirmedAt.IsZero():
-		retired.ServingGeneration, retired.ServedEntry, retired.ServingCheckLook, retired.ServingRetroRun =
-			m.claim.ServingRun(), m.claim.ServingEntry(p.Role), m.claim.ServingCheck(), m.claim.ServingRetro()
 	case p.Entry != 0 && p.Role != "" && p.Entry == other.Given:
 		retired.RoleEntries = retired.RoleEntries.with(p.Role, RoleEntry{Given: other.Served, Served: other.Served})
 	case p.Entry != 0 && p.Role == "" && p.Entry == m.claim.GivenEntry:

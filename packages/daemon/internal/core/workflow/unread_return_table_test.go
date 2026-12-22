@@ -46,7 +46,7 @@ func unreadGate(ran bool) State {
 // with its join's input a@head-a and no read of head-t.
 func unreadAttesterTask() Task {
 	return Task{ID: "t", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: "tester", Attests: true}}, At: 1,
-		State: TaskPassed, Needs: []string{"a"}, PassedHead: "head-t", JoinedHead: "head-t", JoinedInputs: ownHeadCarried}
+		State: TaskPassed, Needs: []string{"a"}, AttestationTargets: []string{"a"}, PassedHead: "head-t", JoinedHead: "head-t", JoinedInputs: ownHeadCarried}
 }
 
 // unreadAttester: a done and t passed; with t's run where ran.
@@ -63,7 +63,7 @@ func unreadAttester(ran bool) State {
 func unreadGateAttester() Task {
 	return Task{ID: "m", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: "tester", Attests: true},
 		{Phase: Merging, Role: Merger, Claim: "merger"}}, At: 1, State: TaskRunning, Wait: WaitAttestation,
-		Needs: []string{"a"}, PassedHead: "head-m", JoinedHead: "head-m", JoinedInputs: ownHeadCarried,
+		Needs: []string{"a"}, AttestationTargets: []string{"a"}, PassedHead: "head-m", JoinedHead: "head-m", JoinedInputs: ownHeadCarried,
 		PullState: PullRequestOpen, PullHead: "head-m"}
 }
 
@@ -88,7 +88,7 @@ func unreadThroughAttester(state TaskState) State {
 	return State{Attests: true, Tasks: []Task{
 		{ID: "i", Line: ownHeadReadStep, At: 1, State: state, PassedHead: "head-i"},
 		{ID: "n", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: "tester", Attests: true}}, At: 1, State: TaskDone,
-			Needs: []string{"i"}, PassedHead: "head-n"},
+			Needs: []string{"i"}, AttestationTargets: []string{"i"}, PassedHead: "head-n"},
 		unreadTImpl()}}
 }
 

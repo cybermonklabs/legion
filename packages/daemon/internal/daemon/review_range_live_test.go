@@ -12,19 +12,10 @@
 // dispatch_url at it, each role's completion carrying its report, which the daemon writes as the
 // handoff under the session its claim registered, and each claim driven over the daemon's worker
 // stream as its pane's shim drives it (handoffClaimant), the task it is prompted with read as the
-// shim reads it. The reviewer submits its review through the daemon's review submission route with
-// a grant of its claim, as its submit_review does (daemon.submitReview), before it completes: the
-// daemon posts it as the review App to GitHub's stand-in at the head the record holds and records
-// it under the reviewer's claim, the claim's session, that head and the entry the claim served,
-// which is what makes it the reviewer's own review (the workflow core's reviewOn). A review the review App
-// posted that the daemon holds no record of, as another Legion role posting under the same login
-// would, is set aside and records none (publishReviewAs). The implementer's push and GitHub's
-// synchronize move that head before the second round (publishPushOf, publishSynchronizeOf), so the
-// commit the second round is told is not the head it reviews, and the daemon starts the reviewer
-// again at that head before its round-2 task (roundTwo, relaunchClaimant). GitHub's REST API is
-// reviewRangeGitHub; no agent runs. The
-// three issues and their pull requests are seeded in testing through the store (seedIssues), each
-// with its tester's launch for the boot to relaunch.
+// shim reads it. The GitHub submission remains visible in the submission ledger but supplies no
+// reviewed head. The reviewer must send its changes verdict at the first head to record it. The
+// push and synchronize then put the next review at a different head, so using the current head
+// instead of the recorded reviewed head would give the reviewer the wrong range.
 //
 // Each check reads the reviewer's task of its round, and first holds that it is that task: it says
 // `Phase: reviewing.` and names the tester's handoff of that round by its version. Without that, a
@@ -207,13 +198,8 @@ func (r *reviewRangeLive) controlNoRecordNoCommit() {
 	r.note("the task ends ` %s: none.`", reviewround.CommitLabel)
 }
 
-// Check other-session-records-no-commit. The third issue walks the same first round; then a review
-// App REQUEST_CHANGES at its first head arrives that the daemon holds no record of: another Legion
-// role posting under the same login, not through the daemon. The daemon sets it aside: the issue is
-// still in reviewing, since the review decides nothing, and phases.reviewed_head of its reviewer
-// stays empty. The walked issue's second check is the same first round with the reviewer's own
-// review, submitted through the daemon, which moves the issue back to implementing and records the
-// head, so this check can fail.
+// The same unrecorded review input cannot complete a run or supply the next round's starting head.
+// The first issue's completion is the control that does both.
 func (r *reviewRangeLive) otherSessionRecordsNoCommit() {
 	issue := r.other
 	task := r.roundOne(issue)
@@ -246,11 +232,7 @@ func (r *reviewRangeLive) roundOne(issue *reviewRangeIssue) string {
 	return issue.task
 }
 
-// requestChanges is the reviewer's request for changes at issue's first head, submitted through
-// the daemon with a grant of its claim (daemon.submitReview), and waits for the issue to move back
-// to implementing; the reviewer's turn then ends, as a worker's does after its review. The issue's
-// state then shows the submission (submittedReviews), newest first: the review GitHub took, under
-// the reviewer's claim and the session it registered, at the first head.
+// Keep the review submission in this fixture to distinguish its receipt from the review decision.
 func (r *reviewRangeLive) requestChanges(issue *reviewRangeIssue) {
 	submitted := r.d.submitReview(api.ReviewSubmitRequest{GrantID: issue.reviewer.grant(), Event: record.ReviewRequestChanges,
 		Body: "Changes needed at " + issue.first + "."})
@@ -258,6 +240,14 @@ func (r *reviewRangeLive) requestChanges(issue *reviewRangeIssue) {
 		r.t.Fatalf("the daemon posted %s's request for changes at %s, want %s", issue.key, submitted.Head, issue.first)
 	}
 	r.note("the reviewer submitted its REQUEST_CHANGES of #%d through the daemon: review %d at head %s", issue.number, submitted.ReviewID, submitted.Head)
+	if got := r.issue(issue.key).Phase; got != phase.Reviewing {
+		r.t.Fatalf("a GitHub review alone moved %s to %s, want reviewing", issue.key, got)
+	}
+	req := reviewCompletion("changes", issue.first)
+	req.Report = string(r.smallBody(issue.key, "review", "Changes needed."))
+	if status, failure := issue.reviewer.complete(req); status != http.StatusOK {
+		r.t.Fatalf("the reviewer's changes verdict at %s = %d %+v, want 200", issue.first, status, failure)
+	}
 	r.waitPhase(issue.key, phase.Implementing)
 	recorded := r.issue(issue.key).SubmittedReviews
 	if len(recorded) == 0 || recorded[0].ReviewID != submitted.ReviewID || recorded[0].Event != record.ReviewRequestChanges ||

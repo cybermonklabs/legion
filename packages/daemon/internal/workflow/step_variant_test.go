@@ -12,20 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Each write of a step record names the experiment and the variant of its issue's group, the row
-// of its draw that says how the issue is done (groupOf): the start and the end of a step, the
-// retro's rating and a late completion's report alike, so Dispatch can tell each run of an issue in
-// an experiment by its variant. An issue whose draw names no group, here one with no row at all,
-// writes neither key in any payload, so its rows are the rows the release before queued. The three
-// walks are the opening of an issue's gate, which starts its planner, and the planner's
-// completion, which ends the planner and starts the implementer; the sign-off of an issue at
-// accepting, which ends the acceptance and starts the retro, and the retro's completion with its
-// rating, which ends the retro, rates the plan and starts the merge; and the review's approval
-// before the reviewer completed, which ends the review and starts the acceptance, and the
-// reviewer's completion after it, whose report is written onto the ended review
-// (reportEndedStep). Each walk runs for an issue drawn into the variant b of planning and for one
-// with no row, and every step record row of each is read as the outbox holds it, its payload as
-// raw JSON.
+// Dispatch groups record writes by variant, including an end with a report and a legacy late
+// report that carries neither a new start nor a new end.
 func TestEachStepRecordNamesTheVariantOfItsIssue(t *testing.T) {
 	t.Parallel()
 	walks := []struct {
@@ -55,23 +43,24 @@ func TestEachStepRecordNamesTheVariantOfItsIssue(t *testing.T) {
 				PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan fit the work."}})
 			assertPhase(t, pool, phase.Merging)
 		}},
-		// The review's run is one the boot opens (OpenUncountedRuns, which bootBefore runs before
-		// each fact), so its start queues no row: the review started under the release before,
-		// which counted no start of it (startedUncounted). The reviewer's step started: that run
-		// holds the reviewer's entry and its task (entryOnOpenRun), so its completion after the
-		// approval is a late report of that step: a claim alone proves no start (the workflow core's ranUnreported).
-		{name: "the review's end, the acceptance's start, and the reviewer's late report", from: phase.Reviewing, writes: 3, marked: "report", walk: func(t *testing.T, pool *pgxpool.Pool) {
+		{name: "the review's reported end and the acceptance's start", from: phase.Reviewing, writes: 2, marked: "report", walk: func(t *testing.T, pool *pgxpool.Pool) {
+			engine := returnEngine()
+			entryOnOpenRun(t, pool, "LEGION-208", placeOf("step", 4), record.RunEntry{Entry: 1, Task: "review this change"})
+			mustTake(t, "reviewer approval", complete(t, pool, engine, "review-1",
+				reviewCompletion(t, pool, "LEGION-208", "head", "pass")))
+			assertPhase(t, pool, phase.Accepting)
+		}},
+		{name: "a pre-cutover review's end, the acceptance's start, and its late report", from: phase.Reviewing, writes: 3, marked: "report", walk: func(t *testing.T, pool *pgxpool.Pool) {
 			engine := returnEngine()
 			reviewer := seedPhaseWorker(t, pool, "LEGION-208", claim.RoleReviewer, "")
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewer})
 			startedUncounted(t, pool, "LEGION-208", placeOf("step", 4))
 			openUncountedRuns(t, pool, engine)
 			entryOnOpenRun(t, pool, "LEGION-208", placeOf("step", 4), record.RunEntry{Entry: 1, Task: "review this change"})
-			reviewApprovedNow(t, pool, engine, "LEGION-208")
+			report := reviewCompletion(t, pool, "LEGION-208", "head", "pass")
+			move(t, pool, engine, "LEGION-208", TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 			assertPhase(t, pool, phase.Accepting)
-			if result := complete(t, pool, engine, "late-report", reportOf(claim.RoleReviewer, reviewer, "review-1")); result.Refusal != nil {
-				t.Fatalf("the reviewer's completion after the approval = %+v, want it taken, with its report on the ended review", result.Refusal)
-			}
+			mustTake(t, "the pre-cutover review's late completion", complete(t, pool, engine, "late-report", report))
 		}},
 	}
 	for _, walk := range walks {

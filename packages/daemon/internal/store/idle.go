@@ -156,7 +156,7 @@ const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'cap_prompt
 // weighs a pod's standing (readIdleView, resumeStanding, LeftPods, IssueRelease, UnownedPods) asks
 // it, so the store's answer and the pod gate every other path reads (pods.InWorkflowNotLingering)
 // agree.
-var retroHoldsPod = builtSQL(`(exists (select 1 from run_retros rr where rr.opened_at is not null and rr.ended_at is null and rr.issue = i.key)
+var retroHoldsPod = builtSQL(`(exists (select 1 from task_retros rr where rr.opened_at is not null and rr.ended_at is null and rr.issue = i.key)
 	or (i.key = i.tree and ` + pods.RetroWakeHoldsSQL("i.key", "now()") + `))`)
 
 // checkHoldsPod is the pod's open-check eligibility, not permission to wake every claim of a
@@ -344,12 +344,11 @@ func issueKeys(rows pgx.Rows) ([]string, error) {
 // of three parts, so that each keeps the index that serves it. The partial index issues_live
 // (migrations/0062_live_issue_reads.up.sql) serves the issue rows of the live part: its
 // i.phase <> 'done' implies that index's predicate, which an `or` of the retro predicate in the
-// same filter would no longer imply. The retro part is driven by the rows of run_retros that hold
+// same filter would no longer imply. The retro part is driven by the rows of task_retros that hold
 // a retro after a close, each reaching its issue, and its tree's root, by key, and each candidate
 // is held to retroHoldsPod, the gate's own predicate. An ended retro's row stays, so the part reads
-// every retro after a close the table holds, one for each closed run that owed one, where an open
-// one stands a day at most; the predicate's read of a tree's retros has no index for the ended
-// ones and reads that table. Each of the two subqueries over claims (unownedClaims) probes
+// every opened task retro the table holds. An open retro stands a day at most. The tree predicate
+// has no index for ended retros. Each of the two subqueries over claims (unownedClaims) probes
 // claims_issue, on (issue, project), for its candidate issue, and IdlePods reads the live claims
 // through claims_live.
 func (s *Store) UnownedPods(ctx context.Context, project, claimProject string, outOfWorkflow []string) ([]string, error) {
@@ -362,7 +361,7 @@ func (s *Store) UnownedPods(ctx context.Context, project, claimProject string, o
 			and root.status <> all($2) and root.phase <> 'done' and root.linger_until is null
 			and `+unownedClaims+`
 			union
-			select i.key from run_retros rr
+			select i.key from task_retros rr
 			join issues i on i.key = rr.issue or (i.key = rr.tree and i.tree = rr.tree)
 			join issues root on root.key = i.tree
 			where rr.opened_at is not null and i.project = $1

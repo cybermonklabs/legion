@@ -5,25 +5,24 @@ import "github.com/sjawhar/legion/daemon/internal/phase"
 // 20261207105549 completion-phase: `GET /legion/v1/issues/{key}/record?claim=<token>` adds optional
 // completion metadata for a stored claim of that issue in this daemon's project, including retired
 // claims. The stored role, project and issue identify the claim, never its token's role suffix.
-// The claim, issue, phases rows, plan and NewestRetroAfterClose share the record's repeatable-read
-// snapshot (recordState); completionStanding owns the retro read for both routes. The completion
-// route reads those inputs in its own snapshot and recomputes the selection. GET and POST agree for
-// the same stored state, not across a state change between requests. One rule, selectCompletion,
-// supplies both selections:
+// The claim, issue, phase rows, plan and the claim's retro share the record's repeatable-read
+// snapshot (recordState). The completion route reads the same inputs in its own snapshot and
+// recomputes the selection. GET and POST agree for the same stored state, not across a state
+// change between requests. One rule, selectCompletion, supplies both selections:
 //
 //   - completionPhase is phase.Of(role, scopedIssue.Phase), falling back to scopedIssue.Phase when
 //     phase.Of names none, including the architect's fallback. completionStanding scopes a plan of
 //     several tasks to the running agent's task, else the latest phases row's task, else the task
 //     that merges. A plan of one task or no plan retains the issue's standing. The completion route
 //     uses its authorized grant.Role. Record metadata uses the stored claim's role.
-//   - completionRetroReport is true exactly when servedRetroRun identifies a no-phase retro for
-//     this claim: its served marker, or the retained turn's generation, entry and agent on an open
-//     retro. Without a served marker, that retained-turn fallback becomes false when the retro
-//     closes. A valid claim serving none reads false. Absence is not a proven false. A retained
-//     marker can stay true after the report, so a rated replay still describes a retro report.
+//   - completionRetroReport is true for a claim with a served retro marker, or a retained turn
+//     whose generation, entry and agent identify one open retro (readCompletionRetro).
+//     Without a served marker, that retained-turn fallback becomes false when the retro closes.
+//     A valid claim serving none reads false. Absence is not a proven false. A retained marker can
+//     stay true after the report, so a rated replay still describes a retro report.
 //     An unrated completion after that report follows the phase/refusal route
 //     (retroReportRecorded). The boolean never changes completionPhase to retro or exposes the
-//     run number. This is not owedBy's narrower open-retro predicate.
+//     generation or task. This is not owedBy's narrower open-retro predicate.
 //
 // These fields describe the completion and grant no authority to complete or report. The existing
 // grant, worker, generation and entry fences still apply. Explicit checks retain their own route.

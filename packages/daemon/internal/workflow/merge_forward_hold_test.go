@@ -62,17 +62,12 @@ func mergerAsked() record.MergeForwardMessage {
 		Phase: phase.Merging, Repo: "sjawhar/legion", PullRequest: 42, Why: record.ConflictMergeNext}
 }
 
-// approvesConflictHead is the reviewer's approval of conflictHead, a minute before the first read
-// of the merge state that finds it conflicting.
 func approvesConflictHead(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	approvesAsTheReviewer(t, pool, readsAfter(-time.Minute), 1, conflictHead, firstConflictRead.Add(-time.Minute))
+	approvesAsTheReviewer(t, pool, readsAfter(-time.Minute), conflictHead)
 }
 
-// waitingOnTheMergeState is a pull request whose CI settled green on conflictHead and whose merge
-// state GitHub has not answered yet, so an approval of that head waits on the answer (the
-// workflow core's RoundWaitsOnMergeState) and the reads that find the head conflicting decide the
-// round.
+// waitingOnTheMergeState has green CI but no merge-state answer for its head.
 func waitingOnTheMergeState() record.PullRequest {
 	pr := settledGreen("ci")
 	pr.MergeState = record.MergeStateUnknown
@@ -83,11 +78,6 @@ func waitingOnTheMergeState() record.PullRequest {
 // merges, with every check it requires green on the head.
 var requiresCurrent = &record.BaseRules{Required: []string{"ci"}, Strict: true}
 
-// The plan `implementer reviewer tester`: the reviewer approves the head, and a push to the base
-// then makes that head conflict on a base that requires a branch to be current. A prior daemon
-// asked the implementer to merge the base forward and held the reviewer. The approval ends the
-// review round. Entering testing withdraws that request and holds nobody. A merge that still
-// lands tells neither tester nor reviewer, but a completion at the replaced head is refused.
 func TestATesterStartedAfterTheReviewWithdrawsTheImplementersAsk(t *testing.T) {
 	t.Parallel()
 	pool := plannedConflictIssue(t, phase.Reviewing, waitingOnTheMergeState(), "implementer", "reviewer", "tester")
@@ -99,8 +89,10 @@ func TestATesterStartedAfterTheReviewWithdrawsTheImplementersAsk(t *testing.T) {
 	applyRefusingNothing(t, pool, readsAfter(0), conflictingRead(requiresCurrent))
 	legacyRoundAsk(t, pool, 0, why)
 	applyRefusingNothing(t, pool, readsAfter(conflictConfirmWait), conflictingRead(requiresCurrent))
+	assertPhase(t, pool, phase.Reviewing)
+	applyRefusingNothing(t, pool, readsAfter(90*time.Second), cleanConflictRead(conflictHead))
 	if got := issuePhase(t, pool); got != phase.Testing {
-		t.Fatalf("after the confirmed conflict the issue is in %s, want testing: the approval of a conflicting head ends its round", got)
+		t.Fatalf("after the clean read the issue is in %s, want testing", got)
 	}
 	want := []record.MergeForwardMessage{implementerAsked(phase.Reviewing, why), heldIn(claim.RoleReviewer, phase.Reviewing, why),
 		withdrawnIn(phase.Testing, why)}
@@ -435,15 +427,6 @@ func TestAWorkerSentItsWorkAgainWhileTheMergeIsOpenIsHeld(t *testing.T) {
 	}
 }
 
-// The plan `implementer reviewer planner`: a merge forward asked in reviewing lands, the head it
-// left conflicts in its turn, and a second merge forward of that head is asked, still in
-// reviewing; a daemon before this one made both asks (legacyRoundAsk). The reviewer's approval of
-// that head starts the planner while the second merge is open, so the planner is held, and its
-// hold tells it not to complete at the head the pull request stands at. A completion of planning
-// at the head the first merge replaced is refused HANDOFF_HEAD_MERGED_FORWARD; what the refusal
-// tells is the workflow core's (internal/core/workflow's merged-forward fence). A tester started
-// there is held by nothing: its round withdraws the ask
-// (TestATesterStartedAfterTheReviewWithdrawsTheImplementersAsk).
 func TestAPlannerHeldAtItsStartIsRefusedAtTheReplacedHead(t *testing.T) {
 	t.Parallel()
 	pool := plannerStartedWhileTheSecondMergeIsAsked(t)
@@ -475,9 +458,11 @@ func plannerStartedWhileTheSecondMergeIsAsked(t *testing.T) *pgxpool.Pool {
 	applyRefusingNothing(t, pool, readsAfter(4*time.Minute), again)
 	applyRefusingNothing(t, pool, readsAfter(5*time.Minute), again)
 	legacyRoundAsk(t, pool, 5*time.Minute, why)
-	approvesAsTheReviewer(t, pool, readsAfter(6*time.Minute), 2, forwardHead, firstConflictRead.Add(6*time.Minute))
+	approvesAsTheReviewer(t, pool, readsAfter(6*time.Minute), forwardHead)
+	assertPhase(t, pool, phase.Reviewing)
+	applyRefusingNothing(t, pool, readsAfter(6*time.Minute+30*time.Second), cleanConflictRead(forwardHead))
 	if got := issuePhase(t, pool); got != phase.Planning {
-		t.Fatalf("after the approval of %s the issue is in %s, want planning", forwardHead, got)
+		t.Fatalf("after the clean answer for %s the issue is in %s, want planning", forwardHead, got)
 	}
 	if asked := recordedPR(t, pool, "LEGION-208").MergeForward; asked == nil || asked.Head != forwardHead || asked.Landed != "" || asked.Phase != phase.Reviewing {
 		t.Fatalf("the record's merge forward = %+v, want the second ask, of %s in reviewing, not landed", asked, forwardHead)
@@ -505,18 +490,6 @@ func TestARefusalOnAClosedPullRequestTellsNoWorkerToWait(t *testing.T) {
 	}
 }
 
-// On the default steps, an issue whose reviewed head conflicts with a base that requires it to be
-// current, where a daemon before this one asked the implementer in reviewing and held the
-// reviewer, with one checks-red notice (legacyRoundAsk), goes on to merging as before: the read
-// that confirms the conflict ends the round on the approval and moves the issue into accepting,
-// whose architect writes no workspace, the sign-off into the retro of the implementer it asked,
-// and the retro's completion into merging, where the merger waits for the implementer's merge.
-// Nothing else is sent, no move back is counted, and the landing in merging tells the merger and
-// asks the reviewer for no new review. One message more than main's is
-// sent, at the ready of a launch the daemon makes of the merger by itself while the merge is open:
-// the merger is held again (holdSentWorker), where main sends no message at a ready. Its checks use
-// t.Errorf, so the landing is still read on main, and after that ready too the checks-red notice is
-// still the one and no move back is counted.
 func TestTheDefaultStepsSendWhatTheySentWhenAReviewedHeadConflicts(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", waitingOnTheMergeState())
@@ -525,6 +498,8 @@ func TestTheDefaultStepsSendWhatTheySentWhenAReviewedHeadConflicts(t *testing.T)
 	applyRefusingNothing(t, pool, readsAfter(0), conflictingRead(requiresCurrent))
 	legacyRoundAsk(t, pool, 0, why)
 	applyRefusingNothing(t, pool, readsAfter(conflictConfirmWait), conflictingRead(requiresCurrent))
+	assertPhase(t, pool, phase.Reviewing)
+	applyRefusingNothing(t, pool, readsAfter(90*time.Second), cleanConflictRead(conflictHead))
 	want := []record.MergeForwardMessage{implementerAsked(phase.Reviewing, why), heldIn(claim.RoleReviewer, phase.Reviewing, why)}
 	sent := func(after string, at phase.Phase) {
 		t.Helper()
@@ -541,7 +516,7 @@ func TestTheDefaultStepsSendWhatTheySentWhenAReviewedHeadConflicts(t *testing.T)
 			t.Fatalf("after %s the moves back counted are %v, want none", after, moves)
 		}
 	}
-	sent("the confirmed conflict", phase.Accepting)
+	sent("the clean answer", phase.Accepting)
 
 	engine := readsAfter(2 * time.Minute)
 	applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208"))
@@ -565,7 +540,8 @@ func TestTheDefaultStepsSendWhatTheySentWhenAReviewedHeadConflicts(t *testing.T)
 
 	asked := len(mergeForwardMessages(t, pool))
 	applyRefusingNothing(t, pool, readsAfter(4*time.Minute), intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
-		Branch: "legion/LEGION-208", Base: "main", HeadSHA: forwardHead, Before: conflictHead, Sender: "legion-implementer[bot]"})
+		Branch: "legion/LEGION-208", Base: "main", HeadSHA: forwardHead, Before: conflictHead, Sender: "legion-implementer[bot]",
+		Commits: &intake.HeadCommits{From: conflictHead, To: forwardHead}})
 	if got := toldWho(mergeForwardMessages(t, pool)[asked:]); !reflect.DeepEqual(got, []string{"merger landed"}) {
 		t.Fatalf("the landing in merging queued %v, want the merger told and the reviewer asked for no new review", got)
 	}

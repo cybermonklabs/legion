@@ -24,10 +24,6 @@ type CoreEvents interface {
 		before coreworkflow.PullRequestSnapshot, newWork bool, cause, settledHead string, at time.Time) error
 	// StartupPullRead asks the same question as a settlement at the recorded head without applying a fact.
 	StartupPullRead(ctx context.Context, tx pgx.Tx, issue, task string, pr record.PullRequest) (bool, error)
-	// Review applies the core's widened pull_request event of a review of pr (cause review, INFRA-3570
-	// S3) under key to issue: review is the review as the engine decoded it, deciding nothing of it
-	// (LEGION's Q5). The core alone judges who decides, of which run, and what.
-	Review(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, review coreworkflow.Review) error
 	// StuckReason is the core's reason the review round of task of issue stands stuck, as the
 	// record holds it now, "" for none (workflow.StuckReason). It applies no event.
 	StuckReason(ctx context.Context, tx pgx.Tx, issue, task string) (string, error)
@@ -40,6 +36,8 @@ type CoreEvents interface {
 	// attestations, its own runs that are over, its own retro held for its children, and its own
 	// carried join waits.
 	Settle(ctx context.Context, tx pgx.Tx, issue, key string) error
+	// StaleCheck tells the core an approved check of task has a new version at the same head.
+	StaleCheck(ctx context.Context, tx pgx.Tx, issue, key, task, check string) error
 	// AgentAvailable has the core hand on each agent the fact freed of issue (SettleFact, after the
 	// starts the settle of the fact's turn made are given): the earliest start held for an agent
 	// that no running step holds starts.
@@ -63,11 +61,11 @@ type CoreEvents interface {
 	// SignOff applies the owner's sign-off of task of issue, "" where the call names none, under key
 	// (the core's sign_off event): its refusal, or else the acceptance's sign-off written and the
 	// task moved where the core's sign-off pass moves it, in the fact's transaction.
-	SignOff(ctx context.Context, tx pgx.Tx, issue, key, task string) (*intake.Refusal, error)
+	SignOff(ctx context.Context, tx pgx.Tx, issue, key, task, head string) (*intake.Refusal, error)
 	// JudgeSignOff is the core's judgement of that sign-off on the record as tx holds it, read and
 	// never written: its refusal, nil where none refuses it, and the task it judged: the task it
 	// accepts, or the task whose wait for the join of its needs refuses it; "" for any other refusal.
-	JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string) (*intake.Refusal, string, error)
+	JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task, head string) (*intake.Refusal, string, error)
 	// Request has the core judge and apply r, a request it decides on issue (a move back, a retry
 	// of a step's worker, a lost worker), in the fact's transaction, under key ("" for a nonce): the
 	// core's refusal is the fact's answer, a repeat of a spent key answers Duplicate and changes
@@ -81,6 +79,18 @@ type CoreEvents interface {
 	// Refused says whether the start of task's step at place of issue is one the engine refused
 	// (refuseLostStart) that the core still owes: no release started it.
 	Refused(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace) (bool, error)
+	ShareReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, plan *record.StoredPlan, failed record.Attestation, report record.PhaseRow, text string) error
+	// TaskVerifies says whether a task of issue verifies as the workflow core reads the record
+	// (workflow.ATaskVerifies over the tasks its loader reads): the task the issue's verifying stands
+	// over, while its close waits. While one does, a version of the issue's plan starts nothing
+	// (afterVersion), and one that adds a task starts the issue's next change (versionChange).
+	TaskVerifies(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
+	// NameVerifyingTask names the task the issue's verifying stands over
+	// (record.PlanTask.VerifyingOver) where the record names none, before a version's write can move
+	// the plan's sink (planGiven): the task the workflow core's loader reads as verifying, else the
+	// one done task no other done task needs. It writes nothing where a task is named, outside
+	// verifying, for a run with no plan rows, and where more than one task fits.
+	NameVerifyingTask(ctx context.Context, tx pgx.Tx, issue string) error
 }
 
 // OwedStartFinished tells the workflow core that the fact finished unrun start, an outbox row that

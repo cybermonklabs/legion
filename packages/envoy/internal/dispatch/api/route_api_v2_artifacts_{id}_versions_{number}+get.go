@@ -22,7 +22,9 @@ var _ = declareRow(func(s *server) routeRow {
 			".md when the stored name has no Markdown extension. A version's author carries proven: true only when the " +
 			"credential of every write that author made to the version proved it. include=blocks adds to a document " +
 			"version's JSON that version's typed blocks, each under the id its opening line writes, with byte ranges into " +
-			"the markdown of the same answer: the version as this build renders it. 404 VERSION_NOT_FOUND for a number " +
+			"the markdown of the same answer: the version as this build renders it. With include=blocks, " +
+			"task-identities=true also adds block_id to plan_task blocks only: the graph address plus @ and " +
+			"the first version of the task's uninterrupted run up to the requested version. 404 VERSION_NOT_FOUND for a number " +
 			"that names no version of it, 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.getArtifactVersionV2,
 		Resource: "versions", Kind: kindBytes, Key: "{number}",

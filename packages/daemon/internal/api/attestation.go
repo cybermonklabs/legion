@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -36,8 +37,8 @@ func (p completionPosition) attestationPlace() record.TaskPlace {
 // core holds it to, never the entry the claim serves: a claim still on the entry before, whose
 // completion at the recorded head the core takes, would otherwise send a read no core accepts
 // (INFRA-9239).
-func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, head string, role claim.Role) (*intake.AttestationRead, bool) {
-	if p.plan == nil || !p.plan.TaskAttestations || p.at.Kind != record.PlaceStep {
+func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, head, verdict string, failedTasks []string, role claim.Role) (*intake.AttestationRead, bool) {
+	if p.plan == nil || !p.plan.TaskAttestations || p.at.Kind != record.PlaceStep && !p.rerun {
 		return nil, true
 	}
 	// The task stands at the first step of a join, while each member reports the step its run
@@ -56,7 +57,10 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 		s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_WAITING", attestationWaitingMessage(p.plan, task))
 		return nil, false
 	}
-	inputs, ready := p.plan.CompletionInputs(p.task, place.Position)
+	inputs, ready := workflowcore.CompletionReadOverride(*p.issue, p.plan, p.task, place.Position, row, role, verdict, failedTasks)
+	if !ready {
+		inputs, ready = p.plan.CompletionInputs(p.task, place.Position)
+	}
 	if !ready {
 		s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_INPUT_RUNNING", "An input has no usable recorded pass. Nothing was recorded.")
 		return nil, false
@@ -110,14 +114,19 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 }
 
 // attestationWaitingMessage is why a completion of task, whose step waits, is refused: a task held
-// while the issue's merging task verifies (a passed task, or a running one that waited for its
-// attestation) waits for that verifying, while which nothing re-attests, and any other wait is its
-// inputs' or its gate's. The refusal is the same for every wait; only its words differ.
+// while a task of the issue verifies (a passed task, or a running one that waited for its
+// attestation) waits for that verifying, while which nothing re-attests, and its words name the task
+// the verifying stands over (record.StoredPlan.VerifyingTask), not the plan's sink, which a version
+// that adds a task needing that task moves; any other wait is its inputs' or its gate's. The refusal
+// is the same for every wait; only its words differ.
 func attestationWaitingMessage(stored *record.StoredPlan, task record.PlanTask) string {
 	if task.StepWait != record.StepWaitVerifying {
 		return "this step waits for its inputs or its gate and accepts no completion; nothing was recorded"
 	}
-	merging, _ := stored.MergingTask()
-	return fmt.Sprintf("task %s waits for the verifying of task %s, while which nothing re-attests, "+
-		"and accepts no completion until that verifying ends; nothing was recorded", task.Task, merging)
+	of := "its issue"
+	if over, ok := stored.VerifyingTask(); ok {
+		of = "task " + over
+	}
+	return fmt.Sprintf("task %s waits for the verifying of %s, while which nothing re-attests, "+
+		"and accepts no completion until that verifying ends; nothing was recorded", task.Task, of)
 }

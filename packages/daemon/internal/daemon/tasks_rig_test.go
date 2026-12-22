@@ -76,6 +76,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -96,6 +97,7 @@ type tasksRig struct {
 	repo *githubtest.GitRepo
 	// githubURL is the fake GitHub the daemon and the rig's agents call (serveGitHub).
 	githubURL string
+	reviews   int
 	// root holds the simulated pods' disks: local maps a path within an issue's pod to its own
 	// directory under root.
 	root string
@@ -298,19 +300,29 @@ func (r *tasksRig) boot() {
 const tasksRigLoadSettle = time.Millisecond
 
 // planText is the plan.md of p, each task's needs as references to the blocks of the issue's own
-// plan.md, each task's text naming the file its work writes.
+// plan.md, each task's text naming the file its work writes. A step attests another task only
+// where its task lists it (R24), so a task whose steps hold no step of the type implementation
+// lists its needs in attests too, and its testers and reviewers attest the work they join.
 func (r *tasksRig) planText(p tasksPlan) string {
 	var text strings.Builder
+	roles := planmodel.BuiltinRoles()
 	for _, task := range p.order {
-		needs := ""
+		attributes := ""
 		if refs := p.needs[task]; len(refs) > 0 {
 			named := make([]string, len(refs))
 			for i, need := range refs {
 				named[i] = "dispatch://" + r.key + "/artifact/plan-md#b-" + need
 			}
-			needs = ` needs="` + strings.Join(named, " ") + `"`
+			list := strings.Join(named, " ")
+			attributes = ` needs="` + list + `"`
+			if !slices.ContainsFunc(strings.Fields(p.steps[task]), func(word string) bool {
+				role, _, _ := strings.Cut(strings.TrimPrefix(word, planmodel.JoinMark), ":")
+				return roles[role].Type == planmodel.TypeImplementation
+			}) {
+				attributes += ` attests="` + list + `"`
+			}
 		}
-		fmt.Fprintf(&text, ":::plan_task{#%s%s steps=%q}\nWrite %s.txt, the work of task %s.\n:::\n\n", task, needs, p.steps[task], task, task)
+		fmt.Fprintf(&text, ":::plan_task{#%s%s steps=%q}\nWrite %s.txt, the work of task %s.\n:::\n\n", task, attributes, p.steps[task], task, task)
 	}
 	return text.String()
 }
@@ -1422,8 +1434,6 @@ func (r *tasksRig) repairJoin(step taskStep) {
 	r.inPod(step.dir, "checkout", "--quiet", "-B", step.branch, "HEAD")
 }
 
-// review is the reviewer of step's task: a person approves the head of the task's pull request
-// on the stream, and the reviewer writes its handoff record and completes at that head.
 func (r *tasksRig) review(c *stepClaimant, step taskStep) {
 	t := r.t
 	t.Helper()
@@ -1432,8 +1442,7 @@ func (r *tasksRig) review(c *stepClaimant, step taskStep) {
 		t.Fatalf("the reviewer of task %s is given its review with no pull request open on %s", step.task, step.branch)
 	}
 	head := r.repo.Head(t, step.branch)
-	r.waitProcessed(r.personReviews(number, "APPROVED", head))
-	req := api.HandoffCompleteRequest{Summary: "approved task " + step.task, Commit: head}
+	req := reviewCompletion("approve", head)
 	req.Report = r.report(c.session, "review")
 	if status, body := r.complete(c, req); status != http.StatusOK {
 		t.Fatalf("the completion of the reviewer of task %s = %d %s, want 200", step.task, status, body)
@@ -1441,9 +1450,6 @@ func (r *tasksRig) review(c *stepClaimant, step taskStep) {
 	c.endTurn()
 }
 
-// requestChanges is the review of step's task that fails: the reviewer ends its turn, and a person
-// requests changes at the head of the task's pull request on the stream, as the step records'
-// walk fails a review (stepRecordsRig.review), which sends the task back to its implementer.
 func (r *tasksRig) requestChanges(c *stepClaimant, step taskStep) {
 	t := r.t
 	t.Helper()
@@ -1451,12 +1457,15 @@ func (r *tasksRig) requestChanges(c *stepClaimant, step taskStep) {
 	if number == 0 {
 		t.Fatalf("the reviewer of task %s is given its review with no pull request open on %s", step.task, step.branch)
 	}
+	req := reviewCompletion("changes", r.repo.Head(t, step.branch))
+	req.Report = r.report(c.session, "review")
+	if status, body := r.complete(c, req); status != http.StatusOK {
+		t.Fatalf("the changes verdict of the reviewer of task %s = %d %s, want 200", step.task, status, body)
+	}
 	c.endTurn()
-	r.waitProcessed(r.personReviews(number, "CHANGES_REQUESTED", r.repo.Head(t, step.branch)))
 }
 
-// personReviews publishes a person with write access submitting state on pull request number at
-// head, as Envoy relays GitHub's review (stepRecordsRig.publishReviewBy), and answers its event.
+// personReviews relays a person's GitHub review for the stale-evidence controls.
 func (r *tasksRig) personReviews(number int, state, head string) string {
 	r.t.Helper()
 	r.reviews++

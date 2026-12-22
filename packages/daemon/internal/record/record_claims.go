@@ -296,6 +296,7 @@ type RoleClaim struct {
 	// zero for none. Their one reader is the close's notice to a kept turn, which tells no turn of
 	// a retro or of an open look that its phase work stops (workflow's phaseTurn).
 	ServingRetroRun  supervise.RetroRun
+	ServingRetroTask string
 	ServingCheckLook supervise.CheckLook
 	Pending          *supervise.Delivery
 }

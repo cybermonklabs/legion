@@ -41,10 +41,9 @@ holds four of them. An issue keeps its slot through a wait on you or on a review
 agents stay live beside it. A started issue that waits on another issue gives its slot back, and
 nothing of its work stops, except a parent that an open child of its own holds: its phase stops,
 and it waits in `awaiting_children` until no child under it is open. In `accepting`, `retro` and
-`merging` an issue holds a slot only once the reviewer approved its current head, and it keeps
-that slot there until the merge moves it out of `merging` or until it leaves the workflow; without
-that approval it holds none there. In `verifying`, after its merge, it holds no slot at all. A step
-after `accepting` whose phase keeps a slot waits for one again
+`merging` an issue keeps a slot when its review passed and that review still holds the slot.
+An issue without that binding holds no slot in those phases. In `verifying`, after its merge, it
+holds no slot at all. A step after `accepting` whose phase keeps a slot waits for one again
 ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
 A label an agent session set on an issue in `triage` goes to the controller instead: the controller
 decides whether to admit it or leave it for you, and parks it only when a person asked for that or
@@ -140,25 +139,20 @@ later phases fill in their own lines:
   checklist named for each kind of path: after the task's last step, the retro recomputes it for
   the whole change, the way those instructions say.
 
-Legion's reviewer posts its review as the review App. A review from anyone with write access to the
-repository, submitted on GitHub while the issue is in `needs_review`, counts the same way:
-**Request changes** sends the work back to the implementer with your comments, and an approval of
-the head can end the round once Legion's reviewer has completed its round at that head. Until then
-your approval waits: a review the reviewer submits after it decides the round instead, and the
-reviewer's completion at the approved head with no review of its own ends the round on your
-approval. A completion at another head leaves the round stuck until the reviewer reviews the head
-you approved. An agent can approve on a
-person's account, and nothing in the approval says so. A review from an account without write
-access decides nothing, since any GitHub account can review a public repository's pull request,
-and a plain comment moves nothing. Legion's handoffs are records on the Dispatch issue, never
-commits, so the pull request's file list shows only the change and the merge brings no handoff
-onto the default branch.
+Legion's reviewer posts its findings as a GitHub comment review. It completes its review step
+with `approve` or `changes` and the head it read. `changes` sends the task back for fixes.
+You can still give feedback on GitHub, but no GitHub review decides the Legion round. An approval
+that the repository requires is separate ([Review signalling](/legion/legion/concepts/#review-signalling)).
+A forward merge of `main` keeps the verdict and does not start another round.
+
+Legion's handoffs are records on the Dispatch issue, not commits. The pull request lists only
+the change, and the merge brings no handoff onto the default branch.
 
 ## Merge
 
-When the task's steps have passed, the merger merges each pull request of the issue itself, a
-linked one only where an approval stands at its head and it is not a draft on GitHub, while the
-implementer's retro runs beside it: the pass of the last step starts the two together, and the retro
+When the task's steps have passed, the merger merges its own pull request and any ready linked
+pull requests under their repositories' rules. The implementer's retro runs beside it: the pass
+of the last step starts the two together, and the retro
 moves no work back and holds neither the merge nor the close; on a task with no acceptance step it
 reports a requirement it finds unmet as a defect. An issue whose run started before the retro moved
 beside the merge keeps the retro before the merge. The merger
@@ -248,8 +242,8 @@ the status of the phase the issue stands in, at each boot and then every
 | `icebox` | a person or the controller | Parked for the long term. Legion does not run it. |
 | `backlog` | a person, the controller, or the architect that owns a child | Should not run now: a person asked for that, for example while it waits on a decision or a deploy. A root also goes here when its work is done, folded into another issue or no longer needed. The architect that owns a child writes `backlog` on it only when a person asked for that, or as the first step of a restart (`backlog`, then `rerun_child`), and it closes a child whose work is done, folded or no longer needed with `done`. Legion does not run it. |
 | `todo` | a person, the controller, or the daemon for a person's handover | Ready. A labelled root is admitted when a slot is free and waits in line until then. A child in `todo` waits in the same line for a slot of its own, and shows `todo` only until its first phase: the move into its first step sets it to `in_progress`. |
-| `in_progress` | the daemon | Admitted: the architect is writing the spec or waiting for your approval, or the planner, the implementer or a role the deployment defines is working its step. Work sent back by a failed test, a review or the fail of such a role's step returns here. A head that conflicts with its base keeps the status it has: until every step of the task has run the implementer merges the base forward, and then the merger does when it merges, while the issue stays in its phase. |
+| `in_progress` | the daemon | Admitted: the architect is writing the spec or waiting for your approval, or the planner, the implementer or a role the deployment defines is working its step. Work sent back by a failed test, a review completion of `changes` or a failed custom step returns here. A head that conflicts with its base keeps the status it has: until every step of the task has run the implementer merges the base forward, and then the merger does when it merges, while the issue stays in its phase. |
 | `testing` | the daemon | The implementer opened the pull request and finished; the tester is checking the change. After the merge the issue shows `testing` again while it stands in `verifying`, until its checks pass: its document `close-wait.md` names what its close waits for. |
-| `needs_review` | the daemon | A step that reviews the change runs: Legion's reviewer, or the architect's acceptance, where the task's plan places it. Your GitHub review counts now. |
+| `needs_review` | the daemon | Legion's reviewer works its review step, or the architect works its acceptance step. Only the reviewer's completion decides a review round. |
 | `retro` | the daemon | The task's last step passed: on the default steps, the architect accepted. The issue stays here through the merge and the retro beside it. |
 | `done` | the daemon when the checks pass, a person, or the architect that owns a child whose pull request has not merged | Finished: its last open pull request merged and the checks of the issue passed, with its production check where your project runs one ([Merge](#merge)), or a person closed it, or, for a child whose pull request has not merged, the architect that owns it closed it because its work is done, folded into another issue or no longer needed. The tree lingers, then closes. |

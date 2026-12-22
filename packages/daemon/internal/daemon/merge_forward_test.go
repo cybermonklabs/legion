@@ -221,27 +221,6 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		}
 	})
 
-	// A stored review row is delivered as written: its paired merger task waits for that review's
-	// approval, though nothing queues a review (record.MergeForwardReview).
-	t.Run("a queued review is told to the reviewer", func(t *testing.T) {
-		publisher := &holderPublisher{}
-		runner, sup, pool, _ := mergeForwardRunner(t, publisher, landed)
-		launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleReviewer)
-		review := record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardReview, Head: "sha-1", Landed: "sha-2",
-			Base: "main", Phase: phase.Testing, PullRequest: 86}
-		reviewer := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleReviewer))
-		enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", review, time.Now().Add(-time.Minute)))
-
-		drainAt(t, runner, 0, "the row's attempt")
-		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != reviewer || delivered[0].message != review.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, true) {
-			t.Fatalf("delivered %+v, want the review once to %s", delivered, reviewer)
-		}
-		if left := outboxRows(t, pool); left != 0 {
-			t.Fatalf("outbox rows left = %d, want the delivered row finished", left)
-		}
-	})
-
 	// The merger's landed in merging is delivered once to the merger's own role topic, as the
 	// message composes it.
 	t.Run("a landed to the merger in merging reaches the merger", func(t *testing.T) {
@@ -261,6 +240,9 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		_, delivered := publisher.snapshot()
 		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != told.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false) {
 			t.Fatalf("delivered %+v, want the landed once to %s", delivered, merger)
+		}
+		if !strings.Contains(delivered[0].message, "The repository's required checks and reviews still apply.") {
+			t.Fatalf("the merger's landed omitted the repository's rules: %q", delivered[0].message)
 		}
 	})
 
@@ -441,6 +423,9 @@ func TestAMergeForwardAskInMergingGoesToTheMerger(t *testing.T) {
 		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != toMerger.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false) ||
 			delivered[0].key != key || delivered[0].keep {
 			t.Fatalf("delivered %+v, want the ask once to %s under its row's key", delivered, merger)
+		}
+		if !strings.Contains(delivered[0].message, "The repository's required checks and reviews still apply.") {
+			t.Fatalf("the merger's ask omitted the repository's rules: %q", delivered[0].message)
 		}
 		if lines := loggedLines(t, logs.String(), mergeForwardDelivered); len(lines) != 1 || lines[0]["step"] != string(record.MergeForwardAsk) ||
 			lines[0]["role"] != string(claim.RoleMerger) || lines[0]["head"] != "sha-1" {

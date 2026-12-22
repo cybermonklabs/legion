@@ -150,6 +150,27 @@ func TestConflictNeedsMergeAnswersTheFirstReasonThatHolds(t *testing.T) {
 	}
 }
 
+func TestAReviewCompletionAtAConfirmedConflictRequestsOnlyANeededMerge(t *testing.T) {
+	const head = "h2"
+	pr := record.PullRequest{State: record.PullRequestOpen, HeadSHA: head, ConflictingHead: head, HeadChecks: record.HeadChecksConcluded}
+	rules := &record.BaseRules{Required: []string{"ci"}}
+	for _, tc := range []struct {
+		state string
+		want  record.ConflictWhy
+	}{
+		{"approved", record.ConflictCheckNotGreen},
+		{"changes_requested", ""},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			reviewer := record.PhaseRow{HandoffRecord: "review", HandoffCommit: head,
+				Decision: &record.ReviewDecision{State: tc.state, Head: head, Entry: 1}}
+			if got := ConflictNeedsMerge(phase.Reviewing, nil, false, phase.Order, &pr, &reviewer, rules, nil); got != tc.want {
+				t.Errorf("conflict with review completion %s = %q, want %q", tc.state, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestConflictNeedsMergeAfterTechnicalReviewDependsOnMissingChecks(t *testing.T) {
 	const head = "h2"
 	issue := record.Issue{Phase: phase.Reviewing}
@@ -285,21 +306,16 @@ func TestConflictNeedsMergeWaitsWhileTheHeadsChecksRun(t *testing.T) {
 	}
 }
 
-// A merge-state read that finds a head conflicting reads the head's checks wherever the decision
-// on the conflict reads them: in each phase where ConflictNeedsMerge
-// decides by the base's rules, and held from each, since a required check with no pass waits
-// there while a check of the head runs; and in an open review round after a technical handoff at
-// the head, in reviewing itself or at a join whose review step runs (tester+reviewer at testing),
-// where technicalReviewNeedsMerge decides on concluded checks alone. Nowhere else does the
-// decision read them: testing with no review step running, reviewing or a join without that
-// handoff or held from it, retro, merging, and an acceptance no step of the task follows. It is
-// asked at the read that confirms the conflict as well as at a later read, so a pull request whose
-// record does not name the head as conflicting yet answers as one that does.
 func TestAConfirmedConflictReadsTheHeadsChecks(t *testing.T) {
 	const head = "h2"
 	handoff := &record.PhaseRow{HandoffRecord: "review", HandoffCommit: head}
 	olderHandoff := &record.PhaseRow{HandoffRecord: "review", HandoffCommit: "h1"}
-	decided := &record.PhaseRow{HandoffRecord: "review", HandoffCommit: head, Decision: &record.ReviewDecision{State: "approved", Head: head}}
+	completed := func(commit, verdict, state string) *record.PhaseRow {
+		const body = `{"summary":"reviewed"}`
+		return &record.PhaseRow{Role: claim.RoleReviewer, HandoffRecord: "review", HandoffVersion: 1,
+			HandoffCommit: commit, HandoffReport: body, Verdict: verdict,
+			Decision: &record.ReviewDecision{State: state, Head: commit, Body: body, Entry: 1}}
+	}
 	joined := issueIn(phase.Testing)
 	joined.Running = []record.RunningStep{{Phase: phase.Testing, Role: "tester"}, {Phase: phase.Testing, Role: "reviewer"}}
 	heldJoin := heldFrom(phase.Testing)
@@ -322,7 +338,9 @@ func TestAConfirmedConflictReadsTheHeadsChecks(t *testing.T) {
 		{"reviewing after a technical handoff at the head", issueIn(phase.Reviewing), phase.Order, handoff, true},
 		{"reviewing with no technical handoff", issueIn(phase.Reviewing), phase.Order, nil, false},
 		{"reviewing after a technical handoff at an older head", issueIn(phase.Reviewing), phase.Order, olderHandoff, false},
-		{"reviewing after a decision on the head", issueIn(phase.Reviewing), phase.Order, decided, false},
+		{"reviewing after an approving completion on the head", issueIn(phase.Reviewing), phase.Order, completed(head, "pass", "approved"), true},
+		{"reviewing after a completion requesting changes on the head", issueIn(phase.Reviewing), phase.Order, completed(head, "fail", "changes_requested"), false},
+		{"reviewing after an approving completion on an older head", issueIn(phase.Reviewing), phase.Order, completed("h1", "pass", "approved"), false},
 		{"held from reviewing after a technical handoff at the head", heldFrom(phase.Reviewing), phase.Order, handoff, false},
 		{"testing", issueIn(phase.Testing), phase.Order, nil, false},
 		{"held from testing", heldFrom(phase.Testing), phase.Order, nil, false},

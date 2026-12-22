@@ -103,9 +103,6 @@ func TestRigDaemonLive(t *testing.T) {
 		}
 	}
 	l.replaced = l.rigDaemon.transfer(world, l.routes.switchMoment)
-	if world.MergeForward {
-		l.reviewer = l.claims[l.token(claim.RoleReviewer)]
-	}
 	l.awaitReady(stop)
 	l.writeReady(files.ready)
 	l.enterMomentChild(world, func(method, path string, body any, want int, into any) {
@@ -146,12 +143,10 @@ type rigDaemonLive struct {
 	pushOffset    int64
 	reviewBarrier chan chan struct{}
 	// origin is the run's bare Git repository, and git runs commands under the request's HOME.
-	// pushes records the heads synchronized from origin. reviewer is the fake reviewer, which
-	// approves each mergeable head of a merge forward, nil in every other world.
-	origin   string
-	git      fixturegit.Runner
-	pushes   []rigDaemonPush
-	reviewer *stepClaimant
+	// pushes records the heads synchronized from origin.
+	origin string
+	git    fixturegit.Runner
+	pushes []rigDaemonPush
 }
 
 // newRigDaemonLive readies the run before its first fake step: the `legion` the pane's shim is,
@@ -461,9 +456,6 @@ func (l *rigDaemonLive) recordPush(key, head string) {
 	l.standIn.synchronizeRigPull(l.number, push, mergeable)
 	event := l.publishPullAs(l.number, "synchronize", fmt.Sprintf("pr-%d-synchronize-%d", l.number, len(l.pushes)+1))
 	l.awaitProcessed("github", event)
-	if mergeable && l.reviewer != nil {
-		l.d.submitReview(api.ReviewSubmitRequest{GrantID: l.reviewer.grant(), Event: record.ReviewApprove, Body: "Approved the merge forward."})
-	}
 	l.pushes = append(l.pushes, push)
 	writeRigFile(l.t, filepath.Join(l.req.RunDir, "pushed-head.json"), struct {
 		Head      string `json:"head"`

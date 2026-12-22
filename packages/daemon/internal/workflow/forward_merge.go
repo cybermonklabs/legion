@@ -13,26 +13,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// ReadForward queues the read a pass of task waits for (the workflow core's read_forward): of the
-// task's own open pull request at head to, whether only merges of main lead from from to it
-// (record.ForwardMergeRead.Carry), unless the pull request already holds an observation of that
-// pair whose answer Dispatch read and decided (dispatch.ForwardMergeAnswer.Carries), or a Carry
-// read still pending whose outbox row has not finished (record.Store.ForwardMergeReadQueued). The
-// core asks it at each settle until a decided answer names the pair. A Carry read whose row
-// finished with no answer, as when the fence dropped it while the pull request was closed, a
-// pending merging observation (which the fence drops once the issue leaves merging, queued or
-// not), and one Dispatch could not read or whose answer decides nothing, are asked again as a
-// Carry read.
+// ReadForward queues the commit-graph read needed by a pass at from, when the task's open
+// pull request stands at to. The core asks again at settle until a result decides the pair.
+// An earlier observation that no task waited on does not satisfy a Carry read.
 func (e *Engine) ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, from, to string) error {
 	own, err := e.store.PullRequestRowOfTask(ctx, tx, task)
 	if err != nil || own == nil || own.State != record.PullRequestOpen || own.HeadSHA != to || from == "" || own.Base == "" {
 		return err
 	}
-	if read := own.ForwardRead; read != nil && read.From == from && read.Head == to {
-		if answerDecided(read.Answer) {
+	prior := own.ForwardRead
+	if prior != nil && (prior.Head != to || prior.BaseBranch != own.Base || prior.Generation != issue.Generation) {
+		prior = nil
+	}
+	if prior != nil {
+		if _, kept := prior.Previous[from]; kept || prior.From == from && answerDecided(prior.Answer) {
 			return nil
 		}
-		if read.Carry && read.Answer == nil {
+		if read := prior; read.Carry && read.Answer == nil {
 			queued, err := e.store.ForwardMergeReadQueued(ctx, tx, issue.Key, read.ID)
 			if err != nil || queued {
 				return err
@@ -51,6 +48,17 @@ func (e *Engine) ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	read := record.ForwardMergeRead{ID: uuid.NewString(), Generation: issue.Generation, Task: pr.Task, Repo: pr.Repo,
 		Number: pr.Number, BaseBranch: pr.Base, From: from, Head: to, Carry: true}
 	pr.ForwardRead = &record.ForwardRead{ForwardMergeRead: read}
+	if prior != nil {
+		pr.ForwardRead.Previous = prior.Previous
+		if prior.From != "" && prior.Answer != nil {
+			if carries, decided := prior.Answer.Carries(); decided {
+				if pr.ForwardRead.Previous == nil {
+					pr.ForwardRead.Previous = make(map[string]bool)
+				}
+				pr.ForwardRead.Previous[prior.From] = carries
+			}
+		}
+	}
 	if err := e.putPullRequest(ctx, tx, pr); err != nil {
 		return err
 	}

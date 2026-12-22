@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,7 +12,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -19,17 +19,37 @@ import (
 
 // planTask is one task of a plan these tests write through the store: its id, each of its steps
 // as `role` or `role:key`, with a leading `+` (plan.JoinMark) on a step that runs together with
-// the step before it, the name of the step's agent beside it, the tasks it needs, and where it
-// stands. The agents are named as given, not by record.NameAgents: seedTasks calls record.PutPlan
-// directly, which writes each step's Agent exactly as the test gives it, so a plan of several
-// tasks of one role names each agent as the test needs.
+// the step before it, the name of the step's agent beside it, the tasks it needs, its attests list,
+// and where it stands. The agents are named as given, not by record.NameAgents: seedTasks calls
+// record.PutPlan directly, which writes each step's Agent exactly as the test gives it, so a plan of
+// several tasks of one role names each agent as the test needs.
 type planTask struct {
 	id     string
 	steps  []string
 	agents []claim.Agent
 	needs  []string
-	state  record.TaskState
-	place  record.TaskPlace
+	// attests is the task's attests list (attestsList). noAttests writes no list, as a plan whose
+	// later versions name none stores.
+	attests   []string
+	noAttests bool
+	state     record.TaskState
+	place     record.TaskPlace
+}
+
+// attestsList supplies an explicit plan list for shared test fixtures. A fixture with no
+// implementation step may use needs as shorthand; noAttests keeps that fixture's list absent.
+func (task planTask) attestsList() []string {
+	if task.attests != nil || task.noAttests || len(task.steps) == 0 {
+		return task.attests
+	}
+	roles := plan.BuiltinRoles()
+	if slices.ContainsFunc(task.steps, func(word string) bool {
+		role, _, _ := stepWord(word)
+		return roles[role].Type == plan.TypeImplementation
+	}) {
+		return nil
+	}
+	return task.needs
 }
 
 // seedTasks writes version 1 of the owner's plan of key at generation, holding tasks: each task's
@@ -45,7 +65,7 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	var steps []record.PlanStep
 	for _, task := range tasks {
 		rows = append(rows, record.PlanTask{Issue: key, Generation: generation, Task: task.id, PlanVersion: 1, BlockText: "Do " + task.id + ".",
-			Needs: task.needs, State: task.state, Place: task.place})
+			Needs: task.needs, Attests: task.attestsList(), State: task.state, Place: task.place})
 		for i, word := range task.steps {
 			role, agentKey, joined := stepWord(word)
 			steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: task.id, Position: i + 1, Role: role, AgentKey: agentKey,
@@ -154,39 +174,28 @@ func assertTask(t *testing.T, tasks map[string]record.PlanTask, task string, sta
 	}
 }
 
-// A's last-step pass queues C's join in the same transaction, before A is attested. C starts
-// testing only when its join ends. Even a verified head and A's own approved review leave A
-// passed until C attests it. That attestation makes A done without a retro of its own, while the
-// issue stays in the workflow with no done status and no linger. Done, A cannot return: a later
-// failing attestation of A by C, through the return of an attestation failure (returnAttested),
-// leaves A done and starts nothing of it.
+// C's join must be queued by A's completion, not by a later transaction or by C's attestation.
 func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
-		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting})
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, attests: []string{"a"}, state: record.TaskWaiting})
 	pool, engine, root := f.pool, f.engine, f.issue
 	// A's implementer already passed at the head its reviewer now reads.
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return engine.store.SetPassedHead(t.Context(), tx, root.Key, root.Generation, "a", "head-a")
 	})
 	deliverStart(t, pool, root.Key, "a", claim.RoleReviewer)
-	mustTake(t, "A's completed review", f.complete("a", claim.RoleReviewer, "reviewer", "", "a-reviewed"))
+	run := taskRoleRun(t, pool, engine, root.Key, "a", claim.RoleReviewer)
+	review := reviewCompletionOfRun(root.Key, run, "head-a", "pass")
+	review.HandoffRecord = "a-reviewed"
 
-	onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		pr, err := engine.scopePullRequestRow(ctx, tx, s)
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		result, err := completion(pool, engine, "a-reviewed").Apply(ctx, tx, review)
 		if err != nil {
 			return err
 		}
-		if pr == nil {
-			t.Fatal("A has no pull request to approve")
-		}
-		// A person's approval of head-a: the workflow core decides the round (INFRA-3570 S3) and
-		// moves A on, in this transaction.
-		if _, err := engine.review(ctx, tx, intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: 7001,
-			State: "approved", CommitID: "head-a", Author: "a-person", AuthorCanWrite: true, SubmittedAt: engine.Now()}); err != nil {
-			return err
-		}
+		mustTake(t, "A's completed review", result)
 		// Read before this transaction settles or commits, and before any TaskJoined fact.
 		stored, err := engine.store.Plan(ctx, tx, root.Key, root.Generation)
 		if err != nil {

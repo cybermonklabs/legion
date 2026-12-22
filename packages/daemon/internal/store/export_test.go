@@ -3,14 +3,9 @@ package store
 // The fixtures of this package's tests that the external test package (store_test) takes rather
 // than copies: a store on an empty database of its own (emptyStore), the embedded migrations
 // applied through a version (migrateThrough), one embedded migration applied out of stamp order
-// (applyVersion) and the versions of the migrations that add the saved-start pull-request columns
-// (savedStartPullVersion), the draft columns (PullRequestDraftVersion),
-// plan_tasks.agent_wait_effect (coreAgentWaitVersion), pull_requests.approval and
-// plan_tasks.reruns (pullRequestApprovalVersion) and plan_tasks.start_fresh
-// (startFreshVersion), which this release's run and plan readers name. A test that reads the
-// daemon's state through internal/projection cannot be part of this package, since projection
-// imports internal/api, which imports this package, so such a test is store_test's, and it runs
-// under this package's TestMain.
+// (applyVersion), and the migration versions the current record code needs to read a
+// partially migrated fixture. Tests that read the daemon's state through internal/projection
+// belong to store_test: projection imports internal/api, which imports this package.
 var (
 	EmptyStore     = emptyStore
 	MigrateThrough = migrateThrough
@@ -18,10 +13,16 @@ var (
 )
 
 const (
-	SavedStartPullVersion      = savedStartPullVersion
-	CoreAgentWaitVersion       = coreAgentWaitVersion
-	PullRequestApprovalVersion = pullRequestApprovalVersion
-	StartFreshVersion          = startFreshVersion
+	SavedStartPullVersion          = savedStartPullVersion
+	CoreAgentWaitVersion           = coreAgentWaitVersion
+	EndedUnmergedVersion           = endedUnmergedVersion
+	VerifyingOverVersion           = verifyingOverVersion
+	PullRequestApprovalVersion     = pullRequestApprovalVersion
+	CarriedTaskAttestationsVersion = carriedTaskAttestationsVersion
+	StartFreshVersion              = startFreshVersion
+	PlanTaskAttestsVersion         = planTaskAttestsVersion
 )
 
 const PullRequestDraftVersion = 20261212225005
+
+const AttestationBlockIdentityVersion = 20261221105704

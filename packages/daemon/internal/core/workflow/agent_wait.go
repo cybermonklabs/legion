@@ -167,7 +167,7 @@ func invalidAgentWait(s State, w AgentWaiter) core.Withdrawal {
 	if !(t.Wait == WaitAgent && t.At == w.Place || rerunWaits(t, w.Place)) {
 		return core.EntrySuperseded
 	}
-	if t.State != TaskRunning && t.State != TaskAwaitingChildren && t.State != TaskHeldForChildren && t.State != TaskHeld {
+	if t.State != TaskRunning && t.State != TaskAwaitingChildren && t.State != TaskHeldForChildren && t.State != TaskHeld && !rerunWaits(t, w.Place) {
 		return core.EntrySuperseded
 	}
 	step, ok := stepAt(t, w.Place)

@@ -9,13 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The steps a plan joins with `+` (record.PlanStep.Together, as in `tester+reviewer`) run
-// together. A join stands at the place of its first step and at the phase that step runs as,
-// tester+reviewer at testing, and its steps start there together, on the head
-// the move into it names. A saved report removes its step from the running column and preserves
-// the return it asked for until the task moves. Production refuses joined steps because the
-// core cannot settle them (plan.Supported): the core reads each stored step alone, and every
-// review goes to it (Engine.review).
+// Stored joins share their first step's place and head. Production rejects new joins because
+// the workflow core cannot settle them (plan.Supported).
 
 // joinAt is the place of each step that stands at place on w's task: the step at place and each
 // step after it that the plan joins to it (record.PlanStep.Together), up to the place plan.JoinEnd

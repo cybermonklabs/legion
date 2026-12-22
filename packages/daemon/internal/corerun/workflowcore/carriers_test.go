@@ -299,6 +299,9 @@ func TestAnOwedTaskCarriesTheMovesReason(t *testing.T) {
 			if len(starts) != 1 || !strings.Contains(starts[0].Task, tc.says) || tc.not != "" && strings.Contains(starts[0].Task, tc.not) {
 				t.Fatalf("the outbox holds the starts %+v, want the implementer's saying %q and not %q", starts, tc.says, tc.not)
 			}
+			if got, want := strings.Contains(starts[0].Task, "\n"+planBody+"\n"), tc.report.Body != ""; got != want {
+				t.Errorf("the implementer's task carries the planner's report verbatim = %t, want %t", got, want)
+			}
 		})
 	}
 }

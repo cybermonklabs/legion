@@ -143,7 +143,7 @@ func technicalReadPoint(s State, at core.Time, ref WorkPoint) (State, []Effect) 
 			if r.cause == stuckMergeState {
 				fresh = st.markStuckMergeState(row, r)
 			} else {
-				fresh = st.markStuckRound(row, r, false)
+				fresh = st.markStuckRound(row, r)
 			}
 		}
 		if fresh {
@@ -202,17 +202,16 @@ func (st *stepping) reconcileTechnicalReads(before State, observed *PullRequestE
 // each agent's newest review under the run's claim and entry, and only a commit spelled as a head,
 // since the task names it as one.
 func reviewedHead(s State, row Row, entry Run, r Report) Row {
-	if entry.Role != r.Role || !entry.ReviewType || !entry.Given || r.Entry != entry.Entry {
-		return row
-	}
-	if keepsOneCommit(s, r.Role) {
-		if r.Commit != "" {
-			row.ReviewedHead = r.Commit
+	if r.Role != Reviewer {
+		if keepsOneCommit(s, r.Role) {
+			if r.Commit != "" {
+				row.ReviewedHead = r.Commit
+			}
+			return row
 		}
-		return row
-	}
-	if !isHead(r.Commit) {
-		return row
+		if !isHead(r.Commit) {
+			return row
+		}
 	}
 	row.Reviews = putReviewRead(row.Reviews, ReviewRead{Claim: entry.Claim, Head: r.Commit, Entry: entry.Entry})
 	row.ReviewedHead = r.Commit

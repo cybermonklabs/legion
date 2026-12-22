@@ -77,7 +77,7 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 			stands = false
 			return nil
 		}
-		if stands, err = stepStandsIn(ctx, tx, w.records, c.Issue, generation, c.Token, d.Phase); err != nil {
+		if stands, err = stepStandsIn(ctx, tx, w.records, c.Issue, generation, c.Token, d.Phase, d.PlanTask); err != nil {
 			return err
 		}
 		if !stands && d.ID == "" {
@@ -173,26 +173,17 @@ func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.St
 // stepStands, supervise.Deps.StepStands), and the outbox's, of a start row before it acts
 // (outbox's supervise).
 //
-// The retro after the close, or beside the merge, of run generation (record.RunRetro.Open) keeps
-// its run open while the issue has left its phases, and decides a task of the retro phase on its
-// own: such a task stands where that retro was running at the close (its Entry set). The close
-// keeps that retro's turn and sends it no task of its own (workflow's retroAtClose), so
-// this task is the retro's whole work: one the claim holds and no turn
-// has taken yet, its claim booting after a resume, queued behind a turn of the agent's own or in a
-// send's backoff, and one a provider error took back from the turn that had it, which goes again
-// on the ladder. Dropped, it would leave the retro to end at its bound with no rating; held, its
-// turn's completion is the retro's report (api's servedRetroRun, on the record's entry). A retro
-// the close or the move into merging opened instead (Entry 0) is sent its own task of no phase,
-// and a task of the retro phase does not stand, though that retro's run is open, so the agent is
-// not handed the retro twice.
-func stepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error) {
+// An open retro belongs to one task and one claim. A phase delivery stands after the close
+// if the close kept that retro's existing turn (Entry > 0). If the close or merge opened a
+// new retro (Entry == 0), only its separate delivery of no phase stands.
+func stepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue string, generation uint64, token claim.Token, at phase.Phase, task string) (bool, error) {
 	if at == phase.Retro {
-		retro, err := records.RunRetro(ctx, tx, issue, generation)
+		retro, err := readRetroRef(ctx, tx, records, record.TaskRetroKey{Issue: issue, Generation: generation, Task: task}, token)
 		if err != nil {
 			return false, err
 		}
 		if retro != nil && retro.Open() {
-			return retro.Entry > 0, nil
+			return retro.Agent == token && retro.Entry > 0, nil
 		}
 	}
 	return records.StepStands(ctx, tx, issue, generation, token, at)
@@ -247,32 +238,57 @@ func (w *workflowRuntime) retroWakeHolds(ctx context.Context, key string) (bool,
 	return stands, nil
 }
 
-// retroAfterCloseHolds answers supervise's Deps.RetroAfterCloseHolds from the record, in one
-// read-only transaction: whether the retro Legion runs as a task of no phase, after the close of
-// key or beside its merge, on the run the claim's held task names, is still open
-// (record.RunRetro.Open), and the issue takes its task (record.RetroTaskHolds). A todo that takes
-// the issue into a new run and a next change's start (workflow's EndOpenRetro, with its cause) and
-// its task's leaving its merge (workflow's endRetroBesideMerge) each end the retro as stopped
-// and stop no claim of the issue, so a
-// retro task still waiting on the retro's agent is dropped here rather than sent; a retro its
-// report or its bound ended has nothing left to ask either. A run of which the record holds no
-// retro is none open, as the outbox's fence of the retro's start reads it (retroHolds). An issue
-// the record does not hold holds the task, as stepStands holds a task of an issue it does not
-// record.
-func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, run supervise.RetroRun) (bool, error) {
+// retroAfterCloseHolds rechecks the delivery's retro just before sending. An open sibling
+// cannot keep this delivery alive after its own retro ended. A todo that takes the issue into a new
+// run and a next change's start (workflow's EndOpenRetro, with its cause) and its task's leaving its
+// merge (workflow's endRetroBesideMerge) each end the retro as stopped and stop no claim of the
+// issue, so a retro task still waiting on the retro's agent is dropped here rather than sent.
+func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, ref supervise.RetroRef) (bool, error) {
 	open := true
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := w.records.Issue(ctx, tx, key)
 		if err != nil || issue == nil {
 			return err
 		}
-		retro, err := w.records.RunRetro(ctx, tx, key, uint64(run))
-		open = retro != nil && retro.Open() && record.RetroTaskHolds(*issue, uint64(run))
+		retro, err := readRetroRef(ctx, tx, w.records, record.TaskRetroKey{Issue: key, Generation: uint64(ref.Run), Task: ref.Task}, "")
+		if err != nil || retro == nil || !retro.Open() {
+			open = false
+			return err
+		}
+		open, err = taskRetroHoldsIn(ctx, tx, w.records, *issue, *retro)
 		return err
 	}); err != nil {
-		return false, fmt.Errorf("read whether the retro of no phase, after the close or beside the merge, of run %d of %s is open: %w", run, key, err)
+		return false, fmt.Errorf("read whether the retro of task %q of %s run %d is open: %w", ref.Task, key, ref.Run, err)
 	}
 	return open, nil
+}
+
+// readRetroRef uses the task on a new reference. A legacy reference without a task may
+// identify one retro by its agent, or, when it names no agent, only by an unambiguous run.
+// An ended retro still counts when deciding ambiguity: ending it does not reassign its work.
+func readRetroRef(ctx context.Context, tx pgx.Tx, records record.Store, key record.TaskRetroKey, agent claim.Token) (*record.RunRetro, error) {
+	if key.Task != "" {
+		return records.RetroOfTask(ctx, tx, key)
+	}
+	if agent != "" {
+		return records.RetroOfAgent(ctx, tx, key.Issue, key.Generation, agent)
+	}
+	retros, err := records.RetrosOfRun(ctx, tx, key.Issue, key.Generation)
+	if err != nil || len(retros) != 1 {
+		return nil, err
+	}
+	return &retros[0], nil
+}
+
+func taskRetroHoldsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, retro record.RunRetro) (bool, error) {
+	var stored *record.StoredPlan
+	if record.InWorkflow(issue) && issue.Generation == retro.Generation {
+		var err error
+		if stored, err = records.Plan(ctx, tx, issue.Key, retro.Generation); err != nil {
+			return false, err
+		}
+	}
+	return record.TaskRetroHolds(issue, stored, retro), nil
 }
 
 // rootHears answers supervise's Deps.RootHears from the issue record: a root architect's task of a

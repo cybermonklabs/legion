@@ -13,9 +13,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -31,7 +35,7 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 	t.Helper()
 	at, stepType, word, verdict := phase.Testing, plan.TypeTesting, "test", "fail"
 	if role == claim.RoleReviewer {
-		at, stepType, word, verdict = phase.Reviewing, plan.TypeReview, "review", ""
+		at, stepType, word, verdict = phase.Reviewing, plan.TypeReview, "review", "changes"
 	}
 	// The workflow core decides the completion (Options.Completions), its failed inputs among it;
 	// facts records every fact the route applies.
@@ -53,7 +57,7 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 			tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: id, PlanVersion: 1, State: record.TaskPassed, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
 			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: id, Position: 1, Role: "implementer", Type: "implementation", Agent: claim.Agent("implementer-" + id)})
 		}
-		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: "c", PlanVersion: 1, Needs: []string{"a", "b"}, State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
+		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: "c", PlanVersion: 1, Needs: []string{"a", "b"}, Attests: []string{"a", "b"}, State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
 		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "c", Position: 1, Role: string(role), Type: stepType, Agent: claim.Agent(role)})
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			return err
@@ -63,12 +67,6 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 		}
 		for _, id := range []string{"a", "b"} {
 			if err := records.SetPassedHead(ctx, tx, key, 1, id, "source-"+id); err != nil {
-				return err
-			}
-		}
-		if role == claim.RoleReviewer {
-			if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: role, StepTask: "c", StepPlace: 1,
-				Decision: &record.ReviewDecision{State: "changes_requested", Head: "joined-head"}}); err != nil {
 				return err
 			}
 		}
@@ -303,14 +301,179 @@ func TestAttestationReadNamesTheRunsEntryWhileTheClaimServesTheEntryBefore(t *te
 	}
 }
 
+func TestAttestationCompletionSharesReworkAtTheJoinedHead(t *testing.T) {
+	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
+		t.Run(string(role), func(t *testing.T) {
+			h, facts, attester, req := attestationHandoffFixture(t, role, nil)
+			records := record.NewStore()
+			setJoined := func(joinedA string) {
+				t.Helper()
+				if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					return records.SetJoinedHeads(ctx, tx, attester.issue, 1, "c", req.Commit, map[string]string{"a": joinedA, "b": "source-b"})
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				task := storedTaskID(t, tx, records, attester.issue, 1, "a")
+				if err := records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+					return err
+				}
+				return records.PutReturnCounts(ctx, tx, attester.issue, 1, "a", record.ReturnCounts{Pass: 1})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			pass := req
+			pass.Verdict = "pass"
+			if role == claim.RoleReviewer {
+				pass.Verdict = "approve"
+			}
+			pass.GrantID = attester.grant(t)
+			refused(t, h.complete(pass), http.StatusConflict, "ATTESTATION_INPUT_RUNNING")
+			req.FailedTasks = []string{"a"}
+			setJoined("another-a-head")
+			req.GrantID = attester.grant(t)
+			refused(t, h.complete(req), http.StatusConflict, "ATTESTATION_INPUT_RUNNING")
+			if len(facts.recorded()) != 0 {
+				t.Fatal("the refused reports applied a fact")
+			}
+			setJoined("source-a")
+			req.GrantID = attester.grant(t)
+			completion(t, h.complete(req))
+			proof := lastCompletion(t, facts).AttestationRead
+			if proof == nil || proof.Inputs["a"] != "source-a" || proof.Inputs["b"] != "source-b" {
+				t.Fatalf("report proof = %+v, want both inputs read at the joined head", proof)
+			}
+		})
+	}
+}
+
+func TestAttestationCompletionRechecksTheSharedRead(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		holdA, stale bool
+	}{
+		{name: "both_inputs_still_rework_the_joined_heads", holdA: true},
+		{name: "only_the_unnamed_input_reworks"},
+		{name: "an_input_passed_at_another_head_after_the_read", holdA: true, stale: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, facts, attester, req := attestationHandoffFixture(t, claim.RoleTester, func(o *Options) {
+				if tc.stale {
+					o.Completions = passInputAfterAttestationRead{CompletionRunner: o.Completions, pool: o.Pool}
+				}
+			})
+			records := record.NewStore()
+			if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				for _, id := range []string{"a", "b"} {
+					if id == "a" && !tc.holdA {
+						continue
+					}
+					task := storedTaskID(t, tx, records, attester.issue, 1, id)
+					if err := records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+						return err
+					}
+					if err := records.PutReturnCounts(ctx, tx, attester.issue, 1, id, record.ReturnCounts{Pass: 1}); err != nil {
+						return err
+					}
+					if id == "a" {
+						if err := records.HoldTask(ctx, tx, task, ""); err != nil {
+							return err
+						}
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			req.Summary, req.FailedTasks, req.GrantID = "A failed", []string{"a"}, attester.grant(t)
+			answer := h.complete(req)
+			if tc.stale {
+				refused(t, answer, http.StatusConflict, "ATTESTATION_STALE_READ")
+			} else {
+				completion(t, answer)
+				proof := lastCompletion(t, facts).AttestationRead
+				if proof == nil || len(proof.Inputs) != 2 || proof.Inputs["a"] != "source-a" || proof.Inputs["b"] != "source-b" {
+					t.Fatalf("report proof = %+v, want both heads the route read", proof)
+				}
+			}
+			var evidence []record.Attestation
+			if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				evidence, err = records.Attestations(ctx, tx, attester.issue, 1)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.stale {
+				if keys := completionKeys(t, h, attester.issue); len(keys) != 0 || len(evidence) != 0 {
+					t.Fatalf("the stale report left completion keys %v or evidence %+v", keys, evidence)
+				}
+				return
+			}
+			if len(evidence) != 1 || evidence[0].Task != "a" || evidence[0].SourceHead != "source-a" || evidence[0].Verdict != "fail" {
+				t.Fatalf("evidence = %+v, want the failure of A and no pass of B", evidence)
+			}
+		})
+	}
+}
+
+type passInputAfterAttestationRead struct {
+	workflowcore.CompletionRunner
+	pool *store.Pool
+}
+
+func (p passInputAfterAttestationRead) Apply(ctx context.Context, subject, key string, event composed.WorkflowEvent) (corerun.Result[composed.WorkflowEffect], error) {
+	if err := store.Transact(ctx, p.pool, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.SetPassedHead(ctx, tx, subject, 1, "b", "repaired-b"); err != nil {
+			return err
+		}
+		task, err := recordtest.TaskOf(ctx, tx, records, subject, 1, "b")
+		if err != nil {
+			return err
+		}
+		return records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskPassed)
+	}); err != nil {
+		return corerun.Result[composed.WorkflowEffect]{}, err
+	}
+	return p.CompletionRunner.Apply(ctx, subject, key, event)
+}
+
+func TestAReviewRerunReadsItsInputsAtTheReviewPlace(t *testing.T) {
+	const key = "LEGION-211"
+	h, facts, reviewer, req := attestationHandoffFixture(t, claim.RoleReviewer, nil)
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		task := storedTaskID(t, tx, records, key, 1, "c")
+		if err := records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning); err != nil {
+			return err
+		}
+		return records.SetTaskReruns(ctx, tx, key, 1, "c", []int64{1}, "")
+	})
+	req.Verdict, req.GrantID = "approve", reviewer.grant(t)
+	completion(t, h.complete(req))
+	read := lastCompletion(t, facts).AttestationRead
+	if read == nil || read.Task != "c" || read.Position != 1 || read.Entry != 1 || read.Head != req.Commit ||
+		len(read.Inputs) != 2 || read.Inputs["a"] != "source-a" || read.Inputs["b"] != "source-b" {
+		t.Fatalf("review rerun's proof = %+v, want the read of both inputs at c's review step 1", read)
+	}
+}
+
 // A completion of a task whose step waits is refused as ATTESTATION_WAITING, and the refusal names
-// the wait: a task held while the merging task verifies, passed or running, names that verifying and
-// that task, not its inputs or its gate (the fault it catches); a wait for attestation keeps the
-// gate's words.
+// the wait: a task held while a task of the issue verifies, passed or running, names that verifying
+// and the task it stands over (record.StoredPlan.VerifyingTask), not its inputs or its gate (the
+// fault it catches); a wait for attestation keeps the gate's words. m, the merging task, stands done
+// at its merge place, as the merge's move into verifying leaves it. The task named is the done task
+// the record names (m, also once version x, which needs m, made x the plan's sink), else on rows that
+// name none the done task at its merge place, else the done sink; where none fits (unnamed rows
+// whose sink x waits, m done at its step) the words name the issue's verifying and no task. The
+// fault the named cases catch is a refusal that names the plan's sink, x.
 func TestTheAttestationWaitingRefusalNamesTheVerifying(t *testing.T) {
 	t.Parallel()
+	merge, step := record.TaskPlace{Kind: record.PlaceMerge}, record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 	stored := &record.StoredPlan{Tasks: []record.PlanTask{
-		{Task: "x"}, {Task: "t", Needs: []string{"x"}}, {Task: "m", Needs: []string{"t"}, Merges: true}}}
+		{Task: "x", State: record.TaskDone, Place: step}, {Task: "t", Needs: []string{"x"}},
+		{Task: "m", Needs: []string{"t"}, Merges: true, State: record.TaskDone, Place: merge}}}
 	for _, state := range []record.TaskState{record.TaskPassed, record.TaskRunning} {
 		held := record.PlanTask{Task: "t", State: state, StepWait: record.StepWaitVerifying}
 		if got := attestationWaitingMessage(stored, held); !strings.Contains(got, "verifying of task m") ||
@@ -321,5 +484,25 @@ func TestTheAttestationWaitingRefusalNamesTheVerifying(t *testing.T) {
 	waiting := record.PlanTask{Task: "t", State: record.TaskRunning, StepWait: record.StepWaitAttestation}
 	if got := attestationWaitingMessage(stored, waiting); !strings.Contains(got, "inputs or its gate") {
 		t.Errorf("the refusal of t waiting for attestation = %q, want its inputs or its gate", got)
+	}
+
+	held := record.PlanTask{Task: "t", State: record.TaskPassed, StepWait: record.StepWaitVerifying}
+	for _, tc := range []struct {
+		name string
+		m    record.PlanTask
+		want string
+	}{
+		{"m named at its step, x the sink", record.PlanTask{Task: "m", State: record.TaskDone, Place: step, VerifyingOver: true}, "verifying of task m,"},
+		{"unnamed rows, m done at its merge, x the sink", record.PlanTask{Task: "m", State: record.TaskDone, Place: merge}, "verifying of task m,"},
+		{"unnamed rows, m done at its step, x the sink", record.PlanTask{Task: "m", State: record.TaskDone, Place: step}, "verifying of its issue,"},
+	} {
+		moved := &record.StoredPlan{Tasks: []record.PlanTask{tc.m, held, {Task: "x", Needs: []string{"m"}, State: record.TaskWaiting}}}
+		if got := attestationWaitingMessage(moved, held); !strings.Contains(got, tc.want) {
+			t.Errorf("%s: the refusal of t = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	sink := &record.StoredPlan{Tasks: []record.PlanTask{{Task: "m", Needs: []string{"t"}, State: record.TaskDone, Place: step}, held}}
+	if got := attestationWaitingMessage(sink, held); !strings.Contains(got, "verifying of task m,") {
+		t.Errorf("unnamed rows, m the done sink at its step: the refusal of t = %q, want it to name m's verifying", got)
 	}
 }

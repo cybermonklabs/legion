@@ -20,13 +20,20 @@ import (
 // word of at most MostQuotedBytes (quoted), a list of at most MostReasons ids (listed) and a chain
 // of at most MostReasons needs, of two ids each (chainOf).
 
-// Refusals is every reason Legion does not take p whatever the plan in force: Supported's, what
-// this release does not carry out yet, then Validate's, what no release can. Each check bounds its
-// own kinds (reasons), and the two share none, so joining their reasons bounds each kind of the
-// refusal. Every caller that takes or refuses a plan reads it here: register_plan, whose workflow
-// then judges attestation (UnattestedSince), the loader's check of default steps, and CanMoveBack.
+// Refusals is every reason Legion does not take p: Supported's, what this release does not carry
+// out yet, then Validate's, what no release can. Each check bounds its own kinds (reasons), and the
+// two share none, so joining their reasons bounds each kind of the refusal. Registration uses
+// RegistrationRefusals because it can also read the steps held by a previous version.
 func Refusals(p Plan, d Deployment) []Refusal {
 	return append(Supported(p, d), Validate(p, d)...)
+}
+
+// RegistrationRefusals leaves wait validation of executable plans to selection, where the
+// exact stored steps are known. An unsupported plan will never reach selection, so diagnose
+// its waits here as well.
+func RegistrationRefusals(p Plan, d Deployment) []Refusal {
+	unsupported := Supported(p, d)
+	return append(unsupported, validate(p, d, len(unsupported) != 0)...)
 }
 
 // MostReasons is the most causes of one kind that one refusal of a plan names; one more reason
@@ -132,6 +139,8 @@ const (
 	longKey
 	joinKey
 	needsItself
+	waitsAttester
+	waitsCycle
 	unattested
 	causes // how many kinds there are
 )
@@ -170,6 +179,8 @@ var causeWords = [causes]string{
 	longKey:                "keys longer than an agent's name",
 	joinKey:                "keys that two steps of one join name",
 	needsItself:            "sets of tasks that need each other",
+	waitsAttester:          "attesting steps that need a waiter on the merge they attest",
+	waitsCycle:             "cycles of plan waits",
 	unattested:             "tasks with a step of the type implementation that no step attests",
 }
 
@@ -246,14 +257,18 @@ func (r *reasons) refusals() []Refusal {
 // plan defines, refused once for each role at the first step of each task that names it, then each
 // key that two or more steps of one join name (joinKeyReasons); then one cycle of each set of tasks
 // that need each other (cycles), named by its first task in id order with the chain from that
-// task. A type no list holds, and a role with no type or no model, are taken. It refuses a plan for
-// no step the plan lacks: an implementation task that no step attests is the workflow's to judge
-// against the plan in force (Unattested, UnattestedSince). It holds a role's prompt to no bound of its own.
-// The key of a join is judged here although Supported refuses every public join in this release,
-// so that no release takes such a key. The other refusals of a plan no release carries out need an
-// attribute or a block that Supported refuses in this release, so the release that lifts that
-// refusal adds them here. Its reasons are bounded as reasons bounds each kind.
+// task. If ordinary needs pass, it also refuses cycles among the events those needs order
+// (waitReasons). A type no list holds, and a role with no type or no model, are taken. It refuses no plan
+// for a step the plan lacks, and it holds a role's prompt to no bound of its own. The key of a join
+// is judged here although Supported refuses every public join in this release, so that no release
+// takes such a key. The other refusals of a plan no release carries out need an attribute or a
+// block that Supported refuses in this release, so the release that lifts that refusal adds them
+// here. Its reasons are bounded as reasons bounds each kind.
 func Validate(p Plan, d Deployment) []Refusal {
+	return validate(p, d, true)
+}
+
+func validate(p Plan, d Deployment, checkWaits bool) []Refusal {
 	var found reasons
 	if len(p.Tasks) == 0 {
 		found.add(noTaskBlock, "", func() string { return noTask })
@@ -329,11 +344,23 @@ func Validate(p Plan, d Deployment) []Refusal {
 		}
 		joinKeyReasons(task, &found)
 	}
-	sets := cycles(p.Tasks)
+	needs := indexedNeeds(p.Tasks)
+	sets := cycles(p.Tasks, needs)
 	for _, cycle := range sets {
 		found.add(needsItself, cycle[0], func() string {
 			return fmt.Sprintf("task %s needs itself: %s.", cycle[0], chainOf(cycle))
 		})
+	}
+	if checkWaits && len(sets) == 0 && found.found[elementNeed] == 0 && found.found[unresolvedNeed] == 0 &&
+		found.found[outsideIssueNeed] == 0 && found.found[undefinedRole] == 0 {
+		waitReasons(p.Tasks, needs, func(task Task) []WaitStep {
+			steps := StepsOf(task, defaultSteps)
+			resolved := make([]WaitStep, len(steps))
+			for i, step := range steps {
+				resolved[i] = WaitStep{Step: step, Type: roles[step.Role].Type}
+			}
+			return resolved
+		}, &found)
 	}
 	return found.refusals()
 }
@@ -676,6 +703,22 @@ func chainOf(cycle []string) string {
 	return strings.Join(append(chain, link(len(cycle)-1)), ", ")
 }
 
+func indexedNeeds(tasks []Task) [][]int {
+	index := make(map[string]int, len(tasks))
+	for i, task := range tasks {
+		index[task.ID] = i
+	}
+	needs := make([][]int, len(tasks))
+	for i, task := range tasks {
+		for _, id := range task.Needs {
+			if needed, ok := index[id]; ok {
+				needs[i] = append(needs[i], needed)
+			}
+		}
+	}
+	return needs
+}
+
 // cycles is one cycle of needs for each set of tasks that need each other: each strongly
 // connected component of the tasks' needs that holds a cycle, which is one of more than one task
 // or one task that needs itself (components, one pass over the tasks and their needs). The cycle
@@ -689,19 +732,7 @@ func chainOf(cycle []string) string {
 // (FromBlocks); one that names no task of tasks closes no cycle. A task joins at most one search,
 // so the searches follow each need at most once; TestTheCheckOfCyclesTakesTimeLinearInThePlan
 // holds the check to its thread's CPU time on a ring of 40,000 tasks.
-func cycles(tasks []Task) (found [][]string) {
-	at := make(map[string]int, len(tasks))
-	for i, task := range tasks {
-		at[task.ID] = i
-	}
-	needs := make([][]int, len(tasks))
-	for i, task := range tasks {
-		for _, id := range task.Needs {
-			if needed, ok := at[id]; ok {
-				needs[i] = append(needs[i], needed)
-			}
-		}
-	}
+func cycles(tasks []Task, needs [][]int) (found [][]string) {
 	component, count := components(needs)
 	// Each component's first task in id order, and whether it holds a cycle.
 	first := make([]int, count)
@@ -857,12 +888,12 @@ func Supported(p Plan, d Deployment) []Refusal {
 			return fmt.Sprintf("the plan has %d tasks that no task needs (%s), and this release allows only one such task.", len(sinks), listed(sinks))
 		})
 	}
-	if merging := Merging(p.Tasks); len(merging) > 1 {
+	roles := RolesOf(p, d)
+	if merging := Merging(p.Tasks, func(task Task) bool { return taskImplements(task, roles) }); len(merging) > 1 {
 		found.yet(manyMerges, "", func() string {
 			return fmt.Sprintf("the plan has %d tasks that merge (%s), and this release merges one task of an issue.", len(merging), listed(merging))
 		})
 	}
-	roles := RolesOf(p, d)
 	for _, task := range p.Tasks {
 		taskReasons(task, roles, &found)
 	}

@@ -89,7 +89,7 @@ func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Reviewing)
 	keyed := wakeTokenOf(t, root.Key, claim.RoleTester)
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: keyed, StepTask: "a", StepPlace: 3,
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, StepTask: "a", StepPlace: 3,
 		CompletedAt:   engine.now().Add(-30 * time.Minute),
 		HandoffCommit: "head", HandoffRecord: "keyed-review", HandoffVersion: 1,
 		Decision: &record.ReviewDecision{DeferredStuck: &record.DeferredReviewStuck{

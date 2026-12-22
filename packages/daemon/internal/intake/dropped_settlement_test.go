@@ -292,8 +292,6 @@ func TestAConsumedSettlementOfAnUnrecordedPullRequestIsKeptOnce(t *testing.T) {
 	if kept := keptSettlements(t, pool); kept != 1 {
 		t.Fatalf("%d kept settlements after the settlement was delivered three times, want 1:\n%s", kept, logs)
 	}
-	// The kept row holds the message that delivered it, as a give-up record holds a message, so a
-	// kept review GitHub later reports gone is given up whole (record.GiveUpGoneKeptReview).
 	var subject, headers, payload []byte
 	if err := pool.QueryRow(context.Background(), `select subject, headers, payload from kept_pull_request_facts where event_id = 'checks-unrecorded'`).
 		Scan(&subject, &headers, &payload); err != nil {

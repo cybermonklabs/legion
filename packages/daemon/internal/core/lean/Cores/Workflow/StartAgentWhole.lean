@@ -200,8 +200,8 @@ theorem step_keeps_inv (s : State) (e : Event) (h : AgentInv s) : AgentInv (step
   · rw [if_pos h7]; exact settleStart_keeps s e.«at» e.starting h
   rw [if_neg h7]
   by_cases h8 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
-  · rw [if_pos h8]; exact agentAvailable_keeps s e.«at» s.generation (some e.point) h
-  rw [if_neg h8]
+  · rw [ite_eq_left h8]; exact agentAvailable_keeps s e.«at» s.generation (some e.point) h
+  rw [ite_eq_right h8]
   by_cases h9 : (e.kind == EventSignOff) = true
   · rw [if_pos h9]; exact signOff_keeps s e.«at» e.signOffTask h
   rw [if_neg h9]

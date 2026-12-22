@@ -15,6 +15,7 @@ import (
 // it the newest.
 type HeldCheckState struct {
 	Issue, Repo, Head, Check, State, Reason, CICase string
+	CheckVersion                                    int
 	Roles                                           []string
 	Seq                                             int64 // the Dispatch event's sequence
 }
@@ -32,12 +33,14 @@ func (s *Postgres) PutCheckState(ctx context.Context, tx pgx.Tx, state HeldCheck
 	if roles == nil {
 		roles = []string{}
 	}
-	tag, err := tx.Exec(ctx, `insert into check_states (issue, repo, head, check_id, state, reason, roles, ci_case, dispatch_seq)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+	tag, err := tx.Exec(ctx, `insert into check_states (issue, repo, head, check_id, state, reason, roles, ci_case, dispatch_seq, check_version)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		on conflict (issue, repo, head, check_id) do update set state = excluded.state, reason = excluded.reason,
-			roles = excluded.roles, ci_case = excluded.ci_case, dispatch_seq = excluded.dispatch_seq
-		where check_states.dispatch_seq < excluded.dispatch_seq`,
-		state.Issue, state.Repo, state.Head, state.Check, state.State, state.Reason, roles, state.CICase, state.Seq)
+			roles = excluded.roles, ci_case = excluded.ci_case, dispatch_seq = excluded.dispatch_seq, check_version = excluded.check_version
+		where check_states.dispatch_seq < excluded.dispatch_seq
+			or (check_states.dispatch_seq = excluded.dispatch_seq and check_states.check_version = 0
+				and excluded.check_version > 0 and check_states.state = excluded.state)`,
+		state.Issue, state.Repo, state.Head, state.Check, state.State, state.Reason, roles, state.CICase, state.Seq, state.CheckVersion)
 	if err != nil {
 		return false, fmt.Errorf("put the state of check %s of %s at %s of %s at sequence %d: %w", state.Check, state.Issue, state.Head, state.Repo, state.Seq, err)
 	}
@@ -70,13 +73,13 @@ func (s *Postgres) HeadStates(ctx context.Context, tx pgx.Tx, issue, repo, head 
 	case held.Checks == nil:
 		held.Checks = []string{}
 	}
-	rows, err := tx.Query(ctx, `select check_id, state, reason, roles, ci_case, dispatch_seq from check_states
+	rows, err := tx.Query(ctx, `select check_id, state, reason, roles, ci_case, dispatch_seq, check_version from check_states
 		where issue = $1 and repo = $2 and head = $3`, issue, repo, head)
 	if err != nil {
 		return HeadStates{}, fmt.Errorf("read the check states of %s at %s of %s: %w", issue, head, repo, err)
 	}
 	state := HeldCheckState{Issue: issue, Repo: repo, Head: head}
-	if _, err := pgx.ForEachRow(rows, []any{&state.Check, &state.State, &state.Reason, &state.Roles, &state.CICase, &state.Seq}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&state.Check, &state.State, &state.Reason, &state.Roles, &state.CICase, &state.Seq, &state.CheckVersion}, func() error {
 		if state.Roles == nil {
 			state.Roles = []string{}
 		}

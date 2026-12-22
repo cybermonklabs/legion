@@ -78,8 +78,10 @@ func (e *Engine) StartRerunStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	// The start reads the step at its own place, not the merge the task stands at. An await_agent
 	// (owed names a start obligation) keeps the start on the task's row for the start after the wait
 	// (keepStart), which is the rerun's wait the task's row holds.
+	from := s.standsAt()
 	s.walk.Place, s.walk.Wait, s.walk.WaitSince = place, record.StepWaitNone, nil
-	return true, e.startWith(ctx, tx, s, role, record.WaitedStart{StartReason: reason, StepWaitFrom: phase.Merging, AgentWaitEffect: agentWaitEffectOf(owed),
+	s.walk.State = record.TaskRunning
+	return true, e.startWith(ctx, tx, s, role, record.WaitedStart{StartReason: reason, StepWaitFrom: from, AgentWaitEffect: agentWaitEffectOf(owed),
 		AgentWaitSince: agentWaitSince},
 		owedStartMarks(owed, obligationGeneration), taskPull{})
 }
@@ -620,7 +622,7 @@ func (e *Engine) RecordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return err
 	}
 	if from == phase.Merging && to != phase.Merging && !movedBackByRequest(ctx, s.issue.Key) {
-		if err := e.endRetroBesideMerge(ctx, tx, s.issue, record.RetroEndReturn); err != nil {
+		if err := e.endRetroBesideMerge(ctx, tx, s.issue, retroKeyOf(s), record.RetroEndReturn); err != nil {
 			return err
 		}
 	}

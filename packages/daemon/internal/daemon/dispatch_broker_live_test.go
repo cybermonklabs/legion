@@ -1979,8 +1979,6 @@ func daemonPlan() dispatch.PlanWrite {
 // has none of; ProjectDefaultRepo reads P's default repository from Dispatch's project list, as a
 // repository role file's read does; IssueResults and IssueResultsAt read the checks of its
 // Verification document, which it has none of either, the second compared with rigCommit alone.
-// ForwardMerges reads a repository with no conflict worker configured, which answers not read
-// with a reason.
 // IssueEvent reads the first event EventsAfter served and a foreign issue's event. ProjectEvent
 // reads a stored project.updated; both rank-cue fixtures were made by the privileged setup.
 // ReplyOnAsk answers on the thread of the ask the role's plugin opened on P's issue (refs.ask) as
@@ -2026,11 +2024,6 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		return err
 	})
 	call("ProjectDefaultRepo", true, func() error { _, err := client.ProjectDefaultRepo(ctx, rigP); return err })
-	call("ForwardMerges", true, func() error {
-		_, err := client.ForwardMerges(ctx, "example-org/example-repo", "main",
-			"1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222")
-		return err
-	})
 	call("SetStatusAt", false, func() error { _, err := client.SetStatusAt(ctx, issue, "in_progress"); return err })
 	call("IssueRow", true, readIssue)
 	call("SetStatusAtKeyed", false, func() error {

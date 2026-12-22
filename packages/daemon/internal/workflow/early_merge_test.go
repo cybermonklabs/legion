@@ -68,46 +68,29 @@ func TestAPullRequestFinishingOutsideMergingTellsTheArchitectOnce(t *testing.T) 
 	}
 }
 
-// A reviewer's approval that stands on the head of a pull request that has already merged ends the
-// review round and moves the issue to accepting, in either order of the approval and the merge
-// (dispatch://INFRA-3738 R7). A merged pull request leaves the round nothing to wait on: GitHub
-// answers `unknown` for it for good, and the daemon never reads its state after the merge. So
-// each of those rows holds the merge state the record held before the merge, `blocked`, with no
-// check run on the head concluded, on which an open pull request's round would wait: only the
-// merge moves the issue. An approval after the merge moves it on the review. A merge after the
-// approval moves it on the merge itself, after the one pr-merged notice the merge sends.
-//
-// Each of those rows also carries GitHub's deletion of the merged branch, which a repository that
-// deletes a merged pull request's branch sends as a push from the head to no commit
-// (commitid.Zero: 40 zeros, or 64 in a SHA-256 repository). The deletion names no head, so it takes
-// no approval back, whether it arrives after the merge, before the approval, or while the pull
-// request is still open.
+// GitHub sends a deletion as a push to the zero commit, which can be 40 or 64 zeros. Neither
+// form takes a completion-backed approval away, even when the pull request is still open.
 //
 // The record can hold a push from the head too, and what that push does to the approval is
 // classify.CodeOnItsWay's rule. The deletion a release before the deletion guard stored as a push
 // takes no approval back. A push delivered before a merge that names its head takes none back
 // either: the merge drops the pushes the record holds. A push to the branch after the merge is not
-// recorded. On a merged record that holds the stored deletion, an approval of another head is set
-// aside: once its reviewer has completed, the round is stuck on other code, and the architect is
-// told once, by the completion. A merged record at a head its merge did not name, holding a push
-// from that head, keeps the round open and tells no one: a merge the release before recorded, or a
-// merge that names no head, leaves that push on its way.
+// recorded. A completion at a different head is refused before recording a decision. A merged
+// record at a head its merge did not name, holding a push from that head, keeps the round open:
+// a merge that names no head leaves that push on its way.
 //
 // The merge can be the first observation of its head. A comparison must prove a forward move
 // before the prior approval can end the round there.
-//
-// An approval that stands on the head of a pull request closed without merging ends no round,
-// even on a merge state GitHub would merge from and on a fact that settles the round (the
-// reviewer's completion): the architect has the one pr-closed-unmerged notice and decides.
 func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testing.T) {
 	t.Parallel()
-	reviewer := record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim}
-	approved := reviewer
-	approved.Decision = &record.ReviewDecision{State: "approved", Head: headOne}
-	approvedAndCompleted := approved
-	approvedAndCompleted.HandoffRecord, approvedAndCompleted.HandoffVersion, approvedAndCompleted.Summary = "review-1", 1, "reviewed"
-	approval := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
-		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
+	const key = "LEGION-208"
+	approval := intake.HandoffComplete{Commit: headOne, Verdict: "pass"}
+	completed := record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: reviewClaim,
+		HandoffCommit: headOne, HandoffRecord: "review-1", HandoffVersion: 1, Summary: "reviewed",
+		HandoffReport: `{"head":"` + headOne + `"}`, Verdict: "pass", CompletedAt: seededRaisedAt,
+		Decision: &record.ReviewDecision{State: "approved", Head: headOne, Entry: 1}}
+	legacy := completed
+	legacy.Decision = &record.ReviewDecision{State: "approved", Head: headOne, Review: 1}
 	merge := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge", HeadSHA: headOne}
 	mergeOfAnotherHead := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge", HeadSHA: headTwo}
 	forwardMerge := mergeOfAnotherHead
@@ -127,74 +110,75 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 		return []record.ClassifiedPush{{SHA: strings.Repeat("0", 40), Before: head, Sender: "author"}}
 	}
 	closeUnmerged := intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne}
-	completion := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
-		Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1}
 	for _, tc := range []struct {
 		name       string
 		state      record.PullRequestState
 		mergeState record.MergeState
 		// at is the head the record is seeded at, headOne where it is empty, and pushes the pushes
 		// it holds.
-		at       string
-		pushes   []record.ClassifiedPush
-		reviewer record.PhaseRow
-		facts    []intake.Fact
-		want     phase.Phase
-		notices  []record.NoticeKind
+		at              string
+		pushes          []record.ClassifiedPush
+		earlier         *record.PhaseRow
+		earlierApproval *record.Approval
+		facts           []intake.Fact
+		want            phase.Phase
+		notices         []record.NoticeKind
 		// held is the pushes the record ends holding, none where it is empty.
 		held []record.ClassifiedPush
 		// head is the head the record ends at, and stuckBy the summary of its one review-stuck
 		// notice; each is checked only where it is set.
 		head, stuckBy string
-		priorApproval bool
+		checkApproval bool
+		keepsApproval bool
+		refusesHead   bool
 	}{
 		{name: "the approval after the merge", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
-			reviewer: reviewer, facts: []intake.Fact{deletion, approval},
-			want: phase.Accepting, notices: []record.NoticeKind{"phase-finished", record.OwnerStepNotice}},
+			facts: []intake.Fact{deletion, approval},
+			want:  phase.Accepting, notices: []record.NoticeKind{"phase-finished", record.OwnerStepNotice}},
 		{name: "the merge after the approval", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
-			reviewer: approvedAndCompleted, facts: []intake.Fact{deletion, merge},
+			earlier: &completed, earlierApproval: &record.Approval{Yes: true, Head: headOne}, facts: []intake.Fact{deletion, merge},
 			want: phase.Accepting, notices: []record.NoticeKind{"pr-merged", "phase-finished", record.OwnerStepNotice}},
 		// On an open pull request no merge drops the pushes the record holds, so a deletion taken as
 		// a push would stay held: the deletion of either length is held by neither.
 		{name: "the branch's deletion while the pull request is open", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
-			reviewer: approvedAndCompleted, facts: []intake.Fact{deletion},
-			want: phase.Reviewing, notices: []record.NoticeKind{}, head: headOne},
+			earlier: &completed, earlierApproval: &record.Approval{Yes: true, Head: headOne}, facts: []intake.Fact{deletion},
+			checkApproval: true, keepsApproval: true, want: phase.Reviewing, head: headOne},
 		{name: "a SHA-256 repository's deletion while the pull request is open", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
-			reviewer: approvedAndCompleted, facts: []intake.Fact{sha256Deletion},
-			want: phase.Reviewing, notices: []record.NoticeKind{}, head: headOne},
+			earlier: &completed, earlierApproval: &record.Approval{Yes: true, Head: headOne}, facts: []intake.Fact{sha256Deletion},
+			checkApproval: true, keepsApproval: true, want: phase.Reviewing, head: headOne},
 		{name: "the approval, the branch's deletion, then the merge", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
-			reviewer: reviewer, facts: []intake.Fact{approval, deletion, merge},
-			want: phase.Accepting, notices: []record.NoticeKind{"pr-merged", "phase-finished", record.OwnerStepNotice}},
+			facts: []intake.Fact{approval, deletion, merge},
+			want:  phase.Accepting, notices: []record.NoticeKind{"pr-merged", "phase-finished", record.OwnerStepNotice}},
 		{name: "a merge at a head the record does not hold", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
-			reviewer: approvedAndCompleted, facts: []intake.Fact{mergeOfAnotherHead},
+			earlier: &legacy, facts: []intake.Fact{mergeOfAnotherHead},
 			want: phase.Reviewing, notices: []record.NoticeKind{"pr-merged", "review-stuck"}, head: headTwo, stuckBy: byMerge},
 		{name: "an unread new head cannot inherit the recorded approval", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
-			reviewer: approvedAndCompleted, priorApproval: true, facts: []intake.Fact{mergeOfAnotherHead},
+			checkApproval: true, facts: []intake.Fact{approval, mergeOfAnotherHead},
 			want: phase.Reviewing, notices: []record.NoticeKind{"pr-merged", "review-stuck"}, head: headTwo, stuckBy: byMerge},
 		{name: "a verified forward head keeps the recorded approval", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
-			reviewer: approvedAndCompleted, priorApproval: true, facts: []intake.Fact{forwardMerge},
+			checkApproval: true, facts: []intake.Fact{approval, forwardMerge},
 			want: phase.Accepting, notices: []record.NoticeKind{"pr-merged", "phase-finished", record.OwnerStepNotice}, head: headTwo},
 		{name: "a merged record holding the deletion push stored before the guard", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
-			pushes: storedDeletion(headOne), reviewer: reviewer, facts: []intake.Fact{approval},
+			pushes: storedDeletion(headOne), facts: []intake.Fact{approval},
 			want: phase.Accepting, notices: []record.NoticeKind{"phase-finished", record.OwnerStepNotice}, held: storedDeletion(headOne), head: headOne},
 		{name: "a push from the merged head delivered before the merge", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
-			reviewer: reviewer, facts: []intake.Fact{approval, pushFromHead, merge},
-			want: phase.Accepting, notices: []record.NoticeKind{"pr-merged", "phase-finished", record.OwnerStepNotice}, head: headOne},
+			facts: []intake.Fact{approval, pushFromHead, merge},
+			want:  phase.Accepting, notices: []record.NoticeKind{"pr-merged", "phase-finished", record.OwnerStepNotice}, head: headOne},
 		{name: "a push to the branch after the merge, then the approval", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
-			reviewer: reviewer, facts: []intake.Fact{pushFromHead, approval},
-			want: phase.Accepting, notices: []record.NoticeKind{"phase-finished", record.OwnerStepNotice}, head: headOne},
-		{name: "an approval of another head on a merged record that holds a push", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
-			at: headTwo, pushes: storedDeletion(headTwo), reviewer: approved, facts: []intake.Fact{completion},
-			want: phase.Reviewing, notices: []record.NoticeKind{"review-stuck"}, held: storedDeletion(headTwo), head: headTwo, stuckBy: byCompletion},
+			facts: []intake.Fact{pushFromHead, approval},
+			want:  phase.Accepting, notices: []record.NoticeKind{"phase-finished", record.OwnerStepNotice}, head: headOne},
+		{name: "an approval of a different head after the merge", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
+			at: headTwo, pushes: storedDeletion(headTwo), facts: []intake.Fact{approval}, refusesHead: true,
+			want: phase.Reviewing, held: storedDeletion(headTwo), head: headTwo},
 		{name: "a merged record at a head its merge did not name, holding a push from it", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
-			pushes: heldPush, reviewer: reviewer, facts: []intake.Fact{approval},
+			pushes: heldPush, facts: []intake.Fact{approval},
 			want: phase.Reviewing, notices: []record.NoticeKind{}, held: heldPush, head: headOne},
 		{name: "a push from the head, then a merge that names no head", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
-			reviewer: reviewer, facts: []intake.Fact{approval, pushFromHead, mergeNamingNoHead},
-			want: phase.Reviewing, notices: []record.NoticeKind{"pr-merged"}, held: heldPush, head: headOne},
-		{name: "a close without merging after the approval", state: record.PullRequestOpen, mergeState: record.MergeStateClean,
-			reviewer: approved, facts: []intake.Fact{closeUnmerged, noneOpenAfter("LEGION-208", "sjawhar/legion", 42), completion},
-			want: phase.Reviewing, notices: []record.NoticeKind{"pr-closed-unmerged"}},
+			facts: []intake.Fact{approval, pushFromHead, mergeNamingNoHead},
+			want:  phase.Reviewing, notices: []record.NoticeKind{"pr-merged"}, held: heldPush, head: headOne},
+		{name: "a close without merging before the review completion", state: record.PullRequestOpen, mergeState: record.MergeStateClean,
+			facts: []intake.Fact{closeUnmerged, noneOpenAfter(key, "sjawhar/legion", 42), approval},
+			want:  phase.Reviewing, notices: []record.NoticeKind{"pr-closed-unmerged"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -204,24 +188,46 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 			if at == "" {
 				at = headOne
 			}
-			pr := record.PullRequest{State: tc.state, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main",
+			pr := record.PullRequest{State: tc.state, Issue: key, Repo: "sjawhar/legion", Number: 42, Branch: claim.IssueBranch(key), Base: "main",
 				HeadSHA: at, Pushes: tc.pushes, Failing: []string{}, Cancelled: []string{}, CheckRuns: []record.AttemptRun{},
-				Mergeability: record.MergeabilityMergeable, MergeState: tc.mergeState}
-			if tc.priorApproval {
-				pr.Approval = &record.Approval{Yes: true, Head: headOne}
-			}
+				Mergeability: record.MergeabilityMergeable, MergeState: tc.mergeState, Approval: tc.earlierApproval}
 			if tc.state == record.PullRequestMerged {
 				pr.MergeSHA = "merge"
 			}
 			seedPR(t, pool, pr)
-			seedPhase(t, pool, tc.reviewer)
+			entryOnOpenRun(t, pool, key, placeOf("step", 4), record.RunEntry{Entry: 1, Task: "Review the head of #42."})
+			if tc.earlier != nil {
+				seedPhase(t, pool, *tc.earlier)
+			}
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
 			seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 
 			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 			for i, fact := range tc.facts {
-				if result := apply(fmt.Sprintf("fact-%d", i), fact); result.Refusal != nil {
+				report, reviewing := fact.(intake.HandoffComplete)
+				if reviewing {
+					report = reviewCompletion(t, pool, key, report.Commit, report.Verdict)
+					fact = report
+				}
+				result := apply(fmt.Sprintf("fact-%d", i), fact)
+				if reviewing && tc.refusesHead {
+					if refusalCode(result) != "REVIEW_HEAD_MOVED" || result.Refusal.Status != 409 || !result.Unspent {
+						t.Fatalf("completion at %s after the merge at %s = %+v, want an unspent REVIEW_HEAD_MOVED refusal", report.Commit, at, result)
+					}
+					if row := phaseRowOf(t, pool, claim.RoleReviewer); row.HandoffCommit != "" || row.HandoffRecord != "" || row.Decision != nil {
+						t.Fatalf("refused completion recorded a report or decision: %+v", row)
+					}
+					continue
+				}
+				if result.Refusal != nil {
 					t.Fatalf("fact %d (%T) was refused: %+v", i, fact, result.Refusal)
+				}
+				if reviewing {
+					row := reviewerRow(t, pool)
+					if row.HandoffCommit != report.Commit || row.HandoffRecord != report.HandoffRecord ||
+						row.Decision == nil || row.Decision.Entry != report.Entry || row.Decision.Head != report.Commit || row.Decision.State != "approved" {
+						t.Fatalf("reviewer's row after completion = %+v, want the report and approval of %s from entry %d", row, report.Commit, report.Entry)
+					}
 				}
 			}
 			if got := issuePhase(t, pool); got != tc.want {
@@ -231,8 +237,10 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 				t.Fatalf("notices %v, want %v", got, tc.notices)
 			}
 			got := recordedPR(t, pool, "LEGION-208")
-			if tc.priorApproval && (got.Approval == nil || got.Approval.Yes != (tc.want == phase.Accepting)) {
-				t.Fatalf("approval after the merge = %+v, want yes %t", got.Approval, tc.want == phase.Accepting)
+			wantApproval := tc.keepsApproval || tc.want == phase.Accepting
+			if tc.checkApproval && (got.Approval == nil || got.Approval.Yes != wantApproval ||
+				got.Approval.Yes && got.Approval.Head != headOne) {
+				t.Fatalf("approval after the event = %+v, want yes %t with any standing approval bound to %s", got.Approval, wantApproval, headOne)
 			}
 			if tc.head != "" && got.HeadSHA != tc.head {
 				t.Fatalf("the record ends at head %s, want %s", got.HeadSHA, tc.head)
@@ -260,7 +268,7 @@ func TestAMergedPullRequestsApprovalAndItsRefusedMovesBackAgree(t *testing.T) {
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main",
 		HeadSHA: headOne, MergeSHA: "merge", Failing: []string{}, Cancelled: []string{}, CheckRuns: []record.AttemptRun{},
 		Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateBlocked})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim"})
+	entryOnOpenRun(t, pool, "LEGION-208", placeOf("step", 4), record.RunEntry{Entry: 1, Task: "Review the merged head of #42."})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 	engine := testEngine(config.DesignGateRootIssues, nil)
@@ -284,8 +292,7 @@ func TestAMergedPullRequestsApprovalAndItsRefusedMovesBackAgree(t *testing.T) {
 	}
 
 	back("reviewer-back", claim.RoleReviewer, phase.Reviewing)
-	approval := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
-		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
+	approval := reviewCompletion(t, pool, "LEGION-208", headOne, "pass")
 	if result := apply("approval", approval); result.Refusal != nil {
 		t.Fatalf("the approval was refused: %+v", result.Refusal)
 	}

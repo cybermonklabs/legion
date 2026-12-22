@@ -223,20 +223,6 @@ func TestTheNakDelayDoublesFromNakDelayToItsCap(t *testing.T) {
 	}
 }
 
-// The bound, row by row: a decoded message is given up once JetStream has delivered it 21 times
-// and its first failure is an hour old, decided after the failure; before its handler runs when
-// the delivery before it did not end in a recorded failure; and at once when the stream would
-// delete it before its next delivery, a delivery a daemon stop ended included, on a context the
-// stop does not end. A stop alone gives nothing up by the count and the hour and writes no
-// failure. A recorder a kept review holds back, whose read failed (KeptReviewHold), is recorded as
-// failing, with its hold naming that review, and is never given up at the bound: spec v21 R6 has it
-// try again until the kept facts' bound deletes the review, and only the stream's deletion of its
-// message gives it up. The values are the production ones: count 21, hour 1 h, margin 1 min, the
-// stream's 72 hours.
-//
-// Control: count the hold toward the bound as any other failure (recordFailure without heldBack),
-// and the row of a hold at the bound is given up as bound. Control: write no hold
-// (recordFailure without SetIntakeHeldReview), and both rows of a hold fail their hold's check.
 func TestTheGiveUpRule(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -264,8 +250,6 @@ func TestTheGiveUpRule(t *testing.T) {
 		stop bool
 		// succeeds is a handler that applies the fact; every other row's fails.
 		succeeds bool
-		// held is a handler whose failure is a kept review's failed read holding its recording back.
-		held bool
 
 		handled bool
 		nak     time.Duration
@@ -283,10 +267,6 @@ func TestTheGiveUpRule(t *testing.T) {
 		{name: "a wait past the stream's age", delivered: 5, seeded: true, ended: 4, retryLater: 80 * time.Hour, handled: true, reason: record.GiveUpRetention},
 		{name: "a stop at the bound", delivered: 21, seeded: true, firstAgo: time.Hour, ended: 20, stop: true, handled: true, nak: 5 * time.Minute},
 		{name: "a stop the stream deletes before the next delivery", delivered: 1, storedAgo: retained, stop: true, handled: true, reason: record.GiveUpRetention},
-		{name: "a recorder a kept review holds back past the bound", delivered: 30, seeded: true, firstAgo: 3 * time.Hour, ended: 29, held: true, handled: true,
-			nak: 5 * time.Minute},
-		{name: "a recorder a kept review holds back, which the stream deletes before the next delivery", delivered: 30, seeded: true, firstAgo: 3 * time.Hour,
-			ended: 29, storedAgo: retained, held: true, handled: true, reason: record.GiveUpRetention},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			seq := uint64(100 + i)
@@ -301,10 +281,6 @@ func TestTheGiveUpRule(t *testing.T) {
 			if row.seeded {
 				seedFailure(t, pool, message, row.ended, row.delivered-1, now.Add(-row.firstAgo))
 			}
-			var reviewID int64
-			if row.held {
-				reviewID = keepReviewRow(t, pool, message, "review-"+eventID, now)
-			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			calls := 0
@@ -318,9 +294,6 @@ func TestTheGiveUpRule(t *testing.T) {
 					return Result{}, nil
 				case row.retryLater > 0:
 					return Result{}, &RetryLater{After: row.retryLater, Err: errors.New("GitHub's rate limit")}
-				case row.held:
-					return Result{}, &KeptReviewHold{PullRequest: PullRequestLink{Repo: "sjawhar/legion", Number: 42}, Source: "github", EventID: "review-" + eventID,
-						Err: errors.New("GitHub answered 502"), rowID: reviewID}
 				}
 				return Result{}, errors.New("the handler fails")
 			})
@@ -363,16 +336,6 @@ func TestTheGiveUpRule(t *testing.T) {
 					t.Fatalf("the first failure = %s, want %s", got.FirstFailedAt, want)
 				}
 			}
-			if row.held {
-				var marker *int64
-				if err := pool.QueryRow(context.Background(), `select held_review_id from intake_failures where consumer = $1 and stream_seq = $2`,
-					consumer, seq).Scan(&marker); err != nil {
-					t.Fatalf("read the hold: %v", err)
-				}
-				if marker == nil || *marker != reviewID {
-					t.Fatalf("the failure's hold = %v, want the kept review %d whose read failed", marker, reviewID)
-				}
-			}
 		})
 	}
 }
@@ -407,14 +370,14 @@ func TestAHeadComparisonFailureDoesNotLoseTheOriginalWebhook(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			pool := migratedPool(t)
-			// The record holds #42, as it holds each pull request whose heads the daemon compares:
-			// a fact of one it does not record is kept for the path that records it (keepOrJudge),
-			// and no handler applies it.
+			// Head comparisons run on recorded pull requests.
 			recordPullRequest(t, pool, "LEGION-208", 42)
 			run := productionRun(t, pool, &lockedBuffer{}, clocktest.New(now))
 			payload := "pr-synchronized.json"
+			head := "0123456789abcdef0123456789abcdef01234567"
 			if tc.merged {
 				payload = "pr-merged.json"
+				head = "head-captured"
 			}
 			data := envelopeWithID(t, capturedGitHubEnvelope(t, payload), id)
 			delivery := newDelivery(t, consumer, subject, data, seq, now)
@@ -429,8 +392,8 @@ func TestAHeadComparisonFailureDoesNotLoseTheOriginalWebhook(t *testing.T) {
 			reads := 0
 			run.spec.ReadHeadCommits = func(_ context.Context, repo string, number int, to string) (*HeadCommits, error) {
 				reads++
-				if repo != "sjawhar/legion" || number != 42 || to != "head-captured" {
-					t.Fatalf("compare requested for %s#%d at %s, want sjawhar/legion#42 at head-captured", repo, number, to)
+				if repo != "sjawhar/legion" || number != 42 || to != head {
+					t.Fatalf("compare requested for %s#%d at %s, want sjawhar/legion#42 at %s", repo, number, to, head)
 				}
 				if tc.ordinary {
 					return nil, errors.New("read the prior head from the database")
@@ -461,7 +424,7 @@ func TestAHeadComparisonFailureDoesNotLoseTheOriginalWebhook(t *testing.T) {
 					return Result{}, nil
 				}
 				sync, ok := fact.(PullRequestSynchronized)
-				if !ok || sync.Before != "head-before" || sync.HeadSHA != "head-captured" || sync.Base != "main" || sync.Commits != nil {
+				if !ok || sync.Before != "head-before" || sync.HeadSHA != head || sync.Base != "main" || sync.Commits != nil {
 					t.Fatalf("fact at exhaustion = %+v, want the original synchronize with unread commits", fact)
 				}
 				if tc.applyFails {

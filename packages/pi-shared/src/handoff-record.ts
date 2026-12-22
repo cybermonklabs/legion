@@ -14,18 +14,9 @@ import { staleGitLockNote } from "./git-lock";
  * The phase a completion is of is the one the daemon's record of the issue names for the
  * session's claim (`completionPhase`: the phase of the stored run that claim runs or last ran,
  * else for an architect's claim the phase its task stands in), which the daemon's completion route
- * reads the completion against:
- * the issue's own phase where the claim's run stands there, and otherwise the phase that run has
- * left, where the daemon records a completion that arrives once the issue moved on: the
- * reviewer's, whose review moves the issue on before it completes, is one. Nothing here works that
- * phase out from the role or the issue's phase. A record that names none is refused before the
- * workspace is read (`completionPhaseOf`): a daemon before the completion-phase entry
- * (`20261207105549_completion-phase`) names none, which its upgrade cures, and a daemon from that
- * entry names none for a claim, other than an architect's, that has no run of a known phase at the
- * issue's generation, or whose completion is of no task of the issue's plan. A file-backed phase
- * of the role's own (`FILE_BACKED`) ends with a handoff record on the issue, so its completion
- * carries the report; one of the issue's own phase, where the claim's run stands, that carries none
- * is refused naming the report. The completion's `commit` is the head the report names: every
+ * reads the completion against.
+ * A file-backed phase of the role's own (`FILE_BACKED`) ends with a handoff record on the issue,
+ * and a claim still working that phase must send its report. The report supplies `commit`: every
  * file-backed role's report carries `head`, the 40-character lower-case commit the work it reports
  * was done against, and the daemon takes a completion of an earlier phase entry only at that head.
  * It is read from the report and never from the workspace, because a sibling role's push moves
@@ -71,16 +62,6 @@ import { staleGitLockNote } from "./git-lock";
  * completion of that phase already stands, or no role works the issue's phase) and
  * `409 HANDOFF_REPORT_REQUIRED` where it would. So no worker is told here to write a report the
  * daemon would not read, and the daemon never records a sibling's `@-` beside a report.
- *
- * Every other phase completion — retro, the merger's, a step of a role the deployment or the
- * issue's plan defines, the architect's — sends the commit the workspace stands on, `@-`, and any
- * report the agent gave, which the daemon refuses `HANDOFF_REPORT_UNEXPECTED`; the daemon refuses
- * that `@-` `HANDOFF_HEAD_MERGED_FORWARD` when it is a head a merge forward replaced. A production
- * check's report (`check_opened_at`) resolves neither: `legion-phase-ops.ts` bypasses this module
- * for it, and so
- * does a completion with a rating and no verdict whose record says the claim serves a retro of no
- * phase (`completionRetroReport`). Without either, even a call on a done issue follows the phase
- * path and asks this module.
  *
  * The module also reads the head of the step's branch at origin that a `ready_for_update` signal
  * reports (`findPushedBranchHead`): `legion/<issue>@origin` for the task that holds the issue's own

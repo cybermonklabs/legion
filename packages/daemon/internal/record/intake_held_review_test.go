@@ -11,18 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A recording that deletes its message's open failure, whose hold names a kept review, and then
-// takes that review, as the fact's transaction does (intake's recordStreamPosition, then
-// replayRecorded), commits beside a delete of the review at the same time (the expiry pass, a gone
-// give-up). The delete takes the review's row and then, through the hold's on delete set null, the
-// failure's; ClearIntakeFailure takes the hold's review row first, so the two take them in one
-// order. The test plays the delete: it takes the review's row and holds it while the recording
-// runs; once the recording waits, the delete runs and commits. Both commit, the failure is gone and
-// the recording takes nothing.
-//
-// Control: delete the failure with no lock of its hold's review first, and PostgreSQL aborts one of
-// the two as a deadlock (40P01): the recording waits on the review at its take while it holds the
-// failure's row, which the delete's set null waits on.
+// A persisted failure can still refer to a kept review. The recording and expiry
+// both need those rows, so they must lock them in the same order.
 func TestARecordingThatClearsAHeldFailureAndADeleteOfItsReviewBothCommit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -40,8 +30,8 @@ func TestARecordingThatClearsAHeldFailureAndADeleteOfItsReviewBothCommit(t *test
 		failure, err := NewStore().NoteFailure(ctx, tx, message, 29, "GitHub answered 502", at)
 		must(t, err)
 		failureID = failure.ID
-		must(t, LockHeldReview(ctx, tx, reviewID, "LEGION"))
-		must(t, SetIntakeHeldReview(ctx, tx, failureID, reviewID, "LEGION"))
+		_, err = tx.Exec(ctx, `update intake_failures set held_review_id = $1 where id = $2`, reviewID, failureID)
+		must(t, err)
 	})
 	deleter, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {

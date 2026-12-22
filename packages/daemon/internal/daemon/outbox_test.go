@@ -366,9 +366,6 @@ type noArtifacts struct{}
 func (noArtifacts) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
 	return dispatch.DeliveryRankAnswer{Decision: fixtureRank(project, returned, starting, holding, waiting, nil)}, nil
 }
-func (noArtifacts) ForwardMerges(_ context.Context, repo, _, _, _ string) (dispatch.ForwardMergeAnswer, error) {
-	return dispatch.ForwardMergeAnswer{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no route for GET /api/v2/repositories/" + repo + "/forward-merge"}
-}
 
 func (noArtifacts) IssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
 	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
@@ -3708,13 +3705,14 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		review intake.PullRequestReview
-		accept bool
-		want   string
+		name    string
+		verdict string
+		summary string
+		accept  bool
+		want    string
 	}{
-		{name: "approved, accepted into retro", review: intake.PullRequestReview{State: "APPROVED"}, accept: true, want: "Phase: retro."},
-		{name: "changes requested into the next round", review: intake.PullRequestReview{State: "CHANGES_REQUESTED", Body: "scripted changes requested, round 3"}, want: "round 3"},
+		{name: "approved, accepted into retro", verdict: "pass", summary: "approved", accept: true, want: "Phase: retro."},
+		{name: "changes requested into the next round", verdict: "fail", summary: "scripted changes requested, round 3", want: "round 3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
@@ -3727,9 +3725,6 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 			// marks the retro start for a slot (record.SlotRule.KeepsSlotAt). The slot seeded here
 			// also lets that marked start be claimed.
 			holdSlot(t, pool, issue.Key)
-			// The head is spelled as GitHub spells one, since a review the review App submits
-			// decides a round only when its Legion footer names the pull request's head
-			// (the workflow core's reviewOn).
 			const head = "16973163c4b8a90d2e5f1736a8b0c4d9e2f51637"
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				// The settlement is the head's own, which the approval reads nothing of; GitHub's
@@ -3739,10 +3734,7 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 			}); err != nil {
 				t.Fatalf("put the pull request: %v", err)
 			}
-			// The reviewer's claim, which the daemon started it on, under the token it names the
-			// claim by: the claim the daemon's record of its submitted review names (the workflow
-			// core's reviewOn). Its completion arrives after its own review has moved the issue, and is
-			// recorded on its row (workflow's leftItsPhase).
+			// The completion must come from the claim the step's run names.
 			const reviewerClaim = "legion-legion-legion-208-reviewer"
 			seedReviewerSession(t, pool, "LEGION", "LEGION-208", "ses-reviewer")
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -3757,8 +3749,7 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 			}
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 			sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands // exactly what the daemon wires
-			const reviewApp = "legion-reviewer[bot]"
-			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), ReviewAppLogin: reviewApp}, quietLogger(), workflowtest.Core)
+			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 			clock := time.Now()
 			runner := &outbox{
 				dispatchProject: "LEGION",
@@ -3779,6 +3770,9 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 			}
 			completes := func(id string, fact intake.HandoffComplete) {
 				t.Helper()
+				if fact.Role == claim.RoleReviewer {
+					fact = givenReviewFact(t, ctx, pool, records, fact)
+				}
 				result, err := complete(t, ctx, pool, id, fact, engine)
 				if err != nil || result.Refusal != nil {
 					t.Fatalf("complete %s = %+v, %v", id, result.Refusal, err)
@@ -3803,12 +3797,9 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 			sup.deps.Conns.(*fake.Conns).Register(implementer, conn)
 
 			// The reviewer asks for round 2, and the implementer starts on its task.
-			apply("review:round-2", intake.PullRequestReview{Repo: "acme/widgets", Number: 118, State: "CHANGES_REQUESTED", CommitID: head, HeadSHA: head, Author: reviewApp,
-				Body: "scripted changes requested, round 2", Submitted: submittedFor(reviewerClaim, head, 0)})
-			// The review itself ended the round; the reviewer's completion follows it, recorded on
-			// the reviewer's own row with the issue already in implementing.
 			completes("handoff:reviewer:reviewing:1", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleReviewer,
-				Claim: reviewerClaim, HandoffRecord: "review-round-1", HandoffVersion: 1})
+				Claim: reviewerClaim, Verdict: "fail", Commit: head, Summary: "scripted changes requested, round 2",
+				HandoffRecord: "review-round-1", HandoffVersion: 1})
 			due("the round-2 start")
 			machine, found := sup.Machine(implementer)
 			if !found {
@@ -3856,12 +3847,9 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 			// The tester passes, and the reviewer decides.
 			completes("handoff:tester:testing:2", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleTester, Claim: tester, HandoffRecord: "test-round-2", HandoffVersion: 1, Verdict: "pass"})
 			due("the move to reviewing")
-			review := tc.review
-			review.Repo, review.Number, review.CommitID, review.HeadSHA, review.Author = "acme/widgets", 118, head, head, reviewApp
-			review.Submitted = submittedFor(reviewerClaim, head, 0)
-			apply("review:after-round-2", review)
 			completes("handoff:reviewer:reviewing:2", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleReviewer,
-				Claim: reviewerClaim, HandoffRecord: "review-round-2", HandoffVersion: 2})
+				Claim: reviewerClaim, Verdict: tc.verdict, Commit: head, Summary: tc.summary, Report: fmt.Sprintf(`{"summary":%q}`, tc.summary),
+				HandoffRecord: "review-round-2", HandoffVersion: 2})
 			if tc.accept {
 				// The sign-off names the root's architect, the generation and the run of accepting,
 				// as the route reads them (api's signOff).

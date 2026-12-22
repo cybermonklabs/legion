@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -135,7 +136,7 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	if look := c.ServingCheck(); look.Look > 0 {
 		openedAt = &look.OpenedAt
 	}
-	position, err := s.handoffPosition(r.Context(), c.Issue, c.Role, c.Token, openedAt, nil, true)
+	position, err := s.handoffPosition(r.Context(), c.Issue, c.Role, c.Token, openedAt, &c, true)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: the record of a claim's issue could not be read for what it owes", "claim", req.ClaimToken)
 		s.refuse(w, r, http.StatusInternalServerError, "read the issue record: "+err.Error())
@@ -235,13 +236,11 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // checkReport).
 //
 // The retro Legion runs as a task of no phase, after the issue's close or beside its merge, is read
-// the same way, after the look: a claim serving that retro (servedRetroRun, the rule the completion
-// route takes the retro's report on: the retro's task the worker took, or the retro's own turn that
-// was running at the close) owes it while the record holds it open, of the run the claim serves,
-// and the claim is its agent (record.RunRetro.Agent). Its work is named by where the issue stands
-// (record.RetroName). A done issue runs no phase, so that retro is the whole of what its agent can
-// owe there, beside a look; a retro the record has ended, by its report, its bound or a todo, is
-// owed by nobody, whatever the claim still serves.
+// the same way, after the look: a claim serving that exact retro (readCompletionRetro, the rule
+// the completion route takes the retro's report on) owes it while the row is open for that claim.
+// Its work is named by where the issue stands (record.RetroName). A done issue runs no phase,
+// so that retro is the whole of what its agent can owe there, beside a look. A retro the record
+// has ended, by its report, its bound or a todo, is owed by nobody, whatever the claim still serves.
 //
 // A claim that owes neither a look nor that retro owes its phase while the five terms of R1 all
 // hold, and nothing otherwise. The second term is this function's own but for its last clause;
@@ -295,9 +294,9 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //
 // A prompt of the task Oh My Pi acknowledged and has not answered (supervise's
 // Machine.outstanding) makes a late turn the task's, so the confirmation it gives is what
-// ServingCheck, ServingRetro and claimServes read here. The completion route reads a phase
-// completion's run and entry through claimServes too, the retro's run through ServingRetro
-// (servedRetroRun), and ServingCheck only to refuse, in verifying, a served look's completion that
+// ServingCheck, ServingRetroRef and claimServes read here. The completion route reads a phase
+// completion's run and entry through claimServes too, its retro through readCompletionRetro, and
+// ServingCheck only to refuse, in verifying, a served look's completion that
 // names no check (CHECK_LOOK_NOT_SERVED): a check report itself is held to its look id, never to
 // what the claim serves (checkReport).
 func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) OwedResponse {
@@ -312,14 +311,15 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 			return OwedResponse{Owes: true, Work: "the production check of " + issue.Key, Architect: owner}
 		}
 	}
-	if run := servedRetroRun(c, c.Token, position.retro); run > 0 {
-		if retro := position.retro; retro != nil && retro.Open() && retro.Generation == run && retro.Agent == c.Token {
-			return OwedResponse{Owes: true, Work: "the " + record.RetroName(*issue, run) + " of " + issue.Key, Architect: owner}
-		}
+	if retro := position.retro; position.retroKey.Generation != 0 && retro != nil && retro.Open() && retro.Agent == c.Token {
+		return OwedResponse{Owes: true, Work: "the " + record.RetroName(*issue, retro.Generation) + " of " + issue.Key, Architect: owner}
 	}
 	at := position.workPhase()
 	role := position.stepRole(c.Role)
 	if role == claim.RoleArchitect {
+		if renewedAcceptanceOwed(position, c.Token) {
+			return OwedResponse{Owes: true, Work: "the accepting phase of " + issue.Key, Architect: owner}
+		}
 		return nothing
 	}
 	works := position.rerun || issue.RunsAt(at, role)
@@ -342,4 +342,21 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 		return nothing
 	}
 	return OwedResponse{Owes: true, Work: fmt.Sprintf("the %s phase of %s", at, issue.Key), Architect: owner}
+}
+
+func renewedAcceptanceOwed(p completionPosition, caller claim.Token) bool {
+	if p.plan == nil || p.lingers || p.hold != nil || p.phase != phase.Merging || !record.InWorkflow(*p.issue) {
+		return false
+	}
+	owner, err := record.OwnerClaim(*p.issue)
+	if err != nil || caller != owner || p.run.Role != claim.RoleArchitect ||
+		p.run.Claim != owner || p.run.Mark != record.RunOpen || p.run.Ref.Generation() != p.issue.Generation {
+		return false
+	}
+	task, ok := p.plan.TaskOf(p.task)
+	if !ok {
+		return false
+	}
+	at, ok := record.AcceptanceRerun(task, p.steps)
+	return ok && p.run.Ref.Place() == at.StepPlace(task.Task)
 }

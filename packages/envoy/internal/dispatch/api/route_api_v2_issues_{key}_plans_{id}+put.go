@@ -21,12 +21,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"step is a record of that role; its needs are the ids of the tasks of the plan it needs, [] for none, and " +
 			"a task written without needs answers them null, as not recorded; its attesters are the steps of the plan " +
 			"that attest its work, each {task, place}, the attesting task and the step's place in it from 1, [] for " +
-			"none required, and a task written without attesters answers them null, as not recorded. source, " +
-			"artifact_id, version and tasks are one fact: a write whose version is above the one the plan holds " +
-			"replaces all, and so does a write at that version whose tasks carry attesters where none of the plan's " +
-			"tasks carries any; every other write leaves them, a " +
-			"default plan counting as version 0, so a write that arrives late, twice or out of order changes " +
-			"nothing; the generation is the first write's. A body every member of which the plan holds as sent " +
+			"none required, and a task written without attesters answers them null, as not recorded. An optional block_id " +
+			"distinguishes different occurrences of the same task slug. A newer version replaces the plan. A write of the same " +
+			"version can fill missing attesters and block identities without overwriting held values. The default plan counts as " +
+			"version 0. The first write sets the generation. An unchanged body " +
 			"answers the plan and writes nothing. The write makes the plan whatever id it names, so no plan is " +
 			"missing to it. The actor " +
 			"must be session legion-daemon:<PROJECT> of the issue's project, or session legion-daemon:<P> of another " +

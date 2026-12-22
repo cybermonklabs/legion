@@ -537,8 +537,7 @@ func TestTheStuckNoticeNamesASkippedCheckSkipped(t *testing.T) {
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 	apply("settled", naming(settledRunsAt(headOne, 1, []record.AttemptRun{wordedRun("unit tests", 2, "success"), skippedRun("envoy-go", 3)}),
 		status("deploy", "success", 1)))
-	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
-		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
+	mustTake(t, "the reviewer's approval", apply("approve", reviewCompletion(t, pool, "LEGION-208", headOne, "pass")))
 	told := reviewStuckNotices(t, pool)
 	want := "GitHub reported on head " + headOne + `: "envoy-go" skipped, "unit tests" success; commit statuses: "deploy" success; ` +
 		skippedSaid + ". The issue waits in reviewing"

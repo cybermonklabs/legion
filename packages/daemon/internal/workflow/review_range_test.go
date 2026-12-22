@@ -43,18 +43,8 @@ func reviewerEntry(t *testing.T, pool *pgxpool.Pool) record.Run {
 	return entryOf(t, pool, "LEGION-208", claim.RoleReviewer)
 }
 
-// reviewTestedAt is when each review of these tests is submitted: just after the one moment the
-// test engine's clock reads (testEngine), at which every entry these tests raise is raised, as a
-// real review is submitted after its round's entry. No time decides whether a review moves the
-// commit the reviewer read: the entry the daemon recorded with it does (workflow's review). It is
-// within answerSkew of a completion that clock applies, so it is no answer of the reviewer's to a
-// round it completed, as a review submitted before the completion is not.
 var reviewTestedAt = time.Date(2026, 9, 23, 0, 0, 5, 0, time.UTC)
 
-// reviewAt is the review App's review of state as the reviewer submits it for the round that
-// stands, the daemon's record of it naming head, the claim the shared fixtures start the reviewer
-// under and the entry the reviewer's run holds when it is built (roundSubmitted). A review of
-// another round sets its own record (submittedAt).
 func reviewAt(t *testing.T, pool *pgxpool.Pool, id int64, state, head string, at time.Time) intake.PullRequestReview {
 	t.Helper()
 	return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: id, State: state, CommitID: head,
@@ -72,16 +62,13 @@ func backToReviewing(t *testing.T, pool *pgxpool.Pool, engine *Engine, round int
 		Summary: "tested", Verdict: "pass", HandoffRecord: "test-" + n, HandoffVersion: round})
 }
 
-// The reviewer's own deciding review of the entry that stands writes the commit it read on the
-// reviewer's row beside the round's decision (record.PhaseRow.ReviewedHead), and the entry into
-// the next round, which clears the decision (clearHandoff), leaves that commit where it stands.
 func TestADecidingReviewRecordsTheCommitItRead(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedReviewOf(t, pool, headOne, "green")
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	apply := applyFacts(t, pool, engine)
-	apply("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
+	mustTake(t, "reviewer requests changes", apply("request-changes", reviewCompletion(t, pool, "LEGION-208", headOne, "fail")))
 	if got := issuePhase(t, pool); got != phase.Implementing {
 		t.Fatalf("after the request for changes the issue is in %s, want implementing", got)
 	}
@@ -102,9 +89,7 @@ func TestADecidingReviewRecordsTheCommitItRead(t *testing.T) {
 	}
 }
 
-// anEarlierReviewRead seeds LEGION-208's reviewer row with headEarlier as the commit an earlier
-// deciding review read, so a review that then records nothing still reads headEarlier and cannot
-// pass for one that recorded the head its own record names.
+// Give no-op assertions an earlier head so they can detect both clearing and overwriting it.
 func anEarlierReviewRead(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	row := reviewerRow(t, pool)
@@ -112,10 +97,6 @@ func anEarlierReviewRead(t *testing.T, pool *pgxpool.Pool) {
 	seedPhase(t, pool, row)
 }
 
-// decidedAtHeadOne fails the test unless the reviewer's row reads headOne, the head its deciding
-// review of state was recorded at, as the commit that review read; and, after a request for
-// changes, unless the task of the reviewer's next round names headOne and not the headEarlier
-// anEarlierReviewRead seeded.
 func decidedAtHeadOne(t *testing.T, pool *pgxpool.Pool, engine *Engine, state string) {
 	t.Helper()
 	if got := reviewerRow(t, pool).ReviewedHead; got != headOne {
@@ -132,10 +113,6 @@ func decidedAtHeadOne(t *testing.T, pool *pgxpool.Pool, engine *Engine, state st
 	}
 }
 
-// undecidingReview is a review that decides no round: a comment, a review refused for the head
-// its record names, or a review of an issue outside reviewing. Each is the reviewer's own review
-// of the round that stands, recorded at that round's entry, so only what decides the round keeps
-// it from moving the commit.
 type undecidingReview struct {
 	name  string
 	state string
@@ -145,17 +122,16 @@ type undecidingReview struct {
 	outsideReviewing bool
 }
 
-// reviewsThatDecideNothing are the three undeciding reviews of head.
 func reviewsThatDecideNothing(head string) []undecidingReview {
 	return []undecidingReview{
 		{name: "a comment", state: "commented", recordedHead: head},
-		{name: "a review its recorded head refuses", state: "changes_requested", recordedHead: headEarlier},
+		{name: "an approval of the current head", state: "approved", recordedHead: head},
+		{name: "a request for changes of the current head", state: "changes_requested", recordedHead: head},
+		{name: "a request for changes of an older head", state: "changes_requested", recordedHead: headEarlier},
 		{name: "a review outside reviewing", state: "approved", recordedHead: head, outsideReviewing: true},
 	}
 }
 
-// review is the review App's review id of head, submitted at at, as the reviewer posts it once the
-// fixture stands where the case puts it.
 func (u undecidingReview) review(t *testing.T, pool *pgxpool.Pool, id int64, head string, at time.Time) intake.PullRequestReview {
 	t.Helper()
 	review := reviewAt(t, pool, id, u.state, head, at)
@@ -163,9 +139,6 @@ func (u undecidingReview) review(t *testing.T, pool *pgxpool.Pool, id int64, hea
 	return review
 }
 
-// Only a review that decides the round in reviewing moves the commit: a comment decides nothing, a
-// review refused for the head its record names decides nothing, and a review of an issue outside
-// reviewing decides no round.
 func TestAReviewThatDecidesNothingRecordsNoCommit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range reviewsThatDecideNothing(headOne) {
@@ -188,12 +161,6 @@ func TestAReviewThatDecidesNothingRecordsNoCommit(t *testing.T) {
 	}
 }
 
-// A review that decides nothing leaves the commit an earlier deciding review recorded where it
-// stands, as it leaves an empty one empty (TestAReviewThatDecidesNothingRecordsNoCommit): each case
-// starts in round 2, after the reviewer's request for changes of round 1 recorded headOne and the
-// implementer's push moved the pull request to headTwo, and the review it applies names a head
-// other than headOne. A path that cleared the commit would read none, and one that moved it would
-// read the head that review names.
 func TestAReviewThatDecidesNothingKeepsTheCommitAnEarlierReviewRecorded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range reviewsThatDecideNothing(headTwo) {
@@ -202,7 +169,7 @@ func TestAReviewThatDecidesNothingKeepsTheCommitAnEarlierReviewRecorded(t *testi
 			seedReviewOf(t, pool, headOne, "green")
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			apply := applyFacts(t, pool, engine)
-			apply("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
+			mustTake(t, "reviewer requests changes", apply("request-changes", reviewCompletion(t, pool, "LEGION-208", headOne, "fail")))
 			mergesForward(t, pool, engine, headOne, headTwo, reviewTestedAt.Add(time.Hour))
 			backToReviewing(t, pool, engine, 2)
 			if got := issuePhase(t, pool); got != phase.Reviewing {
@@ -227,16 +194,14 @@ func TestAReviewThatDecidesNothingKeepsTheCommitAnEarlierReviewRecorded(t *testi
 	}
 }
 
-// A person's review decides a round as it always has, on the commit_id its webhook carried, and
-// the round's decision is the person's. The commit the reviewer's next round is told is still the
-// one the reviewer's newest recorded review read: the reviewer never read the person's.
 func TestAPersonsReviewDoesNotMoveTheReviewersCommit(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedReviewOf(t, pool, headOne, "green")
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	apply := applyFacts(t, pool, engine)
-	apply("reviewer-requests-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
+	mustTake(t, "reviewer requests changes", apply("reviewer-requests-changes", reviewCompletion(t, pool, "LEGION-208", headOne, "fail")))
+	mergesForward(t, pool, engine, headOne, headTwo, reviewTestedAt.Add(time.Minute))
 	backToReviewing(t, pool, engine, 2)
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the tester passed round 2 the issue is in %s, want reviewing", got)
@@ -244,26 +209,20 @@ func TestAPersonsReviewDoesNotMoveTheReviewersCommit(t *testing.T) {
 
 	apply("person-requests-changes", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 2, State: "changes_requested", CommitID: headTwo,
 		Author: "a-writer", AuthorCanWrite: true, Body: "rename it", SubmittedAt: time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)})
-	if got := issuePhase(t, pool); got != phase.Implementing {
-		t.Fatalf("after the person's request for changes the issue is in %s, want implementing", got)
+	if got := issuePhase(t, pool); got != phase.Reviewing {
+		t.Fatalf("after the person's request for changes the issue is in %s, want reviewing", got)
 	}
 	row := reviewerRow(t, pool)
-	if row.Decision == nil || row.Decision.State != "changes_requested" || row.Decision.Head != headTwo || row.Decision.Body != "rename it" {
-		t.Fatalf("round 2's decision = %+v, want the person's request for changes at %s", row.Decision, headTwo)
+	if row.Decision != nil {
+		t.Fatalf("round 2's decision = %+v, want none: a GitHub review cannot decide it", row.Decision)
 	}
 	if row.ReviewedHead != headOne {
 		t.Fatalf("the reviewer's row reads the reviewed commit %q, want %s: the person's review is no review the reviewer read", row.ReviewedHead, headOne)
 	}
 
-	backToReviewing(t, pool, engine, 3)
-	if got := issuePhase(t, pool); got != phase.Reviewing {
-		t.Fatalf("after the tester passed round 3 the issue is in %s, want reviewing", got)
-	}
-	third := reviewerEntry(t, pool)
-	readsReviewingTask(t, "round 3", third.Entry.Task, 3)
-	if !strings.Contains(third.Entry.Task, reviewedPartOf(headOne)) {
-		t.Fatalf("round 3's task = %q, want it to name %s, the commit the reviewer's own last review read, and not the person's %s",
-			third.Entry.Task, headOne, headTwo)
+	mustTake(t, "round 2's completion", apply("reviewer-passes", reviewCompletion(t, pool, "LEGION-208", headTwo, "pass")))
+	if row := reviewerRow(t, pool); row.Decision == nil || row.Decision.State != "approved" || row.Decision.Head != headTwo || row.ReviewedHead != headTwo {
+		t.Fatalf("round 2's reviewer row = %+v, want its own approval and reviewed head %s", row, headTwo)
 	}
 }
 
@@ -349,7 +308,7 @@ func entersRoundOne(t *testing.T, pool *pgxpool.Pool) (*Engine, func(string, int
 // at headOne in its first.
 func reviewedTwice(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
-	applyFacts(t, pool, engine)("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
+	mustTake(t, "reviewer requests changes", complete(t, pool, engine, "request-changes", reviewCompletion(t, pool, "LEGION-208", headOne, "fail")))
 	backToReviewing(t, pool, engine, 2)
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the tester passed round 2 the issue is in %s, want reviewing", got)
@@ -392,13 +351,6 @@ func onlyReviewerStart(t *testing.T, pool *pgxpool.Pool) record.SuperviseRequest
 	return starts[0]
 }
 
-// A later review round is told the commit the review before it read (v-review-range): the
-// reviewer's own deciding review in round 1, which names round 1's entry, recorded the commit it
-// read on the reviewer's row (record.PhaseRow.ReviewedHead), and the start of round 2 names it in
-// its task (namingTheReviewRound), before the sentence of its entry, which ends the task. The
-// first round of a generation has no earlier review, and its task names no commit; nor does a task
-// of any other of Legion's roles (a review step of a role of the deployment or of the plan names
-// its own commit).
 func TestALaterReviewRoundIsToldTheCommitTheReviewBeforeItRead(t *testing.T) {
 	t.Parallel()
 	pool, engine, _ := reviewRoundOne(t)
@@ -436,16 +388,11 @@ func TestALaterReviewRoundIsToldTheCommitTheReviewBeforeItRead(t *testing.T) {
 	}
 }
 
-// The commit a later round names is the one the reviewer's own NEWEST deciding review read, not
-// its first (record.PhaseRow.ReviewedHead, "the commit that the reviewer's own newest deciding
-// review read"): round 1 requests changes at headOne; the implementer's push moves the pull
-// request to headTwo; round 2 names headOne and requests changes at headTwo; round 3 names headTwo
-// and not headOne. A review that kept only the first commit it saw would hand round 3 a range
-// that reads round 2's work again.
+// Use different heads so a round cannot pass by retaining only the first reviewed commit.
 func TestALaterRoundNamesTheCommitOfTheReviewersNewestDecidingReview(t *testing.T) {
 	t.Parallel()
 	pool, engine, apply := reviewRoundOne(t)
-	apply("request-changes-1", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
+	mustTake(t, "round 1 requests changes", apply("request-changes-1", reviewCompletion(t, pool, "LEGION-208", headOne, "fail")))
 	if got := issuePhase(t, pool); got != phase.Implementing {
 		t.Fatalf("after round 1's request for changes the issue is in %s, want implementing", got)
 	}
@@ -460,7 +407,7 @@ func TestALaterRoundNamesTheCommitOfTheReviewersNewestDecidingReview(t *testing.
 		t.Fatalf("round 2's task = %q, want it to name %s, the commit round 1's review read", second, headOne)
 	}
 
-	apply("request-changes-2", reviewAt(t, pool, 2, "changes_requested", headTwo, reviewTestedAt.Add(2*time.Hour)))
+	mustTake(t, "round 2 requests changes", apply("request-changes-2", reviewCompletion(t, pool, "LEGION-208", headTwo, "fail")))
 	if got := issuePhase(t, pool); got != phase.Implementing {
 		t.Fatalf("after round 2's request for changes the issue is in %s, want implementing", got)
 	}
@@ -475,17 +422,14 @@ func TestALaterRoundNamesTheCommitOfTheReviewersNewestDecidingReview(t *testing.
 	}
 }
 
-// The commit a later round names is the head the reviewer's own review names in its Legion footer,
-// never GitHub's commit_id for that review (reviewHead): GitHub moves a review's commit_id onto each
-// later head of the pull request, so round 1's request for changes here reads headOne by its footer
-// while its commit_id already names headTwo. A commit taken from the commit_id would hand round 2 a
-// range from a head the reviewer never read.
-func TestALaterRoundNamesTheHeadTheReviewsFooterNamesAndNotItsCommitID(t *testing.T) {
+func TestALaterRoundNamesTheCompletionCommitAndNotTheGitHubReviewCommit(t *testing.T) {
 	t.Parallel()
 	pool, engine, apply := reviewRoundOne(t)
-	review := reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt)
-	review.CommitID = headTwo
-	apply("request-changes", review)
+	review := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "changes_requested", CommitID: headTwo,
+		Author: testReviewApp, Submitted: roundSubmitted(t, pool, reviewClaim, headOne)}
+	mustTake(t, "GitHub review", apply("github-review", review))
+	assertPhase(t, pool, phase.Reviewing)
+	mustTake(t, "reviewer requests changes", apply("request-changes", reviewCompletion(t, pool, "LEGION-208", headOne, "fail")))
 	if got := issuePhase(t, pool); got != phase.Implementing {
 		t.Fatalf("after round 1's request for changes the issue is in %s, want implementing", got)
 	}
@@ -493,22 +437,16 @@ func TestALaterRoundNamesTheHeadTheReviewsFooterNamesAndNotItsCommitID(t *testin
 	second := reviewerEntry(t, pool).Entry.Task
 	readsReviewingTask(t, "round 2", second, 2)
 	if !strings.Contains(second, reviewedPartOf(headOne)) || strings.Contains(second, headTwo) {
-		t.Fatalf("round 2's task = %q, want it to name %s, the head round 1's footer names, and not %s, its commit_id", second, headOne, headTwo)
+		t.Fatalf("round 2's task = %q, want its prior completion's commit %s, not GitHub's commit %s", second, headOne, headTwo)
 	}
 }
 
-// Every way back into reviewing that keeps the generation tells the reviewer the commit its last
-// deciding review read: a transition's start whichever move came before it (enter stores that
-// task, so a claim behind its entry is sent the same text), the retry of a held phase, each start
-// of a worker level with its entry that builds the phase's resume task — a ready worker's
-// catch-up, the boot's resume, the silence repair, and the owed entry of a row that names no
-// task — and the promotion a carried hand-over makes, which keeps its rows (admit's readmit
-// returns before the clear for an orphan) and so keeps the commit.
+// A worker resuming its current generation still needs the last completed review's commit.
 func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 	t.Parallel()
 	t.Run("the architect's move back after an approval", func(t *testing.T) {
 		pool, engine, apply := reviewRoundOne(t)
-		apply("approve", reviewAt(t, pool, 1, "approved", headOne, reviewTestedAt))
+		mustTake(t, "reviewer approval", apply("approve", reviewCompletion(t, pool, "LEGION-208", headOne, "pass")))
 		if got := issuePhase(t, pool); got != phase.Accepting {
 			t.Fatalf("after the approval the issue is in %s, want accepting", got)
 		}
@@ -725,19 +663,34 @@ func TestAGenerationThatClearsItsRowsNamesNoCommit(t *testing.T) {
 // round 2's task names no reviewed commit.
 func TestALaterReviewRoundWithItsRecordRemovedIsToldNoCommit(t *testing.T) {
 	t.Parallel()
-	pool, engine, apply := reviewRoundOne(t)
-	first := reviewerEntry(t, pool)
-	apply("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
-	if _, err := pool.Exec(context.Background(), "update phases set reviewed_head = '', reviewed_heads = '{}'::jsonb where issue = 'LEGION-208' and role = 'reviewer'"); err != nil {
-		t.Fatalf("remove the reviewed commit: %v", err)
-	}
-	backToReviewing(t, pool, engine, 2)
-	second := reviewerEntry(t, pool)
-	if second.Entry.Entry <= first.Entry.Entry {
-		t.Fatalf("round 2's reviewer run is on entry %d, want one above round 1's %d: round 2 started", second.Entry.Entry, first.Entry.Entry)
-	}
-	readsReviewingTask(t, "round 2", second.Entry.Task, 2)
-	if !endsNamingNoCommit(second.Entry.Task, second.Entry.Entry) {
-		t.Fatalf("round 2's task = %q, want it to end naming no reviewed commit, `none`: the record of round 1's review was removed", second.Entry.Task)
+	for _, tc := range []struct {
+		name    string
+		removed bool
+	}{
+		{name: "the record kept", removed: false},
+		{name: "the record removed", removed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, engine, apply := reviewRoundOne(t)
+			first := reviewerEntry(t, pool)
+			mustTake(t, "reviewer requests changes", apply("request-changes", reviewCompletion(t, pool, "LEGION-208", headOne, "fail")))
+			if tc.removed {
+				if _, err := pool.Exec(context.Background(), "update phases set reviewed_head = '', reviewed_heads = '{}'::jsonb where issue = 'LEGION-208' and role = 'reviewer'"); err != nil {
+					t.Fatalf("remove the reviewed commit: %v", err)
+				}
+			}
+			backToReviewing(t, pool, engine, 2)
+			second := reviewerEntry(t, pool)
+			if second.Entry.Entry <= first.Entry.Entry {
+				t.Fatalf("round 2's reviewer run is on entry %d, want one above round 1's %d: round 2 started", second.Entry.Entry, first.Entry.Entry)
+			}
+			readsReviewingTask(t, "round 2", second.Entry.Task, 2)
+			if tc.removed && !endsNamingNoCommit(second.Entry.Task, second.Entry.Entry) {
+				t.Fatalf("round 2's task = %q, want it to end naming no reviewed commit, `none`: the record of round 1's review was removed", second.Entry.Task)
+			}
+			if !tc.removed && !strings.Contains(second.Entry.Task, reviewedPartOf(headOne)) {
+				t.Fatalf("round 2's task = %q, want it to name %s, the commit round 1's review read", second.Entry.Task, headOne)
+			}
+		})
 	}
 }

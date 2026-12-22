@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -20,26 +21,31 @@ import (
 //
 // Obligations (C5): those of the move the sign-off pass makes; a refusal opens, closes and
 // withdraws none.
-func signOff(s State, at core.Time, task string) (State, []Effect) {
+func signOff(s State, at core.Time, task, head string) (State, []Effect) {
 	st := &stepping{s: s, at: at}
-	code, words, ti := signOffJudged(s, task)
+	code, words, ti := signOffJudged(s, task, head)
 	if code != "" {
 		return st.refuse(409, code, words)
 	}
 	t := s.Tasks[ti]
+	if place := rerunAcceptance(t); place != 0 {
+		step, _ := stepAt(t, place)
+		t.JoinedHead = head
+		st.s.Tasks = putTask(st.s.Tasks, ti, t)
+		st.closeOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == place && o.Role == step.Role }, core.Advanced)
+		st.rerunPassed(ti, place, StepRecord{Task: t.ID, Place: place, Role: step.Role, Claim: claimOf(s, t, place), Commit: head})
+		return st.s, st.effects
+	}
 	st.s.Rows = putRow(st.s.Rows, signedOffRow(s, t, at))
 	st.settleAttestations()
 	return st.s, st.effects
 }
 
 // SignOffJudgement is the judgement of the owner's sign-off of task, "" where the call names none,
-// on s: the refusal, nil where none refuses it, and the id of the task it judged: the task it
-// accepts, or the task whose step waits for the join of its needs where that wait refuses it
-// (SIGNOFF_JOIN_WAITING, whose refusal the engine logs naming the task); "" for any other refusal.
-// It is the judgement Step applies to a sign_off event (signOffJudged), which the sign_off route
-// asks on a state it loads read-only before it writes in Dispatch.
-func SignOffJudgement(s State, task string) (*Refusal, string) {
-	code, words, ti := signOffJudged(s, task)
+// on s. It returns the accepted task, or the task whose join blocks sign-off along with the refusal.
+// The route uses the same judgement as the sign_off event, including the exact head of a rerun.
+func SignOffJudgement(s State, task, head string) (*Refusal, string) {
+	code, words, ti := signOffJudged(s, task, head)
 	switch code {
 	case "":
 		return nil, s.Tasks[ti].ID
@@ -67,7 +73,7 @@ func signedOffRow(s State, t Task, at core.Time) Row {
 // join of its needs (SIGNOFF_JOIN_WAITING: the move would clear the wait, so the merge and the retro
 // would start on a branch that never took the needs' work; LEGION, 2026-12-19 11:10:53Z); then the
 // first hold on the acceptance (acceptanceHoldOf).
-func signOffJudged(s State, task string) (code, words string, ti int) {
+func signOffJudged(s State, task, head string) (code, words string, ti int) {
 	if issueStanding(s) == AwaitingChildren {
 		return waitingOnChildren, signOffWaitingWords(s.Issue, waitOwner(s), s.OpenChildren), 0
 	}
@@ -81,7 +87,24 @@ func signOffJudged(s State, task string) (code, words string, ti int) {
 	if code, names, holds := acceptanceHoldOf(s); holds {
 		return code, signOffHoldWords(code, s.Issue, names, heldAcceptanceBack(s.Tasks[ti])), ti
 	}
+	if t := s.Tasks[ti]; rerunAcceptance(t) != 0 {
+		if head == "" {
+			return "SIGNOFF_HEAD_REQUIRED", "name the head you accepted; this sign-off changed nothing", ti
+		}
+		if head != t.PullHead {
+			return "SIGNOFF_HEAD_MOVED", fmt.Sprintf("task %s now stands at head %s, not the head %s you accepted; this sign-off changed nothing", t.ID, t.PullHead, head), ti
+		}
+	}
 	return "", "", ti
+}
+
+func rerunAcceptance(t Task) int64 {
+	if standing(t) == Merging && len(t.Reruns) != 0 && rerunWaits(t, t.Reruns[0]) {
+		if step, _ := stepAt(t, t.Reruns[0]); step.Phase == Accepting {
+			return t.Reruns[0]
+		}
+	}
+	return 0
 }
 
 // signOffTaskOf is the task a sign-off of task acts on, "" where the call names none, as the
@@ -99,7 +122,7 @@ func signOffTaskOf(s State, task string) (ti int, code, words string) {
 		if !ok {
 			return 0, taskNotAtPhase, taskNotAtPhaseWords(s.Issue, task, "", Accepting)
 		}
-		if stands := taskStandingOf(s, s.Tasks[i]); stands != Accepting {
+		if stands := taskStandingOf(s, s.Tasks[i]); stands != Accepting && rerunAcceptance(s.Tasks[i]) == 0 {
 			return 0, taskNotAtPhase, taskNotAtPhaseWords(s.Issue, task, stands, Accepting)
 		}
 		return i, "", ""
@@ -123,7 +146,7 @@ func signOffTaskOf(s State, task string) (ti int, code, words string) {
 func acceptingTasks(s State) []int {
 	var accepting []int
 	for i, t := range s.Tasks {
-		if taskStandingOf(s, t) == Accepting {
+		if taskStandingOf(s, t) == Accepting || rerunAcceptance(t) != 0 {
 			accepting = append(accepting, i)
 		}
 	}

@@ -75,30 +75,13 @@ func seedPlanSteps(t *testing.T, pool *pgxpool.Pool, key string, generation uint
 	})
 }
 
-// reviewRequestsChanges ends key's review round, in reviewing, with a request for changes whose
-// body is changesBody, as the review's settlement moves it (settleRound).
 func reviewRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
-	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := engine.store.Issue(ctx, tx, key)
-		if err != nil {
-			return err
-		}
-		pr, err := engine.store.PullRequestOnBranch(ctx, tx, key, claim.IssueBranch(key))
-		if err != nil {
-			return err
-		}
-		reviewer, err := engine.phaseRow(ctx, tx, *issue, claim.RoleReviewer)
-		if err != nil {
-			return err
-		}
-		s, err := firstScope(ctx, tx, engine, *issue)
-		if err != nil {
-			return err
-		}
-		return engine.transition(ctx, tx, s, TriggerReviewRejected, record.TaskPlace{}, reviewer, pr, changesBody)
-	})
-
+	report := reviewCompletion(t, pool, key, "head", "fail")
+	id := fmt.Sprintf("review-changes-%d", report.Entry)
+	report.HandoffRecord, report.HandoffVersion = id, int(report.Entry)
+	report.Report = changesBody
+	mustTake(t, "reviewer requests changes", complete(t, pool, engine, id, report))
 }
 
 // issueOf is key as the store holds it now.
@@ -298,7 +281,8 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 		// with the retro beside it.
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+		mustTake(t, "reviewer approval", complete(t, pool, engine, "approve",
+			reviewCompletion(t, pool, root.Key, "head", "pass")))
 		assertWalksAt(t, pool, engine, root.Key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
 	})
 
@@ -373,7 +357,8 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 			t.Fatalf("after the review's request for changes the task counts %+v, want one pass", counts)
 		}
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+		mustTake(t, "reviewer approval", complete(t, pool, engine, "approve",
+			reviewCompletion(t, pool, root.Key, "head", "pass")))
 		assertWalksAt(t, pool, engine, root.Key, phase.Accepting, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
 		before := taskOf(t, pool, engine, root.Key).Counts
 
@@ -412,7 +397,7 @@ func TestAReturnWithNoImplementationStepStopsTheTask(t *testing.T) {
 	}
 	implementerBefore := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer))
 
-	reviewRequestsChanges(t, pool, engine, root.Key)
+	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)
 
 	issue := issueOf(t, pool, engine, root.Key)
 	if issue.Phase == phase.Implementing {

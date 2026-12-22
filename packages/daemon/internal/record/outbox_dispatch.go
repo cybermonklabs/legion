@@ -306,6 +306,7 @@ type PlanDocument struct {
 // writes the joined word (plan.Written) once every Dispatch it writes to takes it.
 type PlanRecordTask struct {
 	ID        string          `json:"id"`
+	BlockID   string          `json:"block_id,omitempty"`
 	Steps     []string        `json:"steps"`
 	Needs     *[]string       `json:"needs,omitempty"`
 	Attesters *[]PlanAttester `json:"attesters,omitempty"`
@@ -321,36 +322,32 @@ type PlanAttester struct {
 
 func (PlanRecord) OutboxKind() OutboxKind { return OutboxKindPlanRecord }
 
-// AttestationRecord is one write of an attestation of the issue onto Dispatch (PUT
-// /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}): the verdict the step
-// at Place of task Attester gave in the plan's Generation on the work of Task, as task_attestations
-// holds it (Attestation), queued in the transaction of each write of that row (PutAttestation, and
-// CarryPlan's copy of a run's attestations to its next generation). The row's issue column is the
-// issue. Step is the id of the attesting run's step record (StepRecord.ID), read from the run of
-// the attester's place whose entry is Entry: the run's kept record names it, "" where the store
-// found no such run (queueAttestationRecord), a row whose publication ends with the line that says
-// Dispatch does not hold the attestation. Entry and Attempt are that run's entry and join attempt,
-// SourceHead the head of Task the step read, ReadHead the head it read it at, Verdict pass, fail or
-// read, and Report the handoff its completion named, "" for none. Dispatch replaces the
-// attestation's fact with a write whose attempt and entry are not below the ones it holds, as
-// task_attestations does, and an equal pair replaces, so the outbox sends one attestation's rows in
-// the order they were made (outboxInOrder). The release before holds the kind in no lane and
-// leaves such a row alone, but it still writes task_attestations and queues no record of them, so
-// a row left in place would send Dispatch a stale fact at the roll forward: the way back in
-// docs/rollbacks/sections/rolling-back-the-release-that-publishes-attestations.md deletes each
-// queued row of the kind.
+// AttestationRecord carries a verdict to Dispatch. A verdict and its publication batch commit
+// together. The block IDs scope the verdict to the registered plan blocks. A named pull request
+// further scopes it. When no pull request is known, the write omits both pull request fields.
+// Step identifies the run that gave the verdict. A verdict with no identifiable step cannot
+// be published. The outbox orders writes for the same pull request so a later verdict replaces
+// the earlier one.
+//
+// The older daemon cannot decode pending records with pull request fields. Follow the way back in
+// store/migrations/20261221103934_attestation_pulls.up.sql: drain them before rollback, rather than
+// stripping their pull request fields, which could credit a verdict to the wrong pull request.
 type AttestationRecord struct {
-	Generation uint64 `json:"generation"`
-	Task       string `json:"task"`
-	Attester   string `json:"attester"`
-	Place      int    `json:"place"`
-	Step       string `json:"step"`
-	Entry      int64  `json:"entry"`
-	Attempt    int    `json:"attempt"`
-	SourceHead string `json:"source_head"`
-	ReadHead   string `json:"read_head"`
-	Verdict    string `json:"verdict"`
-	Report     string `json:"report,omitempty"`
+	Generation      uint64 `json:"generation"`
+	Task            string `json:"task"`
+	Attester        string `json:"attester"`
+	TaskBlockID     string `json:"task_block_id,omitempty"`
+	AttesterBlockID string `json:"attester_block_id,omitempty"`
+	Place           int    `json:"place"`
+	Step            string `json:"step"`
+	Repo            string `json:"repo,omitempty"`
+	PullRequest     int    `json:"pull_request,omitempty"`
+	Entry           int64  `json:"entry"`
+	Attempt         int    `json:"attempt"`
+	SourceHead      string `json:"source_head"`
+	ReadHead        string `json:"read_head"`
+	Verdict         string `json:"verdict"`
+	Report          string `json:"report,omitempty"`
 }
 
 func (AttestationRecord) OutboxKind() OutboxKind { return OutboxKindAttestationRecord }

@@ -41,7 +41,7 @@ func TestRuntimeEachPullRequestABootReadsIsRecordedAtItsOwnRead(t *testing.T) {
 				('CAPTURE-1', 'acme/gadgets', 86)`); err != nil {
 				t.Fatalf("link acme/widgets#86 and acme/gadgets#86 from CAPTURE-1: %v", err)
 			}
-			synchronize := replayFact("synchronize", false)
+			synchronize := replayFact("synchronize")
 			if tc.kept {
 				if err := r.deliver(15, "synchronize-86", synchronize); err != nil {
 					t.Fatalf("deliver the synchronize of widgets#86 at 15: %v", err)

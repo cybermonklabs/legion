@@ -82,7 +82,7 @@ def attestationOfS2 (s : State) (t : Task) (row : Row) (entry : Run) (r : Report
     return ([], "", "")
   else if t.wait != "" then
     return ([], "ATTESTATION_WAITING", attestationWaitingWords)
-  let (expected, ready) := completionInputs s t t.«at»
+  let (expected, ready) := completionInputs s t t.«at» fails
   if !ready then
     return ([], "ATTESTATION_INPUT_RUNNING", inputRunningWords)
   let read := r.read
@@ -145,6 +145,7 @@ def rejectedAttestationS2 (st : Stepping) (t : Task) (row : Row) : Bool × Stepp
       !(head == input.passedHead || t.joinedHead == head && headOf t.joinedInputs input.id == input.passedHead) then
     return (false, st)
   let failedAt : Attestation := { task := input.id, attester := t.id, position := t.«at», entry := entry.entry,
+                                  stepID := entry.stepID,
                                   attempt := t.joinAttempt, sourceHead := input.passedHead, readHead := head,
                                   verdict := VerdictFail, report := row.record }
   return (true, { st with s.evidence := putAttestation st.s.evidence failedAt })

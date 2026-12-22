@@ -305,25 +305,35 @@ func TestAReportTakenBeforeItsTasksDeliverySettlesTheOwedTask(t *testing.T) {
 // as of no current phase and tells no one.
 func TestANoticeReachesTheOwnersNoticeRowsAndAStoppedTasksReportTellsNoOne(t *testing.T) {
 	t.Parallel()
-	t.Run("a review with no decision is stuck", func(t *testing.T) {
+	t.Run("a completed approval of a behind head is stuck", func(t *testing.T) {
 		t.Parallel()
-		r := newRig(t, phase.Reviewing, nil)
-		r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "review", Given: "review"})
-		r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c3"})
-		reviewer := runOf(t, r.load(workflow.Event{}), string(claim.RoleReviewer))
-		reviewed := workflow.Report{Key: "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:", Claim: reviewer.Claim,
-			Role: string(claim.RoleReviewer), Task: "default", Generation: 7, Serving: 7, Entry: 1, Commit: "c3",
-			Body: `{"head":"c3"}`, Record: "rec-review", Version: 1, Session: "ses-reviewer"}
-		got := r.apply(reviewed.Key, workflow.NewReport(0, reviewed))
+		r, completion := reviewingRig(t, &record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c3",
+			Base: "main", MergeState: record.MergeStateBehind, Mergeability: record.MergeabilityMergeable, CheckedHead: "c3",
+			CheckRuns: []record.AttemptRun{{Name: "unit", ID: 1, Head: "c3", Conclusion: record.RunSucceeded}}})
+		const key = "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:pass"
+		reviewed := workflowcore.ReportOf(key, completion(key))
+		got := r.apply(key, workflow.NewReport(0, reviewed))
 		effects := workflowEffects(got.Effects)
-		// The runner sees the review-stuck notice; the table consumes the round open in the same step.
-		if len(effects) != 1 || effects[0].Kind != workflow.EffectNotice || effects[0].Notice.Kind != workflow.NoticeReviewStuck ||
-			effects[0].Notice.Topic == "" || effects[0].Notice.Summary == "" {
-			t.Fatalf("the reviewer's report emitted %+v, want the review-stuck notice naming the reviewer's topic and the completion alone", got.Effects)
+		if len(effects) != 2 || effects[0].Kind != workflow.EffectRoleMessage || effects[0].Message.To != reviewed.Claim ||
+			effects[1].Kind != workflow.EffectNotice || effects[1].Notice.Kind != workflow.NoticeReviewStuck ||
+			effects[1].Notice.Topic != "" || effects[1].Notice.Summary == "" || !strings.Contains(effects[1].Notice.Why, "pull request sjawhar/legion#42") {
+			t.Fatalf("the approving completion emitted %+v, want a direct reviewer message and one owner notice naming the blocked pull request", got.Effects)
 		}
-		roundEntry(t, r)
-		n := effects[0].Notice
+		if live := liveOf(r, workflow.ObligationRound); live != 0 {
+			t.Fatalf("the round waiting on GitHub opened %d timed obligations, want none", live)
+		}
+		// A new review at the same head does not make the merge-state finding new.
+		r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 2, Task: "review again", Given: "review again"})
+		const again = "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:2:c3:pass"
+		report := completion(again)
+		report.Entry = 2
+		applyReviewCompletion(r, again, report)
+		n := effects[1].Notice
 		r.requireNotice(record.Notice{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: phase.Reviewing, Summary: n.Summary, Reason: n.Why, Topic: n.Topic})
+		messages := payloads[record.RoleMessage](r, record.OutboxKindRoleMessage)
+		if len(messages) != 1 || messages[0].Role != reviewed.Claim {
+			t.Fatalf("the two completions queued reviewer messages %+v, want one for %s", messages, reviewed.Claim)
+		}
 	})
 	t.Run("a report of the step of a task the record holds stopped is of no current phase", func(t *testing.T) {
 		t.Parallel()

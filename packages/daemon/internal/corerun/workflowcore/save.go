@@ -20,12 +20,9 @@ import (
 // role's phases row of that place; each task it moved, stopped, finished or held onto the task's
 // plan row, with its counts of returns, its passed and joined heads, what its step waits for and
 // the marks of the retro holds told; each attestation it kept, each mark of what the attestation
-// told, each receipt of a merger's completion, and the review record of each pull request it changed
-// (S3: a linked pull request's decision, the newest deciding review each consumed, the own approval);
-// the issue's owed merger's completion and its movement; and, where a task moved or its wait went
-// into or out of a verifying, the issue where its tasks put it with the status of the phase it
-// entered (Engine.PutTaskStanding), else, where the merger's completion was taken, the issue
-// through the engine's one writer of an issue (WriteIssue).
+// told, merger receipts, and the review record of each pull request it changed. When a task
+// moves or its wait for verification changes, it writes the issue's resulting standing.
+// A merger's completion also clears the issue's owed completion.
 //
 // A run is no write of Save's, nor is its end: the start that raises an entry writes its run (the
 // owe_task carrier), and the end of the run a task left is written by the start that follows it
@@ -126,16 +123,10 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 // role's row of the task and place, as the store keys it, a new one where the role has none
 // there. It writes the fields the core holds and leaves the rest of the row, its counts among them,
 // as they stand. A row's failed tasks and rating are no column's: the evidence keeps the one and
-// the rate_retro carrier writes the other. The row of an owner's acceptance is no phases row: its
-// completion is the owner's sign-off (the core's sign_off event), which the store keeps as the
-// place's sign-off (record.Store.MarkSignedOff, keeping the first moment of a generation), as the
-// load presents it (signOffRows). A completion the step cleared, as the entry into the acceptance
-// clears a sign-off of an earlier visit (the core's enter), deletes the place's sign-off
-// (record.Store.TakeSignOff), so no later load presents it as the sign-off of this visit. A decision
-// the core carries forward, marks or clears keeps the pull request the prior decision names
-// (record.ReviewDecision.PullRequest); a deciding decision the core newly writes (INFRA-3570 S3: the
-// core alone decides the round, as the engine's review handler did before) names ownPull, the
-// task's own pull request it was decided on.
+// the rate_retro carrier writes the other. An acceptance's completion is a sign-off, not a phases
+// row: save it with MarkSignedOff (keeping the first moment of the generation) and delete it with
+// TakeSignOff when the core clears it for a new visit. A carried or marked review decision keeps
+// its recorded pull request; a new deciding completion names the own pull request it reviewed.
 func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []line, was, next []workflow.Row, ownPull workflow.PullRequest) error {
 	var phases []record.PhaseRow
 	for _, row := range next {
@@ -174,7 +165,7 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 		switch prior := written.Decision; {
 		case decision == nil:
 		case prior != nil && prior.State == decision.State && prior.Head == decision.Head && prior.Body == decision.Body &&
-			prior.Person == decision.Person:
+			prior.Person == decision.Person && prior.Entry == decision.Entry && prior.Review == decision.Review:
 			decision.PullRequest = prior.PullRequest
 		case ownPull.State != "" && (row.Decision.State == workflow.DecisionApproved || row.Decision.State == workflow.DecisionChangesRequested):
 			decision.PullRequest = &record.StepPullRequest{Repo: ownPull.Repo, Number: int(ownPull.Number)}
@@ -241,23 +232,14 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		if !ok || !l.planned {
 			continue
 		}
-		// The stale steps that run again in place at the merge, why they are owed, and the pull
-		// request the merge stands on are the core's alone (S3): written whenever the step changed
-		// them, before any move, so a move into the merge keeps the binding it was given
-		// (record.Store.MoveTask).
-		if !slices.Equal(task.Reruns, before.Reruns) || task.RerunWhy != before.RerunWhy {
-			if err := c.store.SetTaskReruns(ctx, tx, issue.Key, issue.Generation, task.ID, task.Reruns, task.RerunWhy); err != nil {
-				return "", false, err
-			}
-		}
+		// Save the core's merge binding before a move that may enter that merge, so the
+		// carrier's pull request reads use the binding.
 		if task.MergePull != before.MergePull {
 			if err := c.store.SetMergePull(ctx, tx, issue.Key, issue.Generation, task.ID, int(task.MergePull)); err != nil {
 				return "", false, err
 			}
 		}
-		// Each rise of the task's count of returns is one return, counted once (Engine.RecordPass: the
-		// pass and its phase pair, and the deployment's hooks that count it), a return to the place it
-		// stood at among them, whose pair is `<phase>-<phase>`.
+		// Count a return to the same place as well as a return to another phase.
 		if task.Pass > before.Pass && before.At >= 1 && task.At >= 1 {
 			if err := c.flow.RecordPass(ctx, tx, issue, task.ID, l.phases[before.At-1], l.phases[task.At-1],
 				task.State == workflow.TaskAwaitingChildren); err != nil {
@@ -319,6 +301,13 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				if err := queueReady(ctx, issue.Key, task.ID, claim.Role(role)); err != nil {
 					return "", false, err
 				}
+			}
+		}
+		// Save the queue after a direct move clears the old queue. In particular, a task
+		// may owe reruns as it moves to passed without entering a merge.
+		if !slices.Equal(task.Reruns, before.Reruns) || task.RerunWhy != before.RerunWhy || waitEnded && len(task.Reruns) != 0 {
+			if err := c.store.SetTaskReruns(ctx, tx, issue.Key, issue.Generation, task.ID, task.Reruns, task.RerunWhy); err != nil {
+				return "", false, err
 			}
 		}
 		if err := c.saveRetroHeld(ctx, tx, issue, l, before, task); err != nil {
@@ -442,8 +431,8 @@ func (c Core) saveEvidence(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 			continue
 		}
 		if err := c.store.PutAttestation(ctx, tx, record.Attestation{Issue: issue.Key, Generation: issue.Generation, Task: a.Task,
-			Attester: a.Attester, Position: int(a.Position), Entry: a.Entry, Attempt: int(a.Attempt), SourceHead: a.SourceHead,
-			ReadHead: a.ReadHead, Verdict: a.Verdict, Report: a.Report}); err != nil {
+			Attester: a.Attester, Position: int(a.Position), Entry: a.Entry, Step: a.StepID, Attempt: int(a.Attempt), SourceHead: a.SourceHead,
+			ReadHead: a.ReadHead, Verdict: a.Verdict, Report: a.Report, ReturnTo: int(a.ReturnTo)}); err != nil {
 			return err
 		}
 	}

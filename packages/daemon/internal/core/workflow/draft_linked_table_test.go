@@ -1,52 +1,96 @@
 package workflow
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
-// TestLinkedDraftTable is the run of the linked-draft rule: the engine leaves a linked draft out of
-// the review round (workflow's mergesInRound), and the core keeps that
-// rule. Task a is at reviewing, the reviewer's row holding a person's approval of h2, its own pull
-// request o/r#7 open at h2 and clean; the reviewer completes at h2. Each subtest is the Lean theorem
-// of the same name in Cores/Workflow/Witnesses/DraftLinked.lean.
-func TestLinkedDraftTable(t *testing.T) {
+func TestALinkedDraftDoesNotHoldTheRoundAndAnOldVoteDoesNotDecideIt(t *testing.T) {
 	t.Parallel()
-	person := reviewing(ReviewDecision{State: DecisionApproved, Head: "h2", Person: true}, pull(nil))
-	linked := func(draft bool) State {
-		return with(person, func(s *State) {
-			s.Linked = []PullRequest{{State: PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9, Draft: draft}}
+	for _, tc := range []struct {
+		name   string
+		linked []PullRequest
+		holds  bool
+	}{
+		{name: "no linked pull request"},
+		{name: "a linked draft", linked: []PullRequest{{State: PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9, Draft: true}}},
+		{name: "an undecided open link", linked: []PullRequest{{State: PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9}}, holds: true},
+		{name: "a linked legacy rejection", linked: []PullRequest{msLinkedRejected}, holds: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			start := with(reviewing(ReviewDecision{}, pull(nil)), func(s *State) { s.Linked = tc.linked })
+			got, effects := Step(start, NewReport(200, reviewerCompletion(VerdictPass)))
+			if tc.holds {
+				notices := 0
+				for _, effect := range effects {
+					if effect.Kind == EffectNotice && effect.Notice.Kind == NoticeReviewStuck {
+						notices++
+					}
+				}
+				if standing(got.Tasks[0]) != Reviewing || got.Linked[0].Decision.State != tc.linked[0].Decision.State || notices != 1 {
+					t.Errorf("reviewing with a ready unread link: task=%+v, link=%+v, effects=%v", got.Tasks[0], got.Linked[0], effectKinds(effects))
+				}
+				return
+			}
+			if want := movedToRetro(start, "reviewer"); !reflect.DeepEqual(got, want) {
+				t.Errorf("state after completion:\n%s\nwant:\n%s", encoded(got), encoded(want))
+			}
+			if want := retroOwed(); !reflect.DeepEqual(effects, want) {
+				t.Errorf("effects after completion:\n%s\nwant:\n%s", encoded(effects), encoded(want))
+			}
 		})
 	}
-	draft, ready := linked(true), linked(false)
-	for _, c := range []sequence{
-		{
-			name:    "no_linked_moves",
-			control: "a person's approval of the head the reviewer completed at does not end the round",
-			start:   person,
-			steps:   []step{{NewReport(200, reviewerReport()), movedToRetro(person, "reviewer"), retroOwed()}},
-		},
-		{
-			name:    "draft_linked_moves",
-			control: "the round judges a linked draft, which the engine leaves out of it (mergesInRound)",
-			start:   draft,
-			steps: []step{{NewReport(200, reviewerReport()), with(movedToRetro(person, "reviewer"), func(s *State) { s.Linked = draft.Linked }),
-				retroOwed()}},
-		},
-		{
-			name:    "ready_linked_stuck",
-			control: "the round passes over a linked pull request that is no draft",
-			start:   ready,
-			// The undecided link holds the round, but the approved own pull request still owes its read.
-			steps: []step{{NewReport(200, reviewerReport()), rounded(with(completed(ready, "reviewer", 200), func(s *State) {
-				s.Linked[0].Decision.Stuck = []string{"undecided@l1"} // told once per head and cause (S3, N2)
-				s.LastEffect = 3
-			}), "a", 2),
-				[]Effect{stuckNotice(1, "the reviewer completed its round on pull request o/r#9 with no review that decides it: only an APPROVE of head l1"+undecidedSuffix, reviewerTopic),
-					roundAsked(2, "a"),
-					rRead(3, "o/r", 7)}}},
-		},
+}
+
+func TestTheReviewCompletionDecidesOnlyTheLinkedHeadsItRead(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/lib"
+	read := []PullRead{{Repo: repo, Number: 9, Head: "l1"}}
+	for _, tc := range []struct {
+		name, head, verdict, decision, decidedHead string
+		reads                                      []PullRead
+		githubReview                               bool
+		want                                       Phase
+	}{
+		{name: "approve the read head", head: "l1", reads: read, verdict: VerdictPass, decision: DecisionApproved, decidedHead: "l1", want: Retro},
+		{name: "changes at the read head return the task", head: "l1", reads: read, verdict: VerdictFail, decision: DecisionChangesRequested, decidedHead: "l1", want: Implementing},
+		{name: "a moved head stays held", head: "l2", reads: read, verdict: VerdictPass, decision: DecisionApproved, decidedHead: "l1", want: Reviewing},
+		{name: "a GitHub approval cannot settle an unread link", head: "l1", reads: []PullRead{}, verdict: VerdictPass, githubReview: true, want: Reviewing},
+		{name: "an unrecorded snapshot holds every ready link", head: "l1", verdict: VerdictPass, want: Reviewing},
+		{name: "an empty snapshot holds a ready link", head: "l1", reads: []PullRead{}, verdict: VerdictPass, want: Reviewing},
+		{name: "an empty snapshot with no ready link passes", reads: []PullRead{}, verdict: VerdictPass, want: Retro},
+		{name: "the same number and head in another repo do not count", head: "l1",
+			reads: []PullRead{{Repo: "acme/other", Number: 9, Head: "l1"}}, verdict: VerdictPass, want: Reviewing},
 	} {
-		t.Run(c.name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			runSequence(t, c)
+			start := reviewing(ReviewDecision{}, pull(nil))
+			start.Runs[len(start.Runs)-1].LinkedPulls = tc.reads
+			if tc.head != "" {
+				start.Linked = []PullRequest{{State: PullRequestOpen, Head: tc.head, Repo: repo, Number: 9, MergeState: MergeStateClean}}
+			}
+			if tc.reads == nil {
+				start.Linked = append(start.Linked, PullRequest{State: PullRequestOpen, Head: "other", Repo: repo, Number: 10, MergeState: MergeStateClean})
+			}
+			next, effects := Step(start, NewReport(200, reviewerCompletion(tc.verdict)))
+			if refused := refusalOf(effects); refused != "" {
+				t.Fatalf("reviewer completion was refused: %s", refused)
+			}
+			if tc.githubReview {
+				next, _ = Step(next, NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: start.PullRequest, Cause: CauseReview,
+					Review: Review{Repo: repo, Number: 9, ID: 31, State: DecisionApproved, Head: tc.head, ByApp: true,
+						Claim: cReviewer, Entry: 1, Submitted: 150}}))
+			}
+			if got := standing(next.Tasks[0]); got != tc.want {
+				t.Errorf("phase after the review = %s, want %s", got, tc.want)
+			}
+			for _, pr := range next.Linked {
+				d := pr.Decision
+				if d.State != tc.decision || d.Head != tc.decidedHead || tc.decision != "" && (d.Entry != 1 || d.Review != 0 || d.Person) {
+					t.Errorf("%s#%d decision = %+v, want %q at %q from the completion", pr.Repo, pr.Number, d, tc.decision, tc.decidedHead)
+				}
+			}
 		})
 	}
 }

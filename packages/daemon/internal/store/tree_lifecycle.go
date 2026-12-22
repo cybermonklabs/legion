@@ -195,7 +195,7 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 // own Sandbox is the orphan sweep's once that linger ends, IssueSandboxHome).
 //
 // Nor does a fresh reservation start while a retro Legion runs after the close of an issue of the
-// tree is open (run_retros: opened, not ended; INFRA-5602's P8). The linger's end applies at its
+// tree is open (task_retros: opened, not ended). The linger's end applies at its
 // deadline with such a retro open and closes every other claim of the tree, whose tree_close
 // retires its claim through the outbox's ordinary fences, but the retro keeps its agent and its
 // pod: a reservation would refuse every launch into the tree (CheckLaunch) and wait for that agent
@@ -235,7 +235,7 @@ func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree st
 		// Issue keys are unique across projects; the issue row carries the Dispatch project key while
 		// project here is the normalized runtime project, so the key alone names the root.
 		if err := tx.QueryRow(ctx, `select generation, linger_until is not null,
-			exists (select 1 from run_retros where tree = $1 and opened_at is not null and ended_at is null)
+			exists (select 1 from task_retros where tree = $1 and opened_at is not null and ended_at is null)
 			from issues where key = $1 for update`, tree).Scan(&generation, &lingering, &retroOpen); err != nil {
 			return fmt.Errorf("read workflow tree %s: %w", tree, err)
 		}

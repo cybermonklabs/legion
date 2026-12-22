@@ -194,6 +194,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		RepositoryRenames:    cfg.RepositoryRenames,
 		Serving:              p.repositories.serving,
 		GitHubAPI:            githubAPI,
+		CommentReviews:       cfg.Projects[cfg.Project].CommentReviews,
 		Grants:               grants,
 		Releaser:             s.supervisor.deps.Runtime,
 		Trees:                st,

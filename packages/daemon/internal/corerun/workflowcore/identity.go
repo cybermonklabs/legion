@@ -124,15 +124,11 @@ func (c composedCore) bindOwedIdentities(ctx context.Context, tx pgx.Tx, subject
 	return nil
 }
 
-// keepAcceptedRows keeps, for each start of the step that names the place of the step an owner's
-// sign-off accepted (Owe.Accepted, the core's own mark: INFRA-6532 S4), the record row of that step
-// as the apply's load read it (starts.phaseRows), before Save writes any row (acceptedRowOf): the
-// start after the sign-off is told that row, as the engine's own sign-off told the row it read
-// before its move (phaseRowOn), and the entry's row Save writes may stand where that row stood, the
-// retro sharing the implementer's role. ComposedStep calls it after bindOwedIdentities, which has
-// refused an effect of another issue; the apply writes no phases row between the load and SaveAt.
-// Nothing where ctx holds no queue or no start names an accepted place.
-func (c composedCore) keepAcceptedRows(ctx context.Context, tx pgx.Tx, subject string, effects []composed.WorkflowEffect) error {
+// keepStartReads saves what the start carriers must read before Save overwrites it: the row of
+// the step an owner accepted (Owe.Accepted) and the source phase of a wait on open children.
+// The step after sign-off may reuse the accepted step's row, and a child hold writes the
+// destination place before its start carrier runs.
+func (c composedCore) keepStartReads(ctx context.Context, tx pgx.Tx, subject string, effects []composed.WorkflowEffect) error {
 	q, ok := ctx.Value(startsKey{}).(*starts)
 	if !ok {
 		return nil
@@ -144,6 +140,9 @@ func (c composedCore) keepAcceptedRows(ctx context.Context, tx pgx.Tx, subject s
 			continue
 		}
 		f := outer.Workflow
+		if outer.Issue == subject && f.Kind == workflow.EffectNotice && f.Notice.Kind == workflow.NoticeAwaitingChildren {
+			q.childWaitFrom = f.Notice.Phase
+		}
 		if (f.Kind != workflow.EffectOweTask && f.Kind != workflow.EffectAwaitAgent) || f.Owe.Accepted == 0 {
 			continue
 		}

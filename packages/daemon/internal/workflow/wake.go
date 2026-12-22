@@ -1308,15 +1308,15 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 	if err != nil || root == nil {
 		return false, err
 	}
-	var retroRun uint64
+	var retro supervise.RetroRef
 	var retroWake bool
 	var check *record.ProductionCheck
 	if !pods.InWorkflowNotLingering(issue.Standing(), root.Standing(), record.OutOfWorkflow) {
-		retroRun, retroWake, err = RetroWakeOf(ctx, e.store, tx, *issue, released.Token, e.now())
+		retro, retroWake, err = RetroWakeOf(ctx, e.store, tx, *issue, released.Token, e.now())
 		if err != nil {
 			return false, err
 		}
-		if retroRun == 0 && !retroWake {
+		if retro.Run == 0 && !retroWake {
 			check, err = CheckWakeOf(ctx, e.store, tx, *issue, released.Token, time.Time{})
 			if err != nil || check == nil {
 				return false, err
@@ -1368,7 +1368,7 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 	if row.Claim, err = record.SuperviseClaimNamed(project, issue.Key, released.Role, released.Token); err != nil {
 		return false, fmt.Errorf("the woken claim %s of %s: %w", released.Token, issue.Key, err)
 	}
-	row.RetroRun, row.RetroWake = retroRun, retroWake
+	row.RetroRun, row.PlanTask, row.RetroWake = uint64(retro.Run), retro.Task, retroWake
 	if check != nil {
 		row.CheckOpenedAt = check.OpenedAt
 	}
@@ -1418,21 +1418,56 @@ func OpenStepsOf(issue record.Issue) []record.RunningStep {
 // (wakeReleased), its wake of a root architect a role message names (retroWake) and the outbox's
 // wake for a delivery it holds (internal/daemon's retroHoldsClaim) each read in their own
 // transaction, so they bring the same claims back.
-func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, now time.Time) (run uint64, architect bool, err error) {
-	open, err := records.OpenRetroOfIssue(ctx, tx, issue.Key)
+func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, now time.Time) (supervise.RetroRef, bool, error) {
+	open, err := records.OpenTaskRetrosOfIssue(ctx, tx, issue.Key)
 	if err != nil {
-		return 0, false, err
+		return supervise.RetroRef{}, false, err
 	}
-	if open != nil && open.Agent == token {
-		return open.Generation, false, nil
+	ref, found, err := retroOnClaim(ctx, records, tx, token, open)
+	if err != nil || found {
+		return ref, false, err
 	}
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return 0, false, nil
+		return supervise.RetroRef{}, false, nil
 	}
 	own, err := stepClaim(issue, issue.Key, claim.RoleArchitect)
 	if err != nil || own != token {
-		return 0, false, err
+		return supervise.RetroRef{}, false, err
 	}
-	architect, err = records.TreeTakesRetroWake(ctx, tx, issue.Tree, now)
-	return 0, architect, err
+	architect, err := records.TreeTakesRetroWake(ctx, tx, issue.Tree, now)
+	return supervise.RetroRef{}, architect, err
+}
+
+func retroOnClaim(ctx context.Context, records record.Store, tx pgx.Tx, token claim.Token, open []record.RunRetro) (supervise.RetroRef, bool, error) {
+	var first supervise.RetroRef
+	var multiple bool
+	for _, retro := range open {
+		if retro.Agent != token {
+			continue
+		}
+		if first.Run != 0 {
+			multiple = true
+			break
+		}
+		first = supervise.RetroRef{Run: supervise.RetroRun(retro.Generation), Task: retro.Task}
+	}
+	if !multiple {
+		return first, first.Run != 0, nil
+	}
+	claims, err := records.RoleClaims(ctx, tx, []claim.Token{token})
+	if err != nil {
+		return supervise.RetroRef{}, false, err
+	}
+	c := claims[token]
+	if c == nil {
+		return supervise.RetroRef{}, false, nil
+	}
+	worker := supervise.Claim{ServingRetroRun: c.ServingRetroRun, ServingRetroTask: c.ServingRetroTask, Pending: c.Pending}
+	ref := worker.ServingRetroRef()
+	for _, retro := range open {
+		if retro.Agent == token && supervise.RetroRun(retro.Generation) == ref.Run && retro.Task == ref.Task {
+			return ref, true, nil
+		}
+	}
+	return supervise.RetroRef{}, false, nil
 }

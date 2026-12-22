@@ -1,10 +1,10 @@
 import Cores.Workflow.Rows.Frame
 
 /-!
-# What entering a task leaves of its state, wait and passed head
+# What entering a task leaves of its state, wait, passed head and carried mark
 
 `enter_fields`: entering `t`, written at its index, at a step that is neither its retro nor its merge,
-leaves there a task with `t`'s passed head, `t`'s state or the wait on open children
+leaves there a task with `t`'s passed head and carried mark, `t`'s state or the wait on open children
 (`TaskAwaitingChildren`), and `t`'s wait or the wait on a busy agent (`WaitAgent`).
 -/
 
@@ -15,12 +15,12 @@ open Workflow
 set_option linter.unusedSimpArgs false
 
 /-- `u` is `t` as an entry leaves it: the same passed head, state or the children's wait, wait or the
-agent's wait. -/
+agent's wait, and the same carried mark. -/
 def Entered (t u : Task) : Prop :=
   u.passedHead = t.passedHead ∧ (u.state = t.state ∨ u.state = TaskAwaitingChildren) ∧
-    (u.wait = t.wait ∨ u.wait = WaitAgent)
+    (u.wait = t.wait ∨ u.wait = WaitAgent) ∧ u.endedUnmerged = t.endedUnmerged
 
-theorem Entered.refl (t : Task) : Entered t t := ⟨rfl, Or.inl rfl, Or.inl rfl⟩
+theorem Entered.refl (t : Task) : Entered t t := ⟨rfl, Or.inl rfl, Or.inl rfl, rfl⟩
 
 theorem enterReady_tasks_eq (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) (hm : step.phase ≠ Merging)
@@ -65,7 +65,7 @@ theorem enter_fields (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
       all_goals
         simp only [emit_tasks]
         rw [putTask_getD_same (by simpa [clearSignOff_tasks, forgetRunningAgent_tasks] using hkl)]
-        exact ⟨rfl, Or.inr rfl, Or.inl rfl⟩
+        exact ⟨rfl, Or.inr rfl, Or.inl rfl, rfl⟩
     · rw [clearSignOff_tasks, forgetRunningAgent_tasks, hget]; exact Entered.refl t
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
@@ -86,7 +86,7 @@ theorem enter_fields (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
           rw [show (taskIndex (st2.s.tasks) (st2.s.tasks.getD k default).id).1 = k from by
             rw [← hi]; exact (taskIndex_getD_self st2.s.tasks t.id)]
           rw [putTask_getD_same hl2]
-          exact ⟨hH.1, hH.2.1, Or.inr rfl⟩
+          exact ⟨hH.1, hH.2.1, Or.inr rfl, hH.2.2.2⟩
       · have hs : stepAt (st2.s.tasks.getD k default) (st2.s.tasks.getD k default).«at» = stepAt t t.«at» := by
           have hkey := hf.key_eq k
           rw [hget] at hkey

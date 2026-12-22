@@ -5,23 +5,18 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// forwardMergeRead closes its read-only transaction before asking Dispatch. A remote failure,
-// including an older Dispatch without the route, is an answer of not read and completes the row,
-// but for a Carry read (the read a pass of the task waits for), which the workflow core reads only
-// once Dispatch decided it (dispatch.ForwardMergeAnswer.Carries): its failure, or an answer that
-// decides nothing (a response from a Dispatch built before base_merges_only, which holds no such
-// field), is the row's error, retried on the outbox's backoff. Only local record/fact failures
-// retry otherwise. The delivery's event identity makes applying an answer idempotent if recording
-// the row's finish fails.
+// The read runs outside the fact transaction. The same observation fence applies before the
+// GitHub call and before recording the answer, since the pull request can move during the read.
 func (r *outbox) forwardMergeRead(ctx context.Context, row record.OutboxRow, payload record.ForwardMergeRead) error {
 	var current bool
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -37,28 +32,27 @@ func (r *outbox) forwardMergeRead(ctx context.Context, row record.OutboxRow, pay
 		return nil
 	}
 	answer := dispatch.ForwardMergeAnswer{From: payload.From, To: payload.Head}
-	switch {
-	case payload.From == "":
-		answer.Reason = "the current reviewer row holds no authoritative approved head"
-	case payload.BaseBranch == "":
-		answer.Reason = "the pull request holds no base branch"
-	case r.dispatch == nil:
-		answer.Reason = "the forward-merge read has no Dispatch client"
-	default:
-		got, err := r.dispatch.ForwardMerges(ctx, payload.Repo, payload.BaseBranch, payload.From, payload.Head)
+	if payload.Carry {
+		read, cancel := context.WithTimeout(githubrate.WithCaller(ctx, callerHeadCommits), issueRead)
+		defer cancel()
+		repo, err := ghrepo.Parse("the pull request's repository", payload.Repo)
 		if err != nil {
-			answer.Reason = storetext.FarSideError(err.Error())
-		} else {
-			answer = got
+			return err
 		}
-	}
-	if _, decided := answer.Carries(); payload.Carry && !decided {
-		reason := answer.Reason
-		if reason == "" {
-			reason = "Dispatch's answer holds no base_merges_only, and its forward_merge_only is false"
+		served := r.repositories.serving(repo)
+		github, err := implementClient(read, r.tokens, r.githubAPI, served)
+		if err != nil {
+			return fmt.Errorf("read the forward-merge graph of %s#%d: %w", repo, payload.Number, err)
 		}
-		return fmt.Errorf("read whether only merges of main lead from %s to %s on %s's pull request #%d: %s",
-			payload.From, payload.Head, row.Issue, payload.Number, reason)
+		graph, base, err := readForwardGraph(read, github, served, payload.From, payload.Head)
+		if err != nil {
+			return fmt.Errorf("read the forward-merge graph of %s#%d from %s to %s: %w", repo, payload.Number, payload.From, payload.Head, err)
+		}
+		carries := !graph.NewWork
+		answer.Read, answer.Base, answer.BaseMergesOnly = true, base, &carries
+	} else {
+		// Earlier daemons queued observations that no task waited on.
+		answer.Reason = "the legacy merge observation is no longer used"
 	}
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("forward-merge-read:%s:%d", row.Issue, row.ID),
 		intake.ForwardMergeComputed{Issue: row.Issue, Read: payload, Answer: answer}, r.handlers...); err != nil {

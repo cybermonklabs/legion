@@ -18,13 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// publishReviewAs publishes a review of the pull request numbered number at head, as Envoy relays
-// a GitHub pull-request review (intake's decodeReview reads it): a review by the review App's login
-// that the daemon holds no record of, as one posted under that login other than through the
-// daemon's review submission route is. It is nobody's review (the workflow core's reviewOn reads the
-// record, not the body), so it decides no round. seq numbers the envelope and reviewID the review:
-// each review a run publishes carries an id above the one before it, and its submitted_at is the
-// moment of the publish to the second, as GitHub's is.
+// Publish outside the submission route so the fixture carries no completion.
 func (p *liveProof) publishReviewAs(number int, state, head string, seq, reviewID int64) {
 	p.t.Helper()
 	payload, err := json.Marshal(map[string]string{

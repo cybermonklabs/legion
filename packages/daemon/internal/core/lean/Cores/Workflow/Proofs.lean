@@ -7576,10 +7576,23 @@ theorem Al.returnInput {st : Stepping} {id : String} {place : Int64} {why : Fail
   ok_unfold [Workflow.returnInput]
   repeat' al_step
 
-theorem Al.returnInputs {st : Stepping} {ids : List String} {base : FailedInput} {c : Handoff}
-    (h : Al L st) : Al L (returnInputs st ids base c) := by
+private theorem Al.returnInputsWith {st : Stepping} {ids : List String} {base : FailedInput} {c : Handoff}
+    {onKeep : Stepping → String → Stepping} (h : Al L st)
+    (keep : ∀ p id, Al L p → Al L (onKeep p id)) : Al L (returnInputs st ids base c onKeep) := by
   ok_unfold [Workflow.returnInputs]
-  repeat' al_step
+  repeat' first | al_step | exact keep _ _ (by assumption)
+
+private theorem Al.shareFailedInput {st : Stepping} {t : Task} {row : Row} {c : Handoff} {id : String}
+    (h : Al L st) : Al L (Workflow.shareFailedInput st t row c id) :=
+  shareFailedInput_preserves h fun _ _ => al_emit h
+
+private theorem Al.shareFailedInputs {st : Stepping} {t : Task} {row : Row} {c : Handoff} {ids : List String}
+    (h : Al L st) : Al L (Workflow.shareFailedInputs st t row c ids) :=
+  shareFailedInputs_preserves (fun _ _ hp _ => al_emit hp) ids st h
+
+theorem Al.returnInputs {st : Stepping} {ids : List String} {base : FailedInput} {c : Handoff}
+    (h : Al L st) : Al L (returnInputs st ids base c) :=
+  Al.returnInputsWith h fun _ _ hp => hp
 
 /-- The hold of the inputs while a task verifies holds one task at a time (`waitVerifying`). -/
 theorem Al.holdInputs {st : Stepping} {ids : List String} (h : Al L st) : Al L (Workflow.holdInputs st ids) := by
@@ -7593,7 +7606,7 @@ theorem Al.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Al L st)
     Al L (returnAttested st ti c).2 := by
   show AlP L _
   ok_unfold [Workflow.returnAttested]
-  repeat' al_step
+  repeat' first | al_step | apply Al.returnInputsWith | apply Al.shareFailedInput | apply Al.shareFailedInputs
 
 theorem Al.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
     {n : Notice} {w : StepRecord} (h : Al L st) : Al L (returnWork st ti rt c reason n w) := by
@@ -8655,9 +8668,12 @@ def failTask (s : State) (t : Core.Time) (r : Report) : Task := (failBase s t r)
 /--
 The return of the failed input `id` from the stepping `B`, for the attesting task `t` whose row at its place is `row`
 (doc.go "To return"): an input that is not revocable (its steps did not pass, or its work is on main by its own pull
-request, `revocable`) or has no implementing place stays as it is. Else it leaves its place for its last implementing
-place (`LeavesFor`: to another place, each start still owed to it at its own is mooted no longer wanted, LEGION
-2026-12-19 04:37:14Z), moves there, running, its wait cleared and its pass count raised, and that place is entered
+request, `revocable`) or has no implementing place stays in place. If it is already reworking the failed head and
+the carried report has a version, the only changes are the allocation and append of its shared `late_review`.
+Otherwise the skipped input changes nothing. A revocable input with an implementing place leaves its place for
+that place (`LeavesFor`: to another place, each start still owed to it at its own is mooted no longer wanted, LEGION
+2026-12-19 04:37:14Z), moves there, running, its wait cleared, its pass count raised, its owed reruns cleared, and its
+carried mark (`endedUnmerged`) ended. That place is entered
 moved back with no notice told (`Entry`, whose cases are the owe, the agent wait, the children wait, the retro hold
 and the merge). Of that entry's effects only the last `owe_task` or `await_agent` of the input changes, to carry why
 it failed (`FailureMark`). The allocator and the agent waits are left to the effects.
@@ -8667,11 +8683,16 @@ def InputReturn (B : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : 
   let k := (taskIndex B.s.tasks id).1
   let input := B.s.tasks.getD k default
   let moved := { input with «at» := lastImplementation input, state := TaskRunning, wait := "",
-                            pass := input.pass + 1 }
+                            pass := input.pass + 1, reruns := [], endedUnmerged := false }
   let why : FailedInput := { task := t.id, place := t.«at», input := id, head := input.passedHead,
                              reviewHead := row.decision.head, reviewBody := row.decision.body }
   let L := LeavesFor B input (lastImplementation input)
-  (revocable input = false ∨ lastImplementation input = 0 → s' = B.s ∧ effs = B.effects) ∧
+  let source := (evidenceOf B.s.evidence id t.id t.«at»).1.sourceHead
+  (revocable input = false ∨ lastImplementation input = 0 →
+    if sharedReturnEligible input source && carried.version != 0 then
+      s' = { B.s with lastEffect := B.s.lastEffect + 1 } ∧
+      effs = B.effects ++ [{ sharedReturnEffect B.s input t.id row.decision carried with id := B.s.lastEffect + 1 }]
+    else s' = B.s ∧ effs = B.effects) ∧
   (revocable input = true → lastImplementation input ≠ 0 →
     ∃ s1 entered,
       Entry L k moved true carried "" default [] s1 (L.effects ++ entered) ∧
@@ -8689,8 +8710,9 @@ def InputReturns (t : Task) (row : Row) (carried : Handoff) :
 revocable is back at its last implementing place, every other task as it was. In order: `T` waits, withdrawing the
 starts still owed at its place (`WithdrawsAt`, LEGION 2026-12-16 17:05Z), the tasks that need a failed input whose work
 is not on main are told its failed head (an input on main is told to nobody: main's `returnable`,
-`workflow/attestation.go:427-436` at cybermonklabs/legion#9982's 22fa0ba1), each failed input is returned
-(`InputReturns`), and the run `T` left ends unless `T` already waited for attestation; then the attestations settle. -/
+`workflow/attestation.go:427-436` at cybermonklabs/legion#9982's 22fa0ba1), each failed input moves back or
+receives a shared report in turn when eligible (`InputReturns`), and the run `T` left ends unless `T` already
+waited for attestation; then the attestations settle. -/
 def ReturnsInputsWith (S : Stepping → State × List Effect → Prop) (s : State) (t : Core.Time) (r : Report)
     (out : State × List Effect) : Prop :=
   let B := failBase s t r
@@ -8814,10 +8836,17 @@ theorem inputReturn_step (p : Stepping) (t : Task) (row : Row) (c : Handoff) (id
   by_cases hc : ((!revocable (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) ||
       lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) == 0) = true
   · rw [returnInputStep_skipped p t row c id hc]
-    refine ⟨⟨fun _ => ⟨rfl, rfl⟩, fun hp hl => ?_⟩, rfl⟩
-    rw [hp] at hc
-    simp only [Bool.not_true, Bool.false_or, beq_iff_eq] at hc
-    exact absurd hc hl
+    refine ⟨?_, shareFailedInput_preserves (P := fun q => q.«at» = p.«at») rfl (fun _ _ => rfl)⟩
+    unfold InputReturn
+    dsimp only
+    refine ⟨fun _ => ?_, fun hp hl => ?_⟩
+    · rw [shareFailedInput_eq]
+      by_cases hs : (sharedReturnEligible (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)
+          (evidenceOf p.s.evidence id t.id t.«at»).1.sourceHead && c.version != 0) = true <;>
+        simp only [hs, ↓reduceIte] <;> exact ⟨rfl, rfl⟩
+    · rw [hp] at hc
+      simp only [Bool.not_true, Bool.false_or, beq_iff_eq] at hc
+      exact absurd hc hl
   · have hmove : ((!revocable (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) ||
         lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) == 0) = false := by simpa using hc
     have hgoes : revocable (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) = true ∧
@@ -8973,12 +9002,14 @@ def HoldsWhileVerifying (ret : Stepping → Nat → Handoff → Bool × Stepping
     failedFor st ti ≠ [] → aTaskVerifies st.s.tasks = true →
     (ret st ti c).2.s.tasks.map idStatePlace = st.s.tasks.map idStatePlace
 
-/-- The copy's revoke holds while a task verifies: the task waits for its attestation and the failed inputs are held,
-each hold writing a wait alone (`returnAttested_held_trace`, `holdInputs_frame`). -/
+/-- The copy's revoke holds while a task verifies: the task waits for its attestation, the shared reports write effects
+alone, and the failed inputs are held, each hold writing a wait alone (`returnAttested_held_trace`,
+`shareFailedInputs_tasks`, `holdInputs_frame`). -/
 theorem revoke_holds : HoldsWhileVerifying returnAttested := fun st ti c ha himp hin hf hv => by
   obtain ⟨⟨_, _, _, hWs⟩, -, -⟩ := waitAttestation_state st ti
   obtain ⟨⟨_, _, hFs⟩, -⟩ := failedTells_state (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti)
-  rw [returnAttested_held_trace st ti c ha himp hin hf hv, (holdInputs_frame _ _).1, hFs, hWs]
+  rw [returnAttested_held_trace st ti c ha himp hin hf hv, (holdInputs_frame _ _).1, shareFailedInputs_tasks, hFs,
+    hWs]
   exact map_idStatePlace_set_wait _ _ _
 
 /-- No failure with failed inputs falls between the two statements (CHECK's condition (1)): no task verifies and the
@@ -9032,11 +9063,11 @@ theorem clause_holdsInputs (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ La
   refine ⟨afterTaken s t r, by rw [report_afterTaken hv.1]; rfl, ?_, ?_, ?_⟩
   · rw [hpre]
     show (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2.s.applied = _
-    rw [hRA, (holdInputs_frame _ _).2.1, hFs, hWs]
+    rw [hRA, (holdInputs_frame _ _).2.1, shareFailedInputs_applied, hFs, hWs]
     exact k3
   · rw [hpre]
     show (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2.s.movedAt = _
-    rw [hRA, (holdInputs_frame _ _).2.2.1, hFs, hWs]
+    rw [hRA, (holdInputs_frame _ _).2.2.1, shareFailedInputs_movedAt, hFs, hWs]
     exact k4
   · rw [hpre]
     exact revoke_holds (failBase s t r) (Case.index s r) (carried s t r) katt himp hin hf hvt

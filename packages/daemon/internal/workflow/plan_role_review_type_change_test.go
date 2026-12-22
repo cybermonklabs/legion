@@ -38,10 +38,12 @@ func TestAPlanRoleChangedFromReviewToTestingReceivesNoReviewedCommit(t *testing.
 				mustTake(t, "plan", apply(planID(key, generation, version), given))
 			}
 			give(1, plan.TypeReview)
+			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: root.Repo, Number: 42,
+				Branch: claim.IssueBranch(key), HeadSHA: stepCommitX, Failing: []string{}})
 			move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-			reportsAtEntry(t, pool, engine, "impl-1", key, generation, claim.RoleImplementer, "", stepCommitW, 0)
-			first := roleEntryRowOf(t, pool, engine, key, "critic")
-			reportsAtEntry(t, pool, engine, "review-failed", key, generation, "critic", "fail", stepCommitX, first.Entry)
+			reportsAtEntry(t, pool, engine, "impl-1", key, generation, claim.RoleImplementer, "", stepCommitX, 0)
+			first := taskRoleRun(t, pool, engine, key, "a", "critic")
+			mustTake(t, "the critic's failed review", apply("review-failed", reviewCompletionOfRun(key, first, stepCommitX, "fail")))
 			if got := rowNowOf(t, pool, key, "critic").ReviewedHead; got != stepCommitX {
 				t.Fatalf("the review recorded %q, want %s", got, stepCommitX)
 			}
@@ -53,8 +55,8 @@ func TestAPlanRoleChangedFromReviewToTestingReceivesNoReviewedCommit(t *testing.
 			}
 			reportsAtEntry(t, pool, engine, "impl-2", key, generation, claim.RoleImplementer, "", stepCommitY, 0)
 			second := roleEntryRowOf(t, pool, engine, key, "critic")
-			if second.Entry <= first.Entry {
-				t.Fatalf("the non-review step's entry = %d, want a new entry after %d", second.Entry, first.Entry)
+			if second.Entry <= first.Entry.Entry {
+				t.Fatalf("the non-review step's entry = %d, want a new entry after %d", second.Entry, first.Entry.Entry)
 			}
 			if strings.Contains(second.EntryTask, reviewround.CommitLabel) ||
 				strings.Contains(second.EntryTask, reviewround.AnotherAgentsSentence(stepCommitX)) {
@@ -88,10 +90,12 @@ func TestAPlanRolesAgentChangeWhileTestingCannotInheritReviewHistory(t *testing.
 		mustTake(t, "the role version", applyFacts(t, pool, engine)(planID(key, generation, version), given))
 	}
 	give(1, plan.TypeReview, "one")
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: root.Repo, Number: 42,
+		Branch: claim.IssueBranch(key), HeadSHA: stepCommitX, Failing: []string{}})
 	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	reportsAtEntry(t, pool, engine, "impl-one", key, generation, claim.RoleImplementer, "", stepCommitW, 0)
-	first := roleEntryRowOf(t, pool, engine, key, "critic")
-	reportsAtEntry(t, pool, engine, "review-one", key, generation, "critic", "fail", stepCommitX, first.Entry)
+	reportsAtEntry(t, pool, engine, "impl-one", key, generation, claim.RoleImplementer, "", stepCommitX, 0)
+	first := taskRoleRun(t, pool, engine, key, "a", "critic")
+	mustTake(t, "critic one's review", complete(t, pool, engine, "review-one", reviewCompletionOfRun(key, first, stepCommitX, "fail")))
 	mustTake(t, "stop one", applyFacts(t, pool, engine)("stop-one", ownersStop(t, root, "a")))
 	give(2, plan.TypeTesting, "two")
 	reportsAtEntry(t, pool, engine, "impl-two", key, generation, claim.RoleImplementer, "", stepCommitY, 0)

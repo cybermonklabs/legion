@@ -66,8 +66,6 @@ func TestRigWorld(t *testing.T) {
 		}
 	})
 
-	// An earlier reviewer step passes by the review App's approval, its Legion footer naming the
-	// pull request's head and the reviewer's session, and the reviewer's completion.
 	t.Run("the reviewer's approval", func(t *testing.T) {
 		world := rigOwnWorld()
 		world.Plan = &rigWorldPlan{Task: "rig-approval", Steps: []string{"implementer", "reviewer", "tester"}, Text: "Build the rig's widget."}
@@ -198,7 +196,6 @@ func TestRigWorld(t *testing.T) {
 	})
 }
 
-// rigWorldHead is the head of the own cases' pull request, which a review App's footer names.
 const rigWorldHead = "5d1e5d1e5d1e5d1e5d1e5d1e5d1e5d1e5d1e5d1e"
 
 // rigOwnWorld is the world each own case starts from: the root LEGION-1 at admitted, its design
@@ -593,13 +590,6 @@ func (w rigWalk) givePlan(subject record.Issue) {
 		Plan: plan.Plan{ArtifactID: "rig-plan-" + subject.Key, Version: 2, Tasks: []plan.Task{{ID: w.req.Plan.Task, Steps: steps, Text: w.req.Plan.Text}}}})
 }
 
-// pass passes earlier step position by its facts: every step's completion with its record, version
-// and commit, and a reviewer's then by the review App's approval of the pull request's head, which
-// the daemon recorded under the reviewer's claim and the entry of its round (the review submission
-// route's record). The reviewer's completion comes first, as a reviewer's agent completes once it
-// has posted its review: the completion records the reviewer's handoff and moves nothing, and the
-// review decides when it lands, so the next step's start names the reviewer's report. A review that
-// landed first would move the task on before any report of the reviewer's was recorded.
 func (w rigWalk) pass(position int, step rigWorldStep) {
 	w.t.Helper()
 	subject := issueOf(w.t, w.pool, w.engine, w.req.Subject)
@@ -608,27 +598,20 @@ func (w rigWalk) pass(position int, step rigWorldStep) {
 	if step.Verdict != nil {
 		verdict = *step.Verdict
 	}
-	reviewed, entry := role == claim.RoleReviewer, int64(0)
-	if reviewed {
+	token, entry := w.token(subject.Key, role), int64(0)
+	if role == claim.RoleReviewer {
 		if w.req.PullRequest == nil {
 			w.t.Fatalf("earlier step %d is a review, and the world request names no pull request", position)
 		}
 		if verdict != "" && verdict != "approved" {
-			w.t.Fatalf("earlier step %d is a review with the verdict %q: this test passes a review by an approval alone", position, verdict)
+			w.t.Fatalf("earlier step %d is a review with the verdict %q: the world walks only past passing steps", position, verdict)
 		}
-		verdict = ""
-		entry = roleEntryOf(w.t, w.pool, w.engine, subject.Key, role).Entry.Entry
+		run := roleEntryOf(w.t, w.pool, w.engine, subject.Key, role)
+		token, entry, verdict = run.Claim, run.Entry.Entry, "pass"
 	}
-	w.apply(fmt.Sprintf("rig-step-%d", position), intake.HandoffComplete{Issue: subject.Key, Role: role, Claim: w.token(subject.Key, role),
-		Generation: subject.Generation, Summary: fmt.Sprintf("Step %d (%s) is done: see its handoff record.", position, role), Verdict: verdict,
-		Commit: step.Commit, HandoffRecord: step.HandoffRecord, HandoffVersion: step.HandoffVersion})
-	if reviewed {
-		pr := w.req.PullRequest
-		w.apply(fmt.Sprintf("rig-review-%d", position), intake.PullRequestReview{Repo: w.req.Repository, Number: pr.Number, ID: int64(position),
-			State: "approved", CommitID: pr.Head, HeadSHA: pr.Head, Author: w.engine.cfg.ReviewAppLogin,
-			Body: "Approved.", Submitted: submittedAt(w.token(subject.Key, role), pr.Head, entry),
-			SubmittedAt: w.engine.cfg.Clock().Add(5 * time.Second)})
-	}
+	w.apply(fmt.Sprintf("rig-step-%d", position), intake.HandoffComplete{Issue: subject.Key, Role: role, Claim: token,
+		Generation: subject.Generation, Entry: entry, Summary: fmt.Sprintf("Step %d (%s) is done: see its handoff record.", position, role),
+		Verdict: verdict, Commit: step.Commit, HandoffRecord: step.HandoffRecord, HandoffVersion: step.HandoffVersion})
 }
 
 // owner brings the subject to its owner's moment: a tree root at admission gets the start its

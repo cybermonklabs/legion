@@ -255,6 +255,12 @@ const (
 	CheckNotRun CheckOutcome = "not_run"
 )
 
+// OfCurrentTaskMerge identifies a check opened for a task's merge in the current run.
+// Another task can still run in that generation; a check left by an earlier run is different.
+func (c ProductionCheck) OfCurrentTaskMerge(issue Issue) bool {
+	return c.Task != "" && c.Number > 0 && c.Generation != 0 && c.Generation == issue.Generation && c.OpenedGeneration == c.Generation
+}
+
 // LookHolds says whether a production check look's task (look, lookID) still holds against issue
 // and check: lookFails finds no reason. It holds while the issue and check exist, the check is
 // open, it is the check look names (NamedBy), look is its current look (Looks) and is open
@@ -306,7 +312,7 @@ func lookFails(issue *Issue, check *ProductionCheck, look supervise.CheckLook, l
 		return lookNoIssue
 	case check == nil:
 		return lookNoCheck
-	case RunsAgain(*issue) && !check.Reassesses(*issue):
+	case RunsAgain(*issue) && !check.OfCurrentTaskMerge(*issue) && !check.Reassesses(*issue):
 		return lookIssueRunsAgain
 	case !check.Open():
 		return lookCheckClosed

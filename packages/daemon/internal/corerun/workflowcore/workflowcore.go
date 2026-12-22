@@ -108,12 +108,10 @@ type Engine interface {
 	ReadMergeStateOnCommit(ctx context.Context, repo string, number int)
 	// LinkedPullRequests is each open linked pull request the issue's roles work beside own.
 	LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) ([]record.PullRequest, error)
-	// LeftBehind says whether pr is a pull request its issue left behind on another repository,
-	// which no reader of the issue's work takes as the issue's.
+	// LeftBehind excludes a pull request the issue left in a different repository.
 	LeftBehind(issue *record.Issue, pr *record.PullRequest) bool
-	// PutPullRequestReview writes the review record the core keeps of the pull request repo#number
-	// (INFRA-3570 S3): the decision it holds of its own (nil for none), the newest deciding review it
-	// consumed, and its approval as the task's own (nil for none).
+	// PutPullRequestReview writes the pull request's linked review decision, observed GitHub review
+	// order, and workflow approval. Only the workflow core writes the approval.
 	PutPullRequestReview(ctx context.Context, tx pgx.Tx, repo string, number int, seen record.ReviewOrder, decision *record.ReviewDecision,
 		approval *record.Approval) error
 	// HeadChecks is the line of each check run GitHub reported on a pull request's head.

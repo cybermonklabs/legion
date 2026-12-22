@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -61,9 +62,7 @@ func TestAStopForChildrenOfAnIssueWhoseKeyNamesNoClaimNamesNone(t *testing.T) {
 	}
 }
 
-// A key that names no claim has no worker even where the record holds a role's row. The reviewer
-// claim of a review-App review and the stuck merge state's role message are the workflow core's
-// since INFRA-3570 S3, whose isIssueKey sends no role message and names no topic for such a key.
+// A key that names no claim has no worker even where the record holds a role's row.
 func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-LINGER"
@@ -108,10 +107,11 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 			if err := records.MarkRunStarted(ctx, tx, key, issue.Generation, issue.Tree, retroOpened, false); err != nil {
 				return err
 			}
-			if err := records.MarkRetroStarted(ctx, tx, key, issue.Generation, retroOpened); err != nil {
+			retro := record.TaskRetroKey{Issue: key, Generation: issue.Generation, Task: plan.DefaultTask}
+			if err := records.MarkTaskRetroStarted(ctx, tx, retro, retroOpened); err != nil {
 				return err
 			}
-			return records.OpenRetroAfterClose(ctx, tx, key, issue.Generation, issue.Tree, retroOpened, retroOpened.Add(time.Hour), agent, 0)
+			return records.OpenTaskRetro(ctx, tx, retro, issue.Tree, retroOpened, retroOpened.Add(time.Hour), agent, 0)
 		})
 		onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 			held, err := engine.retroHoldsCheck(ctx, tx, issue, record.ProductionCheck{Role: claim.RoleTester, Generation: issue.Generation})

@@ -60,6 +60,9 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 		{"a task of a root that waits on a person before its first step", TaskAwaitsPerson("LEGION-208", "a"), Refusal{Status: http.StatusConflict, Code: "TASK_AWAITING_PERSON",
 			Message: "LEGION-208 waits on a person before its first step, and Legion cannot stop task a there. To change the task, give a later version of the plan with register_plan; " +
 				"to stop it, call stop_task again once the person has answered. This stop changed nothing."}},
+		{"a task of an issue whose merged work verifies", TaskWhileWorkVerifies("LEGION-208", "t"), Refusal{Status: http.StatusConflict, Code: "MERGED_WORK_VERIFIES",
+			Message: "the merged work of LEGION-208 verifies, and no task of it runs until its close or its next change, so Legion cannot stop task t now. " +
+				"A later version of the plan that adds a task opens the issue's next change (register_plan). This stop changed nothing."}},
 		{"a retry of a task its owner stopped", RetryOfStoppedTask("LEGION-208", "a", "task a of LEGION-208 was stopped by its owner"), Refusal{Status: http.StatusConflict, Code: "TASK_STOPPED",
 			Message: "task a of LEGION-208 was stopped by its owner; a later version of the plan that changes the task starts it again at its first step (register_plan), " +
 				"and a task that never started waits for its gate and its line first. This retry changed nothing."}},

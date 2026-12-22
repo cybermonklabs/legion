@@ -629,25 +629,13 @@ theorem implementationInputs_low {a b : List Task} (h : LowerLe a b) (t : Task) 
   congr 1
   exact forIn_congr_ids h.ids _ _ fun u v r huv => by simp only [huv]
 
-/-- Where the join of `t` is ready on `b`, it is the same join on `a`. -/
+/-- Where the join of `t` is ready on `b`, it is the same join on `a`: each id it could read passed on `b`, so `b` holds
+there `a`'s task or `a`'s held, and the join reads the same ids, carried case and all (`RejoinMono.joinInputs_same`). -/
 theorem joinInputs_low {a b : List Task} (h : LowerLe a b) (t : Task) (hr : (joinInputs b t).2 = true) :
     joinInputs b t = joinInputs a t := by
   have hp := joinInputs_passed b t hr
   rw [implementationInputs_low h t] at hp
-  unfold joinInputs
-  rw [implementationInputs_low h t]
-  dsimp only
-  congr 2
-  apply forIn_congr_mem
-  intro id hid r
-  obtain ⟨hok, hv⟩ := h.taskOf_passed id (hp id hid)
-  generalize Workflow.taskOf b id = p at hok hv
-  generalize Workflow.taskOf a id = q at hok hv
-  obtain ⟨u, ok⟩ := p
-  obtain ⟨v, ok'⟩ := q
-  dsimp only at hok hv ⊢
-  subst hok
-  rcases hv with rfl | rfl <;> rfl
+  exact joinInputs_same t (implementationInputs_low h t) fun id hid => h.taskOf_passed id (hp id hid)
 
 theorem joinedCurrent_low {a b : List Task} (h : LowerLe a b) (t : Task) (hr : (joinInputs b t).2 = true) :
     joinedCurrent b t = joinedCurrent a t := by

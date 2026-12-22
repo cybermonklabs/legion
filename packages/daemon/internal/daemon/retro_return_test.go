@@ -89,14 +89,14 @@ func TestAReturnWhileTheRetroRunsKeepsItOpenAndTakesItsReport(t *testing.T) {
 	readRunRetro := func() (endedAt *time.Time, outcome, endedBy string) {
 		t.Helper()
 		if err := r.st.Pool().QueryRow(context.Background(),
-			`select ended_at, coalesce(outcome, ''), coalesce(ended_by, '') from run_retros where issue = $1 and generation = 1`,
+			`select ended_at, coalesce(outcome, ''), coalesce(ended_by, '') from task_retros where issue = $1 and generation = 1 and task = 'a'`,
 			r.key).Scan(&endedAt, &outcome, &endedBy); err != nil {
-			t.Fatalf("read run_retros of %s run 1: %v", r.key, err)
+			t.Fatalf("read task a's retro of %s run 1: %v", r.key, err)
 		}
 		return endedAt, outcome, endedBy
 	}
 	if endedAt, outcome, endedBy := readRunRetro(); endedAt != nil {
-		t.Fatalf("run_retros of %s run 1 at the return = ended %v outcome %q ended_by %q, want it still open: the merger's move back ends no retro",
+		t.Fatalf("task a's retro of %s run 1 at the return = ended %v outcome %q ended_by %q, want it still open: the merger's move back ends no retro",
 			r.key, endedAt, outcome, endedBy)
 	}
 	if steps, err := r.readSteps(); err != nil {
@@ -130,7 +130,7 @@ func TestAReturnWhileTheRetroRunsKeepsItOpenAndTakesItsReport(t *testing.T) {
 		t.Fatalf("the retro report after the return answered %d %s, want 200: the retro beside the merge is still open", status, body)
 	}
 	if endedAt, outcome, endedBy := readRunRetro(); endedAt == nil || outcome != string(record.RetroOutcomePassed) || endedBy != string(record.RetroEndReport) {
-		t.Fatalf("run_retros after the report = ended %v outcome %q ended_by %q, want ended passed by %q", endedAt, outcome, endedBy, record.RetroEndReport)
+		t.Fatalf("task a's retro after the report = ended %v outcome %q ended_by %q, want ended passed by %q", endedAt, outcome, endedBy, record.RetroEndReport)
 	}
 	if got := r.d.state().Issues[r.key].Phase; got != phase.Implementing {
 		t.Fatalf("%s stands in %s after the retro report, want implementing", r.key, got)

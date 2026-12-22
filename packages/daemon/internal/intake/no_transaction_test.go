@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -32,15 +31,9 @@ func (l *factLocks) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.T
 
 func (l *factLocks) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// A repository the daemon hears carries far more GitHub events than Legion's own pull requests: other pull
-// requests opened and pushed to, their reviews and CI settlements, and every workflow its CI runs.
-// A pull request event on a branch that is no issue's and a run of any workflow, which wakes
-// nothing, cannot change a record, so each is acknowledged with no fact transaction, no fact lock
-// and no GitHub read. A review or a checks settlement of a pull request the daemon does not record
-// is kept for the path that records it (kept.go): one fact transaction each, which writes its mark
-// and its kept row and runs no handler, and still no GitHub read. Once the daemon records the pull
-// request, the same review and settlement are applied under the lock, the review's author's
-// permission read first, and so is a pull request event on an issue's branch.
+// Foreign branch events and unwatched workflow runs must not add a fact transaction.
+// An unrecorded settlement needs one transaction to keep it for later. A review refresh
+// goes through the handler immediately without keeping the webhook payload.
 func TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -84,34 +77,9 @@ func TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction(t *testing.T
 				name, info.Delivered.Consumer, info.Delivered.Stream, info.AckFloor.Stream, info.NumPending, info.NumRedelivered)
 		}
 	})
-	// A hang guard, not the subject: this row asserts exact counts of the fact lock's statements
-	// and of the permission reads, so nothing of its own may be cut short and tried again.
-	// AckWait bounds each read the handler makes - whether the pull request is recorded
-	// (recordedPullRequest) and the review author's permission (resolveReviewPermission) - and
-	// any fixed window lets the machine decide whether a read is cut: consumerSpec's 200 ms is
-	// about the length of this handler's own work on a loaded runner, and a minute is cut by a
-	// read of 61 s, such as the counted pool's first, which opens its first connection. So the
-	// window, and the row's wait for each acknowledgement (waitAcknowledged), are
-	// testwait.Remaining (testwait.DefaultSpan unless the binary's deadline is nearer): a read a
-	// loaded machine makes slow is waited out, and only one that outlasts the window fails the
-	// row, by name, before the binary's own timeout. The window is also what makes these counts
-	// sound: a redelivery the counts would see needs the whole window to pass before the
-	// handling's acknowledgement reaches the server.
-	// The campaign of dispatch://INFRA-1113 measured that trip at 516.8 ms at its largest,
-	// under 16 busy loops on 2 CPUs, and the handler's own work and that trip together, about
-	// 717 ms, are far below this window. The progress keeper reports nothing here: it ticks at a
-	// third of the window (spec.AckWait/3 in consume.go), and each handling of this row
-	// acknowledges in about 200 ms, long before the first tick is due (keepInProgress,
-	// ackprogress.go).
+	// Exact lock counts cannot distinguish a retry from an extra transaction for a fact.
+	// Let a slow transaction finish within the test's remaining time.
 	spec.AckWait = testwait.Remaining(t)
-	var mu sync.Mutex
-	var asked []string
-	spec.ReviewPermission = func(_ context.Context, review PullRequestReview) (bool, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		asked = append(asked, review.Author)
-		return true, nil
-	}
 	stop := startConsume(t, js, spec, counted, writeHandler("applied", nil))
 	defer stop()
 
@@ -134,49 +102,44 @@ func TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction(t *testing.T
 		checksSubject = "notifications.github.sjawhar.legion.pr.42.checks"
 		runSubject    = "notifications.github.sjawhar.legion.workflow.ci_yaml.completed"
 	)
-	var kept int
+	var kept, applied int
 	for _, event := range []struct {
 		name, subject string
 		body          []byte
-		kept          bool
+		kept, applied bool
 	}{
-		{"a pull request opened on a branch that is no issue's", prSubject, onOtherBranch("pr-opened.json"), false},
-		{"a push to such a pull request", prSubject, onOtherBranch("pr-synchronized.json"), false},
-		{"a review of a pull request the daemon does not record", reviewSubject, capturedGitHubEnvelope(t, "review.json"), true},
-		{"a checks settlement of such a pull request", checksSubject, capturedGitHubEnvelope(t, "checks.json"), true},
-		{"a completed run of a workflow", runSubject, run("ci-run", ".github/workflows/ci.yaml"), false},
-		{"a completed run of a workflow that deploys", "notifications.github.sjawhar.legion.workflow.deploy_yaml.completed", run("deploy-run", ".github/workflows/deploy.yaml"), false},
+		{"a pull request opened on a branch that is no issue's", prSubject, onOtherBranch("pr-opened.json"), false, false},
+		{"a push to such a pull request", prSubject, onOtherBranch("pr-synchronized.json"), false, false},
+		{"a review refresh of an unrecorded pull request", reviewSubject, capturedGitHubEnvelope(t, "review.json"), false, true},
+		{"a checks settlement of such a pull request", checksSubject, capturedGitHubEnvelope(t, "checks.json"), true, false},
+		{"a completed run of a workflow", runSubject, run("ci-run", ".github/workflows/ci.yaml"), false, false},
+		{"a completed run of a workflow that deploys", "notifications.github.sjawhar.legion.workflow.deploy_yaml.completed", run("deploy-run", ".github/workflows/deploy.yaml"), false, false},
 	} {
 		waitAcknowledged(t, stream, githubConsumerName(spec.Project), publishAt(t, js, event.subject, event.body))
 		if event.kept {
 			kept++
 		}
-		if taken := locks.taken.Load(); taken != int64(kept) {
-			t.Fatalf("%s: the fact lock was taken %d times, want %d: once for each fact kept", event.name, taken, kept)
+		if event.applied {
+			applied++
 		}
-		if processed, writes := processedEvents(t, pool), writeCount(t, pool); processed != kept || writes != 0 {
-			t.Fatalf("%s left %d processed events and %d handler writes, want %d and none: only a kept fact opens a transaction, and it runs no handler",
-				event.name, processed, writes, kept)
+		if taken := locks.taken.Load(); taken != int64(kept+applied) {
+			t.Fatalf("%s: the fact lock was taken %d times, want %d: once for each applied or kept fact", event.name, taken, kept+applied)
+		}
+		if processed, writes := processedEvents(t, pool), writeCount(t, pool); processed != kept+applied || writes != applied {
+			t.Fatalf("%s left %d processed events and %d handler writes, want %d and %d",
+				event.name, processed, writes, kept+applied, applied)
 		}
 	}
-	mu.Lock()
-	if len(asked) != 0 {
-		t.Fatalf("the review's author's permission was read for %v, want no GitHub read for a pull request the daemon does not record", asked)
-	}
-	mu.Unlock()
-
 	recordPullRequest(t, pool, "LEGION-208", 42)
 	for i, event := range []struct {
 		name, subject string
 		body          []byte
 	}{
-		{"the review of the recorded pull request", reviewSubject, capturedGitHubEnvelope(t, "review.json")},
+		{"the review refresh of the recorded pull request", reviewSubject, capturedGitHubEnvelope(t, "review.json")},
 		{"its checks settlement", checksSubject, capturedGitHubEnvelope(t, "checks.json")},
 		{"a pull request opened on an issue's branch", prSubject, capturedGitHubEnvelope(t, "pr-opened.json")},
 	} {
-		// Each is published under the id of its first publication, which the kept fact marked, so
-		// the review and the settlement go under ids of their own here (factID: the dedupe_key of a
-		// webhook delivery, the event_id otherwise).
+		// Use new delivery identities so deduplication does not hide the recorded-pull-request case.
 		var envelope map[string]any
 		if err := json.Unmarshal(event.body, &envelope); err != nil {
 			t.Fatalf("%s: decode its envelope: %v", event.name, err)
@@ -191,17 +154,13 @@ func TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction(t *testing.T
 			t.Fatal(err)
 		}
 		waitAcknowledged(t, stream, githubConsumerName(spec.Project), publishAt(t, js, event.subject, body))
-		if taken := locks.taken.Load(); taken != int64(kept+i+1) {
-			t.Fatalf("after %s the fact lock was taken %d times, want %d: once for each event a record takes", event.name, taken, kept+i+1)
+		wantWrites := applied + i + 1
+		if taken := locks.taken.Load(); taken != int64(kept+wantWrites) {
+			t.Fatalf("after %s the fact lock was taken %d times, want %d: once for each applied or kept fact", event.name, taken, kept+wantWrites)
 		}
-		if processed, writes := processedEvents(t, pool), writeCount(t, pool); processed != kept+i+1 || writes != i+1 {
-			t.Fatalf("after %s, %d processed events and %d handler writes, want %d and %d", event.name, processed, writes, kept+i+1, i+1)
+		if processed, writes := processedEvents(t, pool), writeCount(t, pool); processed != kept+wantWrites || writes != wantWrites {
+			t.Fatalf("after %s, %d processed events and %d handler writes, want %d and %d", event.name, processed, writes, kept+wantWrites, wantWrites)
 		}
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(asked) != 1 || asked[0] != "reviewer" {
-		t.Fatalf("the permission was read for %v, want once, for the recorded pull request's reviewer", asked)
 	}
 }
 

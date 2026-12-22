@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -105,6 +106,251 @@ func TestTheDaemonWritesAnAttestationAndAReaderListsIt(t *testing.T) {
 	missing := putAttestationAt(t, handler, "/api/v1", "LEG-999", "1/a/c/1", attestationBody(daemonSessionOf("LEG"), v1Step, "pass"))
 	if code, _ := refusalOf(t, missing); missing.Code != http.StatusNotFound || code != apicode.IssueNotFound.V1Name() {
 		t.Fatalf("an issue Dispatch does not hold: status=%d body=%s, want 404 ISSUE_NOT_FOUND", missing.Code, missing.Body.String())
+	}
+}
+
+func TestAttestationReadFollowsTheRegisteredPlanTaskIncarnations(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createTestIssue(t, handler, "LEG", "A reused task slug")
+	actor := daemonSessionOf("LEG")
+	planID, artifactID := uuid.NewString(), uuid.NewString()
+	a, firstC, secondC := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	publishPlan := func(version int, c string) {
+		t.Helper()
+		tasks := []map[string]any{{"id": "a", "block_id": a, "steps": []string{"implementer"}}}
+		if c != "" {
+			tasks = append(tasks, map[string]any{"id": "c", "block_id": c, "steps": []string{"tester"}, "needs": []string{"a"}})
+		}
+		body := map[string]any{"actor": actor, "generation": 1, "source": "owner", "artifact_id": artifactID, "version": version, "tasks": tasks}
+		got := sessionRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/plans/"+planID, body)
+		if got.Code != http.StatusOK {
+			t.Fatalf("write plan version %d: %d %s", version, got.Code, got.Body)
+		}
+	}
+	write := func(c, verdict, step string, attempt int) model.AttestationRecord {
+		t.Helper()
+		body := attestationBody(actor, step, verdict)
+		body["task_block_id"], body["attester_block_id"], body["attempt"] = a, c, attempt
+		got := putAttestationAt(t, handler, "/api/v1", issue, "1/a/c/1", body)
+		if got.Code != http.StatusOK {
+			t.Fatalf("write attestation at attempt %d: %d %s", attempt, got.Code, got.Body)
+		}
+		return decodeBody[model.AttestationRecord](t, got)
+	}
+	visible := func(wantStep string) {
+		t.Helper()
+		got := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/attestations", nil, "alice")
+		if got.Code != http.StatusOK {
+			t.Fatalf("read attestations: %d %s", got.Code, got.Body)
+		}
+		rows := decodeBody[model.IssueAttestations](t, got).Attestations
+		if wantStep == "" {
+			if len(rows) != 0 {
+				t.Errorf("removed or recreated task still reads the old verdict: %s", got.Body)
+			}
+		} else if len(rows) != 1 || rows[0].Step != wantStep {
+			t.Errorf("read attestations: %s, want only step %s", got.Body, wantStep)
+		}
+	}
+	oldStep, newStep := uuid.NewString(), uuid.NewString()
+	publishPlan(1, firstC)
+	write(firstC, "pass", oldStep, 3)
+	publishPlan(2, firstC)
+	visible(oldStep)
+	publishPlan(3, "")
+	visible("")
+	publishPlan(4, secondC)
+	visible("")
+	if got := write(secondC, "fail", newStep, 0); got.Step != newStep || got.Attempt != 0 || got.Verdict != "fail" {
+		t.Errorf("new incarnation's first write kept the old attempt: %+v", got)
+	}
+	write(firstC, "pass", oldStep, 4)
+	visible(newStep)
+
+	namedStep := uuid.NewString()
+	body := attestationBody(actor, namedStep, "read")
+	body["task_block_id"], body["attester_block_id"] = a, secondC
+	body["repo"], body["pull_request"] = "AcMe/WidGets", 12
+	written := putAttestationAt(t, handler, "/api/v2", issue, "1/a/c/1", body)
+	if written.Code != http.StatusOK {
+		t.Fatalf("write with both identity pairs: %d %s", written.Code, written.Body)
+	}
+	checkNamed := func(record model.AttestationRecord) {
+		t.Helper()
+		if record.Step != namedStep || record.TaskBlockID != a || record.AttesterBlockID != secondC ||
+			record.Repo == nil || *record.Repo != "acme/widgets" || record.PullRequest == nil || *record.PullRequest != 12 {
+			t.Fatalf("attestation %s, want step %s with task block IDs %s and %s for acme/widgets#12",
+				asJSON(t, record), namedStep, a, secondC)
+		}
+	}
+	checkNamed(decodeBody[model.AttestationRecord](t, written))
+	listed := readAttestationRecords(t, handler, "/api/v2", issue)
+	if len(listed) != 2 || listed[0].Step != newStep || listed[0].Repo != nil || listed[0].PullRequest != nil {
+		t.Fatalf("list with both identity pairs: %s, want the current attestation without a pull request first, then the named one", asJSON(t, listed))
+	}
+	checkNamed(listed[1])
+}
+
+func TestSelectedPlanBlockIDSurvivesAnEditButNotRecreation(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createTestIssue(t, handler, "LEG", "Versioned task identity")
+	text := func(body string) string { return ":::plan_task{#test steps=\"tester\"}\n" + body + "\n:::\n" }
+	plan := uploadIssueDocument(t, handler, issue, "plan.md", text("Read the first diff."))
+	uploadIssueDocument(t, handler, issue, "plan.md", text("Read the next diff."))
+	uploadIssueDocument(t, handler, issue, "plan.md", "There is no task here.\n")
+	uploadIssueDocument(t, handler, issue, "plan.md", text("Read the first diff."))
+	read := func(version string) string {
+		t.Helper()
+		got := dispatchRequest(t, handler, http.MethodGet,
+			"/api/v1/artifacts/"+plan.ID+"/versions/"+version+"?blocks=true&task-identities=true", nil, "alice")
+		if got.Code != http.StatusOK {
+			t.Fatalf("read plan version %s: %d %s", version, got.Code, got.Body)
+		}
+		type answer struct {
+			Blocks []struct {
+				ID      string `json:"id"`
+				BlockID string `json:"block_id"`
+			} `json:"blocks"`
+		}
+		blocks := decodeBody[answer](t, got).Blocks
+		if len(blocks) != 1 || blocks[0].ID != "test" {
+			t.Fatalf("read plan version %s: %s, want the task with slug test", version, got.Body)
+		}
+		return blocks[0].BlockID
+	}
+	first, edited, recreated := read("1"), read("2"), read("4")
+	if first == "" || edited != first || recreated == "" || recreated == first {
+		t.Fatalf("block IDs from versions 1, 2, 4: %q, %q, %q; want the edited block to keep the first ID and the recreated block to get another", first, edited, recreated)
+	}
+}
+
+func readAttestationRecords(t *testing.T, handler http.Handler, prefix, issue string) []model.AttestationRecord {
+	t.Helper()
+	read := dispatchRequest(t, handler, http.MethodGet, prefix+"/issues/"+issue+"/attestations", nil, "alice")
+	if read.Code != http.StatusOK {
+		t.Fatalf("list attestations at %s: status=%d body=%s, want 200", prefix, read.Code, read.Body.String())
+	}
+	listed := decodeBody[model.IssueAttestations](t, read)
+	if listed.Issue != issue {
+		t.Fatalf("list attestations at %s: issue=%q, want %q", prefix, listed.Issue, issue)
+	}
+	return listed.Attestations
+}
+
+// Each pull request of a task's attestation keeps its own verdict and read head: the legacy one
+// without a pull request, two repositories at one number, and one repository at two numbers. A
+// legacy record answers repo and pull_request as explicit nulls.
+func TestAttestationsKeepEachPullRequestsReadHead(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createTestIssue(t, handler, "LEG", "Attested in two repositories")
+	actor, step := daemonSessionOf("LEG"), uuid.NewString()
+	writes := []struct {
+		prefix, repo, wantRepo, digit string
+		number                        int
+		attempt, entry                int64
+	}{
+		{"/api/v1", "", "", "1", 0, 1, 1},
+		{"/api/v2", "acme/widgets", "acme/widgets", "2", 12, 3, 4},
+		{"/api/v2", "acme/gadgets", "acme/gadgets", "3", 12, 3, 4},
+		// A later write to the same pull request wins even with a lower attempt and entry.
+		{"/api/v1", "AcMe/WidGets", "acme/widgets", "4", 12, 1, 2},
+		// The same repository at another number is another pull request.
+		{"/api/v2", "acme/widgets", "acme/widgets", "5", 13, 0, 0},
+	}
+	responses := make([]model.AttestationRecord, len(writes))
+	for i, write := range writes {
+		body := attestationBody(actor, step, "pass")
+		body["read_head"], body["attempt"], body["entry"] = hexOf(write.digit), write.attempt, write.entry
+		if write.repo != "" {
+			body["repo"], body["pull_request"] = write.repo, write.number
+		}
+		response := putAttestationAt(t, handler, write.prefix, issue, "1/a/c/1", body)
+		if response.Code != http.StatusOK {
+			t.Fatalf("write for %s#%d at %s: status=%d body=%s, want 200", write.repo, write.number, write.prefix, response.Code, response.Body.String())
+		}
+		if write.repo == "" {
+			var members map[string]json.RawMessage
+			if err := json.Unmarshal(response.Body.Bytes(), &members); err != nil {
+				t.Fatalf("decode the legacy response %s: %v", response.Body.String(), err)
+			}
+			for _, member := range []string{"repo", "pull_request"} {
+				if raw, present := members[member]; !present || string(raw) != "null" {
+					t.Fatalf("the legacy response %s answers %s as %q (present %t), want an explicit null", response.Body.String(), member, raw, present)
+				}
+			}
+		}
+		responses[i] = decodeBody[model.AttestationRecord](t, response)
+	}
+
+	check := func(row model.AttestationRecord, i int) {
+		t.Helper()
+		want := writes[i]
+		if want.wantRepo == "" {
+			if row.Repo != nil || row.PullRequest != nil {
+				t.Fatalf("legacy attestation has a pull request: %s", asJSON(t, row))
+			}
+		} else if row.Repo == nil || *row.Repo != want.wantRepo || row.PullRequest == nil || *row.PullRequest != want.number {
+			t.Fatalf("attestation %s, want repo=%q pull_request=%d", asJSON(t, row), want.wantRepo, want.number)
+		}
+		if row.Step != step || row.ReadHead != hexOf(want.digit) || row.Attempt != want.attempt || row.Entry != want.entry || row.WrittenAt.IsZero() {
+			t.Fatalf("attestation %s, want step=%s read_head=%s attempt=%d entry=%d and a write time",
+				asJSON(t, row), step, hexOf(want.digit), want.attempt, want.entry)
+		}
+	}
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		listed := readAttestationRecords(t, handler, prefix, issue)
+		if len(listed) != 4 {
+			t.Fatalf("%s lists %s, want three named attestations and one legacy attestation at the same route key", prefix, asJSON(t, listed))
+		}
+		for _, i := range []int{0, 2, 3, 4} {
+			head := hexOf(writes[i].digit)
+			index := slices.IndexFunc(listed, func(row model.AttestationRecord) bool { return row.ReadHead == head })
+			if index < 0 {
+				t.Fatalf("%s lists %s, want read head %s for %s#%d", prefix, asJSON(t, listed), head, writes[i].wantRepo, writes[i].number)
+			}
+			check(listed[index], i)
+			if !listed[index].WrittenAt.Equal(responses[i].WrittenAt) {
+				t.Fatalf("%s lists write time %s for %s#%d, want %s", prefix, listed[index].WrittenAt, writes[i].wantRepo, writes[i].number, responses[i].WrittenAt)
+			}
+		}
+	}
+	for i, response := range responses {
+		check(response, i)
+	}
+	if !responses[3].WrittenAt.After(responses[1].WrittenAt) {
+		t.Fatalf("mixed-case write time %s is not after the first write time %s", responses[3].WrittenAt, responses[1].WrittenAt)
+	}
+}
+
+func TestAnAttestationRefusesAnInvalidPullRequest(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createTestIssue(t, handler, "LEG", "Attestation pull request validation")
+	body := attestationBody(daemonSessionOf("LEG"), uuid.NewString(), "pass")
+	for _, tc := range []struct {
+		name   string
+		fields map[string]any
+	}{
+		{"repository only", map[string]any{"repo": "acme/widgets"}},
+		{"number only", map[string]any{"pull_request": 12}},
+		{"number zero", map[string]any{"repo": "acme/widgets", "pull_request": 0}},
+		{"negative number", map[string]any{"repo": "acme/widgets", "pull_request": -1}},
+		{"repository without owner", map[string]any{"repo": "widgets", "pull_request": 12}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := putAttestationAt(t, handler, "/api/v2", issue, "1/a/c/1", withFields(body, tc.fields))
+			expectRefusal(t, tc.name, response, http.StatusBadRequest, apicode.StepInput.Name())
+		})
+	}
+	if listed := readAttestationRecords(t, handler, "/api/v2", issue); len(listed) != 0 {
+		t.Fatalf("invalid pull request writes left attestations: %s", asJSON(t, listed))
+	}
+	valid := withFields(body, map[string]any{"repo": "acme/widgets", "pull_request": 12})
+	if response := putAttestationAt(t, handler, "/api/v2", issue, "1/a/c/1", valid); response.Code != http.StatusOK {
+		t.Fatalf("write with a valid pull request: status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
 }
 

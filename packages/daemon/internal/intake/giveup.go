@@ -322,14 +322,9 @@ func (r consumerRun) recordUndecodable(ctx context.Context, message jetstream.Ms
 
 // noteRedelivery notes a redelivery before its handling (NoteRedelivery) and decides from the
 // record whether the handler runs. A given-up record terminates its message. Once the bound is
-// due, a delivery before this one that did not end gives the message up as did-not-end, so a
-// message whose handling ends the daemon does not end it again. One exception: a recorder whose
-// kept review's read failed (its hold, record.IntakeHeldReviewWithinBound) runs again after one
-// delivery in a row that did not end, while that review is within the kept facts' bound
-// (keptFactsBound). The hold stands until the fact's transaction that applies commits, deleting the
-// open failure with it (record.ClearIntakeFailure), so a delivery a crash or a stop ended, in a read
-// or in the apply, finds it. One such delivery is forgiven, and a second in a row, a crash loop, is
-// given up. A failed note leaves the decision to the handler.
+// due, a delivery before this one that did not end gives the message up as did-not-end.
+// An open failure from a release that kept reviews can still have a hold. Let it
+// retry once so the recording can take the kept review, but do not retry a crash loop.
 func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage) (decided, handled bool) {
 	spec := r.spec
 	delivered := metadata.NumDelivered
@@ -373,12 +368,8 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 	return false, false
 }
 
-// failed decides what becomes of a decoded message whose handling asked for a nak. A delivery
-// ended by a daemon stop is naked with no write, except a recorder whose kept review's read failed
-// (KeptReviewHold.readFailed) or a message the stream would delete before its next delivery: those
-// are recorded on a detached context bounded by stopGiveUpBound. At the bound or near stream
-// expiry, abandon a failed head comparison but still give the webhook its fact transaction.
-// Other failures use the ordinary give-up path. It answers whether the message left its consumer.
+// At the bound or near stream expiry, abandon a failed head comparison but
+// still give the webhook its fact transaction.
 func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage, outcome messageOutcome) bool {
 	spec := r.spec
 	delivered := deliveredCount(metadata)
@@ -390,10 +381,8 @@ func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata
 	wait, _ := retryDelay(delivered, spec, outcome.err)
 	retention := retentionEnds(metadata.Timestamp, now.Add(wait), r.maxAge, spec.RetentionMargin)
 	stopping := ctx.Err() != nil
-	var held *KeptReviewHold
-	errors.As(outcome.err, &held)
 	if stopping {
-		if !retention && (held == nil || !held.readFailed()) {
+		if !retention {
 			nakResolve(spec, message, delivered, decoded.EventID, outcome)
 			return false
 		}
@@ -402,7 +391,7 @@ func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata
 		ctx = detached
 	}
 	ctx = pg.Worker(ctx, pg.ClassSupervise)
-	decision, err := r.recordFailure(ctx, message, metadata, decoded, outcome, held, now, retention, stopping)
+	decision, err := r.recordFailure(ctx, message, metadata, decoded, outcome, now, retention, stopping)
 	if err != nil {
 		r.noteFailed(message, decoded, "record a failed delivery", err)
 	}
@@ -446,49 +435,25 @@ const (
 // up now or given up already, or whether the comparison alone is abandoned and the fact still
 // applies. The follow-on work starts only after this transaction ends. A give-up that does not
 // commit takes the failure's write back with it, so the failure is recorded again alone
-// (noteFailureAlone), so the next delivery reads this one as ended. A stop leaves no failure
-// except when failed passes it a held review or a message near retention.
-//
-// held is the hold the failure is, nil for none. A recorder whose kept review's read failed
-// (held.readFailed) records that review's id with the failure, its hold, so noteRedelivery can tell
-// an interrupted retry. The hold goes with the open failure when a delivery's fact commits
-// (record.ClearIntakeFailure, in the fact's transaction), and when the kept review is deleted (the
-// foreign key). The transaction takes the review's row before the failure's
-// (record.LockHeldReview), the order a delete of the review takes them in. A recorder any hold
-// holds back, and a delivery that ended as a wait (waitsForRecording: a review that waits for its
-// pull request's recording, a recorder whose kept reviews kept changing), is never given up at the
-// bound, only at the retention: its record says only that the delivery ended, so the next delivery
-// does not read it as one that did not end.
+// (noteFailureAlone), so the next delivery reads this one as ended.
 func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage,
-	outcome messageOutcome, held *KeptReviewHold, now time.Time, retention, stopping bool) (failureDecision, error) {
+	outcome messageOutcome, now time.Time, retention, stopping bool) (failureDecision, error) {
 	spec := r.spec
 	delivered := metadata.NumDelivered
 	lastError := outcome.err.Error()
 	failing := r.intakeMessage(message, metadata, decoded.Source, decoded.EventID)
-	heldBack := held != nil || waitsForRecording(outcome.err)
-	readFailed := held != nil && held.readFailed()
 	var givenUp, givingUp, fallback bool
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if readFailed {
-			if err := record.LockHeldReview(ctx, tx, held.rowID, spec.Project); err != nil {
-				return err
-			}
-		}
 		failure, err := record.NewStore().NoteFailure(ctx, tx, failing, int(delivered), lastError, now)
 		if err != nil {
 			return err
-		}
-		if readFailed {
-			if err := record.SetIntakeHeldReview(ctx, tx, failure.ID, held.rowID, spec.Project); err != nil {
-				return err
-			}
 		}
 		var reason record.IntakeGiveUpReason
 		switch {
 		case failure.GivenUp():
 			givenUp = true
 			return nil
-		case !stopping && !heldBack && giveUpDue(delivered, failure.FirstFailedAt, now, spec):
+		case !stopping && giveUpDue(delivered, failure.FirstFailedAt, now, spec):
 			reason = record.GiveUpBound
 		case retention:
 			reason = record.GiveUpRetention

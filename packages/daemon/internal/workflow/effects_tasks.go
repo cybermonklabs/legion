@@ -148,31 +148,6 @@ const (
 	reasonLabel      = "Reason"
 )
 
-// task is what a started worker is told. It names the phase the worker starts, which the issue
-// record already holds: one role runs several phases (the implementer runs implementing and
-// retro), and a resumed session cannot otherwise tell a new phase from its last. at is where the
-// worker's work stands (standingPart): its working copy line opens the task, on a line of its own
-// before the continue line and the Dispatch title it holds, so no words a person wrote stand
-// before it (workingCopyLine); its lines are placed right after the continue line, the pull
-// request of its task after the report of the step before (Standing.own, with what a start of the
-// retro or the merge reads of it, pullRequestNotes, then the pull requests the issue links that
-// the task works, Standing.links), and the text of its task's block, which the owner of the issue
-// wrote, last of all (Standing.owners).
-// The handoff a phase ended with is the Dispatch handoff record the daemon wrote of the report its
-// completion carried. The line names it by its phase word, the version Dispatch gave it (the
-// attempt) with the command that reads that version, and its author, the role and the session the
-// record was written for, and then carries the report itself, verbatim, so the next worker reads
-// it in its task. A commit is named, as `Handoff commit:`, whenever the completion reported one:
-// the head the planner's, the implementer's, the tester's or the reviewer's report names, and the
-// commit retro and the merger stand on.
-// A verdict of one of Legion's roles is always the tester's, since the daemon accepts one from no
-// other of them on a phase completion (api/handoff.go, VERDICT_ROLE_FORBIDDEN; the implementer's
-// check report is no phase completion and starts nobody), so the line names the tester: the
-// reviewer it starts on a pass reads it as the tester's report, never as a field of its own
-// completion. A role the deployment defines reports a verdict and writes no handoff record, so its
-// report is named by its own step and role, ` Step <i> (<role>) reported: <verdict>.`, with its
-// summary after it: <i> is the place of the step the row's entry was raised for (StepPlace).
-//
 // The task names its own pull request from the standing its caller read (standingPart), or a
 // fresh read when the caller held none, including a start told after a wait. pullRequestNotes
 // tells the merger how a merge-forward head merges (record.MergedHeadApproval). An open issue's
@@ -214,15 +189,7 @@ func deploymentReportInStanding(to priorReports, handoff record.PhaseRow) bool {
 	return handoff.StepTask != "" && handoff.StepTask == to.task && handoff.StepPlace > 0 && handoff.StepPlace < to.place
 }
 
-// startReport is what a start of a step of issue tells between where the work stands and its
-// reason (task): the report of the step before it that handoff is the row of (Handoff:, Handoff
-// commit:, the tester's verdict or a deployment step's report where the start's standing, which
-// names the earlier reports of the step to, does not already name it: deploymentReportInStanding),
-// each sentence after a space. It reads issue's key and no standing, so the start of a step that
-// waits for the join of its task's needs or for its agent keeps it as written (Engine.start), and
-// the start after the wait tells it in its place; the standing of that start names the task's pull
-// request (Standing.own, Standing.pullNotes). A report told as no start's, such as a reason, passes
-// the zero priorReports and names the report whole.
+// Keep the report when the start is first owed: its row can change while the start waits.
 //
 // The report itself is the previous agent's text, which can carry anything that agent read, so it
 // stands in a fenced block whose info string names its author, closed on a line of its own, after
@@ -243,6 +210,13 @@ func startReport(issue record.Issue, handoff record.PhaseRow, to priorReports) s
 	}
 	switch {
 	case handoff.Verdict == "":
+	case handoff.Role == claim.RoleReviewer:
+		switch handoff.Verdict {
+		case "pass":
+			text += " Reviewer's verdict: approve."
+		case "fail":
+			text += " Reviewer's verdict: changes."
+		}
 	case claim.IsDeploymentRole(handoff.Role):
 		if !deploymentReportInStanding(to, handoff) {
 			text += deploymentStepReport(handoff.StepPlace, string(handoff.Role), handoff.Verdict, handoff.Summary)
@@ -412,18 +386,27 @@ func resumeText(issue record.Issue, at Standing) string {
 // itself where a step's reports need them (standingPart); a caller that has read them in this fact
 // hands them over instead (resumeTaskFrom).
 func (e *Engine) ResumeTask(ctx context.Context, tx pgx.Tx, s TaskScope) (string, error) {
-	return e.resumeTaskFrom(ctx, tx, s, nil)
+	var run record.Run
+	if s.walk.Place.Kind == record.PlaceStep && len(s.plan.AttestedInputs(s.walk.Task, s.walk.Place.Position)) > 0 {
+		var err error
+		run, err = e.entryRunOn(ctx, tx, s.issue, s.walk, s.walk.endingRole(s.workPhase()))
+		if err != nil {
+			return "", err
+		}
+	}
+	return e.resumeTaskFrom(ctx, tx, s, nil, run)
 }
 
 // resumeTaskFrom is ResumeTask over rows, the issue's phases rows where the caller read them in
 // this fact (a ready's, claimReady), nil for none, which the step's reports are written from
 // (standingPart), so a ready that composes the resume task reads the rows once.
-func (e *Engine) resumeTaskFrom(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow) (string, error) {
+// The run supplies the same launch snapshot even when a new generation carries its work.
+func (e *Engine) resumeTaskFrom(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow, run record.Run) (string, error) {
 	work, err := e.resumeTaskOn(ctx, tx, s, rows, taskPull{})
 	if err != nil {
 		return "", err
 	}
-	return e.withBaseMergeRun(ctx, tx, s.issue, s.workPhase(), work)
+	return e.withBaseMergeRun(ctx, tx, s.issue, s.workPhase(), work+attestationPullLine(run.AttestationPulls))
 }
 
 // resumeTaskOn is the resume task of the step of s's task, as it is composed: ResumeTask with none
@@ -443,12 +426,9 @@ func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 		if err != nil {
 			return "", err
 		}
-		pull, links, err := e.pullRequestText(ctx, tx, s, read.row)
-		if err != nil {
+		if err := e.renderPullRequests(ctx, tx, s, &at, read.row); err != nil {
 			return "", err
 		}
-		at.pull = pull
-		at.links = links
 		return resumeText(s.issue, at), nil
 	}
 	place, found := s.walk.placeIn(s.workPhase())

@@ -538,7 +538,7 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			name:    "pull request opened",
 			subject: "notifications.github.sjawhar.legion.pr.42",
 			file:    "github/pr-opened.json",
-			want: PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main", HeadSHA: "head-captured", Body: "Dispatch: LEGION-208",
+			want: PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main", HeadSHA: "0123456789abcdef0123456789abcdef01234567", Body: "Dispatch: LEGION-208",
 				URL: "https://github.com/sjawhar/legion/pull/42", UpdatedAt: updatedAt},
 		},
 		{
@@ -546,7 +546,7 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			subject: "notifications.github.sjawhar.legion.pr.42",
 			file:    "github/pr-synchronized.json",
 			want: PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Before: "head-before", Sender: "legion-implementer[bot]",
-				HeadSHA: "head-captured", Base: "main", Body: "Dispatch: LEGION-208", UpdatedAt: updatedAt},
+				HeadSHA: "0123456789abcdef0123456789abcdef01234567", Base: "main", Body: "Dispatch: LEGION-208", UpdatedAt: updatedAt},
 		},
 		{
 			name:    "pull request closed",
@@ -561,10 +561,10 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			want:    PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-captured", HeadSHA: "head-captured", Base: "main"},
 		},
 		{
-			name:    "pull request review",
+			name:    "pull request review refreshes outstanding request evidence",
 			subject: "notifications.github.sjawhar.legion.pr.42.review",
 			file:    "github/review.json",
-			want:    PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: "head-captured", HeadSHA: "head-captured", Author: "reviewer", Body: "Captured review"},
+			want:    PullRequestReviewRequests{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head-captured"},
 		},
 		{
 			name:    "checks settlement",
@@ -668,7 +668,7 @@ func TestASynchronizeFromAListenerWithoutBeforeNamesNoMove(t *testing.T) {
 		t.Fatal("captured synchronize fixture carries no before or no sender to take out")
 	}
 	updated := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
-	want := PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head-captured", Base: "main", Body: "Dispatch: LEGION-208",
+	want := PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "0123456789abcdef0123456789abcdef01234567", Base: "main", Body: "Dispatch: LEGION-208",
 		UpdatedAt: updated}
 	for _, tc := range []struct {
 		name, data string
@@ -2295,7 +2295,7 @@ func TestDecodeReopenedPullRequestAsOpened(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode reopened: %v", err)
 	}
-	if opened, ok := got.Fact.(PullRequestOpened); !ok || opened.Number != 42 || opened.Branch != "legion/LEGION-208" || opened.HeadSHA != "head-captured" || !opened.Reopened {
+	if opened, ok := got.Fact.(PullRequestOpened); !ok || opened.Number != 42 || opened.Branch != "legion/LEGION-208" || opened.HeadSHA != "0123456789abcdef0123456789abcdef01234567" || !opened.Reopened {
 		t.Fatalf("reopened fact = %#v, want the pull request opened again", got.Fact)
 	}
 }
@@ -2380,69 +2380,7 @@ func TestDecodeDispatchIssueNamesASessionActor(t *testing.T) {
 	}
 }
 
-// GitHub's review id and the review's submission time reach the facts: the workflow orders reviews
-// by submission time then id, so each must survive decoding exactly. A review id that is not a
-// positive integer is refused rather than read as none. A time that cannot be read is taken as none
-// and reported, since a review without one is still ordered, by its id.
-func TestDecodingCarriesTheReviewOrder(t *testing.T) {
-	t.Parallel()
-	withPayload := func(t *testing.T, name, subject string, set map[string]any) (decodedMessage, error) {
-		t.Helper()
-		var envelope map[string]any
-		if err := json.Unmarshal(capturedGitHubEnvelope(t, name), &envelope); err != nil {
-			t.Fatalf("parse %s: %v", name, err)
-		}
-		// The envelope carries its payload as JSON text.
-		var payload map[string]any
-		if err := json.Unmarshal([]byte(envelope["payload"].(string)), &payload); err != nil {
-			t.Fatalf("parse %s's payload: %v", name, err)
-		}
-		for key, value := range set {
-			payload[key] = value
-		}
-		text, err := json.Marshal(payload)
-		if err != nil {
-			t.Fatalf("encode %s's payload: %v", name, err)
-		}
-		envelope["payload"] = string(text)
-		data, err := json.Marshal(envelope)
-		if err != nil {
-			t.Fatalf("encode %s: %v", name, err)
-		}
-		return decodeMessage(subject, "CAPTURE", capturedRepositories, nil, data, nil)
-	}
-	reviewSubject := "notifications.github.sjawhar.legion.pr.42.review"
-
-	decoded, err := withPayload(t, "review.json", reviewSubject, map[string]any{"review_id": "5325101010",
-		"submitted_at": "2026-09-26T12:03:00+02:00"})
-	submitted := time.Date(2026, 9, 26, 10, 3, 0, 0, time.UTC)
-	if review, ok := decoded.Fact.(PullRequestReview); err != nil || !ok || review.ID != 5325101010 ||
-		!review.SubmittedAt.Equal(submitted) || len(decoded.Unread) != 0 {
-		t.Fatalf("review with an id and a submission time = %#v, unread %q, %v", decoded.Fact, decoded.Unread, err)
-	}
-	if _, err := withPayload(t, "review.json", reviewSubject, map[string]any{"review_id": "not-a-number"}); err == nil {
-		t.Fatal("a review id that is not a number decoded")
-	}
-	for _, unreadable := range []any{"yesterday", 1.72735218e+09, true, map[string]any{"t": "2026-09-26T12:03:00Z"}} {
-		decoded, err = withPayload(t, "review.json", reviewSubject, map[string]any{"review_id": "5325101010", "submitted_at": unreadable})
-		if review, ok := decoded.Fact.(PullRequestReview); err != nil || !ok || review.ID != 5325101010 || !review.SubmittedAt.IsZero() ||
-			len(decoded.Unread) != 1 || !strings.Contains(decoded.Unread[0], "submitted_at") {
-			t.Fatalf("review with the time %#v = %#v, unread %q, %v; want it untimed and the field reported", unreadable, decoded.Fact, decoded.Unread, err)
-		}
-	}
-	for _, absent := range []any{nil, ""} {
-		decoded, err = withPayload(t, "review.json", reviewSubject, map[string]any{"review_id": "5325101010", "submitted_at": absent})
-		if review, ok := decoded.Fact.(PullRequestReview); err != nil || !ok || !review.SubmittedAt.IsZero() || len(decoded.Unread) != 0 {
-			t.Fatalf("review with the time %#v = %#v, unread %q, %v; want it untimed and nothing reported", absent, decoded.Fact, decoded.Unread, err)
-		}
-	}
-}
-
-// A dismissal of a review is a review fact whose state reads dismissed, naming the review it
-// dismissed (INFRA-3570 spec v117, R13: "a dismissal" resets the approval; the workflow core takes
-// back the decisions the review gave): the decoder takes GitHub's `dismissed` action, whatever state
-// the listener's payload carries, and every other review action but `submitted` is still no fact.
-func TestADismissedReviewIsDecodedAsADismissal(t *testing.T) {
+func TestAReviewWebhookOnlyRefreshesGitHubsReviewRequests(t *testing.T) {
 	t.Parallel()
 	decode := func(t *testing.T, set map[string]any) decodedMessage {
 		t.Helper()
@@ -2472,79 +2410,17 @@ func TestADismissedReviewIsDecodedAsADismissal(t *testing.T) {
 		}
 		return decoded
 	}
-	decoded := decode(t, map[string]any{"action": "dismissed", "state": "approved", "review_id": "5325101010"})
-	if review, ok := decoded.Fact.(PullRequestReview); !ok || review.State != "dismissed" || review.ID != 5325101010 {
-		t.Fatalf("a dismissed review decodes as %#v, want a review fact of review 5325101010 whose state reads dismissed", decoded.Fact)
+	want := (PullRequestReviewRequests{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head-captured"})
+	for _, action := range []string{"submitted", "dismissed"} {
+		for _, state := range []string{"approved", "changes_requested", "commented"} {
+			got := decode(t, map[string]any{"action": action, "state": state, "review_id": "not-a-number", "submitted_at": "not-a-time"})
+			if got.Fact != want || len(got.Unread) != 0 {
+				t.Errorf("review %s %s: %#v, unread %v; want only a refresh for %v", action, state, got.Fact, got.Unread, want)
+			}
+		}
 	}
 	if decoded := decode(t, map[string]any{"action": "edited", "review_id": "5325101010"}); decoded.Fact != nil {
 		t.Fatalf("an edited review decodes as %#v, want no fact", decoded.Fact)
-	}
-}
-
-// The workflow decides a review round inside a transaction and performs no I/O, so whether the
-// review's author may write to the repository is read before the fact is applied, and only for a
-// review that decides a round and names its author: a comment costs no GitHub call, and neither
-// does a review the producer gave no author. A request for changes in GitHub's upper case is
-// looked up as the workflow counts it (PullRequestReview.Decides). A read that fails is returned,
-// so the delivery is retried rather than applied with a permission nobody read, and a daemon with
-// no reader leaves every review's write access false.
-func TestADecidingReviewCarriesItsAuthorsWriteAccessBeforeItIsApplied(t *testing.T) {
-	t.Parallel()
-	review := PullRequestReview{Repo: "acme/widgets", Number: 42, State: "approved", Author: "a-writer", CommitID: "head"}
-	var asked []string
-	answering := func(canWrite bool, err error) ConsumerSpec {
-		return ConsumerSpec{AckWait: time.Second, ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the review permission's spec"),
-			ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the review permission's spec"), ReviewPermission: func(_ context.Context, review PullRequestReview) (bool, error) {
-				asked = append(asked, fmt.Sprintf("%s#%d %s", review.Repo, review.Number, review.Author))
-				return canWrite, err
-			}}
-	}
-	withAuthor := func(review PullRequestReview, author string) PullRequestReview {
-		review.Author = author
-		return review
-	}
-	for _, tc := range []struct {
-		name     string
-		fact     Fact
-		spec     ConsumerSpec
-		want     bool
-		wantAsks []string
-	}{
-		{name: "an approval by an account with write access", fact: review, spec: answering(true, nil), want: true,
-			wantAsks: []string{"acme/widgets#42 a-writer"}},
-		{name: "an approval by an account without it", fact: review, spec: answering(false, nil),
-			wantAsks: []string{"acme/widgets#42 a-writer"}},
-		{name: "a request for changes", fact: withState(review, "changes_requested"), spec: answering(true, nil), want: true,
-			wantAsks: []string{"acme/widgets#42 a-writer"}},
-		{name: "a request for changes in upper case", fact: withState(review, "CHANGES_REQUESTED"), spec: answering(true, nil), want: true,
-			wantAsks: []string{"acme/widgets#42 a-writer"}},
-		{name: "a comment, which decides nothing whoever writes it", fact: withState(review, "commented"), spec: answering(true, nil),
-			wantAsks: nil},
-		{name: "an approval with no author", fact: withAuthor(review, ""), spec: answering(true, nil), wantAsks: nil},
-		{name: "a daemon with no reader", fact: review, spec: ConsumerSpec{ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the review permission's spec"),
-			ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the review permission's spec")}, wantAsks: nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			asked = nil
-			got, err := resolveReviewPermission(context.Background(), tc.spec, tc.fact)
-			if err != nil {
-				t.Fatalf("resolve the review's permission: %v", err)
-			}
-			if resolved, ok := got.(PullRequestReview); !ok || resolved.AuthorCanWrite != tc.want {
-				t.Fatalf("the review = %#v, want AuthorCanWrite %v", got, tc.want)
-			}
-			if !slices.Equal(asked, tc.wantAsks) {
-				t.Fatalf("GitHub was asked %v, want %v", asked, tc.wantAsks)
-			}
-		})
-	}
-
-	if _, err := resolveReviewPermission(context.Background(), answering(false, errors.New("GitHub answered 502")), review); err == nil {
-		t.Fatal("a failed permission read resolved; want the error, so the delivery is retried")
-	}
-	other := PullRequestChecks{Repo: "acme/widgets", Number: 42}
-	if got, err := resolveReviewPermission(context.Background(), answering(true, nil), other); err != nil || !reflect.DeepEqual(got, Fact(other)) {
-		t.Fatalf("a fact that is not a review = %#v, %v; want it unchanged", got, err)
 	}
 }
 
@@ -2607,15 +2483,10 @@ func TestPrepareArtifactReadiesAReviewEventBeforeItIsApplied(t *testing.T) {
 	}
 }
 
-// A permission read GitHub answers with its rate limit names how long GitHub asks to be left alone
-// (RetryLater), and the review's delivery waits that long before it is read again, not the
-// consumer's nak delay: every review retried each NakDelay would keep calling an API that already
-// said no until its reset. A failure that names no wait is retried after NakDelay. Either way the
-// review of the pull request the daemon records is applied once its read passes.
-func TestARateLimitedPermissionReadWaitsTheTimeGitHubNames(t *testing.T) {
+// The intake waits for a commit read's requested delay or uses the normal delay if the error
+// names none. The broker delivers the same event again, and only the successful read applies it.
+func TestACommitReadWaitsForItsReportedRetryDelay(t *testing.T) {
 	t.Parallel()
-	// rateLimitWait is far longer than the 25 ms nak delay the other row is retried after, so the
-	// delay each row's nak asks for tells the two apart.
 	const rateLimitWait = 2 * time.Second
 	for _, tc := range []struct {
 		name    string
@@ -2629,80 +2500,48 @@ func TestARateLimitedPermissionReadWaitsTheTimeGitHubNames(t *testing.T) {
 			pool := migratedPool(t)
 			createWrites(t, pool)
 			recordPullRequest(t, pool, "LEGION-208", 42)
-			js, _ := testJetStream(t)
+			js, stream := testJetStream(t)
 			logs := &lockedBuffer{}
 			spec := consumerSpec(logs)
-			// The permission reads this test counts are the handler's own, so nothing but the
-			// failed read and its retry may read the permission. AckWait bounds each read the
-			// handler makes (recordedPullRequest, resolveReviewPermission), and any fixed window
-			// lets the machine decide whether one is cut: consumerSpec's 200 ms is the length of
-			// this handler's own work on a loaded runner - two pool reads and the fact's
-			// transaction - and a minute cuts a permission read of 61 s, whose nak brings a third
-			// read. So the window, and the row's wait for the review to be applied, are
-			// testwait.Remaining (testwait.DefaultSpan unless the binary's deadline is nearer): a
-			// read a loaded machine makes slow is waited out, leaving the failed read and its retry
-			// as the only two reads, and only one that outlasts the window fails the row, by name,
-			// before the binary's own timeout.
-			// The window is also what makes the count of two sound: a third read needs the whole
-			// window to pass before a handling's nak or acknowledgement reaches the server. The
-			// measured trip was 516.8 ms at its largest, under 16 busy loops on 2 CPUs, and the
-			// handler's own work and
-			// that trip together, about 717 ms, are far below this window. The progress keeper
-			// reports nothing here: it ticks at a third of the window (spec.AckWait/3 in
-			// consume.go), and each handling of this row ends, in a nak or in an acknowledgement, in
-			// about 200 ms, long before the first tick is due (keepInProgress, ackprogress.go).
-			// Where the margin closes, a third read can be made no earlier than a second delivery
-			// of the message (the delivery mechanism: ConsumerSpec.HandlerLimit's comment in
-			// consume.go).
 			spec.AckWait = testwait.Remaining(t)
 			var mu sync.Mutex
-			var asks []time.Time
-			spec.ReviewPermission = func(context.Context, PullRequestReview) (bool, error) {
+			var reads []time.Time
+			spec.ReadHeadCommits = func(context.Context, string, int, string) (*HeadCommits, error) {
 				mu.Lock()
 				defer mu.Unlock()
-				asks = append(asks, time.Now())
-				if len(asks) == 1 {
-					return false, tc.failure
+				reads = append(reads, time.Now())
+				if len(reads) == 1 {
+					return nil, &HeadComparisonError{Err: tc.failure}
 				}
-				return true, nil
+				return nil, nil
 			}
 			stop := startConsume(t, js, spec, pool, writeHandler("applied", nil))
 			defer stop()
 
-			publish(t, js, "notifications.github.sjawhar.legion.pr.42.review", capturedGitHubEnvelope(t, "review.json"))
-			testwait.WithinPolling(t, testwait.Remaining(t), testwait.Poll, "the review applied once its read passed", func() bool {
-				return writeCount(t, pool) == 1
-			})
+			seq := publishAt(t, js, "notifications.github.sjawhar.legion.pr.42", capturedGitHubEnvelope(t, "pr-synchronized.json"))
+			waitAcknowledged(t, stream, githubConsumerName(spec.Project), seq)
+			if got := writeCount(t, pool); got != 1 {
+				t.Fatalf("the handler wrote %d rows, want one after the read succeeds", got)
+			}
 			mu.Lock()
 			defer mu.Unlock()
-			if len(asks) != 2 {
-				t.Fatalf("the permission was read %d times, want twice", len(asks))
+			if len(reads) != 2 {
+				t.Fatalf("the commits were read %d times, want twice", len(reads))
 			}
-			// What the row holds is the delay the intake asked JetStream for: nakResolve logs it with
-			// the failure, from the value it passes to NakWithDelay. The time between the two
-			// permission reads is no measure of that delay, since it also holds the redelivery's own
-			// handling up to its permission read (the pull-request read among it), which a loaded
-			// machine or a slow store stretches; it is held from below alone, since no redelivery
-			// comes before the delay asked.
 			want := spec.NakDelay
 			if tc.limited {
 				want = rateLimitWait
 			}
-			const failed = `msg="read the reviewer's repository permission"`
+			const failed = `msg="read the commits of the moved head"`
 			written := logs.String()
 			if naks, line := strings.Count(written, failed), logLine(written, "level=WARN", failed); naks != 1 || !strings.Contains(line, " retry_in="+want.String()+" ") {
-				t.Fatalf("the intake logged %d naks of the failed permission read, the first %q, want one asking a delay of %s:\n%s", naks, line, want, written)
+				t.Fatalf("the intake logged %d naks of the failed commit read, the first %q, want one asking a delay of %s:\n%s", naks, line, want, written)
 			}
-			if gap := asks[1].Sub(asks[0]); gap < want {
+			if gap := reads[1].Sub(reads[0]); gap < want {
 				t.Fatalf("the failed read was made again after %s, sooner than the %s its nak asked", gap, want)
 			}
 		})
 	}
-}
-
-func withState(review PullRequestReview, state string) PullRequestReview {
-	review.State = state
-	return review
 }
 
 func TestAMergeGroupEnvelopeIsNoFact(t *testing.T) {

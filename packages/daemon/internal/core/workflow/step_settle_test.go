@@ -196,8 +196,10 @@ func settleSequences() []sequence {
 
 	// The review run names #17, while the task now prefers #13 at the approved head.
 	// Settle must bind to the reviewed pull request and end the run only once.
-	cReviewed := Row{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Commit: "c1", Summary: "reviewed", Record: "rec-c-review",
-		Version: 1, Report: reviewBody, Session: "s-reviewer", Completed: 200, Decision: ReviewDecision{State: DecisionApproved, Head: "c1"}}
+	cReviewed := Row{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Commit: "c1", Verdict: VerdictPass, Summary: "reviewed",
+		Record: "rec-c-review", Version: 1, Report: reviewBody, Session: "s-reviewer", Completed: 200,
+		Decision:     ReviewDecision{State: DecisionApproved, Head: "c1", Body: reviewBody, Entry: 1},
+		ReviewedHead: "c1", Reviews: []ReviewRead{{Claim: cReviewer, Head: "c1", Entry: 1}}}
 	cRun := OpenRun{Generation: 3, Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1}
 	gated := State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true, MovedAt: 100,
 		Tasks: []Task{{ID: "c", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true}}, At: 1,
@@ -211,7 +213,8 @@ func settleSequences() []sequence {
 	// workflow: the owner was told that hold in this run of the retro.
 	held := with(reviewing, func(s *State) {
 		s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
-		s.Rows[3] = reviewedRow(DecisionApproved, "h2")
+		s.Rows[3] = completedReviewRow(VerdictPass, DecisionApproved)
+		s.PullRequest.Approval = Approval{Yes: true, Head: "h2"}
 		s.MovedAt = 200
 		s.Tasks[0].At, s.Tasks[0].State, s.Tasks[0].RetroHeldTold = 5, TaskHeldForChildren, []string{signOffChildInWorkflow}
 		s.LastEffect = 3
@@ -372,7 +375,7 @@ func settleSequences() []sequence {
 					s.LastEffect = 4
 				}), []Effect{
 					bindApproval(1, "c", "c1", 1, 17),
-					finished(2, "c", 1, Reviewer, Reviewing, "reviewed", ""),
+					finished(2, "c", 1, Reviewer, Reviewing, "reviewed", VerdictPass),
 					stepEnd(3, StepRecord{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Result: ResultPassed,
 						Record: "rec-c-review", Commit: "c1"}),
 					// The settle repeats its pass until a pass changes nothing: the next pass's finish asks the
@@ -390,7 +393,7 @@ func settleSequences() []sequence {
 			steps: []step{
 				{NewSettle(300), released, []Effect{
 					{ID: 4, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 5, Phase: Retro, Entry: 2,
-						Report: reviewHandoff()}},
+						Report: reviewCompletionHandoff(VerdictPass)}},
 					openStep(5, "LEG-7/a/5/implementer/2", 4),
 				}},
 				unchanged(400, released),
@@ -416,7 +419,7 @@ func settleSequences() []sequence {
 			steps: []step{
 				{NewSettle(300), mergeReleased, []Effect{
 					{ID: 4, Kind: EffectOweTask, Owe: Owe{Claim: cMerger, Role: Merger, Task: "a", Place: 5, Phase: Merging, Entry: 1,
-						Report: reviewHandoff()}},
+						Report: reviewCompletionHandoff(VerdictPass)}},
 					openStep(5, "LEG-7/a/5/merger/1", 4),
 				}},
 			},

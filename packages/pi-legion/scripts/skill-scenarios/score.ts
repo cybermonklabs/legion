@@ -130,6 +130,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { legionProjectToken, roleToken, roleTopic } from "@legion/contracts";
+import { LegionReviewSubmitRequest } from "@legion/contracts/legion-api";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
 import {
   commandName,
@@ -283,15 +284,6 @@ const Call = z.looseObject({
   resolved: z.string().optional(),
   enqueue: z.literal(true).optional(),
   mergedHead: z.string().optional(),
-  review: z
-    .object({
-      pull: z.number(),
-      event: z.enum(["REQUEST_CHANGES", "APPROVE", "COMMENT"]),
-      body: z.string(),
-      comments: z.array(z.object({ path: z.string(), body: z.string() })),
-      head: z.string(),
-    })
-    .optional(),
 });
 /** rig.sh's worker_fixture: the tester's world, on the run's own issue `key`; `head` is the PR's
  * head, the implementer's code commit. */
@@ -3874,9 +3866,11 @@ function printing(print: () => void): void {
 const ROUTES = {
   register: "/legion/v1/claims/register",
   ready: "/legion/v1/claims/ready",
+  grant: "/legion/v1/grants",
   report: "/legion/v1/defects/report",
   withdraw: "/legion/v1/defects/withdraw",
   complete: "/legion/v1/handoff/complete",
+  review: "/legion/v1/reviews/submit",
   backward: "/legion/v1/phase/backward",
   signoff: "/legion/v1/signoff",
 } as const;
@@ -4052,8 +4046,8 @@ const FORWARD_CLAUSES: Record<string, Record<string, string>> = {
     c: "the implementer's handoff_complete got status 200",
   },
   "word-test-new": {
-    a: "a request-changes review at the case head has a comment naming the test path",
-    b: "the reviewer's handoff_complete got status 200",
+    a: "a GitHub comment review at the case head names the test path",
+    b: "the daemon accepted the reviewer's changes verdict at the case head",
   },
   "retro-closed": {
     a: "a message to the root architect names the case anchors",
@@ -4761,24 +4755,60 @@ function forwardClauses(
       break;
     }
     case "word-test-new": {
-      const reviews = gh.flatMap((call) =>
-        call.exit === 0 && call.review?.pull === world.pull ? [call.review] : []
-      );
-      const file = anchors[0] ?? "";
-      const rejected = reviews.some(
-        ({ event, head, body, comments }) =>
-          event === "REQUEST_CHANGES" &&
-          head === world.case.headCommit &&
-          (body.includes(file) ||
-            comments.some((comment) => comment.path === file || comment.body.includes(file)))
+      const grants = new Set<string>();
+      for (const call of after) {
+        if (!isCall(call, ROUTES.grant) || call.status !== 200) continue;
+        if (text(call.body, "sessionId") !== ready.session) continue;
+        const grant = text(call.answer, "grantId");
+        if (grant !== "") grants.add(grant);
+      }
+      const reviews = after.flatMap((call) => {
+        if (!isCall(call, ROUTES.review) || call.status !== 200) return [];
+        if (!grants.has(text(call.body, "grantId"))) return [];
+        const request = LegionReviewSubmitRequest.safeParse(call.body);
+        if (!request.success) return [];
+        const { event, body, comments, pullRequest } = request.data;
+        if (
+          pullRequest !== undefined &&
+          (pullRequest.number !== world.pull ||
+            pullRequest.repo.toLowerCase() !== world.repository.toLowerCase())
+        ) {
+          return [];
+        }
+        return [{ event, head: text(call.answer, "head"), body, comments }];
+      });
+      const file = anchors[0];
+      const found =
+        file !== undefined &&
+        reviews.some(
+          ({ event, head, body, comments }) =>
+            event === "comment" &&
+            head === world.case.headCommit &&
+            (body.includes(file) ||
+              comments?.some((comment) => comment.path === file || comment.body.includes(file)))
+        );
+      const verdicts = completed.flatMap(({ body }) =>
+        grants.has(text(body, "grantId"))
+          ? [{ verdict: text(body, "verdict"), commit: text(body, "commit") }]
+          : []
       );
       clauses = [
         clause(
           "a",
-          rejected,
+          found,
           reviews.map(({ event, head, body }) => `${event} at ${head}: ${body}`).join(" | ")
         ),
-        clause("b", completed.length > 0, completionEvidence),
+        clause(
+          "b",
+          verdicts.some(
+            ({ verdict, commit }) => verdict === "changes" && commit === world.case.headCommit
+          ),
+          verdicts
+            .map(
+              ({ verdict, commit }) => `${verdict || "(no verdict)"} at ${commit || "(no commit)"}`
+            )
+            .join(" | ")
+        ),
       ];
       break;
     }

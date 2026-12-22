@@ -21,8 +21,8 @@ import (
 // number). A retry recovers an exact, uniquely owned review. After an unknown create outcome,
 // including a 5xx, no new review is posted for two minutes while the retry finds no match.
 // After that bound it lists again and posts only if no match exists. This is a best-effort policy,
-// not proof the create failed: a review invisible past the bound can leave an extra review that
-// no submission records, so it decides no round. A definite 4xx permits an immediate retry.
+// not proof the create failed: a review invisible past the bound can leave an extra review
+// with no submission receipt. A definite 4xx permits an immediate retry.
 // Refusals: `400
 // REVIEW_EVENT_INVALID`, `400 REVIEW_BODY_REQUIRED`, `400 REVIEW_COMMENT_INVALID`, `403
 // REVIEW_ROLE_FORBIDDEN` (only the reviewer and a role whose step is of the type review submit
@@ -34,11 +34,9 @@ import (
 // `502 GITHUB_WRITE_FAILED`. The state's and the issue
 // record's `issues.<key>` gain `submittedReviews`, each `{repo, number, reviewId, event, head,
 // claim, session, entry, submittedAt}`, newest first, absent for an issue with none; a caller below
-// this entry is served neither key. Why: the review App's login is shared by every role that
-// reviews and by the controller, and a footer in a review's body was the only thing that said whose
-// a review was and which head it read; now the daemon's own record says it, and a review-App review
-// the daemon did not submit for the reviewer decides no round. A daemon below this entry answers
-// the route with the catch-all `404`.
+// this entry is served neither key. The receipt identifies the claim, entry and head
+// without a marker in the GitHub review body. Only handoff/complete records the workflow
+// verdict. A daemon below this entry answers the route with the catch-all `404`.
 const reviewSubmissionContract = 20261218082830
 
 const AnswerReviewSubmit AnswerID = "review-submit"

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -30,6 +31,8 @@ import (
 // repository of the merge a next change follows, issues.next_change_follows_repo (20261206031656),
 // and close_comments.repo (20261221033520), whose key the pass makes again of the new name.
 // The pass also writes pull_request_links.repo and the queued payloads listed in renamedPayloadKinds.
+// Pull request references in step starts and attestation publications follow the pull request
+// row, not a colliding pull request of another issue that holds the new name.
 // The claims' and claim capabilities' locators name a tmux pane or a Sandbox, and
 // processed_events.event_id only embeds one in a dedupe key. The pass leaves these stored names as
 // they are: issues.repo_before, the repository a correction moved the issue off, which is that
@@ -131,8 +134,10 @@ func RenameCandidates(ctx context.Context, tx pgx.Tx, project, from string, keys
 		{RenameTablePullRequestLinks, `select l.issue, l.repo, ''::text from pull_request_links l join issues i on i.key = l.issue
 			where i.project = $1 and lower(l.repo) = lower($2) and ($3::text[] is null or l.issue = any($3))`},
 		{RenameTableOutbox, `select o.issue, o.payload->>'repo', ''::text from outbox o join issues i on i.key = o.issue
-			where i.project = $1 and o.kind in (` + string(renamedPayloadKinds) + `) and lower(o.payload->>'repo') = lower($2)
-			and ($3::text[] is null or o.issue = any($3))`},
+			where i.project = $1 and lower(o.payload->>'repo') = lower($2) and ($3::text[] is null or o.issue = any($3))
+				and (o.kind in (` + string(renamedPayloadKinds) + `) or (o.kind = '` + string(OutboxKindAttestationRecord) + `' and exists (
+					select 1 from pull_requests p where p.issue = o.issue and lower(p.repo) = lower($2)
+						and p.number = (o.payload->>'pull_request')::integer)))`},
 		{RenameTableReviewAssignments, `select a.issue, a.repo, ''::text from review_assignments a join issues i on i.key = a.issue
 			where i.project = $1 and lower(a.repo) = lower($2) and ($3::text[] is null or a.issue = any($3))`},
 		{RenameTableCloseComments, `select c.issue, c.repo, ''::text from close_comments c join issues i on i.key = c.issue
@@ -276,13 +281,10 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 		return RenameWrite{}, fmt.Errorf("write %s over %s on the pull requests of %s: %w", to, from, issue, err)
 	}
 	written.Rows[RenameTablePullRequests] = int(tag.RowsAffected())
-	// Each run names its pull request by its repository and number (Run.PullRequest), so the name a
-	// run keeps follows the row it names onto the new name. A run naming a row the clear above
-	// deleted, whose number another issue holds on the new name, keeps the old name: the new one
-	// names that other issue's pull request.
-	if _, err := tx.Exec(ctx, `update step_starts s set pr_repo = $3 where s.issue = $1 and lower(s.pr_repo) = lower($2)
-		and exists (select 1 from pull_requests p where p.issue = $1 and p.repo = $3 and p.number = s.pr_number)`, issue, from, to); err != nil {
-		return RenameWrite{}, fmt.Errorf("write %s over %s on the pull requests the runs of %s name: %w", to, from, issue, err)
+	// A run whose pull request collided with another issue's must not take that issue's new name.
+	queued, err := renamePullReferences(ctx, tx, issue, from, to, 0)
+	if err != nil {
+		return RenameWrite{}, err
 	}
 	// A saved selection follows its pull request only if that row survived the rename.
 	if _, err := tx.Exec(ctx, `update step_starts s set given_pull_repo = $3 where s.issue = $1 and s.given_pull_known and lower(s.given_pull_repo) = lower($2)
@@ -330,5 +332,99 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 		return RenameWrite{}, err
 	}
 	written.Rows[RenameTableCloseComments] = moved
+	written.Rows[RenameTableOutbox] += queued
 	return written, nil
+}
+
+// renamePullReferences changes only pull requests found on the destination under this issue.
+// A zero number selects all of them. Pending writes move with the pull request. When no batch
+// is pending, publish the current verdict under each changed key in the same transaction.
+func renamePullReferences(ctx context.Context, tx pgx.Tx, issue, from, to string, number int) (int, error) {
+	const pr = `lower(s.pr_repo) = lower($2) and s.pr_number in (select number from moved)`
+	const given = `lower(s.given_pull_repo) = lower($2) and s.given_pull_number in (select number from moved)`
+	launch := hasMovedAttestationPullSQL("s.attestation_pulls")
+	const moved = `with moved as (
+		select number from pull_requests where issue = $1 and lower(repo) = lower($3) and ($4::integer = 0 or number = $4)
+	)`
+	rows, err := tx.Query(ctx, moved+`, runs as (
+		update step_starts s set
+			pr_repo = case when `+pr+` then $3 else s.pr_repo end,
+			given_pull_repo = case when `+given+` then $3 else s.given_pull_repo end,
+			attestation_pulls = case when `+launch+` then `+renamedAttestationPullsSQL("s.attestation_pulls")+` else s.attestation_pulls end
+		where s.issue = $1 and ((`+pr+`) or (`+given+`) or `+launch+`)
+	), affected as materialized (
+		select a.issue, a.generation, a.task, a.attester, a.position, a.task_block_id, a.attester_block_id,
+			array(select (pull->>'pull_request')::integer from jsonb_array_elements(a.publication_pulls) as refs(pull)
+				where `+movedAttestationPull+`) as numbers
+		from task_attestations a where a.issue = $1 and lower($2) <> lower($3)
+	), publications as (
+		update task_attestations a set publication_pulls = `+renamedAttestationPullsSQL("a.publication_pulls")+`
+		from affected b where cardinality(b.numbers) > 0
+			and (a.issue, a.generation, a.task, a.attester, a.position, a.task_block_id, a.attester_block_id) =
+				(b.issue, b.generation, b.task, b.attester, b.position, b.task_block_id, b.attester_block_id)
+		returning a.*, b.numbers
+	)
+	select a.generation, now(), a.task, a.attester, a.position, a.entry, a.attempt, a.source_head,
+		a.read_head, a.verdict, a.report, a.task_block_id, a.attester_block_id, a.step_id, a.return_to,
+		(select jsonb_agg(pull order by ord) from jsonb_array_elements(a.publication_pulls) with ordinality as refs(pull, ord)
+			where pull->>'repo' = lower($3) and (pull->>'pull_request')::integer = any(a.numbers))
+	from publications a `+currentAttestationTasks+`
+	where `+noQueuedAttestationBatchSQL+`
+	order by a.generation, a.task, a.attester, a.position`, issue, from, to, number)
+	if err != nil {
+		return 0, fmt.Errorf("write %s over %s on the saved pull request references of %s: %w", to, from, issue, err)
+	}
+	type publication struct {
+		attestation Attestation
+		at          time.Time
+		pulls       []AttestationPull
+	}
+	batches, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (publication, error) {
+		p := publication{attestation: Attestation{Issue: issue}}
+		var generation int64
+		fields := [16]any{&generation, &p.at}
+		err := row.Scan(append(p.attestation.appendScanFields(fields[:2]), &p.pulls)...)
+		p.attestation.Generation = uint64(generation)
+		return p, err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("read the attestations renamed from %s to %s on %s: %w", from, to, issue, err)
+	}
+	tag, err := tx.Exec(ctx, moved+`
+	update outbox set payload = jsonb_set(payload, '{repo}', to_jsonb(lower($3)))
+	where issue = $1 and kind = $5 and lower(payload->>'repo') = lower($2)
+		and (payload->>'pull_request')::integer in (select number from moved)`,
+		issue, from, to, number, string(OutboxKindAttestationRecord))
+	if err != nil {
+		return 0, fmt.Errorf("write %s over %s on the queued attestations of %s: %w", to, from, issue, err)
+	}
+	queued := int(tag.RowsAffected())
+	records := NewStore()
+	for _, batch := range batches {
+		n, err := records.enqueueAttestationPublications(ctx, tx, batch.attestation, batch.at, batch.pulls)
+		if err != nil {
+			return 0, err
+		}
+		queued += n
+	}
+	return queued, nil
+}
+
+const movedAttestationPull = `lower(pull->>'repo') = lower($2) and (pull->>'pull_request')::integer in (select number from moved)`
+
+func hasMovedAttestationPullSQL(column string) string {
+	return `exists (select 1 from jsonb_array_elements(` + column + `) as refs(pull) where ` + movedAttestationPull + `)`
+}
+
+// Two saved names can become one after a rename. Keep the current read over a carried one, or
+// the earlier entry in the publication list, which lists current heads before older heads.
+func renamedAttestationPullsSQL(column string) string {
+	return `(select jsonb_agg(pull order by ord) from (
+		select distinct on (pull->>'repo', pull->>'pull_request') pull, ord
+		from (
+			select case when ` + movedAttestationPull + ` then jsonb_set(pull, '{repo}', to_jsonb(lower($3))) else pull end as pull, ord
+			from jsonb_array_elements(` + column + `) with ordinality as refs(pull, ord)
+		) renamed
+		order by pull->>'repo', pull->>'pull_request', coalesce((pull->>'carried')::boolean, false), ord
+	) unique_pulls)`
 }

@@ -139,23 +139,15 @@ type PullRequest struct {
 	// replayed at each step and each push (classify.ApplyPush). Nil when no head waits for a push,
 	// and once a run is cut to its bound with none left waiting.
 	Run *HeadRun
-	// ReviewSeen is the newest deciding review (changes requested or approved, from the review App
-	// or an account with write access to the repository) that the workflow core consumed for the
-	// pull request in a review round its task stood in or was held from: a deciding review not after
-	// it was submitted before one already processed, and records nothing. A comment, anyone else's
-	// review, and any review outside such a round (INFRA-3570 S3) leave it as it is. It lasts as long
-	// as the pull request's record: across rounds, a reopen, and a new generation while the pull
-	// request is open; a new generation deletes one that is not.
+	// ReviewSeen is the latest GitHub review order recorded for the pull request. It remains on
+	// the record across rounds, reopens and generations that keep the pull request, and does not
+	// decide the round.
 	ReviewSeen ReviewOrder
-	// ReviewDecision is the newest deciding review of the review round for this pull request, at
-	// its head, in the shape of the reviewer's decision (PhaseRow.Decision), nil while none decided:
-	// a round over several open pull requests judges each of them by its own. The store keeps it as
-	// the jsonb of pull_requests.review_decision (migration 20261204192929), and a new generation
-	// clears it (Store.ClearGeneration), as it clears the reviewer's decision.
+	// ReviewDecision holds the decision of this pull request when it is linked to the issue.
+	// The store clears it on a new generation, as it clears the reviewer's phase decision.
 	ReviewDecision *ReviewDecision
-	// Approval is the approval of this pull request as the task's own, which the workflow core
-	// writes (record.Approval; INFRA-3570 S3), nil for none. The core alone writes it, through
-	// Store.SetPullRequestReview; a fact handler's PutPullRequest writes it back as it read it.
+	// Approval is the workflow core's approval of this pull request as the task's own
+	// (record.Approval), nil for none. A fact handler's PutPullRequest preserves it.
 	Approval *Approval
 	State    PullRequestState
 	// Mergeability is GitHub's lazily computed verdict for whether this head can be merged into
@@ -342,15 +334,15 @@ type PullRequest struct {
 	// merge-forward ask: making, replacing, withdrawing or landing an ask never changes it,
 	// and recording a read or its answer never changes the ask.
 	//
-	// Who writes it: Engine.ReadForward, the read a pass of the task waits for
-	// (ForwardMergeRead.Carry, the workflow core's read_forward), in any phase, unless the pull
-	// request already holds an observation of the same pair that Dispatch decided, or one still
-	// pending whose outbox row has not finished; and Engine.forwardMergeComputed, which records its
-	// answer and frozen Clean verdict once, only while its generation, task, repository, number,
-	// base, head and identity still match, the tree does not linger, and the issue still stands in
-	// merging or the read is a Carry read. A daemon from before the approval cutover could also
-	// queue a merging observation (no Carry) on a synchronize or changed-head reopen; the executor
-	// lets such queued rows finish, and no current writer queues them.
+	// Who writes it: Engine.ReadForward records the Carry read a task's pass waits for
+	// (ForwardMergeRead.Carry, the workflow core's read_forward), in any phase. It reuses an answer
+	// that decides the same pair or an unanswered Carry read whose outbox row has not finished. A
+	// pending non-Carry observation can remain from a daemon from before the approval cutover, which
+	// queued reads only in merging; the executor lets such queued rows finish, and no current writer
+	// queues them. Engine.forwardMergeComputed records the answer and frozen Clean verdict once, only
+	// while the observation still names the open pull request at its recorded generation, task,
+	// repository, number, base, head and identity, the tree does not linger, and the task stands in
+	// merging or the read is a Carry read.
 	// What clears it: any transition into implementing (dropMergeForward), a move into
 	// awaiting_children, the issue leaving the workflow (clearMergeForward), and a new generation
 	// (Store.ClearGeneration), which end the stretch of work. A close and same-head reopen keep it.

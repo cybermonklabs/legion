@@ -252,16 +252,9 @@ func distinctApps(oneApp bool) []appauth.AppRole {
 // proof skips an App it proved (proveAppKeys): in token mode each read of an App is a run of its
 // token_command, which may wait on a person's approval of a grant.
 //
-// It returns the review App's login, which the engine reads every push and review against
-// (workflow's byReviewApp): a review by that login decides a round only when the daemon's record
-// of submitting it names the reviewer's claim (record.SubmittedReview) and the pull request's
-// current head (the workflow core's reviewOn), a push by it is recorded as the review App's, and the
-// daemon never asks GitHub for such a review's author's write access (reviewerCanWrite). Two Apps
-// keep a review from coming from the account that wrote the change
-// (config.GitHubApps), so one login for both roles is refused, unless the file sets
-// github_apps.one_app_for_both_roles (oneApp): then the review role is the implement App, whose
-// login alone is read (distinctApps) and returned. A login that is empty is refused either way: an
-// empty login is no one's (byReviewApp), so no review would ever be the reviewer's own.
+// The result identifies pushes by the review App. Separate Apps let a repository count a
+// required GitHub approval from an identity other than its author. In one-App mode only
+// the implementation App's login is needed.
 func appLoginsAtBoot(ctx context.Context, apps appauth.Logins, oneApp bool, waits *startWaits, log *slog.Logger) (string, error) {
 	const call = "GitHub App logins read"
 	logins := map[appauth.AppRole]string{}

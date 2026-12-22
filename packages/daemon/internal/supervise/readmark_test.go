@@ -334,6 +334,22 @@ func TestTheRetroRunAClaimServes(t *testing.T) {
 	}
 }
 
+func TestALegacyRetroMarkerNeverBorrowsAnotherTasksIdentity(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
+	c := Claim{ServingRetroRun: 7, Pending: &Delivery{RetroRun: 7, PlanTask: "b", DeliveredAt: at}}
+	want := RetroRef{Run: 7}
+	if got := c.ServingRetroRef(); got != want {
+		t.Fatalf("the retired legacy retro is %+v, want %+v while the other task is unconfirmed", got, want)
+	}
+
+	c.ServingRetroTask = "a"
+	c.Pending.PlanTask, c.Pending.ConfirmedAt = "", at
+	if got := c.ServingRetroRef(); got != want {
+		t.Fatalf("the confirmed legacy retro is %+v, want %+v without the retired task's identity", got, want)
+	}
+}
+
 // The answer to a prompt this machine gave up on can arrive after the task has been sent again: a
 // send runs on a goroutine of its own, outside the machine's lock, until its frame is written, so a
 // failure answering the earlier prompt has a real window to land in. That answer is about the

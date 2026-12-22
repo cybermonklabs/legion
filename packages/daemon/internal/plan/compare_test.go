@@ -7,7 +7,7 @@ import (
 )
 
 // planOf is the plan FromBlocks reads from blocks, which the test fails on when it cannot.
-func planOf(t *testing.T, version int, blocks ...Block) Plan {
+func planOf(t testing.TB, version int, blocks ...Block) Plan {
 	t.Helper()
 	p, err := FromBlocks("plan-md", planDocument, version, blocks)
 	if err != nil {
@@ -16,12 +16,52 @@ func planOf(t *testing.T, version int, blocks ...Block) Plan {
 	return p
 }
 
+func TestAnUncomparedPlanRemovesNoTasks(t *testing.T) {
+	var changes TaskChanges
+	if changes.Removes("a") {
+		t.Fatal("a plan that was not compared removes task a")
+	}
+}
+
+func TestCompareTasksKeepsTheBlockOfAContinuingTask(t *testing.T) {
+	held := Plan{Version: 3, Tasks: []Task{{ID: "a", BlockID: "a@1"}}}
+	removable := func(string) bool { return false }
+	notRemovable := func(slug string) bool { return slug == "a" }
+	for _, tc := range []struct {
+		name      string
+		block     string
+		keepsHeld func(string) bool
+		wantBlock string
+		replaces  bool
+	}{
+		{name: "occurrence predates the held version", block: "a@2", keepsHeld: removable, wantBlock: "a@1"},
+		{name: "held task cannot be removed", block: "a@4", keepsHeld: notRemovable, wantBlock: "a@1"},
+		{name: "held task can be removed", block: "a@4", keepsHeld: removable, wantBlock: "a@4", replaces: true},
+		{name: "comparison without normalization", block: "a@2", wantBlock: "a@2"},
+		{name: "next block has no identity", keepsHeld: notRemovable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			next := Plan{Version: 4, Tasks: []Task{{ID: "a", BlockID: tc.block}}}
+			normalized, changes := CompareTasks(held, next, tc.keepsHeld)
+			if got := normalized.Tasks[0].BlockID; got != tc.wantBlock {
+				t.Errorf("compared block ID = %q, want %q", got, tc.wantBlock)
+			}
+			if got := next.Tasks[0].BlockID; got != tc.block {
+				t.Errorf("input block ID changed from %q to %q", tc.block, got)
+			}
+			if got := changes.Replaces("a"); got != tc.replaces {
+				t.Errorf("replaces task a = %v, want %v", got, tc.replaces)
+			}
+		})
+	}
+}
+
 // A later version changes a task when its block says anything else: its steps, its text, or an
 // attribute Legion reads, such as `needs`, which it compares as the tasks they name. A version
 // that changes only the prose outside the task and role blocks changes no task. A task the held
 // plan has and the version does not is gone, and one the version adds is new; both are changed, in
 // the order of their ids.
-func TestChangedTasksReadsStepsTextAndAttributes(t *testing.T) {
+func TestCompareTasksReadsStepsTextAndAttributes(t *testing.T) {
 	intro := Block{ID: "intro", Type: "paragraph", Text: "Why the plan is so."}
 	task := func(attributes map[string]string, text string) Block {
 		return Block{ID: "a", Type: "plan_task", Attributes: attributes, Text: text}
@@ -43,8 +83,9 @@ func TestChangedTasksReadsStepsTextAndAttributes(t *testing.T) {
 			task(map[string]string{"steps": "implementer reviewer"}, "Do the change."), other), want: []string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := ChangedTasks(held, tc.next); !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("ChangedTasks = %#v, want %#v", got, tc.want)
+			_, changes := CompareTasks(held, tc.next, nil)
+			if !reflect.DeepEqual(changes.Changed, tc.want) {
+				t.Fatalf("changed tasks = %#v, want %#v", changes.Changed, tc.want)
 			}
 		})
 	}
@@ -52,8 +93,13 @@ func TestChangedTasksReadsStepsTextAndAttributes(t *testing.T) {
 	defaults, _ := ParseSteps("planner implementer tester reviewer acceptance:owner")
 	heldDefault := Plan{Tasks: []Task{{ID: "default", Steps: defaults, Text: "The project's default steps."}}}
 	next := planOf(t, 1, task(map[string]string{"steps": "implementer reviewer"}, "Do the change."))
-	if got, want := ChangedTasks(heldDefault, next), []string{"a", "default"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("ChangedTasks(default, {a}) = %#v, want %#v (one new, one gone)", got, want)
+	_, changes := CompareTasks(heldDefault, next, nil)
+	if got, want := changes.Changed, []string{"a", "default"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("changed tasks = %#v, want %#v (one new, one gone)", got, want)
+	}
+	_, empty := CompareTasks(heldDefault, Plan{}, nil)
+	if !empty.Removes("default") {
+		t.Fatal("a comparison with an empty plan did not remove task default")
 	}
 }
 
@@ -82,8 +128,9 @@ func TestAChangedRoleChangesTheTasksThatNameIt(t *testing.T) {
 		{name: "the role block taken away", next: planOf(t, 2, a, b), want: []string{"a"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := ChangedTasks(held, tc.next); !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("ChangedTasks = %#v, want %#v", got, tc.want)
+			_, changes := CompareTasks(held, tc.next, nil)
+			if !reflect.DeepEqual(changes.Changed, tc.want) {
+				t.Fatalf("changed tasks = %#v, want %#v", changes.Changed, tc.want)
 			}
 		})
 	}
@@ -112,6 +159,11 @@ func TestARunningTaskTakesAChangeOfItsTextAlone(t *testing.T) {
 	const r1, r2 = "dispatch://ACME-1/spec#b-r1", "dispatch://ACME-1/spec#b-r2"
 	underR1 := planOf(t, 1, task(attributes("parent", r1), "Text one."))
 
+	integration := func(version int, text, target string) Plan {
+		return planOf(t, version, task(attributes("steps", "tester", "needs", "b c", "attests", target), text),
+			Block{ID: "b", Type: TaskBlockType, Attributes: attributes(), Text: "Text of b."},
+			Block{ID: "c", Type: TaskBlockType, Attributes: attributes(), Text: "Text of c."})
+	}
 	for _, tc := range []struct {
 		name string
 		// held is the version in force, the plan held above where it holds no task.
@@ -123,6 +175,8 @@ func TestARunningTaskTakesAChangeOfItsTextAlone(t *testing.T) {
 		{name: "serves alone", next: planOf(t, 2, task(attributes("serves", "dispatch://ACME-1/spec#b-r2"), "Text one."))},
 		{name: "size alone", next: planOf(t, 2, task(attributes("size", "2h"), "Text one."))},
 		{name: "the steps", next: planOf(t, 2, task(attributes("steps", "implementer tester reviewer"), "Text one.")), refused: true},
+		{name: "a different attestation target", held: integration(1, "Text one.", "b"), next: integration(2, "Text one.", "c"), refused: true},
+		{name: "the same attestation target with new text", held: integration(1, "Text one.", "b"), next: integration(2, "Text two.", "b")},
 		{name: "a need of a task of the version", next: planOf(t, 2, task(attributes("needs", "dispatch://ACME-1/artifact/plan-md#b-b"), "Text one."),
 			Block{ID: "b", Type: TaskBlockType, Attributes: attributes(), Text: "Text of b."}), refused: true},
 		{name: "a need of an element", next: planOf(t, 2, task(attributes("needs", "dispatch://ACME-1/artifact/plan-md#b-e1"), "Text one."),

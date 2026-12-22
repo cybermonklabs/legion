@@ -161,24 +161,16 @@ func TestAMembersMergeRunsOnThroughARootReadmittedAcrossARollback(t *testing.T) 
 	assertEnd(t, after[0], "merge", 0, 3, "passed", nil)
 }
 
-// A review the review event approves before the reviewer completes ends passed with no report, and
-// the reviewer's completion names its handoff on that ended run's record when it lands
-// (reportEndedStep). A rollback between the two, under which the earlier release signs the issue
-// off into the retro, starts no review: the review's place is none that release may have run
-// again, so the roll forward leaves its counted run ended, and the late completion's report lands
-// on the record this release counted.
+// The rollback must not lose the run of a review that ended before its worker reported.
 func TestALateReviewersReportLandsOnItsCountedRecordAcrossARollback(t *testing.T) {
 	t.Parallel()
 	const report = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
 	pool := migratedPool(t)
 	seedReview(t, pool, "green")
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	// The start this release counted is in the store before the daemon boots: the reviewer's run
-	// the seed at reviewing opened (seedAt), as the entry into reviewing opens it, so the boot finds
-	// the run open and opens nothing.
-	apply := applyFacts(t, pool, engine)
-	apply("review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, Author: testReviewApp,
-		Body: "the review", Submitted: reviewerSubmitted(headOne)})
+	legacy := reviewCompletion(t, pool, "LEGION-208", headOne, "pass")
+	legacy.HandoffRecord = report
+	move(t, pool, engine, "LEGION-208", TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	if got := issueAt(t, pool, "LEGION-208"); got != phase.Accepting {
 		t.Fatalf("LEGION-208 stands at %s after the approval, want accepting", got)
 	}
@@ -193,8 +185,7 @@ func TestALateReviewersReportLandsOnItsCountedRecordAcrossARollback(t *testing.T
 	execSQL(t, pool, `update phases set entry = entry + 1 where issue = 'LEGION-208' and role = 'implementer'`)
 	rollForwardStepRecords(t, pool)
 	before := len(stepWrites(t, pool, "LEGION-208"))
-	if result := complete(t, pool, engine, "reviewer-handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
-		Claim: reviewClaim, Summary: "reviewed", HandoffRecord: report, HandoffVersion: 1}); result.Refusal != nil {
+	if result := complete(t, pool, engine, "reviewer-handoff", legacy); result.Refusal != nil {
 		t.Fatalf("the reviewer's completion was refused: %+v", result.Refusal)
 	}
 	after := stepWrites(t, pool, "LEGION-208")[before:]

@@ -31,7 +31,6 @@ import (
 // phase past the daemon's acceptance that starts implementing.
 const pwBackFromRetro = "the retro found a defect to fix"
 
-// pwReviewSummary is what the reviewer reported with its completion of the round a review decides.
 const pwReviewSummary = "every thread of the round read"
 
 // pwAdmission is the admission pass of these cases, quiet as quiet builds one, over a workflow
@@ -188,20 +187,41 @@ func pwLate(key string, role claim.Role, token claim.Token, rec string) intake.H
 	return late
 }
 
-// pwReviewed records the reviewer's completion of its round on head-42, whose decision the review
-// fact brings: the summary the replaced phase-finished notice would have carried. The reviewer
-// stands on entry 1, raised on its run two hours before.
-func pwReviewed(t *testing.T, pool *pgxpool.Pool) {
+func seedReviewEntry(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
-	seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleReviewer, Claim: pwRoleToken(t, spParent, claim.RoleReviewer), Summary: pwReviewSummary,
-		HandoffCommit: "head-42", HandoffRecord: "review-1", HandoffVersion: 1, CompletedAt: fixedNow.Add(-time.Hour)}, 1, "", fixedNow.Add(-2*time.Hour))
+	seedEntryRun(t, pool, key, claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "Review head-42."}, fixedNow.Add(-2*time.Hour))
 }
 
-// pwReview is a review of head-42 submitted by a maintainer with write access to the repository,
-// delivered by its webhook: a review that decides the round (the workflow core's reviewOn).
-func pwReview(state, body string) intake.PullRequestReview {
-	return intake.PullRequestReview{Repo: "acme/widgets", Number: 42, ID: 7, SubmittedAt: fixedNow.Add(-time.Minute), State: state,
-		CommitID: "head-42", HeadSHA: "head-42", Author: "a-maintainer", AuthorCanWrite: true, Body: body}
+func reviewCompletion(key string, reviewer claim.Token, verdict string) intake.HandoffComplete {
+	return intake.HandoffComplete{Generation: 1, Issue: key, Claim: reviewer, Role: claim.RoleReviewer,
+		Entry: 1, Commit: "head-42", Summary: pwReviewSummary, Verdict: verdict,
+		HandoffRecord: "review-1", HandoffVersion: 1, Report: `{"head":"head-42"}`}
+}
+
+func approvingCompletion(t *testing.T, pool *pgxpool.Pool, key string) intake.HandoffComplete {
+	t.Helper()
+	var run record.Run
+	inTx(t, pool, func(tx pgx.Tx) {
+		runs, err := record.NewStore().OpenRuns(t.Context(), tx, []string{key})
+		if err != nil {
+			t.Fatalf("read open runs of %s: %v", key, err)
+		}
+		for _, open := range runs {
+			if open.Role != claim.RoleReviewer || open.Ref.Generation() != 1 {
+				continue
+			}
+			if run.Claim != "" {
+				t.Fatalf("%s has more than one open reviewer run: %+v", key, runs)
+			}
+			run = open
+		}
+	})
+	if run.Mark != record.RunOpen || run.Claim == "" || run.Entry.Entry != 1 || run.Entry.Task == "" {
+		t.Fatalf("%s's reviewer has no open review entry 1: %+v", key, run)
+	}
+	fact := reviewCompletion(key, run.Claim, "pass")
+	fact.Task = run.Ref.Task().String()
+	return fact
 }
 
 // pwNoticeKinds is how many architect notices are queued for key, by kind.
@@ -607,6 +627,10 @@ func pwMoves(t *testing.T) []pwMove {
 		return intake.HandoffComplete{Generation: 1, Issue: spParent, Role: role, Claim: pwRoleToken(t, spParent, role), Summary: summary,
 			Verdict: verdict, Commit: "head-42", HandoffRecord: rec, HandoffVersion: 1}
 	}
+	reviewer := pwRoleToken(t, spParent, claim.RoleReviewer)
+	reviewing := func(t *testing.T, pool *pgxpool.Pool) { seedReviewEntry(t, pool, spParent) }
+	changes := reviewCompletion(spParent, reviewer, "fail")
+	changes.Report = `{"head":"head-42","summary":"rename the widget"}`
 	// The architect's own move names what its route reads of the issue, the claim that asked for it
 	// among them (intake's BackwardMove.By), which the case reads once it has seeded the issue
 	// (pwRouted): a worker's move is judged by its role alone.
@@ -629,14 +653,13 @@ func pwMoves(t *testing.T) []pwMove {
 			fact:  complete(claim.RoleTester, "a check failed", "fail", "test-1"),
 			start: phase.Implementing, cause: "the tester completed testing", summary: "a check failed", verdict: "fail",
 			pass: 1, pairs: map[string]int{"testing-implementing": 1}},
-		{name: "the reviewer's approval", from: phase.Reviewing, seed: func(t *testing.T, pool *pgxpool.Pool) { pwReviewed(t, pool) },
-			source: "github", fact: pwReview("APPROVED", "the change is right"),
-			start: phase.Accepting, cause: "a review approved the head", summary: pwReviewSummary},
-		{name: "the reviewer's request for changes sends the work back", from: phase.Reviewing,
-			seed:   func(t *testing.T, pool *pgxpool.Pool) { pwReviewed(t, pool) },
-			source: "github", fact: pwReview("CHANGES_REQUESTED", "rename the widget"),
-			start: phase.Implementing, cause: "a review asked for changes: rename the widget", summary: pwReviewSummary,
-			pass: 1, pairs: map[string]int{"reviewing-implementing": 1}},
+		{name: "the reviewer's approval", from: phase.Reviewing, seed: reviewing,
+			source: "api", fact: reviewCompletion(spParent, reviewer, "pass"),
+			start: phase.Accepting, cause: "a review approved the head", summary: pwReviewSummary, verdict: "pass"},
+		{name: "the reviewer's request for changes sends the work back", from: phase.Reviewing, seed: reviewing,
+			source: "api", fact: changes,
+			start: phase.Implementing, cause: `a review asked for changes: {"head":"head-42","summary":"rename the widget"}`,
+			summary: pwReviewSummary, verdict: "fail", pass: 1, pairs: map[string]int{"reviewing-implementing": 1}},
 		{name: "the architect's request_backward_move from accepting to implementing", from: phase.Accepting, source: "api",
 			fact:  back(claim.RoleArchitect, phase.Implementing, "the acceptance found a gap"),
 			start: phase.Implementing, cause: "moved back to implementing by the architect: the acceptance found a gap",

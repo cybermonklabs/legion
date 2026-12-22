@@ -35,12 +35,11 @@ func TestAPlannerStartedAfterAMergeableReadIsHeldWhileTheAskIsOwed(t *testing.T)
 	pool := plannedConflictIssue(t, phase.Reviewing, settledGreen("lint"), "implementer", "reviewer", "planner")
 	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
 	legacyRoundAsk(t, pool, conflictConfirmWait, why)
-	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main",
-		HeadSHA: conflictHead, Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), cleanConflictRead(conflictHead))
 	if pr := recordedPR(t, pool, "LEGION-208"); pr.ConflictingHead != "" || pr.MergeForward == nil {
 		t.Fatalf("after the mergeable read the record holds conflicting head %q and ask %+v, want none and the implementer's ask", pr.ConflictingHead, pr.MergeForward)
 	}
-	approvesAsTheReviewer(t, pool, readsAfter(3*time.Minute), 1, conflictHead, firstConflictRead.Add(3*time.Minute))
+	approvesAsTheReviewer(t, pool, readsAfter(3*time.Minute), conflictHead)
 	if got := issuePhase(t, pool); got != phase.Planning {
 		t.Fatalf("after the approval the issue is in %s, want planning", got)
 	}
@@ -474,14 +473,6 @@ func TestAPlannerBeforeTheImplementerIsToldAndFencedWhileTheMergeIsOwed(t *testi
 	}
 }
 
-// On the default steps a daemon before this one asked the implementer in testing (legacyRoundAsk)
-// and its merge lands, and then the branch moves back to the head the merge replaced, as a forced
-// push moves it: the record's ask has landed, and its confirmed conflict is of the head the pull
-// request stands at again. A landed ask is owed to nobody (record.OpenMergeForward), so the
-// tester's completion and the reviewer's approval at that head move the issue on with nobody held,
-// and the move into merging asks the merger to merge the base forward onto that head, once, and
-// holds it for no ask. A later read that finds the head still conflicting asks nothing more: the
-// merger owes the merge.
 func TestABranchBackAtTheHeadALandedMergeReplacedIsTheMergersToMergeForward(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
@@ -509,13 +500,22 @@ func TestABranchBackAtTheHeadALandedMergeReplacedIsTheMergersToMergeForward(t *t
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the tester's pass at %s the issue is in %s, want reviewing", conflictHead, got)
 	}
-	approvesAsTheReviewer(t, pool, readsAfter(6*time.Minute), 1, conflictHead, firstConflictRead.Add(6*time.Minute))
+	approvesAsTheReviewer(t, pool, readsAfter(6*time.Minute), conflictHead)
+	assertPhase(t, pool, phase.Reviewing)
+	applyRefusingNothing(t, pool, readsAfter(6*time.Minute+30*time.Second), cleanConflictRead(conflictHead))
 	if got := issuePhase(t, pool); got != phase.Accepting {
-		t.Fatalf("after the reviewer's approval of %s the issue is in %s, want accepting", conflictHead, got)
+		t.Fatalf("after the clean answer for %s the issue is in %s, want accepting", conflictHead, got)
 	}
 	applyRefusingNothing(t, pool, readsAfter(7*time.Minute), rootsSignOff(t, pool, readsAfter(7*time.Minute), "LEGION-208"))
 	if got := issuePhase(t, pool); got != phase.Retro {
 		t.Fatalf("after the sign-off the issue is in %s, want retro", got)
+	}
+	applyRefusingNothing(t, pool, readsAfter(7*time.Minute), conflictingRead(requiresCurrent))
+	applyRefusingNothing(t, pool, readsAfter(7*time.Minute+conflictConfirmWait), conflictingRead(requiresCurrent))
+	if pr := recordedPR(t, pool, "LEGION-208"); pr.ConflictingHead != conflictHead ||
+		pr.MergeForward == nil || pr.MergeForward.Landed != forwardHead {
+		t.Fatalf("after the conflict returns, conflicting head = %s and ask = %+v; want %s and the earlier landing at %s",
+			pr.ConflictingHead, pr.MergeForward, conflictHead, forwardHead)
 	}
 	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, before) {
 		t.Errorf("after the moves into reviewing, accepting and the retro the merge-forward messages are %+v, want %+v: nobody is held for a landed ask",

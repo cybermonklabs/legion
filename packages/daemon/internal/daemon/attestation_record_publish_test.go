@@ -157,6 +157,73 @@ func TestAnAttestationReachesDispatchWithEveryField(t *testing.T) {
 	if len(taken) != 1 || !reflect.DeepEqual(taken[0], want) {
 		t.Fatalf("Dispatch took %+v, want the one write %+v", taken, want)
 	}
+
+	decoded, err := record.DecodeOutboxPayload(queued[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := decoded.(record.AttestationRecord)
+	named.Repo, named.PullRequest = "acme/widgets", 42
+	if err := runner.run(ctx, mustOutboxRow(t, attestationIssue.Key, named, time.Now())); err != nil {
+		t.Fatalf("publish the pull request attestation: %v", err)
+	}
+	want.body["repo"], want.body["pull_request"] = "acme/widgets", float64(42)
+	if len(taken) != 2 || !reflect.DeepEqual(taken[1], want) {
+		t.Fatalf("Dispatch took %+v, want the second write %+v", taken, want)
+	}
+}
+
+func TestAttestationOutboxRoundTripsAgainstLiveDispatch(t *testing.T) {
+	t.Parallel()
+	base, token := startScratchDispatch(t)
+	issue := createScratchDispatchIssue(t, base, "legion")
+	records, pool := record.NewStore(), isolatedOutboxPool(t)
+	seed := attestationIssue
+	seed.Key, seed.Tree = issue, issue
+	putOutboxIssue(t, pool, records, seed)
+
+	type proofRead struct {
+		Repo        string `json:"repo"`
+		PullRequest int    `json:"pull_request"`
+		ReadHead    string `json:"read_head"`
+	}
+	want := []proofRead{
+		{ReadHead: strings.Repeat("1", 40)},
+		{Repo: "acme/gadgets", PullRequest: 42, ReadHead: strings.Repeat("2", 40)},
+		{Repo: "acme/widgets", PullRequest: 42, ReadHead: strings.Repeat("3", 40)},
+	}
+	due := time.Now().UTC()
+	for _, read := range want {
+		payload := record.AttestationRecord{
+			Generation: 1, Task: "default", Attester: "default", Place: 3,
+			Step: "7a8b9c0d-1e2f-5a3b-8c4d-5e6f7a8b9c0d", Entry: 1, Attempt: 0,
+			SourceHead: strings.Repeat("4", 40), ReadHead: read.ReadHead, Verdict: "pass",
+			Repo: read.Repo, PullRequest: read.PullRequest,
+		}
+		enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, payload, due))
+	}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, log: quietLogger(),
+		dispatch: dispatch.New(base, dispatch.BearerTransport(token, nil)), now: time.Now,
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	for range want {
+		if err := runner.RunOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status, body := dispatchAnswerWith(t, base, http.MethodGet, "/api/v2/issues/"+issue+"/attestations", nil, bearing(token))
+	var listed struct {
+		Attestations []proofRead `json:"attestations"`
+	}
+	if status != http.StatusOK {
+		t.Fatalf("read attestations from Dispatch: HTTP %d: %s", status, body)
+	}
+	if err := json.Unmarshal(body, &listed); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(listed.Attestations, want) {
+		t.Fatalf("Dispatch read = %+v, want %+v", listed.Attestations, want)
+	}
+	t.Logf("Dispatch returned HTTP %d with the legacy record and both pull request heads: %+v", status, listed.Attestations)
 }
 
 // An attestation row that names no step record, drained on the record lane, ends with no write and

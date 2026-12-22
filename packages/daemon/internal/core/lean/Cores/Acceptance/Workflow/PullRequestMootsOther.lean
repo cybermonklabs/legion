@@ -70,12 +70,22 @@ theorem planted : broken s0 e0 = ({ s0 with owed := [] }, [moot, join]) := by
 theorem broken_kind {s : State} {e : Event} (h : ¬ e.kind = EventPullRequest) : broken s e = step s e :=
   broken_other fun h' => h (by rw [h'.2]; rfl)
 
-/-- The event is not task `a`'s own, so it enters no task at any place. -/
+/-- The event has no cause, is not the task's own, and finds no stale steps to rerun. -/
 theorem not_entered (task : String) (place : Int64) : ¬ C5Frames.EnteredByEvent s0 e0 task place := by
-  rintro (⟨hk, -⟩ | ⟨-, hpc⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
+  have hrr : ∀ t ∈ s0.tasks, t.reruns = [] ∧ stalePlaces s0 t true = [] := by decide +kernel
+  have hre : ¬ C5Frames.RerunEntry s0 task place := by
+    rintro ⟨t, ht, -, hp⟩
+    rw [(hrr t ht).1, (hrr t ht).2] at hp
+    simp at hp
+  rintro (⟨hk, -⟩ | ⟨-, hpc | hpc | ⟨hc, -⟩ | hpc⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ |
+    ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
   · exact absurd hk (by decide)
   · unfold C5Frames.PullRequestPlaceCandidate at hpc
     exact absurd hpc.1 (by decide)
+  · unfold C5Frames.RoundEntry at hpc
+    exact hpc.1 rfl
+  · exact hc rfl
+  · exact hre hpc
   · rcases hk with hk | ⟨hk, -⟩ <;> exact absurd hk (by decide)
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
@@ -89,7 +99,7 @@ theorem moot_refused : ¬ MootOK s0 e0 [moot, join] moot := by
   have hno : ∀ g ∈ [moot, join], ¬ ((g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∨ g.kind = EffectTakeMerge) := by
     decide
   rintro (⟨o, -, -, hc⟩ | ⟨hk, -⟩)
-  · rcases hc with ⟨-, ⟨g, hg, ⟨hk, -⟩ | ⟨-, -, ⟨⟨hk, -⟩ | hk | hk, -⟩⟩⟩ | ⟨⟨⟨g, hg, hk, -⟩, -⟩, -⟩ |
+  · rcases hc with ⟨-, ⟨g, hg, ⟨hk, -⟩ | ⟨-, -, ⟨⟨hk, -⟩ | hk, -⟩⟩⟩ | ⟨⟨⟨g, hg, hk, -⟩, -⟩, -⟩ |
       ⟨⟨t, ht, -, hb, -⟩, -⟩ | ⟨hen, -⟩⟩ | ⟨h1, -⟩ | ⟨h1, -⟩
     · exact hno g hg (Or.inl hk)
     · exact absurd hk (by decide)

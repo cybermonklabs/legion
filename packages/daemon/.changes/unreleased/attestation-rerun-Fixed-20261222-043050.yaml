@@ -1,0 +1,12 @@
+kind: Fixed
+body: >-
+  When new work makes a pass stale at an open merge, Legion reruns the stale step
+  and asks the owner to accept the new head. The task stays at its merge, and
+  it gets no second retrospective. The merger cannot report completion until
+  the stale steps pass. Approving a changed check also asks the tester or
+  reviewer that passed it to run it again at the same head. Tester instructions
+  require fresh results for ordinary commits. Forward merges of the default branch keep
+  every pass, even if they resolve conflicts.
+time: 2026-12-22T04:30:50Z
+custom:
+    Issue: INFRA-3570

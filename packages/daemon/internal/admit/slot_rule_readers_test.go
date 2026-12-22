@@ -503,9 +503,7 @@ func slotRuleReaders() []slotRuleReader {
 				acmeRoot(t, pool, reviewed, phase.Reviewing, "needs_review", "a", nil, nil)
 				approvedGate(t, pool, reviewed)
 				pwPullRequest(t, pool, reviewed, record.PullRequestOpen)
-				seedStandingEntry(t, pool, record.PhaseRow{Issue: reviewed, Role: claim.RoleReviewer, Claim: "reviewer",
-					Summary: pwReviewSummary, HandoffCommit: "head-42", HandoffRecord: "review-1", HandoffVersion: 1,
-					CompletedAt: fixedNow.Add(-time.Hour)}, 1, "", fixedNow.Add(-2*time.Hour))
+				seedReviewEntry(t, pool, reviewed)
 				// Seed an earlier release for a wait. The other issue now fills the cap, so the
 				// reviewed issue cannot get a slot through ordinary promotion.
 				takeSlot(t, pool, reviewed)
@@ -513,7 +511,7 @@ func slotRuleReaders() []slotRuleReader {
 				acmeRoot(t, pool, holder, phase.Implementing, "in_progress", "b", nil, nil)
 				takeSlot(t, pool, holder)
 				admission := ruledAdmission(t, 1, rule, silent())
-				applyThrough(t, pool, admission, "github", "review-approved", pwReview("APPROVED", "the change is right"))
+				applyThrough(t, pool, admission, "api", "review-approved", approvingCompletion(t, pool, reviewed))
 				return fmt.Sprintf("%s; %s; live approval binding: %t", phaseWord(t, pool, reviewed),
 					slotWord(t, pool, reviewed), issue(t, pool, reviewed).LiveSlotBinding() != nil)
 			},
@@ -775,8 +773,9 @@ func ruledAdmission(t *testing.T, cap int, rule record.SlotRule, log *slog.Logge
 func applyThrough(t *testing.T, pool *pgxpool.Pool, admission *Admission, source, id string, fact intake.Fact) {
 	t.Helper()
 	seedFixtureRank(t, pool, admission)
-	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), source, id, fact,
-		Handlers(record.NewStore(), acmeProject, admission.engine, admission)...)
+	ctx, counted := context.Background(), countedFixturePool(pool)
+	fact, handlers := asTheDaemon(t, ctx, counted, id, fact, Handlers(record.NewStore(), acmeProject, admission.engine, admission))
+	result, err := intake.ApplyFact(ctx, counted, source, id, fact, handlers...)
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("apply %s = %+v, %v", id, result.Refusal, err)
 	}

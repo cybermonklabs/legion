@@ -97,6 +97,9 @@ def Settled (pr : PullRequest) (r : Report) : Prop :=
 
 instance (pr : PullRequest) (r : Report) : Decidable (Settled pr r) := by unfold Settled; infer_instance
 
+private def reportCompletionInputs (s : State) (t : Task) (row : Row) (r : Report) : List Input × Bool :=
+  completionInputs s t t.«at» (decide (Fails row r))
+
 /-- doc.go lines 494-507, the code rule 14c refuses `r` with, "" where it refuses nothing: `r` reports on `T` at the
 row `row` and the run `entry`, `current` where `r` is of `T`'s current step, `late` where it is a late review.
 
@@ -123,9 +126,9 @@ def attestCode (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (cu
   else if late = false ∧ AllOnMain s (Names (attestedInputs s t t.«at») row r) then "FAILED_INPUTS_ON_MAIN"
   else if attestedInputs s t t.«at» = [] ∧ (stepAt t t.«at»).1.implements = false ∨ late = true then ""
   else if t.wait ≠ "" then "ATTESTATION_WAITING"
-  else if (completionInputs s t t.«at»).2 = false then "ATTESTATION_INPUT_RUNNING"
-  else if StaleRead t entry r (completionInputs s t t.«at»).1 then "ATTESTATION_STALE_READ"
-  else if ∃ i ∈ (completionInputs s t t.«at»).1, OldAt t r i then "ATTESTATION_OLD_HEAD"
+  else if (reportCompletionInputs s t row r).2 = false then "ATTESTATION_INPUT_RUNNING"
+  else if StaleRead t entry r (reportCompletionInputs s t row r).1 then "ATTESTATION_STALE_READ"
+  else if ∃ i ∈ (reportCompletionInputs s t row r).1, OldAt t r i then "ATTESTATION_OLD_HEAD"
   else ""
 
 /-! ## The copy's two loops -/
@@ -437,7 +440,7 @@ theorem implementsOnSettledPullRequest_iff (s : State) (t : Task) (r : Report) :
 /-- The copy's `attestationOf` refuses with the code doc.go rule 14c and LEGION's rule give. -/
 theorem attestationOf_code (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
     (attestationOf s t row entry r current late).2.1 = attestCode s t row entry r current late := by
-  unfold attestationOf attestCode
+  unfold attestationOf attestCode reportFails
   simp only [Id.run, pure, bind_id]
   by_cases hO : current = true ∧ OwnOnMain t row r
   · have hb : (current && ownOnMainFailure t row r) = true := by
@@ -507,7 +510,15 @@ theorem attestationOf_code (s : State) (t : Task) (row : Row) (entry : Run) (r :
   by_cases hW : t.wait ≠ ""
   · rw [ite_t (show (t.wait != "") = true by simpa using hW), ite_t hW]
   rw [ite_f (show ¬ ((t.wait != "") = true) by simpa using hW), ite_f hW]
-  rcases hci : completionInputs s t t.«at» with ⟨expected, ready⟩
+  unfold reportCompletionInputs
+  have hreport : decide (Fails row r) = reportFails r row := by
+    rw [Bool.eq_iff_iff, decide_eq_true_iff]
+    exact (fails_iff row r).symm
+  rw [hreport, reportFails]
+  rcases hci : completionInputs s t t.«at»
+    (r.verdict == VerdictFail ||
+      r.role == Reviewer && (decide (r.failedTasks.length > 0) || row.decision.state == DecisionChangesRequested))
+    with ⟨expected, ready⟩
   try dsimp only
   by_cases hRd : ready = false
   · rw [ite_t (show (!ready) = true by simp [hRd]), ite_t hRd]

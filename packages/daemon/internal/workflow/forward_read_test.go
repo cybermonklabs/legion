@@ -288,6 +288,45 @@ func TestAForwardMergeReadRecordsTheWorkersAnswerAndMovesNothing(t *testing.T) {
 	})
 }
 
+func TestADifferentPassDoesNotDisplaceAnAnsweredForwardRead(t *testing.T) {
+	t.Parallel()
+	const task, old, later, head = "a", "pass-one", "pass-two", "new-head"
+	w := newReturnWalk(t, planTask{id: task, steps: []string{"implementer"}, agents: []claim.Agent{"implementer"},
+		state: record.TaskRunning, place: stepPlace(1)})
+	w.push(task, head, false)
+	mark := lastOutboxID(t, w.pool)
+	read := func(from string) {
+		t.Helper()
+		applyInTx(t, w.pool, w.engine, func(ctx context.Context, tx pgx.Tx) error {
+			return w.engine.ReadForward(ctx, tx, w.issue, storedTaskID(t, tx, w.engine.store, w.issue.Key, 1, task), from, head)
+		})
+	}
+	for _, from := range []string{old, later} {
+		read(from)
+		payloads := payloadsSince(t, w.pool, mark)
+		var queued record.ForwardMergeRead
+		for _, payload := range payloads {
+			if answer, ok := payload.(record.ForwardMergeRead); ok && answer.From == from && answer.Head == head {
+				queued = answer
+			}
+		}
+		if queued.ID == "" {
+			t.Fatalf("no comparison queued for %s to %s: %+v", from, head, payloads)
+		}
+		mustTake(t, "answer the exact comparison", w.apply("forward-"+queued.ID, intake.ForwardMergeComputed{
+			Issue: w.issue.Key, Read: queued, Answer: dispatch.ForwardMergeAnswer{Read: true, Base: "main-head",
+				From: from, To: head, ForwardMergeOnly: true, ConflictMerges: []string{}},
+		}))
+	}
+	mark = lastOutboxID(t, w.pool)
+	read(old)
+	for _, payload := range payloadsSince(t, w.pool, mark) {
+		if another, ok := payload.(record.ForwardMergeRead); ok {
+			t.Fatalf("the prior comparison from %s to %s was answered, but Legion queued it again: %+v", old, head, another)
+		}
+	}
+}
+
 func TestLeavingTheWorkClearsAPreUpgradeForwardReadWithOrWithoutAnAsk(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

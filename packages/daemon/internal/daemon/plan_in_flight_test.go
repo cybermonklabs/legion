@@ -164,11 +164,11 @@ func (r *inFlightRig) goOn(issue *inFlightIssue) {
 		fallthrough
 	case phase.Reviewing:
 		if issue.stands == phase.Reviewing {
-			r.review("CHANGES_REQUESTED", phase.Implementing)
+			r.review("changes", phase.Implementing)
 			r.implement()
 			r.test()
 		}
-		r.review("APPROVED", phase.Accepting)
+		r.review("approve", phase.Accepting)
 		fallthrough
 	case phase.Accepting:
 		r.accept()

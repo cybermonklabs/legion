@@ -89,7 +89,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// of its run stopped, as a return (endRetroBesideMerge), since the merger sent the work back.
 	movedBack := w.MovesBack(row)
 	if at == phase.Merging && movedBack {
-		if err := e.endRetroBesideMerge(ctx, tx, issue, record.RetroEndReturn); err != nil {
+		if err := e.endRetroBesideMerge(ctx, tx, s.issue, retroKeyOf(s), record.RetroEndReturn); err != nil {
 			return err
 		}
 	}

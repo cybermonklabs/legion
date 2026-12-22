@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -10,15 +11,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// Expiry tells task b's reviewer topic, not task a's newer role row. An approval
-// kept across a merge of main still counts: a behind head is stuck on GitHub's
-// merge state, and a clean head is not stuck at all.
 func TestDeferredReviewExpiryNamesTheTasksOwnReviewer(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -26,10 +25,11 @@ func TestDeferredReviewExpiryNamesTheTasksOwnReviewer(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		mergeState record.MergeState
-		wantReason string
+		undecided  bool
 	}{
-		{name: "technical_review", wantReason: "with no review that decides it"},
-		{name: "kept_approval_on_behind_head", mergeState: record.MergeStateBehind, wantReason: "GitHub reports that head behind"},
+		{name: "legacy report without a verdict", undecided: true},
+		{name: "completion at a confirmed conflict", mergeState: record.MergeStateDirty},
+		{name: "kept approval on a behind head", mergeState: record.MergeStateBehind},
 		{name: "kept_approval_on_clean_head", mergeState: record.MergeStateClean},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -37,32 +37,52 @@ func TestDeferredReviewExpiryNamesTheTasksOwnReviewer(t *testing.T) {
 			pool := migratedPool(t)
 			engine := twoAgentTasks(t, pool, phase.Reviewing, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil)
 			revB := agentClaim(t, key, "rev-b")
-			decision := &record.ReviewDecision{
-				DeferredStuck: &record.DeferredReviewStuck{
-					Repo: "sjawhar/legion", Number: 45, Head: ownTaskHeadB,
-					HandoffRecord: "review-b", HandoffVersion: 1,
-				},
-			}
-			if tc.mergeState != "" {
+			if tc.mergeState == record.MergeStateDirty {
 				onTaskB(t, pool, engine, func(ctx context.Context, tx pgx.Tx, _ TaskScope, pr *record.PullRequest) error {
-					pr.ConflictingHead = ""
-					pr.Mergeability, pr.MergeState = record.MergeabilityMergeable, tc.mergeState
-					pr.Approval = &record.Approval{Yes: true, Head: approvedHead}
+					pr.Mergeability, pr.MergeState = record.MergeabilityConflicting, record.MergeStateDirty
 					pr.CheckedHead = pr.HeadSHA
 					pr.CheckRuns = []record.AttemptRun{{Name: "ci", ID: 1, Head: pr.HeadSHA, Conclusion: record.RunSucceeded}}
 					return engine.store.PutPullRequest(ctx, tx, *pr)
 				})
-				decision.State, decision.Head = "approved", approvedHead
+				entryOnOpenRun(t, pool, key, stepPlace(3).StepPlace("b"), record.RunEntry{Entry: 1, Task: "Review task b."})
+				run := taskRoleRun(t, pool, engine, key, "b", claim.RoleReviewer)
+				report := reviewCompletionOfRun(key, run, ownTaskHeadB, "pass")
+				report.HandoffRecord = "review-b"
+				mustTake(t, "b's reviewer completion", complete(t, pool, engine, "review-b", report))
+				row := taskRoleRow(t, pool, engine, key, "b", claim.RoleReviewer)
+				if row.Decision == nil || row.Decision.DeferredStuck == nil || row.Decision.DeferredStuck.HandoffRecord != report.HandoffRecord {
+					t.Fatalf("b's reviewer row = %+v, want a deferred review after its completion", row)
+				}
+				clockReads(engine, engine.now().Add(classify.NullMergeableTellAfter+time.Minute))
+			} else {
+				row := record.PhaseRow{
+					Issue: key, Role: claim.RoleReviewer, Claim: revB,
+					StepTask: "b", StepPlace: 3, Entry: 1,
+					CompletedAt:   engine.now().Add(-classify.NullMergeableTellAfter - time.Minute),
+					HandoffCommit: ownTaskHeadB, HandoffRecord: "review-b", HandoffVersion: 1,
+					Decision: &record.ReviewDecision{DeferredStuck: &record.DeferredReviewStuck{
+						Repo: "sjawhar/legion", Number: 45, Head: ownTaskHeadB,
+						HandoffRecord: "review-b", HandoffVersion: 1,
+					}},
+				}
+				if tc.mergeState != "" {
+					onTaskB(t, pool, engine, func(ctx context.Context, tx pgx.Tx, _ TaskScope, pr *record.PullRequest) error {
+						pr.ConflictingHead = ""
+						pr.Mergeability, pr.MergeState = record.MergeabilityMergeable, tc.mergeState
+						pr.Approval = &record.Approval{Yes: true, Head: approvedHead}
+						pr.CheckedHead = pr.HeadSHA
+						pr.CheckRuns = []record.AttemptRun{{Name: "ci", ID: 1, Head: pr.HeadSHA, Conclusion: record.RunSucceeded}}
+						return engine.store.PutPullRequest(ctx, tx, *pr)
+					})
+					row.Verdict, row.HandoffCommit = "pass", approvedHead
+					row.Decision.State, row.Decision.Head, row.Decision.Entry = "approved", approvedHead, 1
+				}
+				// Task a's reviewer has the newer entry. The saved wait belongs to b.
+				seedPhase(t, pool, row)
 			}
-			// Task a's reviewer row has the newer entry. The due wait belongs to b.
-			seedPhase(t, pool, record.PhaseRow{
-				Issue: key, Role: claim.RoleReviewer, Claim: revB,
-				StepTask: "b", StepPlace: 3, Entry: 1,
-				CompletedAt:   engine.now().Add(-30 * time.Minute),
-				HandoffCommit: ownTaskHeadB, HandoffRecord: "review-b", HandoffVersion: 1,
-				Decision: decision,
-			})
 
+			kind := string(record.OutboxKindRoleMessage)
+			beforeMessages := len(issueOutboxOf(t, pool, key, kind))
 			before, found := tasksOf(t, pool, engine, key)["b"]
 			if !found {
 				t.Fatal("the fixture has no task b to expire")
@@ -93,10 +113,10 @@ func TestDeferredReviewExpiryNamesTheTasksOwnReviewer(t *testing.T) {
 				t.Errorf("expiry changed task b's generation from %d to %d", before.Generation, after.Generation)
 			}
 			notices := reviewStuckNotices(t, pool)
-			if messages := stuckRoleMessages(t, pool); len(messages) != 0 {
-				t.Errorf("expiry sent separate reviewer messages %q, want none", messages)
+			if messages := len(issueOutboxOf(t, pool, key, kind)); messages != beforeMessages {
+				t.Errorf("expiry sent %d separate role messages, want none", messages-beforeMessages)
 			}
-			if tc.wantReason == "" {
+			if tc.mergeState == record.MergeStateClean {
 				if len(notices) != 0 {
 					t.Fatalf("expiry on a clean head sent %+v, want no stuck notice", notices)
 				}
@@ -109,13 +129,20 @@ func TestDeferredReviewExpiryNamesTheTasksOwnReviewer(t *testing.T) {
 				t.Fatalf("two drains of the due points sent %+v, want one stuck notice", notices)
 			}
 			got := notices[0]
-			if !strings.Contains(got.Reason, tc.wantReason) || !strings.Contains(got.Reason, "sjawhar/legion#45") ||
-				!strings.Contains(got.Reason, ownTaskHeadB) {
-				t.Errorf("expired deferred review reason = %q, want %q on task b's head", got.Reason, tc.wantReason)
-			}
 			if want := notify.RoleTopicPrefix + string(revB); got.Topic != want || got.Role != claim.RoleReviewer ||
 				got.Phase != phase.Reviewing || got.Summary != "the wait for a merge-state answer expired" {
 				t.Errorf("notice = %+v, want expiry in reviewing with task b's reviewer topic %s", got, want)
+			}
+			decision := taskRoleRow(t, pool, engine, key, "b", claim.RoleReviewer).Decision
+			if decision == nil || decision.DeferredStuck != nil {
+				t.Fatalf("the reviewer's decision = %+v, want an expired wait", decision)
+			}
+			if tc.undecided {
+				if !slices.Contains(decision.Stuck, "undecided@"+ownTaskHeadB) {
+					t.Errorf("stuck marks = %v, want the undecided mark at %s", decision.Stuck, ownTaskHeadB)
+				}
+			} else if decision.ToldStuckHead != ownTaskHeadB || decision.ToldStuckState != tc.mergeState {
+				t.Errorf("the reviewer's stuck state = %+v, want %s at %s", decision, tc.mergeState, ownTaskHeadB)
 			}
 		})
 	}

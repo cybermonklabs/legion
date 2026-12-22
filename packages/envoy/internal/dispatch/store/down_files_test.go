@@ -167,3 +167,70 @@ func checkCraftedDownFiles(t *testing.T, ctx context.Context, fsys fs.FS) ([]str
 	})
 	return checkDownFiles(t, ctx, migrations, ladder)
 }
+
+// An attestation of kind attestation names no pull request, and one of kind
+// pull_request_attestation names both parts of one or, as its first write makes it, neither. The
+// way back drops the check and keeps every node of both kinds, which the second application finds
+// unchanged and checks again.
+func TestAttestationPullRequestMigrationRoundTrip(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := openTestStore(t)
+	insert := func(kind, id, attributes string) error {
+		_, err := db.Pool.Exec(ctx, `insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			values ($1, $2, $1, 'project', 'live', $3::jsonb, now(), '{}', 0)`, kind, id, attributes)
+		return err
+	}
+	checkConstraint := func(round string) {
+		t.Helper()
+		for kind, refused := range map[string][]string{
+			"attestation": {`{"repo":"acme/tool"}`, `{"pull_request":12}`, `{"repo":"acme/tool","pull_request":12}`},
+			"pull_request_attestation": {
+				`{"repo":"acme/tool"}`, `{"pull_request":12}`, `{"repo":"Acme/Tool","pull_request":12}`, `{"repo":"acme/tool","pull_request":0}`,
+			},
+		} {
+			for i, attributes := range refused {
+				err := insert(kind, fmt.Sprintf("%s-%d", round, i), attributes)
+				if pgErr, ok := err.(interface{ SQLState() string }); !ok || pgErr.SQLState() != "23514" {
+					t.Fatalf("%s: a %s node took %s: %v, want a check violation", round, kind, attributes, err)
+				}
+			}
+		}
+	}
+	checkConstraint("first up")
+	kept := []struct{ kind, id, attributes string }{
+		{"attestation", "legacy", `{"issue":"LEG-1","task":"work"}`},
+		{"pull_request_attestation", "named", `{"issue":"LEG-1","task":"work","repo":"acme/tool","pull_request":12}`},
+		{"pull_request_attestation", "made", `{}`},
+	}
+	for _, node := range kept {
+		if err := insert(node.kind, node.id, node.attributes); err != nil {
+			t.Fatalf("insert the %s node %s: %v", node.kind, node.id, err)
+		}
+	}
+
+	const migration = "migrations/20261221101432_attestation_pull_request.down.sql"
+	down, err := fs.ReadFile(migrationFiles, migration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, string(down), pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("take the migration back: %v", err)
+	}
+	if err := insert("attestation", "rollback", `{"repo":"acme/tool"}`); err != nil {
+		t.Fatalf("the rollback did not remove the check: %v", err)
+	}
+	if _, err := db.Pool.Exec(ctx, `delete from workflow_nodes where kind = 'attestation' and id = 'rollback'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("reapply the migration: %v", err)
+	}
+	checkConstraint("second up")
+	for _, node := range kept {
+		var same bool
+		if err := db.Pool.QueryRow(ctx, `select attributes = $3::jsonb from workflow_nodes where kind = $1 and id = $2`, node.kind, node.id, node.attributes).Scan(&same); err != nil || !same {
+			t.Fatalf("the %s node %s changed after rollback and reapply: matches=%t err=%v", node.kind, node.id, same, err)
+		}
+	}
+}

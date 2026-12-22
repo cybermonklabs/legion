@@ -18,6 +18,14 @@ import (
 // Apply applies e under key to subject's state in one transaction, joining one already open on ctx,
 // or answers the result stored for key when an earlier apply spent it.
 func (r *Runner[S, E, F]) Apply(ctx context.Context, subject, key string, e E) (Result[F], error) {
+	return r.ApplyJudged(ctx, subject, key, e, nil)
+}
+
+// ApplyJudged is Apply under keeps, a judge of the effects the apply's step emits. The apply steps
+// as any apply does; where keeps answers false for those effects it saves, carries and spends
+// nothing, rolls back what it wrote, and answers those effects as Judged; where keeps answers true,
+// or is nil, it is Apply. An apply its carriers make has no judge.
+func (r *Runner[S, E, F]) ApplyJudged(ctx context.Context, subject, key string, e E, keeps func(effects []F) bool) (Result[F], error) {
 	if subject == "" || key == "" {
 		return Result[F]{}, fmt.Errorf("apply a %s event: it needs a subject and a key", r.core.Name())
 	}
@@ -35,14 +43,24 @@ func (r *Runner[S, E, F]) Apply(ctx context.Context, subject, key string, e E) (
 		if err != nil {
 			return err
 		}
-		result, err = r.apply(ctx, tx, subject, key, e, held, max(held.now, r.now()))
+		result, err = r.apply(ctx, tx, subject, key, e, held, max(held.now, r.now()), keeps)
+		if err == nil && result.Judged {
+			return errJudged
+		}
 		return err
 	})
+	if errors.Is(err, errJudged) {
+		return result, nil
+	}
 	if err != nil {
 		return Result[F]{}, fmt.Errorf("apply %s event %s of %s: %w", r.core.Name(), key, subject, err)
 	}
 	return result, nil
 }
+
+// errJudged rolls back the transaction of an apply its judge did not keep (ApplyJudged): the
+// subject's row and what the core wrote before its step, which no later apply needs.
+var errJudged = errors.New("corerun: the judge kept nothing of the apply")
 
 // errApplyInOutsideScope refuses an ApplyIn whose ctx carries no open transaction's commit scope:
 // the commit hooks of its carriers would have no commit to wait on.
@@ -68,7 +86,7 @@ func (r *Runner[S, E, F]) ApplyIn(ctx context.Context, tx pgx.Tx, subject, key s
 	if err != nil {
 		return Result[F]{}, fmt.Errorf("apply %s event %s of %s: %w", r.core.Name(), key, subject, err)
 	}
-	result, err := r.apply(ctx, tx, subject, key, e, held, max(held.now, r.now()))
+	result, err := r.apply(ctx, tx, subject, key, e, held, max(held.now, r.now()), nil)
 	if err != nil {
 		return Result[F]{}, fmt.Errorf("apply %s event %s of %s: %w", r.core.Name(), key, subject, err)
 	}
@@ -118,7 +136,7 @@ func (r *Runner[S, E, F]) DeliverPoint(ctx context.Context, p Point) (bool, erro
 		if err != nil || !due {
 			return err
 		}
-		result, err := r.apply(ctx, tx, p.Issue, "point:"+p.Project+":"+strconv.FormatInt(int64(p.ID), 10), event, h, now)
+		result, err := r.apply(ctx, tx, p.Issue, "point:"+p.Project+":"+strconv.FormatInt(int64(p.ID), 10), event, h, now, nil)
 		if err != nil {
 			return err
 		}
@@ -165,7 +183,8 @@ func (r *Runner[S, E, F]) lock(ctx context.Context, tx pgx.Tx, subject string) (
 // subject in tx mints after this apply's ids rather than over them. A load that refuses a subject
 // the core holds (HeldSubject) steps, saves, carries and spends nothing: the apply settles its fact,
 // so what the load wrote of the hold stands, and answers the hold's words (Result.Held).
-func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key string, e E, h held, now core.Time) (Result[F], error) {
+// keeps, where not nil, judges the step's effects before anything is saved (ApplyJudged).
+func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key string, e E, h held, now core.Time, keeps func(effects []F) bool) (Result[F], error) {
 	name := r.core.Name()
 	var at core.Time
 	var stored []byte
@@ -206,6 +225,9 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 	minted := r.core.Minted(next)
 	if err := mintedInOrder(h.minted, views, minted); err != nil {
 		return Result[F]{}, err
+	}
+	if keeps != nil && !keeps(effects) {
+		return Result[F]{At: at, Effects: effects, Judged: true}, nil
 	}
 	if err := r.core.SaveAt(ctx, tx, subject, at, was, next); err != nil {
 		return Result[F]{}, fmt.Errorf("save the next state: %w", err)

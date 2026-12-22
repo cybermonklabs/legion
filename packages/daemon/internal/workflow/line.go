@@ -85,6 +85,10 @@ type Walk struct {
 	// the hold ends it on the walk as on the row (releaseTask, moveTask, closeMerged), and so does a
 	// walk that stands the task at another place (retroWalk). False where the run has no plan rows.
 	HoldOriginUnknown bool
+	// VerifyingOver says that the issue's verifying stands over the task (record.PlanTask.VerifyingOver),
+	// which record.StandingOfTask reads as verifying while the issue's close waits, whatever task the
+	// plan's sink is. False where the run has no plan rows.
+	VerifyingOver bool
 	// Wait and WaitSince are what the step at the task's place waits for before its start is
 	// delivered, and since when (record.PlanTask.StepWait, StepWaitSince): none for a step whose
 	// start was delivered, the join of the task's needs for the step of a task that starts
@@ -167,8 +171,9 @@ func walksOf(key string, stored *record.StoredPlan) []Walk {
 func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, merging string) Walk {
 	w := Walk{Stored: true, Task: task.Task, ID: task.ID, Branch: task.BranchOf(key), Text: task.BlockText, Steps: stored.Steps[task.Task], Needs: task.Needs,
 		Merges: task.Task == merging, State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
-		HoldReason: task.HoldReason, HoldOriginUnknown: task.HoldOriginUnknown, Wait: task.StepWait, WaitSince: task.StepWaitSince,
-		JoinAttempt: task.JoinAttempt, Version: stored.Version, TaskAttestations: stored.TaskAttestations, Roles: stored.Roles}
+		HoldReason: task.HoldReason, HoldOriginUnknown: task.HoldOriginUnknown, VerifyingOver: task.VerifyingOver, Wait: task.StepWait,
+		WaitSince: task.StepWaitSince, JoinAttempt: task.JoinAttempt, Version: stored.Version, TaskAttestations: stored.TaskAttestations,
+		Roles: stored.Roles}
 	w.walkLine(stored.RetroBesideMerge)
 	return w
 }
@@ -257,10 +262,12 @@ func (w Walk) runPlace(role claim.Role) (record.StepPlace, bool) {
 }
 
 // planTask is w's task as its plan row holds it where it stands: its stored identity, id, state,
-// place, hold reason and whether its hold's origin is unknown, as the caller's moves left them on w
-// (moveTask, holdTask, releaseTask), which is what record.StandingOfTask reads.
+// place, hold reason, whether its hold's origin is unknown and whether the issue's verifying stands
+// over it, as the caller's moves left them on w (moveTask, holdTask, releaseTask), which is what
+// record.StandingOfTask reads.
 func (w Walk) planTask() record.PlanTask {
-	return record.PlanTask{ID: w.ID, Task: w.Task, State: w.State, Place: w.Place, HoldReason: w.HoldReason, HoldOriginUnknown: w.HoldOriginUnknown}
+	return record.PlanTask{ID: w.ID, Task: w.Task, State: w.State, Place: w.Place, HoldReason: w.HoldReason,
+		HoldOriginUnknown: w.HoldOriginUnknown, VerifyingOver: w.VerifyingOver}
 }
 
 // stepAt is the plan step whose agent does the work of place on w, as an issue's running steps read
@@ -531,7 +538,10 @@ func mergeForwardStands(w Walk, place record.TaskPlace) bool {
 // change with no pull request (endChange) moves every task of the change's run where it stands
 // (Walk.Place), as a leave does, in the state leaveState gives: done, except that a task already
 // left stays left. The issue's write keeps verifying over the done its tasks derive
-// (derivedStanding).
+// (derivedStanding). The move that leaves the issue's own state verifying names the task that
+// verifying stands over (verifyingOver, record.Store.MarkVerifyingOver), which the workflow core
+// reads as verifying while the issue's close waits, whatever task a later version makes the plan's
+// sink.
 //
 // Starts from waiting or stopped join their inputs before an agent starts.
 // Every other move clears the old wait. A move of another task does not end an existing merge
@@ -580,6 +590,13 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 			return fmt.Errorf("move task %s of %s to %s: its plan rows are gone", w.Task, issue.Key, to)
 		}
 		own = ownStateAfter(own, walksOf(issue.Key, stored))
+		if own == record.IssueVerifying {
+			over := verifyingOver(stored, w.Task, place)
+			if err := e.store.MarkVerifyingOver(ctx, tx, issue.Key, issue.Generation, over); err != nil {
+				return err
+			}
+			w.VerifyingOver = over == w.Task
+		}
 	}
 	issue.OwnState = own
 	running, err := e.runningAt(ctx, tx, *issue, to, nil)
@@ -588,6 +605,21 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 	}
 	issue.Running = running
 	return nil
+}
+
+// verifyingOver is the task the issue's verifying stands over once the move of task to place
+// leaves its own state verifying (moveTask): the task the merge's move takes into verifying at its
+// merge (closeMerged, enterVerifying), whose work merged, and for the end of a next change with no
+// pull request, whose moves leave each task where it stands (endChange), the change's merging task
+// (record.StoredPlan.MergingTask), or task where the plan holds no one such task.
+func verifyingOver(stored *record.StoredPlan, task string, place record.TaskPlace) string {
+	if place.Kind == record.PlaceMerge {
+		return task
+	}
+	if merging, ok := stored.MergingTask(); ok {
+		return merging
+	}
+	return task
 }
 
 // ownStateOf is the issue's own state a move into to writes (record.Issue.OwnState): admitted,

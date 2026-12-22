@@ -67,8 +67,11 @@
 //     where the work stands, the report the step follows and the move's reason or a failed input's
 //     (Engine.AttestationReport), naming the owe effect's id; the apply fails where the run the
 //     start opened is not at the entry owed. A move no carrier enters is written as any move.
+//     An in-place rerun uses Engine.StartRerunStep and leaves the task at its merge.
+//     bind_approval and carry_defects write before an owed start uses them.
 //   - take_merge: queued like an owed start; the engine's own move into the merge place
 //     (Engine.EnterStep), which writes the merge step whole, starts no merger and takes the merge.
+//     If the task is already at the merge, Engine.TakeMergeInPlace takes it without entering again.
 //   - owe_entry: Engine.SendOwedEntryOfStep. end_step: Engine.NameStepEnd, then the queued starts.
 //     report_step: Engine.ReportEndedStep. rate_retro: Engine.RateRetro. judge_close:
 //     Engine.JudgeClose. read_merge_state: Engine.ReadMergeStateOnCommit. await_children:
@@ -76,7 +79,9 @@
 //   - stop, notice, post, role_message, tell: the engine's queue of each row (Engine.Enqueue), behind
 //     any start the apply queued; a notice carries the role and phase the core names, else its
 //     place's.
-//   - late_review, read_attestations, join: the reviewer's report to the input's worker; the ancestry
-//     read unless queued already; the join's task_branch row and the start it holds.
+//   - late_review, read_attestations, join: the failed report to the input's worker and, if it
+//     shares an active return, that return's task text; the ancestry read unless queued already;
+//     the join's task_branch row and the start it holds.
+//     read_forward queues the read of whether only merges of main lead from a pass to its new head.
 //   - refuse: answered in the result (AnswerOf). open, close and moot: kept for the composed step.
 package workflowcore

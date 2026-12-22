@@ -72,6 +72,7 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 			return err
 		}
 	}
+	work += attestationPullLine(entry.AttestationPulls)
 	sent, err := e.withBaseMergeRun(ctx, tx, issue, s.workPhase(), work)
 	if err != nil {
 		return err
@@ -144,7 +145,7 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 		var err error
 		// The resume task is composed for the role's own step, a later step of a join among them
 		// (TaskScope.of).
-		if work, err = e.resumeTaskFrom(ctx, tx, s.of(role), rows); err != nil {
+		if work, err = e.resumeTaskFrom(ctx, tx, s.of(role), rows, run); err != nil {
 			return err
 		}
 		// The resume task of the reviewer, and of a review step of a role of the deployment or of

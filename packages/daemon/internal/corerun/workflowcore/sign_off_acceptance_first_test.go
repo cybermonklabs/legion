@@ -98,9 +98,7 @@ const (
 	// the owner's acceptance (carry.go's acceptanceHandoff), as the move out of any other acceptance
 	// carries it. The engine never wrote this row for the start after an acceptance-first task.
 	architectAtAccepting acceptanceFirstForm = iota
-	// noRowNoPhase is an empty row of no role and the phase "", the start of a step no step reported
-	// (carry.go's unreported), as the engine wrote this start before the core took the sign-off
-	// (engine_acceptance.go:311-313 at 57ca8770, record.PhaseRow{Issue: issue.Key}).
+	// noRowNoPhase is an empty row of no role and the phase "", for a start that carries no report.
 	noRowNoPhase
 )
 
@@ -114,9 +112,7 @@ const decidedForm = noRowNoPhase
 // report, so the core's sign-off pass moves the task on with an empty report (core/workflow's
 // acceptedReport) and owes the start of its next place, the retro, with that report and no reason.
 // The core's retry of that same place where no run of it was entered owes its start with an empty
-// report too, and the retry's reason. The carrier tells both starts no row and no phase, a start no
-// step reported (carry.go's reportOf reads unreported before it reads any report), which is what
-// the engine told this start before the core took the sign-off.
+// report too, and the retry's reason. The carrier tells both starts no row and no phase (reportOf).
 //
 // Both sides run on the same plan, whose one task has the owner's acceptance as its one step, the
 // line the loader gives it ending with the retro and the merge (putAcceptanceFirstPlan), each
@@ -128,12 +124,8 @@ const decidedForm = noRowNoPhase
 // decidedForm must be the start's, and the other must not; on the retry, the start must carry no
 // row and no phase.
 //
-// The faults it catches: a reportOf that reads the acceptance-first move before the start no step
-// reported (the merge's provisional firstAcceptanceMove clause, or a literal reorder of
-// acceptanceHandoff before unreported), under which the sign-off's start carries the architect's
-// row at accepting, so the case noRowNoPhase fails on the row it reads and the case
-// architectAtAccepting fails on carrying it; and a reportOf that reads every empty report as the
-// acceptance's, which cannot tell the two starts apart and fails the retry's case.
+// An acceptance-first start carrying an architect's row fails the sign-off check. Treating every
+// empty report as the architect's also fails the retry check.
 func TestTheStartAfterTheSignOffOfAnAcceptanceFirstTaskCarriesNoRowAndNoPhase(t *testing.T) {
 	t.Parallel()
 
@@ -211,7 +203,7 @@ func TestTheStartAfterTheSignOffOfAnAcceptanceFirstTaskCarriesNoRowAndNoPhase(t 
 		})
 	}
 
-	t.Run(`the retry's start: an empty row of phase "" (S6's unreported)`, func(t *testing.T) {
+	t.Run(`the retry's start: an empty row of phase ""`, func(t *testing.T) {
 		if want := (record.PhaseRow{Issue: issueKey}); !reflect.DeepEqual(retryRow, want) || retryFrom != "" {
 			t.Errorf("the start of the retry %+v carries the row %+v and the phase %q; want the row %+v and no phase, a start no step reported",
 				retry.Owe, retryRow, retryFrom, want)

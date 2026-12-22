@@ -152,66 +152,23 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err := mergeContract(s.Tasks); err != nil {
 		return workflow.State{}, fmt.Errorf("load the workflow state of %s: the contract on the tasks that merge: %w", subject, err)
 	}
+	if s.Attests {
+		if err := rerunContract(s.Tasks); err != nil {
+			return workflow.State{}, fmt.Errorf("load the workflow state of %s: %w", subject, err)
+		}
+	}
+	if s.OpenRuns, err = c.openRuns(ctx, tx, *issue); err != nil {
+		return workflow.State{}, err
+	}
 	running, err := c.store.RunningSteps(ctx, tx, *issue, record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold})
 	if err != nil {
 		return workflow.State{}, err
 	}
+	s.RunningAgents, err = runningAgents(*issue, stored, lines, running, s)
+	if err != nil {
+		return workflow.State{}, err
+	}
 	s.RunningAgentsKnown = true
-	for _, step := range running {
-		occupant := workflow.AgentOccupant{Task: step.Task, Place: occupantPlace(lines, step), Agent: string(step.Agent),
-			ClaimAgent: string(step.RunsAsAgent), ChildrenHeld: record.StartHeldByChildren(*issue, stored, step.Task, step.Phase)}
-		// A task at its merge whose stale step runs again holds that step's agent, and a merge
-		// reserves none; while that step waits for its agent the task holds none (S3; the S3 note's
-		// running snapshot, CHECK's runner contract: the rerun's start remembers its agent).
-		if l, ok := lineOfRun(lines, step.Task); ok && rerunAt(l) != 0 {
-			if rerunWait(l) {
-				continue
-			}
-			at := rerunAt(l)
-			ti := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return t.ID == l.task.Task })
-			if ti < 0 || at > int64(len(s.Tasks[ti].Line)) {
-				continue
-			}
-			line := s.Tasks[ti].Line[at-1]
-			claimed, err := claimAt(*issue, l, line)
-			if err != nil {
-				return workflow.State{}, err
-			}
-			occupant.Place, occupant.Agent, occupant.ClaimAgent = at, line.Agent, cmp.Or(line.ClaimAgent, claimed)
-			occupant.ChildrenHeld = record.StartHeldByChildren(*issue, stored, l.task.Task, l.phases[at-1])
-		}
-		s.RunningAgents = append(s.RunningAgents, occupant)
-	}
-	// A task that waits at its merge for its attestation or its join is in no running row
-	// (RunningColumn reads only a step that waits for nothing), yet a stale step of it that runs
-	// again in place holds its agent: the rerun's start remembers that agent, and an agent read free
-	// here would be given out a second time after a restart (CHECK's S3OnMain finding A2).
-	listed := len(s.RunningAgents)
-	for _, l := range lines {
-		at := rerunAt(l)
-		if at == 0 || rerunWait(l) || l.task.StepWait == record.StepWaitNone ||
-			slices.ContainsFunc(s.RunningAgents, func(o workflow.AgentOccupant) bool { return o.Task == l.task.Task }) {
-			continue
-		}
-		ti := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return t.ID == l.task.Task })
-		if ti < 0 || at > int64(len(s.Tasks[ti].Line)) || s.Tasks[ti].State != workflow.TaskRunning && s.Tasks[ti].State != workflow.TaskHeld {
-			continue
-		}
-		line := s.Tasks[ti].Line[at-1]
-		claimed, err := claimAt(*issue, l, line)
-		if err != nil {
-			return workflow.State{}, err
-		}
-		s.RunningAgents = append(s.RunningAgents, workflow.AgentOccupant{Task: l.task.Task, Place: at, Agent: line.Agent,
-			ClaimAgent: cmp.Or(line.ClaimAgent, claimed), ChildrenHeld: record.StartHeldByChildren(*issue, stored, l.task.Task, l.phases[at-1])})
-	}
-	// The running column's order is the task id's bytes, then the place (RunningColumn), which the
-	// copy reads its running agents in; a waiting task's rerun keeps that order.
-	if len(s.RunningAgents) > listed {
-		slices.SortStableFunc(s.RunningAgents, func(x, y workflow.AgentOccupant) int {
-			return cmp.Or(strings.Compare(x.Task, y.Task), cmp.Compare(x.Place, y.Place))
-		})
-	}
 	if s.Rows, err = c.rows(ctx, tx, *issue, lines); err != nil {
 		return workflow.State{}, err
 	}
@@ -239,9 +196,6 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err := c.tree(ctx, tx, *issue, &s); err != nil {
 		return workflow.State{}, err
 	}
-	if s.OpenRuns, err = c.openRuns(ctx, tx, *issue); err != nil {
-		return workflow.State{}, err
-	}
 	if s.TreeWaits, err = c.flow.TreeWaits(ctx, tx, *issue); err != nil {
 		return workflow.State{}, err
 	}
@@ -253,16 +207,12 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	}
 	switch e.Kind {
 	case workflow.EventReport:
-		err = c.subjectOf(ctx, tx, *issue, stored, reportTask(s, e.Report), nil, &s)
+		err = c.subjectOf(ctx, tx, *issue, stored, reportTask(s, e.Report), &s)
 		if err == nil {
 			s.Receipts, err = receipts(ctx, tx, *issue, e.Report)
 		}
 	case workflow.EventPullRequest:
-		var reviewFallback *record.PullRequest
-		if e.PullRequest.Cause == workflow.CauseReview {
-			reviewFallback, _ = ctx.Value(reviewRoundPullKey{}).(*record.PullRequest)
-		}
-		if err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, reviewFallback, &s); err == nil {
+		if err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, &s); err == nil {
 			input := pullRequestRead(ctx)
 			s.PullRequestBefore, s.PullRequestReadTarget = input.before, input.target
 			// Approval reset compares the old and new head. Keep the post-write row's identity
@@ -273,15 +223,17 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		}
 	case workflow.EventSettle:
 		if task, ok := settleSubject(s); ok {
-			err = c.subjectOf(ctx, tx, *issue, stored, task, nil, &s)
+			err = c.subjectOf(ctx, tx, *issue, stored, task, &s)
 		}
 	case workflow.EventWorkPoint:
 		if e.Point.Kind == workflow.ObligationTechnicalRead {
 			err = c.technicalReadSubject(ctx, tx, *issue, stored, e.Point, &s)
 		}
+	case workflow.EventStaleCheck:
+		err = c.subjectOf(ctx, tx, *issue, stored, e.CheckTask, &s)
 	case workflow.EventSignOff:
-		if refusal, accepted := workflow.SignOffJudgement(s, e.SignOffTask); refusal == nil {
-			err = c.subjectOf(ctx, tx, *issue, stored, accepted, nil, &s)
+		if refusal, accepted := workflow.SignOffJudgement(s, e.SignOffTask, e.SignOffHead); refusal == nil {
+			err = c.subjectOf(ctx, tx, *issue, stored, accepted, &s)
 		}
 	case workflow.EventBackward:
 		// The architect's move is fenced on the run of accepting its route read (State.OpenStep): the
@@ -374,6 +326,23 @@ func mergeContract(tasks []workflow.Task) error {
 	return nil
 }
 
+// An attesting rerun may read the task's own implementation or work explicitly
+// named by the plan. A queue at a non-attesting step does not change that read.
+func rerunContract(tasks []workflow.Task) error {
+	for _, task := range tasks {
+		if len(task.Reruns) == 0 || len(task.AttestationTargets) != 0 ||
+			slices.ContainsFunc(task.Line, func(step workflow.LineStep) bool { return step.Implements }) {
+			continue
+		}
+		for _, at := range task.Reruns {
+			if at > 0 && at <= int64(len(task.Line)) && task.Line[at-1].Attests {
+				return fmt.Errorf("task %s has a stored rerun at place %d with no attestation target", task.ID, at)
+			}
+		}
+	}
+	return nil
+}
+
 // settleSubject is the task whose pull request a Settle loads as the state's (State.PullRequest): a
 // task that waits at its merge's gate (workflow.WaitsAtMergeGate), so that the move into its merge
 // takes a merge already made and owes no merger start (the copy's MergedGate.GatePullLoaded); else
@@ -458,20 +427,20 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line, r
 	if err != nil {
 		return workflow.Task{}, err
 	}
-	counts := l.task.Counts
-	t := workflow.Task{ID: l.task.Task, Line: steps, At: l.at(issue), State: l.state(issue),
-		Pass: int64(counts.Pass)}
+	var pr *record.PullRequest
+	if l.planned {
+		if pr, err = c.store.PullRequestRowOfTask(ctx, tx, l.task.ID); err != nil {
+			return workflow.Task{}, err
+		}
+	}
+	merged := pr != nil && pr.State == record.PullRequestMerged && !pr.MergedIntoIssueBase
+	t := l.inputTask(issue, merged)
+	t.Line = steps
 	if !l.planned {
 		return t, nil
 	}
 	t.OwnersRetro = record.OwnersRetro(l.steps)
-	t.Needs = slices.Clone(l.task.Needs)
-	t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
-	t.JoinedInputs, t.ReadCompared, t.ReadComparedKnown = LoadedRead(l.task.JoinedInputs, l.task.Task)
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
-	if len(l.task.Reruns) > 0 {
-		t.Reruns, t.RerunWhy = slices.Clone(l.task.Reruns), l.task.RerunWhy
-	}
 	t.MergePull = int64(l.task.MergePull)
 	// The record's wait of a task at its merge whose first rerun waits for its agent is that rerun's
 	// wait (rerunWait, agentWaiters): the task itself waits for nothing (CHECK's runner contract:
@@ -487,17 +456,20 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line, r
 		}
 		t.JoinUnqueued = !queued
 	}
-	pr, err := c.store.PullRequestRowOfTask(ctx, tx, l.task.ID)
-	if err != nil {
-		return workflow.Task{}, err
-	}
 	if pr != nil {
 		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)
 		t.PullMergedIntoIssueBase, t.PullRepo, t.PullNumber = pr.MergedIntoIssueBase, pr.Repo, int64(pr.Number)
+		t.Forward = forwardOf(pr.ForwardRead)
+		if read := pr.ForwardRead; read != nil && len(read.Previous) != 0 {
+			t.EarlierForwards = make([]workflow.Forward, 0, len(read.Previous))
+			for from, carries := range read.Previous {
+				t.EarlierForwards = append(t.EarlierForwards, workflow.Forward{From: from, To: read.Head, Carries: carries})
+			}
+			slices.SortFunc(t.EarlierForwards, func(a, b workflow.Forward) int { return strings.Compare(a.From, b.From) })
+		}
 		if err := c.mergePullOf(ctx, tx, *pr, &t); err != nil {
 			return workflow.Task{}, err
 		}
-		t.Forward = forwardOf(pr.ForwardRead)
 	}
 	held := t.State == workflow.TaskHeldForChildren
 	if t.RetroHeldTold, err = c.retroHeldTold(ctx, tx, issue, l, held); err != nil {
@@ -579,25 +551,15 @@ func (c Core) retroHeldTold(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return told, nil
 }
 
-// subjectOf reads what the core reads of task, the task the event names: its pull request
-// (pullRequestRow), the issue's linked pull requests beside it, and the claim of its implementer.
-// A run that began before a correction moved the issue can name a pull request of the repository
-// the issue left, which is none of the issue's (workflow.Engine.LeftBehind): its close or merge,
-// written on its row alone, told nobody and moves no task, so the core reads the task as naming
-// none. Only a review round can take its observed, non-linked pull request (reviewFallback) where
-// the task names none, and never one the issue left behind, which no reader of the issue's work
-// takes as the issue's. The completion and implementing gate need the run's explicit absence, not
-// a substitute row.
-func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, reviewFallback *record.PullRequest, s *workflow.State) error {
+// subjectOf reads the task's own and linked pull requests and its implementer's claim.
+// A run that names no pull request does not fall back to the task's preferred one.
+func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, s *workflow.State) error {
 	pr, err := c.pullRequestRow(ctx, tx, issue.Key, stored, task)
 	if err != nil {
 		return err
 	}
 	if pr != nil && c.flow.LeftBehind(&issue, pr) {
 		pr = nil
-	}
-	if pr == nil && reviewFallback != nil && !c.flow.LeftBehind(&issue, reviewFallback) {
-		pr = reviewFallback
 	}
 	if err := c.roundPulls(ctx, tx, issue, pr, s); err != nil {
 		return err
@@ -658,8 +620,8 @@ func (c Core) tree(ctx context.Context, tx pgx.Tx, issue record.Issue, s *workfl
 func evidenceOf(stored []record.Attestation) []workflow.Attestation {
 	var evidence []workflow.Attestation
 	for _, a := range stored {
-		evidence = append(evidence, workflow.Attestation{Task: a.Task, Attester: a.Attester, Position: int64(a.Position), Entry: a.Entry,
-			Attempt: int64(a.Attempt), SourceHead: a.SourceHead, ReadHead: a.ReadHead, Verdict: a.Verdict, Report: a.Report})
+		evidence = append(evidence, workflow.Attestation{Task: a.Task, Attester: a.Attester, Position: int64(a.Position), Entry: a.Entry, StepID: a.Step,
+			Attempt: int64(a.Attempt), SourceHead: a.SourceHead, ReadHead: a.ReadHead, Verdict: a.Verdict, Report: a.Report, ReturnTo: int64(a.ReturnTo)})
 	}
 	slices.SortFunc(evidence, func(x, y workflow.Attestation) int {
 		return cmp.Or(cmp.Compare(x.Task, y.Task), cmp.Compare(x.Attester, y.Attester), cmp.Compare(x.Position, y.Position))
@@ -979,10 +941,28 @@ func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.
 		pull = int64(run.PullRequest.Number)
 	}
 	return workflow.Run{Task: l.task.Task, Place: l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}),
-		Role: string(run.Role), Claim: string(run.Claim), Entry: run.Entry.Entry, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "",
+		Role: string(run.Role), Claim: string(run.Claim), Entry: run.Entry.Entry, StepID: run.Kept.ID, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "",
 		Reviewed: c.flow.ProvenReview(run), Phase: workflow.Phase(ran), ReviewType: plan.Type(run.Kept.Type) == plan.TypeReview,
 		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt),
-		RaisedAt:   raisedAt(run), PullRequest: pull}, true
+		RaisedAt:   raisedAt(run), PullRequest: pull, LinkedPulls: linkedPullReads(run)}, true
+}
+
+func linkedPullReads(run record.Run) []workflow.PullRead {
+	if run.AttestationPulls == nil {
+		return nil
+	}
+	repo, number := run.Entry.GivenPull.Repo, run.Entry.GivenPull.Number
+	if !run.Entry.GivenPull.Known && run.PullRequest != nil {
+		repo, number = run.PullRequest.Repo, run.PullRequest.Number
+	}
+	linked := []workflow.PullRead{}
+	for _, read := range run.AttestationPulls {
+		if read.Number == number && strings.EqualFold(read.Repo, repo) {
+			continue
+		}
+		linked = append(linked, workflow.PullRead{Repo: read.Repo, Number: int64(read.Number), Head: read.Head})
+	}
+	return linked
 }
 
 // raisedAt is when run's entry was raised: its start moment where its start raised an entry

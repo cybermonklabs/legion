@@ -171,9 +171,7 @@ func (r *newsPathRig) inTx(write func(pgx.Tx) error) {
 // pathHead is the head of key's pull request.
 func pathHead(key string) string { return "head-" + strings.ToLower(key) }
 
-// member records m, the i-th member of the tree, with its pull request open and mergeable at its
-// head, and the phases row of the role its phase names: a reviewer's holding its approval of that
-// head, so that its completion ends the round.
+// The reviewer needs a run to receive its task and report its verdict.
 func (r *newsPathRig) member(m pathMember, i int) {
 	r.t.Helper()
 	issue := record.Issue{Key: m.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
@@ -195,7 +193,11 @@ func (r *newsPathRig) member(m pathMember, i int) {
 		}
 		row := record.PhaseRow{Issue: m.key, Role: role, Claim: mustClaimToken(r.t, m.key, role)}
 		if role == claim.RoleReviewer {
-			row.Decision = &record.ReviewDecision{State: "approved", Head: pathHead(m.key)}
+			run, err := recordtest.SeedEntry(r.ctx, tx, r.records, m.key, role, record.RunEntry{Entry: 1, Task: "Review this change."}, time.Time{})
+			if err != nil {
+				return err
+			}
+			row.StepTask, row.StepPlace = run.Ref.Task().String(), run.Ref.Position()
 		}
 		return r.records.PutPhase(r.ctx, tx, row)
 	})
@@ -288,6 +290,9 @@ func (r *newsPathRig) complete(key string) {
 	}
 	if role == claim.RoleTester {
 		fact.Verdict = "pass"
+	} else if role == claim.RoleReviewer {
+		fact.Verdict = "pass"
+		fact = givenReviewFact(r.t, r.ctx, r.pool, r.records, fact)
 	}
 	applyCompletion(r.t, r.pool, fmt.Sprintf("complete-%s-%s-%d", key, issue.Phase, issue.Generation), fact, r.engine, r.admission)
 }

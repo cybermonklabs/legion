@@ -18,7 +18,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -43,7 +42,7 @@ const (
 	drainRecords      = 2*drainRunning + 2*(1+drainDoneChildren)
 	drainDoneChildren = 4
 	// drainLegionIssues each get drainLegionSteps events: opened, two pushes, the checks of the
-	// last head and an approval of it. Two, whose events alternate on the stream (drainBacklog), so
+	// last head and a review refresh. Two, whose events alternate on the stream (drainBacklog), so
 	// each event must reach its own issue's pull request and not the one an event last named.
 	drainLegionIssues = 2
 	drainLegionSteps  = 5
@@ -53,10 +52,10 @@ const (
 	drainStride = 5
 	// drainOthers is the events of pull requests and workflows that are not Legion's.
 	drainOthers = drainLegion * drainStride
-	// drainKept is the events of other pull requests the daemon keeps, each in a transaction of its
-	// own that calls no handler's Apply: of each stride, the review and the checks settlement
-	// (drainBacklog).
-	drainKept = drainOthers * 2 / drainStride
+	// An unrecorded settlement is kept. A review refresh is passed to the handlers, not kept.
+	drainKept         = drainOthers / drainStride
+	drainOtherRefresh = drainOthers / drainStride
+	drainTransactions = drainLegion + drainKept + drainOtherRefresh
 	// lagMessage is the message of lagWatch's warn line (consume.go), word for word: a consumer
 	// reached a message more than consumerLagWarn after its publish. The row leaves out a warn line
 	// only when its message is this one and its fields are lagFields (isLagLine), so a line that
@@ -106,12 +105,9 @@ type warnings = testlog.Buffer
 // other pull requests' events holds Legion's own back for as long as the consumer takes over them.
 // Here a project runs drainRunning trees and keeps finished records beside them, and each Legion
 // event waits on the stream behind one event of each kind that is not Legion's. The daemon's
-// consumer, with the handlers the daemon runs, drains them: every Legion event is applied, every
-// review and checks settlement of another pull request is kept in a transaction that calls no
-// handler's Apply, and every other event is acknowledged with no read-write transaction. The
-// backlog is the size those checks need, every kind of event before every Legion event, and no
-// larger: how long a larger one takes to drain is a measurement, which a pass or a failure here
-// would not make. The drain's time is logged.
+// consumer drains them: it applies each Legion event and every review refresh, keeps a checks
+// settlement of another pull request without applying it, and acknowledges every other event
+// without a fact transaction.
 func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -142,18 +138,13 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	log := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	repository := ghrepo.MustParse(drainRepo)
 	records, _, _, handlers := daemonHandlers(drainProject, drainRunning, log)
-	// GitHub answers that the approver can write to the repository; the count is every review the
-	// consumer asked GitHub about.
-	var asked atomic.Int64
+	var refreshes drainReviewRefreshes
+	handlers = append(handlers, &refreshes)
 	consumers, err := intake.OpenConsumers(requests, js, testpg.Counted(pool), intake.ConsumerSpec{
 		Project: drainProject, Repositories: []ghrepo.Repository{repository},
 		AckWait: testwait.Remaining(t), NakDelay: time.Second, Logger: log,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the drain's consumers"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the drain's consumers"),
-		ReviewPermission: func(context.Context, intake.PullRequestReview) (bool, error) {
-			asked.Add(1)
-			return true, nil
-		},
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
@@ -218,13 +209,9 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 		if waiting = count; waiting == 0 {
 			return true
 		}
-		// Each Legion event costs its fact's transaction, and each review or checks settlement of
-		// a pull request the daemon does not record costs the transaction that keeps it (kept.go),
-		// which calls no handler's Apply. Every other event of another pull request, and every
-		// workflow run, still costs none.
-		if begun := counter.begun.Load(); begun > drainLegion+drainKept {
-			t.Fatalf("%d transactions begun with %d messages still waiting, want one for each of the %d Legion events, one for each of the %d kept facts, and none for any other",
-				begun, waiting, drainLegion, drainKept)
+		if begun := counter.begun.Load(); begun > drainTransactions {
+			t.Fatalf("%d transactions begun with %d messages still waiting, want at most %d for the Legion events, review refreshes and kept settlements",
+				begun, waiting, drainTransactions)
 		}
 		return false
 	}) {
@@ -235,16 +222,8 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	t.Logf("a backlog of %d events, %d of them Legion's, drained in %s", len(backlog), drainLegion, drained.Round(time.Millisecond))
 
 	// Every message was delivered once, so none was nacked or redelivered, and every one through the
-	// last was acknowledged, so none was left waiting for its acknowledgement. The window the
-	// ConsumerSpec above takes is what makes this exact count sound: a handling here is a decode,
-	// for a review or a checks settlement the store read of whether its pull request is recorded,
-	// and for a Legion event one transaction, and a redelivery the count would see needs the whole
-	// window to pass before that handling's acknowledgement reaches the server. A short fixed
-	// window lets the machine decide that count: a store read of 61 s is cut at a window of 30 s,
-	// and its message naked and delivered again. The window is testwait.DefaultSpan, or what is
-	// left of the test binary's deadline less 30 s when that is sooner (testwait.Remaining), so a
-	// read a loaded machine makes slow is waited out. This consumer is intake.OpenConsumers' own
-	// (the delivery mechanism: ConsumerSpec.HandlerLimit's comment in consume.go).
+	// last was acknowledged. AckWait uses testwait.Remaining so a slow transaction cannot turn
+	// this delivery count into a redelivery count.
 	info, err := github.Info(requests)
 	if err != nil {
 		t.Fatalf("read the GitHub consumer's info: %v", err)
@@ -276,24 +255,20 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 		t.Errorf("the consumer and the handlers logged, want nothing at warn or above but lagWatch's line:\n%s", others.String())
 	}
 
-	// Only the Legion events and the kept facts took a transaction, and each Legion event was
-	// applied. A kept fact's transaction writes its mark and its kept row and calls no handler's
-	// Apply (kept.go), so the marks hold the Legion events and the kept reviews and settlements.
-	if begun := counter.begun.Load(); begun != drainLegion+drainKept {
-		t.Errorf("%d transactions begun, want %d: one for each Legion event, one for each kept fact and none for any other", begun, drainLegion+drainKept)
+	if begun := counter.begun.Load(); begun != drainTransactions {
+		t.Errorf("%d transactions begun, want %d: one per Legion event, other review refresh and kept settlement", begun, drainTransactions)
 	}
 	var want []string
 	for _, event := range backlog {
-		if event.legion || event.kept {
+		if event.legion || event.kept || event.refresh {
 			want = append(want, event.id)
 		}
 	}
 	slices.Sort(want)
 	if got := gitHubEventIDs(t, direct, "processed_events"); !slices.Equal(got, want) {
-		t.Errorf("processed events = %d, want exactly the %d Legion events and kept facts", len(got), len(want))
+		t.Errorf("processed events = %v, want the Legion events, other review refreshes and kept settlements %v", got, want)
 	}
-	// Each review and checks settlement of another pull request is kept, to be applied when that
-	// pull request is recorded (kept.go), and no Legion event is.
+	// An unrecorded settlement waits for the pull request's recording. A review refresh does not.
 	var kept []string
 	for _, event := range backlog {
 		if event.kept {
@@ -302,32 +277,53 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	}
 	slices.Sort(kept)
 	if got := gitHubEventIDs(t, direct, "kept_pull_request_facts"); !slices.Equal(got, kept) {
-		t.Errorf("kept facts = %d, want exactly the %d reviews and checks settlements of other pull requests", len(got), len(kept))
+		t.Errorf("kept facts = %v, want only the checks settlements of other pull requests %v", got, kept)
 	}
-	if got := asked.Load(); got != drainLegionIssues {
-		t.Errorf("GitHub was asked about %d reviewers, want %d: one for each Legion pull request's approval and none for any other pull request", got, drainLegionIssues)
+	var wantRefreshes []intake.PullRequestReviewRequests
+	for j := range drainOthers {
+		number := 1000 + j
+		switch j % drainStride {
+		case 2:
+			wantRefreshes = append(wantRefreshes, intake.PullRequestReviewRequests{Repo: drainRepo, Number: number, HeadSHA: fmt.Sprintf("other-%d-a", number)})
+		case 4:
+			k := j / drainStride
+			if i := k % drainLegionIssues; k/drainLegionIssues == drainLegionSteps-1 {
+				wantRefreshes = append(wantRefreshes, intake.PullRequestReviewRequests{Repo: drainRepo, Number: 100 + i, HeadSHA: drainHead(i, 3)})
+			}
+		}
+	}
+	if !slices.Equal(refreshes, wantRefreshes) {
+		t.Errorf("review refreshes = %+v, want %+v in stream order", refreshes, wantRefreshes)
 	}
 	assertDrainedPullRequests(t, direct, records)
 }
 
+type drainReviewRefreshes []intake.PullRequestReviewRequests
+
+func (r *drainReviewRefreshes) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	if refresh, ok := fact.(intake.PullRequestReviewRequests); ok {
+		*r = append(*r, refresh)
+	}
+	return intake.Result{}, nil
+}
+
 // drainEvent is one message of the backlog: its subject and envelope, the id its fact is applied
 // under (processed_events; intake's envoyEnvelope.factID: a webhook delivery's dedupe key, a
-// settlement's event id), whether it is a Legion event, and whether the daemon keeps it for the
-// pull request it names, which it does not record (kept.go): a review or a checks settlement of
-// another pull request.
+// settlement's event id), and how its handling contributes to the transaction and storage counts.
 type drainEvent struct {
 	subject string
 	data    []byte
 	id      string
 	legion  bool
 	kept    bool
+	refresh bool
 }
 
 // drainBacklog is drainOthers events of pull requests and workflows that are not Legion's, one
 // Legion event after every drainStride of them. The others cycle through a pull request opened on a
-// branch that is no issue's, a push to it, an approval and a CI settlement of a pull request the
+// branch that is no issue's, a push to it, a review and a CI settlement of a pull request the
 // daemon does not record, and a run of a workflow no deploy names. Each Legion pull request is
-// opened on its issue's branch, pushed to twice, settled green at its last head and approved there.
+// opened on its issue's branch, pushed to twice, settled green at its last head and reviewed there.
 func drainBacklog() []drainEvent {
 	events := make([]drainEvent, 0, drainOthers+drainLegion)
 	at := time.Date(2026, 10, 28, 9, 0, 0, 0, time.UTC)
@@ -340,7 +336,7 @@ func drainBacklog() []drainEvent {
 			events = append(events, drainPullRequestEvent(fmt.Sprintf("other-%d", j), number-1, "synchronize", fmt.Sprintf("feature/change-%d", number-1), fmt.Sprintf("other-%d-b", number-1), at))
 		case 2:
 			events = append(events, drainReviewEvent(fmt.Sprintf("other-%d", j), number, int64(100_000+j), fmt.Sprintf("other-%d-a", number), at))
-			events[len(events)-1].kept = true
+			events[len(events)-1].refresh = true
 		case 3:
 			events = append(events, drainChecksEvent(fmt.Sprintf("other-%d", j), number, fmt.Sprintf("other-%d-a", number), int64(200_000+j)))
 			events[len(events)-1].kept = true
@@ -371,7 +367,7 @@ func drainBacklog() []drainEvent {
 	return events
 }
 
-func drainHead(i, push int) string { return fmt.Sprintf("%s-head-%d", drainChild(i), push) }
+func drainHead(i, push int) string { return fmt.Sprintf("%020x%020x", i, push) }
 func drainReviewID(i int) int64    { return int64(7000 + i) }
 
 const drainSubjectPrefix = "notifications.github.acme.widgets"
@@ -500,9 +496,8 @@ func gitHubEventIDs(t *testing.T, pool *pgxpool.Pool, table string) []string {
 }
 
 // assertDrainedPullRequests checks that each Legion pull request is recorded on its issue at its
-// last head and settled green there, that the workflow core applied its approval on that issue, and
-// that no other pull request is recorded. Each issue implements, in no review round, so the approval
-// records nothing on the row (INFRA-3570 S3: a review outside a standing round does nothing).
+// last head and settled green there, that no review verdict was recorded from GitHub, and
+// that no other pull request is recorded.
 func assertDrainedPullRequests(t *testing.T, pool *pgxpool.Pool, records record.Store) {
 	t.Helper()
 	var recorded int
@@ -519,20 +514,14 @@ func assertDrainedPullRequests(t *testing.T, pool *pgxpool.Pool, records record.
 				return err
 			}
 			head := drainHead(i, 3)
-			var approved bool
-			if err := tx.QueryRow(context.Background(), `select exists (select 1 from core_events where core = $1 and subject = $2 and left(key, length($3)) = $3)`,
-				workflowcore.Name, drainChild(i), fmt.Sprintf("pull_request:review:%s#%d:%d:", drainRepo, 100+i, drainReviewID(i))).Scan(&approved); err != nil {
-				return err
-			}
 			switch {
 			case pr == nil:
 				t.Errorf("%s#%d is not recorded, want %s's pull request", drainRepo, 100+i, drainChild(i))
-			case pr.Issue != drainChild(i) || pr.HeadSHA != head || pr.CheckedHead != head || pr.Snapshot != drainSnapshot(head) || !approved ||
-				pr.ReviewSeen.ID != 0 || !pr.ReviewSeen.SubmittedAt.IsZero():
-				t.Errorf("%s#%d is recorded on %s at head %s, settled at %s (%s), review %d applied on %s by the workflow core %t, newest review seen %d; "+
-					"want %s at %s, settled there (%s), review %d applied, none seen: %s implements, in no review round, where a review records nothing",
-					drainRepo, 100+i, pr.Issue, pr.HeadSHA, pr.CheckedHead, pr.Snapshot, drainReviewID(i), drainChild(i), approved, pr.ReviewSeen.ID,
-					drainChild(i), head, drainSnapshot(head), drainReviewID(i), drainChild(i))
+			case pr.Issue != drainChild(i) || pr.HeadSHA != head || pr.CheckedHead != head || pr.Snapshot != drainSnapshot(head):
+				t.Errorf("%s#%d is recorded on %s at head %s, settled at %s (%s); want %s at %s, settled there (%s)",
+					drainRepo, 100+i, pr.Issue, pr.HeadSHA, pr.CheckedHead, pr.Snapshot, drainChild(i), head, drainSnapshot(head))
+			case pr.ReviewDecision != nil || pr.ReviewSeen != (record.ReviewOrder{}):
+				t.Errorf("%s#%d recorded a review verdict from GitHub: decision %+v, seen %+v", drainRepo, 100+i, pr.ReviewDecision, pr.ReviewSeen)
 			}
 		}
 		return nil

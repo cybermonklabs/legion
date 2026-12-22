@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -360,20 +361,22 @@ func checkerWaitOpenRetro(t *testing.T, r *idleWakeRig, issue idleRigIssue) {
 	t.Helper()
 	read := readIssue(t, r.pool, issue.key)
 	started := time.Now().UTC().Truncate(time.Microsecond)
+	key := record.TaskRetroKey{Issue: issue.key, Generation: read.Generation, Task: stepplan.DefaultTask}
 	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.records.MarkRunStarted(ctx, tx, issue.key, read.Generation, issue.tree, started.Add(-time.Hour), true); err != nil {
 			return err
 		}
-		if err := r.records.MarkRetroStarted(ctx, tx, issue.key, read.Generation, started); err != nil {
+		if err := r.records.MarkTaskRetroStarted(ctx, tx, key, started); err != nil {
 			return err
 		}
-		return r.records.OpenRetroAfterClose(ctx, tx, issue.key, read.Generation, issue.tree, started, started.Add(workflow.RetroAfterCloseBound), r.token(issue), 0)
+		return r.records.OpenTaskRetro(ctx, tx, key, issue.tree, started, started.Add(workflow.RetroAfterCloseBound), r.token(issue), 0)
 	}); err != nil {
 		t.Fatal(err)
 	}
 	before := len(r.agents.prompts(issue.key, string(issue.role)))
 	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, issue.key, record.SuperviseRequest{
-		Op: "start", Tree: issue.tree, Role: issue.role, Generation: read.Generation, RetroRun: read.Generation, Task: "Phase: retro. Keep the check's independent retro ownership.",
+		Op: "start", Tree: issue.tree, Role: issue.role, Generation: read.Generation, RetroRun: read.Generation, PlanTask: key.Task,
+		Task: "Phase: retro. Keep the check's independent retro ownership.",
 	}, time.Now()))
 	idleRigEventually(t, "the independent retro task reaching its process", func() bool {
 		return len(r.agents.prompts(issue.key, string(issue.role))) > before

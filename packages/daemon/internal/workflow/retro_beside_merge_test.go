@@ -981,6 +981,10 @@ func TestAMergersAskIsNotAskedAgainWhileItsParentIsHeldForItsChildren(t *testing
 	askRowEnds(t, r.pool, r.engine, false, 0, 1)
 	stepChild(t, r.pool, heldParentChild, phase.Implementing, nil)
 	r.at(3 * time.Hour)
+	mustTake(t, "a fresh clean read of the reviewed head", r.apply("conflict-cleared", intake.PullRequestMergeability{
+		Repo: read.Repo, Number: read.Number, Base: read.Base, HeadSHA: read.HeadSHA,
+		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, HeadChecks: record.HeadChecksConcluded, ReadAt: r.engine.now(),
+	}))
 	approvesReviewOf(t, r.pool, r.engine, key)
 	want := &record.Hold{From: phase.Merging, Reason: record.HoldForChildren, Since: new(r.engine.now())}
 	if held := issueRecord(t, r.pool, key); held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, want) {

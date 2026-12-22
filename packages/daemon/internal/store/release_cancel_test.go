@@ -658,6 +658,7 @@ func TestACancelFindsTheQueuedStartOfARootsArchitectAtTheTreesRun(t *testing.T) 
 // ordinary rule, though the tree still takes a retro's wake for the hour after that end, and the
 // builder is told no mark of a retro at all, at the run each role's start serves there
 // (IssueRun.StartOf), the new run's.
+// When two tasks have an open retro in one run, each agent's resume must name its own task.
 func TestACancelCarriesARetrosMarksOnlyWhereTheRetroAloneHoldsThePod(t *testing.T) {
 	t.Parallel()
 	const architectToken = claim.Token("legion-legion-legion-208-architect")
@@ -667,13 +668,16 @@ func TestACancelCarriesARetrosMarksOnlyWhereTheRetroAloneHoldsThePod(t *testing.
 	for _, tc := range []struct {
 		name       string
 		readmitted bool
+		several    bool
 		generation uint64
-		want       map[claim.Role]DroppedWake
+		want       map[claim.Token]DroppedWake
 	}{
 		{name: "the closed root's retro after its close holds the pod", generation: 1,
-			want: map[claim.Role]DroppedWake{claim.RoleArchitect: retroWake, claim.RoleImplementer: {RetroRun: 1}}},
+			want: map[claim.Token]DroppedWake{architectToken: retroWake, releasedToken: {RetroRun: 1, RetroTask: "default"}}},
+		{name: "two open task retros hold the same pod", several: true, generation: 1,
+			want: map[claim.Token]DroppedWake{architectToken: {RetroRun: 1, RetroTask: "b"}, releasedToken: {RetroRun: 1, RetroTask: "a"}}},
 		{name: "a todo took the root into its next run", readmitted: true, generation: 2,
-			want: map[claim.Role]DroppedWake{claim.RoleArchitect: woke, claim.RoleImplementer: {}}},
+			want: map[claim.Token]DroppedWake{architectToken: woke, releasedToken: {}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -695,15 +699,25 @@ func TestACancelCarriesARetrosMarksOnlyWhereTheRetroAloneHoldsThePod(t *testing.
 				until := time.Now().Add(time.Hour)
 				root.Status, root.LingerUntil = "done", &until
 			})
-			exec("open the retro after the root's close", `insert into run_retros
-				(issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent)
-				values ($1, 1, $1, now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour',
-					now() + interval '23 hours', $2)`, rootIssue, string(releasedToken))
-			if taken, err := st.TakePodWake(ctx, "legion", rootIssue, architectToken, claim.RoleArchitect, pods.WakeRoleMessage, time.Now().UTC(), 0); err != nil || !taken {
-				t.Fatalf("take the architect's wake = %t, %v; want it taken", taken, err)
+			exec("record the run", `insert into run_retros (issue, generation, tree, started_at)
+				values ($1, 1, $1, now() - interval '2 hours')`, rootIssue)
+			openRetro := func(task string, token claim.Token) {
+				exec("open the task's retro", `insert into task_retros
+					(issue, generation, task, tree, retro_started_at, opened_at, bound_at, agent)
+					values ($1, 1, $2, $1, now() - interval '1 hour', now() - interval '1 hour',
+						now() + interval '23 hours', $3)`, rootIssue, task, string(token))
 			}
-			queueSupervise(t, st, record.SuperviseRequest{Op: "start", Tree: rootIssue, Role: claim.RoleArchitect, Generation: 1,
-				Task: woke.Task, WakeKind: woke.Kind, WakeDetail: woke.Detail, RetroWake: true})
+			if tc.several {
+				openRetro("a", releasedToken)
+				openRetro("b", architectToken)
+			} else {
+				openRetro("default", releasedToken)
+				if taken, err := st.TakePodWake(ctx, "legion", rootIssue, architectToken, claim.RoleArchitect, pods.WakeRoleMessage, time.Now().UTC(), 0); err != nil || !taken {
+					t.Fatalf("take the architect's wake = %t, %v; want it taken", taken, err)
+				}
+				queueSupervise(t, st, record.SuperviseRequest{Op: "start", Tree: rootIssue, Role: claim.RoleArchitect, Generation: 1,
+					Task: woke.Task, WakeKind: woke.Kind, WakeDetail: woke.Detail, RetroWake: true})
+			}
 			if tc.readmitted {
 				// A re-admission raises the tree's run with the root's generation (admit's readmit);
 				// generation alone would be the root's next change. The root's next run stands in
@@ -713,13 +727,13 @@ func TestACancelCarriesARetrosMarksOnlyWhereTheRetroAloneHoldsThePod(t *testing.
 					root.Status, root.Generation, root.LingerUntil = "in_progress", 2, nil
 				})
 				exec("raise the tree's run with the re-admission", `update issues set tree_generation = 2 where key = $1`, rootIssue)
-				exec("end the retro by the todo", `update run_retros set ended_at = now() - interval '1 minute', outcome = 'stopped',
-					ended_by = 'todo' where issue = $1`, rootIssue)
+				exec("end the retro by the todo", `update task_retros set ended_at = now() - interval '1 minute', outcome = 'stopped',
+					ended_by = 'todo' where issue = $1 and generation = 1 and task = 'default'`, rootIssue)
 			}
-			told := map[claim.Role]DroppedWake{}
+			told := map[claim.Token]DroppedWake{}
 			at := map[claim.Role]uint64{}
 			woken := func(token claim.Token, role claim.Role, run IssueRun, wake DroppedWake) (IdleReleaseRow, error) {
-				told[role], at[role] = wake, run.StartOf(rootIssue, role)
+				told[token], at[role] = wake, run.StartOf(rootIssue, role)
 				return resumeRow(token, role, run, wake)
 			}
 

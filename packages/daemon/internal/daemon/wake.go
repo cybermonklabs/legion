@@ -659,8 +659,8 @@ func (r *outbox) wakeableIssue(ctx context.Context, key string, token claim.Toke
 func (r *outbox) retroHoldsClaim(ctx context.Context, issue record.Issue, token claim.Token) (bool, error) {
 	var holds bool
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		run, architect, err := workflow.RetroWakeOf(ctx, r.records, tx, issue, token, r.now())
-		holds = run != 0 || architect
+		retro, architect, err := workflow.RetroWakeOf(ctx, r.records, tx, issue, token, r.now())
+		holds = retro.Run != 0 || architect
 		return err
 	}); err != nil {
 		return false, fmt.Errorf("read whether a retro after a close holds the pod of %s for %s: %w", issue.Key, token, err)
@@ -791,6 +791,24 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 	}
 	if issue.Phase == phase.Accepting {
 		return r.armOwnerBackstop(ctx, issue)
+	}
+	if issue.Phase == phase.Merging {
+		var active bool
+		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			runs, err := r.records.OpenRuns(ctx, tx, []string{issue.Key})
+			active = slices.ContainsFunc(runs, func(run record.Run) bool {
+				at, _ := run.Phase()
+				return run.Ref.Generation() == issue.Generation && run.Role == claim.RoleArchitect && at == phase.Accepting
+			})
+			return err
+		}); err != nil {
+			return err
+		}
+		if active {
+			if err := r.armOwnerBackstop(ctx, issue); err != nil {
+				return err
+			}
+		}
 	}
 	if !slices.ContainsFunc(issue.Running, issue.TakesWork) {
 		return nil

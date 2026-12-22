@@ -162,15 +162,8 @@ func (r *priorityWakeRig) signedOffIntoMerging() string {
 	return key
 }
 
-// signedOffBeforeTheReview is the rig's next issue, whose owner's plan runs the task
-// `implementer acceptance:owner reviewer`, moved into merging through the workflow engine:
-// admission's start of the task's first step, the implementer's completion, the owner's sign-off,
-// which moves it on to the reviewer's step, and the review App's approval with the reviewer's
-// completion, the pass of the task's last step. The run walks the line of the retro beside the
-// merge, where that pass moves the issue into merging, unless oldLine marks its row of run_retros
-// as one of the line before (retro_beside_merge false), where the pass moves it into retro and
-// the retro's completion moves it into merging. It answers the issue, whose outbox then holds the
-// merger's start, not yet run.
+// This plan puts owner acceptance before its review. The two retro layouts both owe
+// the merger a start with the queue priority earned by the owner's sign-off.
 func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
 	r.t.Helper()
 	ctx := r.t.Context()
@@ -225,29 +218,18 @@ func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
 	r.wantPhase(key, phase.Accepting, "the implementer's completion")
 	r.signOff(key, engine)
 	r.wantPhase(key, phase.Reviewing, "the owner's sign-off")
-	seedReviewerSession(r.t, r.pool, "LEGION", key, "ses-reviewer")
-	applyFact(r.t, r.pool, "github", "approved-"+key, intake.PullRequestReview{Repo: "acme/widgets", Number: number,
-		State: "approved", CommitID: head, HeadSHA: head, Author: reviewReadApp,
-		Body: "ship it", Submitted: submittedFor(mustClaimToken(r.t, key, claim.RoleReviewer), head, 0)}, engine)
-	// The real outbox verifies the last own-step head before the merge gate opens.
-	var reviewed record.Run
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var found bool
-		var err error
-		reviewed, found, err = r.records.LatestRun(ctx, tx, key, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 3})
-		if err == nil && !found {
-			return fmt.Errorf("the reviewer's run of %s is missing", key)
-		}
-		return err
-	}); err != nil {
-		r.t.Fatal(err)
+	fact := givenReviewFact(r.t, ctx, r.pool, r.records, intake.HandoffComplete{Generation: 1, Issue: key, Task: "a",
+		Role: claim.RoleReviewer, Claim: mustClaimToken(r.t, key, claim.RoleReviewer), Verdict: "pass", Summary: "approved",
+		Commit: head, HandoffRecord: "review-" + key, HandoffVersion: 1})
+	applyCompletion(r.t, r.pool, "reviewed-"+key, fact, engine)
+	var read record.TaskBranch
+	if err := r.pool.QueryRow(ctx, `select payload from outbox where issue = $1 and kind = $2 and payload->>'readAttestations' = 'true'`,
+		key, string(record.OutboxKindTaskBranch)).Scan(&read); err != nil {
+		r.t.Fatalf("read the ancestry check the review owes: %v", err)
 	}
-	applyFact(r.t, r.pool, "outbox", "verified-head-"+key, intake.TaskJoined{Issue: key, Generation: 1, Task: "a",
-		Branch: claim.IssueBranch(key), Head: head, Inputs: map[string]string{"head:a": head}, SourceHeads: map[string]string{},
-		ReadAttestations: true, AttestationPosition: 3, AttestationEntry: reviewed.Entry.Entry}, engine)
-	applyCompletion(r.t, r.pool, "reviewed-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Task: "a",
-		Role: claim.RoleReviewer, Claim: mustClaimToken(r.t, key, claim.RoleReviewer), Summary: "approved",
-		Commit: head, HandoffRecord: "review-" + key, HandoffVersion: 1}, engine)
+	applyFact(r.t, r.pool, "outbox", "verified-head-"+key, intake.TaskJoined{Issue: key, Generation: read.Generation, Task: read.Task,
+		Attempt: read.Attempt, Branch: claim.IssueBranch(key), Head: head, Inputs: map[string]string{record.HeadReadKey(read.Task): head},
+		ReadAttestations: true, AttestationPosition: read.AttestationPosition, AttestationEntry: read.AttestationEntry}, engine)
 	if oldLine {
 		r.wantPhase(key, phase.Retro, "the reviewer's approval")
 		r.completeRetro(key, head, engine)

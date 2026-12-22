@@ -35,7 +35,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -64,10 +63,7 @@ type stepRecordsRig struct {
 	github           *stepRecordsGitHub
 	issues           []walkIssue
 	claims           map[claim.Token]*stepClaimant
-	// sessions counts the session names newSession gave, which numbers each.
-	sessions atomic.Uint64
-	// reviews counts the reviews published, which numbers each.
-	reviews int
+	sessions         atomic.Uint64
 	// waits names the claim of each agent's request that began its wait for the claim's machine
 	// (overrides.streamWaitBegan), as heldRequest reads it; a wait sent while it is full is not
 	// kept.
@@ -764,68 +760,17 @@ func (r *stepRecordsRig) complete(c *stepClaimant, req api.HandoffCompleteReques
 	return status, string(body)
 }
 
-// review is the reviewer taking its task and answering, and then the round's decision of state on
-// the walk's pull request: a request for changes by a person (publishReview), an approval by the
-// reviewer itself (approve), since a person's approval ends the round only once the reviewer has
-// completed it (workflow's reviewRound). The issue then reaches next.
-func (r *stepRecordsRig) review(state string, next phase.Phase) {
-	r.t.Helper()
-	c := r.worker(claim.RoleReviewer)
-	c.take()
-	c.endTurn()
-	if state == "APPROVED" {
-		r.approve(c, r.number)
-	} else {
-		r.publishReview(r.number, state)
+func reviewCompletion(verdict, head string) api.HandoffCompleteRequest {
+	summary := "approved the reviewed head"
+	if verdict == "changes" {
+		summary = "changes requested"
 	}
-	r.waitPhase(next)
+	return api.HandoffCompleteRequest{Summary: summary, Verdict: verdict, Commit: head}
 }
 
-// approve is approveAt stepRecordsHead, the head every walk of the rig works at.
-func (r *stepRecordsRig) approve(reviewer *stepClaimant, number int) {
+func (r *stepRecordsRig) review(verdict string, next phase.Phase) {
 	r.t.Helper()
-	r.approveAt(reviewer, number, stepRecordsHead)
-}
-
-// approveAt is reviewer, the walk's reviewer, approving pull request number at head with a review
-// of its own, submitted through the daemon as its submit_review does (daemon.submitReview): the
-// daemon posts it as the review App and records it under the reviewer's claim (the workflow core's
-// reviewOn). It ends the round with no completion, where a person's approval waits for one. The
-// daemon posts at the head its record holds for the pull request, which must be head.
-func (r *stepRecordsRig) approveAt(reviewer *stepClaimant, number int, head string) {
-	r.t.Helper()
-	repository := r.githubRepository
-	if repository == "" {
-		repository = liveRepo
-	}
-	submitted := r.d.submitReview(api.ReviewSubmitRequest{GrantID: reviewer.grant(), Event: record.ReviewApprove, Body: "Approved.",
-		PullRequest: &api.ReviewPullRequest{Repo: repository, Number: number}})
-	if submitted.Head != head {
-		r.t.Fatalf("the daemon posted the reviewer's approval of %s#%d at %s, want %s", repository, number, submitted.Head, head)
-	}
-}
-
-// publishReview is a person with write access submitting state on pull request number at
-// stepRecordsHead, the head every walk of the rig works at, as Envoy relays GitHub's review, its
-// body naming the review's number.
-func (r *stepRecordsRig) publishReview(number int, state string) {
-	t := r.t
-	t.Helper()
-	r.reviews++
-	repository := r.githubRepository
-	if repository == "" {
-		repository = liveRepo
-	}
-	payload, err := json.Marshal(map[string]string{
-		"action": "submitted", "kind": "review", "repo": repository, "number": strconv.Itoa(number), "state": state,
-		"commit_id": stepRecordsHead, "head_sha": stepRecordsHead, "author": stepRecordsPerson, "body": "round " + strconv.Itoa(r.reviews),
-		"review_id": strconv.Itoa(number*10 + r.reviews), "submitted_at": time.Now().UTC().Format(time.RFC3339),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	subject := fmt.Sprintf("%s.pr.%d.review", intake.GitHubRepositoryPrefix(ghrepo.MustParse(repository)), number)
-	r.publish(subject, "github", fmt.Sprintf("review-%d-%d", number, r.reviews), string(payload))
+	r.work(claim.RoleReviewer, "review", reviewCompletion(verdict, stepRecordsHead), next)
 }
 
 // accept is the tree architect answering and signing off the walk's issue (signOff), which moves it

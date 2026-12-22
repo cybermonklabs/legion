@@ -57,6 +57,7 @@ import (
 // refuses an acceptance with no key or another key), and a run with no plan rows walks the default
 // steps, whose acceptance is the owner's too.
 func ownersAcceptance(s TaskScope) (standing, bool) {
+	s = acceptanceWork(s)
 	if at, hold := s.standing(); at != phase.Accepting || hold != nil || !record.InWorkflow(s.issue) {
 		return standing{}, false
 	}
@@ -65,6 +66,20 @@ func ownersAcceptance(s TaskScope) (standing, bool) {
 		return standing{}, false
 	}
 	return step, true
+}
+
+func acceptanceWork(s TaskScope) TaskScope {
+	if at, hold := s.standing(); at != phase.Merging || hold != nil || s.plan == nil {
+		return s
+	}
+	task, ok := s.plan.TaskOf(s.walk.Task)
+	if !ok {
+		return s
+	}
+	if at, renewed := record.AcceptanceRerun(task, s.plan.Steps[task.Task]); renewed {
+		s.walk.Place = at
+	}
+	return s
 }
 
 // tellOwnersAcceptance tells the owner of issue its acceptance at the start of the step's run,
@@ -158,7 +173,7 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if open < 0 {
 		return owedStep{}, false, nil
 	}
-	task, err := e.resumeTaskOn(ctx, tx, s, nil, taskPull{})
+	task, err := e.resumeTaskOn(ctx, tx, acceptanceWork(s), nil, taskPull{})
 	if err != nil {
 		return owedStep{}, false, err
 	}
@@ -426,12 +441,22 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if stoppedAtAcceptance(s) {
 		return ownerStopped, nil
 	}
-	if _, ok := ownersAcceptance(s); !ok {
+	step, ok := ownersAcceptance(s)
+	if !ok {
 		return ownerElsewhere, nil
 	}
 	owner, err := record.OwnerClaim(issue)
 	if err != nil {
 		return ownerElsewhere, nil
+	}
+	if s.at() == phase.Merging {
+		latest, found, err := e.store.LatestRun(ctx, tx, issue.Key, step.place)
+		if err != nil {
+			return ownerLeft, err
+		}
+		if !found || latest.Mark != record.RunOpen || latest.Claim != owner {
+			return ownerElsewhere, nil
+		}
 	}
 	run, err := e.store.RoleRun(ctx, tx, owner, issue, claim.RoleArchitect)
 	if err != nil {
@@ -553,7 +578,7 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 			return err
 		}
 		if latest.Mark == record.RunOpen && latest.Claim != owner {
-			if err := e.restartOwnersRun(ctx, tx, s, step, latest.Claim); err != nil {
+			if err := e.restartOwnersRun(ctx, tx, acceptanceWork(s), step, latest.Claim); err != nil {
 				return err
 			}
 		}

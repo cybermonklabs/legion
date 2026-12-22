@@ -37,10 +37,14 @@ const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's 
 // on step_starts, so it cannot apply before this one; 20261217084900_step_sign_off_time, which
 // adds a column to step_sign_offs, a table this one makes; 20261217084908_no_round_count, which
 // drops the round columns of plan_tasks that this one copies, so it cannot apply before this one
-// either; and 20261221115720_experiment_owner_plan_selections, which reads each run's generation
-// and plan version, columns this one adds to step_starts, so it cannot apply before this one
-// either.
-var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion, ownerPlanSelectionVersion}
+// either; 20261221103934_attestation_pulls, which adds the saved launch and publication
+// snapshots; 20261221105704_attestation_block_identity, whose step backfill reads
+// step_starts.generation, which this one adds; and 20261221115720_experiment_owner_plan_selections,
+// which reads each run's generation and plan version, columns this one adds to step_starts, so it
+// cannot apply before this one either. The fixture migrates the other embedded migrations first,
+// then applies these as the upgrading daemon does.
+var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion,
+	AttestationPullsVersion, AttestationBlockIdentityVersion, ownerPlanSelectionVersion}
 
 // The later technical-read backfill also needs step_starts.entry from the step-run migration.
 func isLegacyTechnicalReadsMigration(migration migrations.Migration) bool {

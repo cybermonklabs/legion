@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -21,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -56,10 +59,42 @@ func clearCaptureMergeState(t *testing.T, pool *store.Pool) {
 // head one the issue may advance on (workflow's reviewRound).
 func approvedCapture(t *testing.T, pool *store.Pool) {
 	t.Helper()
-	seedCapture(t, pool, phase.Reviewing, "needs_review",
-		record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer, Claim: "review-claim",
-			Decision: &record.ReviewDecision{State: "approved", Head: "code"}})
+	seedCapture(t, pool, phase.Reviewing, "needs_review")
+	seedPassedMergeReadReview(t, pool, "CAPTURE-1", "code")
 	clearCaptureMergeState(t, pool)
+}
+
+func seedPassedMergeReadReview(t *testing.T, pool *store.Pool, issue, head string) {
+	t.Helper()
+	ctx := t.Context()
+	records := record.NewStore()
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		pr, err := records.PullRequestOnBranch(ctx, tx, issue, claim.IssueBranch(issue))
+		if err != nil {
+			return err
+		}
+		if pr == nil || pr.State != record.PullRequestOpen || pr.HeadSHA != head {
+			return fmt.Errorf("no open pull request of %s at the reviewed head %q", issue, head)
+		}
+		now := time.Now().UTC()
+		run, err := recordtest.SeedEntry(ctx, tx, records, issue, claim.RoleReviewer, record.RunEntry{Entry: 1}, now)
+		if err != nil {
+			return err
+		}
+		const report = `{"summary":"reviewed"}`
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{
+			Issue: issue, Role: claim.RoleReviewer, Claim: run.Claim, StepTask: run.Ref.Task().String(), StepPlace: run.Ref.Position(),
+			Verdict: "pass", Summary: "reviewed", CompletedAt: now,
+			HandoffCommit: head, HandoffRecord: "review-" + issue, HandoffVersion: 1, HandoffReport: report,
+			Decision: &record.ReviewDecision{State: "approved", Head: head, Entry: run.Entry.Entry, Body: report},
+		}); err != nil {
+			return err
+		}
+		pr.Approval = &record.Approval{Yes: true, Head: head}
+		return records.PutPullRequest(ctx, tx, *pr)
+	}); err != nil {
+		t.Fatalf("seed %s's passed review: %v", issue, err)
+	}
 }
 
 // settledChecksOnCode is the CI settlement for the head CAPTURE-1's pull request stands at: one of

@@ -425,14 +425,10 @@ func testRigMoments(t *testing.T) {
 			}
 			r.wantMomentDelivery(pane, file, tc.at)
 			if file.Moment == "reviewing" {
-				if submitted := r.d.submitReview(api.ReviewSubmitRequest{GrantID: pane.grant(), Event: record.ReviewRequestChanges,
-					Body: "Changes needed."}); submitted.Head != r.world.head {
-					t.Fatalf("the daemon posted the reviewer's request for changes at %s, want %s", submitted.Head, r.world.head)
-				}
 				if status, body := r.complete(pane, api.HandoffCompleteRequest{
-					Summary: "reviewed the changes", Commit: r.world.head, Report: r.report(pane.session, "review"),
+					Summary: "Changes needed.", Verdict: "changes", Commit: r.world.head, Report: r.report(pane.session, "review"),
 				}); status != http.StatusOK {
-					t.Fatalf("the reviewer's handoff_complete = %d %s, want 200 after its review", status, body)
+					t.Fatalf("the reviewer's changes verdict = %d %s, want 200", status, body)
 				}
 				pane.endTurn()
 			}
@@ -632,7 +628,7 @@ func (r *rigDaemon) wantOpenRetroAfterClose() {
 	var run *record.RunRetro
 	err := store.Transact(r.t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		run, err = r.records.RunRetro(ctx, tx, issue.Key, issue.Generation)
+		run, err = r.records.RetroOfAgent(ctx, tx, issue.Key, issue.Generation, r.token(claim.RoleImplementer))
 		return err
 	})
 	if err != nil || issue.Status != "done" || run == nil || !run.Open() {

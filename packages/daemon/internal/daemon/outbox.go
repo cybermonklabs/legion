@@ -988,6 +988,9 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		told = r.recordDropped(row, "plan", value.ID, cause)
 	case record.AttestationRecord:
 		key := fmt.Sprintf("%d/%s/%s/%d", value.Generation, value.Task, value.Attester, value.Place)
+		if value.Repo != "" {
+			key = fmt.Sprintf("%s/%s/%d", key, value.Repo, value.PullRequest)
+		}
 		// With no step record, there is no *dispatch.Error for the shared log helper to read.
 		if errors.Is(cause, errAttestationNoStep) {
 			told = func() {
@@ -2807,7 +2810,7 @@ func (r *outbox) publishPlanRecord(ctx context.Context, row record.OutboxRow, pa
 	}
 	tasks := make([]dispatch.PlanTask, len(payload.Tasks))
 	for i, task := range payload.Tasks {
-		tasks[i] = dispatch.PlanTask{ID: task.ID, Steps: task.Steps, Needs: task.Needs}
+		tasks[i] = dispatch.PlanTask{ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs}
 		if task.Attesters != nil {
 			attesters := make([]dispatch.PlanAttester, len(*task.Attesters))
 			for j, attester := range *task.Attesters {
@@ -2834,6 +2837,8 @@ func (r *outbox) publishAttestationRecord(ctx context.Context, row record.Outbox
 	if payload.Step != "" {
 		key := dispatch.AttestationKey{Generation: payload.Generation, Task: payload.Task, Attester: payload.Attester, Place: payload.Place}
 		write := dispatch.AttestationWrite{Step: payload.Step, Entry: payload.Entry, Attempt: payload.Attempt,
+			TaskBlockID: payload.TaskBlockID, AttesterBlockID: payload.AttesterBlockID,
+			Repo: payload.Repo, PullRequest: payload.PullRequest,
 			SourceHead: payload.SourceHead, ReadHead: payload.ReadHead, Verdict: payload.Verdict, Report: payload.Report}
 		err = r.dispatch.PutAttestation(ctx, row.Issue, key, write)
 	}
@@ -3325,7 +3330,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 				"task", payload.OwnerStep.Task, "place", payload.OwnerStep.Place, "starts", payload.OwnerStep.Starts)
 			return nil
 		}
-		if payload.Reason, err = withTextInForce(ctx, r.pool, r.records, row.Issue, issue.Generation, issue.Generation, payload.OwnerStep.Task, payload.Reason); err != nil {
+		if payload.Reason, err = withTextInForce(ctx, r.pool, r.records, row.Issue, issue.Generation, issue.Generation, payload.OwnerStep.Task, payload.Reason, nil); err != nil {
 			return fmt.Errorf("read the text of the task of %s's owner-step: %w", row.Issue, err)
 		}
 	}
@@ -4738,9 +4743,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return r.finishCheckerWake(ctx, row, issue.Key, token, machine, "claim failed or retired")
 		}
 	case payload.RetroRun > 0:
-		if holds, err := r.retroHolds(ctx, row, payload, issue, token); err != nil || !holds {
+		retro, err := r.retroHolds(ctx, row, payload, issue, token)
+		if err != nil || retro == nil {
 			return err
 		}
+		payload.PlanTask = retro.Task
 	case payload.RetroWake:
 		if holds, err := r.retroWakeHolds(ctx, row, payload, issue); err != nil || !holds {
 			return err
@@ -5750,30 +5757,31 @@ func (r *outbox) claimsOfIssueWhere(issue string, keeps func(supervise.Claim) bo
 // read them before such a claim was stored names it in no close row, and the tree's cleanup would
 // wait for it; each is retired as a tree close retires a claim, but only while it is still unstarted,
 // judged under the machine's lock (supervise.RequestTreeClose.IfUnstarted), so a claim an operator's
-// spawn launched meanwhile is left alone, as is the claim the issue's open retro after a close holds
-// (record.OpenRetroOfIssue, RunRetro.Agent), which the retro's own start brings back. left is
-// whether the issue was read and stands no longer; an issue with no such claim is not read.
+// spawn launched meanwhile is left alone, as is every claim named by an open retro of the issue.
+// The return says whether the issue was read and no longer stands for unstarted claims.
 func (r *outbox) retireUnstartedOfLeftIssue(ctx context.Context, row record.OutboxRow, issue string) (left bool, err error) {
 	unstarted := r.claimsOfIssueWhere(issue, supervise.Claim.Unstarted)
 	if len(unstarted) == 0 {
 		return false, nil
 	}
 	var stands bool
-	var retroAgent claim.Token
+	var retroAgents map[claim.Token]struct{}
 	err = store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if stands, err = store.StandsForUnstartedClaim(ctx, tx, issue, record.OutOfWorkflow); err != nil {
+		if stands, err = store.StandsForUnstartedClaim(ctx, tx, issue, record.OutOfWorkflow); err != nil || stands {
 			return err
 		}
-		// A retro after a close holds its own agent's claim, which StandsForUnstartedClaim does not
-		// count: its agent is the one the retro's own start brings back, not a workflow start, so
-		// its token is left out of the retirement below (retro.Agent).
-		retro, err := r.records.OpenRetroOfIssue(ctx, tx, issue)
+		// StandsForUnstartedClaim does not count the open retros whose own starts bring back
+		// their agents after the issue has left the workflow.
+		retros, err := r.records.OpenTaskRetrosOfIssue(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
-		if retro != nil {
-			retroAgent = retro.Agent
+		if len(retros) > 0 {
+			retroAgents = make(map[claim.Token]struct{}, len(retros))
+			for _, retro := range retros {
+				retroAgents[retro.Agent] = struct{}{}
+			}
 		}
 		return nil
 	})
@@ -5785,10 +5793,7 @@ func (r *outbox) retireUnstartedOfLeftIssue(ctx context.Context, row record.Outb
 	}
 	for _, machine := range unstarted {
 		token := machine.Published().Token
-		if retroAgent != "" && token == retroAgent {
-			// The retro's own claim is left alone: an issue standing for nothing but its retro reads
-			// as left (StandsForUnstartedClaim), so retiring it here would make the retro's start
-			// relaunch it from Retired, which is waste, not loss.
+		if _, servesRetro := retroAgents[token]; servesRetro {
 			continue
 		}
 		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token, IfUnstarted: true}); err != nil {
@@ -6717,7 +6722,8 @@ func (r *outbox) releaseResume(issue, tree string) store.ReleaseWokenRow {
 			return store.IdleReleaseRow{}, fmt.Errorf("name the claim of %s's resume of %s: %w", issue, token, err)
 		}
 		start := record.SuperviseRequest{Op: "start", Tree: tree, Role: role, Claim: named, Generation: read.GenerationOf("start", role), Task: task,
-			ReleaseResume: true, RoundNamed: task != "" && role == claim.RoleReviewer, RetroRun: wake.RetroRun, CheckOpenedAt: wake.CheckOpenedAt}
+			ReleaseResume: true, RoundNamed: task != "" && role == claim.RoleReviewer, RetroRun: wake.RetroRun, PlanTask: wake.RetroTask,
+			CheckOpenedAt: wake.CheckOpenedAt}
 		if task != "" {
 			start.WaitID = wake.WaitID
 		}
@@ -7443,7 +7449,7 @@ func (r *outbox) designGateClosed(ctx context.Context, issue record.Issue) (bool
 // outboxStartStands applies the run fence to an outbox operation. Only a start with no work may
 // bring back a joined worker that has already reported; a start carrying work must not replay it.
 func outboxStartStands(ctx context.Context, tx pgx.Tx, records record.Store, issue string, token claim.Token, payload record.SuperviseRequest) (bool, error) {
-	stands, err := stepStandsIn(ctx, tx, records, issue, payload.Generation, token, payload.Phase)
+	stands, err := stepStandsIn(ctx, tx, records, issue, payload.Generation, token, payload.Phase, payload.PlanTask)
 	if err != nil || stands || payload.Op != "start" || payload.Task != "" ||
 		payload.Entry != 0 || payload.News || payload.ResumeTask {
 		return stands, err
@@ -7966,7 +7972,7 @@ func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, paylo
 	look := supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}
 	why := record.WhyLookDoesNotHold(&issue, check, look, payload.LookID)
 	if why == "" {
-		if record.OnNextChange(issue) {
+		if record.OnNextChange(issue) || record.RunsAgain(issue) && check.OfCurrentTaskMerge(issue) {
 			var working bool
 			if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 				run, found, err := r.records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, token)
@@ -7976,7 +7982,7 @@ func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, paylo
 				return nil, fmt.Errorf("read %s's phase work for the production assessment: %w", token, err)
 			}
 			if working {
-				return nil, fmt.Errorf("production assessment of %s waits for %s's phase work: %w", issue.Key, token, supervise.ErrDeliveryPending)
+				return nil, fmt.Errorf("production check of %s waits for %s's phase work: %w", issue.Key, token, supervise.ErrDeliveryPending)
 			}
 		}
 		return check, nil
@@ -7985,41 +7991,44 @@ func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, paylo
 	return nil, nil
 }
 
-// retroHolds is whether a start of the retro Legion runs as a task of no phase (record.
-// SuperviseRequest.RetroRun) still has that retro to start: the run's record (record.RunRetro)
-// holds a retro open, opened after the close or beside the merge, its agent is agent, the claim
-// the row starts (the claim the row names, else the role's own, record.SuperviseRequest.ClaimOf),
-// and the issue takes the retro's task (record.RetroTaskHolds). It fences the start of the
-// retro's task, which the close or the move into merging queues, and the wake of the retro's agent
-// an idle release released, which carries the run too. A run with no record (an earlier run's row,
-// whose record the later run's replaced), a retro its report, its bound, a todo, the merger's
-// return or a next change's start ended, an issue that does not take the retro's task, or a start
-// of a claim that is not the retro's agent leave the row nothing to start, and it finishes without
-// acting, logged with why, as a check start whose look is gone does (checkLookHolds).
-func (r *outbox) retroHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, agent claim.Token) (bool, error) {
-	retro, err := r.runRetro(ctx, row.Issue, payload.RetroRun)
-	if err != nil {
-		return false, err
-	}
+// retroHolds returns the open retro whose own task and worker the start names, if it still
+// stands. A legacy start with no task may recover it from the exact claim it starts.
+func (r *outbox) retroHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, agent claim.Token) (*record.RunRetro, error) {
+	key := record.TaskRetroKey{Issue: row.Issue, Generation: payload.RetroRun, Task: payload.PlanTask}
+	var retro *record.RunRetro
 	var why string
-	switch {
-	case retro == nil:
-		why = "the issue has no record of the run"
-	case !record.RetroTaskHolds(issue, payload.RetroRun):
-		why = fmt.Sprintf("the issue stands in %s (%s) at generation %d, where the retro of run %d takes no task", issue.Phase, issue.Status,
-			issue.Generation, payload.RetroRun)
-	case !retro.AfterClose():
-		why = "no retro of no phase, after a close or beside the merge, was opened on the run"
-	case !retro.Open():
-		why = fmt.Sprintf("the retro ended %s (%s)", retro.Outcome, retro.EndedHow())
-	case retro.Agent != agent:
-		why = fmt.Sprintf("the retro is %s's", retro.Agent)
-	default:
-		return true, nil
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		retro, err = readRetroRef(ctx, tx, r.records, key, agent)
+		if err != nil {
+			return err
+		}
+		switch {
+		case retro == nil:
+			why = "no uniquely identified retro"
+		case !retro.Open():
+			why = "the retro is not open"
+		case retro.Agent != agent:
+			why = fmt.Sprintf("the retro is %s's", retro.Agent)
+		default:
+			holds, err := taskRetroHoldsIn(ctx, tx, r.records, issue, *retro)
+			if err != nil {
+				return err
+			}
+			if !holds {
+				why = "the retro's task no longer takes it"
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the retro of task %q of %s run %d for %s: %w", key.Task, key.Issue, key.Generation, agent, err)
 	}
-	r.log.Info("retro start finishes without acting", "row", row.ID, "issue", row.Issue, "run", payload.RetroRun, "role", payload.Role,
-		"claim", agent, "wake", payload.WakeKind, "why", why)
-	return false, nil
+	if why != "" {
+		r.log.Info("retro start finishes without acting", "row", row.ID, "issue", row.Issue, "run", key.Generation, "task", key.Task,
+			"role", payload.Role, "claim", agent, "wake", payload.WakeKind, "why", why)
+		return nil, nil
+	}
+	return retro, nil
 }
 
 // retroWakeHolds is whether the wake of a tree root's architect for a finding of a retro after a
@@ -8075,42 +8084,28 @@ func (r *outbox) reopenTreeForRetro(ctx context.Context, row record.OutboxRow, i
 	return nil
 }
 
-// retroBound is the bound of a retro after a close coming due (record.RetroBound): the retro of the
-// run the row names ends as one nobody reported (intake.RetroBoundEnded), which the workflow applies
-// only while that retro is open and its bound has come, so a retro reported in time changes
-// nothing. The record is read first, as a look's bound reads its check (checkLook): a row of a run
-// whose retro after its close is not open — its report ended it, or the run is one a later run's
-// record replaced — finishes without acting. The event is the issue and the run, so the row run
-// again is a duplicate of the fact it applied.
+// retroBound applies the bound only for the open retro named by the row. The event key
+// includes its task so retrying one bound cannot consume a sibling's bound.
 func (r *outbox) retroBound(ctx context.Context, row record.OutboxRow, payload record.RetroBound) error {
-	retro, err := r.runRetro(ctx, row.Issue, payload.Generation)
-	if err != nil {
-		return err
-	}
-	if retro == nil || !retro.Open() {
-		r.log.Info("retro bound finishes without acting: the retro of no phase of the run is not open", "row", row.ID, "issue", row.Issue,
-			"run", payload.Generation)
-		return nil
-	}
-	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("retro-bound:%s:%d", row.Issue, payload.Generation),
-		intake.RetroBoundEnded{Issue: row.Issue, Generation: payload.Generation}, r.handlers...); err != nil {
-		return fmt.Errorf("end the retro of no phase of %s run %d at its bound: %w", row.Issue, payload.Generation, err)
-	}
-	return nil
-}
-
-// runRetro is issue's record of run (record.RunRetro), nil for none, read in a transaction of its
-// own just before the executor acts on a row, as productionCheck reads a check.
-func (r *outbox) runRetro(ctx context.Context, issue string, run uint64) (*record.RunRetro, error) {
+	key := record.TaskRetroKey{Issue: row.Issue, Generation: payload.Generation, Task: payload.Task}
 	var retro *record.RunRetro
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		retro, err = r.records.RunRetro(ctx, tx, issue, run)
+		retro, err = readRetroRef(ctx, tx, r.records, key, "")
 		return err
 	}); err != nil {
-		return nil, fmt.Errorf("read the record of run %d of %s: %w", run, issue, err)
+		return fmt.Errorf("read the bound retro of task %q of %s run %d: %w", key.Task, key.Issue, key.Generation, err)
 	}
-	return retro, nil
+	if retro == nil || !retro.Open() {
+		r.log.Info("retro bound finishes without acting: no uniquely identified open retro", "row", row.ID,
+			"issue", key.Issue, "run", key.Generation, "task", key.Task)
+		return nil
+	}
+	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("retro-bound:%s:%d:%s", retro.Issue, retro.Generation, retro.Task),
+		intake.RetroBoundEnded{Issue: retro.Issue, Generation: retro.Generation, Task: retro.Task}, r.handlers...); err != nil {
+		return fmt.Errorf("end the retro of task %q of %s run %d at its bound: %w", retro.Task, retro.Issue, retro.Generation, err)
+	}
+	return nil
 }
 
 // checkLookHeld is the start of a new look that met a hold of the check's own role: a suspension
@@ -8369,7 +8364,7 @@ func (r *outbox) signOffCarriedOn(ctx context.Context, key string, generation ui
 		if err != nil || issue == nil || generation != 0 && generation != issue.Generation {
 			return err
 		}
-		stands, err := stepStandsIn(ctx, tx, r.records, key, issue.Generation, held.Token, phase.Merging)
+		stands, err := stepStandsIn(ctx, tx, r.records, key, issue.Generation, held.Token, phase.Merging, "")
 		if err != nil || !stands {
 			return err
 		}

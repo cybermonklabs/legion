@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 func TestAttestationsSurvivePhaseClearsAndCarriedRuns(t *testing.T) {
@@ -94,10 +96,554 @@ func TestAttestationsSurvivePhaseClearsAndCarriedRuns(t *testing.T) {
 	})
 }
 
+func TestAttestationReplayKeepsTheStepThatActuallyReported(t *testing.T) {
+	t.Parallel()
+	st, records, ctx := migratedStore(t), NewStore(), t.Context()
+	issue := issueFixture(planIssue)
+	gen := issue.Generation
+	place := TaskPlace{Kind: PlaceStep, Position: 1}
+	keepPlan := func(tx pgx.Tx, version int, role, typ string) {
+		t.Helper()
+		v, tasks, steps := ownersPlan(planIssue, gen, version, planOwner, planGivenAt)
+		c := PlanTask{Issue: planIssue, Generation: gen, Task: "c", PlanVersion: version,
+			Needs: []string{"a"}, State: TaskRunning, Place: place}
+		if version > 1 {
+			tasks[0].BlockID, c.BlockID = planIssue+"/plan-md#a@1", planIssue+"/plan-md#c@1"
+		}
+		tasks = append(tasks, c)
+		steps = append(steps, PlanStep{Issue: planIssue, Generation: gen, Task: "c", Position: 1, Role: role, Type: plan.Type(typ)})
+		putPlan(t, tx, v, tasks, steps)
+	}
+	startRole := func(tx pgx.Tx, task TaskID, role, id, head string) Run {
+		t.Helper()
+		run, err := records.StartRun(ctx, tx, task, place, RunStart{
+			Claim: claim.Token("legion-legion-legion-208-" + role), StartedAt: planGivenAt,
+			Entry: RunEntry{Entry: 8}, Record: func(StepRef) StepRecord { return StepRecord{ID: id, Role: role} },
+			AttestationPulls: []AttestationPull{{Repo: "acme/widgets", Number: 42, Head: head}},
+		})
+		must(t, err)
+		return run
+	}
+	const oldStep, newStep = "16aee37d-b058-49b3-98a4-164ed7e6467a", "b2f976d1-52fa-4b01-ac1f-159d42029802"
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, issue))
+		keepPlan(tx, 1, "tester", "testing")
+		task := taskOf(t, tx, planIssue, gen, "c").ID
+		before := startRole(tx, task, "tester", oldStep, "tester-launch-head")
+		evidence := Attestation{Issue: planIssue, Generation: gen, Task: "a",
+			Attester: "c", Position: 1, Entry: 8, Attempt: 1, SourceHead: "source", ReadHead: "joined", Verdict: "pass"}
+		must(t, records.PutAttestation(ctx, tx, evidence))
+		var first string
+		must(t, tx.QueryRow(ctx, `select payload->>'step' from outbox where kind = $1`, string(OutboxKindAttestationRecord)).Scan(&first))
+		if first != oldStep {
+			t.Fatalf("the tester published step %q, want %q before the plan edit", first, oldStep)
+		}
+		_, err := tx.Exec(ctx, `delete from outbox where kind = $1`, string(OutboxKindAttestationRecord))
+		must(t, err)
+		end(t, tx, before.Ref)
+		must(t, records.StopTask(ctx, tx, task, "replace the tester"))
+		keepPlan(tx, 2, "reviewer", "review")
+		var upgraded string
+		must(t, tx.QueryRow(ctx, `delete from outbox where kind = $1 and payload->>'attester_block_id' = $2
+			returning payload->>'step'`, string(OutboxKindAttestationRecord), planIssue+"/plan-md#c@1").Scan(&upgraded))
+		if upgraded != oldStep {
+			t.Fatalf("identifying the legacy task changed the tester's step from %q to %q", oldStep, upgraded)
+		}
+		after := startRole(tx, taskOf(t, tx, planIssue, gen, "c").ID, "reviewer", newStep, "reviewer-launch-head")
+		if before.Entry != after.Entry || before.Ref.Position() != after.Ref.Position() || before.Kept.ID == after.Kept.ID || before.Role == after.Role {
+			t.Fatalf("did not create a role-local entry collision: before %+v, after %+v", before, after)
+		}
+		for _, replay := range []struct {
+			name  string
+			queue func()
+		}{
+			{"boot", func() { _, err := records.QueueOpenAttestations(ctx, tx, issue.Project); must(t, err) }},
+			{"carry", func() { must(t, records.CarryPlan(ctx, tx, planIssue, gen, gen+1, true)) }},
+		} {
+			replay.queue()
+			var step, targetBlock, attesterBlock, repo, head string
+			var number int
+			must(t, tx.QueryRow(ctx, `select payload->>'step', payload->>'task_block_id', payload->>'attester_block_id',
+				payload->>'repo', (payload->>'pull_request')::int, payload->>'read_head' from outbox where kind = $1`,
+				string(OutboxKindAttestationRecord)).Scan(&step, &targetBlock, &attesterBlock, &repo, &number, &head))
+			if step != oldStep || targetBlock != planIssue+"/plan-md#a@1" || attesterBlock != planIssue+"/plan-md#c@1" ||
+				repo != "acme/widgets" || number != 42 || head != "tester-launch-head" {
+				t.Errorf("%s sent step %q for (%q, %q) at %s#%d head %q; want the original tester's step and launch head",
+					replay.name, step, targetBlock, attesterBlock, repo, number, head)
+			}
+			_, err := tx.Exec(ctx, `delete from outbox where kind = $1`, string(OutboxKindAttestationRecord))
+			must(t, err)
+		}
+		evidence.Verdict, evidence.Attempt = "read", 2
+		must(t, records.PutAttestation(ctx, tx, evidence))
+		current, err := records.Attestations(ctx, tx, planIssue, gen)
+		must(t, err)
+		if len(current) != 1 || current[0].Verdict != "read" || current[0].Step != newStep {
+			t.Fatalf("the reviewer reported its verdict and got %+v, want read with the reviewer's own step %q", current, newStep)
+		}
+	})
+}
+
+func TestAnIntegrationAttestationNamesTheInputPullRequestAtItsPassedHead(t *testing.T) {
+	t.Parallel()
+	st, records, ctx := migratedStore(t), NewStore(), t.Context()
+	issue := issueFixture(planIssue)
+	gen := issue.Generation
+	const (
+		implementationID = "16aee37d-b058-49b3-98a4-164ed7e6467a"
+		attestationID    = "b2f976d1-52fa-4b01-ac1f-159d42029802"
+	)
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, issue))
+		v, tasks, steps := ownersPlan(planIssue, gen, 1, planOwner, planGivenAt)
+		place := TaskPlace{Kind: PlaceStep, Position: 1}
+		tasks = append(tasks, PlanTask{Issue: planIssue, Generation: gen, Task: "c", PlanVersion: 1,
+			Needs: []string{"a"}, State: TaskRunning, Place: place})
+		steps = append(steps, PlanStep{Issue: planIssue, Generation: gen, Task: "c", Position: 1, Role: "tester", Type: plan.TypeTesting})
+		putPlan(t, tx, v, tasks, steps)
+		input := PullRequest{Repo: "acme/widgets", Number: 41, HeadSHA: "later-a"}
+		implemented, err := records.StartRun(ctx, tx, taskOf(t, tx, planIssue, gen, "a").ID, place, RunStart{
+			Claim: claim.Token("legion-legion-legion-208-implementer"), StartedAt: planGivenAt, Entry: RunEntry{Entry: 1},
+			Record: func(StepRef) StepRecord {
+				return StepRecord{ID: implementationID, Role: planStepOne, Type: string(plan.TypeImplementation)}
+			},
+			PullRequestRead: true, PullRequest: &input,
+		})
+		must(t, err)
+		_, ended, err := records.EndRun(ctx, tx, implemented.Ref, "passed-a")
+		must(t, err)
+		if !ended {
+			t.Fatal("the implementation run did not end")
+		}
+		must(t, records.SetPassedHead(ctx, tx, planIssue, gen, "a", "passed-a"))
+		integration := PullRequest{Repo: "acme/widgets", Number: 42, HeadSHA: "joined-c"}
+		_, err = records.StartRun(ctx, tx, taskOf(t, tx, planIssue, gen, "c").ID, place, RunStart{
+			Claim: claim.Token("legion-legion-legion-208-tester"), StartedAt: planGivenAt, Entry: RunEntry{Entry: 2},
+			Record:          func(StepRef) StepRecord { return StepRecord{ID: attestationID, Role: "tester"} },
+			PullRequestRead: true, PullRequest: &integration,
+			AttestationPulls: []AttestationPull{{Repo: integration.Repo, Number: integration.Number, Head: integration.HeadSHA}},
+		})
+		must(t, err)
+		a := Attestation{Issue: planIssue, Generation: gen, Task: "a", Attester: "c", Position: 1, Entry: 2,
+			Step: attestationID, SourceHead: "passed-a", ReadHead: "proved-c", Verdict: "pass"}
+		must(t, records.PutAttestation(ctx, tx, a))
+		var head string
+		err = tx.QueryRow(ctx, `select payload->>'read_head' from outbox where kind = $1 and issue = $2
+			and payload->>'repo' = $3 and (payload->>'pull_request')::int = $4`,
+			string(OutboxKindAttestationRecord), planIssue, input.Repo, input.Number).Scan(&head)
+		if err != nil || head != a.SourceHead {
+			t.Errorf("integration attestation for %s#%d read head %q (%v), want the input's passed head %q",
+				input.Repo, input.Number, head, err, a.SourceHead)
+		}
+		err = tx.QueryRow(ctx, `select payload->>'read_head' from outbox where kind = $1 and issue = $2
+			and payload->>'repo' = $3 and (payload->>'pull_request')::int = $4`,
+			string(OutboxKindAttestationRecord), planIssue, integration.Repo, integration.Number).Scan(&head)
+		if err != nil || head != a.ReadHead {
+			t.Fatalf("integration attestation for its own pull request read head %q (%v), want the later verified read head %q",
+				head, err, a.ReadHead)
+		}
+	})
+}
+
+func TestAnAttestationWithAnEmptyLaunchSnapshotQueuesAnUnscopedVerdict(t *testing.T) {
+	t.Parallel()
+	st, records, ctx := migratedStore(t), NewStore(), t.Context()
+	issue := issueFixture(planIssue)
+	gen := issue.Generation
+	const stepID = "16aee37d-b058-49b3-98a4-164ed7e6467a"
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, issue))
+		v, tasks, steps := ownersPlan(planIssue, gen, 1, planOwner, planGivenAt)
+		place := TaskPlace{Kind: PlaceStep, Position: 1}
+		tasks = append(tasks, PlanTask{Issue: planIssue, Generation: gen, Task: "c", PlanVersion: 1,
+			Needs: []string{"a"}, State: TaskRunning, Place: place})
+		steps = append(steps, PlanStep{Issue: planIssue, Generation: gen, Task: "c", Position: 1, Role: "tester", Type: plan.TypeTesting})
+		putPlan(t, tx, v, tasks, steps)
+		run, err := records.StartRun(ctx, tx, taskOf(t, tx, planIssue, gen, "c").ID, place, RunStart{
+			Claim: claim.Token("legion-legion-legion-208-tester"), StartedAt: planGivenAt, Entry: RunEntry{Entry: 2},
+			Record:           func(StepRef) StepRecord { return StepRecord{ID: stepID, Role: "tester"} },
+			PullRequestRead:  true,
+			AttestationPulls: []AttestationPull{},
+		})
+		must(t, err)
+		if run.PullRequest != nil || run.AttestationPulls == nil || len(run.AttestationPulls) != 0 {
+			t.Fatalf("run named a pull request or lacked an explicit empty snapshot: %+v", run)
+		}
+		a := Attestation{Issue: planIssue, Generation: gen, Task: "a", Attester: "c", Position: 1, Entry: 2, Attempt: 1,
+			Step: stepID, SourceHead: "implementation-a", ReadHead: "joined-a", Verdict: "pass"}
+		must(t, records.PutAttestation(ctx, tx, a))
+
+		assertUnscoped := func(source string, generation uint64) {
+			t.Helper()
+			rows, err := tx.Query(ctx, `delete from outbox where issue = $1 and kind = $2 returning payload`,
+				planIssue, string(OutboxKindAttestationRecord))
+			must(t, err)
+			got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (AttestationRecord, error) {
+				var payload []byte
+				var queued AttestationRecord
+				if err := row.Scan(&payload); err != nil {
+					return queued, err
+				}
+				err := json.Unmarshal(payload, &queued)
+				return queued, err
+			})
+			must(t, err)
+			want := []AttestationRecord{{Generation: generation, Task: "a", Attester: "c", Place: 1, Entry: 2, Attempt: 1,
+				Step: stepID, SourceHead: "implementation-a", ReadHead: "joined-a", Verdict: "pass"}}
+			if !slices.Equal(got, want) {
+				t.Errorf("%s queued %+v, want one verdict with no named pull request: %+v", source, got, want)
+			}
+		}
+		assertUnscoped("completion", gen)
+		replayed, err := records.QueueOpenAttestations(ctx, tx, issue.Project)
+		must(t, err)
+		if replayed != 1 {
+			t.Errorf("boot queued %d rows, want one", replayed)
+		}
+		assertUnscoped("boot", gen)
+		must(t, records.CarryPlan(ctx, tx, planIssue, gen, gen+1, true))
+		assertUnscoped("carry", gen+1)
+	})
+}
+
+func TestAnAttestationPassDoesNotCreditPullRequestsTheCurrentRunDidNotRead(t *testing.T) {
+	t.Parallel()
+	x := AttestationPull{Repo: "acme/widgets", Number: 41, Head: "read-x"}
+	y := AttestationPull{Repo: "acme/widgets", Number: 42, Head: "read-y"}
+	withAttestationPublications(t, func(f *attestationPublicationFixture) {
+		f.report("fail", x)
+		f.checkQueued("first failure", "fail", x)
+
+		f.report("pass", y)
+		f.checkQueued("later pass", "pass", y)
+		var head string
+		var carried bool
+		err := f.tx.QueryRow(t.Context(), `select pull.head, coalesce(pull.carried, false)
+			from task_attestations a
+			cross join lateral jsonb_to_recordset(a.publication_pulls) as pull(repo text, pull_request int, head text, carried bool)
+			where a.issue = $1 and a.generation = $2 and a.task = 'a' and a.attester = 'c' and a.position = 1
+				and pull.repo = $3 and pull.pull_request = $4`,
+			f.issue.Key, int64(f.issue.Generation), x.Repo, x.Number).Scan(&head, &carried)
+		if err != nil || head != x.Head || !carried {
+			t.Errorf("after the pass, %s#%d has saved head %q, carried %t (%v); want carried at %q",
+				x.Repo, x.Number, head, carried, err, x.Head)
+		}
+
+		replayed, err := f.records.QueueOpenAttestations(t.Context(), f.tx, f.issue.Project)
+		must(t, err)
+		if replayed != 1 {
+			t.Errorf("boot queued %d rows, want one", replayed)
+		}
+		f.checkQueued("boot replay of the pass", "pass", y)
+
+		f.report("fail", y)
+		f.checkQueued("failure after the pass", "fail", x, y)
+	})
+}
+
+// A read is a reviewer's completed read of the pull requests its run read, so it names only those,
+// as the round's pass after it does: a pull request an earlier verdict named and this run did not
+// read keeps its earlier pass until a fail revokes it.
+func TestAnAttestationReadNamesOnlyThePullRequestsItsRunRead(t *testing.T) {
+	t.Parallel()
+	x := AttestationPull{Repo: "acme/widgets", Number: 41, Head: "read-x"}
+	y := AttestationPull{Repo: "acme/widgets", Number: 42, Head: "passed-y"}
+	withAttestationPublications(t, func(f *attestationPublicationFixture) {
+		f.report("pass", x, y)
+		f.checkQueued("first pass", "pass", x, y)
+
+		y.Head = "read-y"
+		f.report("read", y)
+		f.checkQueued("later read", "read", y)
+		f.report("pass", y)
+		f.checkQueued("the round's pass after the read", "pass", y)
+
+		f.report("fail", y)
+		f.checkQueued("failure after the pass", "fail", x, y)
+	})
+}
+
+func TestALegacyUnscopedAttestationCanBeRevokedAfterUpgrade(t *testing.T) {
+	t.Parallel()
+	for _, replay := range []string{"new verdict", "boot", "carry"} {
+		t.Run(replay, func(t *testing.T) {
+			t.Parallel()
+			const legacyHead = "legacy-read"
+			pull := AttestationPull{Repo: "acme/widgets", Number: 42, Head: "launch-head"}
+			withAttestationPublications(t, func(f *attestationPublicationFixture) {
+				ctx := t.Context()
+				f.reportAt("pass", legacyHead, pull)
+				f.checkQueued("the fixture's initial verdict", "pass", pull)
+				// The earlier writer saved the verdict but published it with neither pull request field.
+				_, err := f.tx.Exec(ctx, `update task_attestations set publication_pulls = null where issue = $1`, f.issue.Key)
+				must(t, err)
+				a, err := f.records.Attestations(ctx, f.tx, f.issue.Key, f.issue.Generation)
+				must(t, err)
+				if len(a) != 1 {
+					t.Fatalf("legacy verdict = %+v, want one", a)
+				}
+				row, err := NewOutboxRow(f.issue.Key, AttestationRecord{
+					Generation: a[0].Generation, Task: a[0].Task, Attester: a[0].Attester, Place: a[0].Position,
+					Step: a[0].Step, Entry: a[0].Entry, SourceHead: a[0].SourceHead, ReadHead: a[0].ReadHead, Verdict: "pass",
+				}, planGivenAt)
+				must(t, err)
+				must(t, f.records.Enqueue(ctx, f.tx, row))
+				f.checkQueued("the earlier daemon's delivered pass", "pass", AttestationPull{Head: legacyHead})
+				switch replay {
+				case "boot":
+					_, err := f.records.QueueOpenAttestations(ctx, f.tx, f.issue.Project)
+					must(t, err)
+					f.checkQueued("boot's replay of the old pass", "pass", pull)
+				case "carry":
+					gen := f.issue.Generation
+					must(t, f.records.CarryPlan(ctx, f.tx, f.issue.Key, gen, gen+1, true))
+					f.issue.Generation++
+					f.checkQueued("carry's replay of the old pass", "pass", pull)
+					must(t, writeIssue(ctx, f.tx, f.records, f.issue))
+					f.attester = taskOf(t, f.tx, f.issue.Key, f.issue.Generation, "c").ID
+				}
+				f.reportAt("fail", "new-read", pull)
+				f.checkQueued("the new failure", "fail", pull, AttestationPull{Head: legacyHead})
+			})
+		})
+	}
+}
+
+func TestAnIntegrationAttestationNamesTheCurrentInputPullAtItsVerifiedHead(t *testing.T) {
+	t.Parallel()
+	withAttestationPublications(t, func(f *attestationPublicationFixture) {
+		ctx := t.Context()
+		a := taskOf(t, f.tx, f.issue.Key, f.issue.Generation, "a").ID
+		branch, err := f.records.AssignTaskBranch(ctx, f.tx, a)
+		must(t, err)
+		input := AttestationPull{Repo: strings.ToLower(f.issue.GitHubRepo), Number: 41, Head: "source-a"}
+		must(t, f.records.PutPullRequest(ctx, f.tx, PullRequest{Issue: f.issue.Key, Repo: f.issue.GitHubRepo, Number: input.Number,
+			Branch: branch, HeadSHA: input.Head, Base: f.issue.DefaultBranch, State: PullRequestOpen}))
+		must(t, f.records.SetPassedHead(ctx, f.tx, f.issue.Key, f.issue.Generation, "a", input.Head))
+		// The core can take a passed head from the task's pull request without an implementation
+		// run ending at that commit. Its current pull request identifies the verified source head.
+		joined := AttestationPull{Repo: input.Repo, Number: 42, Head: "joined-c"}
+		f.report("pass", joined)
+		f.checkQueued("the integration pass", "pass", input, joined)
+	})
+}
+
+func TestAttestationPullNamesFollowARepositoryRenameOrPullRequestMove(t *testing.T) {
+	t.Parallel()
+	for _, all := range []bool{true, false} {
+		t.Run(fmt.Sprintf("repository rename=%t", all), func(t *testing.T) {
+			t.Parallel()
+			const from, to = "acme/widgets", "Acme/Renamed"
+			x := AttestationPull{Repo: from, Number: 41, Head: "read-x"}
+			y := AttestationPull{Repo: from, Number: 42, Head: "read-y"}
+			withAttestationPublications(t, func(f *attestationPublicationFixture) {
+				ctx := t.Context()
+				for _, pull := range []AttestationPull{x, y} {
+					must(t, f.records.PutPullRequest(ctx, f.tx, PullRequest{Issue: f.issue.Key, Repo: from,
+						Number: pull.Number, HeadSHA: pull.Head, State: PullRequestOpen, Branch: fmt.Sprintf("fix/pr-%d", pull.Number)}))
+				}
+				f.report("pass", x, y)
+				_, err := f.tx.Exec(ctx, `update step_starts set given_pull_known = true, given_pull_repo = $2, given_pull_number = 41
+					where issue = $1 and task = 'c'`, f.issue.Key, f.issue.GitHubRepo)
+				must(t, err)
+				if all {
+					_, err = RenameIssueRepository(ctx, f.tx, f.issue.Key, from, to)
+				} else {
+					err = f.records.MovePullRequest(ctx, f.tx, from, x.Number, to)
+				}
+				must(t, err)
+				x.Repo = strings.ToLower(to)
+				if all {
+					y.Repo = x.Repo
+				}
+				run, found, err := f.records.LatestRun(ctx, f.tx, f.issue.Key, TaskPlace{Kind: PlaceStep, Position: 1}.StepPlace("c"))
+				must(t, err)
+				if !found || run.Entry.GivenPull.Repo != to || run.Entry.GivenPull.Number != x.Number ||
+					!slices.Equal(run.AttestationPulls, []AttestationPull{x, y}) {
+					t.Errorf("the renamed run (found %t) keeps given pull %+v and snapshot %+v, want %s#%d and %+v",
+						found, run.Entry.GivenPull, run.AttestationPulls, to, x.Number, []AttestationPull{x, y})
+				}
+				f.checkQueued("pending writes after rename", "pass", x, y)
+				_, err = f.records.QueueOpenAttestations(ctx, f.tx, f.issue.Project)
+				must(t, err)
+				f.checkQueued("boot after rename", "pass", x, y)
+			})
+		})
+	}
+}
+
+func TestRenamingAPullRepublishesDeliveredAttestationsWithoutABoot(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, verdict string
+		move          bool
+	}{
+		{name: "rename after pass", verdict: "pass"},
+		{name: "rename after read", verdict: "read"},
+		{name: "rename after fail", verdict: "fail"},
+		{name: "move after fail", verdict: "fail", move: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const from, to = "acme/widgets", "Acme/Renamed"
+			x := AttestationPull{Repo: from, Number: 41, Head: "read-x"}
+			carried := AttestationPull{Repo: from, Number: 42, Head: "previous-read"}
+			unchanged := AttestationPull{Repo: strings.ToLower(to), Number: 43, Head: "read-y"}
+			withAttestationPublications(t, func(f *attestationPublicationFixture) {
+				ctx := t.Context()
+				for _, pull := range []AttestationPull{x, carried, unchanged} {
+					must(t, f.records.PutPullRequest(ctx, f.tx, PullRequest{Issue: f.issue.Key, Repo: pull.Repo,
+						Number: pull.Number, HeadSHA: pull.Head, State: PullRequestOpen, Branch: fmt.Sprintf("fix/pr-%d", pull.Number)}))
+				}
+				f.report("pass", carried)
+				f.checkQueued("delivery of the previous pass", "pass", carried)
+				f.report(tc.verdict, x, unchanged)
+				sent := []AttestationPull{unchanged, x}
+				if tc.verdict == "fail" {
+					sent = append(sent, carried)
+				}
+				f.checkQueued("delivery before the rename", tc.verdict, sent...)
+
+				if tc.move {
+					must(t, f.records.MovePullRequest(ctx, f.tx, from, x.Number, to))
+				} else {
+					_, err := RenameIssueRepository(ctx, f.tx, f.issue.Key, from, to)
+					must(t, err)
+				}
+				x.Repo = strings.ToLower(to)
+				want := []AttestationPull{x}
+				if tc.verdict == "fail" && !tc.move {
+					carried.Repo = x.Repo
+					want = append(want, carried)
+				}
+				f.checkQueued("republish within the rename transaction", tc.verdict, want...)
+			})
+		})
+	}
+}
+
+type attestationPublicationFixture struct {
+	t        *testing.T
+	tx       pgx.Tx
+	records  *Postgres
+	issue    Issue
+	attester TaskID
+	entry    int64
+}
+
+func withAttestationPublications(t *testing.T, check func(*attestationPublicationFixture)) {
+	t.Helper()
+	st, records, ctx := migratedStore(t), NewStore(), t.Context()
+	issue := issueFixture(planIssue)
+	gen := issue.Generation
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, issue))
+		v, tasks, steps := ownersPlan(issue.Key, gen, 1, planOwner, planGivenAt)
+		tasks[0].Needs = nil
+		tasks = append(tasks, PlanTask{Issue: issue.Key, Generation: gen, Task: "c", PlanVersion: 1,
+			Needs: []string{"a"}, State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}})
+		steps = append(steps, PlanStep{Issue: issue.Key, Generation: gen, Task: "c", Position: 1, Role: "reviewer", Type: plan.TypeReview})
+		putPlan(t, tx, v, tasks, steps)
+		check(&attestationPublicationFixture{
+			t: t, tx: tx, records: records, issue: issue, attester: taskOf(t, tx, issue.Key, gen, "c").ID,
+		})
+	})
+}
+
+func (f *attestationPublicationFixture) report(verdict string, pulls ...AttestationPull) {
+	f.t.Helper()
+	f.reportAt(verdict, "joined-c", pulls...)
+}
+
+func (f *attestationPublicationFixture) reportAt(verdict, head string, pulls ...AttestationPull) {
+	f.t.Helper()
+	f.entry++
+	stepID := fmt.Sprintf("16aee37d-b058-49b3-98a4-%012d", f.entry)
+	ctx := f.t.Context()
+	run, err := f.records.StartRun(ctx, f.tx, f.attester, TaskPlace{Kind: PlaceStep, Position: 1}, RunStart{
+		Claim: claim.Token("legion-legion-legion-208-reviewer"), StartedAt: planGivenAt, Entry: RunEntry{Entry: f.entry},
+		Record:          func(StepRef) StepRecord { return StepRecord{ID: stepID, Role: "reviewer"} },
+		PullRequestRead: true, AttestationPulls: pulls,
+	})
+	must(f.t, err)
+	must(f.t, f.records.PutAttestation(ctx, f.tx, Attestation{
+		Issue: f.issue.Key, Generation: f.issue.Generation, Task: "a", Attester: "c", Position: 1, Entry: f.entry,
+		Step: stepID, SourceHead: "source-a", ReadHead: head, Verdict: verdict,
+	}))
+	end(f.t, f.tx, run.Ref)
+}
+
+// checkQueued consumes the batch so the next assertion sees only the next publication or replay.
+func (f *attestationPublicationFixture) checkQueued(source, verdict string, want ...AttestationPull) {
+	f.t.Helper()
+	rows, err := f.tx.Query(f.t.Context(), `with sent as (
+		delete from outbox where issue = $1 and kind = $2 returning payload
+	) select payload from sent order by payload->>'repo', (payload->>'pull_request')::int`,
+		f.issue.Key, string(OutboxKindAttestationRecord))
+	must(f.t, err)
+	writes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (AttestationRecord, error) {
+		var payload []byte
+		var a AttestationRecord
+		if err := row.Scan(&payload); err != nil {
+			return a, err
+		}
+		err := json.Unmarshal(payload, &a)
+		return a, err
+	})
+	must(f.t, err)
+	var got []AttestationPull
+	for _, a := range writes {
+		if a.Verdict != verdict || a.Entry != f.entry || a.Generation != f.issue.Generation || a.Task != "a" || a.Attester != "c" || a.Place != 1 {
+			f.t.Errorf("%s queued a different verdict or attestation key: %+v", source, a)
+		}
+		got = append(got, AttestationPull{Repo: a.Repo, Number: a.PullRequest, Head: a.ReadHead})
+	}
+	if !slices.Equal(got, want) {
+		f.t.Errorf("%s queued %s for %+v, want %+v", source, verdict, got, want)
+	}
+}
+
+// A run carried into a later generation gives its verdict there, a generation it did not start in.
+// The verdict names that run's step record, read from the generation the run started in, and so
+// does the row queued onto Dispatch. Its control: the lookup read in the verdict's generation alone,
+// under which the verdict names no step record and Dispatch never holds it.
+func TestACarriedRunsVerdictNamesItsStepRecord(t *testing.T) {
+	t.Parallel()
+	st, records, ctx := migratedStore(t), NewStore(), t.Context()
+	issue := issueFixture(planIssue)
+	gen := issue.Generation
+	place := TaskPlace{Kind: PlaceStep, Position: 1}
+	v, tasks, steps := ownersPlan(planIssue, gen, 1, planOwner, planGivenAt)
+	tasks = append(tasks, PlanTask{Issue: planIssue, Generation: gen, Task: "c", PlanVersion: 1, Needs: []string{"a"}, State: TaskRunning, Place: place})
+	steps = append(steps, PlanStep{Issue: planIssue, Generation: gen, Task: "c", Position: 1, Role: "tester", Type: "testing"})
+	const step = "7d0c6a52-3a8e-4f5b-9c61-2e4b8f0d1a93"
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, issue))
+		putPlan(t, tx, v, tasks, steps)
+		run, err := records.StartRun(ctx, tx, taskOf(t, tx, planIssue, gen, "c").ID, place, RunStart{
+			Claim: claim.Token("legion-legion-legion-208-tester"), StartedAt: planGivenAt,
+			Entry: RunEntry{Entry: 8}, Record: func(StepRef) StepRecord { return StepRecord{ID: step, Role: "tester"} },
+		})
+		must(t, err)
+		must(t, records.CarryPlan(ctx, tx, planIssue, gen, gen+1, true))
+		must(t, records.PutAttestation(ctx, tx, Attestation{Issue: planIssue, Generation: gen + 1, Task: "a", Attester: "c", Position: 1,
+			Entry: run.Entry.Entry, Attempt: 1, SourceHead: "source", ReadHead: "joined", Verdict: "pass", Step: run.Kept.ID}))
+		current, err := records.Attestations(ctx, tx, planIssue, gen+1)
+		must(t, err)
+		var queued string
+		must(t, tx.QueryRow(ctx, `select payload->>'step' from outbox where kind = $1 and (payload->>'generation')::bigint = $2`,
+			string(OutboxKindAttestationRecord), int64(gen+1)).Scan(&queued))
+		if len(current) != 1 || current[0].Step != step || queued != step {
+			t.Fatalf("the carried run's verdict = %+v, queued step %q; want both to name the run's step record %s", current, queued, step)
+		}
+	})
+}
+
 // The boot queues the write onto Dispatch of each attestation an open issue of the project holds at
-// its current generation that no queued row already writes: an attestation an earlier release
-// wrote, which queued no row, reaches Dispatch without its step running again. An attestation of an
-// earlier generation, of a done issue or of another project's issue is not queued, and a second
+// its current generation that names its step record and that no queued row already writes: an
+// attestation whose row left the queue reaches Dispatch again without its step running again. A row
+// that names no step record, as an earlier release wrote it, stays local, and so does an
+// attestation of an earlier generation, of a done issue or of another project's issue. A second
 // boot while the first boot's row is still queued queues nothing more. Once that row has gone, a
 // later boot queues it again, which Dispatch takes as the fact it holds.
 func TestTheBootQueuesTheAttestationsOfOpenRuns(t *testing.T) {
@@ -106,10 +652,13 @@ func TestTheBootQueuesTheAttestationsOfOpenRuns(t *testing.T) {
 	ctx, records := context.Background(), NewStore()
 	open, done, other := issueFixture(planIssue), issueFixture("LEGION-301"), issueFixture("OTHER-9")
 	other.Project = "OTHER"
-	earlier := func(issue Issue, generation uint64) Attestation {
+	const step = "0b5e5a3e-8a43-4d2c-9a4e-3f1d1d2a7b10"
+	unqueued := func(issue Issue, generation uint64) Attestation {
 		return Attestation{Issue: issue.Key, Generation: generation, Task: "a", Attester: "c", Position: 1, Entry: 2, Attempt: 1,
-			SourceHead: "implementation-a", ReadHead: "joined-a", Verdict: "pass"}
+			SourceHead: "implementation-a", ReadHead: "joined-a", Verdict: "pass", Step: step}
 	}
+	stepless := unqueued(open, open.Generation)
+	stepless.Position, stepless.Step = 2, ""
 	// Each attestation's issue and generation holds a plan of tasks a and c, c's tester at place 1,
 	// as an attestation's row requires (task_attestations' foreign key to its plan's tasks).
 	seedPlan := func(tx pgx.Tx, key string, generation uint64) {
@@ -132,10 +681,12 @@ func TestTheBootQueuesTheAttestationsOfOpenRuns(t *testing.T) {
 		}{{open.Key, open.Generation}, {open.Key, open.Generation - 1}, {done.Key, done.Generation}, {other.Key, other.Generation}} {
 			seedPlan(tx, plan.key, plan.generation)
 		}
-		// What an earlier release wrote: the rows, and no outbox row for any of them.
-		for _, a := range []Attestation{earlier(open, open.Generation), earlier(open, open.Generation-1), earlier(done, done.Generation), earlier(other, other.Generation)} {
-			_, err := tx.Exec(ctx, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report)
-				values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'')`, a.Issue, int64(a.Generation), a.Task, a.Attester, a.Position, a.Entry, a.Attempt, a.SourceHead, a.ReadHead, a.Verdict)
+		// Rows with no outbox row: four that name their run, and one of the open issue's current
+		// generation that names none.
+		for _, a := range []Attestation{unqueued(open, open.Generation), unqueued(open, open.Generation-1), unqueued(done, done.Generation),
+			unqueued(other, other.Generation), stepless} {
+			_, err := tx.Exec(ctx, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report, step_id)
+				values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'',$11)`, a.Issue, int64(a.Generation), a.Task, a.Attester, a.Position, a.Entry, a.Attempt, a.SourceHead, a.ReadHead, a.Verdict, a.Step)
 			must(t, err)
 		}
 	})
@@ -191,7 +742,7 @@ func TestAttestationModeIsChosenOncePerRun(t *testing.T) {
 			t.Fatal("a missing run row enabled attestation")
 		}
 		must(t, records.MarkRunStarted(ctx, tx, planIssue, 1, planIssue, planGivenAt, false))
-		must(t, records.MarkRetroStarted(ctx, tx, planIssue, 1, planGivenAt))
+		must(t, records.MarkTaskRetroStarted(ctx, tx, TaskRetroKey{Issue: planIssue, Generation: 1, Task: plan.DefaultTask}, planGivenAt))
 		must(t, records.MarkRunStarted(ctx, tx, planIssue, 1, planIssue, planGivenAt.Add(-time.Hour), true))
 		if readPlan(t, tx, planIssue, 1).TaskAttestations {
 			t.Fatal("marking an old run started changed its mode")
@@ -222,20 +773,30 @@ func TestAttestationModeIsChosenOncePerRun(t *testing.T) {
 	}
 }
 
-func TestAttestationInputsFollowNonImplementingChainsAndExcludeAcceptance(t *testing.T) {
+// A testing or review step attests its own implementing task, or else each task its task lists in
+// attests that it needs and that implements; a need alone attests nothing, and acceptance attests
+// nothing.
+func TestAttestationInputsAreTheNamedTasksAndExcludeAcceptance(t *testing.T) {
 	t.Parallel()
 	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{
-		{Task: "a"}, {Task: "b"}, {Task: "c", Needs: []string{"a", "b"}}, {Task: "d", Needs: []string{"a"}},
-		{Task: "e", Needs: []string{"c", "a"}},
+		{Task: "a"}, {Task: "b"}, {Task: "c", Needs: []string{"a", "b"}, Attests: []string{"a", "b"}}, {Task: "d", Needs: []string{"a"}},
+		{Task: "e", Needs: []string{"c", "a"}, Attests: []string{"c", "a", "b"}}, {Task: "g", Needs: []string{"c", "a"}},
 	}, Steps: map[string][]PlanStep{
 		"a": {{Position: 1, Role: "implementer", Type: "implementation"}, {Position: 2, Role: "packager", Type: "implementation"}},
 		"b": {{Position: 1, Role: "implementer", Type: "implementation"}},
 		"c": {{Position: 1, Role: "tester", Type: "testing"}, {Position: 2, Role: "reviewer", Type: "review"}, {Position: 3, Role: "acceptance", Type: "review", AgentKey: "owner"}},
 		"d": {{Position: 1, Role: "implementer", Type: "implementation"}, {Position: 2, Role: "reviewer", Type: "review"}},
 		"e": {{Position: 1, Role: "tester", Type: "testing"}},
+		"g": {{Position: 1, Role: "tester", Type: "testing"}},
 	}}
-	if got := p.AttestedInputs("e", 1); !reflect.DeepEqual(got, []string{"a", "b"}) {
-		t.Fatalf("chained inputs = %v, want each implementation input once", got)
+	if got := p.AttestedInputs("c", 1); !reflect.DeepEqual(got, []string{"a", "b"}) {
+		t.Fatalf("c's tester attests %v, want the tasks c lists, a and b", got)
+	}
+	if got := p.AttestedInputs("e", 1); !reflect.DeepEqual(got, []string{"a"}) {
+		t.Fatalf("e's tester attests %v, want a alone: c implements nothing and e does not need b", got)
+	}
+	if got := p.AttestedInputs("g", 1); len(got) != 0 {
+		t.Fatalf("g's tester attests %v, want nothing: g lists no task in attests", got)
 	}
 	if got := p.AttestedInputs("d", 2); !reflect.DeepEqual(got, []string{"d"}) {
 		t.Fatalf("an implementing dependent's reviewer attested upstream work: %v", got)

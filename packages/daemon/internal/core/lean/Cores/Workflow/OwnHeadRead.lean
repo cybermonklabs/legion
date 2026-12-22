@@ -194,7 +194,8 @@ theorem implementationInputs_needs {ts : List Task} {t u : Task} (h : t.needs = 
 
 theorem joinInputs_needs {ts : List Task} {t u : Task} (h : t.needs = u.needs) :
     joinInputs ts t = joinInputs ts u := by
-  unfold joinInputs
+  simp only [joinInputs, joinInputsForReport, reworkReady, Bool.false_and, Bool.not_false, Bool.and_true, Bool.true_or]
+  unfold joinIds
   rw [implementationInputs_needs h, h]
 
 theorem visitReads_view {a b : List Task} (h : a.map view = b.map view) («to» : String) :
@@ -217,7 +218,7 @@ theorem visitReads_view {a b : List Task} (h : a.map view = b.map view) («to» 
 theorem reads_view {a b : List Task} (h : a.map view = b.map view) («from» «to» : String) :
     reads a «from» «to» = reads b «from» «to» := by
   have hneeds : a.map (fun u => u.needs.length) = b.map (fun u => u.needs.length) := by
-    have := congrArg (List.map (fun v : String × List String × List LineStep × String × String × Bool =>
+    have := congrArg (List.map (fun v : String × List String × List LineStep × String × String × Bool × Bool =>
       v.2.1.length)) h
     simpa [List.map_map, Function.comp_def, view] using this
   unfold reads

@@ -180,7 +180,8 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 				startWaiting(t, pool, engine, root.Key)
 				seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer,
 					Claim: agentClaim(t, root.Key, "reviewer"), StepTask: "y", StepPlace: 2,
-					Decision: &record.ReviewDecision{State: "changes_requested", Body: "fix it"}})
+					CompletedAt: engine.now(), HandoffCommit: headOne, Verdict: "fail",
+					Decision: &record.ReviewDecision{State: "changes_requested", Head: headOne, Entry: 1, Body: "fix it"}})
 				apply := applyFacts(t, pool, engine)
 				// Seed a stored hold on y so the retry can settle its review round.
 				heldByFailure(t, pool, engine, root.Key, claim.RoleReviewer, "")

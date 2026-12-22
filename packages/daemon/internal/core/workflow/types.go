@@ -144,8 +144,7 @@ type StepEntry struct {
 type PullRequest struct {
 	State string
 	Head  string
-	// Draft is GitHub's draft flag (record.PullRequest.Draft): a linked draft merges in no review
-	// round (mergesInRound).
+	// A linked draft does not take part in a review round.
 	Draft bool
 
 	Repo                string
@@ -170,10 +169,8 @@ type PullRequest struct {
 	ConflictRead       string
 	ConflictingHead    string
 	Decision           ReviewDecision
-	// S3: the base branch (A5(b)), the newest deciding review the round consumed, by GitHub's order
-	// (SeenAt, then SeenID; R27: "Of two reviews that decide one run, the later one decides"), and
-	// the own pull request's approval.
-	Base     string
+	Base               string
+	// Kept for existing review records; neither field decides a round.
 	SeenAt   core.Time
 	SeenID   int64
 	Approval Approval
@@ -248,6 +245,10 @@ type Task struct {
 	// effect's id); 0 where none is open. INFRA-6532 spec R7, revised 2026-12-19: the round's obligation is open
 	// only while the round runs unanswered (the copy's Task.round; the Go behaviour is LEGION's port).
 	Round int64
+	// EndedUnmerged says that the task was carried into the issue's next change from the run before
+	// it, which ended, and that its work did not merge there (record.PlanTask.EndedUnmerged): once
+	// its steps passed no join reads it (carriedUnmerged) and no step attests it (attestedInputs).
+	EndedUnmerged bool
 	// ReadCompared is the inputs the read of the task's own head compared, in key order, where the
 	// loader can name them (ReadComparedKnown). The engine writes beside a read's answer the key
 	// read:<task>, the digest of the inputs that read compared
@@ -274,6 +275,10 @@ type Task struct {
 	// lead from one head to another (record.PullRequest.ForwardRead): the answer to the read a pass
 	// of the task asked (EffectReadForward), From "" where none is.
 	Forward Forward
+	// EarlierForwards keeps decided reads to the same current pull request head.
+	EarlierForwards []Forward
+	// AttestationTargets is the task's attests list: nil or empty attests no other task.
+	AttestationTargets []string
 }
 
 type LineStep struct {
@@ -299,6 +304,7 @@ type Run struct {
 	Role      string
 	Claim     string
 	Entry     int64
+	StepID    string // The run's step record ID.
 	MovedBack bool
 	Given     bool
 	Reviewed  string
@@ -312,6 +318,14 @@ type Run struct {
 	RaisedAt core.Time
 	// PullRequest is the number the run names, or zero when it names no pull request.
 	PullRequest int64
+	// Nil means no launch snapshot was recorded; empty means the run read no linked pull request.
+	LinkedPulls []PullRead
+}
+
+type PullRead struct {
+	Repo   string
+	Number int64
+	Head   string
 }
 
 type Row struct {
@@ -423,6 +437,7 @@ const (
 	// EventWorkerLost says the session of a step's worker ended with none running (a failed claim):
 	// the core owes the entry of its step again, so the issue's architect is told.
 	EventWorkerLost EventKind = "worker_lost"
+	EventStaleCheck EventKind = "stale_check"
 )
 
 type Event struct {
@@ -440,10 +455,17 @@ type Event struct {
 	Starting StartPlace
 
 	SignOffTask string
+	SignOffHead string
 
 	Backward   Backward
 	Retry      Retry
 	WorkerLost WorkerLost
+	CheckTask  string
+	CheckID    string
+}
+
+func NewStaleCheck(at core.Time, task, check string) Event {
+	return Event{Kind: EventStaleCheck, At: at, CheckTask: task, CheckID: check}
 }
 
 // Backward is a move back of Task, asked by the worker of its step in Role, or by the issue's

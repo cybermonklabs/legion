@@ -289,14 +289,6 @@ func TestAConflictInAcceptingAsksTheImplementerOnlyWhereAStepFollows(t *testing.
 	}
 }
 
-// The reviewer's approval of a head held in a confirmed conflict ends its round and moves the
-// issue to the task's next step (reviewRound). With every check the base requires green on the
-// head, the conflict asked nothing when it was confirmed, and the move asks nothing either,
-// wherever it goes: into accepting that a tester step follows, where the tester works at that head
-// first, or into the retro of a task whose last step is the review. The conflict waits for
-// merging, and the move into merging asks the merger (cybermonklabs/legion#4979,
-// mergeForwardOnEntry). A move into accepting as the task's last step runs the same code as the
-// first case, so it is no case of its own.
 func TestAnApprovalOfAConflictingHeadLeavesTheMergeToTheMerger(t *testing.T) {
 	t.Parallel()
 	every := &record.BaseRules{Required: []string{"lint"}}
@@ -312,9 +304,16 @@ func TestAnApprovalOfAConflictingHeadLeavesTheMergeToTheMerger(t *testing.T) {
 			pool := plannedConflictIssue(t, phase.Reviewing, settledGreen("lint"), tc.steps...)
 			confirmsConflict(t, pool, every)
 			assertNothingActed(t, pool, phase.Reviewing)
-			approvesAsTheReviewer(t, pool, readsAfter(2*time.Minute), 1, conflictHead, firstConflictRead.Add(2*time.Minute))
+			approvesAsTheReviewer(t, pool, readsAfter(2*time.Minute), conflictHead)
+			assertPhase(t, pool, phase.Reviewing)
+			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), cleanConflictRead(conflictHead))
 			if got := issuePhase(t, pool); got != tc.next {
-				t.Fatalf("after the approval the issue is in %s, want %s: an approval of a conflicting head ends its round", got, tc.next)
+				t.Fatalf("after the clean answer the issue is in %s, want %s", got, tc.next)
+			}
+			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), conflictingRead(every))
+			applyRefusingNothing(t, pool, readsAfter(2*time.Minute+conflictConfirmWait), conflictingRead(every))
+			if pr := recordedPR(t, pool, "LEGION-208"); pr.ConflictingHead != conflictHead {
+				t.Fatalf("after the conflict returns, the conflicting head = %q, want %s", pr.ConflictingHead, conflictHead)
 			}
 			if got := mergeForwardMessages(t, pool); len(got) != 0 {
 				t.Fatalf("merge-forward messages %+v after the move into %s, want none: the conflict waits for the merger", got, tc.next)

@@ -136,13 +136,21 @@ func TestAFactOfAPullRequestNamesTheIssueItsHandlersApplyItTo(t *testing.T) {
 		seedRenamedTree(t, pool, "sjawhar/legion")
 		engine := renamedEngine(renamedLegion)
 		for _, fact := range []intake.Fact{
-			intake.PullRequestReview{Repo: "cybermonklabs/legion", Number: 42},
+			intake.PullRequestMergeability{Repo: "cybermonklabs/legion", Number: 42, HeadSHA: headOne},
 			intake.PullRequestMergeStateUnread{Repo: "cybermonklabs/legion", Number: 42, HeadSHA: headOne},
 			intake.PullRequestDraft{Repo: "cybermonklabs/legion", Number: 42, HeadSHA: headOne},
 			intake.Push{Repo: "cybermonklabs/legion", Branch: "legion/LEGION-209"},
 		} {
 			if got := issueOf(t, pool, engine, fact); got != "LEGION-209" {
 				t.Fatalf("%T naming cybermonklabs/legion names issue %q, want LEGION-209, whose pull request is recorded on sjawhar/legion", fact, got)
+			}
+		}
+		for _, fact := range []intake.Fact{
+			intake.PullRequestReview{Repo: "cybermonklabs/legion", Number: 42},
+			intake.PullRequestReviewRequests{Repo: "cybermonklabs/legion", Number: 42, HeadSHA: headOne},
+		} {
+			if got := issueOf(t, pool, engine, fact); got != "" {
+				t.Fatalf("%T naming cybermonklabs/legion names issue %q, want no launch reads for a review notification", fact, got)
 			}
 		}
 	})
@@ -157,7 +165,7 @@ func TestAFactOfAPullRequestNamesTheIssueItsHandlersApplyItTo(t *testing.T) {
 			HeadUpdatedAt: time.Date(2026, 10, 16, 11, 0, 0, 0, time.UTC), Failing: []string{}, Generation: 1, State: record.PullRequestOpen})
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		for _, fact := range []intake.Fact{
-			intake.PullRequestReview{Repo: "acme/other", Number: 42},
+			intake.PullRequestMergeability{Repo: "acme/other", Number: 42, HeadSHA: "head"},
 			intake.PullRequestMergeStateUnread{Repo: "acme/other", Number: 42, HeadSHA: "head"},
 			intake.PullRequestDraft{Repo: "acme/other", Number: 42, HeadSHA: "head"},
 			intake.Push{Repo: "acme/other", Branch: "legion/LEGION-209"},

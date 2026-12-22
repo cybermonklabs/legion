@@ -2,7 +2,6 @@ package intake_test
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"strconv"
 	"testing"
@@ -40,26 +39,21 @@ const (
 	nulHead    = "5d2a9c4e7b1f0a3c6e9b2d5f8a1c4e7b0d3f6a9c"
 )
 
-// A review's body is a person's own text, and Envoy carries it as GitHub sent it: a NUL in it
-// reaches the daemon as the JSON escape \u0000, which PostgreSQL refuses in jsonb (SQLSTATE
-// 22P05). A review the store refuses would be nacked and delivered again for as long as the
-// daemon runs, and its round would never hear the decision. The consumer applies it instead: the
-// round's decision holds the body with U+FFFD where the NUL was, and the GitHub consumer
-// delivered the event once and acknowledged it.
-func TestAReviewWhoseBodyHoldsNULIsAppliedOnceWithAReplacementCharacter(t *testing.T) {
+// A raw review with untrusted text must be acknowledged once. Its only fact is a
+// request to refresh merge state, not a decision or a body to store.
+func TestAReviewWhoseBodyHoldsNULIsAcknowledgedAsOnlyAMergeStateRefresh(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := testpg.ClonePool(t, "legion_intake_nul_test")
 	seedNULIssue(t, pool, phase.Reviewing, "needs_review", claim.RoleReviewer)
-	// The merge state is left unread, so the approval decides the round and the round waits there
-	// for GitHub's answer: the issue stays in reviewing with the decision on its reviewer's row.
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: nulIssue, Repo: nulRepo,
 			Number: nulNumber, Branch: "legion/" + nulIssue, Base: "main", HeadSHA: nulHead})
 	}); err != nil {
 		t.Fatalf("seed the pull request of %s: %v", nulIssue, err)
 	}
-	js, stream, logs, _ := runNULConsumers(t, pool)
+	seen := make(reviewFacts, 1)
+	js, stream, logs, _ := runNULConsumers(t, pool, seen)
 
 	n := strconv.Itoa(nulNumber)
 	// The listener's normalizer marshals the review's fields as strings, so the payload carries
@@ -76,13 +70,35 @@ func TestAReviewWhoseBodyHoldsNULIsAppliedOnceWithAReplacementCharacter(t *testi
 	}
 
 	acknowledgedOnce(t, stream, "legion-go-"+nulProject+"-github", sent.Sequence, logs)
-	var body string
-	if err := pool.QueryRow(ctx, `select coalesce(decision ->> 'body', '') from phases where issue = $1 and role = $2`,
-		nulIssue, string(claim.RoleReviewer)).Scan(&body); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatalf("read the reviewer's decision of %s: %v", nulIssue, err)
+	select {
+	case got := <-seen:
+		want := intake.PullRequestReviewRequests{Repo: nulRepo, Number: nulNumber, HeadSHA: nulHead}
+		if got != want {
+			t.Errorf("a review produced %#v, want only the refresh %#v", got, want)
+		}
+	default:
+		t.Fatal("the consumer acknowledged the review without applying a refresh")
 	}
-	if want := "looks good\uFFFD ship it"; body != want {
-		t.Errorf("the round's decision holds the body %q, want %q", body, want)
+	var decision, kept bool
+	if err := pool.QueryRow(ctx, `select
+		exists (select 1 from phases where issue = $1 and role = 'reviewer' and decision is not null),
+		exists (select 1 from kept_pull_request_facts where source = 'github' and event_id = $2)`,
+		nulIssue, review.id).Scan(&decision, &kept); err != nil {
+		t.Fatalf("read the effects of the review: %v", err)
+	}
+	if decision || kept {
+		t.Fatalf("the refresh wrote a decision=%t or kept the review payload=%t, want neither", decision, kept)
+	}
+}
+
+type reviewFacts chan intake.Fact
+
+func (seen reviewFacts) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	select {
+	case seen <- fact:
+		return intake.Result{}, nil
+	case <-ctx.Done():
+		return intake.Result{}, ctx.Err()
 	}
 }
 
@@ -135,8 +151,7 @@ func TestAnIssueEventWhoseTitleHoldsNULIsAppliedOnceWithAReplacementCharacter(t 
 // is written through, and reading each Dispatch fact back from the feed it answers, which a row
 // fills before it publishes its event. The consumer and the handlers log at warn and above into
 // the returned buffer, which is where a refused fact's error, and its SQLSTATE, is to be read.
-// GitHub answers that every reviewer can write to the repository.
-func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jetstream.Stream, *testlog.Buffer, *dispatchtest.Feed) {
+func runNULConsumers(t *testing.T, pool *pgxpool.Pool, observers ...intake.Handler) (jetstream.JetStream, jetstream.Stream, *testlog.Buffer, *dispatchtest.Feed) {
 	t.Helper()
 	js := testnats.JetStream(t)
 	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
@@ -146,22 +161,23 @@ func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jet
 	engine := workflow.New(records, workflow.Config{Project: nulProject, Repositories: drainRepositories{}, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 10, nulProject, log)
 	feed := &dispatchtest.Feed{}
-	// The window bounds the review's store read (whether its pull request is recorded) and is not
-	// the rows' subject: a fixed one let the machine decide whether a slow read was cut and its
-	// message delivered a second time, which these rows count. It is testwait.Remaining, so a read
-	// a loaded machine makes slow is waited out.
+	// Use the test's remaining time so a slow read cannot change the delivery count.
 	consumers, err := intake.OpenConsumers(testwait.Context(t), js, store.NewPool(pool), intake.ConsumerSpec{
 		Project: nulProject, Repositories: []ghrepo.Repository{ghrepo.MustParse(nulRepo)},
 		AckWait: testwait.Remaining(t), NakDelay: time.Second, Logger: log, ReadDispatchEvent: feed.Read,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the NUL consumers"),
-		ReviewPermission:         func(context.Context, intake.PullRequestReview) (bool, error) { return true, nil },
+		ReadHeadCommits: func(context.Context, string, int, string) (*intake.HeadCommits, error) {
+			t.Error("a metadata-only review or Dispatch issue event asked GitHub for commits")
+			return nil, nil
+		},
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
 	run, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- consumers.Run(run, blockers.NewMirror(records, nulProject), engine, admission) }()
+	handlers := append([]intake.Handler{blockers.NewMirror(records, nulProject), engine, admission}, observers...)
+	go func() { done <- consumers.Run(run, handlers...) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {

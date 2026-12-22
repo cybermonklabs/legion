@@ -25,9 +25,9 @@ A task is done only on an ancestry read of the head of its last own pass, save t
 Where that read finds an input missing, a task with an implementation step goes back to its last one, and its start names the input to merge; a task with none joins its inputs again when the missing input is one its join takes.
 A passed task, or the task that merges at its gate, whose step has no run in the issue's current generation cannot be read: one with an implementation step goes back to its last one the same way, and one with none is joined again, so its own step runs again.
 A task whose own pull request merged into the issue's base is not sent back for a failure of its own work: it stands as merged and holds no task that needs it.
-A request for changes on a pull request the issue links is of other work: it sends a task that implements back to work that pull request, unless that task's own pull request merged into the issue's base: no step changes such a task except to close it, and the reviewer is told once that the failure is main's. A task with no implementation step fails its inputs, never itself, so where every input it fails is merged, a linked request for changes is the failure of main too.
+A GitHub request for changes on a linked pull request does not send a task back.
 The task that merges, merged so, goes on from the merge's gate to its merge, and the issue's checks in verifying find what is missing.
-A test or review failure that names only such tasks is refused as a failure of main; the worker passes its step instead. A pull request review that requests changes of only such tasks is not applied, and its reviewer is told the failure is main's.
+A test or review failure that names only merged inputs is refused as a failure of main. The worker reports the defect to the architect and passes its step instead.
 A read answers for the inputs it compared; when the inputs a task needs change, its head is read again.
 
 ## A worker has declared a wait
@@ -1577,7 +1577,7 @@ issue has the token `legion-<project>-<issue, lowercased>-<role>`, as `legion cl
   catch-up of its tree once it is ready, so the tree carries on at the generation and phase it
   stands at. The daemon drops every notice it could
   not deliver to the failed architect, the one that moved an issue into `accepting` among them (in
-  the default steps, the reviewer's approval), so the catch-up's reason names each issue of the tree
+  the default steps, the reviewer's `approve` completion), so the catch-up's reason names each issue of the tree
   waiting in `accepting` for the architect's acceptance. No worker holds that phase, and nothing
   else would wake the architect for it:
 
@@ -2243,62 +2243,32 @@ These arrive as messages on the Dispatch issue:
   of the issue's current phase and the implementer, and judges none of them. Re-run a check that
   failed on itself, have the implementer fix code that is at fault, or leave it to GitHub, which
   holds the merge under the base branch's own required checks.
-- **A review round that no review decides.** Legion's reviewer must approve the head or request
-  changes; a plain comment leaves the issue in `needs_review`, and the architect asks the reviewer
-  for the decision. Only the review App or an account with write access to the repository decides a
-  round, so an approval or request for changes from anyone else leaves it undecided too. A review
-  from the review App decides a round only when it is the reviewer's own: the reviewer submits it
-  with the `legion` tool's `submit_review`. For its task's own pull request, the tool sends
-  `LEGION_REVIEW_HEAD`. With `pull_request`, optional `head` is the commit read on that pull request.
-  If omitted, the daemon uses its recorded head. `REVIEW_HEAD_MOVED` refuses a supplied head
-  the record has left. Read the new head before submitting again. The daemon records the review's
-  id, claim, session, head and entry (`submittedReviews`). A review decides only when that recorded
-  head is the pull request's current head, compared exactly, when the daemon hears of the review
-  from its webhook; the daemon reads no review from GitHub's list. GitHub rewrites a review's `commit_id` to the
-  current head, so its record of a review can name a head the review never saw, and no clock tells
-  a force push that puts an earlier head back from the arrival of that head the first time; the
-  daemon's own record is the word for the code the review read. A review-App review that no such
-  record names, such as one another session of the review App posted (the controller's, an
-  architect's), is nobody's and decides nothing; the remedy is the reviewer's own review through
-  `submit_review`. A person's review decides by its webhook on the `commit_id`
-  that event carried. A person's
-  approval leaves the issue in `needs_review` until the reviewer completes its round, since an
-  agent can approve on a person's account: a review the reviewer submits after it decides the
-  round instead, and the reviewer's completion at the approved head with no review of its own ends
-  the round on the person's approval. A completion at another head, or at none, leaves the round
-  stuck, and the stuck notice names both heads: the reviewer has not read the approved code, and
-  its review of the head ends the round. The daemon reads the author's permission from GitHub
-  before it applies the review: an account GitHub answers `404` for, or a `403` that is not its
-  rate limit, has no write access, and stands so for five minutes; write access is read again
-  for every review.
-  Any other failed read is retried, a rate limit once the wait GitHub names has passed, and while
-  that wait stands the daemon reads nothing from GitHub. The daemon logs each review that decides
-  nothing for permission reasons as `workflow: a review decides nothing: its author is neither the
-  review App nor an account with write access to the repository`, with the author's login, and logs
-  a permission it read as no write access with GitHub's own answer. A `403` that is not a rate limit
-  is logged at error as `workflow: GitHub refuses the review App's installation a review author's
-  repository permission`, naming the installation's owner: the review App's installation cannot
-  read the repository's collaborators, so until it can, no review but the review App's decides a
-  round.
-- **A review round stuck on an approval of an earlier head.** The architect is told `the reviewer
-  approved <sha> on pull request #<n>, which does not approve head <sha>: a push since may have
-  changed code, so only an APPROVE of <head> or a REQUEST_CHANGES ends the round`. The approval
-  counts for the head it names and no other, since any push may change code, and a push on its way
-  from that head leaves it undecided until the new head arrives. The remedy is the reviewer's
-  approval of the head itself, which ends the round once the record reaches that head and GitHub
-  reports that head one the issue may advance on.
-- **A later review round reads the whole change, or from an older commit.** The reviewer's task of
-  a later round names `Last reviewed commit: <sha>`, and the reviewer reads the difference from that
-  commit to the head. A review moves that commit only when it is the reviewer's own (the daemon
-  recorded it from the reviewer's `submit_review` under the reviewer's claim), the reviewer's phase
-  row holds the task of an entry, and the entry the daemon recorded with the review, the claim's
-  entry when it was submitted, is the entry on that row. A review recorded at another entry, such
-  as a review of a round before a new generation or a carried hand-over's promotion entered the
-  reviewer again, decides its round as any other and leaves the commit where it stands; so does a
-  person's review. The next round then reads from an older commit, or the whole change where none
-  stands, and a new generation clears the commit, so its first round reads the whole change. The
-  `submittedReviews` that `read_record` lists show the entry and head of each review of the
-  reviewer's.
+- **A review round has no completion verdict.** Read the task's review step with
+  `dispatch steps --issue <KEY>`. The reviewer that owns the run sends one `handoff_complete` with
+  `approve` or `changes` at the commit it read. Those are the verdicts `REVIEWER_VERDICT_REQUIRED`
+  asks for. For `VERDICT_COMMIT_REQUIRED`, a built-in reviewer sets its report's `head` to the
+  reviewed commit. A review role defined by the deployment or plan sends no `report`. If its launch
+  has no `LEGION_REVIEW_HEAD`, it gives the reviewed commit as `commit`. For
+  `VERDICT_CALLER_FORBIDDEN`, ask the reviewer of that run to complete it. GitHub reviews cannot
+  supply a missing verdict.
+- **A second verdict was refused.** `REVIEW_ALREADY_DECIDED` gives the verdict and commit the
+  daemon already recorded for this run. A new verdict needs a new review run, not another
+  `handoff_complete` for the same run.
+- **GitHub approval was refused in `comment` mode.** For `REVIEW_APPROVAL_FORBIDDEN`, post findings
+  with `submit_review` and `event: comment`. Send your verdict with `handoff_complete`.
+- **A review is recorded, but the round is waiting.** A `COMMENT` review is normal in both modes.
+  `submittedReviews` in `read_record` lists GitHub submissions, not the step verdict. Check the
+  completion and reviewed commit of the task's review step. An `approve` verdict can still wait
+  while GitHub checks the head's mergeability. If GitHub requires a separate approval at merge,
+  honor the repository rule without starting another Legion review round.
+- **The pull request or its head moved.** `submit_review` and `handoff_complete` can refuse a moved
+  head with `REVIEW_HEAD_MOVED`. Read the new recorded head before submitting findings or completing
+  an open round. If `handoff_complete` returns `REVIEW_PULL_REQUEST_MOVED`, the review run got a
+  different pull request or none at all. Ask the architect for a run on the current pull request.
+  A forward merge of `main` preserves a recorded verdict and needs no new completion.
+  In later rounds, `Last reviewed commit: <sha>` is the head of the previous verdict for the task.
+  When it names `none` or that commit is not an ancestor of the new head, the reviewer reads the
+  whole change.
 - **The merger merges nothing.** It merges nothing while the head conflicts with its base, which
   GitHub can neither merge nor start pull-request CI for: the merger merges the base forward itself
   while the issue stays in `merging`, and it merges the new head once the checks the repository
@@ -2350,8 +2320,7 @@ These arrive as messages on the Dispatch issue:
   ([An architect is told `pull-request-missing`](#an-architect-is-told-pull-request-missing)).
 - **A worker's completion refused `HANDOFF_STALE_ENTRY`.** The phase the completing turn was
   working ended under that turn, and the role has since been handed the phase's work again: the
-  issue left the phase and came back, as when a request for changes ended a review round the
-  reviewer had not completed. The daemon ends no turn, so the turn reporting the completion is of
+  issue left the phase and came back. The daemon ends no turn, so the turn reporting the completion is of
   an entry behind the one the role's phases row names, and nothing is recorded. The refusal
   names the issue, the role and the phase, the entry the completion is of and the entry the
   role's phases row is on, and then what decided it, which is one of four readings: the
@@ -2457,9 +2426,11 @@ head's checks end: while a check of the head runs, the daemon waits for the head
 logs `workflow: a confirmed conflict needs no merge yet` with `headChecks` `running`. The base
 requires a current branch. The daemon could not read the base's rules. In `testing` and
 `reviewing` none of the last three asks a merge, so the round goes on at the conflicting head;
-after a reviewer hands off its technical review without a decision, the daemon waits until
-GitHub confirms that no check is running. Then it asks the implementer to merge if it cannot
-read the base rules or a required check has no result at the head. If every step has run,
+if a confirmed conflict alone prevents required checks from starting, the reviewer can complete
+with `approve` at the reviewed head when all other evidence permits it. Legion records the verdict
+but keeps the round open. Once no check is running, Legion asks the implementer to merge the base
+if it cannot read the base rules or a required check has no result at the head.
+If every step has run,
 in `accepting` with no step after acceptance, or in `retro` on a run from before the retro moved
 beside the merge, the
 conflict waits for the merger. Its log says which: `workflow: a conflict
@@ -2471,11 +2442,10 @@ GitHub answered before the newest read the record holds of the same head is drop
 `workflow: GitHub's merge state answered before the read the record holds; the read is dropped`,
 so an answer that waited behind a newer one never releases a first read or clears a conflict. A merge
 forward keeps the phase: the role asked — the implementer, or in `merging` the merger — merges in
-the issue workspace and pushes with no handoff and no completion, the phase's worker, when that is
-the reviewer, where the merge follows its technical review, or, at `step`, the role of the
-deployment whose step runs, is told to stop writing the workspace and not to complete its phase at
-the old head, and is then told the new head, and `workflow: the merge forward landed` names both
-heads.
+the issue workspace and pushes with no handoff and no completion. If the active worker is a
+reviewer or runs a deployment-defined step, Legion tells it to stop writing to the workspace and
+not to complete at the old head. It then tells the worker the new head. The log entry
+`workflow: the merge forward landed` names both heads.
 At `step`, a role the deployment no longer defines is told neither, since its task stays stopped until the role is defined again.
 A hold or a landed queued for such a role before the restart that dropped it is not sent either: the
 restarted daemon logs `outbox merge-forward message finished undelivered: the workflow no longer
@@ -2485,14 +2455,14 @@ A completion of `testing`, `reviewing`, `step` or `retro`, the phase the issue s
 only on a run from before the retro moved beside the merge), that names a head a merge
 forward replaced, the head an earlier merge forward replaced included, or that names no head once
 a merge forward landed, is refused `HANDOFF_HEAD_MERGED_FORWARD` and moves nothing; the daemon
-keeps the refusal, so the same call again is answered `HANDOFF_ALREADY_RECORDED`, and the
-completion is made again at the new head. A completion of a phase the issue has already left is
+keeps the refusal, so the same call again is answered `HANDOFF_ALREADY_RECORDED`. Finish an open
+step at the new head. A completion of a phase the issue has already left is
 recorded or refused as a completion behind its phase entry is
-([Concepts](/legion/legion/concepts/#review-signalling)). A merge forward after the reviewer's
-approval asks no new review. A red check sends nothing back from anywhere.
+([Concepts](/legion/legion/concepts/#review-signalling)). A forward merge of `main` keeps a recorded
+review verdict. Do not submit a second completion. A red check sends nothing back from anywhere.
 
-That refusal compares heads by name, so one completion at `step` escapes it. A role the deployment
-defines reports the commit its workspace stands on, `@-`. When that role made a commit of its own on
+That refusal compares heads by name, so one completion at `step` escapes it. A role of a type other
+than `review` reports the commit its workspace stands on, `@-`. When that role made a commit of its own on
 top of the head a merge forward replaced, its completion names that commit, which is neither the
 replaced head nor the new one, and the daemon takes it: it keeps the heads each merge forward
 replaced and left, not a commit graph, and a commit the role did not push is on no remote. To find
@@ -3330,7 +3300,7 @@ tells nothing: that completion decides the issue.
   The repository is worked.
   The daemon's read of an issue's pull request, at the daemon's start and after every handoff
   ([GitHub events wait](#github-events-wait)), still brings in an opened pull request, a new head,
-  the head's mergeability and merge state, a merge and a deciding review.
+  the head's mergeability and merge state, and a merge. A GitHub review is not a step verdict.
   Those reads do not replace missing CI settlement events, so an issue waiting on one still needs it.
   An operator installs Dispatch's GitHub App on the repository ([The GitHub Apps](/legion/legion/running-legion/#the-github-apps));
   the daemon asks Dispatch again on its own, 30 s doubling to 10 min, and the line goes at the

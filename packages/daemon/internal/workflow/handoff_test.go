@@ -19,23 +19,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// A rework round ends with that round's own implementer handoff. The implementer's pushes during
-// the round only synchronize the pull request: before this held, round 1's handoff commit stayed
-// on the implementer's row, so the first push of every later round moved the issue to testing and
-// started the tester on the old commit. Its handoff record is cleared with its commit when the
-// round starts, so neither reads as the new round's completion; the tester's task then names the
-// round's record with the command that reads that version, the commit the implementer reported
-// with it and the report itself.
 func TestReworkRoundAdvancesOnlyOnThatRoundsHandoff(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"}, phase.Reviewing)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})
+	seedRoundOneRows(t, pool)
 	implementer := wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, HandoffCommit: "round-0", HandoffRecord: "implement-0", HandoffVersion: 1})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, HandoffRecord: "review-1", HandoffVersion: 1})
-	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
 	apply := func(eventID string, fact intake.Fact) {
@@ -48,7 +40,9 @@ func TestReworkRoundAdvancesOnlyOnThatRoundsHandoff(t *testing.T) {
 			t.Fatalf("ApplyFact %s refused: %+v", eventID, *result.Refusal)
 		}
 	}
-	apply("changes-requested", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "fix the widget", Submitted: reviewerSubmitted(headOne)})
+	rejected := reviewCompletion(t, pool, "LEGION-208", headOne, "fail")
+	rejected.Summary = "fix the widget"
+	apply("changes-requested", rejected)
 	assertPhase(t, pool, phase.Implementing)
 
 	apply("rework-push", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headTwo})
@@ -208,31 +202,22 @@ func TestArchitectUnchangedByAWorkersCompletionAtAdmitted(t *testing.T) {
 	}
 }
 
-// A role's completion of a file-backed phase is taken whether it names a commit or not: the planner, the
-// tester and the reviewer send one only when their record names a head, so a taken completion
-// can hold a record and no commit. Such a role has reported its phase. Once the issue has left
-// that phase, a further completion of the role - here the reviewer's, naming a newer record after
-// the request for changes moved the issue to implementing - is refused HANDOFF_NOT_CURRENT_PHASE,
-// and the row keeps the completion that was taken (the workflow core's leftItsPhase).
-func TestAFurtherCompletionOfALeftPhaseWhoseTakenCompletionNamedNoCommitIsRefused(t *testing.T) {
+func TestAFurtherCompletionOfALeftReviewRoundIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedReviewOf(t, pool, headOne, "green")
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	applyRefusingNothing(t, pool, engine,
-		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
-		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "rename the widget", Submitted: reviewerSubmitted(headOne)})
+	report := reviewCompletion(t, pool, "LEGION-208", headOne, "fail")
+	applyRefusingNothing(t, pool, engine, report)
 	assertPhase(t, pool, phase.Implementing)
 	taken := phaseRowOf(t, pool, claim.RoleReviewer)
-	if taken.HandoffRecord != "review-1" || taken.HandoffCommit != "" {
-		t.Fatalf("the reviewer's row = %+v, want its taken completion naming review-1 and no commit", taken)
+	if taken.HandoffRecord != "review-1" || taken.HandoffCommit != headOne {
+		t.Fatalf("the reviewer's row = %+v, want its taken completion naming review-1 and %s", taken, headOne)
 	}
 
-	result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", "review-again", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
-		Claim: reviewClaim, Summary: "reviewed again", HandoffRecord: "review-2", HandoffVersion: 2}, completion(pool, engine, "review-again"), engine, admissionStub{})
-	if err != nil {
-		t.Fatalf("ApplyFact: %v", err)
-	}
+	report.Verdict = "pass"
+	report.Summary, report.HandoffRecord, report.HandoffVersion = "reviewed again", "review-2", 2
+	result := complete(t, pool, engine, "review-again", report)
 	if result.Refusal == nil || result.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
 		t.Fatalf("the reviewer's further completion = %+v, want HANDOFF_NOT_CURRENT_PHASE: its completion of reviewing was taken", result.Refusal)
 	}
@@ -253,21 +238,15 @@ func assertPhase(t *testing.T, pool *pgxpool.Pool, want phase.Phase) {
 	}
 }
 
-// The reviewer usually approves the head it was just shown, before CI settles on it. The approval
-// ends the round all the same, and the settlement that follows finds the issue in accepting and
-// moves nothing (dispatch://INFRA-714/spec R1).
 func TestAnApprovalBeforeTheChecksSettleAdvancesWithoutThem(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"}, phase.Reviewing)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, Failing: []string{}})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", HandoffRecord: "review-1", HandoffVersion: 1})
-	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
+	seedRoundOneRows(t, pool)
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "github", "approved", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}, engine, admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact approval: %v", err)
-	}
+	mustTake(t, "reviewer approval", complete(t, pool, engine, "approved", reviewCompletion(t, pool, "LEGION-208", headOne, "pass")))
 	assertPhase(t, pool, phase.Accepting)
 	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "github", "checks-green", intake.PullRequestChecks{
 		Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne, CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}, Generation: 1, Snapshot: "green-1", Failing: []string{},
@@ -277,16 +256,9 @@ func TestAnApprovalBeforeTheChecksSettleAdvancesWithoutThem(t *testing.T) {
 	assertPhase(t, pool, phase.Accepting)
 }
 
-// toSecondReviewRound takes LEGION-208, seeded in its first review round (seedReviewOf at head),
-// through that round by record — its reviewer's request for changes and completion — and through
-// implementing and testing, each completed by record, into its second review round, whose reviewer
-// has not completed. The implementer's push to head-2 arrives with its synchronize, so no head run
-// holds a red at head-2. The reviewer's row then holds no handoff record, report or session.
 func toSecondReviewRound(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
-	applyRefusingNothing(t, pool, engine,
-		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headOne, Author: testReviewApp, Body: "rename the widget", Submitted: reviewerSubmitted(headOne)},
-		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1})
+	applyRefusingNothing(t, pool, engine, reviewCompletion(t, pool, "LEGION-208", headOne, "fail"))
 	assertPhase(t, pool, phase.Implementing)
 	applyRefusingNothing(t, pool, engine,
 		pushedFromTo(headOne, headTwo, "legion-implementer[bot]"),
@@ -318,22 +290,15 @@ func phaseRowOf(t *testing.T, pool *pgxpool.Pool, role claim.Role) record.PhaseR
 	return row
 }
 
-// A reviewer whose first round completed by record starts its second round not completed: the
-// record its first completion named is cleared with the round, and the round's own record is what
-// its second completion names. The push to head-2 took GitHub's answer with it, as every head move
-// does, so the approval of head-2 waits on the daemon's read of the merge state for that head and
-// the round ends there rather than at either completion.
 func TestASecondReviewRoundIsNotCompletedByTheFirstRoundsRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedReviewOf(t, pool, headOne, "green")
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	toSecondReviewRound(t, pool, engine)
-	applyRefusingNothing(t, pool, engine,
-		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headTwo, HeadSHA: headTwo, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headTwo)})
-	assertPhase(t, pool, phase.Reviewing)
-	applyRefusingNothing(t, pool, engine,
-		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-2", HandoffVersion: 2})
+	report := reviewCompletion(t, pool, "LEGION-208", headTwo, "pass")
+	report.HandoffRecord, report.HandoffVersion = "review-2", 2
+	mustTake(t, "round 2's completion", complete(t, pool, engine, "second-review", report))
 	if reviewer := phaseRowOf(t, pool, claim.RoleReviewer); !reviewer.Completed() || reviewer.HandoffRecord != "review-2" || reviewer.HandoffVersion != 2 {
 		t.Fatalf("the round-2 reviewer's row = %+v, want it completed at its own record review-2 version 2", reviewer)
 	}
@@ -669,18 +634,22 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 				seedRunAt(t, pool, key, 1, stepPlace(1).StepPlace("y"), token,
 					record.RunEntry{Entry: 1}, stepClock, true)
 			}
+			if tc.role == claim.RoleReviewer && !roundEntryOnOpenRun(t, pool, key, tc.role,
+				record.RunEntry{Entry: 1, Task: "Review pull request #42."}, stepClock) {
+				t.Fatalf("no open reviewer run for %s", key)
+			}
 			run := claimRunOf(t, pool, key, 1, token)
 			// A PR write names only the open runs on its branch, so use the stored run's branch.
 			pr := record.PullRequest{Issue: key, Repo: "sjawhar/legion", Number: 42, Branch: run.Branch, State: record.PullRequestOpen, HeadSHA: headOne}
+			if tc.role == claim.RoleReviewer && !tc.child {
+				pr.MergeState = record.MergeStateUnknown
+			}
 			if tc.merged {
 				pr.State, pr.MergeSHA = record.PullRequestMerged, "merged"
 			}
 			seedPR(t, pool, pr)
 			row := record.PhaseRow{Issue: key, Role: tc.role, Claim: run.Claim,
 				StepTask: run.Ref.Task().String(), StepPlace: run.Ref.Position()}
-			if tc.child {
-				row.Decision = &record.ReviewDecision{State: "approved", Head: pr.HeadSHA}
-			}
 			seedPhase(t, pool, row)
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			got := complete(t, pool, engine, "completed", intake.HandoffComplete{

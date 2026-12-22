@@ -167,7 +167,7 @@ changes it.
 
 With the daemon's key-mode mint sets, no role token can create a check run or a commit status.
 A deployment using `token_command` must narrow its broker profiles to enforce the same limit.
-A review never comes from the App that wrote the change. `gh api /apps/<app slug> --jq .permissions`
+With separate Apps, an approval the repository requires does not come from the App that wrote the change. `gh api /apps/<app slug> --jq .permissions`
 shows what an App asks accounts for, and `gh api /app/installations/<id> --jq .permissions`, under
 the App's own JWT, shows what one account granted it. The mint reads that second set before each
 token and asks for the role's permissions cut down to it: a permission the account has not approved
@@ -181,10 +181,10 @@ itself reads GitHub with the implement App too, at these moments and at no other
 runtime starts, which covers what arrived while the daemon was down, and a start read that finds
 GitHub's merge state `unknown` asks for the ladder below; once an agent's handoff has
 been recorded, the moment the daemon next decides on that pull request's state; in the merge-state
-ladder, five reads half a minute apart, which a review round whose approval waits on GitHub asks
-for, a push to the head of an issue in the workflow, from `admitted` through `merging`, asks for,
-and a push to the base asks for each such issue whose pull request is open on that base; after a
-ladder whose five
+ladder, five reads half a minute apart, which a review round waiting on GitHub's merge state can
+ask for. A push to the head of an issue in the workflow, from `admitted` through `merging`, also
+asks for that read, and a push to the base asks for each open pull request on that base. The daemon
+reads again after a ladder whose five
 reads all answered `unknown`, or a second read of a conflict whose five attempts answered no
 state, again and again with waits of one, two, four and eight minutes and then ten, until GitHub
 answers a state, the head moves or the pull request is no longer open, each
@@ -287,14 +287,8 @@ webhook or a separate read:
   the task's branch on GitHub again, judges the wait of the merge again, and tells
   `pr-closed-unmerged` only where that read finds none open that holds the close and no merge
   moves the issue on.
-  The merge of the pull request of the task that merges, into a branch that is not another
-  issue's, closes each other task's open pull request, with the comment `Merged in #<n>.`. Its
-  merge into another issue's branch closes them, with the same comment, once a later merge carries
-  it to a branch that is not another issue's (the base's merge into the default branch), whether
-  the issue is done by then or not; a path through another issue's join branch closes none. A
-  close of such a pull request after that merge, or after the merge that carried it on, tells the
-  architect nothing and reads no branch, since the work it holds merged.
-  The comment is written once: after a lost answer, the retry looks for the comment's hidden key before it writes again.
+  Legion does not close another task's pull request when a task merges. GitHub decides whether
+  another request's head reached its base and updates that request's merge state.
   The daemon records whether the base is another issue's branch when it records the merge, so
   a later run of the base issue does not change that decision.
 - **A head that moved.** These reads, the merge-state ladder, the base's batch and the conflict
@@ -306,10 +300,9 @@ webhook or a separate read:
   lookup, checked inside the synchronize's transaction.
   A push the read cannot rebuild is left to its own webhook.
   The merge-queue read remains bound to its head and applies no synchronize.
-- **A mergeability and a merge state.** GitHub's own answer for the head is recorded. It is what
-  a head conflicting with its base is read from, and what an approval waits on in `reviewing`.
-- **A review.** A deciding review whose webhook never arrived is applied, whatever phase the issue
-  is in.
+- **A mergeability and a merge state.** The daemon records whether GitHub says the head can merge.
+  That read helps resolve conflicts and can satisfy a review round that already has an `approve`
+  completion. It does not supply the verdict.
 - **A missing pull request.** An issue in `implementing` whose implementer completed, with no open
   or merged pull request recorded and none GitHub lists on its branch, is told to its architect as
   `pull-request-missing`, once per handoff commit
@@ -362,17 +355,17 @@ a return reads only open pull requests, so the start's read of the issue's task 
 the reopened one. A close GitHub redelivers after the reopen that undid it changes nothing. A record owes
 the start a read where it holds no merge answer the merge-state readers stop at (`unknown`,
 `mergeable` null, an incomplete `blocked`, none read, or one read before its base moved), or where
-a check result of its head would owe a read of GitHub's merge state: its review round waits on
-GitHub's answer or an approval ends it, a technical review stands at a confirmed conflict, or a
-check result decides a conflict again. The reads those owe are held in memory, so a restart ends
-them. A record whose debt cannot be worked out counts as owed too, and the start logs the error.
+a check result of its head would owe a read of GitHub's merge state. For example, a completed
+review can wait on mergeability, or a check result can change whether a conflict needs a merge of
+the base. The daemon keeps pending reads in memory and a restart discards them.
+A record whose debt cannot be worked out counts as owed too, and the start logs the error.
 Where a record comes to hold no merge answer the readers stop at only after the listing, as a push
 onto its base or a head move the stream applies meanwhile leaves it, its `mergeable` is left out,
-since that event owes a read of it; its other facts are compared, since no such event brings a
-review, and it counts as owed where none of them differs. Where a record owes none and GitHub
-answers a fact it did not hold, the start logs one
+since that event owes a read of it. The daemon compares its other facts and counts the read as
+owed if none differs. Where a record owes no read and GitHub answers a fact the record did not
+hold, the start logs one
 `recovered_by_boot_read` line: the repository (`repo`), the number (`pullRequest`), the issue
-(`issue`), the facts that differed (`fields`: `state`, `head`, `base`, `mergeable`, `review`), each
+(`issue`), the facts that differed (`fields`: `state`, `head`, `base`, `mergeable`), each
 as an object of what the record held (`recorded`) and what GitHub answered (`read`), the record's
 `head_updated_at` and `state_read_at`, and GitHub's `updated_at`; the delivery that never came lies
 between them. A `mergeable` read as `UNKNOWN` is GitHub's null for the head and base the record
@@ -384,8 +377,8 @@ requests it listed (`listed`), those it read (`read`), those whose read failed o
 left unread (`failed`), those of `read` whose record owed the start a read (`owed`), and those it
 recovered a fact of (`recovered`). A read that finds a merge or a close and then fails to apply it
 counts in `failed` alone, and logs none of its facts; a failed apply of a head it follows or of the
-mergeability is logged as a warning, and the read's facts are still logged. The read reads no
-review: a review reaches the daemon by its webhook, or by the reviewer's own `submit_review`. A
+mergeability is logged as a warning, and the read's facts are still logged. The read does not
+recover a review verdict from GitHub. Only a review step's completion supplies its verdict. A
 read the daemon's stop cuts short counts
 in none of them, nor does one of a pull request the record holds closed by the time it is read. So
 a start whose `read` falls short of `listed` read only part of the record and proves nothing, and a
@@ -706,8 +699,8 @@ Dispatch read them, delete the files, then install every App from
   smaller) once the probe pod and,
   under `controller: daemon`, the controller's pod are counted; `admission_cap` counts the issues
   the daemon has started rather than the pods. An issue can keep its pod with no slot through
-  `accepting`, `retro` and `merging` if the effective review approval of its head does not bind
-  a slot, in `verifying` from its merge on to its own close, or while it has given back its slot
+  `accepting`, `retro` and `merging` if a review verdict that moved the issue past review does not
+  bind a slot, in `verifying` from its merge on to its own close, or while it has given back its slot
   to wait on another issue
   ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
   An issue pod the pool cannot place stays `Pending` until
@@ -831,15 +824,14 @@ What each part is for:
   accepted and read for nothing: the loader warns once per project that sets it, `legion start`
   logs each warning as it boots, and `legion config check` prints each after its `Config OK` line
   and exits 0. Remove the key.
-- **`projects.<KEY>.review_on_github`** (optional) is the review the project's reviewer submits on
-  GitHub: `approve`, the default, or `comment`. With `approve`, the reviewer's own `APPROVE` or
-  `REQUEST_CHANGES` decides its review round, and the merger asks the reviewer to approve a base
-  merge where a repository rule requires a fresh approval. With `comment`, the reviewer submits a
-  `COMMENT` review, which decides nothing, and sends its verdict, `approve` or `changes`, when it
-  completes; the merger asks it for no approval, and no review of the review App decides a round.
-  A review from an account with write access to the repository decides as it does under
-  `approve`. This release refuses `comment`, naming the key, because its reviewer cannot yet send
-  its verdict when it completes, so no review would decide a round.
+- **`projects.<KEY>.review_on_github`** (optional) controls whether the reviewer gives an approval
+  GitHub requires. In both `approve` (the default) and `comment` modes, the reviewer posts
+  findings with `submit_review` using `event: comment`. The review step's completion supplies
+  `approve` or `changes` and the reviewed commit. No GitHub review decides the round.
+  In `approve` mode, the reviewer can submit a separate GitHub approval when the repository
+  requires one it can count. In `comment` mode, the architect does not request approval from the
+  Legion reviewer. If a repository still requires one, the architect arranges it separately from
+  an eligible reviewer.
 - **`projects.<KEY>.role_profile`** is refused as an unknown key of the project: remove it before you upgrade.
   Every project runs the current role prompts, skill rows, task agents and controller input policy.
 
@@ -1150,17 +1142,15 @@ What each part is for:
   `token_command`. With `token_command` the daemon holds no key and runs the command for each
   lease it needs. The daemon finds each App's installations itself. `installations` (owner to
   installation id) is optional, and an App with `token_command` takes none, since the command's
-  release names each installation. The daemon refuses one App for both roles at boot, since the
-  workflow tells the reviewer's reviews by the review App's login, unless
-  `one_app_for_both_roles: true`, a project's switch to one App. Under it every role works as the
+  release names each installation. Set `one_app_for_both_roles: true` to use the same App for both
+  roles. Under it every role works as the
   implement App: `review` may be left out, and a `review` that differs from `implement` in its
   `app_id`, credential or `installations` is refused. With a key, each role's token holds its own
   role's permissions; an App on `token_command` gives every role what its command's profile
   releases, and the daemon does not narrow it to the role's set. The boot reads that App's login
-  and installations once for both roles, and a review from another account decides a round only
-  where GitHub gives that account the type `User`. GitHub refuses an App's approval of a pull
-  request the App opened, so switch a project only once no repository and base branch it merges
-  into requires an approval that the review App can give. The boot logs one line,
+  and installations once for both roles. Select `review_on_github: comment` for a project that
+  uses one App. GitHub refuses an App's approval of a pull request the App opened. If the
+  repository requires an approval, an eligible reviewer must give it separately. The boot logs one line,
   `legion daemon: github apps`, naming the project, `one_app_for_both_roles`, each role's App id
   and the reviewer's login.
 - **`gates.design`**: the design gate steps, a list naming `criteria` (the root issue's Verification document) and `spec` (its primary document), in the order a person approves them.
@@ -1651,8 +1641,8 @@ answer. A pre-registration states seven things.
    an issue's start to its merge. Say how it is computed and which records it is read from. List
    secondary measures if you want them, and let none of them decide the experiment. Say which
    roles the arms reach (`roles`), and check that no reached role decides the outcome: where the
-   task has those steps, a merge waits on the reviewer's approval and the architect's sign-off, and
-   the tester's fail sends
+   task has those steps, a merge waits on the reviewer's completion verdict and the architect's
+   sign-off, and the tester's fail sends
    work back, so where the arm reaches those roles a merge rate or a count of review rounds is
    partly the treatment's own verdict, and a laxer reviewer reads as a better arm. Leave such
    roles out of `roles`, or choose an outcome no reached role decides.
@@ -2402,7 +2392,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   `production_check` is worked by the implementer, and one opened after it by the role that
   setting names.
 
-  The `merge waits` line counts the review rounds whose approved head waits on GitHub's merge
+  The `merge waits` line counts the review rounds whose `approve` completion waits on GitHub's merge
   state and names the oldest head: its issue, the pull request the wait is on (`<repo>#<number>`
   when it is in another repository than the issue's own pull request), the head, and what the record holds
   of the daemon's last read of that head (`merge waits: none` when no round waits). The part after

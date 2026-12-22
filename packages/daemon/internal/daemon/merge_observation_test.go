@@ -271,20 +271,15 @@ var mergeOfMainCompares = map[string]string{
 		`{"sha":"merged","commit":{"message":"Merge main"},"parents":[{"sha":"code"},{"sha":"m1"}]}]}`,
 }
 
-// A merge of main that a merge-state read sees first keeps the approval of the task's own pull
-// request (INFRA-3570 spec v117, R13; "of course merging main doesn't reset an approval",
-// dispatch://INFRA-3570/comment/723045b6-8dd8-44b4-9e6c-76f949754d02): the ladder's read finds
-// CAPTURE-1's pull request at merged, a merge of main into its approved head code, and the
-// synchronize it applies carries the commit read, so the workflow core keeps the approval yes and
-// tells the merger it may merge merged. The record names no base, so the read compares on the base
-// GitHub answered.
+// The ladder learns a forward merge from GitHub before a webhook can report it.
 func TestAMergeStateReadOfAMergeOfMainKeepsTheApproval(t *testing.T) {
 	t.Parallel()
 	answer := observedPull(t, cleanPull, "merged", captureHeadUpdated.Add(time.Minute), false)
 	rig := newReadRig(t, func(t *testing.T, pool *store.Pool) {
 		seedObservationMerge(t, pool)
-		if _, err := pool.Exec(context.Background(), `update pull_requests set approval = '{"yes":true,"head":"code","mergerTold":"merge@code"}' where issue = 'CAPTURE-1'`); err != nil {
-			t.Fatalf("approve CAPTURE-1's pull request at code: %v", err)
+		seedPassedMergeReadReview(t, pool, "CAPTURE-1", "code")
+		if _, err := pool.Exec(t.Context(), `update pull_requests set approval = approval || '{"mergerTold":"merge@code"}' where issue = 'CAPTURE-1'`); err != nil {
+			t.Fatalf("record the merger's notice at code: %v", err)
 		}
 	}, func(int32) pullAnswer { return answer })
 	rig.compares = mergeOfMainCompares

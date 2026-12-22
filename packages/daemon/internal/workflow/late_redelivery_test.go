@@ -20,19 +20,11 @@ import (
 )
 
 // Dispatch's redelivery sweep asks GitHub for a failed delivery again for up to 72 hours, so a
-// webhook can reach the daemon that long after the events that followed it. A redelivery of a
-// delivery the daemon applied carries that delivery's id and is dropped as a duplicate; the tests
-// here apply a late event whose newer state came from another delivery, or from the daemon's own
-// read of an issue's pull request - the facts that read applies (opened-read, head-read,
-// review-read), each built here as the read builds it - and show that the late event changes no
-// record.
+// webhook can reach the daemon that long after the events that followed it.
 
-// recordTables is every row of the records a GitHub fact can write - the issues, their phase rows,
-// the pull requests and what each remembers of its settled heads, the production checks and the
-// outbox - as text, to compare before and after a fact.
 func recordTables(t *testing.T, pool *pgxpool.Pool) string {
 	t.Helper()
-	return tablesText(t, pool, "issues", "phases", "pull_requests", "pull_request_settled_heads", "production_checks", "outbox")
+	return tablesText(t, pool, "issues", "phases", "plan_tasks", "step_starts", "pull_requests", "pull_request_settled_heads", "production_checks", "outbox")
 }
 
 // tablesText is every row of tables as text.
@@ -228,53 +220,40 @@ func TestALateEventOfAMergedPullRequestChangesNothing(t *testing.T) {
 	}
 }
 
-// GitHub orders a pull request's deciding reviews by when they were submitted, then by id, and
-// the pull request keeps the newest it has had (record.PullRequest.ReviewSeen), whether that one
-// came by its webhook or by the daemon's read of the reviews (the daemon's readReviews, which applies
-// a review its webhook did not bring as the webhook would). A deciding review submitted before it,
-// delivered late, records nothing: the round keeps the newer decision.
 func TestALateReviewOlderThanTheNewestChangesNothing(t *testing.T) {
 	t.Parallel()
-	submitted := lateApplied
-	webhook := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12, SubmittedAt: submitted, State: "approved",
-		CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
-	read := webhook
-	read.HeadSHA = ""
+	const key = "LEGION-208"
 	for _, tc := range []struct {
-		name   string
-		newest intake.PullRequestReview
+		name, deliveryHead string
 	}{
-		{"after the newest review's webhook", webhook},
-		{"after the daemon's read of the newest review", read},
+		{"webhook with the pull request head", headOne},
+		{"kept review with only its commit", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedReviewOf(t, pool, headOne, "green")
-			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-			apply("newest-review", tc.newest)
-			if got := pullRequestAt(t, pool); got.decision != "approved" {
-				t.Fatalf("after the newest review the round's decision is %q, want approved", got.decision)
+			seedMergeStateRound(t, pool, record.MergeStateBehind)
+			pr := recordedPR(t, pool, key)
+			pr.ReviewSeen = record.ReviewOrder{ID: 12, SubmittedAt: lateApplied}
+			seedPR(t, pool, pr)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			apply := applyFacts(t, pool, engine)
+			report := reviewCompletion(t, pool, key, headOne, "pass")
+			mustTake(t, "the reviewer's completion", apply("reviewer-complete", report))
+			assertPhase(t, pool, phase.Reviewing)
+			if got := reviewerDecision(t, pool); got == nil || got.State != "approved" || got.Head != headOne || got.Entry != report.Entry {
+				t.Fatalf("the decision before redelivery = %+v, want the completion's approval of headOne at entry %d", got, report.Entry)
 			}
-			lateChangesNothing(t, pool, apply, "late-review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, SubmittedAt: submitted.Add(-time.Hour),
-				State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "rename the widget", Submitted: reviewerSubmitted(headOne)})
+			if seen := recordedPR(t, pool, key).ReviewSeen; seen.ID != 12 || !seen.SubmittedAt.Equal(lateApplied) {
+				t.Fatalf("review order before redelivery = %+v, want %+v", seen, pr.ReviewSeen)
+			}
+			lateChangesNothing(t, pool, githubFacts(t, pool, engine), "late-review", intake.PullRequestReview{
+				Repo: pr.Repo, Number: pr.Number, ID: 11, SubmittedAt: lateApplied.Add(-time.Hour),
+				State: "changes_requested", CommitID: headOne, HeadSHA: tc.deliveryHead, Author: testReviewApp,
+				Body: "rename the widget", Submitted: reviewerSubmitted(headOne)})
 		})
 	}
 }
 
-// A deciding review submitted before the entry the reviewer's run stands at was raised, the start
-// of that run (record.Run.StartedAt), is a review of an earlier round, and decides nothing of the round
-// that stands, however late it is applied - a webhook redelivered late, or a message the intake
-// gave up on and replayed: a person's by that time alone, and the review App's when its record
-// names an entry other than the run's (record.SubmittedReview.Entry), whatever its time: the
-// workflow core reads the App's review by its entry (INFRA-3570 S3, R27 "A review of an earlier
-// run"; CHECK's reading of 2026-12-19). It is dropped before anything is written, so the round
-// records no refusal of it either, even where its record names a head that is no longer the pull
-// request's. Here round 1 (entry 1) ended undecided at the head it reviewed and round 2 (entry 2)
-// stands at that same head, raised at raised.
-//
-// What the rule leaves deciding: a record that names no entry; a person's review with no
-// submission time; and any person's review submitted after the raise. (The engine let the App's
-// review of the earlier entry submitted after the raise decide; the core does not.)
 func TestAReviewOfAnEarlierRoundDecidesNoLaterRound(t *testing.T) {
 	t.Parallel()
 	raised := time.Date(2026, 9, 21, 0, 0, 0, 0, time.UTC)
@@ -290,8 +269,6 @@ func TestAReviewOfAnEarlierRoundDecidesNoLaterRound(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		review intake.PullRequestReview
-		// decides is the state the review decides round 2 with, "" for none.
-		decides string
 	}{
 		{name: "a review-App approval whose record names the earlier entry",
 			review: app("approved", "ship it", submittedAt(reviewClaim, headOne, 1), before)},
@@ -301,9 +278,9 @@ func TestAReviewOfAnEarlierRoundDecidesNoLaterRound(t *testing.T) {
 		{name: "a review-App approval of the earlier entry submitted after the raise",
 			review: app("approved", "ship it", submittedAt(reviewClaim, headOne, 1), after)},
 		{name: "a review-App approval whose record names no entry",
-			review: app("approved", "ship it", reviewerSubmitted(headOne), before), decides: "approved"},
-		{name: "a person's changes request with no submission time", review: person(time.Time{}), decides: "changes_requested"},
-		{name: "a person's changes request submitted after the raise", review: person(after), decides: "changes_requested"},
+			review: app("approved", "ship it", reviewerSubmitted(headOne), before)},
+		{name: "a person's changes request with no submission time", review: person(time.Time{})},
+		{name: "a person's changes request submitted after the raise", review: person(after)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -314,16 +291,13 @@ func TestAReviewOfAnEarlierRoundDecidesNoLaterRound(t *testing.T) {
 			seedEntry(t, pool, "LEGION-208", claim.RoleReviewer,
 				record.RunEntry{Entry: 2, Task: "Continue root. Issue: LEGION-208. Phase: reviewing. Pull request: sjawhar/legion#42."}, raised)
 			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-			if tc.decides == "" {
-				lateChangesNothing(t, pool, apply, "late-review", tc.review)
-				if row := reviewerRow(t, pool); row.Decision != nil {
-					t.Fatalf("round 2's decision after the review of round 1 = %+v, want none", *row.Decision)
-				}
-				return
+			run := entryOf(t, pool, "LEGION-208", claim.RoleReviewer)
+			if run.Mark != record.RunOpen || run.Entry.Entry != 2 || !run.StartedAt.Equal(raised) {
+				t.Fatalf("the reviewer's standing run = %+v, want entry 2 raised at %s", run, raised)
 			}
-			apply("review", tc.review)
-			if row := reviewerRow(t, pool); row.Decision == nil || row.Decision.State != tc.decides {
-				t.Fatalf("round 2's decision = %+v, want the review's %s", row.Decision, tc.decides)
+			lateChangesNothing(t, pool, apply, "late-review", tc.review)
+			if row := reviewerRow(t, pool); row.Decision != nil || row.Completed() {
+				t.Fatalf("round 2 after the raw review = %+v, want it undecided and incomplete", row)
 			}
 		})
 	}

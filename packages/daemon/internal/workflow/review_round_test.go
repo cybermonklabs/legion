@@ -226,18 +226,14 @@ func commitNamed(row record.PhaseRow) string {
 	return row.ReviewedHead
 }
 
-// reviewRoundTwoNaming is LEGION-208 in its second review round, after the reviewer requested
-// changes at headOne in its first, its reviewer's row holding headOne, or no commit where noCommit
-// says so: a round whose deciding review recorded none, as a person's review or the reviewer's own
-// with no entry leaves it, stands in for that by taking the commit and the reviewer's history of
-// it (record.PhaseRow.Reviews) off the row before round 2 enters.
+// Remove both stored representations so the new run cannot recover the prior reviewed head.
 func reviewRoundTwoNaming(t *testing.T, noCommit bool) (*pgxpool.Pool, *Engine, func(string, intake.Fact) intake.Result) {
 	t.Helper()
 	if !noCommit {
 		return reviewRoundTwo(t)
 	}
 	pool, engine, apply := reviewRoundOne(t)
-	apply("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
+	mustTake(t, "reviewer requests changes", apply("request-changes", reviewCompletion(t, pool, "LEGION-208", headOne, "fail")))
 	if _, err := pool.Exec(context.Background(), "update phases set reviewed_head = '', reviewed_heads = '{}'::jsonb where issue = 'LEGION-208' and role = 'reviewer'"); err != nil {
 		t.Fatalf("take the commit off the reviewer's row: %v", err)
 	}
@@ -374,13 +370,10 @@ func bootResumesTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	})
 }
 
-// A reviewer relaunched in the middle of its round is given the boot's resume task, and its review,
-// which the daemon records under the entry the resumed claim serves, the run's, records the head it
-// read. Round 2 here stands at headTwo, and round 1's review read headOne.
 func TestAReviewAfterTheBootsResumeRecordsItsHead(t *testing.T) {
 	t.Parallel()
 	pool, engine, apply := reviewRoundOne(t)
-	apply("request-changes-1", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
+	mustTake(t, "round 1 requests changes", apply("request-changes-1", reviewCompletion(t, pool, "LEGION-208", headOne, "fail")))
 	mergesForward(t, pool, engine, headOne, headTwo, reviewTestedAt.Add(time.Hour))
 	backToReviewing(t, pool, engine, 2)
 	if got := reviewerRow(t, pool).ReviewedHead; got != headOne {
@@ -388,7 +381,7 @@ func TestAReviewAfterTheBootsResumeRecordsItsHead(t *testing.T) {
 	}
 	bootResumesTheReviewer(t, pool, engine)
 	deliveredTask(t, pool, "the boot's resume")
-	apply("request-changes-2", reviewAt(t, pool, 2, "changes_requested", headTwo, reviewTestedAt.Add(2*time.Hour)))
+	mustTake(t, "round 2 requests changes", apply("request-changes-2", reviewCompletion(t, pool, "LEGION-208", headTwo, "fail")))
 	if got := issuePhase(t, pool); got != phase.Implementing {
 		t.Fatalf("after the resumed reviewer's request for changes the issue is in %s, want implementing", got)
 	}
@@ -563,7 +556,7 @@ func TestEachWakeOfTheReviewerInReviewingEndsNamingItsRowsCommit(t *testing.T) {
 			name: "a woken reviewer whose issue has left reviewing", role: claim.RoleReviewer, after: reviewedPartOf("none"),
 			walk: func(t *testing.T) (*pgxpool.Pool, *Engine) {
 				pool, engine, apply := reviewRoundOne(t)
-				apply("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
+				mustTake(t, "reviewer requests changes", apply("request-changes", reviewCompletion(t, pool, "LEGION-208", headOne, "fail")))
 				if row, entry := reviewerRow(t, pool), reviewerEntry(t, pool); issuePhase(t, pool) != phase.Implementing || entry.Entry.Task == "" || row.ReviewedHead != headOne {
 					t.Fatalf("after the request for changes the issue is in %s and the reviewer's run holds the task %q and its row the commit %q, want implementing, round 1's task and %s",
 						issuePhase(t, pool), entry.Entry.Task, row.ReviewedHead, headOne)
@@ -599,41 +592,30 @@ func TestEachWakeOfTheReviewerInReviewingEndsNamingItsRowsCommit(t *testing.T) {
 	}
 }
 
-// A reviewer that a CI settlement brings back submits its review of the round that stands, which
-// the daemon records under the entry the woken claim serves, the run's, and the review moves the
-// commit to the head it read. The same review recorded under no entry decides the round and moves
-// nothing. Round 2 here stands at headTwo, and round 1's review read headOne.
-func TestAWokenReviewersReviewOfTheEntryItServesMovesTheCommit(t *testing.T) {
+func TestAWokenReviewersCompletionMustNameTheEntryItServes(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		// servesEntry is whether the review's record names the entry the woken claim serves.
-		servesEntry bool
-		want        string
-	}{
-		{name: "the entry the woken claim serves", servesEntry: true, want: headTwo},
-		{name: "no entry", want: headOne},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool, engine, apply := reviewRoundOne(t)
-			apply("request-changes-1", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
-			mergesForward(t, pool, engine, headOne, headTwo, reviewTestedAt.Add(time.Hour))
-			backToReviewing(t, pool, engine, 2)
-			outboxRan(t, pool)
-			releasesTheReviewer(t, pool, engine)
-			wakes(t, pool, engine, claim.RoleReviewer, "ses-reviewer", headTwo, pods.WakeChecks)
-			deliveredTask(t, pool, "the wake on a CI settlement")
-			review := reviewAt(t, pool, 2, "changes_requested", headTwo, reviewTestedAt.Add(2*time.Hour))
-			if !tc.servesEntry {
-				review.Submitted = reviewerSubmitted(headTwo)
-			}
-			apply("request-changes-2", review)
-			if got := issuePhase(t, pool); got != phase.Implementing {
-				t.Fatalf("after the woken reviewer's request for changes the issue is in %s, want implementing: the review decides the round", got)
-			}
-			if got := reviewerRow(t, pool).ReviewedHead; got != tc.want {
-				t.Fatalf("after the woken reviewer's review the reviewer's row reads the reviewed commit %q, want %q", got, tc.want)
-			}
-		})
+	pool, engine, apply := reviewRoundOne(t)
+	mustTake(t, "round 1 requests changes", apply("request-changes-1", reviewCompletion(t, pool, "LEGION-208", headOne, "fail")))
+	mergesForward(t, pool, engine, headOne, headTwo, reviewTestedAt.Add(time.Hour))
+	backToReviewing(t, pool, engine, 2)
+	outboxRan(t, pool)
+	releasesTheReviewer(t, pool, engine)
+	wakes(t, pool, engine, claim.RoleReviewer, "ses-reviewer", headTwo, pods.WakeChecks)
+	deliveredTask(t, pool, "the wake on a CI settlement")
+
+	report := reviewCompletion(t, pool, "LEGION-208", headTwo, "fail")
+	unnamed := report
+	unnamed.Entry = 0
+	if result := apply("no-entry", unnamed); refusalCode(result) != "HANDOFF_STALE_ENTRY" {
+		t.Fatalf("reviewer's completion with no entry = %+v, want HANDOFF_STALE_ENTRY", result.Refusal)
+	}
+	assertPhase(t, pool, phase.Reviewing)
+	if got := reviewerRow(t, pool); got.ReviewedHead != headOne || got.Decision != nil {
+		t.Fatalf("reviewer row after the refused completion = %+v, want prior head %s and no decision", got, headOne)
+	}
+	mustTake(t, "the woken reviewer's completion", apply("request-changes-2", report))
+	assertPhase(t, pool, phase.Implementing)
+	if got := reviewerRow(t, pool).ReviewedHead; got != headTwo {
+		t.Fatalf("the woken reviewer reported %s but the reviewer row names %s", headTwo, got)
 	}
 }

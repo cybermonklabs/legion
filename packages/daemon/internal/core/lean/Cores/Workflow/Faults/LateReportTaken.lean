@@ -38,10 +38,12 @@ def attestCodeOld (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
   else if AllOnMain s (Names (attestedInputs s t t.«at») row r) then "FAILED_INPUTS_ON_MAIN"
   else if attestedInputs s t t.«at» = [] ∧ (stepAt t t.«at»).1.implements = false ∨ late = true then ""
   else if t.wait ≠ "" then "ATTESTATION_WAITING"
-  else if (completionInputs s t t.«at»).2 = false then "ATTESTATION_INPUT_RUNNING"
-  else if StaleRead t entry r (completionInputs s t t.«at»).1 then "ATTESTATION_STALE_READ"
-  else if ∃ i ∈ (completionInputs s t t.«at»).1, OldAt t r i then "ATTESTATION_OLD_HEAD"
-  else ""
+  else
+    let expected := completionInputs s t t.«at» (decide (Fails row r))
+    if expected.2 = false then "ATTESTATION_INPUT_RUNNING"
+    else if StaleRead t entry r expected.1 then "ATTESTATION_STALE_READ"
+    else if ∃ i ∈ expected.1, OldAt t r i then "ATTESTATION_OLD_HEAD"
+    else ""
 
 /-- A late report is never refused for the work its failure NAMES: where it would not send the task itself back
 (`OwnOnMain`, the refusal LEGION's rule of 2026-12-17 22:52Z keeps, on which `MergedNeverBack` rests), the code of a

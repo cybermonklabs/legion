@@ -714,6 +714,12 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
+	early := false
+	if issue.Phase != phase.Verifying && fact.Generation == issue.Generation {
+		if early, err = e.hasEarlyMerge(ctx, tx, *issue, ""); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	// The read's moment is kept at the precision close_reads keeps (timestamptz, to the
 	// microsecond), so it equals the stored read's when the judge reads that back.
 	read := record.CheckRead{Issue: fact.Issue, Generation: fact.Generation, ReadAt: fact.ReadAt.UTC().Truncate(time.Microsecond),
@@ -729,7 +735,7 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 	} else if read.Failure == "" {
 		read.Failure = "the read carried no answer"
 	}
-	keepsFailure := read.Failure != "" && checksJudged(*issue)
+	keepsFailure := read.Failure != "" && (early || checksJudged(*issue))
 	var replaced *record.CheckRead
 	if keepsFailure {
 		if replaced, err = e.store.NewestCheckRead(ctx, tx, issue.Key); err != nil {
@@ -758,6 +764,9 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 		if err := e.keepVerification(ctx, tx, issue, fact.VerificationArtifactID, replaced); err != nil {
 			return intake.Result{}, err
 		}
+	}
+	if early {
+		return intake.Result{}, e.rememberEarlyCheckWait(ctx, tx, *issue, nil)
 	}
 	if issue.Phase != phase.Verifying {
 		if record.OnNextChange(*issue) {
@@ -995,6 +1004,12 @@ func (e *Engine) resultChanged(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		decided(asks, "verifying")
 		return intake.Result{}, e.askCloseRead(ctx, tx, *issue)
 	}
+	if merged, err := e.hasEarlyMerge(ctx, tx, *issue, ""); err != nil {
+		return intake.Result{}, err
+	} else if merged {
+		decided(asks, "early_task_merge")
+		return intake.Result{}, e.askCloseRead(ctx, tx, *issue)
+	}
 	// An open next change ends when each of its reasons is resolved, a check's by its pass, so a
 	// result's event reads the checks for it as for an issue in verifying (judgeOpenChange).
 	if record.OnNextChange(*issue) {
@@ -1119,7 +1134,7 @@ func (e *Engine) reassessAfterResult(ctx context.Context, tx pgx.Tx, issue recor
 		return err
 	}
 	if check == nil {
-		return e.openCheckWithSeq(ctx, tx, issue, issue.Merge, false, fact.Seq, wakeResult,
+		return e.openCheckWithSeq(ctx, tx, issue, "", issue.Merge, false, fact.Seq, wakeResult,
 			fmt.Sprintf("%s, recorded while next change %d carries a production failure", fact.Check, issue.NextChange))
 	}
 	check.RelookSeq = fact.Seq

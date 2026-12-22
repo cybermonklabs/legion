@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -14,7 +13,7 @@ import (
 
 // The owner's sign-off of a task that implements nothing passes, in order, the head the step it
 // accepts names (its commit, or the reviewer's approved head), else the head of the task's own pull
-// request, else, last, the head the task's join recorded (engine_transition.go's head block; LEGION,
+// request, else, last, the head the task's join recorded (the workflow core's passHead; LEGION,
 // 2026-12-20 04:37:26Z). A implements; B, the task that merges, needs A, implements nothing, and its
 // last step is the owner's acceptance. Every step up to the sign-off goes through the engine: A's
 // implementation, B's start and join, whose end writes B's joined head and its input A
@@ -29,9 +28,9 @@ import (
 //     after the join, so the pull request stands at another head than the joined one: the sign-off
 //     passes the pull request's head.
 //   - The reviewer approves B's pull request at that merged-forward head, the ancestry read of it
-//     finding A there (seeded as the read's evidence): the sign-off passes the approved head, not
-//     the joined one (S4OnMain's case). It does so also where the pull request moved on past the
-//     approved head after the approval: the approval comes before the pull request's head.
+//     finding A there: the sign-off passes the approved head, not the joined one. The case with a
+//     later pull request head also seeds an older handoff commit, as stored when the reviewer
+//     reported on one commit and approved another.
 //   - The planner names no commit and B has no pull request: a person merged A's pull request into
 //     main before B's join, so B's branch holds nothing main lacks and the outbox opens none
 //     (daemon/outbox_task_branch.go's openTaskPullRequest), which the deleted row stands for. No
@@ -91,23 +90,31 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 			if tc.pull == "forward" {
 				pull := pullRequestsOf(t, f.pool, f.issue.Key)[f.pulls["b"].Number]
 				pull.HeadSHA = forward
+				if tc.first == claim.RoleReviewer {
+					pull.Mergeability, pull.MergeState = record.MergeabilityMergeable, record.MergeStateClean
+				}
 				seedPR(t, f.pool, pull)
 			}
 			deliverStart(t, f.pool, f.issue.Key, "b", tc.first)
 			done := completedBy(t, f.issue.Key, tc.first, tc.agent, "b", "")
 			done.Commit, done.HandoffRecord = "", "b-"+string(tc.first)
+			done.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "b", tc.first).Entry.Entry
 			switch tc.first {
 			case claim.RoleTester:
 				done.Verdict, done.Commit = "pass", joined.JoinedHead
 			case claim.RoleReviewer:
-				done.Commit = joined.JoinedHead
+				done.Verdict, done.Commit = "pass", forward
+				done.AttestationRead = &intake.AttestationRead{Task: "b", Position: 1, Entry: done.Entry,
+					Attempt: joined.JoinAttempt, Head: forward, Inputs: map[string]string{"a": "head-a"}}
 			}
-			done.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "b", tc.first).Entry.Entry
 			mustTake(t, "B's "+string(tc.first)+" step", completeRaw(t, f.pool, f.engine, "b-"+string(tc.first), done))
-			if tc.first == claim.RoleReviewer {
-				approvedAt(t, f, "b", "a", forward)
-			}
 			if tc.later {
+				row := reviewerRowOf(t, f.pool, f.issue.Key, "b")
+				if row.Decision == nil || row.Decision.State != "approved" || row.Decision.Head != forward {
+					t.Fatalf("B's recorded review decision = %+v, want approval of %q", row.Decision, forward)
+				}
+				row.HandoffCommit = joined.JoinedHead
+				seedPhase(t, f.pool, row)
 				pull := pullRequestsOf(t, f.pool, f.issue.Key)[f.pulls["b"].Number]
 				pull.HeadSHA = "head-b-later"
 				seedPR(t, f.pool, pull)
@@ -142,39 +149,4 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 			}
 		})
 	}
-}
-
-// approvedAt approves task's review at head as the workflow core takes a reviewer's approval
-// (INFRA-3570 S3: the engine's own round, approveAttestation and its TriggerReviewApproved move, is
-// gone): the decision on the reviewer's row and the ancestry read of head finding input at its passed
-// head (the read's evidence at this entry and join attempt) are seeded, and GitHub's clean read of
-// task's pull request at head settles the round in the core, which attests the input and moves the
-// task on.
-func approvedAt(t *testing.T, f *attestationFixture, task, input, head string) {
-	t.Helper()
-	records := record.NewStore()
-	onTask(t, f.pool, f.engine, f.issue.Key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		row, err := f.engine.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-		if err != nil {
-			return err
-		}
-		row.Decision = &record.ReviewDecision{State: "approved", Head: head}
-		if err := records.PutPhase(ctx, tx, row); err != nil {
-			return err
-		}
-		run, err := f.engine.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-		if err != nil {
-			return err
-		}
-		attester, _ := s.plan.TaskOf(task)
-		read, _ := s.plan.TaskOf(input)
-		return records.PutAttestation(ctx, tx, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation, Task: input,
-			Attester: task, Position: s.walk.Place.Position, Entry: run.Entry.Entry, Attempt: attester.JoinAttempt,
-			SourceHead: read.PassedHead, ReadHead: head, Verdict: "read", Report: row.HandoffRecord})
-	})
-	pull := f.pulls[task]
-	mustTake(t, "GitHub's clean read of "+task+"'s pull request at "+head, applyFactsRaw(t, f.pool, f.engine)("clean-"+task+"-"+head,
-		intake.PullRequestMergeability{Repo: pull.Repo, Number: pull.Number, Base: pull.Base, HeadSHA: head,
-			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReviewsRequested: new(0),
-			HeadChecks: record.HeadChecksConcluded, ReadAt: f.engine.Now()}))
 }

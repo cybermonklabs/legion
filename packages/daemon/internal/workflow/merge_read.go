@@ -553,11 +553,11 @@ func (e *Engine) closedHistoryMove(ctx context.Context, tx pgx.Tx, issue record.
 	// Only a retro's agent is kept here, since a move that is no done starts and runs no retro
 	// (retroAtClose). Nothing here stops a claim, so a check of a merge its read could not confirm
 	// goes on with its look.
-	retro, err := e.keptRetroAgents(ctx, tx, issue, retroClosePlan{})
+	retro, err := e.keptRetroAgents(ctx, tx, issue, nil)
 	if err != nil {
 		return true, err
 	}
-	return true, e.tellKeptTurns(ctx, tx, issue, fact.Status, movedBy(fact), retro, "", "")
+	return true, e.tellKeptTurns(ctx, tx, issue, fact.Status, movedBy(fact), retro, nil, "")
 }
 
 // PersonsMoveDecides says whether a move of issue, out of the workflow, does what it does by who

@@ -55,6 +55,8 @@ func stepEvent(s State, e Event) (State, []Effect) {
 		return awaitAgent(s, e.At, e.AgentStart)
 	case EventSettle:
 		return settle(s, e.At)
+	case EventStaleCheck:
+		return staleCheck(s, e.At, e.CheckTask, e.CheckID)
 	case EventSettleStart:
 		return settleStart(s, e.At, e.Starting)
 	case EventBackward:
@@ -68,7 +70,7 @@ func stepEvent(s State, e Event) (State, []Effect) {
 			return agentAvailable(s, e.At, s.Generation, &e.Point)
 		}
 	case EventSignOff:
-		return signOff(s, e.At, e.SignOffTask)
+		return signOff(s, e.At, e.SignOffTask, e.SignOffHead)
 	}
 	return s, nil
 }
@@ -127,13 +129,29 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	}
 	ti := site.Task
 	t := s.Tasks[ti]
-	if t.State == TaskPassed {
+	place, row, entry, ran := site.Place, site.Row, site.Entry, site.Ran
+	rerun := rerunWaits(t, place)
+	if rerun && (!rerunStanding(t) || !ran || !entry.Given || r.Entry != entry.Entry || !rerunEntryRaised(s, t, place, entry)) {
+		return st.refuse(409, "HANDOFF_STALE_ENTRY", "this completion is not of the stale step's current run; nothing was recorded. "+StaleEntryInstruction)
+	}
+	if t.State == TaskPassed && !rerun {
 		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", passedWords(t.ID, s.Issue))
 	}
 	stands := standing(t)
-	place, row, entry, ran := site.Place, site.Row, site.Entry, site.Ran
+	if r.Role == Merger && stands == Merging {
+		if len(t.Reruns) != 0 {
+			return st.refuse(409, "STALE_STEPS_PENDING", "The merge waits for the stale steps of this task to pass again; nothing was recorded.")
+		}
+		if pr := s.PullRequest; pr.Task == t.ID && pr.State != "" && pr.Head != r.Commit {
+			return st.refuse(409, "HANDOFF_MERGE_HEAD_UNREAD", fmt.Sprintf(
+				"Legion has not read %s as the head of %s; nothing was recorded. Call handoff_complete again when the record shows that head.",
+				r.Commit, prName(pr.Repo, pr.Number)))
+		}
+	}
+	step, foundStep := stepAt(t, place)
+	reviews := r.Role == Reviewer || step.Type == TypeReview || entry.ReviewType
 	worker := entry.Claim
-	if _, ok := stepAt(t, place); ok && !ran {
+	if foundStep && !ran {
 		worker = claimOf(s, t, place)
 	}
 	if t.ID != "" && worker != "" && r.Claim != "" && r.Claim != worker {
@@ -168,14 +186,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 	}
 	reported := reportedPhase(s, r, stands)
-	// S3 (LEGION, 2026-12-17 23:31Z, point 2): the report of a stale step that runs again in place
-	// while its task stands at its merge is taken at its own place.
-	rerun := stands == Merging && t.State == TaskRunning && place != t.At && len(t.Reruns) > 0 && t.Reruns[0] == place &&
-		ran && entry.Given
-	// Phase alone would also read as current a report of another place of t whose phase is t's, or one
-	// another task running r.Role makes current, so past this rule a report of t's phase is of t's
-	// active place and of t's own current run there.
-	if reported == stands && !reportPlaced(s, t, place, r) {
+	if !rerun && reported == stands && !reportPlaced(s, t, place, r) {
 		return st.refuse(409, "HANDOFF_NOT_CURRENT_STEP", notCurrentStepWords(r.Role, t.ID, s.Issue, t.At, stands))
 	}
 	current := reported == stands || rerun
@@ -196,10 +207,44 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if s.Lingers {
 		return st.refuseSpent(r, "TREE_LINGERING", lingeringWords(s.Tree, r.Role, reported, s.Issue))
 	}
+	if reviews {
+		if !ran || !entry.Given || r.Claim == "" || r.Claim != entry.Claim {
+			return st.refuse(403, "VERDICT_CALLER_FORBIDDEN", "only the claim of the running review step can report its verdict")
+		}
+		if entry.Entry == 0 || r.Entry != entry.Entry {
+			return st.refuse(409, "HANDOFF_STALE_ENTRY", "this verdict is not of the review step's current run; nothing was recorded. "+StaleEntryInstruction)
+		}
+		if r.Commit == "" {
+			return st.refuse(400, "VERDICT_COMMIT_REQUIRED", "a review verdict must name the commit it reviewed")
+		}
+		if r.Verdict != VerdictPass && r.Verdict != VerdictFail {
+			return st.refuse(400, "REVIEWER_VERDICT_REQUIRED", "a review completion must report approve or changes")
+		}
+	}
+	if rerun && r.Verdict == VerdictPass && readsCleanupOnly(s, t, place) {
+		head := t.JoinedHead
+		pr := s.PullRequest
+		if pr.Task == t.ID && pr.State == PullRequestOpen {
+			head = pr.Head
+		}
+		if r.Commit != head || (pr.Task == t.ID && codeOnItsWay(pr)) {
+			return st.refuse(409, "RERUN_CLEANUP_PUSH", "a rerun that only reads cleanup cannot pass after a push; nothing was recorded. Wait for Legion to take the new head.")
+		}
+	}
+	lateReview := current && lateReviewReport(s, t, row, entry, r)
+	decides := reviews && current && !lateReview
+	if d := row.Decision; decides && d.Entry == entry.Entry && d.State != "" && d.Review == 0 && !d.Person {
+		return st.refuse(409, "REVIEW_ALREADY_DECIDED", reviewAlreadyDecidedWords(d))
+	}
 	if r.ReturnTo > 0 {
-		site := stepOfRole(t, r.Role)
-		if current {
+		var site int64
+		switch {
+		case rerun && r.Verdict == VerdictFail:
+			site = place
+		case current:
 			site = t.At
+		default:
+			site = stepOfRole(t, r.Role)
 		}
 		if words := returnRefusal(s.Issue, t, site, reported, r.ReturnTo); words != "" {
 			return st.refuseSpent(r, "RETURN_REFUSED", words)
@@ -208,8 +253,25 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if words, fenced := mergedForwardRefusal(s, t, r, reported, current); fenced {
 		return st.refuseSpent(r, "HANDOFF_HEAD_MERGED_FORWARD", words)
 	}
-	lateReview := current && lateReviewReport(s, t, row, entry, r)
-	kept, code, words := attestationOf(s, t, row, entry, r, current, lateReview)
+	if decides {
+		pr := s.PullRequest
+		if entry.PullRequest != 0 && entry.PullRequest != pr.Number {
+			return st.refuse(409, "REVIEW_PULL_REQUEST_MOVED", "the review run names a different pull request; nothing was recorded")
+		}
+		if pr.State != "" && pr.Head != "" && (r.Commit != pr.Head || pr.State == PullRequestOpen && codeOnItsWay(pr)) {
+			return st.refuse(409, "REVIEW_HEAD_MOVED", fmt.Sprintf("the review reported %s, but that is no longer the pull request's standing head; nothing was recorded", r.Commit))
+		}
+		state := DecisionApproved
+		if r.Verdict == VerdictFail {
+			state = DecisionChangesRequested
+		}
+		row.Decision = withToldOf(ReviewDecision{State: state, Head: r.Commit, Body: r.Body, Entry: entry.Entry}, row.Decision)
+	}
+	attestingPlace := t.At
+	if rerun {
+		attestingPlace = place
+	}
+	kept, code, words := attestationOf(s, t, row, entry, r, attestingPlace, current, lateReview)
 	if code != "" {
 		return st.refuse(409, code, words)
 	}
@@ -234,6 +296,18 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	row.Claim, row.Commit, row.Verdict, row.Summary = r.Claim, r.Commit, r.Verdict, r.Summary
 	row.Record, row.Version, row.Report, row.Session = r.Record, r.Version, r.Body, r.Session
 	row.Completed, row.FailedTasks = at, slices.Clone(r.FailedTasks)
+	if decides {
+		row = reviewedHead(s, row, entry, r)
+		st.recordLinkedReview(t, entry, row.Decision)
+		if pr := st.s.PullRequest; pr.State != "" && pr.Task == t.ID && pr.Head == r.Commit {
+			if r.Verdict == VerdictPass {
+				st.s.PullRequest.Approval = Approval{Yes: true, Head: r.Commit}
+			} else {
+				st.s.PullRequest.Approval = Approval{}
+				st.s.PullRequest.ResetWhy = "the reviewer requested changes"
+			}
+		}
+	}
 	if endsRetro {
 		row.Rating, row.Reason = r.Rating, r.Reason
 	}
@@ -241,7 +315,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	st.closeOwed(func(o Owed) bool {
 		return o.Task == entry.Task && o.Place == entry.Place && o.Role == r.Role && o.Entry == entry.Entry
 	}, core.Advanced)
-	deferred := current && r.Role == Reviewer && technicalReadOwed(s, t, row, s.PullRequest)
+	deferred := current && r.Role == Reviewer && s.PullRequest.Task == t.ID && technicalReadOwed(s, t, row, s.PullRequest)
 	if deferred {
 		row.Decision.Deferred = deferredStuck(s.PullRequest, row)
 	} else if row.Decision.Deferred.Episode != 0 {
@@ -309,13 +383,12 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			st.moveOn(ti, carried, ended, worked)
 		}
 	case Testing, StepPhase:
-		if phase == StepPhase {
-			st.s.Rows = putRow(st.s.Rows, reviewedHead(s, row, entry, r))
-		}
 		switch r.Verdict {
 		case VerdictPass:
 			if rerun {
-				st.rerunPassed(ti, place, worked)
+				if !st.finishStaleTester(ti, worked, true) {
+					st.rerunPassed(ti, place, worked)
+				}
 			} else {
 				st.moveOn(ti, carried, ended, worked)
 			}
@@ -325,18 +398,20 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 				// On work already on main the fail is main's, so the run passes (LEGION 15:32Z: "its
 				// step passes" at a rerun means that run passes).
 				st.rerunPassed(ti, place, worked)
+			case rerun && st.finishStaleTester(ti, worked, false):
+				// The last report from the head settles the return.
 			case rerun:
 				// A fail of a step that runs again at the merge returns the task as R24 says (point
 				// 2); the return leaves the merge (Q2), and the approval stays ended.
 				st.clearReruns(ti)
-				st.returnWork(ti, r.ReturnTo, carried, "", ended, worked)
+				st.returnWork(ti, returnPlace(view, r.ReturnTo), carried, "", ended, worked)
 			default:
 				st.returnWork(ti, r.ReturnTo, carried, "", ended, worked)
 			}
 		}
 	case Reviewing:
 		answeredRound = st.clearRound(ti)
-		st.settleRound(ti, row, byCompletion, at, carried, ended, worked)
+		st.settleRound(ti, row, byCompletion, at, carried, ended, worked, r.ReturnTo)
 		st.endRound(ti)
 	}
 	if stands == Retro && r.Rating != 0 {
@@ -408,7 +483,7 @@ func (st *stepping) moveOnWithApproval(ti int, carried Handoff, ended Notice, wo
 		return
 	}
 	t := st.s.Tasks[ti]
-	if approvedHead != "" {
+	if pr := st.s.PullRequest; approvedHead != "" && (pr.State == "" || pr.Number != approvedPull || pr.Task == t.ID) {
 		st.emit(Effect{Kind: EffectBindApproval, Bind: ApprovalBinding{Task: t.ID, Head: approvedHead, Entry: worked.Entry, PullRequest: approvedPull}})
 	}
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At }, core.NoLongerWanted)
@@ -439,7 +514,7 @@ func (st *stepping) moveOnWithApproval(ti int, carried Handoff, ended Notice, wo
 // withdraws the start owed there as any entry does.
 func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason string, ended Notice, worked StepRecord) {
 	waited := st.s.Tasks[ti].Wait == WaitAttestation
-	if st.returnAttested(ti, carried, reason) {
+	if st.returnAttested(ti, worked.Place, carried, reason) {
 		if !waited {
 			worked.Result = ResultFailed
 			st.emit(Effect{Kind: EffectEndStep, Step: worked})
@@ -540,6 +615,9 @@ func (st *stepping) enterFresh(t Task, movedBack bool, carried Handoff, reason s
 		st.tellEnded(ended)
 		return
 	}
+	if step.Phase == Merging {
+		t = st.prepareDeferredApprovalRerun(ti, t)
+	}
 	st.enterReady(t, step, claim, movedBack, carried, reason, ended, false, FailedInput{}, fresh)
 	st.afterEntry(t, step)
 }
@@ -551,14 +629,9 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 	if !fromAgent {
 		st.mootAgentTask(t.ID, core.EntrySuperseded)
 	}
-	if !fromAgent {
+	current, _ := taskOf(st.s.Tasks, t.ID)
+	if !fromAgent && !rerunWaits(current, t.At) {
 		if row, stands := enteredRow(st.s, t, step); stands {
-			st.s.Rows = putRow(st.s.Rows, row)
-		}
-	} else if step.Role == Reviewer {
-		// A person's decision made during the wait stands; an app review does not.
-		if row, stands := rowOf(st.s.Rows, t.ID, t.At, step.Role); stands && !row.Decision.Person && row.Decision.State != "" {
-			row.Decision = ReviewDecision{}
 			st.s.Rows = putRow(st.s.Rows, row)
 		}
 	}
@@ -972,7 +1045,7 @@ func reportedRun(s State, r Report) (Run, bool) {
 // the place it admitted, so a task that stands at several places at once widens this function
 // alone. A wait for the agent is the task's own (Task.Wait), not its step's.
 func ActivePlace(t Task, task string, place int64) bool {
-	return task == t.ID && place >= 1 && place == t.At
+	return task == t.ID && place >= 1 && (place == t.At || rerunWaits(t, place))
 }
 
 // ReportPlace is what rule 9a reads of a report of the phase its task stands at, the one input the

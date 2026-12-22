@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -84,7 +85,8 @@ func TestAReplacementAtTheMergeIsResetOnItsOwnRow(t *testing.T) {
 			if tester == 0 || reviewer == 0 {
 				t.Fatalf("the default plan gives the tester place %d and the reviewer place %d, want both", tester, reviewer)
 			}
-			r.seedPullRequest(record.PullRequest{Number: 44, State: record.PullRequestOpen, Base: "main", HeadSHA: c.head44})
+			r.seedPullRequest(record.PullRequest{Number: 44, State: record.PullRequestOpen, Base: "main", HeadSHA: c.head44,
+				MergeState: record.MergeStateClean})
 			if before := r.load(workflow.NewSettle(0)); before.Attests {
 				t.Fatalf("the default plan attests: the tester's step goes stale with a new head only on a plan that does not; this case proves nothing")
 			}
@@ -111,7 +113,7 @@ func TestAReplacementAtTheMergeIsResetOnItsOwnRow(t *testing.T) {
 					strings.Contains(pr44.Approval.ResetWhy, "pull request sjawhar/legion#44 replaced pull request sjawhar/legion#43") &&
 					pr44.Approval.MergerTold == "hold@"+c.head44
 				if task.MergePull != c.wantMerge || reset != c.wantReset || slices.Contains(task.Reruns, reviewer) != c.wantReset ||
-					slices.Contains(task.Reruns, tester) != c.wantTester {
+					slices.Contains(task.Reruns, tester) != c.wantTester || reset && task.RerunWhy != pr44.Approval.ResetWhy {
 					return fmt.Errorf("after #44's event the merge stands on #%d with reruns %v owed for %q, #44's approval %+v; "+
 						"want the merge on #%d, #44 reset and its merger held %v, the reviewer %d owed %v, the tester %d owed %v",
 						task.MergePull, task.Reruns, task.RerunWhy, pr44.Approval, c.wantMerge, c.wantReset, reviewer, c.wantReset, tester, c.wantTester)
@@ -124,30 +126,60 @@ func TestAReplacementAtTheMergeIsResetOnItsOwnRow(t *testing.T) {
 			// The merge stays bound to #44 for every later read (the reviews of 98de9cb0): the next
 			// event of the task loads #44, not the closed #43 the ended merge run still names.
 			next := r.load(workflow.Event{Kind: workflow.EventReport, Report: workflow.Report{Key: "read", Role: "reviewer", Task: "default"}})
-			if next.PullRequest.Number != 44 || next.PullRequest.State != workflow.PullRequestOpen {
-				t.Fatalf("after the reset the next event of task default loads pull request #%d (%s), want the open replacement #44",
-					next.PullRequest.Number, next.PullRequest.State)
+			if next.PullRequest.Number != 44 || next.PullRequest.State != workflow.PullRequestOpen ||
+				next.Tasks[0].MergePullHead != c.head44 {
+				t.Fatalf("after the reset the task loads pull request #%d (%s) and bound head %q, want open #44 at %s",
+					next.PullRequest.Number, next.PullRequest.State, next.Tasks[0].MergePullHead, c.head44)
 			}
 			if c.wantTester {
 				return
 			}
-			// At the same head the reviewer's rerun stands first, and a person's approval of #44 decides
-			// its round: #44's approval reads yes at its head.
+			// A vote does not decide the replacement's review. The rerun's completion can
+			// approve its own pull request, even though an ended merger run still names #43.
+			applyRoundLoadFact(r, "github-vote-on-replacement", intake.PullRequestReview{
+				Repo: "sjawhar/legion", Number: 44, ID: 501, State: "approved", CommitID: c.head44, HeadSHA: c.head44,
+				Author: "maintainer", AuthorCanWrite: true, SubmittedAt: r.clock.Now(),
+			})
+			next = r.load(workflow.NewReport(0, workflow.Report{Task: "default", Role: workflow.Reviewer}))
+			if next.PullRequest.Approval.Yes || !slices.Equal(next.Tasks[0].Reruns, []int64{reviewer}) {
+				t.Fatalf("GitHub's vote changed the replacement's approval or queue: pull request %+v, task %+v",
+					next.PullRequest, next.Tasks[0])
+			}
+			run := runOf(t, next, workflow.Reviewer)
+			if run.Task != "default" || run.Entry == 0 || run.PullRequest != 44 {
+				t.Fatalf("review rerun = %+v, want the new run of task default on #44", run)
+			}
 			r.clock.Advance(time.Minute)
-			if err := store.Transact(pg.InClass(r.t.Context(), pg.ClassFacts), r.facts, func(ctx context.Context, tx pgx.Tx) error {
-				return events.Review(ctx, tx, issueKey, "pull_request_review:sjawhar/legion#44:501", "default",
-					record.PullRequest{Issue: issueKey, Repo: "sjawhar/legion", Number: 44, Task: "default", Branch: claim.IssueBranch(issueKey),
-						HeadSHA: c.head44, State: record.PullRequestOpen},
-					workflow.Review{Repo: "sjawhar/legion", Number: 44, ID: 501, State: workflow.DecisionApproved, Head: c.head44, Base: "main",
-						Author: "maintainer", CanWrite: true, Submitted: workflowcore.TimeOf(r.clock.Now())})
-			}); err != nil {
-				t.Fatal(err)
+			const key = "review-completion-on-replacement"
+			result := r.apply(key, workflow.NewReport(workflowcore.TimeOf(r.clock.Now()), workflow.Report{
+				Key: key, Task: "default", Claim: run.Claim, Role: workflow.Reviewer, Generation: 7, Serving: 7,
+				Entry: run.Entry, Commit: c.head44, Verdict: workflow.VerdictPass,
+				Body: `{"review":"approved"}`, Record: "rec-review-44", Version: 1,
+			}))
+			if answer := workflowcore.AnswerOf(result); answer.Refusal != nil {
+				t.Fatalf("review completion for #44 refused: %+v", answer.Refusal)
 			}
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
 				pr44, err := records.PullRequestRowByNumber(ctx, tx, "sjawhar/legion", 44)
 				if err != nil || pr44 == nil || pr44.Approval == nil || !pr44.Approval.Yes || pr44.Approval.Head != c.head44 {
-					return fmt.Errorf("after a person approved #44 at %s in its round, #44 reads %+v (%v), want its approval yes at %s",
+					return fmt.Errorf("after the reviewer completed #44 at %s, #44 reads %+v (%v), want its approval yes at %s",
 						c.head44, pr44, err, c.head44)
+				}
+				rows, err := records.Phases(ctx, tx, issueKey)
+				if err != nil {
+					return err
+				}
+				row, _ := record.StepRowOf(rows, claim.RoleReviewer, "default", int(reviewer))
+				if pull := row.Decision.PullRequestAt(c.head44); pull == nil || pull.Number != 44 || pull.Repo != pr44.Repo {
+					return fmt.Errorf("review decision %+v does not name #44 at %s", row.Decision, c.head44)
+				}
+				stored, err := records.Plan(ctx, tx, issueKey, 7)
+				if err != nil {
+					return err
+				}
+				task, _ := stored.TaskOf("default")
+				if len(task.Reruns) != 0 || task.RerunWhy != "" {
+					return fmt.Errorf("completion left reruns %v owed for %q", task.Reruns, task.RerunWhy)
 				}
 				return nil
 			})
@@ -205,9 +237,6 @@ func TestTheSettleLoadsThePullRequestOfTheTaskAtItsMergeGate(t *testing.T) {
 		{name: "a task signed off at its owner's acceptance", tasks: []workflow.Task{done, accepting}, rows: signedOff, want: "s", ok: true},
 		{name: "a task at its owner's acceptance with no sign-off", tasks: []workflow.Task{done, accepting}, want: "", ok: false},
 		{name: "a held task before a signed-off task", tasks: []workflow.Task{accepting, held}, rows: signedOff, want: "h", ok: true},
-		// The core's own reading of a sign-off (workflow.SignedOff), not a second one: an acceptance with no
-		// step before it is signed off too (signoff-joined-head's rule, carried into the core), and a
-		// completed row of another role is no sign-off.
 		{name: "a sign-off of an acceptance with no step before it", tasks: []workflow.Task{done, acceptingFirst}, rows: signedOffFirst, want: "f", ok: true},
 		{name: "a completed row of another role at the acceptance's place", tasks: []workflow.Task{done, accepting}, rows: otherRole, want: "", ok: false},
 		{name: "a signed-off task before a replaced one", tasks: []workflow.Task{replaced, accepting}, rows: signedOff, want: "s", ok: true},

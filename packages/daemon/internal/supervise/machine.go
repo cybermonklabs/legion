@@ -346,11 +346,11 @@ type Claim struct {
 	// tasks without a look leave it alone; a later look replaces it. The request's
 	// checkOpenedAt, not this value, decides whether a completion reports a look.
 	ServingCheckLook CheckLook
-	// ServingRetroRun is the run of the retro of no phase of the last confirmed delivery this
-	// claim retired, the retro side of ServingCheckLook: what ServingRetro answers with once no
-	// delivery backs the worker's turn. The zero value is a claim that has retired no confirmed
-	// task of a retro of no phase, which is every claim whose last task was a phase's or a look's.
-	ServingRetroRun RetroRun
+	// ServingRetroRun and ServingRetroTask identify the retro the claim was left serving when it
+	// retired a confirmed delivery. Run zero means no retro; an empty task on a nonzero run
+	// means the delivery did not identify a plan task.
+	ServingRetroRun  RetroRun
+	ServingRetroTask string
 	// LastStartRow is the outbox row id of the newest start run against this claim, and 0 for one
 	// no start has run for. A stop from an older row is one the newer start superseded: it was
 	// written to end a run that is over, and acting on it would stop the run that start began.
@@ -1675,10 +1675,8 @@ type Deps struct {
 	// the tree runs again or that hour has passed with no retro open: false drops it rather than
 	// sends it. It is asked only about the task of a retro's wake. nil holds every delivery.
 	RetroWakeHolds func(ctx context.Context, issue string) (bool, error)
-	// RetroAfterCloseHolds says whether the retro Legion runs as a task of no phase, after the
-	// close of issue or beside its merge, on the run the claim's held task names
-	// (Delivery.RetroRun), is still open (no report, no bound, no `todo`, no return out of merging
-	// and no next change's start has ended it) and issue takes its task (record.RetroTaskHolds).
+	// RetroAfterCloseHolds says whether the retro the delivery names by run and plan task is
+	// still open and the issue still takes its task (record.RetroTaskHolds).
 	// Such a task names no phase, so no phase drops it, and its text says whether the issue is
 	// closed and that the retro moves it nowhere, which is false once a todo takes the issue into a
 	// new run or a next change takes it into a new generation (workflow's EndOpenRetro, with its
@@ -1686,7 +1684,7 @@ type Deps struct {
 	// once the retro has ended any way, nothing of it is owed: false drops it
 	// rather than sends it. It is asked only about the task of such a retro. nil holds every
 	// delivery.
-	RetroAfterCloseHolds func(ctx context.Context, issue string, run RetroRun) (bool, error)
+	RetroAfterCloseHolds func(ctx context.Context, issue string, retro RetroRef) (bool, error)
 	// RootHears says whether the root of c's tree has an architect to hear d now: it runs, it does
 	// not linger and it does not wait in `todo` for an admission slot. A root architect's task of
 	// a run names no phase, so no phase ever drops it, and it waits on the claim until that claim
@@ -4014,11 +4012,13 @@ func (c Claim) ServingCheck() CheckLook {
 	return serving(c.Pending, deliveredCheckLook, c.ServingCheckLook, c.servedAnything(), c.openRoundHoldsTask())
 }
 
-// ServingRetro is the run of the retro of no phase, after an issue's close or beside its merge,
-// that the task this claim's worker took is of, and 0 for a claim that has taken none that carried
-// one. It is what says a turn's completion that names no check is that retro's report
-// (api/handoff.go), but for one that carries no rating once the record holds that retro's own
-// report, which is no report of that retro: no field of the completion names the retro, so this
+// ServingRetro is the generation of ServingRetroRef, for readers that do not need the task.
+func (c Claim) ServingRetro() RetroRun { return c.ServingRetroRef().Run }
+
+// ServingRetroRef identifies the retro of no phase, after an issue's close or beside its merge,
+// that the claim's worker serves, and is zero if the claim serves no retro. A turn's completion
+// that names no check is that retro's report (api/handoff.go), but for one that carries no rating
+// once the record holds that retro's own report: no field of the completion names the retro, so this
 // accessor, unlike ServingCheck, decides which call it is. It reads the same three sources in the
 // same order (serving), with the same older work: anything the claim has served at all
 // (servedAnything), since the agent of a retro of no phase is the issue's own worker, which served
@@ -4033,44 +4033,39 @@ func (c Claim) ServingCheck() CheckLook {
 // rather than read as a phase completion). A retro's task takes no look back (ServingCheck), since
 // only a completion's checkOpenedAt makes it a report on a look. A task that carries neither, an
 // operator's own or a resume, leaves the retro the claim is serving alone.
-func (c Claim) ServingRetro() RetroRun {
-	retired := c.ServingRetroRun
-	if c.Pending != nil && (c.Pending.takenAsPhase() || c.Pending.takenAsLook()) {
-		retired = 0
+func (c Claim) ServingRetroRef() RetroRef {
+	retired := RetroRef{Run: c.ServingRetroRun, Task: c.ServingRetroTask}
+	if retired.Run == 0 || (c.Pending != nil && (c.Pending.takenAsPhase() || c.Pending.takenAsLook())) {
+		retired = RetroRef{}
 	}
-	return serving(c.Pending, deliveredRetroRun, retired, c.servedAnything(), c.openRoundHoldsTask())
+	return serving(c.Pending, deliveredRetroRef, retired, c.servedAnything(), c.openRoundHoldsTask())
 }
 
 // takenAsPhase is whether a turn has confirmed this delivery as the task of a phase: the one point
-// at which a phase's task takes the retro's marker off the claim (ServingRetro).
+// at which a phase's task takes the retro's marker off the claim (ServingRetroRef).
 func (d Delivery) takenAsPhase() bool { return d.Phase != "" && !d.ConfirmedAt.IsZero() }
 
 // takenAsLook is whether a turn has confirmed this delivery as the task of a look: the one point
-// at which a look's task takes the retro's marker off the claim (ServingRetro).
+// at which a look's task takes the retro's marker off the claim (ServingRetroRef).
 func (d Delivery) takenAsLook() bool { return d.CheckLook != (CheckLook{}) && !d.ConfirmedAt.IsZero() }
 
-// servedAnything keeps ServingCheck from taking an unread look task, and ServingRetro an unread
+// servedAnything keeps ServingCheck from taking an unread look task, and ServingRetroRef an unread
 // task of a retro of no phase, while this claim serves earlier work: a run, an entry, a look or a
 // retro. A confirmed delivery is taken by serving's first rule before this guard.
 func (c Claim) servedAnything() bool {
 	return c.ServingGeneration != 0 || c.ServedEntry != 0 || c.ServingCheckLook != (CheckLook{}) || c.ServingRetroRun != 0
 }
 
-// deliveredRun, deliveredEntry, deliveredCheckLook and deliveredRetroRun are what a delivery
-// carries of each: the values serving picks between, named so the accessors read as one order of
-// sources with a guard of their own rather than four rules.
+// Each accessor supplies the value its delivery carries to serving, which picks the source.
 func deliveredRun(d Delivery) uint64          { return d.Generation }
 func deliveredEntry(d Delivery) int64         { return d.Entry }
 func deliveredCheckLook(d Delivery) CheckLook { return d.CheckLook }
-func deliveredRetroRun(d Delivery) RetroRun   { return d.RetroRun }
 
 // serving picks what a claim's worker is on — the run for ServingRun, the phase entry for
 // ServingEntry, the production check look for ServingCheck, the retro of no phase for
-// ServingRetro — from the three sources all four read, in this order. carried is what the pending
-// delivery holds of it, and retired what the claim was left serving (ServingGeneration,
-// servedEntryOf's entry of the role asked, ServingCheckLook, ServingRetroRun); the zero value of any
-// of them is a task, or a claim, that answers for none of them. The order of the three sources
-// lives here once, and each caller supplies what counts as older work for the field it is asking
+// ServingRetroRef — from the three sources all four read, in this order. carried is what the pending
+// delivery holds of it, and retired what the claim was left serving. The zero value of either
+// answers for none. Each caller supplies what counts as older work for the field it is asking
 // about (servedOlder, below). ServingEntry passes a pending task of the role asked alone
 // (pendingOf), so neither source of one role can be taken for another's entry.
 //
@@ -7070,6 +7065,8 @@ func (m *Machine) forgetMemory(abandoned AbandonedSession) {
 // that was told once would never be told again until a turn of it ended with no error at all. The
 // session's own profile and its run of ended launches go with it too (Claim.SessionRun): the new
 // session has no transcript profile, ended no launch and finished no turn.
+//
+// The served marks belong to the claim, so forgetting its session keeps them.
 func forgetStored(c *Claim, abandoned AbandonedSession) {
 	if abandoned.Session != "" {
 		c.Abandoned = abandoned

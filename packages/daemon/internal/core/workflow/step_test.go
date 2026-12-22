@@ -292,7 +292,7 @@ func testedRow(at core.Time) Row {
 func atTesting() State {
 	return State{
 		Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner,
-		PullRequest: PullRequest{State: PullRequestOpen, Head: "h2"},
+		PullRequest: PullRequest{Task: "a", State: PullRequestOpen, Head: "h2"},
 		MovedAt:     100,
 		Tasks:       []Task{{ID: "a", Line: line(), At: 3, State: TaskRunning}},
 		Runs:        []Run{run(1, Planner, cPlanner, 1), run(2, Implementer, cImplementer, 1), run(3, Tester, cTester, 1)},
@@ -485,9 +485,15 @@ func reviewerReport() Report {
 		Commit: "h2", Summary: "reviewed", Body: reviewBody, Record: "rec-review", Version: 1, Session: "s-reviewer"}
 }
 
-// reviewedAt is the reviewer's completion reporting commit, which its decision's head may differ from.
-func reviewedAt(commit string) Report {
+func reviewerCompletion(verdict string) Report {
 	r := reviewerReport()
+	r.Verdict = verdict
+	return r
+}
+
+// reviewedAt reports an approval at commit so a test can vary the reviewed head.
+func reviewedAt(commit string) Report {
+	r := reviewerCompletion(VerdictPass)
 	r.Key, r.Commit = "reviewer-"+commit, commit
 	return r
 }
@@ -499,6 +505,48 @@ func reviewedRow(decision, head string) Row {
 
 func reviewHandoff() Handoff {
 	return Handoff{Word: "review", Version: 1, Role: Reviewer, Session: "s-reviewer", Head: "h2", Summary: "reviewed", Body: reviewBody}
+}
+
+func completedReviewRow(verdict, decision string) Row {
+	row := reviewedRow(decision, "h2")
+	row.Verdict = verdict
+	row.Decision.Body, row.Decision.Entry = reviewBody, 1
+	row.ReviewedHead = "h2"
+	row.Reviews = []ReviewRead{{Claim: cReviewer, Head: "h2", Entry: 1}}
+	return row
+}
+
+func reviewCompletionHandoff(verdict string) Handoff {
+	h := reviewHandoff()
+	h.Verdict = verdict
+	return h
+}
+
+func TestReviewCompletionAtOldHeadIsRefusedWithoutChangingTheRound(t *testing.T) {
+	t.Parallel()
+	start := atReviewing("", "")
+	stale := reviewerCompletion(VerdictPass)
+	stale.Commit = "h1"
+	got, effects := Step(start, NewReport(200, stale))
+	if !reflect.DeepEqual(got, refused(start, 1)) || len(effects) != 1 || effects[0].Kind != EffectRefuse ||
+		effects[0].Refuse.Code != "REVIEW_HEAD_MOVED" {
+		t.Fatalf("approval at h1 against current head h2: tasks=%+v, approval=%+v, effects=%v; want only a stale-head refusal",
+			got.Tasks, got.PullRequest.Approval, effects)
+	}
+}
+
+func TestReviewCompletionAtWrongPullRequestIsRefusedWithoutChangingTheRound(t *testing.T) {
+	t.Parallel()
+	start := with(atReviewing("", ""), func(s *State) {
+		s.Runs[len(s.Runs)-1].PullRequest = 17
+	})
+	report := reviewerReport()
+	report.Verdict = VerdictPass
+	got, effects := Step(start, NewReport(200, report))
+	want := []Effect{refuse(1, 409, "REVIEW_PULL_REQUEST_MOVED", "the review run names a different pull request; nothing was recorded")}
+	if !reflect.DeepEqual(got, refused(start, 1)) || !reflect.DeepEqual(effects, want) {
+		t.Fatalf("completion of the run bound to #17 at #7's unchanged head: state=%+v, effects=%v; want only a pull-request refusal", got, effects)
+	}
 }
 
 // atImplementing is task a at its implementing step, the implementer's first entry given.
@@ -664,11 +712,17 @@ func sequences() []sequence {
 		s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "a", Place: 2, Role: Implementer, Entry: 1}}
 		s.LastEffect = 1
 	})
-	// reviewingOwed is task a at reviewing after an approval of the head, the reviewer's task still
-	// owed: its delivery is applied after the reviewer's report.
-	reviewingOwed := with(atReviewing(DecisionApproved, "h2"), func(s *State) {
+	reviewingOwed := with(atReviewing("", ""), func(s *State) {
+		s.Runs[len(s.Runs)-1].PullRequest = 7
 		s.Owed = []Owed{{Effect: 1, Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Entry: 1}}
 		s.LastEffect = 1
+	})
+	previousApproval := with(atReviewing(DecisionApproved, "h1"), func(s *State) {
+		s.PullRequest.Approval = Approval{Yes: true, Head: "h1"}
+		s.Runs[len(s.Runs)-1].PullRequest = 7
+	})
+	approvedElsewhere := with(atReviewing(DecisionApproved, "h2"), func(s *State) {
+		s.PullRequest.Approval = Approval{Yes: true, Head: "h2"}
 	})
 	returnAt := func(n int64) Report {
 		return testerReport(func(r *Report) {
@@ -1209,27 +1263,28 @@ func sequences() []sequence {
 			steps:   []step{{NewAgentAvailable(500, 2), freedReviewer(), nil}},
 		},
 		{
-			name:    "a person's review decision made while its agent was busy survives the eventual start",
-			control: "starting a waited reviewer clears a person's decision",
-			start: with(freedReviewer(), func(s *State) {
+			name:    "entering an agent wait for review drops a persisted person's decision",
+			control: "the decision of a retired input survives entry to the waiting review",
+			start: with(busyReviewer(""), func(s *State) {
 				s.Rows = append(s.Rows, Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer,
 					Decision: ReviewDecision{State: DecisionApproved, Head: "h2", Person: true}})
 			}),
-			steps: []step{{NewAgentAvailable(500, 3), with(reviewerResumed(freedReviewer()), func(s *State) {
-				s.Rows = append(s.Rows, Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer,
-					Decision: ReviewDecision{State: DecisionApproved, Head: "h2", Person: true}})
-			}), resumedReviewerEffects()}},
+			steps: []step{{NewReport(200, testerPass()), with(waitsForReviewer(busyReviewer("")), func(s *State) {
+				s.Rows = append(s.Rows, Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer})
+			}), awaitReviewer()}},
 		},
 		{
-			name:    "a review App decision made while its agent was busy is not a decision of the start",
-			control: "starting a waited reviewer keeps a review App decision",
-			start: with(freedReviewer(), func(s *State) {
-				s.Rows = append(s.Rows, Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer,
-					Decision: ReviewDecision{State: DecisionApproved, Head: "h2"}})
+			name:    "entering an agent wait for review keeps the commits it read but drops the prior verdict",
+			control: "the waiting review inherits the old verdict or loses the old review history",
+			start: with(busyReviewer(""), func(s *State) {
+				s.Runs = append(s.Runs, run(4, Reviewer, cReviewer, 1))
+				s.Rows = append(s.Rows, completedReviewRow(VerdictPass, DecisionApproved))
 			}),
-			steps: []step{{NewAgentAvailable(500, 3), with(reviewerResumed(freedReviewer()), func(s *State) {
-				s.Rows = append(s.Rows, Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer})
-			}), resumedReviewerEffects()}},
+			steps: []step{{NewReport(200, testerPass()), with(waitsForReviewer(busyReviewer("")), func(s *State) {
+				s.Runs = append(s.Runs, run(4, Reviewer, cReviewer, 1))
+				s.Rows = append(s.Rows, Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, ReviewedHead: "h2",
+					Reviews: []ReviewRead{{Claim: cReviewer, Head: "h2", Entry: 1}}})
+			}), awaitReviewer()}},
 		},
 		{
 			name: "an owed task's work point changes nothing: its wait stays open until its delivery closes it",
@@ -1371,13 +1426,14 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "the reviewer's completion after an approval of the pull request's head moves on to the retro",
-			control: "reviewing's two branches swapped: an approval returns the work and a request for changes moves on",
-			start:   atReviewing(DecisionApproved, "h2"),
+			name:    "the completion approving the pull request head moves on to retro",
+			control: "the task advances before recording approval, or does not pass the review report to retro",
+			start:   atReviewing("", ""),
 			steps: []step{
-				{NewReport(200, reviewerReport()), with(atReviewing(DecisionApproved, "h2"), func(s *State) {
+				{NewReport(200, reviewerCompletion(VerdictPass)), with(atReviewing("", ""), func(s *State) {
 					s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
-					s.Rows[3] = reviewedRow(DecisionApproved, "h2")
+					s.Rows[3] = completedReviewRow(VerdictPass, DecisionApproved)
+					s.PullRequest.Approval = Approval{Yes: true, Head: "h2"}
 					s.MovedAt = 200
 					s.Tasks[0].At = 5
 					s.Runs = append(s.Runs, run(5, Implementer, cImplementer, 2))
@@ -1391,9 +1447,10 @@ func sequences() []sequence {
 			control: "a taken report leaves its own run's owed task open (no close)",
 			start:   reviewingOwed,
 			steps: []step{
-				{NewReport(200, reviewerReport()), with(reviewingOwed, func(s *State) {
+				{NewReport(200, reviewerCompletion(VerdictPass)), with(reviewingOwed, func(s *State) {
 					s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
-					s.Rows[3] = reviewedRow(DecisionApproved, "h2")
+					s.Rows[3] = completedReviewRow(VerdictPass, DecisionApproved)
+					s.PullRequest.Approval = Approval{Yes: true, Head: "h2"}
 					s.MovedAt = 200
 					s.Tasks[0].At = 5
 					s.Runs = append(s.Runs, run(5, Implementer, cImplementer, 2))
@@ -1403,14 +1460,15 @@ func sequences() []sequence {
 					closeStep(2, reviewerSubject, 1, core.Advanced),
 					bindApproval(3, "a", "h2", 1, 7),
 					{ID: 4, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 5, Phase: Retro,
-						Entry: 2, Report: reviewHandoff()}},
+						Entry: 2, Report: reviewCompletionHandoff(VerdictPass)}},
 					openStep(5, "LEG-7/a/5/implementer/2", 4),
-					finished(6, "a", 4, Reviewer, Reviewing, "reviewed", ""),
+					finished(6, "a", 4, Reviewer, Reviewing, "reviewed", VerdictPass),
 					reviewerEnd(7, ResultPassed, 0),
 				}},
 				{NewDelivered(250, 1), with(reviewingOwed, func(s *State) {
 					s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
-					s.Rows[3] = reviewedRow(DecisionApproved, "h2")
+					s.Rows[3] = completedReviewRow(VerdictPass, DecisionApproved)
+					s.PullRequest.Approval = Approval{Yes: true, Head: "h2"}
 					s.MovedAt = 200
 					s.Tasks[0].At = 5
 					s.Runs = append(s.Runs, run(5, Implementer, cImplementer, 2))
@@ -1420,82 +1478,51 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "a review's approval ends its step at the head the decision names, not the commit the completion reported",
-			control: "a reviewing move ends its run at the completion's commit, not the decision's head",
-			start:   atReviewing(DecisionApproved, "h2"),
+			name:    "a standing approval cannot make a completion of an old head end its step",
+			control: "another vote substitutes for the completion's exact reviewed head",
+			start:   approvedElsewhere,
 			steps: []step{
-				{NewReport(200, reviewedAt("h1")), with(atReviewing(DecisionApproved, "h2"), func(s *State) {
-					s.Applied = []Applied{{Key: "reviewer-h1", Report: reviewBody}}
-					row := reviewedRow(DecisionApproved, "h2")
-					row.Commit = "h1"
-					s.Rows[3] = row
-					s.MovedAt = 200
-					s.Tasks[0].At = 5
-					s.Runs = append(s.Runs, run(5, Implementer, cImplementer, 2))
-					s.Owed = []Owed{{Effect: 2, Claim: cImplementer, Task: "a", Place: 5, Role: Implementer, Entry: 2}}
-					s.LastEffect = 5
-				}), []Effect{
-					bindApproval(1, "a", "h2", 1, 7),
-					{ID: 2, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 5, Phase: Retro,
-						Entry: 2, Report: Handoff{Word: "review", Version: 1, Role: Reviewer, Session: "s-reviewer", Head: "h1",
-							Summary: "reviewed", Body: reviewBody}}},
-					openStep(3, "LEG-7/a/5/implementer/2", 2),
-					finished(4, "a", 4, Reviewer, Reviewing, "reviewed", ""),
-					reviewerEnd(5, ResultPassed, 0),
-				}},
+				{NewReport(200, reviewedAt("h1")), refused(approvedElsewhere, 1), []Effect{refuse(1, 409, "REVIEW_HEAD_MOVED",
+					"the review reported h1, but that is no longer the pull request's standing head; nothing was recorded")}},
 			},
 		},
 		{
-			name:    "the reviewer's completion after an approval of another head tells the owner the round is stuck",
-			control: "an approval stands whatever head it was given at (approvalStands reads no head)",
-			start:   atReviewing(DecisionApproved, "h1"),
+			name:    "a completion approving the current head replaces the previous approval's head",
+			control: "the passed review binds or ends its step at the prior approval's head",
+			start:   previousApproval,
 			steps: []step{
-				{NewReport(200, reviewerReport()), rounded(with(atReviewing(DecisionApproved, "h1"), func(s *State) {
-					s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
-					s.Rows[3] = reviewedRow(DecisionApproved, "h1")
-					s.Rows[3].Decision.Stuck = []string{"other-code@h2"} // told once per head and cause (S3, N2)
-					s.MovedAt = 200
-					s.LastEffect = 2
-				}), "a", 2), []Effect{{ID: 1, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeReviewStuck, Task: "a", Place: 4,
-					Why:     "the reviewer approved h1 on pull request o/r#7, which does not approve head h2: a push since may have changed code, so only an APPROVE of h2 or a REQUEST_CHANGES ends the round",
-					Summary: byCompletion, Topic: "notifications.role." + cReviewer}}, roundAsked(2, "a")}},
+				{NewReport(200, reviewerCompletion(VerdictPass)), movedToRetro(previousApproval, "reviewer"), retroOwed()},
 			},
 		},
 		{
-			name:    "the reviewer's completion with no decision tells the owner the round is stuck",
-			control: "a completed round with no decision is open, as one not yet completed is",
+			name:    "the reviewer's completion with no verdict is refused unspent",
+			control: "a report with no verdict changes the round",
 			start:   atReviewing("", ""),
 			steps: []step{
-				{NewReport(200, reviewerReport()), rounded(with(atReviewing("", ""), func(s *State) {
-					s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
-					s.Rows[3] = reviewedRow("", "")
-					s.Rows[3].Decision.Stuck = []string{"undecided@h2"} // told once per head and cause (S3, N2)
-					s.MovedAt = 200
-					s.LastEffect = 2
-				}), "a", 2), []Effect{{ID: 1, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeReviewStuck, Task: "a", Place: 4,
-					Why:     undecidedPrefix + "h2" + undecidedSuffix,
-					Summary: byCompletion, Topic: "notifications.role." + cReviewer}}, roundAsked(2, "a")}},
+				{NewReport(200, reviewerReport()), refused(atReviewing("", ""), 1),
+					[]Effect{refuse(1, 400, "REVIEWER_VERDICT_REQUIRED", "a review completion must report approve or changes")}},
 			},
 		},
 		{
-			name:    "the reviewer's completion after a request for changes returns the work to the implementer",
-			control: "a request for changes moves on as an approval does",
-			start:   atReviewing(DecisionChangesRequested, "h2"),
+			name:    "the completion requesting changes returns the work to the implementer",
+			control: "the task advances after a failed review or returns without the review report",
+			start:   atReviewing("", ""),
 			steps: []step{
-				{NewReport(200, reviewerReport()), with(atReviewing(DecisionChangesRequested, "h2"), func(s *State) {
+				{NewReport(200, reviewerCompletion(VerdictFail)), with(atReviewing("", ""), func(s *State) {
 					s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
 					s.MovedAt = 200
+					s.PullRequest.ResetWhy = "the reviewer requested changes"
 					s.Tasks[0].At = 2
 					s.Tasks[0].Pass = 1
 					back := run(2, Implementer, cImplementer, 2)
 					back.MovedBack = true
 					s.Runs = []Run{run(1, Planner, cPlanner, 1), run(2, Implementer, cImplementer, 1), back, run(3, Tester, cTester, 1), run(4, Reviewer, cReviewer, 1)}
-					s.Rows = []Row{plannedRow(), {Task: "a", Place: 2, Role: Implementer, Claim: cImplementer}, testedRow(150), reviewedRow(DecisionChangesRequested, "h2")}
+					s.Rows = []Row{plannedRow(), {Task: "a", Place: 2, Role: Implementer, Claim: cImplementer}, testedRow(150), completedReviewRow(VerdictFail, DecisionChangesRequested)}
 					s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "a", Place: 2, Role: Implementer, Entry: 2}}
 					s.LastEffect = 4
 				}), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 2, Phase: Implementing,
-					Entry: 2, MovedBack: true, Report: reviewHandoff()}}, openStep(2, "LEG-7/a/2/implementer/2", 1),
-					finished(3, "a", 4, Reviewer, Reviewing, "reviewed", ""), reviewerEnd(4, ResultFailed, 2)}},
+					Entry: 2, MovedBack: true, Report: reviewCompletionHandoff(VerdictFail), Reason: reviewBody}}, openStep(2, "LEG-7/a/2/implementer/2", 1),
+					finished(3, "a", 4, Reviewer, Reviewing, "reviewed", VerdictFail), reviewerEnd(4, ResultFailed, 2)}},
 			},
 		},
 		{
@@ -1551,9 +1578,11 @@ func sequences() []sequence {
 			control: "rule 10 refuses every report that is not current (the left phase never read)",
 			start:   leftReviewer,
 			steps: []step{
-				{NewReport(200, reviewerReport()), with(leftReviewer, func(s *State) {
+				{NewReport(200, reviewerCompletion(VerdictPass)), with(leftReviewer, func(s *State) {
 					s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
-					s.Rows = append(s.Rows, reviewedRow("", ""))
+					row := reviewedRow("", "")
+					row.Verdict = VerdictPass
+					s.Rows = append(s.Rows, row)
 					s.MovedAt = 200
 					s.LastEffect = 1
 				}), []Effect{{ID: 1, Kind: EffectReportStep, Step: StepRecord{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer,

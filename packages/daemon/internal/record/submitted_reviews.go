@@ -13,10 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// ReviewEvent is an event a role submits a review with (api's review submission route), as the
-// table submitted_reviews holds it: Legion's own lower-case word, which is neither GitHub's
-// create-review event (APPROVE) nor the state GitHub gives the review (approved). Its own type
-// keeps it apart from those two, which are plain strings where the route maps an event onto them.
+// ReviewEvent is the request's wire event, kept so retries and older callers can still identify
+// the same submission even when GitHub's event differs.
 type ReviewEvent string
 
 // The events a role submits a review with.
@@ -26,20 +24,8 @@ const (
 	ReviewComment        ReviewEvent = "comment"
 )
 
-// SubmittedReview is a review the daemon submitted as the review App for a role (api's review
-// submission route), as the table submitted_reviews (migration 20261217084901) holds it: Request
-// is the submission's key, the hash of what the role asked to submit, which a retry of the same
-// request names again; Issue is the issue whose claim submitted it; Repo and Number the pull
-// request, and Head the commit the review was posted at (GitHub's commit_id); Event the event it
-// was submitted with; Claim the claim that submitted it, Session the session that claim
-// registered, and Entry the entry that claim served then (supervise.Claim.ServingAt, 0 for none).
-// ReviewID and SubmittedAt are GitHub's, 0 and the zero time until GitHub answered the submission.
-// RecordedAt is when the route wrote the row, before it asked GitHub.
-//
-// It is the one record of whose a review-App review is: the workflow reads such a review as the
-// reviewer's own only where a row names it under the reviewer's claim, at the head and entry the
-// row holds (the workflow core's reviewOn and decideEach), and an architect reads the
-// issue's rows to know whose an approval of a side pull request is (api's SubmittedReviewView).
+// SubmittedReview is a posting receipt, not a workflow verdict. Request correlates a retry with
+// the original submission even if GitHub took the review but did not answer.
 type SubmittedReview struct {
 	Request     string
 	Issue       string

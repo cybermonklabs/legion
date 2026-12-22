@@ -60,6 +60,7 @@ func TestACarriedTaskKeepsItsRerunsOnlyWhileItsOwnPullRequestIsOpen(t *testing.T
 					PlanStep{Role: "implementer", Type: "implementation", Agent: "implementer"},
 					PlanStep{Role: "tester", Type: "testing", Agent: "tester"},
 					PlanStep{Role: "reviewer", Type: "review", Agent: "reviewer"})
+				must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceMerge}, TaskRunning))
 				if tc.none {
 					issue := issueFixture(planIssue)
 					issue.Generation = 1
@@ -90,6 +91,35 @@ func TestACarriedTaskKeepsItsRerunsOnlyWhileItsOwnPullRequestIsOpen(t *testing.T
 			})
 		})
 	}
+}
+
+func TestACarriedPassedTaskKeepsItsRerunsWithoutAPullRequest(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	records := NewStore()
+	inTx(t, migratedStore(t), func(tx pgx.Tx) {
+		issue := issueFixture(planIssue)
+		issue.Generation = 1
+		must(t, writeIssue(ctx, tx, records, issue))
+		review := PlanStep{Role: "reviewer", Type: "review", Agent: "reviewer"}
+		test := PlanStep{Role: "tester", Type: "testing", Agent: "tester"}
+		putKeyedPlan(t, tx, 1, 1, review, test)
+		place := TaskPlace{Kind: PlaceStep, Position: 2}
+		id := taskOf(t, tx, planIssue, 1, "a").ID
+		must(t, records.MoveTask(ctx, tx, id, place, TaskPassed))
+		const why = "its later step passed at a new head"
+		must(t, records.SetTaskReruns(ctx, tx, planIssue, 1, "a", []int64{1}, why))
+		must(t, records.MoveTask(ctx, tx, id, place, TaskPassed))
+		must(t, records.CarryPlan(ctx, tx, planIssue, 1, 2, true))
+		task := taskOf(t, tx, planIssue, 2, "a")
+		if task.State != TaskPassed || !slices.Equal(task.Reruns, []int64{1}) || task.RerunWhy != why || task.MergePull != 0 {
+			t.Fatalf("carried task = %+v, want a passed task still owing step 1 for %q without a merge binding", task, why)
+		}
+		must(t, records.MoveTask(ctx, tx, task.ID, TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
+		if next := taskOf(t, tx, planIssue, 2, "a"); len(next.Reruns) != 0 || next.RerunWhy != "" {
+			t.Fatalf("the move to a normal step left reruns %v owed for %q", next.Reruns, next.RerunWhy)
+		}
+	})
 }
 
 // Every rerun place of a stored task is a step of the task's line that is not its merge (CHECK's
@@ -134,7 +164,9 @@ func TestATasksRerunsAreStepsOfItsLine(t *testing.T) {
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		putKeyedPlan(t, tx, 1, 1, slices.Clone(threeSteps)...)
-		must(t, records.SetTaskReruns(ctx, tx, planIssue, 1, "a", []int64{2, 3}, ""))
+		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceMerge}, TaskRunning))
+		const why = "a review was dismissed"
+		must(t, records.SetTaskReruns(ctx, tx, planIssue, 1, "a", []int64{2, 3}, why))
 		if got := reruns(t, tx, "(a) after the core's write", 1); !slices.Equal(got, []int64{2, 3}) {
 			t.Fatalf("(a) task a reads back the reruns %v, want [2 3] as the core wrote them", got)
 		}
@@ -146,6 +178,16 @@ func TestATasksRerunsAreStepsOfItsLine(t *testing.T) {
 		putKeyedPlan(t, tx, 2, 2, slices.Clone(threeSteps[:2])...)
 		if got := reruns(t, tx, "(c) after a version that drops the reviewer's step", 2); !slices.Equal(got, []int64{2}) {
 			t.Fatalf("(c) task a reads the reruns %v after a version that drops its step 3, want [2]", got)
+		}
+		if got := taskOf(t, tx, planIssue, 2, "a").RerunWhy; got != why {
+			t.Fatalf("the remaining rerun is owed for %q, want %q", got, why)
+		}
+		putKeyedPlan(t, tx, 2, 3, slices.Clone(threeSteps[:1])...)
+		var cleared bool
+		must(t, tx.QueryRow(ctx, `select cardinality(reruns) = 0 and rerun_why is null from plan_tasks
+			where issue = $1 and generation = 2 and task = 'a'`, planIssue).Scan(&cleared))
+		if !cleared {
+			t.Fatal("dropping the last rerun did not clear its stored reason")
 		}
 	})
 }
@@ -182,6 +224,7 @@ func TestATasksRerunsKeepLineOrder(t *testing.T) {
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		putKeyedPlan(t, tx, 1, 1, slices.Clone(fourSteps)...)
+		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceMerge}, TaskRunning))
 		must(t, records.SetTaskReruns(ctx, tx, planIssue, 1, "a", []int64{2, 3, 4}, ""))
 		if got := reruns(t, tx, 1); !inLineOrder(got) || !slices.Equal(got, []int64{2, 3, 4}) {
 			t.Fatalf("after the core's write task a reads the reruns %v, want [2 3 4] in line order", got)

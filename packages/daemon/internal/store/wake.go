@@ -453,11 +453,14 @@ type ReleasedOwner struct {
 func (s *Store) ReleasedOwnersWithNoBackstop(ctx context.Context, project string) ([]ReleasedOwner, error) {
 	return ReadOnly(ctx, s.pool, "read the released owners with no backstop of "+project, func(ctx context.Context, tx pgx.Tx) ([]ReleasedOwner, error) {
 		rows, err := tx.Query(ctx, `select c.issue, c.token from claims c join issues i on i.key = c.issue
-			where c.project = $1 and not c.retired and c.role = $2 and c.state = $3 and c.suspended_by = $4 and i.phase = $5
+			where c.project = $1 and not c.retired and c.role = $2 and c.state = $3 and c.suspended_by = $4
+			and (i.phase = $5 or (i.phase = $6 and exists (
+				select 1 from step_starts s where s.issue = i.key and s.generation = i.generation
+					and s.kind = 'step' and s.run = 'open' and s.role = c.role and s.claim = c.token)))
 			and not exists (select 1 from pod_wake_backstops b
 				where b.project = c.project and b.issue = c.issue and b.role = c.role and b.claim = '' and not b.fired)
 			order by c.issue`, project, string(claim.RoleArchitect), string(supervise.StateSuspended), string(supervise.SuspendedByReleased),
-			string(phase.Accepting))
+			string(phase.Accepting), string(phase.Merging))
 		if err != nil {
 			return nil, fmt.Errorf("read the released owners with no backstop of %s: %w", project, err)
 		}

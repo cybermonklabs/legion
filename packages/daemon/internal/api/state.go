@@ -1158,11 +1158,11 @@ type Issue struct {
 	// withoutCompletionMetadata).
 	CompletionPhase phase.Phase `json:"completionPhase,omitempty"`
 	// CompletionRetroReport says whether the named stored claim serves a no-phase retro
-	// (selectCompletion, servedRetroRun). A retained marker can remain true after its report.
+	// (selectCompletion, readCompletionRetro). A retained marker can remain true after its report.
 	// The retained-entry fallback, without a marker, becomes false when the retro closes.
 	// False explicitly describes a valid claim serving none. Absence is not a proven false:
 	// there is no matching recorded issue/claim, or the reader predates completionPhaseContract.
-	// No run number or report authority is exposed. The claim and retro share CompletionPhase's
+	// No retro generation, task or report authority is exposed. The claim and retro share CompletionPhase's
 	// snapshot. Global and unclaimed records omit it (shapeIssue, withoutCompletionMetadata). The
 	// `legion` tool's handoff_complete reads it before it asks for a phase
 	// (packages/pi-shared/src/legion-phase-ops.ts, completeHandoff).
@@ -1205,9 +1205,10 @@ type Issue struct {
 }
 
 // TaskView is where a task stands, what its current step waits for, and its own pull request and
-// counts. A task whose rejoin or return the verifying of the task that merges holds (a passed task,
-// or a running one that waited for its attestation) waits for that verifying: Wait is "verifying"
-// and WaitsFor names that task (AgentStepView.Task). A task that has
+// counts. A task whose rejoin or return a verifying of its issue holds (a passed task, or a running
+// one that waited for its attestation) waits for that verifying: Wait is "verifying" and WaitsFor
+// names the task the verifying stands over (AgentStepView.Task, record.StoredPlan.VerifyingTask),
+// which stays that task once a version makes a task it adds the plan's sink. A task that has
 // not started names no place, and a branch only once one was given to it.
 // Needs is empty when it has none. Claim is the token of the claim that works the task's current
 // step: the claim its open run names, else the claim its start takes (record.StepRunClaim). It is
@@ -1231,6 +1232,7 @@ type TaskView struct {
 	ID             string           `json:"id"`
 	State          string           `json:"state"`
 	Needs          []string         `json:"needs"`
+	Attests        *[]string        `json:"attests,omitempty"`
 	Kind           string           `json:"kind,omitempty"`
 	Phase          string           `json:"phase,omitempty"`
 	Branch         string           `json:"branch,omitempty"`
@@ -1251,8 +1253,8 @@ type TaskView struct {
 }
 
 // AgentStepView names the agent a task waits for and its delivered step, if it has one. For a task
-// that waits for a verifying (Wait "verifying") it names no agent, and Task is the task whose
-// verifying holds it, the task that merges.
+// that waits for a verifying (Wait "verifying") it names no agent, and Task is the task the issue's
+// verifying stands over (record.StoredPlan.VerifyingTask).
 type AgentStepView struct {
 	Agent    string `json:"agent,omitempty"`
 	Task     string `json:"task,omitempty"`

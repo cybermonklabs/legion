@@ -84,6 +84,9 @@ func applyProbing(t *testing.T, pool store.TxPool, eventID string, probe func(ct
 //     control asks inside the transaction, where the fact holds the turn, and waits out its guard.
 //   - A fact applied inside a transaction already open reads nothing, since its read would run
 //     inside that transaction.
+//   - Two applies of one fact on the context ReadFirst answered read once, in ReadFirst, and each
+//     apply's handler sees what that read carried. The control applies the same fact twice on a
+//     plain context, which reads twice.
 func TestApplyFactReadsBeforeItsTransaction(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -147,4 +150,51 @@ func TestApplyFactReadsBeforeItsTransaction(t *testing.T) {
 			t.Fatalf("ApplyFact inside an open transaction ran ReadFact %d times, want none: a read there runs inside that transaction", len(handler.read))
 		}
 	})
+	t.Run("applies on what ReadFirst read read nothing again", func(t *testing.T) {
+		t.Parallel()
+		pool := store.NewPool(migratedPool(t))
+		handler := &carryingReader{}
+		fact := DispatchConsumerPosition{AckFloorStream: 1}
+		read := ReadFirst(ctx, pool, fact, handler)
+		for _, id := range []string{"read-first-1", "read-first-2"} {
+			if _, err := ApplyFact(read, pool, "test", id, fact, handler); err != nil {
+				t.Fatalf("ApplyFact %s: %v", id, err)
+			}
+		}
+		if handler.reads != 1 || handler.sawRead != 2 {
+			t.Fatalf("two applies on ReadFirst's context ran ReadFact %d times and saw its read %d times, want 1 and 2", handler.reads, handler.sawRead)
+		}
+		t.Run("control: two applies on a plain context read twice", func(t *testing.T) {
+			plain := &carryingReader{}
+			for _, id := range []string{"plain-1", "plain-2"} {
+				if _, err := ApplyFact(ctx, pool, "test", id, fact, plain); err != nil {
+					t.Fatalf("ApplyFact %s: %v", id, err)
+				}
+			}
+			if plain.reads != 2 || plain.sawRead != 2 {
+				t.Fatalf("two applies on a plain context ran ReadFact %d times and saw a read %d times, want 2 and 2", plain.reads, plain.sawRead)
+			}
+		})
+	})
+}
+
+// carryingReader counts its reads, carries a mark of each in the context its read answers, and
+// counts the applies that see that mark.
+type carryingReader struct {
+	reads, sawRead int
+}
+
+// readMark is the context key of carryingReader's mark.
+type readMark struct{}
+
+func (h *carryingReader) ReadFact(ctx context.Context, _ store.TxPool, _ Fact) context.Context {
+	h.reads++
+	return context.WithValue(ctx, readMark{}, true)
+}
+
+func (h *carryingReader) Apply(ctx context.Context, _ pgx.Tx, _ Fact) (Result, error) {
+	if marked, _ := ctx.Value(readMark{}).(bool); marked {
+		h.sawRead++
+	}
+	return Result{}, nil
 }

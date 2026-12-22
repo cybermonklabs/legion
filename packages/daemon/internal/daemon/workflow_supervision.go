@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -76,9 +77,7 @@ func (w *workflowRuntime) applySweepFacts(ctx context.Context, facts []sweptFact
 	return first
 }
 
-// openRuns is, for each of issues that holds one, the run of a step that started and has not
-// ended whose start wrote the latest moment, read in one read-only transaction: what the silence
-// sweep keys an idle owner's fact on (supervision.openRuns, ownersSilent).
+// openRuns finds the acceptance run that an idle owner's silence is measured against.
 func (w *workflowRuntime) openRuns(ctx context.Context, issues []string) (map[string]record.Run, error) {
 	open := make(map[string]record.Run, len(issues))
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -87,6 +86,9 @@ func (w *workflowRuntime) openRuns(ctx context.Context, issues []string) (map[st
 			return err
 		}
 		for _, run := range runs {
+			if at, _ := run.Phase(); at != phase.Accepting || run.Role != claim.RoleArchitect {
+				continue
+			}
 			issue := run.Ref.Issue()
 			if kept, ok := open[issue]; !ok || run.StartedAt.After(kept.StartedAt) {
 				open[issue] = run

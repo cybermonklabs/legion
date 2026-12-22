@@ -374,7 +374,7 @@ test("a root architect's handoff_complete with no plan rating is refused as unav
     content: [
       {
         type: "text",
-        text: `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks; ${refusal}`,
+        text: `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, commit, report, failed_tasks; ${refusal}`,
       },
     ],
   });
@@ -725,6 +725,14 @@ test("sign_off, retry_or_escalate and request_backward_move send the task they n
     "signOff",
     { grantId: "grant-208", issue: "LEGION-208", task: "a" },
   ]);
+  const head = "1234567890123456789012345678901234567890";
+  await expect(run({ op: "sign_off", issue: "LEGION-208", task: "a", head })).resolves.toMatchObject({
+    details: {},
+  });
+  expect(calls.at(-1)).toEqual([
+    "signOff",
+    { grantId: "grant-208", issue: "LEGION-208", task: "a", head },
+  ]);
   await expect(
     run({ op: "retry_or_escalate", issue: "LEGION-208", decision: "retry", task: "b" })
   ).resolves.toMatchObject({ details: {} });
@@ -798,7 +806,7 @@ test("rerun_child refuses a reason before any grant, naming issue and the dispat
     // Every field the operation does not take is named, as a phase op's refusal names them.
     [
       { op: "sign_off", issue: "LEGION-208", reason: "approved", note: "x" },
-      'sign_off does not accept field "reason"; sign_off does not accept field "note"; it takes issue, task',
+      'sign_off does not accept field "reason"; sign_off does not accept field "note"; it takes issue, task, head',
     ],
     [
       { op: "release_children", issues: ["LEGION-209"], reason: "wave 2" },
@@ -934,16 +942,15 @@ test("read_release_records reads the window with this session's claim, and repor
 
 // Every phase worker reads one description of the tool, whatever its role, and the daemon alone
 // decides whose verdict it takes (VERDICT_ROLE_FORBIDDEN, held by internal/api's handoff tests):
-// no phase worker is given a description of its own. That one description names the `verdict`
-// field and its two values, each once in it. The roles the verdict is taken from, the tester and a
-// role of the deployment or of the issue's plan, are not held: the description names them in other
-// sentences too, so a check of them could not fail. The case holds no word of it.
+// no phase worker gets a separate tool description. Check the public verdict values it gives.
 test("every phase worker is given the same description of the legion tool", () => {
   const described = (["planner", "implementer", "tester", "reviewer", "merger"] as const).map(
     (role) => toolFor(claimSession(role)).description
   );
   expect(new Set(described).size).toBe(1);
-  expect(namesMissing(described[0] ?? "", ["`verdict`", "pass|fail"])).toEqual([]);
+  expect(
+    namesMissing(described[0] ?? "", ["`verdict`", "pass", "fail", "approve", "changes"])
+  ).toEqual([]);
 });
 
 test("a workflow refusal tells the agent both its code and message", async () => {
@@ -2154,10 +2161,6 @@ test("a named look's report posts its check_opened_at and look_id, and a step's 
   expect(calls.at(-1)?.[1]).not.toHaveProperty("lookId");
 });
 
-// The review footer goes: a reviewer's review reaches GitHub through the daemon's route, which
-// posts it as the review App at the head its record holds and records whose it is. The Oh My Pi
-// tool sends the review, its inline comments and the pull request it names, and answers the route's
-// id and head.
 test("submit_review posts the review through the daemon and answers its id and head", async () => {
   const answer = { reviewId: 3021984, head: TIP };
   const { calls, daemon } = recordingDaemon({ answers: { reviewSubmit: answer } });
@@ -2168,7 +2171,7 @@ test("submit_review posts the review through the daemon and answers its id and h
     "",
     {
       op: "submit_review",
-      event: "request_changes",
+      event: "comment",
       body: "The test misses the empty case.",
       comments,
       pull_request: { repo: "acme/widgets", number: 1247 },
@@ -2189,7 +2192,7 @@ test("submit_review posts the review through the daemon and answers its id and h
       "reviewSubmit",
       {
         grantId: "grant-208",
-        event: "request_changes",
+        event: "comment",
         head: STANDING,
         body: "The test misses the empty case.",
         comments,
@@ -2505,7 +2508,7 @@ test("handoff_complete posts the report it is given and the head it names, with 
     [
       claimSession("tester"),
       { summary: "x", verdict: "maybe" },
-      "verdict is pass, pending or fail",
+      "verdict is pass, pending, fail, approve or changes",
     ],
     [claimSession("planner"), { summary: "x", phase: "plan" }, 'does not accept field "phase"'],
     [
@@ -2531,7 +2534,7 @@ test("handoff_complete posts the report it is given and the head it names, with 
   expect(pendingOnPhase.content).toEqual([
     {
       type: "text",
-      text: "handoff_complete's pending verdict reports a production check. Send check_opened_at and look_id from the task of the look. To complete a step, send pass or fail.",
+      text: "handoff_complete's pending verdict reports a production check. Send check_opened_at and look_id from the task of the look. To complete a review step, send approve or changes. The tester and nonreview custom roles send pass or fail.",
     },
   ]);
   expect(calls).toHaveLength(before);

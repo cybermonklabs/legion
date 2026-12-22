@@ -27,8 +27,13 @@ set_option linter.unusedSimpArgs false
 
 theorem view_eq {u v : Task} (h : view u = view v) :
     u.id = v.id ∧ u.needs = v.needs ∧ u.line = v.line ∧ u.passedHead = v.passedHead ∧
-      u.joinedHead = v.joinedHead ∧ stepsPassed u = stepsPassed v := by
+      u.joinedHead = v.joinedHead ∧ stepsPassed u = stepsPassed v ∧ u.endedUnmerged = v.endedUnmerged := by
   simpa [view] using h
+
+theorem carriedUnmerged_view {u v : Task} (h : view u = view v) : carriedUnmerged u = carriedUnmerged v := by
+  obtain ⟨-, -, -, -, -, hs, he⟩ := view_eq h
+  unfold carriedUnmerged
+  rw [hs, he]
 
 theorem ids_of_view {a b : List Task} (h : a.map view = b.map view) : a.map (·.id) = b.map (·.id) := by
   have := congrArg (List.map Prod.fst) h
@@ -98,7 +103,7 @@ theorem forIn_congr_ids {β : Type} {a b : List Task} (h : a.map (·.id) = b.map
 theorem implementationInputs_view {a b : List Task} (h : a.map view = b.map view) (t : Task) :
     implementationInputs a t = implementationInputs b t := by
   have hneeds : a.map (fun u => u.needs.length) = b.map (fun u => u.needs.length) := by
-    have := congrArg (List.map (fun v : String × List String × List LineStep × String × String × Bool =>
+    have := congrArg (List.map (fun v : String × List String × List LineStep × String × String × Bool × Bool =>
       v.2.1.length)) h
     simpa [List.map_map, Function.comp_def, view] using this
   have hfuel : needsFuel a t = needsFuel b t := by unfold needsFuel; rw [hneeds]
@@ -110,11 +115,19 @@ theorem implementationInputs_view {a b : List Task} (h : a.map view = b.map view
   congr 1
   exact forIn_congr_ids (ids_of_view h) _ _ fun u v r huv => by simp only [huv]
 
+/-- Tasks the join readers read alike give a join the same ids. -/
+theorem joinIds_view {a b : List Task} (h : a.map view = b.map view) (t : Task) :
+    joinIds a t = joinIds b t := by
+  unfold joinIds
+  rw [implementationInputs_view h t]
+  refine List.filter_congr fun id _ => ?_
+  rw [carriedUnmerged_view (taskOf_view h id).2]
+
 theorem joinInputs_view {a b : List Task} (h : a.map view = b.map view) (t : Task) :
     joinInputs a t = joinInputs b t := by
-  unfold joinInputs
-  rw [implementationInputs_view h t]
-  dsimp only
+  simp only [joinInputs, joinInputsForReport, reworkReady, Bool.false_and, Bool.not_false, Bool.and_true, Bool.true_or]
+  rw [joinIds_view h t]
+  try dsimp only
   congr 1
   congr 1
   congr 1
@@ -126,7 +139,7 @@ theorem joinInputs_view {a b : List Task} (h : a.map view = b.map view) (t : Tas
   obtain ⟨v, ok'⟩ := q
   dsimp only at hok hv ⊢
   subst hok
-  obtain ⟨-, -, -, hp, hj, hs⟩ := view_eq hv
+  obtain ⟨-, -, -, hp, hj, hs, -⟩ := view_eq hv
   rw [hp, hj, hs]
 
 theorem joinedCurrent_view {a b : List Task} (h : a.map view = b.map view) (t : Task) :
@@ -1446,9 +1459,9 @@ theorem rejoin_exact (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
       { mootOwed x (fun o => o.task == T.id) Core.EntrySuperseded with
         s.tasks := putTask (mootOwed x (fun o => o.task == T.id) Core.EntrySuperseded).s.tasks n
           { T with «at» := firstAttesting T, state := TaskRunning, wait := WaitJoin, pass := T.pass + 1,
-                   joinAttempt := T.joinAttempt + 1 } }
+                   joinAttempt := T.joinAttempt + 1, endedUnmerged := false } }
       { T with «at» := firstAttesting T, state := TaskRunning, wait := WaitJoin, pass := T.pass + 1,
-               joinAttempt := T.joinAttempt + 1 } (firstAttesting T) step)
+               joinAttempt := T.joinAttempt + 1, endedUnmerged := false } (firstAttesting T) step)
       (by rw [clearRejoinedRound_eq, mootOwed_eq]; exact ⟨_, rfl⟩) _
     exact ⟨l, hl', _, hf, rfl, rfl, rfl, rfl⟩
 

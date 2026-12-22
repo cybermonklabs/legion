@@ -1492,12 +1492,15 @@ func technicalReviewNeedsMerge(pr *record.PullRequest, rules *record.BaseRules) 
 	return ""
 }
 
-// ReviewedConflictingHead reports a technical handoff at the current open, conflicting head
-// without a decision that advances or returns the review.
+// ReviewedConflictingHead marks a report after which a confirmed conflict can prevent the
+// approved round from reaching a mergeable head. A failed review needs implementation instead.
 func ReviewedConflictingHead(reviewer *record.PhaseRow, pr *record.PullRequest) bool {
-	return reviewer != nil && pr != nil && pr.State == record.PullRequestOpen && ConflictRound(*pr) &&
-		reviewer.HandoffRecord != "" && reviewer.HandoffCommit == pr.HeadSHA &&
-		(reviewer.Decision == nil || reviewer.Decision.State == "")
+	if reviewer == nil || pr == nil || pr.State != record.PullRequestOpen || !ConflictRound(*pr) ||
+		reviewer.HandoffRecord == "" || reviewer.HandoffCommit != pr.HeadSHA {
+		return false
+	}
+	d := reviewer.Decision
+	return d == nil || d.State == "" || d.State == "approved" && d.Head == pr.HeadSHA && d.Review == 0 && !d.Person
 }
 
 func hasCheckResultAtHead(pr *record.PullRequest, required string) bool {

@@ -155,8 +155,7 @@ func TestAReviewWaitingOnGitHubStartsNobodyAndTellsNobody(t *testing.T) {
 	sessionsBefore := runningSessions()
 	launchMark := len(r.rt.Calls())
 	passed := clock.Now()
-	r.approve(reviewer, r.number)
-	r.finish(reviewer, "review", api.HandoffCompleteRequest{Summary: "The reviewed head passes.", Commit: stepRecordsHead}, phase.Reviewing)
+	r.finish(reviewer, "review", reviewCompletion("approve", stepRecordsHead), phase.Reviewing)
 	row := r.phaseOf(claim.RoleReviewer)
 	if row.StepTask != "a" || row.HandoffCommit != stepRecordsHead || row.Decision == nil || row.Decision.State != "approved" ||
 		row.Decision.Head != stepRecordsHead || row.Decision.Person || row.Decision.DeferredStuck != nil {

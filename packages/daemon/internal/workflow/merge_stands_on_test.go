@@ -23,9 +23,9 @@ const msNotOwn = "it is no task's own pull request"
 // Task a of LEGION-208 stands at its merge bound to #42, approved, and its merger's run there ended
 // naming #42: an ended run keeps the pull request it named. #42 then closes unmerged and #43 opens
 // on the same branch at the same head, so the workflow core resets the task for #43 and binds the
-// merge to it (resetForReplacement), owing the reviewer's step again. The review App's approval of
-// #43 decides that rerun's round, and a person merges #43 on GitHub while the rerun still waits for
-// GitHub's merge state, or after it passed. Either way the merge is the task's own: the engine reads
+// merge to it (resetForReplacement), owing the reviewer's step again. The reviewer approves #43
+// in its rerun completion. A person merges #43 on GitHub while the rerun waits for GitHub's merge
+// state or after it passes. Either way the merge is the task's own: the engine reads
 // #43 as the task's (ownOfTask, record.PullRequest.MergedAsOwn), tells the architect of no merge of
 // another pull request, and the merge is taken into verifying at #43, by the last rerun's pass (the
 // core's rerunPassed, takesMergeNow) or by the engine's take of a merge with no rerun owed
@@ -46,8 +46,8 @@ func TestTheMergeStandsOnItsBoundPullRequestThroughItsTake(t *testing.T) {
 	const key, repo = "LEGION-208", "sjawhar/legion"
 	for _, c := range []struct {
 		name string
-		// passFirst gives #43 GitHub's clean merge state before the App's approval, so the rerun
-		// passes before the merge; otherwise its round waits for that state through the merge.
+		// passFirst gives #43 a clean merge-state answer before the reviewer's completion.
+		// Otherwise the completion waits for that state through the merge.
 		passFirst bool
 		// stacked has #42 merge into another issue's branch, where it otherwise closes unmerged.
 		stacked bool
@@ -87,12 +87,12 @@ func TestTheMergeStandsOnItsBoundPullRequestThroughItsTake(t *testing.T) {
 				mustSpend(t, "GitHub's clean read of #43", r.apply("clean-43", intake.PullRequestMergeability{Repo: repo, Number: 43, Base: "main",
 					HeadSHA: headOne, Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: r.engine.Now()}))
 			}
-			mustSpend(t, "the review App's approval of #43", r.apply("app-approval-43", msAppApproval(t, r, key, 43, headOne, r.engine.Now())))
+			msApprove(t, r, key, 43, headOne)
 			issueStandsIn(t, r.pool, key, phase.Merging)
 			approved, pr43 := taskOf(t, r.pool, r.engine, key), msPull(t, r, 43)
 			if (len(approved.Reruns) == 0) != c.passFirst || approved.MergePull != 43 ||
 				c.passFirst && (pr43.Approval == nil || !pr43.Approval.Yes || pr43.Approval.MergerTold != "merge@"+headOne) {
-				t.Fatalf("after the App approved #43 task a owes %v on #%d, #43's approval %+v; want the rerun passed %v, the merge on #43, "+
+				t.Fatalf("after the reviewer approved #43 task a owes %v on #%d, #43's approval %+v; want the rerun passed %v, the merge on #43, "+
 					"and where it passed #43 approved and its merger told to merge", approved.Reruns, approved.MergePull, pr43.Approval, c.passFirst)
 			}
 
@@ -108,8 +108,9 @@ func TestTheMergeStandsOnItsBoundPullRequestThroughItsTake(t *testing.T) {
 				t.Fatalf("#43 after its merge is %s, merged as its task's own %v; want merged as task a's own", pr.State, pr.MergedAsOwn)
 			}
 			issueStandsIn(t, r.pool, key, phase.Verifying)
-			if merge := issueRecord(t, r.pool, key).Merge; merge.Number != 43 || merge.SHA != "merge-43" {
-				t.Fatalf("the issue's merge after the take = #%d at %s, want #43 at merge-43", merge.Number, merge.SHA)
+			if merge := issueRecord(t, r.pool, key).Merge; merge.Number != 43 || merge.Head != headOne || merge.SHA != "merge-43" {
+				t.Fatalf("the issue's merge after the take = #%d at head %s with merge commit %s, want #43 at %s with merge-43",
+					merge.Number, merge.Head, merge.SHA, headOne)
 			}
 		})
 	}
@@ -145,12 +146,12 @@ func TestTheMergeStandsOnItsBoundPullRequestThroughItsTake(t *testing.T) {
 		r.at(3 * time.Hour)
 		mustSpend(t, "GitHub's clean read of #42", r.apply("clean-42", intake.PullRequestMergeability{Repo: repo, Number: 42, Base: "release/v1",
 			HeadSHA: headTwo, Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: r.engine.Now()}))
-		mustSpend(t, "the review App's approval of #42", r.apply("app-approval-42", msAppApproval(t, r, key, 42, headTwo, r.engine.Now())))
+		msApprove(t, r, key, 42, headTwo)
 		issueStandsIn(t, r.pool, key, phase.Merging)
 		passed, pr42 := taskOf(t, r.pool, r.engine, key), msPull(t, r, 42)
 		if len(passed.Reruns) != 0 || passed.MergePull != 42 || pr42.Approval == nil || !pr42.Approval.Yes || pr42.Approval.Head != headTwo ||
 			pr42.Approval.MergerTold != "merge@"+headTwo {
-			t.Fatalf("after the App approved #42 task a owes %v on #%d, #42's approval %+v; want the rerun passed on #42, "+
+			t.Fatalf("after the reviewer approved #42 task a owes %v on #%d, #42's approval %+v; want the rerun passed on #42, "+
 				"#42 approved at %s and its merger told to merge it", passed.Reruns, passed.MergePull, pr42.Approval, headTwo)
 		}
 	})
@@ -184,12 +185,14 @@ func msPull(t *testing.T, r *retroRig, number int) record.PullRequest {
 	return *pr
 }
 
-// msAppApproval is the review App's approval of number at head, posted for key's reviewer at head
-// while it served the entry its rerun's start raised (record.SubmittedReview, as roundSubmitted
-// names it), and submitted at at: an App review of the reviewer's rerun at the merge decides only
-// where it names the rerun's own entry (the workflow core's reviewOn).
-func msAppApproval(t *testing.T, r *retroRig, key string, number int, head string, at time.Time) intake.PullRequestReview {
-	return intake.PullRequestReview{Repo: "sjawhar/legion", Number: number, ID: approvalReviewID.Add(1), State: "approved",
-		CommitID: head, HeadSHA: head, Author: testReviewApp, Body: "ship it",
-		Submitted: submittedAt(wakeTokenOf(t, key, claim.RoleReviewer), head, entryOf(t, r.pool, key, claim.RoleReviewer).Entry.Entry), SubmittedAt: at}
+// msApprove completes the rerun's own open entry and requires it to name the pull request under test.
+func msApprove(t *testing.T, r *retroRig, key string, number int, head string) {
+	t.Helper()
+	run := entryOf(t, r.pool, key, claim.RoleReviewer)
+	if run.PullRequest == nil || !run.PullRequest.Names("sjawhar/legion", number) {
+		t.Fatalf("the review rerun names %+v, want sjawhar/legion#%d", run.PullRequest, number)
+	}
+	report := reviewCompletionOfRun(key, run, head, "pass")
+	report.HandoffRecord = "review-rerun"
+	mustTake(t, "the reviewer's approving completion", complete(t, r.pool, r.engine, "rerun-approval", report))
 }

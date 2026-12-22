@@ -24,9 +24,6 @@ type Client interface {
 	// DeliveryRank reads Dispatch's decision for exactly the given line, slot holders and keys of
 	// the line that wait for a slot.
 	DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (DeliveryRankAnswer, error)
-	// ForwardMerges reads one pair through Dispatch's conflict worker. A failed or unsupported
-	// remote read is recorded by the caller, not retried as an outbox delivery failure.
-	ForwardMerges(ctx context.Context, repo, base, from, to string) (ForwardMergeAnswer, error)
 	// ParkedLabelled is the project's issues that carry LegionLabel and stand in one of
 	// ParkedStatuses, as Dispatch's listing answers them: the issues among which a person's approval
 	// can queue that person's handover, read with none of an issue's documents, asks or children.
@@ -349,6 +346,7 @@ type PlanDocument struct {
 // reads as not recorded.
 type PlanTask struct {
 	ID        string          `json:"id"`
+	BlockID   string          `json:"block_id,omitempty"`
 	Steps     []string        `json:"steps"`
 	Needs     *[]string       `json:"needs,omitempty"`
 	Attesters *[]PlanAttester `json:"attesters,omitempty"`
@@ -362,23 +360,27 @@ type PlanAttester struct {
 	Place int    `json:"place"`
 }
 
-// AttestationWrite is the body of an attestation's write, as Dispatch's route takes it, the actor
-// and the key aside: the attesting run's step record id, that run's entry and join attempt, the
-// attested task's head the step read, the head it read it at, its verdict (pass, fail or read) and
-// the handoff its completion named, left out for none. It mirrors the record's own
-// AttestationRecord.
+// AttestationWrite mirrors record.AttestationRecord without the actor and route parameters.
+// Step, Entry and Attempt identify the run that gave the verdict and its join attempt. SourceHead
+// is the attested task's head. ReadHead is the read of the named pull request, or the attester's
+// verified head if the write names no pull request. Block IDs and any named pull request further
+// scope the verdict. Report is omitted when the completion named no handoff.
 type AttestationWrite struct {
-	Step       string `json:"step"`
-	Entry      int64  `json:"entry"`
-	Attempt    int    `json:"attempt"`
-	SourceHead string `json:"source_head"`
-	ReadHead   string `json:"read_head"`
-	Verdict    string `json:"verdict"`
-	Report     string `json:"report,omitempty"`
+	Step            string `json:"step"`
+	TaskBlockID     string `json:"task_block_id,omitempty"`
+	AttesterBlockID string `json:"attester_block_id,omitempty"`
+	Repo            string `json:"repo,omitempty"`
+	PullRequest     int    `json:"pull_request,omitempty"`
+	Entry           int64  `json:"entry"`
+	Attempt         int    `json:"attempt"`
+	SourceHead      string `json:"source_head"`
+	ReadHead        string `json:"read_head"`
+	Verdict         string `json:"verdict"`
+	Report          string `json:"report,omitempty"`
 }
 
-// AttestationKey is the key of an attestation in Dispatch: the plan's generation, the attested
-// task, the attesting task and the place of the attesting step in that task.
+// AttestationKey is the part of the Dispatch key in the route: the plan generation, the attested
+// task, and the attester's task and step position. The body holds any further scope.
 type AttestationKey struct {
 	Generation     uint64
 	Task, Attester string
@@ -1013,6 +1015,7 @@ type DocumentVersion struct {
 // line and its closing fence.
 type DocumentBlock struct {
 	ID         string
+	BlockID    string
 	Type       string
 	Attributes map[string]string
 	Text       string

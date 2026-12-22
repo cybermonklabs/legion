@@ -225,6 +225,13 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 						seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: role, Claim: token, StepTask: "a", StepPlace: i + 2})
 						seedRunAt(t, pool, issue.Key, issue.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: i + 2}, token,
 							record.RunEntry{Entry: entry, Task: "Continue the current step."}, stepClock, true)
+					case "ready":
+						if role == claim.RoleReviewer {
+							entry = 1
+							seedRunAt(t, pool, issue.Key, issue.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: i + 2}, token,
+								record.RunEntry{Entry: entry, Task: "Review the current step."}, stepClock, true)
+							seedGivenEntry(t, pool, token, entry)
+						}
 					case "silence repair":
 						// repairSilence sends a worker level with its entry the phase's resume task with the
 						// entry its phase row names as its fence (seedSilentWorker), as

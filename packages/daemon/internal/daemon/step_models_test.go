@@ -218,7 +218,6 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		r.test()
 		reviewer := r.worker(claim.RoleReviewer)
 		reviewer.take()
-		reviewer.endTurn()
 		implementer := r.worker(claim.RoleImplementer)
 		// This launch exits with real background activity to tell its replacement about.
 		// A settled report on an idle claim would correctly produce no relaunch notice.
@@ -245,7 +244,18 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 			<-done
 		})
 		gone := r.d.claim(implementer.token).Generation
-		r.publishReview(r.number, "CHANGES_REQUESTED")
+		req := reviewCompletion("changes", stepRecordsHead)
+		req.Report = r.report(reviewer.session, "review")
+		req.GrantID = reviewer.grant()
+		answered := make(chan error, 1)
+		go func() {
+			status, body := r.d.request(http.MethodPost, "/legion/v1/handoff/complete", req, false)
+			if status != http.StatusOK {
+				answered <- fmt.Errorf("the request for changes = %d %s, want 200", status, body)
+				return
+			}
+			answered <- nil
+		}()
 		select {
 		case <-reached:
 		case <-time.After(stepRecordsWait):
@@ -263,6 +273,10 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		}
 		implementer.endTurn()
 		relaunchDone()
+		if err := testwait.Receive(t, "the review completion's answer", answered); err != nil {
+			t.Fatal(err)
+		}
+		reviewer.endTurn()
 		r.waitPhase(phase.Implementing)
 		r.onRead(nil)
 		implementer.take()
@@ -283,7 +297,8 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 	// root's agents and never the child's implementer, so the child's step ends with no end read.
 	t.Run("a child's step stopped by a fact that reads only its root's agents", func(t *testing.T) {
 		r := rig(t)
-		child, number := r.seedChildInReviewing()
+		child, _ := r.seedChildInReviewing()
+		r.seedChildReviewer(child)
 		own := r.tokenOf(child, claim.RoleImplementer)
 		if _, err := r.st.AdmitClaim(context.Background(), supervise.Claim{
 			Token: own, Project: r.project, Tree: r.key, Issue: child, Role: claim.RoleImplementer,
@@ -294,8 +309,7 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		writePrompt(t, r.cfg, own)
 		r.restart()
 		childImpl := r.workerOf(child, claim.RoleImplementer)
-		r.publishReview(number, "CHANGES_REQUESTED")
-		r.waitPhaseOf(child, phase.Implementing)
+		r.finishChildReview(child, "changes", phase.Implementing)
 		childImpl.take()
 		r.personMoves(record.DoneStatus, "issue.closed")
 		stopped := r.waitModels(child, 2, 1, stepModels{result: "stopped", setModel: stepRecordsModel, model: stepRecordsModel})
@@ -321,7 +335,7 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		r.plan()
 		r.implement()
 		r.test()
-		r.review("APPROVED", phase.Accepting)
+		r.review("approve", phase.Accepting)
 		release := r.holdSpawns()
 		r.accept()
 		merger := r.token(claim.RoleMerger)
@@ -796,7 +810,7 @@ func implementAgain(r *stepRecordsRig) *stepClaimant {
 	}
 	r.finish(implementer, "implement", implementedRound, phase.Testing)
 	r.test()
-	r.review("CHANGES_REQUESTED", phase.Implementing)
+	r.review("changes", phase.Implementing)
 	five := []shimwire.ModelCount{{Model: stepRecordsModel, Calls: 5}}
 	r.waitUsedRead("the read of the implementer's five calls that its second run's start used", func(line usedRead) bool {
 		return line.Side == "start" && line.Claim == string(implementer.token) && line.Place == 2 && slices.Equal(line.Counts, five)

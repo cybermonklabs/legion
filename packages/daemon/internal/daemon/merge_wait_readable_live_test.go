@@ -70,6 +70,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -302,7 +303,7 @@ func (r *mergeWaitReadableLive) mergeWaitAppears() {
 	r.publishChecks(r.stuckNumber, mergeWaitFirstHead, "lint", "unit")
 	r.note("drove CI's settlement of #%d at %s: lint and unit reported, both concluded, so every check GitHub reported on the head is over (classify.HeadRuns)",
 		r.stuckNumber, mergeWaitShort(mergeWaitFirstHead))
-	r.submitReview(r.stuck, record.ReviewApprove, mergeWaitFirstHead)
+	r.completeReview(r.stuck, "approve", mergeWaitFirstHead)
 	r.note("drove the reviewer's APPROVE of %s, the head the pull request stands at, while GitHub answers that head mergeable_state %q",
 		mergeWaitShort(mergeWaitFirstHead), "draft")
 
@@ -448,7 +449,7 @@ func (r *mergeWaitReadableLive) aPushMovesTheHead() {
 		mergeWaitShort(moved.PullRequest.Head), r.stuck, mergeWaitShort(mergeWaitFirstHead))
 
 	r.publishChecks(r.stuckNumber, mergeWaitSecondHead, "unit")
-	r.submitReview(r.stuck, record.ReviewApprove, mergeWaitSecondHead)
+	r.completeReview(r.stuck, "approve", mergeWaitSecondHead)
 	r.note("drove CI's settlement of the new head, one run of unit, and the reviewer's APPROVE of %s", mergeWaitShort(mergeWaitSecondHead))
 	testwait.Eventually(t, "the daemon's read of the new head, which GitHub answers nothing for", func() bool {
 		return r.github.refusals(r.stuckNumber) > 0
@@ -494,7 +495,7 @@ func (r *mergeWaitReadableLive) aPushMovesTheHead() {
 // the same value and only one of them is what the daemon writes.
 func (r *mergeWaitReadableLive) theNegativeControl() {
 	t := r.t
-	r.submitReview(r.moving, record.ReviewRequestChanges, mergeWaitMovingHead)
+	r.completeReview(r.moving, "changes", mergeWaitMovingHead)
 	r.note("drove the reviewer's REQUEST_CHANGES of %s at %s, which ends its round", r.moving, mergeWaitShort(mergeWaitMovingHead))
 	rejected := r.waitForIssue(r.moving, "the issue "+r.moving+" back in implementing",
 		func(got api.Issue) bool { return got.Phase == phase.Implementing })
@@ -646,16 +647,25 @@ func (r *mergeWaitReadableLive) publishChecks(number int, head string, names ...
 	r.publishSettlementOf(number, head, r.seq, names, nil)
 }
 
-// submitReview is key's reviewer submitting a review of event through the daemon's route
-// (daemon.submitReview), which posts it as the review App at the head the record holds, head,
-// and applies it with its record as the reviewer's.
-func (r *mergeWaitReadableLive) submitReview(key string, event record.ReviewEvent, head string) {
+func (r *mergeWaitReadableLive) completeReview(key, verdict, head string) {
 	r.t.Helper()
-	submitted := r.d.submitReview(api.ReviewSubmitRequest{GrantID: r.reviewerGrant(key), Event: event,
-		Body: "The reviewer's " + string(event) + " of " + head + "."})
-	if submitted.Head != head {
-		r.t.Fatalf("the daemon posted %s's reviewer's %s at %s, want %s", key, event, submitted.Head, head)
+	req := reviewCompletion(verdict, head)
+	req.GrantID = r.reviewerGrant(key, head)
+	held := r.reviewers[key]
+	req.Report = handoffReport(key, held.session, "review")
+	prompt := held.sh.prompt()
+	held.sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
+	held.sh.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
+	token := r.token(key, claim.RoleReviewer)
+	testwait.Eventually(r.t, "the reviewer to take its task", func() bool {
+		c := r.d.claim(token)
+		return c.State == "working" && c.Pending != nil && c.Pending.ConfirmedAt != nil
+	})
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/handoff/complete", req, false); status != http.StatusOK {
+		r.t.Fatalf("the reviewer's %s verdict for %s at %s = %d %s, want 200", verdict, key, head, status, body)
 	}
+	held.sh.send(shimwire.AgentEnd{})
+	held.sh.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
 }
 
 // reviewerGrant is a grant of key's reviewer claim, as its `legion` tool mints one per operation.
@@ -664,13 +674,13 @@ func (r *mergeWaitReadableLive) submitReview(key string, event record.ReviewEven
 // failure. Each launch the fake runtime records is registered under the session the claim kept: a
 // head that moves starts the reviewer again (supervise's ReviewHeadMoved), and the registration of
 // the launch before it holds no capability of the new one.
-func (r *mergeWaitReadableLive) reviewerGrant(key string) string {
+func (r *mergeWaitReadableLive) reviewerGrant(key, head string) string {
 	t := r.t
 	t.Helper()
 	token := r.token(key, claim.RoleReviewer)
 	resumed := false
 	testwait.Eventually(t, "the launch of "+string(token), func() bool {
-		if r.launchedClaim(token) {
+		if r.launchedClaim(token) && lastLaunch(t, r.rt, token).ReviewHead == head {
 			return true
 		}
 		if !resumed && slices.ContainsFunc(r.d.claims(), func(c api.OperatorClaim) bool { return c.Token == token && c.State == "suspended" }) {

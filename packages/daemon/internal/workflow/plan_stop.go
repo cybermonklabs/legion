@@ -284,6 +284,10 @@ func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end
 // task: no wait stands for either. A stop the request's rules refuse (requestRefusal), and a stop
 // the daemon makes itself (stopRefusal), end no wait.
 //
+// A stop while a task of the issue verifies is refused before anything is written
+// (stopWhileVerifyingRefusal): its hold would leave the issue in held with its own state
+// verifying, where its close, its next change and a todo move nothing.
+//
 // An issue whose group runs the project's default steps (groupOf, takesNoPlan) takes no stop of
 // its tasks from its owner: the experiment decides how the issue is done. The stop is
 // answered PLAN_NOT_TAKEN before anything else is read, and the task goes on as it stood, so a
@@ -316,6 +320,9 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 			tasks = append(tasks, task.Task)
 		}
 		return intake.Result{Refusal: intake.TaskNotFound(issue.Key, fact.Task, tasks)}, nil
+	}
+	if refusal, err := e.stopWhileVerifyingRefusal(ctx, tx, *issue, fact.Task); err != nil || refusal != nil {
+		return intake.Result{Refusal: refusal}, err
 	}
 	var first *firstPlanChoice
 	switch {
@@ -399,6 +406,32 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 		notice.Reason += fmt.Sprintf(". Tasks %s need it and wait; each other task goes on.", strings.Join(waiting, ", "))
 	}
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, notice)
+}
+
+// verifyingBlocksStop says whether a stop of a task of issue cannot stand because a task of issue
+// verifies (CoreEvents.TaskVerifies: its own state is verifying, and the task its verifying stands
+// over reads verifying). A stop taken then holds the issue in held with its own state verifying,
+// and in that phase nothing moves it: the close's read returns at once (closeChecksRead reads the
+// phase verifying), so does the judge of a next change (startChangeIfDue), and a todo releases no
+// stopped task while a task verifies (releaseHeldRoot). No task of the issue runs while its merged
+// work verifies; a version that adds a task opens its next change. It is the one read of that rule,
+// which both stop doors take: the owner's stop (stopWhileVerifyingRefusal, through taskStopped) and
+// the boot's stop of a task whose step no role may start (stopLostRoles).
+func (e *Engine) verifyingBlocksStop(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	if issue.OwnState != record.IssueVerifying {
+		return false, nil
+	}
+	return e.coreEvents.TaskVerifies(ctx, tx, issue.Key)
+}
+
+// stopWhileVerifyingRefusal is the refusal of the owner's stop of task of issue while a task of
+// issue verifies (verifyingBlocksStop), and nil where none does (intake.TaskWhileWorkVerifies).
+func (e *Engine) stopWhileVerifyingRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (*intake.Refusal, error) {
+	blocks, err := e.verifyingBlocksStop(ctx, tx, issue)
+	if err != nil || !blocks {
+		return nil, err
+	}
+	return intake.TaskWhileWorkVerifies(issue.Key, task), nil
 }
 
 // othersRun says whether a task of stored, the plan of the issue keyed key, other than task runs
@@ -501,7 +534,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	// wait at no act under an open run of that merge's retro.
 	from := s.standsAt()
 	if from == phase.Merging {
-		if err := e.endRetroBesideMerge(ctx, tx, issue, record.RetroEndRestart); err != nil {
+		if err := e.endRetroBesideMerge(ctx, tx, issue, retroKeyOf(s), record.RetroEndRestart); err != nil {
 			return err
 		}
 	}

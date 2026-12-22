@@ -58,7 +58,7 @@ func TestAStepRunsCommitsReachDispatchThroughTheStepsRead(t *testing.T) {
 	})
 	r.work(claim.RoleTester, "test", api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass", Commit: stepCommitsTested},
 		phase.Reviewing)
-	r.review("CHANGES_REQUESTED", phase.Implementing)
+	r.review("changes", phase.Implementing)
 	r.implement()
 	r.test()
 

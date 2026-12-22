@@ -37,20 +37,6 @@ func coreKeySpent(t *testing.T, pool *store.Pool, issue, key string) bool {
 	return spent
 }
 
-// coreReviewApplied says whether the workflow core's runner applied, on issue, an event of GitHub's
-// review id of repo#number: whether it spent a key the engine's review handler names it by
-// (workflow's reviewEventKey, which begins with the review's repository, number and id).
-func coreReviewApplied(t *testing.T, pool *store.Pool, issue, repo string, number int, id int64) bool {
-	t.Helper()
-	prefix := fmt.Sprintf("pull_request:review:%s#%d:%d:", repo, number, id)
-	var applied bool
-	if err := pool.QueryRow(context.Background(), `select exists (select 1 from core_events where core = $1 and subject = $2 and left(key, length($3)) = $3)`,
-		workflowcore.Name, issue, prefix).Scan(&applied); err != nil {
-		t.Fatalf("read whether the workflow core applied review %d of %s#%d on %s: %v", id, repo, number, issue, err)
-	}
-	return applied
-}
-
 // coreRuntime is the workflow runtime of the daemon of project LEGION over pool, holding engine and
 // the core's runner over it as openWorkflow builds it (workflowCore), and nothing else. engine keeps
 // the door to the core it was built with (workflowtest.Core), which applies the same core in its

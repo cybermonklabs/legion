@@ -136,10 +136,7 @@ func (ConflictConfirm) OutboxKind() OutboxKind { return OutboxKindConflictConfir
 // repository is issueRepo: Repo, and issueRepo for a row that names none (repoOrIssues).
 func (p ConflictConfirm) RepoOf(issueRepo string) string { return repoOrIssues(p.Repo, issueRepo) }
 
-// MergeForwardStep is which message of a merge forward a MergeForwardMessage carries
-// (PullRequest.MergeForward): the two the act on a confirmed conflict writes, the withdrawal it
-// writes where the merger's ask ends the implementer's, the landed the landing of a new head
-// writes, and the review, which nothing writes.
+// MergeForwardStep is the part of the merge forward that a message tells its recipient about.
 type MergeForwardStep string
 
 const (
@@ -153,15 +150,6 @@ const (
 	MergeForwardHold MergeForwardStep = "hold"
 	// MergeForwardLanded tells that same worker that the merge landed, and which head it left.
 	MergeForwardLanded MergeForwardStep = "landed"
-	// MergeForwardReview is written by nothing: the daemon starts no review round for a forward
-	// merge, and the merger merges the head it left as MergedHeadApproval says. A
-	// stored review row, which asks the reviewer to approve the head a landed merge left, can still
-	// be in the table at deploy. The outbox
-	// decodes and validates each row it runs (DecodeOutboxPayload, validateOutboxPayload), and a
-	// payload the decode refuses is a row that retries for ever, so the step stays decodable; and
-	// such a row is delivered as written (MessageOf), because a merger task composed with it waits
-	// for that review's approval.
-	MergeForwardReview MergeForwardStep = "review"
 	// MergeForwardWithdrawn tells the agent of the task's implementation step (the implementer of
 	// the default steps) that the merge forward it was asked for is no longer its work: the merger
 	// is asked for the same head (workflow's mergeForward), and one merge of one head has one asked
@@ -363,10 +351,8 @@ func (MergeForwardMessage) OutboxKind() OutboxKind { return OutboxKindMergeForwa
 // whose repository is issueRepo: Repo, and issueRepo for a row that names none (repoOrIssues).
 func (p MergeForwardMessage) RepoOf(issueRepo string) string { return repoOrIssues(p.Repo, issueRepo) }
 
-// mergeForwardReason is the sentence the ask and the hold give for why, one of R0's reasons
-// (ConflictWhy), of the base branch base, and "" for any other word. validateOutboxPayload refuses
-// a row whose why this answers "" for, save the empty why of a landed or a review, which gives no
-// reason, so no message can go out with a reason it cannot state.
+// Keep the reason readable in both the ask and the hold. Validation refuses a reason we cannot
+// state, except that a landed message can give no reason.
 //
 // For ConflictCheckNotGreen it says that the head conflicts with its base and names each of
 // checks, the required checks with no pass on the head (MergeForwardMessage.Checks), and with no
@@ -438,12 +424,6 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 // (workflow's startReport), and that the repository's own required checks and reviews still
 // apply, which the task does not say.
 //
-// The stored review row (MergeForwardReview) names both heads and the phase, tells the reviewer to
-// read the merge the same way and to approve the new head, or to request changes, with
-// submit_review, which the daemon posts at the head its record holds, with no handoff and no
-// completion, and then to tell what it decided, on their role topics, to the architect and to the
-// worker of the phase the issue stands in (tells).
-//
 // The withdrawal names the head, the base and the phase the issue stands in, and tells the agent
 // of the task's implementation step that the merge forward it was asked for is no longer its work
 // - the merger is asked for that head, or the issue moved where the ask no longer stands
@@ -454,8 +434,8 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 // reviews says whether p.Role is a review role on issue: the reviewer, or a role of type review
 // the deployment or the issue's plan defines (plan.RoleCommits.ReviewsRecordedHead, which the
 // daemon's delivery reads for the issue, since this package holds no deployment). A review role's
-// hold says that the daemon starts its process again at the new head, and its landed and review
-// read the recorded head (readMerge), as the reviewer's do.
+// hold says that the daemon starts its process again at the new head, and its landed reads
+// the recorded head (readMerge).
 func (p MergeForwardMessage) MessageOf(issue string, pr PullRequest, reviews bool) string {
 	pull := fmt.Sprintf("pull request %s#%d", pr.Repo, p.PullRequest)
 	switch p.Step {
@@ -513,34 +493,9 @@ func (p MergeForwardMessage) MessageOf(issue string, pr PullRequest, reviews boo
 			" The daemon asks the role whose merge it is when the next step needs the merge."+
 			" Write no handoff and make no completion for this message.",
 			issue, p.Base, p.Head, pull, p.Phase, p.Head, p.Base)
-	default: // MergeForwardReview, the one step left: validateOutboxPayload admits no other.
-		tell := "the architect what you decided, on its role topic"
-		if worker := p.tells(); worker != "" {
-			tell = fmt.Sprintf("the architect and the %s what you decided, each on its own role topic", worker)
-		}
-		return fmt.Sprintf("%s: the merge of %s forward landed on %s, and the issue stands in %s. The old head is %s, and the new head is %s."+
-			" Read what the merge changed since the old head: %s"+
-			" Then approve the new head %s, or request changes, with submit_review, which the daemon posts at the head its record holds."+
-			" Write no handoff and make no completion for this review. Then tell %s.",
-			issue, p.Base, pull, p.Phase, p.Head, p.Landed, p.readMerge(reviews), p.Landed, tell)
+	default:
+		panic(fmt.Sprintf("cannot render merge-forward step %q", p.Step))
 	}
-}
-
-// tells is the worker of the phase a review names that the reviewer tells what it decided beside
-// the architect (MessageOf): the row names a phase and no run, so it is the one of Legion's own
-// roles but the architect whose step runs as that phase (roleRunsAs), the planner, the implementer,
-// the tester, the implementer in retro or the merger, and "" where that is the reviewer itself or no
-// such role, as in accepting. It is "" for every other step, which tells nobody.
-func (p MergeForwardMessage) tells() claim.Role {
-	if p.Step != MergeForwardReview {
-		return ""
-	}
-	for _, worker := range claim.Roles {
-		if worker != claim.RoleArchitect && worker != p.Role && roleRunsAs(worker, p.Phase) {
-			return worker
-		}
-	}
-	return ""
 }
 
 // roleRunsAs says whether a step role works runs as p, read from the role as a run's phase is read
@@ -554,13 +509,8 @@ func roleRunsAs(role claim.Role, p phase.Phase) bool {
 	return p == phase.Retro && role == PlaceRole(PlaceRetro, PlanStep{}) || p == phase.Merging && role == PlaceRole(PlaceMerge, PlanStep{})
 }
 
-// readMerge is how the landed and the review tell their role to read what a landed merge forward
-// changed (MessageOf): for a merge of the base, `git show --remerge-diff` for how the merge resolved
-// the conflict (cybermonklabs/legion#4979), and `git diff --stat` against the merge's first parent
-// for the files the base brought in; for any other new head, `git diff` from the old head to the
-// new, whose diff holds the base's own changes too. A review role (reviews, MessageOf) also checks
-// the full pull request at the recorded launch head and identifies the source commit and edits of
-// local runs.
+// Review roles read the full pull request at the recorded launch head, so they need instructions
+// that distinguish the recorded head from the source commit and edits of local runs.
 func (p MergeForwardMessage) readMerge(reviews bool) string {
 	if reviews {
 		return fmt.Sprintf("use ordinary Git after the relaunch at recorded head %s."+

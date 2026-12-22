@@ -96,18 +96,10 @@ type Config struct {
 	// deployment (config.Config.Deployment): Legion's own roles and each role of `roles`.
 	Deployment plan.Deployment
 	Clock      func() time.Time
-	// ReviewAppLogin is the review App's bot login (<slug>[bot]) from its boot token lease. A review
-	// it submits is the reviewer's own only when the daemon's record of submitting it names the
-	// reviewer's claim (record.SubmittedReview), and only then does it decide a round whatever
-	// GitHub gives its bot account, or answer a round the reviewer left undecided: the workflow
-	// core judges both (its reviewOn and roundEvent). A push by it is recorded as the review App's
-	// (record.ClassifiedPush.ByReviewApp). Empty matches
-	// no one. A workflow boot never leaves it empty: it refuses a review App that names no login
-	// (daemon.appLoginsAtBoot).
+	// ReviewAppLogin distinguishes pushes by the review App from other pushes.
+	// Empty matches no one.
 	ReviewAppLogin string
-	// CommentReviews is the project's `review_on_github: comment` (config.Project.CommentReviews):
-	// the reviewer submits a comment on GitHub and gives its verdict at completion. The
-	// workflow core does not let a review from the app decide or answer a round in this mode.
+	// CommentReviews carries the project's GitHub posting mode to the workflow core.
 	CommentReviews bool
 	// Repositories is the daemon's in-memory view of the project's repositories, which the workflow
 	// records an issue's repository and default branch from when it first records the issue.
@@ -156,13 +148,6 @@ type Config struct {
 	// ReadMergeState carries the core's read_merge_state effect on commit. It is nil when
 	// no GitHub reader is configured.
 	ReadMergeState func(pr PullRequestKey)
-	// ResolveReview makes the reads of GitHub a review kept while its pull request was not recorded
-	// takes before the transaction that records the pull request applies it (intake's
-	// ReviewResolver, ResolveKeptReview): its body restored where the normalizer capped it, and its
-	// author's write access read, as the consumer reads a recorded pull request's review. Nil reads
-	// nothing, and a kept review applies as it was kept, as every review applies in a daemon with no
-	// review readers.
-	ResolveReview func(ctx context.Context, review intake.PullRequestReview) (intake.PullRequestReview, error)
 	// ReadBaseMergeStates is asked, on the commit of a push to base of repo (basePush), to read
 	// GitHub's merge state for the open pull requests of active issues on that base, each named by
 	// its repository and number (BaseRead). The reads are never empty and follow the order of the
@@ -428,8 +413,6 @@ func (e *Engine) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.checks(ctx, tx, fact, woken)
 	case intake.PullRequestMergeability:
 		return e.mergeability(ctx, tx, fact)
-	case intake.PullRequestReview:
-		return e.review(ctx, tx, fact)
 	case intake.PullRequestMerged:
 		return e.merged(ctx, tx, fact)
 	case intake.PullRequestLinkReadDone:

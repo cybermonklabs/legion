@@ -868,10 +868,26 @@ const (
 // name it, so a fixture below it that reads through record applies it first (applyVersion).
 const coreAgentWaitVersion = 20261217084907
 
-// pullRequestApprovalVersion is the version of 20261221053235_pull_request_approval, which adds
-// pull_requests.approval and plan_tasks.reruns (INFRA-3570 S3): record's reads of a plan's tasks
-// name reruns, so a fixture below it that reads through record applies it first (applyVersion).
+// endedUnmergedVersion and verifyingOverVersion add the ended_unmerged and verifying_over
+// plan_tasks columns. A fixture that reads plans from a schema older than either migration
+// applies it first (applyVersion).
+const (
+	endedUnmergedVersion = 20261221042130
+	verifyingOverVersion = 20261221042131
+)
+
+// pullRequestApprovalVersion adds pull_requests.approval and plan_tasks.reruns. Fixtures that read
+// plans or pull requests through the current record code need those columns.
 const pullRequestApprovalVersion = 20261221053235
+
+// carriedTaskAttestationsVersion adds issue_plans.carried_task_attestations, which current plan
+// readers use when a run has no record of its own yet.
+const carriedTaskAttestationsVersion = 20261221181800
+
+// planTaskAttestsVersion is the version of 20261221101726_plan_task_attests, which adds
+// plan_tasks.attests: record's reads of a plan's tasks name it, so a fixture below it that reads
+// through record applies it first (applyVersion).
+const planTaskAttestsVersion = 20261221101726
 
 // answerRecordVersions are the answer records' seven migrations, 20261202073000 through
 // 20261202073005 and 20261202073007. None carries a way back, so a rollback to a release below

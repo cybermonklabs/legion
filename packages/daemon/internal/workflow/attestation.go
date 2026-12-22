@@ -52,10 +52,7 @@ func taskAttested(stored *record.StoredPlan, task string, evidence []record.Atte
 			if !slices.ContainsFunc(stored.Steps[attester.Task], record.AttestingStep) {
 				continue
 			}
-			inputs := []string{attester.Task}
-			if !stored.Implements(attester.Task) {
-				inputs = stored.ImplementationInputs(attester.Task)
-			}
+			inputs := stored.AttestationTargets(attester)
 			if !slices.ContainsFunc(inputs, func(id string) bool { return required[id] }) {
 				continue
 			}
@@ -219,7 +216,12 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		}
 		input, _ := stored.TaskOf(id)
 		if input.State != record.TaskPassed {
-			// Another attester already returned this input, or it is done. Never start it twice.
+			if report.row.HandoffRecord != "" {
+				if err := e.coreEvents.ShareReturn(ctx, tx, *current, stored, report.evidence, report.row, attestationReport(s.issue, report.row)); err != nil {
+					return err
+				}
+			}
+			// A done input stays done. An input already sent back keeps its existing return.
 			continue
 		}
 		// While the issue's merged work verifies, a failed passed input stays passed and waits

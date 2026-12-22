@@ -25,15 +25,8 @@ type OpenRun struct {
 	RetroOpen  bool
 }
 
-// settle is the settle pass over the issue's own state once a fact of the engine decided it
-// (EventSettle), in order: where no task verifies, the end of each wait for a verifying
-// (releaseVerifying), the attestation settle, whose rounds begin with the owner's sign-offs
-// (settleAttestations), the end of the issue's own runs that are over, the release of its own retro
-// held for its children, the join of its own tasks whose join wait a re-admission carried, the start
-// of each stale step a re-admission carried that nothing starts, or the reset of a task whose merge a
-// replacement pull request took (oweCarriedReruns), and the return of each task whose own head's read
-// lacks an input (returnLacking). The engine's settle of a fact (SettleFact) reads the other issues
-// of the tree too; what it decides of them stays the engine's.
+// settle applies the issue's own changes after a fact. The engine settles other issues in the tree
+// separately.
 func settle(s State, at core.Time) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	st.releaseVerifying()
@@ -68,7 +61,7 @@ func (st *stepping) oweCarriedReruns() {
 		if ReplacedAtMerge(t) && st.resetForReplacement(ti) {
 			continue
 		}
-		if st.s.Lingers || standing(t) != Merging || len(t.Reruns) == 0 || rerunStarted(st.s, t, t.Reruns[0]) {
+		if st.s.Lingers || !rerunStanding(t) || len(t.Reruns) == 0 || rerunStarted(st.s, t, t.Reruns[0]) {
 			continue
 		}
 		st.oweRerun(ti)
@@ -118,7 +111,7 @@ func rejoinsUnread(s State, t Task) bool {
 // (movedFrom), so no read of that head makes it current (passedHeadCurrent) and its steps run
 // again.
 func passMoved(s State, t Task) bool {
-	return (t.State == TaskPassed || WaitsAtMergeGate(t)) && readStands(s, t) && movedFrom(t, t.JoinedHead)
+	return (t.State == TaskPassed && len(t.Reruns) == 0 || WaitsAtMergeGate(t)) && readStands(s, t) && movedFrom(t, t.JoinedHead)
 }
 
 // lackingWhy is what the return of t of s carries to its implementer, as the task u the stepping holds
@@ -192,14 +185,45 @@ func (st *stepping) returnLacking() {
 			continue
 		}
 		u := st.s.Tasks[ii]
+		if WaitsAtMergeGate(t) && passMoved(s0, t) && !readLacksInput(s0, t) && !unreadable(s0, t) {
+			st.startGateReruns(ii)
+			continue
+		}
 		if place := lastImplementation(u); returnsLacking(s0, t) && place != 0 {
-			st.returnInput(ii, place, lackingWhy(s0, t, u), Handoff{})
+			st.returnInput(ii, place, lackingWhy(s0, t, u), Handoff{}, "")
 		} else if rejoinsUnread(s0, t) && len(u.Line) > 0 {
 			st.rejoinAttester(ii, false)
 		} else if head, due := forwardWaits(s0, t); due {
 			st.readForward(t, head)
 		}
 	}
+}
+
+// A head move alone is not a failed step. Once the prior read clears the input
+// gate, move to the merge with the new head still held by its stale-step queue.
+func (st *stepping) startGateReruns(ti int) {
+	t := st.s.Tasks[ti]
+	pr := st.s.PullRequest
+	if pr.Task != t.ID || pr.State != PullRequestOpen || pr.Head != t.PullHead ||
+		aTaskVerifies(st.s.Tasks) || !inputsDone(st.s.Tasks, t) || !joinedCurrent(st.s.Tasks, t) ||
+		!taskAttested(st.s, t.ID) || !containsAttestationHeads(st.s, t) {
+		return
+	}
+	for _, other := range st.s.Tasks {
+		if other.ID != t.ID && !inputDone(other) {
+			return
+		}
+	}
+	stale := staleMergePlaces(st.s, t, true)
+	if len(stale) == 0 {
+		return
+	}
+	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At }, core.NoLongerWanted)
+	t = st.replacedWorkHead(t, pr.Head, stale, true)
+	t.At, t.Wait = t.At+1, ""
+	t.Reruns, t.RerunWhy = stale, "new work arrived before the merge"
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.enter(t, false, Handoff{}, "", Notice{})
 }
 
 // settleSignOffs moves on each task the owner signed off at its acceptance (signedOff), in task
@@ -355,8 +379,10 @@ func runOver(s State, r OpenRun, starting *StartPlace) bool {
 	}
 	t := s.Tasks[ti]
 	place, stands := stepStanding(t)
-	rerun := stands && t.Line[place-1].Phase == Merging && len(t.Reruns) > 0 && t.Reruns[0] == r.Place
-	if !stands || place != r.Place && !rerun {
+	if rerunWaits(t, r.Place) {
+		return s.Lingers && (standing(t) != Merging || s.MergeCannotLand)
+	}
+	if !stands || place != r.Place {
 		return true
 	}
 	return s.Lingers && (t.Line[place-1].Phase != Merging || s.MergeCannotLand)

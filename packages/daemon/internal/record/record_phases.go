@@ -138,41 +138,10 @@ type PhaseRow struct {
 	Verdict       string
 	// Summary is what the role reported with its completion, which the architect is told when the
 	// phase ends.
-	Summary string
-	// Decision is the review round's decision, on the reviewer's row: the newest review the
-	// reviewer submitted through the daemon (told from any other review-App review by the daemon's
-	// record of it, SubmittedReview) or an account with write access to the repository submitted
-	// for the round that carried one (the workflow core's reviewOn), kept until the round ends, since
-	// the reviewer's completion can come after the review it posted. Nil until a review decides.
+	Summary  string
 	Decision *ReviewDecision
-	// ReviewedHead is the commit the daemon last recorded as read by the reviewer's own deciding
-	// review of the entry that stood: the head the daemon posted a review that approved or
-	// requested changes at, submitted for the claim the daemon starts the reviewer under
-	// (SubmittedReview; the workflow core's reviewOn and reviewerClaim), in the first round as in
-	// every later one. Only the reviewer's row holds it, beside the row of a role of the deployment
-	// or of the plan whose step is of the type review: a deployment role's row holds the commit its
-	// step's newest run read, and a plan role's row holds its agent's newest review whose commit is
-	// spelled as a head (the workflow core's reviewedHead). A person's review does not move it, since
-	// the reviewer did not read that commit; neither does a review-App review the daemon did not
-	// submit for the reviewer's claim, or a review that decides nothing. On a plan run it is the
-	// entering agent's newest head on this task, not another agent's head or a head from another task
-	// (enter, stepRunRow): Reviews keeps every agent's record even when another agent enters and
-	// reviews at this same place, and entry resolution copies forward the agent's own record
-	// without changing the entry at which it reviewed. Unlike Decision it outlives its round:
-	// no entry into a phase clears it (workflow's clearHandoff, whose list of fields does not hold
-	// it), so the task of the same agent's next round names it (workflow's namingTheReviewRound).
-	// Another agent can read it only as another agent's review (AnotherAgentsReview).
-	// Only a review of the entry that stands moves it: the reviewer's run holds the task of an
-	// entry (RunEntry.Task), and the claim submitted the review while it served that entry
-	// (RunEntry.Entry, SubmittedReview.Entry). No time is compared. A review submitted while the
-	// claim served no entry, or another one, decides its round and leaves the commit where it
-	// stands, so the next round reads from an older commit or the whole change. A new generation
-	// clears it and Reviews (Store.ClearGeneration), and empties the entry's task on the runs until
-	// the next start.
-	// Thus the first review of a re-admitted root, rerun child or adopted member reads the whole
-	// change, and an old entry's review moves nothing, however late it is applied.
-	// A carried hand-over keeps its rows, commits and history. Empty until such a review, and on
-	// every row written before the column existed.
+	// A carried hand-over keeps its rows, commits and history. Empty until the first review,
+	// and on every row written before the column existed.
 	ReviewedHead string
 	// Reviews keeps the heads each explicit stored worker claim reviewed at this place, with
 	// each review's original entry (ReviewRead). Treat the map as immutable: ReviewHistory and

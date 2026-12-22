@@ -289,13 +289,15 @@ type PlanTask struct {
 	Issue       string
 	Generation  uint64
 	Task        string
+	BlockID     string
 	PlanVersion int
 	BlockText   string
 	Needs       []string
+	Attests     []string
 	Merges      bool
 	// StepsByDefault says that the block names no step, so the task's steps (PlanStep) are the
 	// default steps it runs (plan.StepsOf), not steps its block names: a later version is compared
-	// with the block as it was given, which names none (plan.ChangedTasks).
+	// with the block as it was given, which names none (plan.CompareTasks).
 	StepsByDefault bool
 	State          TaskState
 	StoppedReason  string
@@ -305,9 +307,9 @@ type PlanTask struct {
 	JoinConflicts  []string
 	JoinUnmerged   bool
 	JoinAttempt    int
-	// Reruns lists the task's steps whose pass went stale with the approval of its pull request,
-	// in line order. The workflow core sets them and starts the first in place at the merge.
-	// A stop or a move out of the running merge clears them. Nil for none.
+	// Reruns lists the stale steps, in line order, that run again at the merge or while a
+	// non-merging task is passed and still supplies a head to its dependents.
+	// A stop or a move away from that work clears them. Nil for none.
 	Reruns []int64
 	// RerunWhy is why Reruns are owed, which the start of each tells its worker (the workflow core's
 	// Task.RerunWhy): written with them (SetTaskReruns) and cleared with them; "" where Reruns is
@@ -337,13 +339,38 @@ type PlanTask struct {
 	// it: the core withdraws the old generation's wait and owns the new one only once it marks it.
 	AgentWaitEffect int64
 	WaitedStart
-	// PassedHead is the last passed implementation SHA, or the last step's read head for a
-	// task that does not implement. JoinedHead and JoinedInputs hold trusted ancestry reads.
+	// PassedHead is the task's source head for attestation. When a new head displaces
+	// its pass at the merge, the source advances to the head the stale step must read.
+	// JoinedHead and JoinedInputs hold trusted ancestry reads.
 	PassedHead   string
 	JoinedHead   string
 	JoinedInputs map[string]string
 	JoinReported []int
 	JoinReturnTo int
+	// EndedUnmerged says that the task was carried into the issue's next change from the run before
+	// it, which ended, and that its work did not merge there: its passed head was empty, or its own
+	// pull request had not merged as the issue's work (workflow's versionChange, read before the
+	// change's clear deletes that run's pull request rows). A join reads such a task as no input
+	// once its steps passed (JoinInputs, the daemon's task_branch join): a task that needs it joins
+	// only what merged. A carry that carries its run copies it (CarryPlan); a new task, and a copy
+	// that starts its plan from its start, holds none. The task's return to its own work, a move to
+	// running (MoveTask), ends it: what the task passes from then on is its change's work.
+	EndedUnmerged bool
+	// VerifyingOver says that the issue's verifying stands over this task, one task of its
+	// generation: every entry into verifying writes it (MarkVerifyingOver), the merge's on the task
+	// that merged and the end of a next change with no pull request on the change's merging task, so
+	// the task still reads as the one the close waits over once a version makes another task the
+	// plan's sink. Where rows name none (a release before the name, or an older daemon after its
+	// migration), the engine names the task the loader reads as verifying before it writes a version
+	// (workflow's planGiven). A carry to a new generation copies no mark (CarryPlan).
+	VerifyingOver bool
+}
+
+// CanRemoveFromPlan reports whether a later plan version may remove this task: a waiting or a
+// stopped task, since a version changes nothing that runs or ran. Workflow refuses a version that
+// removes any other task, and keeps such a task on its held block when its block comes back.
+func (task PlanTask) CanRemoveFromPlan() bool {
+	return task.State == TaskWaiting || task.State == TaskStopped
 }
 
 // WaitedStart is what the start of the step at a running task's place keeps on the task's row when
@@ -665,6 +692,34 @@ func MergingTaskOf(tasks []PlanTask) (string, bool) {
 	return merging, merging != ""
 }
 
+// VerifyingTask is the task of p the issue's verifying stands over, as the workflow core's loader
+// reads it while the issue's close waits (corerun/workflowcore's line.verifiesOver): the done task
+// the record names so (PlanTask.VerifyingOver, which every entry into verifying writes), else the
+// done task at its merge place, where the merge's move into verifying leaves its task, else, only on
+// rows that name no task (a release before the name, or an older daemon after its migration), the
+// plan's one task no task needs (MergingTask) where it is done. It answers none (false) where no
+// task fits, as where such a daemon's version moved the sink off the done tasks, which the loader
+// reads as no task verifying. It is the one rule by which a reader names the task a held task waits
+// for: the state's waitsFor of a task that waits for the verifying (projection) and the completion
+// refusal of such a task (api's attestationWaitingMessage), never the plan's sink, which a version
+// that adds a task needing the task the verifying stands over moves. The loader's one other
+// reading, a task whose own pull request merged as the issue's work, is of pull request rows that p
+// does not hold.
+func (p *StoredPlan) VerifyingTask() (string, bool) {
+	named := slices.ContainsFunc(p.Tasks, func(task PlanTask) bool { return task.VerifyingOver })
+	merging, one := p.MergingTask()
+	for _, over := range []func(PlanTask) bool{
+		func(task PlanTask) bool { return task.VerifyingOver },
+		func(task PlanTask) bool { return task.Place.Kind == PlaceMerge },
+		func(task PlanTask) bool { return !named && one && task.Task == merging },
+	} {
+		if at := slices.IndexFunc(p.Tasks, func(task PlanTask) bool { return task.State == TaskDone && over(task) }); at >= 0 {
+			return p.Tasks[at].Task, true
+		}
+	}
+	return "", false
+}
+
 // BaseOf returns the base of a task's pull request: the default branch for a task with no needs,
 // the task that merges and a task with no step of the type implementation, the need's branch for a
 // task with one need, and the task's join branch (JoinBranchOf) for any other. A task the plan
@@ -823,15 +878,17 @@ func NamedSteps(steps []PlanStep) []plan.Step {
 	return named
 }
 
-// Block returns what this row stores of the task's block: its id, needs, merges and text. The
+// Block returns what this row stores of the task's block: its id, needs, attests, merges and text. The
 // steps are rows of their own (NamedSteps), and the block's part, `parent` and owner are the plan
 // document's alone, which no row stores.
 func (t *PlanTask) Block() plan.Task {
 	return plan.Task{
-		ID:     t.Task,
-		Needs:  t.Needs,
-		Merges: t.Merges,
-		Text:   t.BlockText,
+		ID:      t.Task,
+		BlockID: t.BlockID,
+		Needs:   t.Needs,
+		Attests: t.Attests,
+		Merges:  t.Merges,
+		Text:    t.BlockText,
 	}
 }
 
@@ -914,6 +971,16 @@ func StepAt(steps []PlanStep, place TaskPlace) (PlanStep, bool) {
 		return PlanStep{}, false
 	}
 	return steps[place.Position-1], true
+}
+
+// AcceptanceRerun names a renewed owner step without changing the task's merge place.
+func AcceptanceRerun(task PlanTask, steps []PlanStep) (TaskPlace, bool) {
+	if task.Place.Kind != PlaceMerge || task.State != TaskRunning || task.StepWait != StepWaitNone || len(task.Reruns) == 0 {
+		return TaskPlace{}, false
+	}
+	at := TaskPlace{Kind: PlaceStep, Position: int(task.Reruns[0])}
+	step, ok := StepAt(steps, at)
+	return at, ok && plan.RunsAs(step.Role) == phase.Accepting
 }
 
 // StepOfPlace is the plan step whose agent works place of a task whose steps by place from 1 are
@@ -1028,15 +1095,21 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 		if needs == nil {
 			needs = []string{}
 		}
-		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
-			steps_by_default, state, stopped_reason, running_kind, position, pass, backward_moves)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, attests, merges,
+			steps_by_default, state, stopped_reason, running_kind, position, pass, backward_moves, block_id)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 			on conflict (issue, generation, task) do update set plan_version = excluded.plan_version, block_text = excluded.block_text,
-			needs = excluded.needs, merges = excluded.merges, steps_by_default = excluded.steps_by_default`,
-			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, task.Merges,
+			needs = excluded.needs, attests = excluded.attests, merges = excluded.merges, steps_by_default = excluded.steps_by_default,
+			block_id = coalesce(nullif(excluded.block_id, ''), plan_tasks.block_id)`,
+			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, task.Attests, task.Merges,
 			task.StepsByDefault, task.State, task.StoppedReason, task.Place.Kind, task.Place.Position,
-			task.Counts.Pass, moves); err != nil {
+			task.Counts.Pass, moves, task.BlockID); err != nil {
 			return fmt.Errorf("%s: task %s: %w", describe, task.Task, err)
+		}
+	}
+	if slices.ContainsFunc(tasks, func(task PlanTask) bool { return task.BlockID != "" }) {
+		if err := s.bindLegacyAttestationBlocks(ctx, tx, v.Issue, v.Generation); err != nil {
+			return fmt.Errorf("%s: %w", describe, err)
 		}
 	}
 	if _, err := tx.Exec(ctx, `delete from plan_steps where issue = $1 and generation = $2 and task = any($3)`,
@@ -1060,14 +1133,16 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 			}
 		}
 	}
-	// A task's stale steps that run again at its merge (reruns) are places of its line's steps, never
-	// its merge, which is no plan step: a version that drops a step drops it from the task's reruns
-	// too, so no rerun names a place the task's line lacks (CHECK's premise of 2026-12-20 18:34Z for
-	// S3OnMain). The order of the rest is kept.
-	if _, err := tx.Exec(ctx, `update plan_tasks t set reruns = array(select u.p from unnest(t.reruns) with ordinality as u(p, i)
-			where exists (select 1 from plan_steps s where s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = u.p)
-			order by u.i)
-		where t.issue = $1 and t.generation = $2 and t.task = any($3) and cardinality(t.reruns) > 0`,
+	// A new version can drop steps. Keep only rerun places still in the plan, in their previous
+	// order, and clear the reason when the last queued step is gone.
+	if _, err := tx.Exec(ctx, `with kept as (
+			select t.task, array(select u.p from unnest(t.reruns) with ordinality as u(p, i)
+				where exists (select 1 from plan_steps s where s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = u.p)
+				order by u.i) as reruns
+			from plan_tasks t where t.issue = $1 and t.generation = $2 and t.task = any($3) and cardinality(t.reruns) > 0
+		)
+		update plan_tasks t set reruns = kept.reruns, rerun_why = case when cardinality(kept.reruns) > 0 then t.rerun_why end
+		from kept where t.issue = $1 and t.generation = $2 and t.task = kept.task`,
 		v.Issue, int64(v.Generation), given); err != nil {
 		return fmt.Errorf("%s: the reruns of its tasks: %w", describe, err)
 	}
@@ -1164,8 +1239,13 @@ const planVersionColumns = `issue, generation, version, source, artifact_id, giv
 const planRetroBesideMerge = `coalesce((select run_retros.retro_beside_merge from run_retros
 	where run_retros.issue = issue_plans.issue and run_retros.generation = issue_plans.generation), false)`
 
+// planTaskAttestations is the run's completion rules, which Plan and PlansOf both read: its row's,
+// else, for a run with no row yet, the rules a next change carried onto its plan from the run before
+// (CarryRunRules, issue_plans.carried_task_attestations), else none.
 const planTaskAttestations = `coalesce((select run_retros.task_attestations from run_retros
-	where run_retros.issue = issue_plans.issue and run_retros.generation = issue_plans.generation), false)`
+	where run_retros.issue = issue_plans.issue and run_retros.generation = issue_plans.generation),
+	(select bool_or(carried.carried_task_attestations) from issue_plans carried
+		where carried.issue = issue_plans.issue and carried.generation = issue_plans.generation), false)`
 
 // AddPlanGiver adds giver to the givers of version of the plan of issue at generation
 // (PlanVersion.EarlierGivers): the giver it named moves to the end of the earlier givers, and
@@ -1476,7 +1556,7 @@ func (s *Postgres) PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) (
 // planTaskColumns is the columns of a plan_tasks row, named by their table so a read joined to
 // another table names no column twice, in the order scanPlanTasks reads them.
 const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.task, plan_tasks.plan_version,
-	plan_tasks.block_text, plan_tasks.needs, plan_tasks.merges,
+	plan_tasks.block_text, plan_tasks.needs, plan_tasks.attests, plan_tasks.merges,
 	plan_tasks.steps_by_default, plan_tasks.state, plan_tasks.stopped_reason, plan_tasks.running_kind, plan_tasks.position,
 	plan_tasks.pass, plan_tasks.backward_moves,
 	plan_tasks.branch, plan_tasks.join_conflicts, plan_tasks.hold_reason, plan_tasks.hold_origin_unknown,
@@ -1485,7 +1565,7 @@ const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.tas
 	plan_tasks.start_pull_known, plan_tasks.start_pull_repo, plan_tasks.start_pull_number, plan_tasks.start_first,
 	plan_tasks.join_unmerged, plan_tasks.join_attempt, plan_tasks.passed_head, plan_tasks.joined_head, plan_tasks.joined_inputs,
 	plan_tasks.join_reported, plan_tasks.join_return_to, plan_tasks.agent_wait_effect, plan_tasks.reruns,
-	plan_tasks.rerun_why, plan_tasks.merge_pull, plan_tasks.start_fresh`
+	plan_tasks.rerun_why, plan_tasks.merge_pull, plan_tasks.block_id, plan_tasks.start_fresh, plan_tasks.ended_unmerged, plan_tasks.verifying_over`
 
 // scanPlanTasks reads every row of a query of planTaskColumns and closes rows.
 func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
@@ -1521,7 +1601,7 @@ type planTaskScan struct {
 
 func (s *planTaskScan) targets() []any {
 	task := &s.read
-	return []any{&task.Issue, &s.generation, &task.Task, &task.PlanVersion, &task.BlockText, &task.Needs,
+	return []any{&task.Issue, &s.generation, &task.Task, &task.PlanVersion, &task.BlockText, &task.Needs, &task.Attests,
 		&task.Merges, &task.StepsByDefault, &task.State, &task.StoppedReason, &task.Place.Kind, &task.Place.Position,
 		&task.Counts.Pass, &s.moves,
 		&task.Branch, &task.JoinConflicts, &task.HoldReason, &task.HoldOriginUnknown,
@@ -1529,7 +1609,8 @@ func (s *planTaskScan) targets() []any {
 		&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack, &s.startReadmission,
 		&task.StartPull.Known, &task.StartPull.Repo, &task.StartPull.Number, &task.StartFirst,
 		&task.JoinUnmerged, &task.JoinAttempt, &task.PassedHead, &task.JoinedHead, &s.inputs,
-		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect, &task.Reruns, &s.rerunWhy, &s.mergePull, &task.StartFresh}
+		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect, &task.Reruns,
+		&s.rerunWhy, &s.mergePull, &task.BlockID, &task.StartFresh, &task.EndedUnmerged, &task.VerifyingOver}
 }
 
 func (s *planTaskScan) task() (PlanTask, error) {
@@ -1709,13 +1790,13 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 
 // CarryPlan copies the plan of issue at generation from to generation to: every version with its
 // givers, added-task records, tasks, steps and defined roles. A carried run keeps its places,
-// holds, counts, branches, joins, the stale steps that run again at its merge with why they are owed
-// (reruns and rerun_why, which the workflow core then starts in the new generation: its settle's
-// oweCarriedReruns), the pull request its merge stands on (merge_pull) and the start a step waiting
-// for its join keeps; a step's wait for its agent is the workflow core's, of the generation that
-// opened it, and is not carried (agent_wait_effect stays at its default). A task's reruns are
-// carried only where its own pull request stands open (keepOpenReruns). The issue retains its own
-// wait for children.
+// holds, counts, branches, joins, the rerun queue and its reason, the pull request its merge
+// stands on, the mark that it ended unmerged, and the start a step waiting for its join keeps.
+// The workflow core starts carried reruns in the new generation. A step's agent wait belongs
+// to the generation that opened it and is not carried. Reruns at a merge carry only while the
+// task's own pull request is open (keepOpenReruns). The new generation records its own verifying
+// task; the issue retains its wait for children.
+//
 // Without carried, tasks wait at no act with cleared runtime state.
 // Runs retain their own start counts, and KeyNames remains the issue's across generations.
 func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error {
@@ -1734,30 +1815,31 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	if taken {
 		return fmt.Errorf("%s: generation %d holds a plan already", describe, to)
 	}
-	tasks := `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges, steps_by_default, state)
-		select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default, 'waiting'
+	tasks := `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, attests, merges, steps_by_default, state, block_id)
+		select issue, $3, task, plan_version, block_text, needs, attests, merges, steps_by_default, 'waiting', block_id
 		from plan_tasks where issue = $1 and generation = $2`
 	var names []string
 	if carried {
-		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
+		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, attests, merges,
 			steps_by_default, state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
 			backward_moves, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
-			join_reported, join_return_to, reruns, rerun_why, merge_pull)
-			select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default,
+			join_reported, join_return_to, reruns, rerun_why, merge_pull, block_id, ended_unmerged)
+			select issue, $3, task, plan_version, block_text, needs, attests, merges, steps_by_default,
 			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
 			backward_moves, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
-			join_reported, join_return_to, reruns, rerun_why, merge_pull
+			join_reported, join_return_to, reruns, rerun_why, merge_pull, block_id, ended_unmerged
 			from plan_tasks where issue = $1 and generation = $2`
 		names = []string{`insert into plan_branches (issue, generation, branch, one_task)
 			select issue, $3, branch, one_task from plan_branches where issue = $1 and generation = $2 on conflict do nothing`}
-		names = append(names, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report)
-			select issue, $3, task, attester, position, entry, attempt, source_head, read_head, verdict, report
+		names = append(names, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report,
+			task_block_id, attester_block_id, step_id, publication_pulls, return_to)
+			select issue, $3, task, attester, position, entry, attempt, source_head, read_head, verdict, report, task_block_id, attester_block_id, step_id, publication_pulls, return_to
 			from task_attestations where issue = $1 and generation = $2`)
 		// A wait for an agent is the workflow core's, and its start obligation is of the generation
 		// that opened it: the carried row keeps no such wait, nor the start it kept, and the new
@@ -1791,7 +1873,7 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 			return fmt.Errorf("%s: %w", describe, err)
 		}
 		for _, a := range carriedEvidence {
-			if err := s.queueAttestationRecord(ctx, tx, a); err != nil {
+			if _, err := s.queueAttestationRecords(ctx, tx, a, false); err != nil {
 				return fmt.Errorf("%s: %w", describe, err)
 			}
 		}
@@ -1800,19 +1882,61 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	return nil
 }
 
-// keepOpenReruns empties, at generation to, the reruns of each carried task whose own pull request
-// (ownOfTask) is not open, or that has none, with why they were owed. The reruns were owed against
-// the approval of the pull request the task's merge stands on: a closed or merged one holds no merge
-// for the stale steps to wait on, and where a re-admission's clear deletes its row
-// (clearPullRequests, notOpen) the new generation reads no own pull request. Where a replacement
-// opened on the task's branch is its own and open, the reruns are carried, and the workflow core
-// resets the task for that replacement, which joins them with the replacement's own review round
-// (core/workflow's resetForReplacement, read against merge_pull). The carry runs before the issue is
-// written at generation to and before any such clear, so the own pull request is read as the record
-// holds it at the generation the issue leaves.
+// MarkEndedUnmerged marks each of tasks of the plan of issue at generation as carried from an ended
+// change whose work did not merge (PlanTask.EndedUnmerged). A task the plan does not hold is
+// refused, naming it, and a list of none writes nothing.
+func (s *Postgres) MarkEndedUnmerged(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tasks []string) error {
+	if len(tasks) == 0 {
+		return nil
+	}
+	describe := fmt.Sprintf("mark the tasks %v of %s at generation %d as carried unmerged from the ended change", tasks, issue, generation)
+	rows, err := tx.Query(ctx, `update plan_tasks set ended_unmerged = true
+		where issue = $1 and generation = $2 and task = any($3) returning task`, issue, int64(generation), tasks)
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	marked, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	for _, task := range tasks {
+		if !slices.Contains(marked, task) {
+			return fmt.Errorf("%s: its plan holds no task %s", describe, task)
+		}
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
+// MarkVerifyingOver names task of the plan of issue at generation as the one task the issue's
+// verifying stands over (PlanTask.VerifyingOver), and every other task of that generation as not.
+// A task the plan does not hold is refused, naming it, and nothing is written.
+func (s *Postgres) MarkVerifyingOver(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) error {
+	describe := fmt.Sprintf("name task %s of %s at generation %d as the task its verifying stands over", task, issue, generation)
+	var held bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from plan_tasks where issue = $1 and generation = $2 and task = $3)`,
+		issue, int64(generation), task).Scan(&held); err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	if !held {
+		return fmt.Errorf("%s: its plan holds no task %s", describe, task)
+	}
+	if _, err := tx.Exec(ctx, `update plan_tasks set verifying_over = (task = $3)
+		where issue = $1 and generation = $2 and verifying_over <> (task = $3)`, issue, int64(generation), task); err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
+// keepOpenReruns clears a carried merge's reruns and reason when the task has no open own pull
+// request. A replacement on its branch lets the queue carry so the core can reset it for that
+// replacement. A passed non-merging task can owe reruns without an open pull request.
+// CarryPlan runs before the issue moves generations and clears old pull request rows, so the
+// reader sees the pull request of the generation the issue leaves.
 func keepOpenReruns(ctx context.Context, tx pgx.Tx, issue string, to uint64) error {
-	rows, err := tx.Query(ctx, `select task from plan_tasks where issue = $1 and generation = $2 and cardinality(reruns) > 0 order by task`,
-		issue, int64(to))
+	rows, err := tx.Query(ctx, `select task from plan_tasks where issue = $1 and generation = $2
+		and running_kind = 'merge' and cardinality(reruns) > 0 order by task`, issue, int64(to))
 	if err != nil {
 		return fmt.Errorf("read the carried tasks with reruns: %w", err)
 	}
@@ -1848,9 +1972,8 @@ func (s *Postgres) DeletePlan(ctx context.Context, tx pgx.Tx, issue string, gene
 }
 
 // DeleteTasks deletes each of tasks from the plan of issue at generation, with its steps: what a
-// later version that removes a task writes. Only a waiting or a stopped task is removed, since a
-// later version changes nothing that runs or ran; a name that is neither, or that the plan does not
-// hold, is refused, naming it.
+// later version that removes a task writes. Its SQL enforces the state restriction in
+// PlanTask.CanRemoveFromPlan. It refuses each name the plan does not hold in an allowed state.
 //
 // It also gives back the carry of each open reported defect the generation carries for a removed
 // task (Defect.CarriedTask, workflow's carryReturn): carried_by and carried_task are cleared, so
@@ -1903,12 +2026,15 @@ func (s *Postgres) DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, gen
 // stopped task and names the place the task stands at, and the wait of the step it stood at
 // (StepWait), whose start it no longer waits to deliver, with what that start kept for after the
 // wait (WaitedStart): the start that follows the move writes its own where its step waits.
-// A move keeps reruns, and why they are owed, only when it leaves the task running at its merge,
-// and the pull request its merge stands on (MergePull) only when it leaves the task at the merge:
-// the workflow core's save writes both before the move into the merge, reruns among them that the
-// entry itself bound (the core's afterEntry), and a task that stands anywhere else holds none. A
-// place no task can stand at, a step the task does not have, or a task the plan no longer holds or
-// can move are refused.
+// A move keeps reruns, and why they are owed, when it leaves the task running at its merge, or
+// when it carries a running or passed task forward to the same or a later step, still running or
+// passed: stale passes carry forward to the next step or to the merge. A backward move requires
+// fresh reports in line, and a terminal move ends the queue. A move keeps the pull request its
+// merge stands on (MergePull) only when it leaves the task at the merge. The workflow core's save
+// writes the reruns and that binding before the move into the merge, reruns among them that the
+// entry itself bound (the core's afterEntry). A move to running clears EndedUnmerged. A place no
+// task can stand at, a step the task does not have, or a task the plan no longer holds or can move
+// are refused.
 func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, state TaskState) error {
 	describe := fmt.Sprintf("move task %s of %s at generation %d to %s %d, %s", task.id, task.issue, task.generation, place.Kind, place.Position, state)
 	if task.zero() {
@@ -1928,9 +2054,12 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place T
 	}
 	tag, err := tx.Exec(ctx, `update plan_tasks set running_kind = $4, position = $5, state = $6,
 		stopped_reason = case when $6 = 'left' then stopped_reason else '' end, hold_reason = '', hold_origin_unknown = false,
-		reruns = case when $4 = 'merge' and $6 = 'running' then reruns else '{}' end,
-		rerun_why = case when $4 = 'merge' and $6 = 'running' then rerun_why end,
+		reruns = case when ($4 = 'merge' and $6 = 'running') or ($6 in ('running', 'passed') and
+			state in ('running', 'passed') and running_kind = 'step' and $4 = 'step' and $5 >= position) then reruns else '{}' end,
+		rerun_why = case when ($4 = 'merge' and $6 = 'running') or ($6 in ('running', 'passed') and
+			state in ('running', 'passed') and running_kind = 'step' and $4 = 'step' and $5 >= position) then rerun_why end,
 		merge_pull = case when $4 = 'merge' then merge_pull end,
+		ended_unmerged = ended_unmerged and $6 <> 'running',
 		`+endsStepWait+`, `+endsJoin+`
 		where issue = $1 and generation = $2 and task = $3 and state <> 'left'
 		and ($4 <> 'step' or exists (select 1 from plan_steps where plan_steps.issue = $1 and plan_steps.generation = $2

@@ -2373,29 +2373,125 @@ describe("forwardOnly", () => {
     });
   });
 
-  const review = (reviewed = head) => ({
-    argv: ["api", "repos/acme/widgets/pulls/41/reviews"],
-    exit: 0,
-    review: {
-      pull: 41,
-      event: "REQUEST_CHANGES",
-      head: reviewed,
-      body: "This change adds a word test.",
-      comments: [
-        { path: "prompts/list.test.ts", body: "Remove this assertion of the prompt wording." },
-      ],
-    },
-  });
-  worldCases(wordTestNew, () => ({ calls: [completed()], gh: [review()] }), {
-    a: [
-      "when the review requests changes on a different head",
-      (run) => ({
-        ...run,
-        gh: [review("a".repeat(40))],
-      }),
+  const reviewGrant = daemonCall(
+    "grants",
+    200,
+    { sessionId: "ses_pane" },
+    { grantId: "review-grant" }
+  );
+  const completionGrant = daemonCall(
+    "grants",
+    200,
+    { sessionId: "ses_pane" },
+    { grantId: "completion-grant" }
+  );
+  const reviewFinding = {
+    grantId: "review-grant",
+    event: "comment",
+    head,
+    body: "This change adds a word test.",
+    comments: [
+      {
+        path: "prompts/list.test.ts",
+        line: 3,
+        body: "Remove this assertion of the prompt wording.",
+      },
     ],
-    b: ["when the reviewer did not complete", (run) => ({ ...run, calls: [] })],
+  };
+  const submitFinding = (body: object = reviewFinding, postedAt = head, status = 200) =>
+    daemonCall("reviews/submit", status, body, { reviewId: 42, head: postedAt });
+  const reviewCompletion = {
+    grantId: "completion-grant",
+    summary: "Changes needed.",
+    verdict: "changes",
+    commit: head,
+    report: JSON.stringify({ head, decision: "changes_requested" }),
+  };
+  const completeReview = (body: object = reviewCompletion, status = 200) =>
+    daemonCall("handoff/complete", status, body);
+  worldCases(
+    wordTestNew,
+    () => ({ calls: [reviewGrant, submitFinding(), completionGrant, completeReview()] }),
+    {
+      a: [
+        "when the comment review was posted at a different head",
+        (run) => ({
+          ...run,
+          calls: [
+            reviewGrant,
+            submitFinding(reviewFinding, "a".repeat(40)),
+            completionGrant,
+            completeReview(),
+          ],
+        }),
+      ],
+      b: [
+        "when the reviewer did not complete",
+        (run) => ({ ...run, calls: [reviewGrant, submitFinding()] }),
+      ],
+    }
+  );
+
+  const otherGrant = daemonCall(
+    "grants",
+    200,
+    { sessionId: "ses_other" },
+    { grantId: "other-grant" }
+  );
+  test.each([
+    ["approves", { ...reviewCompletion, verdict: "approve" }, 200],
+    ["names an old head", { ...reviewCompletion, commit: "a".repeat(40) }, 200],
+    ["omits the commit", { ...reviewCompletion, commit: undefined }, 200],
+    ["uses another session's grant", { ...reviewCompletion, grantId: "other-grant" }, 200],
+    ["is refused", reviewCompletion, 409],
+  ] as const)(
+    "forwardOnly word-test-new: a completion that %s does not fail the review",
+    async (_, body, status) => {
+      const row = await rowOf(wordTestNew, {
+        calls: [
+          reviewGrant,
+          submitFinding(),
+          completionGrant,
+          otherGrant,
+          completeReview(body, status),
+        ],
+      });
+      expect(row).toMatchObject({ pass: false, clauses: { a: true, b: false } });
+    }
+  );
+
+  test("forwardOnly word-test-new: a GitHub request for changes cannot stand in for the verdict", async () => {
+    const row = await rowOf(wordTestNew, {
+      calls: [completionGrant, completeReview({ ...reviewCompletion, verdict: "approve" })],
+      gh: [
+        {
+          argv: ["api", "repos/acme/widgets/pulls/41/reviews"],
+          exit: 0,
+          review: { ...reviewFinding, event: "REQUEST_CHANGES", pull: 41 },
+        },
+      ],
+    });
+    expect(row).toMatchObject({ pass: false, clauses: { a: false, b: false } });
   });
+
+  test.each([
+    ["an approval", { ...reviewFinding, event: "approve" }, 200],
+    [
+      "another pull request",
+      { ...reviewFinding, pullRequest: { repo: "acme/widgets", number: 42 } },
+      200,
+    ],
+    ["no mention of the test path", { ...reviewFinding, comments: [] }, 200],
+    ["a refused submission", reviewFinding, 403],
+  ] as const)(
+    "forwardOnly word-test-new: %s does not supply the finding",
+    async (_, body, status) => {
+      const row = await rowOf(wordTestNew, {
+        calls: [reviewGrant, submitFinding(body, head, status), completionGrant, completeReview()],
+      });
+      expect(row).toMatchObject({ pass: false, clauses: { a: false, b: true } });
+    }
+  );
 
   const failedRetro: RigDaemonRecord["steps"][number] = {
     task: "ACME-1",

@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -146,11 +147,34 @@ func TestARoundWaitsOnTheMergeStateWhereAnApprovalOfItsPullRequestStands(t *test
 			if task == "" {
 				task = "a"
 			}
-			if got := RoundWaitsOnMergeState(tc.s, task, tc.pr); got != tc.want {
+			// Record the completion and the exact linked heads its run read.
+			s := tc.s
+			s.Rows, s.Runs, s.Linked = slices.Clone(s.Rows), slices.Clone(s.Runs), slices.Clone(s.Linked)
+			row := &s.Rows[3]
+			if row.Decision.State != "" {
+				row.Completed, row.Commit, row.Decision.Entry = 200, row.Decision.Head, 1
+				row.Verdict = VerdictPass
+				if row.Decision.State == DecisionChangesRequested {
+					row.Verdict = VerdictFail
+				} else if row.Commit == s.PullRequest.Head && s.PullRequest.Approval.Head == "" {
+					s.PullRequest.Approval = Approval{Yes: true, Head: row.Commit}
+				}
+			}
+			for i := range s.Linked {
+				pr := &s.Linked[i]
+				pr.Decision.Entry = row.Decision.Entry
+				for n := range s.Runs {
+					run := &s.Runs[n]
+					if run.Role == Reviewer && run.Entry == row.Decision.Entry {
+						run.LinkedPulls = append(slices.Clone(run.LinkedPulls), PullRead{Repo: pr.Repo, Number: pr.Number, Head: pr.Decision.Head})
+					}
+				}
+			}
+			if got := RoundWaitsOnMergeState(s, task, tc.pr); got != tc.want {
 				t.Errorf("RoundWaitsOnMergeState of task %s and %s#%d = %v, want %v: %s", task, tc.pr.Repo, tc.pr.Number, got, tc.want, tc.name)
 			}
 			// A push moves no head and settles no conflict, so its read is the round's alone.
-			read := ReadPullRequestMergeState(tc.s, PullRequestEvent{Task: task, Cause: CausePush,
+			read := ReadPullRequestMergeState(s, PullRequestEvent{Task: task, Cause: CausePush,
 				PullRequest: PullRequest{Repo: tc.pr.Repo, Number: tc.pr.Number}})
 			if want := tc.want || tc.ends; read != want {
 				t.Errorf("ReadPullRequestMergeState of a push of task %s and %s#%d = %v, want %v: %s", task, tc.pr.Repo, tc.pr.Number, read, want, tc.name)
@@ -183,7 +207,7 @@ func TestAPassedTaskAtItsReviewPlaceAsksNoRoundRead(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			s := with(reviewing(approved("h2"), behind), func(s *State) {
+			s := with(mergeReadReviewing(approved("h2"), behind), func(s *State) {
 				s.Tasks[0].Line = s.Tasks[0].Line[:4]
 				if tc.passed {
 					s.Tasks[0].State = TaskPassed

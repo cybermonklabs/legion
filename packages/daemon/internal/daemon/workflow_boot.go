@@ -305,36 +305,12 @@ func (w *workflowRuntime) booted(ctx context.Context, bootID int64) error {
 	return w.applyBoot(ctx, intake.DaemonBooted{Boot: bootID, Links: w.readLinksAtBoot(ctx)})
 }
 
-// applyBoot applies fact, the boot's, under the boot's event id (bootFact). A pull request a
-// review kept for it holds back (intake.KeptReviewHold: the review's read failed, or a review was
-// still kept after the last of the recorder's attempts) does not hold back the boot: the fact is
-// applied again at once without that pull request's read (intake.BootWithout), which leaves it
-// unrecorded with
-// its facts kept, its link read queued by the boot. Each run leaves out one more read, so the boot
-// applies at most once more than it has reads.
 func (w *workflowRuntime) applyBoot(ctx context.Context, fact intake.DaemonBooted) error {
 	source, eventID := w.bootFact(fact.Boot)
-	for {
-		_, err := intake.ApplyFact(ctx, w.pool, source, eventID, fact, w.handlers...)
-		if err == nil {
-			break
-		}
-		var held *intake.KeptReviewHold
-		without, left := fact, false
-		if errors.As(err, &held) {
-			without, left = intake.BootWithout(fact, held)
-		}
-		if !left {
-			return fmt.Errorf("apply the boot of %s: %w", w.dispatchProject, err)
-		}
-		w.log.Warn("legion daemon's boot leaves out a pull request a kept review holds back; it stays unrecorded with its facts kept, and its link read is queued",
-			"source", source, "event_id", eventID, "repo", held.PullRequest.Repo, "number", held.PullRequest.Number, "error", err)
-		fact = without
+	if _, err := intake.ApplyFact(ctx, w.pool, source, eventID, fact, w.handlers...); err != nil {
+		return fmt.Errorf("apply the boot of %s: %w", w.dispatchProject, err)
 	}
 	if fact.Links != nil {
-		// The pull requests whose reads the boot applied are recorded now, and the decoder's index
-		// holds their links (linksTaken), so each takes the head branch and the repository GitHub
-		// showed. One the boot left out takes them from the link read that records it.
 		for _, read := range fact.Links.Reads {
 			if read.Branch != "" {
 				w.setLinkHead(read.Repo, read.Number, read.BaseRepo, read.Branch)
@@ -453,9 +429,9 @@ func (w *workflowRuntime) repairCutoverMergers(ctx context.Context) error {
 // once its transaction has committed. It logs too, at every boot and zero included, how many
 // issues stand on a sign-off the backfill could not prove (record.Store.UnprovedSignOffs); the
 // start each owes is named when it is written with no mark. In the same transaction it queues the
-// write onto Dispatch of each attestation of an open run that no queued row writes
-// (record.Store.QueueOpenAttestations), so an attestation an earlier release wrote reaches
-// Dispatch without its step running again, and logs how many when it queued any.
+// write onto Dispatch of each attestation of an open run that names its step record and that no
+// queued row writes (record.Store.QueueOpenAttestations), so an attestation whose row left the
+// queue reaches Dispatch without its step running again, and logs how many when it queued any.
 func (w *workflowRuntime) openUncountedRuns(ctx context.Context) error {
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {

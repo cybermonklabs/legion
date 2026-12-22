@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"math"
-	"strings"
 	"testing"
 	"time"
 
@@ -23,21 +22,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// seedColumnsMigration is the stamp of 20261221053235_pull_request_approval, which adds
-// pull_requests.approval and plan_tasks.reruns (INFRA-3570 S3). The fixtures write and read through
-// this release's store, which names both columns, so the database of the release before gets that
-// migration too, before its fixtures. It only adds two columns with their defaults, which the
-// conversion of legacy waits neither reads nor writes, so the deploy (Migrate, which applies each
-// version its schema_version has no row of) checks the same conversion.
-const seedColumnsMigration = 20261221053235
-
-// storeBeforeTheLegacyWaitConversion is a database of its own as a daemon of the release before the
-// conversion of legacy waits left it: every embedded migration stamped below
-// legacyAgentWaitsMigration, with seedColumnsMigration and the migration that adds
-// plan_tasks.start_fresh, applied as the store applies one (the SQL and its schema_version row in
-// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. Its
-// Migrate is the deploy of this release: it applies what the binary embeds at or above that stamp
-// but those two, and a release that ships no conversion of legacy waits embeds none there.
+// storeBeforeTheLegacyWaitConversion builds the old wait schema but also supplies the columns
+// that the current record code needs to seed the fixture. It leaves the legacy wait conversion
+// for Store.Migrate to run after the fixture has written the wait.
 func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -52,10 +39,7 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	}
 	widened := false
 	for _, migration := range all {
-		// The current record writer needs pull_requests.approval, plan_tasks.reruns
-		// (seedColumnsMigration) and plan_tasks.start_fresh to seed the pre-conversion rows.
-		if migration.Version >= legacyAgentWaitsMigration && migration.Version != seedColumnsMigration &&
-			!strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
+		if migration.Version >= legacyAgentWaitsMigration && !planColumnMigrations[migration.Version] {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -78,6 +62,25 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 		t.Fatalf("build the claims' indexes: %v", err)
 	}
 	return st
+}
+
+const (
+	planTaskAttestsMigration      = 20261221101726
+	attestationPullsStamp         = 20261221103934
+	attestationBlockIdentityStamp = 20261221105704
+)
+
+// planColumnMigrations lets the fixture use the current plan and pull-request records without
+// converting the wait under test.
+var planColumnMigrations = map[int]bool{
+	20261221042130:                true, // ended_unmerged
+	20261221042131:                true, // verifying_over
+	20261221053235:                true, // pull_request_approval
+	planTaskAttestsMigration:      true,
+	attestationPullsStamp:         true,
+	attestationBlockIdentityStamp: true,
+	20261221181800:                true, // carried_task_attestations
+	20261222023602:                true, // start_fresh
 }
 
 // A wait for an agent that a release before the workflow core wrote on a step's row is held over

@@ -5,21 +5,22 @@ import (
 	"time"
 )
 
-// byCompletion is the summary of a review-stuck notice the reviewer's completion writes.
 const byCompletion = "the reviewer's completion"
 
-// The summaries of a round's notice S3 adds: the fact that caused it (INFRA-3570 spec v109, R27; the
-// engine's `by`). A pull-request event's own cause is its summary, but for a read of GitHub's merge
-// state, a failed read of it, a change of the draft flag alone and a push to the branch, whose words
-// are the engine's (summaryOf); the first two are the round's own.
 const (
-	byAnswer           = "the reviewer's review"
-	byOtherReview      = "a review that is not the reviewer's answer"
 	byMergeState       = "GitHub's merge state for the head"
 	byMergeStateUnread = "a read of GitHub's merge state for the head that failed"
 	byDraft            = "GitHub's draft flag of the pull request"
 	byPush             = "a push"
 )
+
+func reviewAlreadyDecidedWords(d ReviewDecision) string {
+	verdict := "approve"
+	if d.State == DecisionChangesRequested {
+		verdict = "changes"
+	}
+	return fmt.Sprintf("This review run already recorded %s at commit %s. A new verdict requires a new review run. Nothing was recorded.", verdict, d.Head)
+}
 
 func mergeMayWords(pr PullRequest, head string) string {
 	return fmt.Sprintf("The approval of pull request %s reads yes at head %s: merge that head only.", prName(pr.Repo, pr.Number), head)
@@ -30,6 +31,13 @@ func mergeHoldWords(pr PullRequest, why string) string {
 }
 
 func rerunWords(t Task, why string) string {
+	if t.State == TaskPassed {
+		head := t.PullHead
+		if head == "" {
+			head = t.JoinedHead
+		}
+		return fmt.Sprintf("Task %s passed its last step. Your pass went stale. Run your step again at %s.", t.ID, head)
+	}
 	return fmt.Sprintf("Task %s waits at its merge: %s. Your step's pass went stale. Run the step again at the task's head; "+
 		"the merger can merge once the stale steps pass again.", t.ID, why)
 }
@@ -62,49 +70,22 @@ func stuckMergeStateWords(pr PullRequest, outcome mergeOutcome) string {
 		pr.Head, prName(pr.Repo, pr.Number), pr.MergeState, held, pr.Checks)
 }
 
-// commentReviewsDecideNothing is what a stuck round's words say of the review App's reviews under
-// PullRequest.CommentReviews, where the reviewer's verdict at its completion decides its round.
-const commentReviewsDecideNothing = "under review_on_github comment no review of the review App decides a round"
-
-// verdictEnds is what ends a round stuck on another head's approval under
-// PullRequest.CommentReviews, where the reviewer decides by the verdict of its completion and not
-// on GitHub.
 func verdictEnds(head string) string {
-	return fmt.Sprintf("only the reviewer's verdict at its completion at %s or a REQUEST_CHANGES ends the round", head)
+	return fmt.Sprintf("complete the review with approve or changes and commit %s through handoff_complete; GitHub reviews do not decide the round", head)
 }
 
-func personApprovalUnreadWords(completedAt, approved string, pr PullRequest) string {
-	if completedAt == "" {
-		completedAt = "no head"
-	}
-	ends := fmt.Sprintf("only the reviewer's own APPROVE of %s or a REQUEST_CHANGES ends the round", pr.Head)
-	if pr.CommentReviews {
-		ends = verdictEnds(pr.Head)
-	}
-	return fmt.Sprintf("a person approved head %s on pull request %s, and the reviewer completed its round at %s, so it has not read the approved code: %s",
-		approved, prName(pr.Repo, pr.Number), completedAt, ends)
+func undecidedWords(pr PullRequest) string {
+	return fmt.Sprintf("the reviewer has not recorded a verdict on pull request %s: %s", prName(pr.Repo, pr.Number), verdictEnds(pr.Head))
 }
 
-func undecidedWords(d ReviewDecision, pr PullRequest) string {
-	words := fmt.Sprintf("the reviewer completed its round on pull request %s with no review that decides it: only an APPROVE of head %s or a REQUEST_CHANGES ends the round, from an account with write access to the repository or from the reviewer's own submit_review, which the daemon posts as the review App at the head its record holds (a review-App review the daemon did not submit for the reviewer's claim, or one it posted at a head the pull request has left, decides nothing), and a COMMENT decides nothing",
-		prName(pr.Repo, pr.Number), pr.Head)
-	if pr.CommentReviews {
-		words = fmt.Sprintf("the reviewer completed its round on pull request %s with no verdict that decides it: %s, so only the reviewer's verdict approve or changes at its completion at head %s, or an APPROVE of that head or a REQUEST_CHANGES from an account with write access to the repository, ends the round",
-			prName(pr.Repo, pr.Number), commentReviewsDecideNothing, pr.Head)
-	}
-	if d.Refused != "" {
-		words += "; a review that would otherwise have decided this round was set aside - " + d.Refused
-	}
-	return words
+func linkedReadWords(pr PullRequest) string {
+	return fmt.Sprintf("the completed review did not decide head %s of linked pull request %s: start a new review run to read that head",
+		pr.Head, prName(pr.Repo, pr.Number))
 }
 
 func setAsideWords(approved string, pr PullRequest) string {
-	ends := fmt.Sprintf("only an APPROVE of %s or a REQUEST_CHANGES ends the round", pr.Head)
-	if pr.CommentReviews {
-		ends = verdictEnds(pr.Head)
-	}
 	return fmt.Sprintf("the reviewer approved %s on pull request %s, which does not approve head %s: a push since may have changed code, so %s",
-		approved, prName(pr.Repo, pr.Number), pr.Head, ends)
+		approved, prName(pr.Repo, pr.Number), pr.Head, verdictEnds(pr.Head))
 }
 
 func stuckRoleMessageWords(reason string) string {

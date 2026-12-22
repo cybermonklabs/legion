@@ -189,6 +189,10 @@ func (e *Engine) startOne(ctx context.Context, tx pgx.Tx, s TaskScope, role clai
 	if err != nil {
 		return err
 	}
+	step, _ := record.StepAt(s.walk.Steps, s.walk.Place)
+	if capturesLaunchHeads(s, s.walk.Place, step.Type) {
+		pull.attestationPulls = attestationPullsAt(s, pull.row, at.linkedPullRows)
+	}
 	entry, sent, err := e.enter(ctx, tx, &s, role, startTaskOf(begun, s.issue, at), begun.StepWaitFrom, begun.StartMovedBack, nil, pull)
 	if err != nil {
 		return err

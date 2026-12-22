@@ -145,6 +145,9 @@ type Result[F any] struct {
 	// Held is the words of the hold of a subject the core does not step (HeldSubject), "" for an
 	// apply that loaded its state: nothing applied, and the key is left unspent.
 	Held string
+	// Judged: the judge the apply ran under (ApplyJudged) did not keep what its step emitted, so the
+	// apply saved, carried and spent nothing and rolled back what it wrote; Effects are the step's.
+	Judged bool
 }
 
 // Clock is the narrowing of clock.Clock the runner reads.

@@ -134,15 +134,15 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 					t.Fatalf("after the tester's pass of its rerun the issue is in %s with reruns %v, want merging with %v: the review's rerun has still to pass",
 						got, reruns, stale[1:])
 				}
-				mustTake(t, "the reviewer's report of its rerun at the merged head", complete(t, pool, engine, "rerun-review", intake.HandoffComplete{Generation: 1,
-					Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: seededClaim(t, claim.RoleReviewer), Summary: "reviewed again",
-					Commit: "rebased", HandoffRecord: "review-2", HandoffVersion: 2}))
-				if got := issuePhase(t, pool); got != phase.Merging {
-					t.Fatalf("after the reviewer's report of its rerun the issue is in %s, want merging: the rerun is owed until its round decides", got)
-				}
-				mustTake(t, "a writer's approval of the merged head", applyFacts(t, pool, engine)("rerun-approval", intake.PullRequestReview{
+				mustSpend(t, "a writer's GitHub approval of the merged head", applyFacts(t, pool, engine)("github-approval", intake.PullRequestReview{
 					Repo: "sjawhar/legion", Number: 42, ID: 300, State: "approved", CommitID: "rebased",
 					Author: "maintainer", AuthorCanWrite: true, SubmittedAt: engine.Now()}))
+				if got, reruns := issuePhase(t, pool), taskOf(t, pool, engine, "LEGION-208").Reruns; got != phase.Merging || !slices.Equal(reruns, stale[1:]) {
+					t.Fatalf("after GitHub's approval the issue is in %s with reruns %v, want merging with %v: only the completion ends the review", got, reruns, stale[1:])
+				}
+				report := reviewCompletion(t, pool, "LEGION-208", "rebased", "pass")
+				report.HandoffRecord, report.HandoffVersion = "review-2", 2
+				mustTake(t, "the reviewer's approving completion at the merged head", complete(t, pool, engine, "rerun-review", report))
 				if got, reruns := issuePhase(t, pool), taskOf(t, pool, engine, "LEGION-208").Reruns; got != phase.Verifying || len(reruns) != 0 {
 					t.Fatalf("after the last rerun's pass the issue is in %s with reruns %v, want verifying with none: the pass takes the merge made at the rebased head",
 						got, reruns)
@@ -162,9 +162,8 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 // tester's first, and the merger is told to hold. Before the fix nothing ran them: the merger, told to
 // hold at the first fact at the merge, its own forward merge of main among them, held for good, since
 // no round stood to set the approval yes again. Here the merger's forward merge of main keeps the
-// reruns owed and the hold; the tester's pass of its rerun and the review App's approval of the
-// merged head, naming the reviewer's rerun entry, then set the approval yes and tell the merger it
-// may merge that head.
+// reruns owed and the hold; the tester's pass and the reviewer's approving completion of its
+// current rerun at the merged head then set the approval yes and tell the merger it may merge.
 func TestANewCommitBeforeTheMergeRunsItsStaleStepsAgainAtTheMerge(t *testing.T) {
 	t.Parallel()
 	const key, repo = "LEGION-208", "sjawhar/legion"
@@ -223,9 +222,9 @@ func TestANewCommitBeforeTheMergeRunsItsStaleStepsAgainAtTheMerge(t *testing.T) 
 			mustSpend(t, "GitHub's clean read of the merged head", r.apply("clean-head", intake.PullRequestMergeability{Repo: repo, Number: 42, Base: "main",
 				HeadSHA: headThree, Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, HeadChecks: record.HeadChecksConcluded,
 				ReadAt: r.engine.Now()}))
-			mustSpend(t, "the review App's approval of the merged head", r.apply("rerun-approval", intake.PullRequestReview{Repo: repo, Number: 42,
-				ID: approvalReviewID.Add(1), State: "approved", CommitID: headThree, HeadSHA: headThree, Author: testReviewApp, Body: "approved",
-				Submitted: submittedAt(reviewer.Claim, headThree, reviewer.Entry.Entry), SubmittedAt: r.engine.Now()}))
+			report := reviewCompletionOfRun(key, reviewer, headThree, "pass")
+			report.HandoffRecord = "review-rerun"
+			mustTake(t, "the reviewer's approving completion at the merged head", complete(t, r.pool, r.engine, "rerun-approval", report))
 			issueStandsIn(t, r.pool, key, phase.Merging)
 			if got, task := recordedPR(t, r.pool, key).Approval, taskOf(t, r.pool, r.engine, key); got == nil || !got.Yes || got.Head != headThree ||
 				got.MergerTold != "merge@"+headThree || len(task.Reruns) != 0 {

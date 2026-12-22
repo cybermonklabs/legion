@@ -698,6 +698,7 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration ||
 			migration.Version == legacyReviewerRunsMigration || migration.Version == generationBoundsMigration ||
 			migration.Version == signOffTimeMigration || migration.Version == noRoundCountMigration ||
+			migration.Version == attestationPullsStamp || migration.Version == attestationBlockIdentityStamp ||
 			migration.Version == ownerPlanSelectionMigration ||
 			strings.HasSuffix(migration.Name, legacyTechnicalReadsMigrationSuffix)
 	}))

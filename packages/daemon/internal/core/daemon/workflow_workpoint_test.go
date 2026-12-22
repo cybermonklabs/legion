@@ -44,9 +44,13 @@ func TestAHeldTechnicalReadReasksOnlyItsWorkPoint(t *testing.T) {
 			{Phase: workflow.Testing, Role: workflow.Tester}, {Phase: workflow.Reviewing, Role: workflow.Reviewer},
 		}}},
 		Rows: []workflow.Row{{Task: "a", Place: 2, Role: workflow.Reviewer, Record: "review", Version: 1, Completed: 200,
-			Decision: workflow.ReviewDecision{Deferred: workflow.DeferredStuck{Repo: "acme/widgets", Number: 42, Head: "h2", Record: "review",
-				Version: 1, Episode: 1}}}},
-		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Repo: "acme/widgets", Number: 42, Head: "h2"}}
+			Commit: "h2", Verdict: workflow.VerdictPass,
+			Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2", Entry: 1,
+				Deferred: workflow.DeferredStuck{Repo: "acme/widgets", Number: 42, Head: "h2", Record: "review",
+					Version: 1, Episode: 1}}}},
+		PullRequest: workflow.PullRequest{Task: "a", State: workflow.PullRequestOpen, Repo: "acme/widgets", Number: 42,
+			Head: "h2", ConflictingHead: "h2", Mergeability: workflow.MergeabilityConflicting, MergeState: "dirty",
+			Checks: "required-check", Approval: workflow.Approval{Yes: true, Head: "h2"}}}
 	issue.TechnicalReadPull = issue.PullRequest
 	l := DefaultLimits()
 	table, opens := StepTable(l, Table{}, OpenEvent(200, core.Open{Kind: id.Kind, Subject: id.Subject, Episode: id.Episode,

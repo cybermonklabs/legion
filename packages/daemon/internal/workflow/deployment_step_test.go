@@ -58,9 +58,9 @@ func checkerAtStep2(t *testing.T, pool *pgxpool.Pool) record.Issue {
 // hands it to the engine, and fails the test on a refusal.
 func stepVerdict(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role, verdict, summary string) {
 	t.Helper()
-	token := wakeTokenOf(t, key, role)
-	fact := intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: token, Summary: summary, Commit: stepHead,
-		Verdict: verdict, HandoffVersion: 1}
+	run := roleEntryOf(t, pool, engine, key, role)
+	fact := intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: wakeTokenOf(t, key, role),
+		Entry: run.Entry.Entry, Summary: summary, Commit: stepHead, Verdict: verdict, HandoffVersion: 1}
 	if result := complete(t, pool, engine, string(role)+"-"+verdict+"-"+summary, fact); result.Refusal != nil {
 		t.Fatalf("the %s's completion of %s was refused: %+v", role, key, result.Refusal)
 	}
@@ -124,6 +124,9 @@ func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 			pool := migratedPool(t)
 			engine := deploymentEngine()
 			root := stepRoot(t, pool, phase.Admitted)
+			pr := recordedPR(t, pool, root.Key)
+			pr.HeadSHA = stepHead
+			seedPR(t, pool, pr)
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", string(tc.role))
 			if _, err := pool.Exec(t.Context(), "update plan_steps set type = $2 where issue = $1 and task = 'a' and position = 2", root.Key, tc.typ); err != nil {
 				t.Fatalf("store the type of %s: %v", tc.role, err)
@@ -305,6 +308,7 @@ func TestADeploymentRoleBeforeTheImplementerNeedsNoPullRequest(t *testing.T) {
 	seedIssue(t, pool, root)
 	seedTreeLifecycle(t, pool, root.Key)
 	seedStepsAt(t, pool, root.Key, root.Generation, 1, map[string]string{"critic": "review"}, "critic", "implementer")
+	seedStandingEntry(t, pool, root.Key, "critic", record.RunEntry{Entry: 1, Task: "Review the design."}, engine.now())
 
 	stepVerdict(t, pool, engine, root.Key, "critic", "pass", "The design holds.")
 	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(2))
@@ -402,9 +406,9 @@ func TestAReportOfADeploymentRoleThatRunsNoStepThereMovesNothing(t *testing.T) {
 // engine, and fails the test on a refusal.
 func stepFailsTo(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role, summary string, returnTo int) {
 	t.Helper()
-	// The role's real claim: the step-worker fence takes only the claim that runs the step.
-	fact := intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: wakeTokenOf(t, key, role), Summary: summary, Commit: stepHead,
-		Verdict: "fail", HandoffVersion: 1, ReturnTo: returnTo}
+	run := roleEntryOf(t, pool, engine, key, role)
+	fact := intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: wakeTokenOf(t, key, role),
+		Entry: run.Entry.Entry, Summary: summary, Commit: stepHead, Verdict: "fail", HandoffVersion: 1, ReturnTo: returnTo}
 	if result := complete(t, pool, engine, string(role)+"-fail-"+summary, fact); result.Refusal != nil {
 		t.Fatalf("the %s's fail of %s naming step %d was refused: %+v", role, key, returnTo, result.Refusal)
 	}
@@ -456,7 +460,11 @@ func TestTwoDeploymentStepsAreTwoPlaces(t *testing.T) {
 		pool := migratedPool(t)
 		engine := deploymentEngine()
 		root := stepRoot(t, pool, phase.Step)
+		pr := recordedPR(t, pool, root.Key)
+		pr.HeadSHA = stepHead
+		seedPR(t, pool, pr)
 		seedStepsAt(t, pool, root.Key, root.Generation, 4, types, "implementer", "checker", "linter", "critic")
+		seedStandingEntry(t, pool, root.Key, "critic", record.RunEntry{Entry: 1, Task: "Review the checked change."}, engine.now())
 
 		stepFailsTo(t, pool, engine, root.Key, "critic", "Lint again.", 3)
 		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
@@ -1479,11 +1487,6 @@ func TestAConfigWithoutADeploymentStartsLegionsRoles(t *testing.T) {
 	})
 }
 
-// A completion that arrives after an event moved the issue on to a step of a role the deployment
-// defines is the first report of a run that event ended, as before any other step: in `implementer
-// reviewer checker`, the approving review moves the task from the reviewer's step 2 to the checker's
-// step 3 before the reviewer completes, and the reviewer's completion is taken onto its row and
-// moves nothing: the task stays at step 3, the checker running.
 func TestALateCompletionBeforeADeploymentStepIsTakenAndMovesNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1495,12 +1498,12 @@ func TestALateCompletionBeforeADeploymentStepIsTakenAndMovesNothing(t *testing.T
 	}
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-	reviewer := seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
+	seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
+	report := reviewCompletion(t, pool, root.Key, stepHead, "pass")
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
 
-	result := complete(t, pool, engine, "reviewer-late", intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleReviewer,
-		Claim: reviewer, Summary: "Approved.", Commit: stepHead, HandoffRecord: "review-1", HandoffVersion: 1})
+	result := complete(t, pool, engine, "reviewer-late", report)
 
 	if result.Refusal != nil {
 		t.Fatalf("the reviewer's late completion = %+v, want it taken", result.Refusal)

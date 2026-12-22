@@ -13,21 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The three GitHub clients a tree recorded before its repository's transfer reaches that no other
-// rename test drives: the required-checks pass's read of a recorded pull request
-// (required_checks.go's implementClient), the review App's read of a review author's permission
-// (review_permission.go's reviewAppClient) and the read a record's repository and default branch
-// are filled from (defaultbranch.go's fetch). Each is one of the places the issue's first
-// requirement names, and each takes a repository a record names — sjawhar/legion, the name the
-// record keeps until the one-time rename pass writes the pair's `to` over it — into a GitHub call
-// and a token mint.
-//
-// Each is driven in both owner-set states, since the two differ in nothing a GitHub call should
-// see: state B serves one more repository of the owner the transfer moved the repository away
-// from, which is what production did on 2026-11-06 when it began to serve sjawhar/oh-my-pi as
-// well, and under the owner rule this replaced that one addition switched the pair
-// off and addressed every call at sjawhar. What each case records is the repository path of the
-// request and the owner the token was minted for; none of these three calls carries a `head=`.
+// The recorded spelling stays on the issue until the rename pass, but each token must be minted
+// for the owner GitHub serves now, even if Legion still serves other repositories of the old owner.
 func TestEachGitHubClientOfATreeRecordedBeforeItsTransferAddressesTheRepositoryGitHubServes(t *testing.T) {
 	t.Parallel()
 	recorded := ghrepo.MustParse("sjawhar/legion")
@@ -58,23 +45,6 @@ func TestEachGitHubClientOfATreeRecordedBeforeItsTransferAddressesTheRepositoryG
 				}
 				if pull.Number != 42 || pull.Base.Ref != "main" {
 					t.Errorf("the pull request read = #%d on %q, want #42 on main", pull.Number, pull.Base.Ref)
-				}
-			},
-		},
-		{
-			name: "the review App's read of a review author's permission",
-			app:  appauth.Review, path: "/collaborators/a-writer/permission",
-			answer: func(string) string { return `{"permission":"write","user":{"login":"a-writer"}}` },
-			call: func(t *testing.T, repos *repositories, api string) {
-				t.Helper()
-				w := &workflowRuntime{tokens: roleTokens{}, repositories: repos, githubAPI: api, log: quietLogger(),
-					reviewAppLogin: "legion-reviewer[bot]"}
-				canWrite, err := w.readPermission(context.Background(), recorded, "a-writer")
-				if err != nil {
-					t.Fatalf("read a-writer's permission: %v", err)
-				}
-				if !canWrite {
-					t.Error("a-writer can write = false, want true: GitHub gives write access on the repository it holds the record's under now")
 				}
 			},
 		},

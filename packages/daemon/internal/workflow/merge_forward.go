@@ -1270,9 +1270,9 @@ func logTaskLeftPlan(ctx context.Context, log *slog.Logger, issue record.Issue, 
 // of the role. The workflow drops the ask on a move into the task's implementation step or
 // awaiting_children and when the issue leaves the workflow (clearMergeForward), and a merge forward
 // of another head is a newer ask, which has its own messages. A pull request that is not open ends
-// every step: mergeForward asks nothing for one, and no ask, hold or review is delivered while it
-// is closed or merged. A same-head reopen queues the ask and the hold again where the merge is
-// still owed (askAtReopen). The ask and the hold end at the landing (record.MergeForward.Landed):
+// delivery: mergeForward asks nothing for one. A same-head reopen queues the ask and the hold again
+// where the merge is still owed (askAtReopen). The ask and the hold end at the landing
+// (record.MergeForward.Landed):
 // role-message rows run in no order of the issue's, so a hold still queued would reach the worker
 // after its landed and tell it to wait for a head that already came, and an ask would ask for a
 // merge already pushed. A message to the merger ends when the issue no longer stands in merging
@@ -1285,9 +1285,7 @@ func logTaskLeftPlan(ctx context.Context, log *slog.Logger, issue record.Issue, 
 // which the withdrawal tells its agent (record.MergeForwardWithdrawn). An ask to a claim that ended
 // is the daemon's to end (its deliverHeld), and the ready of the role's next launch asks again
 // (askAgainAtLaunch). The record keeps the ask and its earlier landings, so their completion fences
-// still stand. The landed is the landing's own message, and it still goes after it while its role
-// applies; so does a queued review (record.MergeForwardReview), which nothing writes, since a
-// merger task composed with it waits for that review's approval.
+// still stand. The landed can still go after the merge while its role applies.
 func leftMergeForwardAt(issue record.Issue, at phase.Phase, lingers bool, pr *record.PullRequest, deployment plan.Deployment, role claim.Role, step record.MergeForwardStep, head string,
 	withdrawn withdrawnAt) string {
 	switch {

@@ -1,11 +1,11 @@
 package workflow
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 )
 
-// refusalOf is the code and words of the first refusal among effects, "" where none.
 func refusalOf(effects []Effect) string {
 	for _, e := range effects {
 		if e.Kind == EffectRefuse {
@@ -19,35 +19,26 @@ func endsFailed(effects []Effect) bool {
 	return slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectEndStep && e.Step.Result == ResultFailed })
 }
 
-// A review App review of a linked pull request, posted for the reviewer's claim at a head the pull
-// request has left, is refused at that head on the linked pull request as its consumption left it:
-// the newest deciding review it consumed stays marked (R27, "Of two reviews that decide one run, the
-// later one decides, in GitHub's order"), so an older review cannot decide after it. The copy's table
-// case: Witnesses/LinkedOldHead.keeps_marks.
-func TestALinkedReviewAtAnOldHeadKeepsTheMarksItConsumed(t *testing.T) {
+func TestALinkedGitHubReviewAtAnOldHeadChangesNothing(t *testing.T) {
 	t.Parallel()
 	start := with(atReviewing("", ""), func(s *State) {
-		s.Linked = []PullRequest{{State: PullRequestOpen, Head: "l2", Repo: "acme/lib", Number: 3}}
+		s.Linked = []PullRequest{{State: PullRequestOpen, Head: "l2", Repo: "acme/lib", Number: 3, SeenAt: 125, SeenID: 20}}
 	})
-	next, _ := Step(start, NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: start.PullRequest, Cause: CauseReview,
+	next, effects := Step(start, NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: start.PullRequest, Cause: CauseReview,
 		Review: Review{Repo: "acme/lib", Number: 3, ID: 21, State: DecisionApproved, Head: "l1", ByApp: true, Claim: cReviewer,
 			Entry: 1, Submitted: 150}}))
-	got := next.Linked[0]
-	if got.SeenAt != 150 || got.SeenID != 21 || got.Decision.Refused != "it was submitted at l1, not the head l2" {
-		t.Fatalf("the linked pull request after the old-head review = seen %d/%d, refused %q; want seen 150/21, refused at l1",
-			got.SeenAt, got.SeenID, got.Decision.Refused)
+	if !reflect.DeepEqual(next, start) || len(effects) != 0 {
+		t.Fatalf("the linked GitHub review changed the state or emitted effects: linked=%+v, effects=%v", next.Linked, effectKinds(effects))
 	}
 }
 
-// mergedAtMerge is task a at its merge, its own pull request merged to main (onMain), its approval
-// reading yes at h2 (abAtMerge).
 func mergedAtMerge() State {
 	return with(abAtMerge(abYes("h2")), func(s *State) {
 		s.Tasks[0].PullState = PullRequestMerged
 	})
 }
 
-func TestARequestForChangesAtTheMergeOnWorkOnMainSendsNothingBack(t *testing.T) {
+func TestAGitHubRejectionOfWorkOnMainChangesNothing(t *testing.T) {
 	t.Parallel()
 	review := abPerson(31, DecisionChangesRequested, "h2")
 	t.Run("no standing round", func(t *testing.T) {
@@ -56,19 +47,103 @@ func TestARequestForChangesAtTheMergeOnWorkOnMainSendsNothingBack(t *testing.T) 
 	t.Run("reviewer rerun still stands", func(t *testing.T) {
 		start := abRerunOwed()
 		start.Tasks[0].PullState = PullRequestMerged
-		next, effects := Step(start, abReview(start, review))
-		task := next.Tasks[0]
-		if task.At != 6 || task.State != TaskRunning || endsFailed(effects) {
-			t.Fatalf("after a request for changes on merged work the task is at %d, %s, emitting %v; want it running at its merge (6) and no step ended failed",
-				task.At, task.State, effectKinds(effects))
-		}
-		if !slices.Contains(effectKinds(effects), EffectTell) {
-			t.Fatalf("the standing rerun's rejection emitted %v, want a notice that the failure is on main", effectKinds(effects))
-		}
+		assertReviewChangesNothing(t, start, review)
 	})
 }
 
-// A failing tester rerun on merged work passes its run without returning work that's on main.
+func TestAReviewRerunFailureDoesNotReturnWorkOnMain(t *testing.T) {
+	t.Parallel()
+	fail := reviewerCompletion(VerdictFail)
+	fail.Key, fail.Entry = "reviewer-rerun", 2
+	for _, onMain := range []bool{false, true} {
+		start := with(abRerunOwed(), func(s *State) {
+			s.Tasks[0].PullState = PullRequestOpen
+			s.Tasks[0].PullRepo, s.Tasks[0].PullNumber = "o/r", 7
+			if onMain {
+				s.PullRequest.State = PullRequestMerged
+				s.Tasks[0].PullState = PullRequestMerged
+			}
+		})
+		next, effects := Step(start, NewReport(400, fail))
+		task := next.Tasks[0]
+		if onMain {
+			toldReviewer := slices.ContainsFunc(effects, func(e Effect) bool {
+				return e.Kind == EffectRoleMessage && e.Message.To == cReviewer && e.Message.Role == Reviewer
+			})
+			tookMerge := slices.ContainsFunc(effects, func(e Effect) bool {
+				return e.Kind == EffectTakeMerge && e.Step.Task == "a" && e.Step.Place == 6 &&
+					e.Merge == (PullRequestKey{Repo: "o/r", Number: 7})
+			})
+			if task.At != 6 || task.State != TaskVerifying || task.Pass != 0 || len(task.Reruns) != 0 ||
+				!slices.Equal(effectKinds(effects), []EffectKind{EffectRoleMessage, EffectEndStep, EffectTakeMerge}) ||
+				!rrEndsAt(effects, 4) || effects[1].Step.Entry != 2 || effects[1].Step.ReturnedTo != 0 || !toldReviewer || !tookMerge {
+				t.Errorf("failed review of work on main: task=%+v, effects=%+v; want notice to the reviewer, a passed rerun without return, and the take of o/r#7",
+					task, effects)
+			}
+		} else if task.At != 2 || task.State != TaskRunning || !endsFailed(effects) {
+			t.Errorf("control: failed review of unmerged work: task=%+v, effects=%v; want return to implementation and a failed run",
+				task, effectKinds(effects))
+		}
+	}
+}
+
+func TestReviewCompletionAtAnotherHeadOfAClosedOrMergedPullRequestIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{PullRequestClosed, PullRequestMerged} {
+		t.Run(state, func(t *testing.T) {
+			start := reviewing(ReviewDecision{}, pull(func(pr *PullRequest) { pr.State = state }))
+			start.Tasks[0].PullState = state
+			if state == PullRequestMerged {
+				start = with(abRerunOwed(), func(s *State) {
+					s.PullRequest.State, s.Tasks[0].PullState = PullRequestMerged, PullRequestMerged
+					s.Tasks[0].PullRepo, s.Tasks[0].PullNumber = "o/r", 7
+				})
+			}
+			report := reviewerCompletion(VerdictFail)
+			report.Commit = "unrelated"
+			if state == PullRequestMerged {
+				report.Entry = 2
+			}
+			want := refused(start, start.LastEffect+1)
+			next, effects := Step(start, NewReport(400, report))
+			if !slices.Equal(effectKinds(effects), []EffectKind{EffectRefuse}) ||
+				effects[0].Refuse.Status != 409 || effects[0].Refuse.Code != "REVIEW_HEAD_MOVED" {
+				t.Fatalf("changes at an unrelated head: refusal %q, effects %v, task at %d; want 409 REVIEW_HEAD_MOVED only",
+					refusalOf(effects), effectKinds(effects), next.Tasks[0].At)
+			}
+			if !reflect.DeepEqual(next, want) {
+				t.Fatal("the refused verdict changed the state or spent its key")
+			}
+		})
+	}
+}
+
+func TestAFailedReviewRerunReturnsOnlyBeforeItsOwnPlace(t *testing.T) {
+	t.Parallel()
+	start := with(abRerunOwed(), func(s *State) {
+		s.Tasks[0].Line[4] = LineStep{Phase: StepPhase, Role: "checker", Claim: "LEG-7/checker", Type: TypeTesting}
+	})
+	report := reviewerCompletion(VerdictFail)
+	report.Key, report.Entry, report.ReturnTo = "reviewer-rerun", 2, 5
+	want := spent(start, start.LastEffect+1, report)
+	next, effects := Step(start, NewReport(400, report))
+	if !slices.Equal(effectKinds(effects), []EffectKind{EffectRefuse}) ||
+		effects[0].Refuse.Status != 409 || effects[0].Refuse.Code != "RETURN_REFUSED" {
+		t.Fatalf("review at step 4 naming return to step 5: refusal %q, effects %v, task at %d; want 409 RETURN_REFUSED only",
+			refusalOf(effects), effectKinds(effects), next.Tasks[0].At)
+	}
+	if !reflect.DeepEqual(next, want) {
+		t.Fatal("the refused return changed workflow state beyond recording its spent key")
+	}
+
+	report.ReturnTo = 3
+	next, effects = Step(start, NewReport(400, report))
+	if next.Tasks[0].At != 3 || !endsFailed(effects) || refusalOf(effects) != "" {
+		t.Fatalf("review at step 4 naming return to step 3: refusal %q, effects %v, task at %d; want a failed run and return to step 3",
+			refusalOf(effects), effectKinds(effects), next.Tasks[0].At)
+	}
+}
+
 func TestAFailingRerunAtTheMergeOnWorkOnMainPassesTheRun(t *testing.T) {
 	t.Parallel()
 	start := with(mergedAtMerge(), func(s *State) {
@@ -88,14 +163,12 @@ func TestAFailingRerunAtTheMergeOnWorkOnMainPassesTheRun(t *testing.T) {
 	}
 }
 
-// A widened pull_request event of a passed task whose own work is on main moves nothing (S1's
-// pullRequestEvent, which the widened event follows): the event writes the record, and the task
-// keeps its place, its state and its pass.
 func TestAWidenedEventOfAPassedTaskOnMainMovesNothing(t *testing.T) {
 	t.Parallel()
-	start := with(atReviewing(DecisionApproved, "h2"), func(s *State) {
+	start := with(atReviewing("", ""), func(s *State) {
 		s.Tasks[0].State, s.Tasks[0].PullState = TaskPassed, PullRequestMerged
-		s.Rows[len(s.Rows)-1] = reviewedRow(DecisionApproved, "h2")
+		s.Rows[3] = completedReviewRow(VerdictPass, DecisionApproved)
+		s.PullRequest.Approval = Approval{Yes: true, Head: "h2"}
 	})
 	next, effects := Step(start, NewPullRequest(600, PullRequestEvent{Task: "a", PullRequest: start.PullRequest, Cause: "synchronize"}))
 	before, task := start.Tasks[0], next.Tasks[0]

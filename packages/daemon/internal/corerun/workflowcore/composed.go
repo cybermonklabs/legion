@@ -209,7 +209,7 @@ func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject strin
 	if err := c.bindOwedIdentities(ctx, tx, subject, state, next, effects); err != nil {
 		return composed.WorkflowState{}, nil, err
 	}
-	if err := c.keepAcceptedRows(ctx, tx, subject, effects); err != nil {
+	if err := c.keepStartReads(ctx, tx, subject, effects); err != nil {
 		return composed.WorkflowState{}, nil, err
 	}
 	return next, effects, nil
@@ -442,11 +442,9 @@ func (c composedCore) startErrorOf(ctx context.Context, tx pgx.Tx, project strin
 	return issue, text, found, nil
 }
 
-// readProject is the composed state of project, its obligation table. A project no apply has locked
-// yet holds no table (LockComposition creates it), and reads as the table that lock would create
-// (freshTableState): a read of the state that applies nothing (corerun.Runner.StateIn, which the
-// engine's retry of a stuck round reads its reason through, or a debt query) takes no lock and
-// writes nothing, and can run before the project's first composed apply.
+// readProject reads the project's obligation table. Before its first apply, a read without a
+// lock uses the same initial table as LockComposition, including its last spent point.
+// It does not create the table.
 func (c composedCore) readProject(ctx context.Context, tx pgx.Tx, project string) (composed.WorkflowState, error) {
 	var body []byte
 	err := tx.QueryRow(ctx, `select state from core_obligation_tables where core = $1 and project = $2`, Name, project).Scan(&body)

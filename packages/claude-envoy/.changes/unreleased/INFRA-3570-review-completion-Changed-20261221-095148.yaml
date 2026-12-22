@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    The Legion tool takes `approve` or `changes` when a reviewer completes a review, with the commit it reviewed. A configured review sends no handoff report. Use `submit_review` with `comment` for findings and `approve` only for a separate GitHub approval.
+time: 2026-12-21T09:51:48Z
+custom:
+    Issue: INFRA-3570

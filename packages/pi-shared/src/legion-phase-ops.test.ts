@@ -268,6 +268,8 @@ test("a look's report refuses here only what no state decides", async () => {
     {},
     { verdict: "fail", return_to: 1 },
     { verdict: "pass", wake_at: NEXT_LOOK },
+    { verdict: "approve", look_id: LOOK_ID },
+    { verdict: "changes", look_id: LOOK_ID },
   ]) {
     const { ops, routes } = runtime();
     await expect(
@@ -321,6 +323,39 @@ test("a tester's step completion beside an open check of its role sends its repo
   });
 });
 
+test.each(["approve", "changes"] as const)(
+  "a reviewer completes with %s at the head of its review report",
+  async (verdict) => {
+    const reviewer: ClaimCapability = {
+      ...implementer,
+      role: "reviewer",
+      claimToken: "legion-legion-legion-208-reviewer",
+    };
+    const reviewed = "d".repeat(40);
+    const report = JSON.stringify({ head: reviewed, note: "Reviewed the patch." });
+    const { ops, posted, lookups } = runtime(reviewer, stateAtPhase("reviewing"), {
+      completionPhases: { [reviewer.claimToken]: "reviewing" },
+      report: { commit: reviewed, report },
+    });
+    await executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Reviewed the patch.",
+      report,
+      verdict,
+      ...(verdict === "changes" ? { return_to: 1 } : {}),
+    });
+    expect(lookups).toEqual(["reviewing reviewer of reviewing with a report"]);
+    expect(posted.at(-1)).toEqual({
+      grantId: "grant-for-one-command",
+      summary: "Reviewed the patch.",
+      report,
+      commit: reviewed,
+      verdict,
+      ...(verdict === "changes" ? { returnTo: 1 } : {}),
+    });
+  }
+);
+
 test("the phase ops' fields, as a host declares them, are every field of every op, each optional, from the host's Zod", () => {
   const declared = z.toJSONSchema(z.object({ op: z.enum(PHASE_OPS), ...phaseOpParameters(z) }));
   expect(declared).toMatchObject({
@@ -329,13 +364,15 @@ test("the phase ops' fields, as a host declares them, are every field of every o
       issue: { type: "string" },
       since: { type: "string" },
       summary: { type: "string" },
-      verdict: { enum: ["pass", "pending", "fail"] },
+      verdict: { enum: ["pass", "pending", "fail", "approve", "changes"] },
+      event: { enum: ["approve", "comment"] },
       wake_at: { type: "string" },
       waiting_on: { type: "string" },
       look_id: { type: "string" },
       plan_rating: { type: "integer", minimum: 1, maximum: 5 },
       plan_reason: { type: "string" },
       return_to: { type: "integer", minimum: 1 },
+      commit: { type: "string" },
       failed_tasks: { type: "array", items: { type: "string" }, minItems: 1 },
       to: { enum: [...LEGION_PHASE_BACKWARD_TARGETS] },
       reason: { type: "string" },
@@ -517,7 +554,7 @@ test("each op refuses its arguments whole before any daemon request, naming ever
     ],
     [
       { op: "handoff_complete", summary: "x", verdict: "maybe" },
-      "handoff_complete's verdict is pass, pending or fail",
+      "handoff_complete's verdict is pass, pending, fail, approve or changes",
     ],
     [
       { op: "handoff_complete", summary: "x", verdict: "pending", wake_at: " " },
@@ -602,7 +639,7 @@ test("each op refuses its arguments whole before any daemon request, naming ever
       (verdict) =>
         [
           { op: "handoff_complete", summary: "x", ...verdict, return_to: 1 },
-          "handoff_complete names return_to without the verdict fail: only the completion of a step that failed, with the verdict fail, names the step its task returns to; send it again without return_to",
+          "handoff_complete names return_to without the verdict fail or changes: only the completion of a failed step names the step its task returns to; send it again without return_to",
         ] as const
     ),
     // The pair is the schema's own rule, so it is named with the call's other problems at once.
@@ -803,8 +840,6 @@ test("handoff_complete posts the merged head an implementer stands on once GitHu
   });
 });
 
-// The review footer goes: the reviewer submits its review through the daemon, which posts it as
-// the review App at the head its record holds and records whose it is.
 test("submit_review mints a grant and posts the review, its inline comments and the pull request it names, and answers the review's id and head", async () => {
   const reviewer: ClaimCapability = {
     ...implementer,
@@ -819,7 +854,7 @@ test("submit_review mints a grant and posts the review, its inline comments and 
   await expect(
     executePhaseOp(ops, {
       op: "submit_review",
-      event: "request_changes",
+      event: "comment",
       body: "The test misses the empty case.",
       comments,
       pull_request: { repo: "acme/widgets", number: 1247 },
@@ -829,7 +864,7 @@ test("submit_review mints a grant and posts the review, its inline comments and 
   expect(routes).toEqual(["/legion/v1/grants", "/legion/v1/reviews/submit"]);
   expect(posted.at(-1)).toEqual({
     grantId: "grant-for-one-command",
-    event: "request_changes",
+    event: "comment",
     head: "a".repeat(40),
     body: "The test misses the empty case.",
     comments,
@@ -847,6 +882,20 @@ test("submit_review mints a grant and posts the review, its inline comments and 
     body: "",
     head: "b".repeat(40),
   });
+});
+
+test("submit_review refuses the legacy request_changes event before minting a grant", async () => {
+  const { ops, routes } = runtime({ ...implementer, role: "reviewer" });
+  await expect(
+    executePhaseOp(ops, {
+      op: "submit_review",
+      event: "request_changes",
+      body: "The test misses the empty case.",
+    })
+  ).rejects.toThrow(
+    "Use comment to post findings. To send a changes verdict, use handoff_complete."
+  );
+  expect(routes).toEqual([]);
 });
 
 test("submit_review refuses a missing or malformed launch head before minting a grant", async () => {
@@ -886,16 +935,9 @@ test("submit_review refuses each argument the route would refuse, by its name, b
   const COMMENT =
     "submit_review's comments each give `path`, `line` (a whole number of 1 or more), `side` LEFT or RIGHT where it names one, and `body`";
   for (const [input, message] of [
-    [{}, "submit_review's event is approve, request_changes or comment"],
-    [{ event: "dismiss" }, "submit_review's event is approve, request_changes or comment"],
-    [
-      { event: "request_changes" },
-      "submit_review's body is required for request_changes and comment",
-    ],
-    [
-      { event: "comment", body: " \t" },
-      "submit_review's body is required for request_changes and comment",
-    ],
+    [{}, "submit_review's event is approve or comment"],
+    [{ event: "dismiss" }, "submit_review's event is approve or comment"],
+    [{ event: "comment", body: " \t" }, "submit_review's body is required for comment"],
     [{ event: "comment", body: "x", comments: [{ path: "a.ts", line: 0, body: "x" }] }, COMMENT],
     [{ event: "comment", body: "x", comments: [{ path: "", line: 1, body: "x" }] }, COMMENT],
     [
@@ -1166,6 +1208,57 @@ test("a deployment role's completion sends its verdict and the commit it stands 
     verdict: "pass",
     commit: standing,
   });
+});
+
+test("a configured reviewer completes at the launch head, not its moving workspace", async () => {
+  const { ops, posted, routes } = runtime(checker, stateAtPhase("step"), {
+    completionPhases: { [checker.claimToken]: "step" },
+    report: { commit: "c".repeat(40) },
+  });
+  const request = { op: "handoff_complete", summary: "Reviewed.", verdict: "approve" };
+  await executePhaseOp(ops, request);
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Reviewed.",
+    verdict: "approve",
+    commit: "b".repeat(40),
+  });
+
+  await expect(executePhaseOp({ ...ops, env: {} }, request)).rejects.toThrow("LEGION_REVIEW_HEAD");
+  const explicit = { ...request, verdict: "changes", commit: "e".repeat(40) };
+  await expect(executePhaseOp(ops, explicit)).rejects.toThrow("LEGION_REVIEW_HEAD");
+  await executePhaseOp({ ...ops, env: {} }, explicit);
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Reviewed.",
+    verdict: "changes",
+    commit: "e".repeat(40),
+  });
+  expect(routes).toEqual([
+    "/legion/v1/issues/LEGION-208/record",
+    "/legion/v1/grants",
+    "/legion/v1/handoff/complete",
+    "/legion/v1/issues/LEGION-208/record",
+    "/legion/v1/issues/LEGION-208/record",
+    "/legion/v1/issues/LEGION-208/record",
+    "/legion/v1/grants",
+    "/legion/v1/handoff/complete",
+  ]);
+});
+
+test("a configured review's report is refused before the tool mints a grant or sends a completion", async () => {
+  const { ops, routes } = runtime(checker, stateAtPhase("step"), {
+    completionPhases: { [checker.claimToken]: "step" },
+  });
+  await expect(
+    executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Reviewed.",
+      verdict: "changes",
+      report: JSON.stringify({ head: "b".repeat(40) }),
+    })
+  ).rejects.toThrow("without report");
+  expect(routes).toEqual(["/legion/v1/issues/LEGION-208/record"]);
 });
 
 // The roles of a deployment: a move back may name the step it returns to, `return_to`, which goes
@@ -1454,7 +1547,7 @@ test("a root architect's handoff_complete with no plan rating is refused as unav
   }
   await expect(executePhaseOp(root.ops, { op: "handoff_complete", phase: "plan" })).rejects.toThrow(
     new Error(
-      `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks; ${refusal}`
+      `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, commit, report, failed_tasks; ${refusal}`
     )
   );
   expect(root.routes).toEqual([]);
@@ -1514,7 +1607,7 @@ test("a field an op does not take is refused naming the fields the op takes", as
     ],
     [
       { op: "handoff_complete", summary: "x", phase: "plan", other: 1 },
-      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks',
+      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, commit, report, failed_tasks',
     ],
   ] as const;
   for (const [input, message] of refusals) {
@@ -2075,7 +2168,7 @@ test("pending without check_opened_at is refused before a record is read", async
     executePhaseOp(ops, { op: "handoff_complete", summary: "Waiting.", verdict: "pending" })
   ).rejects.toThrow(
     new Error(
-      "handoff_complete's pending verdict reports a production check. Send check_opened_at and look_id from the task of the look. To complete a step, send pass or fail."
+      "handoff_complete's pending verdict reports a production check. Send check_opened_at and look_id from the task of the look. To complete a review step, send approve or changes. The tester and nonreview custom roles send pass or fail."
     )
   );
   expect(routes).toEqual([]);

@@ -96,42 +96,43 @@ func TestAPlannerBeforeAnyPullRequestNamesNoStartCommit(t *testing.T) {
 	})
 }
 
-// A review step that a review decision ends ends at the commit the review read, whatever the pull
-// request's head is then: a person's request for changes that read X, delivered after a push moved
-// the head to Y, ends the review step at X, before the reviewer's completion names any commit. The
-// controls, kept: a review step that the review App's approval of its own head ends keeps that
-// head; and a stop of the review step after that push, which no review decided and no completion
-// reported, ends it at the task's head, Y.
 func TestAReviewDecisionEndsItsStepAtTheReviewedCommit(t *testing.T) {
 	t.Parallel()
 	pushed := intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: claim.IssueBranch("LEGION-208"), Before: "head", HeadSHA: headTwo}
 
-	t.Run("a request for changes that read X after a push moved the head to Y", func(t *testing.T) {
+	t.Run("a completion of X cannot end the review after a push moves the head to Y", func(t *testing.T) {
 		t.Parallel()
 		pool, engine := reviewingRun(t)
-		applyRefusingNothing(t, pool, engine, pushed, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1,
-			State: "changes_requested", CommitID: "head", HeadSHA: headTwo, Author: "a-writer", AuthorCanWrite: true,
-			Body: "Rename the widget."})
-		if got := issueOf(t, pool, engine, "LEGION-208").Phase; got != phase.Implementing {
-			t.Fatalf("after the request for changes LEGION-208 stands in %s, want implementing: no review decided the round", got)
+		apply := applyFacts(t, pool, engine)
+		mustTake(t, "the new head", apply("synchronize", pushed))
+		report := reviewCompletion(t, pool, "LEGION-208", "head", "fail")
+		if result := apply("stale-review", report); refusalCode(result) != "REVIEW_HEAD_MOVED" || !result.Unspent {
+			t.Fatalf("completion at the former head = %+v, want REVIEW_HEAD_MOVED, unspent", result)
 		}
-		if got := reviewEndCommit(t, pool); got != "head" {
-			t.Fatalf("the review step ends at %q, want head, the commit its review read", got)
+		assertPhase(t, pool, phase.Reviewing)
+		if row := reviewerRow(t, pool); row.Decision != nil || row.Completed() {
+			t.Fatalf("the stale review wrote a decision or a completion: %+v", row)
+		}
+		if _, end := runRecords(t, pool, 3, 1); end != nil {
+			t.Fatalf("the stale review ended the run: %+v", end)
+		}
+		report.Commit = headTwo
+		mustTake(t, "review completion at the new head", apply("current-review", report))
+		assertPhase(t, pool, phase.Implementing)
+		if got := reviewEndCommit(t, pool); got != headTwo {
+			t.Fatalf("the review step ends at %q, want %s, the commit its reviewer read", got, headTwo)
 		}
 	})
 
 	t.Run("an approval ends the step at its own head", func(t *testing.T) {
 		t.Parallel()
 		pool, engine := reviewingRun(t)
-		seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-		// GitHub reads the head, headOne, clean and mergeable, so the approval ends the round with no
-		// wait on the merge state; the review App's footer names that head, which it must name as a
-		// commit.
+		// The approval can advance as soon as the reviewer completes because the head is mergeable.
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
 			Branch: claim.IssueBranch("LEGION-208"), HeadSHA: headOne, Failing: []string{}, Cancelled: []string{},
 			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
-		applyRefusingNothing(t, pool, engine, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved",
-			CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: roundSubmitted(t, pool, reviewClaim, headOne)})
+		mustTake(t, "reviewer's approval", complete(t, pool, engine, "approve",
+			reviewCompletion(t, pool, "LEGION-208", headOne, "pass")))
 		if got := reviewEndCommit(t, pool); got != headOne {
 			t.Fatalf("the review step ends at %q, want %s, its own head", got, headOne)
 		}

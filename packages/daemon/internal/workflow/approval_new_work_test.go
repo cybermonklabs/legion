@@ -100,14 +100,12 @@ func TestAMergeThatFirstShowsNewWorkWaitsAtItsSavedRerun(t *testing.T) {
 
 			mergerStarts := len(startsIn(t, r.pool, key, claim.RoleMerger, phase.Merging))
 			r.at(2 * time.Hour)
-			mustTake(t, "the reviewer reports on the merged head", complete(t, r.pool, r.engine, "rerun-review",
-				intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleReviewer,
-					Claim: wakeTokenOf(t, key, claim.RoleReviewer), Summary: "reviewed again",
-					Commit: headTwo, HandoffRecord: "review-2", HandoffVersion: 1}))
-			mustTake(t, "a writer approves the merged head", r.apply("rerun-approval", intake.PullRequestReview{
-				Repo: got.Repo, Number: got.Number, ID: 300, State: "approved", CommitID: headTwo,
-				Author: "maintainer", AuthorCanWrite: true, SubmittedAt: r.engine.Now(),
-			}))
+			report := reviewCompletion(t, r.pool, key, headTwo, "pass")
+			report.HandoffRecord = "review-2"
+			mustTake(t, "the reviewer approves the merged head", complete(t, r.pool, r.engine, "rerun-review", report))
+			if approval := recordedPR(t, r.pool, key).Approval; approval == nil || !approval.Yes || approval.Head != headTwo {
+				t.Fatalf("approval of the merged head = %+v, want yes at %s", approval, headTwo)
+			}
 			issueStandsIn(t, r.pool, key, phase.Verifying)
 			after := taskOf(t, r.pool, r.engine, key)
 			if after.Place != task.Place || len(after.Reruns) != 0 {
@@ -234,7 +232,7 @@ func approvedAtItsMerge(t *testing.T, key string) *retroRig {
 func TestAReviewAtTheMergeWithoutARoundChangesNothing(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
-	for _, state := range []string{"approved", "dismissed", "changes_requested"} {
+	for _, state := range []string{"approved", "dismissed", "changes_requested", "commented"} {
 		t.Run(state, func(t *testing.T) {
 			t.Parallel()
 			r := approvedAtItsMerge(t, key)
@@ -242,6 +240,7 @@ func TestAReviewAtTheMergeWithoutARoundChangesNothing(t *testing.T) {
 			pullBefore := recordedPR(t, r.pool, key)
 			decisionBefore := reviewerDecision(t, r.pool)
 			starts := len(startsIn(t, r.pool, key, claim.RoleReviewer, phase.Reviewing))
+			runBefore := entryOf(t, r.pool, key, claim.RoleReviewer)
 			r.at(time.Hour)
 			if result := r.apply("review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 999, State: state,
 				CommitID: headOne, HeadSHA: headOne, Author: "a-person", AuthorCanWrite: true, SubmittedAt: r.engine.Now()}); result.Refusal != nil {
@@ -259,6 +258,9 @@ func TestAReviewAtTheMergeWithoutARoundChangesNothing(t *testing.T) {
 			}
 			if got := len(startsIn(t, r.pool, key, claim.RoleReviewer, phase.Reviewing)); got != starts {
 				t.Fatalf("%s left %d reviewer starts, want %d", state, got, starts)
+			}
+			if got := entryOf(t, r.pool, key, claim.RoleReviewer); got.Ref != runBefore.Ref || got.Mark != runBefore.Mark {
+				t.Fatalf("%s changed the reviewer's run from %+v to %+v", state, runBefore, got)
 			}
 		})
 	}
@@ -329,18 +331,15 @@ func TestAResetAtTheMergeRunsTheReviewerAgainInPlaceAndMergesOnItsPass(t *testin
 	}
 
 	r.at(2 * time.Hour)
-	// The reviewer reports at its own step while the task remains at the merge.
-	complete(t, r.pool, r.engine, "rerun-review", intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleReviewer,
-		Claim: wakeTokenOf(t, key, claim.RoleReviewer), Summary: "reviewed again", Commit: headTwo, HandoffRecord: "review-2", HandoffVersion: 1})
-	if task := taskOf(t, r.pool, r.engine, key); task.Place != before.Place || len(task.Reruns) != 1 {
-		t.Fatalf("task a after the rerun's completion is at %+v with reruns %v; want it at its merge %+v, the rerun owed until its round decides",
-			task.Place, task.Reruns, before.Place)
-	}
+	mustTake(t, "merge state of the new head", r.apply("read-new-head", intake.PullRequestMergeability{Repo: "sjawhar/legion",
+		Number: 42, HeadSHA: headTwo, Base: "main", Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean}))
+	report := reviewCompletion(t, r.pool, key, headTwo, "pass")
+	report.HandoffRecord = "review-2"
+	mustTake(t, "reviewer's rerun", complete(t, r.pool, r.engine, "rerun-review", report))
 	if row := roleRowOf(t, r.pool, r.engine, key, claim.RoleReviewer); row.HandoffCommit != headTwo || row.HandoffRecord != "review-2" {
 		t.Fatalf("the reviewer's row after the rerun's completion = commit %q record %q, want the completion at %s taken", row.HandoffCommit,
 			row.HandoffRecord, headTwo)
 	}
-	approvesReviewOf(t, r.pool, r.engine, key)
 	issueStandsIn(t, r.pool, key, phase.Merging)
 	passed := taskOf(t, r.pool, r.engine, key)
 	if passed.Place != before.Place || passed.State != record.TaskRunning || len(passed.Reruns) != 0 {

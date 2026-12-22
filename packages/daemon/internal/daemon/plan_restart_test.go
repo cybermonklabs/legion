@@ -603,7 +603,7 @@ func (r *ownerStepsRig) restartStateOf(key string) restartState {
 		if got.defects, err = r.records.Defects(ctx, tx, key); err != nil {
 			return err
 		}
-		if got.retro, err = r.records.RunRetro(ctx, tx, key, issue.Generation); err != nil {
+		if got.retro, err = r.records.RetroOfTask(ctx, tx, record.TaskRetroKey{Issue: key, Generation: issue.Generation, Task: "a"}); err != nil {
 			return err
 		}
 		got.pull, err = r.records.MergePullRequestRow(ctx, tx, key)

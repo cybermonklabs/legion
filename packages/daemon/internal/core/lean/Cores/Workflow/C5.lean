@@ -1538,6 +1538,11 @@ theorem Ok.queueAttestationRead {st : Stepping} {s' : State} {t : Task} (h : Ok 
   ok_unfold [Workflow.queueAttestationRead]
   repeat' ok_step
 
+theorem Ok.readForward {st : Stepping} {t : Task} {head : String} (h : Ok s e A st) :
+    Ok s e A (readForward st t head) := by
+  ok_unfold [Workflow.readForward]
+  repeat' ok_step
+
 theorem Ok.keepAttestations {st : Stepping} {ti : Nat} {r : Report} {kept : List Attestation} (h : Ok s e A st) :
     Ok s e A (keepAttestations st ti r kept) := by
   ok_unfold [Workflow.keepAttestations]
@@ -2616,7 +2621,7 @@ theorem Ok.returnInputStep {p : Stepping} {t : Task} {row : Row} {carried : Hand
   by_cases hc : ((!revocable (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) ||
       lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) == 0) = true
   · rw [returnInputStep_skipped p t row carried id hc]
-    exact h
+    exact shareFailedInput_preserves h fun _ hk => ok_emit' h (by rw [hk]; rfl)
   have hc' := Bool.of_not_eq_true hc
   have h0 : lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) ≠ 0 := by
     intro h0
@@ -2703,7 +2708,9 @@ theorem Ok.returnLacking {st : Stepping} (h : Ok s e A st) (he : e.kind = EventS
       exact Ok.returnMoved hp h0 fun _ => ⟨Or.inr he, hat⟩
     · split
       · exact Ok.rejoinAttester hp (Or.inr (Or.inl he)) hat hal
-      · exact hp
+      · split
+        · exact Ok.readForward hp
+        · exact hp
 
 theorem Ok.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ok s e A st)
     (hin : InputsReturn s e st)
@@ -2730,9 +2737,10 @@ theorem Ok.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ok s e A
     unfold failedTells
     exact forIn_inv (Ok s e A) (Ok.waitAttestation h hent) fun _ _ p hp => Ok.tellInputHead hp
   rcases Bool.eq_false_or_eq_true (aTaskVerifies st.s.tasks) with hv | hv
-  -- while a task verifies the failed inputs are held, each hold writing one task's wait
+  -- while a task verifies the reports are shared and the failed inputs held, each hold writing one task's wait
   · rw [returnAttested_held_trace st ti c ha himp hins hf' hv]
-    exact holdInputs_inv (Ok s e A) (fun _ _ hp => Ok.waitVerifying hp) _ _ htells
+    exact holdInputs_inv (Ok s e A) (fun _ _ hp => Ok.waitVerifying hp) _ _
+      (shareFailedInputs_preserves (fun _ _ hp hk => ok_emit' hp (by rw [hk]; rfl)) _ _ htells)
   · rw [returnAttested_input_trace st ti c ha himp hins hf' hv, returnInputTrace_loop]
     exact forIn_inv (Ok s e A) htells fun _ _ p hp =>
       Ok.returnInputStep hp fun hd => ⟨Or.inl ⟨(hin hd).1, (hin hd).2.1⟩, (hin hd).2.2 ▸ ha⟩

@@ -46,10 +46,11 @@ const (
 // dropOutboxKindsMigration, so the store keeps pull_requests keyed by the issue and the branch,
 // has no issues.next_change_follows_repo and still holds outbox_kinds. It also skips this
 // release's stepRunsMigration, legacyReviewerRunsMigration, generationBoundsMigration,
-// signOffTimeMigration, noRoundCountMigration, ownerPlanSelectionMigration and
-// legacyTechnicalReadsMigrationSuffix. The step-run fill needs pull_requests.merged_as_own from the
-// rekey, and the generation bounds, sign-off time, owner-plan selections and technical reads need
-// the step-run schema. The old writers still name the round counts. The skipped migrations have no
+// signOffTimeMigration, noRoundCountMigration, attestationPullsStamp, attestationBlockIdentityStamp,
+// ownerPlanSelectionMigration and legacyTechnicalReadsMigrationSuffix: main holds none of them. The
+// step-run fill needs pull_requests.merged_as_own from the rekey, and the generation bounds,
+// sign-off time, the block identities' backfill, owner-plan selections and technical reads need the
+// step-run schema. Main's writers still name the round counts. The skipped migrations have no
 // schema_version rows, so the daemon applies them in version order at boot.
 // It does not stop at the rekey's version: a version is the moment its author made the migration,
 // not the order main merged them in, and main holds migrations numbered above the rekey that a
@@ -67,7 +68,7 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 		switch migration.Version {
 		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
 			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,
-			ownerPlanSelectionMigration:
+			attestationPullsStamp, attestationBlockIdentityStamp, ownerPlanSelectionMigration:
 			continue
 		}
 		if strings.HasSuffix(migration.Name, legacyTechnicalReadsMigrationSuffix) {

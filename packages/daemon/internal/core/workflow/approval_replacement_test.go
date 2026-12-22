@@ -236,7 +236,7 @@ func TestAStaleStepIsToldWhyItsOwnTasksRerunsAreOwed(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ name, loaded string }{
 		{name: "the loaded pull request records no reason", loaded: ""},
-		{name: "control: the loaded pull request records another reason", loaded: abWhyDismissed},
+		{name: "control: the loaded pull request records another reason", loaded: "another task's reset"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -258,17 +258,14 @@ func TestAStaleStepIsToldWhyItsOwnTasksRerunsAreOwed(t *testing.T) {
 	}
 }
 
-// A request's reason is its own reset's (deep review of #11469, finding 4): a dismissal during the
-// reviewer's rerun resets the approval for a dismissal, and a later push of new work while the
-// approval already reads no makes the tester's pass stale too. The tester's start, and the approval's
-// reason, name the head move, not the dismissal before it.
+// A newer push supersedes the queued steps and their reason from the prior head.
 func TestEachResetTellsItsOwnCause(t *testing.T) {
 	t.Parallel()
 	s, _ := rrReviewerAfterHeadMove(t, abAtMerge(abYes("h2")))
-	s, _ = rrStep(t, s, abReview(s, abPerson(23, DecisionApproved, "h3")))
+	before := s.PullRequest.ResetWhy
 	s, _ = rrStep(t, s, abReview(s, abPerson(23, ReviewDismissed, "h3")))
-	if s.PullRequest.Approval.Yes || s.PullRequest.ResetWhy != abWhyDismissed {
-		t.Fatalf("after the dismissal the approval reads yes %v for %q; want no for %q", s.PullRequest.Approval.Yes, s.PullRequest.ResetWhy, abWhyDismissed)
+	if s.PullRequest.Approval.Yes || s.PullRequest.ResetWhy != before {
+		t.Fatalf("the dismissal changed the approval or its reset reason: %+v", s.PullRequest)
 	}
 	move := abChange(abGitHub("h4"), "synchronize", true)
 	move.At = 400
@@ -296,9 +293,9 @@ func TestAReplacementAtTheSameHeadPassesNoRerunOnTheReplacedPullRequestsReview(t
 	waitingRerun := func(s *State) {
 		s.Tasks[0].Reruns, s.Tasks[0].RerunWhy = []int64{4}, abWhyNewWork
 		s.Runs = append(s.Runs, run(4, Reviewer, cReviewer, 2))
-		s.Rows[3] = Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, ReviewedHead: "h3",
-			Reviews:  []ReviewRead{{Claim: cReviewer, Head: "h3", Entry: 2}},
-			Decision: ReviewDecision{State: DecisionApproved, Head: "h3", Review: 24, Entry: 2, Base: abBase}}
+		row := completedReviewRow(VerdictPass, DecisionApproved)
+		row.Commit, row.Decision.Head, row.Decision.Entry = "h3", "h3", 2
+		s.Rows[3] = row
 		s.PullRequest.MergeState = ""
 		s.LastEffect = 3
 	}
@@ -321,11 +318,11 @@ func TestAReplacementAtTheSameHeadPassesNoRerunOnTheReplacedPullRequestsReview(t
 			t.Fatalf("#8's clean merge state left reruns %v, the approval yes %v and the merger's mark %q; want the rerun [4] still owed, the approval no and the merger held: the rerun passed on #7's review: %v",
 				a.Reruns, s.PullRequest.Approval.Yes, s.PullRequest.MergerTold, effectKinds(effects))
 		}
-		review := Review{Repo: "o/r", Number: 8, ID: 25, State: DecisionApproved, Head: "h3", Base: abBase, Author: "legion-review[bot]",
-			ByApp: true, Claim: cReviewer, Entry: 2, Submitted: 450}
-		s, effects = rrStep(t, s, NewPullRequest(450, PullRequestEvent{Task: "a", PullRequest: s.PullRequest, Cause: CauseReview, Review: review}))
+		report := reviewerCompletion(VerdictPass)
+		report.Key, report.Commit, report.Entry = "replacement-read", "h3", 2
+		s, effects = rrStep(t, s, NewReport(450, report))
 		if a := s.Tasks[0]; len(a.Reruns) != 0 || s.PullRequest.Approval != (Approval{Yes: true, Head: "h3"}) || s.PullRequest.MergerTold != "merge@h3" {
-			t.Fatalf("the App approval of #8 naming the rerun's entry left reruns %v, the approval %+v and the merger's mark %q; want none owed, yes at h3 and merge@h3: %v",
+			t.Fatalf("the reviewer's completion on #8 left reruns %v, the approval %+v and the merger's mark %q; want none owed, yes at h3 and merge@h3: %v",
 				a.Reruns, s.PullRequest.Approval, s.PullRequest.MergerTold, effectKinds(effects))
 		}
 	})

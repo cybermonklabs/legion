@@ -60,7 +60,8 @@ const stepEventText = "A closed issue takes a write too, and a write that sets a
 // planEventText is stepEventText for the two rows that write a plan, which append plan.recorded.
 const planEventText = "A closed issue takes a write too, and a write that sets a field appends one plan.recorded, " +
 	"carrying the plan as this route answers it and changed, the fields that write set; a write that sets no " +
-	"field, one sent again or one at or below the version the plan holds, appends none. The event is published on " +
+	"field, one sent again, one below the version the plan holds or one at it that fills no missing task metadata, " +
+	"appends none. The event is published on " +
 	"notifications.dispatch.record.<PROJECT>.<KEY>.plan.recorded, with issue_key and project in the event: no issue " +
 	"owns it, so no issue event list holds it and the write never moves the issue's sequence. It is quiet and " +
 	"notifies nobody."

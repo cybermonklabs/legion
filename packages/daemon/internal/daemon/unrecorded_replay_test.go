@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,14 +26,12 @@ const (
 )
 
 // replayKinds are the facts of a pull request the daemon does not record that are kept (R6).
-var replayKinds = []string{"synchronize", "close", "merge", "dequeue", "review", "settlement"}
+var replayKinds = []string{"synchronize", "close", "merge", "dequeue", "settlement"}
 
 // replayFact is the fact of kind of CAPTURE-1's pull request 86, as its webhook carries it, with no
 // updated_at on a lifecycle fact, so only the recording point, and not the workflow's clocks
-// (classify.LateLifecycle), places it against the recording. resolved says whether a review is the
-// one the consumer applies for a recorded pull request, its author's permission read before its
-// transaction, or the one it keeps, read by nobody.
-func replayFact(kind string, resolved bool) intake.Fact {
+// (classify.LateLifecycle), places it against the recording.
+func replayFact(kind string) intake.Fact {
 	switch kind {
 	case "synchronize":
 		return intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 86, Branch: "legion/CAPTURE-1", Before: captureHead, Sender: "author",
@@ -45,10 +42,6 @@ func replayFact(kind string, resolved bool) intake.Fact {
 		return intake.PullRequestMerged{Repo: "acme/widgets", Number: 86, MergeSHA: replayMergeSHA, HeadSHA: captureHead, Base: "main"}
 	case "dequeue":
 		return intake.PullRequestDequeued{Repo: "acme/widgets", Number: 86, HeadSHA: captureHead}
-	case "review":
-		review := keptReviewOf(501, "approved", 0)
-		review.AuthorCanWrite = resolved
-		return review
 	case "settlement":
 		return intake.PullRequestChecks{Repo: "acme/widgets", Number: 86, HeadSHA: captureHead,
 			CheckRuns: []record.AttemptRun{{Name: "pr-checks-result", ID: 11}, {Name: "review", ID: 12}}, Generation: 1, Snapshot: "settled",
@@ -63,13 +56,12 @@ func replayFact(kind string, resolved bool) intake.Fact {
 // which a failed test prints. applied names each fact a handler of the runtime applied, in order
 // (replayApplies).
 type replayRig struct {
-	t                  *testing.T
-	pool               *store.Pool
-	w                  *workflowRuntime
-	log                syncBuffer
-	reads, writerReads atomic.Int64
-	mu                 sync.Mutex
-	applied            []string
+	t       *testing.T
+	pool    *store.Pool
+	w       *workflowRuntime
+	log     syncBuffer
+	mu      sync.Mutex
+	applied []string
 }
 
 func newReplayRig(t *testing.T, from phase.Phase, status string) *replayRig {
@@ -79,7 +71,7 @@ func newReplayRig(t *testing.T, from phase.Phase, status string) *replayRig {
 	seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")
 	forgetCapturePullRequest(t, pool)
 	r := &replayRig{t: t, pool: pool}
-	r.w = keptFactsRuntimeLogging(pool, keptReviewStandIn(t, func() string { return "[]" }, &r.reads, &r.writerReads), ghrepo.Renames{},
+	r.w = keptFactsRuntimeLogging(pool, replayGitHubReadStandIn(t), ghrepo.Renames{},
 		slog.New(slog.NewTextHandler(&r.log, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	r.w.handlers = append(r.w.handlers, replayApplies{r})
 	t.Cleanup(func() {
@@ -125,8 +117,8 @@ func replayApplyName(fact intake.Fact) string {
 		return "merge"
 	case intake.PullRequestDequeued:
 		return "dequeue"
-	case intake.PullRequestReview:
-		return "review"
+	case intake.PullRequestReviewRequests:
+		return "review requests changed"
 	case intake.PullRequestChecks:
 		return "settlement of " + f.HeadSHA[:7]
 	case intake.PullRequestOpened:

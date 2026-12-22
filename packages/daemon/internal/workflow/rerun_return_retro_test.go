@@ -4,8 +4,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -19,8 +17,7 @@ import (
 // stopped by the return, and the retro's step row ends stopped with no rating. LEGION-208 walks
 // `implementer reviewer` into its merge, approved at headOne (approvedAtItsMerge), which opens the
 // retro beside the merge; a head move with new work at the merge resets the approval and runs the
-// reviewer again at step 2 (moveHeadAtMerge); the reviewer completes at headTwo, and a person with
-// write access requests changes there.
+// reviewer again at step 2 (moveHeadAtMerge); the reviewer reports a failure at headTwo.
 //
 // The fault it catches is a move the core makes out of merging that leaves the retro beside the merge
 // open (its control: RecordPass without the end of that retro, the code before this test's fix, under
@@ -40,14 +37,9 @@ func TestARerunsRequestForChangesThatReturnsTheTaskFromItsMergeEndsTheRetroBesid
 	}
 
 	r.at(2 * time.Hour)
-	complete(t, r.pool, r.engine, "rerun-review", intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleReviewer,
-		Claim: wakeTokenOf(t, key, claim.RoleReviewer), Summary: "reviewed again", Commit: headTwo, HandoffRecord: "review-2", HandoffVersion: 1})
 	back := lastOutboxID(t, r.pool)
-	if result := r.apply("rerun-changes-requested", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 900001,
-		State: "changes_requested", CommitID: headTwo, HeadSHA: headTwo, Author: "a-person", AuthorCanWrite: true,
-		SubmittedAt: r.engine.Now()}); result.Refusal != nil {
-		t.Fatalf("the request for changes was refused: %+v", result.Refusal)
-	}
+	mustTake(t, "the rerunning reviewer reports changes needed", complete(t, r.pool, r.engine, "rerun-changes-requested",
+		reviewCompletion(t, r.pool, key, headTwo, "fail")))
 	assertWalksAt(t, r.pool, r.engine, key, phase.Implementing, stepPlace(1))
 	if got := taskOf(t, r.pool, r.engine, key).Reruns; len(got) != 0 {
 		t.Fatalf("premise: the task the core returned from its merge keeps reruns %v, want none", got)

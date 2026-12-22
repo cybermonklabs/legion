@@ -22,18 +22,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// legacyWaitConversionStamp is the stamp of 20261218200127_legacy_agent_waits, the migration that
-// gives each wait for an agent an earlier release wrote the workflow core's held start at the deploy.
-// A release that ships no such migration has none at or above it.
 const legacyWaitConversionStamp = 20261218200127
 
-// seedColumnsMigration is the stamp of 20261221053235_pull_request_approval, which adds
-// pull_requests.approval and plan_tasks.reruns (INFRA-3570 S3). The fixtures write and read through
-// this release's store, which names both columns, so the database of the release before gets that
-// migration too, before its fixtures. It only adds two columns with their defaults, which the
-// conversion of legacy waits neither reads nor writes, so the deploy (Migrate, which applies each
-// version its schema_version has no row of) checks the same conversion.
-const seedColumnsMigration = 20261221053235
+// seedReadColumns lets the fixture use the current record code without converting the wait
+// under test.
+var seedReadColumns = map[int]bool{
+	20261221042130: true, // ended_unmerged
+	20261221042131: true, // verifying_over
+	20261221053235: true, // pull_request_approval
+	20261221101726: true, // plan_task_attests
+	20261221103934: true, // attestation_pulls
+	20261221105704: true, // attestation_block_identity
+	20261221181800: true, // carried_task_attestations
+	20261222023602: true, // start_fresh
+}
 
 // missingHeldStarts names each task of s, the state the workflow core's loader gave for key, that
 // runs and waits for its agent with no held start of its own: a waiter of that task at s's
@@ -79,14 +81,9 @@ func waitingTasks(s coreworkflow.State) []string {
 	return waiting
 }
 
-// poolBeforeTheLegacyWaitConversion is a database of its own as a daemon of the release before the
-// conversion of legacy waits left it: every embedded migration stamped below
-// legacyWaitConversionStamp, with seedColumnsMigration and the migration that adds
-// plan_tasks.start_fresh, applied as the store applies one (the SQL and its schema_version row in
-// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. It
-// answers a pool for the fixtures, with migratedPool's legacy-mode runs, and the store whose
-// Migrate is the deploy of this release: it applies what the binary embeds at or above that stamp
-// but those two.
+// poolBeforeTheLegacyWaitConversion builds the old wait schema in a database whose runs use
+// legacy mode. It supplies the columns that the current record code needs to seed the fixture,
+// but leaves the wait conversion for Store.Migrate to run after the fixture has written the wait.
 func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -102,10 +99,7 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	}
 	widened := false
 	for _, migration := range all {
-		// The current record writer needs pull_requests.approval, plan_tasks.reruns
-		// (seedColumnsMigration) and plan_tasks.start_fresh to seed the pre-conversion rows.
-		if migration.Version >= legacyWaitConversionStamp && migration.Version != seedColumnsMigration &&
-			!strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
+		if migration.Version >= legacyWaitConversionStamp && !seedReadColumns[migration.Version] {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

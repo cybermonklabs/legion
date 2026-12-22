@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -147,7 +146,7 @@ func TestTheTwoBootRecordersOfAPullRequest(t *testing.T) {
 //
 //nolint:paralleltest // intake.UseTestHooksFor changes the hook for #86, which other tests use.
 func TestUnserializedBootRecorderDoesNotDeadlockWithSerializedFact(t *testing.T) {
-	r := heldReadsRig(t, &atomic.Bool{})
+	r := newReplayRig(t, phase.Merging, "merging")
 	ctx, cancel := context.WithTimeout(t.Context(), recorderHoldBound)
 	var facts sync.WaitGroup
 	defer func() {
@@ -202,8 +201,10 @@ func TestUnserializedBootRecorderDoesNotDeadlockWithSerializedFact(t *testing.T)
 	if err := <-serialized; err != nil {
 		t.Errorf("apply the serialized fact: %v", err)
 	}
-	if !t.Failed() && !r.recorded86() {
-		t.Fatal("the boot did not record #86")
+	if !t.Failed() {
+		if _, pr := capturePhase(t, r.pool); pr == nil || pr.Number != 86 {
+			t.Fatalf("the boot recorded %+v, want acme/widgets#86", pr)
+		}
 	}
 }
 

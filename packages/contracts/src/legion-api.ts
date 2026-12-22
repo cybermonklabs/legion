@@ -577,11 +577,14 @@ const legionMergeWaitView = z.object({
   toldState: legionMergeState.optional(),
 });
 
+const planTaskIDs = z.array(nonEmptyString).optional();
+
 /** `api.TaskView` — one task of the current plan. Words are open to values added by a later daemon. */
 const legionTaskView = z.object({
   id: nonEmptyString.optional(),
   state: nonEmptyString.optional(),
-  needs: z.array(nonEmptyString).optional(),
+  needs: planTaskIDs,
+  attests: planTaskIDs,
   kind: nonEmptyString.optional(),
   phase: nonEmptyString.optional(),
   branch: nonEmptyString.optional(),
@@ -3289,8 +3292,8 @@ const legionAnsweredPause = z.object({
  * needs as register_plan resolved them, an empty list for none, never null, and the plan carries
  * `added`, the ids of the tasks the version adds over the version in force, in the plan's order:
  * every task of a generation's first version, an empty list for a version that adds none, never
- * null, and the same list for a registration of the version in force given again. A plan whose
- * content the daemon does not take is answered
+ * null, and the same list for a registration of the version in force given again. A task carries
+ * `attests` when it names explicit targets, each by task ID. A plan whose content the daemon does not take is answered
  * `409 PLAN_REFUSED`, whose `error` holds its reasons in order, the first reasons of each kind of
  * cause and one more that counts the rest of that kind; the body's `reasons` lists the same reasons
  * by task, which `LegionErrorResponse` strips. An issue whose experiment's group runs the project's
@@ -3309,7 +3312,8 @@ export const LegionPlanRegisterResponse = z.object({
           z.object({
             id: nonEmptyString.optional(),
             steps: z.array(nonEmptyString).optional(),
-            needs: z.array(nonEmptyString).optional(),
+            needs: planTaskIDs,
+            attests: planTaskIDs,
             running: z
               .array(
                 z.object({
@@ -3498,8 +3502,8 @@ export function legionHandoffReportRules(
  * at most `DISPATCH_HANDOFF_BODY_MAX` bytes (`legionHandoffReportRules`, `HANDOFF_REPORT_INVALID`),
  * which the daemon writes as that record itself, under the claim's session, and hands the next
  * step. Every other completion, a check report and a retro's report carry none
- * (`HANDOFF_REPORT_UNEXPECTED`). A completion sent again at the same key with another report is
- * refused `HANDOFF_RETRY_CHANGED`, and one whose record Dispatch did not take
+ * (`HANDOFF_REPORT_UNEXPECTED`). A completion the workflow took, sent again at the same key with
+ * another report, is refused `HANDOFF_RETRY_CHANGED`, and one whose record Dispatch did not take
  * `DISPATCH_WRITE_FAILED`, which the same completion sent again cures. `commit` on such a
  * completion is the head the report names (`head`, the 40-character lower-case commit the work the
  * report covers was done against), which is what a completion of an earlier phase entry is taken
@@ -3507,23 +3511,30 @@ export function legionHandoffReportRules(
  * names no head, when the commit its task's working copy stands on (`@-`, in the directory the
  * task's `Working copy:` line names, `"$LEGION_WORKSPACE"` for the task that holds the issue's own
  * branch) is not on its task's branch at origin (`legion/<issue>@origin` for that task), and when
- * the report's head is not that pushed `@-`; a report naming no head leaves the planner's, the
- * tester's and the reviewer's completion without one. Retro and every completion of a phase its
- * role does not work report the commit the workspace stands on instead, the merger's reports the
- * head the merger merged, and a check report or a report of the retro after a close carries
- * neither commit nor report (nothing was pushed), so both are optional here, and the daemon
- * requires each where it applies. A named check report with either of these phase fields is
- * refused (`CHECK_PHASE_FIELDS_UNEXPECTED`).
+ * the report's head is not that pushed `@-`. A planner or tester can finish without a commit.
+ * A review verdict requires the reviewed commit (`VERDICT_COMMIT_REQUIRED`). Retro and completions
+ * of phases the role does not work name the commit the workspace stands on. The merger names
+ * the commit it merged. A check report or a retro report after close carries no commit or report
+ * (`CHECK_PHASE_FIELDS_UNEXPECTED` for a named check).
  * The daemon refuses the implementer's completion of implementing, and records nothing, when the
  * open pull request on its task's branch is against another branch than the task's base, for a
  * task whose base is a need's branch or its join branch (`HANDOFF_PULL_REQUEST_BASE`, entry
  * 20261204144550 (task-pull-request-base)); the one task of a plan, and a task that needs none,
  * are held to no base.
- * `verdict` is `pass`
- * or `fail` for the completion of the tester and of a role of the deployment or of the issue's
- * plan (`STEP_VERDICT_REQUIRED` for the latter), `pass`, `pending` or `fail` for a check report
- * (`CHECK_VERDICT_REQUIRED`), and the empty string for every other completion; it stays a string
- * on the wire, as the Go field is. `wakeAt` is the check report's alone (contract 54): when the
+ * A review step sends `approve` or `changes` (`REVIEWER_VERDICT_REQUIRED`), and only the claim
+ * running that step can send it (`VERDICT_CALLER_FORBIDDEN`). A registered older plugin may
+ * send `pass` for `approve` or `fail` for `changes`. The tester and nonreview custom roles send
+ * `pass` or `fail` (`STEP_VERDICT_REQUIRED` for custom roles). A nonreview step cannot send
+ * `approve` or `changes` (`VERDICT_ROLE_FORBIDDEN`). A check report sends `pass`, `pending` or
+ * `fail` (`CHECK_VERDICT_REQUIRED`). Other phase completions send the empty string.
+ * A built-in review report that names a `head` different from `commit` is refused
+ * `HANDOFF_REPORT_INVALID` (400).
+ * A review completion gets `REVIEW_ALREADY_DECIDED` (409) if that run already recorded a verdict;
+ * the same completion retried uses its previous receipt. `REVIEW_HEAD_MOVED` (409) means the
+ * verdict's commit is not the standing head of the task's own pull request, whether it is open,
+ * closed or merged. `REVIEW_PULL_REQUEST_MOVED` (409) means the pull request differs from the one
+ * the run received, including when the run received no pull request and one is now attached.
+ * `wakeAt` is the check report's alone: when the
  * checking agent asks to be woken for its next look, which a pending report on a look that is not
  * the check's last must name (`CHECK_WAKE_REQUIRED`) and which no other verdict and no phase
  * completion may carry (`CHECK_WAKE_UNEXPECTED`). It is a `LegionInstant`, not a `timestamp`:
@@ -3541,7 +3552,7 @@ export function legionHandoffReportRules(
  * (`PLAN_RATING_INPUT`). A plugin at contract 168 or later must send both on its retro
  * (`PLAN_RATING_REQUIRED`). `returnTo` (contract 219) is the step a step that failed names for its
  * task to return to, by its place in the issue's running task, 1 for its first: a whole number of
- * 1 or more (`INVALID_RETURN_TO`), carried only by a completion with the verdict `fail`
+ * 1 or more (`INVALID_RETURN_TO`), carried only by a completion with the verdict `fail` or `changes`
  * (`RETURN_TO_NEEDS_FAIL`, which the daemon also answers a production check's report that names
  * one, whatever its verdict). Which step the task then runs is the workflow's to decide. The
  * report of the retro after a close is a completion of a `done` issue with that rating and the
@@ -3584,9 +3595,11 @@ export const LegionHandoffCompleteRequest = z
     (request) => legionPlanRatingLoneField(request.planRating, request.planReason) === undefined,
     { message: "planRating and planReason appear together" }
   )
-  .refine((request) => request.returnTo === undefined || request.verdict === "fail", {
-    message: "returnTo is carried only by a completion with the verdict fail",
-  })
+  .refine(
+    (request) =>
+      request.returnTo === undefined || request.verdict === "fail" || request.verdict === "changes",
+    { message: "returnTo is carried only by a completion with the verdict fail or changes" }
+  )
   .refine(
     (request) =>
       request.checkOpenedAt === undefined ||
@@ -3614,15 +3627,18 @@ export function legionReviewBodyMissing(event: string, body: string | undefined)
  * pull request it is of, at the reviewed `head` where it still matches the record. Older callers
  * may omit `head`, which uses the recorded head. The daemon records the
  * review's id beside the claim, the claim's session, that head and the claim's entry, which say
- * whose review it is in place of a footer in its body. `event` is GitHub's create-review event,
- * written in lower case; `body` is the review's text, which only an approval may leave blank
- * (`REVIEW_BODY_REQUIRED`); `comments` are its inline findings, each on `line` of the file at
- * `path`, on `side` (`RIGHT`, the head, where none is named; `LEFT`, the base); and `pullRequest`
- * names the pull request the review is of where it is not the grant's task's own: one the issue
- * links that the task works, or the side pull request a review assignment records for the issue
- * (any other is `REVIEW_PULL_REQUEST_NOT_ASSIGNED`). The daemon also refuses a role that submits
- * no review this way (`REVIEW_ROLE_FORBIDDEN`), an event that is none of the three
- * (`REVIEW_EVENT_INVALID`), a task with no pull request (`REVIEW_NO_PULL_REQUEST`), a changed head
+ * whose review it is in place of a footer in its body. `event` accepts `comment` or `approve`.
+ * For compatibility with older clients, it also accepts `request_changes` and posts it as a
+ * comment review. None of these submissions decides the review step. `body` is the review's
+ * text, which only an approval may leave blank (`REVIEW_BODY_REQUIRED`). `comments` are its
+ * inline findings, each on `line` of the file at `path`, on `side` (`RIGHT`, the head, where
+ * none is named; `LEFT`, the base). Omit `pullRequest` to use the task's own pull request.
+ * To name another, choose one the issue links for that task or one a review assignment names
+ * for the issue. Any other pull request is refused (`REVIEW_PULL_REQUEST_NOT_ASSIGNED`).
+ * The daemon also refuses a role that submits no review this way (`REVIEW_ROLE_FORBIDDEN`),
+ * any other event (`REVIEW_EVENT_INVALID`),
+ * `approve` in `review_on_github: comment` mode (`REVIEW_APPROVAL_FORBIDDEN`, 403),
+ * a task with no pull request (`REVIEW_NO_PULL_REQUEST`), a changed head
  * (`REVIEW_HEAD_MOVED`), ambiguous recovery of a lost create (`REVIEW_SUBMISSION_AMBIGUOUS`) and
  * a review GitHub did not confirm (`GITHUB_WRITE_FAILED`). A retry excludes preexisting reviews
  * and recovers an exact review. An unknown create with no visible match waits two minutes before
@@ -3917,8 +3933,10 @@ export const LegionStallStoppedRequest = z.strictObject({
 /** `api.SignOffRequest`, the owning architect's acceptance of an issue in `accepting`, which moves
  * its task to its next step. Final acceptance moves a new run to `merging`, with the retro beside
  * it, and a run that started before the retro moved beside the merge to `retro`. The daemon
- * refuses sign-off in every other phase (`SIGNOFF_OUTSIDE_ACCEPTING`). From
- * contract 219 the daemon judges it again when it applies it, and refuses it, changing nothing,
+ * refuses sign-off outside `accepting` (`SIGNOFF_OUTSIDE_ACCEPTING`) unless an owner step is
+ * running again at its merge. For that renewed acceptance, `head` names the commit the owner
+ * accepted. Omitting it gives `SIGNOFF_HEAD_REQUIRED`; a different head gives `SIGNOFF_HEAD_MOVED`.
+ * The daemon judges it again when it applies it, and refuses it, changing nothing,
  * where the architect no longer owns the issue (`ISSUE_NOT_OWNED`, or `ISSUE_OUTSIDE_TREE` once
  * the issue left its tree), where the run of the issue it read has ended
  * (`SIGNOFF_STALE_GENERATION`), and where the run of `accepting` it read has ended
@@ -3952,6 +3970,7 @@ export const LegionSignOffRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
   task: nonEmptyString.optional(),
+  head: nonEmptyString.optional(),
 });
 
 /** `api.RootCloseRequest`, a root architect's close of its tree before the tree's first phase starts,
@@ -4034,7 +4053,9 @@ export const LegionPlanRegisterRequest = z.strictObject({
  * (`ISSUE_OUTSIDE_TREE`), a stop of a run of the issue that ended before the daemon applied it
  * (`TASK_STALE_GENERATION`), a stop of a root that waits on a person before its first step
  * (`TASK_AWAITING_PERSON`), which a later version of the plan changes, or which stops once the
- * person has answered, every task of an issue whose experiment's group runs the project's
+ * person has answered, since entry 20261220224631 (merged-work-verifies) a stop of a task of an
+ * issue whose merged work verifies (`MERGED_WORK_VERIFIES`), where no task runs and a later version
+ * that adds a task opens the issue's next change, every task of an issue whose experiment's group runs the project's
  * default steps, since its owner stops none of its tasks (`PLAN_NOT_TAKEN`, contract 220), and,
  * since entry 20261125161152 (gate-basis), a stop of a parent that waits in `awaiting_children` on its open Dispatch
  * children (`WAITING_ON_CHILDREN`, naming them and what the architect can do about each). A stop

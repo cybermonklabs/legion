@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -77,27 +78,9 @@ func machineOf(t *testing.T, c liveClaim) *supervise.Machine {
 	return machine
 }
 
-// The defect this route cures (dispatch://INFRA-2746): a reminder state kept per process nagged
-// every role whose phase had finished, and started again as open at every restart. The answer is
-// read from the record instead, so it follows the workflow as the workflow moves the issue, and a
-// restarted process reads what its predecessor would have.
-//
-// The issue is driven through the daemon's own workflow, one completion at a time, and each role is
-// asked at each step: the worker of the current phase, with its work undone, owes that phase and
-// the answer names it; a worker whose phase has finished owes nothing, whether the issue moved to
-// another role's phase (the implementer and the tester) or stayed in the role's own phase with the
-// completion recorded on its row (the reviewer, whose round waits for a review that decides it).
 func TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue(t *testing.T) {
-	h, _, _ := newEntryHarness(t)
-	ctx := context.Background()
-	h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
-		Project: testProject, Title: "LEGION-208", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
-	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "acme/widgets",
-			Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", CheckedHead: "head", Failing: []string{}})
-	}); err != nil {
-		t.Fatalf("record the pull request: %v", err)
-	}
+	h, engine, _ := newEntryHarness(t)
+	owedIssue(t, h)
 
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	implementer.owes(t, "the implementing phase of LEGION-208")
@@ -124,14 +107,11 @@ func TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue(t *testing.T) {
 
 	reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
 	takeStart(t, h, reviewer.token, "LEGION-208", claim.RoleReviewer)
+	recordOwedHeadClean(t, h, engine)
 	reviewer.owes(t, "the reviewing phase of LEGION-208")
 
-	// The reviewer completes and no review has decided its round, so the issue stays in
-	// reviewing, the reviewer's phase: its row records the completion the workflow took, and that
-	// is what says the work is done.
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "reviewed",
-		Report: reviewer.report("review", 1)}))
-	assertIssuePhase(t, h, phase.Reviewing)
+	completion(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)))
+	assertIssuePhase(t, h, phase.Accepting)
 	reviewer.owesNothing(t)
 }
 
@@ -201,16 +181,24 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		refused(t, h.complete(completionOf(t, implementer, "implement", headSHA, 1)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 	})
 
-	// No review has decided the reviewer's round, so its completion leaves the issue in
-	// reviewing, the reviewer's own phase, and the row records that completion.
 	t.Run("completion recorded", func(t *testing.T) {
-		h, _, _ := newEntryHarness(t)
+		h, engine, _ := newEntryHarness(t)
 		owedIssue(t, h)
 		_, tester := implemented(t, h)
 		reviewer := tested(t, h, tester)
-		completion(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)))
+		reviewer.owes(t, "the reviewing phase of LEGION-208")
+		request := completionOf(t, reviewer, "review", headSHA, 1)
+		completion(t, h.complete(request))
 		assertIssuePhase(t, h, phase.Reviewing)
+		if row := phaseRowOf(t, h, reviewer.issue, claim.RoleReviewer); row == nil || row.Claim != reviewer.token ||
+			row.HandoffRecord != h.writtenRecord(request.Report).ID || row.HandoffCommit != headSHA || row.HandoffSession != reviewer.session ||
+			row.Decision == nil || row.Decision.State != "approved" || row.Decision.Head != headSHA {
+			t.Fatalf("reviewer row = %+v, want the approval and report at %s from claim %s and session %s", row, headSHA, reviewer.token, reviewer.session)
+		}
 		reviewer.owesNothing(t)
+
+		recordOwedHeadClean(t, h, engine)
+		assertIssuePhase(t, h, phase.Accepting)
 		refused(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 	})
 
@@ -402,19 +390,20 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		completion(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)))
 	})
 
-	// The reviewer's own request for changes ends its round before its completion lands: the
-	// issue goes back to implementing, and the completion that follows is recorded on the
-	// reviewer's row as the report of the phase it left.
-	t.Run("round ended by its own review", func(t *testing.T) {
+	t.Run("GitHub changes do not settle the reviewer's task", func(t *testing.T) {
 		h, engine := newOwedHarness(t)
 		owedIssue(t, h)
 		_, tester := implemented(t, h)
 		reviewer := tested(t, h, tester)
 		reviewer.owes(t, "the reviewing phase of LEGION-208")
 		reviewersOwnReview(t, h, engine, reviewer, time.Now())
+		assertIssuePhase(t, h, phase.Reviewing)
+		reviewer.owes(t, "the reviewing phase of LEGION-208")
+		changed := completionOf(t, reviewer, "review", headSHA, 1)
+		changed.Verdict = "changes"
+		completion(t, h.complete(changed))
 		assertIssuePhase(t, h, phase.Implementing)
 		reviewer.owesNothing(t)
-		completion(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)))
 	})
 
 	// A finished planner's pod was released and woken: the wake's task names no phase, and it
@@ -444,19 +433,20 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 1)), http.StatusConflict, "HANDOFF_NO_RUN")
 	})
 
-	// The reviewer's completion of its review record version 1 is taken, its own review then
-	// asks for changes, and it writes version 2 after the issue went back to implementing.
-	t.Run("handoff record newer than the last completion", func(t *testing.T) {
-		h, engine := newOwedHarness(t)
+	t.Run("a changed review report is not owed again", func(t *testing.T) {
+		h, _, _ := newEntryHarness(t)
 		owedIssue(t, h)
 		_, tester := implemented(t, h)
 		reviewer := tested(t, h, tester)
-		completion(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)))
-		reviewersOwnReview(t, h, engine, reviewer, time.Now().Add(time.Minute))
+		changed := func(report int) HandoffCompleteRequest {
+			req := completionOf(t, reviewer, "review", headSHA, report)
+			req.Verdict = "changes"
+			return req
+		}
+		completion(t, h.complete(changed(1)))
 		assertIssuePhase(t, h, phase.Implementing)
-		reviewer.report("review", 2)
 		reviewer.owesNothing(t)
-		refused(t, h.complete(completionOf(t, reviewer, "review", headSHA, 2)), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
+		refused(t, h.complete(changed(2)), http.StatusConflict, "HANDOFF_RETRY_CHANGED")
 	})
 
 	// A finished planner ends a turn of work its architect asked for: a turn no task of the
@@ -595,6 +585,91 @@ func TestClaimOwedNamesTheActiveReviewerRerunWhileItsTaskStaysAtTheMerge(t *test
 	reviewer.owes(t, "the reviewing phase of LEGION-208")
 }
 
+func TestClaimOwedNamesTheRenewedOwnerAcceptanceUntilSignOff(t *testing.T) {
+	const key, task = "LEGION-208", plan.DefaultTask
+	const generation, place = 1, 5
+	h, engine := newOwedHarness(t)
+	seedIssueAt(t, h, key, phase.Merging)
+	seedPullRequest(t, h, key, headSHA)
+	owner := newLiveClaim(t, h, key, claim.RoleArchitect)
+	owner.owesNothing(t)
+
+	// Recreate the stored position after the head move's reviewer completion, before the owner
+	// run is opened. The real start records the run without a worker's entry.
+	seedPullRequest(t, h, key, pushedSHA)
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		return records.SetTaskReruns(ctx, tx, key, generation, task, []int64{place}, "the pull request head changed")
+	})
+	owner.owesNothing(t)
+	issue := readIssue(t, h, key)
+	if issue == nil {
+		t.Fatal("the fixture has no issue to start the renewed acceptance on")
+	}
+	h.handoffs.issues = map[string]dispatch.Issue{key: {
+		Key: key, ResolvedRepo: issue.Repo, Title: issue.Title, Status: issue.DispatchStatus, LastSeq: issue.LastDispatchSeq,
+	}}
+	acceptance := record.TaskPlace{Kind: record.PlaceStep, Position: place}
+	inEngineFact(t, h, engine, func(ctx context.Context, tx pgx.Tx) error {
+		started, err := engine.StartRerunStep(ctx, tx, *issue, task, acceptance, claim.RoleArchitect,
+			"Accept the replacement head.", record.ObligationRef{}, 0, time.Time{})
+		if err == nil && !started {
+			return fmt.Errorf("the renewed acceptance did not start")
+		}
+		return err
+	})
+
+	readAcceptance := func(wantReruns int) record.Run {
+		t.Helper()
+		var run record.Run
+		recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+			stored, err := records.Plan(ctx, tx, key, generation)
+			if err != nil {
+				return err
+			}
+			m, ok := stored.TaskOf(task)
+			if !ok || m.State != record.TaskRunning || m.Place.Kind != record.PlaceMerge || len(m.Reruns) != wantReruns {
+				return fmt.Errorf("task = %+v; want the same open merge with %d reruns", m, wantReruns)
+			}
+			run, _, err = records.LatestRun(ctx, tx, key, acceptance.StepPlace(task))
+			return err
+		})
+		return run
+	}
+	run := readAcceptance(1)
+	if run.Mark != record.RunOpen || run.Role != claim.RoleArchitect || run.Claim != owner.token ||
+		run.StartCommit != pushedSHA || run.Entry.Entry != 0 {
+		t.Fatalf("renewed acceptance = %+v; want the owner's open run at %s without a worker's entry", run, pushedSHA)
+	}
+	if got := owner.owed(t); !got.Owes || got.Work == "" || got.Architect != "" {
+		t.Errorf("the original architect's owed answer during renewed acceptance = %+v; want acceptance work and no architect above it", got)
+	}
+
+	other := newLiveClaim(t, h, "LEGION-209", claim.RoleArchitect)
+	other.owesNothing(t)
+	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", SignOffRequest{
+		GrantID: other.grant(t), Issue: key, Task: task,
+	}, nil), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
+	if got := readAcceptance(1); got.Ref != run.Ref || got.Mark != record.RunOpen {
+		t.Fatalf("foreign sign-off changed the renewed acceptance: %+v", got)
+	}
+	signOff := func(head string) *httptest.ResponseRecorder {
+		body := map[string]string{"grantId": owner.grant(t), "issue": key, "task": task}
+		if head != "" {
+			body["head"] = head
+		}
+		return h.request(http.MethodPost, "/legion/v1/signoff", body, nil)
+	}
+	refused(t, signOff(""), http.StatusConflict, "SIGNOFF_HEAD_REQUIRED")
+	refused(t, signOff(headSHA), http.StatusConflict, "SIGNOFF_HEAD_MOVED")
+	if answer := signOff(pushedSHA); answer.Code != http.StatusOK {
+		t.Fatalf("owner's renewed sign-off = %d: %s; want 200", answer.Code, answer.Body)
+	}
+	if got := readAcceptance(0); got.Ref != run.Ref || got.Mark != record.RunEnded || got.EndCommit != pushedSHA {
+		t.Fatalf("renewed sign-off left %+v; want the same acceptance ended at %s", got, pushedSHA)
+	}
+	owner.owesNothing(t)
+}
+
 // oweReviewerRerunAfterHeadMove makes the tester and reviewer stale, then passes the tester so
 // the reviewer is next in line while the issue remains at the merge.
 func oweReviewerRerunAfterHeadMove(t *testing.T, h *harness, engine *workflow.Engine, key string) {
@@ -619,12 +694,8 @@ const forwardSHA = "f0d0000000000000000000000000000000000aa1"
 // record keeps can name.
 const otherHeadSHA = "a99e0000000000000000000000000000000000ab"
 
-// owedReviewApp is the review App's login in newOwedHarness, so a review the reviewer submits
-// through it from its own session is the reviewer's own (the workflow core's reviewOn).
 const owedReviewApp = "legion-review[bot]"
 
-// newOwedHarness is newEntryHarness's workflow with the review App named, as a deployment names
-// it, so the reviewer's own review decides its round (the workflow core's reviewOn).
 func newOwedHarness(t *testing.T) (*harness, *workflow.Engine) {
 	t.Helper()
 	h, engine, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
@@ -645,6 +716,12 @@ func owedIssue(t *testing.T, h *harness) {
 	}); err != nil {
 		t.Fatalf("record the pull request: %v", err)
 	}
+}
+
+func recordOwedHeadClean(t *testing.T, h *harness, engine *workflow.Engine) {
+	t.Helper()
+	applyEntryFact(t, h, engine, "owed-head-clean", intake.PullRequestMergeability{Repo: "acme/widgets", Number: 42, Base: "main",
+		HeadSHA: headSHA, Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
 }
 
 // retroIntoMerging has the implementer's completion of LEGION-208's retro at headSHA taken, with
@@ -700,14 +777,14 @@ func legacyMergeForwardAsked(t *testing.T, h *harness, in phase.Phase) {
 		Phase: in, Why: record.ConflictRulesUnread, AskedAt: time.Now()})
 }
 
-// completionOf is c's completion of the phase whose handoff word is word, at commit, naming
-// version of that handoff, which c writes under its own session first; a tester's carries a pass.
-// Each call mints a grant of its own, as each handoff_complete of the legion tool does.
 func completionOf(t *testing.T, c liveClaim, word, commit string, version int) HandoffCompleteRequest {
 	t.Helper()
 	request := HandoffCompleteRequest{GrantID: c.grant(t), Summary: word + " done", Commit: commit,
 		Report: c.report(word, version)}
-	if word == "test" {
+	switch word {
+	case "review":
+		request.Verdict = "approve"
+	case "test":
 		request.Verdict = "pass"
 	}
 	return request

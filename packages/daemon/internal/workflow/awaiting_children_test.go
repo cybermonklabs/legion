@@ -408,7 +408,7 @@ func signOffOpenChildRefusal(t *testing.T, parent string, open []record.OpenChil
 	}
 	s := coreflow.State{Issue: parent, OpenChildren: children, Tasks: []coreflow.Task{{ID: "a", At: 2, State: coreflow.TaskRunning,
 		Line: []coreflow.LineStep{{Phase: coreflow.Implementing, Role: "implementer"}, {Phase: coreflow.Accepting, Role: "architect"}}}}}
-	refusal, _ := coreflow.SignOffJudgement(s, "")
+	refusal, _ := coreflow.SignOffJudgement(s, "", "")
 	if refusal == nil || refusal.Code != signOffChildOpen {
 		t.Fatalf("the core's sign-off over open children = %+v, want %s", refusal, signOffChildOpen)
 	}

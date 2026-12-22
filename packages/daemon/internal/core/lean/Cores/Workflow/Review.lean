@@ -431,6 +431,7 @@ def approveAttestation (st : Stepping) (t : Task) (row : Row) : Bool × Stepping
     if input.passedHead == "" || id != t.id && !stepsPassed input || !constructed && !read then
       return (false, st)
     approvals := approvals ++ [{ task := id, attester := t.id, position := t.«at», entry := entry.entry,
+                                 stepID := entry.stepID,
                                  attempt := t.joinAttempt, sourceHead := input.passedHead, readHead := head,
                                  verdict := VerdictPass, report := row.record }]
   let mut st := st
@@ -505,6 +506,7 @@ def rejectedAttestation (st : Stepping) (t : Task) (row : Row) : Bool × Steppin
   if onMainFailure st.s [input.id] then
     return (false, st)
   let failedAt : Attestation := { task := input.id, attester := t.id, position := t.«at», entry := entry.entry,
+                                  stepID := entry.stepID,
                                   attempt := t.joinAttempt, sourceHead := input.passedHead, readHead := head,
                                   verdict := VerdictFail, report := row.record }
   return (true, { st with s.evidence := putAttestation st.s.evidence failedAt })

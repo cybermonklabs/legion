@@ -138,17 +138,15 @@ func standingSteps(s TaskScope) []standing {
 	return steps
 }
 
-// rerunsAt says whether place is the place of the stale step that runs again in place while s's
-// task stands at its merge: the task waits for nothing at its merge and place is the first of its
-// reruns (record.PlanTask.Reruns, which the workflow core alone writes). That step's run is open
-// while the task stands at its merge, so the end rule does not hold it over (runOverByStanding), as
-// the workflow core's runOver does not.
+// rerunsAt identifies the active stale step while the task keeps its standing. The normal run
+// end rule must not close that run merely because it is not at the task's main place.
 func rerunsAt(s TaskScope, place record.StepPlace) bool {
-	if !s.awaitsMerge() || s.walk.Wait != record.StepWaitNone || place.Kind != record.PlaceStep {
+	if s.walk.Wait != record.StepWaitNone || place.Kind != record.PlaceStep {
 		return false
 	}
 	task, ok := s.plan.TaskOf(s.walk.Task)
-	return ok && len(task.Reruns) > 0 && task.Reruns[0] == int64(place.Place) && place.Task == s.walk.Task
+	return ok && (task.State == record.TaskPassed || s.awaitsMerge()) &&
+		len(task.Reruns) > 0 && task.Reruns[0] == int64(place.Place) && place.Task == s.walk.Task
 }
 
 // StandingStepAgent is the role and the agent of the step issue stands in now, on the walk of the
@@ -331,6 +329,11 @@ type StepEnd struct {
 // left the workflow, its tree lingered, or its run ended under it.
 var stepStopped = StepEnd{Result: ResultStopped}
 
+func capturesLaunchHeads(s TaskScope, place record.TaskPlace, typ plan.Type) bool {
+	return place.Kind == record.PlaceStep &&
+		(typ == plan.TypeReview && s.workPhase() != phase.Accepting || len(s.plan.AttestedInputs(s.walk.Task, place.Position)) > 0)
+}
+
 // startStep writes the start of the step issue stands in (record.StandsAt), run by agent: the run
 // inserted at its place's next count (record.Store.StartRun), with the entry the start raised,
 // entry (the zero RunEntry for a start that raised none), and a step record row, committed with
@@ -372,6 +375,19 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 			return err
 		}
 	}
+	place := step.place.TaskPlace()
+	// A profile split has no walk and must not invent a snapshot for an older run.
+	if pull.attestationPulls == nil && s.walk.Task != "" && capturesLaunchHeads(*s, place, step.typ) {
+		var linked []record.PullRequest
+		if worksLinks(*s) {
+			pulls, err := e.issuePullRequests(ctx, tx, issue, pull.row)
+			if err != nil {
+				return err
+			}
+			linked = pulls.scoped
+		}
+		pull.attestationPulls = attestationPullsAt(*s, pull.row, linked)
+	}
 	// The moment is the one the run's row keeps, which PostgreSQL holds to the microsecond and the
 	// end reads back, so the start and the end write one moment (endRun).
 	now := e.now().Truncate(time.Microsecond)
@@ -380,9 +396,9 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 		return err
 	}
 	var write record.StepRecord
-	place := step.place.TaskPlace()
-	run, err := e.store.StartRun(ctx, tx, s.taskID, place, record.RunStart{Claim: agent, StartedAt: now,
-		PullRequestRead: !pull.legacy, PullRequest: pull.row, Entry: entry, Record: func(ref record.StepRef) record.StepRecord {
+	run, err := e.store.StartRun(ctx, tx, s.taskID, place, record.RunStart{Claim: agent, StartedAt: now, Entry: entry,
+		PullRequestRead: !pull.legacy, PullRequest: pull.row, AttestationPulls: pull.attestationPulls,
+		Record: func(ref record.StepRef) record.StepRecord {
 			write = stepWrite(issue, drawn, step.place, step.role, step.typ, string(agent), ref.Starts())
 			write.StartedAt = new(now)
 			if head != "" {
@@ -398,7 +414,7 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 		if err := e.markRunStartedAtRetro(ctx, tx, issue, now); err != nil {
 			return err
 		}
-		if err := e.store.MarkRetroStarted(ctx, tx, issue.Key, issue.Generation, now); err != nil {
+		if err := e.store.MarkTaskRetroStarted(ctx, tx, retroKeyOf(*s), now); err != nil {
 			return err
 		}
 	}
@@ -1085,7 +1101,9 @@ func (e *Engine) startAgainAt(ctx context.Context, tx pgx.Tx, issue record.Issue
 	// A retro can outlive the plan's standing. The run supplies its own typed task identity.
 	s := TaskScope{issue: issue, taskID: run.Ref.Task(), run: run.Ref}
 	step := runStanding(run)
-	if err := e.startStep(ctx, tx, &s, step, run.Claim, run.Entry, decidedPull(pull)); err != nil {
+	selection := decidedPull(pull)
+	selection.attestationPulls = run.AttestationPulls
+	if err := e.startStep(ctx, tx, &s, step, run.Claim, run.Entry, selection); err != nil {
 		return record.StepRef{}, err
 	}
 	return s.run, nil

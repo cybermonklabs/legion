@@ -58,6 +58,11 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 // step, or the version. No setting bounds how many tasks run at one time: the plan bounds it with
 // each task's needs, so tasks that need nothing of each other start in one transaction.
 //
+// While a task of the issue verifies (CoreEvents.TaskVerifies: the task the issue's verifying stands
+// over, while its close waits), it starts nothing, whichever caller asks: a task it started would run
+// at the generation whose work ended. Only an issue whose own state is verifying reads a task so, so
+// the read is made only there, and only once some task is ready.
+//
 // Each start gives its task its branch first (startTaskCopy), and then does what the move out of
 // admitted does (transition): the task arrives at its first step, running (arrive: the Dispatch
 // status of the phase its tasks then put the issue in, the move, the issue's write, its movement
@@ -105,6 +110,12 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	}
 	if len(ready) == 0 {
 		return nil
+	}
+	if issue.OwnState == record.IssueVerifying {
+		verifies, err := e.coreEvents.TaskVerifies(ctx, tx, issue.Key)
+		if err != nil || verifies {
+			return err
+		}
 	}
 	// opening holds until the first task the gate's opening starts has written the plan node and
 	// the notice, each once.

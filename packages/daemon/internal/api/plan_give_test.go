@@ -715,10 +715,11 @@ func TestAPlanVersionThatMovesTheMergeOfAClosedChildStartsItsWorkAndStopsNothing
 					if err := records.MarkRunStarted(ctx, tx, key, 1, tree, at.Add(-time.Hour), true); err != nil {
 						return err
 					}
-					if err := records.MarkRetroStarted(ctx, tx, key, 1, at); err != nil {
+					retro := record.TaskRetroKey{Issue: key, Generation: 1, Task: "a"}
+					if err := records.MarkTaskRetroStarted(ctx, tx, retro, at); err != nil {
 						return err
 					}
-					if err := records.OpenRetroAfterClose(ctx, tx, key, 1, tree, at, at.Add(24*time.Hour), worker.token, 0); err != nil {
+					if err := records.OpenTaskRetro(ctx, tx, retro, tree, at, at.Add(24*time.Hour), worker.token, 0); err != nil {
 						return err
 					}
 					_, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceRetro},
@@ -758,7 +759,7 @@ func TestAPlanVersionThatMovesTheMergeOfAClosedChildStartsItsWorkAndStopsNothing
 				t.Fatalf("queued stops = %d, want 0", stops)
 			}
 			if err := store.Transact(ctx, w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-				retro, err := record.NewStore().RunRetro(ctx, tx, key, 1)
+				retro, err := record.NewStore().RetroOfTask(ctx, tx, record.TaskRetroKey{Issue: key, Generation: 1, Task: "a"})
 				if err != nil {
 					return err
 				}

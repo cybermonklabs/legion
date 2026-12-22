@@ -33,9 +33,11 @@ import (
 // release before writes phases.last_handoff, which phase_handoff_report drops, and st.Migrate
 // applies both at the boot as a real upgrade does. The round counts' drop (no_round_count) is left
 // out too: the release before writes phases.rounds, which it drops. No kept migration reads these
-// columns.
+// columns. The later attestation migrations alter task_attestations, so they too must wait
+// for the boot that creates that table.
 var joinMigrations = []string{"_plan_step_together.up.sql", "_join_reports.up.sql", "_task_attestations.up.sql",
-	"_submitted_reviews.up.sql", "_phase_handoff_report.up.sql", "_no_round_count.up.sql"}
+	"_submitted_reviews.up.sql", "_phase_handoff_report.up.sql", "_no_round_count.up.sql",
+	"_attestation_pulls.up.sql", "_attestation_block_identity.up.sql", "_attestation_return_to.up.sql"}
 
 // oldDefaultStepsRig is the walk's rig on the store the release before leaves: the two issues
 // that release left on its default steps (inFlightRig's walks, the first in testing and the second
@@ -71,7 +73,7 @@ func TestAStoredSerialRunKeepsTheTesterBeforeTheReviewerOnTheStagedRelease(t *te
 			t.Fatalf("stored serial walk: %v", err)
 		}
 		r.test()
-		r.review("APPROVED", phase.Accepting)
+		r.review("approve", phase.Accepting)
 		r.accept()
 		r.retro()
 		r.merge()
@@ -85,7 +87,7 @@ func TestAStoredSerialRunKeepsTheTesterBeforeTheReviewerOnTheStagedRelease(t *te
 		t.Fatalf("post-boot serial walk: %v", err)
 	}
 	r.test()
-	r.review("APPROVED", phase.Accepting)
+	r.review("approve", phase.Accepting)
 	r.accept()
 	r.retro()
 	r.merge()

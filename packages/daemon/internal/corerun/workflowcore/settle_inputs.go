@@ -12,19 +12,18 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
-	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// openRunReads is what the reads of an issue's open runs share: the lines of each generation's
-// plan, and whether that generation's retro of no phase is open (record.RunRetro.Open).
+// openRunReads caches a generation's task lines and each retro's own open marker.
 type openRunReads struct {
 	lines  map[uint64][]line
-	retros map[uint64]bool
+	retros map[record.TaskRetroKey]bool
 }
 
 func newOpenRunReads() openRunReads {
-	return openRunReads{lines: map[uint64][]line{}, retros: map[uint64]bool{}}
+	return openRunReads{lines: map[uint64][]line{}, retros: map[record.TaskRetroKey]bool{}}
 }
 
 // openRuns is each open run of issue (record.Store.OpenRuns: opened by a start, or by the boot for a
@@ -53,9 +52,9 @@ func (c Core) openRuns(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]wo
 // again compare as the engine compares the record's places (linesOf; the task of a run with no
 // plan rows on today's line, a place that line does not hold 0, a task that plan does not hold named
 // as the run names it and its place 0); its role, claim and entry; and RetroOpen only for a retro
-// whose generation's retro of no phase is open. Ordinary reruns must still pass the core's
-// standing and linger checks. The end_step carrier reads the open runs the same way, so the run
-// it ends is the one the core found over.
+// whose task and generation have an open retro of no phase. Ordinary reruns must still pass the
+// core's standing and linger checks. The end_step carrier reads the open runs the same way, so
+// the run it ends is the one the core found over.
 func (c Core) openRunOf(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.Run, reads openRunReads) (workflow.OpenRun, error) {
 	generation := run.Ref.Generation()
 	lines, ok := reads.lines[issue.Generation]
@@ -74,14 +73,19 @@ func (c Core) openRunOf(ctx context.Context, tx pgx.Tx, issue record.Issue, run 
 		read.Place = l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()})
 	}
 	if run.Ref.Kind() == record.PlaceRetro {
-		open, ok := reads.retros[generation]
+		task := run.Ref.Task().String()
+		if task == "" {
+			task = plan.DefaultTask
+		}
+		key := record.TaskRetroKey{Issue: issue.Key, Generation: generation, Task: task}
+		open, ok := reads.retros[key]
 		if !ok {
-			retro, err := c.store.RunRetro(ctx, tx, issue.Key, generation)
+			retro, err := c.store.RetroOfTask(ctx, tx, key)
 			if err != nil {
 				return workflow.OpenRun{}, err
 			}
 			open = retro != nil && retro.Open()
-			reads.retros[generation] = open
+			reads.retros[key] = open
 		}
 		read.RetroOpen = open
 	}
@@ -93,8 +97,7 @@ func (c Core) openRunOf(ctx context.Context, tx pgx.Tx, issue record.Issue, run 
 // 2026-12-19 04:15Z): the first of its reruns, where the task stands at another place, its merge; 0
 // for none.
 func rerunAt(l line) int64 {
-	at := l.place(l.task.Place)
-	if len(l.task.Reruns) == 0 || l.task.Reruns[0] == at || at < 1 || at > int64(len(l.phases)) || l.phases[at-1] != phase.Merging {
+	if len(l.task.Reruns) == 0 {
 		return 0
 	}
 	return l.task.Reruns[0]

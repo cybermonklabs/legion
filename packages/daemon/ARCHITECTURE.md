@@ -68,7 +68,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The daemon alone starts phase workers, and an architect hands code, tests, reviews and merges to them rather than starting their processes itself; phase state lives in the daemon's record, not in GitHub or Dispatch labels.
 
 - A worker asks for a phase move through `handoff_complete` or `request_backward_move`.
-  An architect moves phases too, through `sign_off`, `retry_or_escalate`, `release_children`, `rerun_child`, `close_root` and, from accepting, `request_backward_move`; so do a person's Dispatch status write and the controller's `set_status`, and the workflow acts on GitHub's review and merge events.
+  An architect moves phases through `sign_off`, `retry_or_escalate`, `release_children`, `rerun_child`, `close_root` and, from accepting, `request_backward_move`.
+  A person's Dispatch status write, the controller's `set_status` and GitHub's merge events can also move phases.
 
 - The daemon sets back a session's Dispatch status write on a running root, and a tree session's write on its issue apart from an owning architect's narrow exceptions on a child (`sessionStatusWrite`, `internal/workflow/engine_dispatch.go`).
   A controller may park merged verification and resume it without dropping checks.
@@ -86,19 +87,23 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - Handoffs are Dispatch records, not commits, so the branch carries only work.
   A worker's `handoff_complete` carries its report, and the completion route writes the record itself, under the session the claim registered and keyed by the completion, before it applies the fact:
-  a retry after a lost answer advances nothing twice, and a retry with another report is refused (`HANDOFF_RETRY_CHANGED`).
+  a retry after a lost answer advances nothing twice, and a retry with another report of a completion the workflow took is refused (`HANDOFF_RETRY_CHANGED`).
 
 - The plan is the issue's `plan.md`.
   It may hold several tasks, but one task needs every other task, directly or through the tasks it needs, and only that task's work merges.
   Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
   A tester, reviewer or acceptance step reads a pull request, so in a task with an implementer it comes after the implementer's step, whose pull request it reads.
-  A task with no implementer must need other tasks and have no step of the type implementation: Legion opens its pull request, and its steps' work attests the work of the tasks it needs.
-  Each task with a step of the type implementation needs a step that attests its work, a testing or review step but acceptance after its last implementation step, or such a step of a task with none of that type that needs it: the engine moves a task to done once every step that attests it passed, which holds nothing where no step attests it, so the workflow refuses a new or newly unattested task when it records a version, against the plan in force under the fact lock, and takes one the plan in force holds unchanged, logging each (`compareVersion`, `plan.Unattested`, `plan.UnattestedSince`, events `plan_refused_unattested` and `plan_would_refuse`).
-  The engine's attestation and that check judge which step attests by one rule, `plan.StepAttests`.
+  A task with no implementer must need other tasks and have no implementation step; Legion opens its pull request from the joined work.
+  Plan admission checks for implementation tasks that lack testing or review (`compareVersion`, `plan.Unattested`, `plan.UnattestedSince`). It refuses new or newly unattested tasks and logs cases the plan in force already holds unchanged.
 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
   A task that needs others joins their work before its first step starts.
-  An input's pass of its own last step lets that start happen but does not make the input done: in a task with no implementer, each testing or review step except acceptance records the input commits it read, and a failed attestation sends back only the inputs it names, then joins their corrected work again; in a task with an implementer, those steps attest only that task's own work.
+  An input's pass of its own last step lets that start happen but does not make the input done.
+  In a task with no implementation step, a testing or review step other than the owner's acceptance attests only direct needs that have an implementation step and are listed in `attests`.
+  A `needs` entry alone orders work; it neither names a task to attest nor makes that task wait for this attester.
+  A task with implementation steps attests only its own work.
+  A failed attestation sends back only the inputs it names, then the attester joins their corrected work again. It does not restart an input already reworking the head the attester read.
+  The worker of the input's last implementation step gets the report in an Envoy message, and the report stays with that step's task text for the same head even if the input moves back again.
 
 - A task's branch is given under a lock on its generation's task rows: the first task to start takes the issue's branch, and each other task a branch named for its slug.
   GitHub keeps a branch and its commits whatever becomes of its task, so a generation never gives one name twice.
@@ -112,11 +117,12 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - A step run's task, generation, place and start count are fixed when the run is recorded, and so is its role; the run holds its own claim, entry, task text and pull request.
   A late report that names its entry keeps the run it was for, and an answer about a run reads that run: no reader infers a worker from the number of tasks or from a role's latest report.
+  A testing or review run keeps the heads of the pull requests it was given at launch (`record.Run.AttestationPulls`), so a later push cannot change the head Legion attests for a linked pull request in Dispatch.
+  The attester's own pull request and an attested input's are attested at the heads the workflow core checked the verdict at, and a later fail also reaches every pull request an earlier verdict of its task, attester and place reached (`task_attestations.publication_pulls`), while a pass or a read names only the pull requests its run read.
 
-- A review-App review decides its round only where the daemon's record of its submission names it under the reviewer's claim and session (`submit_review`, table `submitted_reviews`), at the head the record held when it posted the review, since GitHub rewrites a review's `commit_id`; the review carries no footer.
-  Under a project's `review_on_github: comment` none decides, since one App then writes and reviews and GitHub lets no author approve its own pull request.
-  A review, dismissal or request for changes outside a standing review round does not move the task or restart a step.
-  At the merge, the core keeps a pass at the approved head or through a chain of forward merges of the repository's default branch; otherwise it starts the stale steps again without moving the task off its merge.
+- The workflow reads a review verdict only from the completion of the claim running that review step. The completion binds `approve` or `changes` to the commit the reviewer read.
+  `submit_review` publishes findings as a GitHub comment review. In `review_on_github: approve` it also lets the reviewer satisfy a required repository approval separately. Neither submission decides the workflow.
+  A forward merge of `main` keeps the verdict at the approved commit. A fresh GitHub approval of the resulting head is only for repository protection. When new work makes a pass stale at the merge, the workflow reruns the stale steps without moving the task off its merge.
 
 - A CI settlement relays conclusions to the workers and moves no issue.
   A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.

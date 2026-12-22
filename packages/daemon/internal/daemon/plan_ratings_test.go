@@ -152,10 +152,10 @@ func (r *stepRecordsRig) walkThreeRated() []ratedWant {
 	each(r.implement)
 	each(r.test)
 	r.on(want[0].key)
-	r.review("CHANGES_REQUESTED", phase.Implementing)
+	r.review("changes", phase.Implementing)
 	r.implement()
 	r.test()
-	each(func() { r.review("APPROVED", phase.Accepting) })
+	each(func() { r.review("approve", phase.Accepting) })
 	each(r.accept)
 	for _, w := range want {
 		r.on(w.key)
@@ -342,7 +342,7 @@ func (r *stepRecordsRig) walkToRetro() {
 	r.plan()
 	r.implement()
 	r.test()
-	r.review("APPROVED", phase.Accepting)
+	r.review("approve", phase.Accepting)
 	r.accept()
 }
 

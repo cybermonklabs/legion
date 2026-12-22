@@ -156,11 +156,7 @@ var progressModProgressClose = leanlink.NewTheorems("../../lean", "Cores.Workflo
 	"Workflow.Progress.Close.progressing_of_settled",
 	"Workflow.Progress.Close.held_next",
 	"Workflow.Progress.Close.byRank_next",
-	"Workflow.Progress.Close.attest_next",
-	"Workflow.Progress.Close.occupant_not_rerunHeld",
-	"Workflow.Progress.Close.CrossedRerunCx.cx_crossed",
-	"Workflow.Progress.Close.CrossedRerunCx.old_refuted",
-	"Workflow.Progress.Close.CrossedRerunCx.control_released")
+	"Workflow.Progress.Close.attest_next")
 
 func TestLean_Progress_Close_progressing_of_settled(t *testing.T) {
 	progressModProgressClose.Check(t, "Workflow.Progress.Close.progressing_of_settled")
@@ -176,22 +172,6 @@ func TestLean_Progress_Close_byRank_next(t *testing.T) {
 
 func TestLean_Progress_Close_attest_next(t *testing.T) {
 	progressModProgressClose.Check(t, "Workflow.Progress.Close.attest_next")
-}
-
-func TestLean_Progress_Close_occupant_not_rerunHeld(t *testing.T) {
-	progressModProgressClose.Check(t, "Workflow.Progress.Close.occupant_not_rerunHeld")
-}
-
-func TestLean_Progress_Close_CrossedRerunCx_cx_crossed(t *testing.T) {
-	progressModProgressClose.Check(t, "Workflow.Progress.Close.CrossedRerunCx.cx_crossed")
-}
-
-func TestLean_Progress_Close_CrossedRerunCx_old_refuted(t *testing.T) {
-	progressModProgressClose.Check(t, "Workflow.Progress.Close.CrossedRerunCx.old_refuted")
-}
-
-func TestLean_Progress_Close_CrossedRerunCx_control_released(t *testing.T) {
-	progressModProgressClose.Check(t, "Workflow.Progress.Close.CrossedRerunCx.control_released")
 }
 
 var progressModProgressCloseActs = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseActs",
@@ -269,8 +249,7 @@ func TestLean_Progress_Close_ActsControl_preFix_refuted(t *testing.T) {
 var progressModProgressCloseAvail = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseAvail",
 	"Workflow.Progress.Close.agentAvailable_frame",
 	"Workflow.Progress.Close.agentAvailable_fields",
-	"Workflow.Progress.Close.returnLacking_keeps",
-	"Workflow.Progress.Close.frame_rerun_rows_witness")
+	"Workflow.Progress.Close.returnLacking_keeps")
 
 func TestLean_Progress_Close_agentAvailable_frame(t *testing.T) {
 	progressModProgressCloseAvail.Check(t, "Workflow.Progress.Close.agentAvailable_frame")
@@ -282,10 +261,6 @@ func TestLean_Progress_Close_agentAvailable_fields(t *testing.T) {
 
 func TestLean_Progress_Close_returnLacking_keeps(t *testing.T) {
 	progressModProgressCloseAvail.Check(t, "Workflow.Progress.Close.returnLacking_keeps")
-}
-
-func TestLean_Progress_Close_frame_rerun_rows_witness(t *testing.T) {
-	progressModProgressCloseAvail.Check(t, "Workflow.Progress.Close.frame_rerun_rows_witness")
 }
 
 var progressModProgressCloseCx = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseCx",
@@ -899,7 +874,6 @@ var progressModProgressEvents = leanlink.NewTheorems("../../lean", "Cores.Workfl
 	"Workflow.ProgressEvents.eventKeeps_delivered",
 	"Workflow.ProgressEvents.awaitAgent_keeps_of",
 	"Workflow.ProgressEvents.endHold_keeps",
-	"Workflow.ProgressEvents.pullRequestEvent_keeps_of",
 	"Workflow.ProgressEvents.eventKeeps_pullRequest_of")
 
 func TestLean_ProgressEvents_eventKeeps_delivered(t *testing.T) {
@@ -912,10 +886,6 @@ func TestLean_ProgressEvents_awaitAgent_keeps_of(t *testing.T) {
 
 func TestLean_ProgressEvents_endHold_keeps(t *testing.T) {
 	progressModProgressEvents.Check(t, "Workflow.ProgressEvents.endHold_keeps")
-}
-
-func TestLean_ProgressEvents_pullRequestEvent_keeps_of(t *testing.T) {
-	progressModProgressEvents.Check(t, "Workflow.ProgressEvents.pullRequestEvent_keeps_of")
 }
 
 func TestLean_ProgressEvents_eventKeeps_pullRequest_of(t *testing.T) {
@@ -1545,9 +1515,7 @@ var progressModProgressSettle = leanlink.NewTheorems("../../lean", "Cores.Workfl
 	"Workflow.ProgressSettle.endOverRuns_keeps",
 	"Workflow.ProgressSettle.joinCarried_keeps",
 	"Workflow.ProgressSettle.releaseHeldRetro_inv",
-	"Workflow.ProgressSettle.eventKeeps_settle_of",
-	"Workflow.ProgressSettle.SettleStartExemptCx.exempt_needed",
-	"Workflow.ProgressSettle.SettleStartExemptCx.exempt_control")
+	"Workflow.ProgressSettle.eventKeeps_settle_of")
 
 func TestLean_ProgressSettle_eventKeeps_settleStart(t *testing.T) {
 	progressModProgressSettle.Check(t, "Workflow.ProgressSettle.eventKeeps_settleStart")

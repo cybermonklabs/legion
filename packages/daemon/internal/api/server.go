@@ -209,7 +209,8 @@ type Options struct {
 	// Log receives what the routes decide; nil is slog.Default().
 	Log *slog.Logger
 	// Tokens mints GitHub App leases and answers which owners each App is installed on.
-	Tokens appauth.Source
+	Tokens         appauth.Source
+	CommentReviews bool
 	// Served is whether both role Apps answered installed on a repository (daemon's
 	// repositories.servesRepository), the one question the rename rule asks of a repository: the
 	// controller's gh bundle holds a directory for each owner a configured rename moved a served
@@ -496,6 +497,7 @@ type server struct {
 	serving                  func(recorded ghrepo.Repository) ghrepo.Repository
 	repositoryVisibilityRead RepositoryVisibilityReader
 	githubAPI                string
+	commentReviews           bool
 	grants                   *credential.Grants
 	releaser                 store.TreeReleaser
 	trees                    TreeLifecycles
@@ -626,6 +628,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		serving:                  serving,
 		repositoryVisibilityRead: opts.RepositoryVisibility,
 		githubAPI:                opts.GitHubAPI,
+		commentReviews:           opts.CommentReviews,
 		releaser:                 opts.Releaser,
 		trees:                    opts.Trees,
 		experiments:              opts.Experiments,
@@ -1082,11 +1085,11 @@ const recordNotFound = "RECORD_NOT_FOUND"
 // claim runs, or last ran, at the issue's generation, else for an architect claim the phase its
 // task stands in, the phase the completion route reads that claim's completion against; it is
 // absent for any other claim with no such run and for a claim of no task of the plan, since no
-// phase is guessed. completionRetroReport says whether
-// servedRetroRun identifies a no-phase retro, including a rated replay after its report while the
-// claim keeps its ServingRetro marker. False is explicit for a valid claim serving none. Neither
-// field authorizes completion. The claim (StateSource.Claim), issue, phase rows, plan, the claim's
-// run and newest after-close retro (completionStanding) share the record's snapshot (recordState).
+// phase is guessed. completionRetroReport says whether the claim serves a no-phase retro, including
+// a rated replay after its report while the claim keeps its marker (readCompletionRetro). False is
+// explicit for a valid claim serving none. Neither field authorizes completion. The claim
+// (StateSource.Claim), issue, phase rows, plan, the claim's run and its exact retro share the
+// record's snapshot (recordState).
 // Unknown, foreign and no-issue claims add neither field. The named claim places no caller. An
 // unclaimed record still equals the issue in the whole-project body. The `legion` tool reads both
 // before a handoff_complete, the claim its own. The route admits only a credential of this daemon
@@ -1143,10 +1146,13 @@ func (s *server) describeCompletion(ctx context.Context, tx pgx.Tx, issue *Issue
 	if err != nil {
 		return err
 	}
+	if err := s.readCompletionRetro(ctx, tx, &position, c); err != nil {
+		return err
+	}
 	// of is "" where selectCompletion names no phase, which the key's omitempty leaves off; the
 	// descriptor is served either way.
-	of, run := selectCompletion(position, &c, c.Token)
-	retroReport := run > 0
+	of, retro := selectCompletion(position, &c)
+	retroReport := retro.Generation != 0
 	issue.CompletionRetroReport = &retroReport
 	issue.CompletionPhase = of
 	return nil

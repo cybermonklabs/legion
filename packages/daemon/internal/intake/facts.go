@@ -1359,11 +1359,8 @@ type PullRequestOpened struct {
 
 func (PullRequestOpened) namedIssue() (string, bool) { return "", false }
 
-// OpenedOn is the PullRequestOpened a read of GitHub that found pull open on branch of repo stands
-// for, as its webhook would have carried it, with its base, which the reads of the merge state
-// follow on before any of them has answered: the one literal of each read that applies an opened
-// (OpenedRead, and the daemon's per-issue read, issuePullRequest). Whether it is a reopen is each
-// reader's to say (Reopened).
+// OpenedOn turns GitHub's open pull request into the fact its webhook would carry. Keep the base
+// branch so merge-state reads know what to follow. The caller marks a reopen when it knows one.
 func OpenedOn(repo, branch string, pull githubrest.PullRequest) PullRequestOpened {
 	return PullRequestOpened{Repo: repo, Number: pull.Number, Branch: branch, Base: pull.Base.Ref, HeadSHA: pull.Head.SHA, Body: pull.Body,
 		URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt, Draft: &pull.Draft}
@@ -1435,51 +1432,22 @@ type HeadCommits struct {
 
 func (PullRequestSynchronized) namedIssue() (string, bool) { return "", false }
 
-// PullRequestReview is a submitted review on a pull request.
+// PullRequestReview is the old shape of a submitted review. It does not decide a round.
 type PullRequestReview struct {
-	Repo   string
-	Number int
-	// ID is GitHub's review id, assigned when the review is created: a pending review (a draft)
-	// keeps the id it was created with when it is submitted later. Zero when the listener did not
-	// carry it.
-	ID int64
-	// SubmittedAt is when the review was submitted, zero when the listener did not carry it or
-	// carried one that could not be read. Reviews are ordered by it, then by ID
-	// (record.ReviewOrder).
-	SubmittedAt time.Time
-	State       string
-	CommitID    string
-	HeadSHA     string
-	Author      string
-	// AuthorCanWrite is whether Author has write access or higher to the repository, as GitHub's
-	// collaborator permission answers it (ConsumerSpec.ReviewPermission reads it before the fact is
-	// applied, since the workflow decides inside a transaction and performs no I/O). It is never
-	// looked up, and stays false, for a review that does not decide (Decides), one with no author,
-	// one on a pull request the daemon does not record, and one the review App submitted, which
-	// decides only by the daemon's record of its submission (the workflow core's reviewOn). It is also
-	// false for an author GitHub does not give write access.
+	Repo           string
+	Number         int
+	ID             int64
+	SubmittedAt    time.Time
+	State          string
+	CommitID       string
+	HeadSHA        string
+	Author         string
 	AuthorCanWrite bool
 	Body           string
-	// Submitted is the daemon's record of the review where the daemon itself submitted it as the
-	// review App for a role (api's review submission route), with GitHub's review id and
-	// submission time, and nil on every other fact: the review's webhook carries none, and the
-	// decoder never sets it. The route writes the record (record.Store.PutSubmittedReview) in the
-	// transaction that applies this fact. A webhook or kept replay can restore the same provenance
-	// from that row (workflow's attachSubmittedReview). The pull request's ReviewSeen, not the
-	// existence of the submission row, prevents a deciding review from deciding twice.
-	Submitted *record.SubmittedReview
+	Submitted      *record.SubmittedReview
 }
 
 func (PullRequestReview) namedIssue() (string, bool) { return "", false }
-
-// Decides says whether the review's state can decide a review round: an approval or a request for
-// changes, in whatever case its producer spelled it. A comment decides nothing, whoever writes it.
-// Intake reads the author's permission only for a review that decides, and the workflow lets only
-// such a review decide, so both ask this.
-func (r PullRequestReview) Decides() bool {
-	state := strings.ToLower(r.State)
-	return state == "approved" || state == "changes_requested"
-}
 
 // CheckRun is one latest-run identity in a checks settlement.
 type CheckRun = record.AttemptRun
@@ -1609,12 +1577,12 @@ type PullRequestMergeStateUnread struct {
 
 func (PullRequestMergeStateUnread) namedIssue() (string, bool) { return "", false }
 
-// PullRequestReviewRequests is GitHub's pull_request action `review_requested` or
-// `review_request_removed`: the review requests GitHub holds open on the pull request changed, at
-// head HeadSHA. It carries no count: if the workflow core requests a merge-state read, that read
-// counts the requests. Opening or withdrawing a request can move a blocked head's round between
-// waiting and ending (the workflow core's mergeOutcomeOf), and GitHub sends no other event for this
-// change.
+// PullRequestReviewRequests asks for a fresh merge-state read, at head HeadSHA, after a request was
+// added or removed, a review was submitted or dismissed, or an older stored review was replayed. It
+// carries neither a count of pending requests nor a review verdict: if the workflow core requests a
+// merge-state read, that read counts the requests. Opening or withdrawing a request can move a
+// blocked head's round between waiting and ending (the workflow core's mergeOutcomeOf), and GitHub
+// sends no other event for this change.
 type PullRequestReviewRequests struct {
 	Repo    string
 	Number  int
@@ -2141,7 +2109,9 @@ type HandoffComplete struct {
 	// with a handoff ends with (phase.Handoff): the record the route wrote of Report, under
 	// Session, before it applied the fact (api's writeHandoffRecord). Report is the completion's
 	// report, the record's body, and Session the session the claim registered, which the record was
-	// written for. Empty and zero for a phase that writes none.
+	// written for. Empty and zero for a phase that writes none. HandoffRecord, HandoffVersion and
+	// Session are also empty in the fact the route applies for the workflow core's judgment of the
+	// completion before it writes the record (workflowcore.Judge).
 	HandoffRecord  string
 	HandoffVersion int
 	Report         string
@@ -2311,6 +2281,7 @@ type SignOff struct {
 	Generation uint64
 	Entry      record.StepEntry
 	Task       string
+	Head       string
 }
 
 func (f SignOff) namedIssue() (string, bool) { return f.Issue, true }
@@ -2475,7 +2446,7 @@ type HeldPlan struct {
 // id, the task it is a part of (plan.Task.PartOf), its block's `parent` whole (plan.Task.ParentRef)
 // and its owner (plan.Task.Owner).
 type HeldBlock struct {
-	ID, PartOf, ParentRef, Owner string
+	ID, BlockID, PartOf, ParentRef, Owner string
 }
 
 // HeldPlanOf is read, a version of the plan in force as register_plan read it from its blocks
@@ -2483,7 +2454,7 @@ type HeldBlock struct {
 func HeldPlanOf(read plan.Plan) HeldPlan {
 	held := HeldPlan{ArtifactID: read.ArtifactID, Version: read.Version, Tasks: make([]HeldBlock, len(read.Tasks))}
 	for i, task := range read.Tasks {
-		held.Tasks[i] = HeldBlock{ID: task.ID, PartOf: task.PartOf, ParentRef: task.ParentRef, Owner: task.Owner}
+		held.Tasks[i] = HeldBlock{ID: task.ID, BlockID: task.BlockID, PartOf: task.PartOf, ParentRef: task.ParentRef, Owner: task.Owner}
 	}
 	return held
 }
@@ -3221,6 +3192,7 @@ type RetroReport struct {
 	Issue      string
 	Claim      claim.Token
 	Generation uint64
+	Task       string
 	PlanRating record.PlanRating
 }
 
@@ -3232,6 +3204,7 @@ func (f RetroReport) namedIssue() (string, bool) { return f.Issue, true }
 type RetroBoundEnded struct {
 	Issue      string
 	Generation uint64
+	Task       string
 }
 
 func (f RetroBoundEnded) namedIssue() (string, bool) { return f.Issue, true }
@@ -3634,6 +3607,17 @@ func TaskAwaitsPerson(issue, task string) *Refusal {
 		"%s waits on a person before its first step, and Legion cannot stop task %s there. To change the task, give a later version of the plan with register_plan; to stop it, call stop_task again once the person has answered. This stop changed nothing.", issue, task)}
 }
 
+// TaskWhileWorkVerifies is the 409 MERGED_WORK_VERIFIES refusal of stop_task for task of issue
+// while a task of issue verifies (workflow's stopWhileVerifyingRefusal): no task of the issue runs
+// while its merged work verifies, and a stop taken then would hold the issue where its close, its
+// next change and a todo move nothing. A later version of the plan that adds a task opens the
+// issue's next change.
+func TaskWhileWorkVerifies(issue, task string) *Refusal {
+	return &Refusal{Status: 409, Code: "MERGED_WORK_VERIFIES", Message: fmt.Sprintf(
+		"the merged work of %s verifies, and no task of it runs until its close or its next change, so Legion cannot stop task %s now. A later version of the plan that adds a task opens the issue's next change (register_plan). This stop changed nothing.",
+		issue, task)}
+}
+
 // TaskRequired is the 409 TASK_REQUIRED refusal of an owner's call on issue that names no task
 // where tasks, two or more tasks of its plan in id order, each stand at at, the act the call
 // answers: the call does not say which of them it is of, so it changed nothing.
@@ -3922,21 +3906,14 @@ func LookIDLine(id string) string {
 // The handlers that read before the fact's transaction (Reader) read next, on the fact as the store
 // keeps it. They read before the fact takes its pool's turn, so a read that waits holds no turn,
 // no connection and no fact lock. The context they answer carries what they read into the turn
-// and the transaction. A fact that joins a transaction already open on ctx is read by none.
+// and the transaction. A fact that joins a transaction already open on ctx is read by none, and a
+// fact applied on a context ReadFirst answered applies on the reads ReadFirst made.
 //
 // Right after the fact lock, the fact takes the identity lock of each pull request it can keep a
 // fact of or record (pullRequestNumbers, legion_take_pull_request_keys), in ascending order and
 // before any handler, so a fact of a pull request the daemon does not record and every path that
-// records that pull request run in series (kept.go). A synchronize, a close, a merge, a dequeue, a
-// review or a checks settlement a durable consumer delivered for a pull request the record holds no
-// row of is kept (keepOrJudge): its transaction writes its mark and its kept row, and its handlers
-// see it only as kept (Keeper). A synchronize, a close or a merge older than its pull request's
-// recording point writes only its mark. A fact whose handlers record a pull request
-// (NoteRecorded) applies that pull request's kept facts in stream order after its handlers, in its
-// own transaction (replayRecorded), the kept reviews read before the transaction
-// (resolveKeptReviews). A fact refused for recording a pull request it did not name runs again
-// with that pull request's key (ErrPullRequestKeyNotHeld), and a recorder whose transaction found
-// a review kept after its reads runs again (keptReviewAttempts).
+// records that pull request run in series. The recording covers preceding state changes,
+// and applies the remaining kept facts in the same transaction (replayRecorded).
 func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
 	hooks := hooksFor(fact)
@@ -3946,22 +3923,13 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		}
 	}
 	joins := pg.CommitScoped(ctx)
-	if !joins {
+	if !joins && !readAlready(ctx) {
 		ctx = readFact(ctx, pool, fact, handlers)
 	}
-	// A recorder whose transaction finds a review kept after its reads rolls back and runs again,
-	// each attempt reading the kept reviews afresh, up to keptReviewAttempts; past them it fails
-	// with a retryable error, and its consumer or read job runs it again (kept.go). A fact refused
-	// for recording a pull request it did not name (ErrPullRequestKeyNotHeld) wrote nothing, and
-	// runs again with that pull request in its key set, every key taken in sorted order before its
-	// handlers. A kept review whose read failed fails the fact with its KeptReviewHold, as the
-	// retryable error past the last attempt wraps one: the boot's caller reads it to apply the boot
-	// again without that pull request's read (BootWithout). A fact that joins a transaction already
-	// open on ctx never runs again.
-	resolver := reviewResolverOf(handlers)
+	// A retry takes every pull-request key before any handler, never in the middle of one.
 	var unnamed []PullRequestLink
-	for attempt := 1; ; {
-		result, err := applyFactAttempt(ctx, pool, source, eventID, fact, unnamed, handlers, hooks, joins, resolver, attempt)
+	for {
+		result, err := applyFactAttempt(ctx, pool, source, eventID, fact, unnamed, handlers, hooks, joins)
 		var refused *pullRequestKeyNotHeld
 		if errors.As(err, &refused) && !joins && len(unnamed) < unnamedKeysBound &&
 			!slices.ContainsFunc(unnamed, func(pr PullRequestLink) bool { return pr.Number == refused.number }) {
@@ -3970,53 +3938,20 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 			unnamed = append(unnamed, PullRequestLink{Repo: refused.repo(), Number: refused.number})
 			continue
 		}
-		var held *KeptReviewHold
-		if errors.As(err, &held) && !joins && !held.readFailed() {
-			if attempt < keptReviewAttempts {
-				attempt++
-				continue
-			}
-			slog.Info("intake: a recorder found a review kept after its reads at each of its attempts; it wrote nothing and runs again on its own retry",
-				"source", source, "event_id", eventID, "attempts", attempt, "error", err)
-			return result, keptReviewRetry(err)
-		}
-		if attempt > 1 {
-			slog.Info("intake: a recorder ran again because a review was kept for its pull request after it read the kept reviews",
-				"source", source, "event_id", eventID, "attempts", attempt, "attempts_bound", keptReviewAttempts, "error", err)
-		}
 		return result, err
 	}
 }
 
-// applyFactAttempt is one attempt of ApplyFact: a recorder's reads of the reviews kept for the pull
-// requests it can record, made before its turn and its transaction (resolveKeptReviews), and then
-// the fact's transaction. unnamed is the pull requests an earlier attempt of the fact recorded
-// without naming them, which this attempt takes the keys of with its own (ErrPullRequestKeyNotHeld).
 func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, unnamed []PullRequestLink, handlers []Handler,
-	hooks *TestHooks, joins bool, resolver ReviewResolver, attempt int) (Result, error) {
+	hooks *TestHooks, joins bool) (Result, error) {
 	serial := hooks == nil || !hooks.Unserialized
 	var writes *store.InFlight
 	if local, ok := pool.(inFlightWrites); ok {
 		writes = local.InFlight()
 	}
-	resolution := keptResolution{resolver: resolver, reviews: map[int64]PullRequestReview{}}
-	var recorders []PullRequestLink
-	for _, pr := range recordedPullRequests(fact) {
-		recorders = append(recorders, pr.link)
-	}
-	recorders = append(recorders, unnamed...)
 	numbers := pullRequestNumbers(fact)
 	for _, pr := range unnamed {
 		numbers = append(numbers, pr.Number)
-	}
-	if !joins {
-		var err error
-		if resolution, err = resolveKeptReviews(ctx, pool, recorders, resolver); err != nil {
-			return Result{}, err
-		}
-		if hooks != nil && hooks.AfterKeptReviewsResolved != nil && len(recorders) > 0 {
-			hooks.AfterKeptReviewsResolved(ctx, source, eventID, fact, attempt)
-		}
 	}
 	turn := func() {}
 	if turns, ok := pool.(factTurns); ok && !joins && serial {
@@ -4047,7 +3982,7 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 		}
 		// The identity locks of the pull requests the fact can keep a fact of or record come
 		// right after the fact lock and before anything the fact reads (kept.go).
-		rec := &recording{held: map[int]bool{}, points: recordingPoints(ctx, fact), resolved: resolution, unserialized: !serial}
+		rec := &recording{held: map[int]bool{}, points: recordingPoints(ctx, fact), unserialized: !serial}
 		ctx = withRecording(ctx, rec)
 		if err := takePullRequestKeys(ctx, tx, rec, numbers); err != nil {
 			return err

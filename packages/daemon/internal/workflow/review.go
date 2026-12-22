@@ -2,8 +2,6 @@ package workflow
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"slices"
 	"strconv"
@@ -14,7 +12,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
-	"github.com/sjawhar/legion/daemon/internal/core"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -924,80 +921,6 @@ func (e *Engine) owningArchitect(ctx context.Context, tx pgx.Tx, issue record.Is
 // what ends it.
 func (e *Engine) CommentReviews() bool {
 	return e.cfg.CommentReviews
-}
-
-// The record supplies the claim, entry and posted head of a review submitted by the daemon.
-// GitHub can rewrite the review's commit_id to name a head the reviewer never read.
-func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestReview) (intake.Result, error) {
-	if err := e.attachSubmittedReview(ctx, tx, &fact); err != nil {
-		return intake.Result{}, err
-	}
-	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
-	if err != nil || pr == nil {
-		return intake.Result{}, err
-	}
-	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
-	if err != nil || !ok {
-		return intake.Result{}, err
-	}
-	// The core records the review (Q5), so the handler writes no field of pr. A row kept under the
-	// other name of a configured rename is written once through putPullRequest, as every other fact's
-	// write of the row is: it moves the row to the name the issue's record keeps and names it on the
-	// issue's runs, which is where the core's loader reads the task's own pull request from
-	// (workflowcore's pullRequestRow). The row is otherwise unchanged, so the write marks nothing.
-	if to, err := e.issueSpelling(ctx, tx, *pr); err != nil {
-		return intake.Result{}, err
-	} else if to != "" {
-		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
-			return intake.Result{}, err
-		}
-		pr.Repo = to
-	}
-	submitted := submission(fact)
-	var submittedAt core.Time
-	if !fact.SubmittedAt.IsZero() {
-		submittedAt = core.Time(fact.SubmittedAt.UnixMilli())
-	}
-	review := coreworkflow.Review{Repo: pr.Repo, Number: int64(pr.Number), ID: fact.ID, State: strings.ToLower(fact.State),
-		Head: e.reviewHead(fact), Base: pr.Base, Author: fact.Author, CanWrite: fact.AuthorCanWrite, ByApp: e.byReviewApp(fact.Author),
-		Claim: string(submitted.Claim), Entry: submitted.Entry, Submitted: submittedAt, Body: fact.Body}
-	// A core that holds the issue for its plan's unrecorded needs applies nothing and records nothing
-	// of the review, and the fact goes on (pastTheSinksHold), as for every event a fact raises: no
-	// task of a held issue steps, so no round of it is decided while the hold stands.
-	return intake.Result{}, pastTheSinksHold(e.coreEvents.Review(ctx, tx, s.issue.Key, reviewEventKey(pr, fact, review.State), s.taskID.String(), *pr, review))
-}
-
-// reviewEventKey is the key of the workflow core's event of review fact on pr, which the runner
-// applies once (INFRA-3570 S3): GitHub's review id, the state, the submission time, and the head
-// the record holds for pr as the review applies, so the daemon's read of the reviews after the
-// record reached the head a review names applies it again on that head, while a redelivery at
-// the same head is the one event again. A review with no id (an older listener's, or a fixture's)
-// also names a digest of its author, head and body, so two different reviews at one state are two
-// events.
-func reviewEventKey(pr *record.PullRequest, fact intake.PullRequestReview, state string) string {
-	key := fmt.Sprintf("pull_request:review:%s#%d:%d:%s:%s:%s", pr.Repo, pr.Number, fact.ID, state, fact.SubmittedAt.UTC().Format(time.RFC3339Nano), pr.HeadSHA)
-	if fact.ID == 0 {
-		sum := sha256.Sum256([]byte(fact.Author + "\x00" + fact.CommitID + "\x00" + fact.HeadSHA + "\x00" + fact.Body))
-		key += ":" + hex.EncodeToString(sum[:8])
-	}
-	return key
-}
-
-// reviewHead is the head review read, which is the head its decision is recorded against and the
-// head an approval of it is weighed at when the round ends (the workflow core's approvalStands). The two
-// sources differ because only one of them is the review's own. A review the review App submitted
-// was posted by the daemon at the head the daemon's record holds (record.SubmittedReview.Head),
-// which is why it decides the round at all (the workflow core's reviewOn); GitHub's commit_id for that same review
-// is the pull request's head as GitHub holds it, and GitHub moves it onto each later head
-// as well. Recorded from commit_id, an approval of the head it was posted at would
-// stand for the head after it the moment that head arrived, approving code the reviewer never
-// read. A person's review is recorded on the commit_id its webhook was delivered with, the head it
-// decides on and the one GitHub had not yet moved.
-func (e *Engine) reviewHead(review intake.PullRequestReview) string {
-	if e.byReviewApp(review.Author) {
-		return submission(review).Head
-	}
-	return review.CommitID
 }
 
 // Summaries carried by observations that name their own cause.

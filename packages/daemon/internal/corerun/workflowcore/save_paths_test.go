@@ -143,43 +143,42 @@ func TestAReportOfNoCommitAndNoRecordStartsTheNextStep(t *testing.T) {
 	}
 }
 
-// The core's settle of attestations moves a task on from its review on the reviewer's own approval,
-// before the reviewer completes (internal/core/workflow's doc.go: a step's work stands once its row
-// completed, or on that approval), so the start of the step it owes carries the reviewer's row that
-// approval wrote: the step starts on it. The control is the same row approved by a person, which
-// stands for no work, and a start on it is refused as a report the record does not hold.
-//
-// The fault it catches is a carrier that reads only a completed row as a report (handoffOf with no
-// ownApproval), under which the first case fails on "the record holds no completed row of that
-// report", as every review whose approval ended an attesting walk did in the whole daemon.
-func TestAStartOnTheReviewersOwnApprovalStartsOnItsRow(t *testing.T) {
+func TestAReviewStartNeedsACompletedReport(t *testing.T) {
 	t.Parallel()
-	moveOn := func(t *testing.T, person bool) (*rig, int64, error) {
+	moveOn := func(t *testing.T, state string, completed bool) (*rig, int64, error) {
 		t.Helper()
 		r := newRig(t, phase.Reviewing, nil)
 		r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "review", Given: "review"})
-		r.write(func(ctx context.Context, tx pgx.Tx) error {
-			return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, StepTask: "default", Role: claim.RoleReviewer,
-				Claim: "legion-legion-legion-208-reviewer", StepPlace: 4,
-				Decision: &record.ReviewDecision{State: workflow.DecisionApproved, Head: "h4", Person: person}})
-		})
+		row := record.PhaseRow{Issue: issueKey, StepTask: "default", Role: claim.RoleReviewer,
+			Claim: "legion-legion-legion-208-reviewer", StepPlace: 4,
+			Decision: &record.ReviewDecision{State: state, Head: "h4"}}
+		report := workflow.Handoff{Word: "review", Role: "reviewer"}
+		if completed {
+			row.HandoffCommit, row.HandoffVersion, row.Summary = "h4", 1, "reviewed"
+			report.Head, report.Version, report.Summary = row.HandoffCommit, 1, row.Summary
+			r.completed(row)
+		} else {
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				return record.NewStore().PutPhase(ctx, tx, row)
+			})
+		}
 		task := r.load(workflow.Event{}).Tasks[0]
 		// The step after the owner's acceptance, which follows the review on the default line: a
 		// worker's step, whose start raises an entry, as the step after an attesting walk's review is.
 		at := int64(slicesIndexPhase(task.Line, workflow.Accepting) + 2)
 		next := task.Line[at-1]
 		owe := workflow.Owe{Claim: next.Claim, Role: next.Role, Task: "default", Place: at, Phase: next.Phase, Entry: 1,
-			Report: workflow.Handoff{Word: "review", Role: "reviewer"}}
+			Report: report}
 		_, err := r.scripted(func(s *workflow.State) { s.Tasks[0].At = at },
 			workflow.Effect{Kind: workflow.EffectOweTask, Owe: owe}, opens(owe)).
-			Apply(t.Context(), issueKey, "own-approval", workflowcore.Event(issueKey, workflow.Event{}))
+			Apply(t.Context(), issueKey, "review-report", workflowcore.Event(issueKey, workflow.Event{}))
 		return r, at, err
 	}
 
-	t.Run("the reviewer's own approval", func(t *testing.T) {
-		r, at, err := moveOn(t, false)
+	t.Run("a completed review carries its report", func(t *testing.T) {
+		r, at, err := moveOn(t, workflow.DecisionApproved, true)
 		if err != nil {
-			t.Fatalf("the move on the reviewer's own approval: %v", err)
+			t.Fatalf("the move on a completed review: %v", err)
 		}
 		task := r.load(workflow.Event{}).Tasks[0]
 		if task.At != at || task.State != workflow.TaskRunning {
@@ -195,12 +194,14 @@ func TestAStartOnTheReviewersOwnApprovalStartsOnItsRow(t *testing.T) {
 		}
 	})
 
-	t.Run("control: a person's approval", func(t *testing.T) {
-		_, _, err := moveOn(t, true)
-		if err == nil || !strings.Contains(err.Error(), "holds no completed row of that report") {
-			t.Fatalf("the move on a person's approval answered %v, want the report refused: it stands for no work", err)
-		}
-	})
+	for _, state := range []string{workflow.DecisionApproved, workflow.DecisionChangesRequested} {
+		t.Run(state+" without completion", func(t *testing.T) {
+			_, _, err := moveOn(t, state, false)
+			if err == nil || !strings.Contains(err.Error(), "holds no completed row of that report") {
+				t.Fatalf("the move on a review without completion answered %v, want the report refused", err)
+			}
+		})
+	}
 }
 
 // A move out of a step's wait for its attestation into the hold for the task's children before its
@@ -244,23 +245,15 @@ func TestAHoldForChildrenOutOfAnAttestationWaitIsSavesToWrite(t *testing.T) {
 	}
 }
 
-// A move into the owner's step on the reviewer's own approval, which no carrier enters (writeMove),
-// carries the reviewer's row as its report, as the engine's settle did (its transition on the
-// reviewer's row): the move names the reviewer's trigger, review_approved. The control is the same
-// row approved by a person, whose work does not stand: the move's report is the latest completed
-// row, the tester's, and it names tester_passed.
-//
-// The fault it catches is a lastReport that reads only completed rows, under which the first case
-// carries the tester's row and names tester_passed.
-func TestAMoveIntoTheOwnersStepOnTheReviewersOwnApprovalReportsTheReviewersRow(t *testing.T) {
+func TestAMoveIntoTheOwnersStepUsesTheLatestCompletedReport(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		person  bool
-		trigger string
+		name      string
+		completed bool
+		trigger   string
 	}{
-		{"the reviewer's own approval", false, "review_approved"},
-		{"control: a person's approval", true, "tester_passed"},
+		{name: "review completion", completed: true, trigger: "review_approved"},
+		{name: "approval without a completion", trigger: "tester_passed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -269,10 +262,14 @@ func TestAMoveIntoTheOwnersStepOnTheReviewersOwnApprovalReportsTheReviewersRow(t
 			r.log = slog.New(slog.NewTextHandler(&logged, nil))
 			r.completed(record.PhaseRow{Role: claim.RoleTester, Claim: "legion-legion-legion-208-tester", StepPlace: 3, HandoffCommit: "c3",
 				Verdict: workflow.VerdictPass, Summary: "the tests pass", HandoffRecord: "rec-test", HandoffVersion: 1, HandoffSession: "ses-tester"})
+			row := record.PhaseRow{Issue: issueKey, StepTask: "default", Role: claim.RoleReviewer,
+				Claim: "legion-legion-legion-208-reviewer", StepPlace: 4,
+				Decision: &record.ReviewDecision{State: workflow.DecisionApproved, Head: "c3"}}
+			if tc.completed {
+				row.CompletedAt, row.HandoffCommit, row.Verdict, row.Summary = epoch, "c3", "approve", "reviewed"
+			}
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
-				return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, StepTask: "default", Role: claim.RoleReviewer,
-					Claim: "legion-legion-legion-208-reviewer", StepPlace: 4,
-					Decision: &record.ReviewDecision{State: workflow.DecisionApproved, Head: "c3", Person: tc.person}})
+				return record.NewStore().PutPhase(ctx, tx, row)
 			})
 			moved := movesIntoAccepting(t, r, &logged)
 			if len(moved) != 1 || !strings.Contains(moved[0], " trigger="+tc.trigger+" ") {

@@ -27,6 +27,10 @@ func onMainFact(s State, on bool, ids ...string) State {
 func TestOnMainTable(t *testing.T) {
 	t.Parallel()
 	implTest := []LineStep{msImplStep("i"), msTestStep}
+	reviewWait := msWaitingReview([]LineStep{msImplStep("i"), msReviewStep})
+	reviewWait.PullRequest.State, reviewWait.Tasks[0].PullState = PullRequestOpen, PullRequestOpen
+	withLegacyVote := with(reviewWait, func(s *State) { s.Rows[0].Decision.Review = 31 })
+	withEarlierCompletion := with(reviewWait, func(s *State) { s.Runs[0].Entry = 2 })
 	for _, c := range []struct {
 		name string
 		// start is the state with every own pull request open; the fact is set on the tasks of on.
@@ -62,20 +66,13 @@ func TestOnMainTable(t *testing.T) {
 				"evidence m<-m fail",
 				"effect owe_task task=m place=1", "effect open", "effect notice",
 				"effect end_step task=m result=failed returnedTo=1"}},
-		// Row 8: a linked request for changes that names only work on main writes no fail and tells
-		// the reviewer once; the completion opens the round's obligation (since S3 the core's generic
-		// open of the round, no round effect of its own).
-		{name: "a_linked_rejection_of_work_on_main_tells_the_reviewer",
-			start: msIntegration(PullRequestOpen, msDecision(DecisionApproved, "c1"), []PullRequest{msLinkedRejected}),
+		{name: "changes_completion_cannot_return_attested_work_on_main",
+			start: msIntegration(PullRequestOpen, ReviewDecision{}, nil),
 			on:    []string{"a"},
-			event: NewReport(200, msReviewerReport("c", "c1", "rev-1")),
+			event: NewReport(200, msReviewerReport("c", "c1", "rev-1", VerdictFail)),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
 				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1",
-				"evidence a<-c read",
-				"told attestation-failure-on-main L-7:3:c:1:1:o/r#13:l1",
-				"effect " + msFailureOnMainA,
-				msRoundC,
-				"effect read_merge_state id=3 pull=o/r#12"},
+				"effect refuse 409 FAILED_INPUTS_ON_MAIN"},
 			control: []string{"task a: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
 				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1",
 				"evidence a<-c fail",
@@ -107,11 +104,23 @@ func TestOnMainTable(t *testing.T) {
 		// read of its head (finishAttested). Off main the approval waits, and the settle asks whether only
 		// merges of main lead from its head to the pull request's (read_forward).
 		{name: "the_reviewing_hold_of_a_task_on_main_is_not_held",
-			start: msWaitingOpen("x", []LineStep{msImplStep("i"), msReviewStep}, 2, "x2",
-				Row{Task: "x", Place: 2, Role: Reviewer, Claim: "v", Commit: "x1", Completed: 250, Decision: msDecision(DecisionApproved, "x1")}),
-			on: []string{"x"}, event: NewSettle(300),
-			want: []string{"task x: at=2 state=passed wait= pass=0 pull=open joinAttempt=0", msBindX, "effect notice",
+			start: reviewWait,
+			on:    []string{"x"}, event: NewSettle(300),
+			want: []string{"task x: at=2 state=passed wait= pass=0 pull=open joinAttempt=0",
+				"effect bind_approval task=x head=x1 entry=1 pull=12", "effect notice",
 				"effect end_step task=x result=passed returnedTo=0", "effect read_attestations"},
+			control: []string{"task x: at=2 state=running wait=attestation pass=0 pull=open joinAttempt=0", "effect read_forward"}},
+		{name: "an_on_main_review_does_not_bind_a_stored_GitHub_approval",
+			start: withLegacyVote,
+			on:    []string{"x"}, event: NewSettle(300),
+			want: []string{"task x: at=2 state=passed wait= pass=0 pull=open joinAttempt=0",
+				"effect notice", "effect end_step task=x result=passed returnedTo=0", "effect read_attestations"},
+			control: []string{"task x: at=2 state=running wait=attestation pass=0 pull=open joinAttempt=0"}},
+		{name: "an_on_main_review_does_not_bind_an_earlier_entrys_approval",
+			start: withEarlierCompletion,
+			on:    []string{"x"}, event: NewSettle(300),
+			want: []string{"task x: at=2 state=passed wait= pass=0 pull=open joinAttempt=0",
+				"effect notice", "effect end_step task=x result=passed returnedTo=0", "effect read_attestations"},
 			control: []string{"task x: at=2 state=running wait=attestation pass=0 pull=open joinAttempt=0", "effect read_forward"}},
 		// returnsLacking: c passed, and its read of its own head lacks its input a.
 		{name: "a_passed_task_on_main_whose_read_lacks_an_input_is_not_returned",

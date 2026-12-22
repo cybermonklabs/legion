@@ -69,13 +69,8 @@ func stepReviewedHead(t *testing.T, pool *pgxpool.Pool, key string, role claim.R
 	return row.ReviewedHead
 }
 
-// A step of the type review whose role the deployment defines gets the commit its run before read,
-// as the reviewer does (v-review-range for this role): the critic fails at X, its completion
-// carrying the entry its row stands on, the implementer pushes Y, and the critic's second task
-// names X; its first names none. The checker, of the type testing, in the same plan form, is told
-// no commit. The control, which stays in the suite: with the commit the critic's phases row holds
-// cleared between the rounds, the critic's second task names none, so the commit comes from that
-// row alone.
+// A deployment role's next review range comes from its stored review head, not from a test
+// report or the pull request's new head.
 func TestAReviewStepOfADeploymentRoleGetsTheCommitItsRunBeforeRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -93,19 +88,25 @@ func TestAReviewStepOfADeploymentRoleGetsTheCommitItsRunBeforeRead(t *testing.T)
 			pool := migratedPool(t)
 			engine := deploymentEngine()
 			root := stepRoot(t, pool, phase.Admitted)
+			pr := record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: root.Repo, Number: 42,
+				Branch: claim.IssueBranch(root.Key), HeadSHA: stepCommitX, Failing: []string{}}
+			seedPR(t, pool, pr)
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", string(tc.role))
 			if _, err := pool.Exec(t.Context(), "update plan_steps set type = $2 where issue = $1 and task = 'a' and position = 2", root.Key, tc.typ); err != nil {
 				t.Fatalf("store the type of %s: %v", tc.role, err)
 			}
 			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-			reportsAtEntry(t, pool, engine, "impl-1", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitW, 0)
-			first := roleEntryOf(t, pool, engine, root.Key, tc.role)
-			reportsAtEntry(t, pool, engine, "fail-1", root.Key, root.Generation, tc.role, "fail", stepCommitX, first.Entry.Entry)
+			reportsAtEntry(t, pool, engine, "impl-1", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitX, 0)
+			first := taskRoleRun(t, pool, engine, root.Key, "a", tc.role)
+			mustTake(t, "the deployment role's first report", complete(t, pool, engine, "fail-1",
+				reviewCompletionOfRun(root.Key, first, stepCommitX, "fail")))
 			if tc.cleared {
 				if _, err := pool.Exec(t.Context(), "update phases set reviewed_head = '' where issue = $1 and role = $2", root.Key, string(tc.role)); err != nil {
 					t.Fatalf("clear the step's commit: %v", err)
 				}
 			}
+			pr.HeadSHA = stepCommitY
+			seedPR(t, pool, pr)
 			reportsAtEntry(t, pool, engine, "impl-2", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitY, 0)
 
 			second := roleEntryOf(t, pool, engine, root.Key, tc.role)
@@ -126,12 +127,9 @@ func TestAReviewStepOfADeploymentRoleGetsTheCommitItsRunBeforeRead(t *testing.T)
 	}
 }
 
-// resetCritic seeds the root LEGION-207, whose tree runs, and its child LEGION-208 at step 2 of
-// `implementer critic`, the critic (review) running on entry resetEntry with its task on its open
-// run and the reviewed commit W on its step's report row (a round of the generation before read
-// it), and the pull request at head X; then clears the root's tree's generation
-// (record.Store.ClearTreeGeneration), and fails unless the critic's row holds no commit right after.
-func resetCritic(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
+// Keep the critic's actual run from before the clear so the test can deliver that run's report
+// after the reset, without reconstructing its identity from the promoted worker.
+func resetCritic(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, record.Run) {
 	t.Helper()
 	pool := migratedPool(t)
 	liveRootOf(t, pool, "LEGION-207", 0)
@@ -143,7 +141,7 @@ func resetCritic(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 		Branch: "legion/LEGION-208", HeadSHA: stepCommitX})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: "critic", Claim: wakeTokenOf(t, "LEGION-208", "critic"),
 		StepTask: "a", StepPlace: 2, ReviewedHead: stepCommitW})
-	seedStandingEntry(t, pool, "LEGION-208", "critic",
+	before := seedStandingEntry(t, pool, "LEGION-208", "critic",
 		record.RunEntry{Entry: resetEntry, Task: "Continue child. Issue: LEGION-208. Phase: step."}, stepClock)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return deploymentEngine().ClearTreeGeneration(t.Context(), tx, "LEGION-207", 1, time.Now().UTC())
@@ -151,69 +149,69 @@ func resetCritic(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	if head := stepReviewedHead(t, pool, "LEGION-208", "critic", true); head != "" {
 		t.Fatalf("the critic's row holds the commit %q right after the clear of its tree's generation, want none", head)
 	}
-	return pool, deploymentEngine(), *issueRecord(t, pool, "LEGION-208")
+	return pool, deploymentEngine(), *issueRecord(t, pool, "LEGION-208"), before
 }
 
-// Only a completion of the entry that stands, on a row that holds that entry's task, moves a review
-// step's commit: a completion the route read before the reset of the tree's generation and
-// the engine applies after it writes no commit of the generation before into the new one. With the
-// promotion (StartPromotedWorker raises the critic's row to the next entry, whose task names no
-// commit), a completion of the entry before the reset is refused HANDOFF_STALE_ENTRY under the
-// fact's lock, since step ends with no handoff record and so nothing but its entry says which
-// entry's work it is (intake.BehindEntryClause): it moves nothing, and the step's commit stays empty. A
-// completion of no entry is judged by nothing of an entry: it moves the step and leaves its commit
-// empty, and the critic's next task names none; the control, a completion of the promoted entry,
-// writes X, which that task names. Without the promotion (the root waits in the line), the row
-// stands on the entry before the reset with no task, and a completion of that entry writes none.
+// A matching head alone cannot restore review history cleared by readmission.
 func TestACompletionOfTheEntryBeforeAResetMovesNoStepCommit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		promoted bool
 		entry    int64
-		refused  bool
+		refusal  string
 		want     string
 	}{
-		{"the entry before the reset, after the promotion", true, resetEntry, true, ""},
-		{"no entry, after the promotion", true, 0, false, ""},
-		{"the control: the promoted entry", true, resetEntry + 1, false, stepCommitX},
-		{"the entry before the reset, with no promotion", false, resetEntry, false, ""},
+		{"the entry before the reset, after the promotion", true, resetEntry, "HANDOFF_STALE_ENTRY", ""},
+		{"no entry, after the promotion", true, 0, "HANDOFF_STALE_ENTRY", ""},
+		{"the control: the promoted entry", true, resetEntry + 1, "", stepCommitX},
+		{"the entry before the reset, with no promotion", false, resetEntry, "VERDICT_CALLER_FORBIDDEN", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool, engine, child := resetCritic(t)
+			pool, engine, child, before := resetCritic(t)
+			report := reviewCompletionOfRun(child.Key, before, stepCommitX, "fail")
 			if tc.promoted {
 				applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 					return engine.startPromotedOn(ctx, tx, child, "critic")
 				})
-				run := roleEntryOf(t, pool, engine, child.Key, "critic")
+				run := taskRoleRun(t, pool, engine, child.Key, "a", "critic")
 				if run.Entry.Entry != resetEntry+1 || strings.Contains(run.Entry.Task, reviewround.CommitLabel) {
 					t.Fatalf("the promoted critic is on entry %d with the task %q, want entry %d naming no %s", run.Entry.Entry, run.Entry.Task, resetEntry+1, reviewround.CommitLabel)
 				}
+				if tc.entry != before.Entry.Entry {
+					report = reviewCompletionOfRun(child.Key, run, stepCommitX, "fail")
+					report.Entry = tc.entry
+				}
 			}
 
-			if tc.refused {
-				result := complete(t, pool, engine, "critic-fail", intake.HandoffComplete{Generation: child.Generation, Issue: child.Key, Role: "critic",
-					Claim: wakeTokenOf(t, child.Key, "critic"), Summary: "reported", Commit: stepCommitX, Verdict: "fail", Entry: tc.entry})
-				got := issueOf(t, pool, engine, child.Key)
-				role := stepRoleOf(t, pool, engine, child.Key)
-				if refusalCode(result) != "HANDOFF_STALE_ENTRY" || got.Phase != phase.Step || role != "critic" {
-					t.Fatalf("the critic's fail of entry %d with entry %d standing: refusal %+v, %s stands in %s at the %q step; want HANDOFF_STALE_ENTRY and the critic's step",
-						tc.entry, resetEntry+1, result.Refusal, child.Key, got.Phase, role)
+			result := complete(t, pool, engine, "critic-fail", report)
+			if tc.refusal == "" {
+				mustTake(t, "completion of the promoted review", result)
+			} else {
+				if refusalCode(result) != tc.refusal || !result.Unspent {
+					t.Fatalf("completion of entry %d = %+v, want %s, unspent", report.Entry, result, tc.refusal)
 				}
-				if head := stepReviewedHead(t, pool, child.Key, "critic", false); head != "" {
-					t.Fatalf("the critic's step holds the commit %q after the refused completion of entry %d, want none", head, tc.entry)
+				assertWalksAt(t, pool, engine, child.Key, phase.Step, stepPlace(2))
+				if row := taskRoleRow(t, pool, engine, child.Key, "a", "critic"); row.Completed() || row.Decision != nil {
+					t.Fatalf("the refused completion wrote a review decision or a completion: %+v", row)
 				}
-				return
 			}
-			reportsAtEntry(t, pool, engine, "critic-fail", child.Key, child.Generation, "critic", "fail", stepCommitX, tc.entry)
 
 			if head := stepReviewedHead(t, pool, child.Key, "critic", !tc.promoted); head != tc.want {
 				t.Fatalf("the critic's step holds the commit %q after its completion of entry %d, want %q", head, tc.entry, tc.want)
 			}
+			if tc.refusal != "" {
+				// Re-enter independently of the refused verdict, to check the next task's range.
+				move(t, pool, engine, child.Key, TriggerBackward, stepPlace(1), record.PhaseRow{})
+			}
+			assertWalksAt(t, pool, engine, child.Key, phase.Implementing, stepPlace(1))
+			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: child.Key, Repo: child.Repo, Number: 43,
+				Branch: claim.IssueBranch(child.Key), HeadSHA: stepCommitY, Failing: []string{}})
 			reportsAtEntry(t, pool, engine, "impl-after", child.Key, child.Generation, claim.RoleImplementer, "", stepCommitY, 0)
-			next := roleEntryOf(t, pool, engine, child.Key, "critic").Entry.Task
-			if named := strings.Contains(next, reviewround.CommitLabel); named != (tc.want != "") {
-				t.Fatalf("the critic's next task = %q; naming a %s is %t, want %t", next, reviewround.CommitLabel, named, tc.want != "")
+			next := taskRoleRun(t, pool, engine, child.Key, "a", "critic")
+			if tc.want == "" && strings.Contains(next.Entry.Task, reviewround.CommitLabel) ||
+				tc.want != "" && !strings.Contains(next.Entry.Task, reviewedPartOf(tc.want)) {
+				t.Fatalf("the critic's next task = %q, want reviewed commit %q", next.Entry.Task, tc.want)
 			}
 		})
 	}

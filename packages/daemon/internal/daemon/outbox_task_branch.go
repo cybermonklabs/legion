@@ -129,6 +129,12 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 		if !ok {
 			return fmt.Errorf("make the branch of task %s of %s: it needs %s, which its plan holds no task of", task.Task, issue.Key, id)
 		}
+		if need.CarriedUnmerged() {
+			// A need carried from an ended change whose work did not merge is no join input
+			// (record.PlanTask.CarriedUnmerged, as JoinInputs reads it): the task joins only what
+			// merged, the default branch where nothing did.
+			continue
+		}
 		if stored.TaskAttestations {
 			// The legacy join helper reads BranchOf. Give it the recorded SHA rather than a
 			// branch whose head can move during this operation.
@@ -153,7 +159,7 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 		if err != nil {
 			return err
 		}
-		if err := r.openTaskPullRequest(ctx, github, repo, issue, task.Task, branch, base); err != nil {
+		if err := r.openTaskPullRequest(ctx, row, github, repo, issue, task.Task, branch, base); err != nil {
 			return fmt.Errorf("open the pull request of task %s of %s, which no step of it implements: %w", task.Task, issue.Key, err)
 		}
 	}
@@ -211,7 +217,9 @@ func inputsNotContained(sources, contained map[string]string) string {
 // nothing base lacks gets none, no error and no commit, and a pull request open on branch already
 // is kept (ghbranch.OpenPullRequest), so a row that runs again opens none. It runs after the check
 // of the row's attempt (taskBranch), so a row of an attempt the task left opens nothing.
-func (r *outbox) openTaskPullRequest(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, issue record.Issue, task, branch, base string) error {
+// Record GitHub's reply before applying TaskJoined so the first attester can name its own pull
+// request even if its opened webhook has not arrived.
+func (r *outbox) openTaskPullRequest(ctx context.Context, row record.OutboxRow, github githubrest.Client, repo ghrepo.Repository, issue record.Issue, task, branch, base string) error {
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
 	comparison, err := github.Compare(ctx, base, branch)
@@ -225,12 +233,26 @@ func (r *outbox) openTaskPullRequest(ctx context.Context, github githubrest.Clie
 	}
 	body := fmt.Sprintf("No step of task %s of %s implements, so Legion opened this pull request for the work its branch holds.\n\nDispatch: %s",
 		task, issue.Key, issue.Key)
-	number, err := ghbranch.OpenPullRequest(ctx, github, repo, branch, base, fmt.Sprintf("%s: %s", issue.Key, task), body, r.privateNameRules)
+	streamAt := r.streamAt
+	if streamAt == nil {
+		streamAt = streamPointWithoutConsumers
+	}
+	at, err := streamAt(ctx)
+	if err != nil {
+		return fmt.Errorf("read the stream's position before opening the pull request: %w", err)
+	}
+	pull, err := ghbranch.OpenPullRequest(ctx, github, repo, branch, base, fmt.Sprintf("%s: %s", issue.Key, task), body, r.privateNameRules)
 	if err != nil {
 		return err
 	}
 	r.log.Info("outbox opened the pull request of a task no step of which implements", "issue", issue.Key, "task", task,
-		"branch", branch, "base", base, "pullRequest", number)
+		"branch", branch, "base", base, "pullRequest", pull.Number)
+	fact := intake.OpenedOn(repo.String(), branch, pull)
+	fact.StreamAt = at
+	id := fmt.Sprintf("task-pull-opened:%s:%d:%d", issue.Key, row.ID, pull.Number)
+	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", id, fact, r.handlers...); err != nil {
+		return fmt.Errorf("record the open pull request %s#%d: %w", repo, pull.Number, err)
+	}
 	return nil
 }
 

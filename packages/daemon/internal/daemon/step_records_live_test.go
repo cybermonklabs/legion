@@ -215,29 +215,22 @@ func (l *stepRecordsLive) walkToTheSecondReview() {
 	l.implement()
 	l.test()
 	l.note("planning, implementing and testing completed, each naming its handoff record on Dispatch; %s in reviewing", l.key)
-	l.review("CHANGES_REQUESTED", phase.Implementing)
-	l.note("%s requested changes on the pull request's head: %s back in implementing", stepRecordsPerson, l.key)
+	l.review("changes", phase.Implementing)
+	l.note("the reviewer's completion requested changes at the pull request's head: %s back in implementing", l.key)
 	l.implement()
 	l.test()
 	l.note("implementing and testing completed again: %s in reviewing for the second time", l.key)
 }
 
-// outage stops the whole Dispatch server for the second review and a refused sign-off. It restarts
-// that server for the acceptance status write, then stops it after the write lands and before the
-// sign-off fact applies. The successful sign-off and retro complete with Dispatch down, leaving
-// their records queued. While it is stopped, dispatch steps must fail naming the unreachable server
-// and the outbox must hold unfinished step records. The second review, acceptance and retro ended
-// records must appear within the outbox's longest backoff and one lease after Dispatch restarts on
-// the same database and port. The merger's start reads the design approval from Dispatch. Run the
-// merge after verifying the outage records. The merge closes nothing by itself: the issue waits in
-// verifying for the read of its checks, which closes it, since the project runs no production check
-// and the issue has no check to wait for. Then verify that the ended merge record appears within
-// the same bound after the merge.
+// Cut Dispatch on either side of the sign-off's status write: before it, neither the review
+// report nor sign-off can commit; after it lands, the sign-off and retro can commit while their
+// step records wait for Dispatch. The merger reads the design approval, so drive the merge only
+// after Dispatch is back and the outage's records are visible.
 func (l *stepRecordsLive) outage() {
 	t := l.t
+	l.reviewAcrossDispatchOutage()
 	l.dispatch.stop()
-	l.note("Dispatch stopped (SIGINT) with %s in reviewing", l.key)
-	l.review("APPROVED", phase.Accepting)
+	l.note("Dispatch stopped (SIGINT) with %s in accepting", l.key)
 	architect := l.worker(claim.RoleArchitect)
 	architect.ownTurn()
 	status, body := l.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(), "issue": l.key}, false)

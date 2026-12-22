@@ -100,6 +100,27 @@ func (c Core) storedPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	return *stored, nil
 }
 
+func (e Events) ShareReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, failed record.Attestation, report record.PhaseRow, text string) error {
+	l, ok := lineOf(linesOf(stored), failed.Task)
+	if !ok {
+		return nil
+	}
+	task, err := e.core.task(ctx, tx, issue, l, true)
+	if err != nil {
+		return err
+	}
+	open, err := e.core.openRuns(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	target, shared := workflow.SharedReturnTarget(workflow.State{Generation: int64(issue.Generation), OpenRuns: open}, task, failed.SourceHead)
+	if !shared {
+		return nil
+	}
+	target.Reviewed = failed.Attester
+	return e.core.queueSharedReturn(ctx, tx, issue, target, report, text)
+}
+
 type pullRequestReadKey struct{}
 
 type pullRequestReadInput struct {
@@ -155,43 +176,8 @@ func (e Events) StartupPullRead(ctx context.Context, tx pgx.Tx, issue, task stri
 	return workflow.ReadPullRequestMergeState(state.Issues[0], p), nil
 }
 
-// reviewRoundPullKey carries the observed non-linked pull request for a review whose run names none.
-type reviewRoundPullKey struct{}
-
-// Review applies the core's widened pull_request event of a review of pr under key to issue (cause
-// review, INFRA-3570 S3): review is the review as the engine decoded it, task the task of the
-// scope pr is read on. The event carries the row the record holds for pr (storedPullRequest), as
-// PullRequest's does. The core alone judges who decides, of which run, and what (LEGION's Q5). Its
-// source time is the engine's clock (Engine.Now); the review's own submission time rides in review.
-func (e Events) Review(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, review workflow.Review) error {
-	stood, err := e.core.issue(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
-	stored, err := e.core.storedPullRequest(ctx, tx, pr)
-	if err != nil {
-		return fmt.Errorf("apply the review %d of %s#%d to %s: %w", review.ID, pr.Repo, pr.Number, issue, err)
-	}
-	if stored.Issue != issue {
-		return nil
-	}
-	ctx = withPullRequestRead(ctx, stored, workflow.PullRequestSnapshot{})
-	if !stored.Linked {
-		ctx = context.WithValue(ctx, reviewRoundPullKey{}, &stored)
-	}
-	event := workflow.PullRequestEvent{Task: task, PullRequest: e.core.pullRequestOf(stood, stored), Cause: workflow.CauseReview, Review: review}
-	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(TimeOf(e.core.flow.Now()), event)))
-	if err != nil {
-		return fmt.Errorf("apply the review %d of %s#%d to %s: %w", review.ID, pr.Repo, pr.Number, issue, err)
-	}
-	return heldApply(result, fmt.Sprintf("apply the review %d of %s#%d to %s", review.ID, pr.Repo, pr.Number, issue))
-}
-
-// heldRead says whether err is a load's refusal of an issue the core holds for its plan's
-// unrecorded needs (corerun.HeldSubject, Core.Load): the core steps nothing of such an issue, so no
-// round of it stands to read, and each read of a round below answers as for none rather than fail
-// the fact that asks. The load that finds the hold writes it as every load does
-// (Engine.HoldForSinks), the one write such a read makes.
+// heldRead says whether the issue is held for the plan's unrecorded needs. No round of a held
+// issue stands to read. The load records the hold through Engine.HoldForSinks.
 func heldRead(err error) bool {
 	var holding *corerun.HeldSubject
 	return errors.As(err, &holding)
@@ -271,7 +257,7 @@ func (e Events) issueState(ctx context.Context, tx pgx.Tx, issue string) (loaded
 func (e Events) taskState(ctx context.Context, tx pgx.Tx, loaded loadedIssue, task string) (workflow.State, error) {
 	s := loaded.state
 	s.PullRequest, s.Linked, s.Implementer = workflow.PullRequest{}, nil, ""
-	if err := e.core.subjectOf(ctx, tx, loaded.stood, loaded.stored, task, nil, &s); err != nil {
+	if err := e.core.subjectOf(ctx, tx, loaded.stood, loaded.stored, task, &s); err != nil {
 		return workflow.State{}, err
 	}
 	return s, nil
@@ -309,6 +295,14 @@ func (e Events) Settle(ctx context.Context, tx pgx.Tx, issue, key string) error 
 		return fmt.Errorf("settle %s: %w", issue, err)
 	}
 	return heldApply(result, "settle "+issue)
+}
+
+func (e Events) StaleCheck(ctx context.Context, tx pgx.Tx, issue, key, task, check string) error {
+	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewStaleCheck(TimeOf(e.core.flow.Now()), task, check)))
+	if err != nil {
+		return fmt.Errorf("apply the new version of check %s of %s: %w", check, issue, err)
+	}
+	return heldApply(result, "apply the new version of check "+check)
 }
 
 // AgentAvailable has the core hand on each agent the fact freed of issue, in the fact's
@@ -373,8 +367,10 @@ func (e Events) SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task str
 // it (JudgeSignOff), and answers its refusal; otherwise the acceptance's sign-off is written (Save)
 // and the task moves where the settle's sign-off pass moves it, its start carried as any move's.
 // The event spends no key (Core.Spent). Its source time is the engine's clock (Engine.Now).
-func (e Events) SignOff(ctx context.Context, tx pgx.Tx, issue, key, task string) (*intake.Refusal, error) {
-	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewSignOff(TimeOf(e.core.flow.Now()), task)))
+func (e Events) SignOff(ctx context.Context, tx pgx.Tx, issue, key, task, head string) (*intake.Refusal, error) {
+	event := workflow.NewSignOff(TimeOf(e.core.flow.Now()), task)
+	event.SignOffHead = head
+	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, event))
 	if err != nil {
 		return nil, fmt.Errorf("apply the sign-off of %s: %w", issue, err)
 	}
@@ -392,18 +388,19 @@ func (e Events) SignOff(ctx context.Context, tx pgx.Tx, issue, key, task string)
 // JudgeSignOff is the core's judgement of the owner's sign-off of task of issue, "" where the call
 // names none, on the state the record holds in tx, loaded as the sign_off event's apply loads it,
 // its kept effects among it (corerun.Runner.StateIn), and never written
-// (workflow.SignOffJudgement, the judgement the sign_off event applies): its refusal, nil where
-// none refuses it, and the task it judged: the task it accepts, or the task whose wait for the
-// join of its needs refuses it; "" for any other refusal.
-func (e Events) JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string) (*intake.Refusal, string, error) {
-	state, err := e.runner.StateIn(ctx, tx, issue, Event(issue, workflow.NewSignOff(TimeOf(e.core.flow.Now()), task)))
+// (workflow.SignOffJudgement, the judgement the sign_off event applies): its refusal, or else the
+// task it accepts.
+func (e Events) JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task, head string) (*intake.Refusal, string, error) {
+	event := workflow.NewSignOff(TimeOf(e.core.flow.Now()), task)
+	event.SignOffHead = head
+	state, err := e.runner.StateIn(ctx, tx, issue, Event(issue, event))
 	if err != nil {
 		return nil, "", fmt.Errorf("judge the sign-off of %s: %w", issue, err)
 	}
 	if len(state.Issues) != 1 {
 		return nil, "", fmt.Errorf("judge the sign-off of %s: the load holds %d issues, want 1", issue, len(state.Issues))
 	}
-	refusal, judged := workflow.SignOffJudgement(state.Issues[0], task)
+	refusal, judged := workflow.SignOffJudgement(state.Issues[0], task, head)
 	if refusal != nil {
 		return refusalOf(*refusal), judged, nil
 	}

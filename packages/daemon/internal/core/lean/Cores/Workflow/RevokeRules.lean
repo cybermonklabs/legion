@@ -553,17 +553,19 @@ theorem revokeInv_step {st W q : Stepping} {T : Task} {ti : Nat} {done : List St
   by_cases hc : (!revocable (q.s.tasks.getD (taskIndex q.s.tasks a).1 default) ||
       lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks a).1 default) == 0) = true
   · rw [returnInputStep_skipped q T row c a hc]
-    refine ⟨hids, hall, fun id hid hr hl => ?_, hT0⟩
-    rcases List.mem_append.1 hid with hid | hid
-    · exact hdone' id hid hr hl
-    · rw [List.mem_singleton] at hid
-      subst hid
-      rcases hall (taskIndex st.s.tasks id).1 with he | hs
-      · rw [hk', he, hr] at hc
-        have h0 : (lastImplementation (W.s.tasks.getD (taskIndex st.s.tasks id).1 default) == 0) = true := by
-          simpa only [Bool.not_true, Bool.false_or] using hc
-        exact absurd (beq_iff_eq.1 h0) hl
-      · exact hs
+    have hskip : RevokeInv st W T (done ++ [a]) q := by
+      refine ⟨hids, hall, fun id hid hr hl => ?_, hT0⟩
+      rcases List.mem_append.1 hid with hid | hid
+      · exact hdone' id hid hr hl
+      · rw [List.mem_singleton] at hid
+        subst hid
+        rcases hall (taskIndex st.s.tasks id).1 with he | hs
+        · rw [hk', he, hr] at hc
+          have h0 : (lastImplementation (W.s.tasks.getD (taskIndex st.s.tasks id).1 default) == 0) = true := by
+            simpa only [Bool.not_true, Bool.false_or] using hc
+          exact absurd (beq_iff_eq.1 h0) hl
+        · exact hs
+    exact shareFailedInput_preserves hskip fun _ _ => hskip
   have hc' : (!revocable (q.s.tasks.getD (taskIndex q.s.tasks a).1 default) ||
       lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks a).1 default) == 0) = false := by simpa using hc
   have hlt : (taskIndex q.s.tasks a).1 < q.s.tasks.length := index_lt_of_kept hc
@@ -598,7 +600,7 @@ theorem revokeInv_step {st W q : Stepping} {T : Task} {ti : Nat} {done : List St
   obtain ⟨hA, hR, hM⟩ := hsteps _ hXmem _ (Rows.mem_of_stepAt himpX) himpX
   have hmoved : returnedInput q.s a = { W.s.tasks.getD (taskIndex q.s.tasks a).1 default with
       «at» := lastImplementation (W.s.tasks.getD (taskIndex q.s.tasks a).1 default), state := TaskRunning,
-      wait := "", pass := (W.s.tasks.getD (taskIndex q.s.tasks a).1 default).pass + 1 } := by
+      wait := "", pass := (W.s.tasks.getD (taskIndex q.s.tasks a).1 default).pass + 1, endedUnmerged := false } := by
     unfold returnedInput
     dsimp only
     rw [hqk]
@@ -707,7 +709,8 @@ theorem returnAttested_meets (st : Stepping) (ti : Nat) (c : Handoff) (hC : Rows
   · refine ⟨fun hw => ?_, fun hn => by simp [hv] at hn⟩
     rw [returnAttested_held_trace st ti c ha himp hin hf hv]
     refine holdInputs_inv (fun q => ¬ OwedAt q.s (st.s.tasks.getD ti default)) ?_ _ _
-      ((revokeInv_base st ti (toldFor st ti)).2.2.2 hw)
+      (shareFailedInputs_preserves (P := fun q => ¬ OwedAt q.s (st.s.tasks.getD ti default)) (fun _ _ hp _ => hp) _ _
+        ((revokeInv_base st ti (toldFor st ti)).2.2.2 hw))
     intro q j hq
     rcases waitVerifying_cases q j with he | ⟨-, he⟩ <;> rw [he] <;> exact hq
   have hv := Bool.of_not_eq_true hv

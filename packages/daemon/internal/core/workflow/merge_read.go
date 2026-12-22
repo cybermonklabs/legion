@@ -72,14 +72,14 @@ func ReadPullRequestMergeState(s State, p PullRequestEvent) bool {
 	if settled && settlementRefreshesConflict(s, t, row, pr) {
 		return true
 	}
-	if !own && (!worksLinks(t) || !mergesInRound(pr, false)) {
+	if !own && (!worksLinks(t) || !linkedInRound(&pr)) {
 		return false
 	}
 	// The round reads an approval of its own members alone, the task's own pull request and its
 	// links: another pull request on the task's branch (the read target) is read for its head moves
 	// and its conflicts, never for a round that does not review it.
 	member := !own || s.OwnsPullRequest(p.PullRequest)
-	return technicalReadOwed(s, t, row, pr) || inRound && member && approvalReads(t, row, pr, own)
+	return technicalReadOwed(s, t, row, pr) || inRound && member && approvalReads(s, t, row, pr, own)
 }
 
 func changedReadHead(s State, p PullRequestEvent) bool {
@@ -154,11 +154,24 @@ func (st *stepping) readAfterReviewReport(task string) {
 	t, ok := taskOf(st.s.Tasks, task)
 	pr := st.s.PullRequest
 	// A passed non-merging task can retain its last review place until its dependent attests it.
-	if !ok || t.State != TaskRunning || !roundStands(t) || st.s.OutOfWorkflow || pr.State != PullRequestOpen {
+	if !ok || t.State != TaskRunning || !roundStands(t) || st.s.OutOfWorkflow {
 		return
 	}
 	row := rowAt(st.s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
-	if approvalReads(t, row, pr, true) {
+	if approvalReads(st.s, t, row, pr, true) {
 		st.emit(Effect{Kind: EffectReadMergeState, Read: PullRequestKey{Repo: pr.Repo, Number: pr.Number}})
 	}
+	for _, link := range st.s.Linked {
+		if approvalReads(st.s, t, row, link, false) {
+			st.emit(Effect{Kind: EffectReadMergeState, Read: PullRequestKey{Repo: link.Repo, Number: link.Number}})
+		}
+	}
+}
+
+func approvalReads(s State, t Task, row Row, pr PullRequest, own bool) bool {
+	if pr.State != PullRequestOpen || own && pr.Task != t.ID || !reviewRerunDecisionCurrent(s, t, row) || conflictRound(pr) {
+		return false
+	}
+	d := roundReadDecision(s, t, row, &pr, own)
+	return d.State == DecisionApproved && approvalStands(pr, own, d.Head)
 }

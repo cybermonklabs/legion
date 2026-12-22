@@ -59,52 +59,70 @@ func TestSettleAsksTheReadWhereEveryOtherTaskIsDone(t *testing.T) {
 
 func TestReviewBindsApprovalOnlyWhenTheGateLetsItMove(t *testing.T) {
 	t.Parallel()
+	const reviewed = "approved-head"
+	const reviewer = "LEG-7/reviewer"
+	const handoff = `{"review":"gate passed"}`
 	for _, tc := range []struct {
-		name     string
-		person   bool
-		noReport bool
-		open     bool
-		runPull  int64
-		noRun    bool
-		wantPull int64
+		name         string
+		open         bool
+		runPull      int64
+		noRun        bool
+		gitHubVote   string
+		noCompletion bool
+		focusedHead  string
+		wantMove     bool
+		wantPull     int64
 	}{
-		{name: "App approval, gate open", open: true, runPull: 43, wantPull: 43},
-		{name: "person approval, gate open", person: true, open: true, runPull: 43, wantPull: 43},
-		{name: "App approval before report, gate open", noReport: true, open: true, runPull: 43, wantPull: 43},
-		{name: "control: person approval before report, gate open", person: true, noReport: true, open: true, runPull: 43},
-		{name: "control: App approval, gate closed", runPull: 43},
-		{name: "control: person approval, gate closed", person: true, runPull: 43},
-		{name: "a run that names no pull request does not bind the slot", open: true},
-		{name: "no run falls back to the task pull request", open: true, noRun: true, wantPull: 42},
+		{name: "completion, gate open", open: true, runPull: 43, wantMove: true, wantPull: 43},
+		{name: "App vote without a completion, gate open", open: true, runPull: 43, gitHubVote: "app", noCompletion: true},
+		{name: "person vote without a completion, gate open", open: true, runPull: 43, gitHubVote: "person", noCompletion: true},
+		{name: "App vote and legacy report, gate open", open: true, runPull: 43, gitHubVote: "app"},
+		{name: "person vote and legacy report, gate open", open: true, runPull: 43, gitHubVote: "person"},
+		{name: "completion, gate closed", runPull: 43},
+		{name: "person vote, gate closed", runPull: 43, gitHubVote: "person"},
+		{name: "a run that names no pull request does not bind the slot", open: true, wantMove: true},
+		{name: "no recorded review run cannot move or bind", open: true, noRun: true},
+		{name: "focused pull request has approval of the reviewed head", open: true, runPull: 42, focusedHead: reviewed, wantMove: true, wantPull: 42},
+		{name: "focused pull request has approval of another head", open: true, runPull: 42, focusedHead: "other-head"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			start := gateReadState(tc.open)
-			start.Tasks[0].Line[0] = workflow.LineStep{Phase: workflow.Reviewing, Role: workflow.Reviewer, Implements: true}
-			start.Tasks[0].PullState, start.Tasks[0].PullHead = workflow.PullRequestMerged, "approved-head"
-			start.Tasks[0].PullNumber = 42
-			start.PullRequest.Number = 41 // The state's focused pull request need not belong to the task that moves.
-			start.Rows[0].Role, start.Rows[0].Commit = workflow.Reviewer, "reported-head"
-			start.Rows[0].Decision = workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "approved-head", Person: tc.person}
-			start.Runs[0].Role, start.Runs[0].Entry = workflow.Reviewer, 7
+			task := &start.Tasks[0]
+			task.Line[0] = workflow.LineStep{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: reviewer, Implements: true}
+			task.PullState, task.PullHead, task.PullNumber, task.PullRepo = workflow.PullRequestOpen, reviewed, 42, "o/r"
+			task.PassedHead, task.JoinedHead, task.ReadComparedKnown = reviewed, reviewed, true
+			task.JoinedInputs = []workflow.Input{{Key: "head:m", Head: reviewed}}
+			// The focused pull request need not belong to the task that moves.
+			start.PullRequest.Number = 41
+			if tc.focusedHead != "" {
+				start.PullRequest = workflow.PullRequest{Task: "m", State: workflow.PullRequestOpen, Head: reviewed, Repo: "o/r", Number: 42,
+					Approval: workflow.Approval{Yes: true, Head: tc.focusedHead}}
+			}
+			row := &start.Rows[0]
+			row.Role, row.Claim, row.Commit, row.Verdict, row.Report = workflow.Reviewer, reviewer, reviewed, workflow.VerdictPass, handoff
+			row.Decision = workflow.ReviewDecision{State: workflow.DecisionApproved, Head: reviewed, Body: handoff, Entry: 7}
+			if tc.gitHubVote != "" {
+				row.Verdict, row.Decision.Review = "", 5
+				row.Decision.Person = tc.gitHubVote == "person"
+			}
+			start.Runs[0].Role, start.Runs[0].Claim, start.Runs[0].Entry = workflow.Reviewer, reviewer, 7
 			start.Runs[0].PullRequest = tc.runPull
-			wantEntry := int64(7)
 			if tc.noRun {
-				start.Runs, wantEntry = nil, 0
+				start.Runs = nil
 			}
-			if tc.noReport {
-				start.Rows[0].Completed, start.Rows[0].Commit = 0, ""
+			if tc.noCompletion {
+				row.Completed, row.Commit, row.Report = 0, "", ""
 			}
-			wantMove := tc.open && !(tc.person && tc.noReport)
 
 			next, effects := workflow.Step(start, workflow.NewSettle(300))
-			if moved := next.Tasks[0].At == 2; moved != wantMove {
-				t.Fatalf("the review moved = %t, want %t; task %+v", moved, wantMove, next.Tasks[0])
+			if moved := next.Tasks[0].At == 2; moved != tc.wantMove {
+				t.Fatalf("the review moved = %t, want %t; task %+v, effects %+v", moved, tc.wantMove, next.Tasks[0], effects)
 			}
 			count := 0
 			for i, effect := range effects {
 				if effect.Kind == workflow.EffectBindApproval {
 					count++
-					if want := (workflow.ApprovalBinding{Task: "m", Head: "approved-head", Entry: wantEntry, PullRequest: tc.wantPull}); effect.Bind != want || i != 0 {
+					if want := (workflow.ApprovalBinding{Task: "m", Head: reviewed, Entry: 7, PullRequest: tc.wantPull}); effect.Bind != want || i != 0 {
 						t.Errorf("binding = %+v at %d, want %+v before effects of the move", effect.Bind, i, want)
 					}
 				}

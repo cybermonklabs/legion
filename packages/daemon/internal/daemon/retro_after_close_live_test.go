@@ -36,13 +36,13 @@
 //
 // The driver names no production symbol of this change: it reads what the daemon records of a retro
 // through the Dispatch stand-in's step rows, the daemon's HTTP routes, the prompts the agents were
-// given and the claims the runtime launched, and three tables through SQL: run_retros, for an
-// issue's retros after a close (retrosAfterClose, which reads none where the table does not exist,
-// as on main), tree_lifecycles, for a lifecycle's epoch (lifecycleEpoch) and whether its cleanup is
+// given and the claims the runtime launched, and tables through SQL: task_retros (run_retros on
+// an older schema), for an issue's retros after a close (retrosAfterClose), tree_lifecycles, for a
+// lifecycle's epoch (lifecycleEpoch) and whether its cleanup is
 // reserved (treeCleanup), and outbox, for the linger_close row a park queues, which it brings due
 // with the issue's linger_until (endLinger), for the linger_close rows that name the end of a
 // tree's last retro after a close (retrosEndedRows), which it brings due with that end and the
-// tree's run_retros ends moved an hour back (passHourAfterRetros), and for a retro phase's start
+// tree's retro end times moved an hour back (passHourAfterRetros), and for a retro phase's start
 // row still queued (queuedRetroStarts). So the same file builds and runs on main beside this
 // branch's linger_end_test.go (endLinger) and its change of the Dispatch stand-in
 // (dispatch_board_test.go), which the script's negative control lays over main with it
@@ -1088,7 +1088,7 @@ func (r *retroLive) parkedRootClosed(root, status string, expired bool) {
 	finding := r.publishFinding(root, architect.token, agent)
 	r.completesRetro(root, agent, mark, 4)
 	if _, open := r.retrosAfterClose(root); open != 0 {
-		r.fail("%s's run_retros rows hold %d open retros after its report, want none: the report ended the tree's last open retro", root, open)
+		r.fail("%s holds %d open retros after its report, want none: the report ended the tree's last open retro", root, open)
 	}
 	r.note("read back: the retro's report came at once after the finding and ended the last open retro of %s's tree", root)
 	r.wokenArchitect(root, architect.token, architectFile, architect.boot, finding)
@@ -1728,14 +1728,6 @@ func (r *retroLive) waitProcessedAny(eventID string) {
 
 // ---- the walk of an issue through its steps ------------------------------------------------------
 
-// walkTo plays key, an issue whose first phase started, through its steps up to the phase to: the
-// planner's plan, the implementer's push, the tester's pass, the reviewer's turn and its own
-// approval, and the architect's sign-off. Each role's process registers when the daemon launches
-// its claim and takes the task the daemon sends it. The reviewer ends its turn without completing
-// and approves the pull request with a review of its own: the review App's, whose Legion footer
-// names the session the reviewer's claim registered and the head (the workflow core's reviewOn). That
-// review ends the round with no completion, where a person's approval waits for one (workflow's
-// reviewRound).
 func (r *retroLive) walkTo(key string, to phase.Phase) {
 	r.t.Helper()
 	tree := r.treeOf(key)
@@ -1764,11 +1756,7 @@ func (r *retroLive) walkTo(key string, to phase.Phase) {
 			r.complete(key, tree, claim.RoleTester, "test", testCompletion(pull.Head.SHA))
 		}},
 		{phase.Reviewing, phase.Accepting, func() {
-			reviewer := r.registerTask(key, tree, claim.RoleReviewer)
-			if submitted := r.d.submitReview(api.ReviewSubmitRequest{GrantID: reviewer.grant(), Event: record.ReviewApprove, Body: "Approved."}); submitted.Head != stepRecordsHead {
-				r.fail("the daemon posted %s's reviewer's approval at %s, want %s", key, submitted.Head, stepRecordsHead)
-			}
-			reviewer.endTurn()
+			r.complete(key, tree, claim.RoleReviewer, "review", reviewCompletion("approve", stepRecordsHead))
 		}},
 		{phase.Accepting, phase.Retro, func() { r.signOff(key) }},
 	} {
@@ -1871,11 +1859,8 @@ func (r *retroLive) mergeOf(key string) {
 
 // ---- what a step reads ---------------------------------------------------------------------------
 
-// taskMark is what the driver held of a claim's process when an issue closed, so that what came after
-// the close is told from what came before it: the process the claim had (nil for none), how many
-// prompts it held, how many launches the claim had had, how many processes the driver had played,
-// how many status writes Dispatch's stand-in held, and how many of the issue's run_retros rows held
-// a retro after a close (retrosAfterClose).
+// taskMark records the claim's process and counts its prompts, launches, processes played,
+// registrations, status writes and opened retros at one point in the test.
 type taskMark struct {
 	agent         *retroAgent
 	prompts       int
@@ -1900,21 +1885,34 @@ func (r *retroLive) markOf(issue string, role claim.Role) taskMark {
 	return mark
 }
 
-// retrosAfterClose is how many of issue's run_retros rows hold a retro after a close, and how many
-// of those are open, read through SQL. A database with no run_retros table, main's, holds none.
+// retroFactsTable is the table the booted daemon's schema uses for retro facts, or "" on a
+// negative-control release that stored no retros.
+func (r *retroLive) retroFactsTable() string {
+	r.t.Helper()
+	var tasks, runs bool
+	if err := r.st.Pool().QueryRow(context.Background(),
+		`select to_regclass('task_retros') is not null, to_regclass('run_retros') is not null`).Scan(&tasks, &runs); err != nil {
+		r.fail("look for retro facts: %v", err)
+	}
+	switch {
+	case tasks:
+		return "task_retros"
+	case runs:
+		return "run_retros"
+	default:
+		return ""
+	}
+}
+
 func (r *retroLive) retrosAfterClose(issue string) (opened, open int) {
 	r.t.Helper()
-	ctx := context.Background()
-	var table bool
-	if err := r.st.Pool().QueryRow(ctx, "select to_regclass('run_retros') is not null").Scan(&table); err != nil {
-		r.fail("look for the run_retros table: %v", err)
-	}
-	if !table {
+	table := r.retroFactsTable()
+	if table == "" {
 		return 0, 0
 	}
-	if err := r.st.Pool().QueryRow(ctx, `select count(*) filter (where opened_at is not null),
-		count(*) filter (where opened_at is not null and ended_at is null) from run_retros where issue = $1`, issue).Scan(&opened, &open); err != nil {
-		r.fail("read the run_retros rows of %s: %v", issue, err)
+	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) filter (where opened_at is not null),
+		count(*) filter (where opened_at is not null and ended_at is null) from `+table+` where issue = $1`, issue).Scan(&opened, &open); err != nil {
+		r.fail("read the retros of %s: %v", issue, err)
 	}
 	return opened, open
 }
@@ -2014,8 +2012,7 @@ func (r *retroLive) requireOneRetroTask(issue string, mark taskMark) {
 }
 
 // requireNoRetro holds that nothing of a retro came to issue after mark: no retro task to its
-// implementer, no launch of it, and no retro row: its run_retros rows hold no retro after a close
-// that they did not hold at mark, and none open (what is the cause names).
+// implementer, no launch of it, no additional retro after a close, and none open.
 func (r *retroLive) requireNoRetro(issue string, mark taskMark, cause string) {
 	r.t.Helper()
 	token := r.token(issue, claim.RoleImplementer)
@@ -2026,7 +2023,7 @@ func (r *retroLive) requireNoRetro(issue string, mark taskMark, cause string) {
 		r.fail("the runtime was asked for %d launches of %s's implementer after %s, want none", launches-mark.launches, issue, cause)
 	}
 	if opened, open := r.retrosAfterClose(issue); opened != mark.retros || open != 0 {
-		r.fail("%s's run_retros rows hold %d retros after a close, %d of them open, after %s; want the %d they held before and none open",
+		r.fail("%s holds %d retros after a close, %d of them open, after %s; want the %d they held before and none open",
 			issue, opened, open, cause, mark.retros)
 	}
 }
@@ -2225,15 +2222,19 @@ func (r *retroLive) retrosEndedRows(root string) int {
 }
 
 // passHourAfterRetros makes the hour after the end of the last retro after a close of root's tree
-// pass, as the record and the queued rows read it, through SQL: the ends of the tree's retros
-// (run_retros.ended_at) and the retrosEnded of root's linger_close rows that name one move 61
-// minutes back together, and those rows come due now. Bringing a row due alone would not do: its
+// pass through SQL: it moves the ends of the tree's retros and the matching linger_close rows'
+// retrosEnded back 61 minutes, then brings those rows due. Bringing a row due alone would not do: its
 // fact waits until its retrosEnded plus the hour. The outbox can take a few sweeps to run the row,
 // so a step waits up to retroWait*3 for what the row does.
 func (r *retroLive) passHourAfterRetros(root string) {
 	r.t.Helper()
 	ctx := context.Background()
-	if _, err := r.st.Pool().Exec(ctx, `update run_retros set ended_at = ended_at - interval '61 minutes' where tree = $1 and ended_at is not null`, root); err != nil {
+	table := r.retroFactsTable()
+	if table == "" {
+		r.fail("the schema holds no table for retro end times")
+		return
+	}
+	if _, err := r.st.Pool().Exec(ctx, `update `+table+` set ended_at = ended_at - interval '61 minutes' where tree = $1 and ended_at is not null`, root); err != nil {
 		r.fail("move the retro ends of %s's tree back an hour: %v", root, err)
 	}
 	if _, err := r.st.Pool().Exec(ctx, `update outbox set next_at = now(), payload = jsonb_set(payload, '{retrosEnded}',

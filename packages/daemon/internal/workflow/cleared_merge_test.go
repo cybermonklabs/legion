@@ -148,15 +148,16 @@ func TestATreesReadmissionInItsLingerBringsBackNoClearedMerge(t *testing.T) {
 		// which finds it merged, records nothing more of it.
 		kept := storedPullRequest(t, r.pool, own.Repo, own.Number)
 		t.Logf("after the re-admission: %s = %+v; #43 = %+v", child, issueRecord(t, r.pool, child), kept)
-		if kept == nil || kept.State != record.PullRequestMerged || kept.MergeSHA != "merge-43" {
-			t.Fatalf("after the re-admission #43 is %+v, want it kept merged at merge-43: its member stands at its merge", kept)
+		if kept == nil || kept.State != record.PullRequestMerged || kept.HeadSHA != retroHead(own.Number) || kept.MergeSHA != "merge-43" {
+			t.Fatalf("after the re-admission #43 is %+v, want it kept at head %s and merge-43: its member stands at its merge",
+				kept, retroHead(own.Number))
 		}
 		ownRead := linkRead(child, own.Repo, own.Number, record.PullRequestMerged, "legion/"+child)
 		ownRead.HeadSHA, ownRead.MergeSHA, ownRead.MergedAt, ownRead.UpdatedAt = retroHead(own.Number), "merge-43", mergedOwn, mergedOwn.Add(time.Minute)
 		r.at(55 * time.Minute)
 		mustSpend(t, "the clear's read of #43", r.apply("reread-43", clearsRead(t, r.pool, ownRead)))
 		if after := storedPullRequest(t, r.pool, own.Repo, own.Number); after == nil || after.State != record.PullRequestMerged ||
-			after.MergeSHA != kept.MergeSHA || !after.MergedAt.Equal(kept.MergedAt) {
+			after.HeadSHA != kept.HeadSHA || after.MergeSHA != kept.MergeSHA || !after.MergedAt.Equal(kept.MergedAt) {
 			t.Fatalf("after the clear's read of #43 the record holds %+v, want #43 as the re-admission kept it, %+v", after, kept)
 		}
 		cleared(t, r, mergedDeployRead(child, mergedDeploy, mergedDeploy.Add(time.Minute)))

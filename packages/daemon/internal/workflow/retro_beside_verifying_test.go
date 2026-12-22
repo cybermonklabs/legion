@@ -496,7 +496,7 @@ func TestALaterVersionMovingTheMergeAfterItLandedEndsTheRetroBesideIt(t *testing
 // A retro left open under a task the plan no longer names as the one that merges, as data an
 // earlier release wrote can hold it past a version that removed that task or made a new task need
 // it, is the retro of that task still: its report is taken, ends the retro's own run passed and
-// writes its rating onto that run's record (retroRunStep, rateRetroRun), and writes no record of
+// writes its rating onto that run's record (rateReportedRetro, by the retro's own task), and writes no record of
 // the task that merges now. Each case writes the version's rows by hand, past writeVersion, which
 // ends such a retro.
 //

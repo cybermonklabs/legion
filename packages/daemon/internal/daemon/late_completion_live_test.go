@@ -6,9 +6,8 @@
 // shared workspace stands on, is answered by the daemon and not by the tool's push checks, which a
 // phase the role left runs none of: `409 HANDOFF_ALREADY_RECORDED`, the answer of every retry of
 // a completion taken (contract 20261218082832), in one request, at the head its report names,
-// with no second record written; a finished tester that completes again is answered the same in
-// one request; and a reviewer whose own approval moved the issue to accepting before it
-// completed has its completion taken, and the daemon writes its review record.
+// with no second record written. The reviewer takes its round with a verdict and its report, and a repeat of that
+// completion after the issue has moved is likewise already recorded.
 // scripts/e2e/late-completion.sh builds this driver with `-tags e2e`, starts the nats-server it
 // runs against and takes the PostgreSQL its caller names (LEGION_TEST_PG_DSN); its `--claude`
 // opt-in runs TestLateCompletionsThroughTheRealClaudeLegionToolLive the same way. The Bazel
@@ -52,11 +51,8 @@
 // the status and code it was answered with, its took and its started role), and GET /legion/v1/state.
 // GitHub is the harness's REST stand-in for the one pull request (liveGitHub, in live_issue_proof_test.go),
 // which this driver starts itself (serveGitHub): the pull request at its head, mergeable and clean, with no
-// reviews, and listed open on the issue's branch, which the implementer's completion reads. The
-// review that moves reviewing on is the reviewer's own: its turn calls the `legion` tool's
-// submit_review, and the daemon posts it as the review App at the head its record holds, on the
-// stand-in's reviews route (githubReviews), and records it as the reviewer's. The two Apps' tokens
-// are workflowTokenRecorder's placeholders, and Envoy's listener is the package's noticeListener,
+// reviews, and listed open on the issue's branch, which the implementer's completion reads.
+// The two Apps' tokens are workflowTokenRecorder's placeholders, and Envoy's listener is the package's noticeListener,
 // with each pane registering at a listener of its own (newPaneListener).
 package daemon
 
@@ -254,8 +250,8 @@ func (r *lateCompletionLive) proveLateCompletions() {
 	r.step("step2-the-finished-implementer-calls-handoff-complete-again-over-the-testers-commit-in-the-shared-workspace", r.finishedImplementerRepeats)
 	r.step("step3-the-tester-pane-completes-testing-through-the-real-tool-naming-its-own-test-record", r.testerCompletes)
 	r.step("step4-the-finished-tester-calls-handoff-complete-again-and-one-request-reaches-the-daemon", r.finishedTesterRepeats)
-	r.step("step5-the-reviewer-pane-completes-after-its-own-approval-moved-the-issue-to-accepting", r.reviewerCompletesLate)
-	r.step("step6-each-repeat-is-answered-already-recorded-in-one-request-and-the-late-completion-is-taken-naming-the-review-record", r.eachAnswerIsTheBranchs)
+	r.step("step5-the-reviewer-completes-then-repeats-after-the-round-moves", r.reviewerCompletes)
+	r.step("step6-the-retries-and-the-review-report-match-their-records", r.eachAnswerIsTheBranchs)
 	r.step("step7-the-merger-completes-after-the-merge-in-verifying", r.mergerCompletesLate)
 }
 
@@ -425,19 +421,25 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 
 	// Each pane's first turn is armed before the boot, since the task that starts it is sent the
 	// moment the pane reports ready. The implementer's is held until step 1 releases it; the
-	// tester's until step 3 does; the reviewer's turn holds its approval until step 5 releases it,
-	// and then its completion until step 5 has seen that approval move the issue to accepting.
+	// tester's until step 3 does; the reviewer's until step 5.
 	r.implementerCall = r.panes[r.token(claim.RoleImplementer)].arm("Phase: implementing.",
 		map[string]any{"op": "handoff_complete", "summary": "Implemented the change at the head the implement report names, pushed to the branch.",
 			"report": r.report("implement")}, true)
 	r.testerCall = r.panes[r.token(claim.RoleTester)].arm("Phase: testing.",
 		map[string]any{"op": "handoff_complete", "summary": "Tested the head the test report names: it passes.", "verdict": "pass",
 			"report": r.report("test")}, true)
-	r.reviewerApproval = r.panes[r.token(claim.RoleReviewer)].arm("Phase: reviewing.",
-		map[string]any{"op": "submit_review", "event": "approve", "body": "Approved: the head is the code this review read."}, true)
-	r.reviewerCall = r.reviewerApproval.then(
-		map[string]any{"op": "handoff_complete", "summary": "Reviewed the head the review report names and approved it.",
-			"report": r.report("review")}, true)
+	reviewer := r.panes[r.token(claim.RoleReviewer)]
+	review := map[string]any{"op": "handoff_complete", "summary": "Approved the reviewed head.",
+		"report": r.report("review"), "verdict": "approve"}
+	if subcase == "rollback-reviewer" {
+		// The support daemon still requires a GitHub decision and takes a reviewer report with no verdict.
+		r.reviewerApproval = reviewer.arm("Phase: reviewing.",
+			map[string]any{"op": "submit_review", "event": "approve", "body": "Approved: the head is the code this review read."}, true)
+		delete(review, "verdict")
+		r.reviewerCall = r.reviewerApproval.then(review, true)
+	} else {
+		r.reviewerCall = reviewer.arm("Phase: reviewing.", review, true)
+	}
 	r.mergerCall = r.panes[r.token(claim.RoleMerger)].arm("Phase: merging.",
 		map[string]any{"op": "handoff_complete", "summary": "Merged the reviewed head; reporting after the merge."}, true)
 	r.seedLateCompletionFixture()
@@ -688,39 +690,35 @@ func (r *lateCompletionLive) finishedTesterRepeats() {
 	r.testerRepeat = lateAnswer{result: result, lines: []loggedRecord{line}}
 }
 
-// Step 5. The reviewer the tester's pass started takes its reviewing task, and its turn is held
-// at the stand-in. The driver releases it: the turn calls the `legion` tool's submit_review with
-// an approval, which the daemon posts as the review App at the head its record holds and records
-// as the reviewer's, and the daemon moves the issue to accepting. Then the same turn goes on and
-// calls handoff_complete with its report. The step records the tool's answer and the daemon's one
-// line for it, holds that the issue stays in accepting, and reads back the review record the
-// daemon wrote. Step 6 judges the answer.
-func (r *lateCompletionLive) reviewerCompletesLate() {
+func (r *lateCompletionLive) reviewerCompletes() {
 	t := r.t
 	reviewer := r.token(claim.RoleReviewer)
-	session := r.heldTurn(claim.RoleReviewer, phase.Reviewing, r.reviewerApproval).Session
-	r.reviewerApproval.release()
-	approved := r.reviewerApproval.awaitResult(t, 2*time.Minute)
-	r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(r.reviewerApproval), approved.isError, approved.text)
-	if approved.isError {
-		t.Fatalf("the reviewer's submit_review was refused: %s", approved.text)
+	first := r.reviewerCall
+	if r.reviewerApproval != nil {
+		first = r.reviewerApproval
 	}
-	moved := r.waitPhase(phase.Accepting)
-	r.note("read back: the reviewer's own approval moved %s to %s while its turn holds its completion; the reviewer's phases row holds record %s",
-		r.key, moved.Phase, heldRecord(moved, claim.RoleReviewer))
+	session := r.heldTurn(claim.RoleReviewer, phase.Reviewing, first).Session
 	r.rollbackLatePaneAtSupport(claim.RoleReviewer)
 	mark := time.Now()
 	r.reviewerCall.release()
 	result := r.reviewerCall.awaitResult(t, 2*time.Minute)
 	r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(r.reviewerCall), result.isError, result.text)
-	line := r.settledAnswer("the reviewer's late completion", mark, reviewer)
+	line := r.settledAnswer("the reviewer's completion", mark, reviewer)
 	r.note("daemon: %s", answeredLine(line))
-	if after := r.issue(r.key); after.Phase != phase.Accepting {
-		t.Fatalf("%s is in %s after the reviewer's late completion, want accepting: a completion of a phase the issue left moves nothing", r.key, after.Phase)
-	}
-	r.note("read back: %s is still in %s", r.key, phase.Accepting)
+	r.waitPhase(phase.Accepting)
 	r.reviewRecord = r.recorded(session, "review", line)
 	r.late = lateAnswer{result: result, lines: []loggedRecord{line}}
+	if r.rollbackSubcase == "" {
+		repeated, mark := r.repeatCompletion(claim.RoleReviewer, "Repeat the completed review.", r.reviewerCall.input)
+		line := r.settledAnswer("the finished reviewer's repeat", mark, reviewer)
+		if problem := answeredAsTaken("the finished reviewer's repeat", lateAnswer{result: repeated, lines: []loggedRecord{line}}, r.head); problem != "" {
+			t.Fatal(problem)
+		}
+		r.oneRecord("review", r.reviewRecord)
+		if got := r.issue(r.key).Phase; got != phase.Accepting {
+			t.Fatalf("%s is in %s after the reviewer's repeat, want accepting", r.key, got)
+		}
+	}
 }
 
 // Step 6. The three late answers are this branch's. Each finished role's repeat made one request
@@ -743,11 +741,11 @@ func (r *lateCompletionLive) eachAnswerIsTheBranchs() {
 	late := r.late.lines[0].Attrs
 	if late["status"] != float64(http.StatusOK) || late["handoffId"] != r.reviewRecord.ID ||
 		late["handoffVersion"] != float64(r.reviewRecord.Version) || r.late.result.isError {
-		wrong = append(wrong, fmt.Sprintf("the reviewer's late completion was answered %v %v naming record %q version %v, and its tool answered %q; want 200 naming its own review record %s version %d",
+		wrong = append(wrong, fmt.Sprintf("the reviewer's completion was answered %v %v naming record %q version %v, and its tool answered %q; want 200 naming its own review record %s version %d",
 			late["status"], late["code"], late["handoffId"], late["handoffVersion"], r.late.result.text, r.reviewRecord.ID, r.reviewRecord.Version))
 	}
-	if r.panes[r.token(claim.RoleReviewer)].harness == runtime.BackendClaude && late["commit"] != r.head {
-		wrong = append(wrong, fmt.Sprintf("the Claude reviewer's late completion named commit %q, want the review record's head %s", late["commit"], r.head))
+	if (r.reviewerApproval == nil || r.panes[r.token(claim.RoleReviewer)].harness == runtime.BackendClaude) && late["commit"] != r.head {
+		wrong = append(wrong, fmt.Sprintf("the reviewer's completion named commit %q, want the review record's head %s", late["commit"], r.head))
 	}
 	held := r.issue(r.key).Workers[claim.RoleReviewer].HandoffRecord
 	if held == nil || held.ID != r.reviewRecord.ID || held.Version != r.reviewRecord.Version {

@@ -494,6 +494,7 @@ func (CheckBound) OutboxKind() OutboxKind { return OutboxKindCheckBound }
 // back of migration 20261126164240_run_retros deletes such rows.
 type RetroBound struct {
 	Generation uint64 `json:"generation"`
+	Task       string `json:"task,omitempty"`
 }
 
 func (RetroBound) OutboxKind() OutboxKind { return OutboxKindRetroBound }

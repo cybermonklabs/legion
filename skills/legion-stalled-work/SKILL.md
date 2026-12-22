@@ -35,7 +35,7 @@ Each entry is advice that the architect weighs against the evidence. None is a l
 
 ## A pull request at its third round
 
-Each test fail and each request for changes that sends the work back is a round. The daemon counts no rounds, so count them from the record. At the third round, the rounds stop: no fourth round starts. The planner, the tester and the reviewer step back on Envoy and write one new plan; then the implementer, the tester and the reviewer work through it together in one pass.
+Each test fail and each review completion with `changes` that sends work back counts as a round. Read the reviewer's completion verdict, not its GitHub review. The daemon counts no rounds, so count them from the record. At the third round, the rounds stop: no fourth round starts. The planner, the tester and the reviewer step back on Envoy and write one new plan; then the implementer, the tester and the reviewer work through it together in one pass.
 
 Weigh what every round found, and name the root cause: the architectural problem that the findings come from. Suggest how the new plan of the planner, the tester and the reviewer fixes it at the root, in place of one patch for each finding. Where part of the work cannot settle in this pull request, also suggest a split: move that part to another pull request of the same team. It stays a requirement until a spec version that the person approves says otherwise.
 

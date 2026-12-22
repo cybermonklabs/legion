@@ -170,19 +170,15 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			if err != nil {
 				return err
 			}
-			pr, err := e.taskPullRequest(ctx, tx, issue, plan)
-			if err != nil {
-				return err
-			}
 			// Nothing is stopped here, and every claim kept is a retro's agent.
 			retro, err := e.keptRetroAgents(ctx, tx, issue, plan)
 			if err != nil {
 				return err
 			}
-			if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent(), ""); err != nil {
+			if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, runningRetroAgents(plan), ""); err != nil {
 				return err
 			}
-			return e.openRetroAfterClose(ctx, tx, issue, plan, pr)
+			return e.openRetrosAfterClose(ctx, tx, issue, plan)
 		}
 		// A root whose step rests on an ancestor's approval ends here the wait that ancestor's
 		// sign-off and close hold for it (dispatch://INFRA-3320, R8), whichever way it leaves, so
@@ -211,11 +207,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if status != "done" {
 			return nil
 		}
-		pr, err := e.taskPullRequest(ctx, tx, issue, plan)
-		if err != nil {
-			return err
-		}
-		if err := e.openRetroAfterClose(ctx, tx, issue, plan, pr); err != nil {
+		if err := e.openRetrosAfterClose(ctx, tx, issue, plan); err != nil {
 			return err
 		}
 		merges, _, err := e.mergesOfRun(ctx, tx, issue, "the leave")
@@ -343,7 +335,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err := e.everyClaim(ctx, tx, issue, op, fmt.Sprintf("%s is %s", issue.Key, status), spared...); err != nil {
 		return err
 	}
-	if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent(), checking); err != nil {
+	if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, runningRetroAgents(plan), checking); err != nil {
 		return err
 	}
 	if err := e.releaseParkedClaim(ctx, tx, issue, status); err != nil {
@@ -414,7 +406,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		}
 	}
 	// The retro opens after the close, as the check does, so its start follows the stops above.
-	if err := e.openRetroAfterClose(ctx, tx, issue, plan, pr); err != nil {
+	if err := e.openRetrosAfterClose(ctx, tx, issue, plan); err != nil {
 		return err
 	}
 	if len(merges) == 0 {
@@ -588,9 +580,8 @@ func (e *Engine) toldPullRequests(ctx context.Context, tx pgx.Tx, issue record.I
 // above child that it left the workflow at status (leave). It starts with "<KEY> is <status>",
 // and it names after that what the move leaves for that architect to act on
 // (dispatch://INFRA-3178/spec R4). The first is each pull request of the child's set that is
-// still open, names (leave's read, toldPullRequests): the leave closes no pull request, and a
-// merge of one later closes only the open pull requests of the issue's other tasks (merged,
-// closeOtherTaskPullRequests). The second is each recorded issue under the child that is not
+// still open, named by toldPullRequests. Leaving the workflow does not close those requests.
+// The second is each recorded issue under the child that is not
 // done, with its status, in key order: the move ends the child alone, so an issue under it in the
 // workflow runs on, and one out of the workflow stays out (record.Beneath, over members, the
 // tree's records). A child with nothing to name gets the first sentence alone, so every reader of
@@ -854,10 +845,7 @@ func (e *Engine) mergedAfter(pr, other, applied *record.PullRequest) bool {
 // where the project checks production. A path a merge into another issue's join branch strands
 // (stackedCheckPath.stranded) records nothing either: the merge notice of pr's own merge into a join
 // branch told the architect so (otherIssueBaseReason), and a later merge into one, of a base pr's
-// change went on through, is told now (strandedNotice). A stacked merge whose carrier is found here
-// also queues the close of the other tasks' open pull requests (closeOtherTasksOnceCarried), for a
-// carrier whose merge no handler applied as a carrier, such as a carrier recorded with no event
-// applied.
+// change went on through, is told now (strandedNotice).
 func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, merges []*record.PullRequest, paths []stackedCheckPath, wake bool) error {
 	for at, pr := range merges {
 		path := paths[at]
@@ -876,12 +864,7 @@ func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record
 				return err
 			}
 		case path.carrier != nil:
-			if pr.MergedIntoIssueBase {
-				if err := e.closeOtherTasksOnceCarried(ctx, tx, issue, pr.Branch, path); err != nil {
-					return err
-				}
-			}
-			if err := e.openCheck(ctx, tx, issue, e.carriedMerge(issue, *path.carrier), wake); err != nil {
+			if err := e.openTaskCheck(ctx, tx, issue, pr.Task, e.carriedMerge(issue, *path.carrier), wake); err != nil {
 				return err
 			}
 		case e.checkRole() != "":
@@ -1131,7 +1114,7 @@ func InWorkflow(issue record.Issue) bool {
 // (tellKeptTurns, with by, who moved the root): each retro's agent as a retro's agent, and each
 // checking worker as the checking worker; a member's issue did not close, so its claims are told
 // nothing.
-func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, status string, plan retroClosePlan, by string) error {
+func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, status string, plans []retroClosePlan, by string) error {
 	until := e.lingerAt()
 	members, err := e.treeMembers(ctx, tx, root)
 	if err != nil {
@@ -1145,7 +1128,7 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	for _, retro := range open {
 		spared[retro.Issue] = spareClaim(spared[retro.Issue], retro.Agent)
 	}
-	if plan.kind != retroCloseNone {
+	for _, plan := range plans {
 		spared[root.Key] = spareClaim(spared[root.Key], plan.agent)
 	}
 	rootRetros := slices.Clone(spared[root.Key])
@@ -1185,14 +1168,15 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 			return err
 		}
 	}
-	if err := e.tellKeptTurns(ctx, tx, root, status, by, rootRetros, plan.runningAgent(), ""); err != nil {
+	running := runningRetroAgents(plans)
+	if err := e.tellKeptTurns(ctx, tx, root, status, by, rootRetros, running, ""); err != nil {
 		return err
 	}
 	for _, worker := range spared[root.Key] {
 		if slices.Contains(rootRetros, worker) {
 			continue
 		}
-		if err := e.tellKeptTurns(ctx, tx, root, status, by, nil, plan.runningAgent(), worker); err != nil {
+		if err := e.tellKeptTurns(ctx, tx, root, status, by, nil, running, worker); err != nil {
 			return err
 		}
 	}

@@ -1,6 +1,7 @@
 # Rolling back the release that asks a Carry read
 
-This release queues a `forward_merge_read` outbox row with `carry: true` when a task's pass waits for Dispatch's answer of whether only merges of main lead from the head of that pass to its pull request's head.
+The daemon queues a `forward_merge_read` outbox row with `carry: true` when a task's pass waits for a GitHub commit-graph read.
+The read checks whether only merges of the default branch lead from the passed commit to the pull request's current head.
 An earlier daemon decodes outbox payloads strictly, knows no `carry` field, and retries such a row every time it fails to decode it.
 This change adds no database migration.
 

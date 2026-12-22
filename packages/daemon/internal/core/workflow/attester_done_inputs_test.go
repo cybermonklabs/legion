@@ -328,7 +328,7 @@ func plannerThenTester() State {
 			{ID: "b", Line: []LineStep{
 				{Phase: Planning, Role: Planner, Claim: cPlanner, Type: TypePlanning},
 				{Phase: Testing, Role: Tester, Claim: cTester, Attests: true, Type: TypeTesting},
-			}, At: 2, State: TaskRunning, Needs: []string{"a"}, JoinedHead: "b0",
+			}, At: 2, State: TaskRunning, Needs: []string{"a"}, AttestationTargets: []string{"a"}, JoinedHead: "b0",
 				JoinedInputs: []Input{{Key: "a", Head: "a0"}}, JoinAttempt: 1, PullState: PullRequestOpen, PullHead: "b1"}},
 		Runs: []Run{
 			{Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 1, Given: true},
@@ -348,7 +348,7 @@ func integrationOverDone(state TaskState) State {
 		MovedAt:     100,
 		Tasks: []Task{doneInput("a", cImplA, "a1"), c,
 			{ID: "t", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: cTester, Attests: true, Type: TypeTesting}},
-				At: 1, State: TaskRunning, Needs: []string{"a", "c"}, JoinedHead: "t0",
+				At: 1, State: TaskRunning, Needs: []string{"a", "c"}, AttestationTargets: []string{"a", "c"}, JoinedHead: "t0",
 				JoinedInputs: []Input{{Key: "a", Head: "a0"}, {Key: "c", Head: "c0"}}, JoinAttempt: 1,
 				PullState: PullRequestOpen, PullHead: "t1"}},
 		Runs: []Run{

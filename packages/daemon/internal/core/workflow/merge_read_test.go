@@ -15,10 +15,19 @@ func mergeReads(effects []Effect) []PullRequestKey {
 	return reads
 }
 
+// The merge-state observer reads an existing pass from the review completion.
+func mergeReadReviewing(d ReviewDecision, pr PullRequest) State {
+	s := reviewing(d, pr)
+	row := &s.Rows[3]
+	row.Decision.Entry = 1
+	row.Commit, row.Completed, row.Verdict = d.Head, 50, VerdictPass
+	return s
+}
+
 func TestBranchPushReadsMergeStateOnlyWhileReviewWaits(t *testing.T) {
 	t.Parallel()
 	pr := pull(func(pr *PullRequest) { pr.MergeState = "" })
-	s := reviewing(approved("h2"), pr)
+	s := mergeReadReviewing(approved("h2"), pr)
 	e := NewPullRequest(200, PullRequestEvent{Task: "a", PullRequest: pr, Cause: CausePush})
 	_, effects := Step(s, e)
 	if got := mergeReads(effects); !slices.Equal(got, []PullRequestKey{{Repo: "o/r", Number: 7}}) {
@@ -34,7 +43,7 @@ func TestBranchPushReadsMergeStateOnlyWhileReviewWaits(t *testing.T) {
 func TestMergeStateAnswerAndRetryDoNotAskForAnotherRead(t *testing.T) {
 	t.Parallel()
 	pr := pull(func(pr *PullRequest) { pr.MergeState = "" })
-	s := reviewing(approved("h2"), pr)
+	s := mergeReadReviewing(approved("h2"), pr)
 	for _, cause := range []string{CauseMergeState, CauseMergeStateUnread, "the operator's retry of the reviewer"} {
 		_, effects := Step(s, NewPullRequest(200, PullRequestEvent{Task: "a", PullRequest: pr, Cause: cause}))
 		if got := mergeReads(effects); len(got) != 0 {
@@ -98,9 +107,11 @@ func TestReadOnlyObservationRequiresAHeldPullRequest(t *testing.T) {
 	own := pull(func(pr *PullRequest) { pr.MergeState = "" })
 	link := own
 	link.Number, link.Decision = 8, approved("h2")
-	holder := reviewing(approved("h2"), own)
+	link.Decision.Entry = 1
+	holder := mergeReadReviewing(approved("h2"), own)
+	holder.Runs[3].LinkedPulls = []PullRead{{Repo: link.Repo, Number: link.Number, Head: link.Head}}
 	holder.Linked = []PullRequest{link}
-	other := reviewing(approved("h2"), own)
+	other := mergeReadReviewing(approved("h2"), own)
 	other.Issue = "LEG-8"
 	for _, tc := range []struct {
 		name string
