@@ -11,10 +11,13 @@ import { dirname, join } from "node:path";
 import type { TemporaryDirectoryMaker } from "@legion/test-fixtures/temporary-directories";
 
 // The rig of the tests of scripts/e2e/structural-witness-job.sh: structural-witness-job.test.ts,
-// its steps, its row coverage and comparisons, and the driver and c-production run whole, and
-// structural-witness-results.test.ts, its false-pass guards and each Job's sealed results. Each
-// runs a part of the driver's own text: a step of the in-Job script after the text it begins with
-// (`run`), or the driver's verdict over Jobs' sealed results (`judging`).
+// its steps, its row coverage and comparisons; structural-witness-results.test.ts, its false-pass
+// guards and each Job's sealed results; and structural-witness-whole-run.test.ts, the driver and
+// c-production run whole. Each runs a part of the driver's own text: a step of the in-Job script
+// after the text it begins with (`run`), the driver's verdict over Jobs' sealed results
+// (`judging`), or the driver whole from a repository of its own (`runDriver`).
+// STRUCTURAL_WITNESS_JOB_SCRIPT names another copy of the driver to run, such as one with a fix
+// taken out, to show a row failing without it.
 
 // bun, bunx and python3: the prelude's dispatch_driver_isolate_work links each from PATH, and
 // refuses where one is missing. git and setsid: the rows that run the driver and the production
@@ -34,7 +37,9 @@ export const programs = [
   "setsid",
 ];
 export const repoRoot = join(import.meta.dir, "..", "..", "..");
-const driverPath = join(repoRoot, "scripts", "e2e", "structural-witness-job.sh");
+const driverPath =
+  process.env["STRUCTURAL_WITNESS_JOB_SCRIPT"] ||
+  join(repoRoot, "scripts", "e2e", "structural-witness-job.sh");
 export const driver = readFileSync(driverPath, "utf8");
 
 /** `text` cut from its first `from` to its first `to` after that, which must both be there. */
@@ -80,12 +85,15 @@ const prelude = (() => {
   ].join("\n");
 })();
 
-/** The driver's own line for a step, without its `|| exit 2`. */
-export function stepLine(pattern: RegExp): string {
+/** The driver's own line that `pattern` matches. */
+export function driverLine(pattern: RegExp): string {
   const line = driver.split("\n").find((each) => pattern.test(each));
   if (line === undefined) throw new Error(`${driverPath} holds no line that matches ${pattern}`);
-  return line.trim().replace(/ \|\| exit 2$/, "");
+  return line.trim();
 }
+
+/** The driver's own line for a step, without its `|| exit 2`. */
+export const stepLine = (pattern: RegExp) => driverLine(pattern).replace(/ \|\| exit 2$/, "");
 
 /** How long one run may take: a build whose bound is gone ends here, not at its stand-in's sleep. */
 export const runMs = 60_000;
@@ -153,11 +161,12 @@ export function stubs(work: string, scripts: Record<string, string>): string {
 }
 
 /** The driver from its download of the Jobs' results to its exit: every function and step that
- *  reads each Job's sealed upload and judges the run. */
+ *  reads each Job's sealed upload and judges the run, without the brace that closes the group the
+ *  driver past its header is. */
 const verdictTail = (() => {
   const start = driver.indexOf("# The results, each Job's own sealed upload.");
   if (start === -1) throw new Error(`${driverPath} holds no section of the results' download`);
-  return driver.slice(start);
+  return driver.slice(start, /\n\}\n*$/.exec(driver)?.index ?? driver.length);
 })();
 const filesOf = `structural_witness_files_of() {${between(driver, "\nstructural_witness_files_of() {", "\n}\n")}\n}\n`;
 
@@ -209,6 +218,7 @@ interface Verdict {
     rows: { side: Side; processes: number; exhaustive: boolean; reason?: string }[];
     comparisons: { processes: number; exit: number | null; reason?: string }[];
     jobs: { part: string; verdict: string; reasons: string[]; results_generation: string | null }[];
+    regressions?: { processes: number; title: string; head: string }[] | null;
   };
 }
 
@@ -348,10 +358,11 @@ export const firstGeneration = 1_734_000_000_000_000;
 const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
 
 /** The driver's judging of a run of `shards`, each of which sealed its results, with `grep` where
- *  the run had --grep, `answer` as what compare-controls.ts prints for each process count, `ended`
- *  as how the Job of a part ended where it did not end Failed:BackoffLimitExceeded, and `after` run
- *  on the bucket once every Job wrote its objects, as another Job could; the stand-in
- *  compare-controls.ts goes in a directory `moduleScratch` makes, from which bun loads it. */
+ *  the run had --grep, `rows` "all" where it had --rows all, `answer` as what compare-controls.ts
+ *  prints for each process count, `ended` as how the Job of a part ended where it did not end
+ *  Failed:BackoffLimitExceeded, and `after` run on the bucket once every Job wrote its objects, as
+ *  another Job could; the stand-in compare-controls.ts goes in a directory `moduleScratch` makes,
+ *  from which bun loads it. */
 export const judging =
   (moduleScratch: TemporaryDirectoryMaker) =>
   (
@@ -361,6 +372,7 @@ export const judging =
       grep?: string;
       answer?: Answer;
       ended?: Readonly<Record<string, string>>;
+      rows?: "all";
       after?: (bucket: Bucket) => void;
     }
   ): Verdict => {
@@ -406,7 +418,8 @@ export const judging =
       `run_base=${sides.includes("base") ? 1 : 0}`,
       `sides=${sides.join(",")}`,
       `compare_tree=${quoted(checkout)} compare_tree_at=2026-12-20T00:00:00Z`,
-      `compare_install_log=${quoted(join(out, "compare-install.log"))}`,
+      `work=${quoted(join(work, "driver"))}`,
+      `mkdir -p "$work"`,
       `compare_script=${quoted(compare)}`,
       `job_script_sha256=${scriptSha}`,
       `cache='' cache_pins_json='{}' cache_read_unpinned=0`,
@@ -427,9 +440,10 @@ export const judging =
       `declare -A seal_key=${assoc((shard) => keyOf(partOf(shard)))}`,
       `declare -A job_name=${assoc((shard) => `structural-witness-${partOf(shard)}`)}`,
       `declare -A part_outcome=${assoc((shard) => options.ended?.[partOf(shard)] ?? "Failed:BackoffLimitExceeded")}`,
+      `row_selection=${options.rows ?? "check"}`,
       filesOf,
       // The check of the worktree before each comparison, which the whole runs of
-      // structural-witness-job.test.ts hold, finds nothing here.
+      // structural-witness-whole-run.test.ts hold, finds nothing here.
       "structural_witness_tree_fault() { :; }",
     ].join("\n");
     const result = Bun.spawnSync(["bash", "-c", `${prelude}\n${verdictTail}`], {
@@ -471,3 +485,95 @@ export const bothSides = (): Shard[] =>
       return { side, processes, shard: 1, shards: 1, listed, given: listed, ran: listed };
     })
   );
+
+const realGit = Bun.which("git") ?? "git";
+
+/** git in `cwd`, which throws where it fails. */
+export function git(cwd: string, ...args: string[]): string {
+  const result = Bun.spawnSync(
+    [
+      realGit,
+      "-c",
+      "user.name=t",
+      "-c",
+      "user.email=t@example.com",
+      "-c",
+      "commit.gpgsign=false",
+      ...args,
+    ],
+    { cwd, env: { PATH: process.env.PATH ?? "", HOME: cwd, GIT_CONFIG_NOSYSTEM: "1" } }
+  );
+  if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")} in ${cwd}: ${result.stderr}`);
+  return result.stdout.toString().trim();
+}
+
+/** A repository at `dir` whose main holds one commit for each of `commits`, each writing its
+ *  files, with a GitHub address as origin, serving any commit to a fetch; the commits, in order. */
+export function repository(
+  dir: string,
+  commits: readonly Readonly<Record<string, string>>[]
+): string[] {
+  git(dir, "init", "-q", "-b", "main");
+  git(dir, "config", "uploadpack.allowAnySHA1InWant", "true");
+  git(dir, "config", "uploadpack.allowFilter", "true");
+  git(dir, "remote", "add", "origin", "https://github.com/o/r.git");
+  return commits.map((files, i) => {
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      writeFileSync(join(dir, path), text);
+    }
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", `commit ${i + 1}`);
+    return git(dir, "rev-parse", "HEAD");
+  });
+}
+
+/** A git that sends origin's GitHub address to `repo`, but where `git remote get-url` reads it:
+ *  that expands insteadOf, and the scripts hold origin to GitHub by it. */
+export const gitTo = (repo: string) =>
+  [
+    'case " $* " in',
+    `  *" remote get-url "*) exec ${realGit} "$@" ;;`,
+    "esac",
+    `exec ${realGit} -c url.${repo}.insteadOf=https://github.com/o/r.git "$@"`,
+  ].join("\n");
+
+/** The driver of `repo` run as an operator runs it, at `head` against `mergeBase`, with `args`
+ *  after the inputs every run takes and --out <work>/out, a git that sends origin to `repo` and
+ *  the stand-ins `scripts` first on PATH, TMPDIR <work>/tmp, and `env` over that environment. */
+export function runDriver(
+  repo: string,
+  work: string,
+  head: string,
+  mergeBase: string,
+  args: readonly string[],
+  scripts: Readonly<Record<string, string>>,
+  env: Readonly<Record<string, string>> = {}
+): { code: number | null; out: string } {
+  const kubeconfig = join(work, "kubeconfig");
+  writeFileSync(kubeconfig, "apiVersion: v1\n");
+  mkdirSync(join(work, "tmp"));
+  const stub = stubs(work, { git: gitTo(repo), ...scripts });
+  const result = Bun.spawnSync(
+    [
+      "bash",
+      join(repo, "scripts", "e2e", "structural-witness-job.sh"),
+      ...["--commit", head, "--base", mergeBase, "--namespace", "witness"],
+      ...["--image", `example.com/image@sha256:${"0".repeat(64)}`, "--kubeconfig", kubeconfig],
+      ...["--results", "gs://bucket/prefix", "--node-selector", "pool=test"],
+      ...["--out", join(work, "out"), ...args],
+    ],
+    {
+      env: {
+        PATH: `${stub}:${dirname(process.execPath)}:${process.env.PATH ?? ""}`,
+        HOME: work,
+        TMPDIR: join(work, "tmp"),
+        ...env,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: runMs,
+    }
+  );
+  return { code: result.exitCode, out: result.stdout.toString() + result.stderr.toString() };
+}

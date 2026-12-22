@@ -1,6 +1,15 @@
 import { expect } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { hostGate } from "@legion/test-fixtures/host-tools";
@@ -13,6 +22,7 @@ import {
   changing,
   commit,
   controlRows,
+  driverLine,
   firstGeneration,
   jobFiles,
   judging,
@@ -20,6 +30,7 @@ import {
   programs,
   reasonsOf,
   report,
+  repository,
   rows,
   run,
   type Shard,
@@ -158,6 +169,36 @@ test("a check run's Job that read a cache object unpinned could not run; a conte
   expect(checked.code).toBe(0);
 });
 
+test("a Job whose checkout-unchanged step fails stops there, and the run could not run", () => {
+  const work = scratch("checkout-stops");
+  const src = join(work, "src");
+  mkdirSync(src);
+  const server = "packages/dispatch/e2e/run-server.sh";
+  const [head] = repository(src, [{ [server]: "the commit's\n" }]) as [string];
+  writeFileSync(join(src, server), "changed\n");
+  // The driver's own line for the step, with what it does where the step fails.
+  const job = run(
+    work,
+    stubs(work, {}),
+    `${driverLine(/^structural_witness_step checkout-unchanged /)}\necho "the Job went on"`,
+    { SWJ_COMMIT: head }
+  );
+  expect(job.out).not.toContain("the Job went on");
+  expect(readFileSync(join(work, "out", "exit-status"), "utf8")).toBe("2\n");
+  const statuses = readFileSync(join(work, "out", "statuses"), "utf8");
+  expect(statuses).toBe("checkout-unchanged=1\n");
+  const result = judge(
+    scratch("checkout-stops-judged"),
+    changing(bothSides(), "head-1-1", { files: { statuses } }),
+    {}
+  );
+  expect(result.code).toBe(2);
+  expect(result.summary.verdict).toBe("could not run");
+  expect(reasonsOf(result, "head-1-1")).toContain(
+    "the Job stopped before its controls, at checkout-unchanged=1"
+  );
+});
+
 // Each Job's results, read only at the generation its seal names.
 
 test("results another Job put in a part's place could not run: their seal does not verify under the part's key", () => {
@@ -276,4 +317,61 @@ test("a Job seals its last upload with its generation, sha256 and HMAC under its
   expect(readFileSync(join(work, "uploaded-results.sig"), "utf8")).toBe(
     `${generation} ${sha} ${mac}\n`
   );
+});
+
+test("a bunfig.toml where the driver runs preloads nothing into the check of each Job's seal", () => {
+  const work = scratch("seal-bunfig");
+  const preloaded = join(work, "preloaded");
+  writeFileSync(
+    join(work, "preload.ts"),
+    `require("node:fs").writeFileSync(${JSON.stringify(preloaded)}, "");\n`
+  );
+  writeFileSync(join(work, "bunfig.toml"), 'preload = ["./preload.ts"]\n');
+  // bun preloads it into a program run from here, where the judging below starts, as the driver
+  // starts where its operator runs it.
+  Bun.spawnSync([process.execPath, "-e", "0"], { cwd: work });
+  expect(existsSync(preloaded)).toBe(true);
+  rmSync(preloaded);
+  const result = judge(work, bothSides(), {});
+  expect(existsSync(preloaded)).toBe(false);
+  expect(result.code).toBe(0);
+});
+
+// A run of every row (--rows all), which fails only on a row that passes at the merge base and
+// fails at the head.
+
+/** The collect report of the one-process shard of `bothSides`, whose first row fails. */
+const firstFails = JSON.stringify(
+  report(rows(100, 2), (title) => (title === rows(100, 1)[0] ? "unexpected" : "expected"))
+);
+const firstTitle = `concurrent-witness.e2e.ts › ${rows(100, 1)[0]}`;
+
+test("a run of every row fails on a row that passes at the merge base and fails at the head, and lists it", () => {
+  const result = judge(
+    scratch("all-rows-regression"),
+    changing(bothSides(), "head-1-1", { files: { "collect-report.json": firstFails } }),
+    { rows: "all" }
+  );
+  expect(result.out).toContain(
+    `  regression: 1 process(es): ${firstTitle} passes at the merge base and is unexpected at the head`
+  );
+  expect(result.out).toContain("  regressions: 1");
+  expect(result.summary.regressions).toEqual([
+    { processes: 1, title: firstTitle, head: "unexpected" },
+  ]);
+  expect(result.summary.verdict).toBe("fail");
+  expect(result.code).toBe(1);
+});
+
+test("a run of every row lists no row that fails on both sides, and passes", () => {
+  const both = changing(bothSides(), "head-1-1", { files: { "collect-report.json": firstFails } });
+  const result = judge(
+    scratch("all-rows-both"),
+    changing(both, "base-1-1", { files: { "collect-report.json": firstFails } }),
+    { rows: "all" }
+  );
+  expect(result.out).toContain("  regressions: 0");
+  expect(result.summary.regressions).toEqual([]);
+  expect(result.summary.verdict).toBe("pass");
+  expect(result.code).toBe(0);
 });

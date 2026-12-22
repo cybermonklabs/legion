@@ -48,10 +48,12 @@
 #                        goes there, and the driver's results under witness/.
 #   every other argument goes to structural-witness-job.sh unchanged, in its order. --commit is this
 #   script's own, the serving commit, and is refused. So are --grep, which narrows the rows, and a
-#   --sides other than head,base, which runs one side alone: neither run is a check run. So are
-#   --cache and --cache-pin: c-production runs once, at the serving commit, so its Jobs fetch every
-#   dependency themselves and read nothing another run wrote. With --dry-run the driver renders and
-#   validates its manifests and creates nothing.
+#   --sides other than head,base, which runs one side alone: neither run is a check run. So is
+#   --rows, whose one selection, all, judges every row against the merge base for c-ordinary where
+#   c-production holds the rows of c-structural to their expectations. So are --cache and
+#   --cache-pin: c-production runs once, at the serving commit, so its Jobs fetch every dependency
+#   themselves and read nothing another run wrote. With --dry-run the driver renders and validates
+#   its manifests and creates nothing.
 #
 # What --out holds once the run ends: production.json, once the health route has been read: the
 # verdict and exit status, why, the health read (its URL, its time, its HTTP status and its body
@@ -80,13 +82,13 @@
 #      the serving commit and its blob of the driver and says check_run true; or a dry run the
 #      driver passed.
 #   1  the driver exited 1 in a check run, or its summary.json names another commit or driver bytes.
-#   2  the check could not run: a usage error, --grep, --cache, --cache-pin or a --sides other than
-#      head,base, this file not committed at its checkout's HEAD or changed, a health read that
-#      failed or named no commit, a fetch that failed, a merge commit not on the default branch, a
-#      merge base that is not an ancestor of the merge commit or that holds it, a serving commit
-#      not on the default branch, this file not the serving commit's blob, a driver that wrote no
-#      summary.json, whatever it exited, a summary.json that does not say check_run true, or the
-#      driver's own 2. Nothing is proved either way.
+#   2  the check could not run: a usage error, --grep, --rows, --cache, --cache-pin or a --sides
+#      other than head,base, this file not committed at its checkout's HEAD or changed, a health
+#      read that failed or named no commit, a fetch that failed, a merge commit not on the default
+#      branch, a merge base that is not an ancestor of the merge commit or that holds it, a serving
+#      commit not on the default branch, this file not the serving commit's blob, a driver that
+#      wrote no summary.json, whatever it exited, a summary.json that does not say check_run true,
+#      or the driver's own 2. Nothing is proved either way.
 #   3  the driver's 3: a Job reached no verdict before its deadline, a step's time budget or its
 #      harness's wait to start ran out.
 #   4  pending: the serving commit does not hold the merge commit, so nothing ran.
@@ -95,6 +97,12 @@
 # driver's header says (`flock "$log" setsid -f bash scripts/e2e/structural-witness-production.sh
 # …`), and stops it by signalling its process group, which the driver's clean-up trap also hears.
 # Run it with --dry-run first.
+
+# The rest of this file is one group, which bash reads whole before it runs any of it. Bash reads
+# the later commands of a script file only as it reaches them, and this one waits hours for its
+# driver, so a rewrite of the file in place in that time would otherwise change the checks it runs
+# after the driver, though its bytes were held to the serving commit's blob before it.
+{
 set -euo pipefail
 
 sha_shape='^[0-9a-f]{40}$'
@@ -111,8 +119,8 @@ structural_production_usage() {
   cat << 'USAGE'
 usage: scripts/e2e/structural-witness-production.sh --health-url <url> --merge <40 hex>
          --base <40 hex> --out <directory> [--dry-run]
-         <every other structural-witness-job.sh argument but --commit, --grep, --sides, --cache
-          and --cache-pin>
+         <every other structural-witness-job.sh argument but --commit, --grep, --rows, --sides,
+          --cache and --cache-pin>
 
   --health-url  production Dispatch's health route, http(s)://<host>[/<path>]/healthz; the one
                 request this script makes to production is a GET of it.
@@ -124,7 +132,8 @@ usage: scripts/e2e/structural-witness-production.sh --health-url <url> --merge <
 
 Every other argument goes to structural-witness-job.sh unchanged, and --base too; the driver runs
 with --commit set to the serving commit, so --commit is refused here. --grep and a --sides other
-than head,base are refused: a run of fewer rows or of one side is no check run. --cache and
+than head,base are refused: a run of fewer rows or of one side is no check run. --rows is refused:
+its one selection, all, judges every row against the merge base, for c-ordinary. --cache and
 --cache-pin are refused: c-production runs once, at the serving commit, and its Jobs fetch every
 dependency themselves.
 
@@ -161,6 +170,7 @@ while [ $# -gt 0 ]; do
     --out) out=$value ;;
     --commit) structural_production_refuse "--commit is this script's own: the driver runs at the commit the health route reports" ;;
     --grep) structural_production_refuse "--grep narrows the rows, and a narrowed run is no check run: c-production runs every row" ;;
+    --rows) structural_production_refuse "--rows $value judges every row against the merge base, for c-ordinary: c-production holds the rows of c-structural to their expectations; leave it out" ;;
     --sides)
       [ "$value" = head,base ] ||
         structural_production_refuse "--sides $value is not head,base: c-production runs the commit and its merge base, and a run of one side is no check run; leave --sides out"
@@ -454,3 +464,4 @@ if [ "$check_run" != true ]; then
 fi
 verdict=$(jq -r '.verdict' "$summary")
 exit "$driver_exit"
+}
