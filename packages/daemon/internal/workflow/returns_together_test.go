@@ -199,8 +199,16 @@ func openReturnPlan(t *testing.T, sameHead, checkFirst bool) (*returnWalk, recor
 	w := newReturnWalk(t,
 		planTask{id: returnsSink, steps: []string{"tester", "acceptance:owner"}, agents: []claim.Agent{"test-0", "architect"}, needs: []string{returnsInput, returnsOwner}, state: record.TaskWaiting},
 		planTask{id: returnsInput, steps: []string{"implementer", "tester", "implementer"}, agents: []claim.Agent{"impl-first", "test-1", "impl-last"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: returnsOwner, steps: []string{"acceptance:owner"}, agents: []claim.Agent{"architect"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: returnsOwner, steps: []string{"acceptance:owner"}, agents: []claim.Agent{"architect"}, state: record.TaskDone, place: stepPlace(1)},
 	)
+	// Task 2 has already accepted the starting head. It supplies no new commit.
+	seedRecord(t, w.pool, func(tx pgx.Tx) error {
+		ctx := t.Context()
+		if err := w.engine.store.SetPassedHead(ctx, tx, w.issue.Key, w.issue.Generation, returnsOwner, returnsHead0); err != nil {
+			return err
+		}
+		return w.engine.store.SetJoinedHeads(ctx, tx, w.issue.Key, w.issue.Generation, returnsOwner, returnsHead0, nil)
+	})
 	for _, task := range []string{returnsSink, returnsInput, returnsOwner} {
 		w.check(w.pulls[task].HeadSHA)
 	}
@@ -348,10 +356,13 @@ func (w *returnWalk) finishReturnPlan(old record.Run) {
 		t.Fatalf("task 0's read after rework = %+v, want a new read of the joined rework in the same session", again)
 	}
 	w.pass(returnsSink, again, "dependent-passes-rework")
-	proveTaskHead(t, w.pool, w.engine, w.issue.Key, returnsOwner)
 	proveTaskHead(t, w.pool, w.engine, w.issue.Key, returnsInput)
 	mustTake(t, "owner accepts task 0", w.signOff("owner-accepts", returnsSink))
 	proveTaskHead(t, w.pool, w.engine, w.issue.Key, returnsSink)
+	if tasks := w.tasks(); tasks[returnsSink].Place.Kind != record.PlaceMerge {
+		t.Fatalf("task 0 did not reach its merge after sign-off and ancestry read: task 0=%+v; task 1=%+v; task 2=%+v",
+			tasks[returnsSink], tasks[returnsInput], tasks[returnsOwner])
+	}
 	pr := w.pulls[returnsSink]
 	mustTake(t, "task 0 merges", w.apply("return-plan-merged", intake.PullRequestMerged{Repo: pr.Repo, Number: pr.Number,
 		HeadSHA: pr.HeadSHA, Base: "main", MergeSHA: "merged-rework", MergedAt: stepClock}))
