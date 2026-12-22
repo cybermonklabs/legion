@@ -23,6 +23,7 @@ A function that moves a task calls into every group, so [Step.lean](Step.lean), 
 | `held.go`, `words_held.go` (the held implementation's resume) | [Held.lean](Held.lean); `pullRequestEvent` in [Step.lean](Step.lean) |
 | `tree.go`, `words_tree.go` (children holds, the owner's retro) | [Tree.lean](Tree.lean); the three constants `standing` reads in [Stepping.lean](Stepping.lean) |
 | `testing.go`, `words_testing.go` (a tester's step decided by Dispatch's check states at the tested head) | [Testing.lean](Testing.lean); `decideTesting` and `testingEvent` in [Step.lean](Step.lean) |
+| `ci_fix.go` (repair of failed continuous integration checks at a task's current commit) | [Attest.lean](Attest.lean) selects the head, failed checks and gate conditions; [Step.lean](Step.lean) starts and settles the repair, which can run at the implementation place without restarting the primary step. |
 
 [Codec.lean](Codec.lean) and Go's `leancopy/codec.go` encode every one of the 48 structures `Link.roundtrip` numbers, every field in Go's order, so the comparison compares the whole state and every effect.
 [Link.lean](Link.lean) exports the load, the step, the round trip and the two planted comparison faults of [Faults/Compare.lean](Faults/Compare.lean).

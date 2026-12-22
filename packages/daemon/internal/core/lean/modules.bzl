@@ -1648,6 +1648,7 @@ MODULES = {
         "Cores.Workflow.Rows.Frame",
     ],
     "Cores.Workflow.Rows.EnterExact": [
+        "Cores.Workflow.AgentWaitRules",
         "Cores.Workflow.Rows.Inputs",
         "Cores.Workflow.Rows.OpenSpec",
     ],

@@ -72,7 +72,7 @@ theorem ignoreNonFix_refused : ¬ ReturnRule ignoreNonFix := by
 #guard_msgs in #print axioms copy_returns
 /-- info: 'Workflow.Faults.ReviewModelSol.endOnly_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms endOnly_refused
-/-- info: 'Workflow.Faults.ReviewModelSol.noOp_refused' depends on axioms: [propext] -/
+/-- info: 'Workflow.Faults.ReviewModelSol.noOp_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms noOp_refused
 /--
 info: 'Workflow.Faults.ReviewModelSol.ignoreNonFix_refused' depends on axioms: [propext, Classical.choice, Quot.sound]

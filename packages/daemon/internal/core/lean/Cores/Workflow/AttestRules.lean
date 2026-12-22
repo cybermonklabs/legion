@@ -120,7 +120,8 @@ def attestCode (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (cu
   else if namedCode (attestedInputs s t t.«at») row r ≠ "" then namedCode (attestedInputs s t t.«at») row r
   else if r.role = Reviewer ∧ FailedHolds (attestedInputs s t t.«at») row r ∧
       row.decision.state = DecisionApproved then "FAILED_TASKS_NEED_REJECTION"
-  else if late = false ∧ AllOnMain s (Names (attestedInputs s t t.«at») row r) then "FAILED_INPUTS_ON_MAIN"
+  else if late = false ∧ AllOnMain s (Names (attestedInputs s t t.«at») row r) ∧ ciInputFailure s t r = false then
+    "FAILED_INPUTS_ON_MAIN"
   else if attestedInputs s t t.«at» = [] ∧ (stepAt t t.«at»).1.implements = false ∨ late = true then ""
   else if t.wait ≠ "" then "ATTESTATION_WAITING"
   else if (completionInputs s t t.«at»).2 = false then "ATTESTATION_INPUT_RUNNING"
@@ -490,14 +491,13 @@ theorem attestationOf_code (s : State) (t : Task) (row : Row) (entry : Run) (r :
   · rw [ite_t (hrej.mpr hR), ite_t hR]
   rw [ite_f (fun h => hR (hrej.mp h)), ite_f hR]
   have hnames : failed = Names (attestedInputs s t t.«at») row r := report_names heq (fails_iff row r) hc0
-  by_cases hM : late = false ∧ AllOnMain s (Names (attestedInputs s t t.«at») row r)
-  · rw [ite_t (show (!late && onMainFailure s failed) = true by
-      simp only [Bool.and_eq_true, Bool.not_eq_true']
-      exact ⟨hM.1, by rw [hnames]; exact (onMainFailure_iff _ _).mpr hM.2⟩), ite_t hM]
-  rw [ite_f (show ¬ ((!late && onMainFailure s failed) = true) by
-    intro h
-    simp only [Bool.and_eq_true, Bool.not_eq_true'] at h
-    exact hM ⟨h.1, by rw [hnames] at h; exact (onMainFailure_iff _ _).mp h.2⟩), ite_f hM]
+  have hmain : (!late && onMainFailure s failed && !ciInputFailure s t r) = true ↔
+      late = false ∧ AllOnMain s (Names (attestedInputs s t t.«at») row r) ∧ ciInputFailure s t r = false := by
+    rw [hnames]
+    simp [Bool.and_eq_true, Bool.not_eq_true', onMainFailure_iff, and_assoc]
+  by_cases hM : late = false ∧ AllOnMain s (Names (attestedInputs s t t.«at») row r) ∧ ciInputFailure s t r = false
+  · rw [ite_t (hmain.mpr hM), ite_t hM]
+  rw [ite_f (fun h => hM (hmain.mp h)), ite_f hM]
   have hT : ((attestedInputs s t t.«at»).length == 0 && !(stepAt t t.«at»).1.implements || late) = true ↔
       (attestedInputs s t t.«at» = [] ∧ (stepAt t t.«at»).1.implements = false ∨ late = true) := by
     simp [List.length_eq_zero_iff]

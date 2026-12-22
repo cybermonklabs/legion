@@ -229,11 +229,20 @@ theorem returnWork_eq (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (rea
     returnWork st ti rt c reason ended worked =
       let T := st.s.tasks.getD ti default
       let P := returnPlace T rt
-      tailOf (leftFrom st T P) ti { T with wait := "", «at» := P, pass := T.pass + 1 } c reason ended
-        { worked with result := ResultFailed, returnedTo := P } := by
+      match deferCITransition st ti P c worked with
+      | some next => next
+      | none => tailOf (leftFrom st T P) ti { T with wait := "", «at» := P, pass := T.pass + 1 } c reason ended
+          { worked with result := ResultFailed, returnedTo := P } := by
   have hne' : (returnPlace (st.s.tasks.getD ti default) rt == 0) = false := by simpa using hne
-  unfold returnWork tailOf
-  simp only [Id.run_bind, hret, hne', id_pure, id_run, id_bind, Bool.false_eq_true, ↓reduceIte]
+  cases hCI : deferCITransition st ti (returnPlace (st.s.tasks.getD ti default) rt) c worked <;>
+    simp only [returnWork, tailOf, hCI, hret, hne', Id.run_bind, id_pure, id_run, id_bind,
+      Bool.false_eq_true, ↓reduceIte]
+
+theorem returnWork_deferred (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String)
+    (ended : Notice) (worked : StepRecord) (next : Stepping)
+    (h : deferCITransition st ti (returnPlace (st.s.tasks.getD ti default) rt) c worked = some next) :
+    returnWork st ti rt c reason ended worked = next := by
+  simp only [returnWork, h, Id.run_bind, id_pure, id_run, id_bind]
 
 theorem ids_put {a : List Task} {k : Nat} {u : Task} (h : (a.getD k default).id = u.id) :
     (putTask a k u).map (·.id) = a.map (·.id) := by

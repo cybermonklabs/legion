@@ -53,11 +53,14 @@ def ReturnRule (rw : ReturnFn) : Prop :=
     let T := st.s.tasks.getD ti default
     let out := rw st ti rt c reason ended worked
     let T' := out.s.tasks.getD ti default
-    ReturnsTo T rt T'.«at» ∧ T'.pass = T.pass + 1 ∧ starts T.id st < starts T.id out ∧
-    (∀ j, j ≠ ti → out.s.tasks.getD j default = st.s.tasks.getD j default) ∧
-    EndsFailed out.effects T'.«at» ∧
-    (ended.kind ≠ "" → ∃ e ∈ out.effects, e.kind = EffectNotice ∧
-      (e.notice = ended ∨ (e.notice.kind = NoticeAwaitingChildren ∧ e.notice.task = T.id)))
+    match deferCITransition st ti (returnPlace T rt) c worked with
+    | some deferred => out = deferred
+    | none =>
+      ReturnsTo T rt T'.«at» ∧ T'.pass = T.pass + 1 ∧ starts T.id st < starts T.id out ∧
+      (∀ j, j ≠ ti → out.s.tasks.getD j default = st.s.tasks.getD j default) ∧
+      EndsFailed out.effects T'.«at» ∧
+      (ended.kind ≠ "" → ∃ e ∈ out.effects, e.kind = EffectNotice ∧
+        (e.notice = ended ∨ (e.notice.kind = NoticeAwaitingChildren ∧ e.notice.task = T.id)))
 
 /-! ## Effects kept and added -/
 
@@ -266,12 +269,14 @@ theorem working_dest (T : Task) (rt d : Int64) (hsteps : ImplementsAtSteps T) (h
 
 theorem return_rule : ReturnRule returnWork := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  simp only []
-  generalize hTdef : st.s.tasks.getD ti default = T at himp hok hN hsteps hw hwrt hfirst
+  cases hCI : deferCITransition st ti (returnPlace (st.s.tasks.getD ti default) rt) c worked <;>
+    simp only [hCI]
+  case some deferred => exact returnWork_deferred st ti rt c reason ended worked deferred hCI
+  generalize hTdef : st.s.tasks.getD ti default = T at himp hok hN hsteps hw hwrt hfirst hCI
   obtain ⟨hspec, hne⟩ := returnPlace_spec T rt hok hN
   have heq := returnWork_eq st ti rt c reason ended worked
     (returnAttested_implements c (by rw [hTdef]; exact himp)) (by rw [hTdef]; exact hne)
-  rw [hTdef] at heq
+  simp only [hTdef, hCI] at heq
   let P := returnPlace T rt
   have heq' : returnWork st ti rt c reason ended worked =
       tailOf (leftFrom st T P) ti { T with wait := "", «at» := P, pass := T.pass + 1 } c reason ended

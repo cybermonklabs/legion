@@ -284,7 +284,7 @@ theorem keeps_forIn {α β : Type} {K : Stepping → Prop} {l : List α} {init :
 /-- The decisions of the `testing` event, where the settle of the attestations reaches a property `R` the loop's own
 steppings reach: each task's step keeps `K`, and `R` holds of a stepping that keeps `K` and of its settle. -/
 theorem testingDecisions_settles (K R : Stepping → Prop) (s : State) («at» : Core.Time) (e : TestingEvent)
-    (h0 : K { s, effects := [], «at» }) (hdec : ∀ st ti, K st → Keeps K st ti)
+    (h0 : K (settleCI { s, effects := [], «at» })) (hdec : ∀ st ti, K st → Keeps K st ti)
     (hsettle : ∀ st, K st → R (settleAttestations st)) (hR : ∀ st, K st → R st) : R (testingDecisions s «at» e) := by
   unfold testingDecisions
   simp only [Id.run_bind, Id.run_pure, Std.Legacy.Range.forIn_eq_forIn_range', ↓pairMatchT]
@@ -306,32 +306,53 @@ theorem testingDecisions_settles (K R : Stepping → Prop) (s : State) («at» :
 /-- The decisions of the `testing` event keep every property each task's step and the settle of the attestations
 keep. -/
 theorem testingDecisions_keeps (K : Stepping → Prop) (s : State) («at» : Core.Time) (e : TestingEvent)
-    (h0 : K { s, effects := [], «at» }) (hdec : ∀ st ti, K st → Keeps K st ti)
+    (h0 : K (settleCI { s, effects := [], «at» })) (hdec : ∀ st ti, K st → Keeps K st ti)
     (hsettle : ∀ st, K st → K (settleAttestations st)) : K (testingDecisions s «at» e) :=
   testingDecisions_settles K K s «at» e h0 hdec hsettle fun _ h => h
 
 /-- The `testing` event, where the settle of the attestations reaches a property `R` the drop of a pending bound
 keeps: its output is some stepping's that meets `R`. -/
 theorem testingEvent_settles (K R : Stepping → Prop) (Q : State × List Effect → Prop) (s : State)
-    («at» : Core.Time) (e : TestingEvent) (h0 : K { s, effects := [], «at» }) (hdec : ∀ st ti, K st → Keeps K st ti)
+    («at» : Core.Time) (e : TestingEvent) (h0 : K (settleCI { s, effects := [], «at» }))
+    (hdec : ∀ st ti, K st → Keeps K st ti)
     (hsettle : ∀ st, K st → R (settleAttestations st)) (hR : ∀ st, K st → R st)
+    (hMerge : e.cause = CauseMergeReturn → R (ciMergeReturn { s, effects := [], «at» } e.wait))
+    (hReview : e.cause = CauseCIReview → R (ciReviewResult { s, effects := [], «at» } e.wait.task))
+    (hReturn : e.cause = CauseCIStepReturn → R (ciStepReturn { s, effects := [], «at» } e.wait))
+    (hFixBound : ∀ st, R st → R (ciFixBound st e.wait))
     (hbounds : ∀ (st : Stepping) (ws : List TestingWait), R st → R { st with s.waitBounds := ws })
     (hQ : ∀ st, R st → Q (st.s, st.effects)) : Q (testingEvent s «at» e) := by
-  have hD := testingDecisions_settles K R s «at» e h0 hdec hsettle hR
+  have hD : R (testingDispatch s «at» e) := by
+    unfold testingDispatch
+    split
+    · exact hMerge (by simpa using ‹(e.cause == CauseMergeReturn) = true›)
+    · split
+      · exact hReview (by simpa using ‹(e.cause == CauseCIReview) = true›)
+      · split
+        · exact hReturn (by simpa using ‹(e.cause == CauseCIStepReturn) = true›)
+        · exact testingDecisions_settles K R s «at» e h0 hdec hsettle hR
   unfold testingEvent
   dsimp only
   split
-  · exact hQ _ (hbounds _ _ hD)
+  · apply hQ
+    apply hbounds
+    split
+    · exact hFixBound _ hD
+    · exact hD
   · exact hQ _ hD
 
 /-- The `testing` event keeps every property its decisions, the settle of the attestations and the drop of a pending
 bound keep: its output is some stepping's that keeps it. -/
 theorem testingEvent_keeps (K : Stepping → Prop) (Q : State × List Effect → Prop) (s : State) («at» : Core.Time)
-    (e : TestingEvent) (h0 : K { s, effects := [], «at» }) (hdec : ∀ st ti, K st → Keeps K st ti)
+    (e : TestingEvent) (h0 : K (settleCI { s, effects := [], «at» })) (hdec : ∀ st ti, K st → Keeps K st ti)
     (hsettle : ∀ st, K st → K (settleAttestations st))
+    (hMerge : e.cause = CauseMergeReturn → K (ciMergeReturn { s, effects := [], «at» } e.wait))
+    (hReview : e.cause = CauseCIReview → K (ciReviewResult { s, effects := [], «at» } e.wait.task))
+    (hReturn : e.cause = CauseCIStepReturn → K (ciStepReturn { s, effects := [], «at» } e.wait))
+    (hFixBound : ∀ st, K st → K (ciFixBound st e.wait))
     (hbounds : ∀ (st : Stepping) (ws : List TestingWait), K st → K { st with s.waitBounds := ws })
     (hQ : ∀ st, K st → Q (st.s, st.effects)) : Q (testingEvent s «at» e) :=
-  testingEvent_settles K K Q s «at» e h0 hdec hsettle (fun _ h => h) hbounds hQ
+  testingEvent_settles K K Q s «at» e h0 hdec hsettle (fun _ h => h) hMerge hReview hReturn hFixBound hbounds hQ
 
 end Workflow.TestingFrame
 

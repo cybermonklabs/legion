@@ -3575,7 +3575,8 @@ func caseAttesting() workflow.State {
 				JoinedInputs: []workflow.Input{{Key: "head:b", Head: "b1"}}, ReadComparedKnown: true},
 			{ID: "c", Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Attests: true}},
 				At: 1, State: workflow.TaskRunning, Needs: []string{"a", "b"}, JoinedHead: "c0",
-				JoinedInputs: []workflow.Input{{Key: "a", Head: "a0"}, {Key: "b", Head: "b0"}}, JoinAttempt: 1,
+				AttestationTargets: []string{"a", "b"},
+				JoinedInputs:       []workflow.Input{{Key: "a", Head: "a0"}, {Key: "b", Head: "b0"}}, JoinAttempt: 1,
 				PullState: workflow.PullRequestOpen, PullHead: "c1"},
 			{ID: "d", Line: impl("LEG-7/impl-d"), At: 1, State: workflow.TaskRunning, Needs: []string{"a"}},
 		},
@@ -5505,7 +5506,7 @@ func lateReportOfMergedInput(completed bool) workflow.State {
 		Type: workflow.TypeReview}
 	merge := workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger, Claim: "merger"}
 	c := workflow.Task{ID: "c", Line: []workflow.LineStep{review, merge}, At: 1, State: workflow.TaskRunning,
-		Needs: []string{"a"}, Wait: workflow.WaitAttestation, JoinedHead: "c1",
+		Needs: []string{"a"}, AttestationTargets: []string{"a"}, Wait: workflow.WaitAttestation, JoinedHead: "c1",
 		JoinedInputs: []workflow.Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1, PullState: workflow.PullRequestOpen, PullHead: "c1"}
 	row := workflow.Row{Task: "c", Place: 1, Role: workflow.Reviewer, Record: "rec-rev",
 		Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "c1", Body: "fix a"}}
@@ -6005,7 +6006,8 @@ func integrationWithD() workflow.State {
 				Implements: true}}, At: 1, State: workflow.TaskRunning, Needs: []string{"a"}},
 			{ID: "t", Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: "LEG-7/tester", Attests: true,
 				Type: workflow.TypeTesting}}, At: 1, State: workflow.TaskRunning, Needs: []string{"a", "c"}, JoinedHead: "t0",
-				JoinedInputs: []workflow.Input{{Key: "a", Head: "a0"}, {Key: "c", Head: "c0"}}, JoinAttempt: 1,
+				AttestationTargets: []string{"a", "c"},
+				JoinedInputs:       []workflow.Input{{Key: "a", Head: "a0"}, {Key: "c", Head: "c0"}}, JoinAttempt: 1,
 				PullState: workflow.PullRequestOpen, PullHead: "t1"}},
 		Runs: []workflow.Run{
 			{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "LEG-7/impl-a", Entry: 1, Given: true},
@@ -6212,6 +6214,193 @@ func TestSettleDuplicateIDOutsideLeanAgreement(t *testing.T) {
 func TestStepAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)
+	t.Run("ci_repair_keeps_primary_review", func(t *testing.T) {
+		for _, ended := range []bool{false, true} {
+			start := workflow.State{Issue: genIssue, Generation: 3, LeavesCI: true,
+				Tasks: []workflow.Task{{ID: "a", State: workflow.TaskRunning, At: 2, BranchHead: "current",
+					Line: []workflow.LineStep{
+						{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer), Implements: true},
+						{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer)},
+					}}},
+				Tested: []workflow.TestedStates{{Task: "a", Head: "current", SetKnown: true, Checks: []string{"unit"},
+					States: []workflow.CheckState{{Check: "unit", State: "no", CICase: "failure", Ended: ended, Seq: 19}}}}}
+			events := []workflow.Event{workflow.NewSettle(300), workflow.NewSettle(301)}
+			states, _ := goAnswers(start, events)
+			if got := states[0].Tasks[0]; got.At != 2 || (got.CIFix != nil) != ended {
+				t.Fatalf("ended=%t: primary step or repair differs: %+v", ended, got)
+			}
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
+			if err != nil || d != nil {
+				t.Fatalf("ended=%t: disagreement=%v error=%v", ended, d, err)
+			}
+		}
+	})
+	t.Run("ci_attester_verdict_with_and_without_mark", func(t *testing.T) {
+		for _, marked := range []bool{false, true} {
+			start := integrationWithD()
+			start.Tasks[0].PullState = workflow.PullRequestOpen
+			start.LeavesCI = true
+			if marked {
+				start.Told = []workflow.Told{{Kind: workflow.ToldCIAttester, Key: "LEG-7:3:t:t1:unit"}}
+			}
+			report := integrationFails()
+			report.Serial, report.SerialKnown = 10, true
+			events := []workflow.Event{workflow.NewReport(300, report)}
+			states, _ := goAnswers(start, events)
+			found := slices.ContainsFunc(states[0].Rows, func(r workflow.Row) bool {
+				return r.Task == "t" && r.SerialKnown != marked &&
+					((marked && r.Verdict == workflow.VerdictFail) || (!marked && r.Verdict == ""))
+			})
+			if !found {
+				t.Fatalf("marked=%t: no tester row with expected verdict: %+v", marked, states[0].Rows)
+			}
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
+			if err != nil || d != nil {
+				t.Fatalf("marked=%t: disagreement=%v error=%v", marked, d, err)
+			}
+		}
+	})
+	t.Run("ci_attester_records_already_merged_input_as_defect", func(t *testing.T) {
+		for _, marked := range []bool{false, true} {
+			start := integrationWithD()
+			start.LeavesCI = true
+			if marked {
+				start.Told = []workflow.Told{{Kind: workflow.ToldCIAttester, Key: "LEG-7:3:t:t1:unit"}}
+			}
+			report := integrationFails()
+			report.FailedTasks = []string{"a"}
+			report.Serial, report.SerialKnown = 10, true
+			events := []workflow.Event{workflow.NewReport(300, report)}
+			_, effects := goAnswers(start, events)
+			found := slices.ContainsFunc(effects[0], func(e workflow.Effect) bool {
+				if marked {
+					return e.Kind == workflow.EffectCIMergedDefect
+				}
+				return e.Kind == workflow.EffectRefuse && e.Refuse.Code == "FAILED_INPUTS_ON_MAIN"
+			})
+			if !found {
+				t.Fatalf("marked=%t: no expected defect or refusal: %+v", marked, effects[0])
+			}
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
+			if err != nil || d != nil {
+				t.Fatalf("marked=%t: disagreement=%v error=%v", marked, d, err)
+			}
+		}
+	})
+	t.Run("ci_repair_report_precedes_passed_task_refusal", func(t *testing.T) {
+		claim := genClaim(workflow.Implementer)
+		start := workflow.State{Issue: genIssue, Generation: 3, LeavesCI: true,
+			Tasks: []workflow.Task{{ID: "a", State: workflow.TaskPassed, At: 1, BranchHead: "h",
+				Line:  []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: claim, Implements: true}},
+				CIFix: &workflow.CIFix{Place: 1, Entry: 2, Claim: claim, Head: "h"}}}}
+		for _, tc := range []struct {
+			entry  int64
+			commit string
+			code   string
+		}{
+			{entry: 2, commit: "h"},
+			{entry: 2, commit: "older", code: "HANDOFF_CI_HEAD_CHANGED"},
+			{entry: 3, commit: "h", code: "HANDOFF_NOT_CURRENT_PHASE"},
+		} {
+			r := workflow.Report{Key: "fix-report", Task: "a", Role: workflow.Implementer, Claim: claim,
+				Generation: 3, Serving: 3, Entry: tc.entry, Commit: tc.commit, Verdict: workflow.VerdictPass}
+			events := []workflow.Event{workflow.NewReport(300, r)}
+			_, effects := goAnswers(start, events)
+			found := slices.ContainsFunc(effects[0], func(e workflow.Effect) bool {
+				if tc.code == "" {
+					return e.Kind == workflow.EffectEndStep && e.Step.Entry == 2 && e.Step.Commit == "h"
+				}
+				return e.Kind == workflow.EffectRefuse && e.Refuse.Code == tc.code
+			})
+			if !found {
+				t.Fatalf("entry=%d commit=%s: expected repair completion or %s: %+v", tc.entry, tc.commit, tc.code, effects[0])
+			}
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
+			if err != nil || d != nil {
+				t.Fatalf("entry=%d commit=%s: disagreement=%v error=%v", tc.entry, tc.commit, d, err)
+			}
+		}
+	})
+	t.Run("ci_repair_reservation_is_separate_from_primary_place", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, agent string
+			wantStart   bool
+		}{
+			{name: "different_agent", agent: "reviewer", wantStart: true},
+			{name: "same_agent", agent: "implementer"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				start := workflow.State{Issue: genIssue, Generation: 3, LeavesCI: true, RunningAgentsKnown: true,
+					Tasks: []workflow.Task{{ID: "a", At: 2, State: workflow.TaskRunning, Wait: workflow.WaitAgent, BranchHead: "head",
+						Line: []workflow.LineStep{
+							{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "impl", Agent: "implementer", Implements: true},
+							{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: "review", Agent: tc.agent},
+						}}},
+					Tested: []workflow.TestedStates{{Task: "a", Head: "head", SetKnown: true, Checks: []string{"unit"},
+						States: []workflow.CheckState{{Check: "unit", State: "no", CICase: "failure", Ended: true}}}}}
+				events := []workflow.Event{workflow.NewSettle(100), workflow.NewAwaitAgent(200,
+					workflow.Owe{Task: "a", Place: 2, Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: "review"})}
+				_, effects := goAnswers(start, events)
+				if !slices.ContainsFunc(effects[0], func(e workflow.Effect) bool {
+					return e.Kind == workflow.EffectOweTask && e.Owe.Place == 1
+				}) {
+					t.Fatalf("control: settle did not start the repair at place 1: %+v", effects[0])
+				}
+				gotStart := slices.ContainsFunc(effects[1], func(e workflow.Effect) bool {
+					return e.Kind == workflow.EffectOweTask && e.Owe.Place == 2
+				})
+				if gotStart != tc.wantStart {
+					t.Fatalf("primary start=%t, want %t: %+v", gotStart, tc.wantStart, effects[1])
+				}
+				d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
+				if err != nil || d != nil {
+					t.Fatalf("disagreement=%v error=%v", d, err)
+				}
+			})
+		}
+	})
+	t.Run("ci_pending_checks_hold_final_pass", func(t *testing.T) {
+		for _, tc := range []struct {
+			name                   string
+			leavesCI, checksPassed bool
+			wantWait               string
+		}{
+			{name: "pending_checks", leavesCI: true, wantWait: workflow.WaitCI},
+			{name: "passing_checks", leavesCI: true, checksPassed: true},
+			{name: "core_without_ci"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				claim := genClaim(workflow.Implementer)
+				start := workflow.State{Issue: genIssue, Generation: 3, LeavesCI: tc.leavesCI,
+					PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Task: "a", Head: "h"},
+					Tasks: []workflow.Task{{ID: "a", At: 1, State: workflow.TaskRunning, BranchHead: "h",
+						PullState: workflow.PullRequestOpen, PullHead: "h",
+						Line: []workflow.LineStep{{Role: workflow.Implementer, Claim: claim, Phase: workflow.Implementing, Implements: true}}}},
+					Runs: []workflow.Run{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: claim, Entry: 1, Given: true}}}
+				if tc.checksPassed {
+					start.Tested = []workflow.TestedStates{{Task: "a", Head: "h", SetKnown: true, Checks: []string{"unit"},
+						States: []workflow.CheckState{{Check: "unit", State: "yes", CICase: "success", Ended: true}}}}
+				}
+				report := workflow.Report{Key: "final-pass", Task: "a", Role: workflow.Implementer, Claim: claim,
+					Generation: 3, Serving: 3, Entry: 1, Commit: "h", Verdict: workflow.VerdictPass, Body: caseImplBody}
+				events := []workflow.Event{workflow.NewReport(300, report)}
+				states, effects := goAnswers(start, events)
+				next := states[0]
+				wantState := workflow.TaskState(workflow.TaskDone)
+				if tc.wantWait == workflow.WaitCI {
+					wantState = workflow.TaskRunning
+				}
+				if next.Tasks[0].Wait != tc.wantWait || next.Tasks[0].State != wantState ||
+					!slices.ContainsFunc(next.Applied, func(a workflow.Applied) bool { return a.Key == report.Key }) {
+					t.Fatalf("pass did not record and wait as expected: task=%+v effects=%+v", next.Tasks[0], effects[0])
+				}
+				d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
+				if err != nil || d != nil {
+					t.Fatalf("disagreement=%v error=%v", d, err)
+				}
+			})
+		}
+	})
 	for _, c := range stepCases() {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
