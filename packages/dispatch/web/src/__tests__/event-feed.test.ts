@@ -455,8 +455,8 @@ test("an ask handed to the viewer can enter an Inbox that did not list it", asyn
         viewer
       )
     );
-    expect(read).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(observer.getCurrentResult().data).toEqual([entered]));
+    expect(read).toHaveBeenCalledTimes(1);
   } finally {
     stop();
     client.clear();
