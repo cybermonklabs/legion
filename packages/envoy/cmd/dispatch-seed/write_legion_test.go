@@ -56,6 +56,9 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := database.Pool.Exec(ctx, `delete from issue_filings`); err != nil {
+		t.Fatalf("plant missing Legion filings: %v", err)
+	}
 	l := run.legion
 	project := run.plan.projects[legionProject].Key
 	worked := make([]string, len(l.issues))
