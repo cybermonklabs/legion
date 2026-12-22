@@ -4199,9 +4199,9 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // `pullRequests` (`withoutPullRequests`) and leaves `pullRequest`, the task's own, else the
   // newest open one, as it is; the launch-profile entry's, entry 20261205232616's, which serves
   // each claim view without its `launchProfile` (`withoutLaunchProfile`); the
-  // claim-registration-view entry's, entry 20261218141000's, which serves each claim view without
+  // claim-registration-view entry's, entry 20261222043508's, which serves each claim view without
   // its `registrationDeadline`, `launchFailures` and `launchFailureLimit` (`withoutRegistrationView`);
-  // and the claim-words entry's, entry 20261218142500's, which serves each claim view without its
+  // and the claim-words entry's, entry 20261222043510's, which serves each claim view without its
   // `inTurn` (`withoutInTurn`), its value strip serving the state the claim is stored in in place of
   // its word (`withStoredClaimStates`).
   // So the golden's issues, rows, claim views and daemon block are compared without them. One

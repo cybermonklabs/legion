@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// claimsOverVersion is 20261221101043_claims_over.
-const claimsOverVersion = 20261221101043
+// claimsOverVersion is 20261222043505_claims_over.
+const claimsOverVersion = 20261222043505
 
 // Each claim stored retired is queued after the upgrade, with no locator and its session kept, and
 // each claim stored launch_uncertain is launching; every other claim is left as it was. The

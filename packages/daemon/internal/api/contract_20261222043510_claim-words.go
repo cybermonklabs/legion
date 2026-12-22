@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// 20261218142500 claim-words: a claim's state is served as one of four claim words, the words of a
+// 20261222043510 claim-words: a claim's state is served as one of four claim words, the words of a
 // session's start and run (amendment v10 R42: a session is starting, running or failed to start;
 // dispatch://SAMI-1/comment/35c0397e-d495-4e7f-83ee-99070beafe51), with whether its agent is in a
 // turn beside the word. The word of each state a claim is stored in (ClaimWordOf):
@@ -61,7 +61,7 @@ import (
 // So no answer serves `retired` or `launch_uncertain` as a claim's state, nor `retired` as a
 // stranded claim's. Each stays a recorded value of its field, because a value, once a contract
 // admits it, stays admitted.
-const claimWordsContract = 20261218142500
+const claimWordsContract = 20261222043510
 
 func init() {
 	registerEntry(contractEntry{

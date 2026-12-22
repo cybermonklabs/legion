@@ -10,7 +10,7 @@ import (
 // operator and controller suspensions without changing the surviving sources.
 func TestSuspensionMigrationsConvertRemovedSourcesAndRefuseThem(t *testing.T) {
 	t.Parallel()
-	const idleRemoved, suspensionRemoved = 20261221101034, 20261221101035
+	const idleRemoved, suspensionRemoved = 20261222043457, 20261222043458
 	st := emptyStore(t)
 	migrateThrough(t, st, idleRemoved-1)
 	execAll(t, st, `insert into claims (token, project, tree, issue, role, generation, state, suspended_by,

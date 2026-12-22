@@ -36,10 +36,10 @@ const deliveryShimRecordVersion = 20261215202014
 
 // The versions of the p-agents slice's migrations that tests outside their own files name.
 const (
-	suspensionRemovedVersion    = 20261221101035
-	backstopWakesRemovedVersion = 20261221101036
-	quietReplacementsVersion    = 20261221101040
-	stopRuleMarksRemovedVersion = 20261221101042
+	suspensionRemovedVersion    = 20261222043458
+	backstopWakesRemovedVersion = 20261222043459
+	quietReplacementsVersion    = 20261222043501
+	stopRuleMarksRemovedVersion = 20261222043504
 )
 
 // databaseState is what a round trip of a migration must give back: the schema as schemaShape
@@ -99,7 +99,7 @@ func roundTrip(t *testing.T, store *Store, version int, block string) (backExtra
 // whose header says it carries no way back has no round trip, and the test names it. The controls
 // are two ways back with one statement cut out, each of which the comparison must report: that of
 // 20261215202014 without its drop of shim_record leaves the column standing, and that of
-// 20261221101034 without its create of pod_resumes' clock trigger makes the table again with no
+// 20261222043457 without its create of pod_resumes' clock trigger makes the table again with no
 // trigger.
 func TestEachWayBackRestoresTheDatabaseBeforeItsMigration(t *testing.T) {
 	t.Parallel()
@@ -185,8 +185,8 @@ func brokenWayBack(t *testing.T, version int, what, take string) (extra, missing
 
 // A rollback from this release runs the ways back of the p-agents slice's migrations newest first
 // (testrollback.Run), as an operator does, and leaves the database of the release before them, a
-// database migrated to just below 20261221101034. Migrate then gives back this release's database,
-// and its second run of 20261221101036 deletes the backstop's wake the release before queued
+// database migrated to just below 20261222043457. Migrate then gives back this release's database,
+// and its second run of 20261222043459 deletes the backstop's wake the release before queued
 // meanwhile. The control is the release before's own database, which differs from this release's
 // in more than the versions recorded: the comparison sees the slice's tables, columns and
 // constraints.

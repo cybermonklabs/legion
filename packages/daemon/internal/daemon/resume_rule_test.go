@@ -230,7 +230,7 @@ func TestTheLingersEndWaitsForTheArchitectsTurnToEnd(t *testing.T) {
 
 // suspendedBefore0038 creates role's claim on issue as the upgrade leaves a claim that was
 // suspended before migration 0038 recorded its source: queued with no process, its session kept
-// (migration 20261221101037 queues every suspended claim, whatever recorded the suspension).
+// (migration 20261222043500 queues every suspended claim, whatever recorded the suspension).
 func suspendedBefore0038(t *testing.T, sup *supervisor, tree, issue string, role claim.Role) claim.Token {
 	t.Helper()
 	token := claim.ControllerToken("legion")

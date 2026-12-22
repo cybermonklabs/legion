@@ -82,7 +82,7 @@ func TestThePhaseEntryColumnsReplaceTheAssignmentColumnsWith20261111225552(t *te
 	}
 	t.Logf("before the migration the entry write is refused: %v", err)
 	// Through this migration's own version alone: a later one drops the write mark this test reads
-	// (20261221101042_stop_rule_marks_removed).
+	// (20261222043504_stop_rule_marks_removed).
 	migrateThrough(t, store, phaseEntryVersion)
 
 	for _, gone := range []struct {

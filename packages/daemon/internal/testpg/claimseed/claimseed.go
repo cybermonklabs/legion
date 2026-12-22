@@ -44,7 +44,7 @@ end $$`
 // reach (WithoutAutovacuum).
 var Visible = visible("queued")
 
-// VisibleRetired is Visible on a schema before 20261221101043_claims_over, where a claim no live
+// VisibleRetired is Visible on a schema before 20261222043505_claims_over, where a claim no live
 // read names is stored retired: each claim of a done issue is retired. claims_over turns each into
 // a queued claim that is over, the claim Visible writes.
 var VisibleRetired = visible("retired")

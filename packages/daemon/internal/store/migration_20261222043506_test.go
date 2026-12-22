@@ -8,8 +8,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// endKeptTaskVersion is 20261221101044_claims_end_kept_task.
-const endKeptTaskVersion = 20261221101044
+// endKeptTaskVersion is 20261222043506_claims_end_kept_task.
+const endKeptTaskVersion = 20261222043506
 
 // A claim the release before retired, which kept its phase task for the retry, reads as one whose
 // last end kept that task after the upgrade (end_kept_task), and the store's read gives it to the

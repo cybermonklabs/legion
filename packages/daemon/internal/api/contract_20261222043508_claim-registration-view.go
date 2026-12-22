@@ -1,6 +1,6 @@
 package api
 
-// 20261218141000 claim-registration-view: every claim view of `GET /legion/v1/state` and of `GET
+// 20261222043508 claim-registration-view: every claim view of `GET /legion/v1/state` and of `GET
 // /legion/v1/issues/{key}/record` (`api.ClaimView`) whose claim's process a machine watches for
 // registration gains three keys: `registrationDeadline`, when the daemon retires and relaunches
 // that process if its agent has not registered and said it is ready by then; `launchFailures`, how
@@ -24,7 +24,7 @@ package api
 // key it does not name. The observed view (`?view=observed`) carries each claim's state alone and
 // none of them. `packages/contracts/src/legion-api.ts` mirrors the three keys, each optional. No
 // route, no request, no enumerated field and no other key or value of any answer moves.
-const claimRegistrationViewContract = 20261218141000
+const claimRegistrationViewContract = 20261222043508
 
 func init() {
 	registerEntry(contractEntry{

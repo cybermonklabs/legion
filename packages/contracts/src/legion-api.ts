@@ -133,7 +133,7 @@ export const LEGION_PHASES = [...LEGION_WORKFLOW_PHASES, "unrecorded"] as const;
 export type LegionPhase = (typeof LEGION_PHASES)[number];
 
 /** Every value a claim's `state` takes. From the daemon API's claim-words entry
- * (`contract_20261218142500_claim-words.go`) the daemon serves a reader at or above it one of the
+ * (`contract_20261222043510_claim-words.go`) the daemon serves a reader at or above it one of the
  * four claim words: `queued`, `starting`, `running` or `failed to start`, with `inTurn` beside the
  * word on each claim view. A reader below the entry is served the state the claim is stored in, one
  * of the others, and each stays here because a value, once a contract admits it, stays admitted. */
@@ -809,7 +809,7 @@ const legionWaitingLineView = z.object({
  * the sentence of whichever holds the issue, so an issue carries one answer and never two. `state`
  * is a `z.enum` for the reason `part` and `kind` above are, and it arrives with the line's own
  * `partPlace` and the rest of its fields at contract 85. `claim_stopped`, a claim nothing would
- * wake, is served by no daemon from the claim-suspension-removed entry (20261218141500) on; the
+ * wake, is served by no daemon from the claim-suspension-removed entry (20261222043509) on; the
  * enumeration still names it, as the daemon's row of the field does, because every reader from
  * contract 85 on admits it. */
 const legionWhyView = z.object({
@@ -2878,7 +2878,7 @@ const legionDeliveryView = z.object({
  * (`LEGION_ANSWER_READS`), `state` among them, though the daemon always writes it. The state
  * enumeration is the agent-actions entry's enumerated row (`enumeratedRows` of
  * `contracts/20261125182642_agent-actions.json`) with the claim-words entry's words
- * (`contracts/20261218142500_claim-words.json`). `phaseNotRestarted` (the claim-start entry,
+ * (`contracts/20261222043510_claim-words.json`). `phaseNotRestarted` (the claim-start entry,
  * dispatch://INFRA-5649) is what the controller's `retry` did that the state cannot say: the retry
  * of a phase worker that failed to start or is queued, whose phase's start waits for its issue's
  * admission slot, which the issue does not hold, so the claim stays as it is until the slot comes;

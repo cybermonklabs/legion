@@ -301,13 +301,13 @@ func TestTheUnknownOriginOfALegacyHoldLivesAsLongAsItsHold(t *testing.T) {
 // step runs that a declared wait and an issue's wait on its open children stand on
 // (20261208231848_step_run_waits.up.sql, 20261209072212_children_wait_owner.up.sql): a rollback runs
 // their ways back, newest first, before the step runs'. idleReleaseRemovedMigration
-// (20261221101034_idle_release_removed.up.sql) has a way back that makes again the table the step
+// (20261222043457_idle_release_removed.up.sql) has a way back that makes again the table the step
 // run waits' way back rewrites, and constrains claims.suspended_by, which
-// claimSuspensionRemovedMigration (20261221101037_claim_suspension_removed.up.sql) drops and its way
+// claimSuspensionRemovedMigration (20261222043500_claim_suspension_removed.up.sql) drops and its way
 // back puts back, so that one runs first.
 const (
 	stepRunWaitsMigration           = 20261208231848
 	childrenWaitOwnerMigration      = 20261209072212
-	idleReleaseRemovedMigration     = 20261221101034
-	claimSuspensionRemovedMigration = 20261221101037
+	idleReleaseRemovedMigration     = 20261222043457
+	claimSuspensionRemovedMigration = 20261222043500
 )

@@ -1,4 +1,4 @@
--- 20261221101034_idle_release_removed.up.sql — no idle release of a pod a claim holds, no backstop.
+-- 20261222043457_idle_release_removed.up.sql — no idle release of a pod a claim holds, no backstop.
 --
 -- The daemon no longer releases an issue pod that a claim holds for idle time, arms no backstop,
 -- pairs no wake with a release, and holds no pod for a project pause. This drops the tables only
@@ -103,7 +103,7 @@
 -- create unique index if not exists project_pause_pod_holds_one_open on project_pause_pod_holds (project, issue) where ended_at is null;
 -- create index if not exists pause_holds_pause_issue on project_pause_pod_holds (pause_id, issue);
 -- create index if not exists pause_holds_recent_end on project_pause_pod_holds (project, ended_at) where ended_at is not null;
--- delete from schema_version where version = 20261221101034;
+-- delete from schema_version where version = 20261222043457;
 -- commit;
 update claims set suspended_by = 'daemon' where suspended_by = 'released';
 alter table claims drop constraint if exists claims_suspended_by_check;

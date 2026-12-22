@@ -95,7 +95,7 @@ func TestTheReleaseOfTheCyberPolicyHoldsLeavesFailedClaimsAndStartsThatDecode(t 
 		}
 		if got, wantRows := rowsAsText(t, store, `select row(token, state, failure, failure_cause, pending_cause, held_for, session)::text from claims order by token`), []string{
 			`(legion-LEGION-208-tester,failed,"` + heldFailure + `",provider_error,"","",ses-refused)`,
-			// The release before's retired claim is queued by 20261221101043_claims_over.
+			// The release before's retired claim is queued by 20261222043505_claims_over.
 			`(legion-LEGION-209-tester,queued,"` + heldFailure + `",provider_error,"","",ses-refused)`,
 			`(legion-LEGION-210-tester,failed,"` + heldFailure + `",provider_error,"","",ses-refused)`,
 		}; !reflect.DeepEqual(got, wantRows) {
@@ -109,7 +109,7 @@ func TestTheReleaseOfTheCyberPolicyHoldsLeavesFailedClaimsAndStartsThatDecode(t 
 			t.Fatalf("run %d: the store reads %d claims, want %d", run+1, len(read), len(claims))
 		}
 		for i, c := range read {
-			// The release before's retired claim reads queued: 20261221101043_claims_over queued it.
+			// The release before's retired claim reads queued: 20261222043505_claims_over queued it.
 			wantState := claims[i].state
 			if wantState == "retired" {
 				wantState = string(supervise.StateQueued)

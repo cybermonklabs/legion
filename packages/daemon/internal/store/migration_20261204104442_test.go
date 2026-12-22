@@ -17,11 +17,11 @@ import (
 // compare: a surviving row must not lose its payload, attempt count, due time or error.
 const taskPullRequestRows = `select row(id, kind, issue, payload, attempts, next_at, last_error)::text from outbox order by id`
 
-// idleReleaseRemovedVersion is 20261221101034_idle_release_removed.up.sql, which drops the
+// idleReleaseRemovedVersion is 20261222043457_idle_release_removed.up.sql, which drops the
 // pod_resumes the declared waits' way back rewrites; its own way back makes that table again.
 // idleReleaseRemovedRelease names the release whose way back its header carries.
 const (
-	idleReleaseRemovedVersion = 20261221101034
+	idleReleaseRemovedVersion = 20261222043457
 	idleReleaseRemovedRelease = "the release with no idle pod release"
 )
 
@@ -131,8 +131,8 @@ func TestMigrationTaskPullRequestKindsAdmitsBothKindsAndItsWayBackDeletesTheirRo
 			pending := rowsAsText(t, st, taskPullRequestRows)
 			queueAndDecodeTaskAndWaitKinds(t, st)
 			// A rollback runs the way back of each migration above the declared waits' first, newest
-			// first: that of 20261221101034 makes again the pod_resumes the declared waits' way back
-			// rewrites, and that of 20261221101035 first gives back the check 20261221101034 left.
+			// first: that of 20261222043457 makes again the pod_resumes the declared waits' way back
+			// rewrites, and that of 20261222043458 first gives back the check 20261222043457 left.
 			runTheWaysBack(t, openWayBackConn(t, st), 20261208231848, 0, "LEGION")
 			for run := 1; run <= 2; run++ {
 				execAll(t, st, wayBackOf(t, noRoundCountVersion, noRoundCountRelease), wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),

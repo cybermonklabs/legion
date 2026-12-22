@@ -1,4 +1,4 @@
--- 20261221101037_claim_suspension_removed.up.sql — no claim is suspended.
+-- 20261222043500_claim_suspension_removed.up.sql — no claim is suspended.
 --
 -- No stored state keeps an agent stopped, and no row may hold a state this release's code does not
 -- have. So every claim a database holds suspended, whatever recorded it (an operator, the
@@ -32,7 +32,7 @@
 -- alter table claims add constraint claims_suspended_by_check check (suspended_by in ('', 'unknown', 'daemon', 'exit'));
 -- alter table claims add column if not exists step_suspended boolean not null default false;
 -- update outbox set payload = jsonb_set(payload, '{op}', '"suspend"') where kind = 'supervise' and payload->>'op' = 'end_session';
--- delete from schema_version where version = 20261221101037;
+-- delete from schema_version where version = 20261222043500;
 -- commit;
 update claims set state = 'queued', locator = null where state = 'suspended';
 update outbox set payload = jsonb_set(payload, '{op}', '"end_session"') where kind = 'supervise' and payload->>'op' = 'suspend';

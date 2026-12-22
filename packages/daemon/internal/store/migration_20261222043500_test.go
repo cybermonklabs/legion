@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// claimSuspensionRemovedVersion is 20261221101037_claim_suspension_removed.
-const claimSuspensionRemovedVersion = 20261221101037
+// claimSuspensionRemovedVersion is 20261222043500_claim_suspension_removed.
+const claimSuspensionRemovedVersion = 20261222043500
 
 // Each suspended claim, whatever recorded it, is queued after the upgrade with its session kept,
 // and the claims table holds neither who suspended a claim nor whether a step's preparation did.

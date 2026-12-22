@@ -1,6 +1,6 @@
 package api
 
-// 20261218141500 claim-suspension-removed: no claim is suspended, and no stored state keeps an
+// 20261222043509 claim-suspension-removed: no claim is suspended, and no stored state keeps an
 // agent stopped (dispatch://INFRA-9097/comment/38bcdbc5-962c-4c40-90ae-91e1eb7ac639). The daemon's
 // own end of a session lets the process go, keeps the recorded session and leaves the claim
 // `queued`; what the issue's workflow, its backlog and the project's pause want decides when the
@@ -35,7 +35,7 @@ package api
 // --fresh-session`) is one decision of the claim's machine: it lets the process or the launch go,
 // leaves the session behind and launches a new agent, and it reaches a queued claim too; a failed
 // or retired claim takes the retry in a new session. Its answer's shape is unchanged.
-const claimSuspensionRemovedContract = 20261218141500
+const claimSuspensionRemovedContract = 20261222043509
 
 func init() {
 	registerEntry(contractEntry{

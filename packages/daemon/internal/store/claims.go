@@ -124,7 +124,7 @@ const claimSelect = claimColumns + `
 // of the session drops it (supervise's ended): the start that brings the claim back marks afresh.
 // It ends the sign-off mark, nulling its time and keeping its row, where the claim ended the mark
 // of the row the store holds (supervise's endSignOffMark), never a newer one. The move into over
-// clears the message mark too (20261221101043_claims_over's triggers).
+// clears the message mark too (20261222043505_claims_over's triggers).
 func (s *Store) PutClaim(ctx context.Context, c supervise.Claim) error {
 	var wrote error
 	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -1011,7 +1011,7 @@ func (s *Store) ShownClaimsPage(ctx context.Context, project, dispatchProject st
 // claimLive is the predicate of a live claim of the claims row alias names: one that is not over.
 // A claim is over once it is queued and its issue has left the workflow for good: its status is
 // done, triage or icebox. The store's triggers keep that in the column over at every write of the
-// claim and of its issue's status (20261221101043_claims_over): what the desired state can no
+// claim and of its issue's status (20261222043505_claims_over): what the desired state can no
 // longer want of it. A claim of no issue, a claim of an issue in the workflow or in backlog, and a
 // claim that runs or failed are live.
 func claimLive(alias string) string {
