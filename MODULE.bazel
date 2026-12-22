@@ -474,6 +474,39 @@ ci_tools_archive(
     row = "quint-evaluator-aarch64",
 )
 
+# Apalache is architecture-independent; the JVM used by the model comes from the matching host.
+ci_tools_archive(
+    name = "apalache_linux_amd64",
+    build_file_content = 'filegroup(name = "dist", srcs = glob(["apalache-dist-{version}/**"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    output = "apalache-dist-{version}",
+    row = "apalache",
+)
+
+ci_tools_archive(
+    name = "apalache_linux_arm64",
+    build_file_content = 'filegroup(name = "dist", srcs = glob(["apalache-dist-{version}/**"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    output = "apalache-dist-{version}",
+    row = "apalache",
+)
+
+ci_tools_archive(
+    name = "temurin_jre_linux_amd64",
+    build_file_content = 'exports_files(["release"])\nfilegroup(name = "jre", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_row.txt"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "temurin-jre",
+    strip_prefix = "jdk-{version}+2-jre",
+)
+
+ci_tools_archive(
+    name = "temurin_jre_linux_arm64",
+    build_file_content = 'exports_files(["release"])\nfilegroup(name = "jre", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_row.txt"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "temurin-jre-aarch64",
+    strip_prefix = "jdk-{version}+2-jre",
+)
+
 ci_tools_archive(
     name = "docker_compose_2_12_2_linux_amd64",
     build_file_content = 'exports_files(["docker-compose"])',

@@ -1,30 +1,45 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "step_test")
 
-# The files the manifest names beside this package's own, which the models command reads to
-# validate and select the models: each model's code and model directory, its fault patches, the
-# airlock axioms script and the tool installer. The stall-notice-envoy model's code paths are held
-# by their packages' all_files.
+# Inputs read by manifest validation and test selection.
 _MANIFEST_READS = [
-    ":tree",
-    "//.github/actions/install-model-tools:all_files",
+    ":manifest_paths",
+    "//:MODULE.bazel",
     "//:go_work",
     "//packages/envoy/cmd/dispatch:all_files",
     "//packages/envoy/cmd/listener:all_files",
-    "//packages/envoy/internal/cipher/proxyrules:tree",
+    "//packages/envoy/internal/cipher/proxyrules:all_files",
     "//packages/envoy/internal/dispatch/githubapp:all_files",
-    "//packages/envoy/internal/fold:all_files",
+    "//packages/envoy/internal/fold:go_files",
     "//packages/envoy/internal/mergestate:all_files",
     "//packages/envoy/internal/webhook:all_files",
-    "//packages/envoy/modelreplay/fixturelock:tree",
+    "//packages/envoy/modelreplay/fixturelock:go_files",
     "//packages/envoy/scripts:airlock-lean-axioms.sh",
     "//tools/models/cmd/models",
 ]
+
+# The sandboxed runner also compiles the model's Go code and replays, including fault trees.
+# keep
+filegroup(
+    name = "model_reads",
+    testonly = True,
+    srcs = _MANIFEST_READS + [
+        "matrix-leg.sh",
+        "//:bazel_pins",
+        "//packages/envoy/internal/mergestate:formal_model_go_srcs",
+        "//packages/envoy/modelreplay/fixturelock:fixture_go_srcs",
+    ],
+    visibility = [
+        "//packages/envoy/internal/mergestate:__pkg__",
+        "//packages/envoy/modelreplay/fixturelock:__pkg__",
+    ],
+)
 
 # Job test-arm64: the model manifest's validation, run from the root: `models validate`. `env` runs
 # the command by its runfiles path, which checkout.sh expands.
 step_test(
     name = "formal_models_validate",
+    size = "small",
     command = [
         "env",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
@@ -39,6 +54,7 @@ step_test(
 # ci` gives exactly these ids, so a model added to the manifest without its target fails here.
 step_test(
     name = "formal_models_listed",
+    size = "small",
     command = [
         "bash",
         "tests/models/matrix-leg.sh",
@@ -107,4 +123,19 @@ filegroup(
         "stall-notice-envoy/**",
     ]),
     visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+# The loader reads the model notes, Quint closure and planted fault patches.
+# keep
+filegroup(
+    name = "manifest_paths",
+    srcs = ["manifest.json"] + glob([
+        "**/*.patch",
+        "**/*.qnt",
+        "*/README.md",
+    ]),
+    visibility = [
+        "//tools/models/internal/manifest:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
+    ],
 )

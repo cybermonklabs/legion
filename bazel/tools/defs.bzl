@@ -121,10 +121,26 @@ TOOLS = {
         dirs = {"PYTHONPATH": "//bazel/tools:pyyaml_row"},
         data = ["@pyyaml//:yaml"],
     ),
-    # quint on PATH, and QUINT_HOME, where Quint and modelreplay find its pinned evaluator at
-    # rust-evaluator-v<version>/quint_evaluator, so Quint downloads nothing.
+    # The formal model runner also needs Apalache and Java. It takes their versions from the rows.
+    "model_tools": struct(
+        path = ["//bazel/tools:quint"],
+        files = {
+            "APALACHE_ROW": "//bazel/tools:apalache_dist_row",
+            "QUINT": "//bazel/tools:quint",
+            "QUINT_EVALUATOR_ROW": "//bazel/tools:quint_evaluator_row",
+            "QUINT_HOME": "//bazel/tools:model_quint_home",
+            "QUINT_ROW": "//bazel/tools:quint_row",
+        },
+        dirs = {"JAVA_HOME": "//bazel/tools:temurin_jre"},
+        data = ["//bazel/tools:temurin_jre_files"],
+    ),
+    # Quint and its evaluator, with their version rows declared as runfiles.
     "quint": struct(
         path = ["//bazel/tools:quint"],
+        files = {
+            "QUINT_EVALUATOR_ROW": "//bazel/tools:quint_evaluator_row",
+            "QUINT_ROW": "//bazel/tools:quint_row",
+        },
         dirs = {"QUINT_HOME": "//bazel/tools:quint_home"},
         data = ["//bazel/tools:quint_evaluator"],
     ),
