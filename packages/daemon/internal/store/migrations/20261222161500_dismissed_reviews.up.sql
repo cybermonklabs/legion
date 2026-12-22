@@ -1,4 +1,4 @@
--- 20261222071333_dismissed_reviews.up.sql — keeps the ids of GitHub review dismissals and the
+-- 20261222161500_dismissed_reviews.up.sql — keeps the ids of GitHub review dismissals and the
 -- latest applied decision order on the pull request, with the head that review was of, apart from
 -- its own submission order, and the newest review submitted on the pull request itself.
 --
