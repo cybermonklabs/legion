@@ -22,11 +22,13 @@ package daemon
 
 import (
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -52,7 +54,23 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 	// No pull request is recorded yet.
 	assertNoFirstMessageClaim(t, r, reviewer)
 	assertNoFirstMessageClaim(t, r, reviewer2)
-	r.boot()
+	logHold := sync.OnceFunc(func() {
+		t.Log("negative control: held the second reviewer's tree_close row")
+	})
+	r.bootWith(func(o *overrides) {
+		o.holdOutbox = func(row record.OutboxRow) bool {
+			if row.Issue != issue2 || row.Kind != record.OutboxKindSupervise {
+				return false
+			}
+			payload, err := record.DecodeOutboxPayload(row)
+			request, ok := payload.(record.SuperviseRequest)
+			holds := err == nil && ok && request.Op == "tree_close" && request.Role == claim.RoleReviewer
+			if holds {
+				logHold()
+			}
+			return holds
+		}
+	})
 	r.awaitReady(implementer)
 	r.awaitReady(implementer2)
 	assertNoFirstMessageClaim(t, r, reviewer)
@@ -134,14 +152,13 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 		// suspended at the next try instead: TestReviewerWaitingForPullRequestStopsWhenIssueLeaves.)
 		// A launch refused for want of a recorded pull request would end failed, which this refuses.
 		r.await("the second reviewer's claim retired", 2*time.Minute, func() bool {
-			view, found := r.heldClaim(reviewer2)
-			return found && view.State == string(supervise.StateRetired)
+			return r.d.claim(reviewer2).State == string(supervise.StateRetired)
 		})
 		// No process starts after the waiting launch's next try, at most 30 seconds later
 		// (reviewPullRequestRetry).
 		time.Sleep(35 * time.Second)
-		if view, found := r.heldClaim(reviewer2); !found || view.State != string(supervise.StateRetired) {
-			t.Fatalf("the second reviewer's claim after the waiting launch's next try = %+v (found %t), want it still retired", view, found)
+		if view := r.d.claim(reviewer2); view.State != string(supervise.StateRetired) {
+			t.Fatalf("the second reviewer's claim after the waiting launch's next try = %+v, want it still retired", view)
 		}
 		if pane := r.rt.current(reviewer2); pane != nil {
 			t.Fatalf("the backlogged issue's reviewer has a process: pid %d", pane.pid)
