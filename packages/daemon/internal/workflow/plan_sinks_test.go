@@ -255,8 +255,10 @@ func TestAVersionOfOneSinkEndsTheHoldAndTheRefusedCompletionIsTaken(t *testing.T
 // GitHub's merge state then: the workflow core decides every read and steps nothing of a held
 // issue. The version that ends the hold hands the core each open pull request of the issue
 // (readAfterSinksHold), and the core asks the read of b's, whose head moved and whose answer the
-// move cleared; a's, whose head the record holds GitHub's answer for, asks none. The fault: no
-// event at the hold's end, so b's new head stays unread until a later fact or the next boot.
+// move cleared; a's, whose head the record holds GitHub's answer for, asks none, and neither does
+// #47, open and unread on a branch no task holds, as an earlier run leaves one, which is no pull
+// request of the issue's set. The fault: no event at the hold's end, so b's new head stays unread
+// until a later fact or the next boot.
 func TestAHeadThatMovedDuringASinksHoldIsReadWhenTheHoldEnds(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -266,6 +268,8 @@ func TestAHeadThatMovedDuringASinksHoldIsReadWhenTheHoldEnds(t *testing.T) {
 	if _, err := pool.Exec(t.Context(), `update pull_requests set merge_state = 'clean' where issue = $1`, root.Key); err != nil {
 		t.Fatalf("record GitHub's answer for the heads of a and b: %v", err)
 	}
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 47,
+		Branch: "legion/LEGION-208.retired", HeadSHA: "head-retired", Failing: []string{}})
 	if result := complete(t, pool, engine, "b-implemented", implemented); result.Refusal == nil || result.Refusal.Code != sinksHeldCode {
 		t.Fatalf("UNKNOWN: b's implementer's completion = %+v (refusal %+v), want refused %s: the case's premise",
 			result, result.Refusal, sinksHeldCode)

@@ -55,7 +55,7 @@ const sinksEndStartsLine = "workflow: the version that ends the hold of its issu
 // start would wait for the version while the caller read the call as taken. The hold is the
 // issue's, not a task's, so the retry or escalation is answered here, before any held task is
 // chosen: no task of such a plan needs to stand held or stopped for it. An architect's request is
-// judged on the record first (Engine.apply's requestRefusal), so a caller whose generation is stale
+// judged on the record first (Engine.Apply's requestRefusal), so a caller whose generation is stale
 // or who no longer owns the issue is answered that and never the hold's words. So each is answered
 // 409 PLAN_SINKS_HELD, unspent, with the hold's words and what its caller does, and logs one line.
 // A completion's refusal tells the worker to send that completion again (workflowcore's
@@ -272,23 +272,15 @@ func (e *Engine) endSinksHold(ctx context.Context, tx pgx.Tx, held record.Issue,
 }
 
 // readAfterSinksHold hands the workflow core one event (CauseSinksHoldEnded) for each open pull
-// request of issue's own or linked, once the hold of issue for its plan's unrecorded needs ended.
-// While the hold stood the core stepped nothing of the issue, so the read of GitHub's merge state
-// that a head move of one of its pull requests owes was never asked (pastTheSinksHold); the core
-// decides now which of them owes it (ReadPullRequestMergeState). The engine asks no read itself.
+// request of issue's set (pullRequestSet: its tasks' and the ones it links), once the hold of issue
+// for its plan's unrecorded needs ended, through the holder's route (observePullRead). While the
+// hold stood the core stepped nothing of the issue, so the read of GitHub's merge state that a head
+// move of one of its pull requests owes was never asked (pastTheSinksHold); the core decides now
+// which of them owes it (ReadPullRequestMergeState). The engine asks no read itself.
 func (e *Engine) readAfterSinksHold(ctx context.Context, tx pgx.Tx, issue record.Issue, version int) error {
-	prs, err := e.store.TaskPullRequestRows(ctx, tx, issue.Key)
+	prs, err := e.pullRequestSet(ctx, tx, issue.Key)
 	if err != nil {
 		return err
-	}
-	sets, err := e.store.PullRequestSetsOf(ctx, tx, []string{issue.Key})
-	if err != nil {
-		return err
-	}
-	for _, pr := range sets[issue.Key] {
-		if pr.Linked && !slices.ContainsFunc(prs, func(own record.PullRequest) bool { return e.samePullRequest(own, pr) }) {
-			prs = append(prs, pr)
-		}
 	}
 	at := e.now()
 	kind := fmt.Sprintf("%s:%d", coreworkflow.CauseSinksHoldEnded, version)
@@ -296,16 +288,7 @@ func (e *Engine) readAfterSinksHold(ctx context.Context, tx pgx.Tx, issue record
 		if pr.State != record.PullRequestOpen {
 			continue
 		}
-		s, ok, err := e.issueOfPullRequest(ctx, tx, pr)
-		if err != nil {
-			return err
-		}
-		if !ok || s.issue.Key != issue.Key {
-			continue
-		}
-		before := coreworkflow.PullRequestSnapshot{Head: pr.HeadSHA, State: string(pr.State)}
-		if err := pastTheSinksHold(e.coreEvents.PullRequest(ctx, tx, issue.Key, pullRequestEventKey(kind, pr, at), s.taskID.String(),
-			pr, false, before, false, coreworkflow.CauseSinksHoldEnded, "", at)); err != nil {
+		if err := e.observePullRead(ctx, tx, pr, kind, coreworkflow.CauseSinksHoldEnded, "", at); err != nil {
 			return err
 		}
 	}

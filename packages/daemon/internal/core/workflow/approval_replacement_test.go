@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -130,6 +131,26 @@ func TestAReplacementPullRequestAtTheMergeIsAResetOfItsOwn(t *testing.T) {
 					a.RerunWhy, rpWhy)
 			}
 		})
+	}
+}
+
+// The end of a sinks hold (CauseSinksHoldEnded) asks only the read the hold kept back: over the
+// replacement of TestAReplacementPullRequestAtTheMergeIsAResetOfItsOwn, at a head the record holds
+// no answer for, it emits one read of o/r#8 and makes no reset (the merge stays bound to #7, no
+// rerun is owed, no reason is written, the merger is told nothing); the settle of the fact that ends
+// the hold applies the reset. The control is the same start's push, which resets.
+func TestTheEndOfASinksHoldOverAReplacementAsksOnlyItsRead(t *testing.T) {
+	t.Parallel()
+	start := rpAtMerge("h3", func(s *State) { s.PullRequest.MergeState = "" })
+	got, effects := rrStep(t, start, abChange(start.PullRequest, CauseSinksHoldEnded, false))
+	a := got.Tasks[0]
+	want := []Effect{{ID: start.LastEffect + 1, Kind: EffectReadMergeState, Read: PullRequestKey{Repo: "o/r", Number: 8}}}
+	if !reflect.DeepEqual(effects, want) || a.MergePull != 7 || len(a.Reruns) != 0 || a.RerunWhy != "" || got.PullRequest.ResetWhy != "" {
+		t.Fatalf("the end of the hold emitted %s; merge on #%d, reruns %v (%q), reason %q; want only the read of o/r#8, the merge on #7, no reruns, no reason",
+			encoded(effects), a.MergePull, a.Reruns, a.RerunWhy, got.PullRequest.ResetWhy)
+	}
+	if pushed, _ := rrStep(t, start, abChange(start.PullRequest, "a push", false)); pushed.Tasks[0].MergePull != 8 {
+		t.Fatalf("UNKNOWN: the control's push left the merge on #%d, want it reset onto #8: the case's premise", pushed.Tasks[0].MergePull)
 	}
 }
 

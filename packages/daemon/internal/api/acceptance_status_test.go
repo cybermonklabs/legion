@@ -1001,7 +1001,7 @@ func seedSinksPlan(t *testing.T, h *harness, oneSink bool) {
 
 // The two routes whose judgement runs before the fact (SignOffRefusal, CloseRootRefusal) answer
 // the hold of an issue for its plan's tasks that no task needs right after the request's fences,
-// as the fact does (Engine.apply), so the owning architect's sign_off and close_root of a held
+// as the fact does (Engine.Apply), so the owning architect's sign_off and close_root of a held
 // issue are answered 409 PLAN_SINKS_HELD with the words that name the version that ends the hold,
 // and nothing is written in Dispatch or the outbox. Before, each route's judgement went on past
 // the fences to its own refusals, which read the plan's tasks without the hold: a sign-off was

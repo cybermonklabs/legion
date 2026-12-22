@@ -198,7 +198,7 @@ func TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 }
 
 // The same requests on an issue held for its plan (record.HoldPlanSinks), whose answer names the
-// plan's tasks and their needs: the record judges each request before the hold does (Engine.apply:
+// plan's tasks and their needs: the record judges each request before the hold does (Engine.Apply:
 // requestRefusal, then sinksHeldCall), and so does the sign_off route's judgement before it writes
 // (SignOffRefusal). LEGION-211 is the target above, at implementing, with a second task z beside
 // its task a and an empty stored needs array for both (seedSecondSink), so the boot holds it. An
@@ -289,7 +289,7 @@ func TestAnArchitectsRequestOnAHeldPlanIsJudgedOnTheRecordBeforeTheHold(t *testi
 }
 
 // The root architect's close_root of a root held for its plan (record.HoldPlanSinks) is judged on
-// the record before the hold, as every architect's request is (Engine.apply: requestRefusal, then
+// the record before the hold, as every architect's request is (Engine.Apply: requestRefusal, then
 // sinksHeldCall), and the close_root route's judgement before it writes (CloseRootRefusal) judges
 // it in the same order. LEGION-208, a root at implementing at generation 2, holds the plan of
 // tasks a and z with an empty stored needs array each (seedSecondSink), so the boot holds it. A

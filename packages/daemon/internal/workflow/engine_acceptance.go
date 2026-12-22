@@ -336,7 +336,7 @@ func acceptedRoleOn(issue record.Issue, w Walk) (claim.Role, error) {
 // (requestRefusal: the tree's architect, the generation and the run of accepting the route read),
 // then the hold of an issue for its plan's unrecorded needs (sinksHeldCallOn, on the plan it reads
 // once for the hold and the act's scope alike), as the fact meets them in the same order
-// (Engine.apply), then every hold of signOff, read and never written, so the sign_off route judges
+// (Engine.Apply), then every hold of signOff, read and never written, so the sign_off route judges
 // a sign-off in a read-only transaction before it writes anything in Dispatch, and the fact judges
 // it again in its own. It reads the task the fact names,
 // or the one task at accepting (signOffRefusal), and judges the sign-off on that task's scope,

@@ -749,15 +749,16 @@ func roundEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 }
 
 // pullRequestStep applies a pull request event of task p.Task: first the rule for a replacement
-// pull request at the task's merge (resetForReplacement), whatever the event's cause, so that no
-// later rule of the event reads the approval or the reruns of the pull request the replacement
-// replaced; then the implementing gate for an event with no cause, a same-head synchronize or an
-// observed draft synchronize (pullRequestEvent), no rule for a fact that changes only GitHub's
-// answer, else the round's (roundEvent); then the read of GitHub's merge state the event owes
-// (ReadPullRequestMergeState).
+// pull request at the task's merge (resetForReplacement), whatever the event's cause but the end of
+// a sinks hold, so that no later rule of the event reads the approval or the reruns of the pull
+// request the replacement replaced; then the implementing gate for an event with no cause, a
+// same-head synchronize or an observed draft synchronize (pullRequestEvent), no rule for a fact that
+// changes only GitHub's answer, else the round's (roundEvent); then the read of GitHub's merge state
+// the event owes (ReadPullRequestMergeState). The end of a sinks hold (CauseSinksHoldEnded) asks only
+// that read: the settle of the fact that ends the hold applies the replacement's reset.
 func pullRequestStep(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	st := &stepping{s: s, at: at}
-	if ti, found := taskIndex(s.Tasks, p.Task); found {
+	if ti, found := taskIndex(s.Tasks, p.Task); found && p.Cause != CauseSinksHoldEnded {
 		st.resetForReplacement(ti)
 	}
 	s = st.s
