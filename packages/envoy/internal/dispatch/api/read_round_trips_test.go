@@ -89,11 +89,6 @@ func (r roundTripRoute) target(c threadCorpus) string {
 // rows' caller sees every row, so neither reads the row its path names.
 var sightGateStages = []readStage{{"access.VisibleProjectsSQL"}}
 
-// gateStages are the stages a row's route reads before its handler.
-func (roundTripRoute) gateStages() []readStage {
-	return sightGateStages
-}
-
 var (
 	askCountsStage         = readStage{"refs.QueueAskBacklinkCounts", "askPartRowsStatement"}
 	askDetailsStage        = slices.Concat(readStage{"openedEventIDsStatement"}, askCountsStage)
@@ -547,7 +542,7 @@ func (r roundTripRoute) atCut() (status int, code string, stages []readStage) {
 	case r.pattern == myRepliesRoute:
 		return http.StatusBadRequest, "AS_OF_NOT_SERVED", nil
 	case r.query == activityForm:
-		return http.StatusBadRequest, "AS_OF_NOT_SERVED", slices.Concat([]readStage{{clockRead}}, r.gateStages())
+		return http.StatusBadRequest, "AS_OF_NOT_SERVED", slices.Concat([]readStage{{clockRead}}, sightGateStages)
 	}
 
 	stages = make([]readStage, len(r.stages))
@@ -583,33 +578,33 @@ func (r roundTripRoute) atCut() (status int, code string, stages []readStage) {
 	return http.StatusOK, "", stages
 }
 
-// expected is what a read of r answers at when: its status and code, and the stages it sends, its
-// gate stages and its own at the present, and what atCut gives at a cut.
+// expected is what a read of r answers at when: its status and code, and the stages it sends, the
+// sight gate's stages and its own at the present, and what atCut gives at a cut.
 func (r roundTripRoute) expected(when string) (stages []readStage, status int, code string) {
 	if when == "cut" {
 		status, code, stages = r.atCut()
 		return stages, status, code
 	}
-	return slices.Concat(r.gateStages(), r.stages), http.StatusOK, ""
+	return slices.Concat(sightGateStages, r.stages), http.StatusOK, ""
 }
 
 // requireStages holds a read of r at when that answered status to stages, as expected gives them:
-// at a cut an answered read to its gate stages and each of stages in its transaction
+// at a cut an answered read to the sight gate's stages and each of stages in its transaction
 // (requireCutStages), any other read to stages in order.
 func (r roundTripRoute) requireStages(t *testing.T, read readMeasurement, when string, status int, stages []readStage) {
 	t.Helper()
 	if when == "cut" && status == http.StatusOK {
-		requireCutStages(t, read, r.gateStages(), stages)
+		requireCutStages(t, read, stages)
 		return
 	}
 	requireReadStages(t, read, stages)
 }
 
-// requireCutStages holds a read at a cut to the clock read first, then the gate stages its route
-// reads before the handler, then each of want in a read-only transaction of its own, except the
+// requireCutStages holds a read at a cut to the clock read first, then the sight gate's stages
+// (sightGateStages), then each of want in a read-only transaction of its own, except the
 // stages between a {beginSnapshot} and a {commitRead} of want: those run in that one transaction,
 // each statement in an exchange of its own on its connection.
-func requireCutStages(t *testing.T, read readMeasurement, gate, want []readStage) {
+func requireCutStages(t *testing.T, read readMeasurement, want []readStage) {
 	t.Helper()
 	requirePreparationPrecedesExecution(t, read)
 	stages := read.stages
@@ -618,9 +613,9 @@ func requireCutStages(t *testing.T, read readMeasurement, gate, want []readStage
 		return
 	}
 	at := 1
-	for _, stage := range gate {
+	for _, stage := range sightGateStages {
 		if at >= len(stages) || !sameReadStage(stages[at], stage) {
-			t.Errorf("want the route's gate stage %v at exchange %d: %v", stage, at+1, read.exchanges)
+			t.Errorf("want the sight gate's stage %v at exchange %d: %v", stage, at+1, read.exchanges)
 			return
 		}
 		at++

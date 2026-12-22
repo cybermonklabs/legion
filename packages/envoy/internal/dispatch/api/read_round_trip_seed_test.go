@@ -346,7 +346,7 @@ func testExtraRoundTripRows(t *testing.T, rig readWireRig, seed http.Handler, co
 					response, trips := rig.request(t, fixture.target, false)
 					measurement := measureRead(t, names, descriptions, trips)
 					reportReadResponse(t, table, row.label()+" (missing root)", n, when, "1", response, measurement, http.StatusNotFound, "")
-					requireReadStages(t, measurement, slices.Concat(row.gateStages(), row.stages[:1]))
+					requireReadStages(t, measurement, slices.Concat(sightGateStages, row.stages[:1]))
 				})
 			}
 		}
@@ -393,7 +393,7 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 	rig := newReadWireRig(t, database, 2, testServerOptions{envoyURL: listener.URL})
 	conn := rig.acquire(t)
 	conn.Release()
-	stages := slices.Concat(roundTripRoutes[0].gateStages(), roundTripRoutes[0].stages)
+	stages := slices.Concat(sightGateStages, roundTripRoutes[0].stages)
 	stages[len(stages)-1] = slices.Concat(stages[len(stages)-1], readStage{"routeRosterQuery"})
 	var live int
 	for _, roster := range []string{"fresh roster", "unreadable roster"} {
