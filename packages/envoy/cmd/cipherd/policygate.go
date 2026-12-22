@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -89,30 +90,30 @@ func runPolicyGate(ctx context.Context, args []string, stdout, stderr io.Writer,
 	started := time.Now()
 	requireReceipt := getenv("KUBERNETES_SERVICE_HOST") != ""
 	cfg, err := config.LoadGateInputs(getenv)
-	if err != nil {
-		if errors.Is(err, config.ErrGateOwnerTableUnavailable) {
-			report := policygate.Report{Unknown: []string{err.Error()}, Duration: time.Since(started)}
-			if err := writePolicyGateReport(stdout, *reportFile, deps.termination, requireReceipt, report); err != nil {
-				fmt.Fprintf(stderr, "policy gate: %v\n", err)
-			}
-			return report.ExitCode()
+	var report policygate.Report
+	if errors.Is(err, config.ErrGateOwnerTableUnavailable) {
+		report.Unknown = []string{err.Error()}
+	} else if err != nil {
+		fmt.Fprintf(stderr, "policy gate: %v\n", err)
+		return 2
+	} else {
+		githubBase, err := gateTestGitHubBase(cfg.Secrets.Store(), getenv)
+		if err != nil {
+			fmt.Fprintf(stderr, "policy gate: %v\n", err)
+			return 2
 		}
-		fmt.Fprintf(stderr, "policy gate: %v\n", err)
-		return 2
-	}
-	githubBase, err := gateTestGitHubBase(cfg.Secrets.Store(), getenv)
-	if err != nil {
-		fmt.Fprintf(stderr, "policy gate: %v\n", err)
-		return 2
-	}
-	report, err := collectPolicyGate(ctx, cfg, *controls, githubBase, getenv, deps)
-	if err != nil {
-		report.Unknown = append(report.Unknown, err.Error())
-		report.AllowUnknown = false
+		report, err = collectPolicyGate(ctx, cfg, *controls, githubBase, getenv, deps)
+		if err != nil {
+			report.Unknown = append(report.Unknown, err.Error())
+			report.AllowUnknown = false
+		}
 	}
 	report.Duration = time.Since(started)
 	if err := writePolicyGateReport(stdout, *reportFile, deps.termination, requireReceipt, report); err != nil {
 		fmt.Fprintf(stderr, "policy gate: %v\n", err)
+		if errors.Is(err, errGateReportAliasesTermination) {
+			return 2
+		}
 		return 3
 	}
 	return report.ExitCode()
@@ -185,14 +186,34 @@ func runGateOwnersOnly(stdout, stderr io.Writer, getenv func(string) string, lis
 	return 0
 }
 
+var errGateReportAliasesTermination = errors.New("the full report and the termination log must be separate files")
+
 func writePolicyGateReport(stdout io.Writer, reportFile, termination string, requireReceipt bool, report policygate.Report) error {
 	line, err := report.Summary()
 	if err != nil {
 		return fmt.Errorf("encode the summary: %w", err)
 	}
 	line = append(line, '\n')
+	if reportFile != "" {
+		receiptPath := cmp.Or(termination, policyGateTermination)
+		if filepath.Clean(reportFile) == filepath.Clean(receiptPath) {
+			return errGateReportAliasesTermination
+		}
+		data, err := json.MarshalIndent(report, "", "  ")
+		if err != nil {
+			return fmt.Errorf("encode the full report: %w", err)
+		}
+		if err := writeGateFullReport(reportFile, receiptPath, append(data, '\n')); err != nil {
+			return fmt.Errorf("write the full report: %w", err)
+		}
+	}
 	if _, err := stdout.Write(line); err != nil {
 		return fmt.Errorf("write the summary: %w", err)
+	}
+	if reportFile == "" {
+		if err := json.NewEncoder(stdout).Encode(report); err != nil {
+			return fmt.Errorf("write the full report: %w", err)
+		}
 	}
 	if termination == "" {
 		termination = policyGateTermination
@@ -207,17 +228,32 @@ func writePolicyGateReport(stdout io.Writer, reportFile, termination string, req
 	} else if err := os.WriteFile(termination, line, 0o600); err != nil {
 		return fmt.Errorf("write the termination log: %w", err)
 	}
-	if reportFile == "" {
-		return json.NewEncoder(stdout).Encode(report)
-	}
-	data, err := json.MarshalIndent(report, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode the full report: %w", err)
-	}
-	if err := os.WriteFile(reportFile, append(data, '\n'), 0o600); err != nil {
-		return fmt.Errorf("write the full report: %w", err)
-	}
 	return nil
+}
+
+func writeGateFullReport(path, termination string, data []byte) (err error) {
+	// Check the open file before truncating it, so a link cannot overwrite the receipt.
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		err = errors.Join(err, file.Close())
+	}()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if receipt, err := os.Stat(termination); err == nil && os.SameFile(info, receipt) {
+		return errGateReportAliasesTermination
+	}
+	if info.Mode().IsRegular() {
+		if err := file.Truncate(0); err != nil {
+			return err
+		}
+	}
+	_, err = file.Write(data)
+	return err
 }
 
 func gateTerminationOpenError(err error, required bool) error {

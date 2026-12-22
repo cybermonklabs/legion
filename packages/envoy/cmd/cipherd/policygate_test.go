@@ -245,6 +245,119 @@ func TestPolicyGateRequiresWritableTerminationLogInPod(t *testing.T) {
 	}
 }
 
+func TestPolicyGateUnwritableReportDoesNotPublishReceipt(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	termination := filepath.Join(dir, "termination")
+	var out bytes.Buffer
+	err := writePolicyGateReport(&out, dir, termination, true, policygate.Report{})
+	if err == nil || !strings.Contains(err.Error(), "write the full report") {
+		t.Fatalf("report error = %v, want full report write failure", err)
+	}
+	if out.Len() != 0 {
+		t.Errorf("stdout = %q, want no success summary", &out)
+	}
+	if _, err := os.Stat(termination); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("termination log stat = %v, want no receipt", err)
+	}
+	f := policyGateFixture(t)
+	f.deps.termination = termination
+	if summary := f.run(t, 3, "--report", dir); summary != "" {
+		t.Errorf("command emitted a summary for an unwritable report: %s", summary)
+	}
+	if _, err := os.Stat(termination); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("command termination log stat = %v, want no receipt", err)
+	}
+}
+
+func TestPolicyGateReportRejectsTerminationLogAliases(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"same-path", "symlink", "hardlink"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			termination := filepath.Join(dir, "termination")
+			const original = "original termination log\n"
+			if err := os.WriteFile(termination, []byte(original), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			report := filepath.Join(dir, "report.json")
+			switch name {
+			case "same-path":
+				report = termination
+			case "symlink":
+				if err := os.Symlink(termination, report); err != nil {
+					t.Fatal(err)
+				}
+			case "hardlink":
+				if err := os.Link(termination, report); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var out, stderr bytes.Buffer
+			env := map[string]string{
+				"BROKER_DATABASE_URL": "postgres://example", "BROKER_SECRETS_PREFIX": "example/",
+				"BROKER_SECRETS_STORE": "memory", "BROKER_POLICY_GATE_PERSONS": "records",
+				"BROKER_MEMORY_SECRETS_FILE": "/not-mounted/fixture.json",
+				"KUBERNETES_SERVICE_HOST":    "fixture",
+			}
+			code := runPolicyGate(t.Context(), []string{"gate", "github-apps", "--report", report}, &out, &stderr,
+				func(key string) string { return env[key] }, gateDependencies{termination: termination})
+			if code != 2 || !strings.Contains(stderr.String(), "termination log") {
+				t.Errorf("exit %d, stderr %q; want usage error for termination log alias", code, &stderr)
+			}
+			if out.Len() != 0 {
+				t.Errorf("stdout = %q, want no success summary", &out)
+			}
+			if got, err := os.ReadFile(termination); err != nil || string(got) != original {
+				t.Errorf("termination log = %q (%v), want unchanged %q", got, err, original)
+			}
+		})
+	}
+}
+
+func TestPolicyGateStdoutReportPrecedesTerminationReceipt(t *testing.T) {
+	t.Parallel()
+	for _, failFullReport := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fail-full-report=%t", failFullReport), func(t *testing.T) {
+			termination := filepath.Join(t.TempDir(), "termination")
+			out := gateStdout{failFullReport: failFullReport}
+			err := writePolicyGateReport(&out, "", termination, true, policygate.Report{})
+			if failFullReport {
+				if !errors.Is(err, os.ErrPermission) {
+					t.Errorf("stdout error = %v, want full report write failure", err)
+				}
+				if _, err := os.Stat(termination); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("termination log stat = %v, want no receipt", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			summary, full, ok := bytes.Cut(out.Bytes(), []byte("\n"))
+			if !ok || !bytes.Contains(summary, []byte(`"exit_code":0`)) ||
+				!json.Valid(full) || !bytes.Contains(full, []byte(`"duration_ns":0`)) {
+				t.Fatalf("stdout = %s, want a summary followed by the full report", &out.Buffer)
+			}
+			if got, err := os.ReadFile(termination); err != nil || !bytes.Equal(got, append(summary, '\n')) {
+				t.Errorf("termination log = %q (%v), want summary %s", got, err, summary)
+			}
+		})
+	}
+}
+
+type gateStdout struct {
+	bytes.Buffer
+	failFullReport bool
+}
+
+func (w *gateStdout) Write(p []byte) (int, error) {
+	if w.failFullReport && w.Len() != 0 {
+		return 0, os.ErrPermission
+	}
+	return w.Buffer.Write(p)
+}
+
 func TestPolicyGateReaderMintsOnlyTheGroupMembershipScope(t *testing.T) {
 	t.Parallel()
 	const account = "reader@fixture-project.iam.gserviceaccount.com"

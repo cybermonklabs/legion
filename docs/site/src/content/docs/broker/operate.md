@@ -3138,8 +3138,10 @@ If a deployment has no case that can expose a fault, the gate adds a case to the
 An evaluation prints one canonical JSON summary line.
 In Kubernetes, the gate requires `/dev/termination-log` and fails if it cannot write the line there.
 Local runs can proceed without a writable termination log.
-The full report goes to `--report`, or to standard output when no file is named.
-It lists cases where more than one App can serve a request.
+With `--report`, the gate writes the full report before it prints the summary.
+The report path must not refer to the termination log.
+Without `--report`, the full report follows the summary on standard output.
+The full report lists cases where more than one App can serve a request.
 An unchanged ambiguous answer is not a grant change.
 Both the summary and full report count installation tokens minted and revoked.
 If GitHub does not confirm a revocation, the report names the installation and the gate exits 1.
