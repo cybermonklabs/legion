@@ -55,3 +55,29 @@ func TestAWatchSeesOpensAndSaysWhenItGoesBlind(t *testing.T) {
 		}
 	}
 }
+
+// A watched path whose file is moved away, and a new file then made and opened at that path, makes
+// the watch blind, since it follows the moved file: it says so, naming the path, rather than
+// answering no open for the new file's open.
+func TestAWatchOfAMovedPathSaysItCannotSeeTheNewFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "watched")
+	if err := os.WriteFile(path, []byte("words\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := Watch(t, path)
+	if err := os.Rename(path, path+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("other words\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(path); err != nil {
+		t.Fatal(err)
+	}
+	opened, err := w.Opened()
+	if opened || err == nil || !strings.Contains(err.Error(), path) {
+		t.Fatalf("after the watched file moved and a new one at its path was opened: Opened() = %t, %v; want false and an error naming %s", opened, err, path)
+	}
+}
