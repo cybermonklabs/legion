@@ -115,7 +115,7 @@ func TestEntryMergeForwardUsesStoredRunsBeforeAskingAgain(t *testing.T) {
 				want.Claim = agentClaim(t, key, codeAgent)
 			}
 			mergeForwardQueued(t, pool, "after the held entry", []record.MergeForwardMessage{want})
-			if ask := recordedPR(t, pool, key).MergeForward; ask == nil || ask.Asked() != want.Role ||
+			if ask := recordedPRNumbered(t, pool, key, 42).MergeForward; ask == nil || ask.Asked() != want.Role ||
 				ask.Head != conflictHead || ask.Phase != phase.Step || !ask.Own || ask.Why != want.Why || ask.Withdrawn != tc.endedRun {
 				t.Fatalf("the pull request holds %+v, want %s's own ask at step for %s (withdrawn: %t)", ask, want.Role, want.Why, tc.endedRun)
 			}
