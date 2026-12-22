@@ -47,7 +47,7 @@ const (
 	credentialOIDC            = "oidc"
 	credentialGoogle          = "google"
 	credentialBroker          = "broker"
-	credentialAgentToken       = "agent_token"
+	credentialAgentToken      = "agent_token"
 )
 
 // The warnings an admission on one of the credentials the shared token's removal waits on logs, the
@@ -89,7 +89,7 @@ type listenerAPIAuth struct {
 	// google is ENVOY_OIDC_GOOGLE_AUDIENCE and ENVOY_OIDC_GOOGLE_ACCOUNTS's, nil when they are unset.
 	google *googleIdentities
 	// brokers takes access tokens the secrets broker issued; nil on a listener that takes none.
-	brokers *brokerTokens
+	brokers    *brokerTokens
 	edgeTokens *agenttoken.Admission
 	// brokerRequired closes a broker-only listener's /v1 to unauthenticated callers.
 	brokerRequired bool
@@ -608,10 +608,8 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			return
 		}
 		if auth.brokers != nil && presented {
-			// An edge listener, and a listener reached through a trusted proxy, gives a body-less
-			// request its proof back on a 503 (proofReleasingWriter), so the one retry the load
-			// balancer in front of it sends of that request, with the same proof, is not refused as
-			// a replay. A peer reached directly sends no such retry.
+			// A listener reached through a trusted proxy gives a body-less request its proof
+			// back on a 503 so the balancer's retry is not refused as a replay.
 			var spend *proofSpend
 			if r.ContentLength == 0 && viaTrustedProxy {
 				spend = &proofSpend{}

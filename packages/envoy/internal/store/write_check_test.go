@@ -14,10 +14,12 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -25,6 +27,12 @@ import (
 
 // errCheckRefused is the refusal the checks of these cases answer.
 var errCheckRefused = errors.New("the check refuses the write")
+
+type checkedRowSends struct{ writes atomic.Int32 }
+
+func (c *checkedRowSends) Inc(...[2]string) {
+	c.writes.Add(1)
+}
 
 // refuse is a WriteCheck that refuses every write, after running between, a write of another
 // writer that lands over the checked one first, where it is not nil.
@@ -71,8 +79,12 @@ func TestARemovalItsCheckRefusesWritesTheRowBack(t *testing.T) {
 		{what: "a deregistration", topics: nil},
 		{what: "a removal of " + topics[0], topics: topics[:1]},
 	} {
-		if _, err := reg.RemoveChecked(context.Background(), sessionID, removal.topics, RoleReleaseAuthority{}, refuse(nil)); !errors.Is(err, errCheckRefused) {
+		var sent checkedRowSends
+		if _, err := reg.RemoveChecked(context.Background(), sessionID, removal.topics, RoleReleaseAuthority{}, refuse(nil), &sent); !errors.Is(err, errCheckRefused) {
 			t.Fatalf("%s its check refused answered %v, want the check's refusal", removal.what, err)
+		}
+		if got := sent.writes.Load(); got != 2 {
+			t.Errorf("%s its check refused sent %d writes, want the checked write and its undo", removal.what, got)
 		}
 		after, found := bucketTopics(t, reg, sessionID)
 		if !found || !slices.Equal(after, before) {
@@ -99,7 +111,7 @@ func TestARefusedRemovalKeepsARowWrittenOverIt(t *testing.T) {
 			t.Errorf("another writer's row of %s: %v", sessionID, err)
 		}
 	}
-	if _, err := reg.RemoveChecked(context.Background(), sessionID, nil, RoleReleaseAuthority{}, refuse(overwrite)); !errors.Is(err, errCheckRefused) {
+	if _, err := reg.RemoveChecked(context.Background(), sessionID, nil, RoleReleaseAuthority{}, refuse(overwrite), nil); !errors.Is(err, errCheckRefused) {
 		t.Fatalf("a deregistration its check refused answered %v, want the check's refusal", err)
 	}
 	if after, found := bucketTopics(t, reg, sessionID); !found || !slices.Equal(after, []string{theirs}) {
@@ -118,14 +130,101 @@ func TestARemovalItsCheckPassesStands(t *testing.T) {
 	}
 	checked := 0
 	pass := func(context.Context) error { checked++; return nil }
-	if _, err := reg.RemoveChecked(context.Background(), sessionID, nil, RoleReleaseAuthority{}, pass); err != nil {
+	var sent checkedRowSends
+	if _, err := reg.RemoveChecked(context.Background(), sessionID, nil, RoleReleaseAuthority{}, pass, &sent); err != nil {
 		t.Fatalf("a deregistration its check passed: %v", err)
 	}
 	if checked != 1 {
 		t.Errorf("the deregistration ran its check %d times, want once", checked)
 	}
+	if got := sent.writes.Load(); got != 2 {
+		t.Errorf("the deregistration sent %d writes, want the checked write and the delete", got)
+	}
 	if after, found := bucketTopics(t, reg, sessionID); found {
 		t.Errorf("after a deregistration its check passed %s's row holds %v, want no row", sessionID, after)
+	}
+}
+
+func TestARemovalChecksAuthorityAgainAfterAnInterestConflict(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	reg, kv := coldRegistry(t, conn)
+	const (
+		id     = "ses_interest_removal_authority"
+		remove = "notifications.team.remove"
+		keep   = "notifications.team.keep"
+		added  = "notifications.team.added"
+	)
+	putInterest(t, kv, Interest{SessionID: id, MachineID: "m1", Topics: []string{remove, keep}}, reg.now)
+	var authorityLost atomic.Bool
+	winner := []string{remove, keep, added}
+	racing := &racingInterestWrite{
+		KeyValue: kv,
+		beforeFirstWrite: func() {
+			putInterest(t, kv, Interest{SessionID: id, MachineID: "m1", Topics: winner}, reg.now)
+			authorityLost.Store(true)
+		},
+	}
+	useKV(t, reg, racing)
+	authority := RoleReleaseAuthority{BeforeWrite: func(context.Context) error {
+		if authorityLost.Load() {
+			return errCheckRefused
+		}
+		return nil
+	}}
+	var sent checkedRowSends
+	_, err := reg.Remove(t.Context(), id, []string{remove}, authority, &sent)
+	if !errors.Is(err, errCheckRefused) {
+		t.Errorf("remove after authority changed: %v; want the check's refusal", err)
+	}
+	if got := sent.writes.Load(); got != 1 {
+		t.Errorf("removal sent %d writes; want only the first write that lost the conflict", got)
+	}
+	if after, found := bucketTopics(t, reg, id); !found || !slices.Equal(after, winner) {
+		t.Errorf("interest row after refused retry: %v (found %v); want %v", after, found, winner)
+	}
+}
+
+func TestACheckedRegistrationReportsItsStoredRevisionAndCountsItsUndo(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	reg := openRegistry(t, conn)
+	ctx := t.Context()
+	const sessionID = "ses_checked_registration_revision"
+	topics := []string{"notifications.dispatch.issue.ACME.ACME-1.>"}
+	item := Interest{SessionID: sessionID, MachineID: "example-host"}
+	plan, err := reg.PlanInterest(ctx, sessionID, topics)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sent checkedRowSends
+	row, revision, write, err := reg.UpsertPlannedWrite(ctx, item, plan, &sent)
+	if err != nil || revision == 0 || !slices.Equal(row.Topics, topics) {
+		t.Fatalf("write the registration: row %+v at revision %d, error %v; want topics %v at a nonzero revision", row, revision, err, topics)
+	}
+	_, storedRevision, err := reg.RefreshAt(ctx, sessionID)
+	if err != nil || storedRevision != revision {
+		t.Fatalf("read the stored registration at revision %d: %v; want the returned revision %d", storedRevision, err, revision)
+	}
+	plan, err = reg.PlanInterest(ctx, sessionID, topics)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, unchangedRevision, skipped, err := reg.UpsertPlannedWrite(ctx, item, plan, &sent)
+	if err != nil || unchangedRevision != revision {
+		t.Fatalf("repeat the registration: revision %d, error %v; want unchanged revision %d", unchangedRevision, err, revision)
+	}
+	reg.TakeBack(ctx, skipped)
+	if got := sent.writes.Load(); got != 1 {
+		t.Errorf("the registration and its unchanged repeat sent %d writes, want only the first write", got)
+	}
+	reg.TakeBack(ctx, write)
+	if after, found := bucketTopics(t, reg, sessionID); found {
+		t.Errorf("after taking back the registration, %s's row holds %v, want no row", sessionID, after)
+	}
+	if got := sent.writes.Load(); got != 2 {
+		t.Errorf("the registration and undo sent %d writes, want the checked write and the delete", got)
 	}
 }
 
@@ -200,34 +299,34 @@ func TestARefusedRoleClaimKeepsAClaimWrittenOverIt(t *testing.T) {
 	assertRoleHolder(t, reg, role, winner)
 }
 
-// copyBehindRoleBucket is a role bucket a copy behind the bucket's leader answers direct gets of
-// once a claim's write has landed, which loses that write's answer: its first update is made
-// through the bucket it wraps, after a read of the record that update replaces, which the copy holds
-// from then on, and is answered natsgo.ErrTimeout, a wait whose answer did not come, whatever the
-// bucket answered. Each direct get of that key after it answers that record (Get), and each read
-// from the leader reaches the real stream, so the leader holds the claim. Every later update, the
-// undo of a claim its check refused among them, is the bucket's own. It keeps what the first
-// update's write answered.
-type copyBehindRoleBucket struct {
-	natsgo.KeyValue
-	behind   natsgo.KeyValueEntry
-	updates  int
-	revision uint64
-	err      error
+// lostRoleWriteJS lets the real bucket take the first claim write but drops its acknowledgement.
+// Later writes, including a take-back, reach the bucket without fault injection.
+type lostRoleWriteJS struct {
+	jetstream.KeyValue
+	beforeFirst func(string) error
+	updates     int
+	revision    uint64
+	err         error
 }
 
-func (kv *copyBehindRoleBucket) Update(key string, value []byte, last uint64) (uint64, error) {
+func (kv *lostRoleWriteJS) Update(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
 	kv.updates++
 	if kv.updates > 1 {
-		return kv.KeyValue.Update(key, value, last)
+		return kv.KeyValue.Update(ctx, key, value, last)
 	}
-	behind, err := kv.KeyValue.Get(key)
-	if err != nil {
-		return 0, err
+	if kv.beforeFirst != nil {
+		if err := kv.beforeFirst(key); err != nil {
+			return 0, err
+		}
 	}
-	kv.behind = behind
-	kv.revision, kv.err = kv.KeyValue.Update(key, value, last)
+	kv.revision, kv.err = kv.KeyValue.Update(ctx, key, value, last)
 	return 0, natsgo.ErrTimeout
+}
+
+// copyBehindRoleBucket keeps returning the claim the first write replaced on direct reads.
+type copyBehindRoleBucket struct {
+	natsgo.KeyValue
+	behind natsgo.KeyValueEntry
 }
 
 func (kv *copyBehindRoleBucket) Get(key string) (natsgo.KeyValueEntry, error) {
@@ -261,16 +360,25 @@ func TestALostAnswerOfARoleClaimIsCheckedThoughACopyBehindTheLeaderAnswersTheCla
 	if err != nil {
 		t.Fatalf("read %s's claim from the leader: %v", role, err)
 	}
-	behind := &copyBehindRoleBucket{KeyValue: base.Legacy()}
-	reg.roleKV = bus.NewKeyValue(behind, base.WatchHandle(), base.Streams())
+	var lost *lostRoleWriteJS
+	behind := swapRoleBucketHandle(t, reg, func(legacy natsgo.KeyValue) *copyBehindRoleBucket {
+		return &copyBehindRoleBucket{KeyValue: legacy}
+	}, func(inner jetstream.KeyValue, behind *copyBehindRoleBucket) jetstream.KeyValue {
+		lost = &lostRoleWriteJS{KeyValue: inner, beforeFirst: func(key string) error {
+			var err error
+			behind.behind, err = behind.KeyValue.Get(key)
+			return err
+		}}
+		return lost
+	})
 	checked := 0
 	_, err = reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
 		SessionID: claimant, MachineID: machineID, ClientInstanceID: roleClaimInstance, Role: role,
 		AfterWrite: func(context.Context) error { checked++; return errCheckRefused },
 	})
 
-	if behind.updates == 0 || behind.err != nil || behind.revision == 0 {
-		t.Fatalf("the claim made %d updates, the first answered revision %d, %v; want one that landed", behind.updates, behind.revision, behind.err)
+	if lost.updates == 0 || lost.err != nil || lost.revision == 0 || behind.behind == nil {
+		t.Fatalf("the claim made %d updates; first revision %d, error %v, prior claim %v; want a landed write over a claim", lost.updates, lost.revision, lost.err, behind.behind)
 	}
 	if copied, decodeErr := DecodeRoleClaim(behind.behind.Value()); decodeErr != nil || copied.HolderSessionID != holder {
 		t.Fatalf("the copy behind the leader holds %s (%v), want %s's claim: the race shows nothing", behind.behind.Value(), decodeErr, holder)
@@ -290,25 +398,20 @@ func TestALostAnswerOfARoleClaimIsCheckedThoughACopyBehindTheLeaderAnswersTheCla
 	}
 }
 
-// unconfirmedClaimBucket loses each update's answer after writing it to the real bucket, fails
-// leader lookups, and records the direct get made after a failed leader lookup. It keeps the
-// update's real answer so the test can show that the unchecked grant really landed.
+// unconfirmedClaimBucket fails leader lookups only after the write, when the check must determine
+// whether it landed. It records a direct get after the failed lookup.
 type unconfirmedClaimBucket struct {
 	natsgo.KeyValue
-	updates     int
-	revision    uint64
-	err         error
+	base        bus.KeyValue
+	write       *lostRoleWriteJS
 	leaderReads int
 	direct      natsgo.KeyValueEntry
 }
 
-func (kv *unconfirmedClaimBucket) Update(key string, value []byte, last uint64) (uint64, error) {
-	kv.updates++
-	kv.revision, kv.err = kv.KeyValue.Update(key, value, last)
-	return 0, natsgo.ErrTimeout
-}
-
-func (kv *unconfirmedClaimBucket) NewestFromLeader(context.Context, string) (natsgo.KeyValueEntry, error) {
+func (kv *unconfirmedClaimBucket) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if kv.write.updates == 0 {
+		return kv.base.NewestFromLeader(ctx, key)
+	}
 	kv.leaderReads++
 	return nil, natsgo.ErrNoResponders
 }
@@ -342,8 +445,12 @@ func TestALostAnswerOfARoleClaimIsNotSuccessWhenTheLeaderReadFailsThoughADirectG
 				t.Fatalf("seed %s's claim of %s: %v", holder, role, err)
 			}
 			base := reg.roles()
-			lost := &unconfirmedClaimBucket{KeyValue: base.Legacy()}
-			reg.roleKV = bus.NewKeyValue(lost, base.WatchHandle(), base.Streams())
+			lost := swapRoleBucketHandle(t, reg, func(legacy natsgo.KeyValue) *unconfirmedClaimBucket {
+				return &unconfirmedClaimBucket{KeyValue: legacy, base: base}
+			}, func(inner jetstream.KeyValue, handle *unconfirmedClaimBucket) jetstream.KeyValue {
+				handle.write = &lostRoleWriteJS{KeyValue: inner}
+				return handle.write
+			})
 			checked := 0
 			_, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
 				SessionID: claimant, MachineID: machineID, ClientInstanceID: roleClaimInstance, Role: role,
@@ -351,16 +458,16 @@ func TestALostAnswerOfARoleClaimIsNotSuccessWhenTheLeaderReadFailsThoughADirectG
 				AfterWrite: func(context.Context) error { checked++; return errCheckRefused },
 			})
 
-			if lost.updates != 1 || lost.err != nil || lost.revision == 0 {
-				t.Fatalf("the claim made %d updates, answered revision %d, %v; want one that landed", lost.updates, lost.revision, lost.err)
+			if lost.write.updates != 1 || lost.write.err != nil || lost.write.revision == 0 {
+				t.Fatalf("the claim made %d updates, answered revision %d, %v; want one that landed", lost.write.updates, lost.write.revision, lost.write.err)
 			}
 			if lost.leaderReads != 1 || lost.direct == nil {
 				t.Fatalf("the claim made %d failed leader lookups and its later direct get saw %v; want one failed lookup followed by its own grant", lost.leaderReads, lost.direct)
 			}
 			claim, decodeErr := DecodeRoleClaim(lost.direct.Value())
-			if decodeErr != nil || lost.direct.Revision() != lost.revision || claim.HolderSessionID != claimant || claim.ClientInstanceID != roleClaimInstance || claim.GrantID == "" {
+			if decodeErr != nil || lost.direct.Revision() != lost.write.revision || claim.HolderSessionID != claimant || claim.ClientInstanceID != roleClaimInstance || claim.GrantID == "" {
 				t.Fatalf("the direct get after the failed leader lookup saw %s at revision %d (%v), want this call's grant at revision %d naming %s and process %s",
-					lost.direct.Value(), lost.direct.Revision(), decodeErr, lost.revision, claimant, roleClaimInstance)
+					lost.direct.Value(), lost.direct.Revision(), decodeErr, lost.write.revision, claimant, roleClaimInstance)
 			}
 			if !errors.Is(err, natsgo.ErrTimeout) {
 				t.Errorf("the unconfirmed claim answered %v after running its required check %d times, want its write's timeout, not unchecked success", err, checked)
@@ -372,9 +479,9 @@ func TestALostAnswerOfARoleClaimIsNotSuccessWhenTheLeaderReadFailsThoughADirectG
 			if readErr != nil {
 				t.Fatalf("read %s's claim from the real leader: %v", role, readErr)
 			}
-			if after.Revision != lost.revision || !bytes.Equal(after.Value, lost.direct.Value()) {
+			if after.Revision != lost.write.revision || !bytes.Equal(after.Value, lost.direct.Value()) {
 				t.Errorf("the leader holds %s at revision %d, want the unconfirmed grant %s at revision %d left standing",
-					after.Value, after.Revision, lost.direct.Value(), lost.revision)
+					after.Value, after.Revision, lost.direct.Value(), lost.write.revision)
 			}
 			if !holdsTopic(t, reg, claimant, role) {
 				t.Errorf("the unconfirmed claimant %s lost the topic of the role its stored grant still holds", claimant)
@@ -385,9 +492,9 @@ func TestALostAnswerOfARoleClaimIsNotSuccessWhenTheLeaderReadFailsThoughADirectG
 
 // lostCheckedWrite is an interest bucket that loses the answer of every update made under a
 // Nats-Msg-Id, the head of a checked write (putInterestLanded): the update is made through base,
-// the handle it wraps (bus.MsgIDUpdates), with before run ahead of it and after once the bucket
-// answered it, and is then answered natsgo.ErrTimeout, a wait whose answer did not come, whatever
-// the bucket answered. It keeps how many such updates it made, what the last one sent and what the
+// the handle it wraps, with before and after hooks around the update. The caller gets a timeout
+// rather than the bucket's answer.
+// It keeps how many updates it made, what the last one sent and what the
 // bucket answered it. Every other call is the wrapped handle's own, so a write no caller checks
 // is made as nats.go makes it, under no id.
 type lostCheckedWrite struct {
@@ -481,14 +588,14 @@ func TestALostAnswerOfACheckedRemovalTakesBackNoIdenticalRowWrittenOverIt(t *tes
 	)
 	lost.after = func() {
 		landed, landedErr = lost.base.ReadFromLeader(ctx, sessionID)
-		_, removeErr = reg.Remove(ctx, sessionID, []string{goneTopic}, RoleReleaseAuthority{})
+		_, removeErr = reg.Remove(ctx, sessionID, []string{goneTopic}, RoleReleaseAuthority{}, nil)
 		theirs, theirsErr = lost.base.ReadFromLeader(ctx, sessionID)
 	}
 	checked := 0
 	_, err := reg.RemoveChecked(ctx, sessionID, []string{goneTopic}, RoleReleaseAuthority{}, func(context.Context) error {
 		checked++
 		return errCheckRefused
-	})
+	}, nil)
 
 	if lost.updates != 1 || lost.err != nil || lost.revision == 0 {
 		t.Fatalf("the checked removal made %d updates under an id, the last answered revision %d, %v; want one that landed", lost.updates, lost.revision, lost.err)
@@ -523,14 +630,14 @@ func TestALostRefusalOfACheckedRemovalTakesBackNoIdenticalRowThatBeatIt(t *testi
 		removeErr, theirsErr error
 	)
 	lost.before = func() {
-		_, removeErr = reg.Remove(ctx, sessionID, []string{goneTopic}, RoleReleaseAuthority{})
+		_, removeErr = reg.Remove(ctx, sessionID, []string{goneTopic}, RoleReleaseAuthority{}, nil)
 		theirs, theirsErr = lost.base.ReadFromLeader(ctx, sessionID)
 	}
 	checked := 0
 	_, err := reg.RemoveChecked(ctx, sessionID, []string{goneTopic}, RoleReleaseAuthority{}, func(context.Context) error {
 		checked++
 		return errCheckRefused
-	})
+	}, nil)
 
 	if lost.updates != 1 || !bus.IsCASConflict(lost.err) || lost.revision != 0 {
 		t.Fatalf("the checked removal made %d updates under an id, the last answered revision %d, %v; want one the bucket refused as a conflict", lost.updates, lost.revision, lost.err)

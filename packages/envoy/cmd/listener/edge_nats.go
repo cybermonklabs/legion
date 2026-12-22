@@ -6,7 +6,7 @@ package main
 // creates or changes it, and the start opens no role lane and publishes no Legion wake report. Its
 // delivery handlers keep no role message and hand no kept lane over, and publish a delivery
 // exception only on a lane the grant holds (edgeGrant). main builds the edgeGrant once, when
-// ENVOY_EDGE_PROJECTS names a project, and every part of the listener that differs at the edge
+// ENVOY_EDGE_DISPATCH_URL enables edge mode, and every part of the listener that differs at the edge
 // branches on it being set. A host's listener reads the stream as an edge listener's main client
 // does, and differs from a shared listener in nothing else here (connectListenerBus).
 
@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -80,7 +79,7 @@ func connectListenerBus(cfg config.Service, edge *edgeGrant, instance string, st
 // that makes it one, and who the listener it is.
 type streamReader struct{ mode, who string }
 
-// edgeReader is an edge listener (ENVOY_EDGE_PROJECTS, natsgrant.Edge), and hostReader a host's
+// edgeReader is an edge listener (ENVOY_EDGE_DISPATCH_URL, natsgrant.Edge), and hostReader a host's
 // (ENVOY_LISTENER_ROLE=host, natsgrant.Host).
 var (
 	edgeReader = streamReader{mode: "edge mode", who: "an edge listener"}

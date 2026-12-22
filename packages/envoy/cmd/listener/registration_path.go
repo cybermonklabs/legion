@@ -7,7 +7,6 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -44,7 +43,7 @@ func (m *sessionDelivery) bindingHeld() bool {
 // (consumerFor): a lock another call holds for the whole of it refuses the registration as that
 // call would, 503 consumer_error naming the lock (sessionDelivery.lockRefused), rather than wait
 // with no end and hold the registration past its budget and its client's attempt.
-func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, body listenerwire.SubscribeRequest, requested, projects []string, principal string, admission session.Admission, hold *edgeTopicHold) (registeredSession, *deliveryRefusal, error) {
+func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID, admissionToken string, body listenerwire.SubscribeRequest, requested, projects []string, principal string, admission session.Admission, hold *edgeTopicHold) (registeredSession, *deliveryRefusal, error) {
 	m := d.consumers
 	if m == nil {
 		return registeredSession{}, nil, nil
@@ -101,7 +100,7 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 		}
 	}
 	entry = sessionEntryFromSubscribe(body, machineID, registered.delivery, projects, registered.entry, binding)
-	entry.AdmissionToken = id.New()
+	entry.AdmissionToken = admissionToken
 	written, registeredAt, lost, err := d.sessions.PutAt(ctx, body.SessionID, entry, registered.entryRevision,
 		sentSeries(d.checkCounters.Registrations, "path", "unchanged"))
 	if lost || err != nil {

@@ -74,8 +74,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -167,14 +167,14 @@ const (
 const (
 	relaySocketCloseRefused = 4403
 
-	relaySocketReasonRefused           = "credential_refused"
-	relaySocketReasonMembershipHeld    = "membership_held"
-	relaySocketReasonDeadlinePassed    = "deadline_passed"
-	relaySocketReasonUnanswered = "agent_token_unanswered"
-	relaySocketReasonNATSUnavailable   = "nats_unavailable"
-	relaySocketReasonSlowConsumer      = "slow_consumer"
-	relaySocketReasonStopping          = "listener_stopping"
-	relaySocketReasonTextOnly          = "text_frames_only"
+	relaySocketReasonRefused         = "credential_refused"
+	relaySocketReasonMembershipHeld  = "membership_held"
+	relaySocketReasonDeadlinePassed  = "deadline_passed"
+	relaySocketReasonUnanswered      = "agent_token_unanswered"
+	relaySocketReasonNATSUnavailable = "nats_unavailable"
+	relaySocketReasonSlowConsumer    = "slow_consumer"
+	relaySocketReasonStopping        = "listener_stopping"
+	relaySocketReasonTextOnly        = "text_frames_only"
 )
 
 // The codes of the err frame.
@@ -202,11 +202,12 @@ func relaySocketCheckInterval() time.Duration {
 // sockets' own, so a socket's slow consumer, which nats.go records as its connection's last error,
 // never reaches the listener's main connection, whose publishes read that error.
 type relaySockets struct {
-	client    *bus.Client
-	tokens    *agenttoken.Admission
-	sessions  *session.SessionRegistry
-	logger    *logging.Logger
-	upgrader  websocket.Upgrader
+	client             *bus.Client
+	tokens             *agenttoken.Admission
+	sessions           *session.SessionRegistry
+	logger             *logging.Logger
+	upgrader           websocket.Upgrader
+	bindingRecheckSent bus.Sent
 	// relaySocketCheckEvery bounds how often a socket pings and rechecks its bearer.
 	relaySocketCheckEvery time.Duration
 	// closeGrace is how long a socket the server closed waits for its close frame to be written
@@ -379,13 +380,14 @@ func (s *relaySockets) stop() {
 
 // relaySocket is one open socket.
 type relaySocket struct {
-	sockets *relaySockets
-	conn    *websocket.Conn
-	session string
+	sockets    *relaySockets
+	conn       *websocket.Conn
+	session    string
 	admitted   agenttoken.Caller
 	caller     *relayCaller
 	raw        string
 	validUntil atomic.Int64
+	scopeWrite atomic.Uint32
 
 	// writeMu orders the data frames written to the client, which gorilla/websocket takes from
 	// one writer at a time: the reader's err frames and the pump's msg frames. ended is
@@ -771,17 +773,33 @@ func (socket *relaySocket) forwarded(subject string) bool {
 // errRelaySocketEnded is a write to a socket that has ended.
 var errRelaySocketEnded = errors.New("the relay socket has ended")
 
+const (
+	relayScopeOpen uint32 = iota
+	relayScopeFinishing
+	relayScopeRefused
+)
+
+func (socket *relaySocket) refuseScope() {
+	// If the writer has started sending the final fragment, a close frame would
+	// wait behind it. Only closing the transport can interrupt that write.
+	if socket.scopeWrite.Swap(relayScopeRefused) == relayScopeFinishing {
+		_ = socket.conn.Close()
+	}
+	socket.validUntil.Store(0)
+}
+
 // write writes one data frame to the client (writeFragments). A write that ends because the
 // socket ended under it (end wrote its close frame first, or dropped the connection) is
 // errRelaySocketEnded too.
 func (socket *relaySocket) write(frame any) error {
 	socket.writeMu.Lock()
 	defer socket.writeMu.Unlock()
-	if socket.ended.Load() {
+	if socket.ended.Load() || socket.scopeWrite.Load() == relayScopeRefused {
 		return errRelaySocketEnded
 	}
 	wait := socket.sockets.writeWait
-	if _, delivery := frame.(relayMsgFrame); delivery {
+	_, delivery := frame.(relayMsgFrame)
+	if delivery {
 		remaining := socket.answerRemaining()
 		if remaining <= 0 {
 			return errRelaySocketEnded
@@ -791,8 +809,8 @@ func (socket *relaySocket) write(frame any) error {
 	if err := socket.conn.SetWriteDeadline(time.Now().Add(wait)); err != nil {
 		return err
 	}
-	if err := writeFragments(socket.conn, frame); err != nil {
-		if socket.ended.Load() {
+	if err := socket.writeFragments(frame, delivery); err != nil {
+		if socket.ended.Load() || socket.scopeWrite.Load() == relayScopeRefused {
 			return errRelaySocketEnded
 		}
 		return err
@@ -800,28 +818,48 @@ func (socket *relaySocket) write(frame any) error {
 	return nil
 }
 
-// writeFragments writes frame to conn as one text message, as gorilla/websocket's WriteJSON does,
-// but hands gorilla the frame's JSON in pieces of relaySocketWriteFragment (fragments), so gorilla
-// sends it in fragments of that size and a close or a ping goes between two of them.
-func writeFragments(conn *websocket.Conn, frame any) error {
+// writeFragments sends one text message in pieces so a control frame can go
+// between fragments. Only the holder of writeMu may use the Gorilla data writer.
+func (socket *relaySocket) writeFragments(frame any, delivery bool) error {
+	conn := socket.conn
 	w, err := conn.NextWriter(websocket.TextMessage)
 	if err != nil {
 		return err
 	}
-	err = json.NewEncoder(fragments{w}).Encode(frame)
+	pieces := fragments{w: w}
+	if delivery {
+		pieces.scopeWrite = &socket.scopeWrite
+	}
+	err = json.NewEncoder(pieces).Encode(frame)
+	if delivery {
+		if !socket.scopeWrite.CompareAndSwap(relayScopeOpen, relayScopeFinishing) {
+			// Close would send the final fragment. No later data writer may
+			// open a new message either: NextWriter closes this one first.
+			return errRelaySocketEnded
+		}
+	}
 	if closeErr := w.Close(); err == nil {
 		err = closeErr
+	}
+	if delivery {
+		socket.scopeWrite.CompareAndSwap(relayScopeFinishing, relayScopeOpen)
 	}
 	return err
 }
 
 // fragments hands w what it is given in pieces of at most relaySocketWriteFragment bytes, which
 // gorilla/websocket's message writer copies into its buffer of that size and sends as fragments.
-type fragments struct{ w io.Writer }
+type fragments struct {
+	w          io.Writer
+	scopeWrite *atomic.Uint32
+}
 
 func (f fragments) Write(p []byte) (int, error) {
 	written := 0
 	for written < len(p) {
+		if f.scopeWrite != nil && f.scopeWrite.Load() == relayScopeRefused {
+			return written, errRelaySocketEnded
+		}
 		n, err := f.w.Write(p[written:min(len(p), written+relaySocketWriteFragment)])
 		written += n
 		if err != nil {
@@ -974,13 +1012,12 @@ func (socket *relaySocket) verdict() (int, string) {
 		}
 		return websocket.CloseTryAgainLater, relaySocketReasonUnanswered
 	case err != nil, caller.TokenID != socket.admitted.TokenID, caller.Owner != socket.admitted.Owner:
-		socket.validUntil.Store(0)
+		socket.refuseScope()
 		return relaySocketCloseRefused, relaySocketReasonRefused
 	}
 	changed := !slices.Equal(caller.Projects, socket.admitted.Projects)
 	if changed {
-		// Stop forwarding on the old scope while the new answer is written to the registry.
-		socket.validUntil.Store(0)
+		socket.refuseScope()
 	}
 	bindingErr := socket.sockets.checkBinding(ctx, socket.session, caller, true)
 	if changed {
@@ -988,7 +1025,7 @@ func (socket *relaySocket) verdict() (int, string) {
 	}
 	if err := bindingErr; err != nil {
 		if errors.Is(err, session.ErrEdgeNotBound) {
-			socket.validUntil.Store(0)
+			socket.refuseScope()
 			return relaySocketCloseRefused, relaySocketReasonRefused
 		}
 		if socket.liveAnswer() {
@@ -1011,7 +1048,7 @@ func (s *relaySockets) checkBinding(ctx context.Context, id string, caller agent
 		return session.ErrEdgeNotBound
 	}
 	if refresh {
-		return s.sessions.RecheckEdgeWithin(ctx, id, edgeBindingOf(caller), caller.Projects)
+		return s.sessions.RecheckEdgeWithin(ctx, id, edgeBindingOf(caller), caller.Projects, s.bindingRecheckSent)
 	}
 	return nil
 }

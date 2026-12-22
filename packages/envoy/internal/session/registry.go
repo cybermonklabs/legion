@@ -66,11 +66,12 @@ type SessionEntry struct {
 	Capabilities   []string `json:"capabilities"`
 	UpdatedAt      int64    `json:"updated_at"`
 	SelfSubscribed bool     `json:"self_subscribed,omitempty"`
-	// AdmissionToken is new at each admitted registration, on the full path (cmd/listener's
-	// registerPass) and on the unchanged path (registerUnchanged) alike, and at no other write,
-	// unlike UpdatedAt, which a role claim or a refused edge heartbeat can renew: the absence census
-	// (internal/census) reads a session whose token stops changing as absent.
+	// AdmissionToken identifies one registration. A first shared registration reserves its ID
+	// with this token before it writes the full entry. Only completed registrations count as
+	// heartbeats in the absence census (internal/census).
 	AdmissionToken string `json:"admission_token,omitempty"`
+	// RegistrationPending marks a first shared registration's reservation, not a live session.
+	RegistrationPending bool `json:"registration_pending,omitempty"`
 	// WrittenAt distinguishes this build's timestamp changes from an older build's writes.
 	// writeEntryAt stamps a changed UpdatedAt and otherwise keeps the prior stamp, so a gap-only
 	// rewrite preserves the missing or mismatched stamp an older build left.
@@ -147,7 +148,7 @@ type SessionEntry struct {
 	// wrote decodes it as nil, which every reader takes as none. The edge listener reads it to
 	// hold a send and a read to the target's projects (cmd/listener's project_scope.go). It is
 	// the registry's own record: no answer of the listener's API carries it.
-	Projects []string `json:"projects"`
+	Projects []string     `json:"projects"`
 	Edge     *EdgeBinding `json:"-"`
 	// RepositoryGap is the gap mark the session is owed, "" for none: an edge listener withheld a
 	// GitHub event of the session while no fresh repository answer stood, and no frame carrying
@@ -215,6 +216,9 @@ func DecodeEntry(key string, value []byte) (SessionEntry, error) {
 		if err := json.Unmarshal(stored.Projects, &entry.Projects); err != nil {
 			return SessionEntry{}, err
 		}
+	}
+	if entry.RegistrationPending && (stored.SessionID == nil || entry.Edge != nil || entry.AdmissionToken == "" || entry.Delivery != "") {
+		return SessionEntry{}, fmt.Errorf("%w: invalid shared registration reservation under %s", ErrEntryUnbound, key)
 	}
 	if stored.SessionID == nil {
 		return entry, nil
@@ -885,7 +889,8 @@ func (c sessionCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	// held is whether a marker finds an entry to remove; a put is no delete.
 	held := false
 	if entry.Op != kvwatch.OpPut {
-		_, held = r.cache.Get(entry.Key)
+		cached, present := r.cache.Get(entry.Key)
+		held = present && !cached.entry.registrationPlaceholder()
 	}
 	if err := r.cache.Delivered(entry); err != nil {
 		r.logger().Warn("session registry watcher evicted malformed value", slog.String("key", entry.Key), slog.Uint64("revision", entry.Revision), slog.String("error", err.Error()))
@@ -1052,6 +1057,9 @@ func (r *SessionRegistry) Windows() (live, horizon time.Duration) {
 // registration GET /v1/registry/<id> answers. A caller naming a session asks Lookup, which reads
 // the record and judges it together.
 func (r *SessionRegistry) EntryState(entry SessionEntry) State {
+	if entry.registrationPlaceholder() {
+		return Gone
+	}
 	return r.stateOf(entry, r.now())
 }
 
@@ -1131,7 +1139,7 @@ func (r *SessionRegistry) LiveCount(include ...ListOption) int {
 	at := r.judgedForLocked(opts, now)
 	live := 0
 	for _, cs := range r.cache.All() {
-		if !cs.entry.EdgePlaceholder() && r.stateOf(cs.entry, at) == Live {
+		if !cs.entry.registrationPlaceholder() && r.stateOf(cs.entry, at) == Live {
 			live++
 		}
 	}
@@ -1250,6 +1258,14 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 			}
 		}
 		entry := merge(cur, found, r.now().UnixMilli())
+		if cur.RegistrationPending && (entry.Edge != nil || entry.AdmissionToken != cur.AdmissionToken) {
+			if !fromLeader {
+				read, fromLeader = true, true
+				continue
+			}
+			return 0, 0, ErrSharedRegistrationPending
+		}
+		entry.RegistrationPending = false
 		if (cur.Edge != nil || entry.Edge != nil) && (!found || !cur.BoundTo(entry.Edge.Token())) {
 			return 0, 0, ErrEdgeNotBound
 		}
@@ -1540,7 +1556,7 @@ func (r *SessionRegistry) RewriteUnchanged(ctx context.Context, sessionID string
 	}
 	value := read.Entry.Value()
 	entry, decodeErr := DecodeEntry(sessionID, value)
-	if decodeErr != nil {
+	if decodeErr != nil || entry.registrationPlaceholder() {
 		return 0, RewriteEntryGone, nil
 	}
 	written, answered, err := r.updateEntry(ctx, kv, epoch, sessionID, entry, value, read.Revision, sent)
@@ -1573,7 +1589,7 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 		if err != nil {
 			return fmt.Errorf("read session %s to %s: %w", sessionID, what, err)
 		}
-		if !found {
+		if !found || entry.RegistrationPending {
 			return missing
 		}
 		priorUpdatedAt, priorWrittenAt := entry.UpdatedAt, entry.WrittenAt
@@ -1672,6 +1688,9 @@ func (r *SessionRegistry) PutClaimRefresh(ctx context.Context, sessionID, machin
 		// registration creates at its resume point; the registration writes the full record and the
 		// relay delivers the message then (cmd/listener's
 		// TestARoleClaimOverAMissingRecordHoldsAMessageUntilTheHeartbeat).
+		if stored.RegistrationPending {
+			return SessionEntry{}, false, 0, ErrSharedRegistrationPending
+		}
 		own = found && stored.SessionID == sessionID
 		if (stored.Edge != nil || edge != nil) && (!own || !stored.BoundTo(edge.Token()) || stored.EdgePlaceholder()) {
 			return SessionEntry{}, false, 0, ErrEdgeNotBound
@@ -1701,10 +1720,14 @@ func (r *SessionRegistry) PutClaimRefresh(ctx context.Context, sessionID, machin
 			return stored, true, entry.UpdatedAt, nil
 		}
 	}
-	if stored, _, found, err := r.readForClear(ctx, kv, sessionID); err == nil && found && stored.SessionID == sessionID &&
-		(edge == nil && stored.Edge == nil || stored.BoundTo(edge.Token()) && !stored.EdgePlaceholder()) &&
-		stored.MachineID == machineID && stored.SelfSubscribed == selfSubscribed && stored.Port == 0 && stored.UpdatedAt >= started {
-		return stored, true, stored.UpdatedAt, nil
+	if stored, _, found, err := r.readForClear(ctx, kv, sessionID); err == nil && found && stored.SessionID == sessionID {
+		if stored.RegistrationPending {
+			return SessionEntry{}, false, 0, ErrSharedRegistrationPending
+		}
+		if (edge == nil && stored.Edge == nil || stored.BoundTo(edge.Token()) && !stored.EdgePlaceholder()) &&
+			stored.MachineID == machineID && stored.SelfSubscribed == selfSubscribed && stored.Port == 0 && stored.UpdatedAt >= started {
+			return stored, true, stored.UpdatedAt, nil
+		}
 	}
 	return SessionEntry{}, false, 0, fmt.Errorf("%w: session %s", ErrWriteConflict, sessionID)
 }
@@ -1821,7 +1844,7 @@ func (r *SessionRegistry) Get(sessionID string) (SessionEntry, error) {
 	r.mu.RLock()
 	cs, ok := r.cache.Get(sessionID)
 	r.mu.RUnlock()
-	if !ok || cs.expired(now) || cs.entry.EdgePlaceholder() {
+	if !ok || cs.expired(now) || cs.entry.registrationPlaceholder() {
 		return SessionEntry{}, nats.ErrKeyNotFound
 	}
 	return cs.entry, nil
@@ -1846,7 +1869,7 @@ func (r *SessionRegistry) Lookup(sessionID string) (SessionEntry, State) {
 	r.mu.RLock()
 	cs, ok := r.cache.Get(sessionID)
 	r.mu.RUnlock()
-	if !ok || cs.entry.EdgePlaceholder() {
+	if !ok || cs.entry.registrationPlaceholder() {
 		return SessionEntry{}, Gone
 	}
 	return cs.entry, r.stateOf(cs.entry, now)
@@ -1992,7 +2015,7 @@ func (r *SessionRegistry) uncachedLocked(entry kvwatch.Entry, now time.Time) (Se
 		return SessionEntry{}, nats.ErrKeyNotFound
 	}
 	cs, _, err := r.decodeLocked(entry)
-	if err != nil || cs.expired(now) {
+	if err != nil || cs.expired(now) || cs.entry.registrationPlaceholder() {
 		return SessionEntry{}, nats.ErrKeyNotFound
 	}
 	return cs.entry, nil
@@ -2011,7 +2034,7 @@ func (r *SessionRegistry) LastSeen(sessionID string) int64 {
 	now := r.now()
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	if cs, ok := r.cache.Get(sessionID); ok {
+	if cs, ok := r.cache.Get(sessionID); ok && !cs.entry.registrationPlaceholder() {
 		if !cs.expired(now) {
 			return 0
 		}
@@ -2082,7 +2105,7 @@ func (r *SessionRegistry) List(include ...ListOption) ([]ListEntry, error) {
 	at := r.judgedForLocked(opts, now)
 	entries := make([]ListEntry, 0, r.cache.Len())
 	for key, cs := range r.cache.All() {
-		if cs.entry.EdgePlaceholder() {
+		if cs.entry.registrationPlaceholder() {
 			continue
 		}
 		state := r.stateOf(cs.entry, at)
@@ -2108,7 +2131,7 @@ func (r *SessionRegistry) ListByIDs(ids []string, include ...ListOption) ([]List
 	at := r.judgedForLocked(opts, now)
 	for _, id := range ids {
 		cs, ok := r.cache.Get(id)
-		if !ok || cs.entry.EdgePlaceholder() {
+		if !ok || cs.entry.registrationPlaceholder() {
 			continue
 		}
 		state := r.stateOf(cs.entry, at)
@@ -2162,7 +2185,9 @@ func sortListEntries(entries []ListEntry) {
 // the record for good (expireDue). Each records its session as changed, for OnChange's functions
 // once the caller has released r.mu (unlockAndNotify). Callers hold r.mu for writing.
 func (r *SessionRegistry) storedLocked(sessionID string, stored *cachedSession) {
-	delete(r.lastSeen, sessionID)
+	if !stored.entry.registrationPlaceholder() {
+		delete(r.lastSeen, sessionID)
+	}
 	r.scheduleLocked(sessionID, expireLive, stored.expiresAt)
 	r.changedLocked(sessionID)
 }
@@ -2187,6 +2212,9 @@ func (r *SessionRegistry) sweptLocked(sessionID string, removed *cachedSession) 
 // expiry sweep sets it and re-arms once at the end (setExpiryLocked). Callers hold r.mu for
 // writing.
 func (r *SessionRegistry) retireLocked(sessionID string, row *cachedSession, now time.Time) time.Time {
+	if row.entry.registrationPlaceholder() {
+		return r.lastSeen[sessionID].expiresAt
+	}
 	left := r.departedLocked(row, now)
 	r.retainLastSeenLocked(sessionID, row.entry.UpdatedAt, left)
 	return left.Add(r.retention())

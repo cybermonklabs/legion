@@ -212,7 +212,7 @@ func (r *SessionRegistry) goneCandidates(now time.Time) []goneCandidate {
 	_, epoch := r.watcher.Handle()
 	var candidates []goneCandidate
 	for sessionID, cs := range r.cache.All() {
-		if r.stateOf(cs.entry, now) != Gone {
+		if cs.entry.registrationPlaceholder() || r.stateOf(cs.entry, now) != Gone {
 			continue
 		}
 		candidates = append(candidates, goneCandidate{
@@ -317,7 +317,7 @@ func (r *SessionRegistry) judgeGone(ctx context.Context, kv bus.KeyValue, sessio
 	if err != nil {
 		return 0, 0, fmt.Errorf("judge session %s's record before deleting it: %w", sessionID, err)
 	}
-	if r.stateOf(stored, r.now()) != Gone {
+	if stored.registrationPlaceholder() || r.stateOf(stored, r.now()) != Gone {
 		return 0, 0, nil
 	}
 	return got.Revision(), stored.UpdatedAt, nil

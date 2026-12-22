@@ -18,14 +18,14 @@ import (
 
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/agenttoken"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -319,6 +319,98 @@ func TestAnOpenSocketRechecksItsDispatchBearer(t *testing.T) {
 		})
 	}
 }
+
+func TestARelaySocketCannotFinishAnOldScopeFrameDuringBindingRefresh(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		firstByte byte
+		closeCode int
+		closeText string
+	}{
+		// The first header byte carries the FIN bit and continuation opcode.
+		{"unfinished continuation", 0x00, 4403, "credential_refused"},
+		{"final continuation", 0x80, websocket.CloseAbnormalClosure, "unexpected EOF"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			held := &heldWrites{match: func(p []byte) bool { return len(p) > 0 && p[0] == row.firstByte }}
+			now := time.Now()
+			rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withWriteWait(time.Hour),
+				withHeldWrites(held), withSocketNow(func() time.Time { return now }))
+			refresh := make(chan struct{})
+			release := make(chan struct{})
+			rig.sockets.bindingRecheckSent = socketRefreshGate(func() {
+				select {
+				case <-refresh:
+				default:
+					close(refresh)
+				}
+				<-release
+			})
+			const id = "ses_edge_scope_writer"
+			token := rig.dispatch.mint(id, relaySocketPerson, relaySocketProject, relaySocketOtherProject)
+			rig.register(t, id, token)
+			entry, found, err := rig.sockets.sessions.StoredByWriter(t.Context(), id)
+			if err != nil || !found || entry.Edge == nil {
+				t.Fatalf("read the original binding: found=%t, err=%v", found, err)
+			}
+			conn, socket := rig.dialStalled(t, id, token)
+			type wireRead struct {
+				bytes int
+				err   error
+			}
+			first := make(chan wireRead, 1)
+			go func() {
+				_, data, err := conn.ReadMessage()
+				first <- wireRead{len(data), err}
+			}()
+			held.hold(t)
+			flood(t, rig.owner.url, id, 1)
+			held.waitHeld(t, "a continuation of the old project frame to wait at the wire gate")
+			testwait.Until(t, "the new Dispatch answer to be newer than the registered binding", func() (int64, bool) {
+				ms := time.Now().UnixMilli()
+				return ms, ms > entry.Edge.CheckedAt()
+			})
+			rig.dispatch.answer(token, edgeTokenAnswer{Kind: "agent", Owner: relaySocketPerson,
+				TokenID: "token-" + id, Projects: []string{relaySocketOtherProject}})
+			// Drive one watch pass without racing its periodic ticker or ping.
+			checked := make(chan struct{})
+			go func() {
+				defer close(checked)
+				if code, reason := socket.verdict(); code != 0 {
+					socket.end(code, reason)
+				}
+			}()
+			finishRefresh := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(func() {
+				held.release()
+				finishRefresh()
+				<-checked
+			})
+			testwait.Receive(t, "the smaller Dispatch answer to reach the binding refresh", refresh)
+			held.release()
+			testwait.Until(t, "the old project frame to leave the queue while refresh is still held", func() (int, bool) {
+				n, _ := socket.held()
+				return n, n == 0
+			})
+			finishRefresh()
+
+			got := testwait.Receive(t, "the first WebSocket read after the held writer resumes", first)
+			if got.err == nil {
+				t.Fatalf("the client received a complete old-project message of %d bytes", got.bytes)
+			}
+			var closed *websocket.CloseError
+			if !errors.As(got.err, &closed) || closed.Code != row.closeCode || closed.Text != row.closeText {
+				t.Fatalf("first WebSocket read = %v; want close %d %q without a complete old-project message", got.err, row.closeCode, row.closeText)
+			}
+		})
+	}
+}
+
+type socketRefreshGate func()
+
+func (gate socketRefreshGate) Inc(...[2]string) { gate() }
 
 // The origin and subprotocol checks still apply to personal bearer upgrades.
 //

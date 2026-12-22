@@ -126,7 +126,7 @@ func TestSessionEntryFromSubscribe_CarriesThePluginAndItsVersionTrimmed(t *testi
 		SessionID:     "ses_plugin",
 		Plugin:        " @sjawhar/pi-envoy\n",
 		PluginVersion: "\t11.0.0 ",
-	}, "example-listener", sessionDeliveryOutcome{}, nil, session.SessionEntry{})
+	}, "example-listener", sessionDeliveryOutcome{}, nil, session.SessionEntry{}, nil)
 
 	if got.Plugin != "@sjawhar/pi-envoy" || got.PluginVersion != "11.0.0" {
 		t.Fatalf("expected plugin @sjawhar/pi-envoy at 11.0.0, got %+v", got)

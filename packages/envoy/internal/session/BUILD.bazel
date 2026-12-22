@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "claim.go",
         "delete.go",
+        "edge_binding.go",
         "expiry.go",
         "handler.go",
         "instance.go",
@@ -51,6 +52,7 @@ go_test(
         "claim_test.go",
         "delete_copy_behind_test.go",
         "delete_leader_lost_test.go",
+        "edge_binding_test.go",
         "expiry_test.go",
         "export_test.go",
         "first_read_window_test.go",

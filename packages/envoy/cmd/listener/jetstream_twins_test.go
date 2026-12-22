@@ -10,7 +10,6 @@ package main
 
 import (
 	"context"
-	"errors"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -120,30 +119,6 @@ func (j refusingEntryJS) Create(context.Context, string, []byte, ...jetstream.KV
 
 func (j refusingEntryJS) Update(context.Context, string, []byte, uint64) (uint64, error) {
 	return j.kv.refuse()
-}
-
-func (kv stalledSessionEntryKV) watching(inner jetstream.KeyValue) jetstream.KeyValue {
-	return stalledSessionEntryJS{KeyValue: inner, kv: kv}
-}
-
-// stalledSessionEntryJS is stalledSessionEntryKV's jetstream twin: its conditional write of the
-// wrapper's key does not answer until released is closed or the write's context ends, as a
-// jetstream request to a bucket that stopped answering ends with its context.
-type stalledSessionEntryJS struct {
-	jetstream.KeyValue
-	kv stalledSessionEntryKV
-}
-
-func (j stalledSessionEntryJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
-	if key != j.kv.key {
-		return j.KeyValue.Update(ctx, key, value, revision)
-	}
-	select {
-	case <-j.kv.released:
-		return 0, errors.New("the session bucket's write of the entry never answered")
-	case <-ctx.Done():
-		return 0, ctx.Err()
-	}
 }
 
 func (kv racedSessionKV) watching(inner jetstream.KeyValue) jetstream.KeyValue {

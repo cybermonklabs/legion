@@ -293,7 +293,7 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 		{name: "record write terms", run: runRecordCounterRows, fields: []string{"RecordWrites"}},
 		{name: "consumer repair rewrites", run: runRepairCounterRows, fields: []string{"SessionConsumerRepairRewrites"}},
 		{name: "reap known writes", run: runReapCounterRows, fields: []string{"KnownSessionReapWrites"}},
-		{name: "edge session writes", run: runEdgeCounterRows, fields: []string{"EdgeSessionWrites"}},
+		{name: "edge binding writes", run: runEdgeCounterRows, fields: []string{"EdgeSessionWrites"}},
 	} {
 		for _, field := range group.fields {
 			if _, listed := heartbeatCounterNames[field]; !listed {

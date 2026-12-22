@@ -56,7 +56,7 @@ type Service struct {
 	// connecting as the NATS user its sessions share, which runs fixed names for good, reads no
 	// cutover marker and owns no stream. The fresh naming mode and ENVOY_SESSION_MAX_AGE are
 	// refused beside it.
-	HostListener bool
+	HostListener    bool
 	EdgeDispatchURL string
 }
 
@@ -167,7 +167,7 @@ func Load(defaultPort int) (Service, error) {
 	return Service{
 		AllowedHosts:      allowedHosts,
 		MachineID:         machine,
-		NATSURLs:           urls,
+		NATSURLs:          urls,
 		NATSReplicas:      replicas,
 		StreamMaxBytes:    streamMaxBytes,
 		InterestRetention: interestRetention,

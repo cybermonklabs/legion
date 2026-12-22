@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/session"
@@ -424,9 +423,9 @@ type sessionRelays struct {
 	handOverCtx    context.Context
 	handOverEnd    context.CancelCauseFunc
 	handOverBegins func(sessionID string, reason relayCancelReason)
-	ctx    context.Context
-	cancel context.CancelCauseFunc
-	owned  atomic.Bool
+	ctx            context.Context
+	cancel         context.CancelCauseFunc
+	owned          atomic.Bool
 	// stopChange unregisters the session cache's change callback.
 	stopChange func()
 	// runs counts the relay goroutines; loopDone is closed once the loop has returned.
@@ -1216,7 +1215,7 @@ type relayFrame struct {
 	streamSeq uint64
 	// summaryHeard is set, under framesMu, once onReply has logged a refusal summary sent on the
 	// frame's reply subject, so a frame has one summary logged whatever is sent after it.
-	summaryHeard bool
+	summaryHeard   bool
 	reply, subject string
 	storedAt       time.Time
 	gap            bool
@@ -1264,26 +1263,26 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		delivery.consumers.SetMaxAckPending(relayEdgeInFlight)
 	}
 	m := &sessionRelays{
-		delivery:      delivery,
-		cfg:           cfg,
-		registry:      cfg.registry,
-		sessions:      cfg.sessions,
-		machineID:     cfg.machineID,
-		logger:        cfg.logger,
-		inbox:         inbox,
-		replyPrefix:   inbox + ".",
-		pauseFirst:    relayPauseFirst,
-		nakDelay:      relayNakDelay,
-		pauseMax:      relayPauseMax,
-		receiptWait:   relayReceiptWait,
-		handOverWait:  bus.SessionPullDrainWait,
-		loopDone:      make(chan struct{}),
-		events:        map[string]relayNotice{},
-		wake:          make(chan struct{}, 1),
-		relays:        map[string]*relayRun{},
-		restarts:      make(chan struct{}, relayRestartLimit),
-		frames:        map[string]*relayFrame{},
-		noticeFrames:  map[string]string{},
+		delivery:     delivery,
+		cfg:          cfg,
+		registry:     cfg.registry,
+		sessions:     cfg.sessions,
+		machineID:    cfg.machineID,
+		logger:       cfg.logger,
+		inbox:        inbox,
+		replyPrefix:  inbox + ".",
+		pauseFirst:   relayPauseFirst,
+		nakDelay:     relayNakDelay,
+		pauseMax:     relayPauseMax,
+		receiptWait:  relayReceiptWait,
+		handOverWait: bus.SessionPullDrainWait,
+		loopDone:     make(chan struct{}),
+		events:       map[string]relayNotice{},
+		wake:         make(chan struct{}, 1),
+		relays:       map[string]*relayRun{},
+		restarts:     make(chan struct{}, relayRestartLimit),
+		frames:       map[string]*relayFrame{},
+		noticeFrames: map[string]string{},
 	}
 	if err := delivery.consumers.SubscribeReplies(inbox+".>", m.onReply); err != nil {
 		return nil, err
@@ -1499,7 +1498,6 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 		}
 	}
 }
-
 
 // stopAll stops every relay, each cancelled for reason: the listener is stopping, or the machine's
 // durable binding went. Each caller names its own, so the line a stopped run writes says which
@@ -2800,9 +2798,30 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 
 // sendFrame also serves pause probes, so a probe of an oversized frame sends its notice again.
 func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason bus.RelayGapReason, reply string, binding *session.EdgeBinding) error {
-	// Use the binding that admitted this frame, not a fresh read that could name a different lane.
-	if binding != nil && !agenttoken.LiveAt(time.UnixMilli(binding.CheckedAt()), m.clk().Now()) {
-		return session.ErrEdgeNotBound
+	publish := m.delivery.consumers.Publish
+	if binding != nil {
+		// The admitting binding selects both the subject and the deadline for the frame or its notice.
+		clk := m.clk()
+		end := agenttoken.AnswerEnds(time.UnixMilli(binding.CheckedAt()))
+		if !clk.Now().Before(end) {
+			return session.ErrEdgeNotBound
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = clk.WithDeadline(ctx, end)
+		defer cancel()
+		check := func() error {
+			if !clk.Now().Before(end) {
+				return session.ErrEdgeNotBound
+			}
+			return ctx.Err()
+		}
+		publish = func(ctx context.Context, msg *nats.Msg) error {
+			err := m.delivery.consumers.PublishChecked(ctx, msg, check)
+			if err != nil && !clk.Now().Before(end) {
+				return session.ErrEdgeNotBound
+			}
+			return err
+		}
 	}
 	subject, err := deliverySubjectOf(run.sessionID, binding)
 	if err != nil {
@@ -2814,13 +2833,13 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 		Header:  bus.RelayFrameHeader(msg.Subject, msg.StreamSeq, streamID, msg.Delivered, msg.StoredAt, gap, gapReason),
 		Data:    msg.Data,
 	}
-	err = m.delivery.consumers.Publish(ctx, out)
+	err = publish(ctx, out)
 	var tooLarge *bus.MessageTooLargeError
 	if !errors.As(err, &tooLarge) {
 		return err
 	}
 	out.Reply = m.noticeReply(run, reply)
-	return m.publishTooLargeNotice(ctx, run.sessionID, out, msg, streamID, tooLarge)
+	return m.publishTooLargeNotice(ctx, run.sessionID, out, msg, streamID, tooLarge, publish)
 }
 
 // noticeReply is the reply subject the notice of the frame awaited under reply goes under: one

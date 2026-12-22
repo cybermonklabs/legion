@@ -116,11 +116,11 @@ func v2MarkIDs() *idRoute {
 // a person's browser whoamiUser and every other credential whoamiAgent.
 type meV2 struct {
 	// Kind is user for a person at a browser and agent for every other credential.
-	Kind    string  `json:"kind" enum:"user,agent"`
-	Person  *string `json:"person"`
-	Session *string `json:"session"`
-	Service *string `json:"service"`
-	Project *string `json:"project"`
+	Kind     string    `json:"kind" enum:"user,agent"`
+	Person   *string   `json:"person"`
+	Session  *string   `json:"session"`
+	Service  *string   `json:"service"`
+	Project  *string   `json:"project"`
 	TokenID  *string   `json:"token_id,omitempty" description:"ID of the personal agent token, not the bearer."`
 	Projects *[]string `json:"projects,omitempty" description:"Projects the personal agent token lists and its person can currently see. An empty list names none."`
 	// ProjectScope is a broker-issued token's project scope as the broker answered it, read as its

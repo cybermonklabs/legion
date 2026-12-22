@@ -4,21 +4,18 @@
  *  [--publish <subject>...] [--ready <file>] [--fixturebuckets <bin>]`
  *
  * Which Dispatch frames a session scoped to some projects receives at the edge: a real
- * `cmd/listener` in edge mode (ENVOY_EDGE_PROJECTS) between the NATS server at --nats and agent
- * sessions that reach it as an outside agent does: over HTTP, with a DPoP-bound broker token, and
- * through the relay socket (`GET /v1/sessions/<session>/relay`, subprotocol envoy-relay.v1). It
+ * `cmd/listener` in edge mode (`ENVOY_EDGE_DISPATCH_URL`) between the NATS server at --nats and
+ * sessions using personal Dispatch agent tokens over HTTP and through the relay socket
+ * (`GET /v1/sessions/<session>/relay`, subprotocol envoy-relay.v1). It
  * prints every frame each session receives, as JSON lines, to --out and to stdout.
  *
  * What it starts, all of it stopped before it exits:
- *   - a stand-in for the secrets broker on 127.0.0.1: its introspection route
- *     (`POST /v1/oauth/introspect`) answers each session's token as a live `person` token of that
- *     session's projects, bound to the session's own key, and its repositories route answers every
- *     project with none, so the edge follows no GitHub topic;
+ *   - a Dispatch stand-in on 127.0.0.1: `GET /api/v1/whoami` admits each session's bearer
+ *     and returns its owner, token ID and projects;
  *   - fixturebuckets (beside --listener unless --fixturebuckets names it) on --nats, which creates
  *     the buckets a listener copies and no listener creates; the server must already hold the
  *     ENVOY_NOTIFICATIONS stream (natsd -envoy-stream provisions it);
- *   - the listener, as an edge listener serving every session's projects, with a HOME, a TMPDIR
- *     and a log of its own in a directory beside --out.
+ *   - the edge listener, with a HOME, a TMPDIR and a log of its own beside --out.
  *
  * The sessions: s1 holds --project's projects; with --control-project, s2 holds those. Each
  * registers its own agent subject and every --topic, as a session plugin does: a 403 that names
@@ -27,6 +24,8 @@
  * projects, so a pattern whose project is a wildcard (notifications.dispatch.record.>) and a family
  * with no subject-project row are refused at this step, before any frame. Each session then opens
  * its relay socket, holds its relay subject there, and answers every frame `done`.
+ * The driver checks that an unknown token is refused and, with two sessions, one token cannot
+ * send as the other session.
  *
  * Once every session is held, the `ready` line is written, and --ready's file when given; a caller
  * that drives Dispatch writes starts them then. Each session then sends itself one message through
@@ -41,14 +40,14 @@
  * default) after that.
  *
  * Lines (each has `kind` and `at`): `start`; `fixturebuckets`; `listener` (its URL and log);
- * `registration` (one per attempt: status, topics asked, topics refused with the reason, topics
- * kept); `ready`; `probe-sent`; `published` (subject, event id, stream sequence); `frame` (session,
+ * `registration` (status, topics asked, refused and kept); `send-refused` (a send with another
+ * credential); `ready`; `probe-sent`;
+ * `published` (subject, event id, stream sequence); `frame` (session,
  * the relay's Envoy-Subject, the envelope's topic, event id, the event's type, issue_key and
- * project, whether it is the session's probe or a frame seen before, and the whole envelope);
- * `socket-error`, and `socket-closed` for a close the harness did not make; `withheld`
- * (envoy_edge_github_withheld_total by reason, and the listener's log lines naming a withheld
- * frame); `end` (each session's frame count, probes left out, and the verdict); `error` when the
- * harness could not run.
+ * project, which session it is a probe for, whether it was seen before, and the whole envelope);
+ * `socket-error`, and `socket-closed` for a close the harness did not make; `withheld` (the
+ * listener's log lines naming a withheld frame); `end` (each session's frame count, probes
+ * left out, and the verdict); `error` when the harness could not run.
  *
  * Exit status: 0 when every session got its probe and its socket stayed open, so a count of zero
  * is a frame that did not come; 3 when a session's probe never came or its socket closed, so its
@@ -57,7 +56,7 @@
  * 403 naming refused topics, a socket that did not open or did not hold its subject, a probe the
  * edge did not take, or a socket that closed before the probes went).
  */
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import {
   appendFileSync,
   closeSync,
@@ -70,17 +69,14 @@ import {
 import { dirname, join, resolve } from "node:path";
 import type { Server, Subprocess } from "bun";
 import { connect, type NatsConnection } from "nats";
-import { type DpopKey, newDpopKey } from "../../../packages/cipher-client/src/dpop.ts";
 
-/** contracts.ProjectKeyPattern: a project key Dispatch, the broker and the edge all accept. */
+/** contracts.ProjectKeyPattern: a project key Dispatch and the edge both accept. */
 const projectKey = /^[A-Z][A-Z0-9]{1,9}$/;
-/** bus.DeliverSubjectPrefix: a session's relay subject is this and its id. */
+/** The socket uses this subject even though NATS also scopes the subject by token ID. */
 const deliverPrefix = "notifications.envoy.deliver.";
 /** A subject no socket carries: its refusal comes only after every frame sent before it is handled. */
 const neverCarried = "agentstream.scope.frames";
 const relaySubprotocol = "envoy-relay.v1";
-/** oauthwire.ExchangeClientID: the client every session token is issued to. */
-const exchangeClientId = "dispatch-token-exchange";
 const callMs = 15_000;
 
 // Bun's WebSocket takes request headers and a subprotocol; the DOM type does not.
@@ -181,12 +177,6 @@ function emit(kind: string, fields: Record<string, unknown>): void {
 }
 
 const hex = (bytes: number): string => randomBytes(bytes).toString("hex");
-
-/** The RFC 7638 thumbprint of an EC public key: what the broker binds a token to (`jkt`). */
-function thumbprint(key: DpopKey): string {
-  const { crv, kty, x, y } = key.publicJwk;
-  return createHash("sha256").update(JSON.stringify({ crv, kty, x, y })).digest("base64url");
-}
 
 // --- Dispatch-shaped envelopes ------------------------------------------------------------------
 
@@ -338,33 +328,30 @@ function envelopeFor(subject: string, id: number): Record<string, unknown> {
   };
 }
 
-// --- The broker stand-in -------------------------------------------------------------------------
+// --- The Dispatch stand-in -----------------------------------------------------------------------
 
-interface Introspection {
-  readonly active: true;
-  readonly session: string;
-  readonly person: string;
-  readonly project_scope: "person";
+interface AgentIdentity {
+  readonly kind: "agent";
+  readonly owner: string;
+  readonly token_id: string;
   readonly projects: readonly string[];
-  readonly client_id: string;
-  readonly jkt: string;
-  readonly exp: number;
 }
 
-function startBroker(answers: ReadonlyMap<string, Introspection>): Server<undefined> {
+function startDispatch(answers: ReadonlyMap<string, AgentIdentity>): Server<undefined> {
   return Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    async fetch(request) {
-      const url = new URL(request.url);
-      if (request.method === "POST" && url.pathname === "/v1/oauth/introspect") {
-        const token = new URLSearchParams(await request.text()).get("token") ?? "";
-        return Response.json(answers.get(token) ?? { active: false });
+    fetch(request) {
+      if (request.method !== "GET" || new URL(request.url).pathname !== "/api/v1/whoami") {
+        return new Response("not a route of this stand-in", { status: 404 });
       }
-      if (request.method === "GET" && url.pathname === "/v1/project-repositories") {
-        return Response.json({ project: url.searchParams.get("project") ?? "", repositories: [] });
-      }
-      return new Response("not a route of this stand-in", { status: 404 });
+      const authorization = request.headers.get("Authorization") ?? "";
+      const identity = authorization.startsWith("Bearer ")
+        ? answers.get(authorization.slice("Bearer ".length))
+        : undefined;
+      return identity === undefined
+        ? Response.json({ error: "unknown agent token" }, { status: 401 })
+        : Response.json(identity);
     },
   });
 }
@@ -416,7 +403,6 @@ interface Session {
   readonly name: string;
   readonly id: string;
   readonly projects: readonly string[];
-  readonly key: DpopKey;
   readonly token: string;
   readonly probe: string;
   socket?: WebSocket;
@@ -428,18 +414,9 @@ interface Session {
   readonly seen: Set<string>;
 }
 
-async function call(
-  origin: string,
-  session: Session,
-  method: string,
-  path: string,
-  body?: unknown
-) {
+async function call(origin: string, token: string, method: string, path: string, body?: unknown) {
   const url = `${origin}${path}`;
-  const headers: Record<string, string> = {
-    Authorization: `DPoP ${session.token}`,
-    DPoP: await session.key.proof({ method, url, accessToken: session.token }),
-  };
+  const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const response = await fetch(url, {
     method,
@@ -466,7 +443,7 @@ async function register(origin: string, session: Session, topics: readonly strin
   let asked = [`notifications.agent.${session.id}`, ...topics];
   const delivery = { consumer: true, epoch: hex(8) };
   for (let attempt = 1; attempt <= topics.length + 1; attempt++) {
-    const answer = await call(origin, session, "POST", "/v1/interests/subscribe", {
+    const answer = await call(origin, session.token, "POST", "/v1/interests/subscribe", {
       session_id: session.id,
       dir,
       title: `scope.ts ${session.name}`,
@@ -483,14 +460,13 @@ async function register(origin: string, session: Session, topics: readonly strin
       asked,
     };
     if (answer.status >= 200 && answer.status < 300) {
-      const mode = field(field(answer.body, "delivery"), "mode") ?? field(answer.body, "mode");
-      const text = JSON.stringify(answer.body);
+      const acceptedDelivery = field(answer.body, "delivery");
       if (
-        !text.includes(`"mode":"consumer"`) ||
-        !text.includes(`"subject":"${deliverPrefix}${session.id}"`)
+        field(acceptedDelivery, "mode") !== "consumer" ||
+        field(acceptedDelivery, "subject") !== `${deliverPrefix}${session.id}`
       ) {
         throw new HarnessError(
-          `${session.name}'s registration was not answered consumer delivery on its relay subject (mode ${String(mode)}): ${text}`
+          `${session.name}'s registration was not answered consumer delivery on its relay subject: ${JSON.stringify(answer.body)}`
         );
       }
       emit("registration", {
@@ -558,7 +534,7 @@ function eventOf(
   }
 }
 
-function onFrame(session: Session, frame: RelayFrame): void {
+function onFrame(session: Session, frame: RelayFrame, sessions: readonly Session[]): void {
   const socket = session.socket;
   if (frame.op === "err") {
     if (frame.sid !== 2)
@@ -582,7 +558,10 @@ function onFrame(session: Session, frame: RelayFrame): void {
   const envelope = decodeEnvelope(frame.data);
   const event = eventOf(envelope);
   const eventId = typeof envelope?.event_id === "string" ? envelope.event_id : "";
-  const probe = envelope?.payload_summary === session.probe || envelope?.payload === session.probe;
+  const probeFor = sessions.find(
+    ({ probe }) => envelope?.payload_summary === probe || envelope?.payload === probe
+  );
+  const probe = probeFor === session;
   const repeat = eventId !== "" && session.seen.has(eventId);
   if (eventId !== "") session.seen.add(eventId);
   if (probe) session.probed = true;
@@ -598,18 +577,20 @@ function onFrame(session: Session, frame: RelayFrame): void {
     issue_key: event?.issue_key ?? null,
     event_project: event?.project ?? null,
     probe,
+    probe_for: probeFor?.name ?? null,
     repeat,
     envelope: envelope ?? frame.data ?? null,
   });
 }
 
-async function openRelay(origin: string, session: Session): Promise<void> {
+async function openRelay(
+  origin: string,
+  session: Session,
+  sessions: readonly Session[]
+): Promise<void> {
   const url = `${origin}/v1/sessions/${encodeURIComponent(session.id)}/relay`;
   const socket = new BunWebSocket(url.replace(/^http/, "ws"), {
-    headers: {
-      Authorization: `DPoP ${session.token}`,
-      DPoP: await session.key.proof({ method: "GET", url, accessToken: session.token }),
-    },
+    headers: { Authorization: `Bearer ${session.token}` },
     protocols: relaySubprotocol,
   });
   session.socket = socket;
@@ -651,7 +632,7 @@ async function openRelay(origin: string, session: Session): Promise<void> {
       );
     }
     if (frame.op === "err" && frame.sid === 2) held.resolve();
-    onFrame(session, frame);
+    onFrame(session, frame, sessions);
   });
   const timer = setTimeout(() => {
     opened.reject(new HarnessError(`${session.name}'s relay socket did not open in ${callMs} ms`));
@@ -669,19 +650,31 @@ async function openRelay(origin: string, session: Session): Promise<void> {
 
 // --- The run -------------------------------------------------------------------------------------
 
-async function withheld(origin: string, log: string): Promise<void> {
-  let counts: Record<string, number> | string = {};
-  try {
-    const text = await (
-      await fetch(`${origin}/metrics`, { signal: AbortSignal.timeout(5_000) })
-    ).text();
-    for (const line of text.split("\n")) {
-      const match = /^envoy_edge_github_withheld_total\{([^}]*)\}\s+([0-9.e+]+)$/.exec(line);
-      if (match?.[1] !== undefined && match[2] !== undefined) counts[match[1]] = Number(match[2]);
-    }
-  } catch (error) {
-    counts = `unread: ${error instanceof Error ? error.message : String(error)}`;
+async function sendProbe(origin: string, token: string, session: Session, message: string) {
+  return call(origin, token, "POST", "/v1/messages/send", {
+    target_session: session.id,
+    source_session: session.id,
+    message,
+  });
+}
+
+async function checkSendRefusal(
+  origin: string,
+  token: string,
+  session: Session,
+  expected: "agent_token_refused" | "session_not_bound"
+): Promise<void> {
+  const answer = await sendProbe(origin, token, session, `${session.probe} refused as ${expected}`);
+  const reason = field(answer.body, "reason");
+  emit("send-refused", { session: session.name, status: answer.status, reason, expected });
+  if (answer.status !== 403 || reason !== expected) {
+    throw new HarnessError(
+      `${session.name}'s send required 403 ${expected}, got ${answer.status}: ${JSON.stringify(answer.body)}`
+    );
   }
+}
+
+function withheld(log: string): void {
   let lines: string[] = [];
   try {
     lines = readFileSync(log, "utf8")
@@ -691,7 +684,7 @@ async function withheld(origin: string, log: string): Promise<void> {
   } catch {
     lines = ["(the listener's log could not be read)"];
   }
-  emit("withheld", { metric: counts, log_lines: lines });
+  emit("withheld", { log_lines: lines });
 }
 
 async function main(): Promise<number> {
@@ -704,38 +697,31 @@ async function main(): Promise<number> {
   mkdirSync(join(scratch, "tmp"));
 
   const sessions: Session[] = [];
-  const answers = new Map<string, Introspection>();
+  const answers = new Map<string, AgentIdentity>();
   const groups: [string, readonly string[]][] = [["s1", options.projects]];
   if (options.control !== undefined) groups.push(["s2", options.control]);
   for (const [name, projects] of groups) {
-    const key = await newDpopKey();
     const id = `ses_scope_${name}_${hex(4)}`;
     const session: Session = {
       name,
       id,
       projects,
-      key,
-      token: `scope-${hex(24)}`,
+      token: `dsp_${randomBytes(32).toString("base64url")}`,
       probe: `scope.ts probe of ${id}`,
       probed: false,
       frames: 0,
       seen: new Set(),
     };
     answers.set(session.token, {
-      active: true,
-      session: id,
-      person: "outside-person@example.test",
-      project_scope: "person",
+      kind: "agent",
+      owner: "outside-person@example.test",
+      token_id: `scope-token-${hex(8)}`,
       projects,
-      client_id: exchangeClientId,
-      jkt: thumbprint(key),
-      exp: Math.floor(Date.now() / 1000) + 3600,
     });
     sessions.push(session);
   }
-  const served = [...new Set(sessions.flatMap((session) => session.projects))].sort();
 
-  let broker: Server<undefined> | undefined;
+  let dispatch: Server<undefined> | undefined;
   let listener: Subprocess | undefined;
   let nats: NatsConnection | undefined;
   let logFd: number | undefined;
@@ -761,7 +747,7 @@ async function main(): Promise<number> {
         await listener.exited;
       }
     }
-    broker?.stop(true);
+    dispatch?.stop(true);
     if (logFd !== undefined) closeSync(logFd);
   };
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
@@ -774,7 +760,6 @@ async function main(): Promise<number> {
     emit("start", {
       nats: options.nats,
       listener: options.listener,
-      edge_projects: served,
       sessions: sessions.map(({ name, id, projects }) => ({
         session: name,
         session_id: id,
@@ -794,9 +779,8 @@ async function main(): Promise<number> {
     if (provisioned.exitCode !== 0)
       throw new HarnessError(`fixturebuckets failed: ${provisionedText}`);
 
-    broker = startBroker(answers);
-    const accountToken = join(scratch, "account-token");
-    writeFileSync(accountToken, `scope-account-${hex(16)}`, { mode: 0o600 });
+    dispatch = startDispatch(answers);
+    const dispatchURL = `http://127.0.0.1:${dispatch.port}`;
     const port = freePort();
     const origin = `http://127.0.0.1:${port}`;
     const log = join(scratch, "listener.log");
@@ -809,10 +793,7 @@ async function main(): Promise<number> {
         ENVOY_LISTEN_HOST: "127.0.0.1",
         ENVOY_MACHINE_ID: `scope-edge-${hex(4)}`,
         NATS_URLS: options.nats,
-        ENVOY_EDGE_PROJECTS: served.join(","),
-        ENVOY_AGENT_SECRETS_URL: `http://127.0.0.1:${broker.port}`,
-        ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE: accountToken,
-        ENVOY_PUBLIC_URL: origin,
+        ENVOY_EDGE_DISPATCH_URL: dispatchURL,
       },
       stdin: "ignore",
       stdout: logFd,
@@ -822,23 +803,29 @@ async function main(): Promise<number> {
       url: origin,
       pid: listener.pid,
       log,
-      broker: `http://127.0.0.1:${broker.port}`,
+      dispatch: dispatchURL,
     });
     await waitHealthy(origin, listener, log);
 
     for (const session of sessions) await register(origin, session, options.topics, scratch);
-    for (const session of sessions) await openRelay(origin, session);
+    for (const session of sessions) await openRelay(origin, session, sessions);
+    const [s1, s2] = sessions;
+    if (s1 !== undefined) {
+      await checkSendRefusal(
+        origin,
+        `dsp_${randomBytes(32).toString("base64url")}`,
+        s1,
+        "agent_token_refused"
+      );
+      if (s2 !== undefined) await checkSendRefusal(origin, s2.token, s1, "session_not_bound");
+    }
     emit("ready", {
       sessions: sessions.map(({ name, id }) => ({ session: name, session_id: id })),
     });
     if (options.ready !== undefined) writeFileSync(options.ready, `${new Date().toISOString()}\n`);
 
     for (const session of sessions) {
-      const sent = await call(origin, session, "POST", "/v1/messages/send", {
-        target_session: session.id,
-        source_session: session.id,
-        message: session.probe,
-      });
+      const sent = await sendProbe(origin, session.token, session, session.probe);
       emit("probe-sent", { session: session.name, status: sent.status });
       if (sent.status < 200 || sent.status > 299) {
         throw new HarnessError(
@@ -874,7 +861,7 @@ async function main(): Promise<number> {
     ) {
       await Bun.sleep(250);
     }
-    await withheld(origin, log);
+    withheld(log);
 
     const unknown = sessions.flatMap((session) => {
       if (session.closed !== undefined)

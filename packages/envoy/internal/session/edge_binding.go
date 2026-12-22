@@ -4,17 +4,15 @@ package session
 // listener: an agent token names a person, not a session, so the session's record is the one
 // place that says which token's session it is (SessionEntry.Edge). The first edge-forwarded
 // registration creates the record bound to its token before it changes anything else of the
-// session (BindEdgeWithin), and every later write of the record either keeps the binding, for
-// that token's own request, or ends it, for any other credential's (write, PutClaimRefresh,
-// RecheckEdgeWithin). The deletes remove the record and the binding with it (Delete, DeleteIf,
-// ReapSessions), and a delete of the token's own removes only a record bound to that token
-// (DeleteConditions.EdgeToken).
+// session (BindEdgeWithin). Registration and claim refresh write over a binding only on behalf of
+// the bound token (write, PutClaimRefresh), so another credential cannot move the session onto
+// unbound delivery. Deleting the record removes the binding; a conditional delete for an edge
+// token can remove only its own binding (DeleteConditions.EdgeToken).
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -121,13 +119,15 @@ func (k edgeKeys) binding(key string) (*EdgeBinding, error) {
 // binding and nothing else, so no reader of a session takes it for one: Get, Refresh and
 // RefreshFromLeader answer it as no record, Lookup as gone, and List and LiveCount leave it out.
 // The writes of the record read it as the bucket holds it (write, PutClaimRefresh,
-// rewriteStoredEntry, StoredByWriter), so the registration's own write lands over it, another
-// credential's write ends the binding, and the token's next request reads its binding. A recheck
-// writes nothing over it (RecheckEdgeWithin), and a second registration of its id by its token is
-// refused while it stands (cmd/listener's bindEdgeRegistration), so its revision stays the one it
-// was created at, which the count of the person's sessions is fenced on (EdgeSessionsAheadOf).
+// rewriteStoredEntry, StoredByWriter). Its own registration can settle it, but a write from
+// another credential is refused. A recheck cannot rewrite it and only its original registration
+// can settle it while it stands. That keeps the creation revision stable for EdgeSessionsAheadOf.
 func (e SessionEntry) EdgePlaceholder() bool {
 	return e.Edge != nil && e.Delivery != DeliveryConsumer
+}
+
+func (e SessionEntry) registrationPlaceholder() bool {
+	return e.RegistrationPending || e.EdgePlaceholder()
 }
 
 // EdgeBound reports whether this registry's copy holds sessionID's record bound to an agent
@@ -144,37 +144,69 @@ func (r *SessionRegistry) EdgeBound(sessionID string) bool {
 	return ok && !cs.expired(now) && cs.entry.Edge != nil
 }
 
+// First registrations finish or release their slots within the request budget. A slot that
+// survives this long can be reclaimed without a live request still using it.
+const registrationPlaceholderAbandoned = 30 * time.Second
 
-// edgePlaceholderAbandoned is how old a placeholder (SessionEntry.EdgePlaceholder) grows before
-// its token's next first registration of the id takes it for the placeholder of a registration
-// that ended with neither its own write nor its release (BindEdgeWithin): a listener that stopped
-// between its create and its answer. A first registration's work after its create, the release
-// of a refused one included, keeps to its registration's budget, a few seconds
-// (cmd/listener's sendRequestBudget), so a placeholder this old is no registration's in flight.
-const edgePlaceholderAbandoned = 30 * time.Second
+// ErrSharedRegistrationPending means a first shared registration holds the session ID but has
+// not settled its record. A competing request must retry rather than change that session.
+var ErrSharedRegistrationPending = errors.New("the session's first shared registration is pending")
+
+// ReserveSharedRegistration reserves a missing session ID before the first shared registration can
+// change interests, filters, or the known-session record. The compare-and-swap fences against
+// BindEdgeWithin on every listener. A settled shared record needs no reservation and returns zero.
+// A pending shared record can be replaced after its request budget and cleanup have expired.
+func (r *SessionRegistry) ReserveSharedRegistration(ctx context.Context, sessionID, machineID, admissionToken string, sent bus.Sent) (uint64, error) {
+	if machineID == "" || admissionToken == "" {
+		return 0, fmt.Errorf("reserve session %s: %w: the registration must name a machine and admission token", sessionID, ErrEntryUnbound)
+	}
+	kv, epoch := r.watcher.Handle()
+	for range entryWriteLosses {
+		stored, revision, found, err := readEntryFromLeader(ctx, kv, sessionID)
+		if err != nil {
+			return 0, fmt.Errorf("read session %s from the bucket's stream leader to reserve it: %w", sessionID, err)
+		}
+		now := r.now()
+		if found {
+			switch {
+			case stored.Edge != nil:
+				return 0, ErrEdgeNotBound
+			case !stored.RegistrationPending:
+				return 0, nil
+			case now.Sub(time.UnixMilli(stored.UpdatedAt)) < registrationPlaceholderAbandoned:
+				return 0, ErrSharedRegistrationPending
+			}
+		}
+		entry := SessionEntry{
+			SessionID: sessionID, MachineID: machineID, UpdatedAt: now.UnixMilli(),
+			AdmissionToken: admissionToken, RegistrationPending: true,
+		}
+		written, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, stored.UpdatedAt, stored.WrittenAt, revision, sent)
+		if err != nil {
+			return 0, fmt.Errorf("reserve session %s for shared registration: %w", sessionID, err)
+		}
+		if !lost {
+			return written, nil
+		}
+	}
+	return 0, fmt.Errorf("%w: reserve session %s for shared registration", ErrWriteConflict, sessionID)
+}
 
 // BindEdgeWithin is the first step of an edge-forwarded registration of sessionID, taken before
 // the registration changes anything of the session (its known-session record, its role claims, its
 // interest row, its consumer): it acquires the binding. It reads the record from the bucket
-// stream's leader (readEntryFromLeader). Where a writer's record stands it answers that record,
-// with created 0, and writes nothing: the caller judges whether it is bound to the request's token
-// (SessionEntry.BoundTo), and whether it is a placeholder another registration of the token holds
-// the binding with (SessionEntry.EdgePlaceholder). Where none does (no record, a delete marker, a
-// record the server wrote, one that does not bind to the key), and where the record is a
-// placeholder of entry's own token that is edgePlaceholderAbandoned old, it asks admit once, the
-// caller's own checks of a first registration, and where admit answers nil it writes entry, which
-// must name an agent token and a machine, as the record at the revision read: a create-if-absent,
-// an Update at that revision, so of two first registrations of one id on any listeners exactly
-// one lands, and the other reads the winner's record on its next pass. It answers entry as
-// written, with the revision it landed at, which the caller releases at if the registration is
-// then refused (ReleaseEdgeBinding).
+// stream's leader. It returns any settled record or another active edge placeholder with
+// revision zero and refuses a fresh shared reservation. Where no record stands, or a shared
+// reservation or an edge placeholder of this token has been abandoned, it asks admit once.
+// If admit passes, it writes the placeholder at the revision it read, so only one competing
+// first registration can hold the session ID. The caller receives the new revision for cleanup.
 //
 // The record it writes names no delivery, so no relay starts for it and the topic fan-out
 // delivers it nothing (SessionEntry.Delivery) until the registration's own write: it exists to
 // hold the binding. A read the leader did not answer is the error, and so is admit's. After
 // entryWriteLosses writes another writer beat, each followed by a read that found no writer's
-// record, it answers ErrWriteConflict.
-func (r *SessionRegistry) BindEdgeWithin(ctx context.Context, sessionID string, entry SessionEntry, admit func() error) (stored SessionEntry, created uint64, err error) {
+// record, it answers ErrWriteConflict. sent counts each placeholder write attempt.
+func (r *SessionRegistry) BindEdgeWithin(ctx context.Context, sessionID string, entry SessionEntry, admit func() error, sent bus.Sent) (stored SessionEntry, created uint64, err error) {
 	if entry.Edge == nil {
 		return SessionEntry{}, 0, fmt.Errorf("bind session %s to an agent token: the entry names no token", sessionID)
 	}
@@ -189,9 +221,17 @@ func (r *SessionRegistry) BindEdgeWithin(ctx context.Context, sessionID string, 
 			return SessionEntry{}, 0, fmt.Errorf("read session %s from the bucket's stream leader to bind it: %w", sessionID, err)
 		}
 		now := r.now()
-		if found && !(stored.EdgePlaceholder() && stored.BoundTo(entry.Edge.token) &&
-			now.Sub(time.UnixMilli(stored.UpdatedAt)) >= edgePlaceholderAbandoned) {
-			return stored, 0, nil
+		if found {
+			abandoned := now.Sub(time.UnixMilli(stored.UpdatedAt)) >= registrationPlaceholderAbandoned
+			switch {
+			case stored.RegistrationPending:
+				if !abandoned {
+					return SessionEntry{}, 0, ErrSharedRegistrationPending
+				}
+			case abandoned && stored.EdgePlaceholder() && stored.BoundTo(entry.Edge.token):
+			default:
+				return stored, 0, nil
+			}
 		}
 		if !admitted {
 			if err := admit(); err != nil {
@@ -201,7 +241,7 @@ func (r *SessionRegistry) BindEdgeWithin(ctx context.Context, sessionID string, 
 		}
 		entry.SessionID = sessionID
 		entry.UpdatedAt = now.UnixMilli()
-		written, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, stored.UpdatedAt, stored.WrittenAt, revision)
+		written, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, stored.UpdatedAt, stored.WrittenAt, revision, sent)
 		if err != nil {
 			return SessionEntry{}, 0, fmt.Errorf("bind session %s to an agent token: %w", sessionID, err)
 		}
@@ -272,14 +312,15 @@ func (r *SessionRegistry) LiveEdgeSessionsOf(owner string) int {
 	return live
 }
 
-// ReleaseEdgeBinding deletes the record BindEdgeWithin created for sessionID at revision, the
-// revision it landed at, so an edge-forwarded registration the listener then refused leaves no
-// record behind, as no refused registration does. A record written since (the registration's own
+// ReleaseEdgeBinding deletes the placeholder BindEdgeWithin or ReserveSharedRegistration created
+// if that first registration fails. A record written since (the registration's own
 // write, another registration's) is kept: the delete is fenced on revision (bus.KeyValue.DeleteAt),
-// and its refusal is no error.
-func (r *SessionRegistry) ReleaseEdgeBinding(ctx context.Context, sessionID string, revision uint64) error {
+// and its refusal is no error. sent counts each delete sent, including a refusal.
+func (r *SessionRegistry) ReleaseEdgeBinding(ctx context.Context, sessionID string, revision uint64, sent bus.Sent) error {
 	kv, epoch := r.watcher.Handle()
-	deleted, answered, err := bus.BoundedOn(ctx, kv, func() (uint64, error) { return kv.DeleteAt(ctx, sessionID, revision) })
+	deleted, answered, err := bus.BoundedOn(ctx, kv, func() (uint64, error) {
+		return kv.CountingSends(sent).DeleteAt(ctx, sessionID, revision)
+	})
 	switch {
 	case !answered:
 		return fmt.Errorf("release session %s's binding at revision %d: %w", sessionID, revision, err)
@@ -307,8 +348,8 @@ func (r *SessionRegistry) ReleaseEdgeBinding(ctx context.Context, sessionID stri
 // A rewrite would move it past a later first registration's record, and each of the two would
 // then count the other as behind it and be admitted past the bound. Nothing needs the answer
 // there: no relay sends a placeholder's session a frame, and the registration's own write, which
-// carries an answer of its own, replaces it.
-func (r *SessionRegistry) RecheckEdgeWithin(ctx context.Context, sessionID string, edge *EdgeBinding, projects []string) error {
+// carries an answer of its own, replaces it. sent counts each rewrite attempted.
+func (r *SessionRegistry) RecheckEdgeWithin(ctx context.Context, sessionID string, edge *EdgeBinding, projects []string, sent bus.Sent) error {
 	if edge == nil {
 		return fmt.Errorf("recheck session %s's agent token: the answer names no token", sessionID)
 	}
@@ -326,7 +367,7 @@ func (r *SessionRegistry) RecheckEdgeWithin(ctx context.Context, sessionID strin
 		entry.Edge = edge
 		entry.Projects = append([]string{}, projects...)
 		return true
-	})
+	}, sent)
 	if err == nil && notBound {
 		return fmt.Errorf("recheck session %s's agent token: %w", sessionID, ErrEdgeNotBound)
 	}

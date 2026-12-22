@@ -19,6 +19,7 @@ go_library(
         "roles.go",
         "subject_index.go",
         "topic_matcher.go",
+        "write_check.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/store",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -91,6 +92,7 @@ go_test(
         "subject_index_machines_test.go",
         "subject_index_test.go",
         "topic_matcher_test.go",
+        "write_check_test.go",
     ],
     data = [
         "//packages/contracts:fixtures/github-ci-follow.json",  # keep

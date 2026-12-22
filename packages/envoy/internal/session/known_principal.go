@@ -270,11 +270,9 @@ func (s *KnownSessions) LeaderHoldsAdmission(ctx context.Context, sessionID stri
 // record's write: the record another registration wrote since this one was admitted then stands
 // beside this one's entry, until its client registers again.
 //
-// A clear calls beforeClear, nil for nothing, before it sends its first bucket write, whether or
-// not that write lands, so what a caller counts there is the clear's attempt. sent counts each
-// clear's bucket write as it is sent, whether or not it lands (clearPrincipal); nil counts
-// nothing.
-func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string, sent kvchunk.Sent, beforeClear func()) (Admission, error) {
+// Before clearing a different principal, beforeClear can refuse based on the
+// principal read from the leader. sent counts each bucket write as it is sent.
+func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string, sent kvchunk.Sent, beforeClear func(string) error) (Admission, error) {
 	if s == nil || sessionID == "" {
 		return Admission{}, nil
 	}
@@ -295,7 +293,9 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		return Admission{revision: stored.Revision, holds: recorded}, nil
 	}
 	if beforeClear != nil {
-		beforeClear()
+		if err := beforeClear(held); err != nil {
+			return Admission{}, err
+		}
 	}
 	revision, err := s.clearPrincipal(ctx, watcher, sessionID, stored, sent)
 	if err != nil {

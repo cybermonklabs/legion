@@ -84,14 +84,14 @@ type relayTooLargePayload struct {
 // data is the headers the notice goes under. A notice that cannot fit (errRelayNoticeTooLarge) and
 // a notice that cannot be published are the frame's failure, which the relay answers as every
 // failed publish: a restart at the ack floor.
-func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID string, frame *nats.Msg, msg bus.SessionMessage, streamID string, refusal *bus.MessageTooLargeError) error {
+func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID string, frame *nats.Msg, msg bus.SessionMessage, streamID string, refusal *bus.MessageTooLargeError, publish func(context.Context, *nats.Msg) error) error {
 	room := refusal.MaxPayload - (refusal.Size - int64(len(frame.Data)))
 	notice, payload, err := relayTooLargeNotice(msg, streamID, refusal.Size, refusal.MaxPayload, room, contracts.NowMillis())
 	if err != nil {
 		return errors.Join(refusal, err)
 	}
 	frame.Data = notice
-	if err := m.delivery.consumers.Publish(ctx, frame); err != nil {
+	if err := publish(ctx, frame); err != nil {
 		return errors.Join(refusal, fmt.Errorf("publish its notice: %w", err))
 	}
 	m.logger.Warn("session relay sent a notice in place of a message too large to relay; the session's answer to the notice settles the message",
@@ -305,6 +305,72 @@ func heldNoticeTexts(original contracts.Envelope, subject string, data []byte) n
 		held.repo = owner + "/" + name
 	}
 	return held
+}
+
+// eventRepository reads a notice's repository from the stored payload. For a CI
+// event it also checks that the repository agrees with the subject.
+func eventRepository(subject string, data []byte) (owner, name string, named bool, err error) {
+	if !frameIsJSON(data) {
+		return "", "", false, nil
+	}
+	payload, named, err := exactFramePayload(data)
+	if err != nil || !named {
+		return "", "", false, err
+	}
+	var repo string
+	ci := contracts.IsGithubCIKindSubject(subject)
+	if ci {
+		repo, named, err = ciFrameRepository(payload)
+	} else {
+		repo, named, err = exactJSONString(payload, "repo")
+	}
+	if err != nil || !named {
+		return "", "", false, err
+	}
+	owner, name, found := strings.Cut(repo, "/")
+	if !found || owner == "" || name == "" || strings.Contains(name, "/") {
+		return "", "", false, nil
+	}
+	if ci {
+		rest, ok := strings.CutPrefix(subject, contracts.GithubTopicPrefix)
+		subjectOwner, rest, ownerOK := strings.Cut(rest, ".")
+		subjectRepo, _, repoOK := strings.Cut(rest, ".")
+		if !ok || !ownerOK || !repoOK || !strings.EqualFold(subjectOwner, contracts.SanitizeSubjectSegment(owner)) ||
+			!strings.EqualFold(subjectRepo, contracts.SanitizeSubjectSegment(name)) {
+			return "", "", false, nil
+		}
+	}
+	return owner, name, true, nil
+}
+
+// ciFrameRepository reads a raw repository object or the generated CI marker.
+func ciFrameRepository(payload []byte) (string, bool, error) {
+	repository, found, err := exactJSONField(payload, "repository")
+	if err != nil || !found {
+		return "", false, err
+	}
+	var markerRepo string
+	if err := json.Unmarshal(repository, &markerRepo); err == nil && markerRepo != "" {
+		_, marker, err := exactJSONString(payload, "body_omitted")
+		return markerRepo, marker, err
+	}
+	fullName, found, err := exactJSONString(repository, "full_name")
+	if err != nil || found {
+		return fullName, found, err
+	}
+	holder, found, err := exactJSONField(repository, "owner")
+	if err != nil || !found {
+		return "", false, err
+	}
+	owner, found, err := exactJSONString(holder, "login")
+	if err != nil || !found {
+		return "", false, err
+	}
+	name, found, err := exactJSONString(repository, "name")
+	if err != nil || !found {
+		return "", false, err
+	}
+	return owner + "/" + name, true, nil
 }
 
 // carried is what a notice carries of a message that holds held, each text bounded: the event

@@ -370,7 +370,6 @@ type sessionDelivery struct {
 	kept      map[string]keptCreate
 }
 
-
 // connectSessionDelivery opens the session-consumer connection (bus.ConnectSessionConsumers) on
 // urls, with inactiveThreshold the threshold every consumer created on it carries: it is given
 // here, at the connection, because the threshold must be in hand before the first consumer is

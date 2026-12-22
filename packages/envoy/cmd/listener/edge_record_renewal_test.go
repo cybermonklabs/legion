@@ -4,7 +4,7 @@ package main
 
 // A role claim renews its claimant's session record on whichever listener takes it: it reads the
 // record from the bucket stream's leader and writes it back at that read's revision
-// (roleSetHandler, through session.SessionRegistry.PutClearingGap), and the write names the key it
+// (roleSetHandler, through session.SessionRegistry.PutClaimRefresh), and the write names the key it
 // is stored under. The edge reads a record that names no key, which an earlier build wrote, as no
 // project's, since such a record cannot be told from another session's record the server copied
 // under this key. These rows hold that a renewal does not undo that: it carries the projects over
@@ -136,17 +136,17 @@ func TestARenewalBindsNoCopiedRecord(t *testing.T) {
 	rewriteAsEarlierBuild(t, conn, heir)
 	awaitEarlierBuildRecord(t, rig.deps.sessions, heir)
 	rig.requireHidden(t, token, priv, "before S_heir's renewal", heir)
-	if bound := rig.claimThrough(t, byToken, rig.personToken(heir, "PRIV"), heir, "renewal-heir-reviewer"); !slices.Equal(bound.Projects, []string{"PRIV"}) {
+	if bound := rig.claimThrough(t, byToken, rig.sharedPersonToken(heir, "PRIV"), heir, "renewal-heir-reviewer"); !slices.Equal(bound.Projects, []string{"PRIV"}) {
 		t.Errorf("S_heir's renewed record names projects %v, want [PRIV], its own token's", bound.Projects)
 	}
 	rig.requireShown(t, token, priv, "after S_heir's renewal under its own PRIV token", heir)
 }
 
 // D1-T: the role-claim refresh keeps the projects of the record the stream's leader returns
-// (session.SessionRegistry.PutClearingGap's leader read), not those of the [PRIV PUB] registration
+// (session.SessionRegistry.PutClaimRefresh's leader read), not those of the [PRIV PUB] registration
 // the claimant has in the bucket and the cache. The registry's leader-read seam answers a writer's
 // record of the claimant's key listing [PRIV] while that registration lists [PRIV PUB]. After the
-// claim the stored record lists [PRIV], the leader's. Control: with PutClearingGap's own-record
+// claim the stored record lists [PRIV], the leader's. Control: with PutClaimRefresh's own-record
 // case writing the claim token's projects in place of the record's, the refresh stores the bare
 // claim's [].
 func TestARoleClaimRefreshKeepsTheLeaderRecordsProjects(t *testing.T) {
@@ -169,7 +169,7 @@ func TestARoleClaimRefreshKeepsTheLeaderRecordsProjects(t *testing.T) {
 // answers a writer's record that names NO key (session.DecodeEntry reads an empty SessionID)
 // listing [PUB]. A record naming no key is no registration of this key, so its projects are not
 // kept: the refresh writes the claim token's projects (registeringProjects, [PRIV] here). Control:
-// PutClearingGap's case of a record naming no key keeping that record's projects keeps the no-key
+// PutClaimRefresh's case of a record naming no key keeping that record's projects keeps the no-key
 // record's [PUB].
 func TestARoleClaimRefreshDropsALeaderRecordNamingNoKey(t *testing.T) {
 	t.Parallel()
@@ -180,7 +180,7 @@ func TestARoleClaimRefreshDropsALeaderRecordNamingNoKey(t *testing.T) {
 	restore := rig.deps.sessions.SetStoredByWriterSeamForTest(claimant,
 		session.SessionEntry{SessionID: "", MachineID: "shared-listener", Projects: []string{"PUB"}}, true, nil)
 	defer restore()
-	renewed := rig.claimThrough(t, byToken, rig.personToken(claimant, "PRIV"), claimant, "renewal-d1r-reviewer")
+	renewed := rig.claimThrough(t, byToken, rig.sharedPersonToken(claimant, "PRIV"), claimant, "renewal-d1r-reviewer")
 	if !slices.Equal(renewed.Projects, []string{"PRIV"}) {
 		t.Errorf("the claim refresh stored projects %v, want the claim token's [PRIV]: a leader record naming no key must not have its projects kept", renewed.Projects)
 	}
@@ -198,7 +198,7 @@ func TestARoleClaimRefreshDropsALeaderRecordNamingNoKey(t *testing.T) {
 // registration the claimant has in the bucket and the cache still carries the forged fields: the
 // refresh clears from the record the leader returns, not from that registration. The whole written
 // entry is compared, so a field left uncleared, or a new field added to SessionEntry later, fails
-// the row. Control: carrying any one field in PutClearingGap's case of a record no writer's stands
+// the row. Control: carrying any one field in PutClaimRefresh's case of a record no writer's stands
 // for fails the compare.
 func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 	t.Parallel()
@@ -225,7 +225,7 @@ func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 	_, byToken := rig.sharedRoleClaims(t)
 	restore := rig.deps.sessions.SetStoredByWriterSeamForTest(claimant, session.SessionEntry{}, false, nil)
 	defer restore()
-	renewed := rig.claimThrough(t, byToken, rig.personToken(claimant, "PRIV"), claimant, "renewal-h1-reviewer")
+	renewed := rig.claimThrough(t, byToken, rig.sharedPersonToken(claimant, "PRIV"), claimant, "renewal-h1-reviewer")
 	if renewed.UpdatedAt <= 0 {
 		t.Fatalf("the refresh stamped no registration time on %s's record: %+v", claimant, renewed)
 	}

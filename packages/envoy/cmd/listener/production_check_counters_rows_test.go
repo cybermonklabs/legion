@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,8 +17,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -187,17 +188,6 @@ func counterClaim(t *testing.T, r *termWeightRig, id, role string) {
 	r.request(t, http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, id, role))
 }
 
-func counterPrune(t *testing.T, r *termWeightRig, id string) {
-	t.Helper()
-	r.deps.consumers.admissions.admit(id, []string{"COUNTER"})
-	r.deps.repositories = &edgeRepositories{
-		now: r.stamp.Now, logger: logging.NewWithWriter("test", io.Discard),
-		answers:   map[string]repositoryAnswer{"COUNTER": {readAt: r.stamp.Now()}},
-		unremoved: map[string]bool{},
-	}
-	pruneEdgeInterests(testwait.Context(t), r.deps, "test-machine")
-}
-
 func runRecordCounterRows(t *testing.T) {
 	for _, row := range []struct {
 		name, term    string
@@ -208,11 +198,9 @@ func runRecordCounterRows(t *testing.T) {
 		{name: "admin delete chunked", term: "interest_admin_delete"},
 		{name: "role claim chunked", term: "role_claim"},
 		{name: "role takeover chunked", term: "role_claim"},
-		{name: "edge prune chunked", term: "edge_prune"},
 		{name: "GET interests", term: "interest_admin_delete"},
 		{name: "unsubscribe all chunked", term: "unsubscribe"},
 		{name: "unsubscribe empties chunked row", term: "unsubscribe"},
-		{name: "edge prune empties chunked row", term: "edge_prune"},
 		{name: "takeover empties former row", term: "role_claim"},
 		{name: "rollback empties claimant row", term: "role_claim"},
 	} {
@@ -220,46 +208,6 @@ func runRecordCounterRows(t *testing.T) {
 			r := newCounterTermRig(t, false)
 			const id, role = "ses_counter", "legion-counter-controller"
 			topics := growCounterRecords(t, r, id)
-			if strings.HasPrefix(row.name, "edge prune") {
-				// A fresh repository answer names none of acme/left. All of these interests
-				// leave in the empty-row case, including the wildcard that kept its filter small.
-				// The wildcard is the repository's, notifications.github.acme.left.>, and each
-				// literal topic is under a kind, pr, as every subject of GitHub's lane is: the
-				// consumer follows the wildcard as the filters of each kind but ci, and the
-				// kind's filter covers the literals, so the filter stays small.
-				github := make([]string, len(topics))
-				for index, topic := range topics {
-					under := "notifications.github.acme.left.pr"
-					if index == 0 {
-						under = "notifications.github.acme.left"
-					}
-					github[index] = strings.Replace(topic, "notifications.team.merged_counter", under, 1)
-				}
-				if _, err := r.harness.registry.Remove(testwait.Context(t), id, nil, store.RoleReleaseAuthority{}, nil); err != nil {
-					t.Fatal(err)
-				}
-				for start := 1; start < len(github); start += 100 {
-					batch := append([]string{github[0]}, github[start:min(start+100, len(github))]...)
-					r.request(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(id, "counter", batch...))
-				}
-				if row.name == "edge prune empties chunked row" {
-					current, _, err := r.harness.registry.RefreshAt(testwait.Context(t), id)
-					if err != nil {
-						t.Fatal(err)
-					}
-					var keep []string
-					for _, topic := range current.Topics {
-						if !strings.HasPrefix(topic, "notifications.github.") {
-							keep = append(keep, topic)
-						}
-					}
-					if _, err := r.harness.registry.Remove(testwait.Context(t), id, keep, store.RoleReleaseAuthority{}, nil); err != nil {
-						t.Fatal(err)
-					}
-				}
-				recordFollowedTopics(testwait.Context(t), r.deps, id, nil, logging.NewWithWriter("test", io.Discard))
-				kvchunktest.HeadLayout(t, r.interests, id)
-			}
 			if row.name == "role takeover chunked" || row.name == "takeover empties former row" {
 				growCounterRecords(t, r, "ses_counter_former")
 				counterClaim(t, r, "ses_counter_former", role)
@@ -350,8 +298,6 @@ func runRecordCounterRows(t *testing.T) {
 				if err != nil || slices.Contains(current.Topics, topics[1]) {
 					t.Errorf("unsubscribe did not remove its topic: %v", err)
 				}
-			case "edge prune chunked", "edge prune empties chunked row":
-				counterPrune(t, r, id)
 			case "rollback empties claimant row":
 				answer := httptest.NewRecorder()
 				r.routes.ServeHTTP(answer, httptest.NewRequest(http.MethodPost, "/v1/roles/set", strings.NewReader(fmt.Sprintf(`{"session_id":%q,"role":%q}`, id, role))))
@@ -391,6 +337,7 @@ func runRecordCounterRows(t *testing.T) {
 		})
 	}
 	runAbsentRecordCounterRows(t)
+	t.Run("checked edge unsubscribe", runCheckedUnsubscribeCounterRow)
 }
 
 func runAbsentRecordCounterRows(t *testing.T) {
@@ -480,79 +427,158 @@ func runAbsentRecordCounterRows(t *testing.T) {
 	})
 }
 
+func counterBind(t *testing.T, r *termWeightRig, id string, caller agenttoken.Caller) uint64 {
+	t.Helper()
+	ctx := context.WithValue(testwait.Context(t), edgeHoldKey{}, edgeHold{token: caller})
+	req := httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", nil).WithContext(ctx)
+	revision, refusal, err := r.deps.bindEdgeRegistration(ctx, req, id, "test-machine", "counter-registration")
+	if err != nil || refusal != nil || revision == 0 {
+		t.Fatalf("bind %s: revision %d, refusal %v, error %v; want a new binding", id, revision, refusal, err)
+	}
+	return revision
+}
+
+func counterEdgeWrite(t *testing.T, r *termWeightRig, kind string, socket bool) func() {
+	t.Helper()
+	const id = "ses_counter_binding"
+	ctx := testwait.Context(t)
+	caller := agenttoken.Caller{TokenID: "counter-token", Owner: "counter-person", Projects: []string{"COUNTER"}, AskedAt: r.start}
+	if kind == "binding_create" {
+		return func() {
+			revision := counterBind(t, r, id, caller)
+			entry, found, err := r.deps.sessions.StoredByWriter(ctx, id)
+			if !found || err != nil || !entry.EdgePlaceholder() || !entry.BoundTo(caller.TokenID) {
+				t.Fatalf("binding at %d stored %+v, found %t, error %v; want this token's placeholder", revision, entry, found, err)
+			}
+		}
+	}
+	revision := counterBind(t, r, id, caller)
+	if kind == "binding_release" {
+		return func() {
+			r.deps.releaseEdgeBinding(ctx, id, revision)
+			if entry, found, err := r.deps.sessions.StoredByWriter(ctx, id); err != nil || found {
+				t.Fatalf("after releasing the placeholder: entry %+v, found %t, error %v; want no record", entry, found, err)
+			}
+		}
+	}
+	entry := session.SessionEntry{
+		MachineID: "test-machine", Delivery: session.DeliveryConsumer, Edge: edgeBindingOf(caller), Projects: caller.Projects,
+	}
+	if _, _, err := r.deps.sessions.PutWithin(ctx, id, entry, nil); err != nil {
+		t.Fatalf("settle %s: %v", id, err)
+	}
+	caller.AskedAt = caller.AskedAt.Add(time.Second)
+	caller.Projects = []string{"RECHECKED"}
+	sockets := &relaySockets{sessions: r.deps.sessions, bindingRecheckSent: sentSeries(r.counters.EdgeSessionWrites, "kind", "binding_recheck")}
+	return func() {
+		if socket {
+			if err := sockets.checkBinding(ctx, id, caller, true); err != nil {
+				t.Fatalf("socket recheck of %s: %v", id, err)
+			}
+		} else {
+			req := httptest.NewRequest(http.MethodGet, "/v1/sessions/"+id+"/edge-check", nil).
+				WithContext(context.WithValue(ctx, edgeHoldKey{}, edgeHold{token: caller}))
+			answer := httptest.NewRecorder()
+			r.routes.ServeHTTP(answer, req)
+			if answer.Code != http.StatusNoContent {
+				t.Fatalf("edge check of %s: status %d, body %s; want 204", id, answer.Code, answer.Body.String())
+			}
+		}
+		got, found, err := r.deps.sessions.StoredByWriter(ctx, id)
+		if err != nil || !found || !got.BoundTo(caller.TokenID) || got.Edge.CheckedAt() != caller.AskedAt.UnixMilli() || !slices.Equal(got.Projects, caller.Projects) {
+			t.Fatalf("rechecked record %+v, found %t, error %v; want the new Dispatch answer", got, found, err)
+		}
+	}
+}
+
 func runEdgeCounterRows(t *testing.T) {
-	for _, kind := range []string{"renewal", "gap_mark_set", "gap_mark_clear", "gap_mark_set loses first compare-and-swap"} {
-		t.Run(kind, func(t *testing.T) {
+	for _, row := range []struct {
+		name, kind    string
+		socket, retry bool
+	}{
+		{name: "bind placeholder", kind: "binding_create"},
+		{name: "release refused registration", kind: "binding_release"},
+		{name: "HTTP recheck", kind: "binding_recheck"},
+		{name: "socket recheck", kind: "binding_recheck", socket: true},
+		{name: "recheck loses first compare-and-swap", kind: "binding_recheck", retry: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			r := newCounterTermRig(t, false)
-			const id = "ses_counter"
-			if err := r.harness.sessions.Put(id, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Projects: []string{"COUNTER"}}); err != nil {
-				t.Fatal(err)
-			}
-			logger := logging.NewWithWriter("test", io.Discard)
-			hold := &edgeTopicHold{sessionID: id, projects: []string{"COUNTER"}, logger: logger, checkCounters: r.counters}
-			relays := &sessionRelays{sessions: r.harness.sessions, logger: logger, clock: clocktest.New(r.start), checkCounters: r.counters}
-			mark := ""
-			if kind == "gap_mark_clear" {
-				var err error
-				mark, err = relays.noteRepositoryGap(testwait.Context(t), id)
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
+			run := counterEdgeWrite(t, r, row.kind, row.socket)
 			w := startCounterWindow(t, r)
-			if strings.Contains(kind, "loses") {
+			want := int64(1)
+			if row.retry {
+				want = 2
 				var once sync.Once
 				r.sessionWrites.beforeUpdate = func(key string) {
-					if key == id {
-						once.Do(func() {
-							if err := putStoredAgain(r.sessions, id); err != nil {
-								t.Errorf("move the entry under the edge write: %v", err)
-								return
-							}
-							w.outside[0]++
-						})
-					}
+					once.Do(func() {
+						if err := putStoredAgain(r.sessions, key); err != nil {
+							t.Errorf("move the entry under the recheck: %v", err)
+							return
+						}
+						w.outside[0]++
+					})
 				}
 			}
-			r.stamp.Advance(time.Minute)
-			switch kind {
-			case "renewal":
-				hold.renewThroughOutage(testwait.Context(t), r.harness.sessions, "test-machine")
-			case "gap_mark_clear":
-				relays.repositoryGapSent(testwait.Context(t), id, mark)
-			default:
-				var err error
-				mark, err = relays.noteRepositoryGap(testwait.Context(t), id)
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-			label := strings.Split(kind, " ")[0]
-			w.require(t, map[string]int64{`EdgeSessionWrites{kind="` + label + `"}`: w.sent(0)})
-			want := int64(1)
-			if strings.Contains(kind, "loses") {
-				want = 2
-			}
+			run()
 			if got := w.sent(0); got != want {
-				t.Errorf("%s sends = %d, want %d", kind, got, want)
+				t.Errorf("session write sends = %d, want %d", got, want)
 			}
-			if outcomes := w.outcomes(t); outcomes[0]["answered"] != 1 || outcomes[0]["refused"] != want-1 {
-				t.Errorf("edge entry outcomes = %v, want one stored write and %d refused sends", outcomes[0], want-1)
+			if row.retry && r.sessionWrites.conflicts.Load() != 1 {
+				t.Error("the racing write did not refuse the first recheck")
 			}
-			entry, err := r.harness.sessions.Refresh(testwait.Context(t), id)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if label == "renewal" && entry.UpdatedAt != r.stamp.Now().UnixMilli() {
-				t.Errorf("renewed heartbeat = %d, want %d", entry.UpdatedAt, r.stamp.Now().UnixMilli())
-			}
-			if label == "gap_mark_set" && entry.RepositoryGap != mark {
-				t.Errorf("stored gap mark = %q, want %q", entry.RepositoryGap, mark)
-			}
-			if label == "gap_mark_clear" && entry.RepositoryGap != "" {
-				t.Errorf("cleared gap mark = %q, want empty", entry.RepositoryGap)
+			w.require(t, map[string]int64{`EdgeSessionWrites{kind="` + row.kind + `"}`: want})
+			if row.kind == "binding_recheck" {
+				unchanged := startCounterWindow(t, r)
+				run()
+				if got := unchanged.sent(0, 1, 2); got != 0 {
+					t.Errorf("rechecking the same Dispatch answer sent %d writes, want 0", got)
+				}
+				unchanged.require(t, nil)
 			}
 		})
+	}
+}
+
+func runCheckedUnsubscribeCounterRow(t *testing.T) {
+	t.Helper()
+	r := newTermWeightRig(t, false, false)
+	const id = "ses_checked_unsubscribe"
+	ctx := testwait.Context(t)
+	caller := agenttoken.Caller{TokenID: "counter-token", Owner: "counter-person", Projects: []string{"COUNTER"}, AskedAt: r.start}
+	counterBind(t, r, id, caller)
+	entry := session.SessionEntry{
+		MachineID: "test-machine", Delivery: session.DeliveryConsumer, Edge: edgeBindingOf(caller), Projects: caller.Projects,
+	}
+	if _, _, err := r.deps.sessions.PutWithin(ctx, id, entry, nil); err != nil {
+		t.Fatalf("settle %s: %v", id, err)
+	}
+	if _, err := r.deps.registry.Upsert(store.Interest{SessionID: id, MachineID: "test-machine"}, []string{"notifications.dispatch.issue.COUNTER.COUNTER-1.>"}); err != nil {
+		t.Fatalf("store %s's topics: %v", id, err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/interests/unsubscribe", strings.NewReader(`{"session_id":"ses_checked_unsubscribe"}`)).
+		WithContext(context.WithValue(ctx, edgeHoldKey{}, edgeHold{token: caller}))
+	before := heartbeatCounterSamples(t, r.met)
+	writesBefore := r.writes.snapshot(t)
+	answer := httptest.NewRecorder()
+	r.routes.ServeHTTP(answer, req)
+	if answer.Code != http.StatusOK {
+		t.Fatalf("checked unsubscribe: status %d, body %s; want 200", answer.Code, answer.Body.String())
+	}
+	if _, err := r.interests.Get(id); !errors.Is(err, nats.ErrKeyNotFound) {
+		t.Fatalf("checked unsubscribe left the interest record: %v", err)
+	}
+	// The checked head uses a direct publish, not the instrumented JetStream Update
+	// method. Observe the bucket subject itself so the head and the delete both count.
+	writes := termWriteDifference(r.writes.snapshot(t), writesBefore)
+	if writes[0] != 0 || writes[1] != 2 {
+		t.Errorf("checked unsubscribe sent %v (sessions, interests, known), want no session write and an interest put and delete", writes)
+	}
+	want := map[string]int64{`RecordWrites{term="unsubscribe"}`: writes[1] + writes[2]}
+	for series, after := range heartbeatCounterSamples(t, r.met) {
+		if got := after - before[series]; got != want[series] {
+			t.Errorf("%s moved by %d, want %d sends", series, got, want[series])
+		}
 	}
 }
 
@@ -630,11 +656,11 @@ func runReapCounterRows(t *testing.T) {
 }
 
 func runCounterZeroRow(t *testing.T) {
-	for _, path := range []string{"unchanged heartbeat", "role claim", "clean stop", "edge renewal", "session reap", "consumer repair", "full registration"} {
+	for _, path := range []string{"unchanged heartbeat", "role claim", "clean stop", "edge binding create", "session reap", "consumer repair", "full registration"} {
 		t.Run(path, func(t *testing.T) {
 			r := newCounterTermRig(t, path == "unchanged heartbeat")
 			const id = "ses_counter"
-			if path != "full registration" {
+			if path != "full registration" && path != "edge binding create" {
 				r.request(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(id, "counter", "notifications.team.counter"))
 			}
 			w := startCounterWindow(t, r)
@@ -647,9 +673,8 @@ func runCounterZeroRow(t *testing.T) {
 				r.stamp.Advance(time.Minute)
 				r.request(t, http.MethodDelete, "/v1/sessions/"+id, "")
 				r.deps.consumers.awaitDeletes(testwait.Context(t))
-			case "edge renewal":
-				hold := &edgeTopicHold{sessionID: id, logger: logging.NewWithWriter("test", io.Discard), checkCounters: r.counters}
-				hold.renewThroughOutage(testwait.Context(t), r.harness.sessions, "test-machine")
+			case "edge binding create":
+				counterEdgeWrite(t, r, "binding_create", false)()
 			case "session reap":
 				r.stamp.Advance(time.Minute)
 				if err := r.harness.sessions.Put(id, session.SessionEntry{MachineID: "test-machine"}); err != nil {
@@ -688,7 +713,7 @@ func runCounterZeroRow(t *testing.T) {
 			}
 			own := map[string]string{
 				"unchanged heartbeat": `Registrations{path="unchanged"}`, "role claim": `RecordWrites{term="role_claim"}`,
-				"clean stop": `RecordWrites{term="clean_stop"}`, "edge renewal": `EdgeSessionWrites{kind="renewal"}`,
+				"clean stop": `RecordWrites{term="clean_stop"}`, "edge binding create": `EdgeSessionWrites{kind="binding_create"}`,
 				"session reap": "KnownSessionReapWrites", "consumer repair": "SessionConsumerRepairRewrites",
 				"full registration": `FullRegistrationWrites{bucket="sessions"}`,
 			}[path]

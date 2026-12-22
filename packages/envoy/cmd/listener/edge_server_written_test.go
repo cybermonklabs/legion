@@ -37,7 +37,7 @@ func TestAServerWrittenRecordReadsAsAbsent(t *testing.T) {
 	const outside, inHouse = "ses_written_outside", "ses_written_in_house"
 	const privTopic = "notifications.dispatch.issue.PRIV.>"
 	token := rig.personToken(outside, "PRIV")
-	standIn := startSessionStandIn(t, rig.url, outside, answerDone)
+	standIn := rig.standIn(t, outside)
 	if recorder := rig.subscribe(t, token, outside, privTopic); recorder.Code != http.StatusOK {
 		t.Fatalf("O's registration: status %d (%s)", recorder.Code, recorder.Body.String())
 	}

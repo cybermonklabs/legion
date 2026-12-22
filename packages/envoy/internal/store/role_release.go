@@ -3,9 +3,8 @@
 // mark it leaves on a claim it may not free (RoleClaim.HandedBack), and the two sweeps a
 // deregistration releases through. It is a concern of its own, split from roles.go the way
 // role_renewal.go, interest_writes.go and reaper.go are: nothing here takes a role or grants
-// one, and every decision here is read off one claim record and the authority the caller
-// stated - never off the session bucket, because a session id names no process and a release
-// that cannot say which process it is must free nothing the live holder's process holds.
+// one. A session id names no process, so a release that cannot say which
+// process it is must free nothing the live holder's process holds.
 
 package store
 
@@ -48,6 +47,10 @@ type RoleReleaseAuthority struct {
 	// (ReleaseRefusedRoleClaims) uses it too: that registration is the session's own, so no
 	// process of that session keeps it.
 	Force bool
+	// BeforeWrite checks the caller's authority over the session before Remove
+	// changes either a role claim or the session's interest row. A nil check imposes
+	// no session-level restriction.
+	BeforeWrite WriteCheck
 	// handsBack is this release's statement that it is its caller's own hand-back of the roles
 	// whose lane topics it names, so a claim it may not free is marked handed back rather than
 	// left as it stands (RoleClaim.HandedBack, Registry.markRoleClaimHandedBack). It is
@@ -220,6 +223,7 @@ const roleClaimReleaseAttempts = 3
 // that could not free it must not report that it did. A read of the claim that did not answer
 // fails it the same way, since the release cannot tell which record it met.
 func (r *Registry) releaseReadRoleClaim(ctx context.Context, sessionID, role string, read RoleClaim, release RoleReleaseAuthority) (bool, error) {
+	ctx = bus.WithKVWriteCheck(ctx, bus.RoleClaimBucket, role, release.BeforeWrite)
 	outcome, stood, err := r.writeRoleClaim(ctx, read, roleClaimWrite{
 		role:     role,
 		attempts: roleClaimReleaseAttempts,

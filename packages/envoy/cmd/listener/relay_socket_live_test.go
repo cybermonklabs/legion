@@ -35,14 +35,14 @@ const (
 	relayLiveB        = "edge-b"
 	relayLiveDispatch = "edge-dispatch"
 	// relayLiveCheck is the sockets' check interval the binary is built with.
-	relayLiveCheck = time.Second
+	relayLiveCheck      = time.Second
 	relayLiveCloseBound = 3 * relayLiveCheck
 )
 
 type relayLiveRig struct {
 	edgeLiveHub
 	tokens *relayTestDispatch
-	a, b *listenerProcess
+	a, b   *listenerProcess
 }
 
 func newRelayLiveRig(t *testing.T) *relayLiveRig {
@@ -62,7 +62,7 @@ func newRelayLiveRig(t *testing.T) *relayLiveRig {
 	}
 	rig := &relayLiveRig{
 		edgeLiveHub: startEdgeLiveHub(t, grants, relayLiveDispatch, bus.ListenerBuckets()),
-		tokens: newRelayTestDispatch(t),
+		tokens:      newRelayTestDispatch(t),
 	}
 
 	start := func(machineID string) *listenerProcess {
@@ -90,12 +90,12 @@ func (r *relayLiveRig) requireNoViolation(t *testing.T) {
 }
 
 const (
-	relayLivePerson = "ada@example.com"
+	relayLivePerson      = "ada@example.com"
 	relayLiveOtherPerson = "bob@example.com"
 )
 
 type relayLiveSession struct {
-	id string
+	id    string
 	token string
 }
 
@@ -425,7 +425,7 @@ func TestAnOpenSocketClosesWhenDispatchChangesItsProjects(t *testing.T) {
 	keptClient := rig.open(t, kept, kept.token)
 	rig.register(t, kept, kept.token, "epoch-1")
 	for _, row := range []struct {
-		id string
+		id            string
 		before, after []string
 	}{
 		{"ses_live_shrinks", []string{relayLiveProject, "OTHER"}, []string{"OTHER"}},

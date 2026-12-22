@@ -15,7 +15,7 @@ import (
 // (testcheckout), with every package they import read from its export data (go list -export), as
 // TestCopyLockComesBeforeEveryPendingRowAndEvent reads the Dispatch server. A write is a call of
 // bus.KeyValue's Put, PutString, Create, Update, Delete, Purge, DeleteAtRead, DeleteAt,
-// CreateWithin, UpdateWithin, PutWithin or DeleteWithin, of kvchunk.Write, Delete or Collect, or
+// CreateWithin, UpdateWithin, UpdateWithMsgID, PutWithin or DeleteWithin, of kvchunk.Write, Delete or Collect, or
 // of nats.go's key-value Put, PutString, Create, Update, Delete or Purge. Its bucket is decided by
 // the handle it writes through, traced back through the variables, parameters and accessors that
 // carry it to the field that holds it (writerHandleFields); a copy of a handle that counts its
@@ -46,7 +46,7 @@ func TestEveryWriterOfTheSessionInterestAndKnownBucketsHasATerm(t *testing.T) {
 
 // TestTheWritesOfEachPathToTheSessionInterestAndKnownBuckets holds the production check's
 // weights to the bucket subjects. Request-weighted rows isolate the entry write: a clean stop's
-// delete, a claim's PutClearingGap (with and without takeover), and a session reap's delete.
+// delete, a claim's PutClaimRefresh (with and without takeover), and a session reap's delete.
 // Interest and known-record writes of those paths have their own sent-write terms.
 //
 // Every other writing row is either an unchanged registration, which must write the entry alone,
@@ -70,9 +70,9 @@ func TestTheWritesOfEachPathToTheSessionInterestAndKnownBuckets(t *testing.T) {
 		"interest chunk collection",
 		"known chunk collection",
 		"known refresh",
-		"edge renewal",
-		"edge gap mark set",
-		"edge gap mark clear",
+		"binding_create",
+		"binding_release",
+		"binding_recheck",
 		"role-claim reap",
 		"edge role release",
 	} {

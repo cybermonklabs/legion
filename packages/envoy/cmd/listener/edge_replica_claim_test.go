@@ -1,20 +1,23 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func edgeProcessCall(t *testing.T, edge *listenerProcess, token, method, path, body string) (int, string) {
@@ -56,14 +59,9 @@ func TestARoleClaimOnAnotherEdgeReplicaKeepsDelivery(t *testing.T) {
 	const sessionID, role = "ses_replica_claim", "PRIV.replica-reviewer"
 	const tokenID = "replica-claim-token"
 	token := testAgentToken()
-	dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/whoami" || r.Header.Get("Authorization") != bearerPrefix+token {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(edgeTokenAnswer{Kind: "agent", Owner: "person", TokenID: tokenID, Projects: []string{edgeProject}})
-	}))
-	t.Cleanup(dispatch.Close)
+	dispatch := serveEdgeIdentity(t, map[string]edgeTokenAnswer{
+		token: {Kind: "agent", Owner: "person@example.com", TokenID: tokenID, Projects: []string{edgeProject}},
+	})
 	a := startEdgeListenerProcess(t, binary, uri, "replica-claim-edge-a", dispatch.URL)
 	b := startEdgeListenerProcess(t, binary, uri, "replica-claim-edge-b", dispatch.URL)
 	t.Cleanup(func() {
@@ -92,14 +90,8 @@ func TestARoleClaimOnAnotherEdgeReplicaKeepsDelivery(t *testing.T) {
 	publish(t, publisher, before)
 	frames := standIn.collect(t, 1, 20*time.Second)
 	requireFrames(t, frames, before)
-	// The claim below moves the relay to B, which restarts the session's consumer at its ack
-	// floor. Until the server has taken A's ack of this frame, the move can send it again: A gives
-	// back the frames it holds unacknowledged, and B's restart, finding the frame still awaiting
-	// its ack, deletes the consumer and creates it again at the floor. A delete that soon after
-	// the delivery can also meet the consumer's state write still under way, which fails the
-	// create (awaitSessionConsumerStored). So the row waits for the server to take A's ack, and
-	// then for the consumer's stored state: A then holds nothing, and B's restart keeps the
-	// consumer and starts past this frame.
+	// B must take over after A's acknowledgement and saved consumer state reach NATS;
+	// otherwise a legitimate redelivery of the "before" frame can mask the move.
 	awaitAcked(t, consumers, sessionID, frames[0].seq)
 	awaitSessionConsumerStored(t, publisher.Conn, sessionID)
 
@@ -131,3 +123,48 @@ func TestARoleClaimOnAnotherEdgeReplicaKeepsDelivery(t *testing.T) {
 	}
 }
 
+// Hold the relay's retry clock still so only the role claim's wake can deliver the pending frame.
+func TestAnEdgeRoleClaimResumesARelayWaitingForAFreshDispatchAnswer(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now().Truncate(time.Millisecond))
+	rig := newEdgeRigServing(t, []string{edgeProject}, func(relays *sessionRelays) { relays.clock = fake })
+	const sessionID, role = "ses_claim_resume", "legion-priv-priv-31-tester"
+	token := testAgentToken()
+	dispatch := serveEdgeIdentity(t, map[string]edgeTokenAnswer{
+		token: {Kind: "agent", Owner: "person@example.com", TokenID: "token-" + sessionID, Projects: []string{edgeProject}},
+	})
+	handler := apiAuth(listenerAPIAuth{
+		edgeTokens: agenttoken.New(agenttoken.Options{DispatchURL: dispatch.URL, HTTPClient: dispatch.Client(), Clock: fake}),
+		logger:     rig.harness.config.logger,
+	}, rig.mux)
+	post := func(path, body string) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, edgeAgentRequest(http.MethodPost, token, path, body))
+		return response
+	}
+	standIn := rig.standIn(t, sessionID)
+	register := func() *httptest.ResponseRecorder {
+		return post("/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1"))
+	}
+	requireStatus(t, register(), http.StatusOK, "the session's first registration")
+	agent := contracts.LegacyAgentSubject(sessionID)
+	first, seq := rig.storeEvent(t, agent)
+	requireFrames(t, standIn.collect(t, 1, 20*time.Second), first)
+	awaitAcked(t, observeConsumers(t, rig.url), sessionID, seq)
+
+	fake.Set(fake.Now().Add(agenttoken.AnswerLife))
+	pending, _ := rig.storeEvent(t, agent)
+	retry := fake.Now().Add(relayRetryFirst)
+	testwait.Eventually(t, "the relay to hold the frame and arm its retry", func() bool {
+		return slices.ContainsFunc(fake.Armed(), retry.Equal)
+	})
+
+	requireStatus(t, post("/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, sessionID, role)),
+		http.StatusOK, "the claim of "+role)
+	if relayFrameArrives(standIn, pending, 20*time.Second) {
+		return
+	}
+	t.Errorf("the role claim did not resume the relay of message %s before the retry timer", pending.EventID)
+	requireStatus(t, register(), http.StatusOK, "the control registration")
+	requireFrames(t, standIn.collect(t, 1, 20*time.Second), pending)
+}

@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	edgeTokenPrincipalPrefix = "edge-token:"
+	edgeTokenPrincipalPrefix  = "edge-token:"
 	edgeSessionNotBoundReason = "session_not_bound"
 )
 
@@ -113,17 +113,44 @@ func requestChangeCheck(r *http.Request, sessions *session.SessionRegistry, id s
 	return func(ctx context.Context) error { return reconfirmEdgeBinding(ctx, sessions, id, caller) }
 }
 
-func (d *listenerDeps) bindEdgeRegistration(ctx context.Context, r *http.Request, id, machine string) (uint64, *edgeRefusal, error) {
-	caller, ok := agentCallerOf(r)
-	if !ok {
-		entry, found, err := d.sessions.StoredByWriter(ctx, id)
+func interestChangeAuthority(r *http.Request, sessions *session.SessionRegistry, id string) store.WriteCheck {
+	if check := requestChangeCheck(r, sessions, id); check != nil {
+		return check
+	}
+	return func(ctx context.Context) error {
+		entry, found, err := sessions.StoredByWriter(ctx, id)
 		if err != nil {
-			return 0, nil, err
+			return err
 		}
 		if found && entry.Edge != nil {
-			return 0, wrongEdgeBinding(), nil
+			return session.ErrEdgeNotBound
 		}
-		return 0, nil, nil
+		if found && entry.RegistrationPending {
+			return session.ErrSharedRegistrationPending
+		}
+		return nil
+	}
+}
+
+func firstRegistrationInFlight() *edgeRefusal {
+	refusal := refuseEdge(http.StatusServiceUnavailable, "first_registration_in_flight", "this session's first registration has not finished")
+	refusal.retryAfter = 1
+	return refusal
+}
+
+func (d *listenerDeps) bindEdgeRegistration(ctx context.Context, r *http.Request, id, machine, admissionToken string) (uint64, *edgeRefusal, error) {
+	caller, ok := agentCallerOf(r)
+	if !ok {
+		revision, err := d.sessions.ReserveSharedRegistration(ctx, id, machine, admissionToken,
+			sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "sessions"))
+		switch {
+		case errors.Is(err, session.ErrEdgeNotBound):
+			return 0, wrongEdgeBinding(), nil
+		case errors.Is(err, session.ErrSharedRegistrationPending):
+			return 0, firstRegistrationInFlight(), nil
+		default:
+			return revision, nil, err
+		}
 	}
 	if !bus.SubjectToken(id) {
 		return 0, refuseEdge(http.StatusBadRequest, edgeSessionNotBoundReason, "session_id must be one subject token", "session_id"), nil
@@ -138,7 +165,10 @@ func (d *listenerDeps) bindEdgeRegistration(ctx context.Context, r *http.Request
 			return session.ErrEdgeNotBound
 		}
 		return nil
-	})
+	}, sentSeries(d.checkCounters.EdgeSessionWrites, "kind", "binding_create"))
+	if errors.Is(err, session.ErrSharedRegistrationPending) {
+		return 0, firstRegistrationInFlight(), nil
+	}
 	if errors.Is(err, session.ErrEdgeNotBound) || (err == nil && !stored.BoundTo(caller.TokenID)) {
 		return 0, wrongEdgeBinding(), nil
 	}
@@ -146,9 +176,7 @@ func (d *listenerDeps) bindEdgeRegistration(ctx context.Context, r *http.Request
 		return 0, nil, err
 	}
 	if created == 0 && stored.EdgePlaceholder() {
-		refusal := refuseEdge(http.StatusServiceUnavailable, "first_registration_in_flight", "this session's first registration has not finished")
-		refusal.retryAfter = 1
-		return 0, refusal, nil
+		return 0, firstRegistrationInFlight(), nil
 	}
 	if created != 0 {
 		countCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, 2*time.Second)
@@ -176,7 +204,7 @@ func (d *listenerDeps) releaseEdgeBinding(ctx context.Context, id string, revisi
 	}
 	release, cancel := clock.WithShownTimeout(d.clk(), context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	_ = d.sessions.ReleaseEdgeBinding(release, id, revision)
+	_ = d.sessions.ReleaseEdgeBinding(release, id, revision, sentSeries(d.checkCounters.EdgeSessionWrites, "kind", "binding_release"))
 }
 
 func edgeCheckHandler(d *listenerDeps) http.HandlerFunc {
@@ -193,7 +221,7 @@ func edgeCheckHandler(d *listenerDeps) http.HandlerFunc {
 			refusal.write(w)
 			return
 		}
-		if err := d.sessions.RecheckEdgeWithin(ctx, id, edgeBindingOf(caller), caller.Projects); err != nil {
+		if err := d.sessions.RecheckEdgeWithin(ctx, id, edgeBindingOf(caller), caller.Projects, sentSeries(d.checkCounters.EdgeSessionWrites, "kind", "binding_recheck")); err != nil {
 			writeStoreError(ctx, w, err, http.StatusServiceUnavailable)
 			return
 		}

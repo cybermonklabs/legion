@@ -1092,7 +1092,7 @@ func TestSessionConsumerRegistrationTellsTheRelayWhenTheEpochChanges(t *testing.
 // relay nothing, and nothing is lost: a hub run ends for want of a consumer or a grant
 // (restartFailed), which a claim cannot cure, and a session the claim moves here has no run, which
 // apply starts on the entry's change. The edge side, where the resume does fire, is
-// TestAnEdgeRoleClaimResumesARelayRunThatEndedForWantOfAnAdmission.
+// TestAnEdgeRoleClaimResumesARelayWaitingForAFreshDispatchAnswer.
 func TestAHubRoleClaimSendsNoRelayResume(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)

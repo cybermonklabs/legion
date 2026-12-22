@@ -31,8 +31,8 @@ import (
 func TestEdgeAdmitsOnlyTokensOfItsProjects(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		body string
+		name   string
+		body   string
 		status int
 	}{
 		{"a listed project", `{"kind":"agent","owner":"outside@example.com","token_id":"token-one","projects":["FIRST"]}`, http.StatusNoContent},
@@ -78,9 +78,9 @@ func TestEdgeModeRefusesABrokerToken(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	auth := listenerAPIAuth{
-		brokers:      listenerBrokerTokens(t, broker),
+		brokers:    listenerBrokerTokens(t, broker),
 		edgeTokens: agenttoken.New(agenttoken.Options{DispatchURL: "http://dispatch.example"}),
-		logger:       logging.NewWithWriter("test-machine", io.Discard),
+		logger:     logging.NewWithWriter("test-machine", io.Discard),
 	}
 	call := func() *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
@@ -150,7 +150,6 @@ func TestAnotherCredentialCannotReplaceAnActiveEdgeSession(t *testing.T) {
 	frame, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(id))
 	requireFrames(t, standIn.collect(t, 1, 10*time.Second), frame)
 }
-
 
 func TestAnEdgeRefusesEverySubjectOfNoProject(t *testing.T) {
 	t.Parallel()
@@ -238,6 +237,7 @@ func TestEdgePublishesOnlyRoleSubjectsOfItsProjects(t *testing.T) {
 	rig := newEdgeRig(t)
 	const sessionID, holder = "ses_edge_publisher", "ses_edge_publisher_holder"
 	token := rig.personToken(sessionID, "PRIV")
+	requireStatus(t, rig.subscribe(t, token, sessionID), http.StatusOK, "the publisher's registration")
 	for _, topic := range []string{
 		"notifications.dispatch.issue.PRIV.PRIV-1.comment.created",
 		"notifications.team.priv",
@@ -478,7 +478,7 @@ func TestAnEdgeRefusesToStartBesideDispatchsPrincipal(t *testing.T) {
 	t.Parallel()
 	const dispatchURL = "http://dispatch.example"
 	for _, principal := range []string{"system:serviceaccount:dispatch:example-dispatch", "dispatch@example.iam.gserviceaccount.com"} {
-		env := []string{"ENVOY_DISPATCH_PRINCIPAL="+principal}
+		env := []string{"ENVOY_DISPATCH_PRINCIPAL=" + principal}
 		err := validateEdgeMode(dispatchURL, env)
 		if err == nil || !strings.Contains(err.Error(), "ENVOY_DISPATCH_PRINCIPAL") || !strings.Contains(err.Error(), "ENVOY_EDGE_DISPATCH_URL") {
 			t.Errorf("edge listener beside ENVOY_DISPATCH_PRINCIPAL=%s: %v, want a refusal naming both settings", principal, err)

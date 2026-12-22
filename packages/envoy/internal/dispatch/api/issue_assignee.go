@@ -209,12 +209,12 @@ type whoamiAgent struct {
 	Cut *string `json:"cut"`
 	// Always "agent": whoami writes this body for every credential that is not a person's
 	// browser session, the personal token holding the person scope included.
-	Kind    string   `json:"kind" enum:"agent"`
-	Owner   *string  `json:"owner"`
-	Project *string  `json:"project"`
-	Scopes  []string `json:"scopes"`
-	Service *string  `json:"service"`
-	Session *string  `json:"session"`
+	Kind     string    `json:"kind" enum:"agent"`
+	Owner    *string   `json:"owner"`
+	Project  *string   `json:"project"`
+	Scopes   []string  `json:"scopes"`
+	Service  *string   `json:"service"`
+	Session  *string   `json:"session"`
 	TokenID  *string   `json:"token_id,omitempty" description:"ID of the personal agent token, not the bearer."`
 	Projects *[]string `json:"projects,omitempty" description:"Projects the personal agent token lists and its person can currently see. An empty list names none."`
 	// MemberKind is the member kind of the person the credential acts for (memberKindOf), left out

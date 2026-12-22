@@ -82,7 +82,7 @@ func (g *startingGate) refuse(w http.ResponseWriter, r *http.Request) {
 // request. It is what keeps a starting listener from spending a request's DPoP proof: in front of
 // apiAuth (v1API), the 503 a closed /v1 answers comes before any credential is judged, so the one
 // retry Google's load balancer sends of a body-less request after a 503, with the same proof, is
-// not refused as a replay (TestEdgeRetryOfAProofAfterAPreAuth503IsServed). A request it refuses
+// not refused as a replay (TestBrokerRetryOfAProofAfterAPreAuth503IsServed). A request it refuses
 // is admitted by no credential, so envoy_listener_requests_total counts none of them; the gate's
 // own log line records each.
 func (g *startingGate) ahead(next http.Handler) http.Handler {

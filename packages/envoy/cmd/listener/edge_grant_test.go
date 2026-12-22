@@ -34,7 +34,6 @@ func registryBody(t *testing.T, met *metrics.Registry) string {
 	return recorder.Body.String()
 }
 
-// testEdgeGrant is the grant of an edge listener of test-machine serving PRIV, counting on met.
 func testEdgeGrant(t *testing.T, met *metrics.Registry) *edgeGrant {
 	t.Helper()
 	grant, err := newEdgeGrant("test-machine", met)
@@ -44,7 +43,6 @@ func testEdgeGrant(t *testing.T, met *metrics.Registry) *edgeGrant {
 	return grant
 }
 
-// The listener startup reports an invalid machine ID as an edge configuration error.
 func TestAnEdgeListenerGrantRefusesAnInvalidMachineID(t *testing.T) {
 	t.Parallel()
 	grant, err := newEdgeGrant("machine with spaces", metrics.New())
@@ -168,10 +166,7 @@ func TestAnEdgeListenerKeepsNoRoleMessageAndHandsNoKeptLaneOver(t *testing.T) {
 	}
 }
 
-// At the edge a publish to a role no session holds is refused 404 and kept nowhere, since the
-// edge's grant publishes no kept role lane. Its refusal's exception is published where the grant
-// holds the lane, a role of the edge's own project, and withheld and counted where it does not, a
-// role in the form that names no project.
+// The grant can publish exceptions on project-qualified role lanes, but not on bare role lanes.
 func TestAnEdgePublishToAnUnheldRoleIsRefusedAndKeptNowhere(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)
@@ -215,15 +210,7 @@ func TestAnEdgePublishToAnUnheldRoleIsRefusedAndKeptNowhere(t *testing.T) {
 	}
 }
 
-// The edge publishes a delivery exception only on a lane its grant holds. A fan-out refusal on a
-// followed GitHub topic or Dispatch event - a delivery mode no one can read, or one the session
-// does not advertise - is withheld and counted, and a delivery failure on a role subject of the
-// edge's own project is published on its exception lane. A delivery failure on an agent subject
-// raises no exception on any listener (isControlTopic names the role subjects alone), so the edge
-// neither publishes nor counts one. The same GitHub refusal on a listener without the edge's grant
-// is published, which shows the probe sees the lane: the probe reads the exceptions in the order
-// the one connection published them, so the GitHub lane's would come first had the edge published
-// it.
+// A shared listener's GitHub exception proves the probe sees a publish on a lane the edge omits.
 func TestAnEdgeListenerPublishesNoDeliveryExceptionItsGrantDoesNotHold(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
@@ -267,7 +254,7 @@ func TestAnEdgeListenerPublishesNoDeliveryExceptionItsGrantDoesNotHold(t *testin
 	}
 	for _, prefix := range []string{"notifications.agent", "notifications.role"} {
 		if got := counterValue(t, body, edgeWithheldSeries(prefix, "delivery_failed")); got != -1 {
-			t.Fatalf("the edge counted an exception on %s withheld (%d): it raises none for an agent subject, and its grant publishes its own project's role lane", prefix, got)
+			t.Fatalf("the edge counted an exception on %s withheld (%d): agent errors raise none, and the grant covers project-qualified roles", prefix, got)
 		}
 	}
 }

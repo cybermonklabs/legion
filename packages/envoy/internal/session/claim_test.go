@@ -137,14 +137,14 @@ func (j *stampSeamJS) Update(ctx context.Context, key string, value []byte, revi
 }
 
 // A registration's write answers the registration time it stamped (PutWithin), and so does a role
-// claim's refresh (PutClearingGap): the time the record its write left carries, which a role
+// claim's refresh (PutClaimRefresh): the time the record its write left carries, which a role
 // lookup judges the session by. cmd/listener stamps the renewal and the claim that follow in the
 // same request with it. The registry's clock stands still but where a case moves it: a second
 // after each write lands, so an answer read off the clock after the write differs from the stored
 // time, and, where the first write is made to lose to a record stored just before it is sent, a
 // second before the second pass, so the first pass's time differs from the stored time too.
-// PutClearingGap's answer when every write loses is held by
-// TestPutClearingGapThatLosesEveryWriteAnswersTheOwnRecordCarryingTheChange.
+// TestPutClaimRefreshThatLosesEveryWriteAnswersTheOwnRecordCarryingTheChange holds the case where
+// every write loses.
 func TestTheRegistrationWritesAnswerTheTimeTheyStamped(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -197,7 +197,7 @@ func TestTheRegistrationWritesAnswerTheTimeTheyStamped(t *testing.T) {
 	}
 	refresh := func(sessionID string) func() (int64, error) {
 		return func() (int64, error) {
-			_, _, updatedAt, err := r.PutClearingGap(ctx, sessionID, "edge-a", true, []string{"PRIV"})
+			_, _, updatedAt, err := r.PutClaimRefresh(ctx, sessionID, "edge-a", true, []string{"PRIV"}, nil)
 			return updatedAt, err
 		}
 	}

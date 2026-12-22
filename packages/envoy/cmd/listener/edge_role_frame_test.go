@@ -54,7 +54,7 @@ func TestAnEdgeRelaySendsEveryRoleFrameToItsSession(t *testing.T) {
 			suffix := id.New()[:8]
 			holder, other, role := "ses_edge_frame_holder_"+suffix, "ses_edge_frame_other_"+suffix, "PRIV.edge-frame-"+suffix
 			token := rig.personToken(holder, "PRIV")
-			standIn := startSessionStandIn(t, rig.url, holder, answerDone)
+			standIn := rig.standIn(t, holder)
 			requireStatus(t, rig.subscribe(t, token, holder), http.StatusOK, "the holder's registration")
 			requireStatus(t, rig.call(t, http.MethodPost, token, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true}`, holder, role)),
 				http.StatusOK, "the holder's claim of "+role)

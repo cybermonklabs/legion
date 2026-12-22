@@ -1,5 +1,7 @@
 kind: Changed
 body: |-
+  Edge listeners admit a personal Dispatch agent token instead of a broker token. Set `ENVOY_EDGE_DISPATCH_URL` and remove `ENVOY_EDGE_PROJECTS`. Dispatch names the token ID and the projects on its list that its owner can still see. A session belongs to the token that registered it, and the edge does not serve GitHub topics.
+
   Edge listener grants use the machine ID alone. The listener authorizes role requests by the Dispatch agent token's projects. Static edge users must take the grant in `natsgrant/testdata/edge.golden.json` before starting the listener.
 
   Edge relay frames travel on `notifications.envoy.deliver.<token id>.<session id>`, outside the notification stream. Ordinary session subscriptions do not change. Enable the edge on the clustered hub's NATS 2.15.4 only in an account where no session credential grants a broader subscription, such as `notifications.>`.

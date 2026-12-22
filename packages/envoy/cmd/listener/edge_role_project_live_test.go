@@ -4,25 +4,22 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// otherProjectRole is a Legion role that works for INFRA (contracts.RoleProject), not for the
-// edge's project.
+// The role name fixes its project independently of the lane on which it arrives.
 const otherProjectRole = "legion-infra-reviewer"
 
-// The edge's grant publishes role subjects only in the form that names its own projects
-// (notifications.role.PRIV.>), so that a role message it publishes is one of its projects' and
-// never another project's. A role message the edge's own user publishes on notifications.role.PRIV.
-// naming a Legion role that works for INFRA must therefore reach no holder of INFRA's role: the
-// shared listener that takes it from the role lane may not resolve it to INFRA's holder. Control:
-// the same role message on INFRA's own lane, published by Dispatch's user, reaches INFRA's holder,
-// which shows the observer sees a delivery to that holder; and the edge's publish on INFRA's own
-// form of the lane is refused by the server.
+// The machine grant covers project-qualified role lanes. The HTTP listener must check the
+// caller's projects; the shared role lane must also refuse a mismatched project and role name.
 func TestAnEdgeRoleMessageReachesNoHolderOfAnotherProjectsRole(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeLiveRig(t, edgeLiveGrant(t))
@@ -48,19 +45,39 @@ func TestAnEdgeRoleMessageReachesNoHolderOfAnotherProjectsRole(t *testing.T) {
 		t.Fatalf("control: the role message on INFRA's own lane did not reach its holder (got %q, %v):\n%s", envelope.PayloadSummary, ok, shared.Output.String())
 	}
 
+	listener := rig.startEdge(t)
+	listener.waitHealthy(t)
+	rig.register(t, listener)
+	otherTopic := contracts.RoleTopicPrefix + "INFRA." + otherProjectRole
+	status, answer := rig.call(t, listener, http.MethodPost, "/v1/messages/publish",
+		fmt.Sprintf(`{"topic":%q,"source":"agent","source_session":%q,"message":"wrong project"}`, otherTopic, edgeLiveSession))
+	if status != http.StatusForbidden || !strings.Contains(answer, "topic_not_published") {
+		t.Fatalf("edge agent's publish to %s: %d %s, want 403 topic_not_published", otherTopic, status, answer)
+	}
+
 	edge := rig.connect(t, "edge")
-	// Control: the server refuses the edge INFRA's own form of the lane.
-	refusedTopic := contracts.RoleTopicPrefix + "INFRA." + otherProjectRole
-	data, err := json.Marshal(edgeRoleEnvelope(refusedTopic, "on INFRA's form, from the edge"))
+	// A machine grant still excludes the bare role lane, which has no project token.
+	refusedTopic := contracts.RoleTopicPrefix + otherProjectRole
+	data, err := json.Marshal(edgeRoleEnvelope(refusedTopic, "on the bare role lane, from the edge"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := edge.Publish(refusedTopic, data); err != nil {
 		t.Fatal(err)
 	}
-	// The defect's row: the edge's own project's form, naming INFRA's role.
+	testwait.Eventually(t, "the server to refuse the edge's bare role publish", func() bool {
+		for _, violation := range rig.violations(t) {
+			if violation[0] == "Publish" && violation[1] == refusedTopic {
+				return true
+			}
+		}
+		return false
+	})
+
+	// The server takes this project-qualified publish; the shared role lane must reject it.
 	topic := contracts.RoleTopicPrefix + edgeProject + "." + otherProjectRole
-	data, err = json.Marshal(edgeRoleEnvelope(topic, "on the edge's project form, naming INFRA's role"))
+	item := edgeRoleEnvelope(topic, "on the wrong project lane for this role")
+	data, err = json.Marshal(item)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,6 +87,7 @@ func TestAnEdgeRoleMessageReachesNoHolderOfAnotherProjectsRole(t *testing.T) {
 	if err := edge.Flush(); err != nil {
 		t.Fatal(err)
 	}
+	shared.WaitForOutput(t, fmt.Sprintf(`"topic":%q,"event_id":%q`, topic, item.EventID))
 	if envelope, ok := nextRelayFrame(t, frames, 15*time.Second); ok {
 		t.Fatalf("the edge's role message on %s reached %s, the holder of INFRA's role %s: %q on %s", topic, holder, otherProjectRole, envelope.PayloadSummary, envelope.Topic)
 	}

@@ -43,6 +43,13 @@
         "string"
       ]
     },
+    "projects": {
+      "description": "Projects the personal agent token lists and its person can currently see. An empty list names none.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "scopes": {
       "items": {
         "type": "string"
@@ -66,6 +73,10 @@
     },
     "sign_in_required": {
       "type": "boolean"
+    },
+    "token_id": {
+      "description": "ID of the personal agent token, not the bearer.",
+      "type": "string"
     }
   },
   "required": [

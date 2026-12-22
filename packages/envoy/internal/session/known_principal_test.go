@@ -48,6 +48,34 @@ func register(t *testing.T, known *KnownSessions, record KnownSession) error {
 	return known.RecordRegistrationWithin(testwait.Context(t), admission, record, nil)
 }
 
+func TestRegistrationRechecksBeforeClearingAnotherPrincipal(t *testing.T) {
+	t.Parallel()
+	known := openKnown(t, time.Now)
+	const id, principal = "ses_guarded_principal", "edge-token:test-owner"
+	if err := register(t, known, KnownSession{SessionID: id, Principal: principal}); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("refusal preserves the bound principal", func(t *testing.T) {
+		_, err := known.AdmitRegistration(t.Context(), id, "person:other", nil, func(held string) error {
+			if held != principal {
+				t.Fatalf("guard saw %q, want %q", held, principal)
+			}
+			return ErrEdgeNotBound
+		})
+		if !errors.Is(err, ErrEdgeNotBound) || storedPrincipal(t, known, id) != principal {
+			t.Fatalf("refused clear returned %v; stored principal %q", err, storedPrincipal(t, known, id))
+		}
+	})
+	t.Run("control without an active binding", func(t *testing.T) {
+		if _, err := known.AdmitRegistration(t.Context(), id, "person:other", nil, func(string) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if got := storedPrincipal(t, known, id); got != "" {
+			t.Fatalf("the guard allowed the clear, but stored principal is %q", got)
+		}
+	})
+}
+
 // openKnownHeld is openKnown on a held bus client (bustest.HeldClient), with the store's open and
 // serve waits (WithKnownSessionOpenWait, WithKnownSessionServeWait) the time left to the test's
 // give-up. Each bound the bus arms itself for a bucket call on the client's connection, a leader

@@ -109,10 +109,10 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 				call = func() error { _, err := reg.RoleClaim(r.ctx, role); return err }
 			case "roleClaimToWrite":
 				prefix = "$JS.API.DIRECT.GET.KV_" + bus.RoleClaimBucket + "." + prefix
-				call = func() error { _, _, err := reg.roleClaimToWrite(r.ctx, role, false); return err }
+				call = func() error { _, _, _, err := reg.roleClaimToWrite(r.ctx, role, false); return err }
 			case "roleClaimToWrite from the leader":
 				prefix = "$JS.API.STREAM.MSG.GET.KV_" + bus.RoleClaimBucket
-				call = func() error { _, _, err := reg.roleClaimToWrite(r.ctx, role, true); return err }
+				call = func() error { _, _, _, err := reg.roleClaimToWrite(r.ctx, role, true); return err }
 			case "SetRoleWithPrevious":
 				call = func() error {
 					_, err := reg.SetRoleWithPrevious(r.ctx, RoleClaimRequest{Role: role, SessionID: holder, MachineID: "test-machine", ClientInstanceID: instance})

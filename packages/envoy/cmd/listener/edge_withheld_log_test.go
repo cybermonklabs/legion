@@ -1,15 +1,13 @@
 package main
 
 import (
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/agenttoken"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -138,3 +136,9 @@ func TestAWithheldFrameIsLoggedWithItsSubjectAndReason(t *testing.T) {
 		}
 	})
 }
+
+type nakAcker struct{}
+
+func (nakAcker) Ack() error                       { return nil }
+func (nakAcker) InProgress() error                { return nil }
+func (nakAcker) NakWithDelay(time.Duration) error { return nil }

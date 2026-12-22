@@ -198,16 +198,13 @@ const (
 	ReadsKeyTaken = "key-taken"
 )
 
-// EdgeRefusal is the body of an edge listener's refusal of a request its token's projects do not
-// cover (ENVOY_EDGE_PROJECTS). Reason names the rule: token_not_admitted, topic_not_in_project,
-// repository_not_in_project, repositories_unknown, topic_not_published, role_not_in_project,
-// session_not_in_project, legion_registry_not_written or sender_not_session (a send or a publish
-// whose source is not agent or whose source_session is not the token's session). Refused is set
-// on a registration's 403 alone: every topic of the request the edge refused, each once, as the
-// request carried it and in its order, which a client drops before it registers the rest again;
-// nothing of such a registration is stored. Reason is repository_not_in_project when every
-// refused topic is a GitHub topic, and topic_not_in_project when any is not. Expected names the
-// request fields the refusal is about.
+// EdgeRefusal names the rule an edge request did not satisfy. For example,
+// agent_token_required means the request did not present a Dispatch personal agent
+// token, and session_not_bound means the token cannot act for the named session.
+// Refused lists only the rejected registration topics, once each in request order.
+// A registration that names only GitHub topics among its rejected topics gets
+// github_not_served; if any other topic was rejected it gets topic_not_in_project.
+// No part of the refused registration is stored. Expected names the affected fields.
 type EdgeRefusal struct {
 	Error    string   `json:"error"`
 	Reason   string   `json:"reason"`

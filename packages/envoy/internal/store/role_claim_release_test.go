@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -312,6 +313,66 @@ func TestAReleaseThatRacesItsOwnHoldersRenewalFreesTheClaim(t *testing.T) {
 				t.Fatalf("the claim stands at revision %d, want none: the release read the renewal and deleted it", claim.Revision)
 			}
 		})
+	}
+}
+
+func TestAReleaseChecksAuthorityAgainAfterAClaimRenewal(t *testing.T) {
+	t.Parallel()
+	const (
+		role   = "legion-controller"
+		holder = "ses_release_authority"
+	)
+	reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
+	before := storedRoleClaim(t, reg, role)
+	var authorityLost atomic.Bool
+	racing := raceReleaseWith(t, reg, role, 1, func() {
+		if _, _, err := reg.renewRoleClaim(t.Context(), role, holder, roleClaimInstance, 0); err != nil {
+			t.Errorf("renew the claim before the release's first delete: %v", err)
+		}
+		authorityLost.Store(true)
+	})
+	authority := releasedByItsProcess
+	authority.BeforeWrite = func(context.Context) error {
+		if authorityLost.Load() {
+			return errCheckRefused
+		}
+		return nil
+	}
+
+	_, err := reg.Remove(t.Context(), holder, []string{contracts.RoleTopicPrefix + role}, authority, nil)
+	if !errors.Is(err, errCheckRefused) {
+		t.Errorf("remove after authority changed: %v; want the check's refusal", err)
+	}
+	if racing.deletes != 1 {
+		t.Errorf("release sent %d deletes; want only the one the renewal beat", racing.deletes)
+	}
+	after := storedRoleClaim(t, reg, role)
+	if after.Revision <= before.Revision || after.HolderSessionID != holder || after.GrantID != before.GrantID {
+		t.Errorf("claim after refused retry: %+v; want the renewal of %+v", after, before)
+	}
+	assertInterestTopicsForSession(t, reg, holder, releaseKeptTopic, contracts.RoleTopicPrefix+role)
+}
+
+func TestAHandBackDoesNotMarkAClaimAfterAuthorityChanges(t *testing.T) {
+	t.Parallel()
+	const role, holder = "legion-controller", "ses_handback_authority"
+	reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
+	before := storedRoleClaim(t, reg, role)
+	var first atomic.Bool
+	authority := RoleReleaseAuthority{BeforeWrite: func(context.Context) error {
+		if first.Swap(true) {
+			return errCheckRefused
+		}
+		return nil
+	}}
+
+	_, err := reg.Remove(t.Context(), holder, []string{contracts.RoleTopicPrefix + role}, authority, nil)
+	if !errors.Is(err, errCheckRefused) {
+		t.Errorf("hand back after authority changed: %v; want the check's refusal", err)
+	}
+	after := storedRoleClaim(t, reg, role)
+	if after.Revision != before.Revision || after.HandedBack {
+		t.Errorf("claim after refused hand-back: %+v; want unmarked claim at revision %d", after, before.Revision)
 	}
 }
 

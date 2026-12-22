@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -13,8 +12,8 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/agenttoken"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -486,8 +485,8 @@ func TestTheRelayHoldsAnUnboundOrExpiredSessionFrame(t *testing.T) {
 	marker := listenerTestEnvelope(agent, "after-expired-"+id.New())
 	if err := rig.relays.delivery.consumers.Publish(t.Context(), &natsgo.Msg{
 		Subject: socketTestSubject(sessionID),
-		Header: natsgo.Header{bus.RelayHeaderStreamSeq: {"0"}},
-		Data: marshalListenerEnvelope(t, marker),
+		Header:  natsgo.Header{bus.RelayHeaderStreamSeq: {"0"}},
+		Data:    marshalListenerEnvelope(t, marker),
 	}); err != nil {
 		t.Fatal(err)
 	}

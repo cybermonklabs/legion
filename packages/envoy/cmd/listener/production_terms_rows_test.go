@@ -10,7 +10,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -71,7 +70,7 @@ func runTermWeight(t *testing.T, path string) {
 		writes := termWriteDifference(r.writes.snapshot(t), before)
 		t.Logf("%s: sessions=%d interests=%d known_sessions=%d; entry write weight 1", path, writes[0], writes[1], writes[2])
 		if writes[0] != 1 {
-			t.Errorf("%s writes %d session entries, want 1 PutClearingGap", path, writes[0])
+			t.Errorf("%s writes %d session entries, want 1 PutClaimRefresh", path, writes[0])
 		}
 		holder, err := r.harness.registry.RoleHolder("weights-role")
 		if err != nil || holder != "ses_weights" {
@@ -172,46 +171,12 @@ func runTermWeight(t *testing.T, path string) {
 	case "interest stop", "interest delete", "interest chunk collection", "known chunk collection", "known refresh":
 		runExistingCounterTerm(t, r, path)
 
-	case "edge renewal", "edge gap mark set", "edge gap mark clear":
-		id := "ses_weights"
-		if err := r.harness.sessions.Put(id, session.SessionEntry{
-			MachineID: "test-machine", SelfSubscribed: true, Projects: []string{"WGT"},
-		}); err != nil {
-			t.Fatal(err)
-		}
-		hold := &edgeTopicHold{
-			sessionID: id, projects: []string{"WGT"}, logger: logging.NewWithWriter("test", io.Discard),
-			checkCounters: r.counters,
-		}
-		relays := &sessionRelays{
-			sessions: r.harness.sessions, logger: hold.logger, clock: clocktest.New(r.start),
-			checkCounters: r.counters,
-		}
-		mark := ""
-		if path == "edge gap mark clear" {
-			var err error
-			mark, err = relays.noteRepositoryGap(ctx, id)
-			if err != nil {
-				t.Fatal(err)
-			}
-		}
-		kind := map[string]string{"edge renewal": "renewal", "edge gap mark set": "gap_mark_set", "edge gap mark clear": "gap_mark_clear"}[path]
-		labels := `{kind="` + kind + `"}`
+	case "binding_create", "binding_release", "binding_recheck":
+		run := counterEdgeWrite(t, r, path, false)
+		labels := `{kind="` + path + `"}`
 		countBefore := termCounter(t, r.met, "envoy_edge_session_writes_total", labels)
 		before := r.writes.snapshot(t)
-		r.stamp.Advance(time.Minute)
-		switch path {
-		case "edge renewal":
-			hold.renewThroughOutage(ctx, r.harness.sessions, "test-machine")
-		case "edge gap mark set":
-			var err error
-			mark, err = relays.noteRepositoryGap(ctx, id)
-			if err != nil {
-				t.Fatal(err)
-			}
-		case "edge gap mark clear":
-			relays.repositoryGapSent(ctx, id, mark)
-		}
+		run()
 		writes := termWriteDifference(r.writes.snapshot(t), before)
 		count := termCounter(t, r.met, "envoy_edge_session_writes_total", labels) - countBefore
 		t.Logf("%s: sessions=%d interests=%d known_sessions=%d; counter rise=%d", path, writes[0], writes[1], writes[2], count)

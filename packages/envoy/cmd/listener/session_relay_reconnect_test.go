@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -11,9 +14,13 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -178,6 +185,129 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 	t.Logf("the session had the message stored during the cut %s after the main connection reconnected", took.Round(time.Millisecond))
 	if strings.Contains(since(), interestsUnread) {
 		t.Fatalf("the restart failed reading the session's interests:\n%s", since())
+	}
+}
+
+func TestAnEdgeRelayWithholdsAFrameWhenItsDispatchAnswerExpiresDuringPublish(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		oversized bool
+	}{
+		{name: "frame"},
+		{name: "oversized notice", oversized: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const sessionID, token = "ses_relay_expiry", "token-relay-expiry"
+			start := time.Now().Truncate(time.Millisecond)
+			answerClock := clocktest.New(start)
+			busClock := clocktest.New(start)
+			url := testnats.URL(t)
+			proxy := testnats.StartProxy(t, url)
+			var client *bus.Client
+			consumers, err := bus.ConnectSessionConsumers([]string{proxy.URL()}, 0, nil,
+				bus.WithClock(busClock), bus.WithReconnectWait(20*time.Millisecond), bus.WithStartCheck(func(c *bus.Client) error {
+					client = c
+					return nil
+				}))
+			if err != nil {
+				t.Fatalf("connect the relay through the proxy: %v", err)
+			}
+			t.Cleanup(consumers.Close)
+			reader := testnats.Connect(t, url)
+			t.Cleanup(reader.Close)
+			subject, err := bus.EdgeDeliverSubject(token, sessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			received, err := reader.SubscribeSync(subject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := reader.FlushWithContext(testnats.Context(t)); err != nil {
+				t.Fatal(err)
+			}
+
+			relays := &sessionRelays{clock: answerClock, delivery: &sessionDelivery{consumers: consumers}, logger: logging.New("relay-expiry")}
+			ctx := testwait.Context(t)
+			run := &relayRun{sessionID: sessionID}
+			agent := contracts.LegacyAgentSubject(sessionID)
+			envelope := listenerTestEnvelope(agent, "relay-expiry")
+			data := marshalListenerEnvelope(t, envelope)
+			if row.oversized {
+				// The envelope alone fits; the frame's headers put it past the limit.
+				data = append(data, bytes.Repeat([]byte(" "), int(reader.MaxPayload())-len(data))...)
+			}
+			msg := bus.SessionMessage{Subject: agent, Data: data, StreamSeq: 1, Delivered: 1, StoredAt: start}
+			binding := session.NewEdgeBinding(token, "person@example.com", start.UnixMilli())
+			send := func() <-chan error {
+				t.Helper()
+				proxy.Cut()
+				testwait.Eventually(t, "the relay connection to enter reconnect", client.Connection().IsReconnecting)
+				done := make(chan error, 1)
+				go func() {
+					done <- relays.sendFrame(ctx, run, msg, "stream", false, bus.RelayGapRetention, "_INBOX.relay.expiry", binding)
+				}()
+				// The bus arms this timer only once the publish has reached its reconnect wait.
+				// For the oversized input, the refused frame cannot enter that wait; the notice must.
+				busClock.AwaitArmedAt(t, "the relay publish's reconnect recheck", start.Add(time.Second))
+				return done
+			}
+			next := func() *natsgo.Msg {
+				t.Helper()
+				frame, err := received.NextMsgWithContext(ctx)
+				if err != nil {
+					t.Fatalf("read on %s: %v", subject, err)
+				}
+				return frame
+			}
+
+			control := send()
+			proxy.Restore()
+			if err := testwait.Receive(t, "the live relay publish after reconnect", control); err != nil {
+				t.Fatal(err)
+			}
+			live := next()
+			if row.oversized {
+				var notice contracts.Envelope
+				if err := json.Unmarshal(live.Data, &notice); err != nil {
+					t.Fatalf("decode the live notice on %s: %v", subject, err)
+				}
+				var payload relayTooLargePayload
+				if err := json.Unmarshal([]byte(notice.Payload), &payload); err != nil || payload.Reason != "too_large" || payload.StreamSeq != 1 {
+					t.Fatalf("the live oversized frame on %s produced notice payload %q, decode error %v", subject, notice.Payload, err)
+				}
+			} else if !bytes.Equal(live.Data, data) {
+				t.Fatalf("the live frame on %s did not carry the stored envelope", subject)
+			}
+
+			expired := send()
+			end := start.Add(agenttoken.AnswerLife)
+			bounded := slices.ContainsFunc(answerClock.Armed(), end.Equal)
+			answerClock.Set(end)
+			var sendErr error
+			if bounded {
+				sendErr = testwait.Receive(t, "the expired relay publish to return with the proxy still cut", expired)
+			} else {
+				t.Error("the relay publish did not bound its reconnect wait by AnswerLife")
+			}
+			proxy.Restore()
+			if !bounded {
+				sendErr = testwait.Receive(t, "the unbounded relay publish after reconnect", expired)
+			}
+			if !errors.Is(sendErr, session.ErrEdgeNotBound) {
+				t.Errorf("the expired relay publish returned %v, want %v", sendErr, session.ErrEdgeNotBound)
+			}
+			// A marker on the same publisher connection and subject cannot overtake a stale send.
+			marker := []byte("marker after the expired relay publish returned")
+			if err := consumers.Publish(ctx, &natsgo.Msg{Subject: subject, Data: marker}); err != nil {
+				t.Fatalf("publish the marker through the restored link: %v", err)
+			}
+			if !bytes.Equal(next().Data, marker) {
+				t.Errorf("the relay delivered a stale %s before the marker on %s", row.name, subject)
+			}
+		})
 	}
 }
 

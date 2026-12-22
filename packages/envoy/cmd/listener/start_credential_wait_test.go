@@ -804,8 +804,6 @@ func startResponderEdgeServer(t *testing.T) (edgeStartServer, *streamResponder) 
 	return rig, startStreamResponder(t, rig.uri, 2)
 }
 
-// edgeStartRun is the configuration and the grant of the edge listener of edgeStartMachine, serving
-// edgeProject, on the server at uri, as its start runs them (connectListenerBus).
 func edgeStartRun(t *testing.T, uri string) (config.Service, *edgeGrant) {
 	t.Helper()
 	edge, err := newEdgeGrant(edgeStartMachine, metrics.New())

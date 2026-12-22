@@ -15,8 +15,8 @@ import (
 	"strings"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/agenttoken"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
@@ -38,7 +38,7 @@ func EdgeAdmits(caller agenttoken.Caller) error {
 
 // The reasons an edge refusal carries (listenerwire.EdgeRefusal.Reason).
 const (
-	edgeGitHubNotServed           = "github_not_served"
+	edgeGitHubNotServed          = "github_not_served"
 	edgeTopicNotInProject        = "topic_not_in_project"
 	edgeTopicNotPublished        = "topic_not_published"
 	edgeRoleNotInProject         = "role_not_in_project"
@@ -66,6 +66,13 @@ func (e *edgeRefusal) write(w http.ResponseWriter) {
 		w.Header().Set("Retry-After", strconv.Itoa(e.retryAfter))
 	}
 	writeJSON(w, e.status, e.body)
+}
+
+func (e *edgeRefusal) record(w http.ResponseWriter, record *requestRecord) {
+	if e.retryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(e.retryAfter))
+	}
+	record.refuseWith(w, e.status, outcomeCapabilityRefused, e.body)
 }
 
 // edgeHoldKey is the context key that marks a request an edge listener admitted.
@@ -732,4 +739,3 @@ func validateEdgeMode(dispatchURL string, environ []string) error {
 	}
 	return nil
 }
-

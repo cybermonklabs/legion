@@ -139,7 +139,7 @@ func TestAnEdgeReadsNoScopeFromAForgedSessionRecord(t *testing.T) {
 	rig := newEdgeRig(t)
 	const priv, pub, none = "ses_forge_priv", "ses_forge_pub", "ses_forge_none"
 	token := rig.personToken(priv, "PRIV")
-	standIn := startSessionStandIn(t, rig.url, priv, answerDone)
+	standIn := rig.standIn(t, priv)
 	requireStatus(t, rig.subscribe(t, token, priv, forgePrivTopic), http.StatusOK, "S_priv's registration")
 	rig.placeElsewhere(t, pub, "PUB")
 	rig.placeElsewhere(t, none)
@@ -296,7 +296,7 @@ func TestAnEdgeRegistrationTakesNoForgedInterestRow(t *testing.T) {
 	t.Run("G3pre a copy of S_pub's row onto S_priv's key before its first registration", func(t *testing.T) {
 		const priv, pub = "ses_forge_row_priv", "ses_forge_row_pub"
 		token := rig.personToken(priv, "PRIV")
-		standIn := startSessionStandIn(t, rig.url, priv, answerDone)
+		standIn := rig.standIn(t, priv)
 		rig.placeFollowing(t, pub, []string{"PUB"}, forgePubTopic)
 		pubRow, pubRevision, err := rig.deps.registry.RefreshAt(ctx, pub)
 		if err != nil {
@@ -326,7 +326,7 @@ func TestAnEdgeRegistrationTakesNoForgedInterestRow(t *testing.T) {
 	t.Run("A2 a stream info answer onto S_priv's row", func(t *testing.T) {
 		const priv = "ses_forge_row_info"
 		token := rig.personToken(priv, "PRIV")
-		standIn := startSessionStandIn(t, rig.url, priv, answerDone)
+		standIn := rig.standIn(t, priv)
 		requireOwnAnswer(t, rig.subscribe(t, token, priv, forgePrivTopic), priv, "S_priv's registration")
 		stored := testnats.ServerWritesKey(t, conn, bus.InterestBucket, priv, testnats.StreamInfo(bus.Stream), nil)
 

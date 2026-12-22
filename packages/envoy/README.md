@@ -366,8 +366,11 @@ no allowed project gets `403 agent_token_refused`; an unanswered check gets `503
 The listener holds no Dispatch credential of its own.
 
 A first registration binds its session ID to the token before writing interests or creating a
-relay. An agent token can only act for its own session IDs. One person can have at most 16 live
-edge sessions across their tokens.
+relay. A competing first registration must wait for that decision. While the binding
+exists, a different credential cannot register or delete the session, claim a role for it,
+or remove its interests or claims, including through a shared listener. An agent token can
+only act for its own session IDs. One person can have at most 16 live edge sessions across
+their tokens.
 
 The edge trusts the forwarded caller address only from Google's load balancer or a peer in
 `ENVOY_TRUSTED_PROXY_RANGES`, using the second-to-last entry of the one `X-Forwarded-For` line.
@@ -424,7 +427,9 @@ On a shared listener, a peer in the configured proxy ranges still needs a verifi
   frames and frames outside that scope. A role frame on the session's own agent subject still has
   to pass the rule for its role's project. A Dispatch frame's payload has to name a project the
   token holds or a direct message addressed to the session.
-  The relay waits when a binding's answer has expired. The socket rechecks with Dispatch while open.
+  A relay stops before sending if the binding's answer expires during a reconnect. If an open
+  socket's recheck changes its project list, the socket stops the old delivery before updating
+  the binding, even when a frame was already being written.
 
 Every refusal of a project rule above has the body `listenerwire.EdgeRefusal`, whose comment in `listenerwire/listenerwire.go` names each reason and says how a client reads a refused registration's `refused` list.
 

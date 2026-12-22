@@ -372,4 +372,3 @@ func TestAnEdgeHidesAPastWindowRepublishedRecordAsUnknown(t *testing.T) {
 		t.Errorf("the 404 for %s names last_seen %d: the not-live branch judged the cached entry and answered a stopped session of the token's project, not an unknown one", forged, refusal.LastSeen)
 	}
 }
-

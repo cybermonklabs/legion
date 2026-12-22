@@ -564,4 +564,3 @@ func exactJSONField(doc []byte, key string) (json.RawMessage, bool, error) {
 func ownFrameAgentSubject(sessionID string, projects []string, subject string) bool {
 	return ownAgentSubject(sessionID, projects, subject) && subject != contracts.AgentTopicPrefix+"*."+sessionID
 }
-

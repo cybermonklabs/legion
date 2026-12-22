@@ -63,7 +63,7 @@ func (p *writerProgram) writeHandle(call *ast.CallExpr) (ast.Expr, bool) {
 	case writerBusPackage:
 		switch fn.Name() {
 		case "Put", "PutString", "Create", "Update", "Delete", "Purge", "DeleteAtRead", "DeleteAt",
-			"CreateWithin", "UpdateWithin", "PutWithin", "DeleteWithin":
+			"CreateWithin", "UpdateWithin", "UpdateWithMsgID", "PutWithin", "DeleteWithin":
 			return recv, receiverTypeIs(fn, writerBusPackage, "KeyValue")
 		}
 	case writerKVChunkPackage:

@@ -24,7 +24,7 @@ func TestFragmentsHandsItsWriterPiecesOfAtMostOneFragment(t *testing.T) {
 			p[i] = byte(i % 251)
 		}
 		pieces := &pieceRecorder{}
-		written, err := fragments{pieces}.Write(p)
+		written, err := fragments{w: pieces}.Write(p)
 		if err != nil || written != n {
 			t.Fatalf("a write of %d bytes wrote %d (%v), want all of them", n, written, err)
 		}
@@ -41,7 +41,7 @@ func TestFragmentsHandsItsWriterPiecesOfAtMostOneFragment(t *testing.T) {
 		}
 	}
 	refusing := &pieceRecorder{refuse: 2}
-	written, err := fragments{refusing}.Write(make([]byte, 3*relaySocketWriteFragment))
+	written, err := fragments{w: refusing}.Write(make([]byte, 3*relaySocketWriteFragment))
 	if !errors.Is(err, errPieceRefused) || written != relaySocketWriteFragment || len(refusing.sizes) != 2 {
 		t.Fatalf("a write whose second piece the writer refused wrote %d bytes in %d pieces (%v), want %d bytes, 2 pieces and the refusal", written, len(refusing.sizes), err, relaySocketWriteFragment)
 	}

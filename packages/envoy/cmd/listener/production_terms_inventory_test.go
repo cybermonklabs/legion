@@ -44,9 +44,10 @@ const (
 	termInterestChunkCollection = "interest chunk collection"
 	termKnownChunkCollection    = "known chunk collection"
 	termKnownRefresh            = "known refresh"
-	termEdgeRenewal             = "edge renewal (envoy_edge_session_writes_total)"
-	termEdgeGapMarkSet          = "edge gap mark set (envoy_edge_session_writes_total)"
-	termEdgeGapMarkClear        = "edge gap mark clear (envoy_edge_session_writes_total)"
+	termEdgeBindingCreate       = "edge binding create (envoy_edge_session_writes_total)"
+	termEdgeBindingRelease      = "edge binding release (envoy_edge_session_writes_total)"
+	termEdgeBindingRecheck      = "edge binding recheck (envoy_edge_session_writes_total)"
+	termNoProductionCaller      = "session writers with no production caller"
 	termMarkerPurge             = "none: a purge of one subject moves no sequence"
 	termRolesOnly               = "none of the three buckets: envoy_roles alone"
 )
@@ -87,19 +88,23 @@ type bucketWriterTerm struct {
 var bucketWriterTerms = []bucketWriterTerm{
 	{member: "session.SessionRegistry.PutAt", term: termUnchangedRegistration, series: `Registrations{path="unchanged"}`},
 	{member: "session.SessionRegistry.PutWithin", caller: "main.listenerDeps.registerPass", term: termFullRegistrationWrites, series: `FullRegistrationWrites{bucket="sessions"}`},
+	{member: "session.SessionRegistry.ReserveSharedRegistration", caller: "main.listenerDeps.bindEdgeRegistration", term: termFullRegistrationWrites, series: `FullRegistrationWrites{bucket="sessions"}`},
 	{member: "session.SessionRegistry.Put", caller: writerOnlyMembersCall, term: termFullRegistrationWrites},
 	{member: "session.KnownSessions.AdmitRegistration", caller: "main.subscribeHandler", term: termFullRegistrationWrites, series: `FullRegistrationWrites{bucket="known_sessions"}`},
 	{member: "store.Registry.UpsertPlanned", caller: "main.listenerDeps.registerPass", term: termFullRegistrationWrites, series: `FullRegistrationWrites{bucket="interests"}`},
+	{member: "store.Registry.UpsertPlannedWrite", caller: "main.listenerDeps.registerPass", term: termFullRegistrationWrites, series: `FullRegistrationWrites{bucket="interests"}`},
+	{member: "store.Registry.TakeBack", caller: "main.listenerDeps.registerPass", term: termFullRegistrationWrites},
+	{member: "store.Registry.TakeBack", caller: "store.Registry.removeInterestTopicsChecked", term: termRecordWrites},
 	{member: "session.KnownSessions.RecordRegistrationWithin", caller: "main.answerRegistration", term: termFullRegistrationWrites, series: `FullRegistrationWrites{bucket="known_sessions"}`},
 	{member: "session.KnownSessions.RecordRegistrationAgainWithin", caller: "main.answerRegistration", term: termFullRegistrationWrites, series: `FullRegistrationWrites{bucket="known_sessions"}`},
 	{member: "session.SessionRegistry.Delete", caller: "main.deleteSessionHandler", term: termCleanStop},
 	{member: "session.SessionRegistry.DeleteIf", caller: "main.deleteSessionHandler", term: termCleanStop},
 	{member: "session.KnownSessions.TouchWithin", caller: "main.deleteSessionHandler", term: termRecordWrites, series: `RecordWrites{term="clean_stop"}`},
-	{member: "store.Registry.Remove", caller: "main.registerV1Routes", within: `HandleFunc("/v1/interests/unsubscribe")`, term: termRecordWrites, series: `RecordWrites{term="unsubscribe"}`},
+	{member: "store.Registry.RemoveChecked", caller: "main.registerV1Routes", within: `HandleFunc("/v1/interests/unsubscribe")`, term: termRecordWrites, series: `RecordWrites{term="unsubscribe"}`},
 	{member: "main.recordFollowedTopics", caller: "main.registerV1Routes", within: `HandleFunc("/v1/interests/unsubscribe")`, term: termRecordWrites, series: `RecordWrites{term="unsubscribe"}`},
-	{member: "store.Registry.Remove", caller: "main.adminInterestsHandler", term: termRecordWrites, series: `RecordWrites{term="interest_admin_delete"}`},
+	{member: "store.Registry.RemoveChecked", caller: "main.adminInterestsHandler", term: termRecordWrites, series: `RecordWrites{term="interest_admin_delete"}`},
 	{member: "main.recordFollowedTopics", caller: "main.registerV1Routes", within: "adminInterestsHandler", term: termRecordWrites, series: `RecordWrites{term="interest_admin_delete"}`},
-	{member: "session.SessionRegistry.PutClearingGap", caller: "main.roleSetHandler", term: termRoleClaim},
+	{member: "session.SessionRegistry.PutClaimRefresh", caller: "main.roleSetHandler", term: termRoleClaim},
 	{member: "store.Registry.SetRoleWithPrevious", caller: "main.roleSetHandler", term: termRecordWrites, series: `RecordWrites{term="role_claim"}`},
 	{member: "store.Registry.SetRole", caller: writerOnlyMembersCall, term: termRecordWrites},
 	{member: "store.Registry.UpsertWithin", caller: writerOnlyMembersCall, term: termRecordWrites},
@@ -115,11 +120,14 @@ var bucketWriterTerms = []bucketWriterTerm{
 	{member: "store.Registry.collectInterestChunks", caller: "store.Registry.StartReaper", term: termInterestChunkCollection},
 	{member: "session.KnownSessions.collectChunks", caller: "session.KnownSessions.pass", term: termKnownChunkCollection},
 	{member: "session.KnownSessions.touch", caller: "session.KnownSessions.touchDue", term: termKnownRefresh},
-	{member: "session.SessionRegistry.RenewWithin", caller: "main.edgeTopicHold.renewThroughOutage", term: termEdgeRenewal, series: `EdgeSessionWrites{kind="renewal"}`},
-	{member: "session.SessionRegistry.SetRepositoryGap", caller: "main.sessionRelays.noteRepositoryGap", term: termEdgeGapMarkSet, series: `EdgeSessionWrites{kind="gap_mark_set"}`},
-	{member: "session.SessionRegistry.ClearRepositoryGap", caller: "main.sessionRelays.repositoryGapSent", term: termEdgeGapMarkClear, series: `EdgeSessionWrites{kind="gap_mark_clear"}`},
-	{member: "store.Registry.Remove", caller: "main.pruneEdgeInterests", term: termRecordWrites, series: `RecordWrites{term="edge_prune"}`},
-	{member: "main.recordFollowedTopics", caller: "main.pruneEdgeInterests", term: termRecordWrites, series: `RecordWrites{term="edge_prune"}`},
+	{member: "session.SessionRegistry.BindEdgeWithin", caller: "main.listenerDeps.bindEdgeRegistration", term: termEdgeBindingCreate, series: `EdgeSessionWrites{kind="binding_create"}`},
+	{member: "session.SessionRegistry.ReleaseEdgeBinding", caller: "main.listenerDeps.releaseEdgeBinding", term: termEdgeBindingRelease, series: `EdgeSessionWrites{kind="binding_release"}`},
+	{member: "session.SessionRegistry.RecheckEdgeWithin", caller: "main.edgeCheckHandler", term: termEdgeBindingRecheck, series: `EdgeSessionWrites{kind="binding_recheck"}`},
+	{member: "session.SessionRegistry.RecheckEdgeWithin", caller: "main.relaySockets.checkBinding", term: termEdgeBindingRecheck, series: `EdgeSessionWrites{kind="binding_recheck"}`},
+	{member: "session.SessionRegistry.RenewWithin", caller: writerOnlyMembersCall, term: termNoProductionCaller},
+	{member: "session.SessionRegistry.SetRepositoryGap", caller: writerOnlyMembersCall, term: termNoProductionCaller},
+	{member: "session.SessionRegistry.ClearRepositoryGap", caller: writerOnlyMembersCall, term: termNoProductionCaller},
+	{member: "store.Registry.Remove", caller: writerOnlyMembersCall, term: termRecordWrites},
 	{member: "store.Registry.StartInterestMarkerCollector", caller: "main.main", term: termMarkerPurge},
 	{member: "session.KnownSessions.purgeChunkMarkers", caller: "session.KnownSessions.sweepUntilStopped", term: termMarkerPurge},
 	{member: "store.Registry.ReleaseRefusedRoleClaims", caller: "main.edgeTopicHold.releaseRefusedRoles", term: termRolesOnly},
@@ -135,8 +143,8 @@ type writerMember struct {
 	sentField string
 }
 
-// seriesParam is the parameter of fn its series is passed in: one of type bus.Sent, or a struct
-// with such a field.
+// seriesParam locates a caller-selected series. A receipt such as RowWrite may retain the series
+// of its originating write, but the caller of TakeBack cannot select its private field.
 func (p *writerProgram) seriesParam(fn *types.Func) (int, string) {
 	params := fn.Signature().Params()
 	for index := range params.Len() {
@@ -149,7 +157,7 @@ func (p *writerProgram) seriesParam(fn *types.Func) (int, string) {
 		}
 		if structure, ok := param.Underlying().(*types.Struct); ok {
 			for field := range structure.Fields() {
-				if types.Identical(field.Type(), p.sent) {
+				if field.Exported() && types.Identical(field.Type(), p.sent) {
 					return index, field.Name()
 				}
 			}

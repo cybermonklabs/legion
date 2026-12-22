@@ -54,9 +54,9 @@ func readHeartbeatCounterSamples(met *metrics.Registry) (map[string]int64, error
 		case "FullRegistrationWrites":
 			labels = []string{`{bucket="sessions"}`, `{bucket="interests"}`, `{bucket="known_sessions"}`}
 		case "RecordWrites":
-			labels = []string{`{term="clean_stop"}`, `{term="unsubscribe"}`, `{term="interest_admin_delete"}`, `{term="role_claim"}`, `{term="edge_prune"}`}
+			labels = []string{`{term="clean_stop"}`, `{term="unsubscribe"}`, `{term="interest_admin_delete"}`, `{term="role_claim"}`}
 		case "EdgeSessionWrites":
-			labels = []string{`{kind="renewal"}`, `{kind="gap_mark_set"}`, `{kind="gap_mark_clear"}`}
+			labels = []string{`{kind="binding_create"}`, `{kind="binding_release"}`, `{kind="binding_recheck"}`}
 		}
 		for _, label := range labels {
 			value, err := readTermCounter(text, name, label)

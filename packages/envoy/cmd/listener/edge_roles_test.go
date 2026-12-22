@@ -212,7 +212,7 @@ func requireFreeFormRoleUnderItsProject(t *testing.T, rig *edgeRig, bare, priv, 
 	standIns := map[string]*sessionStandIn{}
 	for _, sessionID := range []string{bare, priv, sender} {
 		tokens[sessionID] = rig.personToken(sessionID, "PRIV")
-		standIns[sessionID] = startSessionStandIn(t, rig.url, sessionID, answerDone)
+		standIns[sessionID] = rig.standIn(t, sessionID)
 		requireStatus(t, rig.subscribe(t, tokens[sessionID], sessionID), http.StatusOK, "the registration of "+sessionID)
 	}
 	for sessionID, role := range map[string]string{bare: "lead-reviewer", priv: "PRIV.lead-reviewer"} {

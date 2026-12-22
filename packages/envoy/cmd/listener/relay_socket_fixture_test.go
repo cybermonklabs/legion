@@ -25,13 +25,12 @@ import (
 
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/agenttoken"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -46,15 +45,14 @@ const (
 	relaySocketTestCheck = 100 * time.Millisecond
 )
 
-
 // The owner relays frames; the second replica serves the WebSocket.
 type relaySocketRig struct {
-	owner   *relayRig
-	client  *bus.Client
-	sockets *relaySockets
-	server  *httptest.Server
+	owner    *relayRig
+	client   *bus.Client
+	sockets  *relaySockets
+	server   *httptest.Server
 	dispatch *relayTestDispatch
-	logs    *cmdtest.LockedBuffer
+	logs     *cmdtest.LockedBuffer
 	// proxy is the socket replica's way to the server when a row asked for one
 	// (withSocketNATSLatency, withSocketNATSProxy), nil otherwise: a row cuts it to make that
 	// replica's connection reconnect.
@@ -93,7 +91,7 @@ type relaySocketRigConfig struct {
 	// connectOptions are options on the socket replica's own NATS connection, such as the max
 	// payload a notice row holds it to (bus.WithMaxPayloadCap); none by default.
 	connectOptions []bus.ConnectOption
-	now func() time.Time
+	now            func() time.Time
 }
 
 func withSocketNATSLatency(rtt time.Duration) relaySocketRigOption {
@@ -237,10 +235,10 @@ func newRelaySocketReplica(t *testing.T, url string, sessions *session.SessionRe
 }
 
 type relayTestDispatch struct {
-	server *httptest.Server
-	mu sync.Mutex
+	server  *httptest.Server
+	mu      sync.Mutex
 	answers map[string]edgeTokenAnswer
-	status map[string]int
+	status  map[string]int
 }
 
 func newRelayTestDispatch(t *testing.T) *relayTestDispatch {
@@ -738,6 +736,8 @@ type heldWrites struct {
 	// that a client reading nothing has blocked, with the timeout a real connection's write returns.
 	// Without it a write waits for the row's release alone.
 	deadlines bool
+	// match, if set, lets writes other than the fragment under test pass.
+	match func([]byte) bool
 }
 
 // listen is newRelaySocketRig's: every connection the server accepts writes through the gate.
@@ -826,7 +826,7 @@ func (c *heldConn) setWriteDeadline(at time.Time) {
 }
 
 func (c *heldConn) Write(p []byte) (int, error) {
-	if gate := c.held.current(); gate != nil {
+	if gate := c.held.current(); gate != nil && (c.held.match == nil || c.held.match(p)) {
 		if c.held.deadlines {
 			return c.writeByDeadline(gate, p)
 		}

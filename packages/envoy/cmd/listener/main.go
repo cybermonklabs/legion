@@ -2462,6 +2462,7 @@ func main() {
 			os.Exit(1)
 		}
 		sockets = newRelaySockets(socketsClient, edgeTokens, sessions, logger)
+		sockets.bindingRecheckSent = sentSeries(checkCounters.EdgeSessionWrites, "kind", "binding_recheck")
 	}
 	// The parts a shutdown ends, gathered once: every end of a start that serves /v1 passes them
 	// to shutdownListener.
@@ -2651,7 +2652,6 @@ func main() {
 	// held at the edge too.
 	kvLoopsDone = append(kvLoopsDone, startKeptRoleSweep(kvLoopsCtx, deliveryConfig, roleWakeInterval,
 		sweepPhase(sweepPhaseSeed("kept role sweep"), roleWakeInterval)))
-
 
 	// Phase 6b0a: Free the slot every session consumer whose session ended without deregistering
 	// holds. The deregistration route deletes the consumer of a registration it removed, and the

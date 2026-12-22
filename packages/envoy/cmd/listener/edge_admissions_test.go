@@ -19,7 +19,7 @@ func TestAnEdgeRelayNeedsACurrentStoredBinding(t *testing.T) {
 	entry := session.SessionEntry{MachineID: "edge-a", Delivery: session.DeliveryConsumer, Projects: []string{"PRIV"}}
 	entry.Edge = session.NewEdgeBinding("token-a", "person", time.Now().UnixMilli())
 	ctx := t.Context()
-	if _, revision, err := registry.BindEdgeWithin(ctx, id, entry, func() error { return nil }); err != nil || revision == 0 {
+	if _, revision, err := registry.BindEdgeWithin(ctx, id, entry, func() error { return nil }, nil); err != nil || revision == 0 {
 		t.Fatalf("bind the registration: revision=%d err=%v", revision, err)
 	}
 	if _, _, err := registry.PutWithin(ctx, id, entry, nil); err != nil {
@@ -34,8 +34,8 @@ func TestAnEdgeRelayNeedsACurrentStoredBinding(t *testing.T) {
 	if _, got := relays.edgeWithholds(id, frame); got.action != framePass {
 		t.Fatalf("control: the stored binding must pass a project frame, got %+v", got)
 	}
-	if err := registry.Delete(context.Background(), id); err != nil {
-		t.Fatal(err)
+	if outcome, err := registry.DeleteIf(context.Background(), id, session.DeleteConditions{EdgeToken: entry.Edge.Token()}); err != nil || outcome != session.EntryDeleted {
+		t.Fatalf("delete bound session: outcome=%v, err=%v", outcome, err)
 	}
 	if _, got := relays.edgeWithholds(id, frame); got.action != frameHold {
 		t.Fatalf("after removal the old binding cannot pass a frame, got %+v (answer life %s)", got, agenttoken.AnswerLife)

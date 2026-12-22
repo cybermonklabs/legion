@@ -135,9 +135,7 @@ func newEdgeRigServingOn(t *testing.T, projects []string, rig *relayRig, configu
 // edgeOn reports whether the rig's listener is in edge mode: false under the control.
 func (r *edgeRig) edgeOn() bool { return len(r.projects) > 0 }
 
-
-// personToken is a token the broker answers as session's, acting for a person, of project scope
-// person and listing projects: the token an agent's own trade makes.
+// personToken supplies a personal edge token, or a broker token for a shared listener.
 func (r *edgeRig) personToken(session string, projects ...string) string {
 	if r.edgeOn() {
 		r.lock.Lock()
@@ -150,6 +148,10 @@ func (r *edgeRig) personToken(session string, projects ...string) string {
 		r.answers[raw] = edgeTokenAnswer{Kind: "agent", Owner: "outside@example.com", TokenID: "token-" + session, Projects: append([]string{}, projects...)}
 		return raw
 	}
+	return r.sharedPersonToken(session, projects...)
+}
+
+func (r *edgeRig) sharedPersonToken(session string, projects ...string) string {
 	token := "access-token-of-" + session
 	answer := sessionAnswer(session, "outside@example.com", r.caller.JKT())
 	answer.Projects = slices.Sorted(slices.Values(projects))
@@ -199,7 +201,7 @@ func edgeAgentRequest(method, token, path, body string) *http.Request {
 func testAgentToken() string {
 	var data [32]byte
 	rand.Read(data[:])
-	return "dsp_"+base64.RawURLEncoding.EncodeToString(data[:])
+	return "dsp_" + base64.RawURLEncoding.EncodeToString(data[:])
 }
 
 func (r *edgeRig) standIn(t *testing.T, sessionID string) *sessionStandIn {
@@ -225,7 +227,7 @@ func (r *edgeRig) placeBoundElsewhere(t *testing.T, id string, projects []string
 		MachineID: "shared-listener", Projects: projects, SelfSubscribed: true, Title: id,
 		Edge: session.NewEdgeBinding("token-"+id, "outside@example.com", time.Now().UnixMilli()),
 	}
-	if _, revision, err := r.deps.sessions.BindEdgeWithin(t.Context(), id, entry, func() error { return nil }); err != nil || revision == 0 {
+	if _, revision, err := r.deps.sessions.BindEdgeWithin(t.Context(), id, entry, func() error { return nil }, nil); err != nil || revision == 0 {
 		t.Fatalf("bind previous session %s: revision %d, error %v", id, revision, err)
 	}
 	entry.Delivery = session.DeliveryConsumer
@@ -283,7 +285,6 @@ func (r *edgeRig) storeGithubEvent(t *testing.T, repository, kind string) contra
 	}
 	return item
 }
-
 
 // edgeAnswer is what a row reads of an edge refusal (listenerwire.EdgeRefusal).
 type edgeAnswer struct {

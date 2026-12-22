@@ -1,16 +1,22 @@
 package main
 
 import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -31,6 +37,57 @@ func startEdgeListenerProcess(t *testing.T, binary, uri, machineID, dispatchURL 
 	}, env...)
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
 	return &listenerProcess{Process: cmdtest.Start(t, "the edge listener "+machineID, cmd), port: held.Port}
+}
+
+func serveEdgeIdentity(t *testing.T, tokens map[string]edgeTokenAnswer) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/whoami", func(w http.ResponseWriter, r *http.Request) {
+		raw, bearer := strings.CutPrefix(r.Header.Get("Authorization"), bearerPrefix)
+		answer, known := tokens[raw]
+		if !bearer || !known {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(answer)
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestEdgeStartupGateRefusesBeforeAdmittingAnAgentToken(t *testing.T) {
+	t.Parallel()
+	token := testAgentToken()
+	dispatch := serveEdgeIdentity(t, map[string]edgeTokenAnswer{
+		token: {Kind: "agent", Owner: "person@example.com", TokenID: "startup-token", Projects: []string{edgeProject}},
+	})
+	logger := logging.NewWithWriter("edge-startup-test", io.Discard)
+	gate := newStartingGate("v1", logger)
+	handler := v1API(listenerAPIAuth{
+		edgeTokens: agenttoken.New(agenttoken.Options{DispatchURL: dispatch.URL, HTTPClient: dispatch.Client()}),
+		logger:     logger,
+	}, gate)
+
+	const path, invalid = "/v1/sessions", "not-an-agent-token"
+	call := func(raw string) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, edgeAgentRequest(http.MethodGet, raw, path, ""))
+		return response
+	}
+	if response := call(invalid); response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("closed gate with an invalid token: %d %s, want 503", response.Code, response.Body.String())
+	}
+	routes := http.NewServeMux()
+	routes.Handle("GET "+path, noContent)
+	gate.open(routes)
+	if response := call(invalid); response.Code != http.StatusUnauthorized || !strings.Contains(response.Body.String(), "agent_token_required") {
+		t.Fatalf("open gate with an invalid token: %d %s, want 401 agent_token_required", response.Code, response.Body.String())
+	}
+	if response := call(token); response.Code != http.StatusNoContent {
+		t.Fatalf("open gate with the accepted agent token: %d %s, want 204", response.Code, response.Body.String())
+	}
 }
 
 // An edge listener reads the stream and never creates it, so its start ends, naming the stream,
@@ -103,13 +160,8 @@ func TestAnEdgeListenersClientRunsTheConsumerNamingMode(t *testing.T) {
 	}
 }
 
-// Check l16 of dispatch://INFRA-3589 (R18) at the edge's start: an edge listener whose machine id
-// is a fully qualified host name takes the grant natsgrant.Edge builds for that id, and its start
-// names every inbox under the prefix that grant subscribes, the id spelled as its durable spells it
-// (bus.ListenerSpelling), each dot as %2E. The start connects as a user holding that grant, on a
-// server with no stream. Its read of the stream is answered on its inbox, so the start ends naming
-// the missing stream: a reply under any other prefix would be a subscription the server refuses.
-// An id with a space is refused naming edge mode, since its spelling, a hyphen, is another id's.
+// Starting with no stream requires a working inbox: the server must be able to return the
+// missing-stream reply under the granted, percent-encoded prefix.
 func TestADottedEdgeMachineIDStartsUnderItsSpelledPrefix(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv.
 	const (

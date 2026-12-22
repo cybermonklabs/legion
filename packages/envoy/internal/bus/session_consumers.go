@@ -502,13 +502,29 @@ func (s *SessionConsumers) Drain(timeout time.Duration) error { return s.client.
 // named the same way (Client.refused). A frame the connection dropped under after the wait is
 // refused as ErrReconnecting (Reconnecting).
 func (s *SessionConsumers) Publish(ctx context.Context, msg *nats.Msg) error {
+	return s.publish(ctx, msg, nil)
+}
+
+// PublishChecked uses the same reconnect policy as Publish, but runs check after the connection
+// wait, immediately before calling NATS. A check that fails leaves the message unsent.
+func (s *SessionConsumers) PublishChecked(ctx context.Context, msg *nats.Msg, check func() error) error {
+	return s.publish(ctx, msg, check)
+}
+
+func (s *SessionConsumers) publish(ctx context.Context, msg *nats.Msg, check func() error) error {
 	if err := s.client.checkSend(msg); err != nil {
 		return err
 	}
 	if err := s.client.ensureConnWithContext(ctx); err != nil {
 		return err
 	}
-	return s.client.refused(s.client.Connection().PublishMsg(msg), msg)
+	conn := s.client.Connection()
+	if check != nil {
+		if err := check(); err != nil {
+			return err
+		}
+	}
+	return s.client.refused(conn.PublishMsg(msg), msg)
 }
 
 // NewInbox names a new inbox on the connection, under its inbox prefix (WithInboxPrefix): the

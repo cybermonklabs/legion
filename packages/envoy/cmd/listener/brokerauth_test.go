@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"authelia.com/provider/oauth2/handler/rfc9449"
+	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -551,7 +552,8 @@ func TestAPIAuthAnswersTheBrokersRetryAfterWhenItCouldNotCheckAToken(t *testing.
 			broker := ciphertokentest.NewStubBroker(t)
 			caller := ciphertokentest.NewCaller(t)
 			const presented = "access-token-the-broker-could-not-check-its-caller-for"
-			broker.Answers(presented, keySetOutage(t, row.brokerRetryAfter).Write)
+			outage := unreadablekeysettest.Read(t).JSONRoute.Asking(row.brokerRetryAfter)
+			broker.Answers(presented, outage.Write)
 			next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 
 			recorder := httptest.NewRecorder()

@@ -229,6 +229,75 @@ func TestPublishNamesAFramePastTheMaxPayloadTooLarge(t *testing.T) {
 	}
 }
 
+func TestSessionPublishRechecksAdmissionWhenReconnectWinsTheWait(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	proxy := testnats.StartProxy(t, url)
+	waiting := make(chan struct{})
+	release := make(chan struct{})
+	enter := sync.OnceFunc(func() {
+		close(waiting)
+		<-release
+	})
+	resume := sync.OnceFunc(func() { close(release) })
+	consumers, err := ConnectSessionConsumers([]string{proxy.URL()}, 0, nil,
+		WithReconnectWait(20*time.Millisecond), WithReconnectWaitTick(enter))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(consumers.Close)
+	t.Cleanup(resume)
+	client := consumers.client
+	reader := testnats.Connect(t, url)
+	t.Cleanup(reader.Close)
+	subject := DeliverSubject("ses_publish_recheck")
+	received, err := reader.SubscribeSync(subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+
+	proxy.Cut()
+	testwait.Eventually(t, "the session publisher to enter reconnect", func() bool {
+		return client.Connection().IsReconnecting() && !client.Connected()
+	})
+	ctx := testwait.Context(t)
+	expired := false
+	refused := errors.New("session publish admission expired")
+	done := make(chan error, 1)
+	go func() {
+		done <- consumers.PublishChecked(ctx, &nats.Msg{Subject: subject, Data: []byte("stale frame")}, func() error {
+			if expired {
+				return refused
+			}
+			return nil
+		})
+	}()
+	testwait.Receive(t, "the session publish to wait for reconnect", waiting)
+	changed := client.ConnectionChanged()
+	proxy.Restore()
+	testwait.Receive(t, "the session publisher's connection to change", changed)
+	testwait.Eventually(t, "the session publisher to be connected", client.Connected)
+	// Expire admission before letting the reconnect wait return, without relying on a context timer.
+	expired = true
+	resume()
+	if err := testwait.Receive(t, "the session publish to return after reconnect", done); !errors.Is(err, refused) {
+		t.Errorf("publish returned %v, want the admission refusal %v", err, refused)
+	}
+	if err := consumers.Publish(testwait.Context(t), &nats.Msg{Subject: subject, Data: []byte("marker")}); err != nil {
+		t.Fatal(err)
+	}
+	actual, err := received.NextMsgWithContext(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(actual.Data) != "marker" {
+		t.Errorf("the session subject received %q before the marker", actual.Data)
+	}
+}
+
 // An edge listener's relay receipt travels over core NATS as the relay frame does: no stream
 // subject captures the receipt family, so no receipt is stored.
 func TestARelayReceiptIsNotStored(t *testing.T) {

@@ -17,10 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-// Delete deletes sessionID's entry at the revision the bucket stream's leader reports
-// (bus.KeyValue.DeleteAtRead, whose read is never a copy's: a copy that has not applied the
-// registration made a moment ago answers that the entry is absent, and the stop would delete
-// nothing), each bucket call waiting no longer than ctx (bus.BoundedOn): DELETE
+// Delete deletes a settled shared entry at the revision the bucket stream's leader reports.
+// An edge-bound entry requires DeleteIf with the matching edge token. Only the first registration
+// can release its pending shared reservation, using its revision.
 // /v1/sessions/<session_id> passes its request's own context. A delete ctx abandoned once sent may
 // still land after this answer, and that is safe: it deletes only the revision it read, so a
 // registration that landed since is kept, and an entry the read found absent is left alone rather
@@ -37,7 +36,29 @@ func (r *SessionRegistry) Delete(ctx context.Context, sessionID string) error {
 	r.beginOwnDeleteLocked(sessionID)
 	r.mu.Unlock()
 	defer r.endOwnDelete(sessionID)
-	read, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) { return kv.DeleteAtRead(ctx, sessionID) })
+	read, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) {
+		leader, err := kv.ReadFromLeader(ctx, sessionID)
+		switch {
+		case err != nil:
+			return bus.LeaderEntry{}, err
+		case leader.Kind == bus.LeaderAbsent || leader.Kind == bus.LeaderMarker:
+			return bus.LeaderEntry{}, nil
+		case leader.Kind == bus.LeaderPut:
+			if stored, err := DecodeEntry(sessionID, leader.Value); err == nil {
+				if stored.RegistrationPending {
+					return leader, ErrSharedRegistrationPending
+				}
+				if stored.Edge != nil {
+					return leader, ErrEdgeNotBound
+				}
+			}
+		}
+		revision, err := kv.DeleteAt(ctx, sessionID, leader.Revision)
+		if revision != leader.Revision {
+			leader = bus.LeaderEntry{Kind: bus.LeaderServerWritten, Revision: revision}
+		}
+		return leader, err
+	})
 	if !answered {
 		return fmt.Errorf("delete session %s from the bucket: %w", sessionID, err)
 	}
@@ -127,13 +148,15 @@ type DeleteConditions struct {
 	// the relaunch of that claim writes under the same session id, which is newer than the
 	// stop, stays. Zero or negative compares no moment.
 	NotRegisteredAfter int64
+	// EdgeToken names the caller's token for an edge-bound registration. Empty
+	// means the caller can delete only non-edge records.
 	EdgeToken string
 }
 
 // keeps is the outcome that keeps stored, or EntryDeleted for an entry every condition admits.
 func (c DeleteConditions) keeps(stored SessionEntry) DeleteOutcome {
 	switch {
-	case c.EdgeToken != "" && !stored.BoundTo(c.EdgeToken):
+	case stored.Edge != nil && !stored.BoundTo(c.EdgeToken), stored.Edge == nil && c.EdgeToken != "":
 		return EntryKeptNotBound
 	case !InstanceMatches(stored.ClientInstanceID, c.ClientInstanceID):
 		return EntryKeptForAnotherInstance
@@ -228,6 +251,13 @@ func (r *SessionRegistry) DeleteIf(ctx context.Context, sessionID string, condit
 				slog.Uint64("revision", revision),
 				slog.String("error", err.Error()),
 			)
+		}
+		if stored.RegistrationPending {
+			if !fromLeader {
+				fromLeader = true
+				continue
+			}
+			return EntryUnanswered, ErrSharedRegistrationPending
 		}
 		if kept := conditions.keeps(stored); kept != EntryDeleted {
 			if !fromLeader {

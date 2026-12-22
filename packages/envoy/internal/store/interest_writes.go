@@ -772,15 +772,19 @@ func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string
 // would delete a chunk a stored manifest names, so its removal is refused (kvchunk.ReservedKey, a
 // bus.ErrRefused the routes answer 400) before anything is read or released.
 //
-// A non-nil check runs after the row changes, including when the bucket leader confirms a write
-// whose acknowledgement was lost. On refusal it restores the previous row only if the refused
-// revision still stands, and returns the refusal. An empty row is written before the check and
-// deleted after it passes: a delete returns no revision to fence an undo. An absent or undecodable
-// row needs no check, and the releases already made in the role bucket are not undone.
-// sent counts every write to the interest bucket, including undo and chunk deletes.
+// release.BeforeWrite fences role and interest writes independently of check. A non-nil
+// check also runs after the row changes, including after recovery of a lost acknowledgement.
+// On refusal it restores the previous row only if the refused revision still stands. An empty
+// row is written first: a delete returns no revision to fence an undo. Role releases that had
+// authority when sent are not undone. sent counts interest writes, including undo and chunk deletes.
 func (r *Registry) RemoveChecked(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority, check WriteCheck, sent kvchunk.Sent) ([]string, error) {
 	if kvchunk.IsChunkKey(sessionID) {
 		return nil, kvchunk.ReservedKey(sessionID)
+	}
+	if release.BeforeWrite != nil {
+		if err := release.BeforeWrite(ctx); err != nil {
+			return nil, err
+		}
 	}
 	if len(topics) == 0 {
 		record, _, err := r.getWithRevision(ctx, sessionID, readBucket)
@@ -790,7 +794,7 @@ func (r *Registry) RemoveChecked(ctx context.Context, sessionID string, topics [
 		if err := r.releaseAllRoleClaims(ctx, sessionID, record.Topics, release); err != nil {
 			return nil, err
 		}
-		if err := r.removeInterestTopicsChecked(ctx, sessionID, topics, check, sent); err != nil && (check == nil || !errors.Is(err, nats.ErrKeyNotFound)) {
+		if err := r.removeInterestTopicsChecked(ctx, sessionID, topics, release.BeforeWrite, check, sent); err != nil && (check == nil || !errors.Is(err, nats.ErrKeyNotFound)) {
 			return nil, err
 		}
 		return nil, nil
@@ -809,7 +813,7 @@ func (r *Registry) RemoveChecked(ctx context.Context, sessionID string, topics [
 	// rather than finding it missing later. They are read from the row as it stands before the
 	// removal, which is the row the removal starts from unless another writer races it.
 	others := r.otherFormsHeld(ctx, sessionID, removed)
-	err = r.removeInterestTopicsChecked(ctx, sessionID, removed, check, sent)
+	err = r.removeInterestTopicsChecked(ctx, sessionID, removed, release.BeforeWrite, check, sent)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return nil, nil
 	}
@@ -888,7 +892,7 @@ var ErrInterestTopicsNotMerged = errors.New("the interest record changed under e
 
 // removeInterestTopics is removeInterestTopicsChecked with no check.
 func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, topics []string, sent kvchunk.Sent) error {
-	return r.removeInterestTopicsChecked(ctx, sessionID, topics, nil, sent)
+	return r.removeInterestTopicsChecked(ctx, sessionID, topics, nil, nil, sent)
 }
 
 // removeInterestTopicsChecked removes topics from sessionID's interest record, deleting it when
@@ -918,11 +922,12 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 //
 // A checked removal writes even an empty row so its check can restore the old row at the
 // revision the write landed at. A passing check lets the delete proceed at that same revision.
-// A malformed row has nothing to restore, so a deregistration deletes it without a check.
-func (r *Registry) removeInterestTopicsChecked(ctx context.Context, sessionID string, topics []string, check WriteCheck, sent kvchunk.Sent) error {
+// A malformed row has nothing to restore, but its delete still needs write authority.
+func (r *Registry) removeInterestTopicsChecked(ctx context.Context, sessionID string, topics []string, beforeWrite, check WriteCheck, sent kvchunk.Sent) error {
+	writeCtx := bus.WithKVWriteCheck(ctx, bus.InterestBucket, sessionID, beforeWrite)
 	// Empty topics = unsubscribe from everything (delete the entry).
 	if len(topics) == 0 && check == nil {
-		return r.deleteInterest(ctx, sessionID, sent)
+		return r.deleteInterest(writeCtx, sessionID, sent)
 	}
 	put := r.putInterestAt
 	if check != nil {
@@ -936,7 +941,7 @@ func (r *Registry) removeInterestTopicsChecked(ctx context.Context, sessionID st
 		read, revision, err := r.readRow(ctx, sessionID, from)
 		if errors.Is(err, ErrMalformedInterest) {
 			if len(topics) == 0 {
-				return r.deleteInterest(ctx, sessionID, sent)
+				return r.deleteInterest(writeCtx, sessionID, sent)
 			}
 			r.logger().Warn("registry left an interest record it cannot decode unchanged",
 				slog.String("session_id", sessionID),
@@ -960,7 +965,7 @@ func (r *Registry) removeInterestTopicsChecked(ctx context.Context, sessionID st
 		}
 		emptied := len(item.Topics) == 0
 		if emptied && check == nil {
-			deleted, err := r.deleteInterestAt(ctx, sessionID, revision, read.layout, sent)
+			deleted, err := r.deleteInterestAt(writeCtx, sessionID, revision, read.layout, sent)
 			if err != nil || deleted {
 				return err
 			}
@@ -974,7 +979,7 @@ func (r *Registry) removeInterestTopicsChecked(ctx context.Context, sessionID st
 		if err != nil {
 			return err
 		}
-		written, epoch, err := put(ctx, sessionID, item, buf, revision, read.layout, sent)
+		written, epoch, err := put(writeCtx, sessionID, item, buf, revision, read.layout, sent)
 		if err != nil {
 			return err
 		}
@@ -993,7 +998,7 @@ func (r *Registry) removeInterestTopicsChecked(ctx context.Context, sessionID st
 		}
 		if emptied {
 			// A write that landed since the check stands, and the delete leaves it (deleteInterestAt).
-			_, err := r.deleteInterestAt(ctx, sessionID, written.Revision, written.Layout, sent)
+			_, err := r.deleteInterestAt(writeCtx, sessionID, written.Revision, written.Layout, sent)
 			return err
 		}
 		return nil

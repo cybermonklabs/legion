@@ -84,6 +84,14 @@ export async function scopeJudge(): Promise<void> {
     end?.verdict === "complete",
     end ?? "no end line"
   );
+  const probes = lines.filter((line) => line.kind === "frame" && typeof line.probe_for === "string");
+  check(
+    "both sessions receive their own probe and neither receives the other's",
+    probes.some((line) => line.probe_for === "s1") &&
+      probes.some((line) => line.probe_for === "s2") &&
+      probes.every((line) => line.session === line.probe_for),
+    probes.map(({ session, probe_for }) => ({ session, probe_for }))
+  );
   const registration = (session: string) =>
     lines
       .filter(
@@ -101,6 +109,18 @@ export async function scopeJudge(): Promise<void> {
       refusedS1.includes("notifications.dispatch.record.PB.>") &&
       refusedS1.includes("notifications.dispatch.record.>"),
     { kept: s1?.kept, refused: refusedS1 }
+  );
+  const s2 = registration("s2");
+  const refusedS2 = lines
+    .filter((line) => line.kind === "registration" && line.session === "s2")
+    .flatMap((line) => line.refused ?? []);
+  check(
+    "s2 (PA and PB) keeps both project topics and is refused record.>",
+    (s2?.kept ?? []).includes("notifications.dispatch.record.PA.>") &&
+      (s2?.kept ?? []).includes("notifications.dispatch.record.PB.>") &&
+      !(s2?.kept ?? []).includes("notifications.dispatch.record.>") &&
+      refusedS2.includes("notifications.dispatch.record.>"),
+    { kept: s2?.kept, refused: refusedS2 }
   );
   const records = (session: string) =>
     lines

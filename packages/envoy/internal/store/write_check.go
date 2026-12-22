@@ -40,6 +40,7 @@ type RowWrite struct {
 	priorRevision uint64
 	priorHeld     bool
 	written       kvchunk.Written
+	sent          kvchunk.Sent
 }
 
 // Over is w, a write of a row, made over earlier, an earlier write of the same caller's, as the
