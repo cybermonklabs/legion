@@ -1268,7 +1268,7 @@ No other bucket stands in for R2.
 Until pull request #9457 the cache was in S3, which billed each byte a runner downloaded; R2 bills none, and setup-bazel's fallback to S3 is removed.
 The `targets` job and the test jobs of ci.yaml pass the four cache secrets by name to their setup-bazel steps, never `inherit`.
 A fork's run gets no secret, and a job with an empty cache input starts no cache: either runs its requested targets uncached.
-So does each call that passes no secret: docs-pages.yaml's call of docs-site.yaml and dispatch-browser-nightly.yaml's of dispatch-browser.yaml, whose files declare no secret.
+So does each call that passes no secret: docs-pages.yaml's call of docs-site.yaml and dispatch-browser-nightly.yaml's of dispatch-browser.yaml, whose files declare the four secrets under `on.workflow_call.secrets` with `required: false`, which rule 8 of `.github/scripts/check-workflow-files.sh` reads as running without them on purpose.
 No list of refs narrows the cache: the one R2 key serves every run that receives it.
 Setup reports `remote-cache=true` only after bazel-remote starts.
 

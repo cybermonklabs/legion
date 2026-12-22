@@ -543,8 +543,9 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		// Dispatch issue makes.
 		intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}},
 		// A declared wait that names no run, and the news and the due time of a wait no run of the
-		// tree holds, so each moves nothing: a wait's news and due time are read by the issue and
-		// the wait they name, which the store refuses to read empty (record.RunOfWait).
+		// tree holds, so each moves nothing: a wait's news is read by the issue, the claim and the
+		// wait it names (record.RunOfClaimWait), and its due time by the issue and the wait, which
+		// the store refuses to read empty (record.RunOfWait).
 		intake.WaitDeclared{}, intake.WaitNews{Issue: planning, ID: "no-such-wait"}, intake.WaitDue{Issue: planning, ID: "no-such-wait"},
 	} {
 		if name := factName(fact); name == kind {

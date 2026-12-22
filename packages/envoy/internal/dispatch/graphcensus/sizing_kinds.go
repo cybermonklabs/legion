@@ -28,9 +28,8 @@ const (
 	movedWithBlocks = "blocks-child"
 )
 
-// StoreKind is one term of the projection: one kind of write the five children of
-// the parent change move, the child that moves it, how many nodes and how many tuples one such
-// write appends, and how many such writes the database's own history holds inside the window.
+// StoreKind is one term of the projection: a kind of graph write, the change that projects it,
+// how many nodes and tuples one such write appends, and how many such writes the window holds.
 // Rows a day is the sum over the terms of writes a day times tuples a write (R4).
 //
 // Every term a table can count reads tables that exist before this branch's first migration, so
@@ -482,6 +481,11 @@ func storeKinds() []StoreKind {
 		Name: "frame", MovedBy: movedWithLenses, Tuples: 1, Assumed: 500 * sizingWindowDays,
 		Driver: "assumed at 50 for each assumed run, 500 a day, since a run's going_events rows go with its" +
 			" going_requests row an hour after it was asked: one frame value each",
+	}, {
+		Name: "command_bar_run", MovedBy: "command-bar", Nodes: 1, Tuples: 7, Assumed: 10 * sizingWindowDays,
+		Driver: "assumed at 10 command-bar runs a day, using the short-answer rate as a separate planning assumption" +
+			" because going_runs keeps no full window: each run's interaction node, visibility, state, optional project," +
+			" source, conversation, authored_by and the gone state on expiry",
 	}, {
 		// Counted off api's invokeLens and writeReasoningNodes: graphstore.Write's visibility, state
 		// and project, the issue's; the part_of, the has_kind and, where the body names them, the

@@ -869,10 +869,13 @@ func runGeneration(t *testing.T, plan stagePlan, layout agentPlan, generation ui
 		return roleHold{unreadable: "no role-init was started"}, err
 	}
 	hold := holdRole(process.cmd.Process.Pid)
-	status, _ := io.ReadAll(process.status)
+	var status []byte
+	testwait.Returns(t, label+"'s role-init to report its shim's status", func() { status, _ = io.ReadAll(process.status) })
 	_ = process.status.Close()
-	if err := process.cmd.Wait(); err != nil {
-		return hold, fmt.Errorf("role-init generation %d: %w", generation, err)
+	var waited error
+	testwait.Returns(t, label+"'s role-init to exit after its status", func() { waited = process.cmd.Wait() })
+	if waited != nil {
+		return hold, fmt.Errorf("role-init generation %d: %w", generation, waited)
 	}
 	// The stage's line for a generation carries the agent's label with `stage` in place of
 	// `agent`: stage, stage2, stage-sibling.
@@ -2515,10 +2518,13 @@ func runRoleDrain(t *testing.T, plan roleDrainPlan) error {
 	if err := process.start(); err != nil {
 		return err
 	}
-	raw, _ := io.ReadAll(process.status)
+	var raw []byte
+	testwait.Returns(t, "role-init to report its shim's status", func() { raw, _ = io.ReadAll(process.status) })
 	_ = process.status.Close()
-	if err := process.cmd.Wait(); err != nil {
-		return fmt.Errorf("role-init: %w", err)
+	var waited error
+	testwait.Returns(t, "role-init's exit after its drain", func() { waited = process.cmd.Wait() })
+	if waited != nil {
+		return fmt.Errorf("role-init: %w", waited)
 	}
 	if status := parseStatus(raw); status == nil {
 		fmt.Println("drain status=none")

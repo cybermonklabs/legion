@@ -772,56 +772,6 @@ func actScopeWith(issue record.Issue, stored *record.StoredPlan, task string, at
 	return TaskScope{}, false, intake.TaskRequired(issue.Key, ids, at)
 }
 
-// backwardScope is the scope a move back (fact) is read on: the owner's, at accepting, on the task
-// it names or the one task there (actScopeWith); a phase worker's on the task its route names
-// (intake.BackwardMove.Task), else the task of the run its claim runs (claimRunTask), else the
-// plan's task that merges. The owner's
-// move that names no task while none stands at accepting is read on the task that merges, whose
-// phase the table's guard (or waitingRefusal) refuses as before. A run with no plan rows is its
-// issue, which holds no task, so a move that names one, the owner's or a phase worker's, is refused
-// (intake.TaskOfNoPlan).
-func (e *Engine) backwardScope(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.BackwardMove) (TaskScope, *intake.Refusal, error) {
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	switch {
-	case err != nil:
-		return TaskScope{}, nil, err
-	case stored == nil && fact.Task != "":
-		return TaskScope{}, intake.TaskOfNoPlan(issue.Key, fact.Task), nil
-	case stored == nil:
-		return noPlanScope(issue), nil, nil
-	}
-	if fact.Requester == claim.RoleArchitect {
-		s, ok, refusal := actScopeWith(issue, stored, fact.Task, phase.Accepting)
-		if refusal != nil {
-			return s, refusal, nil
-		}
-		if ok {
-			s, err := scopeWithRun(ctx, e.store, tx, s)
-			return s, nil, err
-		}
-		s, err = mergingScopeOn(issue, stored)
-		s, err = scopeWithRunResult(ctx, e.store, tx, s, err)
-		return s, nil, err
-	}
-	task := fact.Task
-	if task == "" {
-		// The task of the run the mover's claim runs, its open run else its latest at the issue's
-		// generation (claimRunTask); a claim that runs none is read on the task that merges.
-		if task, _, err = claimRunTask(ctx, e.store, tx, issue, fact.By); err != nil {
-			return TaskScope{}, nil, err
-		}
-	}
-	if task != "" {
-		if s, ok := scopeOn(issue, stored, task); ok {
-			s, err := scopeWithRun(ctx, e.store, tx, s)
-			return s, nil, err
-		}
-	}
-	s, err := mergingScopeOn(issue, stored)
-	s, err = scopeWithRunResult(ctx, e.store, tx, s, err)
-	return s, nil, err
-}
-
 // heldScope is the scope of the held task an owner's decision on a hold is of (retryOrEscalate):
 // the task it names; else the one held task of the plan; and with none held, the first stopped task
 // in task id order, whose hold its stop is (planHoldRefusal refuses its release). A task stands held
@@ -1065,31 +1015,60 @@ func (e *Engine) TaskStepScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 // s's task sets that state on s's walk before it calls, and every writer of an own state of the
 // issue sets it on s's issue (moveTask), so the derivation reads what the caller wrote.
 func (e *Engine) putScope(ctx context.Context, tx pgx.Tx, s *TaskScope) (record.Issue, error) {
+	return e.putScopeWithFinish(ctx, tx, s, false)
+}
+
+// putScopeWithFinish carries the caller's finish signal through the standing read. The stored plan
+// cannot supply that signal: later writes see the same passed state.
+func (e *Engine) putScopeWithFinish(ctx context.Context, tx pgx.Tx, s *TaskScope, taskFinished bool) (record.Issue, error) {
 	at, hold, stored, err := e.tasksStanding(ctx, tx, *s)
 	if err != nil {
 		return record.Issue{}, err
 	}
-	return e.putScopeAt(ctx, tx, s, at, hold, stored)
+	return e.putScopeAt(ctx, tx, s, at, hold, stored, nil, taskFinished)
 }
 
 // putScopeAt is putScope's write of the issue once its standing is read (tasksStanding): at and
-// hold where its tasks and its own states put it, and stored the plan they were read from. Where
-// that phase is not the one the record's copy names, the issue takes the Dispatch status of that
-// phase where it has one and the issue shows another, and the run's mark (record.Issue.TakenBack)
-// where that phase carries a run; the copy is then written by the one writer (putStanding). s then
-// holds the issue as written and the plan read. A caller that writes a status of its own from that
-// standing before the write (arrive) reads it once and hands it here, so the write reads the plan
-// no second time.
-func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at phase.Phase, hold *record.Hold, stored *record.StoredPlan) (record.Issue, error) {
+// hold where its tasks and its own states put it, and stored the plan they were read from. Before
+// writing done it asks the open-change judge if a change is open, or starts verification if the
+// current generation merged. Where the phase is not the one the record's copy names, the issue
+// takes the Dispatch status of that phase where it has one and the issue shows another, and the
+// run's mark (record.Issue.TakenBack) where that phase carries a run. The copy is written by the
+// one writer (putStanding), and s holds the issue as written and the plan read. A caller that has
+// a move reason (arrive) passes it for the status write, even if the phase does not change.
+// taskFinished belongs to the move that passed the task's last step, not to every write while the
+// task stands passed. The open-change judge uses it to ask for more work only on that move.
+func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at phase.Phase, hold *record.Hold, stored *record.StoredPlan, moveReason *string, taskFinished bool) (record.Issue, error) {
 	issue := s.issue
-	if at != s.issue.Phase {
-		if status := PhaseStatus(at); status != "" && status != issue.Status {
-			if err := e.status(ctx, tx, issue, status, ""); err != nil {
+	enterWait, judgeChange := false, false
+	if at == phase.Done && InWorkflow(issue) && issue.Phase != phase.Verifying {
+		if worksOpenChange(issue) {
+			issue.OwnState, issue.Running = record.IssueStateNone, nil
+			at, hold, judgeChange = issue.Phase, issue.Hold, true
+		} else {
+			merged, err := e.ownPullRequestMergedInRun(ctx, tx, issue)
+			if err != nil {
 				return record.Issue{}, err
 			}
+			if merged {
+				issue.OwnState = record.IssueVerifying
+				at, enterWait = phase.Verifying, true
+			}
+		}
+	}
+	if at != issue.Phase || moveReason != nil || judgeChange {
+		reason := ""
+		if moveReason != nil {
+			reason = *moveReason
+		}
+		status := PhaseStatus(at)
+		if err := e.status(ctx, tx, issue, status, reason); err != nil {
+			return record.Issue{}, err
+		}
+		if status != "" {
 			issue.Status = status
 		}
-		if carriesRun(at) {
+		if at != issue.Phase && carriesRun(at) {
 			issue.TakenBack = true
 		}
 	}
@@ -1098,6 +1077,25 @@ func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at pha
 		return record.Issue{}, err
 	}
 	s.issue, s.plan = written, stored
+	if judgeChange {
+		if err := e.judgeOpenChange(ctx, tx, written, nil, taskFinished); err != nil {
+			return record.Issue{}, err
+		}
+		fresh, err := e.scopeAgain(ctx, tx, *s)
+		*s = fresh
+		return fresh.issue, err
+	}
+	if enterWait {
+		old, err := storedWaitOf(written)
+		if err != nil {
+			return record.Issue{}, err
+		}
+		entered, view, err := e.storeEnteredWait(ctx, tx, s, old.Ended, e.now())
+		if err != nil {
+			return record.Issue{}, err
+		}
+		return entered, e.waitEntered(ctx, tx, entered, view, nil)
+	}
 	var taskID record.TaskID
 	if stored != nil {
 		if row, ok := stored.TaskOf(s.walk.Task); ok {
@@ -1127,6 +1125,11 @@ func carriesRun(p phase.Phase) bool {
 // (sinksHoldBegan), whichever writer first derives it: a load, the boot, a first step, a carry, or
 // the move of a task that leaves its plan with no one task that merges.
 func (e *Engine) putStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, hold *record.Hold) (record.Issue, error) {
+	// A write of the wait must keep the change in its current phase, so the next read goes
+	// to the open-change judge even when no tasks remain. An explicit leave still ends it.
+	if at == phase.Done && issue.OwnState != record.IssueDone && worksOpenChange(issue) {
+		at, hold = issue.Phase, issue.Hold
+	}
 	if err := e.store.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: at, Hold: hold}); err != nil {
 		return record.Issue{}, err
 	}

@@ -257,9 +257,8 @@ own pull request, where it has one, is at its joined head. -/
 def enginePassedHeadCurrent (s : State) (t : Task) : Bool :=
   engineOwnHeadCovered s t && (t.pullState == "" || t.pullHead == t.joinedHead)
 
-/-- One round of the engine's `finishAttested` (`attestation.go:100-152`): each passed task's attested heads told
-(`tellAttestedHeads`, the told marks the core loads), its read asked, and each passed task whose join is current,
-attested and covered, whose needs are done (`engineInputsDone`) and whose passed head is current, made done. -/
+/-- One round of the engine's `finishAttested`: tell passing heads from attesters in the current plan
+(`tellAttestedHeads`), ask for reads, and mark each passed task done when its inputs and attestation are current. -/
 def engineFinishPass (st : Stepping) : Stepping := Id.run do
   let round := st.s
   let mut st := st
@@ -267,7 +266,7 @@ def engineFinishPass (st : Stepping) : Stepping := Id.run do
     if !implements t || !stepsPassed t then
       continue
     for a in round.evidence do
-      if a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass then
+      if a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass && attestationNamed round.tasks a then
         st := keepCore st (tellInputHead st t.id t.passedHead "passed" a.readHead)
   let mut i := 0
   for t in round.tasks do
@@ -275,7 +274,7 @@ def engineFinishPass (st : Stepping) : Stepping := Id.run do
       i := i + 1
       continue
     if !joinedCurrent round.tasks t || !taskAttested round t.id || !attesterCovered round t ||
-        !containsAttestationHeads round t || !engineInputsDone round.tasks t || !enginePassedHeadCurrent round t then
+        !heldAttestationHeads round t || !engineInputsDone round.tasks t || !enginePassedHeadCurrent round t then
       i := i + 1
       continue
     let done := st.s.tasks.getD i default
@@ -307,7 +306,7 @@ def engineMergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run 
   if onMainByOwnPullRequest t then
     return (true, st)
   return (enginePassedHeadCurrent st.s t && joinedCurrent st.s.tasks t && taskAttested st.s t.id &&
-    attesterCovered st.s t && containsAttestationHeads st.s t, st)
+    attesterCovered st.s t && heldAttestationHeads st.s t, st)
 
 /-- The engine's `failureOnMain` (`attestation.go:465-471`; LEGION 2026-12-18 17:14Z (2)): the failure names tasks and
 none of them can go back, each one's own pull request having merged as the issue's work (`returnable` `:446-459`,

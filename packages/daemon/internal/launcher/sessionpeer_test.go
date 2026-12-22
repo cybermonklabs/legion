@@ -679,7 +679,7 @@ func TestTheMetadataEndpointExchangesItsOwnTokenAndNeverTheWriterToken(t *testin
 	}
 	t.Cleanup(func() {
 		cancel()
-		<-stopped
+		testwait.Receive(t, "the metadata endpoint's stop", stopped)
 	})
 	if response, body := getMetadata(t, "http://"+address, tokenPath, flavor); response.StatusCode != http.StatusOK {
 		t.Fatalf("the endpoint answered the token request %d %s", response.StatusCode, redacted(body))

@@ -1960,11 +1960,17 @@ const lazyTemplatesEnv = "DISPATCH_TEST_LAZY_TEMPLATES"
 // its tests measure processes' memory against a runner's 16 GB and were sized at that default.
 var dispatchTestParallelism = 8
 
+// stopFailoverBroker stops the failover drill's broker server (proof_failover_test.go, built under
+// the failover tag), the one Postgres server that every drill test of this binary that starts a
+// secrets broker shares: pg_ctl's immediate shutdown when the server runs, then the removal of its
+// directory, answering the first error. It is nil unless a failover build made that directory,
+// and the drill sets it before initdb runs, so a start that failed is removed too. No test's
+// cleanup stops that server, so TestMain calls it once the tests have ended.
+var stopFailoverBroker func() error
+
 var twoBuildCLIDir string
 
-// serverTag is the build tag of every Dispatch server these tests build, as every launcher of a
-// server for a test builds it: testhooks, the build that holds the test hooks and the
-// DISPATCH_TEST_* settings the tests start servers with.
+// serverTag is the build tag of every Dispatch server these tests build: testhooks.
 const serverTag = "testhooks"
 
 // TestMain runs the package's tests, or, run by a memory test with memoryTestServeEnv set, is that
@@ -2023,6 +2029,14 @@ func TestMain(m *testing.M) {
 		if dir := newerBuildOverlay.dir; dir != "" {
 			if err := os.RemoveAll(dir); err != nil {
 				fmt.Fprintf(os.Stderr, "remove the newer build's overlay: %v\n", err)
+				if code == 0 {
+					code = 1
+				}
+			}
+		}
+		if stopFailoverBroker != nil {
+			if err := stopFailoverBroker(); err != nil {
+				fmt.Fprintf(os.Stderr, "stop the failover drill's broker server and remove its directory: %v\n", err)
 				if code == 0 {
 					code = 1
 				}

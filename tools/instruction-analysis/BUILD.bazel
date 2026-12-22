@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:defs.bzl", "deadline_test")
+
+deadline_test(
+    name = "unittest_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "tools/instruction-analysis",
+        "instruction_analysis_test",
+        "before_window_test",
+        "sources_test",
+        "models_test",
+        "pull_test",
+        "episodes_test",
+        "kinds_test",
+        "classify_test",
+        "report_test",
+        "live_test",
+    ],
+    data = glob(
+        ["**"],
+        exclude = ["**/__pycache__/**"],
+    ) + ["//:bazel_pins"],
+)
+
+filegroup(
+    name = "all_files",
+    srcs = glob(
+        ["**"],
+        exclude = ["**/__pycache__/**"],
+    ),
+    visibility = ["//visibility:public"],
+)
+
+all_files()

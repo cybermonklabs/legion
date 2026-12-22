@@ -140,6 +140,10 @@ Where a write adds facts beyond its node, the report counts those facts separate
 
 - `lenses-child`, the child that moves interactions, lenses, lens kinds, constraints and risks: an interaction and its frames, a lens and its finding blocks, a lens kind, a constraint and a risk; and a retired pre-mortem document's `moved_to` to the lens the pre-mortem conversion writes in its place (`document_move`, assumed, since the conversion writes it once a document over a backlog no table dates).
 
+- `command-bar`: each background run's interaction node and up to seven tuples across creation and expiry.
+  The report assumes 10 background runs per day separately from short answers, because `going_runs` does not retain a full sizing window.
+  It does not count the background run's frames as graph tuples; they live in the run event table.
+
 The growth report can run before the graph store exists because the inputs to its counts are older tables.
 On that database, `--store --sizing` prints `census: store absent` and passes if it can complete the growth report.
 No such table holds a block's parent, so the moved parents are counted by parsing each version the block index indexed in the window beside the one it indexed before, placing the blocks as `refs.PlaceBlocks` places them, and matching the two versions' blocks by their text, since a version's markdown names no paragraph's id; blocks of one document with equal text are matched in document order, so that term is exact except there, and its share line carries `versions_read=` and `versions_unreadable=`.

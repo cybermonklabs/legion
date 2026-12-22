@@ -969,16 +969,25 @@ func TestTheReaperLeavesTheSweepsDeleterToItsOwnWait(t *testing.T) {
 	_ = remover.requests.Close()
 	testwait.WithinPolling(t, waitBound(t), testwait.Poll, fmt.Sprintf("the deleter %d to exit", pid), func() bool { return zombie(pid) })
 
+	// Both sends below wait under the test's hang guard, for a pass that never ends; it is read
+	// before the reaper starts, since waitBound fails t when no time is left.
+	took := time.After(waitBound(t))
 	ctx, cancel := context.WithCancel(context.Background())
 	signals := make(chan os.Signal)
 	done := make(chan struct{})
 	managers := []*manager{{role: "architect", namespaced: true, log: &roleLog{}}}
 	go func() { reapOrphans(ctx, signals, managers, guard); close(done) }()
 	// The channel is unbuffered, so the second signal is taken only once the first pass is over.
-	signals <- syscall.SIGCHLD
-	signals <- syscall.SIGCHLD
+	for range 2 {
+		select {
+		case signals <- syscall.SIGCHLD:
+		case <-took:
+			cancel()
+			t.Fatal("the reaper had not taken both SIGCHLDs before its testwait bound expired: a pass of it never ended")
+		}
+	}
 	cancel()
-	<-done
+	testwait.Receive(t, "the reaper's return after its context ended", done)
 
 	closeRemover()
 	if state := remover.cmd.ProcessState; state == nil || state.ExitCode() != 0 {

@@ -6,9 +6,9 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 
-// `dispatch inbox` against a stub Dispatch: the four routes the Inbox page reads, answered as the
-// server answers them, so the test pins the lines the command prints rather than the renderer's
-// own idea of them.
+// `dispatch inbox` against a stub Dispatch: the one Inbox read, the credential list and whoami,
+// answered as the server answers them, so the test pins the lines the command prints rather than
+// the renderer's own idea of them.
 
 const makeDirectory = temporaryDirectories("dispatch-inbox");
 
@@ -174,9 +174,47 @@ function threadRows(now: number): Record<string, unknown>[] {
   ];
 }
 
-/** `GET /api/v1/me/replies`'s answer around `rows`, unpaged as the command asks for it. */
+/** The thread list's answer around `rows`, as the Inbox read's thread entries carry it. */
 function repliesBody(rows: Record<string, unknown>[], now: number): Record<string, unknown> {
   return { rows, total: rows.length, limit: 0, offset: 0, as_of: new Date(now).toISOString() };
+}
+
+/** `GET /api/v2/me/inbox`'s answer: an ask entry for each of `asks` and a thread entry for each
+ *  of `threads`, in that order, which keeps each kind's own order as the server's merge does. */
+function meInboxBody(
+  asks: readonly Record<string, unknown>[],
+  threads: readonly Record<string, unknown>[]
+): Record<string, unknown> {
+  const items = [
+    ...asks.map((ask) => ({ kind: "ask", type: ask.kind, at: ask.created_at, ask })),
+    ...threads.map((thread) => ({
+      kind: "thread",
+      type: "thread",
+      at: replyTime(thread),
+      thread,
+    })),
+  ];
+  return {
+    items,
+    counts: {
+      asks_waiting: asks.length,
+      threads_unread: threads.length,
+      needs_you: items.length,
+      by_type: {},
+    },
+    total: items.length,
+  };
+}
+
+/** The time of a thread row's newest reply, the moment its entry is ordered by. */
+function replyTime(thread: Record<string, unknown>): string {
+  const reply = thread.reply;
+  return reply !== null &&
+    typeof reply === "object" &&
+    "created_at" in reply &&
+    typeof reply.created_at === "string"
+    ? reply.created_at
+    : "";
 }
 
 /** The Unread threads line `stdout` prints for the thread whose page is `ref`, which ends it. */
@@ -223,13 +261,25 @@ const server = Bun.serve({
         scopes: ["person"],
       });
     }
-    if (pathname === "/api/v1/inbox") return answered(inboxAnswer, ROWS);
+    // The one Inbox read: the asks `inboxAnswer` lists and the threads `repliesAnswer` lists, or
+    // the refusal either of them answers.
+    if (pathname === "/api/v2/me/inbox") {
+      const now = Date.now();
+      for (const answer of [inboxAnswer, repliesAnswer]) {
+        if (answer !== LISTED && answer.status !== 200) {
+          return Response.json(answer.body, { status: answer.status });
+        }
+      }
+      const asks = (inboxAnswer === LISTED ? ROWS : inboxAnswer.body) as Record<string, unknown>[];
+      const replies = (
+        repliesAnswer === LISTED ? repliesBody(threadRows(now), now) : repliesAnswer.body
+      ) as {
+        rows: Record<string, unknown>[];
+      };
+      return Response.json(meInboxBody(asks, replies.rows));
+    }
     if (pathname === "/api/v1/credential-requests") {
       return answered(pendingAnswer, { pending: PENDING });
-    }
-    if (pathname === "/api/v1/me/replies") {
-      const now = Date.now();
-      return answered(repliesAnswer, repliesBody(threadRows(now), now));
     }
     return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
   },
@@ -313,12 +363,12 @@ describe("dispatch inbox", () => {
       "- launcher_credential · runner-12 · 2026-11-02T10:00:00Z",
       EXPIRED_LINE,
     ]);
-    // The caller's own credential, on the four routes the Inbox page reads and no other.
+    // The caller's own credential, on the one Inbox read, the credential list and whoami, and no
+    // other route: not GET /api/v1/inbox, nor GET /api/v1/me/replies.
     expect(requests.sort()).toEqual([
       "GET /api/v1/credential-requests?approver=me",
-      "GET /api/v1/inbox?assignee=me",
-      "GET /api/v1/me/replies?kind=reply%2Cagent",
       "GET /api/v1/whoami",
+      "GET /api/v2/me/inbox?state=unread",
     ]);
   });
 
@@ -634,23 +684,19 @@ describe("dispatch inbox", () => {
     expect(entry.details).toMatchObject({ asks: 5, unread_threads: 2, credential_requests: 3 });
   });
 
-  test("a failed replies read warns on stderr, counts no threads and prints the rest", async () => {
-    repliesAnswer = refusal("INTERNAL", "the thread list could not be read", 502);
+  // The asks and the threads are one read now: a failure of it is a failure of the command, which
+  // names the refusal, rather than a band the command prints empty.
+  test("a failed Inbox read exits 1 naming the code and prints no band", async () => {
+    repliesAnswer = refusal("INTERNAL", "the Inbox could not be read", 502);
 
-    const { code, stdout, stderr } = await runInbox();
+    const { code, stdout } = await runInbox();
 
-    expect(code).toBe(0);
-    expect(stderr).toBe(
-      "dispatch: warning: unread threads could not be read: INTERNAL the thread list could not be read\n"
-    );
-    expect(stdout).toContain("Unread threads 0\n");
-    // The asks and the credential requests are read apart from the threads, and still print.
-    expect(stdout).toContain("Needs you 4\n");
-    expect(stdout).toContain("Later 1\n");
-    expect(stdout.trimEnd().endsWith(EXPIRED_LINE)).toBe(true);
+    expect(code).toBe(1);
+    expect(stdout).toContain("INTERNAL");
+    expect(stdout).not.toContain("Needs you");
   });
 
-  test("a scope refusal from the replies read exits 1 naming the code and the scope", async () => {
+  test("a scope refusal from the Inbox read exits 1 naming the code and the scope", async () => {
     repliesAnswer = SCOPE_REFUSED;
 
     const { code, stdout } = await runInbox();

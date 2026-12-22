@@ -1,5 +1,6 @@
-// Package envoybus provides Envoy's public bus operations: document rooms (Rooms) and the reader
-// of the expiry notices of roles' kept lanes (KeptExpiries).
+// Package envoybus provides Envoy's public bus operations: the document rooms below (Rooms), the
+// writer of the private-projects bucket (PrivateProjects), and the reader of the expiry notices of
+// roles' kept lanes (KeptExpiries).
 //
 // KeptExpiries reads the notices a listener stores when a copy on a role's kept lane ends with no
 // session taking it, one at a time from a stream sequence its caller keeps. Each KeptExpiryEvent

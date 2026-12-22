@@ -16,10 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The attribution stops at the first of the five sources that names an issue Dispatch holds
-// (attribution.go): of that source's issues it takes the first that resolves to the pull
-// request's repository, and where there is none it credits nobody rather than an issue a later
-// source names. A key that names no issue names nothing, so the walk goes on past it, and the
+// The attribution stops at the first of the five sources that names an issue of the pull
+// request's repository, or, for a link, any issue (attribution.go): of that source's issues it
+// takes the first that resolves to the pull request's repository, and where a link names none it
+// credits nobody rather than an issue a later source names. A key that names no issue and a key of
+// an issue of another repository both name nothing, so the walk goes on past either, and the
 // commit messages are read wherever their trailers can outrank the sources already read.
 //
 // The pull requests here are in acme/gadgets: GDGT-<n> resolves there (seedGadgetsIssue) and
@@ -357,7 +358,9 @@ func wantAttributedEachWay(t *testing.T, ctx context.Context, pool *store.Pool, 
 //
 // Trailer rows hold that a Dispatch trailer is the pull request's own statement of its issue.
 // Body trailers outrank commit trailers, and both outrank prose mentions, including quoted
-// evidence in the body. A trailer of another repository stops the walk with nobody credited.
+// evidence in the body. A trailer stops the walk at any key it names, so a trailer of another
+// repository's issue and a trailer of a key that names no issue both credit nobody, while a branch
+// or a mention of either key names nothing and the walk goes on past it.
 func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -390,10 +393,10 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 			want:   "", from: sourceNone,
 		},
 		{
-			name:   "the branch names an issue of another repository, above a title naming this repository's issue",
+			name:   "the branch names an issue of another repository, so the walk goes on to the title's issue of this repository",
 			number: 304,
 			pull:   firstSourcePull{title: own + ": the work", branch: "legion/head-47"},
-			want:   "", from: sourceNone,
+			want:   own, from: sourceTitleBody, readsCommits: true,
 		},
 		{
 			name:   "the first sources' keys name no issue, so the walk goes on to the commit messages",
@@ -440,6 +443,14 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 			want: "", from: sourceNone,
 		},
 		{
+			name:   "the body's trailer names a key that names no issue, its prose one of this repository",
+			number: 411,
+			pull: firstSourcePull{
+				title: "feat: the work", body: "Dispatch: GDGT-9999\n\nKeeps the " + bystander + " rows.", branch: "topic",
+			},
+			want: "", from: sourceNone,
+		},
+		{
 			name:   "a merge commit's prose names an issue of this repository, the last commit's trailer the pull request's own",
 			number: 407,
 			pull: firstSourcePull{
@@ -454,6 +465,15 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 			pull: firstSourcePull{
 				title: "feat: UTF-8", body: "See GDGT-9999.", branch: "topic",
 				commits: []string{"Keep the " + bystander + " rows.", "Do the work\n\nDispatch: " + other},
+			},
+			want: "", from: sourceNone, readsCommits: true,
+		},
+		{
+			name:   "a merge commit's prose names an issue of this repository, the last commit's trailer a key that names no issue",
+			number: 412,
+			pull: firstSourcePull{
+				title: "feat: UTF-8", body: "See GDGT-9999.", branch: "topic",
+				commits: []string{"Keep the " + bystander + " rows.", "Do the work\n\nDispatch: GDGT-9998"},
 			},
 			want: "", from: sourceNone, readsCommits: true,
 		},

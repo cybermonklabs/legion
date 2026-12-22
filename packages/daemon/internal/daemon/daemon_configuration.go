@@ -44,6 +44,11 @@ type overrides struct {
 	runtime runtimeFactory
 	// clock is the machines' time; nil is the wall clock.
 	clock supervise.Clock
+	// podStartClock is the clock of the pod start gate (podStarts); nil is the machines' clock. A
+	// test whose machine clock fires no timer (the idle rig's stillClock) gives the gate the wall
+	// clock, so the roles of one pod start one session load at a time and each next start comes a
+	// settle after the registration before it, as in a deployment, rather than never.
+	podStartClock supervise.Clock
 	// noWakeJitter, when true, builds the wake limiter with no jitter (wakepace.New with nil), so
 	// every paced release falls an exact interval after the one before it and
 	// wakepace.Limiter.Pace counts each turn as one interval; false, in production, keeps the
@@ -237,12 +242,12 @@ type overrides struct {
 	// that default, which a kubernetes-runtime test without a real cluster has no other way to
 	// drive, since such a test configures no runtime.kubernetes.plugins and links no plugin pair.
 	pluginRelaunchable *bool
-	// checkLaunch stands in for the store's own CheckLaunch (supervise.Store), wrapping the real
-	// store so every launch's recheck refuses first when this does, then asks the real store
-	// (launchGatedStore, internal/daemon/launchgate.go): a test's way to refuse a relaunch the way
+	// checkLaunch stands in for the store's own CheckLaunch (supervise.Store): every launch's
+	// recheck asks it after the project release's mark and before the real store
+	// (launchGatedStore, internal/daemon/launchgate.go), a test's way to refuse a relaunch the way
 	// a reserved tree cleanup or a transient store error would, without a lifecycle this pod has
-	// none of to reserve. nil, in production, is nothing: every launch reaches the real store's
-	// own check.
+	// none of to reserve. nil, in production, adds nothing: a launch the mark lets through reaches
+	// the real store's own check.
 	checkLaunch func(context.Context, supervise.Claim) error
 	// holdOutbox answers whether the workflow's outbox leaves row unrun for now (outbox.hold):
 	// the listed row is deferred before claim without acquiring a lease, and is checked again
@@ -480,7 +485,7 @@ type plan struct {
 	recordStartFailure   func(context.Context, claim.Token, supervise.StartObligation, uint64, string) (bool, error)
 	waitHolds            func(context.Context, supervise.Claim, supervise.Delivery) (bool, error)
 	waitTaskCurrent      func(context.Context, supervise.Claim, string) (bool, error)
-	lookHolds            func(ctx context.Context, issue string, look supervise.CheckLook, lookID string) (bool, error)
+	lookHolds            func(ctx context.Context, issue string, role claim.Role, look supervise.CheckLook, lookID string) (bool, error)
 	retroWakeHolds       func(ctx context.Context, issue string) (bool, error)
 	retroAfterCloseHolds func(ctx context.Context, issue string, run supervise.RetroRun) (bool, error)
 	rootHears            func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
@@ -506,10 +511,11 @@ type plan struct {
 	// one holder. Nil under tmux, and for a replaced runtime, where no launcher reports.
 	volumeReports *volumeTrimReports
 	// launchRounds is how the Kubernetes runtime's launches read the update round over a pod
-	// they would keep (launchRounds, prepareSandbox, sandbox.Options.RoundPodEnds): a pointer, so
-	// the runtime built inside openSupervision and the boot that fills it once the supervision is
-	// open hold the one holder. Nil under tmux, whose panes run in no pod, and for a replaced
-	// runtime, which is handed no such reading.
+	// they would keep, and whether a stop of a project's pause covers a pod they would end, and
+	// record a keep of such a pod (launchRounds, prepareSandbox, sandbox.Options.RoundPodEnds,
+	// PauseStopCovers, PauseStopKept): a pointer, so the runtime built inside openSupervision and
+	// the boot that fills it once the supervision is open hold the one holder. Nil under tmux,
+	// whose panes run in no pod, and for a replaced runtime, which is handed no such reading.
 	launchRounds *launchRounds
 	// launchMarks is how the Kubernetes runtime's launches tell the workflow of a gateway-class
 	// mark they could not write (launchMarks, prepareSandbox, sandbox.Options.LaunchMarkRefused):
@@ -609,6 +615,7 @@ type plan struct {
 	// kubernetes, whose probe reports it, and for a replaced runtime.
 	modelFallback func(ctx context.Context) string
 	clock         supervise.Clock
+	podStartClock supervise.Clock
 	orphanSweep   time.Duration
 	// bootCall is the bound a test gave each dependency call of the boot's claim steps and the
 	// restore of the held catch-ups (overrides.bootCall); zero is their production bound,
@@ -652,9 +659,11 @@ type plan struct {
 	strandedReportContext func(context.Context) context.Context
 	// beforeServingLatched is overrides.beforeServingLatched; nil runs nothing.
 	beforeServingLatched func(ctx context.Context)
-	// checkLaunch is overrides.checkLaunch; nil wraps the store with nothing, so every launch
-	// reaches the real store's own CheckLaunch.
-	checkLaunch func(context.Context, supervise.Claim) error
+	checkLaunch          func(context.Context, supervise.Claim) error
+	// release is the daemon-wide mark of a project release (projectRelease): the launch check,
+	// the runtime, the machines, the periodic work, the outbox and the operator's routes all read
+	// it. One per process, never nil: a daemon starts with the mark clear.
+	release *projectRelease
 	// enqueue writes outbox rows of an issue, all of them in one transaction, the workflow's own
 	// enqueue (workflowRuntime.enqueueOutbox); nil in a deployment with no workflow, which has no
 	// outbox to write to and no Dispatch issue to write on. run fills it beside repository, before
@@ -760,6 +769,10 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	if clock == nil {
 		clock = supervise.RealClock{}
 	}
+	podStartClock := o.podStartClock
+	if podStartClock == nil {
+		podStartClock = clock
+	}
 	totalsClock := o.totalsClock
 	if totalsClock == nil {
 		totalsClock = clock
@@ -790,12 +803,13 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(), deploymentApps: deploymentApps(cfg.Roles),
 		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
-		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop,
+		tools: reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop,
 		bootCall: o.bootCall, bootCallBegan: o.bootCallBegan,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
 		strandedReportContext: o.strandedReportContext,
 		beforeServingLatched:  o.beforeServingLatched,
 		pluginRelaunchable:    pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
+		release:    &projectRelease{},
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
 		outboxLaneCount:         o.outboxLaneCount,
 		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,

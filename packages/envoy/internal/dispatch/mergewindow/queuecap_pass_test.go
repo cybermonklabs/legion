@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -25,7 +26,7 @@ import (
 func newCapHarness(t *testing.T) (*mergewindowtest.Harness, *writes, map[int]string, func(string)) {
 	t.Helper()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	h.RequireChecks("ci-ok", mergewindow.CheckRunName)
+	h.RequireChecks("ci-ok", checknames.MergeWindowCheck)
 	base := h.Origin.SHA("main")
 	heads := map[int]string{}
 	for n, issue := range map[int]string{1: "ACME-1", 2: "ACME-2", 3: "ACME-3"} {
@@ -224,7 +225,7 @@ type twoRepositories struct {
 func newTwoRepositories(t *testing.T) *twoRepositories {
 	t.Helper()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	h.RequireChecks("ci-ok", mergewindow.CheckRunName)
+	h.RequireChecks("ci-ok", checknames.MergeWindowCheck)
 	h.Origin.Serve(t, "o/s")
 	repos := []string{mergewindowtest.Repo, "o/s"}
 	x := &twoRepositories{h: h, w: &writes{h: h}, heads: map[int]string{}, queues: map[string][]mergewindow.QueueEntry{
@@ -460,7 +461,7 @@ func TestTheEvaluatorPostsAFreeingRunBeforeHoldsThatRevokeNothing(t *testing.T) 
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	h.RequireChecks("ci-ok", mergewindow.CheckRunName)
+	h.RequireChecks("ci-ok", checknames.MergeWindowCheck)
 	w := &writes{h: h}
 	base := h.Origin.SHA("main")
 	heads := map[int]string{}
@@ -583,7 +584,7 @@ func TestQueueCapEvaluatorTracksRequiredCheckChanges(t *testing.T) {
 	w.require(t, "the check is not required", create(heads[1], "success", freeTitle(1)),
 		create(heads[2], "success", freeTitle(2)), create(heads[3], "success", freeTitle(3)))
 
-	h.RequireChecks("ci-ok", mergewindow.CheckRunName)
+	h.RequireChecks("ci-ok", checknames.MergeWindowCheck)
 	h.Reconcile()
 	h.Pass()
 	w.require(t, "the check becomes required", create(heads[1], "failure", capTitle(1, 1)), create(heads[3], "failure", capTitle(3, 1)))

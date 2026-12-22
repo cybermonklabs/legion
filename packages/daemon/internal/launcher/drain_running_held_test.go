@@ -160,7 +160,7 @@ exit 5`, "sh", started, finished, released)
 			}()
 			err = held.Wait()
 			close(stop)
-			drains := <-drained
+			drains := testwait.Receive(t, "the drain loop to stop", drained)
 			guard.done(pid)
 			if held.ProcessState == nil || held.ProcessState.ExitCode() != 5 {
 				t.Fatalf("round %d: the held child reads %v (%v) after %d drains, want its own exit 5: a drain signalled a child it forked", round, held.ProcessState, err, drains)

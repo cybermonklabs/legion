@@ -104,7 +104,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 	}
 	f.send()
 
-	items, err := List(t.Context(), f.database.Pool, session, f.now.Add(-72*time.Hour), false)
+	items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, session, f.now.Add(-72*time.Hour), false)
 	if err != nil {
 		t.Fatal(err)
 	}

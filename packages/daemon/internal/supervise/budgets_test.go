@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestLaunchFailuresRunOutIntoFailed(t *testing.T) {
@@ -508,7 +509,7 @@ func TestASpawnCutShortByItsContextIsChargedNothing(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the launch did not end with its context")
 	}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	h.wantState(StateLaunching)
 	h.wantBudgets(Budgets{})
 	// The gate answered the one try itself, so the fake behind it recorded no Spawn; a retry would

@@ -28,11 +28,15 @@ func (o *observer) mark(token claim.Token) {
 
 // join records loc as its claim's incarnation and, under a running Observe, evaluates it at once
 // against the synced stores: a process that died while no runtime watched it is reported the
-// moment the runtime is told of it.
+// moment the runtime is told of it. It drops the claim's unread entry (dispatchTokenUnread), which
+// named an incarnation this one replaces: a launch that starts counts its own generation
+// (launchedDispatchToken), one whose pod ended starts none, and a sweep that read its claims
+// before this launch may have adopted the earlier locator after the launch let it go.
 func (r *Runtime) join(loc runtime.Locator) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.watch[loc.Claim] = loc
+	delete(r.dispatchTokenUnread, loc.Claim)
 	if r.observer != nil {
 		r.observer.mark(loc.Claim)
 	}
@@ -57,7 +61,10 @@ func (r *Runtime) launcherReported(token claim.Token) {
 // and stays. A pod's event reads its end under r.mu too (captureEndReading), so at a boot an event
 // before this hold sees no claim of the pod and leaves the line to tellEndReadings, and an event
 // after it sees every claim of the pod locs names: either way the line names every one of them.
-func (r *Runtime) adopt(locs []runtime.Locator) {
+// Each claim it joins stays unread until an observation reads its generation running
+// (dispatchTokenUnread); whole, that locs is every known claim that names a process, marks the
+// count of live Dispatch tokens as reconciled (dispatchTokensReconciled).
+func (r *Runtime) adopt(locs []runtime.Locator, whole bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, loc := range locs {
@@ -65,9 +72,15 @@ func (r *Runtime) adopt(locs []runtime.Locator) {
 			continue
 		}
 		r.watch[loc.Claim] = loc
+		if r.dispatch.Broker {
+			r.dispatchTokenUnread[loc.Claim] = loc.Incarnation
+		}
 		if r.observer != nil {
 			r.observer.mark(loc.Claim)
 		}
+	}
+	if whole {
+		r.dispatchTokensReconciled = true
 	}
 	r.tellEndReadings()
 }
@@ -78,6 +91,7 @@ func (r *Runtime) forget(token claim.Token) {
 	r.mu.Lock()
 	delete(r.watch, token)
 	delete(r.sessions, token)
+	delete(r.dispatchTokenUnread, token)
 	live, moved := r.keepDispatchToken(token, "", false)
 	r.mu.Unlock()
 	r.logLiveDispatchTokens(live, moved)
@@ -93,6 +107,9 @@ func (r *Runtime) forgetIf(loc runtime.Locator) {
 	}
 	if named, ok := r.sessions[loc.Claim]; ok && named.incarnation == loc.Incarnation {
 		delete(r.sessions, loc.Claim)
+	}
+	if unread, ok := r.dispatchTokenUnread[loc.Claim]; ok && unread == loc.Incarnation {
+		delete(r.dispatchTokenUnread, loc.Claim)
 	}
 	live, moved := len(r.dispatchTokenClaims), false
 	if held, ok := r.dispatchTokenClaims[loc.Claim]; ok && held == loc.Incarnation {
@@ -158,12 +175,17 @@ func (r *Runtime) LaunchSession(loc runtime.Locator) (string, bool) {
 // DispatchTokens answers the two counts a deployment under dispatch_token_broker reads before it
 // removes dispatch_token_transition_file (DispatchTokens): the launches since this runtime was
 // built that carried the transition token, with the time of the last, and the claims whose live
-// generation started with a Dispatch token (dispatchTokenClaims). Without the setting nothing is
-// counted, and nothing reads them (the daemon's dispatchTokensOf).
+// generation started with a Dispatch token (dispatchTokenClaims), complete once a whole
+// reconciliation left no adopted claim unread. Without the setting nothing is counted, and nothing
+// reads them (the daemon's dispatchTokensOf).
 func (r *Runtime) DispatchTokens() DispatchTokens {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return DispatchTokens{TransitionLaunches: r.transitionLaunches, LastTransitionLaunch: r.lastTransitionLaunch, LiveLaunches: len(r.dispatchTokenClaims)}
+	return DispatchTokens{
+		TransitionLaunches: r.transitionLaunches, LastTransitionLaunch: r.lastTransitionLaunch,
+		LiveLaunches: len(r.dispatchTokenClaims),
+		Complete:     r.dispatchTokensReconciled && len(r.dispatchTokenUnread) == 0,
+	}
 }
 
 // launchedDispatchToken keeps, under dispatch_token_broker, once the start of a launch starting as
@@ -205,6 +227,9 @@ func (r *Runtime) observeDispatchToken(loc runtime.Locator, carried bool) {
 	if current, ok := r.watch[loc.Claim]; !ok || current.Incarnation != loc.Incarnation {
 		r.mu.Unlock()
 		return
+	}
+	if unread, ok := r.dispatchTokenUnread[loc.Claim]; ok && unread == loc.Incarnation {
+		delete(r.dispatchTokenUnread, loc.Claim)
 	}
 	live, moved := r.keepDispatchToken(loc.Claim, loc.Incarnation, carried)
 	r.mu.Unlock()
