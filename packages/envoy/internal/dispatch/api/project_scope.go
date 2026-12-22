@@ -90,9 +90,11 @@ package api
 // reuses), gets this refusal too, so it answers as an id no document has, the answer the document
 // check gives every other caller (withinSeenDocument); and so do an ask and an issue the
 // hidden-target layer outside marked (withinSeenTarget), which answer as an id no ask has and a
-// key no issue has. On every other write the list alone decides here, and the check reads no
-// caller's projects: a token naming a private project, held by a person that the project's access
-// list does not name, passes this check. A document such a write names by its issue's or its
+// key no issue has. On every other write the credential's list decides here
+// (access.CredentialCovers), read as restricted for a results token, a delegated write and a
+// restricted member's token (requestViewer's member kind), and the check holds the write to no
+// project its caller reads: a token naming a private project, held by a person that the project's
+// access list does not name, passes this check. A document such a write names by its issue's or its
 // project's key is then the document check's to answer, with the 404 of a document, an issue or a
 // project that does not exist, where a key nobody holds gets this refusal; and its other writes of
 // the project's issues, comments, messages and results reach their handlers, a gap left to row

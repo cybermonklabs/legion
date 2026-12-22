@@ -167,12 +167,13 @@ func (refusal *artifactDeletedRefusal) body(code string) artifactDeletedBody {
 // Only a person removes a document: a credential without the person scope is refused 403
 // OAUTH_SCOPE_REQUIRED before anything is read (actingPerson), an id that names nothing among
 // them. A document of a project the caller does not read is answered as an id no document has,
-// 404 ARTIFACT_NOT_FOUND before any lock is taken (withinSeenDocument, through beginRemovalWrite's
-// read by id). A document a database already holds marked deleted, which no route of this build
-// writes and a database a build that wrote the mark served can hold, is answered 204 with nothing
-// written: its mark and its count stand. Then the refusals the release before the mark answered, in
-// its order: a closed issue's document, 409 ISSUE_CLOSED (refuseClosed); what the row alone answers
-// (artifactRowIsUntouched); and what the document holds (artifactIsUntouched).
+// 404 ARTIFACT_NOT_FOUND, before the handler runs: both delete routes are sightPath, so the sight
+// gate answers it (holdToSight, sightNotFound). A document a database already holds marked
+// deleted, which no route of this build writes and a database a build that wrote the mark served
+// can hold, is answered 204 with nothing written: its mark and its count stand. Then the refusals
+// the release before the mark answered, in its order: a closed issue's document, 409 ISSUE_CLOSED
+// (refuseClosed); what the row alone answers (artifactRowIsUntouched); and what the document holds
+// (artifactIsUntouched).
 //
 // The removal of an issue's document takes two locks: the issue's owner lock (beginRemovalWrite),
 // as the title correction does (renameArtifact), so a correction and a removal of one owner cannot

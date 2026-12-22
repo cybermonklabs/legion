@@ -405,9 +405,11 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		return model.Actor{}, false, err
 	}
 	// A token the broker scoped to its person holds the person scope, except a Dispatch sign-in's
-	// token, which holds only the scopes its person approved, possibly none (caller.Consented): a
-	// token that holds the person scope is the person's own agent acting for them, so it reads,
-	// writes and answers their questions as they do.
+	// token, which holds only the scopes its person approved, possibly none (caller.Consented). A
+	// token that holds the person scope is the person's own agent acting for them, as far as its
+	// marks let it: a person's pod's token is refused its person's own decisions
+	// (refusePersonPodDecision), and refuseLimitedToken holds a read-only or approve-only token to
+	// the routes it may call.
 	// On a broker that serves no approve capability, a box sign-in approves only after its
 	// person confirms it as Dispatch's human caller. Only that caller decides.
 	//

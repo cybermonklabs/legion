@@ -3611,11 +3611,14 @@ var verificationRolePredicate = documentRolePredicate("", model.ArtifactRoleVeri
 var aliasedVerificationRole = documentRolePredicate("a", model.ArtifactRoleVerification)
 var aliasedPlanRole = documentRolePredicate("a", model.ArtifactRolePlan)
 
-// decisionsAreNodes is the 409 refusing an upload or a create named name, on an issue, whose slug
-// is the slug of a decisions document, and any write of new text to an issue's decisions document
-// once it is retired (retiredDocumentRefusal): a decision is a
-// `decision` block of the spec, and a document of that name would be stored where nothing reads
-// it. The refusal stays: a route keeps a thing it stops taking declared and refuses it by name.
+// decisionsAreNodes is the 409 refusing, on an issue, a new document or file (an upload or a
+// create) or a rename of another document to name, where name's slug is the slug of a decisions
+// document, and any write of new text to an issue's decisions document once it is retired
+// (retiredDocumentRefusal). A decision is a node of the store - an agent's a `decision` block of
+// any of the issue's documents, a person's the answered ask's own node - and no read answers a
+// decision from a decisions document's text (decisions.go), so the refusal sends its caller to
+// write `decision` blocks instead. The refusal stays: a route keeps a thing it stops taking
+// declared and refuses it by name.
 // It reads the name and not the issue, so a document of any other name is taken. An upload that
 // finds an issue's decisions document that still stands is that document's next version, which
 // the decisions step converts, and is never refused.

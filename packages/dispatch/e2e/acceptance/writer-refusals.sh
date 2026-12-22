@@ -193,7 +193,10 @@
 #                 marks-changed                         the publication that adds the pair: 200, no
 #                                                       mark and no daemon_proven row of the project,
 #                                                       and both counts as before it
-#                 marks-unchanged                       the same publication again: the same
+#                 marks-unchanged                       the same publication again: the same 200, no
+#                                                       mark and no daemon_proven row of the project,
+#                                                       and both counts as before the first
+#                                                       publication
 #   text        c-text (plan.md R10): reads every command's --help from
 #               `dispatch --help`, `dispatch claim` (and release) on a Legion-labelled issue,
 #               decoded GET /api/v1 and GET /api/v2, both committed OpenAPI documents,

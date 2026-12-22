@@ -88,13 +88,15 @@ import { ONE_PIXEL_PNG } from "./one-pixel-png";
  *   absent. For the disagreement `c-spine` names, `seedSpineCases` seeds a decision whose block
  *   links one requirement while the answered question a reader would read as that requirement's
  *   origin is another node.
- * - **A decision.** A decision is the planner's `decision` block of the spec's `## Decisions`
- *   part, a node of the store, which carries its facts as attributes: the blocks it shaped
+ * - **A decision.** A decision is a node of the store: an agent's is a `decision` block of any of
+ *   the issue's documents, which carries its facts as attributes - the blocks it shaped
  *   (`shaped`), the ask it settles (`from_ask`), how unsure it is (`uncertainty`) and whether a
- *   later one replaced it (`replaced`). Dispatch refuses a document of decisions (409
+ *   later one replaced it (`replaced`) - and a person's is the answered ask's own node. The seeds
+ *   here write every agent decision as the planner's `decision` block of the spec's
+ *   `## Decisions` part. Dispatch refuses a new issue document named `decisions.md` (409
  *   `DECISIONS_ARE_NODES`), and the decisions read answers each decision as an entry (`entries`)
- *   of its node (`packages/envoy/internal/dispatch/api/decisions.go`). A decision's words still
- *   name the blocks it shaped and the ask it settles, as a reader would write them.
+ *   of its node (`packages/envoy/internal/dispatch/api/decisions.go`). A seeded agent decision's
+ *   words still name the blocks it shaped and the ask it settles, as a reader would write them.
  * - **Depth below a document.** `document_blocks` holds no ordinal (its `create table` in migration
  *   `0121_block_graph`), and a document is no node of the tree, so a typed block sits directly
  *   under the issue unless the model gives it a parent of its own (a check or a plan task under
