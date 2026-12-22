@@ -12,6 +12,7 @@ go_library(
         "keyed_generated.go",
         "outage.go",
         "replies.go",
+        "sub_workflow.go",
         "take_in.go",
         "types.go",
         "wire.go",

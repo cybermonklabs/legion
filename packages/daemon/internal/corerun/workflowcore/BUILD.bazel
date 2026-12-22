@@ -15,6 +15,7 @@ go_library(
         "report.go",
         "save.go",
         "settle_inputs.go",
+        "sub_owner.go",
         "workflowcore.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/corerun/workflowcore",

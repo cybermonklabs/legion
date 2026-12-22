@@ -103,6 +103,7 @@ go_library(
         "step_models.go",
         "steps.go",
         "stranded.go",
+        "sub_workflow.go",
         "superseding_approval.go",
         "table.go",
         "take_in.go",
@@ -577,6 +578,10 @@ go_test(
         "sub_architect_failed_test.go",
         "sub_architect_revive_left_phase_test.go",
         "sub_architect_revive_test.go",
+        "sub_owner_routes_test.go",
+        "sub_owner_workflow_test.go",
+        "sub_workflow_receipt_test.go",
+        "sub_workflow_test.go",
         "superseding_approval_test.go",
         "table_test.go",
         "take_own_pull_merged_test.go",
@@ -676,6 +681,7 @@ go_test(
     # with two stress-ng workers (--load 2) it ran 855.6 s (run 20261220T194736Z-e8e1d26bdf25-4242).
     tags = ["cpu:4"],  # keep
     deps = [
+        "//packages/daemon/internal/admit",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",
         "//packages/daemon/internal/claim",
@@ -717,6 +723,7 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
+        "//packages/daemon/internal/workflow/workflowtest",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
