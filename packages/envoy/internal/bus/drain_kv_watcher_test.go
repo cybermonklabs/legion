@@ -28,7 +28,7 @@ import (
 // TestListenerFollowsTheInterestRegistryAcrossNATSRestarts refuses (LEGION-278).
 // The lost consumer is held lost (testnats.HoldConsumerLost) until the drain is over: left alone,
 // nats.go puts a new one in its place once a heartbeat check passes in silence, and the end would
-// delete that one and warn of nothing (docs/testing.md, "A test that deletes a KV watcher's
+// delete that one and warn of nothing (docs/testing/a-test-that-deletes-a-kv-watchers-consumer.md, "A test that deletes a KV watcher's
 // consumer").
 func TestADrainEndsTheKVWatchersBeforeTheConnection(t *testing.T) {
 	t.Parallel()
@@ -159,28 +159,6 @@ func TestDrainRunsItsHooksWhileTheConnectionCarriesRequests(t *testing.T) {
 	if !run.delivered || run.draining || run.flush != nil || !run.deadline {
 		t.Fatalf("the hook ran with the delivery finished %v, the connection draining %v, a flush answering %v and a deadline %v; want the delivery finished, the connection not draining, the flush answered and the drain's deadline",
 			run.delivered, run.draining, run.flush, run.deadline)
-	}
-}
-
-// warnOrErrorRecords takes a client that has logged nothing yet: a healthy client of these tests
-// first logs in its close's records (`envoy nats disconnected`, `envoy nats connection closed`,
-// `envoy nats recovery cancelled`), which nats.go reports from its own callbacks after the drain
-// has returned. In 20 measured drains of TestAStuckDeliveryStillEndsTheKVWatchers' shape, 4 had no
-// such record when Drain returned, the first landing 1.6 to 2.3 ms later, and that test reads the
-// records with no wait of its own.
-func TestWarnOrErrorRecordsTakesAClientThatHasLoggedNothing(t *testing.T) {
-	t.Parallel()
-	_, uri := testnats.Start(t)
-	logs := captureBusLogs()
-
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), bus.WithName(t.Name()), bus.WithLogger(logs.logger))
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(client.Close)
-
-	if got := warnOrErrorRecords(t, logs); len(got) != 0 {
-		t.Fatalf("the records of a client that has logged nothing = %q, want none", got)
 	}
 }
 

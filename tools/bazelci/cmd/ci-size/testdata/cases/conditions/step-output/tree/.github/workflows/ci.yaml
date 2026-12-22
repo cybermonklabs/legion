@@ -1,0 +1,10 @@
+on: pull_request
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - id: probe
+        run: echo "run=true" >> "$GITHUB_OUTPUT"
+      - name: gated
+        if: steps.probe.outputs.run == 'true'
+        run: echo gated

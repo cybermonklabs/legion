@@ -52,8 +52,8 @@ type workflowRuntime struct {
 	admission *admit.Admission
 	handlers  []intake.Handler
 	dispatch  dispatch.Client
-	// runner is the workflow core's runner (workflowcore.Runner), which decides what a phase
-	// worker's completion advances and is told each delivery of a task it owed.
+	// runner is the workflow core's runner (workflowcore.RunnerUnder, under coreLimits), which
+	// decides what a phase worker's completion advances and is told each delivery of a task it owed.
 	runner *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
 	// startFailures retries observations that could not be stored while leaving the launch free
 	// to continue; the store checks the original live episode again on every attempt.
@@ -145,7 +145,13 @@ type workflowRuntime struct {
 	setRepositories func(ctx context.Context, repositories []ghrepo.Repository) error
 	// setRankProjects stands in for the Dispatch durable's filter update in reader tests.
 	setRankProjects func(context.Context, []string) error
-	outbox          *outbox
+	// githubBacklog stands in for the consumers' reading of the GitHub backlog that the start read
+	// waits on (awaitGitHubBacklog) in a test. Nil means w.consumers, and a runtime that opens no
+	// consumers, as a reader test's, waits for nothing. catchUpBound and catchUpEvery are a test's
+	// bound and interval of that wait; zero means startReadCatchUpBound and startReadCatchUpEvery.
+	githubBacklog              githubBacklog
+	catchUpBound, catchUpEvery time.Duration
+	outbox                     *outbox
 	// outboxWake is the outbox as the records' wake reaches it (wakeOutbox): the records are built
 	// at open, before the outbox exists, and the facts the boot applies before attach write rows
 	// through them, so the wake forwards to whatever attach has stored, and to nothing before
@@ -279,6 +285,10 @@ type workflowRuntime struct {
 	// outboxSweep is how often the outbox sweeps its lanes (overrides.outboxSweep), which attach
 	// hands the outbox (outbox.sweepEvery); zero is outboxLease.
 	outboxSweep time.Duration
+	// coreLimits are the limits the workflow core's composed step runs under (overrides.coreLimits,
+	// which openWorkflow takes before it builds the engine); the zero value is
+	// coredaemon.DefaultLimits.
+	coreLimits coredaemon.Limits
 	// holdWarnAfter and holdWarnEvery bound the watchdog log a hold that never releases gets: zero
 	// means the production defaults. A test shortens both to bound how long the warning takes to
 	// observe.
@@ -554,7 +564,10 @@ type workflowRuntime struct {
 //
 // acts is the acts boot chose for this host's workspaces (plan.paneActs), which the outbox makes
 // its workspace acts through and through which the backfill reads the shared clones.
-func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs) (opened *workflowRuntime, _ error) {
+//
+// coreLimits are the limits the workflow core's composed step runs under (overrides.coreLimits):
+// the zero value, in production, is coredaemon.DefaultLimits.
+func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, coreLimits coredaemon.Limits) (opened *workflowRuntime, _ error) {
 	if cfg.DispatchURL == "" {
 		return nil, nil
 	}
@@ -579,7 +592,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		receipts = githubrate.NewReceiptStream(githubrate.NativeIdentity("daemon", cfg.Revision), log, time.Now)
 		counter.SetReceiptStream(receipts)
 		tokens = owned
-		rates = newRateReader(owned, counter, cfg.GitHubApps, cfg.Project, githubAPI, repos.servedLiveRepositories, repos.liveReadDone(), log)
+		rates = newRateReader(owned, counter, cfg.GitHubApps, cfg.Project, githubAPI, log)
 	}
 	// The process runs one workflow, which owns the REST client's transport and the manager it
 	// made. A boot that fails before returning the workflow gives the transport back and closes
@@ -620,7 +633,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		mergeStateRunning: map[pullRead]*mergeStateRun{}, baseWake: newWakeSet[string](), etags: githubrest.NewETags(etagBytes),
 		controllerWake: cfg.ControllerWakeInterval, githubAPI: githubAPI, now: clock, graphQLShare: cfg.GitHubGraphQLShare, appCalls: appCalls,
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),
-		rates:           rates, receipts: receipts, ownsTransport: ownsTransport,
+		rates:           rates, receipts: receipts, ownsTransport: ownsTransport, coreLimits: coreLimits,
 	}
 	// A read of a default branch GitHub's rate limit refuses, answered from the branch held, is
 	// logged and read again once the limit has passed, wherever it is made.

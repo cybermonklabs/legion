@@ -5,8 +5,7 @@ import (
 	"testing"
 )
 
-// keptHandOverSeeds is the seeds of TestADecisionHeldInTheOldArchitectsTaskAtAHandOverReachesTheChild,
-// which TestTheKeptModelRunsOnlyRowsALaneWouldClaim drives under its audit too.
+// keptHandOverSeeds is the seeds of TestADecisionHeldInTheOldArchitectsTaskAtAHandOverReachesTheChild.
 var keptHandOverSeeds = []int64{13, 20, 24}
 
 // A child's decision that an old root's start task already named, and that the task still holds

@@ -118,10 +118,15 @@ def RunOver (s : State) (r : OpenRun) : Prop :=
 
 /-- GitHub's state, as the engine writes it into the record: the own pull request, the linked ones, the review
 decisions of the rows and each task's own pull request. A pull request that merged stays merged, and where it merged
-(into main or into another issue's branch) stays. Every other field of a row and a task is unchanged. -/
+(into main or into another issue's branch) stays. The write that makes the own pull request merged leaves no conflict of
+its head with its base on it, neither the confirmed one (`conflictingHead`) nor a first read waiting for its second
+(`conflictRead`): a merged pull request merges nothing more (`workflow/pullrequest.go`, `markMerged`). Every other
+field of a row and a task is unchanged. -/
 def GitHubWrite (s : State) (pr : PullRequest) (rows : List Row) (tasks : List Task) : Prop :=
-  (s.pullRequest.state = PullRequestMerged →
-    pr.state = PullRequestMerged ∧ pr.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase) ∧
+  ((s.pullRequest.state = PullRequestMerged →
+      pr.state = PullRequestMerged ∧ pr.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase) ∧
+    (s.pullRequest.state ≠ PullRequestMerged → pr.state = PullRequestMerged →
+      pr.conflictingHead = "" ∧ pr.conflictRead = "")) ∧
   rows.length = s.rows.length ∧
     (∀ k, k < rows.length → rows.getD k default = { s.rows.getD k default with decision := (rows.getD k default).decision }) ∧
   tasks.length = s.tasks.length ∧
@@ -309,8 +314,12 @@ def AncestryWrite (s : State) (tasks : List Task) : Prop :=
         (t.passedHeadOnMain = true → t'.passedHeadOnMain = true)
 
 /-- The key under which the engine writes, beside a read's answer, the digest of the inputs that read compared
-(`record.ReadInputsKey`, `workflow/attestation.go:684` at #10082's head 0d2156a2). -/
+(`record.ReadInputsKey`). -/
 def readKey (t : Task) : String := "read:" ++ t.id
+
+/-- The key under which the engine writes, beside the digest, the value naming the inputs the read compared
+(`record.ReadComparedKey`): the read's prefix and a dot, which no task's id holds, so it is the read key of no task. -/
+def readComparedKey (t : Task) : String := "read:" ++ t.id ++ ".compared"
 
 /-- The engine's guard on the answer `inputs` of the read of the head of the task at `i` (`attestationJoined`,
 `workflow/attestation.go:634-690` at #10082's head 0d2156a2). The engine records nothing for an answer outside it:
@@ -332,13 +341,28 @@ def ReadAnswerOK (s : State) (i : Nat) (inputs : List Input) : Prop :=
 instance (s : State) (i : Nat) (inputs : List Input) : Decidable (ReadAnswerOK s i inputs) := by
   unfold ReadAnswerOK; infer_instance
 
-/-- What the engine writes for an answer it takes (`workflow/attestation.go:677-687` at 0d2156a2, main's #9982 rule E1,
-a REGRESSION fix #10082 carries): the answer replaces the task's joined inputs, with the digest `digest` of the inputs
-the read compared under `readKey`, its joined head kept; the loader reads that digest back as the inputs the read
-compared (`readCompared`, `readComparedKnown`: `Task`'s docstring, `Types.lean`). -/
-def answeredTask (s : State) (t : Task) (inputs : List Input) (digest : String) : Task :=
-  { t with joinedInputs := putInput (inputs.foldl putInput []) { key := readKey t, head := digest },
+/-- What the engine writes for an answer it takes (`attestationJoined` in `workflow/attestation.go`): the answer
+replaces the task's joined inputs, with the digest `digest` of the inputs the read compared under `readKey` and, beside
+it under `readComparedKey`, the value `compared` that names those inputs, its joined head kept; the loader names those
+inputs as the ones the read compared (`readCompared`, `readComparedKnown`: `Task`'s docstring, `Types.lean`). The
+copy holds `digest` and `compared` as opaque strings: the loader reads `compared` back as `readCompared`, which the
+copy sets itself. -/
+def answeredTask (s : State) (t : Task) (inputs : List Input) (digest compared : String) : Task :=
+  { t with joinedInputs := putInput (putInput (inputs.foldl putInput []) { key := readKey t, head := digest })
+             { key := readComparedKey t, head := compared },
            readCompared := (readInputs s t).1, readComparedKnown := true }
+
+/-- The inputs a read's answer found, as the loader reads them of a task's joined inputs: every input whose key is
+neither the own-head read's nor a read's (`record.ReadCompared`'s fallback, `corerun/workflowcore.LoadedRead`). -/
+def foundInputs (t : Task) : List Input :=
+  t.joinedInputs.filter fun x => !("head:".isPrefixOf x.key || "read:".isPrefixOf x.key)
+
+/-- What the loader leaves of a task whose read holds its digest alone, as a daemon that reads only the digest writes
+it (`record.ReadCompared`'s fallback). `digestMatch` is the loader's test that the digest of the inputs the answer
+found is the read's, which the copy holds opaque: where it holds, the found inputs (`foundInputs`), known; where it does
+not, the task as it was, its read unknown, which the loader reads by its digest at load instead. -/
+def loadedDigestOnly (t : Task) (digestMatch : Bool) : Task :=
+  if digestMatch then { t with readCompared := foundInputs t, readComparedKnown := true } else t
 
 /-- The tasks that run at a step waiting for nothing, each at its place. -/
 def idleSteps (s : State) : List (String × Int64) :=
@@ -456,9 +480,9 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   digest of the inputs the read compared (`answeredTask`); the issue write makes the fact settle. The core asks the read
   only where it is due (`queueAttestationRead`, `Attest.lean`), so the answer is of a task whose read is due.
   Known limit: a read asked while due and answered after a need of the task was returned is outside this write. -/
-  | readAnswer (s : State) (i : Nat) (inputs : List Input) (digest : String) : i < s.tasks.length →
+  | readAnswer (s : State) (i : Nat) (inputs : List Input) (digest compared : String) : i < s.tasks.length →
       Attesting (s.tasks.getD i default) → ReadDue s (s.tasks.getD i default) → ReadAnswerOK s i inputs →
-      EngineWrite s (withTask s i (answeredTask s (s.tasks.getD i default) inputs digest)) [] []
+      EngineWrite s (withTask s i (answeredTask s (s.tasks.getD i default) inputs digest compared)) [] []
   /-- The answer of a join the core asked (`join`): the task's joined head and inputs, its wait for the join ended, and
   its start given in the same fact (`workflow/task_copy.go:65-140` `taskJoined`: `SetJoinedHeads`, `SetJoinResult`,
   `SetStepWait(none)`, then `startWaited`). -/

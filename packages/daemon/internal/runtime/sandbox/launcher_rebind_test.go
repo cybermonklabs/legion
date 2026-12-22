@@ -223,7 +223,7 @@ func TestAHelloBindsNoPodWhoseLaunchTurnIsHeld(t *testing.T) {
 }
 
 // A binding at a hello that cannot read its pod from the stores, whose feeds the API server
-// refuses, fails as a failed request does: it is logged, as docs/kubernetes.md says every binding
+// refuses, fails as a failed request does: it is logged, as docs/kubernetes/the-daemons-kubernetes-request-rate.md says every binding
 // that fails is, and it is not declined, so it holds the pod off (heldOffCalls).
 func TestABindingAtAHelloThatCannotReadItsPodIsLogged(t *testing.T) {
 	t.Parallel()

@@ -20,7 +20,7 @@ It also refuses `asOfCaller` on each row but `GET /api/v1/whoami` and `GET /api/
 
 - *Answers* (`asOfAnswers`): the route answers `as_of` and the cut of a read-only token.
   The descriptions on the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) name the members each of these routes can leave out.
-  Each declares `as_of` on its query struct (`internal/dispatch/api/routes_shapes.go`), but `GET /api/v1/search`.
+  Each declares `as_of` on its query struct (`internal/dispatch/api/routes_shapes.go`, or `commentReadQuery` in `internal/dispatch/api/comment_queries.go` for `GET /api/v1/comments/{id}`), but `GET /api/v1/search`.
   A client sends a search at a cut to `GET /api/v1/search/results`, as it sends there each member that `GET /api/v1/search` does not declare (`everyBuildReadsSearch`, `packages/contracts/src/dispatch-api-constants.ts`).
   `TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument` holds the committed OpenAPI document to these declarations.
 
@@ -154,6 +154,7 @@ It refuses a `since` more than 7 days before the cut with `400 INVALID_QUERY`, a
 An agent host's own poll sends `since` 72 hours before the present, and no `since` where the list it keeps was answered at a cut or a read since then was answered with the list left out at one (`readSessionAnswers`, `packages/envoy-client/src/session-answers.ts`).
 A read answered at a cut when it asked at the present, or at the present when it asked at a cut, asks again at once as it was answered.
 So under a token that carries a cut, that poll gets the items of the 72 hours before the cut, and it is never refused.
+At a cut that route answers no `cursor`, and a read with `after` answers no change and the cursor it was given: nothing changes after any point of a cut.
 At a cut, `GET /api/v1/asks/open` counts each `age_seconds` from the cut.
 
 **A response member named `as_of`** is not proof that Dispatch read at a cut.

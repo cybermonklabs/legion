@@ -61,6 +61,16 @@
     "model": {
       "type": "string"
     },
+    "plan_document": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/StepPlanDocument"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "profile": {
       "type": [
         "null",
@@ -154,6 +164,7 @@
     }
   },
   "required": [
+    "plan_document",
     "id",
     "issue",
     "task",

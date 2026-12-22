@@ -62,8 +62,9 @@ A Dispatch sign-in holds the scopes its person approved: `person`, `p0` and `iss
 Of the broker-issued tokens, only a Dispatch sign-in's may hold `p0`; it may also hold `issue-create`, and may request either without `person`.
 A [Legion daemon token](#legion-status-scope) holds `legion-status` alone.
 With it, and only for its own project, the daemon opens and ends that project's one outage issue through `POST /api/v2/projects/{key}/legion-outages`; that route is not a form of issue creation, so `DISPATCH_ISSUE_CREATE_SCOPE` does not govern it and grants nothing else.
-A project controller's own token, whose account entry the broker's `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` marks, holds `issue-create` alone; with `DISPATCH_ISSUE_CREATE_SCOPE` on, it creates issues only in the one project it names.
-See [read-only tokens](#read-only-tokens), [results tokens](#results-tokens) and [approve-only tokens](#approve-only-tokens) for credentials limited to specific operations.
+The pod the broker's `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names for its account, such as a project's controller pod, gets `issue-create` alone when its trade proves the key bound to its live registration and does not ask for `read`.
+With `DISPATCH_ISSUE_CREATE_SCOPE` on, it creates issues only in the one project it names.
+See [read-only tokens](#read-only-tokens), [results tokens](#results-tokens), [approve-only tokens](#approve-only-tokens) and [delegated tokens](#delegated-tokens) for credentials limited to specific operations.
 
 On a broker that serves no approve capability, a box sign-in approves only after its person confirms it as Dispatch's human caller.
 Only that caller decides whether to give a box sign-in `approve`.
@@ -123,16 +124,18 @@ Dispatch sign-ins and personal tokens can receive `issue-create` with `DISPATCH_
 That setting controls enforcement, not grants, and is off by default.
 With it on, issue creation requires `person` or `issue-create` within existing project access; with it off, existing create behavior remains (`refuseIssueCreateWithoutScope`).
 Neither scope bypasses P0 or parent rules.
-Apart from Dispatch sign-ins and marked controller tokens, no broker-issued token holds `issue-create`; only a Dispatch sign-in's may hold `p0`.
+Apart from Dispatch sign-ins and the token of the pod `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names, no broker-issued token holds `issue-create`; only a Dispatch sign-in's may hold `p0`.
 No shared token or service-account token holds either.
 Personal tokens cannot combine `read` with `approve`, `p0` or `issue-create`; both token API versions refuse those combinations with `400 TOKEN_SCOPES_INPUT` before storage.
 
 ## Read-only tokens
 
 A read-only token is any token that holds `read`, and it may only read.
-The broker mints it from a read entry (`BROKER_EXCHANGE_READ_ACCOUNTS`): that token holds the OAuth scope `read` alone and the project scope `none`, names a service and a fixed session, and names no person and no project.
+The broker mints it from a read entry (`BROKER_EXCHANGE_READ_ACCOUNTS`):
+that token holds the OAuth scope `read` alone and the project scope `none`, names a service and a fixed session, and names no person and no project.
 The broker refuses a result entry's request for `read` with `invalid_scope`; it never narrows a [results token](#results-tokens).
 It refuses `read` with `invalid_request` on an exchange for a job entry's token, which it mints whole, with no scope, and on one for a Dispatch sign-in's token, which it mints whole with its approved scopes (`Provider.decide`), and on a trade for the approve capability's proxy placeholder, since a trade narrowed to reading approves nothing, before it reads the trade's holder proof (`Provider.exchangeGrant`, `placeholderReadRefused`), all in `internal/cipher/oauth/exchange.go`.
+A trade for a registered session's [delegated token](#delegated-tokens) takes no `scope` and no `as_of`: the exchange hands it to the delegation grant before it decides anything else (`Provider.exchangeGrant`), which reads the actor token and then refuses any form field but that trade's own with `400 invalid_request`, `DELEGATION_REQUEST_INVALID` (`delegationGrant` and `delegationProfile` in `internal/cipher/oauth/delegation.go`); where that actor token is live and the request's DPoP proof fails, the proof's refusal, `invalid_dpop_proof`, answers in its place (`writeDelegationError`).
 For every other exchange requesting `read`, the broker keeps the session, person or service, and projects the original exchange would have named.
 It uses the narrowed project scope `read-named`, `read-person` or `read-none` and can include a cut (`as_of`), the past time the token reads at.
 `brokerTokenVerifier` builds the verifier with `ciphertoken.Options.ServesReadOnly` set, so Dispatch accepts such a token and marks its credential read-only (`model.Credential.ReadOnly`), with its cut (`model.Credential.Cut`).
@@ -148,13 +151,16 @@ A `/api/v1` read that answers `as_of` answers it as of its cut, and `GET /api/v1
 Caller-introspection routes answer it with no cut.
 Every other read and `GET /ws/live` answer it `403 AS_OF_TOKEN_NOT_SERVED` (`contracts.DispatchAsOfTokenNotServed`) instead, naming the cut, rather than answer it with the present.
 No `/api/v2` route answers `as_of`.
-Both refusals come before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler, so a refused request claims no key and writes nothing but the record of the token's use: a broker token's spent DPoP proof, which the token's verification records before the refusal, or a personal token's last use.
-`GET /api/v1/issues/{key}/results` is a read: a read-only token's read of it asks GitHub exactly what a writer's read made at the same moment asks, answers what that read answers on the rows stored then, and stores no pull request head, no branch commit and no event.
+Both refusals come before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler, so a refused request claims no key and writes nothing but the record of the token's use:
+a broker token's spent DPoP proof, which the token's verification records before the refusal, or a personal token's last use.
+`GET /api/v1/issues/{key}/results` is a read:
+a read-only token's read of it asks GitHub exactly what a writer's read made at the same moment asks, answers what that read answers on the rows stored then, and stores no pull request head, no branch commit and no event.
 It keeps no answer after its request: it reads the writer's claims and settles of a commit's pull requests, the unseen holds and the default-branch cache without writing any of them, and each of its reads of the stored heads runs the writer's own statement over the stored rows with that request's own answers laid on.
 As in a writer's read, `githubapp.Client.RepositoryToken` fills the installation and token caches, and `delivery.Branches.unseenHeld` deletes a lapsed unseen hold when read.
 The REST transport records a limit GitHub answers in `github_rate_limits` for every process (`githubapp.Client.recordRESTLimit`).
 So every read at the present time asks GitHub what a writer's read at that moment asks.
-For each result commit that no stored head and no writer's claim or settle covers when the read plans, it makes one pulls read (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`, following each next page GitHub names, up to 10 pages of 30, `delivery.commitPullPages`, each page read within 16 MiB, `githubapp.CommitPullRequestsResponseLimit`).
+For each result commit whose plan finds no stored head, claim, settlement or hold, the request makes one pulls read (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`).
+It follows each next page GitHub names, up to 10 pages of 30 results (`delivery.commitPullPages`), each page read within 16 MiB (`githubapp.CommitPullRequestsResponseLimit`).
 A page past that bound fails the pulls read, so its commit reads as unknown, never as a commit no pull request heads.
 For each pull request that read names, it reads commit messages when the head is in the pull request's own repository and no link, eligible cited GitHub issue, branch or body `Dispatch:` trailer names an issue Dispatch holds, whatever its title or body mentions (`delivery.attributeHead`).
 It reads those messages once within the results read, however many of that read's pulls reads name the same pull request (`delivery.CommitMessageReads`).
@@ -162,21 +168,30 @@ It reads those messages once within the results read, however many of that read'
 A pulls read planned before an earlier application of the same read learns a head at that commit is discarded when applied and still counts.
 It makes one compare read for each step of an `after_merge` or `default_branch` walk that no fresh stored branch row and no unseen hold answers.
 It reads the check runs for a check CI proves at the newest pull request head on every read, following each next page GitHub names, up to 100 pages of 100 runs.
-A run of ci-ok's (`ci-ok`, or `ci-ok (<why>)`) whose `started_at` is at or after 2026-12-19T02:00:00Z, or that carries none, derives no result and reads `absent` (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`): from then a pull request's run of ci.yaml runs no test job, so its ci-ok proves no check (dispatch://INFRA-6469/ask/b2cd254b-6b29-4fc0-a624-058720bb4d12).
+A run of ci-ok's (`ci-ok`, or `ci-ok (<why>)`) whose `started_at` is at or after 2026-12-19T02:00:00Z, or that carries none, derives no result and reads `absent` (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`):
+ci-ok is a roll-up of every job, so from then a check names the job or target that proves it, never ci-ok.
 Of a head's runs of ci-ok's, the newest that started before then decides, whatever later run of the name the head holds, such as the plain `ci-ok` a label event's run posts at a head it tested before.
 It reads the default branch where the process's cached answer is older than five minutes or the newest read of the repository failed, however fresh that failure is (`delivery.Branches.DefaultBranchOf`).
 A read of results [at a cut](/legion/dispatch/server/reads-at-a-past-time/) asks GitHub nothing.
 It answers the results as they stood at the cut and refuses `?at=` with `400 AS_OF_NOT_SERVED`.
-A read at the present time that names a commit with `?at=` makes only the reads of GitHub for a check CI proves: its check runs, and, where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for (`fillMergeTimes`), which orders the merged heads.
+A read at the present time that names a commit with `?at=` makes only the reads of GitHub for a check CI proves:
+its check runs, and, where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for (`fillMergeTimes`), which orders the merged heads.
 Those reads spend the GitHub App installation's rate limit, the one the writers' reads and both reconciles spend.
 GitHub gives an installation at least 5,000 REST requests an hour and reports the budget in `X-RateLimit-Limit`.
-A poll every N seconds of an issue whose read makes R of those reads costs R × 3600 / N of them an hour: an issue with two uncovered result commits where the first learns the pull request heading the second (`TestAReadOnlyResultsReadAnswersAsAWriterInEveryState`, rows 2 and 3) makes three, two pulls reads and the default-branch read, so a poll every 10 seconds spends 1,080 an hour, and a read whose issue has 300 uncovered result commits makes at least 300 pulls reads, one for each, so 17 such reads spend 5,000.
+A poll every N seconds of an issue whose read makes R of those reads costs R × 3600 / N of them an hour:
+an issue with two uncovered result commits where the first learns the pull request heading the second (`TestAReadOnlyResultsReadAnswersAsAWriterInEveryState`, rows 2 and 3) makes three, two pulls reads and the default-branch read, so a poll every 10 seconds spends 1,080 an hour, and a read whose issue has 300 uncovered result commits makes at least 300 pulls reads, one for each, so 17 such reads spend 5,000.
+A writer that finds no pull request headed at the commit holds the answer until Dispatch stores that head or the 12-to-24-hour deadline expires.
+This long hold requires an applied pull request delivery in the last day, a repository that is not a fork and kept its name, and no pull request from a different repository in the answer.
+Otherwise a nonempty answer holds for an hour and an empty answer holds for five minutes.
+After a rename, the writer records a new answer under those short deadlines unless the old hold is already in its final hour.
 When GitHub answers with a rate limit, the client records the wait from `Retry-After` in seconds or as an HTTP date, then `X-RateLimit-Reset` when the answer has no requests remaining, then a default of one minute.
 The client does not cut GitHub's wait to one hour (`githubrate.LimitWait`).
 While the hold lasts, the REST transport refuses calls with that installation token in every process, except the rate reading's `ReadPastHold`.
 The App's own installation lookups and token mints use the separate `app` scope.
-While it holds, a results read cannot read the repository or a commit's pull requests, which is a failed discovery: each check it could change reads `unknown` for `read_failed`, never another commit (`GET /api/v1/issues/{key}/results`, described in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
-A failed read of the repository holds no later read off GitHub, so the next read asks again, while a writer's failed ask of a commit's pull requests ends its claim failed, and until the claim's five minutes end (`delivery.CommitPullReadStaleAfter`) a read of that commit asks GitHub nothing and reads its discovery as failed; a check CI proves answers `unread` (`github_unreadable`); the CI reconcile's pass ends at the limit; and each step of the delivery reconcile is refused.
+While it holds, a results read cannot read the repository or a commit's pull requests, which is a failed discovery:
+each check it could change reads `unknown` for `read_failed`, never another commit (`GET /api/v1/issues/{key}/results`, described in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
+A failed read of the repository holds no later read off GitHub, so the next read asks again, while a writer's failed ask of a commit's pull requests ends its claim failed, and until the claim's five minutes end (`delivery.CommitPullReadStaleAfter`) a read of that commit asks GitHub nothing and reads its discovery as failed;
+a check CI proves answers `unread` (`github_unreadable`); the CI reconcile's pass ends at the limit; and each step of the delivery reconcile is refused.
 No cap bounds a read-only caller's reads.
 The undo is to end the poll, or to end the read-only token, by its kind:
 
@@ -189,7 +204,7 @@ The undo is to end the poll, or to end the read-only token, by its kind:
 - A read entry's token, or one narrowed from a pod's, a GitHub workflow's or a Google machine's identity token, which no person's revoke ends: taking its entry out of the broker's settings, which the broker reads when it starts, so a restart refuses its next trade, and waiting for the token to expire.
   For a read entry's token, take its entry out of `BROKER_EXCHANGE_READ_ACCOUNTS`.
   For one narrowed from a pod's, take the pod's entry out of `BROKER_EXCHANGE_ACCOUNTS`, or out of `BROKER_EXCHANGE_READ_ACCOUNTS` for a read entry's pod.
-  For an entry taken out of `BROKER_EXCHANGE_ACCOUNTS`, take its account out of `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` too where that setting names it: the broker does not start when that setting names an account that no `BROKER_EXCHANGE_ACCOUNTS` entry lists (`markIssueCreateAccounts` in `internal/cipher/identity/kubernetes/settings.go`).
+  For an entry taken out of `BROKER_EXCHANGE_ACCOUNTS`, take its account's pair out of `BROKER_EXCHANGE_ISSUE_CREATE_PODS` too where that setting names it: the broker does not start when that setting names an account that no `BROKER_EXCHANGE_ACCOUNTS` entry lists (`markIssueCreatePods` in `internal/cipher/identity/kubernetes/settings.go`).
   For one narrowed from a GitHub workflow's, take the workflow's entry out of `BROKER_EXCHANGE_WORKFLOWS`.
   For one narrowed from a Google machine's, take the machine's account out of `BROKER_VM_SERVICES`, since the broker mints a token for every account that setting lists, whether or not `BROKER_VM_EXCHANGE_ACCOUNTS` names it.
   Take that account out of `BROKER_VM_EXCHANGE_ACCOUNTS`, `BROKER_VM_PROJECTS` and `BROKER_VM_INSTANCES` too, wherever they name it: the broker does not start when one of them names an account `BROKER_VM_SERVICES` does not list.
@@ -334,8 +349,10 @@ The Envoy listener and the NATS auth service take both shapes too, through the s
 A Legion daemon's own broker token holds the OAuth scope `legion-status` and no other.
 The broker grants that scope only to the token of an account entry whose fixed session is `legion-daemon:<PROJECT>` of the entry's own project, and Dispatch reads it only on a token scoped to one project.
 No other credential holds it: a personal token cannot (`400 TOKEN_SCOPES_INPUT`), and no credential holds it beside `person`.
-Dispatch reads it as the proof of the daemon's own token when writing an issue's step records, their ratings and experiments, its plans and its role holders.
-[`isIssueDaemon`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/issue_role_holders.go) defines which credentials may write those records; a broker token that proves the daemon's session but holds no `legion-status` writes none of them.
+Dispatch reads it as the proof of the daemon's own token on each write of an issue's records that asks [`isIssueDaemon`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/issue_role_holders.go), itself or through `requireIssueDaemon`, such as its step records, their ratings and experiments, its plans, its attestation records, its role holders and its handoffs' `step_session`.
+`isIssueDaemon` is the check each of those writes makes of its writer, and two writes ask more: a handoff's `step_session` takes only the issue's own daemon on its own broker token, which proves its session (`handoffStepSession` in `internal/dispatch/api/handoffs.go`, `403 HANDOFF_FORBIDDEN`), and where the project's `proven_sessions` is on, a write of role holders takes only a proven session (`403 ROLE_HOLDER_NOT_PROVEN`, `internal/dispatch/api/issue_role_holders.go`).
+A step record and its commits, for a run of role `acceptance` alone, may also be written by the issue's assignee on a credential that holds the `person` scope (`requireStepWriter`, `refuseAllButTheAssignee` in `internal/dispatch/api/steps.go`).
+A broker token that proves the daemon's session but holds no `legion-status` writes none of those records as the daemon.
 A Legion issue's status, its `legion` label and its parent are written by every credential that may write the project, as any other issue's are.
 
 ## Project scope
@@ -361,12 +378,13 @@ and *none* — a route that writes nothing and reads no row, whose answer it com
 The project check resolves the project the addressed object belongs to
 — an issue key, a project key, an artifact id, an ask id, a comment id or a message id, each by one read
 — and lets through a target of every project that `access.CredentialCovers` covers.
-It fails closed, so a target that resolves to no project at all (an object belonging to none) or to nothing at all (no such row, or an id Postgres will not read as a uuid) is still `403 PROJECT_SCOPE`.
-That refusal names the project the credential names, and nothing of the credential.
-An object of a private project that the credential does not name gets the same `403 PROJECT_SCOPE`, with the same message.
-A write whose path names a document by its id is the one write where the check also reads the caller's own projects: when the person that the credential acts for is not on the access list of a private project that the credential names, a document of that project gets the same `403 PROJECT_SCOPE`, as an id no document has.
+It fails closed, so a target that resolves to no project at all (an object belonging to none) or to nothing at all (no such row, or an id Postgres will not read as a uuid) is still refused: `403 PROJECT_SCOPE`, or, for a [delegated token](#delegated-tokens)'s write on a route not marked `DelegationRead`, `403 DELEGATION_ONLY_TOKEN` (`projectScopeRefusal` in `internal/dispatch/api/delegation_policy.go`).
+A `403 PROJECT_SCOPE` names the project the credential names, and nothing of the credential.
+An object of a private project that the credential does not name gets the same refusal, with the same message.
+A write whose path names a document by its id is the one write where the check also reads the caller's own projects: when the person that the credential acts for is not on the access list of a private project that the credential names, a document of that project gets `403 PROJECT_SCOPE` from every credential the project check judges, a delegated token's included.
+Every such credential but a delegated token gets that same answer for an id no document has.
 Every other write that the credential's list covers passes the project check, whatever its person reads.
-A document that such a write names by its issue's or its project's key is then answered by the document check with the `404` of a document, an issue or a project that does not exist, while a key nobody holds gets `403 PROJECT_SCOPE`.
+A document that such a write names by its issue's or its project's key is then answered by the document check with the `404` of a document, an issue or a project that does not exist, while a key nobody holds is refused by the project check.
 So a scoped caller can tell an object that it may write from an id nobody holds: a write to the one reaches its handler, and a write to the other is refused.
 It cannot tell an id nobody holds from an object of a private project that it does not name.
 Failing closed does not close that existence oracle and does not claim to.
@@ -425,9 +443,9 @@ a cookie, a personal token, a Kubernetes service-account token and the shared to
 ## Sign-in required
 
 The sign-in check refuses writes by broker tokens that name a service but no person, unless their project scope is `named` or `public`.
-This exception admits both kinds of [job token](#job-tokens) and the `named` exchange account token that names no person.
+This exception admits both kinds of [job token](#job-tokens), the `named` exchange account token that names no person, and a [delegated token](#delegated-tokens) whose subject names a service and no person, since Dispatch reads every broker project scope as its base (`oauthwire.BaseProjectScope`), `delegated` and `read-named` as `named`.
 So it refuses an access token the broker issued to a machine nobody has signed in on, whose project scope is `person`, with `403 SIGN_IN_REQUIRED`, naming that service and `agent-secrets login`, the command that signs a person in on the machine.
-The rule names the project scopes that write and refuses every other, so it fails closed: a project scope the broker answers later is refused until this rule names it.
+The rule names the project scopes that write (`writingServiceScopes` in `internal/dispatch/api/project_scope.go`) and refuses every other, so it fails closed: a project scope the broker answers later is refused until this rule names it or `oauthwire.BaseProjectScope` reads it as one this rule names.
 It stands in front of every mutating route whatever its class, and outermost of the three, so such a caller is told it may make no write at all rather than which project the write it tried belongs to.
 Its reads are untouched: the machine reads everything its session may read, and what it may not do is write, because nobody signed in on that machine and no job entry lists it, so nobody stands behind the write.
 A broker token that names a person, a job's token and every other credential pass this check.

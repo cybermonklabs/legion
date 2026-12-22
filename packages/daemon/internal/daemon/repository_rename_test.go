@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/subjectforms"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -61,9 +62,9 @@ func TestARenameConfiguredBeforeTheTransferIsHeardWhileTheServedSetIsUnchanged(t
 			if got := repositoryNames(heard); !slices.Equal(got, tc.heard) {
 				t.Fatalf("heard %v, want %v", got, tc.heard)
 			}
-			want := make([]string, 0, len(tc.heard))
+			var want []string
 			for _, repo := range tc.heard {
-				want = append(want, "notifications.github."+strings.ReplaceAll(repo, "/", ".")+".>")
+				want = append(want, subjectforms.GithubFiltersWithoutCI("notifications.github."+strings.ReplaceAll(repo, "/", "."))...)
 			}
 			slices.Sort(want)
 			got := githubFilterSubjects(t, stream)
@@ -247,11 +248,11 @@ type mintingTokens struct {
 	minted []string
 }
 
-func (t *mintingTokens) Token(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (t *mintingTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	t.mu.Lock()
 	t.minted = append(t.minted, strings.ToLower(owner))
 	t.mu.Unlock()
-	return t.servedOwnerTokens.Token(ctx, role, owner, []string{"legion"})
+	return t.servedOwnerTokens.Token(ctx, role, owner)
 }
 
 // owners is every owner a token was minted for, lowercased, sorted and once each.

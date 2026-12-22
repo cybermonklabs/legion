@@ -249,8 +249,9 @@ type Caller struct {
 	// commit, its repository and the check run of its job.
 	CI *oauthwire.Run
 	// Held is the broker's introspection answer's `held` (Introspection.Held): Dispatch holds
-	// Person until they sign in again, or until a refresh confirms them. The Verifier sets it from
-	// the answer and keeps it as long as it keeps any affirmative answer
+	// Person, or, for an agent box's token, which names no person, the person its session name
+	// belongs to (oauth.ClaimHeldFor), until they sign in again, or until a refresh confirms them.
+	// The Verifier sets it from the answer and keeps it as long as it keeps any affirmative answer
 	// (AffirmativeCacheTTL). The Envoy listener reads it after its own checks and refuses a held
 	// caller 401 MEMBERSHIP_HELD; Dispatch does not read it yet.
 	Held bool
@@ -283,8 +284,8 @@ type Caller struct {
 	// brokerTokenActor). A reader that ignores it reads the token as it reads one without it.
 	LegionStatus bool
 	// IssueCreate is true when the broker's answer's Scope holds the word ScopeIssueCreate on an
-	// ordinary (non-consented) token. The broker grants that scope to a marked project
-	// controller's own account entry alone. This package reads the word and decides nothing with
+	// ordinary (non-consented) token. The broker grants it only to the configured pod proving
+	// the key on its live registration. This package reads the word and decides nothing with
 	// it: the reader decides what it allows (Dispatch, brokerTokenActor). A Dispatch sign-in's
 	// consented token carries its approved scopes in Consented instead.
 	IssueCreate bool

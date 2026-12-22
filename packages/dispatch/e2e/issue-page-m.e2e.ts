@@ -13,7 +13,7 @@ import type { DispatchEvent, IssueAskThreadRow } from "../web/src/api/types";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import { ENTRY_CONTROLS } from "../web/src/features/issue-page/details-leaves";
 import { referencedByControlName } from "../web/src/features/issue-page/details-names";
-import { KEY_REPORTS, PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
+import { KEY_REPORTS } from "../web/src/features/issue-page/page-structure";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
@@ -23,6 +23,7 @@ import {
   PHASE_WORDS,
   sentenceCase,
 } from "../web/src/features/issue-page/page-words";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import {
   agentRow,
@@ -599,9 +600,6 @@ const activityAgent = {
 // Legion daemon began.
 // What the outline draws - an ask, answered or retracted - is not in it, and nothing the
 // history draws is a row of the outline.
-// The source's row carried `@pr`, and this copy does not: the pull-request lane holds its 150
-// real-stack rows (`e2e/__tests__/pull-request-lane.test.ts`), and `activity.e2e.ts` keeps its
-// own `@pr` row for today's page. The same holds for the three other copies that carried it.
 test("the history lists the events and the agents' threads the outline does not draw", async ({
   browser,
 }, testInfo) => {

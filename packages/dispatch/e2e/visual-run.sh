@@ -205,7 +205,7 @@ if [ "${GITHUB_ACTIONS:-}" = true ]; then
 fi
 
 # `$forward` is a list of flags and must split into words, which is what the disable is for.
-# The limits are docs/testing.md's rule for a container a test starts ("In a script, `docker
+# The limits are docs/testing/containers-a-test-starts.md's rule for a container a test starts ("In a script, `docker
 # run` takes `--cpus` and `--memory` before the image"), sized to this work: one worker per
 # project and one project at a time, so one Chromium drawing one page, with the test process
 # beside it. `--ipc=host` is Playwright's own recommendation for Chromium, whose shared memory

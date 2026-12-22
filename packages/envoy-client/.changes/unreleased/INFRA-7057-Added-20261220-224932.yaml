@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Session NATS connections accept `wss://` URLs with certificate verification and reconnect through the configured addresses. TCP connections retain their existing transport and discovery behavior.
+time: 2026-12-20T22:49:32Z
+custom:
+    Issue: INFRA-7057

@@ -152,7 +152,7 @@ func TestTheDeregistrationsFallbackSummarizesTheClaimsItCannotReadInOneLinePerCl
 		// carries the first of its own class rather than the first key of the bucket.
 		undecodable := storeUndecodableRoleClaims(t, rawRoles, "unreadable", degradedUndecodableClaims)
 
-		if _, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess); err != nil {
+		if _, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess, nil); err != nil {
 			t.Fatalf("Remove(%s) over a bucket whose every other claim is a record this build cannot decode: %v, want both of its own claims released and no error", session, err)
 		}
 		if wrote := logLines(logs, undecodableLine); wrote != 1 {
@@ -207,7 +207,7 @@ func TestTheDeregistrationsFallbackSummarizesTheClaimsItCannotReadInOneLinePerCl
 		refused := storeRoleClaimsUnderRefusedKeys(t, rawRoles, "ses_legacy_holder", []string{"a", "b", "c", "d", "e"})
 		undecodable := storeUndecodableRoleClaims(t, rawRoles, "unreadable", degradedMixedUndecodable)
 
-		if _, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess); err != nil {
+		if _, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess, nil); err != nil {
 			t.Fatalf("Remove(%s) over a bucket holding claims of both classes it cannot read: %v, want both of its own claims released and no error", session, err)
 		}
 

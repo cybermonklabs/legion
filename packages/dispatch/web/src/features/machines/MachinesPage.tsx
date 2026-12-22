@@ -20,7 +20,7 @@ import { MachineList } from "./ui/MachineList";
  * Every machine a live session names, with how many sessions are on it and how many of those are
  * in a tmux pane: the second count says which machines have a layout to draw. The list is the
  * full agent list (`useAgentRows`, a reader of every session while the page is open) grouped by
- * `host` and nothing else.
+ * `sessionMachine` and nothing else.
  */
 export function MachinesPage(): ReactNode {
   useDocumentTitle("Machines · Dispatch");

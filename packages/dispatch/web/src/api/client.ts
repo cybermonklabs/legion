@@ -1,3 +1,4 @@
+import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream";
 import {
   type AgentInterruptNoAnswerCause,
   AgentInterruptNoAnswerResponseSchema,
@@ -8,8 +9,7 @@ import {
   type IdempotencyLandedCode,
   type InboxThreadKind,
   type MessageThreadPage,
-} from "@legion/contracts";
-import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream";
+} from "@legion/contracts/dispatch-api";
 import {
   AUTH_NO_IDENTITY,
   answerNotKept,
@@ -1286,6 +1286,7 @@ function statesOfList(
         host: agent.host,
         last_seen: unresponsive ? agent.last_seen : null,
         machine_id: agent.machine_id,
+        ...(agent.machine_label === undefined ? {} : { machine_label: agent.machine_label }),
         roles: agent.roles,
         session_id: agent.session_id,
         state: unresponsive ? "unresponsive" : "live",
@@ -1491,6 +1492,28 @@ export class DispatchApiClient {
       undefined,
       undefined,
       "caller"
+    );
+  }
+
+  /** `path`'s `text/event-stream` response, with the headers every read carries, from the event
+   *  after `lastEventId` where one is given (`Last-Event-ID`); `readEventStream` reads it. The
+   *  stream may stay silent for as long as its writer waits, so no silence deadline holds it:
+   *  `signal` ends it. */
+  eventStream(
+    path: string,
+    signal: AbortSignal | undefined,
+    lastEventId?: string
+  ): Promise<Response> {
+    return this.response(
+      path,
+      {
+        headers: {
+          Accept: "text/event-stream",
+          ...(lastEventId === undefined ? {} : { "Last-Event-ID": lastEventId }),
+        },
+        ...(signal === undefined ? {} : { signal }),
+      },
+      null
     );
   }
 

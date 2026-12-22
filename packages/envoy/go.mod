@@ -64,6 +64,7 @@ require (
 	github.com/wasilibs/go-pgquery v0.0.0-20261027025405-3048dd293555
 	github.com/yuin/goldmark v1.8.6
 	go.opentelemetry.io/otel v1.47.0
+	go.uber.org/goleak v1.3.0
 	golang.org/x/crypto v0.61.0
 	golang.org/x/exp v0.0.0-20261113113407-e3970619a1a4
 	golang.org/x/net v0.65.0
@@ -233,9 +234,9 @@ require (
 //   OnUpdate runs for it, so the room's drain queues no store for it and fails the room
 //   (internal/dispatch/docs/websocket.go, classifyDrained).
 //
-// packages/daemon/go.mod and tools/go.mod hold this replace for their builds with no workspace;
-// moving the fork's version changes all three lines: Go refuses a workspace whose modules disagree
-// on a replace.
+// packages/daemon/go.mod, packages/envoy/infra/go.mod and tools/go.mod hold this replace for their
+// builds with no workspace; moving the fork's version changes all four lines: Go refuses a
+// workspace whose modules disagree on a replace.
 replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.26
 
 // The ygo fork's websocket version holds whatever another module of the root go.work requires (the

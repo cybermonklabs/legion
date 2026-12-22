@@ -17,6 +17,7 @@
 //	dev-airlock-stands [--dir <path>] [--address <stand>=<host:port> ...] [--host <stand>=<name> ...]
 //	                   [--installation <owner>=<installation id> ...]
 //	                   [--installation-permissions <owner>=<permission>:<level>,... ...]
+//	                   [--repository <owner>/<repo>=<id> ...] [--personal-token <owner>/<repo>=<token> ...]
 //	                   [--google-lifetime <duration>] [--github-token-lifetime <duration>]
 //	                   [--aws-key <key id>=<secret key>] [--aws-session-token <token>]
 //	                   [--records-address <host:port>]
@@ -105,9 +106,20 @@
 // repository under the directory the report names (github_git_root), to x-access-token:<a token
 // it minted> that holds contents at read for a clone or a fetch and at write for a push, and
 // answers a job's log 302 to S by its address for a token that holds actions at read.
+// --repository <owner>/<repo>=<id> gives a repository its id, which GET /repositories/{id}
+// answers by full_name to a token that reaches it and a node id on POST /graphql names it by, so
+// an enqueue that names its pull request by node id alone is answered under the installation of
+// that pull request's repository. --personal-token <owner>/<repo>=<token> names a token GitHub
+// knows that no installation minted, as the personal access token a stored GitHub secret holds,
+// and a repository it reads, one flag for each repository: it reads that repository by name, by
+// id and on /graphql, holding contents and metadata at read, and is answered 404 at every other.
+// The local stack's bound-github check reads which credential reached the stand.
 // GET <records URL>/calls/github (github_calls_url) answers every call it answered:
 // the host, method and path, the credential's SHA-256, whether it minted that credential, the
-// validators sent and the status.
+// validators sent, the status, and whether its answer was cut. The stand makes and lists issue
+// comments (POST and GET /repos/{o}/{r}/issues/{n}/comments, and GraphQL addComment), and POST
+// <records URL>/answers/github-drop (github_drop_url) has the next comment it makes made and its
+// answer cut before a byte of it is sent, the lost answer a write's key is checked against.
 //
 // Every stand's requests are read back at the recording route this prints for it, GET
 // <records URL>/records/<stand>, whose answer is the JSON array of what that stand was sent:
@@ -308,7 +320,11 @@ type options struct {
 	installations map[string]int64
 	// permissions is what --installation-permissions says each named owner's installation
 	// holds, by owner; an owner it does not name holds the stand-in package's own map.
-	permissions     map[string]map[string]string
+	permissions map[string]map[string]string
+	// repositories is each repository's id by its full name, --repository, and personalTokens
+	// each token no installation minted with the repositories it reads, --personal-token.
+	repositories    map[string]int64
+	personalTokens  map[string][]string
 	googleLifetime  time.Duration
 	githubLifetime  time.Duration
 	awsKeyID        string
@@ -349,12 +365,15 @@ func runOn(ctx context.Context, timing loadTiming, args []string, stdout, stderr
 	}
 	fs := flag.NewFlagSet("dev-airlock-stands", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	o := options{addresses: standFlags{flagName: "--address"}, hosts: hostFlags{}, installations: map[string]int64{}, permissions: map[string]map[string]string{}}
+	o := options{addresses: standFlags{flagName: "--address"}, hosts: hostFlags{}, installations: map[string]int64{}, permissions: map[string]map[string]string{},
+		repositories: map[string]int64{}, personalTokens: map[string][]string{}}
 	fs.StringVar(&o.dir, "dir", "", "write the authority's and the services' files into `<path>`, and with none a directory of this run's own")
 	fs.Var(&o.addresses, "address", "bind `<stand>=<host:port>` at that address rather than 127.0.0.1 on a port the system picks (repeatable)")
 	fs.Var(&o.hosts, "host", "add `<stand>=<name>`'s name or address to that stand's certificate (repeatable)")
 	fs.Var(installationFlags{installations: o.installations}, "installation", "the GitHub stand answers `<owner>=<installation id>` as an installation of the App (repeatable)")
 	fs.Var(permissionFlags{held: o.permissions}, "installation-permissions", "the App's installation on the owner of `<owner>=<permission>:<level>,...` holds those permissions, and nothing for an owner followed by nothing, in place of the stand's own map (repeatable)")
+	fs.Var(repositoryFlags{ids: o.repositories}, "repository", "the GitHub stand gives the repository of `<owner>/<repo>=<id>` that id, which GET /repositories/{id} and a node id on /graphql name it by (repeatable)")
+	fs.Var(personalTokenFlags{tokens: o.personalTokens}, "personal-token", "the GitHub stand knows the token of `<owner>/<repo>=<token>`, which no installation minted, and lets it read that repository (repeatable, one repository each)")
 	fs.DurationVar(&o.googleLifetime, "google-lifetime", time.Hour, "the Google stand's answer says the access token lasts `<duration>`")
 	fs.DurationVar(&o.githubLifetime, "github-token-lifetime", time.Hour, "the GitHub stand's installation tokens last `<duration>`, so a check can make the broker mint a scope's token again")
 	fs.StringVar(&o.recordsAddress, "records-address", "127.0.0.1:0", "serve the recording routes at `<host:port>`")
@@ -545,6 +564,9 @@ type report struct {
 	// the stand minted it, the validators sent and the status answered
 	// (proxyrulestest.GitHubCall).
 	GitHubCallsURL string `json:"github_calls_url"`
+	// GitHubDropURL is where a check has the GitHub stand cut the answer of the next comment it
+	// makes, POST <records URL>/answers/github-drop (proxyrulestest.GitHubStand.DropNextWrite).
+	GitHubDropURL string `json:"github_drop_url"`
 	// Stands is each stand by name.
 	Stands map[string]standReport `json:"stands"`
 }
@@ -645,6 +667,7 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	github := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{
 		Installations: o.installations, Permissions: o.permissions, DistinctTokens: true,
 		AppKey: appKey, Lifetime: o.githubLifetime, Now: o.githubNow, GitRoot: out.GitHubGitRoot, LogsURL: services[standS].URL(),
+		RepositoryIDs: o.repositories, PersonalTokens: o.personalTokens,
 	})
 	services[standGitHub].AnswerWith(github.Answer)
 	services[standGitHubTLS].AnswerWith(github.Answer)
@@ -677,7 +700,7 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	access := randomText(32)
 	services[standMetadata].AnswerWith(proxyrulestest.Answers(
 		metadataAccessAnswer(access),
-		proxyrulestest.NewMetadataStand(proxyrulestest.MetadataOptions{}).Answer,
+		proxyrulestest.NewMetadataStand().Answer,
 	))
 	// The exchange answers an hour's token until a check sets another lifetime, so a stack driven
 	// with no call to its answer route mints as a federation rule of an hour does.
@@ -720,6 +743,7 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	out.RecordsURL = recordsURL
 	out.ModelAnswerURL, out.GitHubAnswerURL = recordsURL+modelAnswerPath, recordsURL+githubAnswerPath
 	out.GitHubCallsURL = recordsURL + githubCallsPath
+	out.GitHubDropURL = recordsURL + githubDropPath
 	out.AnthropicAnswerURL = recordsURL + anthropicAnswerPath
 	out.AnthropicTokensURL, out.IAMTokensURL = recordsURL+anthropicTokensPath, recordsURL+iamTokensPath
 	for name, entry := range out.Stands {
@@ -798,6 +822,10 @@ func recordsHandler(services map[string]*proxyrulestest.Service, model *proxyrul
 		func(answer proxyrulestest.GitHubAnswer) map[string]string {
 			return map[string]string{"mode": string(answer.Mode), "repository": answer.Repository}
 		}))
+	mux.HandleFunc("POST "+githubDropPath, func(w http.ResponseWriter, _ *http.Request) {
+		github.DropNextWrite()
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("POST "+anthropicAnswerPath, answerRoute(anthropicAnswerOf, exchange.Answers,
 		func(expiresIn int64) map[string]string {
 			return map[string]string{"expires_in": strconv.FormatInt(expiresIn, 10)}
@@ -839,6 +867,7 @@ func answerRoute[Body, Answer any](read func(Body) (Answer, error), set func(Ans
 const (
 	modelAnswerPath     = "/answers/model"
 	githubAnswerPath    = "/answers/github"
+	githubDropPath      = "/answers/github-drop"
 	anthropicAnswerPath = "/answers/anthropic"
 	iamTokensPath       = "/tokens/iam"
 	anthropicTokensPath = "/tokens/anthropic"

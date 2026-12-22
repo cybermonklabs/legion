@@ -1,0 +1,7 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "holdsseedallocs_test",
+    srcs = ["allocs_test.go"],
+    deps = ["//packages/envoy/internal/bus"],
+)

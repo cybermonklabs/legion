@@ -51,7 +51,7 @@ it was. -/
 theorem refutes : ¬ ReturnsLacking passedOnlyPass := by
   intro h
   obtain ⟨hr, -, -, -, -, hp⟩ := control
-  obtain ⟨hk, -, -⟩ := h gateCase gateCase_contract 1 (by decide) hr
+  obtain ⟨hk, -, -⟩ := h gateCase gateCase_contract (by decide +kernel) 1 (by decide) hr
   have := congrArg (fun k : String × Int64 × Int64 × List LineStep => k.2.2.1) hk
   simp only [key] at this
   rw [hp] at this

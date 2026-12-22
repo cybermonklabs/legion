@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { type HostGate, hostGate, skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
-import { startStacks } from "../harness-pool";
+import { stackBucket, stackBucketsVariable, startStacks } from "../harness-pool";
 import {
   harnessPorts,
   refuseStackConflicts,
@@ -181,11 +181,102 @@ test("a run of more than one stack refuses to start without a Postgres provider"
   );
 });
 
+/** A file store on a port the kernel chose that answers each request with the status `answer`
+ *  gives its method, and records each request as its method and path. */
+function fileStore(answer: (method: string) => number) {
+  const requests: string[] = [];
+  const server = Bun.serve({
+    fetch(request) {
+      requests.push(`${request.method} ${new URL(request.url).pathname}`);
+      return new Response(null, { status: answer(request.method) });
+    },
+    hostname: "127.0.0.1",
+    port: 0,
+  });
+  return {
+    env: {
+      DISPATCH_E2E_FILE_STORE_ENDPOINT: `http://127.0.0.1:${server.port}`,
+      DISPATCH_E2E_FILE_STORE_BUCKET: "lane",
+    },
+    requests,
+    stop: () => server.stop(true),
+  };
+}
+
+test("a stack takes the bucket its caller lists for it once a HeadBucket answers 200, and makes none", async () => {
+  const store = fileStore((method) => (method === "HEAD" ? 200 : 500));
+  try {
+    const env = { ...store.env, [stackBucketsVariable]: "first,second" };
+    expect(await stackBucket(1, 2, env)).toBe("second");
+    expect(store.requests).toEqual(["HEAD /second"]);
+  } finally {
+    await store.stop();
+  }
+});
+
+test("a stack refuses a listed bucket a HeadBucket does not find, by its name and the status", async () => {
+  const store = fileStore((method) => (method === "HEAD" ? 404 : 200));
+  try {
+    const env = { ...store.env, [stackBucketsVariable]: "first,second" };
+    await expect(stackBucket(0, 2, env)).rejects.toThrow(
+      `stack 0's bucket first, which ${stackBucketsVariable} names, with 404`
+    );
+    expect(store.requests).toEqual(["HEAD /first"]);
+  } finally {
+    await store.stop();
+  }
+});
+
+test("a run of more stacks than its caller lists buckets for is refused by the list's name", async () => {
+  const store = fileStore(() => 200);
+  try {
+    const env = { ...store.env, [stackBucketsVariable]: "first,second" };
+    await expect(stackBucket(0, 3, env)).rejects.toThrow(
+      `${stackBucketsVariable} names 2 buckets (first,second) for 3 stacks`
+    );
+    expect(store.requests).toEqual([]);
+  } finally {
+    await store.stop();
+  }
+});
+
+test("with no list, a stack makes a bucket of its own and refuses one that exists", async () => {
+  const store = fileStore((method) => (method === "PUT" ? 200 : 500));
+  try {
+    expect(await stackBucket(1, 2, store.env)).toBe("lane-worker-1");
+    expect(store.requests).toEqual(["PUT /lane-worker-1"]);
+  } finally {
+    await store.stop();
+  }
+  // SeaweedFS answers a PutBucket of a bucket that exists with 409 BucketAlreadyExists.
+  const made = fileStore((method) => (method === "PUT" ? 409 : 200));
+  try {
+    await expect(stackBucket(0, 2, made.env)).rejects.toThrow(
+      "refused stack 0's bucket lane-worker-0: 409"
+    );
+    expect(made.requests).toEqual(["PUT /lane-worker-0"]);
+  } finally {
+    await made.stop();
+  }
+});
+
+test("one stack keeps its caller's bucket and asks the file store nothing", async () => {
+  const store = fileStore(() => 200);
+  try {
+    expect(await stackBucket(0, 1, { ...store.env, [stackBucketsVariable]: "first" })).toBe(
+      undefined
+    );
+    expect(store.requests).toEqual([]);
+  } finally {
+    await store.stop();
+  }
+});
+
 // The database a stack reads is the psql it starts, so the case that proves which one it picked
 // needs psql and a live database to answer. Without psql, a program, it would prove nothing and
 // skips on any host. With psql and no server named it skips outside CI and fails under
-// GITHUB_ACTIONS, naming the variable (hostGate), as e2e/__tests__/psql-session.test.ts's cases
-// do: the CI target that runs this file starts its own Postgres
+// GITHUB_ACTIONS, naming the variable (hostGate), as e2e/__tests__/replace-blocks-guard.test.ts's
+// rows that need a server do: the CI target that runs this file starts its own Postgres
 // (//packages/dispatch:bun_test_harness_cached's postgres_bun service). The case runs `select 1`
 // and writes nothing, so it runs on the server's own database rather than one of its own.
 const live = (process.env.LEGION_TEST_PG_DSN ?? "").trim();
@@ -204,7 +295,7 @@ databaseTest(
     // A process of its own per case, which imports e2e/psql.ts in the environment under test: it
     // resolves the database once, when it starts its psql.
     const resolve = [
-      "bun",
+      process.execPath,
       "-e",
       `await (await import(${JSON.stringify(psqlModule)})).sql("select 1")`,
     ];
@@ -229,7 +320,11 @@ test(
   "psql names both variables when neither its stack nor the plain name has a database",
   async () => {
     const refused = await run(
-      ["bun", "-e", `await (await import(${JSON.stringify(psqlModule)})).sql("select 1")`],
+      [
+        process.execPath,
+        "-e",
+        `await (await import(${JSON.stringify(psqlModule)})).sql("select 1")`,
+      ],
       { [stacksVariable]: JSON.stringify([{}, {}]), TEST_PARALLEL_INDEX: "1" }
     );
     expect(refused.code).not.toBe(0);

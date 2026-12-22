@@ -111,50 +111,18 @@ type Profile struct {
 	block     *ProxyBlock
 }
 
-// GitHubBlock is a GitHub App profile's scope: its installations, repositories and permissions,
-// or the operations the proxy admits for the App's own token.
+// GitHubBlock is a GitHub App profile's scope: the installations its token is minted on, the
+// repositories it is cut to, and the permissions it asks GitHub for.
 type GitHubBlock struct {
 	// Accounts are GitHub logins, lowercased, as GitHub compares them, and sorted.
 	Accounts []string `json:"accounts"`
-	// Repositories are "account/name", the account lowercased, sorted and each once; nil is
-	// every repository the installation reaches, or, with project, the ones each request names.
+	// Repositories are "account/name", sorted and each once; nil means the entire installation.
 	Repositories []string `json:"repositories,omitempty"`
 	// Permissions maps each GitHub App permission to its level: read, write or admin.
 	Permissions map[string]string `json:"permissions"`
 	// Value is githubname.ValueInstallations, the default, githubname.ValueToken, or
 	// githubname.ValueApp, the App's own JSON Web Token.
 	Value string `json:"value"`
-	// Operations selects githubname.OperationsWebhookDeliveries for an app value in place of
-	// the default GET and HEAD scope under /app. Empty keeps that default.
-	Operations string `json:"operations,omitempty"`
-	// project is github.repositories written as RepositoriesProject (ProjectRepositories).
-	project bool
-}
-
-// RepositoriesProject is github.repositories written as a string in place of a list: the
-// repositories of the profile's accounts that each request names in its target, each one a
-// repository the issues of a project the requesting credential names resolve to, as Dispatch
-// answers it at the request, at its approval and at each release (requests' gitHubScope).
-const RepositoriesProject = "project"
-
-// ProjectRepositories reports whether the block's repositories are RepositoriesProject.
-func (b *GitHubBlock) ProjectRepositories() bool {
-	return b.project
-}
-
-// MarshalJSON writes the block as the profiles file writes it: repositories as the string
-// RepositoriesProject for a block of that form, and every other block as encoding/json writes its
-// fields, byte for byte, so a block of a list, or of none, keeps the fingerprint it had before the
-// form existed (digestOf) and no grant made under it ends.
-func (b GitHubBlock) MarshalJSON() ([]byte, error) {
-	type plain GitHubBlock
-	if !b.project {
-		return json.Marshal(plain(b))
-	}
-	return json.Marshal(struct {
-		plain
-		Repositories string `json:"repositories"`
-	}{plain(b), RepositoriesProject})
 }
 
 // GoogleBlock is a google-service-account profile's scope: the scopes its token carries, each the
@@ -435,15 +403,12 @@ func (p *Profiles) register(i int) {
 	}
 }
 
-// read is a github block in the form the broker serves: logins lowercased and sorted, each
-// repository's account lowercased, the repositories sorted and each once, the project form kept,
-// and the value's default written out. A login ParseGitHubLogin refuses is kept as written, for
-// DecodeProfiles.
+// read normalizes accounts and repositories and fills in the value's default.
 func (b *GitHubBlock) read() *GitHubBlock {
 	if b == nil {
 		return nil
 	}
-	read := &GitHubBlock{Permissions: maps.Clone(b.Permissions), Value: cmp.Or(b.Value, githubname.ValueInstallations), Operations: b.Operations, project: b.project}
+	read := &GitHubBlock{Permissions: maps.Clone(b.Permissions), Value: cmp.Or(b.Value, githubname.ValueInstallations)}
 	for _, account := range b.Accounts {
 		read.Accounts = append(read.Accounts, loginOrAsWritten(account))
 	}
@@ -539,7 +504,16 @@ func (e profileEntry) check(i int, seen map[string]int, kinds []proxyrules.Kind)
 	if err := e.checkMinted(refuse); err != nil {
 		return err
 	}
-	return e.checkProxy(kinds, refuse)
+	if err := e.checkProxy(kinds, refuse); err != nil {
+		return err
+	}
+	for j, row := range e.Allow {
+		// A row's operation, which the decision does not read and the proxy holds the body to.
+		if err := proxyrules.CheckRow(row); err != nil {
+			return refuse(fmt.Sprintf("allow[%d]", j), strings.TrimPrefix(err.Error(), "allow row "))
+		}
+	}
+	return nil
 }
 
 // checkKinds holds the file's kinds to what the proxy serves, each refusal naming the kind by its
@@ -695,9 +669,7 @@ func (e profileEntry) checkRequesters(refuse func(field, why string) error) erro
 // githubname.MaxNarrowedRepositories, each account/name of an account the block names, and at
 // least one of each account it names; permissions, at least one, each a permission's name at a
 // level GitHub gives it, and metadata at read among them (githubname.MetadataPermission); and a
-// value of one of the three forms, where an app value names no repositories, as a list or as
-// RepositoriesProject, since the App's JSON Web Token is the whole App's and reaches no repository
-// of its own.
+// value of one of the three forms; an app value names no repositories.
 func (b *GitHubBlock) check(refuse func(field, why string) error) error {
 	if b == nil {
 		return nil
@@ -744,19 +716,11 @@ func (b *GitHubBlock) check(refuse func(field, why string) error) error {
 	switch b.Value {
 	case "", githubname.ValueInstallations, githubname.ValueToken:
 	case githubname.ValueApp:
-		if b.Repositories != nil || b.project {
+		if b.Repositories != nil {
 			return refuse("github.repositories", "is refused beside the value app: the App's JSON Web Token is the whole App's and reaches no repository of its own")
 		}
 	default:
 		return refuse("github.value", fmt.Sprintf("%q is none of %s, %s and %s", b.Value, githubname.ValueInstallations, githubname.ValueToken, githubname.ValueApp))
-	}
-	if b.Operations != "" {
-		if b.Operations != githubname.OperationsWebhookDeliveries {
-			return refuse("github.operations", fmt.Sprintf("%q is unknown: the only selector is %s", b.Operations, githubname.OperationsWebhookDeliveries))
-		}
-		if b.Value != githubname.ValueApp {
-			return refuse("github.operations", "requires github.value app")
-		}
 	}
 	return nil
 }
@@ -1122,7 +1086,7 @@ func allowForm(allow []proxyrules.Allow) string {
 	}
 	rows := slices.Clone(allow)
 	slices.SortFunc(rows, func(a, b proxyrules.Allow) int {
-		return cmp.Or(strings.Compare(a.Method, b.Method), strings.Compare(a.PathPrefix, b.PathPrefix), strings.Compare(a.Host, b.Host))
+		return cmp.Or(strings.Compare(a.Method, b.Method), strings.Compare(a.PathPrefix, b.PathPrefix), strings.Compare(a.Host, b.Host), strings.Compare(a.Operation, b.Operation))
 	})
 	// Marshal cannot fail for a slice of proxyrules.Allow, a struct of strings.
 	encoded, _ := json.Marshal(rows)

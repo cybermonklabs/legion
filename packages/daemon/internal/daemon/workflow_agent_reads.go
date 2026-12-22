@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -24,12 +25,12 @@ import (
 // claim's machine published (supervise.Machine.View) and the model that answered last in that
 // session (supervise.Machine.LastAnswer). It reaches the supervisor through the outbox attach
 // stored, so a fact the boot applies before attach reads nothing, as does a claim this daemon does
-// not supervise. It finds the machine without the supervisor's lock (supervisedMachine), since the
-// engine reads here inside a fact's transaction, which holds the fact lock that a Create holding
-// that lock waits on. Neither read of the machine waits on a decision in flight, so the engine's
-// transaction may make them. The session is read on both sides of the model, and a model read while
-// the session changed is left out, so the pair never names a model with a session it did not serve;
-// the end is the record's one write of either, so that record then names no model.
+// not supervise. A retired claim whose machine the supervisor evicted is read from the store
+// instead (storedStepAgent), so the end names what the held machine named. Neither read of
+// the machine waits on a decision in flight, so the engine's transaction may make them. The session
+// is read on both sides of the model, and a model read while the session changed is left out, so
+// the pair never names a model with a session it did not serve; the end is the record's one write
+// of either, so that record then names no model.
 //
 // Both come from the agent's own frames, so each is held here to the form Dispatch holds a step's
 // agent text to (steprecord.AgentTextHolds), and one outside it is left out of the record rather
@@ -52,7 +53,7 @@ func (w *workflowRuntime) stepAgent(ctx context.Context, tx pgx.Tx, token claim.
 	}
 	machine, ok := r.supervisor.supervisedMachine(token)
 	if !ok {
-		return workflow.StepAgent{}
+		return w.storedStepAgent(ctx, tx, r, token)
 	}
 	view := machine.View()
 	session := view.Session
@@ -64,6 +65,52 @@ func (w *workflowRuntime) stepAgent(ctx context.Context, tx pgx.Tx, token claim.
 		session = ""
 	}
 	return workflow.StepAgent{Session: w.agentText(token, "session", session), Model: w.agentText(token, "model", model)}
+}
+
+// storedStepAgent is stepAgent's read of a claim whose machine the supervisor does not hold: the
+// stored claim, read in the fact's transaction tx under a savepoint, as sessionHeld reads, so a
+// read that fails names nothing and leaves the fact's transaction as it was. Only a retired claim
+// is named, since the supervisor evicts only a retired claim's machine; any other claim it does not
+// hold is one this daemon does not supervise, which reads nothing. The session is named on the
+// held machine's check (sessionHeld, which a held machine asks only where it has not seen the
+// answer), and the model is the one the machine kept with the claim's retirement
+// (supervise.Claim.AnsweredModel), which the held machine named (LastAnswer). The engine always
+// passes its fact's transaction; with none this reads nothing.
+func (w *workflowRuntime) storedStepAgent(ctx context.Context, tx pgx.Tx, r *outbox, token claim.Token) workflow.StepAgent {
+	if tx == nil || r.supervisor.store == nil {
+		return workflow.StepAgent{}
+	}
+	c, found, err := storedClaimIn(ctx, tx, r.supervisor.store, r.project, token)
+	if err != nil {
+		w.log.Warn("legion step record names no agent: the read of its claim failed", "claim", string(token), "error", err)
+		return workflow.StepAgent{}
+	}
+	if !found || c.State != supervise.StateRetired {
+		return workflow.StepAgent{}
+	}
+	session := c.Session
+	if session != "" && !w.sessionHeld(ctx, tx, c) {
+		session = ""
+	}
+	return workflow.StepAgent{Session: w.agentText(token, "session", session), Model: w.agentText(token, "model", c.AnsweredModel)}
+}
+
+// storedClaimIn is token's stored claim of project, read in tx under a savepoint that is released
+// on success and rolled back otherwise, so a failed read leaves tx usable.
+func storedClaimIn(ctx context.Context, tx pgx.Tx, claims *store.Store, project string, token claim.Token) (supervise.Claim, bool, error) {
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return supervise.Claim{}, false, err
+	}
+	defer func() { _ = sp.Rollback(ctx) }()
+	c, found, err := claims.ClaimOfProjectTx(ctx, sp, project, token)
+	if err != nil {
+		return supervise.Claim{}, false, err
+	}
+	if err := sp.Commit(ctx); err != nil {
+		return supervise.Claim{}, false, err
+	}
+	return c, found, nil
 }
 
 // noTotalsLine is the message of the log line of a read of an agent's totals that gave none.

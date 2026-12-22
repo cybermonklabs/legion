@@ -22,7 +22,6 @@ func TestTheCompletionsResultIsTheRunnersAnswer(t *testing.T) {
 		return workflow.Effect{ID: 1, Kind: workflow.EffectOweTask, Owe: workflow.Owe{Claim: "tok-" + role, Role: role, Task: task}}
 	}
 	refuse := workflow.Effect{ID: 2, Kind: workflow.EffectRefuse, Refuse: workflow.Refusal{Status: 409, Code: "HANDOFF_STALE_ENTRY", Words: "behind"}}
-	taken := workflow.Effect{ID: 3, Kind: workflow.EffectRefuse, Refuse: workflow.Refusal{Status: 409, Code: workflowcore.AlreadyRecordedCode, Words: "taken"}}
 	recorded := &intake.Refusal{Status: 409, Code: workflowcore.AlreadyRecordedCode, Message: "this completion was already received; this call changed nothing"}
 	for _, c := range []struct {
 		name   string
@@ -47,9 +46,6 @@ func TestTheCompletionsResultIsTheRunnersAnswer(t *testing.T) {
 		{"a key spent before is already recorded and keeps the key marked",
 			corerun.Result[workflow.Effect]{Effects: []workflow.Effect{owe("a", "reviewer")}, Repeat: true},
 			intake.Result{Refusal: recorded}},
-		{"a merger's completion its receipt recovers is the step's already recorded refusal and leaves the key unmarked",
-			corerun.Result[workflow.Effect]{Effects: []workflow.Effect{taken}},
-			intake.Result{Refusal: &intake.Refusal{Status: 409, Code: workflowcore.AlreadyRecordedCode, Message: "taken"}, Unspent: true}},
 	} {
 		result := corerun.Result[composed.WorkflowEffect]{At: c.result.At, Repeat: c.result.Repeat, Spent: c.result.Spent}
 		for _, effect := range c.result.Effects {

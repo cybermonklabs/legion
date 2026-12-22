@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"context"
 	"reflect"
 	"runtime"
 	"testing"
@@ -10,7 +9,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // ReconnectRecheck is reconnectRecheck, the longest a send waiting for a reconnect
@@ -151,15 +149,6 @@ func BeforeReportEndsLife(conn *nats.Conn, before func()) {
 	lifeOf(conn).reportTaken.Store(&before)
 }
 
-// RequireLostWithTheConnection is requireLostWithTheConnection (request_lost_test.go) for a test
-// outside the package: call's request on conn is dropped by relay, the link is then cut, and call
-// must answer ErrRequestLostWithConnection no later than lostRequestAfterReconnect after the
-// reconnect: at the drop.
-func RequireLostWithTheConnection(t *testing.T, relay *testnats.UnansweredRelay, conn *nats.Conn, what string, call func(context.Context) error) {
-	t.Helper()
-	requireLostWithTheConnection(t, relay, conn, what, call)
-}
-
 // WithBeforeCoreSendFlush runs before on the goroutine of a send of the core subscription
 // (sendCore), after the bind and right before the flush that waits for the server's answer, so a
 // test can replace the connection's session while the send is open. It is compiled into the
@@ -225,4 +214,11 @@ func HookCoverage(c *Client) (events, covered uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.connEvents, c.hookedEvents
+}
+
+// HoldsSeedWork is HoldsSeed's answer for text, and the work it did: the steps of its scans,
+// their checksums and its decodings (holdsSeed), counted for this call alone.
+func HoldsSeedWork(text string) (found bool, work uint64) {
+	found = holdsSeed(text, &work)
+	return found, work
 }

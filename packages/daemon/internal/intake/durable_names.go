@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames/pgstore"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -179,7 +180,7 @@ func newDurableNames(own jetstream.JetStream, pool Pool, spec ConsumerSpec, rema
 		// reads no retired name for a delete it cannot make: the operator's cleanup frees them.
 		NoDelete: true,
 		Owner:    fmt.Sprintf("legion daemon %s, pid %d", spec.Project, os.Getpid()),
-		Now:      spec.Now,
+		Now:      spec.Clock.Now,
 		// One create runs at most as long as the boot attempt that sends it (the daemon's
 		// bootTimeout, 30 s), so the record names its candidate until no create can land.
 		CreateBound: createBound,
@@ -488,8 +489,8 @@ func (d *durableNames) requireStreamID(ctx context.Context, logical string) erro
 func (d *durableNames) missingRecord(ctx context.Context, logical string) error {
 	what := "read the checkpoint of durable consumer " + logical
 	seq, err := store.ReadOnly(ctx, d.pool, what, func(ctx context.Context, tx pgx.Tx) (int64, error) {
-		var seq int64
-		if err := tx.QueryRow(ctx, `select stream_seq from consumer_positions where consumer = $1`, logical).Scan(&seq); err != nil {
+		seq, err := record.StoredStreamSeq(ctx, tx, logical)
+		if err != nil {
 			return 0, fmt.Errorf("%s: %w", what, err)
 		}
 		return seq, nil

@@ -139,7 +139,7 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := githubrate.WithCaller(r.Context(), reviewSubmitCaller)
 	var c supervise.Claim
-	position, err := s.handoffPosition(ctx, grant.Issue, grant.Role, grant.Claim, nil, &c)
+	position, err := s.handoffPosition(ctx, grant.Issue, grant.Role, grant.Claim, nil, &c, false)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the position of a review submission", "issue", grant.Issue)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
@@ -362,7 +362,7 @@ func (s *server) reviewClient(ctx context.Context, submitted record.SubmittedRev
 		return githubrest.Client{}, "", err
 	}
 	repository := s.serving(recorded)
-	lease, err := s.tokens.Token(ctx, appauth.Review, repository.Owner(), []string{repository.Name()})
+	lease, err := s.tokens.Token(ctx, appauth.Review, repository.Owner())
 	if err != nil {
 		return githubrest.Client{}, "", fmt.Errorf("mint the review App token for %s: %w", repository, err)
 	}

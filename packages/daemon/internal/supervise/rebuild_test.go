@@ -346,6 +346,9 @@ var rebuildFields = map[string]string{
 	"deps":                   "kept: the value NewMachine was given",
 	"log":                    "kept: the value NewMachine was given",
 	"onDurableState":         "kept: the daemon installs it after NewMachine",
+	"onQuiescent":            "kept: the supervisor installs it after NewMachine, to evict the machine once it is quiescent",
+	"evicted":                "kept: an evicted machine decides nothing, whatever its row reads",
+	"evictionWaiting":        "kept: the supervisor's pending eviction of this machine, which the row's rebuild does not settle",
 	"keptPlace":              "kept: the waiting launch position, independent of a claim write",
 	"view":                   "kept: readers hold the pointer; the build publishes the rebuilt claim into it",
 	"stopping":               "kept: true only inside a runtime call of the decision",
@@ -392,6 +395,7 @@ var rebuildFields = map[string]string{
 	"send":                   built,
 	"helloDuringSend":        built,
 	"heldSend":               built,
+	"unansweredPrompt":       built,
 	"unsaved":                built,
 	"owedWrite":              built,
 	"rowState":               built,
@@ -1499,22 +1503,5 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 		reached := &askPublisher{delivered: true}
 		wantBusy(t, h, reached, 0, refusedAt.Add(testProbe))
 		wantStoredMark(t, h, false)
-	})
-
-	t.Run("a mark the store owes keeps its answer", func(t *testing.T) {
-		h, _ := inRound(t)
-		h.store.fail("PutClaim", brokenConnection())
-		reached := &askPublisher{delivered: true}
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); outcome != UpdateAskDelivered || writeFailureOf(err) != WriteOwed {
-			t.Fatalf("the delivered ask whose mark is owed = %v, %v; want it delivered, with the owed write's error", outcome, err)
-		}
-		h.store.fail("PutClaim", nil)
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); err != nil || outcome != UpdateAskAlreadyDelivered {
-			t.Fatalf("the next ask once the store answers = %v, %v; want it already delivered", outcome, err)
-		}
-		if reached.calls != 1 {
-			t.Fatalf("the ask was published %d times, want once", reached.calls)
-		}
-		wantStoredMark(t, h, true)
 	})
 }

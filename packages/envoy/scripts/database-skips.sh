@@ -8,12 +8,13 @@
 # EXPECTED_SKIPS below names. It runs no go command, and writes nothing but a temporary directory
 # it removes on exit.
 #
-#   database-skips.sh --report FILE [-run=PATTERN] [-skip=PATTERN] --package IMPORT_PATH
+#   database-skips.sh --report FILE [-run=PATTERN] [-skip=PATTERN] [--shard SHARD_TESTS DECLARED_TESTS] --package IMPORT_PATH
 #
-# Its callers: database-skips-check.sh, the `check` of the Go targets of the broker's packages, of
-# the Dispatch API's race targets and of mergebotgithub_test, converts the target's own test.log
-# with the Go SDK's test2json (//bazel/go:test2json) and runs this script over those events in the
-# target's sandbox; api-no-database-skips.sh reads EXPECTED_SKIPS off this file's text.
+# Its callers: database-skips-check.sh, the `check` of each Go target that
+# .github/ci-notes/envoy-go-tests.md#what-the-database-skip-counter-tests names, converts the
+# target's own test.log with the Go SDK's test2json (//bazel/go:test2json) and runs this script over
+# those events in the target's sandbox; api-no-database-skips.sh reads EXPECTED_SKIPS off this
+# file's text.
 #
 # `--report FILE` is the report to read. `--package IMPORT_PATH` names its package by the import
 # path the report names it with; events of any other package are not read.
@@ -24,6 +25,12 @@
 # whose test the pattern leaves out (-run does not name it, or -skip does) is not held; every
 # other line of the package is, whether or not the package still has its test, so a deleted or
 # renamed test's line reads UNKNOWN in the report whose pattern takes it.
+# `--shard SHARD_TESTS DECLARED_TESTS` says the run was one shard of a go_test with shards
+# (bazel/go/wrapper.sh --shard writes both files with the binary's own -test.list): SHARD_TESTS the
+# tests the shard ran, DECLARED_TESTS every test the binary declares, one a line. An EXPECTED_SKIPS
+# line whose test DECLARED_TESTS holds and SHARD_TESTS does not is another shard's, and is not held;
+# a line whose test the binary does not declare is still held, so a deleted or renamed test's line
+# reads UNKNOWN in every shard.
 #
 # It prints each skipped test of the package that EXPECTED_SKIPS does not name as
 # `SKIP PACKAGE TEST`, then `database_skips=N`. A report that shows no run is no count at all: it
@@ -63,7 +70,8 @@ github.com/sjawhar/envoy/internal/dispatch/api TestPrioritiesReadTimeOnTheClock 
 github.com/sjawhar/envoy/internal/dispatch/api TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds is a service level only the timing lane reads (benchtime.Timing, DISPATCH_BENCH_TIMING), which CI leaves unset
-github.com/sjawhar/envoy/internal/dispatch/api TestCountedWorkOfOneWalkOfTheList is a subprocess helper, which the walks of the list of terms start in their counted test binary with DISPATCH_COUNTED_WALK set'
+github.com/sjawhar/envoy/internal/dispatch/api TestCountedWorkOfOneWalkOfTheList is a subprocess helper, which the walks of the list of terms start in their counted test binary with DISPATCH_COUNTED_WALK set
+github.com/sjawhar/envoy/internal/dispatch/api TestAnAppendWaitsAtMostOneFillBatchWithThePairStored is a measurement of minutes, run only with DISPATCH_APPEND_COST=1, which CI leaves unset (api_norace_test reads this line; api_test skips the test, which its race binary does not compile)'
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -123,7 +131,7 @@ unknown() {
 }
 
 usage() {
-  echo "database-skips.sh: $1 (usage: database-skips.sh --report FILE [-run=PATTERN] [-skip=PATTERN] --package IMPORT_PATH)" >&2
+  echo "database-skips.sh: $1 (usage: database-skips.sh --report FILE [-run=PATTERN] [-skip=PATTERN] [--shard SHARD_TESTS DECLARED_TESTS] --package IMPORT_PATH)" >&2
   exit 1
 }
 
@@ -160,6 +168,8 @@ test_names() {
 selected=""
 left_out=""
 package=""
+shard_tests=""
+declared_tests=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --report)
@@ -176,6 +186,12 @@ while [ $# -gt 0 ]; do
       test_names -skip "${1#-skip=}" "$work/left-out"
       left_out=yes
       shift
+      ;;
+    --shard)
+      [ -n "${2:-}" ] && [ -n "${3:-}" ] || usage "--shard needs the file of the shard's tests and the file of every test the binary declares"
+      shard_tests="$2"
+      declared_tests="$3"
+      shift 3
       ;;
     --package)
       [[ "${2:-}" =~ ^[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*$ ]] || usage "--package needs an import path, not \"${2:-}\""
@@ -212,6 +228,17 @@ if [ -n "$selected" ]; then
 fi
 if [ -n "$left_out" ]; then
   awk 'FILENAME == ARGV[1] { left[$0]; next } !($0 in left)' "$work/left-out" "$work/expected" >"$work/expected.run"
+  mv "$work/expected.run" "$work/expected"
+fi
+# --shard (the header): a line whose test the binary declares and this shard does not run is
+# another shard's, so this report need not hold it.
+if [ -n "$shard_tests" ]; then
+  [ -r "$shard_tests" ] && [ -r "$declared_tests" ] || unknown "the shard's lists $shard_tests and $declared_tests cannot be read"
+  sort -u "$shard_tests" >"$work/shard"
+  sort -u "$declared_tests" >"$work/declared"
+  [ -s "$work/declared" ] || unknown "the binary declares no test ($declared_tests is empty)"
+  awk 'FILENAME == ARGV[1] { mine[$0]; next } FILENAME == ARGV[2] { declared[$0]; next } ($0 in mine) || !($0 in declared)' \
+    "$work/shard" "$work/declared" "$work/expected" >"$work/expected.run"
   mv "$work/expected.run" "$work/expected"
 fi
 comm -23 "$work/expected" "$work/held" >"$work/stale"

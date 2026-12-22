@@ -322,8 +322,8 @@ type signBlobRequest struct {
 	Delegates []string `json:"delegates"`
 }
 
-// signBlobResponse is the IAM Credentials API's SignBlobResponse, as testdata/iam-sign-200.json
-// holds it: the id of the key that signed, and the signature in base64.
+// signBlobResponse is the IAM Credentials API's SignBlobResponse, as Google documents it: the id
+// of the key that signed, and the signature in base64.
 type signBlobResponse struct {
 	KeyID      string `json:"keyId"`
 	SignedBlob string `json:"signedBlob"`
@@ -421,8 +421,7 @@ func (s *Server) metadataEmail(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, s.email)
 }
 
-// tokenAnswer is the metadata server's answer to instance/service-accounts/default/token, as
-// testdata/metadata-token.json holds it.
+// tokenAnswer is the metadata server's answer to instance/service-accounts/default/token.
 type tokenAnswer struct {
 	AccessToken string `json:"access_token"`
 	ExpiresIn   int    `json:"expires_in"`

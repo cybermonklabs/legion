@@ -297,6 +297,10 @@ func requireNoEarlierRankLockOrder(t *testing.T, ctx context.Context, database *
 
 // ───── the lock waits ───────────────────────────────────────────────────────
 
+// answerBound is the lock_timeout of the test's own wait for a row (rankFirstInversion): the
+// wait fails the row past it rather than hanging it.
+const answerBound = 60 * time.Second
+
 // rankAcrossHolder begins a transaction of the test's, rolled back at the end of the test unless
 // the test ends it first (releaseRankAcrossHolder).
 func rankAcrossHolder(t *testing.T, ctx context.Context, database *store.Store) pgx.Tx {

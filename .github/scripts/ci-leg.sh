@@ -41,14 +41,20 @@
 #             script's steps, while an empty part whose entry says docker (targets.py gives the
 #             test Docker's canary, a ci-step test in no part, to its class's one empty leg where
 #             the class selects nothing else) sets up, runs the canary's step, and is then passed
-#             by validate, ordinary and verdict as a validated empty part; go-envoy-infra=true
-#             where it holds one of that entry's two host-go readers,
+#             by validate, ordinary and verdict as a validated empty part; host-go=true and
+#             buildx=true where the part holds a label and the leg's ordinary run executes more
+#             than its fast tests (every route but pull_request), else false, so a pull request's
+#             leg restores none of the host Go caches (go-daemon, go-envoy-test, go-envoy-race),
+#             whose every reader is external, and sets up no buildx builder, whose every user builds
+#             an image the route leaves out; go-envoy-infra=true where host-go is true and the part
+#             holds one of that entry's two host-go readers,
 #             //packages/envoy/infra:go_vet_darwin or //packages/envoy/infra/host:host_pulumilive_test,
 #             else go-envoy-infra=false, so no other leg downloads the entry (its size since the fill
 #             split its builds by runner is unmeasured; it was 1.2 to 1.6 GB before the split);
-#             go-envoy-darwin-vet=true where it holds //packages/envoy:go_vet_darwin, else
-#             go-envoy-darwin-vet=false, so only the leg that runs that vet restores its own darwin
-#             build cache (about 1 GB, ci.yaml's test-x86_64); dispatch-build-cache, the entry's
+#             go-envoy-darwin-vet=true where host-go is true and the part holds
+#             //packages/envoy:go_vet_darwin, else go-envoy-darwin-vet=false, so only the leg that
+#             runs that vet restores its own darwin build cache (about 1 GB, ci.yaml's test-x86_64);
+#             dispatch-build-cache, the entry's
 #             fact; docker, the entry's fact that the part holds a requires-docker test or that
 #             targets.py gave the leg the canary's step, so the leg starts the test Docker and runs
 #             its canary first (ci.yaml); and, for each tool an install step of ci.yaml puts at a
@@ -154,21 +160,19 @@
 #             NATS) are in neither: a test that reads one is external, so it
 #             executes whatever its key. In a test-browser leg whose entry says playwright
 #             (a Dispatch Playwright target, which starts the service "dispatch-browser" in the
-#             browser container), the two identities of `runtime-inputs browser <lane>` in their
-#             place instead: the bytes those targets run that no target declares (the contracts
-#             bundle prepare built, the generated API types and OpenAPI document, the leg's tools,
-#             the container's image and options from BROWSER_IMAGE and BROWSER_CONTAINER_OPTIONS,
-#             and its PostgreSQL server), as main's dispatch-browser workflow declared them before
-#             each shard, the lane pull-request on the pull_request route and full on every other,
-#             built and run from the checkout's root, which it reads, so they enter the shards'
-#             keys; a failed run, or an output other than the two assignments, fails the leg by
-#             name. In a test-arm64 leg,
+#             browser container), the two identities of `runtime-inputs browser` in their place
+#             instead: the bytes those targets run that no target declares (the contracts bundle
+#             prepare built, the generated API types and OpenAPI document, the leg's tools, the
+#             container's image and options from BROWSER_IMAGE and BROWSER_CONTAINER_OPTIONS, and
+#             its PostgreSQL server). A failed run or output other than the two assignments fails
+#             the leg by name. In a test-arm64 leg,
 #             GOCACHE at the one fixed path the go-daemon restore fills; then every
 #             line of $RUNNER_TEMP/runtime.bazelrc.d/*.bazelrc, which a step before this one may
 #             write. Each further line must be a `test:ci --<option>=<value>` line; none may name
-#             LEGION_RUN_FUZZ_ITERS or LEGION_KEPT_PROPERTY_RUNS, which reach their targets from the
-#             test steps' environment alone, and no --test_env name may be set twice. Then it makes
-#             the file read-only and records its SHA-256 in leg/runtime.bazelrc.sha256.
+#             LEGION_RUN_FUZZ_ITERS or LEGION_KEPT_PROPERTY_RUNS, the reduced counts a developer
+#             may set by hand, since CI runs every test at its full count, and no --test_env name
+#             may be set twice. Then it makes the file read-only and records its SHA-256 in
+#             leg/runtime.bazelrc.sha256.
 #   ordinary  The ordinary run: `bazel --bazelrc=$RUNNER_TEMP/runtime.bazelrc test --config=ci` over
 #             the part, its BEP in leg/ordinary/bep.json, with file:// paths for leg-evidence.sh and
 #             unzipped test outputs, and --nocache_test_results where CI_LEG_FRESH is true (a fresh
@@ -193,26 +197,38 @@
 #             leg/<run>/go-test-events/bazel/: invocations.jsonl, the one line {"name":
 #             "<job>-<leg>"}, and in <job>-<leg>/ targets.txt, the labels the run requests, and an
 #             empty executed.jsonl, so a missing or cut BEP never reads as a run with nothing in it.
+#             Before Bazel starts and after its client ends, it reads the kernel's out-of-memory
+#             kill counts (oom_kills: /proc/vmstat's oom_kill and the job cgroup's memory.events
+#             oom_kill) into leg/ordinary/oom-kills.json, {"vmstat":{"before":N,"after":N},
+#             "cgroup":{...}}, null for a count it cannot read, never 0, and logs both, so
+#             failed-targets marks the leg's file when the kernel killed a process during the run.
+#             Before the first reading it plants one kill (oom_control: `tail /dev/zero` in a 32 MiB
+#             systemd scope). Where it ran, a count it does not raise by 1 reads as unread, since it
+#             is blind; where it cannot run (no systemd in a job container), the counts are used as
+#             read and oom-kills.json's control says `not_run (exit N)`. It logs which, and whether
+#             systemd-oomd or earlyoom runs.
 #   evidence  ci-leg.sh evidence <job> <leg> <ordinary|fresh>: leg-evidence.sh beside this file,
-#             which keeps the run's results, testlogs and its Go tests' test2json events (each
-#             executed result's file listed in the ledger's executed.jsonl), then the rest of the
-#             run's Go ledger, where the run has one: a copy of its BEP as bep.json, and
-#             go-targets.txt, the labels of leg/go-tests that the BEP configured, executed or
-#             reused: each go_test, and each wrapper whose data holds a ci-inner go_test, as a Go
-#             service_test does, never a shell service_test. A run that started no bazel test (a
-#             validated empty part) has no ledger, and gets none. It validates no manifest, and
-#             exits with leg-evidence.sh's status.
+#             which keeps the run's results, testlogs, each failed action's stderr and its Go
+#             tests' test2json events (each executed result's file listed in the ledger's
+#             executed.jsonl), then the rest of the run's Go ledger, where the run has one: a copy
+#             of its BEP as bep.json, and go-targets.txt, the labels of leg/go-tests that the BEP
+#             configured, executed or reused: each go_test, and each wrapper whose data holds a
+#             ci-inner go_test, as a Go service_test does, never a shell service_test. A run that
+#             started no bazel test (a validated empty part) has no ledger, and gets none. It
+#             validates no manifest, and exits with leg-evidence.sh's status.
 #   daily     The daily pair, on a run that owes it (CI_DAILY_PAIR true): the leg's daily set again
 #             from nothing, then `bazel-cache daily` over the two BEPs.
 #             why: .github/ci-notes/ci-caches.md#the-daily-run-with-no-cache
 #   verdict   The leg's verdict. A validated empty part passes when leg/empty-part holds this
 #             manifest's SHA-256. Otherwise it runs `bazel-cache verdict --command test --requested
-#             <part>` over leg/ordinary/bep.json and reads its JSON, never its exit status alone
-#             (it exits 0 for PASS, FAIL and INCOMPLETE): the leg passes only on outcome PASS with
-#             complete true overall and for every label of the part, so a FLAKY summary or any
-#             failed attempt fails it. A non-empty part whose ordinary run left no BEP fails by name.
-#             Where a daily pair is owed, it also judges the run from nothing the same way, and
-#             requires leg/fresh/cache-hits.txt empty and the comparator's status 0.
+#             <part> --action-logs leg/ordinary/action-stderr` over leg/ordinary/bep.json, which
+#             reads each failed build's log line from the stderr the evidence step kept, and reads
+#             its JSON, never its exit status alone (it exits 0 for PASS, FAIL and INCOMPLETE): the
+#             leg passes only on outcome PASS with complete true overall and for every label of the
+#             part, so a FLAKY summary or any failed attempt fails it. A non-empty part whose
+#             ordinary run left no BEP fails by name. Where a daily pair is owed, it also judges the
+#             run from nothing the same way, and requires leg/fresh/cache-hits.txt empty and the
+#             comparator's status 0.
 #   failed-targets
 #             After a failed verdict: leg-failed-targets.sh beside this file, under the frozen rc.
 #
@@ -723,29 +739,6 @@ export_prepared() {
   done
 }
 
-# browser_identities: writes runtime.bazelrc's two service identities from `runtime-inputs browser
-# <lane>` (the header's service step): the lane pull-request on the pull_request route and full on
-# every other. The program reads the checkout from its working directory, which `bazel run` would
-# set to its runfiles, so the step builds it and runs it from the checkout's root.
-browser_identities() {
-  local lane=full
-  [ "$(field route)" != pull_request ] || lane=pull-request
-  local root files program lines
-  bazel build --config=ci //tools/bazelci/cmd/runtime-inputs ||
-    fail "building //tools/bazelci/cmd/runtime-inputs failed, so the browser shards' runtime inputs are unknown"
-  root=$(bazel info --config=ci execution_root) || fail "reading the execution root for runtime-inputs failed"
-  files=$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs) ||
-    fail "reading the output of //tools/bazelci/cmd/runtime-inputs failed"
-  program=$root/$files
-  lines=$("$program" browser "$lane") ||
-    fail "runtime-inputs browser $lane failed (its error is above), so the browser shards' runtime inputs are unknown"
-  local want='^LEGION_SERVICE_IMAGES=[^[:space:]]+'$'\n''LEGION_SERVICE_SETTINGS=[^[:space:]]+$'
-  [[ $lines =~ $want ]] ||
-    fail "runtime-inputs browser $lane printed \"$lines\", not the two assignments LEGION_SERVICE_IMAGES=<identity> and LEGION_SERVICE_SETTINGS=<identity>"
-  sed 's/^/test:ci --test_env=/' <<<"$lines" > "$rc"
-  echo "ci-leg: $job leg $leg: the browser runtime inputs of the $lane lane are this leg's service identities"
-}
-
 cmd_service() {
   [ ! -e "$rc" ] || fail "$rc exists already; the service step writes it once"
   # test-browser's container, which every test of that job runs in (its image, and the options it
@@ -761,14 +754,16 @@ cmd_service() {
     settings=$(jq -cn --arg options "${BROWSER_CONTAINER_OPTIONS:-}" '{container: {options: $options}}')
   fi
   if [ "$job" = test-browser ] && [ "$playwright" = true ]; then
-    browser_identities
+    bash "$script_dir/dispatch-browser-runtime-inputs.sh" --bazelrc "$rc" ||
+      fail "the browser shards' runtime inputs are unknown (the error above names the cause)"
+    echo "ci-leg: $job leg $leg: the browser runtime inputs are this leg's service identities"
   else
     bazel run --config=ci //tools/bazelci/cmd/runtime-inputs -- services \
       --images-json "$images" --settings-json "$settings" --bazelrc "$rc"
     [ -s "$rc" ] || fail "runtime-inputs services wrote no $rc"
   fi
   # Runner bytes are keyed by runtime-inputs runner, the container by the command above (a
-  # Playwright browser leg's by `runtime-inputs browser <lane>`, its container's image and
+  # Playwright browser leg's by `runtime-inputs browser`, its container's image and
   # options, prepared contracts, tools and PostgreSQL server, so the cacheable shards key them), a
   # tool a test finds through a LEGION_TEST_* path by that path (its install names the pinned
   # bytes, and only the targets that read it inherit it), and target data, declared tools,
@@ -807,6 +802,75 @@ cmd_service() {
   printf '%s\n' "${sum%% *}" > "$rc_record"
   echo "ci-leg: $job leg $leg: froze $rc, SHA-256 ${sum%% *}:"
   cat "$rc"
+}
+
+# oom_kills <vmstat|cgroup>: the kernel's count of processes its out-of-memory killer ended: the
+# whole machine's oom_kill of /proc/vmstat (Linux 4.13 and later), which on a hosted runner, one job
+# a machine, also counts the requires-docker containers outside the job's cgroup, or the oom_kill
+# of the job cgroup's memory.events (cgroup v2, the 0:: line of /proc/self/cgroup), which counts
+# every process under it. null where it cannot be read: no file, or no oom_kill line in it, as on a
+# kernel that keeps none. CI_LEG_VMSTAT and CI_LEG_MEMORY_EVENTS name other files for the test.
+oom_kills() {
+  local file count='' cgroup=''
+  case "$1" in
+    vmstat) file=${CI_LEG_VMSTAT:-/proc/vmstat} ;;
+    cgroup)
+      file=${CI_LEG_MEMORY_EVENTS:-}
+      if [ -z "$file" ]; then
+        cgroup=$(awk -F: '$1 == "0" { print $3 }' /proc/self/cgroup 2> /dev/null) || cgroup=''
+        file=/sys/fs/cgroup$cgroup/memory.events
+      fi
+      ;;
+  esac
+  count=$(awk '$1 == "oom_kill" { print $2; exit }' "$file" 2> /dev/null) || count=''
+  if [[ $count =~ ^[0-9]+$ ]]; then printf '%s' "$count"; else printf null; fi
+}
+
+# oom_span <before> <after>: a count's two readings for the log, "unreadable" where either is null.
+oom_span() {
+  if [ "$1" = null ] || [ "$2" = null ]; then printf unreadable; else printf '%s to %s' "$1" "$2"; fi
+}
+
+# oom_control: the planted kill that shows each count can see one. It runs `tail /dev/zero`, whose
+# memory grows without end, in a transient systemd scope held to 32 MiB with no swap, so the
+# kernel's out-of-memory killer ends it there within about a second; it never runs past 30 s. It
+# prints `ran` where the killer ended it, whose SIGKILL reaches this shell as exit 137 through sudo
+# and timeout, else `not_run (exit N)`, as in a job container that has no systemd (test-browser).
+# CI_LEG_OOM_CONTROL names another command for the test, whose exit is read the same way.
+oom_control() {
+  local status=0
+  if [ -n "${CI_LEG_OOM_CONTROL:-}" ]; then
+    bash -c "$CI_LEG_OOM_CONTROL" > /dev/null 2>&1 || status=$?
+  else
+    timeout 30 sudo -n systemd-run --scope --quiet -p MemoryMax=32M -p MemorySwapMax=0 -- tail /dev/zero \
+      > /dev/null 2>&1 || status=$?
+  fi
+  if [ "$status" -eq 137 ]; then printf ran; else printf 'not_run (exit %s)' "$status"; fi
+}
+
+# oom_controlled <control> <before> <after>: after, where the planted kill ran and raised the count
+# from before by exactly 1, else null: a count that did not see the kill it was shown is blind, so
+# it reads as unread, never as 0. Where the kill did not run, the count is used as read, unproven,
+# and the leg's oom-kills.json says so in control.
+oom_controlled() {
+  if [ "$1" != ran ]; then
+    printf '%s' "$3"
+  elif [ "$2" != null ] && [ "$3" != null ] && [ "$3" -eq $(($2 + 1)) ]; then
+    printf '%s' "$3"
+  else
+    printf null
+  fi
+}
+
+# oom_killers: whether systemd-oomd and earlyoom run, out-of-memory killers in userspace whose kills
+# raise neither count; "unknown" where systemctl cannot say, as in a job container.
+oom_killers() {
+  local state oomd earlyoom
+  state=$(systemctl is-active systemd-oomd 2> /dev/null) || true
+  oomd=${state:-unknown}
+  state=$(systemctl is-active earlyoom 2> /dev/null) || true
+  earlyoom=${state:-unknown}
+  printf 'systemd-oomd %s, earlyoom %s' "$oomd" "$earlyoom"
 }
 
 # machine_line: one line of what the runner has left: its available memory, the swap in use, the
@@ -901,6 +965,14 @@ cmd_ordinary() {
     '' | false) ;;
     *) fail "CI_LEG_FRESH is $CI_LEG_FRESH; want true, false or empty" ;;
   esac
+  # A pull request's legs run the reached fast tests alone: targets.py's pull_request route leaves
+  # out each test whose timeout is long or eternal and each external one, and these filters hold
+  # Bazel to the same rule, so the merge group or the train runs those once.
+  # why: .github/ci-notes/ci-job-targets.md#the-pull-request-selection
+  local fast=()
+  if fast_only; then
+    fast=(--test_timeout_filters=short,moderate --test_tag_filters=-external)
+  fi
   mkdir -p "$legdir/ordinary"
   # The leg's own deadline, CI_LEG_DEADLINE_MARGIN_SECONDS (60) before the step's limit, from this
   # shell's start (SECONDS), which is the step's: the step runs this script with exec. In a job
@@ -916,6 +988,24 @@ cmd_ordinary() {
   # which GitHub keeps as the step writes it: when a hosted runner is lost mid-run, no later step of
   # the job runs, and these lines are the only reading of what the runner had left before it went.
   machine_line || true
+  # The kernel's out-of-memory kill counts as the run starts, each first shown a planted kill: where
+  # the kill ran, a count it does not raise by 1 reads as unread; where it could not run, the counts
+  # are used as read, unproven, and oom-kills.json says so. Read again when the run ends, a rise
+  # says the kernel killed a process meanwhile, perhaps the compiler rules_go's builder runs, after
+  # which the builder exits 1 as for a compile error; failed-targets marks the leg's file for it.
+  local control control_vmstat control_cgroup vmstat_shown cgroup_shown vmstat_before cgroup_before
+  control_vmstat=$(oom_kills vmstat)
+  control_cgroup=$(oom_kills cgroup)
+  control=$(oom_control)
+  vmstat_shown=$(oom_kills vmstat)
+  cgroup_shown=$(oom_kills cgroup)
+  vmstat_before=$(oom_controlled "$control" "$control_vmstat" "$vmstat_shown")
+  cgroup_before=$(oom_controlled "$control" "$control_cgroup" "$cgroup_shown")
+  if [ "$control" = ran ]; then
+    echo "ci-leg: $job leg $leg: a planted out-of-memory kill moved the counts: machine $(oom_span "$control_vmstat" "$vmstat_shown"), job cgroup $(oom_span "$control_cgroup" "$cgroup_shown"); a count it did not raise by 1 reads as unread; userspace killers: $(oom_killers)"
+  else
+    echo "ci-leg: $job leg $leg: the planted out-of-memory kill did not run ${control#not_run }, so the counts are used as read, unproven; userspace killers: $(oom_killers)"
+  fi
   # The sleep holds none of the step's output open, so a caller that reads this step's output to
   # its end is not held until the sleep after the kill ends; and the kill ends the sleep too, so a
   # cut step leaves no process of its own behind.
@@ -934,7 +1024,7 @@ cmd_ordinary() {
   # that failed before it would leave no trace; build:ci --rewind_lost_inputs recovers the input.
   # A subshell's exec starts the client with this shell's own dispositions, where a background
   # simple command would start it with SIGINT ignored.
-  (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \
+  (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" "${fast[@]}" --experimental_remote_cache_eviction_retries=0 \
     --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \
     --nozip_undeclared_test_outputs --target_pattern_file="$part") &
   pid=$!
@@ -986,6 +1076,12 @@ cmd_ordinary() {
   else
     printf '%s\n' "$status" > "$legdir/ordinary/status"
   fi
+  local vmstat_after cgroup_after
+  vmstat_after=$(oom_kills vmstat)
+  cgroup_after=$(oom_kills cgroup)
+  printf '{"vmstat":{"before":%s,"after":%s},"cgroup":{"before":%s,"after":%s},"control":"%s"}\n' \
+    "$vmstat_before" "$vmstat_after" "$cgroup_before" "$cgroup_after" "$control" > "$legdir/ordinary/oom-kills.json"
+  echo "ci-leg: $job leg $leg: the out-of-memory killer's count while Bazel ran: machine $(oom_span "$vmstat_before" "$vmstat_after"), job cgroup $(oom_span "$cgroup_before" "$cgroup_after")"
   # The verdict step compares uncached attempt work with this wall time.
   printf '%s\n' "$((SECONDS - started))" > "$legdir/ordinary/wall-seconds"
   echo "ci-leg: $job leg $leg: the ordinary run exited $status; the verdict step judges its BEP"
@@ -1059,7 +1155,9 @@ report_ordinary_work() {
 }
 
 # judge <run> <requested labels file>: reads bazel-cache verdict's judgment of leg/<run>/bep.json
-# over the labels, kept as leg/<run>/verdict.json, and names each reason it is not a pass.
+# over the labels, kept as leg/<run>/verdict.json, and names each reason it is not a pass. Each
+# failed build's log line comes from leg/<run>/action-stderr, where leg-evidence.sh kept each
+# failed action's stderr before a later Bazel command of the output base emptied it.
 judge() {
   local run=$1 requested=$2
   local bep=$legdir/$run/bep.json verdict=$legdir/$run/verdict.json
@@ -1070,7 +1168,7 @@ judge() {
   fi
   local status=0
   bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test \
-    --requested "$requested" "$bep" > "$verdict" || status=$?
+    --requested "$requested" --action-logs "$legdir/$run/action-stderr" "$bep" > "$verdict" || status=$?
   if [ "$status" -ne 0 ]; then
     problem "the verdict reader failed on the $run run's BEP: it exited $status"
     if [ "$run" = ordinary ]; then report_ordinary_work unknown; fi
@@ -1158,32 +1256,54 @@ cmd_failed_targets() {
   bash "$script_dir/leg-failed-targets.sh" "$job" "$leg" "$rc" || status=$?
   exit "$status"
 }
-# The tools ci.yaml installs at a path a test reads from a variable, never on PATH, each as
+# fast_only: whether the leg's ordinary run executes its part's fast tests alone, none tagged
+# external and none whose timeout is long or eternal (cmd_ordinary's filters), as on the
+# pull_request route.
+fast_only() {
+  [ "$(field route)" = pull_request ]
+}
+
+# What CI restores or installs at a path a test reads from a variable rather than from PATH.
 # <restores output>=<the variable its tests declare in env_inherit>.
-VARIABLE_TOOLS=(uv=LEGION_TEST_UV docker-plugin=ENVOY_INFRA_DOCKER_PLUGIN)
+VARIABLE_RESTORES=(uv=LEGION_TEST_UV docker-plugin=ENVOY_INFRA_DOCKER_PLUGIN worker-tar-cache=LEGION_WORKER_TAR_CACHE)
 
 cmd_restores() {
-  local empty=false infra=false darwin_vet=false label pair tool variable wanted name tools=()
+  local empty=false whole=false infra=false darwin_vet=false label pair output variable wanted name restores=()
   # A part with no label skips the leg's setup, unless its entry says docker: then the leg sets up
   # to run the test Docker's canary, its one step of a test, and its empty part runs no test.
   [ "${#labels[@]}" -gt 0 ] || [ "$docker" = true ] || empty=true
+  # A leg that runs its fast tests alone (fast_only) restores no host Go cache and starts no buildx
+  # builder. Every test that runs the job's host go over its module cache is external: it runs in
+  # the checkout (no-sandbox, not cacheable) or fetches modules (requires-network). The fast tests
+  # that run the host go over the job's build cache (go_build_tags_test, go_name_lists_test and
+  # part of check_go_work_sum_test) find it empty and compile more, with the same result: Go keys
+  # each entry by its inputs, and no test key holds the cache's content. Every image the builder
+  # builds is a long or eternal test (worker_image, smoke_image, heldport_image,
+  # merge_window_image, intake_receiver_image_amd64) or prepare's build for a reader of the
+  # listener image, which targets.py leaves out of a pull request.
+  # why: .github/ci-notes/ci-caches.md#which-legs-restore-the-host-go-caches
+  if [ "${#labels[@]}" -gt 0 ] && ! fast_only; then
+    whole=true
+  fi
   for label in "${labels[@]}"; do
     case "$label" in
-      //packages/envoy/infra:go_vet_darwin | //packages/envoy/infra/host:host_pulumilive_test) infra=true ;;
-      //packages/envoy:go_vet_darwin) darwin_vet=true ;;
+      //packages/envoy/infra:go_vet_darwin | //packages/envoy/infra/host:host_pulumilive_test) infra=$whole ;;
+      //packages/envoy:go_vet_darwin) darwin_vet=$whole ;;
     esac
   done
   echo "empty=$empty" >> "${GITHUB_OUTPUT:?ci-leg: restores writes its outputs to GITHUB_OUTPUT, which is unset}"
+  echo "host-go=$whole" >> "$GITHUB_OUTPUT"
+  echo "buildx=$whole" >> "$GITHUB_OUTPUT"
   echo "go-envoy-infra=$infra" >> "$GITHUB_OUTPUT"
   echo "go-envoy-darwin-vet=$darwin_vet" >> "$GITHUB_OUTPUT"
   echo "dispatch-build-cache=$dispatch_build_cache" >> "$GITHUB_OUTPUT"
-  for pair in "${VARIABLE_TOOLS[@]}"; do
-    tool=${pair%%=*} variable=${pair#*=} wanted=false
+  for pair in "${VARIABLE_RESTORES[@]}"; do
+    output=${pair%%=*} variable=${pair#*=} wanted=false
     for name in "${inherited[@]}"; do
       [ "$name" != "$variable" ] || wanted=true
     done
-    echo "$tool=$wanted" >> "$GITHUB_OUTPUT"
-    tools+=("$tool=$wanted")
+    echo "$output=$wanted" >> "$GITHUB_OUTPUT"
+    restores+=("$output=$wanted")
   done
   echo "docker=$docker" >> "$GITHUB_OUTPUT"
   if [ "$empty" = true ]; then
@@ -1191,7 +1311,7 @@ cmd_restores() {
   elif [ "${#labels[@]}" -eq 0 ]; then
     echo "ci-leg: $job leg $leg: an empty part whose entry says docker, so the leg sets up and runs the test Docker's canary (empty=false)"
   fi
-  echo "ci-leg: $job leg $leg: empty=$empty go-envoy-infra=$infra go-envoy-darwin-vet=$darwin_vet docker=$docker ${tools[*]}"
+  echo "ci-leg: $job leg $leg: empty=$empty host-go=$whole buildx=$whole go-envoy-infra=$infra go-envoy-darwin-vet=$darwin_vet docker=$docker ${restores[*]}"
 }
 
 # evidence validates no manifest: it keeps what a run left, whatever happened before it.

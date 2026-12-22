@@ -441,7 +441,7 @@ func botRepo(ctx context.Context, repo string) (context.Context, string, string,
 	return githubrate.WithCaller(ctx, mergebot.GitHubCaller), owner, name, nil
 }
 
-// Commit reads the root tree and the parents of the commit sha.
+// Commit reads the root tree, the parents and the committer date of the commit sha.
 func (r Reads) Commit(ctx context.Context, repo, sha string) (mergebot.Commit, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
@@ -452,7 +452,7 @@ func (r Reads) Commit(ctx context.Context, repo, sha string) (mergebot.Commit, e
 		return mergebot.Commit{}, err
 	}
 	commit, err := r.client.GitCommit(ctx, token, owner, name, sha)
-	return mergebot.Commit{Tree: commit.Tree, Parents: commit.Parents}, err
+	return mergebot.Commit{Tree: commit.Tree, Parents: commit.Parents, CommittedAt: commit.CommittedAt}, err
 }
 
 // BranchHead reads the commit branch of repo points at now.
