@@ -128,7 +128,7 @@ func TestOneDayStaysInTheBudgetWithDifferentReplicaLimits(t *testing.T) {
 	larger := onepassword.NewBudget(r.db, 900, r.clock.Now, logger)
 	smaller := onepassword.NewBudget(r.db, 300, r.clock.Now, logger)
 	store := onepassword.New(r.fake, testVault, smaller, r.clock.Now)
-	current, err := policy.NewCurrentOn(ctx, policy.Loader{Store: store, Prefix: testPrefix}, time.Hour, r.clock)
+	current, err := policy.NewCurrentOn(ctx, policy.Loader{Store: store, Configuration: policy.Configuration{Prefix: testPrefix}}, time.Hour, r.clock)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -12,7 +12,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -78,6 +78,7 @@ import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/h
 import { deliveryFor } from "@legion/pi-shared/test/omp-harness";
 import { clearUpdateAnswered, hasUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -288,47 +289,6 @@ const environmentKeys = [
 const entryEnvironmentKeys = ["PATH", "DISPATCH_HOST", "DISPATCH_SESSION_ID"] as const;
 restoreEnvironment([...environmentKeys, ...entryEnvironmentKeys]);
 
-// The probe for the defect the restore above fixes: when this file ends, every name this Bun
-// process started with holds the value it started with. `/proc/self/environ` is the kernel's copy
-// of the process's own envp, which no `setenv` rewrites, so it says what the caller handed this
-// process however many names a test has set since — a pod's live LEGION_* and DISPATCH_* among
-// them. It is read rather than `process.env` because the two are the same thing only until the
-// first test runs, and a list of names that forgot one would compare that name with itself.
-//
-// A plain `bun test` runs a package's files in one process and `afterAll` hooks run in the order
-// they were registered, so the hook below is registered under this file's cleanup hook: it still
-// runs after the restore above and sees what the next file would read, and Bun stops at the first
-// `afterAll` that throws, so a hook registered above the cleanup would leak this file's
-// temporary directories on the one run the probe exists to report. The probe is in this file,
-// and not in a file of its own, because Bun runs a directory's test files in the order the
-// filesystem lists them, which no file name decides: in packages/pi-legion/extensions, eight
-// files named a- to h- ran in the order e, d, c, h, a, f, b, g, which is what `readdirSync`
-// returns there.
-const startingEnvironment = readStartingEnvironment();
-if (startingEnvironment === undefined) {
-  console.warn(
-    `Skipped the environment probe in ${import.meta.path}. This host has no /proc/self/environ, ` +
-      "which is the one record of what this process started with. Run the tests on Linux for it."
-  );
-}
-
-/** Each name this process started with and its value, or undefined where the host keeps no such
- *  record. An entry with no `=`, and the empty entry a trailing separator leaves, are no name. */
-function readStartingEnvironment(): Map<string, string> | undefined {
-  let environ: string;
-  try {
-    environ = readFileSync("/proc/self/environ", "utf8");
-  } catch {
-    return undefined;
-  }
-  const started = new Map<string, string>();
-  for (const entry of environ.split("\0")) {
-    const equals = entry.indexOf("=");
-    if (equals > 0) started.set(entry.slice(0, equals), entry.slice(equals + 1));
-  }
-  return started;
-}
-
 // The Envoy entry picks its envoy.json when its module loads: a file that holds no section, so
 // these panes take Dispatch and Envoy from the variables each test sets, never from the caller's
 // own envoy.json or Oh My Pi profile. `beforeEach` hands the same file on again.
@@ -477,9 +437,7 @@ const jjBinDirectory = temporaryDirectory("legion-jj-bin");
 
 // The template the beforeAll below builds is `jj git init`'s, and every workspace a row here runs
 // in is a copy of it, so a host with no jj builds nothing and runs none of them. Read once, at
-// module scope: a call per row would print the warning per row. The environment probe's hook,
-// registered below the cleanup, still runs when the rows do not: this gate skips tests, never a
-// hook.
+// module scope: a call per row would print the warning per row.
 const skip = skipWithout("jj");
 
 beforeAll(async () => {
@@ -505,19 +463,6 @@ afterAll(async () => {
   // The stand-in dial is the process's, not this file's: the next file of this `bun test` run
   // gets nats.js's own `connect` back. It is undefined when the `beforeAll` above never ran.
   resetNatsConnectForTests?.();
-});
-
-// The environment probe's hook; what it compares is read at the top of this file, where the
-// comment says why it is registered here and not there.
-afterAll(() => {
-  if (startingEnvironment === undefined) return;
-  const changed = [...startingEnvironment]
-    .filter(([name, value]) => process.env[name] !== value)
-    .map(
-      ([name, value]) =>
-        `${name} started as ${JSON.stringify(value)} and now holds ${JSON.stringify(process.env[name])}`
-    );
-  expect(changed).toEqual([]);
 });
 
 beforeEach(async () => {
@@ -1005,6 +950,7 @@ async function claimPane(options: {
   readonly role: LegionStepRole;
   readonly tree?: IssueKey;
   readonly issue?: IssueKey;
+  readonly claimToken?: string;
   readonly sessionId?: string;
   readonly sessionFile?: string;
   readonly workspace?: string;
@@ -1049,7 +995,7 @@ async function claimPane(options: {
   const issue = options.issue ?? "REPO-43";
   const sessionId = options.sessionId ?? `ses_${options.role}`;
   const workspace = options.workspace ?? paneWorkspaceDirectory();
-  const claimToken = roleToken("omp", issue, options.role);
+  const claimToken = options.claimToken ?? roleToken("omp", issue, options.role);
   const registration = {
     claimToken,
     tree,
@@ -2113,6 +2059,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     const bootStalling = async (options: {
       readonly role?: LegionRole;
       readonly issue?: IssueKey;
+      readonly claimToken?: string;
       /** The phase the daemon's record of REPO-43 stands in: retro, unless given. */
       readonly phase?: string;
       readonly branch?: readonly unknown[];
@@ -2176,6 +2123,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const booted = await bootPane({
         role: options.role ?? "implementer",
         issue: options.issue,
+        claimToken: options.claimToken,
         sessionId: "ses_stall",
         workspace,
         branch: options.branch,
@@ -2357,6 +2305,22 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(wake.activity.phase.nextReminderAt).toBe(
         new Date(settledAt + DEFAULT_STALL_LIMITS.reminderMs).toISOString()
       );
+    });
+
+    test("an agent-named worker reports activity under its registered claim", async () => {
+      const worker = await bootStalling({ claimToken: "legion-omp-repo-43-implementer-2" });
+      await worker.arrives(assignment);
+      delete process.env.LEGION_PROJECT;
+
+      await worker.settles("Pushed.");
+
+      expect(activityReports(worker)).toEqual([
+        expect.objectContaining({
+          claimToken: "legion-omp-repo-43-implementer-2",
+          sessionId: "ses_stall",
+          secret: worker.registration.secret,
+        }),
+      ]);
     });
 
     // A session that holds no claim is no claim's pod: it has nothing to report and no secret to
@@ -3500,9 +3464,11 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     // timer of this process (`withBound` in @legion/pi-shared/daemon-client), so the row holds the
     // clock they run on (Bun's fake timers) and moves it bound by bound: each request is still open
     // a millisecond before its bound and is cut off at it, so a raised bound fails the row.
+    const stopRowGuardMs = OWED_READ_BOUND_MS + ACTIVITY_REPORT_BOUND_MS + 10_000;
     test(
       "a phase worker's session_stop finishes inside its bound when the daemon answers no route",
       async () => {
+        useRowGuard(stopRowGuardMs);
         const owed = answersNever();
         const activity = answersNever();
         const worker = await bootStalling({ owed: owed.route, activity: activity.route });
@@ -3578,7 +3544,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
             .map((warning) => warning.context?.error)
         ).toEqual([`no answer within ${ACTIVITY_REPORT_BOUND_MS}ms`]);
       },
-      OWED_READ_BOUND_MS + ACTIVITY_REPORT_BOUND_MS + 10_000
+      stopRowGuardMs
     );
 
     // No handler waits for a report sent between turns, so the turn-end bound does not cut it

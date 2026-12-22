@@ -76,6 +76,7 @@ A Dispatch issue is `dispatch.issue.<KEY>.>`, and a Dispatch document `dispatch.
 - A commit settles once it has had no check event for 5 seconds (`ENVOY_CI_DEBOUNCE`) and every check run and check suite it reported has finished.
   Envoy does not read GitHub's required checks, so a green settlement does not mean GitHub will merge.
 - A `pr.<n>` event with `closed` and `merged: true` is the merge; it carries `merge_commit_sha`.
+- A `merge_state` event says that the pull request's head conflicts with its base: Envoy sends one to each session subscribed to `pr.<n>.>` once for each conflicting head, on that session's own inbox.
 - Read `skill://envoy/references/check-settlement.md` before you write or review code that orders settlements of one commit.
 
 ## Roles and team topics
@@ -84,11 +85,13 @@ A Dispatch issue is `dispatch.issue.<KEY>.>`, and a Dispatch document `dispatch.
   `envoy_role_get(role=...)` names the holder.
 - When no live session holds the role, Envoy keeps the message for one hour (`kept_until`) and hands it to the next session that holds the role live.
   Neither a kept answer nor a publish error releases the claim: an `unresponsive` holder keeps its role.
-- From a shell with no Envoy tools, such as one in a Legion pod, read a role's holder in bash (the `<(...)` keeps the token out of `curl`'s arguments):
+- From a shell with no Envoy tools, read a role's holder in bash where `ENVOY_TOKEN_FILE` is set (the `<(...)` keeps the token out of `curl`'s arguments):
 
   ```sh
   curl -sS -H @<(printf 'Authorization: Bearer %s' "$(< "$ENVOY_TOKEN_FILE")") "$ENVOY_URL/v1/roles/<role>" | jq -c '{holder, holder_state, reason, error}'
   ```
+
+  A Legion pod's shell has that file only where its daemon hands its pods the listener's bearer; without it the listener refuses the call, so use `envoy_role_get`.
 
 - A team subscribes to `notifications.team.<name>.>`, and any member publishes to `notifications.team.<name>.all`. A session that subscribes later gets nothing published before.
 - Read `skill://envoy/references/roles.md` when a role you held is gone after a resume, fork or restart, or when `envoy_role_set` is refused.
