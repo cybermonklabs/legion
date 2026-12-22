@@ -76,6 +76,8 @@ daemon_pid=
 dispatch_pid=
 daemon_keeper_pid=
 relay_pid=
+runner_active=
+runner_active_dir=
 port_daemon=
 port_listener=
 port_dispatch=
@@ -189,14 +191,39 @@ remove_run_github() {
   return "$failed"
 }
 
+# stop_runner ends the runner the driver was waiting on when the run stopped, and takes the lock it
+# held. A runner ended by a signal runs no finally, so its run directory's .lock stays, and the
+# teardown's cleanup would be refused it. The driver starts one runner at a time, so once the runner
+# it started is gone, that lock is the driver's to take. A runner that survives KILL fails it.
+stop_runner() {
+  [ -n "$runner_active" ] || return 0
+  kill -TERM "$runner_active" 2>/dev/null || true
+  for _ in $(seq 20); do
+    kill -0 "$runner_active" 2>/dev/null || break
+    sleep 0.5
+  done
+  kill -KILL "$runner_active" 2>/dev/null || true
+  wait "$runner_active" 2>/dev/null || true
+  if kill -0 "$runner_active" 2>/dev/null; then
+    printf 'the runner %s survived KILL, so its lock in %s is not taken\n' "$runner_active" "$runner_active_dir" >&2
+    return 1
+  fi
+  [ ! -d "$runner_active_dir/.lock" ] || rmdir "$runner_active_dir/.lock"
+  runner_active=
+}
+
 # github_read_back reads back on GitHub that each of the run's issues holds no branch and that each
-# pull request its cleanup named is closed, naming each it finds. A run directory with no cleanup
-# record, a list or a read that fails fails it.
+# pull request of the issue is closed, naming each it finds. It reads the issue and its pull
+# requests from the issue's cleanup record, or, where the cleanup left none, from its manifest, so a
+# failed cleanup's leftovers are named. A run directory with neither, a list or a read that fails
+# fails it.
 github_read_back() {
-  local dir key listed owned number state failed=0
+  local dir record key listed owned number state failed=0
   for dir in "${run_dirs[@]}"; do
-    if ! key=$(jq -er .issue "$dir/cleanup.json" 2>/dev/null); then
-      printf '%s holds no cleanup record naming its issue\n' "$dir" >&2
+    record=$dir/cleanup.json
+    [ -f "$record" ] || record=$dir/manifest.json
+    if ! key=$(jq -er .issue "$record" 2>/dev/null); then
+      printf '%s holds no cleanup record or manifest naming its issue\n' "$dir" >&2
       failed=1
       continue
     fi
@@ -210,7 +237,7 @@ github_read_back() {
       printf "%s still holds %s's branches: %s\n" "$repo" "$key" "${owned//$'\n'/ }" >&2
       failed=1
     fi
-    for number in $(jq -r '.pulls[]' "$dir/cleanup.json"); do
+    for number in $(jq -r '.pulls[]' "$record"); do
       if ! state=$(timeout 60 gh api "repos/$repo/pulls/$number" --jq .state); then
         printf 'could not read #%s of %s\n' "$number" "$repo" >&2
         failed=1
@@ -299,6 +326,7 @@ teardown() {
   rm -f "$work/agent-model-key" "$work/agent-key-header" "$work/store-dsn"
   rm -rf "$work/model-gateway-key"
   stop_agents || { failed=1; echo "teardown: the run's agents were not all stopped (above)" >&2; }
+  stop_runner || { failed=1; echo "teardown: the runner the driver waited on was not stopped (above)" >&2; }
   remove_run_github || { failed=1; echo "teardown: the run's GitHub objects were not all removed (above)" >&2; }
   stop_pid "$dispatch_pid"
   stop_pid "$dispatch_identity_issuer_pid"
@@ -477,21 +505,15 @@ start_daemon() {
     curl -fsS --max-time 5 "http://127.0.0.1:$port_daemon/healthz"
 }
 
-# fresh_project_key prints SN and eight random characters, a project key no earlier run of any host
-# holds: it fails when the test repository holds a branch under legion/<KEY> or a pull request from
-# one, and when either cannot be listed.
+# fresh_project_key prints SN and eight random characters. The shared runner's single-node create
+# (staging-run.ts requireUnusedProject) refuses a project under which the test repository already
+# holds a branch or a pull request, or whose branches or pull requests cannot be listed whole, so
+# the run's issues are created only under a project that is its own.
 fresh_project_key() {
-  local key branches heads
+  local key
   key=$(head -c 96 /dev/urandom | LC_ALL=C tr -dc 'A-Z0-9')
   [ "${#key}" -ge 8 ] || fail "/dev/urandom gave too few characters for a project key"
-  key=SN${key:0:8}
-  branches=$(timeout 60 gh api "repos/$repo/git/matching-refs/heads/legion/$key" --jq 'length') ||
-    fail "could not list $repo's branches under legion/$key"
-  [ "$branches" = 0 ] || fail "$repo already holds $branches branch(es) under legion/$key"
-  heads=$(timeout 600 gh api --paginate "repos/$repo/pulls?state=all&per_page=100" --jq '.[].head.ref') ||
-    fail "could not list $repo's pull requests"
-  ! grep -q "^legion/$key" <<<"$heads" || fail "$repo already holds a pull request from a branch under legion/$key"
-  printf '%s\n' "$key"
+  printf 'SN%s\n' "${key:0:8}"
 }
 
 # ---- driving an issue ----------------------------------------------------------------------------
@@ -504,7 +526,7 @@ fresh_project_key() {
 # answer, or that ends first, fails the run at once, with its last line, since the issue can make
 # no progress with no relay.
 runner_in() {
-  local dir=$1 command=$2 runner_pid finished status=0
+  local dir=$1 command=$2 finished status=0
   shift 2
   if [ "$BASHPID" = "$$" ] && [ -n "$relay_pid" ] && ! kill -0 "$relay_pid" 2>/dev/null; then
     relay_pid=
@@ -513,18 +535,20 @@ runner_in() {
   STAGING_RUN_TARGET=single-node STAGING_RUN_PROJECT="$project" STAGING_RUN_REPOSITORY="$repo" \
     STAGING_RUN_DISPATCH_URL="$dispatch_base" STAGING_RUN_SCRATCH_TOKEN="$(cat "$work/dispatch-token")" \
     bun "$root/scripts/e2e/staging-run.ts" "$command" --run-dir "$dir" "$@" &
-  runner_pid=$!
+  # The runner the driver waits on, which the teardown ends and takes the lock of (stop_runner)
+  # where the run stops before it does.
+  runner_active=$! runner_active_dir=$dir
   if [ "$BASHPID" = "$$" ] && [ -n "$relay_pid" ]; then
-    wait -n -p finished "$runner_pid" "$relay_pid" || status=$?
-    if [ "$finished" != "$runner_pid" ]; then
-      kill "$runner_pid" 2>/dev/null || true
-      wait "$runner_pid" 2>/dev/null || true
+    wait -n -p finished "$runner_active" "$relay_pid" || status=$?
+    if [ "$finished" != "$runner_active" ]; then
       relay_pid=
       fail "the GitHub relay stopped (exit $status) while the runner's $command ran: $(tail -n1 "$evidence/relay.jsonl" 2>/dev/null)"
     fi
-    return "$status"
+  else
+    wait "$runner_active" || status=$?
   fi
-  wait "$runner_pid"
+  runner_active=
+  return "$status"
 }
 runner() { runner_in "$run_dir" "$@"; }
 
@@ -555,16 +579,13 @@ count_writes() {
 }
 
 # architect_plan_answer prints the architect's register_plan answer once its session holds one:
-# the text of the legion tool's result to the call whose op is register_plan.
+# lib/plan-answer.ts reads the text of the legion tool's result to the register_plan call, by its
+# call id, as the production rehearsal does.
 architect_plan_answer() {
   local file
   file=$(claims_list | jq -er --arg issue "$issue" \
     '[.claims[] | select(.issue == $issue and .role == "architect" and (.sessionFile // "") != "")] | last | .sessionFile') || return 1
-  jq -R -s -e -r '
-    [split("\n")[] | fromjson? | objects | .message? // empty] as $m
-    | [$m[] | select(.role == "assistant") | .content[]? | select(.type == "toolCall" and .name == "legion" and (.arguments.op // "") == "register_plan") | .id] as $ids
-    | [$m[] | select(.role == "toolResult" and .toolName == "legion" and ([.toolCallId] | inside($ids))) | [.content[]? | select(.type == "text") | .text] | join("\n")]
-    | last | select(. != null)' "$file"
+  bun "$root/scripts/e2e/lib/plan-answer.ts" "$file"
 }
 
 # architect_failed succeeds when the daemon has given up the architect's claim, which then answers
@@ -709,7 +730,7 @@ require_proof_human
 gh repo view "$repo" --json name >/dev/null || fail "the driver's gh, the proof human's, cannot read $repo"
 project=$(fresh_project_key)
 ptoken=${project,,}
-note "project $project: $repo holds no branch and no pull request under legion/$project"
+note "project $project; the runner's create refuses it if $repo already holds anything under legion/$project-"
 if [ -z "$kit" ]; then
   kit=$work/kit
   mkdir -p "$kit"

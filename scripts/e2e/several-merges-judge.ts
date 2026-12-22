@@ -6,6 +6,9 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { ghPage, readPages } from "./daemon-writes";
+import { clock, Unknown } from "./lib/dispatch-time";
+
+export { Unknown };
 
 export type Step = {
   task: string;
@@ -47,18 +50,25 @@ export type Evidence = {
   checks: Check[];
 };
 
-export class Unknown extends Error {}
-
 // The tasks of the plan and the roles each must pass: every task has an implementer and a
 // reviewer.
 const required = ["left", "right", "combine"].flatMap((task) =>
   ["implementer", "reviewer"].map((role) => ({ task, role }))
 );
 
-function at(value: string | undefined, what: string): number {
-  const ms = Date.parse(value ?? "");
-  if (!Number.isFinite(ms)) throw new Unknown(`${what} has no time`);
-  return ms;
+// The capture's files the judge reads, beside the inventory they are read from.
+const judged = ["inventory.json", "issue.json", "steps.json", "results.json", "prs.json"];
+
+// requireWholeCapture throws Unknown when the capture's index (index.json) is missing, or names an
+// error for the run's inventory or for a file the judge reads: a file read from a part of the run's
+// pull requests reads like the whole.
+export function requireWholeCapture(index: { errors?: Record<string, string> } | undefined) {
+  if (!index) throw new Unknown("the capture has no readable index.json");
+  const gaps = judged.filter((name) => index.errors?.[name] !== undefined);
+  if (gaps.length)
+    throw new Unknown(
+      `the capture did not read ${gaps.map((name) => `${name} (${index.errors?.[name]})`).join(", ")}`
+    );
 }
 
 function check(ok: unknown, message: string): asserts ok {
@@ -99,7 +109,8 @@ export function judge(e: Evidence): string[] {
       throw new Unknown(
         `#${m.number} of ${m.task} reads as merged into ${e.defaultBranch}, but GitHub's record of the merges there does not name its merge commit and no recorded merge's head holds it`
       );
-    if (Date.parse(m.mergedAt) >= Date.parse(n.mergedAt)) carried.push(m);
+    if (clock(m.mergedAt, `#${m.number}'s merge`) >= clock(n.mergedAt, `#${n.number}'s merge`))
+      carried.push(m);
     else merged.push(m);
   }
   check(
@@ -134,19 +145,23 @@ export function judge(e: Evidence): string[] {
       `task ${task} holds no passed ${role} step`
     );
   const combineSteps = e.steps.filter((s) => s.task === "combine");
-  const firstCombine = Math.min(...combineSteps.map((s) => at(s.started_at, "a step of combine")));
+  const firstCombine = combineSteps.reduce((first, s) =>
+    clock(s.started_at, "a step of combine") < clock(first.started_at, "a step of combine")
+      ? s
+      : first
+  );
   check(
-    at(left.mergedAt, "left's merge") < firstCombine,
-    `combine started at ${new Date(firstCombine).toISOString()}, before left's merge at ${left.mergedAt} was on ${e.defaultBranch}`
+    clock(left.mergedAt, "left's merge") < clock(firstCombine.started_at, "a step of combine"),
+    `combine started at ${firstCombine.started_at}, before left's merge at ${left.mergedAt} was on ${e.defaultBranch}`
   );
   check(e.status === "done", `the issue is ${e.status}, not done`);
-  const done = at(e.doneAt, "the issue's close");
+  const done = clock(e.doneAt, "the issue's close");
   for (const m of merged)
-    check(at(m.mergedAt, `#${m.number}`) <= done, `the issue closed before #${m.number} merged`);
+    check(clock(m.mergedAt, `#${m.number}`) <= done, `the issue closed before #${m.number} merged`);
   // Legion opens a retro at the close of a run that had none, so a retro may end after it.
   for (const s of e.steps.filter((step) => step.kind !== "retro"))
     check(
-      at(s.ended_at, `${s.task} ${s.role}`) <= done,
+      clock(s.ended_at, `${s.task} ${s.role}`) <= done,
       `the issue closed before ${s.task}'s ${s.role} ended`
     );
   if (!e.checks.length) throw new Unknown("the issue's Verification document holds no check");
@@ -155,13 +170,13 @@ export function judge(e: Evidence): string[] {
     if (c.passedAt === undefined)
       throw new Unknown(`the result check ${c.check}'s standing pass names is not in the record`);
     check(
-      at(c.passedAt, `check ${c.check}'s pass`) <= done,
+      clock(c.passedAt, `check ${c.check}'s pass`) <= done,
       `the issue closed before check ${c.check} passed`
     );
   }
   return [
     `left merged #${left.number} at ${left.mergedAt} holding only its own work`,
-    `combine started ${new Date(firstCombine).toISOString()}, after left's merge, and merged #${combine.number} at ${combine.mergedAt} with right's work, on a head that holds left's merge`,
+    `combine started ${firstCombine.started_at}, after left's merge, and merged #${combine.number} at ${combine.mergedAt} with right's work, on a head that holds left's merge`,
     ...carried.map(
       (m) =>
         `#${m.number} of ${m.task} reads as merged at ${m.mergedAt} because #${holder(m)?.number}'s merge carried its merge commit, and counts as no merge of its own`
@@ -225,6 +240,9 @@ async function evidence(repo: string, capture: string): Promise<Evidence> {
       throw new Unknown(`the capture has no readable ${name}`);
     }
   };
+  requireWholeCapture(
+    await read<{ errors?: Record<string, string> }>("index.json").catch(() => undefined)
+  );
   const stepsRead = await read<{
     issue: string;
     tasks: { task: string; steps: Omit<Step, "task">[] }[];

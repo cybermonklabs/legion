@@ -8,8 +8,10 @@ Set `STAGING_RUN_DISPATCH_URL`, `STAGING_RUN_PROJECT`, `STAGING_RUN_REPOSITORY`,
 Repository operations use the pod's configured GitHub identity.
 For a scratch rehearsal, set `STAGING_RUN_TARGET=scratch`, use explicit loopback HTTP origins for Dispatch and `STAGING_RUN_GITHUB_URL`, and supply the scratch Dispatch CLI's token as `STAGING_RUN_SCRATCH_TOKEN`.
 For a single-node run, set `STAGING_RUN_TARGET=single-node`: Dispatch is the rig's loopback origin and `STAGING_RUN_SCRATCH_TOKEN` its CLI token, as in a scratch run, and the repository is the real test repository, read and cleaned up through `gh`, as in staging.
+A single-node `create` refuses a project under which the repository already holds a branch (`legion/PROJECT-…`) or a pull request from one, or whose branches or pull requests it cannot list whole, so its cleanup can never close or delete another run's objects; a child issue (`--parent`) takes its parent's project.
 [`single-node-acceptance.sh`](single-node-acceptance.md) drives its issues this way.
 The runner never defaults to the operator's Dispatch or repository.
+The Dispatch CLI it runs takes none of the operator's Dispatch tokens, broker routes or token files (`DISPATCH_TOKEN*`, `DISPATCH_BROKER_*`, `DISPATCH_RESULTS_TOKEN`, `AGENT_SECRETS_URL` but a staging run's own), and `gh` and the reader commands take no `STAGING_RUN_SCRATCH_TOKEN`.
 
 Call each command as `bun scripts/e2e/staging-run.ts COMMAND --run-dir DIR`.
 Use a different private directory for each issue; `create` refuses to reuse an existing directory.
@@ -48,6 +50,7 @@ Use a different private directory for each issue; `create` refuses to reuse an e
   It writes `cleanup.json`.
 
 The capture index lists saved files and errors by name.
+The run's branches and pull requests are discovered whole or not at all: a read that fails leaves the manifest as it was, records the error under `inventory.json`, and writes no `prs.json`, so a judge never takes part of the run's pull requests for the whole.
 `issue.json`, `events.json`, `steps.json`, `role-holders.json`, `board.json`, `daemon.json`, `results.json`, `results.txt`, `handoffs.json`, and `handoff-bodies/` retain the actual Dispatch responses.
 `steps.json` keeps each role's actual start and end times; for a child run, pod identity must also come from the staging receipt reader.
 The selected version's native blocks are in `plan-version.json` when the daemon recorded a selected plan; `plan-blocks.txt` is only the current document view.

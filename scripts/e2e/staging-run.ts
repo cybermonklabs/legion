@@ -126,7 +126,12 @@ function parsed<T>(text: string): T {
   return JSON.parse(text.trim() ? text : "null");
 }
 
-async function command(argv: string[], childEnv = env, input?: string): Promise<string> {
+// The runner's environment less the rig's Dispatch token, which only the scratch CLI takes: gh and
+// the reader commands run with this.
+const toolEnv: NodeJS.ProcessEnv = { ...env };
+delete toolEnv.STAGING_RUN_SCRATCH_TOKEN;
+
+async function command(argv: string[], childEnv = toolEnv, input?: string): Promise<string> {
   const proc = Bun.spawn(argv, {
     env: childEnv,
     stdin: input === undefined ? "ignore" : Buffer.from(input),
@@ -149,14 +154,24 @@ async function command(argv: string[], childEnv = env, input?: string): Promise<
 
 function cli(target: Target, dir: string, args: string[], input?: string) {
   const childEnv: NodeJS.ProcessEnv = {
-    ...env,
+    ...toolEnv,
     DISPATCH_URL: target.dispatch,
     ENVOY_CONFIG_FILE: join(dir, ".no-default-envoy-config"),
   };
-  delete childEnv.DISPATCH_TOKEN;
-  delete childEnv.DISPATCH_TOKEN_FILE;
-  delete childEnv.DISPATCH_BROKER_TOKEN_FILE;
-  delete childEnv.DISPATCH_BROKER_DPOP_KEY_FILE;
+  // The operator's own Dispatch credentials and broker routes (as lib/live-rig.sh drops them).
+  for (const name of [
+    "DISPATCH_TOKEN",
+    "DISPATCH_TOKEN_FILE",
+    "DISPATCH_TOKEN_BROKER",
+    "DISPATCH_TOKEN_BROKER_READ",
+    "DISPATCH_TOKEN_BROKER_AS_OF",
+    "DISPATCH_BROKER_TOKEN_FILE",
+    "DISPATCH_BROKER_DPOP_KEY_FILE",
+    "DISPATCH_RESULTS_TOKEN",
+  ])
+    delete childEnv[name];
+  // A scratch or single-node CLI asks no broker; a staging CLI asks the one STAGING_RUN_BROKER_URL names.
+  delete childEnv.AGENT_SECRETS_URL;
   if (localDispatch(target.mode)) {
     requireInput(
       env.STAGING_RUN_SCRATCH_TOKEN,
@@ -219,7 +234,7 @@ async function github<T = Wire>(target: Target, path: string, method = "GET", bo
         path,
         ...(body === undefined ? [] : ["--input", "-"]),
       ],
-      env,
+      toolEnv,
       body === undefined ? undefined : JSON.stringify(body)
     )
   );
@@ -259,6 +274,39 @@ export function ownsBranch(run: Manifest, branch: unknown): branch is string {
   );
 }
 
+// requireUnusedProject refuses a project under which the test repository already holds a branch
+// (legion/<PROJECT>-…) or a pull request from one, or whose branches or pull requests cannot be
+// listed whole: a single-node run's cleanup closes and deletes what its issues own on the real test
+// repository, so its project must be its own. The pull requests are read page by page.
+export async function requireUnusedProject(
+  target: Target,
+  read: <T = Wire>(path: string) => Promise<T> = (path) => github(target, path)
+) {
+  const prefix = `legion/${target.project}-`;
+  const refs = await read<Wire[]>(
+    `repos/${target.repo}/git/matching-refs/heads/${encodeURIComponent(prefix)}`
+  );
+  requireInput(Array.isArray(refs), `could not list ${target.repo}'s branches under ${prefix}`);
+  requireInput(
+    refs.length === 0,
+    `${target.repo} already holds ${refs.length} branch(es) under ${prefix}, so project ${target.project} is not this run's own`
+  );
+  for (let page = 1; ; page++) {
+    requireInput(page <= 100, `${target.repo}'s pull requests run past 100 pages`);
+    const pulls = await read<Wire[]>(
+      `repos/${target.repo}/pulls?state=all&per_page=100&page=${page}`
+    );
+    requireInput(Array.isArray(pulls), `could not list ${target.repo}'s pull requests`);
+    requireInput(
+      !pulls.some(
+        (pull) => typeof pull?.head?.ref === "string" && pull.head.ref.startsWith(prefix)
+      ),
+      `${target.repo} already holds a pull request from a branch under ${prefix}, so project ${target.project} is not this run's own`
+    );
+    if (pulls.length < 100) return;
+  }
+}
+
 function validateIssue(target: Target, issue: Wire, run: Manifest) {
   requireInput(
     issue.key === run.issue &&
@@ -294,11 +342,25 @@ const routeNames = {
   results: "results",
 };
 
-async function discover(target: Target, dir: string, run: Manifest) {
+// The reads discover makes, which a test can stand in for.
+export type DiscoveryReads = {
+  dispatch: <T = Wire>(target: Target, dir: string, path: string) => Promise<T>;
+  github: <T = Wire>(target: Target, path: string) => Promise<T>;
+};
+
+// discover finds the run's owned branches and pull requests, and records them in the manifest only
+// once every read has answered: a read that fails throws and leaves the manifest as it was, so no
+// caller takes a part of the inventory for the whole.
+export async function discover(
+  target: Target,
+  dir: string,
+  run: Manifest,
+  reads: DiscoveryReads = { dispatch, github }
+) {
   const repo = `repos/${target.repo}`;
   const issuePath = `/api/v1/issues/${run.issue}`;
-  const steps = await dispatch(target, dir, `${issuePath}/steps`);
-  const refs = await github<Wire[]>(
+  const steps = await reads.dispatch(target, dir, `${issuePath}/steps`);
+  const refs = await reads.github<Wire[]>(
     target,
     `${repo}/git/matching-refs/heads/${encodeURIComponent(`legion/${run.issue}`)}`
   );
@@ -313,6 +375,7 @@ async function discover(target: Target, dir: string, run: Manifest) {
     if (ownsBranch(run, branch)) branches.add(branch);
   }
   const candidates = new Set(run.pulls);
+  const pulls = [...run.pulls];
   for (const task of steps.tasks ?? []) {
     for (const step of task.steps ?? []) {
       if (step.repo === target.repo && step.pull_request && Number.isSafeInteger(step.pull_request))
@@ -321,15 +384,15 @@ async function discover(target: Target, dir: string, run: Manifest) {
   }
   const owner = target.repo.split("/")[0];
   for (const branch of branches) {
-    const pulls = await github<Wire[]>(
+    const listed = await reads.github<Wire[]>(
       target,
       `${repo}/pulls?head=${encodeURIComponent(`${owner}:${branch}`)}&state=all&per_page=100`
     );
     requireInput(
-      Array.isArray(pulls) && pulls.length < 100,
+      Array.isArray(listed) && listed.length < 100,
       "could not enumerate the branch's pull requests completely"
     );
-    for (const pull of pulls) {
+    for (const pull of listed) {
       if (
         pull.head?.ref === branch &&
         pull.head.repo?.full_name === target.repo &&
@@ -339,7 +402,7 @@ async function discover(target: Target, dir: string, run: Manifest) {
     }
   }
   for (const number of candidates) {
-    const pull = await github(target, `${repo}/pulls/${number}`);
+    const pull = await reads.github(target, `${repo}/pulls/${number}`);
     if (
       pull?.number !== number ||
       !ownsBranch(run, pull.head?.ref) ||
@@ -352,8 +415,9 @@ async function discover(target: Target, dir: string, run: Manifest) {
     )
       continue;
     branches.add(pull.head.ref);
-    if (!run.pulls.includes(number)) run.pulls.push(number);
+    if (!pulls.includes(number)) pulls.push(number);
   }
+  run.pulls = pulls;
   run.branches = [...branches];
 }
 
@@ -393,7 +457,7 @@ async function capture(
       return undefined;
     }
   };
-  await get("inventory.json", async () => {
+  const inventory = await get("inventory.json", async () => {
     await discover(target, dir, run);
     return { branches: run.branches, pulls: run.pulls };
   });
@@ -424,9 +488,15 @@ async function capture(
     if (typeof id === "string" && idPattern.test(id))
       await get(`handoff-bodies/${id}.json`, () => api(`/api/v1/handoffs/${id}`));
   }
-  const pulls = await get("prs.json", () =>
-    Promise.all(run.pulls.map((id) => github(target, `repos/${target.repo}/pulls/${id}`)))
-  );
+  // The pull requests are read only from an inventory read whole: a judge takes prs.json for every
+  // pull request of the run.
+  let pulls: Wire[] | undefined;
+  if (inventory === undefined)
+    errors["prs.json"] = "the run's pull requests were not discovered whole (inventory.json)";
+  else
+    pulls = await get("prs.json", () =>
+      Promise.all(run.pulls.map((id) => github(target, `repos/${target.repo}/pulls/${id}`)))
+    );
   for (const pull of pulls ?? []) {
     if (!Number.isSafeInteger(pull.number) || !run.pulls.includes(pull.number)) continue;
     await get(`pr-${pull.number}-reviews.json`, () =>
@@ -577,6 +647,8 @@ async function main() {
         "parent must be a runner-created issue on the same target"
       );
     }
+    // A child issue shares its parent's project, which the parent's create already checked.
+    else if (target.mode === "single-node") await requireUnusedProject(target);
     await mkdir(dir, { mode: 0o700 });
     const title = `${titlePrefix}${v.case} ${randomUUID()}]`;
     const created = await cli(

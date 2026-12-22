@@ -1,10 +1,12 @@
-export {};
+import { clock, Unknown } from "./lib/dispatch-time";
 
 type Step = {
   id: string;
   issue: string;
   task: string;
   step: number;
+  // Dispatch's attempt of the step: a step run again after a return has attempt 2 and up.
+  attempt?: number;
   role: string;
   kind: string;
   agent: string;
@@ -40,19 +42,8 @@ type Evidence = {
   crossNeed?: { ref: string; satisfied: string };
 };
 
-class Unknown extends Error {}
-
 function requireValue(ok: unknown, message: string): asserts ok {
   if (!ok) throw new Error(message);
-}
-
-// Dispatch emits UTC RFC 3339 with up to nine fractional digits. Preserve submillisecond order.
-function clock(value: string): bigint {
-  const match = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?Z$/.exec(value);
-  if (!match) throw new Unknown("timestamp missing or not UTC RFC 3339");
-  const seconds = Date.parse(`${match[1]}Z`);
-  if (!Number.isFinite(seconds)) throw new Unknown("invalid timestamp");
-  return BigInt(seconds) * 1_000_000n + BigInt((match[2] ?? "").padEnd(9, "0"));
 }
 
 function readSteps(e: Evidence): Step[] {
@@ -60,7 +51,7 @@ function readSteps(e: Evidence): Step[] {
     throw new Unknown("missing Dispatch steps response");
   const steps = e.steps.tasks.flatMap((task) => task.steps);
   if (steps.length === 0) throw new Unknown("no Dispatch step runs");
-  requireValue(e.plan && Object.keys(e.plan).length > 0, "no registered plan tasks");
+  if (!e.plan || Object.keys(e.plan).length === 0) throw new Unknown("no registered plan tasks");
   const ids = new Set<string>();
   const latest = Math.max(...steps.map((s) => s.generation));
   const active = steps.filter((s) => s.generation === latest);
@@ -91,13 +82,15 @@ function readSteps(e: Evidence): Step[] {
   return active;
 }
 
+// findStep answers the passed run of a planned step at its latest attempt: a step run again after a
+// return passes again, so each attempt's run is no second pass of it.
 function findStep(steps: Step[], task: string, place: number): Step {
-  const passed = steps.filter(
-    (s) => s.kind === "step" && s.task === task && s.step === place && s.result === "passed"
-  );
+  const runs = steps.filter((s) => s.kind === "step" && s.task === task && s.step === place);
+  const latest = Math.max(...runs.map((s) => s.attempt ?? 1));
+  const passed = runs.filter((s) => (s.attempt ?? 1) === latest && s.result === "passed");
   requireValue(
     passed.length === 1 && passed[0],
-    `expected one passed step ${task}:${place}; observed ${passed.length}`
+    `expected one passed step ${task}:${place} at its latest attempt; observed ${passed.length}`
   );
   return passed[0];
 }
@@ -120,6 +113,12 @@ function readMerges(e: Evidence, count: number): Map<string, Merge> {
 }
 
 function verifyClose(e: Evidence, steps: Step[], merges: Map<string, Merge>) {
+  // Every planned step of the run's generation ended before the issue closed.
+  for (const s of steps.filter((step) => step.kind === "step"))
+    requireValue(
+      clock(s.ended_at) <= clock(e.closed),
+      `closed before ${s.task}:${s.step} ${s.role} ended`
+    );
   for (const [task, merge] of merges) {
     requireValue(
       e.prHeads[task]?.includes(merge.number),
@@ -140,7 +139,8 @@ function verifyClose(e: Evidence, steps: Step[], merges: Map<string, Merge>) {
       );
       requireValue(clock(match.ended_at) <= clock(e.closed), `closed before ${task} ${kind} ended`);
     }
-    const matching = e.checks?.filter((c) => c.sha === merge.sha) ?? [];
+    if (!Array.isArray(e.checks)) throw new Unknown("missing post-merge check evidence");
+    const matching = e.checks.filter((c) => c.sha === merge.sha);
     requireValue(
       matching.length === 1 && matching[0],
       `${task} does not have its own post-merge pass`
@@ -212,8 +212,8 @@ function verifySeveral(e: Evidence, steps: Step[], merges: Map<string, Merge>) {
     "early merge contains work outside early"
   );
   requireValue(
-    finish.paths.includes("finish") && finish.paths.includes("input"),
-    "finish merge lacks finish or input work"
+    finish.paths.length === 2 && [...finish.paths].sort().join(" ") === "finish input",
+    "finish merge does not hold exactly finish and input work"
   );
   const first = findStep(steps, "early", 1);
   const last = findStep(steps, "finish", 1);
@@ -232,8 +232,9 @@ function verifySeveral(e: Evidence, steps: Step[], merges: Map<string, Merge>) {
     "same keyed step did not keep its agent session"
   );
   const cross = e.crossNeed;
+  if (!cross?.ref || !cross.satisfied) throw new Unknown("missing cross-issue need evidence");
   requireValue(
-    cross?.ref && clock(cross.satisfied) < clock(last.started_at),
+    clock(cross.satisfied) < clock(last.started_at),
     "finish started before the cross-issue need was satisfied"
   );
 }

@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { checksOf, type Evidence, judge, Unknown } from "./several-merges-judge";
+import {
+  checksOf,
+  type Evidence,
+  judge,
+  requireWholeCapture,
+  Unknown,
+} from "./several-merges-judge";
 
 const issue = "SN1-1";
 const step = (
@@ -285,6 +291,45 @@ describe("judge", () => {
     const e = run();
     e.steps = [];
     expect(() => judge(e)).toThrow(Unknown);
+  });
+});
+
+describe("order within one millisecond", () => {
+  test("a step that ended later in the same millisecond as the close is refused", () => {
+    const e = run();
+    e.doneAt = "2026-12-22T07:00:00.0001Z";
+    e.steps = e.steps.map((s) =>
+      s.task === "combine" && s.role === "reviewer"
+        ? { ...s, ended_at: "2026-12-22T07:00:00.0005Z" }
+        : s
+    );
+    expect(() => judge(e)).toThrow("closed before combine's reviewer ended");
+  });
+
+  test("a standing pass recorded later in the same millisecond as the close is refused", () => {
+    const e = run();
+    e.doneAt = "2026-12-22T07:00:00.000100Z";
+    e.checks = [{ check: "files-on-main", stands: true, passedAt: "2026-12-22T07:00:00.000900Z" }];
+    expect(() => judge(e)).toThrow("the issue closed before check files-on-main passed");
+  });
+});
+
+describe("requireWholeCapture", () => {
+  test("a capture whose index names a failed inventory or a judged file is UNKNOWN", () => {
+    for (const name of ["inventory.json", "prs.json", "steps.json", "issue.json", "results.json"])
+      expect(() => requireWholeCapture({ errors: { [name]: "HTTP 502" } })).toThrow(Unknown);
+  });
+
+  test("a capture whose index names only files the judge does not read is whole", () => {
+    expect(() =>
+      requireWholeCapture({
+        errors: { "sessions/x.json": "no reader", "controller-receipts.json": "no reader" },
+      })
+    ).not.toThrow();
+  });
+
+  test("a capture with no index is UNKNOWN", () => {
+    expect(() => requireWholeCapture(undefined)).toThrow(Unknown);
   });
 });
 

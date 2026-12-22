@@ -18,7 +18,7 @@ Run it in the foreground of that session, or as a service the session holds: eac
 
 ## What is the run's own
 
-Each run draws a project key of its own, `SN` and eight random characters, and refuses one under which the test repository already holds a branch or a pull request, or whose branches or pull requests cannot be listed.
+Each run draws a project key of its own, `SN` and eight random characters; the shared runner's single-node `create` refuses one under which the test repository already holds a branch or a pull request, or whose branches or pull requests cannot be listed whole.
 Every branch the run touches is one the shared runner's manifest owns for one of its issues ([`staging-run.ts`](staging-run.md)): `legion/<KEY>`, a task's branch, a later give of a task's name, and each of those with its `.join` branch.
 
 Its Envoy listener and NATS are `single-node.compose.yml` of `--source`, under a compose project of the run's own (`docker compose -p legion-sna-<random>-<pid>`), with a file of the run's own beside it.
@@ -42,6 +42,7 @@ No process the run starts inherits an App credential: the two broker secrets and
   `left` is marked `merges="true"`, so it merges by itself; `right` merges with `combine`; and `combine` needs both and, as a task that does not attest `left`, starts only once `left`'s merge is on the default branch.
   The plan so gives two merging tasks.
   `--expect refused` passes when the architect's `register_plan` answer is a refusal for the plan's merges ("tasks that merge"): the run on `main`, whose one-merge cap refuses it.
+  The answer is read by [`lib/plan-answer.ts`](lib/plan-answer.md), the text of the legion tool's result to the `register_plan` call by its id, as the production rehearsal reads it.
   `--expect two-merges` passes when the plan registers, the issue reaches `done`, [`several-merges-judge.ts`](several-merges-judge.md) passes the run's records, and the same judge fails them with `left`'s merge taken out (the one-merge control): the run on Feature 3's heads.
   The issue carries a Verification document with one check after the merges, so its close waits for that check's pass.
   The run notes the daemon's writes as [`daemon-writes.ts`](daemon-writes.md) counts them, and judges nothing by them.
@@ -96,7 +97,9 @@ Keep the transcripts private; share reviewed excerpts.
 One teardown runs once, from the run's last step or its `EXIT` trap, and a stop signal (`TERM`, `INT`, `HUP`) reaches it at once, also during the runner's 90-minute watch, which runs in the background while the script waits on it.
 It stops what can write to the test repository first: the relay, the daemon, and every pane by its process group, so an agent's `git push` in flight ends before the GitHub read-back.
 A pane list that fails while the run's tmux server still answers, or a pane group that survives `KILL`, fails the teardown.
+If the run stopped while it waited on a runner command, it ends that runner and takes the lock the runner held in its run directory, which a runner ended by a signal leaves behind; a runner that survives `KILL` fails the teardown.
 It then runs the shared runner's cleanup of each issue, which closes the pull requests and deletes the branches that issue's manifest owns and refuses any other, and reads back that GitHub holds none of the issue's branches and that each of its pull requests is closed.
+Where a cleanup failed and wrote no record, the read-back takes the issue and its pull requests from the runner's manifest, so the objects left behind are named.
 It then stops Dispatch and the other services by their recorded pids and sweeps every process carrying the run's mark, and reads GitHub back again: a command an agent ran in a session of its own ([`lib/own-group.md`](lib/own-group.md)) outlives its pane's group until the sweep, so a write it made after the first read-back shows only now, named.
 It then takes the compose project down with its volume and the bucket image compose built for it (`down -v --rmi local`) and reads back that docker holds none of its containers, volumes and images, removes the Postgres container by the id docker answered, reading that back too, and releases the run's loopback address.
 A create docker answered no id for, a Postgres `docker run` or a compose `up` cut off or failed before it answered, fails the teardown with its outcome unknown after the removal is tried: docker may still be making it, so its absence proves nothing.

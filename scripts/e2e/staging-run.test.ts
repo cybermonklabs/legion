@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ownsBranch } from "./staging-run";
+import { discover, ownsBranch, requireUnusedProject } from "./staging-run";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -32,6 +32,76 @@ test("a run owns its issue's branch, each task's branch, a later give and each j
     "legion/SN1-1.left.01",
   ])
     expect(ownsBranch(run, branch)).toBe(false);
+});
+
+test("a discovery whose third pull request read fails records none of the reads, so no partial inventory stands", async () => {
+  const target = {
+    mode: "single-node",
+    dispatch: "",
+    project: "SN1",
+    repo: "acme/smoke",
+    github: "",
+  };
+  const run = {
+    issue: "SN1-1",
+    pulls: [] as number[],
+    branches: [] as string[],
+  } as unknown as Parameters<typeof discover>[2];
+  const pull = (n: number) => ({
+    number: n,
+    head: { ref: `legion/SN1-1.t${n}`, repo: { full_name: "acme/smoke" } },
+    base: { repo: { full_name: "acme/smoke" } },
+    state: "open",
+  });
+  const reads = {
+    dispatch: async () => ({
+      tasks: [{ steps: [1, 2, 3].map((n) => ({ repo: "acme/smoke", pull_request: n })) }],
+    }),
+    github: async (_target: unknown, path: string) => {
+      if (path.includes("matching-refs")) return [];
+      if (path.endsWith("/pulls/3")) throw new Error("HTTP 502");
+      const n = Number(/pulls\/(\d+)$/.exec(path)?.[1]);
+      return pull(n);
+    },
+  };
+  await expect(discover(target as never, "", run, reads as never)).rejects.toThrow("HTTP 502");
+  expect(run.pulls).toEqual([]);
+  expect(run.branches).toEqual([]);
+});
+
+test("single-node create refuses a project under which the repository holds a branch or a pull request", async () => {
+  const target = {
+    mode: "single-node",
+    dispatch: "",
+    project: "SN1",
+    repo: "acme/smoke",
+    github: "",
+  } as never;
+  const reads = (refs: unknown[], pages: unknown[][]) => async (path: string) => {
+    if (path.includes("matching-refs/heads/legion%2FSN1-")) return refs;
+    const page = Number(/[?&]page=(\d+)/.exec(path)?.[1] ?? "0");
+    if (path.includes("/pulls?") && page >= 1) return pages[page - 1] ?? [];
+    throw new Error(`unexpected read ${path}`);
+  };
+  const other = (n: number) => ({ number: n, head: { ref: `feature/${n}` } });
+  const full = Array.from({ length: 100 }, (_, i) => other(i + 1));
+  await expect(
+    requireUnusedProject(target, reads([{ ref: "refs/heads/legion/SN1-1" }], [[]]) as never)
+  ).rejects.toThrow("already holds 1 branch");
+  await expect(
+    requireUnusedProject(
+      target,
+      reads([], [full, [{ number: 101, head: { ref: "legion/SN1-3.left" } }]]) as never
+    )
+  ).rejects.toThrow("pull request from a branch under legion/SN1-");
+  await expect(
+    requireUnusedProject(target, reads([], [full, [other(101)]]) as never)
+  ).resolves.toBeUndefined();
+  await expect(
+    requireUnusedProject(target, (async () => {
+      throw new Error("HTTP 502");
+    }) as never)
+  ).rejects.toThrow("HTTP 502");
 });
 
 async function launch(args: string[], overrides: Record<string, string> = {}) {
@@ -82,16 +152,29 @@ test("single-node takes the rig's loopback Dispatch with its token and any test 
 set -eu
 test "$DISPATCH_TOKEN" = "rig-token"
 test "$DISPATCH_URL" = "http://127.0.0.1:9"
+test -z "\${DISPATCH_TOKEN_BROKER:-}\${DISPATCH_TOKEN_BROKER_READ:-}\${DISPATCH_TOKEN_BROKER_AS_OF:-}\${DISPATCH_RESULTS_TOKEN:-}\${AGENT_SECRETS_URL:-}" || { echo "an operator credential reached the scratch CLI" >&2; exit 9; }
 test "$1" = "issue"
 printf 'Created STAGERUN-1: fixture\\n'
 `
   );
   await chmod(cli, 0o700);
+  // gh answers the project guard's reads: no branch and no pull request under the project; it
+  // refuses to answer with the rig's Dispatch token in its environment.
+  const bin = join(dir, "bin");
+  await Bun.write(
+    join(bin, "gh"),
+    `#!/bin/sh\ntest -z "\${STAGING_RUN_SCRATCH_TOKEN:-}" || { echo "the scratch token reached gh" >&2; exit 9; }\nprintf '[]'\n`
+  );
+  await chmod(join(bin, "gh"), 0o700);
   const target = {
     ...settings,
     STAGING_RUN_TARGET: "single-node",
     STAGING_RUN_SCRATCH_TOKEN: "rig-token",
     STAGING_RUN_DISPATCH_BIN: cli,
+    PATH: `${bin}:${process.env.PATH}`,
+    DISPATCH_TOKEN_BROKER: "operator-broker",
+    DISPATCH_TOKEN_BROKER_READ: "operator-broker-read",
+    AGENT_SECRETS_URL: "https://broker.operator.example",
   };
   const remote = await launch(
     ["create", "--run-dir", join(dir, "remote"), "--case", "guard", "--spec-file", spec],

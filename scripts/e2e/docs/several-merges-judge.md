@@ -11,6 +11,8 @@ bun scripts/e2e/several-merges-judge.ts --repo OWNER/REPO --capture <runner capt
 ```
 
 It reads the shared runner's capture ([`staging-run.ts`](staging-run.md)): `steps.json`, `issue.json` (its status and `closed_at`), `results.json` (each check's standing pass and results) and `prs.json`.
+It first reads the capture's `index.json`, and answers `UNKNOWN` when it is missing or names an error for `inventory.json` (the run's discovered branches and pull requests) or for a file it reads: a `prs.json` read from part of the run's pull requests reads like the whole.
+Times are read to the nanosecond ([`lib/dispatch-time.ts`](lib/dispatch-time.md)), so a step or a pass recorded later in the same millisecond as the close reads as after it.
 From GitHub it reads the files of each merged pull request, and a compare of `left`'s merge commit with `combine`'s merged head.
 A pull request is a task's when that task's step records name it.
 
@@ -35,4 +37,4 @@ A run passes when:
 An issue with no check, a standing pass whose result the record lacks, and a compare GitHub did not answer are `UNKNOWN`.
 The last line is `PASS: …`, `FAIL: <the first rule the run broke>` (exit 1), or `UNKNOWN: <the record it could not read>` (exit 2).
 `--drop-merge TASK` takes that task's merge out of what it read: the one-merge control, which must fail on the same run's records.
-Run `bun test scripts/e2e/several-merges-judge.test.ts` for its fixture controls, each rule broken once, among them a run with no step of `right`, a third file in `combine`'s merge and a newer pass than the one that stands; `//scripts:bun_test_e2e_drivers` runs them in CI.
+Run `bun test scripts/e2e/several-merges-judge.test.ts` for its fixture controls, each rule broken once, among them a run with no step of `right`, a third file in `combine`'s merge, a newer pass than the one that stands, a step and a pass later in the same millisecond as the close, and a capture whose index names a failed inventory; `//scripts:bun_test_e2e_drivers` runs them in CI.

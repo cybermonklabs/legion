@@ -3,15 +3,15 @@
 The rehearsal uses the whole daemon, scratch Dispatch, Envoy, real Oh My Pi and a real model.
 The repository is a local bare Git repository behind the existing GitHub test fixture.
 This rehearsal does not test GitHub merge protections.
-It gives the approved scratch issue a three-task plan through the real Dispatch command, then reads the architect's actual `register_plan` tool response.
-On a build with public joined steps disabled, the plan must be refused because it requests `tester+reviewer`.
-No other role may start on that issue after the refusal.
+It gives the approved scratch issue a three-task plan through the real Dispatch command, then reads the architect's actual `register_plan` tool response with [`lib/plan-answer.ts`](lib/plan-answer.md), which binds the legion tool's result to the `register_plan` call by its id, as [`single-node-acceptance.sh`](single-node-acceptance.md) reads it.
+On a build with public joined steps disabled, the plan must be refused because it requests `tester+reviewer`; any other answer fails the rehearsal at once.
+No other role may start on that issue, read after the refusal, after the capture and after the cleanup; the cleanup's removal of the owned branch is read only once the branch was seen to exist.
 A successful rehearsal reports that refusal; it does not report a passed acceptance run or a merge.
 
 ## Inputs
 
 Use a build job to build the kit, not the local proof machine.
-Choose a main commit that does not carry the join gate and use it for `--build-ref`.
+Choose a main commit that still refuses joined steps, one before the joins lift, and use it for `--build-ref`.
 Use a clean checkout of that commit for `legion` (`packages/daemon`, `./cmd/legion`) and `dispatch` (`packages/envoy`, `./cmd/dispatch`).
 Build those and `dev-oidc-issuer` with the Go version declared in the checkout and with Go build information enabled.
 Add only `packages/daemon/internal/daemon/prod_run_live_test.go` from the rig to that checkout and build `driver` with `go -C packages/daemon test -c -buildvcs=true -tags e2e -o "$KIT/driver" ./internal/daemon`.
@@ -41,8 +41,7 @@ Share only sanitized excerpts; raw logs are private run material.
 
 ## Reading acceptance records
 
-`bun scripts/e2e/prod-run-judge.ts run-1 < evidence.json` compares registered tasks with Dispatch step records, checks overlap and separate working copies, and checks the joined task and its merge records.
-Use `run-2` for two merges, a shared keyed agent, an identified cross-issue prerequisite and the task with no pull request.
+`bun scripts/e2e/prod-run-judge.ts run-1 < evidence.json` judges a run of the joined task's one merge, and `run-2` a run of two merges; [`prod-run-judge.md`](prod-run-judge.md) lists each rule.
 `evidence.json` contains the independently transcribed plan's task IDs and role words in `plan`, the native `/steps` response in `steps`, and task-keyed copy and pull request inventories in `copies` and `prHeads`.
 Use the actual default branch in `defaultBranch`.
 In `merges` retain each task, pull request number, base, merge commit SHA, merge time and landed paths.
@@ -52,6 +51,6 @@ Read `crossNeed` (a task block reference and satisfaction time) from the other s
 The judge does not establish where the records originated, validate Git ancestry, or prove how GitHub enforced the repository rules; retain those independent readings.
 
 Run `bun test scripts/e2e/prod-run-judge.test.ts` for the judge's controls.
-A missing record returns `UNKNOWN` rather than a pass.
+A missing record returns `UNKNOWN` rather than a pass or a `FAIL`.
 For an acceptance claim run the corresponding negative control against the same judge with the run's actual evidence before reading its unmodified result.
 The fixture controls are not acceptance evidence.

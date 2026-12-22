@@ -11,6 +11,10 @@ standalone helpers they run, and the files they source, which `shellcheck` follo
 
 - [`lib/rig-services.sh`](./lib/rig-services.md#librig-servicessh)
 
+- [`lib/plan-answer.ts`](./lib/plan-answer.md#libplan-answerts)
+
+- [`lib/dispatch-time.ts`](./lib/dispatch-time.md#libdispatch-timets)
+
 - [`lib/process-tree.sh`](./lib/process-tree.md#libprocess-treesh)
 
 - [`lib/workflow.sh`](./lib/workflow.md#libworkflowsh)

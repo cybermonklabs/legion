@@ -4,7 +4,6 @@ package daemon
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -145,6 +144,10 @@ If the plan registers, register the already approved specification in the normal
 	defer deadline.Stop()
 	interval := time.NewTicker(time.Second)
 	defer interval.Stop()
+	// The architect's register_plan answer is read by lib/plan-answer.ts, which binds the legion tool's
+	// result to the register_plan call by its id, as single-node-acceptance.sh reads it; it exits 1
+	// while the session holds no answer. This rehearsal judges the answer's text itself.
+	reader := filepath.Join(root, "scripts/e2e/lib/plan-answer.ts")
 	var refusal string
 	for refusal == "" {
 		select {
@@ -155,14 +158,18 @@ If the plan registers, register the already approved specification in the normal
 			if !ok || holder.SessionFile == "" {
 				continue
 			}
-			data, err := os.ReadFile(holder.SessionFile)
-			if errors.Is(err, os.ErrNotExist) {
+			out, status := cli.bun(nil, reader, holder.SessionFile)
+			if status == 1 {
 				continue
 			}
-			if err != nil {
-				t.Fatal(err)
+			if status != 0 {
+				t.Fatalf("lib/plan-answer.ts exited %d: %s%s", status, out.stdout, out.stderr)
 			}
-			refusal = prodRunJoinRefusal(data)
+			answer := strings.TrimSuffix(string(out.stdout), "\n")
+			if !strings.Contains(answer, "PLAN_REFUSED") || !strings.Contains(answer, "tester+reviewer") || !strings.Contains(answer, "together") {
+				t.Fatalf("the architect's register_plan answer is not the joined-plan refusal: %s", answer)
+			}
+			refusal = answer
 		}
 	}
 	writeProofFile(t, filepath.Join(r.evidence, "register-plan-refusal.txt"), refusal+"\n")
@@ -171,22 +178,37 @@ If the plan registers, register the already approved specification in the normal
 		t.Fatalf("Dispatch steps after the refusal: %s%s", out.stdout, out.stderr)
 	}
 	writeProofFile(t, filepath.Join(r.evidence, "steps-after-refusal.txt"), string(out.stdout))
-	for _, launched := range r.rt.Launches() {
-		if launched.Issue == key && launched.Role != claim.RoleArchitect {
-			t.Fatalf("the refused plan launched an unexpected role: %s", launched.Role)
+	// No role but the architect launched for the issue, read after the refusal, after the capture
+	// and after the cleanup, so a launch while the run went on is seen.
+	onlyArchitect := func(when string) {
+		t.Helper()
+		for _, launched := range r.rt.Launches() {
+			if launched.Issue == key && launched.Role != claim.RoleArchitect {
+				t.Fatalf("the refused plan launched an unexpected role %s (read %s)", launched.Role, when)
+			}
 		}
 	}
+	onlyArchitect("after the refusal")
 	if out, status := runner("capture", "--label", "joined-refused"); status != 0 {
 		t.Fatalf("scratch runner capture exited %d: %s%s", status, out.stdout, out.stderr)
+	}
+	onlyArchitect("after the capture")
+	// The cleanup's removal of the owned branch is read only once the branch was seen to exist.
+	branchExists := func() bool {
+		return exec.Command("git", "-C", github.repo.Dir(), "show-ref", "--verify", "refs/heads/legion/"+key).Run() == nil
+	}
+	if !branchExists() {
+		t.Fatalf("the owned fixture branch legion/%s does not exist before the cleanup", key)
 	}
 	if out, status := runner("cleanup"); status != 0 {
 		t.Fatalf("scratch runner cleanup exited %d: %s%s", status, out.stdout, out.stderr)
 	}
 	cleaned = true
+	onlyArchitect("after the cleanup")
 	if status := board.issue(key).Status; status != "backlog" {
 		t.Fatalf("the cleaned scratch issue is %s, want backlog", status)
 	}
-	if err := exec.Command("git", "-C", github.repo.Dir(), "show-ref", "--verify", "refs/heads/legion/"+key).Run(); err == nil {
+	if branchExists() {
 		t.Fatal("cleanup left the owned fixture branch")
 	}
 	t.Logf("REHEARSAL: %s approved; real architect received the joined-plan refusal; no work or merge step launched", key)
@@ -205,28 +227,4 @@ Add the right fixture on this task's branch and push the exact reported head.
 Test both fixtures and review both changes at the same joined head, then accept and merge the joined task.
 :::
 `, issue, issue)
-}
-
-func prodRunJoinRefusal(transcript []byte) string {
-	for line := range strings.SplitSeq(string(transcript), "\n") {
-		var row struct {
-			Message struct {
-				Role     string `json:"role"`
-				ToolName string `json:"toolName"`
-				Content  []struct {
-					Text string `json:"text"`
-				} `json:"content"`
-			} `json:"message"`
-		}
-		if json.Unmarshal([]byte(line), &row) != nil || row.Message.Role != "toolResult" || row.Message.ToolName != "legion" {
-			continue
-		}
-		for _, content := range row.Message.Content {
-			text := content.Text
-			if strings.Contains(text, "PLAN_REFUSED") && strings.Contains(text, "tester+reviewer") && strings.Contains(text, "together") {
-				return text
-			}
-		}
-	}
-	return ""
 }

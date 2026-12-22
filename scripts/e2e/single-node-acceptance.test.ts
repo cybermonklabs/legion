@@ -119,7 +119,12 @@ function agentsPart(
 ) {
   const bin = mkdtempSync(join(dir, "agents-bin-"));
   const run = mkdtempSync(join(dir, "run-"));
-  writeFileSync(join(run, "cleanup.json"), JSON.stringify({ issue: "SN1-1", pulls: [] }));
+  if (env.NO_CLEANUP_RECORD)
+    writeFileSync(
+      join(run, "manifest.json"),
+      JSON.stringify({ issue: "SN1-1", pulls: [], branches: [] })
+    );
+  else writeFileSync(join(run, "cleanup.json"), JSON.stringify({ issue: "SN1-1", pulls: [] }));
   writeFileSync(
     join(bin, "tmux"),
     `#!/bin/sh
@@ -145,19 +150,28 @@ sed -n "\${n}p" "$REFS" | tr '|' '\\n'
   const script = `set -Eeuo pipefail
 work='${dir}' evidence='${dir}' repo=acme/smoke run_dirs=('${run}') ptoken=sn1 compose_project=p
 relay_pid= daemon_pid= dispatch_pid= dispatch_identity_issuer_pid= dispatch_broker_pid= daemon_keeper_pid=
-teardown_done= teardown_status=0 profile_agent='${dir}/none'
+teardown_done= teardown_status=0 profile_agent='${dir}/none' runner_active= runner_active_dir='${run}'
 ${assigned}
-${["stop_agents", "github_read_back", "remove_run_github", "teardown"].map(fn).join("\n")}
-stop_pid() { :; }; stop_marked_processes() { return 0; }; release_nats_host() { :; }; runner_in() { return 0; }
+${["stop_agents", "stop_runner", "github_read_back", "remove_run_github", "teardown"].map(fn).join("\n")}
+stop_pid() { :; }; stop_marked_processes() { return 0; }; release_nats_host() { :; }
+runner_in() { [ -z "\${RUNNER_FAILS:-}" ]; }
 remove_envoy() { return 0; }; remove_postgres() { return 0; }
+mkdir -p '${run}/.lock'
+sleep 300 & sleeper=$!
+[ -z "\${WITH_RUNNER:-}" ] || runner_active=$sleeper
 status=0
 ${call} || status=$?
-echo "status $status"`;
+echo "status $status"
+kill -0 "$sleeper" 2>/dev/null && echo "runner alive" || echo "runner gone"
+[ -d '${run}/.lock' ] && echo "lock held" || echo "lock taken"
+kill "$sleeper" 2>/dev/null || true`;
   const out = Bun.spawnSync(["bash", "-c", script], {
     env: {
       PATH: `${bin}:${process.env.PATH}`,
       TMUX_ANSWER: env.TMUX_ANSWER ?? "gone",
       REFS: refs,
+      ...(env.WITH_RUNNER ? { WITH_RUNNER: "1" } : {}),
+      ...(env.RUNNER_FAILS ? { RUNNER_FAILS: "1" } : {}),
     },
   });
   return { out: out.stdout.toString(), err: out.stderr.toString() };
@@ -183,5 +197,31 @@ describe("the agents' stop and the GitHub read-back", () => {
 
   test("a teardown whose read-backs both find nothing holds", () => {
     expect(agentsPart("teardown", {}, { REFS_LINES: "\n\n" }).out).toContain("status 0");
+  });
+
+  test("the runner the driver waited on is ended and its lock taken, so the teardown's cleanup runs", () => {
+    const r = agentsPart("stop_runner", {}, { WITH_RUNNER: "1" });
+    expect(r.out).toContain("status 0");
+    expect(r.out).toContain("runner gone");
+    expect(r.out).toContain("lock taken");
+  });
+
+  test("with no runner running the lock is left to its holder", () => {
+    const r = agentsPart("stop_runner", {});
+    expect(r.out).toContain("lock held");
+  });
+
+  test("a cleanup that left no record still names the run's leftover branches, read from its manifest", () => {
+    const r = agentsPart(
+      "teardown",
+      {},
+      {
+        NO_CLEANUP_RECORD: "1",
+        RUNNER_FAILS: "1",
+        REFS_LINES: "refs/heads/legion/SN1-1\nrefs/heads/legion/SN1-1\n",
+      }
+    );
+    expect(r.out).toContain("status 1");
+    expect(r.err).toContain("legion/SN1-1");
   });
 });
