@@ -65,6 +65,49 @@ class ReportTest(unittest.TestCase):
             self.assertIn('Raw-only fields are UNKNOWN in 101 episodes.', text)
             self.assertIn('`legion-example`', text)
 
+    def test_preparation_resumes_without_pulling_or_rebuilding_the_saved_episodes(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import report
+        from pull import PullReceipt
+        from sources import SourceError
+
+        cases = [dict(episode(i), source='transcript-store') for i in range(105)]
+        book = Codebook('fixture-book', (Kind('failed_check', 'Check failed', 'Error', 'Success', ()),))
+        args = SimpleNamespace(start=START, end=END, workers=1, resume_prepare=False)
+        gateway = SimpleNamespace(reader=lambda *_: None)
+
+        def pull(_, __, output):
+            write_rows(output / 'words.jsonl', [])
+            write_json(output / 'prior-dispatch.json', [])
+            write_json(output / 'direct-deliveries.json', {})
+            return PullReceipt({'dispatch': 'read', 'transcripts': 'read'}, {}, len(cases), {}, {})
+
+        def episodes(_, output, **kwargs):
+            write_rows(output / 'episodes.jsonl', cases)
+            write_json(output / 'episode-loads.json', {})
+            return {'postgres_sessions_read': 0, 'postgres_sessions_missing': 0, 'raw_journal_unread_episodes': 0}
+
+        with (TemporaryDirectory() as d, patch.dict(os.environ, {'ANALYSIS_SOURCE_COMMIT': 'fixture'}),
+              patch.object(report, 'pull_words', side_effect=pull) as pull_once,
+              patch.object(report, 'build_episodes', side_effect=episodes) as episodes_once,
+              patch.object(report, 'freeze_codebook', side_effect=[SourceError('truncated'), book]) as freeze):
+            path = Path(d)
+            with self.assertRaisesRegex(SourceError, 'truncated'):
+                report._prepare(args, path, gateway, None)
+            holdout = (path / 'held-out.json').read_bytes()
+            args.resume_prepare = True
+            report._prepare(args, path, gateway, None)
+            self.assertEqual(pull_once.call_count, 1)
+            self.assertEqual(episodes_once.call_count, 1)
+            self.assertEqual(freeze.call_args_list[0].args[0], freeze.call_args_list[1].args[0])
+            self.assertEqual((path / 'held-out.json').read_bytes(), holdout)
+            with (path / 'episodes.jsonl').open('ab') as stream:
+                stream.write(b'\n')
+            with self.assertRaisesRegex(SourceError, 'episode bytes changed'):
+                report._prepare(args, path, gateway, None)
+            self.assertEqual(freeze.call_count, 2)
+
     def test_recount_refuses_duplicate_episode_identity(self):
         from report import verify_report
         with TemporaryDirectory() as d:
@@ -168,6 +211,40 @@ class ReportTest(unittest.TestCase):
                     self.assertNotIn(token, text)
                     self.assertNotIn(bare, text)
                     self.assertNotIn(password, text)
+
+    def test_record_field_names_cannot_leak_credentials_or_merge_values(self):
+        from sources import redact_credentials
+
+        first, second = ('ghp_' + mark * 36 for mark in 'ab')
+        result = redact_credentials({first: 'first', '[redacted credential]': 'literal key', second: 'second'})
+        self.assertEqual(list(result.values()), ['first', 'literal key', 'second'])
+        self.assertNotIn(first, result)
+        self.assertNotIn(second, result)
+        self.assertEqual(result['[redacted credential]'], 'literal key')
+
+    def test_report_recounts_shortened_before_windows(self):
+        from report import render_report, verify_report
+
+        def example_window(number, cut):
+            case = episode(number)
+            case['before_window'] = {'original_chars': 240000 if cut else 23, 'retained_chars': 23,
+                                     'cut': {'raw_line': 1} if cut else None}
+            return case
+
+        book = Codebook('fixture-book', (Kind('failed_check', 'Check failed', 'Error', 'Success', ()),))
+        meta = {'start': START, 'end': END, 'commit': 'fixture', 'started_at': START,
+                'wall_seconds': 1.25, 'models': ['fixture']}
+        cases = [example_window(1, True), example_window(2, False)]
+        with TemporaryDirectory() as d:
+            path = Path(d)
+            write_rows(path / 'episodes.jsonl', cases)
+            write_rows(path / 'labels.jsonl', [label(case, 'no_failure') for case in cases])
+            text = render_report(path, book, meta, {'before_context_cut': 1}, [])
+            expected = 'Before-context shortened to the last 200,000 characters in 1 episodes.'
+            self.assertIn(expected, text)
+            self.assertEqual(verify_report(text, path, START, END), {'kinds': 0, 'links': 0})
+            with self.assertRaisesRegex(ValueError, 'before-context count'):
+                verify_report(text.replace(expected, expected.replace('in 1', 'in 2')), path, START, END)
 
     def test_field_redaction_masks_credentials_on_adjacent_lines(self):
         from sources import redact_credentials

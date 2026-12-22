@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -82,13 +83,27 @@ def _redact_text(text):
     return _PG_PASSWORD.sub(r'\1[redacted credential]\2', text)
 
 
+def redact_record(record, redact_key, redact_item):
+    """Keep field order and every value, even when redacted names collide."""
+    result = {}
+    for key, item in record.items():
+        name = redact_key(key) if isinstance(key, str) else key
+        if name != key and (name in record or name in result):
+            stem, index = name, 1
+            while name in record or name in result:
+                name = f'{stem}#{index}'
+                index += 1
+        result[name] = redact_item(key, item)
+    return result
+
+
 def redact_credentials(value):
     if isinstance(value, str):
         return redact_field(value, _redact_text)
     if isinstance(value, (list, tuple)):
         return [redact_credentials(item) for item in value]
     if isinstance(value, dict):
-        return {key: redact_credentials(item) for key, item in value.items()}
+        return redact_record(value, redact_credentials, lambda _, item: redact_credentials(item))
     return value
 
 
@@ -98,6 +113,10 @@ class SourceError(RuntimeError):
 
 class ContextLimit(SourceError):
     pass
+
+
+class MergeIncomplete(SourceError):
+    """A started model merge did not produce a complete response."""
 
 
 def instant(value):
@@ -226,6 +245,51 @@ def request_json(url, token, name, data=None, headers=None):
         if attempt < 2:
             sleep(delay)
     raise SourceError(f'{name}: {problem} after three attempts')
+
+
+def request_sse(url, token, body, *, headers=None):
+    """Yield complete provider events, without retrying ambiguous partial responses."""
+    request = Request(url, data=json.dumps(body).encode(), headers={
+        'Accept': 'text/event-stream', 'Content-Type': 'application/json', **(headers or {}),
+    })
+    request.add_unredirected_header('Authorization', 'Bearer ' + token)
+    opener = build_opener(NoRedirect())
+    limit = 1024 * 1024
+    try:
+        with opener.open(request, timeout=180) as response:
+            if response.headers.get_content_type() != 'text/event-stream':
+                raise SourceError('model stream: expected text/event-stream')
+            parts, size = [], 0
+            while raw := response.readline(limit + 1):
+                if len(raw) > limit:
+                    raise SourceError('model stream: event line exceeds the size limit')
+                if not raw.endswith(b'\n'):
+                    raise MergeIncomplete('model stream ended in a partial event')
+                line = raw.rstrip(b'\r\n')
+                if line.startswith(b'data:'):
+                    part = line[5:].removeprefix(b' ')
+                    size += len(part) + 1
+                    if size > limit:
+                        raise SourceError('model stream: event exceeds the size limit')
+                    parts.append(part)
+                elif not line and parts:
+                    value = b'\n'.join(parts)
+                    parts, size = [], 0
+                    if value == b'[DONE]':
+                        return
+                    event = json.loads(value)
+                    if not isinstance(event, dict):
+                        raise SourceError('model stream: event is not a JSON object')
+                    yield event
+            if parts:
+                raise MergeIncomplete('model stream ended in a partial event')
+    except HTTPError as exc:
+        with exc:
+            raise SourceError(f'model stream: HTTP {exc.code}') from None
+    except (HTTPException, URLError, TimeoutError, ConnectionError) as exc:
+        raise MergeIncomplete(f'model stream stopped before completion: {type(exc).__name__}') from None
+    except ValueError:
+        raise SourceError('model stream: invalid JSON event') from None
 
 
 def credential(name):

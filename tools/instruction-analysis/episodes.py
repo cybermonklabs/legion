@@ -1,13 +1,15 @@
 from bisect import bisect_left, bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from datetime import timedelta
 import json
+from itertools import islice
 import os
 from pathlib import Path
 import re
 
+from before_window import before_window, evidence_chars
 from pull import SCHEDULER, agent_written, direct_target, sender_needle, transcript_loads
 
 from sources import (WITHHELD_FIELD, SourceError, ch_string, ch_window, days, instant,
@@ -245,7 +247,8 @@ def build_episodes(words, out_dir, *, start=None, end=None, deliveries=None, ses
     unlinked = []
     counts = dict(unlinked_messages=0, multiple_delivery_messages=0, postgres_sessions_missing=0,
                   postgres_sessions_read=0, raw_journal_unread_episodes=0, missing_transcripts=0,
-                  incomplete_transcripts=0, redaction_context_unavailable=0, no_next_turn=0, no_agent_turn=0)
+                  incomplete_transcripts=0, redaction_context_unavailable=0, before_context_cut=0,
+                  no_next_turn=0, no_agent_turn=0)
     for word in words:
         if word.raw_line is not None:
             key = word.host, word.session_id, word.raw_file
@@ -255,7 +258,8 @@ def build_episodes(words, out_dir, *, start=None, end=None, deliveries=None, ses
         matches = seen[word.id]
         if not matches:
             counts['unlinked_messages'] += 1
-            unlinked.append(dict(id=word.id, message=asdict(word), status='unlinked'))
+            unlinked.append(dict(id=word.id, message=asdict(word), status='unlinked',
+                                 original_evidence_chars=len(word.text)))
             continue
         event = word.event or {}
         payload = event.get('payload') or {}
@@ -281,103 +285,129 @@ def build_episodes(words, out_dir, *, start=None, end=None, deliveries=None, ses
                                                for stamp in loaded.values())
 
 
-    def raw_traffic(key):
+    def raw_traffic(key, anchors):
         raw = raw_session(*key)
         if raw is None:
             return None
-        for index, (role, expected) in boundaries[key].items():
+        for index, (role, expected) in anchors.items():
             if not 0 < index <= len(raw):
                 raise SourceError('Legion Postgres: source is shorter than the imported message position')
-            if not _matches_raw_anchor(raw[index - 1], role, expected):
+            entry = raw[index - 1]
+            if not (_matches_raw_anchor(entry, role, expected)
+                    or _matches_raw_anchor(redact(entry), role, expected)):
                 raise SourceError(f'Legion Postgres: source does not match the imported message at line {index}')
         return _traffic(list(_raw_rows(raw, key)))
 
-    def episodes(raw_readers):
-        yield from (redact(case) for case in unlinked)
-        keys = sorted(groups)
-        for offset in range(0, len(keys), 32):
-            batch = keys[offset:offset + 32]
-            normalized = defaultdict(list)
-            for row in (session_rows(batch) if session_rows is not None else _load_normalized(batch, query)):
-                normalized[_session(row)].append(row)
-            earlier_typed = []
-            for key, rows in normalized.items():
-                first = min(boundaries[key])
-                prior = [(r['raw_line'], (r['role'], identity)) for r in rows
-                         if r['raw_line'] < first and (identity := _card_id(r['role'], r['text'])) in past]
-                prior.extend((line, anchor) for line, anchor in prior_direct[key] if line < first)
-                last, anchor = max(prior, key=lambda item: item[0], default=(0, None))
-                if last:
-                    boundaries[key][last] = anchor
-                if key[0] == typed_host:
-                    earlier_typed.extend(r for r in rows if last < r['raw_line'] < first
-                                         and r['kind'] == r['role'] == 'user' and r['ts']
-                                         and sender_needle(r['text']) is not None
-                                         and not r['text'].startswith('[shaken')
-                                         and (key, r['raw_line']) not in delivered_positions
-                                         and not SCHEDULER.match(r['text']))
-            automated = agent_written(earlier_typed, query)
-            for i, earlier in enumerate(earlier_typed):
-                if i not in automated:
-                    boundaries[_session(earlier)][earlier['raw_line']] = ('user', earlier['text'])
+    def prepare_batch(batch, raw_readers):
+        stats, results = Counter(), []
+        anchors = {key: dict(boundaries[key]) for key in batch}
+        normalized = defaultdict(list)
+        for row in (session_rows(batch) if session_rows is not None else _load_normalized(batch, query)):
+            if (key := _session(row)) in anchors:
+                normalized[key].append(row)
+        earlier_typed = []
+        for key, rows in normalized.items():
+            first = min(anchors[key])
+            prior = [(r['raw_line'], (r['role'], identity)) for r in rows
+                     if r['raw_line'] < first and (identity := _card_id(r['role'], r['text'])) in past]
+            prior.extend((line, anchor) for line, anchor in prior_direct.get(key, ()) if line < first)
+            last, anchor = max(prior, key=lambda item: item[0], default=(0, None))
+            if last:
+                anchors[key][last] = anchor
+            if key[0] == typed_host:
+                earlier_typed.extend(r for r in rows if last < r['raw_line'] < first
+                                     and r['kind'] == r['role'] == 'user' and r['ts']
+                                     and sender_needle(r['text']) is not None
+                                     and not r['text'].startswith('[shaken')
+                                     and (key, r['raw_line']) not in delivered_positions
+                                     and not SCHEDULER.match(r['text']))
+        automated = agent_written(earlier_typed, query)
+        for i, earlier in enumerate(earlier_typed):
+            if i not in automated:
+                anchors[_session(earlier)][earlier['raw_line']] = ('user', earlier['text'])
+        pending, session_cases = {}, {}
+        for key in batch:
+            rows = normalized[key]
+            legion = key[0].startswith('legion-')
+            positions = [0] + sorted(anchors[key]) + [float('inf')]
+            neighbors = dict(zip(positions[1:-1], zip(positions, positions[2:])))
+            available = (_normalized_anchors(rows, anchors[key]) if legion else {r['raw_line'] for r in rows})
+            traffic, lines = _traffic(rows)
+            cases = []
+            for word, line, recipients in groups[key]:
+                previous, following = neighbors[line]
+                case = _episode(word, key, traffic, lines, previous, line, following, recipients,
+                                'transcript-store')
+                covered = line in available and (not legion or _normalized_has_tool_evidence(case))
+                cases.append((word, line, recipients, previous, following, case, covered))
+            if legion and any(not covered for *_, covered in cases):
+                pending[key] = raw_readers.submit(raw_traffic, key, anchors[key])
+            session_cases[key] = (legion, available, cases)
+        for key, (legion, available, cases) in session_cases.items():
             safe_rows = {}
+            withheld = False
 
             def read_evidence(row):
-                key = id(row)
-                if key not in safe_rows:
-                    safe_rows[key] = redact(row)
-                return safe_rows[key]
+                nonlocal withheld
+                identity = id(row)
+                if identity not in safe_rows:
+                    safe = redact(row)
+                    safe_rows[identity] = safe, _withheld_evidence(safe)
+                evidence, was_withheld = safe_rows[identity]
+                withheld |= was_withheld
+                return evidence
 
-            pending, session_cases = {}, {}
-            for key in batch:
-                rows = normalized[key]
-                legion = key[0].startswith('legion-')
-                positions = [0] + sorted(boundaries[key]) + [float('inf')]
-                neighbors = dict(zip(positions[1:-1], zip(positions, positions[2:])))
-                available = (_normalized_anchors(rows, boundaries[key]) if legion else
-                             {r['raw_line'] for r in rows})
-                traffic, lines = _traffic(rows)
-                cases = []
-                for word, line, recipients in groups[key]:
-                    previous, following = neighbors[line]
-                    case = _episode(word, key, traffic, lines, previous, line, following, recipients,
-                                    'transcript-store')
-                    covered = line in available and (not legion or _normalized_has_tool_evidence(case))
-                    cases.append((word, line, recipients, previous, following, case, covered))
-                if legion and any(not covered for *_, covered in cases):
-                    pending[key] = raw_readers.submit(raw_traffic, key)
-                session_cases[key] = (legion, available, cases)
-            for key, (legion, available, cases) in session_cases.items():
-                safe_rows.clear()
-                raw = pending.pop(key).result() if key in pending else None
-                if raw is not None:
-                    counts['postgres_sessions_read'] += 1
-                elif legion and any(not covered for *_, covered in cases):
-                    counts['postgres_sessions_missing'] += 1
-                for word, line, recipients, previous, following, case, covered in cases:
-                    if not covered and raw is not None:
-                        case = _episode(word, key, *raw, previous, line, following, recipients, 'legion-postgres')
-                    elif legion:
-                        case['raw_journal'] = 'UNKNOWN'
-                        counts['raw_journal_unread_episodes'] += 1
-                    if not covered and raw is None:
-                        if line not in available:
-                            counts['missing_transcripts'] += 1
-                            case['status'] = 'missing_transcript'
-                        else:
-                            counts['incomplete_transcripts'] += 1
-                            case['status'] = 'incomplete_transcript'
+            raw = pending.pop(key).result() if key in pending else None
+            if raw is not None:
+                stats['postgres_sessions_read'] += 1
+            elif legion and any(not covered for *_, covered in cases):
+                stats['postgres_sessions_missing'] += 1
+            for word, line, recipients, previous, following, case, covered in cases:
+                if not covered and raw is not None:
+                    case = _episode(word, key, *raw, previous, line, following, recipients, 'legion-postgres')
+                elif legion:
+                    case['raw_journal'] = 'UNKNOWN'
+                    stats['raw_journal_unread_episodes'] += 1
+                if not covered and raw is None:
+                    if line not in available:
+                        stats['missing_transcripts'] += 1
+                        case['status'] = 'missing_transcript'
                     else:
-                        counts['no_next_turn'] += case['next_turn_missing']
-                        if not any(r['kind'] in TURN_START for r in case['before']):
-                            counts['no_agent_turn'] += 1
-                    case['message'] = redact(case['message'])
-                    case['before'] = [read_evidence(row) for row in case['before']]
-                    case['after'] = [read_evidence(row) for row in case['after']]
-                    if case['status'] == 'linked' and _withheld_evidence(case):
-                        counts['redaction_context_unavailable'] += 1
-                        case['status'] = 'redaction_context_unavailable'
-                    yield case
-    with ThreadPoolExecutor(max_workers=4) as raw_readers:
-        write_rows(out_dir / 'episodes.jsonl', episodes(raw_readers))
+                        stats['incomplete_transcripts'] += 1
+                        case['status'] = 'incomplete_transcript'
+                else:
+                    stats['no_next_turn'] += case['next_turn_missing']
+                    if not any(r['kind'] in TURN_START for r in case['before']):
+                        stats['no_agent_turn'] += 1
+                withheld = False
+                message_chars = len(case['message']['text'])
+                case['message'] = redact(case['message'])
+                case['before'], case['before_window'] = before_window(case['before'], read_evidence)
+                stats['before_context_cut'] += case['before_window']['cut'] is not None
+                case['original_evidence_chars'] = (message_chars + case['before_window']['original_chars']
+                                                   + sum(map(evidence_chars, case['after'])))
+                case['after'] = [read_evidence(row) for row in case['after']]
+                if case['status'] == 'linked' and (withheld or _withheld_evidence(case['message'])):
+                    stats['redaction_context_unavailable'] += 1
+                    case['status'] = 'redaction_context_unavailable'
+                results.append(case)
+        return stats, results
+
+    def episodes():
+        yield from (redact(case) for case in unlinked)
+        keys = sorted(groups)
+        width = 8
+        batches = iter(keys[i:i + 32] for i in range(0, len(keys), 32))
+        with ThreadPoolExecutor(max_workers=4) as raw_readers, ThreadPoolExecutor(max_workers=width) as workers:
+            pending = deque(workers.submit(prepare_batch, batch, raw_readers)
+                            for batch in islice(batches, width))
+            while pending:
+                stats, results = pending.popleft().result()
+                if batch := next(batches, None):
+                    pending.append(workers.submit(prepare_batch, batch, raw_readers))
+                for key, value in stats.items():
+                    counts[key] += value
+                yield from results
+
+    write_rows(out_dir / 'episodes.jsonl', episodes())
     return counts

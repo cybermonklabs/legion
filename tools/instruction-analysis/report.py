@@ -1,6 +1,7 @@
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from hashlib import file_digest
 import json
 import os
 from pathlib import Path
@@ -82,6 +83,14 @@ def _cell(value):
     return str(value).replace('\n', ' ').replace('\r', ' ').replace('|', r'\|')
 
 
+BEFORE_CONTEXT_PREFIX = 'Before-context shortened'
+
+
+def _before_context_count(episodes):
+    n = sum(e.get('before_window', {}).get('cut') is not None for e in episodes)
+    return f'{BEFORE_CONTEXT_PREFIX} to the last 200,000 characters in {n} episodes.'
+
+
 def render_report(out_dir, book, metadata, exclusions, audit, passages=None, *, reviews=None):
     episodes = list(episode_index(out_dir).values())
     start, end = map(instant, (metadata['start'], metadata['end']))
@@ -112,6 +121,9 @@ def render_report(out_dir, book, metadata, exclusions, audit, passages=None, *, 
         text.append(f'Authenticated page reviews rejected {len(reviews.dismissed)} proposed labels. '
                     'The counts exclude them; the independent reading compares the original classifier.')
     text += ['', '## Exclusions and gaps', '', '| Reason | Count |', '| --- | ---: |']
+    if any('before_window' in episode for episode in episodes):
+        text.insert(text.index('## Exclusions and gaps') - 1,
+                    _before_context_count(e for e in episodes if e['id'] in in_window))
     text.extend(f'| {_cell(key.replace("_", " "))} | {value} |' for key, value in sorted(exclusions.items()))
     if coverage := metadata.get('source_coverage'):
         text += ['', '## Source coverage', '',
@@ -209,6 +221,11 @@ def verify_report(text, out_dir, start, end, *, link_base='', reviews=None):
         f'Owner messages: {len(in_window)}. Classified: {classified}.',
     ]:
         raise ValueError('report coverage differs from episodes and labels')
+    if any('before_window' in episode for episode in episodes.values()):
+        if [line for line in lines if line.startswith(BEFORE_CONTEXT_PREFIX)] != [
+            _before_context_count(episodes[identity] for identity in in_window),
+        ]:
+            raise ValueError('report before-context count differs from episodes')
     found, links = set(), 0
     section = None
     for line in lines:
@@ -260,6 +277,8 @@ def configure(parser):
                         help='Private output directory (or ANALYSIS_OUTPUT)')
     parser.add_argument('--phase', choices=('full', 'prepare', 'jev', 'finish'),
                         default=os.environ.get('ANALYSIS_DIAGNOSE_PHASE', 'full'))
+    parser.add_argument('--resume-prepare', action='store_true',
+                        help='Resume model discovery in the same private prepared output directory')
     parser.add_argument('--workers', type=int, default=4)
     parser.add_argument('--classifier', choices=tuple(CLASSIFIERS), default='jev',
                         help='Use Jev or, when unavailable, gateway Claude Opus 5.5')
@@ -287,8 +306,25 @@ def _source_commit():
     return subprocess.check_output(['git', '-C', cwd, 'rev-parse', 'HEAD'], text=True).strip()
 
 
-def _prepare(args, output, gateway, third):
-    commit = _source_commit()
+def _episode_digest(output):
+    with (output / 'episodes.jsonl').open('rb') as stream:
+        return file_digest(stream, 'sha256').hexdigest()
+
+
+def _prepare_sources(args, output):
+    checkpoint = output / 'prepare-episodes.json'
+    identity = dict(start=args.start, end=args.end, commit=_source_commit(),
+                    adjudicator_route=os.environ.get('ANALYSIS_ADJUDICATOR_MODEL'))
+    if getattr(args, 'resume_prepare', False):
+        if not checkpoint.is_file():
+            raise SourceError('no complete episode checkpoint to resume')
+        inputs = json.loads(checkpoint.read_text())
+        if any(inputs.get(key) != value for key, value in identity.items()):
+            raise SourceError('prepared episode window, source commit, or adjudicator changed')
+        if _episode_digest(output) != inputs['episodes_sha256']:
+            raise SourceError('prepared episode bytes changed')
+        return list(episode_index(output).values()), inputs
+
     started = datetime.now(timezone.utc).isoformat()
     receipt = pull_words(args.start, args.end, output)
     if any(status != 'read' for status in receipt.sources.values()) or not receipt.kept:
@@ -311,12 +347,26 @@ def _prepare(args, output, gateway, third):
                                           and record.get('host', '').startswith('legion-')}),
         'stale_transcript_hosts': {host: stamp for host, stamp in loads.items() if not stamp or instant(stamp) < end},
     }
+    inputs = {**identity, 'started_at': started, 'episodes_sha256': _episode_digest(output),
+              'source_coverage': coverage, 'exclusions': {**receipt.exclusions, **episodes}}
+    write_json(checkpoint, inputs, replace=True)
+    return records, inputs
+
+
+def _prepare(args, output, gateway, third):
+    records, inputs = _prepare_sources(args, output)
     eligible = [e for e in records if e['status'] == 'linked']
     random.Random(AUDIT_SEED).shuffle(eligible)
     if len(eligible) < AUDIT_SIZE:
         raise SourceError(f'only {len(eligible)} linked messages; audit needs {AUDIT_SIZE}')
     held_out, discovery = eligible[:AUDIT_SIZE], eligible[AUDIT_SIZE:]
-    write_json(output / 'held-out.json', [episode['id'] for episode in held_out])
+    sample = [episode['id'] for episode in held_out]
+    sample_path = output / 'held-out.json'
+    if sample_path.exists():
+        if json.loads(sample_path.read_text()) != sample:
+            raise SourceError('prepared held-out sample changed')
+    else:
+        write_json(sample_path, sample, replace=True)
     book = freeze_codebook(discovery, (gateway.reader('anthropic', OPUS), gateway.reader('openai', SOL)),
                            third, output, args.workers)
     if not book.kinds:
@@ -324,9 +374,8 @@ def _prepare(args, output, gateway, third):
     questions = questions_for(book)
     write_rows(output / 'jev-requests.jsonl',
                ({'key': jev_key(state := episode_state(e), questions), 'state': state, 'questions': questions}
-                for e in eligible))
-    write_json(output / 'run-inputs.json', dict(start=args.start, end=args.end, started_at=started,
-               commit=commit, source_coverage=coverage, exclusions={**receipt.exclusions, **episodes}))
+                for e in eligible), replace=True)
+    write_json(output / 'run-inputs.json', inputs, replace=True)
 
 
 def _finish(args, output, reader, third_version, audit_version, auditor, jev):
@@ -443,6 +492,8 @@ def _run(args):
     if args.page_labels and not args.counted_identity:
         raise ValueError('--counted-identity is required when reading page labels')
     output = args.output
+    if args.resume_prepare and args.phase != 'prepare':
+        raise ValueError('--resume-prepare requires --phase prepare')
     if args.phase == 'jev' and args.classifier != 'jev':
         raise ValueError('--phase jev requires --classifier jev')
     if args.phase == 'jev':
@@ -458,7 +509,7 @@ def _run(args):
     jev = None
     if args.phase == 'full' and args.classifier == 'jev':
         jev = typesafe_jev(output / 'jev-calls.jsonl')
-    if args.phase in {'full', 'prepare'}:
+    if args.phase in {'full', 'prepare'} and not args.resume_prepare:
         output.mkdir(mode=0o700)
     gateway = Gateway.from_environment(output / 'model-calls.jsonl')
     third_version, third = _model(gateway, 'ANALYSIS_ADJUDICATOR_MODEL')

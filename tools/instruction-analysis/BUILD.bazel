@@ -6,6 +6,9 @@ deadline_test(
     args = [
         "tools/instruction-analysis",
         "instruction_analysis_test",
+        "before_window_test",
+        "sources_test",
+        "models_test",
         "pull_test",
         "episodes_test",
         "kinds_test",
