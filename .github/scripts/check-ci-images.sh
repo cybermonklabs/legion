@@ -29,11 +29,10 @@
 #            Dockerfiles it registers), .bun-version (which rule 3 reads), each registered build
 #            context (rule 10
 #            hashes it), .github/workflows/ci-image-build.yaml (rule 10 hashes it too),
-#            the crane it reads the package with (the target declares it: the release
-#            .github/ci-tools.yaml's crane row pins), and every file of CI's reach, whose pins
-#            rule 9 reads, besides the rows .github/ci-images.yaml holds at the change base (rule
-#            10's admission), which @ci_images_base reads (MODULE.bazel). The package can also
-#            change under a run that touches none of them, and a re-run reads it again.
+#            .github/actions/install-crane, and every file of CI's reach, whose pins rule 9
+#            reads, besides the rows .github/ci-images.yaml holds at the change base (rule 10's
+#            admission), which @ci_images_base reads (MODULE.bazel). The package can also change
+#            under a run that touches none of them, and a re-run reads it again.
 #
 # Both modes read .github/ci-images.yaml, because the package mode asks ghcr.io about each row's
 # digest, and both read the Dockerfile a `built` row names: the tree mode to see that this tree
@@ -281,9 +280,7 @@
 # ghcr.io/cybermonklabs/legion/ci@<digest>`, which answers the image config a label is written
 # in. That is the form of read .github/scripts/mirror-ci-images.sh makes for a row's Go
 # version, with the crane .github/actions/install-crane puts on PATH in the ci-images job of
-# image-publish.yaml, the release .github/ci-tools.yaml's crane row pins; the Bazel test that runs
-# this mode declares that same release (bazel/tools/defs.bzl's crane tool), which with-tools.sh
-# puts first on PATH. One reader of an image config, so the two cannot disagree
+# image-publish.yaml and in the test leg that runs this mode; one reader of an image config, so the two cannot disagree
 # about which bytes of an index they read. Rule 10 selects each registered platform rather than
 # accepting whichever entry an index serves first. A read that fails for
 # any reason — no crane on PATH, a refusal from the registry, an image carrying no label — is a
@@ -447,8 +444,7 @@ PUBLISH_DISPATCH = "gh workflow run image-publish.yaml --ref <branch>"
 # How rule 10 reads an image's label: `crane config` answers the config a label is written in,
 # naming the platform selects the child config when the row names an index.
 # MIRROR_SCRIPT reads a row's Go version with this same call, and CRANE_ACTION is the step that
-# puts crane on PATH in MIRROR_JOB, which runs the copy; the Bazel test that runs this mode
-# declares its crane (bazel/tools/defs.bzl).
+# puts crane on PATH in MIRROR_JOB, which runs the copy, and in the test leg that runs this mode.
 CRANE_ACTION = ".github/actions/install-crane"
 BUN_PIN = Path(".bun-version")
 WORKER_DOCKERFILE = Path("packages/daemon/docker/worker.Dockerfile")
@@ -844,10 +840,8 @@ def source_label(digest: str, name: str, platform: str) -> tuple[str, str]:
         )
     except Exception as error:  # noqa: BLE001 - every failure to read the package is a refusal
         return "", (
-            f"`{call}` would not run ({type(error).__name__}: {one_line(error)}), and crane on "
-            f"PATH is what this mode reads the package with: the crane tool of "
-            f"bazel/tools/defs.bzl, which //.github/scripts:check_ci_images_package declares, or "
-            f"{CRANE_ACTION} outside Bazel"
+            f"`{call}` would not run ({type(error).__name__}: {one_line(error)}), and "
+            f"{CRANE_ACTION} is what puts crane on PATH before this mode runs"
         )
     if done.returncode != 0:
         return "", (

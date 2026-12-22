@@ -922,14 +922,6 @@ deb_package(
     package = "tmux",
 )
 
-# iproute2's ip, Ubuntu 24.04's build that the runner images install, with the libbpf, libelf,
-# libmnl and libcap it links, without a host apt install (bazel/tools/defs.bzl's ip tool).
-deb_package(
-    name = "iproute2",
-    executables = {"ip": "bin/ip"},
-    package = "iproute2",
-)
-
 # wget, Ubuntu 24.04's build that the runner images install, with the libpsl, libidn2,
 # libunistring, libpcre2 and OpenSSL it links, without a host apt install (bazel/tools/defs.bzl's
 # wget tool): the master's /dir/status read of packages/envoy/internal/tests3/one-collection.sh.

@@ -11,8 +11,7 @@ repository's resolved-library manifest.
 tool_harness_test is harness_test's default runner (bazel/sh/harness.sh: a copy of the runfiles,
 the harness run there), or with checkout its checkout runner (bazel/sh/checkout.sh), under
 with-tools.sh, for a harness that runs tools. tool_step_test is step_test (bazel/sh/checkout.sh
-running a job's step from the checkout, or from the tree of its declared files where it names a
-source_tree tool) under with-tools.sh, for a step that runs tools.
+running a job's step from the checkout) under with-tools.sh, for a step that runs tools.
 with_tools_test also takes the images of a requires-docker test (bazel/sh/defs.bzl), which
 with-tools.sh loads into the test's Docker before it runs the test, and race_memory_limit_kb, a
 memory cap in kB: with-tools.sh then runs the test under race_memory.py, which fails the test when
@@ -71,10 +70,6 @@ TOOLS = {
     # The SDK's gofmt, built from the source of the SDK go.work selects (bazel/go/sdk_command.bzl).
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
     "helm": struct(path = ["//bazel/tools:helm"]),
-    # Ubuntu 24.04's iproute2 ip with the libbpf, libelf, libmnl and libcap it links (bazel/deb, the
-    # iproute2 package): its wrapper's directory first on PATH, so `ip` answers with the pinned
-    # build, whose host libraries the repository's host-runtime.json keys.
-    "ip": struct(path = ["@iproute2//:ip"]),
     "jj": struct(path = ["//bazel/tools:jj"]),
     "jq": struct(path = ["//bazel/tools:jq"]),
     # lean and lake of the toolchain lean-toolchain names, with its library beside them.
@@ -361,17 +356,12 @@ def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], ca
 
 def tool_step_test(name, command, tools, directory = ".", data = [], tags = [], cacheable = False, **kwargs):
     """A job's step that runs tools: step_test (bazel/sh/defs.bzl), the step's command run by
-    //bazel/sh:checkout.sh, under with-tools.sh, which puts the tools first on PATH and sets their
-    variables before the step. It runs from the checkout outside the sandbox, so tags must hold
-    no-sandbox; or, where tools name source_tree or source_tree_git, from the tree of the target's
-    declared files in the sandbox, where a file the target does not declare is absent. command,
-    directory, data, tags and cacheable are step_test's; deadline, among kwargs, bounds the whole
-    run (with_tools_test)."""
-    in_tree = "source_tree" in tools or "source_tree_git" in tools
-    if not in_tree and "no-sandbox" not in tags:
-        fail("%s: a step run in the checkout reads outside its runfiles, so it takes the tag no-sandbox, or a source_tree tool" % name)
-    if in_tree and "no-sandbox" in tags:
-        fail("%s: a step run in the tree of its declared files runs in the sandbox, so it takes no no-sandbox" % name)
+    //bazel/sh:checkout.sh from the checkout outside the sandbox, under with-tools.sh, which puts
+    the tools first on PATH and sets their variables before the step. command, directory, data,
+    tags and cacheable are step_test's, and tags must hold no-sandbox; deadline, among kwargs,
+    bounds the whole run (with_tools_test)."""
+    if "no-sandbox" not in tags:
+        fail("%s: a step run in the checkout reads outside its runfiles, so it takes the tag no-sandbox" % name)
     with_tools_test(
         name = name,
         test = "//bazel/sh:checkout.sh",

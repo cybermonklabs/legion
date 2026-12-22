@@ -164,10 +164,9 @@ images:
     digest: sha256:ab3201976be78c5c3cf96abe4931a208b450cea368ad181c0e3e413429b2fc3e
 
   # The S3-compatible server ci.yaml's test-arm64 legs pull for their tests: tests3.Image. No dispatch job starts it:
-  # a job inside a container cannot start a container it could reach, so the browser groups run
-  # SeaweedFS's release binary of the same version (bazel/tools/defs.bzl's weed tool, the archives
-  # MODULE.bazel pins), and the `.github/docker/browser.Dockerfile#weed` stage copies /usr/bin/weed
-  # out of this image for scripts/e2e/dispatch-github-verified.sh.
+  # a job inside a container cannot start a container it could reach, so
+  # the `.github/docker/browser.Dockerfile#weed` stage copies /usr/bin/weed out of this image and
+  # the shard job of .github/workflows/dispatch-browser.yaml starts that baked binary instead.
   - upstream: docker.io/chrislusf/seaweedfs:3.97
     tag: seaweedfs-3.97-bb05d66d
     digest: sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e
@@ -261,15 +260,16 @@ images:
     tag: buildkit-buildx-stable-1-cec9f139
     digest: sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
 
-  # actionlint, the workflow-file checker a step of .github/workflows/workflow-files.yaml runs by
-  # digest. The quality report runs the shellcheck it carries, through
-  # `tools/quality/internal/tools/shellcheck.go#ShellCheckImage`. The Bazel tests
-  # //.github/scripts:actionlint and //.github/scripts:shellcheck_tree run no image: the first
-  # declares the releases of actionlint and ShellCheck this image carries (1.7.12 and 0.11.0), the
-  # second that ShellCheck release, as .github/ci-tools.yaml's actionlint and shellcheck rows pin.
+  # actionlint, the workflow-file checker two runs name by digest: the Bazel test
+  # //.github/scripts:actionlint, which a test leg of .github/workflows/ci.yaml runs, and a step of
+  # .github/workflows/workflow-files.yaml. The quality report runs the shellcheck it carries,
+  # through `tools/quality/internal/tools/shellcheck.go#ShellCheckImage`; the error gate, the Bazel
+  # test //.github/scripts:shellcheck_tree, runs the same release from the shellcheck row of
+  # .github/ci-tools.yaml, which names this row.
   # rhysd publishes it, and with sqruff and squawk it is one of the three images of this file run
   # as a command rather than a service, a base or a builder. It carries the shellcheck
-  # actionlint hands each inline `run:` body.
+  # actionlint hands each inline `run:` body, 0.11.0 in this image, so the shellcheck version that
+  # actionlint runs moves only when this row does.
   - upstream: docker.io/rhysd/actionlint:1.7.12
     tag: actionlint-1.7.12-b1934ee5
     digest: sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667

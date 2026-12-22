@@ -394,17 +394,15 @@ def images_targets():
 
     # Job test-arm64: every row of .github/ci-images.yaml, and every digest of the package a file of
     # CI's reach pins, is in the package (`.github/scripts/check-ci-images.sh package`). It asks the
-    # package (ghcr.io) for each row and each such pin, and holds each built row, with the declared
-    # crane (the release .github/ci-tools.yaml's crane row pins, first on PATH), to the recipe
-    # ci_images.recipe_sha256 hashes: every file of that row's Dockerfile directory (.github/docker
-    # for the browser image, .github/pgvector-textsearch for the pgvector-textsearch image,
-    # .github/tar-build for the tar-build image) and .github/workflows/ci-image-build.yaml, the build
-    # workflow. Every workflow, action and file of REACH is in its data, so a change to any pin
-    # selects it. Rule 10 admits a row only main builds at the digest the change base pins, which
-    # it reads from @ci_images_base (MODULE.bazel), keyed on LEGION_BASE_SHA. It stays
-    # requires-network: what it checks is what ghcr.io serves now, which no input of its key holds,
-    # so each run reads the package again. The copies into the package run outside Bazel, in
-    # .github/workflows/image-publish.yaml.
+    # package (ghcr.io) for each row and each such pin, and holds each built row, with the crane on
+    # PATH (.github/actions/install-crane), to the recipe ci_images.recipe_sha256 hashes: every file
+    # of that row's Dockerfile directory (.github/docker for the browser image,
+    # .github/pgvector-textsearch for the pgvector-textsearch image, .github/tar-build for the
+    # tar-build image) and .github/workflows/ci-image-build.yaml, the build workflow. Every
+    # workflow, action and file of REACH is in its data, so a change to any pin selects it. Rule 10
+    # admits a row only main builds at the digest the change base pins, which it reads from
+    # @ci_images_base (MODULE.bazel), keyed on LEGION_BASE_SHA. The copies into the package run
+    # outside Bazel, in .github/workflows/image-publish.yaml.
     tool_harness_test(
         name = "check_ci_images_package",
         src = "check-ci-images.sh",
@@ -415,7 +413,7 @@ def images_targets():
         # data (a row deleted or never copied there): requires-network, so it runs on every run
         # and its result is never reused from the cache.
         tags = ["requires-network"],
-        tools = _PYYAML + ["crane"],
+        tools = _PYYAML,
     )
 
     # Job test-arm64: no command or self-starting test binary links testcontainers-go, by go list

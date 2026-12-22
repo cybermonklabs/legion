@@ -3503,8 +3503,8 @@ set +e
 out=$(cd "$rt" && env PATH="$work/no-tools" "$BASH" "$release_push" fold-check packages/sub 2>&1)
 rc=$?
 set -e
-check "fold-check: with no changie on PATH it refuses once, naming the tool, the target that declares it and how to install it" \
-  "$(is "$rc|$(grep -c '^::error::' <<<"$out")|$(contains "$out" '^::error::release-push\.sh fold-check: changie is not on PATH,.*//\.github/scripts:release_push_fold_check declares it.*install-changie')" "1|1|true")"
+check "fold-check: with no changie on PATH it refuses once, naming the tool and how to install it" \
+  "$(is "$rc|$(grep -c '^::error::' <<<"$out")|$(contains "$out" '^::error::release-push\.sh fold-check: changie is not on PATH,.*install-changie')" "1|1|true")"
 check "fold-check: that refusal names no fragment" "$(is "$(contains "$out" 'INFRA-1-fine')" false)"
 
 # A stub git, first on PATH, runs the real one, except that a command line matching the glob
@@ -3618,9 +3618,8 @@ git_fail_run "$c2" '' version rel-v -- packages/rel/
 check "version through the stub git failing nothing: releases the tag an earlier attempt pushed, as without it" \
   "$(is "$rc|$out" "0|$(printf 'version=1.10.0\ntag=rel-v1.10.0\nskip=false')")"
 
-# The rendering cases need the real changie: this harness's Bazel target declares it
-# (bazel/tools/defs.bzl's changie tool), the release .github/actions/install-changie installs for
-# the release build jobs. Run by hand without it on PATH, they are skipped, not counted.
+# The rendering cases need the real changie, which the release build jobs install with
+# .github/actions/install-changie. Without it on PATH they are skipped, not counted.
 echo
 echo "Case: fold-notes renders the changelog entries a release's own commits added"
 if command -v changie >/dev/null; then

@@ -508,10 +508,8 @@ DISPATCH_FILE_STORE_BUCKET set (e2e/run-server.sh reads
 DISPATCH_E2E_FILE_STORE_ENDPOINT), so every upload and download the dashboard makes goes
 through the store, as production's does. CI ran it as a `docker run` of this
 repository's copy of the SeaweedFS image; a job inside a container can neither start a
-container nor reach one, so the group target runs SeaweedFS's own release binary instead:
-`weed`, the declared tool of `bazel/tools/defs.bzl` (`//bazel/seaweedfs:weed`, the release
-archives `MODULE.bazel` pins for each CPU type), first on PATH, started by the shard wrapper
-in the background.
+container nor reach one, so that image's `weed` binary is baked into this job's image
+(.github/docker/browser.Dockerfile) and started by the shard wrapper in the background.
 A group target picks its own loopback ports for the master, filer, volume server, S3 gateway
 and their gRPC listeners with `packages/dispatch/e2e/dispatch-browser-ports.py`; it passes the
 master and filer ports to `one-collection.sh` and the S3 port to the harness. The helper also
@@ -520,9 +518,9 @@ bind can still fail startup; the target must not reuse a server it did not start
 The data directory and log go under the target's private $RUNNER_TEMP.
 
 The three flags after `-dir` are the image's, not weed's own defaults, and they come
-with the image's entrypoint, not with the binary: that image's /entrypoint.sh adds
+with the binary because its entrypoint does not: that image's /entrypoint.sh adds
 `-volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024` to every
-`server` it runs, and a binary run without it leaves them behind. `-volume.max=0` is the
+`server` it runs, and copying the binary out left them behind. `-volume.max=0` is the
 one that bites. Without it a volume server takes 8 volumes and no more, the master
 grows seven for the first bucket it is asked about, and every later bucket is refused
 with `topo failed to pick 1 from 0 node candidates` and
@@ -545,14 +543,12 @@ earlier raft state to resume.
 
 The flag after those, `-filer.collection=dispatch-e2e-objects`, names the collection the filer writes its own files into, its log among them, which is no bucket's; the store's preparation grows it before the filer stores anything ([the readiness wait](#why-the-stores-readiness-wait-writes-reads-and-deletes-an-object)).
 
-So, for whoever moves MODULE.bazel's `seaweedfs_linux_amd64` and `seaweedfs_linux_arm64`
-archives to a new release: read that release's image's /entrypoint.sh again and reconcile the
-three image flags with its `server` case, because they are the script's and this job runs the
-binary without it. The archives are pinned by digest, so the flags cannot change under this job
-between bumps, which is what makes the rule a read at bump time rather than a check on every run.
-Read it with `crane export docker.io/chrislusf/seaweedfs:<release> - | tar -xO entrypoint.sh`.
-The seaweedfs row of .github/ci-images.yaml still serves the image's own `weed` to
-scripts/e2e/dispatch-github-verified.sh and the Go tests' container (tests3.Image).
+So, for whoever moves the seaweedfs row of .github/ci-images.yaml to a new version:
+read that image's /entrypoint.sh again and reconcile the three image flags with its `server`
+case, because they are the script's and this job runs the binary without it. The row
+pins a digest, so the entrypoint cannot change under this job between bumps, which is
+what makes the rule a read at bump time rather than a check on every run. Read it with
+`crane export ghcr.io/cybermonklabs/legion/ci@<the row's digest> - | tar -xO entrypoint.sh`.
 
 ## The file store's stop
 

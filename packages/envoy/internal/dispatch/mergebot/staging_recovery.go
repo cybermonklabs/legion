@@ -117,6 +117,8 @@ var stagingSetupSteps = [...]string{
 	"Read what this leg's part needs",
 	"Read whether this leg runs a test that reads the build graph",
 	"Write the build graph for this leg's tests that read it",
+	"Run ./.github/actions/install-changie",
+	"Run ./.github/actions/install-crane",
 	"Run ./.github/actions/install-docker-plugin",
 	"Run ./.github/actions/install-elan",
 	"Run ./.github/actions/install-helm",

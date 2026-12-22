@@ -1,5 +1,5 @@
-"""The pinned Ubuntu packages of packages.lock.json (the PostgreSQL clients, tmux, iproute2's ip),
-unpacked without installation or maintainer scripts."""
+"""The pinned Ubuntu packages of packages.lock.json (the PostgreSQL clients, tmux), unpacked without
+installation or maintainer scripts."""
 
 _TRIPLET = {"amd64": "x86_64-linux-gnu", "arm64": "aarch64-linux-gnu"}
 _ARCH = {"amd64": "amd64", "x86_64": "amd64", "arm64": "arm64", "aarch64": "arm64"}
