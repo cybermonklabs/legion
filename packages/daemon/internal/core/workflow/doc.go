@@ -651,25 +651,27 @@
 // wait withdraws the starts still owed at T's place and role (moot, entry superseded); the wait's
 // release owes a fresh entry. A task that moves on leaves its step's Wait behind.
 // The merge's gate opens where each task of the issue but T is done or stands as on main (its steps
-// passed and its work on main, whoever put it there: such a task holds no task, and
-// its needs read it as done too), and T's work is on main (T stands as merged at its
-// gate, also where the read of its own head lacks an input or no read of it stands, so the move into
-// its merge takes the merge already made) or T's attestation is complete:
-// T's own head is current (its pull request stands at its JoinedHead, or at a head to which only
-// merges of main lead from it, whatever they change, as Forward answers (each pass, the owner's
-// acceptance included, carries across a merge of main), and an ancestry read of that
-// head stands for the inputs T needs now: JoinedInputs names it under "head:" and T's id, and the
-// inputs it compared, ReadCompared where ReadComparedKnown, are T's join's inputs and the heads at
-// which its inputs were attested by an attester that does not read T, all ready; neither the inputs
-// a pass carried nor a merge of the pull request proves it, and a read answers only for the inputs
-// it compared), its needs are done, its join is current, every attester of
-// T and of each input they co-read covered its inputs, and T's join holds the head at which each
-// input was attested by an attester that does not read T. A merge into another issue's branch is no
-// merge to main. Before the gate is read, each task whose attestation is complete is made done, and,
-// where T's work is not on main, the ancestry read T's attestation waits for is asked
-// (read_attestations), once in a step, where no read of T's own current head stands for the inputs
-// it needs now: a head is read once for those inputs. No read of a task on main is asked at its gate:
-// no read can send merged work back.
+// passed and its work on main, whoever put it there: such a task holds no task, and its needs read
+// it as done too), and T's work is on main (T stands as merged at its gate, also where the read of
+// its own head lacks an input or no read of it stands, so the move into its merge takes the merge
+// already made) or T's attestation is complete: T's own head is current (its pull request stands at
+// its JoinedHead, or at a head to which only merges of main lead from it, whatever they change, as
+// Forward answers; each pass, the owner's acceptance included, carries across a merge of main),
+// and an ancestry read of its JoinedHead stands for the inputs T needs now: JoinedInputs names it
+// under "head:" and T's id, and the inputs it compared, ReadCompared where ReadComparedKnown, are
+// T's join's inputs and the heads at which its inputs were attested by an attester that does not
+// read T, all ready; neither the inputs a pass carried nor a merge of the pull request proves it,
+// and a read answers only for the inputs it compared. T's needs are done, its join is current,
+// every attester of T and of each input they co-read covered its inputs, and, where T implements or
+// merges, T's join holds the head at which each input was attested by an attester that does not read
+// T (a task that does neither is not held to those heads: the first task that implements or merges
+// on each path from it to the merge is held to each of them, as an attester that does not read the
+// task reads none of the tasks that build on it; the heads its read compares stay as above). A
+// merge into another issue's branch is no merge to main. Before the gate is read, each task whose
+// attestation is complete is made done, and, where T's work is not on main, the ancestry read T's
+// attestation waits for is asked (read_attestations), once in a step, where no read of T's own
+// current head stands for the inputs it needs now: a head is read once for those inputs. No read of
+// a task on main is asked at its gate: no read can send merged work back.
 // To return: where Attests, T implements nothing and its step attests inputs, the work goes back to
 // the inputs instead (below). Otherwise to place
 // ReturnTo; else to the first step place before T's whose step Implements; else, where no such step
