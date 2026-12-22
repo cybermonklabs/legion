@@ -65,8 +65,6 @@ func Charges(o runtime.Outcome) bool {
 		return true
 	case runtime.OutcomeNeverRegistered:
 		return true
-	case runtime.OutcomeStalePlugin:
-		return true
 	case runtime.OutcomeEarlierReleaseProcessEnded:
 		return false
 	case runtime.OutcomeResumeByAgentUnregistered:
@@ -93,8 +91,6 @@ func failureCause(o runtime.Outcome) FailureCause {
 		return CauseLaunchRefused
 	case runtime.OutcomeNeverRegistered:
 		return CauseNeverRegistered
-	case runtime.OutcomeStalePlugin:
-		return CauseStalePlugin
 	case runtime.OutcomeProviderError:
 		return CauseProviderError
 	}

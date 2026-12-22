@@ -117,8 +117,11 @@ const (
 	// never said it was ready, until the launch budget ran out (registrationDeadline). The one
 	// word covers both, which is what the deadline itself does.
 	CauseNeverRegistered FailureCause = "never_registered"
-	// CauseStalePlugin: a relaunch onto the daemon's own plugin contract that ran out
-	// (staleRegistration).
+	// CauseStalePlugin: no live path writes it. A daemon before R43 failed a claim under it when
+	// the relaunch onto its own plugin contract came back registered on an older one; a daemon
+	// of R43 accepts that registration and charges nothing for it (register). A failure an
+	// earlier daemon stored still reads back under it, and the word stays in the API's closed set
+	// of causes (internal/api's failureCauses), which plugins of that contract read.
 	CauseStalePlugin FailureCause = "stale_plugin"
 	// CausePromptRetiresExhausted: the prompt retirements ran out (chargePrompt).
 	CausePromptRetiresExhausted FailureCause = "prompt_retires_exhausted"
