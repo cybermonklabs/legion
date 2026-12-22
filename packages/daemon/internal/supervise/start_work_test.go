@@ -799,10 +799,12 @@ func TestKeptStartRetainsItsOriginalObligation(t *testing.T) {
 }
 
 // A launch the previous daemon left parked keeps its original obligation through the restart: the
-// boot's relaunch of it (RequestSpawn.Unfinished) that fails records the failure against that
-// exact episode and the relaunch's own launch generation, read back from the stored claim, not
-// from anything the relaunch request carries. The negative control is the same restart of a
-// claim whose stored start holds no obligation, which records nothing.
+// boot released the parked launch with its relaunch owed (Claim.RelaunchOwedAt), and the relaunch
+// keeps its source (Claim.LaunchFrom). The boot's relaunch of it (RequestSpawn.Unfinished) that
+// fails records the failure against that exact episode and the relaunch's own launch generation,
+// read back from the stored claim, not from anything the relaunch request carries. The negative
+// control is the same restart of a claim whose stored start holds no obligation, which records
+// nothing.
 func TestABootRelaunchThatFailsRecordsItsOriginalObligation(t *testing.T) {
 	identity := StartObligation{Project: "LEGION", Issue: "LEGION-208", Generation: 2, Kind: "step", Subject: "LEGION-208/a/2/tester/4", Episode: 17}
 	for _, tc := range []struct {
@@ -827,6 +829,7 @@ func TestABootRelaunchThatFailsRecordsItsOriginalObligation(t *testing.T) {
 			released := queuedClaim()
 			released.Generation, released.Start = 1, startOfPhase
 			released.Start.Obligation = tc.identity
+			released.RelaunchOwedAt, released.LaunchFrom = epoch, AutomaticLaunch()
 			if err := h.store.PutClaim(h.ctx, released); err != nil {
 				t.Fatal(err)
 			}
