@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    The workflow core chooses merge-forward work on entry using the pull request of the task that moved.
+    When two tasks share a merger, the second task keeps its ask with its saved start. Only the
+    merger's confirmed turn for that task can receive and credit the ask. Before pinning a daemon
+    without this guard, run the merge-forward census in the rollback runbook.
+time: 2026-12-22T06:52:57Z
+custom:
+    Issue: INFRA-3570

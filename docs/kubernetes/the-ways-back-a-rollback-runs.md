@@ -66,8 +66,10 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
 **How to run them.**
 
 1. Read the header of each migration the command printed, and its file `docs/rollbacks/<migration>.md` where one exists, and take the steps they ask for before its way back, such as a list to save from a read or an issue to let reach its next step's start, and those that the section of each release the rollback goes past asks for before its ways back, such as a read that has to come back empty, or a project to resume while that release still runs.
+   For every project moving to a daemon without task-bound merger asks, **run the merge-forward census before pinning**, even if no migration is crossed. In the same `psql` connection, set `legion.entry_forward_project` to the project's Dispatch key (`SET legion.entry_forward_project = 'LEGION';`) and run the Way back block in [the saved-ask migration](../../packages/daemon/internal/store/migrations/20261222065257_entry_forward_intent.up.sql#L12). In this mode the block changes no records. It refuses live same-head asks, saved intents, queued scoped deliveries and unproved sign-off reasons. On refusal or a read error, keep the current release and let it settle the work. Do not delete asks or restore the database to get past the refusal.
 
 2. Stop every project's daemon on that database, and keep each stopped until the last step.
+   Repeat the project census with the daemons stopped, before running any way back or deleting any queued rows. Do not start the earlier daemon unless both checks pass. For a database-wide rollback past the migration, use a new connection with no project setting: the same block checks all projects before dropping its column. A project-only pin must not drop the shared column.
 
 3. Delete the queued rows of each outbox kind that the target release does not know and that no way back takes care of, as "Queued rows of an outbox kind the target release does not know" below says.
 
