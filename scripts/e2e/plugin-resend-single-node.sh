@@ -466,6 +466,9 @@ snapshot() {
   # the attempt (starts) its task is, and any wait an agent declared.
   db "select issue, task, kind, place, starts, claim, run, started_at, declared_wait from step_starts where issue in ('${issue_x:-}','${issue_y:-}') order by issue, task, kind, place" \
     >"$dir/steps.tsv" 2>&1
+  # The plugin floor a held task needs (PR 2's column; an error before B2 has migrated the store).
+  db "select claim_token, delivery_id, plan_task, plugin_contract_floor from pending_task_deliveries order by claim_token" \
+    >"$dir/floors.tsv" 2>&1
   # One line per task: the prompts holding its task's text, the turns of its claim's session that
   # read the withheld text instead, and the session files holding its task's text.
   for task in x-silent x-wrong y-wait y-drop y-old y-noask; do
