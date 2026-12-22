@@ -36,7 +36,6 @@ type refusedStartRig struct {
 	start    wholeStartRow
 	owed     core.EffectID
 	task     string
-	place    record.TaskPlace
 	boundary func(ctx context.Context) error
 	// stopped is the answer of an operator's stop the boundary sent, nil where it sent none.
 	stopped chan error
@@ -59,7 +58,6 @@ func newRefusedStartRig(t *testing.T) *refusedStartRig {
 		if err != nil || !found || run.Mark != record.RunOpen {
 			return fmt.Errorf("read the open run of the owed start: found %t, mark %q, error %v", found, run.Mark, err)
 		}
-		r.place = record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
