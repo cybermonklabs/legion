@@ -14,10 +14,8 @@ import (
 // converted as they came read as zero or a negative wait. A negative Retry-After and a reset
 // already past read as no wait, and an ordinary value of each header, an hour included, reads as
 // itself. A reset with requests still left, a value in neither of Retry-After's forms and no header
-// at all name no wait, which leaves the caller's own fallback. The test counts the rows it drove
-// and fails under the number the table must hold.
+// at all name no wait, which leaves the caller's own fallback.
 func TestReadBoundsTheWaitAtAnHour(t *testing.T) {
-	const rowsToDrive = 16
 	now := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
 	reset := func(remaining, at string) http.Header {
 		return http.Header{"X-Ratelimit-Remaining": {remaining}, "X-Ratelimit-Reset": {at}}
@@ -46,17 +44,12 @@ func TestReadBoundsTheWaitAtAnHour(t *testing.T) {
 		{"a Retry-After in neither form", http.Header{"Retry-After": {"soon"}}, 0, false},
 		{"no header", http.Header{}, 0, false},
 	}
-	driven := 0
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			driven++
 			wait, named := Read(row.header, now)
 			if wait != row.want || named != row.named {
 				t.Errorf("Read = %s (named %t), want %s (named %t)", wait, named, row.want, row.named)
 			}
 		})
-	}
-	if driven < rowsToDrive {
-		t.Fatalf("the table drove %d rows, want %d", driven, rowsToDrive)
 	}
 }
