@@ -36,7 +36,7 @@ const (
 	checkBranchesWriter      = `{"kind": "system", "id": "block-schema-check-branches"}`
 	sizeCreatableWriter      = `{"kind": "system", "id": "block-schema-plan-task-size-creatable-19"}`
 	schemaVersion19Migration = 20261220103500
-	schemaVersion20Migration = 20261221205311
+	schemaVersion20Migration = 20261222010730
 	schemaVersion19Writer    = `{"kind": "system", "id": "block-schema-version-19"}`
 )
 
