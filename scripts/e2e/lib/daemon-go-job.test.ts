@@ -3041,6 +3041,8 @@ test.each([
   ["duplicate result", "Go reported a duplicate terminal event"],
   ["extra result", "Go ran tests outside the whole-package inventory"],
   ["empty inventory", "Go listed no tests"],
+  ["duplicate inventory name", "Go listed duplicate test names"],
+  ["two inventory packages", "Go did not list tests for exactly one package"],
 ] as const)("the whole-package runner refuses %s", (fault, diagnostic) => {
   const dir = scratch();
   const bin = join(dir, "bin");
@@ -3063,13 +3065,19 @@ test.each([
           ? [event, { ...event, Test: "TestExtra" }]
           : [event];
   const start = { Action: "start", Package: event.Package };
-  const listed =
-    fault === "empty inventory"
-      ? []
-      : [{ Action: "output", Package: event.Package, Output: "TestWanted\n" }];
-  const listingJson = [start, ...listed, { ...start, Action: "pass" }]
-    .map((row) => JSON.stringify(row))
-    .join("\n");
+  const listedTest = { Action: "output", Package: event.Package, Output: "TestWanted\n" };
+  const listed = fault === "empty inventory" ? [] : [listedTest];
+  if (fault === "duplicate inventory name") listed.push(listedTest);
+  const records = [start, ...listed, { ...start, Action: "pass" }];
+  if (fault === "two inventory packages") {
+    const Package = "example.test/daemon/other";
+    records.push(
+      { Action: "start", Package },
+      { Action: "output", Package, Output: "TestOther\n" },
+      { Action: "pass", Package }
+    );
+  }
+  const listingJson = records.map((row) => JSON.stringify(row)).join("\n");
   const eventsJson = events.map((row) => JSON.stringify(row)).join("\n");
   writeFileSync(
     join(bin, "go"),
