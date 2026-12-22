@@ -363,7 +363,7 @@ is replaced can fail to start because the old pod has not mounted the certificat
 | `namespace` | required | The existing namespace every child is created in, a DNS label. The component never creates it. |
 | `name` | required | The chart's release name and `fullnameOverride`, so the StatefulSet's name and every child's: a DNS-1035 label of at most 43 bytes, a letter first. The chart renders the Service `<n>-headless` and the component the Service `<n>-listener`, which Kubernetes holds to that shape, and `<n>-listener`, the longest name the hub derives, stays within the 52 bytes a StatefulSet's or Deployment's name may have. |
 | `serviceName` | required | The in-cluster client Service's name, a DNS-1035 label (a letter first, at most 63 characters). Clients in `clientNamespaces` reach the hub at `nats://<serviceName>.<namespace>.svc.cluster.local:4222`. |
-| `natsImage`, `reloaderImage`, `exporterImage` | required | nats-server, the chart's config reloader and its Prometheus exporter, each pinned by digest: `<name>@sha256:<64 lowercase hex digits>`. Chart 2.15.1 runs `nats:2.15.1-alpine`, `natsio/nats-server-config-reloader:0.24.0` and `natsio/prometheus-nats-exporter:0.20.2` by default. The `gcp` `natslive` tests run the chart's configuration on that reloader and exporter and on nats-server 2.15.4, and the `core` `natslive` tests run the rendered authorization on `nats:2.15.4-alpine` (`testnats.HubImage`); pin `natsImage` to a 2.15.4 or later release, since 2.15.1 to 2.15.3 can drop the answer to a JetStream request sent while a new server makes its reply subscription ([nats-io/nats-server#8823](https://github.com/nats-io/nats-server/issues/8823)). Pin each image's digest. |
+| `natsImage`, `reloaderImage`, `exporterImage` | required | NATS server, configuration reloader, and Prometheus exporter, each pinned by digest: `<name>@sha256:<64 lowercase hex digits>`. Pin `natsImage` to a 2.15.4 or later release. Releases 2.15.1 to 2.15.3 can drop an answer to a JetStream request while a new server makes its reply subscription ([nats-io/nats-server#8823](https://github.com/nats-io/nats-server/issues/8823)). |
 | `natsReplicas` | unset | Only with a session listener (`listener` or `tailnet.listener`): its `ENVOY_NATS_REPLICAS`, the copies JetStream keeps of every stream and bucket the listener creates, 1 to 3, since the hub runs three servers and JetStream refuses a stream with more copies than it has servers. Unset, the variable is unset and the listener keeps one copy. |
 | `streamMaxBytes` | unset | The byte limit of the listener's notification stream, at least 1, rendered as the session listener's `ENVOY_STREAM_MAX_BYTES`. With or without `tailnet` it sizes `maxFileStoreGb`, `diskSizeGb` and `natsMemory` (see [Sizing](#sizing)). Unset, the variable is unset and the listener sets no limit, so a deployed stream keeps the one it has. |
 | `notificationsRetention` | unset | Only with a session listener (`listener` or `tailnet.listener`): its `ENVOY_NOTIFICATIONS_RETENTION`, the retention of the listener's notification stream, `limits` or `interest` exactly as written. `limits` leaves the stream's retention as deployed. `interest` makes the listener switch `ENVOY_NOTIFICATIONS` to interest retention once its retention durable exists. Set `interest` only after every consumer of the stream runs a build that supports it, and in production only once the hub runs, pinned by digest, a nats-server build in which a consumer delete on an interest stream checks only the deleted consumer's messages, and a server start, a leader change and the switch to interest each read the stream once for all consumers, and the production-shaped load test passes at that build against limits retention: with consumers deleted, interest retention keeps limits retention's publish rate, a server restart and a leader change recover within production's grace, and the switch itself completes. On nats-server 2.15.4 each consumer delete held every publish for up to 16 seconds; a server restart or leader change, which checks every stored message against every consumer, was not healthy 30 minutes after a clean stop; and the switch itself checks the stream against every consumer (see [`ENVOY_NOTIFICATIONS_RETENTION`](../deploy/README.md#listener-settings)). Unset, the variable is unset and the listener keeps the deployed retention. |
@@ -6739,8 +6739,7 @@ the host, holds the whole grant above, host sessions included, since sessions ru
 that already reads the host's seed. This repository's listener and a session, connected as one
 user holding `HostPermissions`, and connected as a user holding `ListenerPermissions` beside a
 credential-free session user holding `SessionPermissions`, are checked against real nats-server
-2.15.4, as the scratch image and the clustered hub's Alpine image (`testnats.Images`), the session user's refusal of the stream's stored-message get included,
-as are a
+2.15.4, including the session user's refusal of the stream's stored-message get. The tests also cover a
 session consumer the listener's user creates, pulls, acks, restarts and deletes, both of its role
 lane queue groups, and the session user's refusal of a consumer create, in
 `core/permissions_live_test.go` under the `natslive` tag; "Changing the module", below, gives the
@@ -6952,8 +6951,8 @@ projects the entry lists, and the deployment repository's hub user for an edge l
 entry for entry from `packages/envoy/natsgrant/testdata/edge.golden.json`, rendered for machine `m`
 and project `PRIV`.
 
-Under the `natslive` tag, against the clustered hub's image (`testnats.HubImage`, nats-server
-2.15.4), `natsgrant/natsgrant_live_test.go` publishes on each subject of the list and on the kept
+Under the `natslive` tag, against the pinned NATS server 2.15.4,
+`natsgrant/natsgrant_live_test.go` publishes on each subject of the list and on the kept
 lane, another project's role, a role that names no project, the Legion wake topic, another
 project's Legion report subject, a Slack topic and a GitHub exception lane, and the server refuses
 exactly the second group.
@@ -7733,7 +7732,9 @@ gofmt -l .
 go vet -tags pulumilive,natslive ./...
 go test ./...                                   # unit tests
 go test -count=1 -run '<name>' ./gcp/           # one test
-go test -count=1 -timeout 30m -tags natslive ./core/ ./seed/ ./gcp/
+bazel test //packages/envoy/infra/core:core_natslive_test \
+           //packages/envoy/infra/seed:seed_natslive_test \
+           //packages/envoy/infra/gcp:gcp_natslive_test
 go test -count=1 -tags pulumilive -v -timeout 15m ./host/
 ```
 
@@ -7750,11 +7751,10 @@ there; under a plain `TMPDIR` a quoted path and an unquoted one read the same. A
 whose fixture writes such a path goes into that test's list, or, for a test inside the package,
 into `ScriptTests` in `gcp/export_test.go`.
 
-The `natslive` tests run a real nats-server: those of `core` and `seed` from the published NATS
-images, on Docker, and those of `gcp` from the tools they put in place first: helm and the
-exporter fetched with the repository's `.github/scripts/fetch-ci-tool.sh` (the releases
-`.github/ci-tools.yaml` pins), nats-server built from `packages/envoy`'s module and the config
-reloader from `tools/pinned/nats-server-config-reloader`, which takes minutes on a cold cache.
+Bazel supplies the binaries for the `natslive` tests. The `core` and `seed` tests each start
+their own pinned NATS server. The `gcp` tests run the rendered hub configuration, its reloader,
+and its exporter without Docker. The separate `core_nats_image_test` needs Docker because it
+runs the task's shell health check inside the pinned hub image.
 
 The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE` and
 `ENVOY_INFRA_DOCKER_PLUGIN`; without them a test fails and prints the commands that build both.

@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,31 +45,11 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// The tests in this file run what gcp:ClusteredNatsHub deploys on this machine, so they carry the
-// natslive tag. They need no container runtime: each puts the tools it runs, at pinned versions,
-// into its own temporary directory, and a tool it cannot put there fails the test. helm is the one
-// on PATH where it answers helmTool's version, which under Bazel is the declared helm
-// (gcp_natslive_test's tools, bazel/tools/defs.bzl); elsewhere it, like the exporter, is the
-// release .github/ci-tools.yaml pins, which the checkout's .github/scripts/fetch-ci-tool.sh fetches
-// and holds to their rows' sha256. nats-server is built from packages/envoy's module, whose go.mod
-// pins it, and the config reloader, of which nack publishes no release binary, from
-// tools/pinned/nats-server-config-reloader: each build reads its module's go.mod and go.sum and no
-// list of versions from the module proxy, where `go install <package>@<version>` loads the newest
-// release's go.mod and fails while a release is on the proxy and not yet in the checksum database.
-// The chart is the vendored archive, so no test reaches the chart repository.
-//
-// The tools are the helm pulumi-kubernetes v4.35.0's provider renders charts with (its
-// provider/go.mod), the config reloader and exporter chart 2.15.1 runs by default (values.yaml:
-// reloader.image.tag 0.24.0, promExporter.image.tag 0.20.2), and nats-server 2.15.4: the release
-// the clustered hub's natsImage pins in place of the chart's default (container.image.tag
-// 2.15.1-alpine) and packages/envoy/go.mod links. The core natslive tests run the rendered
-// authorization on the hub's own image (testnats.HubImage) as well.
-var (
-	helmTool       = liveTool{binary: "helm", version: "v3.20.2", fetch: "helm", versionArgs: []string{"version", "--template", "{{.Version}}"}}
-	natsServerTool = liveTool{binary: "nats-server", version: "v2.15.4", module: "packages/envoy", path: "github.com/nats-io/nats-server/v2", pkg: "github.com/nats-io/nats-server/v2"}
-	reloaderTool   = liveTool{binary: "nats-server-config-reloader", version: "v0.24.0", module: "tools/pinned/nats-server-config-reloader", path: "github.com/nats-io/nack", pkg: "github.com/nats-io/nack/cmd/nats-server-config-reloader"}
-	exporterTool   = liveTool{binary: "prometheus-nats-exporter", version: "v0.20.2", fetch: "prometheus-nats-exporter"}
-)
+// These tests run the pinned NATS server and exporter supplied by gcp_natslive_test.
+// They render the bundled chart with the declared Helm v3.20.2, which matches
+// pulumi-kubernetes v4.35.0. NATS v2.15.4 matches the deployed hub, and the
+// reloader and exporter match the chart's defaults (v0.24.0 and v0.20.2).
+const helmVersion = "v3.20.2"
 
 const (
 	// clusteredHubChartSHA256 is the SHA-256 the chart index
@@ -76,80 +57,41 @@ const (
 	clusteredHubChartSHA256 = "b209c62784b1b24c714d5ff6503b4c7dd948ec187d4222beee16b579f1258cc1"
 )
 
-// liveTool is a binary a test runs, at version, and where installTool takes it from: the tool
-// fetch-ci-tool.sh fetches by the name fetch, or else the main package pkg, built in the module
-// directory module of the checkout, whose go.mod requires the module path at version. A tool with
-// versionArgs is first taken from PATH where it prints version for them.
-type liveTool struct {
-	binary, version, fetch, module, path, pkg string
-	versionArgs                               []string
-}
-
-// fetchedVersion reads the version fetch-ci-tool.sh says it fetched: its line
-// `fetch-ci-tool.sh: <tool> <version>, the <row> row of .github/ci-tools.yaml, at <out>`.
-var fetchedVersion = regexp.MustCompile(`(?m)^fetch-ci-tool\.sh: \S+ (\S+), the \S+ row of`)
-
-// installTool puts tool into dir, and returns the path of its binary or why it is not there: it
-// refuses a row or a module of another version than tool's. ctx bounds the fetch or the build:
-// untilTheTestDeadline, since a build on an empty build cache takes minutes.
-func installTool(ctx context.Context, dir string, tool liveTool) (string, error) {
-	if tool.versionArgs != nil {
-		if onPath, err := exec.LookPath(tool.binary); err == nil {
-			if out, err := exec.CommandContext(ctx, onPath, tool.versionArgs...).Output(); err == nil && strings.TrimSpace(string(out)) == tool.version {
-				return onPath, nil
-			}
-		}
-	}
-	pkg, err := testcheckout.Find()
-	if err != nil {
-		return "", err
-	}
-	root := filepath.Join(pkg, "..", "..", "..", "..")
-	path := filepath.Join(dir, tool.binary)
-	if tool.fetch != "" {
-		cmd := exec.CommandContext(ctx, "bash", filepath.Join(root, ".github", "scripts", "fetch-ci-tool.sh"), tool.fetch, path)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			return "", fmt.Errorf(".github/scripts/fetch-ci-tool.sh %s: %v\n%s", tool.fetch, err, out)
-		}
-		m := fetchedVersion.FindSubmatch(out)
-		if m == nil || "v"+string(m[1]) != tool.version {
-			return "", fmt.Errorf(".github/scripts/fetch-ci-tool.sh %s fetched another version than %s:\n%s", tool.fetch, tool.version, out)
-		}
-		return path, nil
-	}
-	module := filepath.Join(root, filepath.FromSlash(tool.module))
-	list := exec.CommandContext(ctx, "go", "-C", module, "list", "-m", "-f", "{{.Version}}", tool.path)
-	list.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
-	pinned, err := list.Output()
-	if err != nil {
-		return "", fmt.Errorf("go list -m %s in %s: %v", tool.path, tool.module, err)
-	}
-	if got := strings.TrimSpace(string(pinned)); got != tool.version {
-		return "", fmt.Errorf("%s/go.mod pins %s %s, and this test runs %s", tool.module, tool.path, got, tool.version)
-	}
-	build := exec.CommandContext(ctx, "go", "-C", module, "build", "-o", path, tool.pkg)
-	build.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
-	if out, err := build.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("go build %s in %s: %v\n%s", tool.pkg, tool.module, err, out)
-	}
-	return path, nil
-}
-
-// installTools puts each of tools into dir with installTool, all at once, and returns their
-// binaries' paths in tools' order, failing the test with each tool that is not there.
-func installTools(t *testing.T, dir string, tools ...liveTool) []string {
+// hubFixturePath resolves an absolute fixture path or a Bazel rlocationpath.
+func hubFixturePath(t *testing.T, variable string) string {
 	t.Helper()
-	paths := make([]string, len(tools))
-	errs := make([]error, len(tools))
-	var wg sync.WaitGroup
-	ctx := gcp.UntilTheTestDeadline(t)
-	for i, tool := range tools {
-		wg.Go(func() { paths[i], errs[i] = installTool(ctx, dir, tool) })
+	path := os.Getenv(variable)
+	require.NotEmpty(t, path, "%s must name a test fixture", variable)
+	if filepath.IsAbs(path) {
+		return path
 	}
-	wg.Wait()
-	require.NoError(t, errors.Join(errs...))
-	return paths
+	runfiles := os.Getenv("TEST_SRCDIR")
+	require.NotEmpty(t, runfiles, "TEST_SRCDIR must be set to resolve %s=%q", variable, path)
+	return filepath.Join(runfiles, filepath.FromSlash(path))
+}
+
+// buildHubReloader builds the command from its own pinned module and declared
+// file proxy. The upstream release does not publish a standalone executable.
+func buildHubReloader(t *testing.T) string {
+	t.Helper()
+	const modulePath = "github.com/nats-io/nack"
+	module := testcheckout.In(t, "../../../../tools/pinned/nats-server-config-reloader")
+	proxy := url.URL{Scheme: "file", Path: hubFixturePath(t, "NATS_RELOADER_GO_PROXY")}
+	env := append(os.Environ(), "GOWORK=off", "GOTOOLCHAIN=local", "GOPROXY="+proxy.String(), "GOSUMDB=off")
+	ctx := gcp.UntilTheTestDeadline(t)
+
+	list := exec.CommandContext(ctx, "go", "-C", module, "list", "-m", "-f", "{{.Version}}", modulePath)
+	list.Env = env
+	out, err := list.CombinedOutput()
+	require.NoError(t, err, "go list -m %s: %s", modulePath, out)
+	require.Equal(t, "v0.24.0", strings.TrimSpace(string(out)), "reloader module version")
+
+	path := filepath.Join(t.TempDir(), "nats-server-config-reloader")
+	build := exec.CommandContext(ctx, "go", "-C", module, "build", "-mod=readonly", "-o", path, modulePath+"/cmd/nats-server-config-reloader")
+	build.Env = env
+	out, err = build.CombinedOutput()
+	require.NoError(t, err, "build the reloader: %s", out)
+	return path
 }
 
 // liveHubKeys are the keys of the users the live hub serves: the operator's and the host's seeds,
@@ -251,13 +193,11 @@ func renderClusteredHubArgs(t *testing.T, keys liveHubKeys, args *gcp.ClusteredN
 	data := r.one(t, "ConfigMap", release+"-config")["data"].(map[string]any)
 	r.natsConf, r.authConf = data["nats.conf"].(string), data[clusteredHubAuthConfKey].(string)
 	t.Logf("helm %s rendered release %s in namespace %s from %s (sha256 %s) with the values of the hub's chart registration: %d manifests",
-		helmTool.version, release, namespace, archive, clusteredHubChartSHA256, len(r.manifests))
+		helmVersion, release, namespace, archive, clusteredHubChartSHA256, len(r.manifests))
 	return r
 }
 
-// helmTemplate is helm template's manifests of the chart archive under release name release in
-// namespace, from values, with helm at helmTool's version: the one on PATH (under Bazel, the
-// declared tool), else one fetched into a directory of its own.
+// helmTemplate renders the bundled chart with the pinned Helm on PATH.
 func helmTemplate(t *testing.T, archive, release, namespace string, values any) []map[string]any {
 	t.Helper()
 	dir := t.TempDir()
@@ -265,8 +205,11 @@ func helmTemplate(t *testing.T, archive, release, namespace string, values any) 
 	require.NoError(t, err)
 	valuesFile := filepath.Join(dir, "values.json")
 	require.NoError(t, os.WriteFile(valuesFile, encoded, 0o600))
-	helm, err := installTool(gcp.UntilTheTestDeadline(t), dir, helmTool)
+	helm, err := exec.LookPath("helm")
 	require.NoError(t, err)
+	version, err := exec.CommandContext(gcp.ScriptContext(t), helm, "version", "--template", "{{.Version}}").CombinedOutput()
+	require.NoError(t, err, "helm version: %s", version)
+	require.Equal(t, helmVersion, strings.TrimSpace(string(version)), "Helm version")
 	home := filepath.Join(dir, "helm-home")
 	cmd := exec.CommandContext(gcp.ScriptContext(t), helm, "template", release, archive, "-n", namespace, "-f", valuesFile)
 	cmd.Env = append(os.Environ(), "HELM_CACHE_HOME="+home, "HELM_CONFIG_HOME="+home, "HELM_DATA_HOME="+home)
@@ -468,19 +411,14 @@ type hubServer struct {
 	podArgs, env           []string
 	// peers are the servers whose route ports it solicits, itself included, as the chart's
 	// cluster.routes names all three pods; nats-server ignores a route to itself.
-	peers []*hubServer
-	// routeURLs, when set, are routes it solicits in place of its peers' route ports, as a route
-	// through a proxy.
-	routeURLs []string
-	proc      *cmdtest.Process
-	reloader  *cmdtest.Process
+	peers    []*hubServer
+	proc     *cmdtest.Process
+	reloader *cmdtest.Process
 }
 
-// newHubServer is a server named name of the pods r renders, on natsConf and r's auth.conf, as the
-// pod runs nats-server: the container's arguments with the ConfigMap's mount replaced by the
-// server's directory, and SERVER_NAME set to its pod's name. It listens at host, and ports are its
-// client, monitoring and route ports there, from reservePortsOn.
-func (r *clusteredHubRender) newHubServer(t *testing.T, name, binary, natsConf, host string, ports []int) *hubServer {
+// newHubServer uses the rendered configuration and the pod's command line.
+// The server listens at host on the client, monitoring and route ports.
+func (r *clusteredHubRender) newHubServer(t *testing.T, name, binary, host string, ports []int) *hubServer {
 	t.Helper()
 	s := &hubServer{name: name, dir: t.TempDir(), binary: binary, host: host, client: ports[0], monitor: ports[1], route: ports[2]}
 	// jetstream.store_dir: /data, the pod's claim, is the one value replaced in the server's copy
@@ -488,8 +426,8 @@ func (r *clusteredHubRender) newHubServer(t *testing.T, name, binary, natsConf, 
 	// -sd beside a store_dir in the file ("Duplicate 'store_dir' configuration"), so no
 	// command-line override exists for it.
 	storeDir := `"store_dir": "/data"`
-	require.Equal(t, 1, strings.Count(natsConf, storeDir), "the rendered nats.conf sets %s once", storeDir)
-	natsConf = strings.Replace(natsConf, storeDir, fmt.Sprintf(`"store_dir": %q`, filepath.Join(s.dir, "data")), 1)
+	require.Equal(t, 1, strings.Count(r.natsConf, storeDir), "the rendered nats.conf sets %s once", storeDir)
+	natsConf := strings.Replace(r.natsConf, storeDir, fmt.Sprintf(`"store_dir": %q`, filepath.Join(s.dir, "data")), 1)
 	require.NoError(t, os.WriteFile(filepath.Join(s.dir, "nats.conf"), []byte(natsConf), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(s.dir, clusteredHubAuthConfKey), []byte(r.authConf), 0o600))
 	s.podArgs = podArgs(t, stringList(t, r.container(t, "nats")["args"]), map[string]string{"/etc/nats-config/": s.dir + "/"})
@@ -505,11 +443,9 @@ func (r *clusteredHubRender) newHubServer(t *testing.T, name, binary, natsConf, 
 // test adds for itself, then a command-line override for each other value of nats.conf that a pod
 // fixes, since three servers here share one host and filesystem.
 func (s *hubServer) commandArgs() []string {
-	routes := s.routeURLs
-	if routes == nil {
-		for _, peer := range s.peers {
-			routes = append(routes, "nats://"+net.JoinHostPort(peer.host, strconv.Itoa(peer.route)))
-		}
+	routes := make([]string, 0, len(s.peers))
+	for _, peer := range s.peers {
+		routes = append(routes, "nats://"+net.JoinHostPort(peer.host, strconv.Itoa(peer.route)))
 	}
 	return append(slices.Clone(s.podArgs),
 		// -D, debug logging, which no pod runs with: nats-server v2.15.1 prints a Raft group's
@@ -528,7 +464,7 @@ func (s *hubServer) commandArgs() []string {
 		// cluster.port: 6222, the route port.
 		"--cluster", "nats://"+net.JoinHostPort(s.host, strconv.Itoa(s.route)),
 		// cluster.routes, the three pods' DNS names in the headless Service, each pod's own
-		// included: here every peer's route port, its own included, or routeURLs.
+		// included: here every peer's route port, its own included.
 		"--routes", strings.Join(routes, ","),
 		// pid_file: /var/run/nats/nats.pid, the emptyDir the pod shares with the reloader.
 		"-P", filepath.Join(s.dir, "nats.pid"),
@@ -600,7 +536,7 @@ func (r *clusteredHubRender) newHubCluster(t *testing.T, natsServer, host string
 	t.Helper()
 	servers := make([]*hubServer, 3)
 	for i := range servers {
-		servers[i] = r.newHubServer(t, fmt.Sprintf("%s-%d", r.release, i), natsServer, r.natsConf, host, ports[3*i:3*i+3])
+		servers[i] = r.newHubServer(t, fmt.Sprintf("%s-%d", r.release, i), natsServer, host, ports[3*i:3*i+3])
 		servers[i].peers = servers
 	}
 	return servers
@@ -1132,9 +1068,9 @@ func awaitLastSeqs(t *testing.T, ports []int, stream string, want int, value flo
 func TestClusteredNatsHubCluster(t *testing.T) {
 	t.Parallel()
 	r := renderClusteredHub(t)
-	bin := t.TempDir()
-	tools := installTools(t, bin, natsServerTool, reloaderTool, exporterTool)
-	natsServer, reloader, exporter := tools[0], tools[1], tools[2]
+	natsServer := hubFixturePath(t, "TESTNATS_SERVER_2_15_4")
+	exporter := hubFixturePath(t, "NATS_PROMETHEUS_EXPORTER")
+	reloader := buildHubReloader(t)
 
 	host := testport.LoopbackIP().String()
 	servers := startHubServers(t, "the hub's three servers", host, 3, func(ports []int) []*hubServer {

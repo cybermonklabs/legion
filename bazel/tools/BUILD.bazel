@@ -159,6 +159,13 @@ linux_tool(
 )
 
 linux_tool(
+    name = "prometheus_nats_exporter",
+    repository = "prometheus_nats_exporter",
+    row = False,
+    target = "prometheus-nats-exporter",
+)
+
+linux_tool(
     name = "omp",
     arm64 = False,
     repository = "omp",

@@ -197,6 +197,20 @@ ci_tools_archive(
 )
 
 ci_tools_archive(
+    name = "prometheus_nats_exporter_linux_amd64",
+    build_file_content = 'exports_files(["prometheus-nats-exporter"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "prometheus-nats-exporter",
+)
+
+ci_tools_archive(
+    name = "prometheus_nats_exporter_linux_arm64",
+    build_file_content = 'exports_files(["prometheus-nats-exporter"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "prometheus-nats-exporter-aarch64",
+)
+
+ci_tools_archive(
     name = "jj_linux_amd64",
     build_file_content = 'exports_files(["jj"])',
     ci_tools = "//:.github/ci-tools.yaml",

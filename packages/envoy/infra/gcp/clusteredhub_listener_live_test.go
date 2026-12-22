@@ -40,9 +40,7 @@ import (
 // in, started in the test process by testnats.Start and shut down with the test. Its version is
 // not what these tests read — they read the listener's own behaviour against a bus with
 // JetStream — and the versions the hub actually deploys are TestClusteredNatsHubChart's and
-// TestClusteredNatsHubCluster's to prove. The listener is built from packages/envoy/cmd/listener
-// under the repository's root go.work, as core/permissions_live_test.go's buildEnvoyCommand
-// builds it, and a build that fails fails the test the same way.
+// TestClusteredNatsHubCluster's to prove. Bazel supplies the listener executable.
 const (
 	// clusteredHubListenerLiveHost is the one name ENVOY_ALLOWED_HOSTS carries here: the tailnet
 	// address the component renders from its hostname and tailnetDnsName, the address its clients
@@ -80,8 +78,7 @@ var liveListenerClient = &http.Client{
 	Timeout:   10 * time.Second,
 }
 
-// buildLiveListener builds the listener of this checkout, as core/permissions_live_test.go's
-// buildEnvoyCommand does; gcp and core are the same two directories below packages/envoy.
+// buildLiveListener uses the listener executable declared in gcp_natslive_test.
 func buildLiveListener(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Dir: filepath.Join("..", "..", "cmd", "listener")})
