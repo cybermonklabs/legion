@@ -656,17 +656,24 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 
 // TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsTheRouteRefusesIt: a view of a key
 // Dispatch holds no issue of is told what GET /api/v1/issues/{key}/legion answers it, ISSUE_NOT_FOUND in
-// its words, once, and nothing after: once the hub owes nothing (requireNothingSent), the conn
-// holds no frame.
+// its words, once, without starting a hub generation or sending another frame.
 func TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsTheRouteRefusesIt(t *testing.T) {
 	t.Parallel()
 	rig := newHubRig(t, nil)
 	seedLegionProjects(t, rig.handler, "LIVE")
 	nameLegionDaemon(t, rig.handler, "LIVE", "http://legion-live.internal:13370")
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(legionIssueSub, legionIssueSubscription("LIVE-999")))
+	if rig.hub.Subscribe(conn, subscribeFrame(legionIssueSub, legionIssueSubscription("LIVE-999"))) {
+		t.Fatal("the missing issue took a subscription")
+	}
 	refusal := conn.refusal(t, legionIssueSub, "ISSUE_NOT_FOUND")
-	rig.requireNothingSent(t, conn, "the refusal of a key Dispatch does not hold")
+	rig.hub.mu.Lock()
+	started := rig.hub.generation != nil
+	rig.hub.mu.Unlock()
+	if started {
+		t.Fatal("refusing the missing issue started a hub generation")
+	}
+	conn.empty(t, "the refusal of a key Dispatch does not hold")
 	routed := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/LIVE-999/legion", nil, "alice")
 	var answer refusalAnswer
 	if err := json.Unmarshal(routed.Body.Bytes(), &answer); err != nil || routed.Code != http.StatusNotFound || answer.Code != "ISSUE_NOT_FOUND" {
