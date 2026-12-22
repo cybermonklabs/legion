@@ -127,9 +127,12 @@ var (
 // Write and handler methods the walk enters all the same. writesFormatResultOnly is the
 // writesformat tree's: frameResultOnly and a judge's fmt.Fprintf into the writer it makes;
 // writesTeeResultOnly the writestee tree's: frameResultOnly, and io's read to the end of a reader
-// and its reader that copies into a writer; and writesHandedResultOnly the writeshanded tree's:
+// and its reader that copies into a writer; writesHandedResultOnly the writeshanded tree's:
 // frameResultOnly, and the base64 encoder, the byte order and the reader of bytes its rows hand
-// values of the module.
+// values of the module; and writesRequestResultOnly, writesSliceResultOnly, writesKeptResultOnly
+// and writesBoxedResultOnly the writesrequest, writesslice, writeskept and writesboxed trees':
+// frameResultOnly, and the dump of a request, the gob encoder, the buffered writer and the gob
+// encoder and the buffer it writes into that their rows hand values of the module.
 var (
 	writesResultOnly = func() map[string]string {
 		held := maps.Clone(frameResultOnly)
@@ -152,6 +155,27 @@ var (
 		held["encoding/base64"] = "it encodes and decodes into its result, the slice it is given, or the writer or reader it wraps"
 		held["encoding/binary"] = "it encodes and decodes through the byte order it is given, into its result, the value it is given or the writer or reader it is given"
 		held["bytes"] = "a Reader reads only the slice it was made with"
+		return held
+	}()
+	writesRequestResultOnly = func() map[string]string {
+		held := maps.Clone(frameResultOnly)
+		held["net/http/httputil.DumpRequest"] = "it renders the request it is handed, its body among it, into its result"
+		return held
+	}()
+	writesSliceResultOnly = func() map[string]string {
+		held := maps.Clone(frameResultOnly)
+		held["encoding/gob"] = "it encodes values into the writers its encoder was made with"
+		return held
+	}()
+	writesKeptResultOnly = func() map[string]string {
+		held := maps.Clone(frameResultOnly)
+		held["bufio"] = "it buffers what it is written and flushes it into the writer it was made with"
+		return held
+	}()
+	writesBoxedResultOnly = func() map[string]string {
+		held := maps.Clone(frameResultOnly)
+		held["encoding/gob"] = "it encodes values into the writers its encoder was made with"
+		held["bytes"] = "a Buffer holds what is written into it, in the caller's memory"
 		return held
 	}()
 )
@@ -446,6 +470,30 @@ var corpusTables = map[string]corpusTable{
 		statusAnswerers: frameStatusAnswerers,
 		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      writesHandedResultOnly,
+		mappings:        []corpusMapping{frameNoRows},
+	},
+	"writesrequest": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      writesRequestResultOnly,
+		mappings:        []corpusMapping{frameNoRows},
+	},
+	"writesslice": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      writesSliceResultOnly,
+		mappings:        []corpusMapping{frameNoRows},
+	},
+	"writeskept": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      writesKeptResultOnly,
+		mappings:        []corpusMapping{frameNoRows},
+	},
+	"writesboxed": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      writesBoxedResultOnly,
 		mappings:        []corpusMapping{frameNoRows},
 	},
 	"unread": {

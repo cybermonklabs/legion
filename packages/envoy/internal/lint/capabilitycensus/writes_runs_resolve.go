@@ -97,8 +97,8 @@ func compiledFault(method runMethod) string {
 	return ""
 }
 
-// reflectSignature is t, a func type of no name, as go/types writes it, of the predeclared types,
-// func types and slices, pointers and maps of them; nil for one of any other type.
+// reflectSignature is t, a func type of no name, as go/types writes it, of the predeclared types
+// and func types of them (contextPropagates' AfterFunc); nil for one of any other type.
 func reflectSignature(t reflect.Type) *types.Signature {
 	var params, results []*types.Var
 	for index := range t.NumIn() {
@@ -118,8 +118,8 @@ func reflectSignature(t reflect.Type) *types.Signature {
 	return types.NewSignatureType(nil, nil, nil, types.NewTuple(params...), types.NewTuple(results...), t.IsVariadic())
 }
 
-// reflectType is t as go/types writes it, for a predeclared type or a func type, slice, pointer or
-// map of the types it writes; nil for any other.
+// reflectType is t as go/types writes it, for a predeclared type or a func type of the types it
+// writes; nil for any other.
 func reflectType(t reflect.Type) types.Type {
 	if t.Name() != "" {
 		if declared, ok := types.Universe.Lookup(t.Name()).(*types.TypeName); ok && t.PkgPath() == "" {
@@ -127,22 +127,9 @@ func reflectType(t reflect.Type) types.Type {
 		}
 		return nil
 	}
-	switch t.Kind() {
-	case reflect.Func:
+	if t.Kind() == reflect.Func {
 		if sig := reflectSignature(t); sig != nil {
 			return sig
-		}
-	case reflect.Slice:
-		if elem := reflectType(t.Elem()); elem != nil {
-			return types.NewSlice(elem)
-		}
-	case reflect.Pointer:
-		if elem := reflectType(t.Elem()); elem != nil {
-			return types.NewPointer(elem)
-		}
-	case reflect.Map:
-		if key, elem := reflectType(t.Key()), reflectType(t.Elem()); key != nil && elem != nil {
-			return types.NewMap(key, elem)
 		}
 	}
 	return nil

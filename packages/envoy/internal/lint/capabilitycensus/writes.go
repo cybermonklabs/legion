@@ -323,24 +323,33 @@ type writesWalk struct {
 	uses  map[*node][]writeUse
 	// ran is each key of methodsRun, and each of statementKey and argumentsKey, whose methods the
 	// walk entered (runList), and "handed <call>" for each call whose item runHanded made beneath an
-	// entry of Census.ValueMethods; through the interface of each runMethod of a runSpec the walk
-	// resolved as it started (resolveRuns), and runFaults the fault of each it could not; and
-	// scanned what Postgres's scanner reads of each text the walk judged (readSQL).
-	ran       map[string]bool
-	through   map[runMethod]types.Type
-	runFaults []finding
-	scanned   map[string]sqlRead
+	// entry of Census.ValueMethods; and scanned what Postgres's scanner reads of each text the walk
+	// judged (readSQL).
+	ran     map[string]bool
+	scanned map[string]sqlRead
 	// valueMet is each entry of Census.ValueMethods the walk reached through a value, which it
 	// passes there.
 	valueMet map[string]bool
 	// handed is each method of a type of the module, "<type key>.<method>", the walk entered as one
-	// a call outside the module runs of a value it is handed (runHanded); converted each type of
-	// the module a declaration of the production closure converts to an interface or gives as a
-	// type argument, the types a value handed as an interface can have; and names the method names
-	// of each such type, once read (methodNames).
-	handed    map[string]bool
+	// a call outside the module runs of a value it is handed (runHanded).
+	handed map[string]bool
+}
+
+// writeTables is what every walk of the writes under one checker reads alike, built at its first
+// (newWritesWalk): through the interface of each runMethod of a runSpec (resolveRuns), and
+// runFaults the fault of each that does not resolve; converted each type of the module a
+// declaration of the production closure converts to an interface or gives as a type argument
+// (convertedTypes), the types a value handed as an interface can have; and, once read each, the
+// method names of a type (methodNames), its exported methods as the pass's packages hold it
+// (exportedMethods), and the types of converted whose method set holds an interface's methods
+// (typesHolding).
+type writeTables struct {
+	through   map[runMethod]types.Type
+	runFaults []finding
 	converted []string
 	names     map[string]map[string]bool
+	exported  map[string][]*types.Func
+	holding   map[string][]string
 }
 
 // writes is each finding of the walk of the capability route's writes, of the entries of
@@ -353,7 +362,7 @@ func (c *checker) writes(r *run, table Census, judges map[string]judge) []findin
 		return findings
 	}
 	w := c.newWritesWalk(r, table, routeWalk)
-	findings = append(findings, w.runFaults...)
+	findings = append(findings, c.written.runFaults...)
 	layerTypes, faults := c.checkLayerTypes(table.CheckLayers, r)
 	maps.Copy(w.gate.converted, layerTypes)
 	findings = append(findings, faults...)
@@ -474,20 +483,23 @@ func (r *run) valueHoldings(table Census, pinned, held holdings) []finding {
 	return faults
 }
 
-// newWritesWalk is a walk of the writes under run r, of mode, which resolves as it starts the
-// interface of each method of methodsRun, statementRuns and argumentRuns (resolveRuns). Beneath a
-// Drops stop or an entry of Census.ValueMethods, of a route any row of routeLayerTable may wrap,
-// what the walk of routeLayers converts is admitted from the start; the capability route's own
-// rows are Census.CheckLayers (checkLayerTypes).
+// newWritesWalk is a walk of the writes under run r, of mode, which reads the checker's
+// writeTables, built at its first walk. Beneath a Drops stop or an entry of Census.ValueMethods, of
+// a route any row of routeLayerTable may wrap, what the walk of routeLayers converts is admitted
+// from the start; the capability route's own rows are Census.CheckLayers (checkLayerTypes).
 func (c *checker) newWritesWalk(r *run, table Census, mode walkMode) *writesWalk {
+	if c.written == nil {
+		through, faults := c.resolveRuns()
+		c.written = &writeTables{through: through, runFaults: faults, converted: c.convertedTypes(), names: map[string]map[string]bool{},
+			exported: map[string][]*types.Func{}, holding: map[string][]string{}}
+	}
 	w := &writesWalk{
 		c: c, table: table, mode: mode, sql: c.pass.ResultOf[sqltext.Analyzer].(*sqltext.Result),
 		reached: map[*node]bool{}, judged: map[*node]bool{}, sites: map[*node][]writeSite{},
 		items: map[string]int{}, resolved: map[int]bool{}, called: map[SiteKey]bool{}, builtMet: map[SiteKey]bool{},
 		gate: newTypeGate[heldCall](r), reach: r.walkFrom(""), uses: map[*node][]writeUse{}, ran: map[string]bool{}, scanned: map[string]sqlRead{},
-		valueMet: map[string]bool{}, handed: map[string]bool{}, converted: c.convertedTypes(), names: map[string]map[string]bool{},
+		valueMet: map[string]bool{}, handed: map[string]bool{},
 	}
-	w.through, w.runFaults = c.resolveRuns()
 	if mode != routeWalk && r.layers != nil {
 		maps.Copy(w.gate.converted, r.layers.converted)
 	}

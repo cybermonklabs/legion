@@ -65,38 +65,45 @@ var methodsRun = map[string]runEntry{
 	"bytes.Reader.WriteTo":         {ioWrite, "it writes the reader's bytes to the writer it is handed"},
 	"strings.Reader.WriteTo":       {slices.Concat(ioWrite, ioWriteString), writeStringReason},
 	"strings.Replacer.WriteString": {slices.Concat(ioWrite, ioWriteString), writeStringReason},
-	"compress/gzip.Writer.Write":   {ioWrite, gzipReason},
-	"compress/gzip.Writer.Flush":   {ioWrite, gzipReason},
-	"compress/gzip.Writer.Close":   {ioWrite, gzipReason},
-	"compress/gzip.Writer.Reset":   {nil, "it keeps the writer it is handed for the gzip writer's Write, Flush and Close, and writes nothing to it (init, gzip.go)"},
+	"strings.Replacer.Replace": {nil, "it replaces through the replacer its first use builds of the pairs it was made with (Replacer.build, replace.go), a value of package " +
+		"strings, calling no method of the module's"},
+	"compress/gzip.Writer.Write": {ioWrite, gzipReason},
+	"compress/gzip.Writer.Flush": {ioWrite, gzipReason},
+	"compress/gzip.Writer.Close": {ioWrite, gzipReason},
+	"compress/gzip.Writer.Reset": {nil, "it keeps the writer it is handed for the gzip writer's Write, Flush and Close, and writes nothing to it (init, gzip.go)"},
 	"encoding/binary.Read": {slices.Concat(ioRead, through(reflect.TypeFor[binary.ByteOrder](), "Uint16", "Uint32", "Uint64")),
 		"it reads what it decodes from the reader it is handed with io.ReadFull, and decodes it with the Uint16, Uint32 and Uint64 of the ByteOrder it is handed (decodeFast, decoder)"},
 	"encoding/binary.Write": {slices.Concat(ioWrite, through(reflect.TypeFor[binary.ByteOrder](), "PutUint16", "PutUint32", "PutUint64")),
 		"it encodes with the PutUint16, PutUint32 and PutUint64 of the ByteOrder it is handed (encodeFast, encoder), and writes what it encodes to the writer it is handed"},
-	"encoding/binary.ReadUvarint":               {ioReadByte, varintReason},
-	"encoding/binary.ReadVarint":                {ioReadByte, varintReason},
-	"encoding/json.Encoder.Encode":              {ioWrite, encodeReason},
-	"encoding/json.Decoder.Decode":              {ioRead, decodeReason},
-	"encoding/json.Decoder.Token":               {ioRead, decodeReason},
-	"encoding/json.Decoder.More":                {ioRead, decodeReason},
-	"encoding/json/v2.MarshalWrite":             {ioWrite, encodeReason},
-	"encoding/json/v2.MarshalEncode":            {ioWrite, encodeReason},
-	"encoding/json/v2.UnmarshalRead":            {ioRead, decodeReason},
-	"encoding/json/v2.UnmarshalDecode":          {ioRead, decodeReason},
-	"encoding/json/jsontext.Encoder.WriteToken": {ioWrite, encodeReason},
-	"encoding/json/jsontext.Encoder.WriteValue": {ioWrite, encodeReason},
-	"encoding/json/jsontext.Decoder.ReadToken":  {ioRead, decodeReason},
-	"encoding/json/jsontext.Decoder.ReadValue":  {ioRead, decodeReason},
-	"encoding/json/jsontext.Decoder.PeekKind":   {ioRead, decodeReason},
-	"encoding/json/jsontext.Decoder.SkipValue":  {ioRead, decodeReason},
-	"fmt.Fprint":     {ioWrite, fprintReason},
-	"fmt.Fprintf":    {ioWrite, fprintReason},
-	"fmt.Fprintln":   {ioWrite, fprintReason},
-	"io.ReadAll":     {ioRead, readReason},
-	"io.ReadFull":    {ioRead, readReason},
-	"io.ReadAtLeast": {ioRead, readReason},
-	"io.Copy":        {slices.Concat(ioRead, ioWrite, ioReadFrom, ioWriteTo), copyReason},
-	"io.CopyBuffer":  {slices.Concat(ioRead, ioWrite, ioReadFrom, ioWriteTo), copyReason},
+	"encoding/binary.ReadUvarint":                 {ioReadByte, varintReason},
+	"encoding/binary.ReadVarint":                  {ioReadByte, varintReason},
+	"encoding/json.Encoder.Encode":                {ioWrite, encodeReason},
+	"encoding/json.Decoder.Decode":                {ioRead, decodeReason},
+	"encoding/json.Decoder.Token":                 {ioRead, decodeReason},
+	"encoding/json.Decoder.More":                  {ioRead, decodeReason},
+	"encoding/json/v2.MarshalWrite":               {ioWrite, encodeReason},
+	"encoding/json/v2.MarshalEncode":              {ioWrite, encodeReason},
+	"encoding/json/v2.UnmarshalRead":              {ioRead, decodeReason},
+	"encoding/json/v2.UnmarshalDecode":            {ioRead, decodeReason},
+	"encoding/json/jsontext.Encoder.WriteToken":   {ioWrite, encodeReason},
+	"encoding/json/jsontext.Encoder.WriteValue":   {ioWrite, encodeReason},
+	"encoding/json/jsontext.Decoder.ReadToken":    {ioRead, decodeReason},
+	"encoding/json/jsontext.Decoder.ReadValue":    {ioRead, decodeReason},
+	"encoding/json/jsontext.Decoder.PeekKind":     {ioRead, decodeReason},
+	"encoding/json/jsontext.Decoder.SkipValue":    {ioRead, decodeReason},
+	"encoding/json/jsontext.Decoder.Reset":        {nil, "it keeps the reader it is handed for the decoder's reads, which their entries run, and reads nothing (decode.go)"},
+	"encoding/json/jsontext.Decoder.InputOffset":  {nil, jsontextStateReason},
+	"encoding/json/jsontext.Decoder.StackPointer": {nil, jsontextStateReason},
+	"encoding/json/jsontext.Token.Kind":           {nil, jsontextStateReason},
+	"encoding/json/jsontext.Token.String":         {nil, jsontextStateReason},
+	"fmt.Fprint":                                  {ioWrite, fprintReason},
+	"fmt.Fprintf":                                 {ioWrite, fprintReason},
+	"fmt.Fprintln":                                {ioWrite, fprintReason},
+	"io.ReadAll":                                  {ioRead, readReason},
+	"io.ReadFull":                                 {ioRead, readReason},
+	"io.ReadAtLeast":                              {ioRead, readReason},
+	"io.Copy":                                     {slices.Concat(ioRead, ioWrite, ioReadFrom, ioWriteTo), copyReason},
+	"io.CopyBuffer":                               {slices.Concat(ioRead, ioWrite, ioReadFrom, ioWriteTo), copyReason},
 	"io.CopyN": {slices.Concat(ioRead, ioWrite, ioReadFrom), "it copies through io.Copy from an io.LimitReader over the reader it is handed, which runs the reader's Read, " +
 		"and the writer's ReadFrom where it has one and its Write otherwise"},
 	"io.Reader":                             {ioRead, "a call of a reader's Read runs the Read of the value it holds"},
@@ -121,13 +128,19 @@ var methodsRun = map[string]runEntry{
 	"net/http.ResponseController.EnableFullDuplex": {[]runMethod{{name: "Unwrap"}, alone(reflect.TypeFor[http.ResponseController](), "EnableFullDuplex", "EnableFullDuplex")},
 		controllerReason},
 
-	"reflect.DeepEqual":            {nil, reflectNoMethod},
-	"reflect.ValueOf":              {nil, reflectNoMethod},
-	"reflect.TypeOf":               {nil, reflectNoMethod},
-	"sync.Map.Load":                {nil, syncMapReason},
-	"sync.Map.LoadOrStore":         {nil, syncMapReason},
-	"sync/atomic.Pointer.Store":    {nil, "it stores the pointer it is handed atomically and calls no method of what it points to"},
-	"net/http.Request.WithContext": {nil, "it copies the request with the context it is handed, calling no method of the context"},
+	"reflect.DeepEqual":             {nil, reflectNoMethod},
+	"reflect.ValueOf":               {nil, reflectNoMethod},
+	"reflect.TypeOf":                {nil, reflectNoMethod},
+	"sync.Map.Load":                 {nil, syncMapReason},
+	"sync.Map.LoadOrStore":          {nil, syncMapReason},
+	"sync/atomic.Pointer.Store":     {nil, "it stores the pointer it is handed atomically and calls no method of what it points to"},
+	"sync/atomic.Pointer.Load":      {nil, "it loads the pointer atomically and calls no method of what it points to (type.go)"},
+	"net/http.Request.WithContext":  {nil, "it copies the request with the context it is handed, calling no method of the context or of a value the request holds"},
+	"net/http.Request.Context":      {nil, "it answers the request's context, or context.Background where it holds none (request.go)"},
+	"net/http.Request.Cookie":       {nil, requestHeaderReason},
+	"net/http.Request.UserAgent":    {nil, requestHeaderReason},
+	"net/http.Request.SetBasicAuth": {nil, requestHeaderReason},
+	"net/http.Request.PathValue":    {nil, "it reads the wildcard the request's pattern matched, or the value SetPathValue gave (request.go)"},
 	"io.ReaderFrom": {slices.Concat(ioRead, ioWriteTo), "the ReadFrom of a writer of the standard library, net/http's response and the connection beneath it, copies the reader " +
 		"through io.CopyBuffer, which runs its WriteTo or its Read (response.ReadFrom, server.go); a ReadFrom of the module the walk enters at the call"},
 
@@ -145,6 +158,25 @@ var methodsRun = map[string]runEntry{
 	"github.com/google/uuid.Must":                {nil, "it panics with the error it is handed where that is not nil, and answers the id otherwise (uuid.go)"},
 	"github.com/google/uuid.NewRandomFromReader": {ioRead, "it reads sixteen bytes from the reader it is handed with io.ReadFull (version4.go)"},
 	pgxModule + ".Conn.Close":                    {contextMethods, "it closes the connection under the context it is handed (conn.go)"},
+	pgxModule + ".Conn.PgConn":                   {nil, "it answers the low-level connection the connection holds (conn.go)"},
+	pgxModule + ".Conn.IsClosed":                 {nil, "it reads whether the low-level connection is closed (conn.go, pgconn.go)"},
+	pgxModule + "/pgconn.PgConn.IsBusy":          {nil, pgconnStateReason},
+	pgxModule + "/pgconn.PgConn.TxStatus":        {nil, pgconnStateReason},
+	pgxModule + "/pgconn.PgConn.CustomData":      {nil, "it answers the map of custom data the connection holds, calling no method of a value in it (pgconn.go)"},
+	pgxModule + ".QueuedQuery.Exec":              {nil, queuedQueryReason},
+	pgxModule + ".QueuedQuery.Query":             {nil, queuedQueryReason},
+	pgxModule + ".QueuedQuery.QueryRow":          {nil, queuedQueryReason},
+	pgxModule + ".Batch.Len":                     {nil, "it counts the queries the batch queued (batch.go)"},
+	"golang.org/x/text/cases.Upper":              {nil, casesBuildReason},
+	"golang.org/x/text/cases.Lower":              {nil, casesBuildReason},
+	"golang.org/x/text/cases.Caser.String": {nil, "it maps its argument through the transformer Upper, Lower or Fold made of package cases' own casers " +
+		"(transform.String, cases.go, map.go), calling no method of the module's"},
+	"golang.org/x/oauth2.Token.Extra": {nil, "it reads its key from the raw response the token holds, a map[string]any or url.Values oauth2 decoded, calling no method of " +
+		"a value in it (token.go)"},
+	"golang.org/x/sync/singleflight.Group.Do":                 {nil, singleflightReason},
+	"golang.org/x/sync/singleflight.Group.DoChan":             {nil, singleflightReason},
+	"github.com/reearth/ygo/awareness.Awareness.EncodeUpdate": {jsonEncoding, "it encodes each client's state, a map[string]any, with json.Marshal (awareness.go)"},
+	"github.com/reearth/ygo/awareness.Awareness.GetStates":    {nil, "it copies the map of the clients' states, calling no method of a value in it (awareness.go)"},
 	"authelia.com/provider/oauth2/handler/rfc9449.DefaultStrategy.ValidateResourceAccess": {nil,
 		"it hands the context only to its configuration's and its storage's methods, which its entry of Census.ThirdParty follows (resource.go, strategy.go)"},
 	goldmarkModule + "/ast.Node.InsertAfter":      {goldmarkLinks, goldmarkLinksReason},
@@ -156,9 +188,28 @@ var methodsRun = map[string]runEntry{
 	goldmarkModule + "/ast.BaseNode.SetAttribute": {nil, goldmarkAttributeReason},
 	goldmarkModule + "/ast.Walk": {named("FirstChild", "NextSibling"),
 		"it visits the node it is handed and its descendants through their FirstChild and NextSibling, calling the walker it is handed, which the walk follows, on each (walkHelper, ast.go)"},
-	goldmarkModule + "/parser.Context.Set": {nil, "it keeps the value it is handed in the context's map, calling no method of it (parser.go)"},
+	goldmarkModule + "/parser.Context.Set":           {nil, "it keeps the value it is handed in the context's map, calling no method of it (parser.go)"},
+	goldmarkModule + "/ast.BaseNode.FirstChild":      {nil, goldmarkFieldReason},
+	goldmarkModule + "/ast.BaseNode.LastChild":       {nil, goldmarkFieldReason},
+	goldmarkModule + "/ast.BaseNode.Parent":          {nil, goldmarkFieldReason},
+	goldmarkModule + "/ast.BaseNode.NextSibling":     {nil, goldmarkFieldReason},
+	goldmarkModule + "/ast.BaseNode.PreviousSibling": {nil, goldmarkFieldReason},
+	goldmarkModule + "/ast.BaseNode.ChildCount":      {nil, goldmarkFieldReason},
+	goldmarkModule + "/ast.BaseNode.Pos":             {nil, goldmarkFieldReason},
+	goldmarkModule + "/ast.BaseNode.SetPos":          {nil, goldmarkFieldReason},
+	goldmarkModule + "/ast.BaseNode.Attribute":       {nil, goldmarkFieldReason},
+	goldmarkModule + "/ast.BaseNode.AttributeString": {nil, goldmarkFieldReason},
+	goldmarkModule + "/ast.BaseBlock.Lines":          {nil, goldmarkFieldReason},
+	goldmarkModule + "/ast.AutoLink.Label":           {nil, goldmarkFieldReason},
+	goldmarkModule + "/ast.FencedCodeBlock.Language": {nil, goldmarkFieldReason},
+	goldmarkModule + "/ast.HTMLBlock.HasClosure":     {nil, goldmarkFieldReason},
+	goldmarkModule + "/ast.List.IsOrdered":           {nil, goldmarkFieldReason},
+	goldmarkModule + "/ast.Text.HardLineBreak":       {nil, goldmarkFieldReason},
+	goldmarkModule + "/ast.Text.SoftLineBreak":       {nil, goldmarkFieldReason},
+	goldmarkModule + "/ast.Text.IsRaw":               {nil, goldmarkFieldReason},
+	goldmarkModule + "/ast.Text.Value":               {nil, goldmarkFieldReason},
 
-	"net/http.Request.Clone": {nil, "it copies the request with the context it is handed, calling no method of the context"},
+	"net/http.Request.Clone": {nil, "it copies the request with the context it is handed, calling no method of the context or of a value the request holds"},
 	"container/list":         {nil, "a List keeps the values it is handed and calls no method of them"},
 
 	pgxModule + ".CollectRows":          {pgxRowsRead, collectReason},
@@ -191,22 +242,31 @@ const (
 	hashReason             = "an HMAC runs the Write, Sum, Reset, Size and BlockSize of the hash the function hmac.New is handed makes, a function the walk follows as any handed one, so a call of a hash.Hash, which may be an HMAC, runs them too"
 	contextPropagateReason = "it ties what it makes to the parent it is handed through propagateCancel (context.go), which runs the parent's Done and Value and, " +
 		"where the parent implements context's unexported afterFuncer, its AfterFunc; a deadline runs the parent's Deadline; and the context it answers runs the parent's Deadline, Done, Err and Value"
-	contextCancelRuns = "it ends the context it was made with and takes it off its parent (removeChild, context.go), reading the parent through its Done and Value"
-	writeStringReason = "it writes with io.WriteString, which runs the writer's WriteString where it has one and its Write otherwise"
-	gzipReason        = "it writes what it compresses to the writer the gzip writer was made or reset with"
-	varintReason      = "it reads the varint byte by byte from the io.ByteReader it is handed"
-	encodeReason      = "it writes what it encodes to the writer it is handed, or that its encoder was made with"
-	decodeReason      = "it reads what it decodes from the reader it is handed, or that its decoder was made with"
-	fprintReason      = "it writes what it formats to the writer it is handed"
-	readReason        = "it reads from the reader it is handed"
-	copyReason        = "it copies through the source's WriteTo where it has one, or the destination's ReadFrom where that has one, and the source's Read and the destination's Write otherwise"
-	mimeReason        = "it reads a decoded word from the reader its CharsetReader answers"
-	regexpReason      = "it matches the runes it reads from the io.RuneReader it is handed"
-	controllerReason  = "the controller runs the writer's Unwrap, down to a writer with the method it stands for, and that method"
-	reflectNoMethod   = "it reads its argument through reflection and calls no method of it"
-	syncMapReason     = "it hashes and compares the key with the runtime's map hash and ==, and keeps the value, calling no method of either"
-	scanReason        = "pgx runs on a row's destinations what its scan runs (scanRuns)"
-	collectReason     = "it reads the rows it is handed through their Next, Err and Close, and hands each row to the function it is handed, which the walk follows, " +
+	contextCancelRuns   = "it ends the context it was made with and takes it off its parent (removeChild, context.go), reading the parent through its Done and Value"
+	writeStringReason   = "it writes with io.WriteString, which runs the writer's WriteString where it has one and its Write otherwise"
+	gzipReason          = "it writes what it compresses to the writer the gzip writer was made or reset with"
+	varintReason        = "it reads the varint byte by byte from the io.ByteReader it is handed"
+	encodeReason        = "it writes what it encodes to the writer it is handed, or that its encoder was made with"
+	decodeReason        = "it reads what it decodes from the reader it is handed, or that its decoder was made with"
+	fprintReason        = "it writes what it formats to the writer it is handed"
+	readReason          = "it reads from the reader it is handed"
+	copyReason          = "it copies through the source's WriteTo where it has one, or the destination's ReadFrom where that has one, and the source's Read and the destination's Write otherwise"
+	mimeReason          = "it reads a decoded word from the reader its CharsetReader answers"
+	regexpReason        = "it matches the runes it reads from the io.RuneReader it is handed"
+	controllerReason    = "the controller runs the writer's Unwrap, down to a writer with the method it stands for, and that method"
+	reflectNoMethod     = "it reads its argument through reflection and calls no method of it"
+	requestHeaderReason = "it reads or sets a header of the request's Header, a map (request.go, cookie.go)"
+	jsontextStateReason = "it reads the decoder's own state or the token's bytes, calling no method of the reader the decoder reads (decode.go, token.go)"
+	pgconnStateReason   = "it reads the connection's status (pgconn.go)"
+	queuedQueryReason   = "it sets the function the batch's results run on the queued statement's result, which wraps the function it is handed, which the walk follows, " +
+		"and calls no method of the queued arguments, which pgx encodes as the batch is sent (argumentRuns, batch.go)"
+	casesBuildReason = "it builds a caser of package cases' own tables for the tag's language, whose full form is a value of x/text's language package " +
+		"(compact.Tag, language.go), calling no method of the module's (cases.go, map.go)"
+	singleflightReason  = "it runs the function it is handed, which the walk follows, and hands back what it answers, calling no method of it (singleflight.go)"
+	goldmarkFieldReason = "it reads or sets a field of the node, calling no method of a node or a value the node holds (ast.go, block.go, inline.go)"
+	syncMapReason       = "it hashes and compares the key with the runtime's map hash and ==, and keeps the value, calling no method of either"
+	scanReason          = "pgx runs on a row's destinations what its scan runs (scanRuns)"
+	collectReason       = "it reads the rows it is handed through their Next, Err and Close, and hands each row to the function it is handed, which the walk follows, " +
 		"and whose pgx.RowTo functions read it through its Scan, Values, RawValues and FieldDescriptions (rows.go)"
 	rowToReason         = "it reads the row it is handed through its Scan, Values, RawValues and FieldDescriptions, and pgx runs on the row's destinations what its scan runs (scanRuns, rows.go)"
 	goldmarkLinksReason = "it links the nodes it is handed into the tree through their Parent, PreviousSibling and NextSibling and the setters of those, " +
