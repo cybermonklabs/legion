@@ -610,8 +610,11 @@ each unit not merged yet it:
 5. Takes the merge's grant from the secrets broker, of `GITHUB_MERGE_BOT_LAND` or, for a unit
    that changes a workflow file, its `_WORKFLOWS` profile, then journals the unit, one row with
    each of its layers and the commit it read, then posts the `merge-bot` check as success on each
-   of the unit's heads, and records the post on the row. No request to the broker stands between
-   the post and the merge.
+   of the unit's heads, and records the post on the row. The merge uses the grant taken first and
+   asks the broker for no other. Each head's post takes the grant of `GITHUB_DISPATCH_CHECKS`
+   (`brokertokens.Client.Grant`), which Dispatch asks the broker for again once its last release
+   of it is past its reuse, so in a stack's unit such a request can fall between the first head's
+   post and the merge.
 6. Merges. A plain pull request merges through `PUT /repos/{owner}/{repo}/pulls/{number}/merge`
    with `merge_method` `squash` and `sha` pinned to the tested head. GitHub squashes onto the
    branch as it stands at the call, so the bot reads its squash commit's parent: where it is not

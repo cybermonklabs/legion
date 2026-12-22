@@ -178,8 +178,8 @@ Both refusals come before the route's scopes, the sign-in check, the `Idempotenc
 a broker token's spent DPoP proof, which the token's verification records before the refusal, or a personal token's last use.
 `GET /api/v1/issues/{key}/results` is a read:
 a read-only token's read of it asks GitHub exactly what a writer's read made at the same moment asks, answers what that read answers on the rows stored then, and stores no pull request head, no branch commit and no event.
-It keeps no answer after its request: it reads the writer's claims and settles of a commit's pull requests, the unseen holds and the default-branch cache without writing any of them, and each of its reads of the stored heads runs the writer's own statement over the stored rows with that request's own answers laid on.
-As in a writer's read, `githubapp.Client.RepositoryToken` fills the installation and token caches, and `delivery.Branches.unseenHeld` deletes a lapsed unseen hold when read.
+It keeps no answer after its request: it reads the writer's claims and settles of a commit's pull requests, the unseen holds and the default-branch cache and adds to none of them, and each of its reads of the stored heads runs the writer's own statement over the stored rows with that request's own answers laid on.
+As in a writer's read, `githubapp.Client.RepositoryToken` fills the installation and token caches, and the read deletes the entries of the unseen holds that a writer's read deletes: a lapsed hold (`delivery.Branches.unseenHeld`) and the entry of a branch it recognises as the repository's default branch (`delivery.Branches.isDefaultBranch`).
 The REST transport records a limit GitHub answers in `github_rate_limits` for every process (`githubapp.Client.recordRESTLimit`).
 So every read at the present time asks GitHub what a writer's read at that moment asks.
 For each result commit whose plan finds no stored head, claim, settlement or hold, the request makes one pulls read (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`).
@@ -189,7 +189,8 @@ For each pull request that read names, it reads commit messages when the head is
 It reads those messages once within the results read, however many of that read's pulls reads name the same pull request (`delivery.CommitMessageReads`).
 [`fetchCommitMessagesWithToken`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/intake.go) defines the paging bounds.
 A pulls read planned before an earlier application of the same read learns a head at that commit is discarded when applied and still counts.
-It makes one compare read for each step of an `after_merge` or `default_branch` walk that no fresh stored branch row and no unseen hold answers.
+It makes one compare read for each step of an `after_merge` or `default_branch` walk that no stored branch row that still stands, no merge the request learned and no unseen hold answers.
+A step at the repository's default branch makes none where the newest read of the repository failed, was refused or never named a default branch: that step answers unknown (`delivery.Branches.ApplyCommitOnBranch`).
 For a check CI proves that is due, every read reads the check runs at each open pull request head in scope, or, where none is open, at the final head of the pull request in scope that merged last.
 It follows each next page GitHub names, up to 100 pages of 100 runs.
 A run of ci-ok's (`ci-ok`, or `ci-ok (<why>)`) whose `started_at` is at or after 2026-12-19T02:00:00Z, or that carries none, derives no result and reads `absent` (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`):

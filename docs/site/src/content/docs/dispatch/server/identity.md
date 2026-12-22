@@ -18,14 +18,15 @@ title: Identity
   A partial set is still half a sign-in and refuses the boot, naming every setting it misses (`checkSignInSettings`).
   Dev sign-in (`DISPATCH_DEV_SIGNIN`, below) sets none of these either and keeps its cookies: it mints them itself.
 
-  The issuer's discovery document is read in the background from boot, on the [service-account issuer's schedule](/legion/dispatch/server/credentials-and-scopes/#bearer-credentials), and an issuer that cannot be reached refuses nothing:
-  until the document has been read, `/auth/start` and the callback answer `503 SIGNIN_UNAVAILABLE`, and the rest of Dispatch serves.
+  The issuer's discovery document is read in the background from boot, on the [service-account issuer's schedule](/legion/dispatch/server/credentials-and-scopes/#bearer-credentials), and while the issuer cannot be reached Dispatch refuses only what needs it:
+  until the document has been read, `/auth/start`, the callback and a request whose hourly confirmation has lapsed answer `503 SIGNIN_UNAVAILABLE`, and the rest of Dispatch serves.
   A callback whose code exchange the issuer's token endpoint answers `5xx`, `408` or `429`, whatever OAuth error its body names, answers with a body cut off before it arrives whole, or does not answer, or whose ID token cannot be checked because the issuer's key set cannot be read, is `503 SIGNIN_UNAVAILABLE` too: that closed set is the issuer down.
   Every other answer is the endpoint answering, and the sign-in fails `502`: a `4xx` with or without an OAuth error, a `2xx` that names an error or holds no token, and a `3xx`.
   A sign-in in flight (its state, its nonce, the page it returns to and when it lapses, ten minutes after it started) travels in the browser's `dispatch_oauth_state` cookie, signed under a key derived from the current signing key for that purpose alone, and no process keeps it:
   a sign-in one process started completes on whichever process the issuer's redirect reaches, given the same `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` on every process:
   the exchange must send the callback URL the sign-in started with, and each process builds it from the address the request's `Host` names among those settings (see `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` in the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/)), or without `DISPATCH_SERVER_URL` from the request's `Host`.
-  The callback clears the cookie first, and answers `400` "invalid or expired state" to a cookie that does not verify under a key of the set, has lapsed, or names a state other than the one the issuer returned.
+  A callback whose query names an error, lacks a code or a state, or holds a code longer than `oidc.MaxCallbackCode` is answered `400` and leaves the cookie as it is (`auth.ParseCallback`).
+  Any other callback clears the cookie first and answers `400` "invalid or expired state" unless the cookie verifies under a key of the set, has not lapsed and names the state the issuer returned.
   Each sign-in completes at most once: the issuer's code is single-use, and the exchange accepts only an ID token carrying the cookie's nonce.
 
 - Through a shared Cognito sign-in pool (`DISPATCH_SIGNIN_GROUP`), the callback names the person by the email in their pool username (`<provider>_<email>`, for a provider the ID token's `identities` names), never by the `email` claim, which a person can write, and signs in only a member of `DISPATCH_SIGNIN_GROUP`;

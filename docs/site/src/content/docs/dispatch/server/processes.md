@@ -669,15 +669,16 @@ So for each surface the two builds share, this is what build N+1 may change whil
   `DispatchEventSchema` in `packages/contracts/src/dispatch-api.ts`).
   The Legion daemon decodes each envelope and payload into the members it declares (`packages/daemon/internal/intake/decode.go`, `decodeMessage`).
   The intakes decode an envelope into the members it declares, read a payload's string members and skip every other member (`internal/dispatch/delivery/intake.go`, `flatPayload`; `jobs.go`, `receive`).
-  A consumer ignores an event type or `kind` it does not know, and acks it:
+  A consumer ignores a Dispatch event type or a GitHub `kind` it does not know, and acks it:
   the daemon decodes it to no fact and acks it (`decodeDispatchEvent`, `decodeProjectUpdate`, `decodeGitHubFact`;
   `consume.go`, `consumeMessage`), and the intakes ack it with no write and no GitHub call (`route`, `receive`).
   The session plugins refuse no type either: they show an event of a type they do not know with its type and payload as they came (`dispatchPayload`).
+  The daemon refuses one unknown type instead: it records a message on a GitHub stream subject whose type cipher does not publish as given up ([A message the intake gave up](/legion/legion/troubleshooting/#a-message-the-intake-gave-up)) and terminates it, so a broken contract is reported rather than passed over (`decodeStream`, `consumerRun.undecodable`).
   So a member whose loss changes what a message means ships as a new type or kind, never as a new member:
   a consumer that does not know the member would act on the message without it.
   A member or a kind is removed only after no running build reads it.
   A new envelope `source`, `urgency` or `expects_reply` value is reader-first:
-  the listener drops an envelope that holds a value it does not know and delivers it to no session (`listenerwire/envelope_generated.go`, `Envelope.Validate`).
+  the listener's durable delivery path drops an envelope that holds a value it does not know (`cmd/listener/delivery.go`, `listenerDeliveryHandler`; `Envelope.Validate` in `listenerwire/envelope_generated.go`), while the session relay forwards a stored message's bytes as they are, and a role lane's copy keeps each value its envelope's fields can hold and leaves out an `expects_reply` word it does not know (`cmd/listener/role_frame.go`, `roleFrame.envelope`), so the session's own reader judges the value.
 
 - **Settings.**
   A loop interval may change: a periodic loop records its passes per lease and period (`duty_passes`, the row `<lease>/<period_ns>`;

@@ -1,8 +1,11 @@
-// Package apicode is the declared list of the codes Dispatch's API refuses a request with.
+// Package apicode declares the codes Dispatch's API refuses a request with through its error
+// writers; the codes it does not declare are named below.
 // Each code that needs more than its name carries a doc comment that defines its meaning.
 //
 // A Code is a struct with unexported fields, so no package but this one makes a code, and a string
-// literal does not convert to one: the API's error writers take a Code.
+// literal does not convert to one: the API's error writers (writeError, writeErrorAt) take a Code.
+// The test hooks' testHookFailure writes a body from a string code, which is how the api package
+// answers TEST_HOOK_TIMEOUT and TEST_HOOK_UNAVAILABLE, two codes this file does not declare.
 // Each code carries the name and status it answers under /api/v2 and the name and status it
 // answers under /api/v1. /api/v1 keeps the pairs its clients already read, so a client of it reads
 // the same name and status for the same refusal: each v1 pair is one the api package's
@@ -79,7 +82,9 @@ func (c Code) String() string {
 // all is the codes this file declares, in declaration order.
 var all []Code
 
-// All is the codes the API can answer, in declaration order.
+// All is the codes this file declares, in declaration order: each code the API's error writers
+// render. The test hooks' TEST_HOOK_TIMEOUT and TEST_HOOK_UNAVAILABLE, a broker refusal that
+// /api/v1 relays as the broker wrote it, and the router's own codes are not among them.
 func All() []Code { return slices.Clone(all) }
 
 func declare(c Code) Code {
@@ -160,8 +165,9 @@ var (
 	// names who deleted the document and when (deleted_at, deleted_by) beside the code and the
 	// message, which names the document, who deleted it and when, and says that this Dispatch does
 	// not restore documents yet. The answer carries Cache-Control: no-store, since a browser may keep
-	// a 410 that carries no cache header. The document websocket's counterpart is
-	// DOCUMENT_DELETED_CLOSE_CODE (4410).
+	// a 410 that carries no cache header. The document websocket answers a socket to such a document
+	// 404 before the upgrade, as one whose row has gone; DOCUMENT_DELETED_CLOSE_CODE (4410) closes a
+	// socket to a live document whose page read it before a delete the document has had since.
 	ArtifactDeleted = both("ARTIFACT_DELETED", http.StatusGone)
 	// ArtifactInput refuses malformed multipart syntax in an artifact upload, such as a part header
 	// with a control character, with the parser's reason (api's artifacts.go and body_drain.go
@@ -509,8 +515,9 @@ var (
 	// andItemReads). A body that names the ask answers alike: an ask or a thread item of PATCH
 	// /api/v2/me/marks, a reply: row of POST /api/v1/me/inbox/dismiss (a row the caller does not
 	// hold), and a Define of an ask (POST /definitions with ask_id), which calls no model. A
-	// project-scoped broker token whose person cannot see the project gets [ProjectScope], the
-	// answer that token gets for an ask or an issue that does not exist. The lists are not held
+	// project-scoped broker token whose person cannot see the project gets the answer that token
+	// gets for an ask or an issue that does not exist (projectScopeRefusal): [ProjectScope], or
+	// [DelegationOnlyToken] for a delegated token outside a computation read. The lists are not held
 	// to this check yet: the Inbox lists (GET /api/v1/me/replies, GET /api/v2/me/threads) still
 	// show a person who once wrote in a private ask's thread that thread, with the ask's subject
 	// and the first line of each later reply, and GET /api/v2/me/marks still lists that person's
@@ -718,8 +725,9 @@ var (
 	// Edit quotes count only matches contained in one textblock, and return candidate ranges
 	// and context. A reply_to_block or in_reply_to_block quote instead reports no candidates.
 	TargetAmbiguous = both("TARGET_AMBIGUOUS", http.StatusConflict)
-	// TargetNotFound means an anchor or edit quote has no match, or a reply's quote does not
-	// occur in its reply_to_block or in_reply_to_block or the occurrence is past its last match.
+	// TargetNotFound means a quote, a heading or a block that an anchor or an edit names is not in
+	// its document, an ask's block is no longer in its document, or a reply's quote does not occur
+	// in its reply_to_block or in_reply_to_block or the occurrence is past its last match.
 	// The v1 block read also uses this wire name for [BlockNotFound].
 	TargetNotFound = both("TARGET_NOT_FOUND", http.StatusNotFound)
 	// TargetSpansBlocks refuses an edit quote whose every match crosses textblock boundaries.

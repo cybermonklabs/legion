@@ -41,7 +41,7 @@ It has a path of its own because a build released before those members answers i
 Every arm of every search statement, the keyword arms and the meaning arms, of the present and at a past time alike, holds its rows to the projects the caller's credential may read now: `access.Resolve` over the request's live credential, tested by `access.ProjectClause` (`searchReadable`, `internal/dispatch/api/search.go`).
 Each statement binds that viewer once: the BM25 read and the capped count of a search of the present each as a parameter of its own (`searchBM25OwnerFilter`, `internal/dispatch/api/search_bm25.go`), and every other statement as its `q.viewer`.
 A search or related check without a resolved viewer fails before it reads, rather than silently answering no project results (`requireSearchViewer`).
-The author rule (`refs.VisibleEnd`) compares a node reserved for its author with the actor a write records, which carries no credential and holds no project, so the two are read apart: the recorded actor for the author rule, the live credential for the projects.
+The author rule (`refs.VisibleEnd`) compares a node reserved for its author with the actor a write records, which carries neither the request's credential nor the projects that credential may read (`model.Actor.Recorded` drops `Credential` and `Viewer`), so the two are read apart: the recorded actor for the author rule, the live credential for the projects.
 Each arm tests its own row's project inside its own select, beside its project scope and before its candidate limit, so an item of a project the caller may not read takes no place in a meaning arm's candidates, in a page, in `total` or in `reachable`, and a search at a past time reads what it would read were that project never written.
 The issue arm's walk tests the project label each vector carries, and takes labelled vectors alone; the vectors the label fill has not reached are a branch of their own that reads each one's issue and tests its project before that branch's own limit (`meaning_issue_unlabelled`), so the answer is the same whatever the fill has labelled.
 That branch reads only while the label fill has not recorded itself done or the walk came back short, so a full walk of a labelled corpus reads no other vector.
@@ -250,8 +250,9 @@ Each vector records its embedder's identity in `embeddings.model`, `us.cohere.em
 An issue's embedding text joins its title with its latest primary document version, or uses its title alone while the document is blank.
 The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) defines enqueueing.
 Other embedded content uses windows of its blocks.
-No write writes them: a document's version write and a comment's, a message's or an ask's own write record the blocks and mark their owner owed its windows in the same transaction, and the block-index tick's window arm writes them within a tick, in a transaction of its own.
+A document's version write and a comment's, a message's or an ask's own write record the blocks and mark their owner owed its windows in the same transaction, and the block-index tick's window arm writes the windows within a tick, in a transaction of its own.
 So a write holds its owner's lock for its own rows alone, and a comment's and a document's windows appear one reconciliation tick after the write rather than within it.
+A comment's or a message's delete writes that post's windows itself, in its own transaction: the post is left with no block, so the delete deletes every window it held (`refs.TombstoneItem`).
 At a past time, this build reads ask and message windows by meaning, not comment or document windows.
 Until comments and documents have vector indexes of their own, a search of the present reads only the windows of the comments and documents its keyword arms find, within each kind's window budget (above).
 A window holds at most 1,200 characters of block text, a heading starts a new one, and its text is the context that gives those blocks their meaning - the document's title and the heading above, the issue's title for a comment or a message, the question for an ask's part - and then the blocks themselves, so a passage at the end of a long document carries a vector of its own.
@@ -347,8 +348,9 @@ The meaning arms' HNSW walks, whose scan memory `work_mem` caps (pgvector 0.8.5:
 So a scoped search runs at most two nodes at 16 MB of `work_mem`, one in each of two statements: the words function's bitmap inside the bm25 read, and the count's bitmap after it; each is freed when its statement ends.
 Every node of its other statements runs at the server's default: a sort, a bitmap or an HNSW scan takes at most `work_mem`, 4 MB on production, and a hash at most twice that.
 A node takes only what it needs, 25 to 64 kB in production's plans, so the growth that counts is a bitmap's: PostgreSQL 18 keeps one exact while its estimate of 64 bytes a heap page fits `work_mem`, but holds each page in a 48-byte entry of a table it sizes to a power of two and doubles to grow, so a bitmap of 118,177 to 155,902 pages, the largest measured and the whole table, takes about 12 MiB, about 18 MiB while it grows, and at most about 36 MiB, where its estimate meets 16 MB.
-The total adds the hits that count leaves out and that the fused lists hold before the page is cut, so they are reachable:
+The total adds each hit the fused lists hold before the page is cut whose item has no `search_items` row matching the question, the search's narrowing aside, since a page can reach it:
 an issue named by key alone, and a hit the meaning list alone found.
+With a date window, a meaning hit of a comment, an ask, a message or a document written since the search items worker wrote its row can match the question and still fail the count's date test, so neither part counts it, and the total leaves it out (`searchBM25Totals`).
 Past the cap `total_capped` is true, and the total is the cap and those hits, so it may be more than 1,000, which `dispatch search` shows with a `+` (`1034+`).
 Meaning search can walk a vector index of the arm's own kind for issues, asks and messages; documents and comments have no such index (above).
 For issues, asks and messages, a walk that stops before its candidate limit checks whether more rows qualify.
@@ -408,7 +410,8 @@ The three search routes stay reads (`readWritesNothing`), so a read-only token s
 
 A signed-in caller reads the records it may see through `GET /api/v1/search-records`, one row of the table served at `/api/v2/search-records` too, so `dispatch api` reads it at `/api/v1`.
 It lists the records whose `searched_at` is in `[from, to)`, a page of `limit` (1 to 500, 100 by default) at a time from a position, `after` or `before` an item's `searched_at,id`, with the exact `total` the window and the filters keep; the records come oldest first, but newest first where only `before` is given.
-`from` and `to` are required and at most 24 hours apart (`searchRecordsWindowMax`): a request without both, or with a wider window, is `400 SEARCH_RECORDS_WINDOW_OVER_24_HOURS`, so no read counts or scans more than one day of records.
+`from` and `to` are required and at most 24 hours apart (`searchRecordsWindowMax`): a request without both, or with a wider window, is `400 SEARCH_RECORDS_WINDOW_OVER_24_HOURS`, so no page counts or lists more than one day of records.
+The check that a record the reader may see stands at or after an `after` (`searchRecordsReach`) reads from `after` on, with no such bound.
 `searched_at` is when a search began, and its record is stored once it has answered, up to 30 s after that answer (`searchRecordStoreTimeout`), so a read that pages to the end of a window ends that window at least the search's own time plus 30 s before now to miss no record still being stored.
 `caller_kind`, `client_prefix` (the client's start, compared as written), `source`, `keywords_only`, `fallback_reason` (`none` for the records that hold no reason, `keyword-busy` searches among them) and `status` each keep the records they name, and `real_callers=true` keeps the searches of real callers alone.
 Each item carries every column of its record, `less_embed_us`, `real_caller`, its results by rank, and the hits a person opened from it, oldest first.
@@ -489,8 +492,9 @@ A create whose check does not answer is written either way, forced or not, and t
 the create went in without the near-copy check an unforced create otherwise meets.
 A forced one also records `forced` with an empty `past` on its `issue.created` event, which is how the weekly audit tells it from an override.
 
-Each answer the gate gives a create is one row of `near_copy_checks` (`api/near_copy_checks.go`), read through `GET /api/v1/near-copy-checks` and `GET /api/v1/near-copy-checks/{id}`:
+Each answer the gate gives a create that it refuses `409 POSSIBLE_DUPLICATE`, or that goes in, is one row of `near_copy_checks` (`api/near_copy_checks.go`), read through `GET /api/v1/near-copy-checks` and `GET /api/v1/near-copy-checks/{id}`:
 `refused`, `forced`, `nudged`, `passed` or `not_made`, with the reason a check was not made (`bound`, `failed` or `unrecorded`), the candidates it read with their scores, and, for a refused create alone, the spec it refused.
+A create the gate lets through and that is refused later for another reason writes no row.
 Each row also holds how long the create waited on the gate's read, its transaction's rollback included (`read_ms`), and the step the read was in when it answered or ended (`read_stage`: `connect`, taking a pool connection and opening the read transaction; `terms`, picking the new text's rarest words; `keys`, reading the lexemes the project's issue keys give; or `score`, scoring the project's open issues, which every answered read ends in), so a `bound` or `failed` row says at which step its read was waiting;
 both are null on a row written before Dispatch recorded them (`20261125005337_near_copy_checks_read_time`).
 A refusal is answered only once its row is known to be written, so every `409 POSSIBLE_DUPLICATE` has its row;
@@ -549,7 +553,8 @@ The search leaves out everything the write's owner holds
 — the new issue and its spec, or the issue or project document an ask or a block sits on and everything inside it
 — so nothing is ever suggested that the writer already has.
 Up to three open issues take the places before any item of another kind, and everything a `done` issue owns comes last, since an issue is what a filer can act on and keyword search otherwise puts an issue already closed as a duplicate above the open issue it was closed into.
-`GET` and `POST /api/v1/projects/{key}/related` (`dispatch related`) both run the check on a title and a text and write nothing; the `POST` form answers `other_projects` and the `GET` form does not.
+`GET` and `POST /api/v1/projects/{key}/related` (`dispatch related`) both run the check on a title and a text and record no check; the `POST` form answers `other_projects` and the `GET` form does not.
+As a write's check does, their check of a project with no statistics yet starts the refresh that writes them, in the background (`ensureSearchTermStats`, above).
 The check offers only items of the projects its caller may read now: each statement that reads the items it offers binds that caller's viewer, as search's statements do (A search answers only items of the projects its caller may read, above).
 That viewer is the writer's for a write's check, read as the check's first read under its allowance and inside its time (`relatedCheckOf`, `relatedInput.viewer`; once for all of an edit's blocks), and the reader's for the related routes.
 So `other_projects` offers no answered question of a project the caller may not read, and, like the check's search statements, none reserved for its author (`refs.VisibleKind`, bound as a credential that proves no author).

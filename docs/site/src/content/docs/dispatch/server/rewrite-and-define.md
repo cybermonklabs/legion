@@ -14,7 +14,8 @@ The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/referen
 
 Every read of an ask carries `rewrite {state, by, at, original, reason?}` where a rewrite touched it: `rewriting`, `rewritten` or `failed`, and `original` the wording before it.
 It comes from the ask's newest `ask.edited` that is a rewrite, or from a person's Rewrite that runs or failed after the wording was last written (`text_rewrites.go`).
-No event payload carries it, and a read at a past time leaves it out.
+The payloads of `ask.rewriting` and `ask.rewrite_failed` carry it (`model.AskRewriteEventPayload`), and a read at a past time leaves it out.
+No other event payload carries it: a rewrite's `ask.edited` names its rewrite in a `rewrite` member of another shape (`model.AskRewriteEdit`).
 
 The latest Rewrite run of each ask, where that run started today, with why a failed one failed (`ask_rewrites` keeps one row for each ask, which the ask's next run replaces):
 
@@ -59,7 +60,7 @@ Each caller's own tokens-per-minute setting is a ceiling on its share inside tha
 So a caller whose ceiling is under the deployment's rate leaves the rest to the others, and where no quota is set, the caller with the largest ceiling can take the whole rate; a quota above each caller's ceiling leaves each of them a part.
 The command bar's card joins the process's pacer at boot; a call the limiters cannot serve inside the run's time left ends the run as its deadline does.
 
-Each call is charged before it is sent: its prompt's estimated tokens, the system prompt and the user message at four characters a token, and its whole reply bound (`modelpace.Charge`; the card's request names no reply bound, so it is charged its request alone).
+Each call is charged before it is sent: its prompt's estimated tokens, the system prompt and the user message at four characters a token, and its whole reply bound (`modelpace.Charge`); a call of the card is charged its request alone, with no reply bound, though its request asks the provider for a reply of at most `answerOutputTokens` (`going/answerer.go`).
 Once a call of Rewrite and Define ends, its charge is corrected to the tokens the provider reported it used, its prompt, its cache writes and reads and its reply (`modelpace.Reservation.Settle`): what it did not use goes back to the limiters at once, and a call waiting on them starts as soon as they serve it, not when they refill.
 The card reserves each HTTP attempt of a model call before it is sent, a resend included, and once the call ends settles the reservation of its last attempt, the one that answered, to the tokens the provider reported the call used, so usage past the estimate is debt the calls after it wait out and usage under it goes back at once; an attempt before it, which got no reply, keeps its charge (`Answerer.paced` and `answerRun.settle`, `going/estimate.go`).
 A call whose wait for the refill alone would pass the time it has left is refused when it asks, as before settlement existed, though refunds still to come might serve it sooner: at a ceiling of 200,000 tokens a minute and the 120 s bound, about the 16th to 18th of a burst of the group's calls sent at once is refused at once.
@@ -69,14 +70,14 @@ The pacer refuses for good a call that costs more than a minute's whole quota.
 The reply bound of Rewrite and Define's calls is `reviewer.DefaultOutputTokens`, 32768 tokens, and no call's prompt is shorter than the shortest system prompt of a rewrite or a definition under `DISPATCH_REVIEWER_RULES` (`reviewer.LeastSystemPromptRunes`).
 So a minute's quota not more than that prompt and the reply bound could serve no call, and each Rewrite and each Define would fail.
 The boot is refused, naming the setting, its value and that least charge (`refuseQuotaNoCallFits`), when the group's `_TOKENS_PER_MINUTE` is not more than it, and when the quota `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` names for the group's deployment is not more than it.
-The card's calls have a least charge too: every call of a run sends at least the card's rules, its system prompt (`going.LeastCallChars`), and names no reply bound, so the boot is refused the same way when `DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE`, or the quota `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` names for the card's deployment, is not more than that charge.
+The card's calls have a least charge too: every call of a run sends at least the card's rules, its system prompt (`going.LeastCallChars`), and is charged no reply bound, so the boot is refused the same way when `DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE`, or the quota `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` names for the card's deployment, is not more than that charge.
 A quota for a deployment that no set group and no test model names is not held to one.
 Set well more, since each call also carries its text: a full ceiling starts about ceiling / (bound + prompt) of the group's calls at once, and later calls start as it refills and as calls that end give back what they did not use.
 
 ### The stand-in model
 
 `DISPATCH_TEST_MODEL_URL`, taken only by a test process and never by a real deployment, is the base URL of a stand-in model that serves Anthropic Messages and OpenAI Chat Completions over plain HTTP.
-The group's calls go to it with no credential, each still naming the group's deployment as the model, so a test tells the callers apart by the model each request names.
+The group's calls go to it with the placeholder credential `stand-in` (`standInToken`, `writing_settings.go`), which the stand-in does not read, each still naming the group's deployment as the model, so a test tells the callers apart by the model each request names.
 A group beside it takes only its `_KIND`, `_DEPLOYMENT`, `_TOKENS_PER_MINUTE` and, for `azure`, `_API_VERSION`; its `_ENDPOINT`, `_KEY_FILE` and `_SCOPE` refuse the boot, and it reads no sign-in.
 The browser suite starts `packages/dispatch/e2e/fake-model.ts` and hands its URL to the server (`FAKE_MODEL_PORT`, `packages/dispatch/e2e/run-server.sh`); a Go test starts `internal/dispatch/modeltest`.
 

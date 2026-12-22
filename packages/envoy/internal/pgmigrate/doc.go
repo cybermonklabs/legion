@@ -263,7 +263,9 @@
 // dropped or altered indexes, and the tables referenced by foreign keys of a dropped table.
 // It skips new tables, tables for which the login lacks all of UPDATE, DELETE and TRUNCATE,
 // and tables that a CASCADE reaches only through an inbound foreign key. DML alone takes no
-// first lock. ALTER INDEX can wait on a vacuum of its table, so all its forms get the first lock.
+// first lock. ALTER INDEX can wait on a vacuum of its table, so every form that names an index
+// gets the first lock on that index's table; ALTER INDEX ALL IN TABLESPACE names none, and the
+// tables whose indexes it moves get no first lock from it.
 //
 // The first lock conflicts with vacuum, ANALYZE (including Dispatch's graphcensus backfill),
 // index builds and some DDL, not plain reads or writes. If [FirstLockTimeout] exceeds

@@ -14,11 +14,12 @@ envoy-dispatch project-owner <KEY> <email>
 
 It reads `DATABASE_URL`, as each subcommand that opens the database does (the setting's row in the [configuration reference](/legion/dispatch/reference/configuration/) names each one), and makes the change in one transaction that appends `project.access_changed` with change `owner`, written by the actor `{"kind": "system", "id": "envoy-dispatch project-owner"}` (`access.SetOwner`).
 Who owned the project before, and whether that person is still a member, makes no difference.
+Once its arguments are a key and an email, it first applies each migration of its build that the database lacks, and only then reads the project and the person.
 It exits 0 once the change commits;
-2 for a key no project holds, for an email that is not a full member's (a restricted member, or a login nobody has signed in with), and for arguments that are not exactly a key and an email, writing nothing;
-and 1 when the database cannot be opened or written.
+2 for a key no project holds, for an email that is not a full member's (a restricted member, or a login nobody has signed in with), and for arguments that are not exactly a key and an email, changing no owner;
+and 1 when `DATABASE_URL` is unset or the database cannot be opened, read or written.
 No write clears an owner: an update that would is refused with `check_violation` (`23514`, the trigger `projects_owner_kept`), and so is an owner that is empty or not lowercase (the column's check).
-Giving a project to the person who owns it already writes nothing, and the command says so.
+Giving a project to the person who owns it already changes nothing of the project and appends no event, and the command says so.
 
 Migration `20261116015736_project_access` gives each project its default assignee as owner where that person has signed in.
 An insert that names no owner, every project create included, takes its default assignee as owner (`projects_owner_from_default`).
@@ -61,7 +62,8 @@ Each `--project` names one project whose issues it reads; with none, it reads ev
 It reads the database `DATABASE_URL` names in one read-only transaction that sees one snapshot (`issuerecords.Write`), and writes nothing.
 The same records print the same bytes, so a reader that keys events by issue and `seq`, hand-offs by `id` and runs by `id` stores no record twice from a second run.
 
-It prints records, not rows derived from them: the reader derives what it shows, so one derivation, the reader's, holds what a stage of an issue is, and Dispatch holds none that could drift from it.
+It prints records, not rows derived from them: the reader derives what it shows, so the reader's own derivation holds what a stage of an issue is for that reader.
+The per-issue facts Dispatch derives for its Legion board (`issue_facts`) are not among the records, and the reader's derivation can differ from them.
 It exits 0 once every line is written, with a count of each record on stderr;
 2 for a key no project holds and for a usage error, writing nothing;
 and 1 when `DATABASE_URL` is unset or the database cannot be opened or read (`issueRecords`, `cmd/dispatch/issue_records.go`).

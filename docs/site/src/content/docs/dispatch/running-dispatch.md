@@ -612,8 +612,10 @@ The second kind is a part of its read that a loop gives up:
   attribution inputs it cannot read.
 
 At those points a failure counts whatever caused it, a database error inside the step included,
-because that error also ends that part of the read. The cause is the loop's own error, which
-names what failed and where.
+because that error also ends that part of the read, except the architecture import's refusal of a
+source's files for their size: a note too large, or more notes or bytes than a source may hold
+(`notes.CheckSize`, `notes.CheckSet`), which the source's own error records instead. The cause is
+the loop's own error, which names what failed and where.
 
 These answers are not failures. The loop takes each one as data and goes on, so the attempt stays
 `succeeded`:
@@ -664,8 +666,9 @@ rather than sent, labelled `holder_state` with the state its holder was in: `unr
 holder that stopped answering, `undated` for one nothing dates, `unresolved` for a claim or
 session read that did not answer. An event's hold is a wait and not a failure - nothing was sent,
 the holder keeps its claim, and the event is retried until the session answers - so it is counted
-here rather than with the failures above, and its event's back-off is logged at INFO
-(`dispatch outbox: event waits for its role's holder`). An expired copy held in these states is
+here rather than with the failures above. An event whose every failure is such a hold logs its
+back-off at INFO (`dispatch outbox: event waits for its role's holder`), and one that met any
+other failure at ERROR (`dispatch outbox: publish event`). An expired copy held in these states is
 counted here too, and logged at INFO (`dispatch outbox: an expired copy waits for its role's
 holder`); a mention's fallback copy held in them counts with the failures above, as `holder`. An
 event that reaches the dead-letter threshold logs at ERROR however it was held.
@@ -814,10 +817,11 @@ of this server's calls with an installation's token with a secondary limit, the 
 installation's reading nothing for the full wait GitHub names: `Retry-After`, else until
 `x-ratelimit-reset` when the answer has no requests remaining, else one minute. The line carries
 the hold as its `error`. A reading that fails carries
-`error` in place of the counters: when GitHub refuses the installation's token mint (a limit that
-refusal names is still recorded in `github_rate_limits`, under the App's scope), the core read
-gets no answer or an answer without the counter, `GET /rate_limit` is refused, or a counter resets
-before the server reads its own-call counts. A zero-used answer
+`error` in place of the counters: when the installation's token cannot be minted (a limit that
+GitHub's refusal of the mint names is still recorded in `github_rate_limits`, under the App's
+scope), the core read gets no answer or an answer without the counter, `GET /rate_limit` gets no
+answer, is refused or names no GraphQL counter it can read, or a counter resets before the server
+reads its own-call counts. A zero-used answer
 is an idle counter: it starts no window and moves none. While a window is live, a non-idle reset
 more than five minutes from its first reset produces a separate `github_rate_conflict` diagnostic.
 For the reading's own conflicting answer, it carries `counter`, raw `core_used`, `core_limit`
