@@ -1,9 +1,12 @@
 kind: Fixed
 body: |-
-  The project repositories read (`GET /api/v2/access/projects/{key}/repositories`) sets its 3.5 s
-  `statement_timeout` in its transaction's `BEGIN`. Its read of the project's row ran before any
-  bound, so a table lock on `projects` held it for as long as the lock was held; it now ends at the
-  read's bound and the route answers 500.
+  The project repositories read (`GET /api/v2/access/projects/{key}/repositories`) sets a 4.5 s
+  `transaction_timeout` and its 3.5 s `statement_timeout` in its transaction's `BEGIN`. The
+  transaction had no transaction bound at all, and its read of the project's row ran before any
+  bound: a table lock on `projects` held that read for as long as the lock was held, and a client
+  that stalled after pgx prepared it held the transaction's REPEATABLE READ snapshot, which a
+  concurrent index build waits for, for as long as it stalled. Both now end at the bounds, and the
+  route answers 500.
 
   A bounded read no longer waits, unbounded, for a table lock on a connection that has not run it
   before. pgx prepares such a statement in a round trip of its own before the one that runs it, and
