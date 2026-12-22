@@ -38,7 +38,7 @@ A pass that publishes no mention appends no event.
 The event's payload names the document (`artifact_id`), its indexed `version` and that version's `version_event_id`, null where no event recorded it.
 The event has no owner, is quiet and wakes nobody, and enters no owner's history or NATS topic.
 
-A comment and a message are blocks too (migrations `0142`-`0144`).
+A comment and a message each hold blocks, as a document does (migrations `0142`-`0144`).
 The server splits a body into its top-level blocks as the document parser reads them, each block the text as its author wrote it (a body the parser refuses, such as one holding block HTML, splits at blank lines into blocks of type `text`;
 a body of only whitespace has none), and names them `b1`, `b2`, …, never minting a number twice in one item.
 A block's reference is its item's with `#b-` and the id:

@@ -29,7 +29,7 @@ A version this renderer version wrote is compared with the fold's render by md5 
 A version another renderer version wrote, or none stamped (`renderer_version`), whose md5 or length differs is a mismatch only where its markdown, read and rendered again by this build, does not give the fold's render (`judgeRespelledVersions`, `internal/dispatch/docs/storedorder.go`):
 a change to `pmdoc`'s Markdown output leaves every version stored before it in its renderer's spelling of the same tree, which is no mismatch.
 
-Every output line starts with `stored-order: `.
+Every line the check itself writes starts with `stored-order: `; the error and usage text Go's `flag` package writes, for a flag it refuses or for `-h`, does not.
 A document's line reads `<uuid> base=… updates_checked=… updates_skipped=… versions_checked=… versions_skipped=… versions_compacted=… mismatches=…`, with `compacted="<reason>"` for a document whose versions record updates below its base, `awaiting="<reason>"` for one holding rows still parked, and `refused="<reason>"` for a refused document.
 Each mismatch has a line of its own, the document's `<uuid>` and then `class update=… stored=… expected=…`, `pending update=… parked_items=… parked_delete_ranges=…`, or `version number=… doc_update_version=… stored_md5=… stored_length=… fold_md5=… fold_length=…`, where `fold_renders=false` replaces the two fold fields when the fold does not render.
 A document the check cannot read gets the line `<uuid> error (<cause>)` in place of its own.

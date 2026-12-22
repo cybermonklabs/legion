@@ -46,11 +46,12 @@ So redelivering a delivery that did reach the stream adds nothing to the stream.
   an `OK` attempt closes the delivery with no second request, and a failed one is redelivered like any other.
   A claim whose answer could not be written logs `level=ERROR msg="webhook redelivery outcome not recorded; the delivery is decided again once its claim expires"` with `claim_expires_at`.
 
-- Every sweep logs an INFO `msg="webhook redelivery sweep"` line:
-  `failed_attempts` (the failed attempts listed), `deliveries` (the deliveries the sweep decided:
-  the GUIDs of the listed failed attempts, less any it left out (below), plus the open deliveries the listing no longer returns that the index says are due, one whose claim was never answered included), `index_entries` (the entries the index read returned, none in the operator command, which reads no index), and one count per outcome, which add up to `deliveries`.
-  `closed` is a delivery an earlier sweep settled (GitHub recorded it `OK`, or it expired):
-  its failed attempt stays listed until it is older than the sweep's look-back, so after a burst of failures is redelivered, the sweeps of the next hour and six minutes count the burst as `closed`.
+- Each running sweep logs an INFO `msg="webhook redelivery sweep"` line; a running sweep that fails logs a WARN `msg="webhook redelivery sweep failed"` line with the `error` instead.
+  The INFO line carries `failed_attempts` (the failed attempts listed), `deliveries` (the deliveries the sweep decided:
+  the GUIDs of the listed failed attempts, less any it left out (below); those of the listed `OK` redeliveries whose record is still open; and the open deliveries the listing no longer returns that the index says are due, one whose claim was never answered included), `index_entries` (the entries the index read returned), and one count per outcome, which add up to `deliveries`.
+  The operator command logs no such line: after its table it prints a summary line of its own, which carries `failed_attempts`, `deliveries` and a count for each outcome it met, but no `index_entries`, since it reads no index.
+  `closed` is a delivery an earlier sweep settled (GitHub recorded it `OK`, or it expired), counted while the listing still returns a failed attempt of it.
+  The running sweep lists back only to its cursor less two minutes (below), so it stops counting a settled delivery once a sweep that started more than two minutes after the delivery's newest failed attempt has completed.
   `waiting` is a delivery whose next request is not due yet:
   in the running sweep one the listing returned, one whose index entry is keyed to the sweep's own minute with its request later in that minute, since the index is keyed by the minute and brings back only the deliveries due by it, or one whose entry the sweep adopts because a build without the sweep's index rewrote its record, which the sweep indexes again before it waits, whatever minute that entry is keyed to;
   and in the operator command every open delivery it reads that is not due and not claimed, listed or not.
@@ -82,11 +83,17 @@ So redelivering a delivery that did reach the stream adds nothing to the stream.
   These refusals show the target as `githubapp.ShownBody` shows it.
   It also refuses a next link whose cursor go-github cannot read, so the listing never ends there as if it were whole.
 
-- The running sweep lists the last hour and six minutes (`redeliver.Lookback`, the longest backoff plus three sweep intervals), long enough that a delivery coming due still sees GitHub's answer to its last request in the listing.
-  To that it adds the open deliveries the listing no longer returns that its index says are due, one still owed a request and one whose claim has run out alike.
-  It reads the index from two minutes before its last sweep's start up to now, and over the last three days when it has no cursor yet.
-  The operator command reads every record in the bucket instead, so it decides every delivery whose record is still open, neither delivered nor expired, even when its attempts are older than its window.
+- The running sweep lists back to its cursor less two minutes (`cursorOverlap`).
+  Its cursor is the start of its last complete sweep: a sweep that fails or ends incomplete leaves the cursor where it was.
+  A redelivery is a new attempt, made after the sweep that asked for it started, so the next sweep lists it, whether it succeeded or failed.
+  To its listing the running sweep adds the open deliveries the listing no longer returns that its index says are due, one still owed a request and one whose claim has run out alike.
+  It reads the index from two minutes before its cursor up to now, but never further back than the last three days, which it reads when it has no cursor yet.
+  The operator command instead reads every record its hook keeps in the bucket, due or not: the records of the hook `DISPATCH_REDELIVERY_HOOK` names, or the App hook's when that is unset.
+  It decides each delivery whose record is still open, neither delivered nor expired, even when its attempts are older than its window.
+  It stops short at its cap of 300 requests, at a rate limit, or once the App has less than a fifth of its GitHub rate limit left.
   After a gap in sweeping (Dispatch down), the running sweep resumes its listing from its cursor, back to GitHub's three days.
+  The sweep's look-back, `redeliver.Lookback` (the longest backoff plus three sweep intervals, an hour and six minutes), does not bound the listing:
+  it is how old the index's marker may grow before a sweep reads every record again (below), and how old the cursor less two minutes may grow before the running sweep logs `level=WARN msg="webhook redelivery sweep resuming after a gap"`.
   The first sweep ever made, with no cursor, looks back 72 hours.
 
 The cursor, one record per delivery acted on, one index entry per open delivery, keyed `pending.<YYYYMMDD>.<HH>.<MM>.<GUID>` by the minute that delivery next needs a sweep, and the marker that says when a back-fill last gave every open record an entry live in the JetStream KV bucket `envoy_webhook_redelivery`.
@@ -116,6 +123,6 @@ Like the server, it neither creates nor updates `ENVOY_NOTIFICATIONS`.
 It refuses a NATS server that is not the machine it runs on unless `ENVOY_ALLOW_REMOTE_NATS=1`, naming the URL by its position in `NATS_URLS`.
 The [`redeliverWebhooks` comment](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/redeliver.go) says how it opens the redelivery bucket, `--dry-run` included: any replica setting that open reads, the value to give it and the values it accepts, and what the command prints when the open fails.
 Run inside the Dispatch container it reaches that deployment's NATS with `ENVOY_ALLOW_REMOTE_NATS=1 envoy-dispatch redeliver-webhooks …`.
-It connects as the nkey user `NATS_NKEY_SEED_FILE` (or `NATS_NKEY_SEED`) names and runs no `!` command, so it never reads `envoy.natsSeed`:
-a run against a NATS that requires a user needs `NATS_NKEY_SEED_FILE`.
+It connects with the NATS credential its environment names, as `bus.Connect` reads it: the service token `NATS_SERVICE_TOKEN_FILE` names, a token minted for the audience `NATS_SERVICE_GOOGLE_AUDIENCE` names, or the nkey user `NATS_NKEY_SEED_FILE` (or `NATS_NKEY_SEED`) names.
+It never runs `envoy.natsSeed`, so a run against a NATS that requires a credential needs one of these set.
 

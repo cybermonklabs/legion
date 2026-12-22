@@ -16,7 +16,7 @@ Every read of an ask carries `rewrite {state, by, at, original, reason?}` where 
 It comes from the ask's newest `ask.edited` that is a rewrite, or from a person's Rewrite that runs or failed after the wording was last written (`text_rewrites.go`).
 No event payload carries it, and a read at a past time leaves it out.
 
-Today's Rewrite runs, with why the failed ones failed:
+The latest Rewrite run of each ask, where that run started today, with why a failed one failed (`ask_rewrites` keeps one row for each ask, which the ask's next run replaces):
 
 ```sql
 select ask_id, state, reason, asked_by->>'id' as person, started_at, finished_at
@@ -61,7 +61,7 @@ The command bar's card joins the process's pacer at boot; a call the limiters ca
 
 Each call is charged before it is sent: its prompt's estimated tokens, the system prompt and the user message at four characters a token, and its whole reply bound (`modelpace.Charge`; the card's request names no reply bound, so it is charged its request alone).
 Once a call of Rewrite and Define ends, its charge is corrected to the tokens the provider reported it used, its prompt, its cache writes and reads and its reply (`modelpace.Reservation.Settle`): what it did not use goes back to the limiters at once, and a call waiting on them starts as soon as they serve it, not when they refill.
-The card reserves each HTTP attempt of a model call before it is sent, a resend included, and once the call ends settles the reservation of its last attempt, the one that answered, to the tokens the provider reported the call used, so usage past the estimate is debt the calls after it wait out and usage under it goes back at once; an attempt before it, which got no reply, keeps its charge (`Answerer.paced` and `answerRun.settle`, `going/answerer.go`).
+The card reserves each HTTP attempt of a model call before it is sent, a resend included, and once the call ends settles the reservation of its last attempt, the one that answered, to the tokens the provider reported the call used, so usage past the estimate is debt the calls after it wait out and usage under it goes back at once; an attempt before it, which got no reply, keeps its charge (`Answerer.paced` and `answerRun.settle`, `going/estimate.go`).
 A call whose wait for the refill alone would pass the time it has left is refused when it asks, as before settlement existed, though refunds still to come might serve it sooner: at a ceiling of 200,000 tokens a minute and the 120 s bound, about the 16th to 18th of a burst of the group's calls sent at once is refused at once.
 A call the provider reported no usage for, such as one whose stream broke, keeps its whole charge; a try of Rewrite and Define that the limiters served after its call's time ran out is never sent, and gives its whole charge back, and so does an attempt of the card whose credential could not be read (`Answerer.paced`).
 A waiting call takes none of the tokens a call that waits before it on the same limiter needs, and each limiter gives a call its tokens as soon as it serves it, so a call held back by its group's ceiling no longer holds the deployment's other callers back by its place in the deployment's line; the charge it took there still counts against them until it settles.
@@ -69,7 +69,7 @@ The pacer refuses for good a call that costs more than a minute's whole quota.
 The reply bound of Rewrite and Define's calls is `reviewer.DefaultOutputTokens`, 32768 tokens, and no call's prompt is shorter than the shortest system prompt of a rewrite or a definition under `DISPATCH_REVIEWER_RULES` (`reviewer.LeastSystemPromptRunes`).
 So a minute's quota not more than that prompt and the reply bound could serve no call, and each Rewrite and each Define would fail.
 The boot is refused, naming the setting, its value and that least charge (`refuseQuotaNoCallFits`), when the group's `_TOKENS_PER_MINUTE` is not more than it, and when the quota `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` names for the group's deployment is not more than it.
-The card's calls have a least charge too: every call of a run sends the card's rules and its seed's frame (`going.LeastCallChars`), with no reply bound, so the boot is refused the same way when `DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE`, or the quota `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` names for the card's deployment, is not more than that charge.
+The card's calls have a least charge too: every call of a run sends at least the card's rules, its system prompt (`going.LeastCallChars`), and names no reply bound, so the boot is refused the same way when `DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE`, or the quota `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` names for the card's deployment, is not more than that charge.
 A quota for a deployment that no set group and no test model names is not held to one.
 Set well more, since each call also carries its text: a full ceiling starts about ceiling / (bound + prompt) of the group's calls at once, and later calls start as it refills and as calls that end give back what they did not use.
 
@@ -88,7 +88,8 @@ The models of a kind are read as one model group of that kind, `DISPATCH_TEST_MO
 Beside `DISPATCH_TEST_MODEL_URL` they call the stand-in and take only `_TOKENS_PER_MINUTE` and, for `azure`, `_API_VERSION`.
 A name may also be `<id>:<effort>`: that test model calls deployment `<id>` and asks it for that reasoning effort, one of the words `testModelEfforts` lists in `writing_settings.go`, such as `off`, `low` or `high`; any other effort refuses the boot, naming it.
 A name of the id alone asks for its kind's own effort, as the model group does: `off` on `anthropic`, thinking disabled at effort low, and no reasoning effort at all on `azure`.
-Where a model's effort is `off`, a Rewrite asks it instead for `thinking-off` (`agentloop.EffortThinkingOff`, through `rewriteEffort` in `internal/dispatch/reviewer/rewrite.go`) and Define keeps `off`: on `anthropic` that is thinking disabled at the provider's default effort, with no effort low, and on `azure` it is sent as `off` is.
+Where a model's effort is `off`, a Rewrite asks it instead for `thinking-off` (`agentloop.EffortThinkingOff`, through `rewriteEffort` in `internal/dispatch/reviewer/rewrite.go`), and Define keeps `off`.
+On `anthropic`, `thinking-off` disables thinking and names no effort, so the rest of the reply runs at the provider's default effort; on `azure` it is sent as `off` is.
 So one list can hold a model at its own effort and at another, each under its own name, and the header picks one by its whole name.
 The model group takes no effort setting.
 The test models serve Rewrite and Define's calls, so each kind's `_TOKENS_PER_MINUTE`, and the quota that paces a test model's deployment, is held to the least charge of those calls as the group's is.

@@ -13,7 +13,8 @@ The supplementary `census: decisions` counts are read afterward on a separate co
 Those counts do not share the store census's snapshot or read sequence.
 The summary line after the kinds prints it last, `census: store rows_checked=<rows> differences=<differences> read_seq=<seq>`, in plain digits where the counts carry thousands separators, since it is a position to hold against `graph_tuples.seq` and not a count.
 
-For each projected kind it counts every node whose `state` is not `gone` against the projection rows, in both directions, and reports each difference by its cause and by the row it was found at.
+For each projected kind it counts every node whose `state` is not `gone` against the projection rows, in both directions.
+It counts the differences in each direction and names the first 20 of each by its cause and by the row or node it was found at (`graphcensus`'s `reportedDifferences`), with a count of the rest.
 A node at `proposed`, `settled` or `overtaken` is a node a row projects as one at `live` is (cybermonklabs/legion#4193), so a move between those values reads as no lost node.
 The differences are a row naming no node, a row naming a node the store does not hold, a row naming one the store holds `gone` — which is the separate assertion that no gone node holds a projection row — a row whose shared fields disagree with its node's, and a node no row projects, named with its state (`a live node no row projects`, `a proposed node no row projects`).
 The shared fields are digested rather than printed, and for comments, document blocks and block references they include the tuples that answer the row, read as the store reads a current relation (the newest tuple per kind and far end, kept while it asserts), and not the node row alone:
@@ -50,7 +51,9 @@ The kinds are:
 
 - The visibility and the state of each node of the kinds `interaction`, `lens`, a finding (a `block` node whose id names its lens), `risk`, `constraint` and `lens_kind`, one kind each, `<kind>_visibility_state`.
   No table projects these, and a node's row is the projection of its own base-attribute tuples, so the row side is the store's own record: for each node that states either attribute, the newest `visibility` tuple and the newest `state` tuple, against the row's `visibility` and `state` columns, both ways.
-  A column with no tuple behind it, a tuple whose node has no row and a column that differs from its newest tuple are each a difference, named by the node's kind and address and by the attribute, the digest carrying each attribute's name and its value's md5; an `interaction` at any visibility but `author`, and a `lens_kind` at any but `project`, are differences too, whatever their tuples say.
+  A column with no tuple behind it, a tuple whose node has no row and a column that differs from its newest tuple are each a difference, named by the kind and the node's address.
+  A disagreement prints the row's digest and the node's, each naming both attributes with their values' md5, so it does not say which attribute differs.
+  An `interaction` at any visibility but `author`, and a `lens_kind` at any but `project`, are differences too, whatever their tuples say.
   A node whose newest state is `gone` is held to its row at `gone`, as every other kind is.
   A deployment can hold none of these, so zero rows of one refuse nothing.
 
@@ -115,7 +118,7 @@ The kinds are:
   `census: collisions issue=<KEY> block=<id>` names, once for each issue, each block id of an ask the restore owes that a block of the spec already holds, which the restore must change.
   Neither line refuses the census: the returning set counts before the restore by design, and a citation of the moved set is a finding the driver that watches it holds to zero.
 
-It passes only when it checked more than zero rows of every kind it covers and found zero differences in both directions, and every store-only far end resolves.
+Over a store of this build, the census passes only when it checked more than zero rows of every kind it covers but those the next sentence excepts, found zero differences in both directions, counted nothing in any of the project check's five classes, and found that every store-only far end resolves.
 A total over the kinds is no such proof: two empty sides of one kind agree, so a kind that checked no row prints `census: store kind=<kind> checked no row` and the verdict refuses naming it, but for a tie kind of decisions, readings and asks that holds no row, no node and no unmarked row, and for a kind a deployment can hold none of (a run, its frames, and each `<kind>_visibility_state`), whose line adds that it refuses nothing.
 A database that is not a store of this build holds no kind to read: where `graph_nodes` does not exist, or a migration this binary embeds is not yet applied (an earlier release's store, before this build migrates it), the census prints `census: store absent (<reason>)` and refuses, since it read nothing; with `--sizing` it runs the growth pass all the same and exits 0.
 
