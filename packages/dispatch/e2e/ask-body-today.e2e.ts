@@ -1403,6 +1403,8 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const project = data.key.split("-")[0];
   const issuePage = new Set([
     issue,
+    // Today's page reads the issue in its count's form, the read the pages case holds it to.
+    `${issue}?referenced_by_count=stored_or_live`,
     `${issue}/asks?state=all`,
     `${issue}/comments`,
     `${api}/me/state`,
