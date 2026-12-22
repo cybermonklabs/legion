@@ -9,7 +9,7 @@ import (
 )
 
 // agentTokenExpiryVersion is the migration that gives each personal token an expiry.
-const agentTokenExpiryVersion = 20261222060347
+const agentTokenExpiryVersion = 20261222114300
 
 // TestTheExpiryMigrationGivesEachTokenNinetyDaysAndAnOldMintTheDefault: on a database at the
 // migration before it, holding a token that writes and a read-only one, after the migration each
