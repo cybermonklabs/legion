@@ -47,15 +47,16 @@ func settle(s State, at core.Time) (State, []Effect) {
 }
 
 // returnsLacking says whether the settle's last pass returns task t of s: the plan attests, the tree
-// does not linger, t's own pull request did not merge to main (it would stand as on main,
-// standsOnMain, or as merged at the merge's gate, mergeAttested; a merge into another issue's branch
-// is no merge of its work), t passed, or merges and waits for attestation at the merge's gate, which
-// has not merged it, and t is in one of the pass's cases: its own head's read stands and lacks an
-// input (readLacksInput); or it implements and cannot be read, no run of it at its place standing in
-// the current generation (unreadable); or it implements and its pass went stale (passMoved).
+// does not linger, no return takes t's work back (neverReturns: t's own pull request merged to main,
+// where it would stand as on main, standsOnMain, or as merged at the merge's gate, mergeAttested,
+// among the ways; a merge into another issue's branch is no merge of its work), t passed, or merges
+// and waits for attestation at the merge's gate, which has not merged it, and t is in one of the
+// pass's cases: its own head's read stands and lacks an input (readLacksInput); or it implements and
+// cannot be read, no run of it at its place standing in the current generation (unreadable); or it
+// implements and its pass went stale (passMoved).
 // While a task verifies, the pass holds an eligible return instead (returnLacking).
 func returnsLacking(s State, t Task) bool {
-	return s.Attests && !s.Lingers && !onMain(t) &&
+	return s.Attests && !s.Lingers && !neverReturns(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t)) &&
 		(readLacksInput(s, t) || implements(t) && unreadable(s, t) || implements(t) && passMoved(s, t))
 }
@@ -128,8 +129,10 @@ func forwardWaits(s State, t Task) (string, bool) {
 // new head. Each task it can rejoin (rejoinsUnread) goes back to its first attesting place through
 // rejoinAttester: a new join is asked, and its own step runs again. A task whose own pull request
 // merged to main stays: it stands as on main and holds no task, or stands as merged at the merge's
-// gate. While a task of the state the pass begins with verifies (aTaskVerifies), returnInput holds
-// each eligible return and rejoinAttester holds each eligible rejoin, so each stays where it stands;
+// gate; so does a task whose work was on main by a fact that has since fallen (WasOnMain), which no
+// return takes back (neverReturns). While a task of the state the pass begins with verifies
+// (aTaskVerifies), returnInput holds each eligible return and rejoinAttester holds each eligible
+// rejoin, so each stays where it stands;
 // a passed task or one waiting for its attestation records the verifying it waits for
 // (waitVerifying). Once none verifies, releaseVerifying restores its wait, and the last pass returns
 // or rejoins it if it is still eligible. A task selected for neither return nor rejoin, including one

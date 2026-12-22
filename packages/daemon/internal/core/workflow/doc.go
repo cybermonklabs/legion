@@ -109,9 +109,12 @@
 //     a fact that has fallen since: a write of its passed head at another head than the one
 //     PassedHeadOnMain was read at (a pass, the end of a hold as work on main) drops the fact and
 //     sets WasOnMain, which nothing clears (record.PlanTask.WasOnMain keeps it). Only the return
-//     rule reads it (neverReturns: on main, or WasOnMain): a move back of the task is refused
-//     (BACKWARD_REFUSED), and so is a failure that would return its work (both
-//     FAILED_INPUTS_ON_MAIN refusals of rule 3).
+//     rule reads it (neverReturns: on main, or WasOnMain), each rule that would send the task's own
+//     work back: a move back of the task is refused (BACKWARD_REFUSED), and so is a failure that
+//     would return its work (both FAILED_INPUTS_ON_MAIN refusals of rule 3); a failure that names
+//     it among other inputs does not return it (To return the inputs), and neither does the
+//     settle's last pass. The settle's rejoin of a task that implements nothing and the late
+//     review's tell read the fact alone.
 //     Forward is Dispatch's answer, of the branch-ranked pull request's newest forward-merge observation, to
 //     whether only merges of main lead From one head To another (record.PullRequest.ForwardRead,
 //     the conflict worker's base_merges_only): Carries where they do, whatever each changes; From ""
@@ -733,7 +736,8 @@
 // For each other input its evidence of the step's entry and attempt failed, the tasks that need
 // that input are told its failed head where its work is not on main (tell, marked in Told under
 // "attestation-input-told" so it is told once; merged work failed is told to nobody). An input whose
-// steps passed (passed, verifying or done) and whose work is not on main is moved to its last
+// steps passed (passed, verifying or done) and whose work no return takes back (neverReturns: its
+// work is not on main, and it holds no WasOnMain) is moved to its last
 // implementing place, running, its Pass raised, and that place entered moved back, with no
 // phase-finished notice and its owe_task carrying why it failed: a failed attestation is revoked on
 // the implementation task it attested, and a done input is done
@@ -957,8 +961,9 @@
 //   - Where Lingers is false, each running task whose Wait is join, JoinUnqueued and not
 //     AgentHeldByChildren is joined again (join, Carried) at its JoinAttempt, with the Role, Place
 //     and Phase of its step at At, and JoinUnqueued becomes false.
-//   - Where Attests and Lingers is false, each task of the state this pass begins with whose work is
-//     not on main (a merge into another issue's branch is no merge of its work), that passed or
+//   - Where Attests and Lingers is false, each task of the state this pass begins with whose work no
+//     return takes back (neverReturns: its work is not on main, a merge into another issue's branch
+//     being no merge of its work, and it holds no WasOnMain), that passed or
 //     merges and waits for attestation at the merge's gate, that has an implementation step and
 //     that is in one of three cases returns as To return the inputs returns an input: at its last
 //     implementation step, running, its Pass raised, entered moved back, its start owed or held

@@ -313,19 +313,21 @@ func passedAt(t Task, head string) Task {
 }
 
 // neverReturns says whether no return takes t's work back (R7): its work is on main (onMain), or
-// was before a fact that showed it fell (WasOnMain). Only the return rule reads it: a move back of t
-// is refused (backwardGuard), and so is a current failure that would send it back
-// (ownOnMainFailure) or that names only such tasks (onMainFailure). Every other rule of merged work
-// reads onMain alone.
+// was before a fact that showed it fell (WasOnMain). Only the return rule reads it, each rule that
+// would send t's own work back: a move back of t is refused (backwardGuard), and so is a current
+// failure that would send it back (ownOnMainFailure) or that names only such tasks (onMainFailure);
+// a failure that names t among others leaves it (revocable), and the settle's last pass does not
+// return it (returnsLacking). Every other rule of merged work reads onMain alone, a rule that runs
+// an attester's step again (rejoinsUnread) or only tells a worker (tellLateReview) among them.
 func neverReturns(t Task) bool {
 	return onMain(t) || t.WasOnMain
 }
 
 // revocable says whether a failure sends input t back to its last implementation step: its steps
-// passed and its work is not on main (onMain: a merge into another issue's branch leaves it
-// revocable).
+// passed and no return takes its work back (neverReturns: a merge into another issue's branch
+// leaves it revocable).
 func revocable(t Task) bool {
-	return attestationInputPassed(t) && !onMain(t)
+	return attestationInputPassed(t) && !neverReturns(t)
 }
 
 // standsOnMain says whether t's steps passed and its work is on main (onMain), whoever put it
