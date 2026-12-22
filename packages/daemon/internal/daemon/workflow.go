@@ -1122,6 +1122,9 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		if err != nil {
 			return err
 		}
+		if err := w.engine.StageDispatchSummaries(ctx, tx, decided); err != nil {
+			return err
+		}
 		if watch != nil {
 			if watch.before, err = w.recordsOfFacts(ctx, tx, decided); err != nil {
 				return err

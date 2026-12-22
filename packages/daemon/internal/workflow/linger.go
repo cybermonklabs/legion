@@ -1394,13 +1394,15 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 	if err != nil {
 		return intake.Result{}, err
 	}
-	// The close ends the merge of each member it neither hands over nor leaves an open pull request:
-	// that merge can no longer land, and the record keeps no mark of the close for the fact's settle
-	// to read (closeLinger, mergeCanLand).
-	if err := e.closeLinger(ctx, issue.Tree); err != nil {
+	if len(owing) > 0 {
+		if _, err := e.store.MarkProcessed(ctx, tx, memberMoveClosedLinger, moveLingerID(*issue)); err != nil {
+			return intake.Result{}, err
+		}
+	}
+	if err := e.closeLinger(ctx, issue.Tree, owing); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.warnKeptDecisionsOfAClosedTree(ctx, tx, *issue, handed); err != nil {
+	if err := e.warnKeptDecisionsOfAClosedTree(ctx, tx, *issue, handed, owing); err != nil {
 		return intake.Result{}, err
 	}
 	for _, child := range handed {
@@ -1492,11 +1494,10 @@ func (e *Engine) closeTreeRows(ctx context.Context, tx pgx.Tx, root record.Issue
 // A decision this same close hands to a child is no such decision: one made on a member the close
 // hands to Legion (handed) goes with that member into the tree of its own, where it stands under
 // its own issue with nothing to move, and that member's architect is told it at its start. Those
-// are logged as handed over rather than warned about, so the Warn lines name what this close
-// really leaves standing. A member the close leaves behind — one already out of the workflow,
-// below a handed child or not — keeps what was decided on it in this closing tree, and that is a
-// Warn line.
-func (e *Engine) warnKeptDecisionsOfAClosedTree(ctx context.Context, tx pgx.Tx, root record.Issue, handed []record.Issue) error {
+// are logged as handed over rather than warned about. A decision on a member with an owed move
+// remains kept for that move; it may still be waiting for its destination. Only decisions with
+// neither destination are reported as left behind.
+func (e *Engine) warnKeptDecisionsOfAClosedTree(ctx context.Context, tx pgx.Tx, root record.Issue, handed []record.Issue, owing map[string]bool) error {
 	goesWithAChild := make(map[string]bool, len(handed))
 	for _, child := range handed {
 		goesWithAChild[child.Key] = true
@@ -1506,7 +1507,7 @@ func (e *Engine) warnKeptDecisionsOfAClosedTree(ctx context.Context, tx pgx.Tx, 
 		return err
 	}
 	for _, decision := range kept {
-		e.keptDecisionOfAClosedTree(ctx, root.Key, decision.Ref, decision.Issue, keptDecisionStands(decision), goesWithAChild)
+		e.keptDecisionOfAClosedTree(ctx, root.Key, decision.Ref, decision.Issue, keptDecisionStands(decision), goesWithAChild[decision.Issue], owing[decision.Issue])
 	}
 	return nil
 }
@@ -1525,11 +1526,14 @@ func keptDecisionStands(decision record.ParkedDecision) string {
 	}
 }
 
-// keptDecisionOfAClosedTree writes the one line this decision gets: the Warn for a decision the
-// close leaves standing, and an Info for one that goes with a child the same close hands over,
-// which names the child's own architect's start as what tells it.
-func (e *Engine) keptDecisionOfAClosedTree(ctx context.Context, root, ref, issue, where string, goesWithAChild map[string]bool) {
-	if goesWithAChild[issue] {
+// keptDecisionOfAClosedTree warns for a decision that has no receiving architect or pending move.
+func (e *Engine) keptDecisionOfAClosedTree(ctx context.Context, root, ref, issue, where string, goesWithAChild, owesMove bool) {
+	if owesMove {
+		e.logOnCommit(ctx, "workflow: the tree closed owing a person's decision; it is kept for the member's owed move",
+			"ref", ref, "root", root, "issue", issue, "where", where)
+		return
+	}
+	if goesWithAChild {
 		e.logOnCommit(ctx, "workflow: the tree closed owing a person's decision; it goes to the architect of the child this close handed to Legion",
 			"ref", ref, "root", root, "issue", issue, "where", where)
 		return

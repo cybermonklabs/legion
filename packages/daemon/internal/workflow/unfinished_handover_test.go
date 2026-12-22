@@ -357,6 +357,45 @@ func TestLingerHandsOver(t *testing.T) {
 	})
 }
 
+// A kept decision on a member that owes a move still goes with that member. The close must not
+// warn that it left the decision behind while the move waits for its destination to be recorded.
+func TestTheLingerCloseKeepsADecisionForAnOwedMove(t *testing.T) {
+	t.Parallel()
+	pool, logged, apply := handsOverFixture(t)
+	apply("park", intake.DispatchIssue{Key: handsOverRoot, ResolvedRepo: "sjawhar/legion", Seq: 2,
+		Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"})
+	recordTheStatusAMoveShows(t, pool, handsOverRoot, "backlog")
+	assertLingersToItsClose(t, pool, handsOverRoot)
+
+	const parent = "LEGION-900"
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		member, err := records.Issue(t.Context(), tx, handsOverWorking)
+		if err != nil {
+			return err
+		}
+		member.Parent = record.ParentOf(parent)
+		if err := records.PutStanding(t.Context(), tx, *member, record.PhaseCopy{Phase: member.Phase, Hold: member.Hold}); err != nil {
+			return err
+		}
+		_, err = records.MarkProcessed(t.Context(), tx, memberMoveOwed, owedMoveID(*member, parent))
+		return err
+	})
+
+	apply("linger", intake.LingerExpired{Issue: handsOverRoot, Generation: handsOverGeneration})
+
+	lines := closeDecisionLines(t, logged)
+	for _, line := range lines {
+		if strings.Contains(line, "ref="+handsOverWorkingRef) {
+			if !strings.HasPrefix(line, "level=INFO") || !strings.Contains(line, "owed move") {
+				t.Fatalf("the close reported %s as left behind: %s; want a decision kept for the owed move", handsOverWorkingRef, line)
+			}
+			return
+		}
+	}
+	t.Fatalf("the close said nothing about %s: %v", handsOverWorkingRef, lines)
+}
+
 // handsOverFixture records the tree check k5's two fixtures share and returns the pool, the
 // engine's log and the way to apply a fact to it. The park that makes the tree linger is the
 // person's own move, applied by the test, so the linger is the real one — every member's claim

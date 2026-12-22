@@ -242,15 +242,36 @@ func (s *Postgres) DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []strin
 	return mirrored, nil
 }
 
-func (s *Postgres) DispatchReadAhead(ctx context.Context, tx pgx.Tx, keys []string, applying string, through int64) (bool, error) {
-	var ahead bool
-	err := tx.QueryRow(ctx, `select exists (
-		select 1 from issues i join dispatch_issues d using (key)
-		where i.key = any($1)
-			and d.dispatch_seq > greatest(i.last_dispatch_seq, case when i.key = $2 then $3::bigint else 0 end)
-	)`, keys, applying, through).Scan(&ahead)
+func (s *Postgres) StageDispatchSummaries(ctx context.Context, tx pgx.Tx, keys []string, sequences []int64) error {
+	_, err := tx.Exec(ctx, `update dispatch_issues d set workflow_listing_seq = listed.seq
+		from unnest($1::text[], $2::bigint[]) as listed(key, seq)
+		where d.key = listed.key and d.workflow_listing_seq < listed.seq
+			and not exists (select 1 from issues i where i.key = d.key and i.last_dispatch_seq >= listed.seq)
+	`, keys, sequences)
 	if err != nil {
-		return false, fmt.Errorf("read whether Dispatch is ahead of the moving issues: %w", err)
+		return fmt.Errorf("stage Dispatch summaries for workflow reconciliation: %w", err)
+	}
+	return nil
+}
+
+func (s *Postgres) DispatchSummaryAhead(ctx context.Context, tx pgx.Tx, moving []string, parent, root, applying string, through int64) (bool, error) {
+	var ahead bool
+	err := tx.QueryRow(ctx, `with recursive destination(key, parent) as (
+		select key, parent from issues where key = $2 and tree = $3
+		union
+		select i.key, i.parent from destination d join issues i on i.key = d.parent
+		where d.key <> $3 and i.tree = $3
+	), subjects(key) as (
+		select unnest($1::text[])
+		union all select key from destination
+		union all select $3
+	)
+	select exists (
+		select 1 from subjects join issues i using (key) join dispatch_issues d using (key)
+		where d.workflow_listing_seq > greatest(i.last_dispatch_seq, case when i.key = $4 then $5::bigint else 0 end)
+	)`, moving, parent, root, applying, through).Scan(&ahead)
+	if err != nil {
+		return false, fmt.Errorf("read pending Dispatch summaries for a move under %s: %w", parent, err)
 	}
 	return ahead, nil
 }

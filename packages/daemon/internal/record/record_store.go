@@ -232,9 +232,13 @@ type Store interface {
 	// wait on an issue of another project and a blocker whose row the judgement cannot read
 	// counts as unfinished for ever.
 	DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []string) ([]DispatchIssueRow, error)
-	// DispatchReadAhead reports whether the Dispatch copy of any key is ahead of its workflow
-	// record. The observation of applying at through is being taken in this same transaction.
-	DispatchReadAhead(ctx context.Context, tx pgx.Tx, keys []string, applying string, through int64) (bool, error)
+	// StageDispatchSummaries records the sequences sent to workflow reconciliation, separate
+	// from mirror-only reads. Keys and sequences are paired by index.
+	StageDispatchSummaries(ctx context.Context, tx pgx.Tx, keys []string, sequences []int64) error
+	// DispatchSummaryAhead reports whether a staged summary is ahead of the workflow record
+	// of a moving issue, the destination parent, or an ancestor in its tree up to root. The
+	// observation of applying at through is being taken in this same transaction.
+	DispatchSummaryAhead(ctx context.Context, tx pgx.Tx, moving []string, parent, root, applying string, through int64) (bool, error)
 	// DispatchChildren is every mirrored issue, of any Dispatch project, whose parent is one of
 	// parents, grouped by parent and in key order within each group; a parent with no children has
 	// no entry, and no parents reads nothing. A later step reads it to decide whether a parent's

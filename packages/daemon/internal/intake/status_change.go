@@ -186,15 +186,35 @@ func NewestStatusChange(events []json.RawMessage, upTo int64) (*StatusChange, er
 // a person, an authorized session or the controller made the change, and never for the daemon's
 // own write, whose live event proves no move either.
 func (f *DispatchIssue) TakeStatusSource(source StatusChange) {
-	f.StatusRights, f.DaemonActor, f.StatusSourced, f.StatusSourceSeq = source.StatusRights, source.DaemonActor, true, source.Seq
-	f.ActorSession, f.PersonActor, f.PersonScoped = sessionOf(source.Actor, source.DaemonActor), source.Person(), source.PersonScoped
-	f.Requester = statusRequester(f.ActorSession, source.StatusRole)
+	session := sessionOf(source.Actor, source.DaemonActor)
+	f.setStatusAuthor(session, source.Person(), statusRequester(session, source.StatusRole),
+		source.StatusRights, source.PersonScoped, source.DaemonActor)
+	f.StatusSourced, f.StatusSourceSeq = true, source.Seq
 	if !source.DaemonActor && (source.ByPerson() || source.StatusRights || f.Requester != "") {
 		f.StatusMoveSeq = source.Seq
 	}
 	if source.WriteID != "" {
 		f.WriteID, f.WriteSeq = source.WriteID, source.Seq
 	}
+}
+
+// TakeObservedStatusSource copies the status writer and source of an observation into a summary.
+// The observation's own status change supplies the source sequence when it carries one. The
+// summary does not take the event's identity or its proof of a move.
+func (f *DispatchIssue) TakeObservedStatusSource(observation *DispatchIssue) {
+	f.setStatusAuthor(observation.ActorSession, observation.PersonActor, observation.Requester,
+		observation.StatusRights, observation.PersonScoped, observation.DaemonActor)
+	f.StatusSourced, f.StatusSourceSeq = observation.StatusSourced, observation.StatusSourceSeq
+	if observation.StatusChanged {
+		f.StatusSourced, f.StatusSourceSeq = true, observation.Seq
+	}
+}
+
+// setStatusAuthor keeps the author and Dispatch's authorization marks together as the summary
+// takes them from either an observed fact or a status change read from the event log.
+func (f *DispatchIssue) setStatusAuthor(session, person string, requester claim.Role, rights, personScoped, daemonActor bool) {
+	f.ActorSession, f.PersonActor, f.Requester = session, person, requester
+	f.StatusRights, f.PersonScoped, f.DaemonActor = rights, personScoped, daemonActor
 }
 
 // statusRequester is the controller where the change's session (session) is the one Dispatch

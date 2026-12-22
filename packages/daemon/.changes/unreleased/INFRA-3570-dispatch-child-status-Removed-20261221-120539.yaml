@@ -11,9 +11,12 @@ body: |-
   resumes: a member out of the workflow at the move, and a member at work once no run of the moved
   issues is open in its old tree and none holds an admission slot. A move the daemon cannot make yet,
   because its old tree still lingers, its new parent is not recorded, its new tree is not live or
-  the daemon has not yet applied a newer Dispatch observation of an issue in the move, is made at a
-  later event. The linger's close does not hand such a member over as a root of its own. Only a
-  change to the member's own link starts a move of its subtree. This reverses the
+  a Dispatch summary still awaits application, is made at a later event. The summary can be of a
+  moved issue, the destination parent or one of its ancestors in the new tree. A read that only
+  refreshes the Dispatch mirror does not hold the move. The linger's close does not hand such a
+  member over as a root of its own. Any work the close would have handed over resumes under the
+  receiving tree, with any open next change intact. Only a change to the member's own link starts
+  a move of its subtree. This reverses the
   plan-before-adoption rule in contract entry 20261219151642, which let `register_plan` take a plan
   for a parked tree's member before its move applied. For an issue the daemon already records,
   `register_plan` uses its committed tree. Store migration

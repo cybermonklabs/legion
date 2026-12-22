@@ -91,6 +91,10 @@ type DispatchIssue struct {
 	// TellUnprovenChildTodo).
 	StatusSourced   bool
 	StatusSourceSeq int64
+	// TodoSourceUnread marks an unrecorded child's todo whose preparation skipped the status
+	// history because its unlabelled issue had no recorded parent. Intake must prepare it again
+	// if apply finds that it can now record the child.
+	TodoSourceUnread bool
 	// SupersededTodo means the current Dispatch row no longer shows the delivered child Todo.
 	SupersededTodo bool
 	// DaemonActor classifies the status source: a decoded event's delivered actor at its own Seq,

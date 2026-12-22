@@ -3483,7 +3483,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	}
 	// After the releases, so a slot of a moving subtree they freed holds it no longer, and before
 	// the line is promoted, which reads the moved records.
-	followed, err := a.engine.FollowOwedMoves(ctx, tx, heldKeys)
+	followed, err := a.engine.FollowOwedMoves(ctx, tx)
 	if err != nil {
 		return 0, released, err
 	}
@@ -4374,12 +4374,18 @@ func (a *Admission) refreshHeldSummary(observation intake.DispatchIssue) {
 		Key: observation.Key, Seq: observation.Seq, Status: observation.Status, Title: observation.Title,
 		Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved, HandedOver: observation.HandedOver,
 		ResolvedRepo: observation.ResolvedRepo, Ancestry: observation.Ancestry,
-		ActorSession: observation.ActorSession, PersonScoped: observation.PersonScoped, StatusRights: observation.StatusRights,
-		StatusSourced: observation.StatusSourced, StatusSourceSeq: observation.StatusSourceSeq,
 	}
-	if observation.StatusChanged {
-		summary.StatusSourced, summary.StatusSourceSeq = true, observation.Seq
+	source := &observation
+	if !observation.StatusChanged && !observation.StatusSourced && summary.Status == hold.summary.Status && hold.summary.StatusSourced {
+		// A same-status edit cannot replace the status author the listing already read.
+		source = &hold.summary
 	}
+	if observation.TodoSourceUnread && !source.StatusSourced {
+		// Leave the listing for the status event or a newer listing with a status source.
+		// An edit that skipped the history cannot supply a new todo for release.
+		return
+	}
+	summary.TakeObservedStatusSource(source)
 	a.stamps++
 	a.pending[observation.Key] = heldSummary{summary: summary, stamp: a.stamps}
 }

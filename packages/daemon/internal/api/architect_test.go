@@ -140,18 +140,14 @@ type statusRecorder struct {
 	writes []statusWrite
 	// foreignOpen names, by issue, the open children of another project an acceptance write of that
 	// issue is refused for (409 FOREIGN_CHILD_OPEN), as Dispatch refuses it; acceptances is each
-	// acceptance write the fake took, as `<issue>=<status>`, which writes keeps as well.
+	// acceptance write the fake took, as `<issue>=<status>`.
 	foreignOpen map[string][]dispatch.ForeignChild
 	acceptances []string
 	// A lost answer to an acceptance need not mean Dispatch did not take the write.
 	lostAnswer   error
 	writeBackErr error
-	// keeps, when set, is the status Dispatch keeps the issue at for every write fenced on a
-	// sequence: it answers the issue as it stands at the write's own sequence, with a
-	// *dispatch.StatusKept built from the write it was sent, as its client reads Dispatch's kept answer.
-	keeps     string
-	keys      map[string]keyedAnswer
-	keyedRuns int
+	keys         map[string]keyedAnswer
+	keyedRuns    int
 	// acceptanceCalls is every acceptance write sent, in order, and beforeAcceptance, when set,
 	// is asked of each before the fake's own keyed layer, with how many were sent so far: one it
 	// handles is answered as it says.
@@ -313,9 +309,6 @@ func (r *statusRecorder) SetStatusAt(_ context.Context, reading dispatch.Issue, 
 	if r.writeBackErr != nil {
 		return dispatch.Issue{}, r.writeBackErr
 	}
-	if kept, err := r.kept(reading, status); err != nil {
-		return kept, err
-	}
 	if err := r.changedSince(reading); err != nil {
 		return dispatch.Issue{}, err
 	}
@@ -342,9 +335,6 @@ func (r *statusRecorder) SetStatusAtKeyed(_ context.Context, reading dispatch.Is
 	if r.writeBackErr != nil {
 		return dispatch.Issue{}, r.writeBackErr
 	}
-	if kept, err := r.kept(reading, status); err != nil {
-		return kept, err
-	}
 	store := func(written dispatch.Issue, err error) (dispatch.Issue, error) {
 		if r.keys == nil {
 			r.keys = map[string]keyedAnswer{}
@@ -369,17 +359,6 @@ func (r *statusRecorder) SetStatusAtKeyed(_ context.Context, reading dispatch.Is
 		return store(dispatch.Issue{}, err)
 	}
 	return store(r.write(reading.Key, status), nil)
-}
-
-// kept is Dispatch's kept answer to a write of status fenced on reading, where r.keeps is set: the
-// issue as it stands, at r.keeps and at the write's own sequence, and the *dispatch.StatusKept the
-// client reads from it. It answers no error where r.keeps is not set.
-func (r *statusRecorder) kept(reading dispatch.Issue, status string) (dispatch.Issue, error) {
-	if r.keeps == "" {
-		return dispatch.Issue{}, nil
-	}
-	issue := dispatch.Issue{Key: reading.Key, Status: r.keeps, LastSeq: reading.LastSeq}
-	return issue, &dispatch.StatusKept{Asked: status, Issue: issue}
 }
 
 // SetStatusMarked is this fake's own SetStatusAt too: the marked write is a status write.

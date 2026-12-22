@@ -68,6 +68,7 @@ type runAt struct {
 type factRuns struct {
 	ends          map[runAt]StepEnd
 	closed        map[string]bool
+	closingOwed   map[string]bool
 	unrested      []string
 	handOffs      []handOff
 	after         []afterStart
@@ -200,7 +201,7 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 			if err := e.giveStarts(ctx, tx, runs, ""); err != nil {
 				return err
 			}
-			moved, err := e.followOwedMoves(ctx, tx, nil)
+			moved, err := e.followOwedMoves(ctx, tx)
 			if err != nil || len(moved) == 0 {
 				return err
 			}
@@ -532,15 +533,21 @@ func (e *Engine) endNamed(ctx context.Context, issue record.Issue, step standing
 	return ok, nil
 }
 
-// closeLinger names tree's linger closed by this fact, which the record keeps no mark of: the
-// merge of a member it neither hands over nor leaves an open pull request can no longer land
-// (mergeCanLand).
-func (e *Engine) closeLinger(ctx context.Context, tree string) error {
+// closeLinger names the closed tree and any members ending their old runs for an owed move.
+// The close still lets a merge land where it leaves a member in the old tree (mergeCanLand).
+func (e *Engine) closeLinger(ctx context.Context, tree string, owing map[string]bool) error {
 	runs, err := factRunsOf(ctx)
 	if err != nil {
 		return err
 	}
 	runs.closed[tree] = true
+	if runs.closingOwed == nil {
+		runs.closingOwed = owing
+	} else {
+		for key := range owing {
+			runs.closingOwed[key] = true
+		}
+	}
 	return nil
 }
 
@@ -932,6 +939,9 @@ func (e *Engine) generationStarted(ctx context.Context, tx pgx.Tx, issue record.
 // linger handed it over, whose re-admission ends the merge's run instead. An open pull request of
 // another task of member's plan is no merge that can land.
 func (e *Engine) mergeCanLand(ctx context.Context, tx pgx.Tx, runs *factRuns, member, root record.Issue) (bool, error) {
+	if runs.closingOwed[member.Key] {
+		return false, nil
+	}
 	if record.Lingering(root, e.now()) && !runs.closed[root.Tree] {
 		return true, nil
 	}

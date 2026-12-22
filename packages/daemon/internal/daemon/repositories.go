@@ -2804,9 +2804,7 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 // read and fails none of its events.
 func (w *workflowRuntime) takeChildTodoSource(ctx context.Context, fact, event *intake.DispatchIssue, at int64) error {
 	if event.Status == "todo" && event.StatusChanged && event.Seq == at {
-		fact.ActorSession, fact.PersonActor, fact.PersonScoped = event.ActorSession, event.PersonActor, event.PersonScoped
-		fact.StatusRights, fact.DaemonActor, fact.StatusSourced, fact.StatusSourceSeq = event.StatusRights, event.DaemonActor, true, event.Seq
-		fact.Requester = event.Requester
+		fact.TakeObservedStatusSource(event)
 		return nil
 	}
 	if !fact.HandedOver {
@@ -2815,6 +2813,7 @@ func (w *workflowRuntime) takeChildTodoSource(ctx context.Context, fact, event *
 			return fmt.Errorf("read the record of %s, the parent of the todo child %s: %w", fact.Parent, fact.Key, err)
 		}
 		if parent == nil {
+			fact.TodoSourceUnread = true
 			return nil
 		}
 	}

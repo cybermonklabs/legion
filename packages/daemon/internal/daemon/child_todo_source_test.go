@@ -1,10 +1,12 @@
 package daemon
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -137,5 +139,68 @@ func TestTheBootListingPreparesNoRepositoryForAnUnprovenChildTodo(t *testing.T) 
 				t.Fatalf("%s after the boot = %+v, want no record", architectTodo, got)
 			}
 		})
+	}
+}
+
+// A title edit prepared before its unlabelled child's parent joins a live tree has not read
+// who set the todo. It must wait for fresh preparation rather than record the child.
+func TestAnUnrecordedChildTodoEditWaitsWhenItsParentIsRecordedAfterPreparation(t *testing.T) {
+	t.Parallel()
+	const tree, parent, child = "LEGION-270", "LEGION-271", "LEGION-272"
+	const session = "ses-architect"
+	ctx := t.Context()
+	line := newAncestryLine(t, tree)
+	client := &eventLogDispatch{
+		chainDispatch: chainDispatch{issues: line.client.issues},
+		logs:          map[string][]json.RawMessage{child: childTodoLog(child, session, false)},
+	}
+	line.w.dispatch = client
+	line.client.issues[parent] = shownUnder(parent, "triage", tree, false)
+	shown := shownUnder(child, "todo", parent, false)
+	shown.LastSeq, shown.Title = 3, "renamed"
+	line.client.issues[child] = shown
+	edit := intake.DispatchIssue{Key: child, Seq: 3, Type: "issue.updated", Status: "todo", Title: shown.Title,
+		Parent: parent, Rank: shown.Rank, ResolvedRepo: shown.ResolvedRepo, PersonActor: "title-editor"}
+
+	prepared, err := line.w.prepareRepository(ctx, edit)
+	if err != nil || !prepared.Observed || prepared.StatusSourced || len(client.logReads) != 0 {
+		t.Fatalf("prepare %s before its parent is recorded: %+v, %v, history reads %v; want an observed todo with no history read",
+			child, prepared, err, client.logReads)
+	}
+
+	parentRow := shownUnder(parent, "todo", tree, false)
+	parentRow.LastSeq = 2
+	line.client.issues[parent] = parentRow
+	line.deliver(intake.DispatchIssue{Key: parent, Seq: 2, Type: "issue.updated", Status: "todo", Title: parent,
+		Parent: tree, Rank: parentRow.Rank, ResolvedRepo: parentRow.ResolvedRepo, PersonActor: "operator", StatusChanged: true})
+	if got := readIssue(t, line.pool, parent); got == nil || got.Tree != tree {
+		t.Fatalf("premise: parent %s = %+v, want a record in live tree %s", parent, got, tree)
+	}
+
+	mirror := blockers.NewMirror(line.records, "LEGION")
+	applyEdit := func(fact intake.DispatchIssue) (intake.Result, error) {
+		return intake.ApplyFact(ctx, line.pool, "dispatch", "child-title-edit", fact, mirror, line.engine, line.admit)
+	}
+	_, err = applyEdit(prepared)
+	if got := readIssue(t, line.pool, child); got != nil {
+		t.Fatalf("the title edit recorded %s in %s without reading who set its todo; want it unrecorded", child, got.Tree)
+	}
+	var later *intake.RetryLater
+	if !errors.As(err, &later) || !later.Waiting {
+		t.Fatalf("apply the title edit after %s is recorded: %v, want RetryLater with Waiting so the event is prepared again", parent, err)
+	}
+
+	reprepared, err := line.w.prepareRepository(ctx, edit)
+	if err != nil || !reprepared.UnprovenChildTodo() || reprepared.StatusSourceSeq != 2 || reprepared.ActorSession != session ||
+		len(client.logReads) != 1 || client.logReads[child] != 1 {
+		t.Fatalf("prepare the same edit again: %+v, %v, history reads %v; want one read of %s's log and the unproven todo at 2 by %s",
+			reprepared, err, client.logReads, child, session)
+	}
+	result, err := applyEdit(reprepared)
+	if err != nil || result.Duplicate || result.OutdatedBy != 0 {
+		t.Fatalf("apply the freshly prepared edit under the same event ID: %+v, %v; want the event applied, not a replay or an outdated fact", result, err)
+	}
+	if got := readIssue(t, line.pool, child); got != nil {
+		t.Fatalf("the freshly prepared title edit recorded %s in %s; the preceding todo was not authorized", child, got.Tree)
 	}
 }

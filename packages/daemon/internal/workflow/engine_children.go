@@ -28,6 +28,10 @@ func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact i
 	if err != nil || root == nil {
 		return intake.Result{}, err
 	}
+	if fact.TodoSourceUnread {
+		return intake.Result{}, &intake.RetryLater{Waiting: true, Err: fmt.Errorf(
+			"prepare %s's todo again: its parent %s was recorded after the status history was skipped", fact.Key, fact.Parent)}
+	}
 	return intake.Result{}, e.recordChild(ctx, tx, *root, fact)
 }
 

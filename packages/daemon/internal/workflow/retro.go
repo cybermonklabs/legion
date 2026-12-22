@@ -1214,7 +1214,7 @@ func (e *Engine) closeAfterRetros(ctx context.Context, tx pgx.Tx, root record.Is
 	}
 	e.logOnCommit(ctx, "workflow: the hour after the last retro after a close of a tree past its linger ended has passed; the tree closes again",
 		"tree", root.Key, "generation", root.Generation, "issues", keys)
-	return intake.Result{}, e.closeLinger(ctx, root.Tree)
+	return intake.Result{}, e.closeLinger(ctx, root.Tree, nil)
 }
 
 // rootCloseOwed is whether the close of root's tree past its linger (closeAfterRetros) writes the
