@@ -271,3 +271,16 @@ exports_files(
     ["cluster/cluster.sh"],
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
+
+# These tests need only captured curve inputs, not a Listener build or services.
+# gazelle:exclude cgroup_fixture_test.go
+# gazelle:exclude curves_test.go
+# keep
+go_test(
+    name = "loadtest_curves_test",
+    srcs = [
+        "cgroup_fixture_test.go",
+        "curves_test.go",
+    ],
+    embed = [":loadtest_lib"],
+)
