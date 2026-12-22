@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -569,8 +570,8 @@ var scopeSourcesQuery = `
 	) sources
 	order by kind, id`
 
-// The bound of the scope read (ScopeSources), a read-only transaction of its own under the 5 s
-// every transaction of the server keeps: scopeSourcesBound is its statement_timeout, which PostgreSQL
+// The bound of the scope read (ScopeSources), one implicit transaction under the 5 s every
+// transaction of the server keeps: scopeSourcesBound is its statement_timeout, which PostgreSQL
 // ends it at (SQLSTATE 57014), and scopeSourcesDeadline the client's deadline, past it, so
 // PostgreSQL's answer comes first. Read through its indexes, a document's scope reads only the rows
 // that name it: on the recipe's fixture with the shared buffers emptied, 1,923 pages (1.35 s at
@@ -583,34 +584,37 @@ const (
 	scopeSourcesDeadline = 5 * time.Second
 )
 
-// scopeSourcesBegin begins the scope read's transaction (pgx.TxOptions.BeginQuery) with its bound,
-// in the one message pgx sends for a statement with no argument, so the bound is in force before
-// PostgreSQL parses the read: on a connection that has not prepared it, pgx sends that parse,
-// which waits for the lock of each table the read names, in a round trip before the one that runs
-// it, outside the implicit transaction of a batch that would carry the bound with the read.
-var scopeSourcesBegin = "begin isolation level read committed read only; " + store.StatementTimeoutSetting(scopeSourcesBound)
+// scopeSourcesBoundSetting is what the scope read sends before its statement, in one batch: its
+// statement_timeout, local to the batch's implicit transaction.
+const scopeSourcesBoundSetting = `select set_config('statement_timeout', $1, true)`
 
-// batchSender is what a read of this package that runs in its caller's transaction sends its batch
-// on (DocumentIsCited, ProjectRepositories).
+// batchSender is what the scope read sends its batch on: the store's pool, or a transaction a
+// test holds.
 type batchSender interface {
 	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 }
 
 // ScopeSources lists every reference source whose ScopeOf is the document doc
-// (scopeSourcesQuery), in a transaction of its own on pool under its bound (scopeSourcesBegin).
-func ScopeSources(ctx context.Context, pool *store.Pool, doc string) ([]Target, error) {
+// (scopeSourcesQuery), under its bound (scopeSourcesBound).
+func ScopeSources(ctx context.Context, q batchSender, doc string) ([]Target, error) {
 	doc, ok := canonicalUUID(doc)
 	if !ok {
 		return []Target{}, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, scopeSourcesDeadline)
 	defer cancel()
+	batch := &pgx.Batch{}
+	batch.Queue(scopeSourcesBoundSetting, strconv.FormatInt(scopeSourcesBound.Milliseconds(), 10))
+	batch.Queue(scopeSourcesQuery, doc)
+	results := q.SendBatch(ctx, batch)
+	_, err := results.Exec()
 	var sources []Target
-	err := pool.RunReadOnly(ctx, pgx.TxOptions{BeginQuery: scopeSourcesBegin}, func(tx pgx.Tx) error {
-		var err error
-		sources, err = scanTargets(tx.Query(ctx, scopeSourcesQuery, doc))
-		return err
-	})
+	if err == nil {
+		sources, err = scanTargets(results.Query())
+	}
+	if closed := results.Close(); err == nil {
+		err = closed
+	}
 	if err != nil {
 		return nil, fmt.Errorf("list the sources in the scope of document %s: %w", doc, err)
 	}

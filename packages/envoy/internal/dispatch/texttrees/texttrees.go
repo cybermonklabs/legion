@@ -27,7 +27,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
@@ -304,52 +303,30 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 // production for each page read, and a statement of 1,000 of them 1,963 to 2,028 pages, 1.4 s.
 const readKeysSlice = 1000
 
-// The bound of each statement of ReadKeys (readSlice), a read-only transaction of its own under the
-// 5 s rule: readKeysBound is its statement_timeout, which PostgreSQL ends it at (SQLSTATE 57014),
-// and readKeysDeadline the client's deadline, past it, so PostgreSQL's answer comes first.
+// The bound of each statement of ReadKeys (readSlice), one implicit transaction under the 5 s
+// rule: readKeysBound is its statement_timeout, which PostgreSQL ends it at (SQLSTATE 57014), and
+// readKeysDeadline the client's deadline, past it, so PostgreSQL's answer comes first.
 const (
 	readKeysBound    = 4 * time.Second
 	readKeysDeadline = readKeysBound + 500*time.Millisecond
 )
 
-// readKeysBegin begins a statement's transaction at the present (pgx.TxOptions.BeginQuery) with
-// its bound, in the one message pgx sends for a statement with no argument, so the bound is in
-// force before PostgreSQL parses the statement: on a connection that has not prepared it, pgx
-// sends that parse, which waits for text_trees' lock, in a round trip before the one that runs it,
-// outside the implicit transaction of a batch that would carry the bound with the statement.
-var readKeysBegin = "begin isolation level read committed read only; " + store.StatementTimeoutSetting(readKeysBound)
-
-// readKeysBoundSetting is what a statement at a cut sends before it, in one batch: its
-// statement_timeout, local to the batch's transaction. Under a cut the pool refuses a begin query,
-// and it sends a batch's statements one at a time in a read-only transaction of its own, so the
-// bound has run before the statement is parsed.
+// readKeysBoundSetting is what readSlice sends before its statement, in one batch: its
+// statement_timeout, local to the batch's implicit transaction.
 const readKeysBoundSetting = `select set_config('statement_timeout', $1, true)`
 
 // readSlice reads the trees of the pairs sums[i] with modes[i] into stored, in one statement under
-// its bound (readKeysBound): at the present in the transaction readKeysBegin opens, which costs
-// the begin and the rollback beside the statement, and at a cut after readKeysBoundSetting.
+// its bound (readKeysBound).
 func (t Table) readSlice(ctx context.Context, sums [][]byte, modes []int16, stored map[Key]json.RawMessage) error {
 	ctx, cancel := context.WithTimeout(ctx, readKeysDeadline)
 	defer cancel()
-	if _, atCut := asof.CutFrom(ctx); !atCut {
-		return t.pool.RunReadOnly(ctx, pgx.TxOptions{BeginQuery: readKeysBegin}, func(tx pgx.Tx) error {
-			rows, err := tx.Query(ctx, readKeysQuery, pmdoc.DisplayTreeVersionNow(), sums, modes)
-			if err != nil {
-				return err
-			}
-			return scanTrees(rows, stored)
-		})
-	}
 	batch := &pgx.Batch{}
 	batch.Queue(readKeysBoundSetting, strconv.FormatInt(store.StatementTimeout(readKeysBound).Milliseconds(), 10))
 	batch.Queue(readKeysQuery, pmdoc.DisplayTreeVersionNow(), sums, modes)
 	results := t.pool.SendBatch(ctx, batch)
 	_, err := results.Exec()
 	if err == nil {
-		var rows pgx.Rows
-		if rows, err = results.Query(); err == nil {
-			err = scanTrees(rows, stored)
-		}
+		err = scanTrees(results, stored)
 	}
 	if closed := results.Close(); err == nil {
 		err = closed
@@ -357,8 +334,12 @@ func (t Table) readSlice(ctx context.Context, sums [][]byte, modes []int16, stor
 	return err
 }
 
-// scanTrees reads the rows of readKeysQuery into stored, and closes them.
-func scanTrees(rows pgx.Rows, stored map[Key]json.RawMessage) error {
+// scanTrees reads the rows of readKeysQuery from results into stored.
+func scanTrees(results pgx.BatchResults, stored map[Key]json.RawMessage) error {
+	rows, err := results.Query()
+	if err != nil {
+		return err
+	}
 	defer rows.Close()
 	for rows.Next() {
 		var sum pgtype.DriverBytes

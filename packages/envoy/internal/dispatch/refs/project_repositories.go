@@ -4,12 +4,10 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // PullRequestURLPattern is a pull request's own URL as an issue's external link names it,
@@ -118,16 +116,11 @@ const (
 	projectRepositoriesDeadline = 4500 * time.Millisecond
 )
 
-// ProjectRepositoriesBegin is the BEGIN of the read's route transaction (pgx.TxOptions.BeginQuery):
-// REPEATABLE READ and READ ONLY, with ProjectRepositoriesBound the statement_timeout of each of its
-// statements, in the one message pgx sends for a statement with no argument. So the bound is in
-// force before the transaction reads the project's row, which, and the read after it, PostgreSQL
-// parses waiting for the lock of each table it names: on a connection that has not prepared a
-// statement, pgx sends its parse in a round trip before the one that runs it.
-var ProjectRepositoriesBegin = strings.Join([]string{
-	"begin isolation level repeatable read read only",
-	store.StatementTimeoutSetting(ProjectRepositoriesBound),
-}, "; ")
+var ProjectRepositoriesBegin = "begin isolation level repeatable read read only"
+
+// projectRepositoriesBoundSetting is what the read sends before its statement, in one batch: its
+// statement_timeout, local to the transaction it reads in.
+const projectRepositoriesBoundSetting = `select set_config('statement_timeout', $1, true)`
 
 // ProjectRepositories is every repository an issue of project resolves to, read through q by the
 // rule IssueRepository reads one issue by, and every repository of a pull request of those
@@ -142,8 +135,7 @@ var ProjectRepositoriesBegin = strings.Join([]string{
 // filled says whether the fill of issue_resolved has recorded itself done (api's
 // issueResolvedFilled): then every issue's row there holds its walk's answer, which the read
 // takes (projectRepositoriesStoredQuery), as the listing does; until then it walks each issue's
-// chain (projectRepositoriesWalkQuery). q is a transaction begun by ProjectRepositoriesBegin,
-// whose bound (ProjectRepositoriesBound) the read runs under from its parse on, as its route reads.
+// chain (projectRepositoriesWalkQuery). Either reads under its bound (ProjectRepositoriesBound).
 func ProjectRepositories(ctx context.Context, q batchSender, project string, filled bool) ([]string, error) {
 	statement := projectRepositoriesWalkQuery
 	if filled {
@@ -152,23 +144,28 @@ func ProjectRepositories(ctx context.Context, q batchSender, project string, fil
 	ctx, cancel := context.WithTimeout(ctx, projectRepositoriesDeadline)
 	defer cancel()
 	batch := &pgx.Batch{}
+	batch.Queue(projectRepositoriesBoundSetting, strconv.FormatInt(ProjectRepositoriesBound.Milliseconds(), 10))
 	batch.Queue(statement, project)
 	results := q.SendBatch(ctx, batch)
 	repositories := []string{}
-	rows, err := results.Query()
+	_, err := results.Exec()
 	if err == nil {
-		var key string
-		var resolved *string
-		var tooDeep bool
-		_, err = pgx.ForEachRow(rows, []any{&key, &resolved, &tooDeep}, func() error {
-			if tooDeep {
-				return errIssueRepoTooDeep(key)
-			}
-			if resolved != nil {
-				repositories = append(repositories, *resolved)
-			}
-			return nil
-		})
+		var rows pgx.Rows
+		rows, err = results.Query()
+		if err == nil {
+			var key string
+			var resolved *string
+			var tooDeep bool
+			_, err = pgx.ForEachRow(rows, []any{&key, &resolved, &tooDeep}, func() error {
+				if tooDeep {
+					return errIssueRepoTooDeep(key)
+				}
+				if resolved != nil {
+					repositories = append(repositories, *resolved)
+				}
+				return nil
+			})
+		}
 	}
 	if closed := results.Close(); err == nil {
 		err = closed
