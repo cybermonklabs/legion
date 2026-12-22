@@ -143,16 +143,14 @@ func TestALiveSocketBehindIAPRotatesWhenItsUpgradesAssertionExpires(t *testing.T
 	// present. The row moves judged a second past the moment the assertion itself names.
 	judged.Set(iap.pastExpiry(t, expiring))
 	// Both sockets, the short and the control, arm the first heartbeat before the clock moves to it.
-	next := driveHeartbeats(t, fake, opened.Add(heartbeat), 1, heartbeat, 2)
+	next := driveHeartbeats(t, rig.served, fake, opened.Add(heartbeat), 1, heartbeat, 2)
 	closed := short.closeError(t)
 	if closed.Code != contracts.LiveSocketMaxAgeClose || closed.Text != liveSocketCredentialExpiredReason {
 		t.Fatalf("the socket whose upgrade's assertion expired closed with %d %q, want %d %q, which a page answers by reopening at once",
 			closed.Code, closed.Text, contracts.LiveSocketMaxAgeClose, liveSocketCredentialExpiredReason)
 	}
-	// Three more heartbeats: the control is re-checked on each and stays open. Each heartbeat the
-	// row sees armed proves the checks two or more heartbeats before it returned with the control
-	// still resolving (driveHeartbeats), and a check that closed the socket would arm no more.
-	driveHeartbeats(t, fake, next, 3, heartbeat, 1)
+	// The three later checks all return with the control open.
+	driveHeartbeats(t, rig.served, fake, next, 3, heartbeat, 1)
 	select {
 	case <-long.ended:
 		t.Fatalf("control: the socket on a nine-minute assertion ended: %v", long.err)
@@ -257,6 +255,7 @@ type iapDocumentRig struct {
 	iap        iapSocketKeys
 	switched   *switchedIdentity
 	server     *httptest.Server
+	served     *server
 	sockets    *servedSockets
 	documents  *servedDocuments
 	database   *store.Store
@@ -344,8 +343,8 @@ func newIAPDocumentRig(t *testing.T, heartbeat time.Duration, clk, judged clock.
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	background := Register(mux, t.Context(), deps)
-	testcleanup.Add(t, func() { testwait.Returns(t, "the server's background work to end", background.Wait) })
+	rig.served = register(mux, t.Context(), deps)
+	testcleanup.Add(t, func() { waitBackgroundOf(t, rig.served) })
 	rig.sockets = &servedSockets{finished: make(map[string]chan struct{})}
 	rig.server = httptest.NewServer(rig.sockets.serve(mux.ServeHTTP))
 	testcleanup.Add(t, rig.server.Close)
@@ -407,7 +406,7 @@ func TestADocumentSocketBehindIAPReopensWhenItsUpgradesAssertionExpires(t *testi
 	awaitDocumentSocketEnded(t, short)
 	// Three more heartbeats, each a check of the control that returned with it still resolving
 	// (driveHeartbeats); the barrier below then shows it still answers.
-	driveHeartbeats(t, ended.fake, ended.next, 3, rig.heartbeat, 1)
+	driveHeartbeats(t, rig.served, ended.fake, ended.next, 3, rig.heartbeat, 1)
 	select {
 	case <-long.connection().Ended:
 		t.Fatalf("control: the document socket on a nine-minute assertion ended with %d", long.connection().CloseCode())
@@ -527,7 +526,7 @@ func iapDocumentEnd(t *testing.T) iapDocumentEnded {
 	long := rig.openDocument(t, rig.iap.assertion(t, judged.Now().Add(9*time.Minute)))
 	judged.Set(rig.iap.pastExpiry(t, expiring))
 	// Both sockets arm the first heartbeat before the clock moves to it.
-	next := driveHeartbeats(t, fake, opened.Add(rig.heartbeat), 1, rig.heartbeat, 2)
+	next := driveHeartbeats(t, rig.served, fake, opened.Add(rig.heartbeat), 1, rig.heartbeat, 2)
 	testwait.Receive(t, "the API's end of the request of the document socket whose upgrade's assertion expired", ended.Done())
 	if cause := context.Cause(ended); !errors.Is(cause, errCredentialExpired) {
 		t.Fatalf("the request of the document socket whose upgrade's assertion expired ended with %v, want the API's %v", cause, errCredentialExpired)

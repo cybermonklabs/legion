@@ -52,6 +52,7 @@ type documentSocketTokenRig struct {
 	// api is the server's mux, which createSpec's requests reach as the signed-in person's.
 	api     http.Handler
 	server  *httptest.Server
+	served  *server
 	sockets *servedSockets
 	// artifactID is the spec's document, once createSpec has made it.
 	artifactID string
@@ -93,8 +94,8 @@ func newDocumentSocketTokenRig(t *testing.T, heartbeat time.Duration, fake *cloc
 	deps.LiveSocketClock = clocktest.Held()
 	deps.LiveSocketPingClock = clocktest.Held()
 	mux := http.NewServeMux()
-	served := register(mux, t.Context(), deps)
-	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
+	rig.served = register(mux, t.Context(), deps)
+	testcleanup.Add(t, func() { waitBackgroundOf(t, rig.served) })
 	rig.api = mux
 	rig.sockets = &servedSockets{finished: make(map[string]chan struct{})}
 	rig.server = httptest.NewServer(rig.sockets.serve(mux.ServeHTTP))
@@ -186,13 +187,13 @@ func (c *countedLogins) returned() int64 { return c.resolved.Load() + c.refused.
 // fails the test when one of them refused the caller, so a socket read open once it returns was
 // left open by each of the n heartbeats, and answers the heartbeat after them, which the socket has
 // armed.
-func resolvedThrough(t *testing.T, fake *clocktest.Fake, first time.Time, n int, every time.Duration, logins *countedLogins) time.Time {
+func resolvedThrough(t *testing.T, served *server, fake *clocktest.Fake, first time.Time, n int, every time.Duration, logins *countedLogins) time.Time {
 	t.Helper()
 	looked, refused := logins.looked.Load(), logins.refused.Load()
-	next := driveHeartbeats(t, fake, first, n, every, 1)
-	waitUntil(t, fmt.Sprintf("the lookups of the socket's caller by the %d heartbeats the row moved through to return", n), func() bool {
-		return logins.returned() >= looked+int64(n)
-	})
+	next := driveHeartbeats(t, served, fake, first, n, every, 1)
+	if calls := logins.returned() - looked; calls != int64(n) {
+		t.Fatalf("%d caller lookups returned for %d heartbeats, want one per heartbeat", calls, n)
+	}
 	if refusals := logins.refused.Load() - refused; refusals != 0 {
 		t.Fatalf("%d of the lookups by the %d heartbeats the row moved through refused the socket's caller, want none: the caller has not ended", refusals, n)
 	}
@@ -308,40 +309,63 @@ func presentedHeaders(presented *http.Request) http.Header {
 	return headers
 }
 
-// driveHeartbeats moves fake through n of the server's heartbeats from first, each one heartbeat
-// after the one before, waiting before each move for every one of the sockets open to have armed
-// it there, and answers the heartbeat after them once one is armed. The server arms its next
-// heartbeat before it resolves its caller again and receives that heartbeat only once the check has
-// returned, so each heartbeat seen armed proves every check two or more heartbeats before it found
-// the caller still resolving.
-func driveHeartbeats(t *testing.T, fake *clocktest.Fake, first time.Time, n int, every time.Duration, sockets int) time.Time {
+// driveHeartbeats moves fake through n heartbeats, starting with no check in flight. It waits
+// for all sockets to arm each heartbeat, then waits for their checks to finish before moving
+// the clock again. The server arms the next heartbeat before checking, so the arm alone does
+// not tell the test that a check has finished reading or caching its answer.
+func driveHeartbeats(t testing.TB, served *server, fake *clocktest.Fake, first time.Time, n int, every time.Duration, sockets int) time.Time {
 	t.Helper()
 	at := first
+	checked := served.heartbeatChecks.Load()
 	for range n {
 		awaitArmedCountAt(t, fake, "the sockets' heartbeat", at, sockets)
 		fake.Set(at)
+		checked += int64(sockets)
+		testwait.Until(t, fmt.Sprintf("heartbeat %s to finish %d total checks", at.Format(time.RFC3339Nano), checked), func() (int64, bool) {
+			completed := served.heartbeatChecks.Load()
+			return completed, completed >= checked
+		})
 		at = at.Add(every)
 	}
-	awaitArmedAt(t, fake, "the socket's heartbeat after the ones the row moved through", at)
+	awaitArmedAt(t, fake, "the surviving socket's next heartbeat", at)
 	return at
 }
 
-// checkedThrough moves fake through n heartbeats of the sockets open, as driveHeartbeats does, and
-// waits until every one of those sockets' checks of each of the n heartbeats has returned, by the
-// server's count of finished checks (server.heartbeatChecks). driveHeartbeats returns once one
-// socket has armed the heartbeat after them, and a socket arms it before it checks the last one, so
-// a check of the last heartbeat may still be running then: a row that changes what the check reads
-// right after would have that check read the change and close its socket a heartbeat early. The
-// count is read before the first move, so the row calls it with no check running, before any
-// heartbeat has fired.
-func checkedThrough(t *testing.T, served *server, fake *clocktest.Fake, first time.Time, n int, every time.Duration, sockets int) time.Time {
-	t.Helper()
-	checked := served.heartbeatChecks.Load()
-	next := driveHeartbeats(t, fake, first, n, every, sockets)
-	waitUntil(t, fmt.Sprintf("the %d sockets' checks of the %d heartbeats the row moved through to return", sockets, n), func() bool {
-		return served.heartbeatChecks.Load() >= checked+int64(n*sockets)
+func TestDrivingAHeartbeatWaitsForItsDelayedResolution(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		fake := clocktest.New(time.Now())
+		const heartbeat = time.Second
+		served := &server{deps: Deps{Clock: fake, StreamHeartbeat: heartbeat}}
+		entered, reply := make(chan struct{}), make(chan struct{})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		handler := served.whileCallerResolves(func(*http.Request) error {
+			close(entered)
+			<-reply
+			return nil
+		}, func(_ http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+		})
+		go handler(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "/ws/live", nil))
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			driveHeartbeats(t, served, fake, fake.Now().Add(heartbeat), 1, heartbeat, 1)
+		}()
+		<-entered
+		testwait.Idle(t, time.Second, "outlast testwait's 10 ms arm check on the bubble clock while the reply is blocked")
+		select {
+		case <-done:
+			t.Error("heartbeat driver returned while the caller's resolution was still waiting for its reply")
+		default:
+		}
+		close(reply)
+		<-done
+		if got := served.heartbeatChecks.Load(); got != 1 {
+			t.Errorf("completed heartbeat checks = %d, want 1", got)
+		}
 	})
-	return next
 }
 
 // The document socket admits its caller by the sign-in cookie alone (docs.Service.requestActor),
@@ -391,7 +415,7 @@ func TestADocumentSocketClosesOnceItsCookieEndsThoughALiveTokenRidesBesideIt(t *
 			// resolvedThrough waits for that lookup to return, so the fourth check finds the
 			// session and the fifth is the one that refuses, however late a loaded machine runs
 			// the fourth.
-			next := resolvedThrough(t, fake, opened.Add(heartbeat), 4, heartbeat, rig.logins)
+			next := resolvedThrough(t, rig.served, fake, opened.Add(heartbeat), 4, heartbeat, rig.logins)
 			peer.barrier(t)
 
 			if err := rig.sessions.RevokeSessions(context.Background(), documentSocketPerson); err != nil {
@@ -459,10 +483,9 @@ func TestADocumentSocketOutlivesItsHeartbeatsWhileItsCookieResolves(t *testing.T
 			rig.createSpec(t)
 			peer := rig.openDocument(t, beside.headers(t, rig))
 
-			// Four of the server's heartbeats, each of which re-checks the cookie: the heartbeat
-			// armed after them proves the first three checks found it resolving, since a check that
-			// had not would have closed the socket and armed no heartbeat after the next.
-			driveHeartbeats(t, fake, opened.Add(heartbeat), 4, heartbeat, 1)
+			// The server re-checks the cookie at each heartbeat. The barrier confirms the socket
+			// still answers once all four checks have returned.
+			driveHeartbeats(t, rig.served, fake, opened.Add(heartbeat), 4, heartbeat, 1)
 			peer.barrier(t)
 			if asked := rig.broker.Count(); asked != 0 {
 				t.Fatalf("the document socket's heartbeat asked the broker %d times, want 0", asked)
@@ -514,17 +537,14 @@ func TestALiveSocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat(t *tes
 	asked := rig.broker.Count()
 	lapsed := opened.Add(ciphertoken.AffirmativeCacheTTL)
 
-	// resolve moves the fake through the heartbeat at, once the socket has armed it, and waits for
-	// that heartbeat's resolution of the token: a read of the verifier's clock past those made
-	// before the move, when the fake stood short of at and the check before had made its one read.
-	// It answers the heartbeat after at.
+	// Each heartbeat completes the token's resolution at its own time on the fake.
 	resolve := func(at time.Time) time.Time {
 		t.Helper()
 		reads := rig.verifierClock.reads.Load()
-		next := driveHeartbeats(t, fake, at, 1, heartbeat, 1)
-		waitUntil(t, fmt.Sprintf("the heartbeat %s past the upgrade to resolve the token (a read of the verifier's clock)", at.Sub(opened)), func() bool {
-			return rig.verifierClock.reads.Load() > reads
-		})
+		next := driveHeartbeats(t, rig.served, fake, at, 1, heartbeat, 1)
+		if rig.verifierClock.reads.Load() <= reads {
+			t.Fatalf("the heartbeat %s past the upgrade did not read the verifier's clock", at.Sub(opened))
+		}
 		return next
 	}
 

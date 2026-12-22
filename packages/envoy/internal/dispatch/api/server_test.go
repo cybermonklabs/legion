@@ -835,7 +835,7 @@ func directServer(deps Deps) *server {
 // awaitArmedAt waits until a timer for at is pending on fake, the server's clock, and fails naming
 // what and the deadlines it last saw when none ever is. It looks for the one deadline rather than a
 // count, since the server's other timers on the same fake may be pending beside it.
-func awaitArmedAt(t *testing.T, fake *clocktest.Fake, what string, at time.Time) {
+func awaitArmedAt(t testing.TB, fake *clocktest.Fake, what string, at time.Time) {
 	t.Helper()
 	testwait.Until(t, what+" armed for "+at.Format(time.RFC3339Nano), func() ([]time.Time, bool) {
 		armed := fake.Armed()
@@ -846,7 +846,7 @@ func awaitArmedAt(t *testing.T, fake *clocktest.Fake, what string, at time.Time)
 // awaitArmedCountAt waits until at least count timers for at are pending on fake, the server's
 // clock: a row with count sockets open moves the clock to their heartbeat only once each of them
 // has armed it, so none is armed after the move and fires off a heartbeat the row did not drive.
-func awaitArmedCountAt(t *testing.T, fake *clocktest.Fake, what string, at time.Time, count int) {
+func awaitArmedCountAt(t testing.TB, fake *clocktest.Fake, what string, at time.Time, count int) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%s armed %d times for %s", what, count, at.Format(time.RFC3339Nano)), func() ([]time.Time, bool) {
 		armed := fake.Armed()

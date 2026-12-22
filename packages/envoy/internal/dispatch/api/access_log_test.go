@@ -16,7 +16,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1389,25 +1388,13 @@ func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 	_, _, deps := newTestServer(t, testServerOptions{clock: fake, logger: logger})
 	served := directServer(deps)
 	heartbeat := deps.StreamHeartbeat
-	var resolved atomic.Int32
-	stillResolves := func(r *http.Request) error {
-		defer resolved.Add(1)
-		return served.callerStillResolves(r)
-	}
-	socket := accesslog.HandlerOn("/ws/live", served.whileCallerResolves(stillResolves, func(w http.ResponseWriter, r *http.Request) {
+	socket := accesslog.HandlerOn("/ws/live", served.whileCallerResolves(served.callerStillResolves, func(w http.ResponseWriter, r *http.Request) {
 		accesslog.Note(r.Context(), accesslog.KindSharedToken, "")
 		accesslog.Note(r.Context(), accesslog.KindSession, "session-0123456789abcdef")
-		// The socket arms its next heartbeat as each one fires, before it resolves its caller
-		// again, so the eleventh seen armed proves the tenth fired; its resolution is waited for
-		// on its own.
-		driveHeartbeats(t, fake, opened.Add(heartbeat), 10, heartbeat, 1)
-		testwait.Until(t, "ten heartbeats to resolve the socket's caller again (the resolutions returned)", func() (int32, bool) {
-			if r.Context().Err() != nil {
-				t.Fatalf("the socket closed after %d heartbeat resolutions: %v", resolved.Load(), context.Cause(r.Context()))
-			}
-			n := resolved.Load()
-			return n, n >= 10
-		})
+		driveHeartbeats(t, served, fake, opened.Add(heartbeat), 10, heartbeat, 1)
+		if r.Context().Err() != nil {
+			t.Fatalf("the socket closed after %d heartbeat resolutions: %v", served.heartbeatChecks.Load(), context.Cause(r.Context()))
+		}
 	}), nil, logger)
 	request := httptest.NewRequest(http.MethodGet, "/ws/live", nil)
 	request.Header.Set("Authorization", "Bearer agent-token")

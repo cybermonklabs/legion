@@ -871,11 +871,8 @@ func TestARevokedBearerClosesItsSocketWithPolicyViolation(t *testing.T) {
 	minted := mintAgentToken(t, rig.handler)
 	client := rig.dial(t, withBearer(minted.Token))
 
-	// Three resolutions while the token resolves. The socket arms its next heartbeat before it
-	// resolves its caller again and takes that heartbeat only once the resolution has returned, so
-	// the heartbeat after the three, seen armed, says each resolution before the last found the token
-	// resolving (driveHeartbeats): one that refused would have closed the socket, which arms no more.
-	next := driveHeartbeats(t, resolutions, opened.Add(heartbeat), 3, heartbeat, 1)
+	// All three checks finish while the token still resolves.
+	next := driveHeartbeats(t, rig.served, resolutions, opened.Add(heartbeat), 3, heartbeat, 1)
 	// The idle socket is open and was sent nothing but heartbeats meanwhile: every frame it was sent
 	// is read here without a wait.
 	client.sentNothingUnread(t, "the idle socket of a token that resolves")

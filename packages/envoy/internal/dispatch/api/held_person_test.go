@@ -446,9 +446,8 @@ func withBody(request *http.Request, body string) *http.Request {
 
 // requireClosedByTheHeartbeatAfter moves fake through next, the first heartbeat after the test held
 // the socket's person, and the one after it, and fails t unless the socket closes with 1008 by
-// then. The server arms each heartbeat as it takes the one before, and then resolves its caller: a
-// check of the heartbeat before next can still be running when the test holds the person, and a
-// socket that check refuses closes sooner. A refused check arms no heartbeat after its own, so the
+// then. The server arms each heartbeat as it takes the one before, before it resolves its caller.
+// A refused check arms no heartbeat after its own, so the
 // heartbeat two after next, armed while the socket is open, shows that next's check found the
 // caller still resolving.
 func requireClosedByTheHeartbeatAfter(t *testing.T, fake *clocktest.Fake, client *socketClient, next time.Time, heartbeat time.Duration, what string) {
@@ -494,7 +493,7 @@ func TestALiveSocketOfAHeldPersonCloses(t *testing.T) {
 		token := personalTokenOwnedBy(t, rig.database, "alice", model.ScopePerson)
 		client := rig.dial(t, withBearer(token))
 
-		next := driveHeartbeats(t, resolutions, opened.Add(heartbeat), 3, heartbeat, 1)
+		next := driveHeartbeats(t, rig.served, resolutions, opened.Add(heartbeat), 3, heartbeat, 1)
 		client.sentNothingUnread(t, "the socket of alice's personal token while she is not held")
 		holdPerson(t, rig.database, "alice", "")
 		requireClosedByTheHeartbeatAfter(t, resolutions, client, next, heartbeat, "the socket of alice's personal token")
@@ -515,7 +514,7 @@ func TestALiveSocketOfAHeldPersonCloses(t *testing.T) {
 		broker.Says(token, liveNamedTokenAt(caller.jkt, opened))
 		client := rig.dial(t, presentedHeaders(caller.presenting(t, http.MethodGet, "/ws/live", token, nil)))
 
-		next := driveHeartbeats(t, fake, opened.Add(heartbeat), 3, heartbeat, 1)
+		next := driveHeartbeats(t, rig.served, fake, opened.Add(heartbeat), 3, heartbeat, 1)
 		client.sentNothingUnread(t, "the socket of alice's broker token while the broker answers her not held")
 		held := liveNamedTokenAt(caller.jkt, opened)
 		held.Held = true

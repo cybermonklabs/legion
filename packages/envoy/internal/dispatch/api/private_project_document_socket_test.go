@@ -58,7 +58,7 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 	listed := open(listedPerson, rig.private.document)
 	public := open(unlistedPerson, rig.public.document)
 	owner := open(brokerTestPerson, rig.private.document)
-	next := checkedThrough(t, rig.served, fake, opened.Add(heartbeat), 2, heartbeat, 3)
+	next := driveHeartbeats(t, rig.served, fake, opened.Add(heartbeat), 2, heartbeat, 3)
 	by := model.Actor{Kind: "user", ID: brokerTestPerson}
 	accessWrite(t, rig.database, "take the listed person off the private project's list", func(tx pgx.Tx) error {
 		_, _, err := access.RemovePrincipal(context.Background(), tx, rig.deps.Events, privateTestProject, access.PrincipalPerson, listedPerson, by)
@@ -75,7 +75,7 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 		default:
 		}
 	}
-	fake.Set(next)
+	next = driveHeartbeats(t, rig.served, fake, next, 1, heartbeat, 3)
 	for _, closing := range []struct {
 		what string
 		peer *docstest.Peer
@@ -89,7 +89,7 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 			t.Errorf("%s closed with a close frame of %d (its last read: %v), want none, as a sign-in that no longer resolves closes it", closing.what, code, err)
 		}
 	}
-	driveHeartbeats(t, fake, next.Add(heartbeat), 2, heartbeat, 1)
+	driveHeartbeats(t, rig.served, fake, next, 2, heartbeat, 1)
 	select {
 	case <-owner.Ended:
 		t.Fatal("the owner's socket closed, though the owner reads the project")

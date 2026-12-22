@@ -56,7 +56,7 @@ const lookupHeartbeat = time.Second
 // (Deps.LiveSocketPingClock) and read deadlines (Deps.LiveSocketClock) run on fakes no one moves,
 // so no ping goes out and no pong the runner holds back ends a socket: the heartbeats that resolve
 // a socket's caller are the server's clock's alone, which the row moves.
-func serveLiveSockets(t *testing.T, deps Deps) *httptest.Server {
+func serveLiveSockets(t *testing.T, deps Deps) (*httptest.Server, *server) {
 	t.Helper()
 	deps.LiveSocketClock = clocktest.Held()
 	deps.LiveSocketPingClock = clocktest.Held()
@@ -65,7 +65,7 @@ func serveLiveSockets(t *testing.T, deps Deps) *httptest.Server {
 	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	server := httptest.NewServer(mux)
 	testcleanup.Add(t, server.Close)
-	return server
+	return server, served
 }
 
 // A person whose session ends (logout, a refresh the sign-in pool refuses, a lost group) stops
@@ -98,11 +98,11 @@ func TestTheEventFeedClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
-	server := serveLiveSockets(t, deps)
+	server, served := serveLiveSockets(t, deps)
 
 	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", nil).servedBy(database).read()
 	subscribeEvents(t, client, "events", nil)
-	next := resolvedThrough(t, fake, opened.Add(lookupHeartbeat), 1, lookupHeartbeat, logins)
+	next := resolvedThrough(t, served, fake, opened.Add(lookupHeartbeat), 1, lookupHeartbeat, logins)
 
 	person.ended.Store(true)
 	closesAtTheNextLookup(t, fake, next, logins, "the event feed's socket", client.ended, func() string { return fmt.Sprint(client.err) }, func() {
@@ -136,14 +136,14 @@ func TestAgentStreamClosesOnceItsViewerNoLongerResolves(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
-	server := serveLiveSockets(t, deps)
+	server, served := serveLiveSockets(t, deps)
 
 	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", nil).read()
 	client.subscribeAgent(t, "agent", plannerSessionID)
 	if data := client.agentFrame(t, "agent", "responder"); data != `{"v":1,"responding":true}` {
 		t.Fatalf("the agent view's first frame has data %s, want the session responding", data)
 	}
-	next := resolvedThrough(t, fake, opened.Add(lookupHeartbeat), 1, lookupHeartbeat, logins)
+	next := resolvedThrough(t, served, fake, opened.Add(lookupHeartbeat), 1, lookupHeartbeat, logins)
 
 	person.ended.Store(true)
 	closesAtTheNextLookup(t, fake, next, logins, "the agent view's socket", client.ended, func() string { return fmt.Sprint(client.err) }, func() {
@@ -199,7 +199,7 @@ func TestDocumentSocketClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 			// While they are a member the socket outlives several heartbeats, each resolving them
 			// again (three of its lookups, counted at the Identity they ask), and stays writable:
 			// their edit reaches the room.
-			next := resolvedThrough(t, fake, opened.Add(lookupHeartbeat), 3, lookupHeartbeat, rig.logins)
+			next := resolvedThrough(t, rig.served, fake, opened.Add(lookupHeartbeat), 3, lookupHeartbeat, rig.logins)
 			peer.appendParagraph(t, "typed while a member")
 			peer.barrier(t)
 			if refreshes := rig.pool.Refreshes(); refreshes != 0 {
@@ -249,6 +249,7 @@ type documentSocketRig struct {
 	documents  *docs.Service
 	logins     *countedLogins
 	server     *httptest.Server
+	served     *server
 	sockets    *servedSockets
 	email      string
 	generation int64
@@ -338,8 +339,8 @@ func newDocumentSocketRig(t *testing.T, heartbeat time.Duration, fake *clocktest
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	served := register(mux, t.Context(), deps)
-	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
+	rig.served = register(mux, t.Context(), deps)
+	testcleanup.Add(t, func() { waitBackgroundOf(t, rig.served) })
 	rig.sockets = &servedSockets{finished: make(map[string]chan struct{})}
 	rig.server = httptest.NewServer(rig.sockets.serve(mux.ServeHTTP))
 	testcleanup.Add(t, rig.server.Close)
