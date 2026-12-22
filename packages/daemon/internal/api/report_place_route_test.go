@@ -67,7 +67,7 @@ type routeFlow struct {
 	roles  map[string]string    // agent -> role
 }
 
-// routePhaseOf is the phase of a step of role: the built-in tester's testing, a deployment role's step.
+// routePhaseOf distinguishes the built-in tester's testing phase from a custom step.
 func routePhaseOf(role string) phase.Phase {
 	if role == string(claim.RoleTester) {
 		return phase.Testing
@@ -75,17 +75,17 @@ func routePhaseOf(role string) phase.Phase {
 	return phase.Step
 }
 
-// routeBuild seeds key's plan of tasks, the issue at stands, the deployment roles defined (each of
-// type testing), a's open pull request at headSHA, the runs given (in order, each but a quiet one
-// delivered to its agent's claim as its turn's task) and a live claim for each agent of the plan.
+// routeBuild seeds the plan, its testing roles, issue, pull request, runs and each agent's claim.
 func routeBuild(t *testing.T, key string, stands phase.Phase, defined []string, tasks []routeTask, runs []routeRun) *routeFlow {
 	t.Helper()
-	roles := plan.BuiltinRoles()
-	for _, r := range defined {
-		roles[r] = plan.RoleDef{Name: r, Type: plan.TypeTesting}
+	roleDefs := make([]record.PlanRole, 0, len(defined))
+	for _, role := range defined {
+		roleDefs = append(roleDefs, record.PlanRole{
+			Issue: key, Generation: 1, PlanVersion: 1, Role: role, Type: plan.TypeTesting, Prompt: "# Check",
+		})
 	}
 	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Deployment: plan.Deployment{Roles: roles}})
+		Steps: config.DesignGateRootIssues.Steps()})
 	f := &routeFlow{t: t, h: h, key: key, claims: map[string]liveClaim{}, roles: map[string]string{}}
 	ctx := t.Context()
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -106,7 +106,11 @@ func routeBuild(t *testing.T, key string, stands phase.Phase, defined []string, 
 					Type: plan.TypeTesting, Agent: claim.Agent(step.agent)})
 			}
 		}
-		return record.NewStore().PutPlan(ctx, tx, version, planned, steps)
+		records := record.NewStore()
+		if err := records.PutPlan(ctx, tx, version, planned, steps); err != nil {
+			return err
+		}
+		return records.PutPlanRoles(ctx, tx, key, version.Generation, version.Version, roleDefs)
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}

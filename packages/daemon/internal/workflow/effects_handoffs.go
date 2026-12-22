@@ -40,7 +40,7 @@ func (e *Engine) clearHandoff(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if handoffOf(row) == (phaseHandoff{}) {
 		return nil
 	}
-	if recordsSteps(issue) && !e.keepsOneCommit(w, role) && len(row.Reviews) == 0 && row.ReviewedHead != "" {
+	if recordsSteps(issue) && len(row.Reviews) == 0 && row.ReviewedHead != "" {
 		prepared, err := reviewHistoryRow(ctx, tx, e.store, issue, w.Task, row, nil)
 		if err != nil {
 			return err
@@ -297,7 +297,7 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	}
 	raised := row
 	raised.Entry, raised.EntryTask, raised.Claim = entry, sent, token
-	if recordsSteps(issue) && !e.keepsOneCommit(w, role) {
+	if recordsSteps(issue) {
 		raised.ReviewedHead = raised.Reviews[token].Head
 	}
 	other, err := otherReviewForRound(ctx, tx, e.store, issue, works, s.plan, rows, raised)
@@ -347,7 +347,7 @@ func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, s TaskScope, rows []
 	now record.PhaseRow, role claim.Role, token claim.Token,
 ) (record.PhaseRow, error) {
 	issue, w := s.issue, s.walk
-	perAgent := recordsSteps(issue) && !e.keepsOneCommit(w, role)
+	perAgent := recordsSteps(issue)
 	var project string
 	if perAgent {
 		var err error

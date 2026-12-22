@@ -30,9 +30,10 @@ import (
 // always still waiting for it; every other phase ends with its worker's completion, which moves
 // the issue too. A recorded completion answers nothing here: the merger's is recorded and moves no
 // issue. The pull request's state is what it reads, so it reads the row alone: the one the run of
-// the merging task's place names, an ended run's too, and, where that place has no run yet, the
-// row the record ranks for the merge (record.Store.MergeRunPullRequestRow); and of a merge in hand
-// the links of the issue's set, under the configured renames.
+// the place of the issue's one task that merges names, an ended run's too, and, where that place has
+// no run yet, the row the record ranks for the merge (record.Store.MergeRunPullRequestRow of no
+// task, none where several tasks of the plan merge); and of a merge in hand the links of the issue's
+// set, under the configured renames.
 func PhaseFinished(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, issue record.Issue) (bool, error) {
 	pr, err := phaseFinishedByRun(ctx, store, renames, tx, issue.Key, issue.Phase)
 	return pr != nil, err
@@ -47,7 +48,7 @@ func phaseFinishedBy(ctx context.Context, store record.Store, renames ghrepo.Ren
 	if at != phase.Merging {
 		return nil, nil
 	}
-	pr, err := store.MergePullRequestRow(ctx, tx, key)
+	pr, err := store.MergePullRequestRow(ctx, tx, key, "")
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +65,7 @@ func phaseFinishedByRun(ctx context.Context, store record.Store, renames ghrepo.
 	if at != phase.Merging {
 		return nil, nil
 	}
-	pr, err := store.MergeRunPullRequestRow(ctx, tx, key)
+	pr, err := store.MergeRunPullRequestRow(ctx, tx, key, "")
 	if err != nil {
 		return nil, err
 	}

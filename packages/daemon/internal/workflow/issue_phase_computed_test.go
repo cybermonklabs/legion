@@ -240,7 +240,7 @@ func TestTheIssuesPhaseIsComputedFromItsStepRuns(t *testing.T) {
 	})
 	t.Run("the observed step role", func(t *testing.T) {
 		t.Parallel()
-		pool, engine := migratedPool(t), withDeployment(stepEngine(nil))
+		pool, engine := migratedPool(t), stepEngine(nil)
 		root := stepRoot(t, pool, phase.Implementing)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker")
 		execSQL(t, pool, `update plan_steps set type = 'testing' where issue = $1 and task = 'a' and role = 'checker'`, root.Key)
@@ -378,7 +378,7 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 		aSteps []string
 		a      record.TaskPlace
 		// needs are the tasks a needs: b, where a is the plan's one task no task needs, the one that
-		// merges (record.StoredPlan.MergingTask), whose line alone holds a retro and a merge.
+		// merges (record.StoredPlan.MergesTask), whose line alone holds a retro and a merge.
 		needs []string
 		// b is b's place, where b runs; b waits at no act where it is none.
 		b record.TaskPlace

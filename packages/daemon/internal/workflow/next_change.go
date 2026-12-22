@@ -456,7 +456,7 @@ func (e *Engine) changeDue(issue record.Issue, view closeView) (time.Time, bool)
 // issue's own branch is the first task's, which never merges. record.PullRequest.Generation is not
 // read: it is the CI settlement's generation, which names no generation of the issue.
 func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
+	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key, "")
 	if err != nil || pr == nil {
 		return true, err
 	}

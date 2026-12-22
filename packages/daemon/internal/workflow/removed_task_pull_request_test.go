@@ -189,7 +189,7 @@ func TestARemovedTasksPullRequestOnTheIssuesBranchIsNoWaitingTasks(t *testing.T)
 			}
 			var merge *record.PullRequest
 			seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-				merge, err = record.NewStore().MergePullRequest(t.Context(), tx, root.Key)
+				merge, err = record.NewStore().MergePullRequest(t.Context(), tx, root.Key, "")
 				return err
 			})
 			if ofZ := recordedPullRequestOf(t, pool, root.Key, "z"); ofZ != nil || merge != nil {
@@ -254,7 +254,7 @@ func TestAVersionThatReplacesThePlansOneTaskKeepsItsPullRequest(t *testing.T) {
 	}
 	var merge *record.PullRequest
 	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-		merge, err = record.NewStore().MergePullRequest(t.Context(), tx, root.Key)
+		merge, err = record.NewStore().MergePullRequest(t.Context(), tx, root.Key, "")
 		return err
 	})
 	if merge == nil || merge.Number != 42 {

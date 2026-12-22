@@ -97,12 +97,12 @@ func TestTheSeededHistoryAnswersFactsForEveryIssueLegionWorked(t *testing.T) {
 		}
 	}
 
-	// Each issue the sampler recorded at a step of a role the deployment defines holds that step's
+	// Each issue the sampler recorded at a step of a role the issue's plan defines holds that step's
 	// hours under the board's step column, and no hour under `other`: the column is reached in
 	// the facts as well as in the rows.
 	for _, key := range fixture.Phases[legion.PhaseStep] {
 		if got := facts[key]; got.PhaseHours[legion.ColumnStep] <= 0 || got.PhaseHours["other"] > 0 {
-			t.Errorf("%s stood at a step of a role the deployment defines and holds %g h under %s and %g h under other, want hours under %s and none under other",
+			t.Errorf("%s stood at a step of a role the issue's plan defines and holds %g h under %s and %g h under other, want hours under %s and none under other",
 				key, got.PhaseHours[legion.ColumnStep], legion.ColumnStep, got.PhaseHours["other"], legion.ColumnStep)
 		}
 	}

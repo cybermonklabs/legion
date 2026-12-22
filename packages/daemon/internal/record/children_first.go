@@ -83,7 +83,7 @@ func StartedParents(issues []Issue, owed map[string]OwedStart) []string {
 
 // OpenChildHolds says whether p is a phase whose start an open Dispatch child of the issue holds
 // once its phases have started (dispatch://INFRA-3320 R9): planning through accepting, and step,
-// where a role the deployment defines works a step of the task between them. The
+// where a role the issue's plan defines works a step of the task between them. The
 // issue's first phase is not among the starts it reaches — that start is the admission line's
 // (ChildrenFirstCandidates, workflow's StartFirstPhase) — nor retro and merging, which start once
 // the daemon has accepted the issue (AcceptedPhase), after its children. The workflow's guard on
