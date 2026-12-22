@@ -250,6 +250,7 @@ func returnsAtOneHead(t *testing.T, ownFirst bool) {
 	last := w.take(returnsInput, claim.RoleImplementer, 3)
 	w.push(returnsInput, "input-coalesced-repair", false)
 	w.pass(returnsInput, last, "second-implementation-redone")
+	w.pass(returnsInput, w.take(returnsInput, claim.RoleTester, 2), "tester-passes-coalesced-repair")
 	w.finishReturnPlan(sink)
 }
 

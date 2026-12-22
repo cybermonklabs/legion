@@ -1151,7 +1151,7 @@ func (st *stepping) settleStaleReturn(ti int, own Attestation, row Row) {
 		at.At = own.Position
 		place = returnPlace(at, own.ReturnTo)
 	}
-	reason := row.Summary
+	reason := strings.TrimSpace(row.Summary + "\n" + row.Report)
 	for _, fail := range st.s.Evidence {
 		if fail.Task != t.ID || fail.Attester == t.ID || fail.SourceHead != own.SourceHead ||
 			fail.ReadHead != own.ReadHead || fail.Verdict != VerdictFail {
@@ -1159,7 +1159,8 @@ func (st *stepping) settleStaleReturn(ti int, own Attestation, row Row) {
 		}
 		peer, found := taskOf(st.s.Tasks, fail.Attester)
 		if step, ok := stepAt(peer, fail.Position); found && ok {
-			note := rowAt(st.s.Rows, fail.Attester, fail.Position, step.Role).Summary
+			report := rowAt(st.s.Rows, fail.Attester, fail.Position, step.Role)
+			note := strings.TrimSpace(report.Summary + "\n" + report.Report)
 			if note != "" {
 				reason += "\n" + note
 			}

@@ -978,7 +978,7 @@ func reportedRun(s State, r Report) (Run, bool) {
 // the place it admitted, so a task that stands at several places at once widens this function
 // alone. A wait for the agent is the task's own (Task.Wait), not its step's.
 func ActivePlace(t Task, task string, place int64) bool {
-	return task == t.ID && place >= 1 && place == t.At
+	return task == t.ID && place >= 1 && (place == t.At || rerunWaits(t, place))
 }
 
 // ReportPlace is what rule 9a reads of a report of the phase its task stands at, the one input the

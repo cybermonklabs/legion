@@ -145,6 +145,9 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err := mergeContract(s.Tasks); err != nil {
 		return workflow.State{}, fmt.Errorf("load the workflow state of %s: the contract on the tasks that merge: %w", subject, err)
 	}
+	if s.OpenRuns, err = c.openRuns(ctx, tx, *issue); err != nil {
+		return workflow.State{}, err
+	}
 	running, err := c.store.RunningSteps(ctx, tx, *issue, record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold})
 	if err != nil {
 		return workflow.State{}, err
@@ -182,12 +185,21 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	listed := len(s.RunningAgents)
 	for _, l := range lines {
 		at := rerunAt(l)
-		if at == 0 || rerunWait(l) || l.task.StepWait == record.StepWaitNone ||
+		if at == 0 || rerunWait(l) ||
 			slices.ContainsFunc(s.RunningAgents, func(o workflow.AgentOccupant) bool { return o.Task == l.task.Task }) {
 			continue
 		}
 		ti := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return t.ID == l.task.Task })
-		if ti < 0 || at > int64(len(s.Tasks[ti].Line)) || s.Tasks[ti].State != workflow.TaskRunning && s.Tasks[ti].State != workflow.TaskHeld {
+		if ti < 0 || at > int64(len(s.Tasks[ti].Line)) {
+			continue
+		}
+		t := s.Tasks[ti]
+		if t.State != workflow.TaskPassed && t.State != workflow.TaskRunning && t.State != workflow.TaskHeld {
+			continue
+		}
+		if !slices.ContainsFunc(s.OpenRuns, func(r workflow.OpenRun) bool {
+			return r.Generation == s.Generation && r.Task == t.ID && r.Place == at
+		}) {
 			continue
 		}
 		line := s.Tasks[ti].Line[at-1]
@@ -230,9 +242,6 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		return workflow.State{}, err
 	}
 	if err := c.tree(ctx, tx, *issue, &s); err != nil {
-		return workflow.State{}, err
-	}
-	if s.OpenRuns, err = c.openRuns(ctx, tx, *issue); err != nil {
 		return workflow.State{}, err
 	}
 	if s.TreeWaits, err = c.flow.TreeWaits(ctx, tx, *issue); err != nil {

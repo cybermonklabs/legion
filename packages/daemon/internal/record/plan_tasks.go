@@ -281,9 +281,9 @@ func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, gen
 	tag, err := tx.Exec(ctx, `update plan_tasks set step_wait = $4, step_wait_since = $5,
 		agent_wait_effect = case when $6 then 0 else agent_wait_effect end
 		where issue = $1 and generation = $2 and task = $3
-		and (state = 'running' or state = 'passed' and $4 in ('', $7)
+		and (state = 'running' or state = 'passed' and ($4 in ('', $7) or $4 = $9 and cardinality(reruns) > 0)
 			or state = 'held' and step_wait = $7 and $4 = $8)`,
-		issue, int64(generation), task, string(wait), at, wait == StepWaitNone, string(StepWaitVerifying), string(StepWaitAttestation))
+		issue, int64(generation), task, string(wait), at, wait == StepWaitNone, string(StepWaitVerifying), string(StepWaitAttestation), string(StepWaitAgent))
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
@@ -326,7 +326,9 @@ func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string,
 	tag, err := tx.Exec(ctx, `update plan_tasks set step_wait_from = $4, start_report = $5, start_reason = $6, start_task = $7, start_moved_back = $8,
 		start_readmission = $9, start_pull_known = $10, start_pull_repo = $11, start_pull_number = $12, start_first = $13, agent_wait_effect = $18,
 		start_fresh = $19
-		where issue = $1 and generation = $2 and task = $3 and state = $14 and step_wait in ($15, $16, $17)`,
+		where issue = $1 and generation = $2 and task = $3
+		and (state = $14 and step_wait in ($15, $16, $17)
+			or state = 'passed' and step_wait = $16 and cardinality(reruns) > 0)`,
 		issue, int64(generation), task, string(start.StepWaitFrom), start.StartReport, start.StartReason, start.StartTask, start.StartMovedBack,
 		readmissionColumn(start.Readmission), start.StartPull.Known, start.StartPull.Repo, start.StartPull.Number, start.StartFirst,
 		string(TaskRunning), string(StepWaitJoin), string(StepWaitAgent), string(StepWaitAttestation), start.AgentWaitEffect, start.StartFresh)

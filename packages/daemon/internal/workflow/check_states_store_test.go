@@ -141,15 +141,15 @@ func TestAnApprovedCheckVersionRerunsOnlyTheStepThatPassedIt(t *testing.T) {
 			starts := func() (all, open int) {
 				t.Helper()
 				err := r.pool.QueryRow(t.Context(), `select count(*),
-					count(*) filter (where task = 'a' and place = 2 and role = $2 and run = 'open')
-					from step_starts where issue = $1`, issue, string(role)).Scan(&all, &open)
+					count(*) filter (where task = 'a' and place = 2 and role = $2 and run = 'open' and start_commit = $3)
+					from step_starts where issue = $1`, issue, string(role), headOne).Scan(&all, &open)
 				if err != nil {
 					t.Fatalf("read starts: %v", err)
 				}
 				return all, open
 			}
 			original, open := starts()
-			if before.Place.Kind != record.PlaceMerge || len(before.Reruns) != 0 || original == 0 || open != 0 {
+			if before.Place.Kind != record.PlaceMerge || original == 0 || open != 0 {
 				t.Fatalf("test requires a completed %s step at an open merge; got task %+v, %d starts, %d open",
 					role, before, original, open)
 			}
@@ -159,10 +159,9 @@ func TestAnApprovedCheckVersionRerunsOnlyTheStepThatPassedIt(t *testing.T) {
 				if task.Place != before.Place || task.State != before.State || !reflect.DeepEqual(task.Counts, before.Counts) {
 					t.Fatalf("%s moved or returned task a: before %+v, after %+v", what, before, task)
 				}
-				if got, open := starts(); got != original+want || open != want || len(task.Reruns) != want ||
-					want == 1 && task.Reruns[0] != 2 {
-					t.Fatalf("%s left %d new starts, %d open %s starts and reruns %v; want %d new start at step 2",
-						what, got-original, open, role, task.Reruns, want)
+				if got, open := starts(); got != original+want || open != want {
+					t.Fatalf("%s left %d new starts, %d open %s starts at the original head; want %d new start",
+						what, got-original, open, role, want)
 				}
 			}
 			apply := func(id string, seq int64, head string, version int, state, reason string) {

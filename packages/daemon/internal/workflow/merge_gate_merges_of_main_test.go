@@ -116,8 +116,22 @@ func TestAStaleReviewAndAcceptanceRunAgainAtAnOpenMerge(t *testing.T) {
 	if want := agentClaim(t, f.issue.Key, "rev-d"); rerun.StartCommit != pushed || rerun.Claim != want || rerun.Entry.Entry == 1 {
 		t.Fatalf("review rerun = %+v; want a new entry for %s at %s", rerun, want, pushed)
 	}
-	mustTake(t, "reviewer reports at the new head", w.report("d", rerun, pushed, "pass", "rerun-passes"))
+	mustTake(t, "read the clean new head", apply("review-head-clean", intake.PullRequestMergeability{
+		Repo: pr.Repo, Number: pr.Number, Base: "main", HeadSHA: pushed,
+		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, HeadChecks: record.HeadChecksConcluded,
+	}))
+	mustTake(t, "reviewer reports at the new head", apply("rerun-passes", intake.HandoffComplete{
+		Issue: f.issue.Key, Generation: f.issue.Generation, Task: "d", Role: rerun.Role, Claim: rerun.Claim, Entry: rerun.Entry.Entry,
+		Commit: pushed, Verdict: "pass", Summary: "rerun-passes", HandoffRecord: "rerun-passes", HandoffVersion: 1,
+		Report: `{"finding":"rerun-passes"}`, AttestationRead: &intake.AttestationRead{
+			Task: "d", Position: 2, Entry: rerun.Entry.Entry, Attempt: w.tasks()["d"].JoinAttempt, Head: pushed,
+			Inputs: map[string]string{"d": "head-d"},
+		},
+	}))
 	checkStanding()
+	if queue := w.tasks()["d"].Reruns; len(queue) != 1 || queue[0] != 3 {
+		t.Fatalf("reruns after review = %v, want only the owner's acceptance", queue)
+	}
 	mustTake(t, "owner accepts the new head", apply("renewed-signoff", intake.SignOff{
 		Issue: f.issue.Key, Generation: f.issue.Generation, Task: "d", By: owner,
 	}))
