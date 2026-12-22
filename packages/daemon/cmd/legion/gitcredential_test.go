@@ -679,10 +679,11 @@ func TestGitCredentialPrefersTheParentWhenBothOwnersAreServed(t *testing.T) {
 // reach it. The fake GitHub answers 401 to any other header, so the answer, acme's token from
 // either directory, proves which token went. curl's last argument is the repository git named at
 // https://api.github.com, and the value after its --max-time is seconds of one decimal inside the
-// read's bound (programbound.Of of forkReadBound: the product's 10 s, and in this binary what is
-// left of its deadline when the read starts, read here before the read so it is no less than the
-// read's), and no less than that bound less the time the call took, curlMargin and the tenth the
-// guard rounds down to; leakguard's own tests read the guard's other curl options (Guard.CurlGet).
+// read's bound (programbound.Of of forkReadBound: the product's 10 s, and in this binary
+// testwait.DefaultSpan or what is left of its deadline where that comes first, read here before the
+// read so it is no less than the read's), and no less than that bound less the time the call took,
+// curlMargin and the tenth the guard rounds down to; leakguard's own tests read the guard's other
+// curl options (Guard.CurlGet).
 func TestGitCredentialReadsTheForkWithGHConfigDirsToken(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 	root, acme := gitCredentialBundle(t)
@@ -1218,7 +1219,7 @@ func startGitCredentialGet(t *testing.T, stdin string) (<-chan gitCredentialAnsw
 	}()
 	t.Cleanup(func() {
 		cancel()
-		<-ended
+		testwait.Receive(t, "the git-credential call to end once cancelled", ended)
 	})
 	return answered, cancel
 }

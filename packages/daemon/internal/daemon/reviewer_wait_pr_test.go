@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -137,7 +138,7 @@ func waitingReviewer(t *testing.T, sup *supervisor, pool *store.Pool) (*supervis
 	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: supervise.StartWork{Generation: 1}}); !errors.Is(err, supervise.ErrLaunchWaits) {
 		t.Fatalf("first launch = %v, want wait for the pull request", err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	return machine, token
 }
 
@@ -151,7 +152,7 @@ func failsAsOnMain(t *testing.T, sup *supervisor, machine *supervise.Machine, la
 	if errors.Is(launched, supervise.ErrLaunchWaits) {
 		t.Fatalf("the reviewer's launch = %v, want it refused, not waiting", launched)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	limit := sup.deps.Limits.LaunchFailures
 	if c := machine.Claim(); c.State != supervise.StateFailed || c.FailureCause != supervise.CauseLaunchRefused ||
 		c.Budgets.LaunchFailures != limit || !strings.Contains(c.Failure, "launch failures ran out") ||
@@ -212,7 +213,7 @@ func TestReviewerWaitsForPullRequestAndReceivesHeldMessage(t *testing.T) {
 	if n := clock.fire(30 * time.Second); n != 1 {
 		t.Fatalf("fired %d retries while no pull request exists, want one", n)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if count := strings.Count(logs.String(), `"retryAfter"`); count != 2 {
 		t.Fatalf("logged %d bounded waits, want one for each of the two attempts: %s", count, logs.String())
 	}
@@ -224,7 +225,7 @@ func TestReviewerWaitsForPullRequestAndReceivesHeldMessage(t *testing.T) {
 	if n := clock.fire(30 * time.Second); n != 1 {
 		t.Fatalf("fired %d launch retries, want one", n)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	starts := rt.CallsOf("Spawn")
 	if len(starts) != 1 || starts[0].Spec.ReviewHead != reviewWaitHead || starts[0].Spec.ReviewBase != reviewWaitBase {
 		t.Fatalf("launches = %+v, want one at %s..%s", starts, reviewWaitBase, reviewWaitHead)
@@ -238,7 +239,7 @@ func TestReviewerWaitsForPullRequestAndReceivesHeldMessage(t *testing.T) {
 			t.Fatalf("handle %T: %v", ev, err)
 		}
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	publisher.holdBy(func() string { return "ses-reviewer" })
 	if err := runner.deliverHeld(ctx, row, held); err != nil {
 		t.Fatalf("delivery after launch: %v", err)
@@ -264,7 +265,7 @@ func TestReviewerWaitingForPullRequestStopsWhenIssueLeaves(t *testing.T) {
 	if n := clock.fire(30 * time.Second); n != 1 {
 		t.Fatalf("fired %d retries, want the one the wait armed", n)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if c := machine.Claim(); c.State != supervise.StateSuspended || c.SuspendedBy != supervise.SuspendedByDaemon || c.Locator != nil {
 		t.Fatalf("the claim after its retry = %+v, want suspended by the daemon with no process", c)
 	}
@@ -311,7 +312,7 @@ func TestAClosedTreeRetiresAReviewerWaitingForItsPullRequest(t *testing.T) {
 				if n := clock.fire(30 * time.Second); n != 1 {
 					t.Fatalf("fired %d launch retries, want one", n)
 				}
-				machine.Wait()
+				testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 				generation := machine.Claim().Generation
 				if err := machine.Handle(ctx, supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses-reviewer", SessionFile: "/sessions/reviewer.jsonl", PluginContract: api.DaemonAPIVersion()}); err != nil {
 					t.Fatal(err)
@@ -366,7 +367,7 @@ func TestAClosedTreeRetiresAReviewerWaitingForItsPullRequest(t *testing.T) {
 			})
 			httpServer := httptest.NewServer(server.Handler)
 			t.Cleanup(httpServer.Close)
-			d := &daemon{t: t, ctx: ctx, client: httpServer.Client(), base: httpServer.URL}
+			d := &daemon{t: t, client: httpServer.Client(), base: httpServer.URL}
 			for _, view := range d.claims() {
 				if view.Token == token {
 					t.Fatalf("operator inventory includes reviewer %s of the closed tree", token)
@@ -377,7 +378,7 @@ func TestAClosedTreeRetiresAReviewerWaitingForItsPullRequest(t *testing.T) {
 			}
 			t.Logf("operator inventory omits %s, but exact-token lookup returns it retired", token)
 			clock.fire(30 * time.Second)
-			machine.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 			wantStarts := 1
 			if started {
 				wantStarts++
@@ -427,7 +428,7 @@ func TestAWaitingReviewerTakesNoPacedWake(t *testing.T) {
 		if n := clock.fire(30 * time.Second); n != 1 {
 			t.Fatalf("retry %d fired %d timers, want the one the wait armed", retry, n)
 		}
-		machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	}
 	if got := tries(); got != 11 {
 		t.Fatalf("logged %d tries of the waiting launch, want the first and ten retries: %s", got, logs.String())
@@ -442,7 +443,7 @@ func TestAWaitingReviewerTakesNoPacedWake(t *testing.T) {
 	if n := clock.fire(30 * time.Second); n != 1 {
 		t.Fatalf("the retry after the pull request fired %d timers, want one", n)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if got := paced(); got != 2 {
 		t.Fatalf("the launch once the pull request was recorded left %d paced wakes, want two: %s", got, logs.String())
 	}
@@ -468,7 +469,7 @@ func TestAFirstMessageReviewersWaitEndsAtTheBound(t *testing.T) {
 	if n := clock.fire(30 * time.Second); n != 1 {
 		t.Fatalf("the retry inside the bound fired %d timers, want the one the wait armed", n)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if c := machine.Claim(); c.State != supervise.StateLaunching || c.Budgets.LaunchFailures != 0 || len(sup.deps.Runtime.(*fake.Runtime).CallsOf("Spawn")) != 0 {
 		t.Fatalf("the claim a minute inside the bound = %s with %d launch failures, want launching, waiting with no charge and no process",
 			c.State, c.Budgets.LaunchFailures)
