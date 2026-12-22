@@ -150,10 +150,15 @@ each verdict it could change not judged. The groups the bot records hold, as mem
 out, only the pull requests that are queued or hold the approval evidence of the repository's
 mode.
 
-Issue acceptance is a separate fact from the `before_merge` checks. The bot reads the newest
-plan and the step records that `dispatch steps` prints. If the plan contains `acceptance:owner`,
-each such step's newest matching run in that plan's generation must have passed and recorded
-its full accepted commit. That commit must be the current head or satisfy the Git proof below.
+Issue acceptance is a separate fact from the `before_merge` checks. A pull request with a
+Dispatch issue needs its own acceptance, even if the newest plan names no acceptance step.
+On a Legion pull request, the architect's daemon run must accept that pull request, and the
+newest run of each `acceptance:owner` step in the plan must also pass. Off Legion, the issue's
+assignee must accept the pull request. Each acceptance must be at the current head or satisfy
+the Git proof below.
+
+A pull request is Legion if its head branch is its issue's Legion branch, `legion/<KEY>` or
+`legion/<KEY>.<suffix>`, or if a step record from a proven daemon session for the issue names it.
 
 For an earlier accepted commit, the conflict worker's `base_merges_only` answer, or its
 `forward_merge_only` answer from a worker built before `base_merges_only`, must prove that it is
@@ -164,8 +169,7 @@ request's own base branch, including a lower layer's branch in a stack. An own c
 inherit acceptance. The window's approval rule, which counts an approval at every later head,
 remains a separate readiness condition.
 
-A default plan is a plan too. An issue with no plan or no `acceptance:owner` step, or a pull
-request with no Dispatch issue, has no acceptance requirement.
+A pull request with no Dispatch issue has no issue acceptance requirement.
 
 A missing required pass produces `issue_acceptance_not_passed`, separately from
 `issue_results_not_passed` for `before_merge`. A failed plan, step, carry or check read leaves the
