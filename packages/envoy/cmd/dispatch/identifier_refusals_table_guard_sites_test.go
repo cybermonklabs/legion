@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"mime"
 	"mime/multipart"
@@ -47,6 +48,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -5388,6 +5390,76 @@ func TestIdentifierWindowHoldIsReleasedWhereItsMarkFails(t *testing.T) {
 		t.Fatalf("a hold whose mark fails must be given back: hold=%v held=%t, %v", hold, identifierSweepHeld(database), err)
 	}
 	t.Logf("must-fail control a mark that cannot be read: %v", err)
+}
+
+// TestIdentifierStackHoldsTheFillFromBeforeItsLaunch holds a stack's launch (launchHoldingFill) to
+// the display tree fill's hold, on real databases that have served no hour, so the fill's first
+// tick, which runs as a process starts, would run: on a database whose fill is held (holdFillOn) the
+// launch takes the lease before its process starts, so that tick, and a second stack's, is skipped,
+// and the stack passes the mixed-build start check (famMiscFillRefusal); the release of the idle
+// duties of the database's last stack (releaseIdleDuties) gives the lease back, after which a tick
+// runs; and a launch on a database no family holds the fill on takes no hold, so its first tick
+// runs, as R4's and the recovery exercise's do.
+func TestIdentifierStackHoldsTheFillFromBeforeItsLaunch(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	open := func() (string, *pgxpool.Pool) {
+		database := storetest.Open(t)
+		url := database.Pool.Config().ConnString()
+		leases, err := pgxpool.New(ctx, url)
+		if err != nil {
+			t.Fatalf("open the lease pool: %v", err)
+		}
+		t.Cleanup(leases.Close)
+		return url, leases
+	}
+	var logged bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logged, nil))
+	// tick stands in for a process's start: the fill's first tick, under its lease, at the moment
+	// the process starts (duty.TickAtStart), whose pass sets ran.
+	tick := func(leases *pgxpool.Pool, ran *bool) func() *dispatchProcess {
+		return func() *dispatchProcess {
+			duty.Exclusive(ctx, logger, leases, identifierFillDuty, time.Now(), time.Hour, func(context.Context) { *ran = true })
+			return &dispatchProcess{}
+		}
+	}
+	rig := &identifierSharedRig{}
+	held, heldLeases := open()
+	rig.holdFillOn(held)
+	first := &identifierRoleStack{Role: "B", Rig: rig, DatabaseURL: held}
+	var ran bool
+	first.launchHoldingFill(t, tick(heldLeases, &ran))
+	if ran || !first.fillHeld() {
+		t.Fatalf("a launch on a database whose fill is held must take the hold before its process starts, so the fill's first tick is skipped: ran=%t held=%t log=%q", ran, first.fillHeld(), logged.String())
+	}
+	if err := famMiscFillRefusal(first.Role, first.fillHeld(), logged.String()); err != nil {
+		t.Fatalf("a stack that held the fill from before its launch must pass the start check: %v", err)
+	}
+	first.holdIdleDuties(t)
+	second := &identifierRoleStack{Role: "H", Rig: rig, DatabaseURL: held}
+	second.launchHoldingFill(t, tick(heldLeases, &ran))
+	if ran {
+		t.Fatalf("a second stack's launch on the database must find the fill still held: log=%q", logged.String())
+	}
+	second.holdIdleDuties(t)
+	second.releaseIdleDuties(t)
+	first.releaseIdleDuties(t)
+	testwait.Until(t, "the fill's lease given back by the release of the database's last stack", func() (string, bool) {
+		tick(heldLeases, &ran)()
+		return logged.String(), ran
+	})
+	unheld, unheldLeases := open()
+	other := &identifierRoleStack{Role: "R", Rig: rig, DatabaseURL: unheld}
+	ran = false
+	other.launchHoldingFill(t, tick(unheldLeases, &ran))
+	if !ran || other.fillHeld() {
+		t.Fatalf("a launch on a database no family holds the fill on must take no hold, so its first tick runs: ran=%t held=%t log=%q", ran, other.fillHeld(), logged.String())
+	}
+	err := famMiscFillRefusal(other.Role, true, logged.String())
+	if err == nil || !strings.Contains(err.Error(), "stack R ran a display tree fill pass on a database that holds the fill: ") || !strings.Contains(err.Error(), "lease="+identifierFillDuty) {
+		t.Fatalf("the start check must name a fill pass the duty gate logged as run: %v", err)
+	}
+	t.Logf("must-fail control a fill pass that ran: %v", err)
 }
 
 // TestIdentifierOpeningWaitReadsEveryServingProcessesFailures holds an opening wait
