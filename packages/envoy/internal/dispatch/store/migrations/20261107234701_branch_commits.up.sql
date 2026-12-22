@@ -60,6 +60,6 @@ create table branch_commits (
     branch text not null,
     sha text not null,
     on_branch boolean not null,
-    checked_at timestamptz not null default now(),
+    checked_at timestamptz not null,
     primary key (repo, branch, sha)
 );
