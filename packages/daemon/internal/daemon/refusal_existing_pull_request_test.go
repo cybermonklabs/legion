@@ -281,6 +281,54 @@ func TestRefusalExistingPullRequestRevision(t *testing.T) {
 	}
 }
 
+func TestRegisterPlanTakesTwoDistinctExistingPullRequests(t *testing.T) {
+	t.Parallel()
+	r := newImportedRig(t, config.Project{})
+	number, _ := r.openExistingPull("bot", "deps/y", map[string]string{"other.txt": "Another dependency update\n"})
+	second := fmt.Sprintf("%s#%d", liveRepo, number)
+	needsFirst := fmt.Sprintf(" needs=%q", "dispatch://"+r.key+"/artifact/plan-md#b-first")
+	r.registerExistingPullPlan(existingPullTask("first", r.pullRequest(), "reviewer", "") +
+		existingPullTask("second", second, "reviewer", needsFirst))
+	if got, want := r.selectedPullTasks(1), []string{"first=" + r.pullRequest(), "second=" + second}; !slices.Equal(got, want) {
+		t.Fatalf("registration stored pull request assignments %v, want %v", got, want)
+	}
+}
+
+func TestRegisterPlanAddsAnUnboundPullRequestToAMixedPlan(t *testing.T) {
+	t.Parallel()
+	r := newImportedRig(t, config.Project{})
+	need := func(task string) string {
+		return "dispatch://" + r.key + "/artifact/plan-md#b-" + task
+	}
+	build := func(after string) string {
+		return fmt.Sprintf(":::plan_task{#build needs=%q steps=\"implementer reviewer\"}\nBuild the change.\n:::\n\n", need(after))
+	}
+	holder := existingPullTask("holder", r.pullRequest(), "reviewer", "")
+	artifact := r.registerExistingPullPlan(holder + build("holder"))
+	r.openGate(phase.Reviewing)
+	r.nextExistingPullReview("holder", importedBranch, r.pullRequest(), r.head)
+
+	number, _ := r.openExistingPull("bot", "deps/y", map[string]string{"other.txt": "Another dependency update\n"})
+	added := fmt.Sprintf("%s#%d", liveRepo, number)
+	var revised struct {
+		Artifact struct{ ID string }
+		Version  struct{ Number int }
+	}
+	r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/artifacts", map[string]string{
+		"name":    "plan.md",
+		"content": holder + existingPullTask("adopt", added, "reviewer", fmt.Sprintf(" needs=%q", need("holder"))) + build("adopt"),
+	}, http.StatusCreated, &revised)
+	if revised.Artifact.ID != artifact || revised.Version.Number != 2 {
+		t.Fatalf("Dispatch saved revision as %+v, want version 2 of %s", revised, artifact)
+	}
+	if status, body := r.registerPlan(artifact, 2); status != http.StatusOK {
+		t.Fatalf("registration with an unbound pull request = %d %s, want 200", status, body)
+	}
+	if got, want := r.selectedPullTasks(2), []string{"adopt=" + added, "build=#0", "holder=" + r.pullRequest()}; !slices.Equal(got, want) {
+		t.Fatalf("revised plan stored pull request assignments %v, want %v", got, want)
+	}
+}
+
 func TestRegisterPlanNamesThePullRequestHolderOnAnotherIssue(t *testing.T) {
 	t.Parallel()
 	for _, same := range []bool{true, false} {
