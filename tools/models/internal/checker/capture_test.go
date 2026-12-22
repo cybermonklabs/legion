@@ -262,14 +262,13 @@ func TestCaptureDoesNotWaitOnOpenDescendantDescriptors(t *testing.T) {
 
 	// The checker exits, but its descendant retains stdout and stderr until we close the
 	// connection after Capture returns. The test checks the result, not how fast it arrives.
-	out := Capture(t.Context(), Command{
-		Args: []string{"sh", "-c", `"$1" -test.run='^TestCaptureDoesNotWaitOnOpenDescendantDescriptors$' &
+	result := make(chan Output, 1)
+	go func() {
+		result <- Capture(t.Context(), Command{
+			Args: []string{"sh", "-c", `"$1" -test.run='^TestCaptureDoesNotWaitOnOpenDescendantDescriptors$' &
 printf 'checker finished\n'`, "sh", exe},
-		Timeout: 10 * time.Second,
-	})
-	if out.Incomplete() || out.Code != 0 || out.Text != "checker finished\n" {
-		t.Fatalf("checker did not finish independently of its descendant: %+v", out)
-	}
+		})
+	}()
 	if err := listener.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +276,14 @@ printf 'checker finished\n'`, "sh", exe},
 	if err != nil {
 		t.Fatalf("descendant did not connect: %v", err)
 	}
-	if err := conn.Close(); err != nil {
-		t.Fatal(err)
+	defer conn.Close()
+
+	select {
+	case out := <-result:
+		if out.Incomplete() || out.Code != 0 || out.Text != "checker finished\n" {
+			t.Fatalf("checker did not finish independently of its descendant: %+v", out)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Capture did not return while the descendant held its output open")
 	}
 }
