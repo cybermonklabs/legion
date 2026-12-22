@@ -46,8 +46,7 @@ const NoGitHub = "file:///nonexistent/legion-test-names-no-github"
 // cmd/legion's TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuardRead walks this module's tests for builds of `legion` that lack it.
 const NoNetworkLinked = "-X main.leakguardCurl=" + NoCurl + " -X main.leakguardLsRemoteOrigin=" + NoGitHub
 
-// LegionLinkFlags is the -X flags that cmd/legion's tests and the push step's
-// harness in internal/leakguard (buildKit) link into each `legion` they build to run: NoNetworkLinked,
+// LegionLinkFlags is the -X flags that cmd/legion's tests link into each `legion` they build: NoNetworkLinked,
 // NoCurl as the curl of its record of a TLS handshake timeout (tlsTimeoutCurl) and stamps as that
 // record's stamps directory (tlsTimeoutStampDir), so no record probes a host or keeps a stamp of
 // the machine's; roleState as its role state volume (ghRoleStateBase), so it reaches no state of

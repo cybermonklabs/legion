@@ -288,7 +288,7 @@ def Progressing (reaches : Notice → Prop) (s : State) : Prop :=
 /-! ## The input's contract -/
 
 /-- R14, R29: the plan's needs have no cycle. `plan.Validate` refuses a plan with a cycle of needs
-(`packages/daemon/internal/plan/validate.go:329-332`, reason `needsItself`), and `register_plan` stores only plans it
+(`packages/daemon/internal/plan/validate.go:332-335`, reason `needsItself`), and `register_plan` stores only plans it
 takes. Stated as a rank that every need of a task of the state lowers. -/
 def NeedsAcyclic (s : State) : Prop :=
   ∃ rank : String → Nat, ∀ t ∈ s.tasks, ∀ n ∈ t.needs, rank n < rank t.id
@@ -318,7 +318,7 @@ instance (s : State) : Decidable (MergeAhead s) :=
 
 /-- The loader's contract on the plan's sinks (README, "The input's contracts"): a plan the loader gives, for any event but
 the delivery of an owe, of an issue whose merge is still ahead has one sink. It rests on three things, none a count of
-stored rows. Intake refuses a plan of more than one (`plan.Supported`, `plan/validate.go:831`), and every writer of a
+stored rows. Intake refuses a plan of more than one (`plan.Supported`, `plan/validate.go:855`), and every writer of a
 plan stores exactly a version intake took, or the one task of the default steps, so no writer of this release stores a
 plan of two or more tasks with every stored needs array empty. Rows of that shape make each of their tasks a sink: the
 load refuses such a plan of an issue whose change has not merged and no one sink of which takes its merge
