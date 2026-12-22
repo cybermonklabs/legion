@@ -1216,11 +1216,21 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		// an operator reaches it through kubectl port-forward.
 		appEnv = append(appEnv, valueEnv("DISPATCH_PPROF_PORT", strconv.Itoa(s.pprofPort)))
 	}
+	// The event store's ClickHouse, which Dispatch applies the event schema to. Only the worker
+	// role's job event store migrations (telemetry.Run) reads its three settings, so they go where
+	// appEnv would hold them only to a Deployment whose roles include worker (withEventStore). Its
+	// password is a key of <hostname>-dispatch, whose checksum the pod carries, so a new password
+	// rolls the app's pods.
+	var eventStoreEnv corev1.EnvVarArray
+	eventStoreAt := len(appEnv)
 	if s.eventStore {
-		// The event store's ClickHouse, which Dispatch applies the event schema to. Its password is
-		// a key of <hostname>-dispatch, whose checksum the pod carries, so a new password rolls the
-		// app's pods.
-		appEnv = append(appEnv, dispatchEventStoreEnv(args.EventStore, dispatch, dispatchSecretName)...)
+		eventStoreEnv = dispatchEventStoreEnv(args.EventStore, dispatch, dispatchSecretName)
+	}
+	withEventStore := func(base corev1.EnvVarArray, runsWorker bool) corev1.EnvVarArray {
+		if len(eventStoreEnv) == 0 || !runsWorker {
+			return base
+		}
+		return slices.Insert(slices.Clone(base), eventStoreAt, eventStoreEnv...)
 	}
 	if s.apiV1End != "" {
 		// The end of /api/v1, which Dispatch holds /api/v1 requests to: a Sunset header while
@@ -1279,7 +1289,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	appWait := (time.Duration(dispatchAppAwaitSeconds(s.graceSeconds)) * time.Second).String()
 	appTimeouts := pulumi.Timeouts(&pulumi.CustomTimeouts{Create: appWait, Update: appWait})
 	if len(s.roles) == 0 {
-		env := s.connectionBudgets[s.hostname].appendEnv(appEnv)
+		env := s.connectionBudgets[s.hostname].appendEnv(withEventStore(appEnv, true))
 		pod := appPod(s.appResources.appCPU, s.appResources.appMemory, env)
 		if _, err := deployment(s.hostname, s.replicas, dispatchDefaultMaxSurge, false, s.disruption.appPDBMinAvailable, appChecksums, pod, true, waitForAppGrants, appTimeouts); err != nil {
 			return dispatchAccountUIDs{}, err
@@ -1303,7 +1313,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		if entry.hasAPI() {
 			opts = append(opts, pulumi.DependsOn(others))
 		}
-		env := dispatchRoleEnv(appEnv, entry, s.connectionBudgets[entry.name])
+		env := dispatchRoleEnv(withEventStore(appEnv, entry.runsWorker()), entry, s.connectionBudgets[entry.name])
 		workload, err := deployment(entry.name, entry.strategyReplicas, entry.maxSurge, entry.autoscaler != nil, entry.pdbMinAvailable, appChecksums, appPod(entry.cpu, entry.memory, env), true, opts...)
 		if err != nil {
 			return dispatchAccountUIDs{}, err

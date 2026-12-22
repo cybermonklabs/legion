@@ -2305,7 +2305,8 @@ the program that runs its store; that store meets "What a deployment must provid
 `packages/envoy/internal/dispatch/telemetry/REFERENCE.md`. The component sets
 `DISPATCH_CLICKHOUSE_URL` and `DISPATCH_CLICKHOUSE_SCHEMA_USER` to the first two on the
 `envoy-dispatch` container alone, and `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` from the key of that
-name it adds to the Secret `<hostname>-dispatch`. Dispatch applies the schema in the background
+name it adds to the Secret `<hostname>-dispatch`.
+With `roles`, only the Deployments of the entries whose roles include `worker` get the three, since only the `worker` role applies the schema. Dispatch applies the schema in the background
 once its Postgres migrations have run, and runs it again every 5 minutes until every migration has
 applied, so the app starts and serves while the store is down or not yet made. Once each value
 resolves, the component refuses what Dispatch refuses at its start, naming the field, such as

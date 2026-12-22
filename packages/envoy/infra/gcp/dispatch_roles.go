@@ -63,6 +63,8 @@ type dispatchRole struct {
 
 func (r dispatchRole) hasAPI() bool { return r.roles.Has(roles.API) }
 
+func (r dispatchRole) runsWorker() bool { return r.roles.Has(roles.Worker) }
+
 // newDispatchRoles resolves the named app Deployments before anything registers.
 func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatchRole, error) {
 	if len(entries) == 0 {

@@ -837,9 +837,11 @@ type DispatchArgs struct {
 	ApiV1End string `pulumi:"apiV1End,optional"`
 
 	// EventStore is the ClickHouse of Legion's event store, whose event schema Dispatch applies:
-	// the app's envoy-dispatch container gets DISPATCH_CLICKHOUSE_URL and
-	// DISPATCH_CLICKHOUSE_SCHEMA_USER as values, and DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD from the
-	// key of that name of the Secret <hostname>-dispatch. Dispatch applies the schema in the
+	// the envoy-dispatch container of the app, or of each roles entry whose roles include worker,
+	// gets DISPATCH_CLICKHOUSE_URL and DISPATCH_CLICKHOUSE_SCHEMA_USER as values, and
+	// DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD from the key of that name of the Secret
+	// <hostname>-dispatch; an entry without worker gets none of the three, since only the worker
+	// role applies the schema. Dispatch applies the schema in the
 	// background once its Postgres migrations have run, and runs it again every 5 minutes until
 	// it has all applied, so the app starts and serves whether the store answers or not. Its url,
 	// schemaUser and schemaPassword are all required, schemaPassword the empty string for a user
