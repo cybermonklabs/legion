@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The `dispatch_issue_update` tool says that, while Legion reports an issue as `verifying`, an
+  agent's `done` on it, the controller's included, is refused with `STATUS_WRITE_NOT_PERMITTED`.
+time: 2026-12-22T04:44:04Z
+custom:
+  Issue: INFRA-3570

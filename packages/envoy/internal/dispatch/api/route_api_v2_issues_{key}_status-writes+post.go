@@ -58,6 +58,7 @@ var _ = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal, issueStatusInvalidRefusal,
 			parentStatusConflictRefusal,
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
+			apicode.Refusal{Condition: apicode.MergedCloseNotPermitted, Code: apicode.StatusWriteNotPermitted},
 			apicode.Refusal{Condition: apicode.StatusWriteInputInvalid, Code: apicode.StatusWriteInput},
 			apicode.Refusal{Condition: apicode.WriteIDCarried, Code: apicode.WriteIDTaken},
 			apicode.Refusal{Condition: apicode.IssueInputInvalid, Code: apicode.InvalidIssue},

@@ -1671,7 +1671,10 @@ export const dispatchToolSpecs = [
       "an issue moves each closed issue above it in such a project to in_progress in the same " +
       "write. In a listed Legion tree, a child that has not started or been paused can be moved to todo " +
       "by its managing architect on a proven session. Other agent status changes on those children and " +
-      "agent reopens of closed children are refused with STATUS_WRITE_NOT_PERMITTED. Only a person or " +
+      "agent reopens of closed children are refused with STATUS_WRITE_NOT_PERMITTED. While Legion " +
+      "reports an issue of such a project, root or child, as verifying (its work merged and waits for " +
+      "its checks), only a person or Legion closes it: any agent's done, the controller's too, is " +
+      "refused with STATUS_WRITE_NOT_PERMITTED. Only a person or " +
       "the project's controller removes the legion label (LEGION_LABEL_NOT_PERMITTED). " +
       "include_children and unlink_children tell Dispatch what to do with the open issues under " +
       "the issue. Each goes with status alone, with reason when the status is done, and with " +

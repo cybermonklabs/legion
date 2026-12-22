@@ -18,7 +18,9 @@ const childStatusRightsText = "In projects the parent-status rule lists, a statu
 	"needs a person (a person's own credential, not a person's pod token), the child's proven project controller, " +
 	"or (while it is still unstarted and unpaused) a proven architect above it in its Legion tree setting it to todo. " +
 	"The daemon keeps lifecycle writes for children already in Todo or in flight, not moves to backlog, icebox or " +
-	"triage. A move of a Legion root to backlog also needs a person or its proven controller. A refusal is " +
+	"triage. A move of a Legion root to backlog also needs a person or its proven controller. Done on any issue, " +
+	"root or child, that the project's Legion daemon reports as verifying (its work merged and its close waits " +
+	"for its checks) needs a person or that daemon itself; the controller is refused too. A refusal is " +
 	"403 STATUS_WRITE_NOT_PERMITTED. " +
 	"An event for an actual transition by a proven project status controller carries status_role: controller. "
 
@@ -101,6 +103,17 @@ func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer iss
 	}
 	var authorization statusAuthorization
 	status := *step.statusAfter
+	if status == "done" && !personOrStatusRepair(writer) && !writer.provesProjectDaemon(step.project) {
+		// R22: "Only these four or a person close an issue whose work merged." The daemon judges
+		// the four, and verifying is its phase for merged work that waits for them.
+		waits, err := legion.MergedWorkWaits(ctx, q, step.project, step.key)
+		if err != nil {
+			return statusAuthorization{}, fmt.Errorf("read whether the merged work of %s waits: %w", step.key, err)
+		}
+		if waits {
+			return statusAuthorization{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: its work merged and waits for its checks; only Legion's completion or a person closes it.", step.key, step.statusBefore))
+		}
+	}
 	parent := step.parentBefore
 	if step.reparent {
 		parent = step.parentAfter

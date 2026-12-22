@@ -396,6 +396,67 @@ func TestOnlyAPersonOrTheControllerRemovesTheLegionLabel(t *testing.T) {
 	}
 }
 
+// mergedWorkWaiting makes an issue in testing under parent, a Legion root where parent is empty,
+// that the project's daemon reports as verifying from at: its work merged and its close waits.
+func mergedWorkWaiting(t *testing.T, rig *legionStatusRig, parent string, at time.Time) string {
+	t.Helper()
+	var labels []string
+	if parent == "" {
+		labels = []string{"legion"}
+	}
+	key := rig.issue(t, labels, parent, "testing")
+	seedLegionObservation(t, rig.database, brokerTestProject, key, legion.FieldPhase, `"verifying"`, at)
+	return key
+}
+
+// TestOnlyLegionsCompletionOrAPersonClosesMergedWorkThatWaits: while the project's daemon reports
+// an issue, child or root, as verifying, the controller's done is refused on every status route
+// and changes nothing, as is an ordinary session's done on a root. A person's done and the
+// daemon's own done are taken, and the controller's done is taken once the daemon reports the
+// issue done.
+func TestOnlyLegionsCompletionOrAPersonClosesMergedWorkThatWaits(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	nameLegionDaemon(t, rig.handler, brokerTestProject, "http://legion.example.invalid")
+	controller := rig.provenSession(t, childStatusController)
+	session := rig.provenSession(t, childStatusArchitect)
+	person := rig.credential(t, "a personal token holding person")
+	daemon := rig.credential(t, legionDaemonToken)
+	root := rig.issue(t, []string{"legion"}, "", "in_progress")
+	patch := childStatusRoutes[0]
+	now := time.Now()
+	for _, tree := range []struct{ name, parent string }{{"child", root}, {"root", ""}} {
+		t.Run(tree.name, func(t *testing.T) {
+			waiting := mergedWorkWaiting(t, rig, tree.parent, now)
+			refused := []legionCredential{controller}
+			if tree.parent == "" {
+				refused = append(refused, session)
+			}
+			for _, as := range refused {
+				for _, route := range childStatusRoutes {
+					before := childStatusSnapshotOf(t, rig, root, waiting)
+					if route.cascade {
+						requireChildStatusRefusal(t, route.write(t, rig, as, waiting, "done", true), "STATUS_WRITE_NOT_PERMITTED", "merged")
+					}
+					requireChildStatusRefusal(t, route.write(t, rig, as, waiting, "done", false), "STATUS_WRITE_NOT_PERMITTED", "merged")
+					requireChildStatusUnchanged(t, rig, before, root, waiting)
+				}
+			}
+			requireTaken(t, "a person closes merged work that waits", patch.write(t, rig, person, waiting, "done", false), http.StatusOK)
+			(ruleRig{database: rig.database}).requireIssue(t, waiting, "done", tree.parent)
+
+			completed := mergedWorkWaiting(t, rig, tree.parent, now)
+			requireTaken(t, "the daemon's completion", patch.write(t, rig, daemon, completed, "done", false), http.StatusOK)
+			(ruleRig{database: rig.database}).requireIssue(t, completed, "done", tree.parent)
+
+			passed := mergedWorkWaiting(t, rig, tree.parent, now)
+			seedLegionObservation(t, rig.database, brokerTestProject, passed, legion.FieldPhase, `"done"`, now.Add(time.Second))
+			requireTaken(t, "the controller closes it once the daemon reports it done", patch.write(t, rig, controller, passed, "done", false), http.StatusOK)
+			(ruleRig{database: rig.database}).requireIssue(t, passed, "done", tree.parent)
+		})
+	}
+}
+
 func TestAReplacedManagersStatusWriteCommitsNothing(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)
@@ -617,8 +678,8 @@ func TestAControllersReopenReadsItsBindingOnceAndRechecksIt(t *testing.T) {
 }
 
 // TestTheChildStatusRefusalsAreDeclaredOnTheirV2Routes: each code a v2 route answers an
-// unrelated agent's status write or legion label removal with is listed, at the status it
-// answered, in that operation's x-refusal-codes.
+// unrelated agent's status write, close of a root whose merged work waits, or legion label removal
+// with is listed, at the status it answered, in that operation's x-refusal-codes.
 func TestTheChildStatusRefusalsAreDeclaredOnTheirV2Routes(t *testing.T) {
 	t.Parallel()
 	operations := map[string]apiRoute{}
@@ -626,6 +687,7 @@ func TestTheChildStatusRefusalsAreDeclaredOnTheirV2Routes(t *testing.T) {
 		operations[route.Method+" "+route.Pattern] = route
 	}
 	rig := childStatusRig(t)
+	nameLegionDaemon(t, rig.handler, brokerTestProject, "http://legion.example.invalid")
 	root := rig.issue(t, []string{"legion"}, "", "in_progress")
 	stranger := rig.provenSession(t, "ses-unrelated-agent")
 	for _, refused := range []struct {
@@ -637,6 +699,12 @@ func TestTheChildStatusRefusalsAreDeclaredOnTheirV2Routes(t *testing.T) {
 		}},
 		{"a marked status write", "POST /api/v2/issues/{key}/status-writes", func() *httptest.ResponseRecorder {
 			return childStatusRoutes[5].write(t, rig, stranger, rig.issue(t, nil, root, "triage"), "backlog", false)
+		}},
+		{"a close of merged work that waits", "PATCH /api/v2/issues/{key}", func() *httptest.ResponseRecorder {
+			return childStatusRoutes[1].write(t, rig, stranger, mergedWorkWaiting(t, rig, "", time.Now()), "done", false)
+		}},
+		{"a marked close of merged work that waits", "POST /api/v2/issues/{key}/status-writes", func() *httptest.ResponseRecorder {
+			return childStatusRoutes[5].write(t, rig, stranger, mergedWorkWaiting(t, rig, "", time.Now()), "done", false)
 		}},
 		{"a legion label removal", "PATCH /api/v2/issues/{key}", func() *httptest.ResponseRecorder {
 			return stranger.send(t, http.MethodPatch, "/api/v2/issues/"+root, map[string]any{"labels": []string{}})

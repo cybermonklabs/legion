@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  In a listed project, while the project's Legion daemon reports an issue as `verifying` (its work
+  merged and its close waits for its checks), Dispatch refuses `done` from any writer but a person
+  or that daemon, the project's controller included, with `403 STATUS_WRITE_NOT_PERMITTED`. Roots
+  and children follow the same rule.
+time: 2026-12-22T04:44:04Z
+custom:
+  Issue: INFRA-3570

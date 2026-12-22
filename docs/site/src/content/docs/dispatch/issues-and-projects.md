@@ -88,6 +88,7 @@ Dispatch refuses other agent moves, whether they target one child or include chi
 Only a person or the project's controller can park a Legion child, or move a Legion root to Backlog.
 The controller can do this without permission to set priority P0.
 The daemon still records the work and its completion, but cannot start or resume a child in Triage, Icebox or Backlog.
+While the daemon reports an issue, root or child, as verifying (its work merged and its close waits for its checks), only a person or the daemon closes it: Dispatch refuses Done from anyone else, the controller included.
 Removing the `legion` label from any issue also needs a person or the project's controller.
 To see why a Todo child has not started, read `start_wait` in `GET /api/v2/issues/{key}?include=legion`.
 When the daemon reports a hold, `start_hold_reason` gives its reason, such as `design_gate` for a hold on approval.

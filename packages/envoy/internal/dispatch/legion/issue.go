@@ -198,6 +198,21 @@ func ChildStartHistory(ctx context.Context, q interface {
 	return started, paused, err
 }
 
+// MergedWorkWaits reports whether project's daemon reports key at PhaseVerifying: its work merged
+// and its close waits until the daemon finds the issue complete. Rows a daemon left after the
+// project's Legion setting was deleted are no daemon's state now (DeleteSettings), so they report
+// nothing.
+func MergedWorkWaits(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, project, key string) (bool, error) {
+	var waits bool
+	err := q.QueryRow(ctx, `select exists (
+		select from legion_settings s join legion_current c on c.project = s.project
+		where s.project = $1 and c.issue_key = $2 and c.field = $3 and c.value = to_jsonb($4::text)
+	)`, project, key, FieldPhase, PhaseVerifying).Scan(&waits)
+	return waits, err
+}
+
 // Blockers is the issues `admission.blocked` names as holding each issue, by that issue, each list
 // in the order the daemon stored it, never sorted, and nil for a nil Admission. It is the one rule
 // of which entry names an issue's blockers: the map is filled in the block's stored order, so an

@@ -957,6 +957,9 @@ descendants. That read, or a later one, writes `testing` once no descendant is o
 While a descendant is open and no task of its plan is ready or running, the daemon does not advance
 the issue's status. If a session or the controller writes a status the workflow does not accept,
 the daemon restores the status it kept before that write.
+In a project whose issues Dispatch's parent-status rule covers, Dispatch refuses a `done` from a
+session or the controller while it holds the issue as `verifying`: only a person or the daemon's
+own close closes it there.
 It holds no admission slot, no worker starts for the phase, and the move suspends no role.
 It stays there until all of these hold:
 
