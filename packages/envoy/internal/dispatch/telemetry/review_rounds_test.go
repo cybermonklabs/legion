@@ -13,7 +13,7 @@ import (
 )
 
 // reviewRoundsMigration is the migration that makes events.review_rounds.
-const reviewRoundsMigration = "schema/20261222110857_review_rounds.up.sql"
+const reviewRoundsMigration = "schema/20261222145342_review_rounds.up.sql"
 
 // reviewBodyCap is the runes of a review's body the GitHub lane keeps (contracts'
 // maxEnvelopeBodyRunes, 48 Ki).

@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  The event store now gives each issue's review rounds. Migration `20261222110857_review_rounds`,
+  The event store now gives each issue's review rounds. Migration `20261222145342_review_rounds`,
   which Dispatch applies at boot with the store's other migrations, adds
   `events.pull_request_reviews`, filled from each GitHub `pull_request_review` delivery
   (submissions and dismissals, one row per review and action), and the view
