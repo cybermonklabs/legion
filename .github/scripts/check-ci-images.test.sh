@@ -77,12 +77,12 @@ TAR_DOCKERFILE=.github/tar-build/tar-build.Dockerfile
 TAR_LABEL=legion.tar-build-image.source-sha256
 REGISTRY=ghcr.io/cybermonklabs/legion/ci
 # The nats-server fork commit the fixture's nats-hub Dockerfile builds (ARG NATS_COMMIT), and the
-# pseudo-version of that commit every fixture go.mod replaces nats-server with, which rule 13
+# pseudo-version of that commit every fixture go.mod replaces nats-server with, which rule 14
 # holds the two to. NATS_FORK_OTHER is another commit's pseudo-version.
 NATS_FORK_COMMIT=0123456789ab0123456789ab0123456789ab0123
 NATS_FORK_VERSION=v2.0.0-20261221025907-0123456789ab
 NATS_FORK_OTHER=v2.0.0-20261222000000-fedcba987654
-# The three go.mod files whose nats-server replace rule 13 reads.
+# The three go.mod files whose nats-server replace rule 14 reads.
 NATS_GO_MODS="packages/envoy/go.mod packages/daemon/go.mod packages/envoy/infra/go.mod"
 # The same package as a job's services: and container: images name it (check-ci-images.sh's
 # RUNNER_REGISTRY): the runner logs in before it pulls from a registry host of exactly ghcr.io.
@@ -152,6 +152,7 @@ fixture() {
     "$root/.github/pgvector-textsearch" "$root/.github/tar-build" "$root/.github/nats-hub" \
     "$root/.github/ci-tools" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
+    "$root/packages/envoy/infra/frontdoor-tailscale" \
     "$root/packages/daemon/docker" \
     "$root/packages/envoy/internal/testnats" "$root/packages/envoy/internal/testpg" \
     "$root/packages/envoy/internal/tests3" "$root/packages/envoy-client/test" \
@@ -246,6 +247,10 @@ YAML
     printf 'module example.com/%s\n\ngo 1.25.0\n\nreplace github.com/nats-io/nats-server/v2 => github.com/example/nats-server/v2 %s\n' \
       "${go_mod%/go.mod}" "$NATS_FORK_VERSION" > "$root/$go_mod"
   done
+  cat > "$root/packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile" <<YAML
+FROM $REGISTRY@$NATS
+RUN echo the front-door tailscaled
+YAML
   cat > "$root/packages/envoy/docker/Dockerfile" <<YAML
 FROM $REGISTRY@$GOLANG AS build
 RUN go build ./...
@@ -937,7 +942,7 @@ check "and the pgvector-textsearch row" \
 check "with the branch dispatch as their remedy" \
   "$(contains "$out" 'Dispatch .github/workflows/image-publish.yaml on this branch')"
 
-echo "case: rule 12 — the worker's tar stage builds on the tar-build row alone"
+echo "case: rule 13 — the worker's tar stage builds on the tar-build row alone"
 # Rule 6 accepts a FROM on any row's digest, so the tree mode passes a tar stage on another
 # row. The package mode holds that stage to the tar-build row, whose image only main builds.
 root=$(fixture tar-stage-other-row)
@@ -977,7 +982,7 @@ check "the package mode refuses a worker Dockerfile with no tar stage" "$(is "$s
 check "naming the tar-build row it must build on" \
   "$(contains "$out" "packages/daemon/docker/worker.Dockerfile:1: this Dockerfile names no stage tar, and .github/ci-images.yaml holds the row built from $TAR_DOCKERFILE ($TAR_BUILD)")"
 
-echo "case: rule 12 — tar-checked cannot take a different base"
+echo "case: rule 13 — tar-checked cannot take a different base"
 root=$(fixture tar-checked-good)
 tar_row "$root" "$TAR_BUILD"
 tar_stage "$root" "$TAR_BUILD"
@@ -1549,7 +1554,7 @@ check "a script that assigns it only inside a block fails" "$(is "$status" 1)"
 check "naming the script and the constant" \
   "$(contains "$out" "packages/pi-legion/scripts/skill-scenarios/rig.sh:1: the test of //bazel/images:ci_ubuntu_24_04 holds its loaded tag to this file's constant judge_image, and the file assigns judge_image no string literal")"
 
-echo "case: rule 13 — the nats-hub image builds another fork commit than the go.mod replaces pin"
+echo "case: rule 14 — the nats-hub image builds another fork commit than the go.mod replaces pin"
 # The nats-hub image builds nats-server from the fork commit its ARG NATS_COMMIT names, and the
 # tests link the commit the nats-server replace of three go.mod files pins. A cut of the fork
 # moves all four: one moved alone leaves the hub running a commit no test ran.

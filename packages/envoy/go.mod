@@ -64,6 +64,7 @@ require (
 	github.com/wasilibs/go-pgquery v0.0.0-20261027025405-3048dd293555
 	github.com/yuin/goldmark v1.8.6
 	go.opentelemetry.io/otel v1.47.0
+	go.uber.org/goleak v1.3.0
 	golang.org/x/crypto v0.61.0
 	golang.org/x/exp v0.0.0-20261113113407-e3970619a1a4
 	golang.org/x/net v0.65.0
@@ -251,7 +252,7 @@ replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20
 // every in-process server and the build below run it.
 // packages/daemon/go.mod and infra/go.mod hold the same line for their builds with no workspace,
 // and ARG NATS_COMMIT of .github/nats-hub/nats-hub.Dockerfile names the same commit: move all four
-// together. Go refuses a workspace whose modules disagree on a replace, and rule 13 of
+// together. Go refuses a workspace whose modules disagree on a replace, and rule 14 of
 // .github/scripts/check-ci-images.sh refuses a tree where any of the four disagree.
 replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 v2.0.0-20261221025907-9e6ca93e0c1f
 

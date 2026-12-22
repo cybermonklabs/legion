@@ -2555,6 +2555,124 @@ test("dry-run carries steps, environment and race into its Job", () => {
   expect(secondConfig.run).not.toBe(config.run);
 });
 
+// The defaults come from the runs that took them, 2026-12-14 to 2026-12-20 (daemon-go-job.sh's
+// header); a caller that needs more passes its own.
+test("dry-run requests the measured defaults, and --cpu, --memory and --disk replace them", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "kubectl"), "#!/bin/sh\nprintf kueue.x-k8s.io/multikueue\n", {
+    mode: 0o755,
+  });
+  const settings = validSettings(dir);
+  type Manifest = {
+    spec: {
+      template: {
+        spec: {
+          volumes: { name: string; emptyDir?: { sizeLimit?: string } }[];
+          containers: {
+            name: string;
+            resources: { requests: Record<string, string>; limits: Record<string, string> };
+          }[];
+        };
+      };
+    };
+  };
+  const render = (name: string, extra: string[]) => {
+    const out = join(dir, name);
+    const result = client(
+      repo,
+      [
+        "--ref",
+        "HEAD",
+        "--step",
+        "packages/daemon:./internal/admit:TestFirst",
+        "--session",
+        "abc",
+        "--session-title",
+        "fixture",
+        "--dry-run",
+        ...extra,
+        "--out",
+        out,
+      ],
+      { LEGION_BUILD_JOB_SETTINGS: settings, PATH: `${bin}:${process.env.PATH}` }
+    );
+    expect(result.stderr.toString()).toBe("");
+    expect(result.exitCode).toBe(0);
+    const pod = (Bun.YAML.parse(readFileSync(join(out, "job.yaml"), "utf8")) as Manifest).spec
+      .template.spec;
+    const test = pod.containers.find((container) => container.name === "test");
+    return {
+      requests: test?.resources.requests,
+      limits: test?.resources.limits,
+      scratch: pod.volumes.find((volume) => volume.name === "scratch")?.emptyDir?.sizeLimit,
+    };
+  };
+  const shape = (cpu: string, memory: string, disk: string, scratch: string) => {
+    const amounts = { cpu, memory, "ephemeral-storage": disk };
+    return { requests: amounts, limits: amounts, scratch };
+  };
+  expect(render("defaults", [])).toEqual(shape("8", "32Gi", "20Gi", "18Gi"));
+  expect(render("race", ["--race"])).toEqual(shape("8", "32Gi", "20Gi", "18Gi"));
+  expect(render("memory-race", ["--memory", "24Gi", "--race"])).toEqual(
+    shape("8", "24Gi", "20Gi", "18Gi")
+  );
+  // The smallest and largest disk the client takes; scratch keeps 2 GiB out of each.
+  expect(render("smallest-disk", ["--disk", "3Gi"])).toEqual(shape("8", "32Gi", "3Gi", "1Gi"));
+  expect(render("largest-disk", ["--disk", "9999Gi"])).toEqual(
+    shape("8", "32Gi", "9999Gi", "9997Gi")
+  );
+  expect(render("larger", ["--cpu", "16", "--memory", "40Gi", "--disk", "50Gi"])).toEqual(
+    shape("16", "40Gi", "50Gi", "48Gi")
+  );
+});
+
+test("the client refuses a --disk that is not a whole number of GiB from 3 to 9999", () => {
+  // 9223372036854775807Gi fits Bash's arithmetic, but Kubernetes caps it at the same byte count as
+  // its scratch volume, which would leave nothing outside scratch.
+  for (const disk of [
+    "30G",
+    "31.5Gi",
+    "031Gi",
+    "2Gi",
+    "0Gi",
+    "Gi",
+    "10000Gi",
+    "9223372036854775807Gi",
+  ]) {
+    const result = run(
+      "--ref",
+      "HEAD",
+      "--step",
+      "packages/daemon:./internal/admit:TestFirst",
+      "--disk",
+      disk,
+      "--out",
+      "/nonexistent"
+    );
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr.toString()).toContain("--disk must be whole GiB");
+  }
+});
+
+test("the client refuses an empty --memory rather than taking a default", () => {
+  const result = run(
+    "--ref",
+    "HEAD",
+    "--step",
+    "packages/daemon:./internal/admit:TestFirst",
+    "--memory",
+    "",
+    "--race",
+    "--out",
+    "/nonexistent"
+  );
+  expect(result.exitCode).toBe(2);
+  expect(result.stderr.toString()).toContain("--memory is not a quantity");
+});
+
 /** The nats-server a REF's packages/envoy/go.mod names: the version its require gives, where it
  *  has one, and the module and version its replace gives where it has one. */
 interface NatsPin {

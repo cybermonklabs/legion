@@ -14,6 +14,7 @@ require (
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/jackc/puddle/v2 v2.2.3
+	github.com/nats-io/nats-server/v2 v2.15.4
 	github.com/nats-io/nats.go v1.56.1-0.20261214110948-3817e088bf1f
 	github.com/nats-io/nkeys v0.5.1
 	github.com/nats-io/nuid v1.0.1
@@ -189,7 +190,6 @@ require (
 	github.com/muesli/termenv v0.16.0 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/nats-io/jwt/v2 v2.9.1 // indirect
-	github.com/nats-io/nats-server/v2 v2.15.4 // indirect
 	github.com/nwaples/rardecode/v2 v2.1.0 // indirect
 	github.com/openai/openai-go/v3 v3.96.0 // indirect
 	github.com/opencontainers/go-digest v1.0.0 // indirect
@@ -290,6 +290,6 @@ replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20
 
 // nats-server from the nats-server fork's release, as packages/envoy/go.mod holds it, for a build
 // of this module with no workspace. Keep it equal to envoy's: the root go.work refuses
-// conflicting replacements, and rule 13 of .github/scripts/check-ci-images.sh holds it to envoy's
+// conflicting replacements, and rule 14 of .github/scripts/check-ci-images.sh holds it to envoy's
 // and to the nats-hub image's ARG NATS_COMMIT.
 replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 v2.0.0-20261221025907-9e6ca93e0c1f

@@ -147,7 +147,7 @@
 #      its file, `ghcr.io/cybermonklabs/legion/ci@<digest>`, whose digest starts with the last
 #      `-`-separated part of that loader's tag: `const <name> = "<reference>"` in Go and
 #      TypeScript, `<name>=<reference>` at the start of a line in a shell script.
-#  13. an ARG NATS_COMMIT of .github/nats-hub/nats-hub.Dockerfile that is not the commit the
+#  14. an ARG NATS_COMMIT of .github/nats-hub/nats-hub.Dockerfile that is not the commit the
 #      nats-server replace of packages/envoy/go.mod, packages/daemon/go.mod and
 #      packages/envoy/infra/go.mod pins, or three replaces that do not name one module version.
 #      The nats-hub image builds nats-server from the fork commit that ARG names, and every
@@ -221,7 +221,7 @@
 #      tree's recipe like any other. The base is the commit LEGION_BASE_SHA names, which
 #      //.github/scripts:check_ci_images_package reads through @ci_images_base and names in
 #      CI_IMAGES_BASE_STATE; a run with none admits no row at a base digest.
-#  12. a `tar` stage of packages/daemon/docker/worker.Dockerfile whose FROM names any image but
+#  13. a `tar` stage of packages/daemon/docker/worker.Dockerfile whose FROM names any image but
 #      the digest of the row built from .github/tar-build/tar-build.Dockerfile. Production's
 #      worker image copies its /usr/bin/tar from that stage, and that row is built and attested
 #      on main alone; rule 6 accepts a FROM on any row's digest, so without this rule a
@@ -488,7 +488,7 @@ LOADED_CONSTANTS = {
     "ci_nats_2_10": (Path("packages/envoy-client/test/nats-server.ts"), "NATS_IMAGE_DIGEST"),
     "ci_ubuntu_24_04": (Path("packages/pi-legion/scripts/skill-scenarios/rig.sh"), "judge_image"),
 }
-# Rule 13: the nats-hub image's Dockerfile, the ARG that names the fork commit it builds, the
+# Rule 14: the nats-hub image's Dockerfile, the ARG that names the fork commit it builds, the
 # go.mod files whose nats-server replace pins the commit the tests link, and the replace line
 # itself, alone or inside a replace block: a module and its version, or a directory, which has
 # none, read with any `//` comment cut off. A pseudo-version ends in the commit's first 12 hex.
@@ -550,6 +550,8 @@ REACH = (
     # test-x86_64 leg of ci.yaml and release-envoy-listener.yaml releases.
     "packages/envoy/docker/merge-window.Dockerfile",
     "packages/envoy/infra/host/heldportwrapper/Dockerfile",
+    # The front-door Tailscale image, which .github/workflows/frontdoor-tailscale-image.yaml builds.
+    "packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile",
     "packages/daemon/docker/worker.Dockerfile",
     "packages/envoy/internal/testnats/nats.go",
     "packages/envoy/internal/testpg/testpg.go",
@@ -848,7 +850,7 @@ def verdict(what: str, summary: str) -> None:
     raise SystemExit(0)
 
 
-# ---------------------------------------------------------------- rules 9 and 10: the package
+# ---------------------------------------------------------------- rules 9, 10: the package
 class PackageRead(NamedTuple):
     """What this mode read about one row's digest. `status` is the HTTP status of the manifest
     HEAD rule 9 reads, and `unread`, where no try of that HEAD got an answer from ghcr.io, says
@@ -1952,8 +1954,8 @@ if MODE == PACKAGE:
                     f"runs, in this change's run, after the merge, on a schedule or by hand. Name a "
                     f"digest the package holds, such as a row's of {CI_IMAGES}."
                 )
-    # Hold the entire path from the main-only tar builder to the installed binary, including
-    # the intermediate stage that checks it on this runner's kernel.
+    # Rule 13: hold the entire path from the main-only tar builder to the installed binary,
+    # including the intermediate stage that checks it on this runner's kernel.
     tar_digests = {
         row.digest for row in readable
         if row.kind == BUILT and Path(row.source).as_posix() == TAR_BUILD
@@ -2166,7 +2168,7 @@ for name, (path, constant) in LOADED_CONSTANTS.items():
             f"start of {constant}'s digest. Write {wanted}, the digest of the oci.pull {name}."
         )
 
-# ---------------------------------------------------------------- rule 13: the nats-hub commit
+# ---------------------------------------------------------------- rule 14: the nats-hub commit
 # The nats-hub image builds the fork commit its ARG NATS_COMMIT names, and the tests link the
 # commit the nats-server replace of each NATS_GO_MODS file pins, so the four are held together.
 go_mods_listed = ", ".join(str(path) for path in NATS_GO_MODS[:-1]) + f" and {NATS_GO_MODS[-1]}"

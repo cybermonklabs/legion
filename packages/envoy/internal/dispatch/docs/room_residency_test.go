@@ -1258,8 +1258,10 @@ func TestAWedgedCommitReportsRatherThanWedgingTheSuite(t *testing.T) {
 	// exceeds the 54.56 s the child took under -race, setup and teardown included.
 	const childDeadline = 180 * time.Second
 	started := time.Now()
+	// The child runs a named case, which can be assigned to a different shard.
 	stdout, stderr, err := testwait.RunChild(t, os.Args[0], childDeadline,
-		"^TestAWriteSurvivesItsIssueClosingAsItPublishes$/^20_paragraphs$", parkedCommitEnv+"=0")
+		"^TestAWriteSurvivesItsIssueClosingAsItPublishes$/^20_paragraphs$", parkedCommitEnv+"=0",
+		"TEST_TOTAL_SHARDS=", "TEST_SHARD_INDEX=", "TEST_SHARD_STATUS_FILE=")
 	output := stdout + stderr
 	took := time.Since(started).Round(time.Millisecond)
 	if err == nil {
