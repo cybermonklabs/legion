@@ -71,6 +71,11 @@ if (!ciPostgres || !ciDatabaseURL) throw new Error("could not read ci.yaml's Pos
 const ciPostgresImage = ciPostgres[1].replace("ghcr.io:443/", "ghcr.io/");
 const ciPostgresPassword = ciPostgres[2];
 const ciDatabase = ciDatabaseURL[1];
+const bazelScram = /def postgres_server\([^)]*scram_iterations = (\d+)/.exec(
+  readFileSync(join(root, "bazel/postgres/defs.bzl"), "utf8")
+);
+if (!bazelScram) throw new Error("could not read postgres_server's scram_iterations default");
+const bazelScramIterations = bazelScram[1];
 // CI's pg_stat server, //bazel/postgres:server_pg_stat: the service's settings, then the -c
 // arguments its target adds, a later setting of a name replacing the earlier.
 const pgStatTarget = /postgres_server\(\s*name = "server_pg_stat",\s*args = \[([^\]]*)\]/.exec(
@@ -2413,9 +2418,21 @@ go_test_part(
 test("dry-run carries steps, environment and race into its Job", () => {
   const dir = scratch();
   const repo = checkout(dir, {
-    "packages/daemon/internal/admit/BUILD.bazel": pgStatBuild,
-    "packages/daemon/internal/answer/BUILD.bazel":
-      'go_test(\n    name = "answer_test",\n    services = ["postgres_bun"],\n)\n',
+    "packages/daemon/internal/admit/BUILD.bazel": `${pgStatBuild}
+go_test(
+    name = "admit_test",
+    services = [  # Use the default login, not "postgres_bun".
+        "postgres",
+    ],
+)
+`,
+    "packages/daemon/internal/answer/BUILD.bazel": `go_test(
+    name = "answer_test",
+    services = [
+        "postgres_bun",
+    ],
+)
+`,
   });
   const bin = join(dir, "bin");
   mkdirSync(bin);
@@ -2569,6 +2586,11 @@ test("dry-run carries steps, environment and race into its Job", () => {
     expect(server?.restartPolicy).toBe("Always");
     expect(server?.args).toEqual([...args]);
     expect(server?.env).toContainEqual({ name: "POSTGRES_PASSWORD", value: ciPostgresPassword });
+    const initdbArgs =
+      server?.env.find((entry) => entry.name === "POSTGRES_INITDB_ARGS")?.value?.split(/\s+/) ?? [];
+    expect(
+      initdbArgs.filter((arg, index) => initdbArgs[index - 1] === "-c" && arg.startsWith("scram_iterations="))
+    ).toEqual([`scram_iterations=${bazelScramIterations}`]);
     expect(server?.securityContext).toEqual(pod.containers[0]?.securityContext);
     const shm = server?.volumeMounts.find((mount) => mount.mountPath === "/dev/shm");
     expect(pod.volumes.find((volume) => volume.name === shm?.name)?.emptyDir).toEqual({
