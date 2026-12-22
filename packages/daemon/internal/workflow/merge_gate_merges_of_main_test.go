@@ -132,6 +132,11 @@ func TestAStaleReviewAndAcceptanceRunAgainAtAnOpenMerge(t *testing.T) {
 	if queue := w.tasks()["d"].Reruns; len(queue) != 1 || queue[0] != 3 {
 		t.Fatalf("reruns after review = %v, want only the owner's acceptance", queue)
 	}
+	owner := claim.Token(treeRoleToken(t, f.issue.Key, claim.RoleArchitect))
+	if acceptance := w.run("d", 3); acceptance.Mark != record.RunOpen ||
+		acceptance.Claim != owner || acceptance.Role != claim.RoleArchitect {
+		t.Fatalf("renewed acceptance = %+v, want an open acceptance of owner %s, not a reviewer run", acceptance, owner)
+	}
 	mustTake(t, "owner accepts the new head", w.signOff("renewed-signoff", "d"))
 	checkStanding()
 	mustTake(t, "merger merges the reaccepted head", apply("merged-new-work", intake.PullRequestMerged{
