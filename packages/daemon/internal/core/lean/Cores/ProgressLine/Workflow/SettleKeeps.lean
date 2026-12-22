@@ -7,13 +7,12 @@ open _root_.Workflow
 # What the passes of a `Settle` keep, and the join of the carried joins
 
 No pass of a `Settle` writes the event's time, `OpenRuns`, `Generation`, `Lingers`, `MergeCannotLand`,
-`OutOfWorkflow` or `TreeWaits` (`Kept`). `Kept.settleAttestations` (through each pass, `Kept.settlePass`) and
-`Kept.releaseHeldRetro` prove it of the
-attestation settle and of the release, so the run end reads the input's `OpenRuns` and the release writes the event's
-time; the proofs follow `Al` of Proofs.lean, one lemma per function, chosen by the head of the term (`kept_step`).
+`OutOfWorkflow` or `TreeWaits` (`Kept`). `Kept.releaseVerifying`, `Kept.settleAttestations` (through each pass,
+`Kept.settlePass`) and `Kept.releaseHeldRetro` cover the verifying-wait release, the attestation settle and the release,
+so the run end reads the input's `OpenRuns` and the release writes the event's time. The proofs follow `Al` of
+Proofs.lean, one lemma per function, chosen by the head of the term (`kept_step`).
 
-`JoinedAgain` states doc.go's fourth pass (lines 693-695) and `joinedAgain_joinCarried` proves the copy's
-`joinCarried` meets it.
+`JoinedAgain` states the join pass and `joinedAgain_joinCarried` proves the copy's `joinCarried` meets it.
 -/
 
 namespace Workflow.SettleKeeps

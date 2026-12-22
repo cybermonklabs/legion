@@ -7,12 +7,11 @@ open _root_.Workflow
 # C5 at a run's end, over a whole `Settle`
 
 `C5.lean` proves the run-end pass alone (`endOverRuns_pass`): it withdraws, as run end, every task still owed for a
-run it ends. This module proves that no other pass of a `Settle` puts such a task back: the attestation pass before
-it emits no run-end effect, and the release and join passes after it add an owed task only together with an owe
-effect of this step for it (`AddsOwes`). The clause (`SettleRunEndOwes`, `settle_run_end_owes`): after a `Settle`, a
-task owed for a run the run-end pass ended is one an owe effect of this step opened after that run's end, at an entry
-the release pass made. `Faults/ReleaseKeepsOwed.lean` refutes it with a release pass that leaves the withdrawn task
-owed without an owe.
+run it ends. No other pass of a `Settle` puts such a task back: the verifying-wait release and attestation settle
+before it emit no run-end effect, and the later passes add an owed task only with an owe effect (`AddsOwes`).
+The clause (`SettleRunEndOwes`, `settle_run_end_owes`) says a task owed for a run the run-end pass ended is one an
+owe effect opened after that run's end. `Faults/ReleaseKeepsOwed.lean` refutes it with a release pass that leaves the
+withdrawn task owed without an owe.
 -/
 
 namespace Workflow
@@ -585,6 +584,7 @@ theorem AddsOwes.markAgentWait {a q : Stepping} {from_ : Nat} {id : String} {why
   rw [hw]
   exact AddsOwes.mk h rfl rfl
 
+/-- Leaving a task's place withdraws obligations without a run end. -/
 theorem AddsOwes.leftFrom {a x : Stepping} {t : Task} {d : Int64} (h : AddsOwes a x) :
     AddsOwes a (leftFrom x t d) := by
   unfold Workflow.leftFrom
@@ -592,7 +592,7 @@ theorem AddsOwes.leftFrom {a x : Stepping} {t : Task} {d : Int64} (h : AddsOwes 
   · exact AddsOwes.mootOwed (by decide) h
   · exact h
 
-/-- The settle's return of a task: its entry, the failure written into its owe, the search for its start. -/
+/-- The settle's return withdraws the old place, enters the task, marks the failure and searches for its start. -/
 theorem AddsOwes.returnMoved {a p : Stepping} {id : String} {why : FailedInput} (h : AddsOwes a p) :
     AddsOwes a (returnMoved p id why) := by
   unfold _root_.ProgressLine.Workflow.returnMoved
@@ -638,9 +638,9 @@ def SettleRunEndOwes (stepFn : State → Event → State × List Effect) : Prop 
 theorem step_settle_eq {s : State} {e : Event} (he : e.kind = EventSettle) : step s e = settle s e.«at» := by
   simp [step, he, EventSettle, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent]
 
-/-- C5 at a run's end over a whole `Settle`: the attestation pass and the join pass emit no run-end effect, so a
-`stopped` `end_step` is the run-end pass's (`endOverRuns_pass`), which leaves no task owed for its run; and the
-release, join and return passes after it owe a task only by an owe effect of theirs (`AddsOwes`). -/
+/-- C5 at a run's end over a whole `Settle`: the verifying-wait release, attestation settle and join pass emit no run-end
+effect, so a `stopped` `end_step` is the run-end pass's (`endOverRuns_pass`), which leaves no task owed for its run; and
+the release, join and return passes after it owe a task only by an owe effect of theirs (`AddsOwes`). -/
 theorem settle_run_end_owes : SettleRunEndOwes step := by
   intro s e he i g hg hk hr hpos o ho hfor
   rw [step_settle_eq he] at hg ho ⊢
