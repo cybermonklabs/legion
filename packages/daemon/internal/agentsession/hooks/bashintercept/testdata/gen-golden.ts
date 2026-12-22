@@ -5,50 +5,69 @@ import { dirname, join } from "node:path";
 
 const pin = "18.18.6";
 function locate(subpath: string): string {
-	const specifier = `@oh-my-pi/pi-coding-agent@${pin}/${subpath}`;
-	const result = Bun.spawnSync([process.execPath, "-e", `console.log(Bun.resolveSync(${JSON.stringify(specifier)}, process.cwd()))`], {
-		cwd: import.meta.dir,
-	});
-	if (result.exitCode !== 0) throw new Error(`Cannot resolve ${specifier}: ${result.stderr.toString()}`);
-	return result.stdout.toString().trim();
+  const specifier = `@oh-my-pi/pi-coding-agent@${pin}/${subpath}`;
+  const result = Bun.spawnSync(
+    [
+      process.execPath,
+      "-e",
+      `console.log(Bun.resolveSync(${JSON.stringify(specifier)}, process.cwd()))`,
+    ],
+    {
+      cwd: import.meta.dir,
+    }
+  );
+  if (result.exitCode !== 0)
+    throw new Error(`Cannot resolve ${specifier}: ${result.stderr.toString()}`);
+  return result.stdout.toString().trim();
 }
 
 function loadedVersion(file: string): string {
-	for (let dir = dirname(file); dir !== dirname(dir); dir = dirname(dir)) {
-		const manifest = join(dir, "package.json");
-		if (existsSync(manifest)) return JSON.parse(readFileSync(manifest, "utf8")).version;
-	}
-	throw new Error(`Cannot find the package manifest for ${file}`);
+  for (let dir = dirname(file); dir !== dirname(dir); dir = dirname(dir)) {
+    const manifest = join(dir, "package.json");
+    if (existsSync(manifest)) return JSON.parse(readFileSync(manifest, "utf8")).version;
+  }
+  throw new Error(`Cannot find the package manifest for ${file}`);
 }
 
 const interceptorPath = locate("tools/bash-interceptor");
 const version = loadedVersion(interceptorPath);
 if (version !== pin) throw new Error(`Loaded omp ${version}, expected ${pin}`);
 // Bun resolves the pinned package's dependency to a different path than its workspace copy.
-const utilsPath = Bun.resolveSync("@oh-my-pi/pi-utils", join(dirname(interceptorPath), "../config"));
+const utilsPath = Bun.resolveSync(
+  "@oh-my-pi/pi-utils",
+  join(dirname(interceptorPath), "../config")
+);
 mock.module(utilsPath, () => ({
-	logger: { debug() {}, warn() {}, error() {} },
-	parseFlag: (value: string) => ["1", "y", "yes", "true"].includes(value.toLowerCase()),
+  logger: { debug() {}, warn() {}, error() {} },
+  parseFlag: (value: string) => ["1", "y", "yes", "true"].includes(value.toLowerCase()),
 }));
 // The pinned package's cache paths are selected by Bun at runtime, not known to static imports.
 const { checkBashInterception } = await import(interceptorPath);
-const { extractFlatShellCommandSegments, extractLeadingCdTarget } = await import(locate("tools/shell-tokenize"));
+const { extractFlatShellCommandSegments, extractLeadingCdTarget } = await import(
+  locate("tools/shell-tokenize")
+);
 const { DEFAULT_BASH_INTERCEPTOR_RULES } = await import(locate("exec/settings"));
-const toolSets = [["bash", "read", "write", "edit"], ["bash", "read", "grep", "glob", "edit", "write"]];
-const commands = readFileSync(join(import.meta.dir, "corpus.txt"), "utf8").split("\n")
-	.filter(line => line && !line.startsWith("#")).map(line => JSON.parse(line) as string);
-if (commands.length === 0 || new Set(commands).size !== commands.length) throw new Error("Expected a nonempty corpus without duplicates");
+const toolSets = [
+  ["bash", "read", "write", "edit"],
+  ["bash", "read", "grep", "glob", "edit", "write"],
+];
+const commands = readFileSync(join(import.meta.dir, "corpus.txt"), "utf8")
+  .split("\n")
+  .filter((line) => line && !line.startsWith("#"))
+  .map((line) => JSON.parse(line) as string);
+if (commands.length === 0 || new Set(commands).size !== commands.length)
+  throw new Error("Expected a nonempty corpus without duplicates");
 
 console.log(JSON.stringify({ version }));
 for (const command of commands) {
-	const segments = extractFlatShellCommandSegments(command);
-	const rest = extractLeadingCdTarget(command)?.rest;
-	for (const tools of toolSets) {
-		let decision = checkBashInterception(command, tools, DEFAULT_BASH_INTERCEPTOR_RULES);
-		if (!decision.block && rest !== undefined && rest !== command) {
-			decision = checkBashInterception(rest, tools, DEFAULT_BASH_INTERCEPTOR_RULES, command);
-		}
-		const { block, message = "", suggestedTool: tool = "" } = decision;
-		console.log(JSON.stringify({ command, tools, block, message, tool, segments }));
-	}
+  const segments = extractFlatShellCommandSegments(command);
+  const rest = extractLeadingCdTarget(command)?.rest;
+  for (const tools of toolSets) {
+    let decision = checkBashInterception(command, tools, DEFAULT_BASH_INTERCEPTOR_RULES);
+    if (!decision.block && rest !== undefined && rest !== command) {
+      decision = checkBashInterception(rest, tools, DEFAULT_BASH_INTERCEPTOR_RULES, command);
+    }
+    const { block, message = "", suggestedTool: tool = "" } = decision;
+    console.log(JSON.stringify({ command, tools, block, message, tool, segments }));
+  }
 }
