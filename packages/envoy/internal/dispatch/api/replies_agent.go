@@ -162,7 +162,7 @@ func (s *server) readMyAgentRows(
 // scanMyAgentRow reads one Agent row (inboxsql.MyAgentRowColumns), its subject and its reply's
 // first line cut against origins; extra receives the columns after them.
 func scanMyAgentRow(scanned pgx.Row, origins text.Origins, extra ...any) (displaymodel.MyReplyRow, error) {
-	row := displaymodel.MyReplyRow{Kind: myReplyKindAgent, Reply: model.MyReplyReply{Kind: "reply"}}
+	row := displaymodel.MyReplyRow{Kind: myReplyKindAgent, Reply: displaymodel.MyReplyReply{Kind: "reply"}}
 	var session, subject, body string
 	var author []byte
 	var repliedAt time.Time
