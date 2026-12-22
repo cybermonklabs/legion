@@ -3730,7 +3730,7 @@ func (m *sessionDelivery) uncapturedTopics(ctx context.Context, requested []stri
 // captures (uncapturedTopics only warns), so a requested pair of wildcard topics that would merge
 // so is left out here as surely as a row an earlier build stored.
 func planWithoutLeftOut(sessionID string, plan store.InterestPlan) (store.InterestPlan, []filterLeftOut) {
-	_, leftOut := sessionFilter(sessionID, plan.Topics)
+	leftOut := sessionFilterLeftOut(sessionID, plan.Topics)
 	if len(leftOut) == 0 {
 		return plan, nil
 	}
