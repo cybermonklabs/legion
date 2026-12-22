@@ -301,7 +301,6 @@ type valueUse struct {
 	calls    []*call
 	hands    []handOn
 	returns  []int
-	ranged   bool
 	followed bool
 }
 
@@ -381,8 +380,12 @@ func (b *builder) valueUses(holder *node, made ast.Expr, result int) valueUse {
 				use.followed = false
 			}
 		case *ast.RangeStmt:
-			use.ranged = use.ranged || parent.X == e
-			use.followed = use.followed && parent.X == e
+			c := holder.rangeCallOf(parent)
+			if c == nil || parent.X != e {
+				use.followed = false
+				return
+			}
+			use.calls = append(use.calls, c)
 		case *ast.ReturnStmt:
 			if holder.sig == nil || len(parent.Results) != holder.sig.Results().Len() {
 				use.followed = false
@@ -443,7 +446,18 @@ func (b *builder) valueUses(holder *node, made ast.Expr, result int) valueUse {
 func recordValue(use valueUse) ValueUse {
 	held := recordUses([]parameterUse{{calls: use.calls, hands: use.hands, followed: use.followed}})[0]
 	returns := slices.Compact(slices.Sorted(slices.Values(use.returns)))
-	return ValueUse{Calls: held.Calls, Hands: held.Hands, Returns: returns, Ranged: use.ranged, Followed: held.Followed}
+	return ValueUse{Calls: held.Calls, Hands: held.Hands, Returns: returns, Followed: held.Followed}
+}
+
+// rangeCallOf is the call x, a range statement of n's own body, makes of the func value it ranges
+// over (RangeCall); nil where it ranges over any other value.
+func (n *node) rangeCallOf(x *ast.RangeStmt) *call {
+	for _, c := range n.calls {
+		if c.ranges == x {
+			return c
+		}
+	}
+	return nil
 }
 
 // recordResults is Function.Results: how n's body uses each func result of each call it keeps,

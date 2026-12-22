@@ -20,7 +20,10 @@ const writesRows = "internal/dispatch/api/rows_writes.go"
 // check, while an argument the call evaluates runs, and a function handed to any other call is
 // one it may run. A read whose SQL starts with a block comment, nested or not, is a read; a write
 // or a commit behind one reports as the statement it is, and a statement behind a line comment,
-// whose end the collapsed SQL no longer holds, reports as one the census cannot read.
+// whose end the collapsed SQL no longer holds, reports as one the census cannot read. A range over
+// a value of iter.Seq runs what the value holds: strings.SplitSeq's iterator writes nothing, here
+// and through plantranges.CountParts' parameter, and removals' literal, an iterator of the module,
+// reports its os.Remove (ranges_writes.go).
 func TestTheWritesWalkRunsNoRuleAtCallAndReadsPastALeadingComment(t *testing.T) {
 	t.Parallel()
 	census := held(t, Census{StatusAnswerers: answerers, ResultOnly: Stops.ResultOnly, Mappings: []Mapping{noRowsMapping}, AtCalls: map[SiteKey][]string{
@@ -28,6 +31,7 @@ func TestTheWritesWalkRunsNoRuleAtCallAndReadsPastALeadingComment(t *testing.T) 
 		{Function: "api.server.judgeSteps", Form: atCallForm, Ordinal: 2}: {"api.auditStep"},
 	}}, "writes")
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "writes"), newAnalyzer(census), linttest.Unmatched, apiTree),
+		reported("internal/dispatch/api/ranges_writes.go", 30, "writes", "api.removals", "it calls os.Remove, outside the module, which Census.ResultOnly does not name"),
 		reported(writesRows, 107, "writes", "api.readLineCommentDraft", `it sends "-- drafts: whether the draft is held select exists (select 1 from drafts where key = $1)", which is neither a read nor a write`),
 		reported(writesRows, 39, "writes", "api.server.stepDetail", `it sends "update step_details set read_at = now() where key = $1", a write off the check's read-only transaction`),
 		reported(writesRows, 56, "writes", "api.auditComment", `it sends "insert into comment_audits (key) values ($1)", a write off the check's read-only transaction`),

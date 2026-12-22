@@ -45,7 +45,7 @@ func (s *server) stepDetail(ctx context.Context, key string) string {
 // judgeCommentWrite hands a function to a call other than ruleAtCallOf, which may run it: its
 // write is the check's.
 func (s *server) judgeCommentWrite(ctx context.Context, q queryer, step ruleStep) (*ruleAtCall, error) {
-	return nil, s.afterStep(ctx, step.key, auditComment)
+	return nil, s.afterStep(ctx, rangedKey(step.key), auditComment)
 }
 
 func (s *server) afterStep(ctx context.Context, key string, run func(context.Context, string) error) error {

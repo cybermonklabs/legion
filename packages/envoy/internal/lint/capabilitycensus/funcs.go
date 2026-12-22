@@ -413,13 +413,13 @@ func (r *reader) literalParamFuncs(n *node, param int, seen map[any]bool) funcs 
 
 // valueParamFuncs is what parameter param of n, a function literal, is given at each run of the
 // value holder's body makes of it, which use says how the body uses (program.ValueUse): what each
-// call of it passes there; what each call through the parameter of a function it is handed to
-// passes there (handedParamFuncs); as the yield of a range statement over it, the loop body, whose
-// calls are its function's, so it calls nothing besides; and, where holder returns it, what each
-// call of holder the program holds gives there through how its caller uses the result
-// (program.Function.Results). It is unread where use is not every use of the value, where holder
-// returns it and is a literal or a function its program takes as a value, or no call of the
-// program runs holder, and where a call it is handed to runs no function the census holds.
+// call of it passes there, a range statement's call the loop body as its yield; what each call
+// through the parameter of a function it is handed to passes there (handedParamFuncs); and, where
+// holder returns it, what each call of holder the program holds gives there through how its caller
+// uses the result (program.Function.Results). It is unread where use is not every use of the
+// value, where holder returns it and is a literal or a function its program takes as a value, or
+// no call of the program runs holder, and where a call it is handed to runs no function the census
+// holds.
 func (r *reader) valueParamFuncs(n, holder *node, use program.ValueUse, param int, seen map[any]bool) funcs {
 	if !use.Followed {
 		return funcs{unread: true}
@@ -440,12 +440,6 @@ func (r *reader) valueParamFuncs(n, holder *node, use program.ValueUse, param in
 		for _, callee := range r.runs(c) {
 			all.add(r.handedParamFuncs(n, callee, hand.Arg-r.receiverShift(edge{caller: holder, call: c, callee: callee}), param, seen))
 		}
-	}
-	if use.Ranged {
-		if param != 0 {
-			return funcs{unread: true}
-		}
-		all.inert = true
 	}
 	if len(use.Returns) == 0 {
 		return all

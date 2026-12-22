@@ -106,9 +106,11 @@ func outsideOf(t target) (outsideRef, bool) {
 	return outsideRef{ref: Ref{Path: fn.Pkg().Path(), Name: functionName(fn)}, kind: kind}, true
 }
 
-// valueOutside is the func type another module declares that c runs a value of, if any.
+// valueOutside is the func type another module declares that c runs a value of, if any; none for
+// a range statement's call (RangeCall), which runs what its value holds, as a call through a
+// value of a func type of the module does.
 func valueOutside(c *call) (outsideRef, bool) {
-	if c.variable == nil {
+	if c.variable == nil || c.ranges != nil {
 		return outsideRef{}, false
 	}
 	named, ok := types.Unalias(c.variable.Type()).(*types.Named)

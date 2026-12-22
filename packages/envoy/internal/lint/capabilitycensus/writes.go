@@ -1021,8 +1021,9 @@ func shifted(callee *node, call writeSite, arity int) writeSite {
 
 // valueCall reads a call of an api function's body that names no function: a literal called in
 // place, a method of the error interface, a call through a value of a judge's or a body-target
-// read's type, one through a value of a func type of another module, and a call through any
-// other func value (throughCall).
+// read's type, one through a value of a func type of another module, but a range statement's call
+// (rangeCall), which runs what its value holds, and a call through any other func value
+// (throughCall).
 func (w *writesWalk) valueCall(n *node, x *ast.CallExpr, site *program.CallSite, at place) {
 	info := w.c.pass.TypesInfo
 	fun := ast.Unparen(x.Fun)
@@ -1053,11 +1054,13 @@ func (w *writesWalk) valueCall(n *node, x *ast.CallExpr, site *program.CallSite,
 		}
 		return
 	}
-	if named, ok := types.Unalias(value).(*types.Named); ok && named.Obj().Pkg() != nil && !report.InModule(named.Obj().Pkg().Path()) {
+	_, arity, _ := w.c.callPlace(x)
+	if named, ok := types.Unalias(value).(*types.Named); ok && named.Obj().Pkg() != nil && !report.InModule(named.Obj().Pkg().Path()) &&
+		w.c.rangeOf[x] == nil {
 		w.outside(n, at, outsideCall{path: named.Obj().Pkg().Path(), recv: named.Obj().Name(), value: true}, "")
 		return
 	}
-	w.throughCall(n, at, call, len(x.Args))
+	w.throughCall(n, at, call, arity)
 }
 
 // throughCall reads call, a call of n's through a func value, as the census's walks read it

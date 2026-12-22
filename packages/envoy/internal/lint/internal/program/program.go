@@ -680,15 +680,14 @@ type Hand struct {
 }
 
 // ValueUse is how a body uses a func value it makes, itself or through a local it gives the value
-// to: the calls of it and the calls handed it as an argument, by their indices in the body's Calls,
-// each result of the body's function it is returned as, and whether a range statement ranges over
-// it, which runs it with the loop body as its yield. Followed is whether those are its every use:
-// one stored in a variable or a field, or read in a function literal, is none of them.
+// to: the calls of it, a range statement's call of it among them (RangeCall), and the calls handed
+// it as an argument, by their indices in the body's Calls, and each result of the body's function
+// it is returned as. Followed is whether those are its every use: one stored in a variable or a
+// field, or read in a function literal, is none of them.
 type ValueUse struct {
 	Calls    []int
 	Hands    []Hand
 	Returns  []int
-	Ranged   bool
 	Followed bool
 }
 
