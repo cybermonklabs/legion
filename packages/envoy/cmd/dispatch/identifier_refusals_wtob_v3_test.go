@@ -945,11 +945,11 @@ func wtobWB33RefusedID(c *identifierWToBCase) (string, bool) {
 
 // wtobWB33Answer permits B's refusal of a broadcast whose session_ids name one id that keeps a CR
 // or a line feed inside it once trimmed, which W sends to its other sessions with that one
-// excluded: W's 201 against B's exact 400 BROADCAST_INPUT naming the id, each answer's own
-// Content-Length, the request_keys row's status, response, commit and recovery point, and, taken
-// out of W's window, every row W's broadcast added to wtobWB33Tables, the copy of its message its
-// listener stored on each target session's agent subject, and its listener calls with its one send,
-// where B's window holds none of them.
+// excluded: W's 201, the broadcast its window added (wtobWB33Created), against B's exact 400
+// BROADCAST_INPUT naming the id, each answer's own Content-Length, the request_keys row's status,
+// response, commit and recovery point, and, taken out of W's window, every row W's broadcast added
+// to wtobWB33Tables, the copy of its message its listener stored on each target session's agent
+// subject, and its listener calls with its one send, where B's window holds none of them.
 func wtobWB33Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !identifierWToBRoute(c, http.MethodPost, identifierWB33Routes...) || c.W.Status != http.StatusCreated || c.B.Status != http.StatusBadRequest {
 		return nil
@@ -969,8 +969,8 @@ func wtobWB33Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	}
 	rule.UnwrapBody = func(left, right any, _ identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
 		created, _ := left.(map[string]any)
-		if wtobFxText(created["id"]) == "" {
-			return nil, nil, false, fmt.Errorf("WB-33 requires W's 201 to be the broadcast it created")
+		if err := wtobWB33Created(created, c.W.RequestEffects); err != nil {
+			return nil, nil, false, err
 		}
 		if !jsonEqualExact(right, identifierDecodedBody(identifierObservedAnswer{Body: refusal})) {
 			return nil, nil, false, fmt.Errorf("WB-33 requires B's exact BROADCAST_INPUT refusal")
@@ -987,6 +987,43 @@ func wtobWB33Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	out.TakeOuts = append(out.TakeOuts, takeOuts...)
 	if key, _, _, ok := wtobKeyRows(c); ok {
 		out.Paths = append(out.Paths, wtobWB33KeyRow(r4TableLocation("request_keys", key, "after").canonicalPath(), refusal))
+	}
+	return nil
+}
+
+// wtobWB33Created is why created, W's 201 body, is not the broadcast W's window added; nil where it
+// is. At W 6cece6d2 the 201 (api/broadcasts.go:272) is the row the send inserted, one per send: of
+// its members (broadcast, :87-95), author, body and delivery are the values inserted (:488-491) and
+// id and created_at the insert's returning (:492-493), each the broadcasts column of its name
+// (store/migrations/0050_broadcasts.up.sql:15-19). created_at is held as an instant, since the
+// captured row and the answer spell one time apart.
+func wtobWB33Created(created map[string]any, w *identifierRequestEffectDelta) error {
+	var added []r4TableRow
+	if w != nil {
+		added = wtobFxAdded(w, "broadcasts")
+	}
+	if len(added) != 1 {
+		return fmt.Errorf("WB-33 requires W's 201 to be the broadcast it created, the one broadcasts row its window added, where its window added %d", len(added))
+	}
+	row := wtobFxImage(added[0], "after")
+	differs := func(member string, answered, stored any) error {
+		return fmt.Errorf("WB-33 requires W's 201 to be the broadcast it created: its %s is %s, where the broadcasts row its window added holds %s",
+			member, wtobFxShownJSON(answered), wtobFxShownJSON(stored))
+	}
+	if id := wtobFxText(created["id"]); id == "" || id != wtobFxText(row["id"]) {
+		return differs("id", created["id"], row["id"])
+	}
+	for _, member := range []string{"author", "body", "delivery"} {
+		if answered, stated := created[member]; stated && !jsonEqualExact(answered, row[member]) {
+			return differs(member, answered, row[member])
+		}
+	}
+	if answered, stated := created["created_at"]; stated {
+		at, atOK := wtobFxTime(answered)
+		stored, storedOK := wtobFxTime(row["created_at"])
+		if !atOK || !storedOK || !at.Equal(stored) {
+			return differs("created_at", answered, row["created_at"])
+		}
 	}
 	return nil
 }

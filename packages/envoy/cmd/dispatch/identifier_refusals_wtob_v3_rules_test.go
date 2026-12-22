@@ -1558,8 +1558,14 @@ func wtobV3TestWB29(t *testing.T) {
 }
 
 func wtobV3TestWB33(t *testing.T) {
-	const live, key = "idref-field-bcast-live", "k-1"
-	const wBody = `{"id":"7b3c9a52-0d2e-4f61-9c11-2a6f3e8d4b10","body":"Row15 broadcast","delivery":"btw","recipients":["idref-field-bcast-live"],"excluded":[{"session_id":"x"}]}` + "\n"
+	const live, key, broadcastID = "idref-field-bcast-live", "k-1", "7b3c9a52-0d2e-4f61-9c11-2a6f3e8d4b10"
+	const wBody = `{"id":"` + broadcastID + `","author":{"kind":"user","id":"idref-person@example.test"},"body":"Row15 broadcast","delivery":"btw",` +
+		`"created_at":"2026-12-20T19:00:00.123456Z","recipients":["idref-field-bcast-live"],"excluded":[{"session_id":"x"}]}` + "\n"
+	// W's row holds the answer's created_at as the capture spells a time.
+	broadcast := func(id string) map[string]any {
+		return map[string]any{"id": id, "author": map[string]any{"kind": "user", "id": "idref-person@example.test"}, "body": "Row15 broadcast", "delivery": "btw",
+			"created_at": "2026-12-20T19:00:00.123456+00:00"}
+	}
 	jsonHeader := func(body []byte) http.Header {
 		return http.Header{"Content-Type": {"application/json"}, "Content-Length": {fmt.Sprint(len(body))}}
 	}
@@ -1569,30 +1575,43 @@ func wtobV3TestWB33(t *testing.T) {
 			"committed_at": committed, "recovery": recovery})
 	}
 	type shape struct {
-		pattern string
-		ids     []string
-		bBody   []byte
-		bWrote  string
-		wExtra  string
-		sends   int
-		copyTo  string
-		copies  int
+		pattern    string
+		ids        []string
+		wAnswer    string
+		broadcasts int
+		bBody      []byte
+		bWrote     string
+		wExtra     string
+		sends      int
+		copyTo     string
+		copies     int
 	}
 	build := func(s shape) identifierWToBCase {
 		body, err := json.Marshal(map[string]any{"body": "Row15 broadcast", "delivery": "btw", "session_ids": s.ids})
 		if err != nil {
 			t.Fatal(err)
 		}
-		wTables := map[string][]r4TableRow{"request_keys": {keyRow("201", []byte(wBody), "2026-12-20T19:00:00Z", map[string]any{"broadcast_id": "b", "excluded": []any{}})}}
+		wTables := map[string][]r4TableRow{"request_keys": {keyRow("201", []byte(s.wAnswer), "2026-12-20T19:00:00Z", map[string]any{"broadcast_id": "b", "excluded": []any{}})}}
 		bTables := map[string][]r4TableRow{"request_keys": {keyRow("400", s.bBody, nil, nil)}}
 		const message = "86b71005-7286-4f30-b900-5489b99b3783"
 		for i, table := range wtobWB33Tables {
+			bTables[table] = []r4TableRow{}
+			if table == "broadcasts" {
+				wTables[table] = []r4TableRow{}
+				for n := range s.broadcasts {
+					id := broadcastID
+					if n > 0 {
+						id = fmt.Sprintf("7b3c9a52-0d2e-4f61-9c11-2a6f3e8d4b1%d", n)
+					}
+					wTables[table] = append(wTables[table], wtobFxRow("id="+id, "added", nil, broadcast(id)))
+				}
+				continue
+			}
 			after := map[string]any{"id": wtobFxNum(int64(41 + i))}
 			if table == "messages" {
 				after = map[string]any{"id": message, "target": "session:" + live}
 			}
 			wTables[table] = []r4TableRow{wtobFxRow(fmt.Sprintf("id=%v", after["id"]), "added", nil, after)}
-			bTables[table] = []r4TableRow{}
 		}
 		if s.bWrote != "" {
 			bTables[s.bWrote] = []r4TableRow{wtobFxRow("id=9", "added", nil, map[string]any{"id": json.Number("9")})}
@@ -1618,11 +1637,11 @@ func wtobV3TestWB33(t *testing.T) {
 		b := wtobFxDelta(wtobFxRWin, bTables, map[string][]map[string]any{"nats": {}, "listener": {}}, map[string]int64{"nats_stream_head": 0, "listener_requests": 0, "listener_sends": 0})
 		return identifierWToBCase{Mode: compareWToB, CaseID: "refusal-build/r15-post-api-v1-broadcasts-session-ids/interior", Answer: "answer",
 			Request: identifierWToBRequest{Method: http.MethodPost, Pattern: s.pattern, Path: s.pattern, Body: body, IdempotencyKey: key, Credential: credPersonCookie},
-			W:       wtobFxAnswer(http.MethodPost, http.StatusCreated, wBody, jsonHeader([]byte(wBody)), w, nil),
+			W:       wtobFxAnswer(http.MethodPost, http.StatusCreated, s.wAnswer, jsonHeader([]byte(s.wAnswer)), w, nil),
 			B:       wtobFxAnswer(http.MethodPost, http.StatusBadRequest, string(s.bBody), jsonHeader(s.bBody), b, nil)}
 	}
 	recorded := func(id string) shape {
-		return shape{pattern: "/api/v1/broadcasts", ids: []string{live, id}, bBody: wtobWB33Refusal(id), sends: 1, copyTo: live, copies: 1}
+		return shape{pattern: "/api/v1/broadcasts", ids: []string{live, id}, wAnswer: wBody, broadcasts: 1, bBody: wtobWB33Refusal(id), sends: 1, copyTo: live, copies: 1}
 	}
 	interior := recorded("FLA1B2C3L\rFRD4E5F6R")
 	if n := len(interior.bBody); n != 158 {
@@ -1659,6 +1678,25 @@ func wtobV3TestWB33(t *testing.T) {
 		"two copies of one message":           near(func(s *shape) { s.copies = 2 }),
 	} {
 		wtobFxExpect(t, name, false, wtobFxAnswers(compareWToB, c, wtobWB33Answer))
+	}
+	const otherID = "7b3c9a52-0d2e-4f61-9c11-2a6f3e8d4b11"
+	answering := func(old, replacement string) func(*shape) {
+		return func(s *shape) { s.wAnswer = strings.Replace(wBody, old, replacement, 1) }
+	}
+	for _, c := range []struct {
+		name, want string
+		edit       func(*shape)
+	}{
+		{"W's 201 naming another id", `its id is "` + otherID + `", where the broadcasts row its window added holds "` + broadcastID + `"`,
+			answering(broadcastID, otherID)},
+		{"W's 201 with another body", `its body is "Row15 broadcast again", where the broadcasts row its window added holds "Row15 broadcast"`,
+			answering(`"body":"Row15 broadcast"`, `"body":"Row15 broadcast again"`)},
+		{"W's 201 created a second later", `its created_at is "2026-12-20T19:00:01.123456Z", where the broadcasts row its window added holds "2026-12-20T19:00:00.123456+00:00"`,
+			answering("19:00:00.123456Z", "19:00:01.123456Z")},
+		{"no broadcasts row added by W's window", "the one broadcasts row its window added, where its window added 0", func(s *shape) { s.broadcasts = 0 }},
+		{"two broadcasts rows added by W's window", "the one broadcasts row its window added, where its window added 2", func(s *shape) { s.broadcasts = 2 }},
+	} {
+		wtobV3ExpectNamed(t, c.name, c.want, wtobFxAnswers(compareWToB, near(c.edit), wtobWB33Answer))
 	}
 }
 
