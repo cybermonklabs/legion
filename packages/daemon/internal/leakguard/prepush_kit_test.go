@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -132,8 +133,8 @@ func (b prepushBound) deadline() int {
 
 // kitOnce is a kit the whole test binary shares, built once, by the first test that asks for it,
 // in a directory of the one TestMain makes and removes (leakguard.PrepushHarnessDir). Its legion
-// takes its bounds from the test binary's deadline (programbound's linkedDeadline), as
-// cmd/legion's builds do, where the binary has one.
+// takes its bounds from the test binary's deadline and testwait.DefaultSpan (programbound's
+// linkedDeadline and linkedSpan), as cmd/legion's builds do, where the binary has a deadline.
 type kitOnce struct {
 	once sync.Once
 	kit  *prepushKit
@@ -151,7 +152,7 @@ func (k *kitOnce) get(t *testing.T, sub string, how func(t *testing.T, dir strin
 		dir := filepath.Join(leakguard.PrepushHarnessDir, sub)
 		b := how(t, dir)
 		if end, ok := t.Deadline(); ok {
-			b.deadline = end.Format(time.RFC3339Nano)
+			b.deadline, b.span = end.Format(time.RFC3339Nano), testwait.DefaultSpan.String()
 		}
 		k.kit = buildKit(t, dir, b)
 	})
@@ -275,13 +276,13 @@ func gitStandIn(real string) string {
 }
 
 // kitBuild is what a kit's legion and hook are built with beyond what every kit has: the deadline
-// its legion links (programbound's linkedDeadline, none where empty), lines the hook's copy runs
-// before it execs legion (prefix), the trusted list its legion links (list), the kit's own list
-// file where empty, and the bound its copy of prepush-check holds (bound), the production bound
-// where zero.
+// and the span its legion links (programbound's linkedDeadline and linkedSpan, none where the
+// deadline is empty), lines the hook's copy runs before it execs legion (prefix), the trusted list
+// its legion links (list), the kit's own list file where empty, and the bound its copy of
+// prepush-check holds (bound), the production bound where zero.
 type kitBuild struct {
-	deadline, prefix, list string
-	bound                  prepushBound
+	deadline, span, prefix, list string
+	bound                        prepushBound
 }
 
 // buildKit builds a kit in dir: legion, in the checkout (testcheckout), with the link flags
@@ -314,7 +315,7 @@ func buildKit(t *testing.T, dir string, b kitBuild) *prepushKit {
 	}
 	built := kitLegion{
 		dir: testcheckout.Dir(t), out: k.legion, roleState: filepath.Join(dir, "role-state"),
-		stamps: filepath.Join(dir, "tls-stamps"), list: list, check: filepath.Join(k.hooks, "prepush-check"), deadline: b.deadline,
+		stamps: filepath.Join(dir, "tls-stamps"), list: list, check: filepath.Join(k.hooks, "prepush-check"), deadline: b.deadline, span: b.span,
 	}
 	if out, err := buildLegion(built); err != nil {
 		t.Fatalf("go build legion: %v\n%s", err, out)
@@ -365,10 +366,11 @@ var legionCompiled struct {
 }
 
 // kitLegion is a kit's legion as buildLegion builds it: in dir, the checkout, to out, linking
-// leakguardtest.LegionLinkFlags of roleState, stamps, list, check and deadline. Its caller names
-// each of these strings, which as seven arguments in a row would still compile with two swapped.
+// leakguardtest.LegionLinkFlags of roleState, stamps, list, check, deadline and span. Its caller
+// names each of these strings, which as eight arguments in a row would still compile with two
+// swapped.
 type kitLegion struct {
-	dir, out, roleState, stamps, list, check, deadline string
+	dir, out, roleState, stamps, list, check, deadline, span string
 }
 
 // buildLegion builds legion as l says and answers what go build printed. The link is composed
@@ -377,7 +379,7 @@ type kitLegion struct {
 // declaration that makes it. A build runs alone until one has succeeded (legionCompiled), and
 // beside the others after.
 func buildLegion(l kitLegion) ([]byte, error) {
-	ldflags := leakguardtest.LegionLinkFlags(l.roleState, l.stamps, l.list, l.check, l.deadline)
+	ldflags := leakguardtest.LegionLinkFlags(l.roleState, l.stamps, l.list, l.check, l.deadline, l.span)
 	build := func() ([]byte, error) {
 		command := exec.Command("go", "build", "-ldflags", ldflags, "-o", l.out, "github.com/sjawhar/legion/daemon/cmd/legion")
 		command.Dir = l.dir

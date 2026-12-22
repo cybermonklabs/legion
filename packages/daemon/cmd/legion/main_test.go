@@ -223,9 +223,10 @@ func TestMain(m *testing.M) {
 				*bound = n
 			}
 		}
-		// The bounds legion sets on a program it starts, at what is left of the deadline of the
-		// test binary that started this run (boundByTheDeadline). Only this test binary reads the
-		// variable; the legion binary has none.
+		// The bounds legion sets on a program it starts, at the span the test binary that started
+		// this run names, or what is left of its deadline where that comes first
+		// (boundByTheDeadline). Only this test binary reads the variables; the legion binary has
+		// none.
 		if err := boundByTheEnvironment(); err != nil {
 			fmt.Fprintln(os.Stderr, "TestMain:", err)
 			os.Exit(2)
@@ -265,12 +266,12 @@ func TestMain(m *testing.M) {
 	// The tests run real git and jj, in-process and as children (fixtureenv.MustGuard).
 	// LEGION_GH_PATH is kept: it names the real gh a capture test runs, a binary and no credential.
 	fixtureenv.MustGuard("LEGION_GH_PATH")
-	// The bounds legion sets on a program it starts, at what is left of this binary's deadline
-	// (testwait.BinaryDeadline), here and in every run of it as `legion`, and in the `legion` it
-	// builds (boundByTheDeadline). After MustGuard, which takes LEGION_* variables out of the
-	// environment.
+	// The bounds legion sets on a program it starts, at testwait.DefaultSpan from each wait's start,
+	// or what is left of this binary's deadline (testwait.BinaryDeadline) where that comes first,
+	// here and in every run of it as `legion`, and in the `legion` it builds (boundByTheDeadline).
+	// After MustGuard, which takes LEGION_* variables out of the environment.
 	if deadline, ok := testwait.BinaryDeadline(); ok {
-		if err := boundByTheDeadline(deadline); err != nil {
+		if err := boundByTheDeadline(deadline, testwait.DefaultSpan); err != nil {
 			fmt.Fprintln(os.Stderr, "TestMain:", err)
 			os.Exit(1)
 		}
@@ -331,7 +332,7 @@ func legionCopyRefusal() error {
 // and exits, so this test fails there by name and its copy starts no copy of its own.
 func TestACopyStartedAsLegionRunsAsLegion(t *testing.T) {
 	t.Parallel()
-	cmd := exec.Command(legionCopy(t), "-h")
+	cmd := exec.CommandContext(testwait.Context(t), legionCopy(t), "-h")
 	cmd.Env = append(os.Environ(), testMainEnv+"=1")
 	out, err := cmd.CombinedOutput()
 	if want := newRoot(io.Discard, io.Discard, processWorkspace()).Short + "\n"; err != nil || !strings.HasPrefix(string(out), want) {
@@ -514,7 +515,9 @@ func reapedPID(t *testing.T) int {
 // healthzOn serves /healthz on one address and returns the port, so a status can be told to dial
 // somewhere other than 127.0.0.1 and be wrong about it. A client's headers have what is left of
 // the test binary's deadline less 30 s to arrive: a status a loaded machine makes slow to write
-// them is still answered.
+// them is still answered. The bound is the server's for the whole test, not a span: it is no wait
+// of the test's, which waits on the status it runs, and a span would cut a request of a test that
+// runs longer than one.
 func healthzOn(t *testing.T, host string) int {
 	t.Helper()
 	listener, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
@@ -911,7 +914,7 @@ func TestVersionPrintsTheReleaseTheLinkerSets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command(binary, "version").Output()
+	out, err := exec.CommandContext(testwait.Context(t), binary, "version").Output()
 	if err != nil {
 		t.Fatalf("%s version: %v", binary, err)
 	}
@@ -995,7 +998,7 @@ func TestVersionContractsPrintsTheBuildsEntriesAndItsOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("go build stamped %q: %v", stamp, err)
 	}
-	printed, err := exec.Command(stamped, "version", "--contracts").Output()
+	printed, err := exec.CommandContext(testwait.Context(t), stamped, "version", "--contracts").Output()
 	if err != nil {
 		t.Fatalf("legion version --contracts of a build stamped %q: %v", stamp, err)
 	}
@@ -1004,7 +1007,7 @@ func TestVersionContractsPrintsTheBuildsEntriesAndItsOrder(t *testing.T) {
 	}
 
 	var refusal bytes.Buffer
-	version := exec.Command(refused, "version")
+	version := exec.CommandContext(testwait.Context(t), refused, "version")
 	version.Stderr = &refusal
 	if err := version.Run(); err == nil {
 		t.Fatalf("legion version of a build stamped %q exited 0, want it refused before it runs", strayStamp)

@@ -53,17 +53,20 @@ const NoNetworkLinked = "-X main.leakguardCurl=" + NoCurl + " -X main.leakguardL
 // the machine's; roleState as its role state volume (ghRoleStateBase), so it reaches no state of
 // the pod's; list as its trusted list (prepushRepositoriesFile) and check as its push step
 // (prepushCheckPath), so it reads no list and runs no push step of the pod's; and deadline, the
-// building test binary's deadline in RFC 3339 (programbound's linkedDeadline), so each bound the
-// built binary sets on a program it starts takes what is left of it, none where deadline is
-// empty. Callers pass their linked values as arguments.
+// building test binary's deadline in RFC 3339 (programbound's linkedDeadline), with span, the span
+// of each wait under it as a time.ParseDuration text (programbound's linkedSpan), so each bound the
+// built binary sets on a program it starts ends at the span from its start, or at what is left of
+// the deadline where that comes first; it links neither where deadline is empty. Callers pass their
+// linked values as arguments.
 // Each -X assignment is one argument under Go's quoted.Split grammar. Whitespace-free
 // assignments need no quoting; quotes inside them and all backslashes are literal.
-func LegionLinkFlags(roleState, stamps, list, check, deadline string) string {
+func LegionLinkFlags(roleState, stamps, list, check, deadline, span string) string {
 	flags := NoNetworkLinked + " -X " + quoteLinkerAssignment("main.ghRoleStateBase="+roleState) +
 		" -X main.tlsTimeoutCurl=" + NoCurl + " -X " + quoteLinkerAssignment("main.tlsTimeoutStampDir="+stamps) +
 		" -X " + quoteLinkerAssignment("main.prepushRepositoriesFile="+list) + " -X " + quoteLinkerAssignment("main.prepushCheckPath="+check)
 	if deadline != "" {
-		flags += " -X " + quoteLinkerAssignment("github.com/sjawhar/legion/daemon/internal/programbound.linkedDeadline="+deadline)
+		flags += " -X " + quoteLinkerAssignment("github.com/sjawhar/legion/daemon/internal/programbound.linkedDeadline="+deadline) +
+			" -X " + quoteLinkerAssignment("github.com/sjawhar/legion/daemon/internal/programbound.linkedSpan="+span)
 	}
 	return flags
 }

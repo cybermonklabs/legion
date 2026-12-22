@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // legionBuildDir is where legionBuild puts the binary: a directory TestMain makes and removes.
@@ -142,13 +143,15 @@ func goBuildLegion(dir, binary, ldflags string) error {
 // `legion` that names none (testPrepushListEnv, testPrepushCheckEnv), so no built binary reads the
 // pod's real /var/run/legion/gh/prepush-repositories.txt or runs the image's
 // /opt/legion/githooks/prepush-check.
-// It also links in this test binary's deadline (programbound's linkedDeadline, from
-// testDeadlineEnv), so each wait the built binary bounds on a program it starts takes what is left
-// of that deadline, as this binary's own runs as `legion` do; under -timeout 0 it links none, and
-// the product's bounds hold.
+// It also links in this test binary's deadline and span (programbound's linkedDeadline and
+// linkedSpan, from testDeadlineEnv and testSpanEnv), so each wait the built binary bounds on a
+// program it starts ends at the span from its start, or at what is left of that deadline where that
+// comes first, as this binary's own runs as `legion` do; under -timeout 0 it links neither, and the
+// product's bounds hold.
 func legionLinkFlags() string {
 	deadline, _ := os.LookupEnv(testDeadlineEnv)
-	return leakguardtest.LegionLinkFlags(noRoleState, tlsTimeoutStamps, noPrepushList, noPrepushCheck, deadline)
+	span, _ := os.LookupEnv(testSpanEnv)
+	return leakguardtest.LegionLinkFlags(noRoleState, tlsTimeoutStamps, noPrepushList, noPrepushCheck, deadline, span)
 }
 
 // buildLegion is legionBuild's binary, or the test's failure when it could not be built.
@@ -227,7 +230,7 @@ func TestLegionConformance(t *testing.T) {
 		for _, group := range groups {
 			hidden := names[strings.Join(group, " ")]
 			for _, args := range [][]string{slices.Concat(group, []string{"--help"}), slices.Concat([]string{"__complete"}, group, []string{""})} {
-				run := exec.Command(legion, args...)
+				run := exec.CommandContext(testwait.Context(t), legion, args...)
 				run.Dir, run.Env = t.TempDir(), append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}, env...)
 				out, err := run.Output()
 				if err != nil {
@@ -336,7 +339,8 @@ func TestPassThroughCommandsParseNoFlags(t *testing.T) {
 			t.Fatal(err)
 		}
 		args := []string{"pr", "view", "1", "--json", "state", "-R", "acme/widgets"}
-		cmd := exec.Command(legion, append([]string{"gh"}, args...)...)
+		cmd := exec.CommandContext(testwait.Context(t), legion, append([]string{"gh"}, args...)...)
+		cmd.WaitDelay = commandWaitDelay
 		cmd.Dir = t.TempDir()
 		cmd.Env = []string{
 			"PATH=" + wrappers + ":" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,
