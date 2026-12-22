@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -483,4 +484,87 @@ func TestCommandDocumentWriteRaceRequiresFreshApproval(t *testing.T) {
 	f.requireDocument(t, "accepting the still-usable suggestion preserves Bob's edit", commandDocumentState{
 		strings.Replace(commandDocumentAfter, "Harbour access.", bobText, 1), 3, 3,
 	})
+}
+
+func TestCommandDocumentAcceptsSettlementOfTheReviewedText(t *testing.T) {
+	t.Parallel()
+	for _, tool := range []string{commandSuggestTool, commandDocumentEditTool} {
+		t.Run(tool, func(t *testing.T) {
+			f := seedCommandDocument(t, newHeaderCommandWitnessWithOptions(t, testServerOptions{
+				documentSocket: true, settle: pastTheRun,
+			}))
+			documents := f.server.deps.Docs.(*docs.Service)
+			peer := connectPeerAs(t, documents, f.artifact, commandWitnessBob)
+			stored := storedUpdateCount(t, f.db, f.artifact)
+			peer.edit(t, replaceFirstParagraph("Harbour access.", "Harbour access notice."))
+			peer.barrier(t)
+			awaitStoredUpdates(t, f.db, f.artifact, stored+1)
+			live := strings.Replace(commandDocumentBefore, "Harbour access.", "Harbour access notice.", 1)
+			f.requireDocument(t, "before review with Bob's edit still unsettled", commandDocumentState{live, 1, 1})
+
+			entered, release := make(chan struct{}), make(chan struct{})
+			resume := sync.OnceFunc(func() { close(release) })
+			defer resume()
+			canonical := f.server.goingWrites
+			gate := http.NewServeMux()
+			gate.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+				close(entered)
+				<-release
+				canonical.ServeHTTP(w, r)
+			})
+			f.server.goingWrites = gate
+			change := f.suggestChange(t)
+			if tool == commandDocumentEditTool {
+				args := f.directEdit()
+				args["artifact"] = f.artifact
+				change = agentwire.PlanChange{Tool: tool, Arguments: commandJSON(t, args)}
+			}
+			path, client := f.propose(t, commandDocumentWords, change)
+			plan := f.readPlan(t, path)
+			var reviewed goingDocumentBase
+			if len(plan.Rows) != 1 || json.Unmarshal(plan.Rows[0].Before, &reviewed) != nil || reviewed.Version != 1 || reviewed.Token == "" {
+				t.Fatalf("want a review of live text while version 1 is still latest: %+v", plan)
+			}
+			requireCommandStatus(t, "approve the live document", f.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+			run, step := claimCommandRows(t, client, plan.Run, []int{0})
+			row := run.Rows[0]
+			ctx := testwait.Context(t)
+			type callResult struct {
+				answer agentwire.CallAnswer
+				err    error
+			}
+			done := make(chan callResult, 1)
+			go func() {
+				answer, err := client.Call(ctx, agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+					Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+				done <- callResult{answer, err}
+			}()
+			select {
+			case <-entered:
+			case got := <-done:
+				t.Fatalf("worker did not reach the write: HTTP %d %s (%v)", got.answer.Status, got.answer.Body, got.err)
+			case <-ctx.Done():
+				t.Fatalf("worker did not reach the write: %v", ctx.Err())
+			}
+			settledVersion(t, f.alice, documents, f.artifact, 2)
+			f.requireDocument(t, "settlement stores the same live text", commandDocumentState{live, 2, 2})
+			_, _, token, err := documents.PreviewSuggestion(t.Context(), f.artifact, commandDocumentQuote, commandDocumentReplacement, nil)
+			if err != nil || token != reviewed.Token {
+				t.Fatalf("settlement changed the reviewed content token: %q, want %q (%v)", token, reviewed.Token, err)
+			}
+			resume()
+			got := testwait.Receive(t, "the reviewed write after document settlement", done)
+			if got.err != nil || got.answer.Status < 200 || got.answer.Status >= 300 {
+				t.Fatalf("settlement alone refused the approved write: HTTP %d %s (%v)", got.answer.Status, got.answer.Body, got.err)
+			}
+			if tool == commandSuggestTool {
+				f.requireSuggestions(t, 1, 1)
+				f.requireDocument(t, "the suggestion leaves the reviewed text intact", commandDocumentState{live, 2, 2})
+			} else {
+				after := strings.Replace(commandDocumentAfter, "Harbour access.", "Harbour access notice.", 1)
+				f.requireSuggestions(t, 0, 0)
+				f.requireDocument(t, "the direct edit preserves Bob's edit", commandDocumentState{after, 3, 3})
+			}
+		})
+	}
 }

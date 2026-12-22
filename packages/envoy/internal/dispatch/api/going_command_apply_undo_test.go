@@ -71,7 +71,12 @@ func newCookieCommandWitness(t *testing.T, db *store.Store, testHooks bool) comm
 // worker even if the separate signed-cookie transaction checks are broken.
 func newHeaderCommandWitness(t *testing.T) commandWitness {
 	t.Helper()
-	mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+	return newHeaderCommandWitnessWithOptions(t, testServerOptions{})
+}
+
+func newHeaderCommandWitnessWithOptions(t *testing.T, options testServerOptions) commandWitness {
+	t.Helper()
+	mux, db, _, served := newRegisteredTestServer(t, options)
 	asPerson := func(login string) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.Header.Set(identity.UserHeader, login)
