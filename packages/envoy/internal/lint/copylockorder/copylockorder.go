@@ -106,21 +106,17 @@ type Function struct {
 // call of either takes does not order the next attempt or its caller's later calls;
 // writeIssuePrepared, one attempt of writeIssueAgainOnStale, runs writeIssue under
 // withPreparedWrite, whose every transaction - writeIssueAttempt's own - has committed or rolled
-// back, and whose wait for a list of terms holds none open, when it returns; the pass of the parent
-// status fix under its lease (parentStatusFixPass.run) holds no transaction and no ledger across
-// its steps: its planning transaction rolls back before the first step, each step commits its own
-// in writeIssue, and its record is a statement of its own, so the pass holds nothing when it
-// returns and a later try of the lease is not ordered after it; and the two boot one-shots that
-// main runs before that fix (api.RunParentStatusFixAtBoot) and that take a pending row or append an
-// event hold nothing when they return, so main holds neither when the fix runs:
-// restoreDecidedWordings runs docs.Service.RestoreDecidedWordings, which begins one transaction and
-// commits it or rolls it back before it returns; and repairIssueAsks runs api.RepairIssueAsks,
-// which repairs each issue in a transaction of its own (repairIssueAsksOf) that its ledger commits
-// or its deferred rollback ends. A claim of a settlement's room (settlement.claimRoom) begins each
-// attempt's transaction in inTransaction and commits it or rolls it back there, and catches its
-// room up outside any, so it holds no transaction when it returns. Each
-// attempt of the restoration of decided wordings (restoreDecidedWordingsOnce) begins its one
-// transaction and commits it or rolls it back before it returns, so the attempt
+// back, and whose wait for a list of terms holds none open, when it returns; the parent status
+// repair reads its candidates without a transaction and reopens each through writeIssue, so it
+// holds nothing between reopens. The other boot passes hold no pending row or event lock when they
+// return: restoreDecidedWordings runs docs.Service.RestoreDecidedWordings, which begins one
+// transaction and commits it or rolls it back before it returns; and repairIssueAsks runs
+// api.RepairIssueAsks, which repairs each issue in a transaction of its own (repairIssueAsksOf)
+// that its ledger commits or its deferred rollback ends. A claim of a settlement's room
+// (settlement.claimRoom) begins each attempt's transaction in inTransaction and commits it or
+// rolls it back there, and catches its room up outside any, so it holds no transaction when it
+// returns. Each attempt of the restoration of decided wordings (restoreDecidedWordingsOnce) begins
+// its one transaction and commits it or rolls it back before it returns, so the attempt
 // RestoreDecidedWordings makes after a stale copy hold is not ordered after it. Each attempt of an
 // ask's close (closeAskOnce) runs its transaction under withPreparedWrite and has committed or
 // rolled it back when it returns, so the attempt closeAsk makes after the ask's block moved
@@ -133,11 +129,11 @@ var OwnTransactionFunctions = []Function{
 	{"internal/dispatch/api/issue_ask_lifecycle.go", "server.settleIssueBeforeClose"},
 	{"internal/dispatch/api/issue_ask_lifecycle.go", "server.sweepClosedIssueAsks"},
 	{"internal/dispatch/api/issue_patch.go", "server.writeIssueAttempt"},
-	{"internal/dispatch/api/issue_patch.go", "server.writeIssue"},
+	{"internal/dispatch/api/issue_patch_rank.go", "server.writeIssue"},
 	{"internal/dispatch/api/issue_patch.go", "server.writeIssueAgainOnStale"},
 	{"internal/dispatch/api/issue_patch.go", "server.writeIssuePrepared"},
 	{"internal/dispatch/api/ask_transitions.go", "server.closeAskOnce"},
-	{"internal/dispatch/api/parent_status_fix.go", "parentStatusFixPass.run"},
+	{"internal/dispatch/api/parent_status_repair.go", "server.repairParentStatuses"},
 	{"cmd/dispatch/main.go", "restoreDecidedWordings"},
 	{"cmd/dispatch/main.go", "repairIssueAsks"},
 }

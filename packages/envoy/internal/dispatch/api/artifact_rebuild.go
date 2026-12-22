@@ -74,6 +74,9 @@ func (s *server) rebuildDocumentIn(w http.ResponseWriter, r *http.Request, actor
 		writeError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
+	if input.Markdown != nil {
+		r = s.withDocumentWriter(r)
+	}
 	// The refusals that take no lock, among them the load of the history, come first
 	// (docs.PrepareRebuild); then the document's owner, waited for before the transaction begins,
 	// as the rebuild takes it after the load.

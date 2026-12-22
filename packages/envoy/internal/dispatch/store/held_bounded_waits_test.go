@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -120,7 +121,7 @@ func TestTheSearchItemsWorkerWaitsForItsLockOutsideItsTransaction(t *testing.T) 
 	// bound the parallel tests' load could make a correct batch miss.
 	db := heldWaitStore(t)
 	got, samples := storetest.HoldPastTries(t, db, 0, heldSearchItems, func() drained {
-		taken, _, err := db.DrainSearchItemsQueue(context.Background())
+		taken, _, err := db.DrainSearchItemsQueue(context.Background(), versions.HeadForm)
 		return drained{taken, err}
 	})
 	samples.RequireOutside(t, heldSearchItemsStatement)
@@ -136,7 +137,7 @@ func TestAWorkerBatchThatWaitedForItsLockWritesInAnotherTransaction(t *testing.T
 	// the parallel tests' load could stretch past a sample.
 	db := heldWaitStore(t)
 	got, witnessed := storetest.ContendedWrite(t, db, heldSearchItems.Writing("search_items_queue"), func() drained {
-		taken, _, err := db.DrainSearchItemsQueue(context.Background())
+		taken, _, err := db.DrainSearchItemsQueue(context.Background(), versions.HeadForm)
 		return drained{taken, err}
 	})
 	witnessed.RequireSeparate(t)
@@ -195,11 +196,11 @@ func TestAWaitCancelledBeforeItsTransactionLeavesNoLockOrConnection(t *testing.T
 			name: "worker",
 			lock: heldSearchItems,
 			run: func(ctx context.Context, db *store.Store) error {
-				_, _, err := db.DrainSearchItemsQueue(ctx)
+				_, _, err := db.DrainSearchItemsQueue(ctx, versions.HeadForm)
 				return err
 			},
 			wrote: func(t *testing.T, db *store.Store) {
-				taken, _, err := db.DrainSearchItemsQueue(context.Background())
+				taken, _, err := db.DrainSearchItemsQueue(context.Background(), versions.HeadForm)
 				requireDrained(t, db, taken, err)
 			},
 		},

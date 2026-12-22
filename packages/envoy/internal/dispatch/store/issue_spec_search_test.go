@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -180,6 +181,49 @@ func TestTheCutoverWaitsForAnEarlierBuildThenTheNarrowingKeepsTheEffectiveVector
 	}
 	if !found {
 		t.Error("after the cutover the owed spec row does not hold the new spec")
+	}
+}
+
+// A spec version below a newer version that holds its text as a delta (a delta row: its markdown
+// null, its form row naming its text form) is not the newest document version, so it owes its
+// issue nothing, as a version below a newer whole one owes nothing; a version above both is the
+// newest, owes the issue and its spec, and writes no issues row in its own transaction.
+func TestASpecVersionBelowANewerDeltaVersionOwesItsIssueNothing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	key := seedSpecIssue(t, ctx, store, 1, "Plan", "The zebrafish migrates north.")
+	if _, err := store.Pool.Exec(ctx, `delete from issue_search_owed where issue_key = $1`, key); err != nil {
+		t.Fatalf("clear the owed rows of %s's first version: %v", key, err)
+	}
+	if _, err := store.Pool.Exec(ctx, `
+		with delta as (
+			insert into artifact_versions (artifact_id, number, markdown, authors)
+			select a.id, 3, null, '[]' from artifacts a where a.issue_key = $1 and a.is_primary
+			returning id)
+		insert into artifact_version_forms (version_id, text_form, delta_base, delta, text_sha256, text_length)
+		select id, 2, 4, '[]'::jsonb, sha256('x'::bytea), 1 from delta`, key); err != nil {
+		t.Fatalf("store version 3 of %s as a delta row: %v", key, err)
+	}
+	saveNumberedSpecVersion(t, ctx, store, key, 2, "The quagga grazes south.")
+	if parts := owedParts(t, ctx, store, key); parts != "" {
+		t.Fatalf("a version below a newer delta version owes %q; want nothing", parts)
+	}
+	saveNumberedSpecVersion(t, ctx, store, key, 4, "The quokka nests east.")
+	if parts := owedParts(t, ctx, store, key); parts != "issue,spec" {
+		t.Errorf("the newest version owes %q; want issue,spec", parts)
+	}
+	if matchesIssue(t, ctx, store, key, "quokka") {
+		t.Error("the newest version wrote the issue's vector in its own transaction; want it owed")
+	}
+}
+
+// saveNumberedSpecVersion stores markdown as version number of key's spec.
+func saveNumberedSpecVersion(t *testing.T, ctx context.Context, store *Store, key string, number int, markdown string) {
+	t.Helper()
+	if _, err := store.Pool.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors)
+		select a.id, $2, $3, '[]' from artifacts a where a.issue_key = $1 and a.is_primary`, key, number, markdown); err != nil {
+		t.Fatalf("save version %d of %s's spec: %v", number, key, err)
 	}
 }
 
@@ -511,7 +555,7 @@ func TestTheCutoverQueuesAnIssueNarrowedBeforeItForItsSearchRowAgain(t *testing.
 	drain := func() {
 		t.Helper()
 		for {
-			_, more, err := store.DrainSearchItemsQueue(ctx)
+			_, more, err := store.DrainSearchItemsQueue(ctx, versions.HeadForm)
 			if err != nil {
 				t.Fatalf("drain the search table's queue: %v", err)
 			}

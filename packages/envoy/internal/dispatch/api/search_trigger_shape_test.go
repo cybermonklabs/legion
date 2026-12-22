@@ -263,7 +263,7 @@ var argumentCalls = []string{"coalesce", "ask_search_suffix", "issue_embedding_s
 
 // rowColumnsRead are the columns of `new` a search trigger may read outside the normalising
 // functions: the vector it writes, the key it looks an issue's spec row up by, the artifact_id it
-// looks a row up by, and the number it compares versions by. None is text the parser reads.
+// looks a row up by and the number it compares versions by. None is text the parser reads.
 var rowColumnsRead = []string{"new.search", "new.key", "new.artifact_id", "new.number"}
 
 // markdownOutsideNormaliser reports whether code, as maskSQL leaves it, reads a markdown column
@@ -273,9 +273,13 @@ func markdownOutsideNormaliser(code string) bool {
 }
 
 // rawRowReads answers each read of the row in code, as maskSQL leaves it, that is not inside a
-// normalising function, a write of the vector, the row's return, or a column of rowColumnsRead.
+// normalising function, a write of the vector, the row's return, a null test of its markdown
+// (markdownNullTest), or a column of rowColumnsRead: the vector and the keys a row is looked up and
+// compared by. A null test of new.markdown reads no text: a trigger reads one to keep the vector of
+// a row whose markdown an update sets null, as turning a row into a delta does.
 func rawRowReads(code string) []string {
 	rest := withoutCalls(code, "search_document_text", "search_text", "issue_search_vector", "issue_head_vector", "title_lexemes", "issue_embedding_spec")
+	rest = markdownNullTest.ReplaceAllString(rest, " ")
 	rest = returnNew.ReplaceAllString(assignTarget.ReplaceAllString(rest, "assigned :="), "return")
 	var reads []string
 	for _, at := range rowRead.FindAllStringIndex(rest, -1) {
@@ -317,15 +321,16 @@ func callsIn(code string) []string {
 // merges. In each: no call of an entry point, quoted or qualified; each argument of search_vector
 // a literal or wholly one normalising call; inside the argument of each normaliser and vector
 // function no subquery and no call but coalesce, ask_search_suffix and issue_embedding_spec;
-// markdown only inside search_document_text, or in a null test through an alias, which reads no
-// text (markdownOutsideNormaliser); and once those calls are removed, no read through `new` -
-// new.x, (new).x, row_to_json(new) - but the vectors it writes, the key it looks an issue's spec
-// row up by, the artifact_id it looks a row up by and the number it compares versions by
-// (rawRowReads). It reads search_document_text's own body too, which must be one search_text call,
-// and each parameter of the three vector functions those triggers call, which must appear only
-// inside its normaliser. A read of the row through another name, such as a variable assigned from
-// new, is beyond it, and so is text @@ query, an operator; a raw read of new for either still fails
-// here. TestTheSearchTriggerShapeReadsTheRowsItAllows holds the three allowances to exactly that.
+// markdown only inside search_document_text, or in a null test through an alias or of new, which
+// reads no text (markdownOutsideNormaliser); and once those calls and null tests are removed, no
+// read through `new` - new.x, (new).x, row_to_json(new) - but the vectors it writes, the key it
+// looks an issue's spec row up by, the artifact_id it looks a row up by and the number it compares
+// versions by (rawRowReads). It reads search_document_text's own body too, which must be one
+// search_text call, and each parameter of the three vector functions those triggers call, which
+// must appear only inside its normaliser. A read of the row through another name, such as a
+// variable assigned from new, is beyond it, and so is text @@ query, an operator; a raw read of new
+// for either still fails here. TestTheSearchTriggerShapeReadsTheRowsItAllows holds the four
+// allowances to exactly that.
 func TestEverySearchTriggerHandsTheParserOnlyNormalisedText(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -429,11 +434,13 @@ func TestEverySearchTriggerHandsTheParserOnlyNormalisedText(t *testing.T) {
 	}
 }
 
-// The three allowances of TestEverySearchTriggerHandsTheParserOnlyNormalisedText's rules are a
-// markdown column's null test through an alias, new.number and new.key, and a write of
-// search_whole and the arguments of issue_head_vector read nothing raw either. None lets the
-// parser see raw text: markdown handed to anything but search_document_text, a bare markdown, and
-// a read of any other column of new still fail.
+// The four allowances of TestEverySearchTriggerHandsTheParserOnlyNormalisedText's rules are a
+// markdown column's null test through an alias, new.number, new.key, and a null test of
+// new.markdown, which a trigger reads to keep the vector of a row whose markdown an update sets
+// null; a write of search_whole and the arguments of issue_head_vector read nothing raw either.
+// None lets the parser see raw text: markdown handed to anything but search_document_text, a bare
+// markdown, new.markdown read other than by a null test, and a read of any other column of new
+// still fail.
 func TestTheSearchTriggerShapeReadsTheRowsItAllows(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -447,11 +454,12 @@ func TestTheSearchTriggerShapeReadsTheRowsItAllows(t *testing.T) {
 		{"a comparison of new.number", "where v.artifact_id = new.artifact_id and v.number > new.number", false, false},
 		{"a lookup of a spec row by new.key", "select 1 from issue_spec_search s where s.issue_key = new.key and s.search is null", false, false},
 		{"the head vector written to search_whole", "new.search_whole := issue_head_vector(new.key, new.title)", false, false},
+		{"a null test of new.markdown", "if tg_op = 'UPDATE' and new.markdown is null and old.markdown is not null then", false, false},
 		{"markdown handed to to_tsvector", "to_tsvector('english', v.markdown)", true, false},
 		{"markdown handed to search_text", "search_vector('', search_text(v.markdown))", true, false},
 		{"markdown compared, not null-tested", "where v.markdown is not distinct from ''", true, false},
 		{"a bare markdown", "select markdown from artifact_versions", true, false},
-		{"new.markdown outside a normaliser", "if new.markdown is not null then", false, true},
+		{"new.markdown read outside a normaliser", "if new.markdown <> '' then", true, true},
 		{"another column of new", "where v.created_at > new.created_at", false, true},
 		{"new.title outside a normaliser", "where s.title = new.title", false, true},
 	} {

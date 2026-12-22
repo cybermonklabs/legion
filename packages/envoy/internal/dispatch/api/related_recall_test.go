@@ -369,7 +369,7 @@ func recallNewSearch(ctx context.Context, srv *server, project string, picked re
 	if err != nil {
 		return nil, err
 	}
-	response, err := srv.relatedSearch(ctx, srv.deps.Store.Pool, statements.keyword, project, everyProjectViewer, picked, nil)
+	response, err := srv.relatedSearch(ctx, srv.deps.Store.Pool, statements.keyword, project, everyProjectViewer, picked, nil, false)
 	return response.Results, err
 }
 
@@ -400,7 +400,7 @@ func (item recallItem) String() string { return item.owner + "(" + item.kind + "
 // one item per owner, open issues first, then other items on open owners, then everything a
 // done issue owns, and the best three of those.
 func recallListed(ctx context.Context, srv *server, project, query string, results []displaymodel.SearchResult) []recallItem {
-	suggestions := &model.Suggestions{}
+	suggestions := &displaymodel.Suggestions{}
 	srv.fillRelatedItems(ctx, relatedInput{project: project, source: suggestionSource{kind: "issue", issueKey: query}}, results, suggestions)
 	listed := make([]recallItem, 0, len(suggestions.Related))
 	for _, item := range suggestions.Related {

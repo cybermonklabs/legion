@@ -6,11 +6,10 @@
 // author under (VisibilityFor), and the rules a test holds a refusal's words to: each name a word
 // of its own (NamesAsAWord), and each after the one before it (NamesInOrder). It is an ordinary
 // package rather than a _test.go file because Go cannot share test-only code across packages, and
-// it imports nothing of graphstore, so graphstore's own tests can import it: they hold each copy
-// kept here of a value of graphstore to that value (graphstore's
-// TestGraphstoretestBaseAttributesAreTheStoresOwn and
-// TestGraphstoretestVisibilitiesAreTheStoresOwn). What a test seeds through the store's own
-// writers, which imports graphstore, is graphseedtest's.
+// it imports nothing of graphstore, so graphstore's own tests can import it: graphstore's
+// TestGraphstoretestBaseAttributesAreTheStoresOwn holds the copy of the base attributes kept here
+// to graphstore's set. What a test seeds through the store's own writers, which imports
+// graphstore, is graphseedtest's.
 package graphstoretest
 
 import (

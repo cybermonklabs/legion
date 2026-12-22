@@ -27,9 +27,9 @@ import (
 // with the run that shipped each of them, read by the pass itself outside any transaction
 // (listUnrecordedShipped), and the issue's owner lock, which the append would otherwise be the
 // first to take and which is advisory (store.LockOwner).
+//
+//nolint:paralleltest // the xid rig measures only in a test that runs alone in the process (XidTracer.Measure fails in a parallel test).
 func TestXidWindowDeployedEventRecorded(t *testing.T) {
-	// Not parallel: the xid rig measures only in a test that runs alone in the process
-	// (XidTracer.Measure fails in a parallel test).
 	pool, ctx := deliveryTestPool(t)
 	tracer := xidwindowtest.NewXidTracer()
 	traced := storetest.Traced(t, pool, tracer, nil)
@@ -66,9 +66,9 @@ func TestXidWindowDeployedEventRecorded(t *testing.T) {
 // (unparkLinkedRead) and ends with the bound of the try that follows (store.WriteBatch.QueueTry).
 // That try, the write of the head row's issue to the pull request's delivery row
 // (followHeadIssue), is the last statement before the COMMIT, which ends the window.
+//
+//nolint:paralleltest // the xid rig measures only in a test that runs alone in the process (XidTracer.Measure fails in a parallel test).
 func TestXidWindowAttributionMoveRecorded(t *testing.T) {
-	// Not parallel: the xid rig measures only in a test that runs alone in the process
-	// (XidTracer.Measure fails in a parallel test).
 	pool, ctx := deliveryTestPool(t)
 	tracer := xidwindowtest.NewXidTracer()
 	traced := storetest.Traced(t, pool, tracer, nil)
@@ -106,9 +106,9 @@ func TestXidWindowAttributionMoveRecorded(t *testing.T) {
 // stored spelling, the bound of the row's try, the row's locked read of the issue it held, the
 // row's upsert, the bound of the attribution's claim, the claim, the try of both issues' owners, the
 // one batch, the tries that delete the holds and write the delivery row's issue, and the COMMIT.
+//
+//nolint:paralleltest // the xid rig measures only in a test that runs alone in the process (XidTracer.Measure fails in a parallel test).
 func TestXidWindowDeliveredAttributionMoveEndsAHold(t *testing.T) {
-	// Not parallel: the xid rig measures only in a test that runs alone in the process
-	// (XidTracer.Measure fails in a parallel test).
 	pool, ctx := deliveryTestPool(t)
 	tracer := xidwindowtest.NewXidTracer()
 	traced := storetest.Traced(t, pool, tracer, nil)

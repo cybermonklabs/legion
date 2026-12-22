@@ -3,6 +3,7 @@ package docs
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -53,7 +54,9 @@ func indexedBlocks(ctx context.Context, q store.Queryer, artifactID string) ([]i
 // A version this build cannot read back is no reason to leave the document without windows for
 // ever: the failure is logged under warning, to logger (logTo), with artifactID and the error, and
 // the stored markdown is used with no block at all, so what is written covers text the version
-// holds and no block it does not.
+// holds and no block it does not. A version holding an element this build does not know is the
+// exception: a newer build wrote it during a release, and a build that reads it can window it, so
+// it is a NewerContentError (documentSchemaError) and nothing is used.
 func heldVersionBlocks(
 	ctx context.Context,
 	logger *slog.Logger,
@@ -67,6 +70,9 @@ func heldVersionBlocks(
 		return "", nil, err
 	}
 	held, heldBlocks, err := closedVersionBlocks(stored, live, liveBlocks, indexRows)
+	if newer := documentSchemaError(err); errors.Is(newer, ErrDocNewerContent) {
+		return "", nil, newer
+	}
 	if err != nil {
 		logTo(logger).Warn(warning, "artifact", artifactID, "error", LoggedError(err))
 		return stored, nil, nil

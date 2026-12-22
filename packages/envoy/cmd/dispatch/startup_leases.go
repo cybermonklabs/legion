@@ -103,13 +103,9 @@ func (startup *startupState) reserveLeases() {
 	// The check states settler (Background.RunCheckStates): each settle holds its issue's lease on
 	// this connection while it computes through the shared pool, so it reserves one like a loop.
 	leases.checkStates = reserve("check states")
-	// R25's one-time fix of parents' statuses at boot (api.RunParentStatusFixAtBoot, in
-	// buildAppContext): it takes its lease only with DISPATCH_PARENT_STATUS_RULE on, and is
-	// reserved here so that this process's count is the same with the setting off. The cache
-	// replay (store.Store.RunCacheReplay, startStoreLoops) takes its lease on this reservation
-	// too: buildAppContext runs the fix to its end before any loop starts, so the two never hold
-	// a connection at once, and the replay adds none to the lease pool.
-	leases.parentStatusFix = reserve("parent status fix")
+	// The cache replay (store.Store.RunCacheReplay, startStoreLoops): a leased loop for the life
+	// of the process, so a caller of its own.
+	leases.cacheReplay = reserve("cache replay")
 	// The per-issue Legion facts (legionfacts.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whatever work it finds.
 	leases.legionFacts = reserve("Legion facts")

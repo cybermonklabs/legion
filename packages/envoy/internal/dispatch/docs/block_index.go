@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -571,6 +572,11 @@ func (s *Service) windowDrift(ctx context.Context, cursors map[string]string, ti
 			switch {
 			case ctx.Err() != nil:
 				return false, ctx.Err()
+			case errors.Is(err, ErrDocNewerContent):
+				// Another build wrote an element this build does not know, during a release; a
+				// build that reads it windows the owner, which stays owed until then.
+				s.log().Warn("dispatch: block index skipped a document holding an element this build cannot read",
+					"owner", owner.name, "id", id, "error", LoggedError(err))
 			case err != nil:
 				s.log().Error("dispatch: block index skipped an owner it could not window",
 					"owner", owner.name, "id", id, "error", err)
@@ -664,6 +670,9 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string,
 // read back is windowed as whole text under no block, and a document the server cannot read at
 // all, or that has no stored state, is windowed the same way, as indexOwedDocument indexes one:
 // its blocks came from its version's own markdown, which is what is embedded.
+// A version that declares a schema version this build does not read is admitted before any parse
+// (pmdoc.AdmitDeclared). Its windows stay owed for a build that reads it, with ErrDocNewerContent,
+// as they do for a version that holds an unknown element.
 //
 // Every write takes the document owner's advisory lock, which its transaction holds before it
 // begins (artifactOwnerHold, windowTransaction), and re-checks the source token: the indexed
@@ -711,7 +720,7 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string, budget 
 			return false, nil
 		}
 	}
-	source, stored, err := readDocumentWindowSource(ctx, s.store.Pool, artifactID, true)
+	source, stored, declared, err := readDocumentWindowSource(ctx, s.store.Pool, artifactID, true)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -729,6 +738,9 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string, budget 
 	case !hasState:
 		markdown, blocks = stored, nil
 	case markdown != stored:
+		if err := pmdoc.AdmitDeclared(declared); err != nil {
+			return false, newerContent(err)
+		}
 		markdown, blocks, err = heldVersionBlocks(ctx, s.logger, s.store.Pool, artifactID, stored, markdown, blocks,
 			"dispatch: block index cannot read back a document version; its windows cover no block")
 		if err != nil {
@@ -751,7 +763,7 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string, budget 
 				return false, err
 			}
 			retired = owner.Retired
-			current, _, err := readDocumentWindowSource(ctx, tx, artifactID, false)
+			current, _, _, err := readDocumentWindowSource(ctx, tx, artifactID, false)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return false, nil
 			}
@@ -776,28 +788,34 @@ type documentWindowSource struct {
 	title, indexed, latest, blocksRow, versionRow string
 }
 
-func readDocumentWindowSource(ctx context.Context, q store.Queryer, artifactID string, markdown bool) (documentWindowSource, string, error) {
+// readDocumentWindowSource reads the source of artifactID's windows and, where markdown, the text of
+// its latest version and the schema version that version declares (0 for none). That version is
+// the newest whole row, which is the newest document version (versions.IsWhole).
+func readDocumentWindowSource(ctx context.Context, q store.Queryer, artifactID string, markdown bool) (documentWindowSource, string, int, error) {
 	text := "''::text"
 	if markdown {
-		text = "v.markdown"
+		text = versions.TextOf("v")
 	}
 	var source documentWindowSource
 	var stored string
+	var declared int
 	err := q.QueryRow(ctx, `
 		select a.name, coalesce(b.version::text, ''), v.number::text,
-		       coalesce(b.xmin::text, ''), v.row_version, `+text+`
+		       coalesce(b.xmin::text, ''), v.row_version, v.text, v.declared
 		from artifacts a
 		left join document_block_versions b on b.artifact_id = a.id
 		join lateral (
-			select number, markdown, xmin::text as row_version from artifact_versions
-			where artifact_id = a.id and markdown is not null order by number desc limit 1
+			select v.number, v.xmin::text as row_version, `+text+` as text,
+			       coalesce(`+versions.SchemaVersionOf("v")+`, 0) as declared
+			from artifact_versions v
+			where v.artifact_id = a.id and `+versions.IsWhole("v")+` order by v.number desc limit 1
 		) v on true
 		where a.id = $1
-	`, artifactID).Scan(&source.title, &source.indexed, &source.latest, &source.blocksRow, &source.versionRow, &stored)
+	`, artifactID).Scan(&source.title, &source.indexed, &source.latest, &source.blocksRow, &source.versionRow, &stored, &declared)
 	if err != nil {
-		return source, "", fmt.Errorf("read the source of %s for its windows: %w", artifactID, err)
+		return source, "", 0, fmt.Errorf("read the source of %s for its windows: %w", artifactID, err)
 	}
-	return source, stored, nil
+	return source, stored, declared, nil
 }
 
 // windowPrewriteChunksPerTick is the most prewrite transactions one tick's window arm runs across
@@ -1251,7 +1269,7 @@ func (s *Service) owedDocuments(ctx context.Context, after string) ([]owedDocume
 	rows, err := s.store.Pool.Query(ctx, `
 		select b.artifact_id::text,
 		       coalesce((select max(v.number) from artifact_versions v
-		                 where v.artifact_id = b.artifact_id and v.markdown is not null), 0),
+		                 where v.artifact_id = b.artifact_id and `+versions.IsDocument("v")+`), 0),
 		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = b.artifact_id)
 		from (
 			(select n.artifact_id from document_block_versions n
@@ -1574,21 +1592,24 @@ func (s *Service) indexOwedDocumentOnce(ctx context.Context, document owedDocume
 	var version int
 	var stored string
 	var stamp *int
+	var declared int
 	var versionAt time.Time
 	var owed bool
 	var markedAt *time.Time
 	err = tx.QueryRow(queued, `
-		select v.number, v.markdown, v.renderer_version, v.created_at,
+		select v.number, v.text, v.renderer_version, v.declared, v.created_at,
 		       `+owedBlockIndexCondition+`,
 		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = b.artifact_id)
 		from document_block_versions b
 		join lateral (
-			select number, markdown, renderer_version, created_at from artifact_versions
-			where artifact_id = b.artifact_id and markdown is not null
-			order by number desc limit 1
+			select latest.number, `+versions.TextOf("latest")+` as text, latest.renderer_version,
+			       coalesce(`+versions.SchemaVersionOf("latest")+`, 0) as declared, latest.created_at
+			from artifact_versions latest
+			where latest.artifact_id = b.artifact_id and `+versions.IsDocument("latest")+`
+			order by latest.number desc limit 1
 		) v on true
 		where b.artifact_id = $1
-	`, document.id, s.markingRule).Scan(&version, &stored, &stamp, &versionAt, &owed, &markedAt)
+	`, document.id, s.markingRule).Scan(&version, &stored, &stamp, &declared, &versionAt, &owed, &markedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
 	}
@@ -1607,7 +1628,7 @@ func (s *Service) indexOwedDocumentOnce(ctx context.Context, document owedDocume
 		markdown, blocks = stored, nil
 	case markedAt != nil && markdown != stored:
 		return false, true, nil
-	case markedAt == nil && !holdsRendering(stored, stamp, markdown):
+	case markedAt == nil && !holdsRendering(stored, stamp, declared, markdown):
 		s.log().Warn("dispatch: block index read text that is not the document's latest version; the document stays owed for a later pass",
 			"artifact", document.id, "version", version)
 		return false, false, nil

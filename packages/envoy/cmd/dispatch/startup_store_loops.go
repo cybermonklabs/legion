@@ -243,12 +243,11 @@ func (startup *startupState) startStoreLoops() {
 		go texttreefill.Run(ctx, database.Pool, textTreeFillLeases, buildCommit)
 	}
 	// The hot relations, loaded again once the database's postmaster start is other than the
-	// one last loaded for (store.Store.RunCacheReplay), under the lease cache-replay, taken on
-	// R25's boot fix's reservation, which buildAppContext has finished with (reserveLeases).
+	// one last loaded for (store.Store.RunCacheReplay), under the lease cache-replay.
 	// DISPATCH_CACHE_REPLAY=off starts no replay.
 	if !boot.CacheReplayOff {
 		// Timer that stays.
-		go database.RunCacheReplay(ctx, leases.parentStatusFix)
+		go database.RunCacheReplay(ctx, leases.cacheReplay)
 	}
 	// Freeze HNSW heaps before wraparound autovacuum is due, with no index pass.
 	// The worker owns one counted direct connection, not a shared request connection.

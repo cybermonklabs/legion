@@ -610,6 +610,9 @@ func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action st
 // {state: resolved, accepted or rejected}. It answers the comment itself, an accept with
 // whether its text was lost (acceptedComment), or the refusal.
 func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor model.Actor, action string) {
+	if action == "accept" {
+		r = s.withDocumentWriter(r)
+	}
 	// Prepare the anchored document before the transaction. Suggestion reads and margin writes
 	// share its stamp-checked stored state, without loading a room. The owner-locked comment read
 	// still decides the operation; discovery handles any document not found by this unlocked read.

@@ -2,45 +2,112 @@ package mergebotstore
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Store implements the bot's group/outcome, staging, tree-check and report dependencies.
+// Store implements the bot's group/outcome, staging, tree-check and report dependencies. broker
+// appends and publishes the merge_bot.group_recorded of each group it records (RecordGroup).
 type Store struct {
-	pool *store.Pool
+	pool   *store.Pool
+	broker *events.Broker
 }
 
 var _ mergebot.Store = (*Store)(nil)
 var _ mergebot.BotStore = (*Store)(nil)
 var _ mergebot.StagingStore = (*Store)(nil)
-var _ mergebot.PersonOrderStore = (*Store)(nil)
 
-// New returns the Store on pool.
-func New(pool *store.Pool) *Store { return &Store{pool: pool} }
+// New returns the Store on pool, appending its events through a broker of its own, which no reader
+// in the process subscribes to: the outbox still publishes each event it appends, from the log. A
+// server's store takes the server's broker (WithEvents), so its readers hear each event at once.
+func New(pool *store.Pool) *Store { return &Store{pool: pool, broker: events.NewBroker()} }
+
+// WithEvents is s appending and publishing its events through broker; a nil broker keeps s's own.
+func (s *Store) WithEvents(broker *events.Broker) *Store {
+	if broker == nil {
+		return s
+	}
+	return &Store{pool: s.pool, broker: broker}
+}
+
+// GroupRecordedEventType is the event RecordGroup appends with each group it records, in the
+// record's transaction, on each project that names the group's repository
+// (events.RepositoryProjects). It carries the group's pull requests by number alone, and no rank:
+// a rank names an issue, which a reader of one of those projects may not see. It is quiet
+// (events.Quiet).
+const GroupRecordedEventType = "merge_bot.group_recorded"
+
+// GroupRecordedPayload is a merge_bot.group_recorded's payload: the group's repository, id,
+// judgement, pass time and mode; each member by number with the member it is stacked on (0 for
+// none); and each pull request the group leaves out because it waits for a layer below it
+// (LeftOutWaitsForLayer), with that lower layer, Behind. Each group is the whole set at its pass,
+// so a pull request that waited in one group and waits in no later one stopped waiting at that
+// group. Groups are in the order of their judgements, then their pass times (LastGroup's order),
+// and never of their pass times alone: two replicas' clocks can disagree, and two groups of one
+// time are two groups.
+type GroupRecordedPayload struct {
+	Repo      string                `json:"repo"`
+	Group     uuid.UUID             `json:"group"`
+	Judgement int64                 `json:"judgement"`
+	PassAt    time.Time             `json:"pass_at"`
+	Mode      string                `json:"mode"`
+	Members   []GroupRecordedMember `json:"members"`
+	Waits     []GroupRecordedWait   `json:"waits"`
+}
+
+// GroupRecordedMember is one member of a recorded group: its number, and the member it is stacked
+// on, 0 for none.
+type GroupRecordedMember struct {
+	Number int `json:"number"`
+	Lower  int `json:"lower"`
+}
+
+// GroupRecordedWait is one pull request a recorded group leaves out behind the lower layer it waits
+// for.
+type GroupRecordedWait struct {
+	Number int `json:"number"`
+	Behind int `json:"behind"`
+}
+
+// groupRecordedPayloadOf is g as its merge_bot.group_recorded carries it.
+func groupRecordedPayloadOf(g mergebot.Group) GroupRecordedPayload {
+	payload := GroupRecordedPayload{Repo: g.Repo, Group: g.ID, Judgement: g.Judgement, PassAt: g.PassAt.UTC(), Mode: g.Mode,
+		Members: make([]GroupRecordedMember, len(g.Members)), Waits: []GroupRecordedWait{}}
+	for i, member := range g.Members {
+		payload.Members[i] = GroupRecordedMember{Number: member.Number, Lower: member.Lower}
+	}
+	for _, left := range g.LeftOut {
+		if left.Reason == mergebot.LeftOutWaitsForLayer {
+			payload.Waits = append(payload.Waits, GroupRecordedWait{Number: left.Number, Behind: left.Behind})
+		}
+	}
+	return payload
+}
 
 // memberRow is one mergebot.Member as merge_bot_groups.members keeps it.
 type memberRow struct {
-	Number       int     `json:"number"`
-	Head         string  `json:"head"`
-	Rank         rankRow `json:"rank"`
-	Lower        int     `json:"lower,omitempty"`
-	OrderLink    string  `json:"order_link,omitempty"`
-	OrderHolders []int   `json:"order_holders,omitempty"`
+	Number int     `json:"number"`
+	Head   string  `json:"head"`
+	Rank   rankRow `json:"rank"`
+	Lower  int     `json:"lower,omitempty"`
 }
 
 func memberRowsOf(members []mergebot.Member) []memberRow {
 	rows := make([]memberRow, len(members))
 	for i, m := range members {
-		rows[i] = memberRow{Number: m.Number, Head: m.Head, Rank: rankRowOf(m.Rank), Lower: m.Lower, OrderLink: m.OrderLink, OrderHolders: m.OrderHolders}
+		rows[i] = memberRow{Number: m.Number, Head: m.Head, Rank: rankRowOf(m.Rank), Lower: m.Lower}
 	}
 	return rows
 }
@@ -48,7 +115,7 @@ func memberRowsOf(members []mergebot.Member) []memberRow {
 func membersOf(rows []memberRow) []mergebot.Member {
 	members := make([]mergebot.Member, len(rows))
 	for i, m := range rows {
-		members[i] = mergebot.Member{Number: m.Number, Head: m.Head, Rank: m.Rank.rank(), Lower: m.Lower, OrderLink: m.OrderLink, OrderHolders: m.OrderHolders}
+		members[i] = mergebot.Member{Number: m.Number, Head: m.Head, Rank: m.Rank.rank(), Lower: m.Lower}
 	}
 	return members
 }
@@ -117,22 +184,66 @@ func dayBounds(day time.Time) (start, end time.Time) {
 
 // RecordGroup serializes each repository's judgement marker and group decision.
 // A stale judgement records nothing; an unchanged group advances the marker
-// without inserting a row. Rechecks of the current judgement remain eligible.
+// without inserting a row. Rechecks of the current judgement remain eligible. A group it inserts
+// gets its merge_bot.group_recorded on each project that names the repository, in the same
+// transaction, published once it commits.
 // Records of one repository are admitted in turn by its judgement key, held before the
 // transaction and across any wait for a marker an earlier build's record holds, so a record that
-// queued later is not admitted before one that queued first, and no transaction waits inside.
+// queued later is not admitted before one that queued first, and no transaction waits inside. The
+// owners of the projects the event is appended on are held after that key, read before the
+// transaction begins and read again inside it (recordGroupOnce).
 func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error) {
 	if g.Judgement <= 0 {
 		return false, fmt.Errorf("record group of %s: judgement %d is not database-issued", g.Repo, g.Judgement)
 	}
+	for attempt := 1; ; attempt++ {
+		inserted, err := s.recordGroupOnce(ctx, g)
+		if !errors.Is(err, errGroupProjectsMoved) || attempt == groupHoldAttempts {
+			return inserted, err
+		}
+	}
+}
+
+// errGroupProjectsMoved is a record's read, in its transaction, of the projects that name its
+// repository finding them other than the ones its hold holds: the record rolls back and is held
+// again, at most groupHoldAttempts times in all.
+var errGroupProjectsMoved = fmt.Errorf("%w: the projects that name the group's repository moved", store.ErrHoldStale)
+
+// groupHoldAttempts is how many times RecordGroup reads and takes its hold before it answers
+// errGroupProjectsMoved: the projects that name a repository move only where a project's default
+// repository or an issue's repository is written between the read and the hold.
+const groupHoldAttempts = 3
+
+// recordGroupOnce is one transaction of RecordGroup, under the repository's judgement key and then
+// the owners of the projects that name the repository (events.RepositoryProjects), read before
+// the transaction begins, which the group's event takes inside it (Broker.AppendOnProjects).
+func (s *Store) recordGroupOnce(ctx context.Context, g mergebot.Group) (bool, error) {
+	projects, err := events.RepositoryProjects(ctx, s.pool, g.Repo)
+	if err != nil {
+		return false, fmt.Errorf("record group of %s: %w", g.Repo, err)
+	}
+	steps := []store.HoldStep{store.HoldKeys(judgementKey(g.Repo)).AwaitingRows(judgementMarkerWait, judgementMarkerTake, g.Repo)}
+	if len(projects) > 0 {
+		owners := make([]store.Owner, len(projects))
+		for index, project := range projects {
+			owners[index] = store.ProjectOwner(project)
+		}
+		steps = append(steps, store.HoldOwners(owners...))
+	}
 	var inserted bool
-	hold := store.HoldKeys(judgementKey(g.Repo)).AwaitingRows(judgementMarkerWait, judgementMarkerTake, g.Repo)
-	err := s.pool.RunHolding(ctx, pgx.TxOptions{}, []store.HoldStep{hold}, func(tx pgx.Tx) error {
+	var recorded []model.Event
+	err = s.pool.RunHolding(ctx, pgx.TxOptions{}, steps, func(tx pgx.Tx) error {
 		var err error
-		inserted, err = recordGroupIn(ctx, tx, g)
+		inserted, recorded, err = s.recordGroupIn(ctx, tx, g, projects)
 		return err
 	})
-	return inserted && err == nil, err
+	if err != nil {
+		return false, err
+	}
+	for _, event := range recorded {
+		s.broker.Publish(event)
+	}
+	return inserted, nil
 }
 
 // judgementKey admits one repository's records of a group (RecordGroup). It names the marker's
@@ -157,39 +268,40 @@ const (
 	judgementMarkerTake = `select 1 from merge_bot_judgements where repo = $1 for update nowait`
 )
 
-// recordGroupIn is RecordGroup's transaction, which holds the repository's marker row.
-func recordGroupIn(ctx context.Context, tx pgx.Tx, g mergebot.Group) (bool, error) {
+// recordGroupIn is RecordGroup's transaction, which holds the repository's marker row and the
+// owners of projects. It answers whether it inserted the group, and the events it appended.
+func (s *Store) recordGroupIn(ctx context.Context, tx pgx.Tx, g mergebot.Group, projects []string) (bool, []model.Event, error) {
 	var latest int64
 	if err := tx.QueryRow(ctx, `select judgement from merge_bot_judgements where repo = $1`, g.Repo).Scan(&latest); err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if latest > g.Judgement {
-		return false, nil
+		return false, nil, nil
 	}
 	isJudgedPass := latest < g.Judgement
 	if isJudgedPass && g.PassAt.IsZero() {
-		return false, fmt.Errorf("record group of %s: judgement %d has no PassAt", g.Repo, g.Judgement)
+		return false, nil, fmt.Errorf("record group of %s: judgement %d has no PassAt", g.Repo, g.Judgement)
 	}
 	if isJudgedPass {
 		if _, err := tx.Exec(ctx, `update merge_bot_judgements set judgement = $2 where repo = $1`, g.Repo, g.Judgement); err != nil {
-			return false, err
+			return false, nil, err
 		}
 	}
 	rows, err := tx.Query(ctx, `select `+groupColumns+` from merge_bot_groups
 		where repo = $1 order by judgement desc, pass_at desc, id desc limit 1`, g.Repo)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	groups, err := pgx.CollectRows(rows, scanGroup)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if len(groups) != 0 && mergebot.SameGroup(groups[0], g) {
-		return false, nil
+		return false, nil, nil
 	}
 	if !isJudgedPass {
 		if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&g.PassAt); err != nil {
-			return false, err
+			return false, nil, err
 		}
 	}
 	members := memberRowsOf(g.Members)
@@ -204,9 +316,24 @@ func recordGroupIn(ctx context.Context, tx pgx.Tx, g mergebot.Group) (bool, erro
 		on conflict (repo, id) do nothing`,
 		g.Repo, g.ID, g.PassAt, g.BaseSHA, members, g.Size, leftOut, g.Mode, g.Judgement, string(g.Waits))
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
-	return tag.RowsAffected() == 1, nil
+	if tag.RowsAffected() != 1 {
+		return false, nil, nil
+	}
+	held, err := events.RepositoryProjects(ctx, tx, g.Repo)
+	if err != nil {
+		return false, nil, err
+	}
+	if !slices.Equal(held, projects) {
+		return false, nil, fmt.Errorf("%w: they are %v, and the hold holds %v", errGroupProjectsMoved, held, projects)
+	}
+	recorded, err := s.broker.AppendOnProjects(ctx, tx, projects, model.Event{Type: GroupRecordedEventType,
+		Actor: model.Actor{Kind: "system", ID: "merge-bot"}, Payload: groupRecordedPayloadOf(g)})
+	if err != nil {
+		return false, nil, fmt.Errorf("record group of %s: %w", g.Repo, err)
+	}
+	return true, recorded, nil
 }
 
 const groupColumns = `repo, id, pass_at, base_sha, members, size, left_out, mode, judgement, waits`

@@ -347,14 +347,11 @@ type readWitnessSite struct {
 
 // readWitnessSites are the only calls that may prove their wait by a protected read, by name:
 // docs.historyReplacedUnderLock (Verification v10), which reads doc_updates and writes nothing, and
-// the two the architect added (dispatch://LINUX-2878/comment/fdf8e945-6693-4dd0-b3f3-c8923984ab08,
-// for Verification v11): api.respondWithExistingExternalIssue, which reads issues under the issue's
-// owner, commits, and only then records its related check (relatedCheckNotRun), and
-// api.planParentStatusFixUnderLocks, which reads issues under the issues' owners and rolls back.
+// api.respondWithExistingExternalIssue, which reads issues under the issue's owner, commits, and
+// only then records its related check (relatedCheckNotRun).
 var readWitnessSites = map[string]readWitnessSite{
 	"docs.historyReplacedUnderLock":        {table: "doc_updates"},
 	"api.respondWithExistingExternalIssue": {table: "issues", writesLater: true},
-	"api.planParentStatusFixUnderLocks":    {table: "issues"},
 }
 
 // ReadingOnly is l for site, one of the calls readWitnessSites names, which proves its wait by its

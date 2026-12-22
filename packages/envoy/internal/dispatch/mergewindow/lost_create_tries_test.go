@@ -163,13 +163,13 @@ func TestALostCreatesHoldAnswersAtOnceBesideAHeldAttempt(t *testing.T) {
 	storetest.RecordInvocationWrites(t, c.database, "merge_window_post_attempts")
 	until := time.Now().Add(createLands)
 	err, invocation := storetest.WitnessInvocation(t, c.database, leaseApplication, c.heldAttempt(), func(ctx context.Context) error {
-		return holdLostCreate(ctx, c.lease, c.attempt, until)
+		return windowJournal.holdLostCreate(ctx, c.lease, c.attempt, until)
 	})
 	if err == nil {
 		t.Error("the hold beside the held attempt answered no error, want a busy row")
 	}
 	invocation.RequireNoWait(t)
-	if err := holdLostCreate(t.Context(), c.lease, c.attempt, until); err != nil {
+	if err := windowJournal.holdLostCreate(t.Context(), c.lease, c.attempt, until); err != nil {
 		t.Fatalf("the hold once the attempt is free: %v", err)
 	}
 	var held *time.Time

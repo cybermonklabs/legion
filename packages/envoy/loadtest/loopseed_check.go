@@ -18,6 +18,8 @@ import (
 	"os"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // loopCheckTolerance is the tolerance a byte or row total is judged at: the seed's sizes are what
@@ -49,12 +51,13 @@ type loopQuerier interface {
 
 // readLoopFound counts the seed of plan planID in the database: its issues, comment rows and
 // bodies, its documents by kind, and the documents past a cap. Every count is of rows the id map
-// names, so another seed in the same database counts for nothing here.
+// names, so another seed in the same database counts for nothing here. A version's bytes are its
+// text's (versions.Form.DocumentSizeOf), read in form, the database's (versionForm).
 //
 // Every table below names its schema, for the reason loopIDsDDL gives (loopseed_write.go): a
 // schema named as the database's login is shadows public for every unqualified name
 // (dispatch://INFRA-988).
-func readLoopFound(ctx context.Context, q loopQuerier, planID string) (loopFound, error) {
+func readLoopFound(ctx context.Context, q loopQuerier, form versions.Form, planID string) (loopFound, error) {
 	var f loopFound
 	// The issues of the seed that the database still holds, by the keys the id map recorded.
 	if err := q.QueryRow(ctx, `
@@ -80,11 +83,11 @@ func readLoopFound(ctx context.Context, q loopQuerier, planID string) (loopFound
 		  count(*) filter (where m.kind = 'part'),
 		  count(*) filter (where m.kind = 'page'),
 		  count(*) filter (where m.kind = 'index'),
-		  coalesce(sum(octet_length(v.markdown)) filter (where m.kind = 'page'), 0)
+		  coalesce(sum(v.bytes) filter (where m.kind = 'page'), 0)
 		from public.loadtest_loop_ids m
 		join public.artifacts a on a.id::text = m.local_id
 		left join lateral (
-		  select markdown from public.artifact_versions av
+		  select `+form.DocumentSizeOf("av")+` as bytes from public.artifact_versions av
 		  where av.artifact_id = a.id order by av.number desc limit 1
 		) v on true
 		where m.plan = $1 and m.kind in ('part', 'page', 'index')
@@ -102,7 +105,7 @@ func readLoopFound(ctx context.Context, q loopQuerier, planID string) (loopFound
 		), heavy_markdown as (
 		  select d.id from docs d
 		  where (
-		    select octet_length(av.markdown) from public.artifact_versions av
+		    select `+form.DocumentSizeOf("av")+` from public.artifact_versions av
 		    where av.artifact_id = d.id order by av.number desc limit 1
 		  ) > $2
 		), heavy_margin as (
@@ -245,7 +248,11 @@ func runLoopSeedCheck(args []string) error {
 		return err
 	}
 	defer conn.Close(context.Background())
-	found, err := readLoopFound(ctx, conn, loopPlanID(p))
+	form, err := versionForm(ctx, conn)
+	if err != nil {
+		return err
+	}
+	found, err := readLoopFound(ctx, conn, form, loopPlanID(p))
 	if err != nil {
 		return err
 	}

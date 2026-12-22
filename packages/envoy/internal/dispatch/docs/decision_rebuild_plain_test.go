@@ -32,8 +32,9 @@ import (
 // the rebuild and the conversion, and leaves every row as stored; the pass then converts every
 // section, retires the decisions document and owes nothing. Every saved version, existing block
 // id, comment anchor and margin record survives the spec's rebuilt history.
+//
+//nolint:paralleltest // it holds a history of about a million CRDT items, as the upload regression does.
 func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testing.T) {
-	// Not parallel: it holds a history of about a million CRDT items, as the upload regression does.
 	const (
 		kept      = "Kept paragraph."
 		seed      = "# Spec\n\n" + kept + "\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n"

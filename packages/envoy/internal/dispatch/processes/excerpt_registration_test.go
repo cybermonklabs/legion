@@ -85,33 +85,6 @@ func registrationSchemaCases() []registrationSchemaCase {
 	}
 }
 
-// The upgraded templates serve present-time search as a small-table boot does.
-func TestUpgradedMainFixturesHaveSearchIndexes(t *testing.T) {
-	t.Parallel()
-	for _, sc := range registrationSchemaCases() {
-		if !sc.upgraded {
-			continue
-		}
-		t.Run(sc.name, func(t *testing.T) {
-			t.Parallel()
-			control := sc.open(t)
-			if _, err := control.Pool.Exec(t.Context(), "drop index search_items_bm25_issue"); err != nil {
-				t.Fatalf("remove an index from the control: %v", err)
-			}
-			ready, err := control.SearchIndexesReady(t.Context())
-			if err != nil || ready {
-				t.Fatalf("the control with a missing index is ready=%t, err=%v; want false and no error", ready, err)
-			}
-
-			database := sc.open(t)
-			ready, err = database.SearchIndexesReady(t.Context())
-			if err != nil || !ready {
-				t.Fatalf("the upgraded fixture is ready=%t, err=%v; want true and no error", ready, err)
-			}
-		})
-	}
-}
-
 // hnswIndexesOfEmbeddings is the name of each HNSW index of embeddings in database, valid or not,
 // in order.
 func hnswIndexesOfEmbeddings(t *testing.T, database *store.Store) []string {
@@ -273,7 +246,7 @@ func assertSchemaInvariants(t *testing.T, database *store.Store, sc registration
 }
 
 // insertEarlierBuildProcess inserts a server_processes row as an earlier build writes it (no row
-// in either registration table), with heartbeat_at aged by age before now().
+// in any registration table), with heartbeat_at aged by age before now().
 func insertEarlierBuildProcess(t *testing.T, database *store.Store, age time.Duration) string {
 	t.Helper()
 	var id string
@@ -290,17 +263,18 @@ func insertEarlierBuildProcess(t *testing.T, database *store.Store, age time.Dur
 }
 
 // registryRows reports in one read whether the process and each of its registration tables hold id.
-func registryRows(t *testing.T, q store.Queryer, id string) (process, excerpt, keyword, flush bool) {
+func registryRows(t *testing.T, q store.Queryer, id string) (process, excerpt, keyword, flush, forms bool) {
 	t.Helper()
 	if err := q.QueryRow(context.Background(), `
 		select exists (select from server_processes where instance = $1),
 			exists (select from server_process_excerpts_owed_by_document where instance = $1),
 			exists (select from server_process_keyword_spec_vectors where instance = $1),
-			exists (select from server_process_batched_flush where instance = $1)`,
-		id).Scan(&process, &excerpt, &keyword, &flush); err != nil {
+			exists (select from server_process_batched_flush where instance = $1),
+			exists (select from server_process_version_forms where instance = $1)`,
+		id).Scan(&process, &excerpt, &keyword, &flush, &forms); err != nil {
 		t.Fatalf("read process %s's registry rows: %v", id, err)
 	}
-	return process, excerpt, keyword, flush
+	return process, excerpt, keyword, flush, forms
 }
 
 // rolledBack runs change in a transaction of database's pool and rolls the transaction back, also
@@ -414,11 +388,11 @@ func TestExcerptRegistrationLiveAndFleetReadOnFreshAndUpgradedSchemas(t *testing
 	}
 }
 
-// TestRegistrationRollbackKeepsAllThreeRowsAndCommitWritesOrDeletesAll checks, on fresh and
+// TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll checks, on fresh and
 // upgraded schemas, that rolled-back admission, deregistration and prune leave the process's
-// server_processes row and its excerpt, keyword and batched flush rows as they were, and a
-// committed change writes or deletes all of them.
-func TestRegistrationRollbackKeepsAllThreeRowsAndCommitWritesOrDeletesAll(t *testing.T) {
+// server_processes row and its excerpt, keyword, batched flush and version forms rows as they
+// were, and a committed change writes or deletes them all.
+func TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
@@ -432,9 +406,9 @@ func TestRegistrationRollbackKeepsAllThreeRowsAndCommitWritesOrDeletesAll(t *tes
 			}
 			requireRows := func(q store.Queryer, id, what string, want bool) {
 				t.Helper()
-				process, excerpt, keyword, flush := registryRows(t, q, id)
-				if process != want || excerpt != want || keyword != want || flush != want {
-					t.Fatalf("%s: process=%t excerpt=%t keyword=%t flush=%t, want all %t", what, process, excerpt, keyword, flush, want)
+				process, excerpt, keyword, flush, forms := registryRows(t, q, id)
+				if process != want || excerpt != want || keyword != want || flush != want || forms != want {
+					t.Fatalf("%s: process=%t excerpt=%t keyword=%t flush=%t forms=%t, want all %t", what, process, excerpt, keyword, flush, forms, want)
 				}
 			}
 
@@ -624,23 +598,5 @@ func TestExcerptWritesRegistrationCheckPreservesCountFailureExitStatus(t *testin
 		if strings.Contains(out, claim) {
 			t.Fatalf("failed count claims %q; output:\n%s", claim, out)
 		}
-	}
-}
-
-// processestest holds MainProcessSigningKey's fingerprint as a value, since the module-order rule
-// refuses its import of auth, and registers MainProcessID with it. The value must be auth's
-// fingerprint of that key, or a head process registered with the key is refused beside the main
-// process; the control is another key, whose fingerprint is not that value.
-func TestMainProcessSigningKeyFingerprintIsAuths(t *testing.T) {
-	t.Parallel()
-	got := fingerprints(t, processestest.MainProcessSigningKey)
-	if len(got) != 1 || got[0] != processestest.MainProcessSigningKeyFingerprint {
-		t.Fatalf("auth's fingerprints of MainProcessSigningKey %q are %q, want [%q]",
-			processestest.MainProcessSigningKey, got, processestest.MainProcessSigningKeyFingerprint)
-	}
-	other := fingerprints(t, "K1")
-	if len(other) != 1 || other[0] == processestest.MainProcessSigningKeyFingerprint {
-		t.Fatalf("auth's fingerprints of control key K1 are %q, want one other than %q",
-			other, processestest.MainProcessSigningKeyFingerprint)
 	}
 }

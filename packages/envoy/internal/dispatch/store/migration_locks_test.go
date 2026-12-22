@@ -327,6 +327,44 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"pull_request_heads": {"ShareRowExclusiveLock"},
 		},
 		"20261222110000_backlink_marks_unnotified": {},
+		// Main's migrations that the seventh merge brings in, pending here as the others are. The
+		// controller's status binding adds two columns and copies the binding into them, on a table
+		// of one row a project; the announcements' emits, the token expiries and the supertags'
+		// plan-task rows each change a table no long read holds.
+		"20261221220100_merge_bot_drop_person_order_journal": {},
+		"20261221234500_project_controller_status_binding": {
+			"project_controllers": {"AccessExclusiveLock", "RowExclusiveLock"},
+		},
+		"20261222010748_artifact_versions_text_form":     {},
+		"20261222010749_artifact_version_text_functions": {},
+		"20261222010750_server_processes_version_forms":  {},
+		// Adding the nullable token_write takes duty_holds' ACCESS EXCLUSIVE for the catalog write
+		// alone. duty_holds is no held relation: the transactions that read it, the text-versions
+		// fill's batch and the outbox's role-expiry check, are short, and each attempt's wait for the
+		// lock is bounded by pgmigrate's LockTimeout (the migration's comment names what that wait
+		// costs).
+		"20261222023259_duty_holds_token_write": {
+			"duty_holds": {"AccessExclusiveLock"},
+		},
+		"20261222051742_server_build_announcements_emits": {
+			"server_build_announcements": {"AccessExclusiveLock"},
+		},
+		"20261222054128_merge_bot_runner_events":   {},
+		"20261222072730_pull_request_head_in_repo": {},
+		"20261222114300_agent_token_expiry": {
+			"agent_read_tokens": {"AccessExclusiveLock"},
+			"agent_tokens":      {"AccessExclusiveLock"},
+		},
+		"20261222114350_check_run_publications": {},
+		"20261222135642_graph_supertags_plan_task_pull_request": {
+			"graph_nodes":  {"RowExclusiveLock"},
+			"graph_tuples": {"RowExclusiveLock"},
+		},
+		"20261222135742_graph_supertags_plan_task_needs": {
+			"graph_nodes":  {"RowExclusiveLock"},
+			"graph_tuples": {"RowExclusiveLock"},
+		},
+		"20261222140000_artifact_versions_issues_search_forms": {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

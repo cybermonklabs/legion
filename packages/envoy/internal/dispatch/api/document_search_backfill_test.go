@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -77,7 +78,7 @@ func redoView(t *testing.T, database *store.Store, view string) {
 // fillDocumentSearch runs the boot's fill and answers the rows it wrote.
 func fillDocumentSearch(t *testing.T, database *store.Store) int64 {
 	t.Helper()
-	written, err := database.FillDocumentSearch(context.Background())
+	written, err := database.FillDocumentSearch(context.Background(), versions.HeadForm)
 	if err != nil {
 		t.Fatalf("fill document_search: %v", err)
 	}
@@ -219,7 +220,7 @@ func TestTheFillCoversEveryDocumentOverMoreThanOneBatch(t *testing.T) {
 	}
 	recorder := &storetest.StatementRecorder{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, recorder, nil)}
-	written, err := traced.FillDocumentSearch(ctx)
+	written, err := traced.FillDocumentSearch(ctx, versions.HeadForm)
 	if err != nil {
 		t.Fatalf("fill document_search over %d documents: %v", documents, err)
 	}
@@ -309,7 +310,7 @@ func TestAVersionCommittedWhileTheFillRunsIsNotReplacedByTheOlderOneItRead(t *te
 	}
 	done := make(chan filled, 1)
 	go func() {
-		written, err := database.FillDocumentSearch(context.Background())
+		written, err := database.FillDocumentSearch(context.Background(), versions.HeadForm)
 		done <- filled{written: written, err: err}
 	}()
 	awaitFillQueued(t, database)
@@ -359,7 +360,7 @@ func TestAFillAfterThePassIsFinishedReadsOneRowAndWritesNothing(t *testing.T) {
 
 	recorder := &storetest.StatementRecorder{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, recorder, nil)}
-	written, err := traced.FillDocumentSearch(ctx)
+	written, err := traced.FillDocumentSearch(ctx, versions.HeadForm)
 	if err != nil {
 		t.Fatalf("fill document_search a second time: %v", err)
 	}

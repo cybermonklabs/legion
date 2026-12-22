@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The five rules a `check` block carrying `ci_check` keeps, in the order CICheckRuleIn reads them.
@@ -427,9 +428,11 @@ func (r *settlementReconciliation) reconcileCICheckBlocks(
 	return nil
 }
 
-// ciOKBaselineQuery is ciOKBaseline's read: $1 the document's id, $2 contracts.CIOKEvidenceEnd.
-const ciOKBaselineQuery = `
-		select coalesce(markdown, '') from artifact_versions
+// ciOKBaselineQuery is ciOKBaseline's read: $1 the document's id, $2 contracts.CIOKEvidenceEnd. It
+// reads the text through the accessor (versions.TextOf) with the schema version the version
+// declares (versions.SchemaVersionOf).
+var ciOKBaselineQuery = `
+		select coalesce(` + versions.TextOf("") + `, ''), coalesce(` + versions.SchemaVersionOf("") + `, 0) from artifact_versions
 		where artifact_id = $1::uuid and created_at < $2
 		order by number desc limit 1
 	`
@@ -464,7 +467,9 @@ func (s *Service) ciOKBaselineReadOf() string {
 // whether its text reads back: none, read back, where the document has no version from before
 // then, so each ci_check naming ci-ok in it is one a write introduced. The read runs in a
 // savepoint under ciOKBaselineBound, or what is left of ctx's deadline where that is less; a read
-// Postgres ends there rolls the savepoint back and answers that it does not read back.
+// Postgres ends there rolls the savepoint back and answers that it does not read back. The text is
+// admitted by the schema version the version declares before its parse (versions.Stored.Tree); a
+// version this build does not admit reads back no more than one that does not parse.
 func ciOKBaseline(ctx context.Context, tx pgx.Tx, read string, artifactID string) (map[string]CheckAttributes, bool, error) {
 	bound := ciOKBaselineBound
 	if deadline, ok := ctx.Deadline(); ok {
@@ -484,8 +489,8 @@ func ciOKBaseline(ctx context.Context, tx pgx.Tx, read string, artifactID string
 	if _, err := savepoint.Exec(ctx, ciOKBaselineBoundSet, strconv.FormatInt(bound.Milliseconds(), 10)); err != nil {
 		return nil, false, failed(err)
 	}
-	var markdown string
-	err = savepoint.QueryRow(ctx, read, artifactID, contracts.CIOKEvidenceEnd).Scan(&markdown)
+	var stored versions.Stored
+	err = savepoint.QueryRow(ctx, read, artifactID, contracts.CIOKEvidenceEnd).Scan(&stored.Text, &stored.SchemaVersion)
 	var pgErr *pgconn.PgError
 	if ctx.Err() == nil && errors.As(err, &pgErr) && pgErr.Code == "57014" {
 		if err := savepoint.Rollback(ctx); err != nil {
@@ -506,7 +511,7 @@ func ciOKBaseline(ctx context.Context, tx pgx.Tx, read string, artifactID string
 	if !found {
 		return map[string]CheckAttributes{}, true, nil
 	}
-	tree, err := pmdoc.ParseRendering(markdown)
+	tree, err := stored.Tree()
 	if err != nil {
 		return nil, false, nil
 	}

@@ -259,7 +259,6 @@ func TestUndrivenDirectOwnerWaitsStayOutsideTheirTransactions(t *testing.T) {
 	t.Run("ask-rewrite/writeAskRewriteFailure", func(t *testing.T) { testHeldRewriteWrite(t, rewriteFailureWrite) })
 	t.Run("closed-issue-asks", testHeldClosedIssueAskSweep)
 	t.Run("issue-ask-repair", testHeldIssueAskRepair)
-	t.Run("parent-status-fix", testHeldParentStatusFix)
 	t.Run("answer-agreement", testHeldAnswerAgreement)
 }
 
@@ -662,54 +661,4 @@ func heldIssueAskRepair(t *testing.T, held func(key, document string) storetest.
 		t.Fatalf("repair = %+v, %v", got.repaired, got.err)
 	}
 	requireWithdrawn(t, fixture.handler, issue.Key, id, actor)
-}
-
-func testHeldParentStatusFix(t *testing.T) {
-	fixture := newItemRowFixture(t, testServerOptions{settle: time.Hour}, "A done parent", "A spec.\n")
-	created := dispatchRequest(t, fixture.handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "LOCK", "title": "Open child", "parent": fixture.issueKey, "force": true}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create child: %d %s", created.Code, created.Body.String())
-	}
-	child := decodeBody[model.Issue](t, created)
-	ctx := context.Background()
-	if _, err := fixture.database.Pool.Exec(ctx, `update issues set status = 'done', closed_at = now() where key = $1`, fixture.issueKey); err != nil {
-		t.Fatal(err)
-	}
-	issues, err := readParentStatusFixIssues(ctx, fixture.database.Pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	steps := parentStatusFixSteps(issues)
-	if len(steps) != 1 || steps[0].key != child.Key {
-		t.Fatalf("fix's initial plan = %+v, want the child's unlink", steps)
-	}
-	call, pid := oneConnectionServer(t, fixture.deps)
-	type answer struct {
-		steps  []parentStatusFixStep
-		locked bool
-		err    error
-	}
-	// This site plans under the child's owner and rolls back: its witness is its SELECT of issues in
-	// another virtualtransaction than its waits, with no write (storetest.HeldWaitLock.ReadingOnly).
-	held := storetest.HeldOwner(store.IssueOwner(child.Key), store.OwnerHashHoldStatement).ReadingOnly("api.planParentStatusFixUnderLocks")
-	got, samples := storetest.HoldPastTries(t, fixture.database, pid, held, func() answer {
-		steps, locked, err := call.planParentStatusFixUnderLocks(ctx, steps)
-		return answer{steps, locked, err}
-	})
-	samples.RequireOutside(t, store.OwnerHashHoldStatement)
-	if read := samples.Transactions; read == nil || !strings.Contains(read.ReadQuery, "select key, status, parent_key from issues") {
-		t.Fatalf("the fix's read witness = %+v, want its SELECT of the issues it plans for", read)
-	}
-	if got.err != nil || !got.locked || len(got.steps) != 1 || got.steps[0].key != child.Key || !got.steps[0].reparent {
-		t.Fatalf("fix's locked plan = %+v", got)
-	}
-	// This site only plans and rolls back. Apply its returned production step after that
-	// transaction ends, to check that the plan is usable and its unlink becomes visible.
-	if _, err := call.writeIssueAgainOnStale(ctx, got.steps[0].call(ctx)); err != nil {
-		t.Fatalf("apply planned unlink: %v", err)
-	}
-	var parent *string
-	if err := fixture.database.Pool.QueryRow(ctx, `select parent_key from issues where key = $1`, child.Key).Scan(&parent); err != nil || parent != nil {
-		t.Fatalf("child's parent after planned unlink = %v, %v", parent, err)
-	}
 }

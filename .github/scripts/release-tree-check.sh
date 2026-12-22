@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# release-tree-check: decides whether a main commit's tree was tested by a passing CI run,
+# so that a release is cut only from a tree some CI run passed.
+#
+# Staging and dispatch runs are matched by tree, not commit, because a tested group lands on main
+# as new squash commits, not as the commit its run tested.
+#
+# A dispatch's inputs are read from its event-fields artifact because no field the runs API serves
+# records its route, and a dispatch that named a job or two-builds-previous ran part of CI while
+# its ci-ok could still pass.
+#
+# Under force-march/ the account of every attempt is read because each test job's `if:` and
+# ci-ok's read the account that started their attempt, so another account's re-run can skip a
+# failed leg that a later train attempt's ci-ok passes over; no job's `if:` reads it on main.
+#
+# The branch is compared exactly because ci.yaml's conditions ignore case and would read
+# Force-March/x as the train.
+#
+# Its tests are in release-tree-check.test.sh, which sets RELEASE_TREE_CHECK_GH to a stub.
+# With no explicit commit, run from a trusted repository checkout whose origin is GitHub:
+# an attestation cannot sign a different source commit than GITHUB_SHA.
+set -euo pipefail
+shopt -s inherit_errexit
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+# _gh: the one way this script calls gh. In production, gh_wait_reset waits out a spent API
+# budget within JOB_TIMEOUT_MINUTES. In tests, RELEASE_TREE_CHECK_GH names a stub gh.
+if [ -n "${RELEASE_TREE_CHECK_GH:-}" ]; then
+  _gh() { "$RELEASE_TREE_CHECK_GH" "$@"; }
+else
+  # shellcheck source=.github/scripts/gh-read.sh
+  source "$script_dir/gh-read.sh"
+  _gh() { gh_wait_reset gh "$@"; }
+fi
+
+resolve_main=false
+if [[ -z ${COMMIT_SHA:-} ]]; then
+  [[ ${GITHUB_REF:-} == refs/heads/main ]] || exit 0
+  [[ $GITHUB_SHA =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid receiving source SHA." >&2; exit 2; }
+  git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
+  if [[ "$GITHUB_SHA" != "$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')" ]]; then
+    # A source behind main's tip is still checked when main's history holds it: main can move
+    # after a run starts and before this check reads it, and an operator's rerun of a tested
+    # arrival that a newer arrival replaced keeps that arrival's commit.
+    depth=()
+    if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
+      depth+=(--unshallow)
+    fi
+    git fetch --no-tags --filter=tree:0 "${depth[@]}" origin +refs/heads/main:refs/remotes/origin/main
+    if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main; then
+      echo "::notice::The release run's source is not in main's history." >&2
+      exit 0
+    fi
+  fi
+  COMMIT_SHA=$GITHUB_SHA
+  COMMIT_TREE=$(git rev-parse --verify "$COMMIT_SHA^{tree}")
+  resolve_main=true
+fi
+COMMIT_TREE=${COMMIT_TREE:-$(git rev-parse --verify "$COMMIT_SHA^{tree}")}
+
+[[ $COMMIT_SHA =~ ^[0-9a-f]{7,40}$ ]] || { echo "::error::COMMIT_SHA is no commit sha: $COMMIT_SHA" >&2; exit 2; }
+[[ $COMMIT_TREE =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "::error::COMMIT_TREE is no whole tree id: $COMMIT_TREE" >&2; exit 2; }
+
+echo "tree of $COMMIT_SHA is $COMMIT_TREE" >&2
+
+# The workflow-scoped endpoint identifies CI.
+since=$(date -u -d '3 days ago' +%F)
+tested=false
+fields_dir=$(mktemp -d)
+trap 'rm -rf "$fields_dir"' EXIT
+for event in merge_group push workflow_dispatch; do
+  if [[ "$event" == merge_group ]]; then
+    query="head_sha=$COMMIT_SHA"
+    match=".head_sha == \"$COMMIT_SHA\""
+  else
+    query="created=>=$since"
+    match=".head_commit.tree_id == \"$COMMIT_TREE\""
+  fi
+  listed=$(_gh api --paginate \
+    "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?event=$event&status=success&$query&per_page=100" \
+    --jq ".workflow_runs[] | select(.event == \"$event\" and .conclusion == \"success\" and $match) |
+      {id, headBranch: .head_branch, headSha: .head_sha, checkSuiteId: .check_suite_id,
+       runAttempt: .run_attempt}")
+  listed=$(jq -c . <<<"$listed")
+  while IFS= read -r run; do
+    [ -n "$run" ] || continue
+    id=$(jq -r .id <<<"$run")
+    head=$(jq -r .headSha <<<"$run")
+    suite=$(jq -r .checkSuiteId <<<"$run")
+    branch=$(jq -r .headBranch <<<"$run")
+    [[ "$suite" =~ ^[1-9][0-9]*$ ]] || continue
+    if [[ "$event" != workflow_dispatch || "$branch" == main ]]; then
+      ci_ok_name="ci-ok"
+    elif [[ $branch == force-march/* ]]; then
+      ci_ok_name="ci-ok (dispatch)"
+    else
+      echo "run $id, a dispatch of $branch, is on neither main nor a branch under force-march/: not counted" >&2
+      continue
+    fi
+    if [[ "$event" == workflow_dispatch ]]; then
+      inputs=''
+      if _gh run download "$id" --repo "$GITHUB_REPOSITORY" -n event-fields -D "$fields_dir/$id" </dev/null >/dev/null; then
+        inputs=$(jq -c '.inputs | objects' "$fields_dir/$id/event-fields.json" 2>/dev/null) || inputs=''
+      fi
+      why=$(jq -r 'if . == null then "has no dispatch inputs to read from an event-fields artifact"
+        elif (.job // "") != "" then "was dispatched with job \(.job), which runs one job alone"
+        elif (.["two-builds-previous"] // "") != "" then
+          "was dispatched with two-builds-previous \(.["two-builds-previous"]), which runs the release comparison alone"
+        else empty end' <<<"${inputs:-null}")
+      if [ -n "$why" ]; then
+        echo "run $id on $branch $why: not counted" >&2
+        continue
+      fi
+    fi
+    if [[ "$event" == workflow_dispatch && "$branch" != main ]]; then
+      why=''
+      attempts=$(jq -r '.runAttempt // ""' <<<"$run")
+      if [[ $attempts =~ ^[1-9][0-9]*$ ]]; then
+        for ((n = 1; n <= attempts; n++)); do
+          account=$(_gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/attempts/$n" \
+            --jq '.triggering_actor.login // ""') || account=''
+          if [ -z "$account" ]; then
+            why="has attempt $n, whose account could not be read"
+            break
+          fi
+          # ci-route.sh's refusal is an ::error:: line, which would annotate this job: drop it.
+          route=$(GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF="refs/heads/$branch" \
+            GITHUB_TRIGGERING_ACTOR="$account" CI_JOB='' TWO_BUILDS_PREVIOUS='' \
+            "$script_dir/ci-route.sh" 2>/dev/null) || route=''
+          if [ "$route" != group ]; then
+            why="has attempt $n, started by $account, for whom ci-route.sh does not route it as the train"
+            break
+          fi
+        done
+      else
+        why="has no attempt count to read"
+      fi
+      if [ -n "$why" ]; then
+        echo "run $id on $branch $why: not counted" >&2
+        continue
+      fi
+    fi
+    ci_ok=$(_gh api --paginate \
+      "repos/$GITHUB_REPOSITORY/commits/$head/check-runs?check_name=${ci_ok_name// /%20}&filter=all&per_page=100" \
+      --jq ".check_runs[] | select(.check_suite.id == $suite and .name == \"$ci_ok_name\" and .conclusion == \"success\") | true")
+    if [[ -n "$ci_ok" ]]; then
+      tested=true
+      printf 'tested by %s CI run %s on %s\n' "$event" "$(jq -r .id <<<"$run")" "$branch" >&2
+      break 2
+    fi
+  done <<<"$listed"
+done
+
+[[ "$tested" == true ]] || echo "not tested" >&2
+printf 'tested=%s\n' "$tested"
+if [[ $resolve_main == true && $tested == true ]]; then
+  printf 'release_sha=%s\n' "$COMMIT_SHA"
+fi

@@ -131,8 +131,8 @@ func TestMeaningVectorOrphanPartitionDoesNotStopOtherBuilds(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it replaces the process-wide logger to check per-project errors.
 func TestMeaningVectorPartitionFailureDoesNotStopLaterAttachOrBuild(t *testing.T) {
-	// Not parallel: it replaces the process-wide logger to check per-project errors.
 	db := openLabelTestStore(t)
 	ctx := context.Background()
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
@@ -173,8 +173,8 @@ func TestMeaningVectorPartitionFailureDoesNotStopLaterAttachOrBuild(t *testing.T
 	}
 }
 
+//nolint:paralleltest // it replaces the process-wide logger to check the lock-timeout level.
 func TestMeaningVectorPartitionLockTimeoutIsInformational(t *testing.T) {
-	// Not parallel: it replaces the process-wide logger to check the lock-timeout level.
 	db := openLabelTestStore(t)
 	ctx := context.Background()
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
@@ -224,8 +224,8 @@ func (w *cancelOnPartitionLog) Write(p []byte) (int, error) {
 	return n, err
 }
 
+//nolint:paralleltest // it replaces the process-wide logger to cancel after the first failure.
 func TestMeaningVectorPartitionCancellationStopsLaterProjects(t *testing.T) {
-	// Not parallel: it replaces the process-wide logger to cancel after the first failure.
 	db := openLabelTestStore(t)
 	ctx := context.Background()
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {

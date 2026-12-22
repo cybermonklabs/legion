@@ -5,6 +5,7 @@ import "github.com/sjawhar/envoy/oplimit"
 var _ = oplimit.Declare(
 	oplimit.Duration("MigrationLockTimeout", MigrationLockTimeout, "Maximum wait for each Postgres lock a transactional migration or the migration runner's own statements need when Dispatch starts. A read or write queued behind a migration's lock request waits that long at most, then for the migration's hold. The first lock that can wait on autovacuum and concurrent index changes have separate limits."),
 	oplimit.Count("sharedPoolSize", sharedPoolSize, "Maximum number of connections one Dispatch process opens in the shared Postgres pool that serves requests."),
+	oplimit.Count("2 * githubGraphQLLanePoolSize", 2*githubGraphQLLanePoolSize, "Combined number of Postgres connections reserved for GitHub GraphQL slots. Bulk and targeted reads have separate pools of equal size."),
 	oplimit.Count("RoomsPoolSize", RoomsPoolSize, "Maximum number of connections in the pool that loads documents into rooms."),
 	oplimit.Count("roomAppendsPoolSize", roomAppendsPoolSize, "Maximum number of connections in the pool that saves document edits from browsers."),
 	oplimit.Count("healthPoolSize", healthPoolSize, "Maximum number of connections in the pool for the boot and /healthz probes (application_name=dispatch-health), which check whether Postgres answers and which schema it has."),

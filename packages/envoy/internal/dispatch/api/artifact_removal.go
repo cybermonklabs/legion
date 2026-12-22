@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // artifactRemovalLockWait bounds the removal's wait for the document's room, which it holds before
@@ -454,14 +455,15 @@ func (s *server) removeArtifactOnce(w http.ResponseWriter, r *http.Request, acto
 // removeArtifactRow is the removal's delete of the artifact row, which runs the cascades of the
 // keys that cascade and the checks of those that do not. The same statement deletes the rows of
 // the four keys to artifacts(id) that carry no `on delete cascade` and that an untouched document
-// can hold - its versions, stored updates, snapshots and checkpoint - since a key's check runs at
+// can hold - its versions with their form rows (versions.DeleteVersionsTerms), stored updates,
+// snapshots and checkpoint - since a key's check runs at
 // the statement's end and finds them gone, and its history floor, which no key ties to the
 // artifact (doc_history_floors). So the statement stands alone: removeArtifact's wait
 // for a row it was refused sends it again in a transaction of its own
 // (store.Pool.WaitForRefusedTry), where a delete of the artifact row alone would meet those rows'
 // keys and fail rather than wait.
 const removeArtifactRow = `
-	with versions as (delete from artifact_versions where artifact_id = $1),
+	with ` + versions.DeleteVersionsTerms + `,
 	updates as (delete from doc_updates where artifact_id = $1),
 	snapshots as (delete from doc_snapshots where artifact_id = $1),
 	checkpoints as (delete from doc_checkpoints where artifact_id = $1),
@@ -510,16 +512,17 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	// at holds text, and whether any later version does. A document made by typing a title holds
 	// version 1 and nothing in it; one made with content holds that content at version 1; one
 	// someone wrote in holds what settlement versioned above version 1; and a named version of an
-	// empty document is a second empty row.
-	var versions int
+	// empty document is a second empty row. A version holds text where its document text has a
+	// byte (versions.DocumentSizeOf, null for a file version), so the read reads no version's body.
+	var versionCount int
 	var madeWithContent, writtenSince bool
 	var settledThrough int64
 	if err := store.TryRow(ctx, tx, func(row pgx.Row) error {
-		return row.Scan(&versions, &madeWithContent, &writtenSince, &settledThrough)
+		return row.Scan(&versionCount, &madeWithContent, &writtenSince, &settledThrough)
 	}, `
 		select count(*)::int,
-		       coalesce(bool_or(v.number = 1 and coalesce(octet_length(v.markdown), 0) > 0), false),
-		       coalesce(bool_or(v.number <> 1 and coalesce(octet_length(v.markdown), 0) > 0), false),
+		       coalesce(bool_or(v.number = 1 and coalesce(`+versions.DocumentSizeOf("v")+`, 0) > 0), false),
+		       coalesce(bool_or(v.number <> 1 and coalesce(`+versions.DocumentSizeOf("v")+`, 0) > 0), false),
 		       coalesce((select latest.doc_update_version from artifact_versions latest
 		                 where latest.artifact_id = $1 order by latest.number desc limit 1), 0)
 		from artifact_versions v where v.artifact_id = $1
@@ -535,9 +538,9 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 		return artifactNotUntouched(artifact, "it holds writing")
 	case madeWithContent:
 		return artifactNotUntouched(artifact, "its first version is not empty")
-	case versions > 1:
+	case versionCount > 1:
 		return artifactNotUntouched(artifact, "it holds more than one version")
-	case versions != 1:
+	case versionCount != 1:
 		return artifactNotUntouched(artifact, "it holds no version at all")
 	}
 	// An edit that has not settled, in the durable terms a room is read by: a doc_updates row above

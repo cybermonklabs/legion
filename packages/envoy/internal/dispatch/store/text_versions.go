@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // textVersionsTimeLayout is how a time is written into the relation's SQL and into
@@ -132,7 +134,7 @@ func (v TextVersions) Of(rows string) string {
 // probed holds, and by a not exists otherwise (Of, SQL).
 func (v TextVersions) over(rows string, probed bool) string {
 	cut := "'" + textVersionsTime(v.Cut) + "'::timestamptz"
-	whole := TextVersionPartsOf("v.search", `(select a.search from public.artifact_versions a
+	whole := TextVersionPartsOf("v.search", `(select `+versions.SearchOf("a")+` from public.artifact_versions a
                                             where a.artifact_id = v.spec_artifact_id and a.number = v.spec_version)`).Whole()
 	later := `not exists (select from public.search_text_versions l
                      where l.kind = v.kind and l.id = v.id and l.event_seq > v.event_seq

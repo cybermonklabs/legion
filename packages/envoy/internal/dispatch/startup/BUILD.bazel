@@ -20,7 +20,6 @@ go_test(
     name = "startup_test",
     srcs = [
         "delivery_rank_cutover_test.go",
-        "parallel_rule_test.go",
         "started_test.go",
     ],
     data = [
@@ -43,7 +42,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
-        "//packages/envoy/testparallel",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

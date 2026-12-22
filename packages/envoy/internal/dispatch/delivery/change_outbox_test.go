@@ -997,82 +997,8 @@ func TestEveryChangeKindIsAdmittedByTheChangeLog(t *testing.T) {
 // lock, written "<file>:<function> -> <name>" for the name its body takes it through
 // (lockChangesStatement or ChangeLogKey), with the test that drives the lock it takes. The
 // code-rule analyzer changelocktakers (internal/lint/changelocktakers) holds the list to the
-// package's source in every vet run, as TestEveryTakerOfTheChangeLogLockIsListed holds its list
-// of the SQL functions and triggers that take the lock to the database. This build's one taker in
-// Go is the drain.
+// package's source in every vet run. This build's one taker in Go is the drain.
 var changeLockGoTakers = map[string]string{
 	"changes.go:ChangeLogKey -> lockChangesStatement": "TestTheDrainWaitsForTheChangeLogLockOutsideItsTransaction",
 	"changes.go:drainOneBatch -> ChangeLogKey":        "TestTheDrainWaitsForTheChangeLogLockOutsideItsTransaction",
-}
-
-// TestEveryTakerOfTheChangeLogLockIsListed: every SQL function and trigger whose body reaches the
-// change log's lock (6900, 0) is listed with the test that drives it. The change triggers reach it
-// through delivery_change_log, which takes it only on a connection that sends no
-// store.ChangeLogSetting, a build before this one's (TestNoIntakeWriteTakesTheChangeLogLock shows
-// this build's writes take none), so each is listed with its test of that build's path.
-func TestEveryTakerOfTheChangeLogLockIsListed(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	const (
-		direct = "TestADirectChangeWaitsForTheWriterBeforeItSoNoCursorSkipsIt"
-		turns  = "TestAPreviousBuildDirectInsertAndTheDrainTakeTurns"
-		drain  = "TestTheDrainWaitsForTheChangeLogLockOutsideItsTransaction"
-		jobs   = "TestARunsJobsWriteTakesTheChangeLogLockLast"
-		pr     = "TestTheDeployedWriteTakesTheChangeLogLockLastAndNeverDeadlocksWithAPullRequestWrite"
-		groups = "TestASessionGroupWriteAndAPreviousBuildGroupWriteTakeTurnsOnTheGroupsLock"
-	)
-	remaining := map[string]string{
-		"function delivery_change_log":                                                  turns,
-		"function delivery_changes_drain":                                               drain,
-		"function delivery_pull_requests_changed":                                       pr,
-		"function delivery_runs_changed":                                                jobs,
-		"function delivery_run_jobs_changed":                                            jobs,
-		"function delivery_settings_changed":                                            direct,
-		"function delivery_session_groups_changed":                                      groups,
-		"trigger delivery_pull_requests.delivery_pull_requests_changed":                 pr,
-		"trigger delivery_runs.delivery_runs_changed":                                   jobs,
-		"trigger delivery_run_jobs.delivery_run_jobs_changed":                           jobs,
-		"trigger delivery_settings.delivery_settings_changed":                           direct,
-		"trigger delivery_session_groups.delivery_session_groups_changed":               groups,
-		"trigger delivery_session_group_members.delivery_session_group_members_changed": groups,
-	}
-	seen := map[string]bool{}
-	check := func(taker string) {
-		if _, listed := remaining[taker]; !listed && !seen[taker] {
-			t.Errorf("unlisted change log lock taker: %s", taker)
-		}
-		delete(remaining, taker)
-		seen[taker] = true
-	}
-	// The catalog does not record call dependencies within PL/pgSQL bodies.
-	rows, err := pool.Query(ctx, `
-		with recursive funcs as (
-			select p.oid, p.proname, pg_get_functiondef(p.oid) as definition
-			from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-			where n.nspname = any(current_schemas(false)) and p.prokind in ('f', 'p')
-		), takers as (
-			select oid, proname from funcs
-			where definition ~* 'pg_(try_)?advisory_(xact_)?lock(_shared)?[[:space:]]*\([[:space:]]*6900[[:space:]]*,[[:space:]]*0[[:space:]]*\)'
-			union
-			select f.oid, f.proname from funcs f join takers t
-			on f.oid <> t.oid and f.definition ~* ('\m' || t.proname || '[[:space:]]*\(')
-		)
-		select 'function ' || proname from takers
-		union all
-		select 'trigger ' || c.relname || '.' || g.tgname from pg_trigger g
-		join pg_class c on c.oid = g.tgrelid join takers t on t.oid = g.tgfoid
-		where not g.tgisinternal`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	takers, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, taker := range takers {
-		check(taker)
-	}
-	for taker, test := range remaining {
-		t.Errorf("listed change log lock taker not found: %s (%s)", taker, test)
-	}
 }

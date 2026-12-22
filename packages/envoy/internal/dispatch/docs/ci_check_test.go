@@ -463,7 +463,7 @@ func TestSettlementRefusesACICheckNamingCIOKTheDocumentDidNotHoldBeforeTheEnd(t 
 // runs pg_sleep only for a row the walk finds, so the document needs a version written before that
 // instant: with none, the read answers no row at once.
 const ciOKBaselineHeldRead = `
-		select coalesce(markdown, '') from artifact_versions, pg_sleep(6)
+		select coalesce(markdown, ''), 0 from artifact_versions, pg_sleep(6)
 		where artifact_id = $1::uuid and created_at < $2
 		order by number desc limit 1
 	`

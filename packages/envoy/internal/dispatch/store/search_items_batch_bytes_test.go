@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // batchWords is the vocabulary batchMarkdown draws from: syllables joined into words, so a text's
@@ -70,7 +71,7 @@ func seedChangedDocuments(t *testing.T, db, worker *Store, n, size int, marker s
 func drainEverySearchItem(t *testing.T, db *Store) {
 	t.Helper()
 	for range 1000 {
-		batch, err := db.drainSearchItemsQueue(context.Background(), SearchItemsBatchBytes)
+		batch, err := db.drainSearchItemsQueue(context.Background(), versions.HeadForm, SearchItemsBatchBytes)
 		if err != nil {
 			t.Fatalf("drain the search items queue: %v", err)
 		}
@@ -126,7 +127,7 @@ func chargedBatch(t *testing.T, db, worker *Store, budget int64) (searchItemsDra
 	before, readBefore := backendReads()
 	seedSearchItemsExec(t, db, "an emptied shared buffer cache", `select pg_buffercache_evict_all()`)
 	started := time.Now()
-	batch, err := worker.drainSearchItemsQueue(ctx, budget)
+	batch, err := worker.drainSearchItemsQueue(ctx, versions.HeadForm, budget)
 	elapsed := time.Since(started)
 	if err != nil {
 		t.Fatalf("a worker batch: %v", err)
@@ -193,7 +194,7 @@ func TestAnItemPastTheByteBudgetIsWrittenAlone(t *testing.T) {
 	for i := range 3 {
 		seedSearchItemsExec(t, db, "a comment", `insert into comments (issue_key, author, body) values ($1, $2, $3)`, issue, searchItemsBob, fmt.Sprintf("A short comment %d.", i))
 	}
-	first, err := db.drainSearchItemsQueue(context.Background(), SearchItemsBatchBytes)
+	first, err := db.drainSearchItemsQueue(context.Background(), versions.HeadForm, SearchItemsBatchBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +205,7 @@ func TestAnItemPastTheByteBudgetIsWrittenAlone(t *testing.T) {
 	if err := db.Pool.QueryRow(context.Background(), `select count(*) from search_items where kind = 'document' and id = $1`, document).Scan(&written); err != nil || written != 1 {
 		t.Fatalf("the document's row: %d, %v", written, err)
 	}
-	second, err := db.drainSearchItemsQueue(context.Background(), SearchItemsBatchBytes)
+	second, err := db.drainSearchItemsQueue(context.Background(), versions.HeadForm, SearchItemsBatchBytes)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -28,7 +28,8 @@ type reservation struct {
 // reserveHeld reserves a check write of heldInstallation through e's pool, within ten a minute and
 // a hundred an hour, which nothing else here spends.
 func reserveHeld(ctx context.Context, e *Evaluator) reservation {
-	id, due, err := e.reservePost(ctx, heldInstallation, time.Now(), 10, 100)
+	now := time.Now()
+	id, due, err := windowJournal.reserveCheckWrite(ctx, e.Pool, heldInstallation, &now, 10, 100)
 	return reservation{id, due, err}
 }
 

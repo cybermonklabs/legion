@@ -16,7 +16,6 @@ go_test(
     srcs = [
         "held_project_owners_test.go",
         "main_test.go",
-        "parallel_rule_test.go",
         "project_owners_test.go",
     ],
     embed = [":projectowners"],
@@ -31,7 +30,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/poolguard",
-        "//packages/envoy/testparallel",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

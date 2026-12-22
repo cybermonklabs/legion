@@ -23,17 +23,18 @@ import (
 // and then the document's row, which names the node by its ref_key, as the server's upload writes
 // the two (api's storeArtifact). Then it writes the document's history, its one doc_updates row,
 // which names the document's row, as a new document's create writes it after that row and before
-// the document's version (docs.CreateDocument). Then it writes the document's version rows, whose
-// insert writes the document's revision fence row (the trigger document_block_versions_owe,
-// migration 0122), and indexes the latest version (refs.IndexBlocks): the fence row again, the
-// blocks' nodes in ascending (kind, id) in one statement, and their document_blocks rows, which
-// name those nodes. Only then does it append what the index stated, under the sentinel, since no
-// event recorded the version (graphstore.Caused). It takes a subset of the order's steps, in the
-// order: no owner row, then the document's node and its tuples, the row that names it, its
-// history, the fence, the block nodes, the projection rows that name them, and the tuples the
-// index states. The fence guards the document's block statement alone - its block nodes, its
-// block rows and the tuples the index states - so the document's own node, tuples and history
-// before it are in the order.
+// the document's version (docs.CreateDocument). Then it writes the document's version rows, copied
+// into a temporary table and then inserted with their form rows in one statement
+// (versions.Form.CopyVersions), whose insert of the version rows writes the document's revision
+// fence row (the trigger document_block_versions_owe, migration 0122), and indexes the latest
+// version (refs.IndexBlocks): the fence row again, the blocks' nodes in ascending (kind, id) in
+// one statement, and their document_blocks rows, which name those nodes. Only then does it append
+// what the index stated, under the sentinel, since no event recorded the version
+// (graphstore.Caused). It takes a subset of the order's steps, in the order: no owner row, then
+// the document's node and its tuples, the row that names it, its history, the fence, the block
+// nodes, the projection rows that name them, and the tuples the index states. The fence guards
+// the document's block statement alone - its block nodes, its block rows and the tuples the index
+// states - so the document's own node, tuples and history before it are in the order.
 //
 // Each step is held, with one write of a new document per step, in a second transaction, and the
 // test reads where the write's own backend waits: the statement it is stopped at names the step,
@@ -92,7 +93,11 @@ func TestTheSeedsDocumentWriteTakesTheStoreLockOrder(t *testing.T) {
 		// The history names the document's row (doc_updates' foreign key), so it follows it, and
 		// the latest version records the history's version, so the versions follow it.
 		{"the document's history", "doc_updates", "insert into doc_updates (", holdTable("doc_updates")},
-		{"the revision fence", "document_block_versions", `copy "artifact_versions"`, holdTable("document_block_versions")},
+		// The version rows' write: the one statement that moves the rows copied into a temporary
+		// table into artifact_versions with their form rows (versions.Form.CopyVersions).
+		{"the revision fence", "document_block_versions",
+			"with copied as ( delete from pg_temp.artifact_versions_copied returning * ), written as ( insert into artifact_versions (",
+			holdTable("document_block_versions")},
 		{"the block nodes", "graph_nodes", "insert into graph_nodes (", f.holdBlockNode},
 		{"the block rows", "document_blocks", "insert into document_blocks (", holdTable("document_blocks")},
 		{"the tuple append", "graph_tuples", "with written as (", f.holdIndexTuple},

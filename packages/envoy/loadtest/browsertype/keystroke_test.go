@@ -52,27 +52,18 @@ func TestAPeerNeverTypesIntoAProtectedParagraph(t *testing.T) {
 	if after := openText.ToXML(); after == before {
 		t.Errorf("a peer typed into no other paragraph either: the open paragraph still holds %q", after)
 	}
-	if texts := paragraphTextsLen(document, fragment); texts != 2 {
-		t.Errorf("the document holds %d paragraph texts, want 2", texts)
-	}
-}
-
-// paragraphTextsLen counts the paragraph texts a peer can reach, inside one transaction.
-func paragraphTextsLen(document *crdt.Doc, fragment *crdt.YXmlFragment) int {
-	var texts int
-	document.Transact(func(*crdt.Transaction) { texts = len(paragraphTexts(fragment)) })
-	return texts
 }
 
 // TestAProtectedParagraphIsFoundAnywhereInTheTree pins where the protection must look: the load
 // generator's quoted paragraph can sit inside a list item, a quote or a table cell, and
-// paragraphTexts reaches every one of them, so a protection that only reads the top level would
+// the driver visits every one of them, so a protection that only reads the top level would
 // leave those documents broken in the same way.
 func TestAProtectedParagraphIsFoundAnywhereInTheTree(t *testing.T) {
 	const protected = "Revision token r0"
 	document := crdt.New()
 	fragment := document.GetXmlFragment(fragmentName)
-	var protectedText *crdt.YXmlText
+	const editable = "A paragraph the peers may type into."
+	var protectedText, openText *crdt.YXmlText
 	document.Transact(func(txn *crdt.Transaction) {
 		item := crdt.NewYXmlElement("list_item")
 		fragment.InsertElement(txn, 0, item)
@@ -84,10 +75,10 @@ func TestAProtectedParagraphIsFoundAnywhereInTheTree(t *testing.T) {
 		protectedText = run
 
 		open := crdt.NewYXmlElement("paragraph")
-		fragment.InsertElement(txn, 1, open)
-		openRun := crdt.NewYXmlText()
-		open.InsertText(txn, 0, openRun)
-		openRun.Insert(txn, 0, "A paragraph the peers may type into.", nil)
+		item.InsertElement(txn, 1, open)
+		openText = crdt.NewYXmlText()
+		open.InsertText(txn, 0, openText)
+		openText.Insert(txn, 0, editable, nil)
 	})
 
 	random := rand.New(rand.NewPCG(3, 4))
@@ -97,5 +88,8 @@ func TestAProtectedParagraphIsFoundAnywhereInTheTree(t *testing.T) {
 
 	if got := protectedText.ToXML(); got != protected {
 		t.Errorf("a peer typed into the protected paragraph inside a list item: it holds %q, want %q", got, protected)
+	}
+	if got := openText.ToXML(); got == editable {
+		t.Error("the peer skipped the editable paragraph inside the list item")
 	}
 }

@@ -47,9 +47,9 @@ import (
 // A few calls read under their lock and write nothing in the transaction that reads, and prove
 // their wait by that read in place of a protected write, by name (readWitnessSites,
 // HeldWaitLock.ReadingOnly): docs.historyReplacedUnderLock's SELECT on doc_updates (Verification
-// v10) and the SELECTs on issues of api.respondWithExistingExternalIssue and
-// api.planParentStatusFixUnderLocks. For them the blocker also takes ACCESS EXCLUSIVE on that
-// table, so the SELECT's ACCESS SHARE request waits too, carrying its virtualtransaction, the keys
+// v10) and the SELECT on issues of api.respondWithExistingExternalIssue. For them the blocker also
+// takes ACCESS EXCLUSIVE on that table, so the SELECT's ACCESS SHARE request waits too, carrying
+// its virtualtransaction, the keys
 // that transaction holds and the statement pg_stat_activity shows; once a sample has seen it, the
 // blocker lets reads of the table go and goes on holding back every write, that table's too, until
 // the call answers or writes, while the samples follow the reading transaction until its commit or
