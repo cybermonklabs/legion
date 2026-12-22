@@ -239,7 +239,7 @@ def reportWith (attOf : State → Task → Row → Run → Report → Bool → B
       let owed : Owe := { (default : Owe) with
         claim := r.claim, role := entry.role, task := entry.task, place := entry.place,
         phase := entryStepPhase s.tasks entry, entry := entry.entry, movedBack := entry.movedBack }
-      if runsFreeAt s.tasks entry.task entry.place then
+      if freeTaskAt s.tasks entry.task entry.place then
         if owes s.owed r.claim entry then
           st := (emit st { (default : Effect) with kind := EffectOweEntry, owe := { owed with resent := true } }).2
         else

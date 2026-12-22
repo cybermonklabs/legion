@@ -200,7 +200,7 @@ the entry's task to the tester again (doc.go rule 8c); the faulted step refuses 
 theorem refutes : ¬ ValidReportAdvances step := by
   intro h
   have hcase : StaleEntryBehind reentered lateTester ∧
-      runsFreeAt reentered.tasks (Case.entry reentered lateTester).task (Case.entry reentered lateTester).place =
+      freeTaskAt reentered.tasks (Case.entry reentered lateTester).task (Case.entry reentered lateTester).place =
         true ∧
       owes reentered.owed lateTester.claim (Case.entry reentered lateTester) = false := by
     decide

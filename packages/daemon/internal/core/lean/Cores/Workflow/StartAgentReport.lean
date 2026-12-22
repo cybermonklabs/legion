@@ -8,7 +8,7 @@ import Cores.Workflow.StartAgentSettle
 
 - A refusal, spent or not, and a repeat change only the applied keys and the effect allocator.
 - A late report behind its role's entry (rule 8c, "HANDOFF_STALE_ENTRY") owes the run's entry again only where the
-  run's task runs at the run's place and waits for nothing (`runsFreeAt`, LEGION's decision of 2026-12-16 16:31Z), a
+  run's task runs at the run's place and waits for nothing (`freeTaskAt`, LEGION's decision of 2026-12-16 16:31Z), a
   task that is already a live start with its occupant, so the owe starts nothing new (`StartAgentMove.calm_of_owe`).
 - A taken report (`C5Reach.report_takenAt`) writes its row, closes the run's owed tasks and keeps its evidence
   (`C5Reach.Pre`, which moves no task), then makes at most one move of its own task (`moveOn_keeps`,
