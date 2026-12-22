@@ -6096,7 +6096,7 @@ for it, `auth_users` holds no key of it, and `privateProjects` has no user of it
 ([The session listener](#the-session-listener)). With `privateProjects`, a hub also refuses an
 `authCallout.serviceUser` that names an entry of `users` other than a `permissions` entry
 (`privateProjects: authCallout.serviceUser "<name>" names users[<i>], a
-<machineId|listenerMachineId|dispatchMachineId|daemon> user, whose seed its client stores; the auth
+<machineId|listenerMachineId|dispatchMachineId|daemon|clickHouse> user, whose seed its client stores; the auth
 service connects as a permissions user of its own`). `host:Listener` runs no NATS server and takes
 none.
 
@@ -7019,6 +7019,24 @@ starts. A daemon user that should delete that consumer takes `permissions` in pl
 
 This set holds no subject of the task bucket `legion_tasks` (`packages/envoy/legiontasks`).
 
+`ClickHousePermissions()` is the grant of the event store's NATS reader, Redpanda Connect
+(`natsgrant.ClickHouse()`). It publishes, for `clickhouse-notifications` on `ENVOY_NOTIFICATIONS`
+and then `clickhouse-ci` on `ENVOY_CI_EVENTS`, the durable's info
+(`$JS.API.CONSUMER.INFO.<stream>.<durable>`), which the reader reads when it binds the durable, its
+pull (`$JS.API.CONSUMER.MSG.NEXT.<stream>.<durable>`) and its acknowledgements
+(`$JS.ACK.<stream>.<durable>.>`). It subscribes every reply inbox, `_INBOX.>`, since the reader
+takes no inbox prefix of its own, and it has no deny list. It names each durable whole, so it
+reads no other consumer of either stream, and it holds no consumer create, since a create carries
+any filter subject in its body: the reader binds only a durable a listener or
+`envoy-infra topology apply` made. Its `_INBOX.>` subscription receives every reply any client on
+the server gets on nats.go's default prefix, as the daemon's does, and a client that may publish
+under `_INBOX.`, as a host's sessions may, can put a message on the reader's reply subject, which
+the reader would store as one its durable delivered. A `gcp:NatsHub` or `gcp:ClusteredNatsHub`
+user with `clickHouse: true` receives this set; the auth service answers the reader's
+broker-minted credential with the same grant. `core/clickhouse_permissions_test.go` runs a user
+holding it against nats-server: it reads the info of each durable, pulls its message and
+acknowledges it, and is refused a publish on Dispatch's lane.
+
 `DispatchPermissions(machineID)` is the grant of Dispatch's one NATS user, shared by
 `envoy-dispatch` and the listener beside it. It adds to the base entries of
 `ListenerPermissions(machineID)`, the session consumers' left out, the info,
@@ -7093,7 +7111,10 @@ must be allowed to read message bodies from the whole notification stream. List 
 `proof-frontier` entry for the dedicated Kubernetes workload below. ClickHouse's NATS
 reader is no entry: it presents the CONNECT user `clickhouse` and, as its password, a NATS user JWT
 that the account key `BROKER_NATS_CLICKHOUSE_ISSUER` names signed, at most 30 days long, and is
-answered with `natsgrant.ClickHouse`. The CONNECT user selects the grant for the account's
+answered with `natsgrant.ClickHouse`. A hub with static users admits the reader without the auth
+service instead: a `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with `clickHouse: true`
+([The hub's users](docs/nats-hub.md#the-hubs-users)) holds the same grant, and the reader connects
+by that user's seed. The CONNECT user selects the grant for the account's
 verified token: `stepdown` for a step-down entry, `capture-read` for a capture entry, and
 `service` for the other service entries.
 `natsgrant.Operator(phase)` is the
