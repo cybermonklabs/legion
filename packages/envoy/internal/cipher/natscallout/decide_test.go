@@ -545,9 +545,9 @@ func TestTheStepDownUserAndTheServiceUserPickTheirOwnEntryOfOneAccount(t *testin
 
 // The lane deny reaches the services the auth service admits: a listener's grant denies a publish
 // on Dispatch's lane, on GitHub's lane and on the CI lane, the webhook listener's, the listener
-// that receives GitHub's webhook, denies Dispatch's lane alone, and Dispatch's denies GitHub's lane
-// and the listener's resume lane, keeping the CI lane open (natsgrant.Dispatch says why). The deny
-// is in the grant's PublishDeny, which the answer's user carries
+// that receives GitHub's webhook, denies Dispatch's lane alone, and Dispatch's denies the
+// listener's resume lane alone, keeping GitHub's lane and the CI lane open (natsgrant.Dispatch says
+// why). The deny is in the grant's PublishDeny, which the answer's user carries
 // (TestADenyEntryIsEncodedAndEnforced). An edge listener's grant denies all three lanes, as a
 // listener's does (TestTheAuthServiceAnswersTheEdgeItsGrant).
 func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
@@ -561,7 +561,7 @@ func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	for raw, deny := range map[string][]string{
 		"listener-token":         {"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"},
 		"webhook-listener-token": {"notifications.dispatch.>"},
-		"dispatch-token":         {"notifications.github.>", "notifications.envoy.resume.>"},
+		"dispatch-token":         {"notifications.envoy.resume.>"},
 	} {
 		t.Run(raw, func(t *testing.T) {
 			decision, err := Decide(t.Context(), deps, exampleServices, serviceRequest(raw))

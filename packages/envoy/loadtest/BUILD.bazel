@@ -139,6 +139,22 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# These tests use synthetic replay bundles and loopback HTTP only.
+# gazelle:exclude replay_plan_bundle_test.go
+# gazelle:exclude replay_plan_test.go
+# gazelle:exclude replay_reconstruction_fixture_test.go
+# keep
+go_test(
+    name = "loadtest_replay_plan_test",
+    srcs = [
+        "replay_plan_bundle_test.go",
+        "replay_plan_test.go",
+        "replay_reconstruction_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = ["//packages/envoy/internal/dispatch/model"],
+)
+
 go_test(
     name = "loadtest_test",
     srcs = [
@@ -254,4 +270,17 @@ harness_test(
 exports_files(
     ["cluster/cluster.sh"],
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+)
+
+# These tests need only captured curve inputs, not a Listener build or services.
+# gazelle:exclude cgroup_fixture_test.go
+# gazelle:exclude curves_test.go
+# keep
+go_test(
+    name = "loadtest_curves_test",
+    srcs = [
+        "cgroup_fixture_test.go",
+        "curves_test.go",
+    ],
+    embed = [":loadtest_lib"],
 )
