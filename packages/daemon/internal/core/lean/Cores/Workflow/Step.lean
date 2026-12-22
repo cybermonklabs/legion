@@ -818,14 +818,21 @@ def acceptedMove (p : Phase) (t : Task) (owed : Nat) (moved : Stepping) : Steppi
 (Go's `waitVerifying` condition). -/
 def holdable (t : Task) : Bool := t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation
 
+/-- The verifying hold changes nothing for an ineligible task or one already waiting for verification. -/
+def skipWaitVerifying (t : Task) : Bool :=
+  !holdable t || t.wait == WaitVerifying
+
 /-- Go's `waitVerifying` (`attest.go`): the task at `ti`, where it passed or runs waiting for its attestation, waits for
 the verifying that holds its rejoin or its return (`WaitVerifying`), so its next move, the end of that verifying, is
-read from the task. Any other task keeps its wait. The settle that finds no task verifying ends the wait
-(`releaseVerifying`; LEGION's rule and ruling (a)). -/
+read from the task. The wait clears that task's running-agent rows (`attest.go:1268`). Any other task keeps its wait
+and reservation. The settle that finds no task verifying ends the wait (`releaseVerifying`). -/
 def waitVerifying (st : Stepping) (ti : Nat) : Stepping :=
-  if (!holdable (st.s.tasks.getD ti default) || (st.s.tasks.getD ti default).wait == WaitVerifying) = true
+  if skipWaitVerifying (st.s.tasks.getD ti default)
   then st
-  else { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := WaitVerifying } }
+  else
+    let t := st.s.tasks.getD ti default
+    let st := forgetRunningAgent st t.id
+    { st with s.tasks := putTask st.s.tasks ti { t with wait := WaitVerifying } }
 
 /-- Go's `returnInput`: the input `id` goes back to `place`, its last implementing place, running, its
 Pass raised, and that place entered moved back, the start its entry owes or holds there carrying `why`: where `place`
@@ -1628,13 +1635,13 @@ def afterMemberReport (st : Stepping) (ti : Nat) (first : Int64) (inputWaiters :
   let st := if g.reported then settleGroup (forgetMember st t.id g.place) ti inputWaiters else st
   if g.settle then settleAttestations st else st
 
-def retireHeldMemberRun (st : Stepping) (worked : StepRecord) : Stepping × StepRecord :=
-  let over := fun r : OpenRun => r.generation == st.s.generation && namesRun worked r
+def retireHeldMemberRun (st : Stepping) (t : Task) (worked : StepRecord) : Stepping × StepRecord :=
+  let over := fun r : OpenRun => r.generation == st.s.generation && r.task == t.id && r.place == t.«at»
   let matched := st.s.openRuns.foldl (fun found r => if over r then some r else found) none
   match matched with
   | none => (st, worked)
   | some r => ({ st with s.openRuns := st.s.openRuns.filter (fun r => !over r) },
-      { worked with claim := r.claim, generation := r.generation })
+      { worked with role := r.role, claim := r.claim, entry := r.entry, generation := r.generation })
 
 /-- LEGION's rulings of 2026-12-18 16:29Z and 17:48Z (INFRA-3570): a held completion's pull request that can change no
 more and does not hold its commit (closed without merging, or merged, into any branch, at another head) ends the hold
@@ -1648,8 +1655,9 @@ def endHold (st : Stepping) (ti : Nat) (reason : String) (worked : StepRecord) :
     kind := EffectEndStep, step := { worked with result := ResultFailed, returnedTo := t.«at» } }
   if st.group.isSome then
     -- A member that waits again still stands at its place, so a later settle cannot identify the old run.
-    -- Go: `core/workflow/held.go:114–121`.
-    let (st, last) := retireHeldMemberRun st ended.step
+    -- A promoted run may be recorded without raising an entry. Read its identity from the open run.
+    -- Go: `core/workflow/held.go:114–124`.
+    let (st, last) := retireHeldMemberRun st t ended.step
     return enterMember (emit st { ended with step := last }).2 t t.«at» true default reason default false default
   let t := { t with wait := "", pass := t.pass + 1 }
   let mut st := { st with s.tasks := putTask st.s.tasks ti t }

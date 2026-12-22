@@ -4,30 +4,56 @@ import Cores.Workflow.Step
 # The verifying wait and its release, read
 
 What the copy's hold of a task for a verifying (`waitVerifying`) and its release (`releaseVerifying`, `releasedTask`)
-write, both defined in `Step.lean` beside Go's `attest.go`: the hold writes one task's wait, the release gives each held
-wait back once nothing verifies, and both keep every task's id and state (LEGION's rule and ruling (a)).
+write: the hold clears that task's reservation and writes its wait; the release gives back its old wait once nothing
+verifies. Both keep every task's id and state.
 These lemmas stand here so that `Step.lean` holds the copy's definitions alone; `ProofsBase` imports this module.
 -/
 
 namespace Workflow
 
-/-- The wait for a verifying is the stepping as it was, or, where the task at `ti` is holdable, the stepping with that
-task waiting for the verifying and nothing else written. -/
+theorem skipWaitVerifying_eq_true (t : Task) :
+    skipWaitVerifying t = true ↔ holdable t = false ∨ t.wait = WaitVerifying := by
+  simp only [skipWaitVerifying, Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq]
+
+private theorem waitVerifying_write (st : Stepping) (ti : Nat)
+    (hc : ¬ skipWaitVerifying (st.s.tasks.getD ti default) = true) :
+    waitVerifying st ti =
+      { st with
+        s.runningAgents := (forgetRunningAgent st (st.s.tasks.getD ti default).id).s.runningAgents,
+        s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := WaitVerifying } } := by
+  unfold waitVerifying
+  rw [if_neg hc]
+  let t := st.s.tasks.getD ti default
+  have hf : ∃ agents, forgetRunningAgent st t.id = { st with s.runningAgents := agents } := by
+    unfold forgetRunningAgent
+    split
+    · exact ⟨_, rfl⟩
+    split <;> exact ⟨_, rfl⟩
+  obtain ⟨_, he⟩ := hf
+  change { forgetRunningAgent st t.id with
+    s.tasks := putTask (forgetRunningAgent st t.id).s.tasks ti { t with wait := WaitVerifying } } =
+    { st with
+      s.runningAgents := (forgetRunningAgent st t.id).s.runningAgents,
+      s.tasks := putTask st.s.tasks ti { t with wait := WaitVerifying } }
+  rw [he]
+
+/-- The hold either leaves the stepping unchanged or clears the holdable task's reservation and sets its wait. -/
 theorem waitVerifying_cases (st : Stepping) (ti : Nat) :
     waitVerifying st ti = st ∨ holdable (st.s.tasks.getD ti default) = true ∧
       waitVerifying st ti =
-        { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := WaitVerifying } } := by
-  by_cases hc : (!holdable (st.s.tasks.getD ti default) || (st.s.tasks.getD ti default).wait == WaitVerifying) = true
+        { st with
+          s.runningAgents := (forgetRunningAgent st (st.s.tasks.getD ti default).id).s.runningAgents,
+          s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := WaitVerifying } } := by
+  by_cases hc : skipWaitVerifying (st.s.tasks.getD ti default) = true
   · left
     unfold waitVerifying
     rw [if_pos hc]
   · right
     refine ⟨?_, ?_⟩
     · cases h : holdable (st.s.tasks.getD ti default)
-      · exact absurd (by rw [h]; rfl) hc
+      · exact absurd ((skipWaitVerifying_eq_true _).2 (Or.inl h)) hc
       · rfl
-    unfold waitVerifying
-    rw [if_neg hc]
+    exact waitVerifying_write st ti hc
 
 /-- The wait for a verifying leaves each task as it was but the holdable task at `ti`, which waits for the verifying. -/
 theorem waitVerifying_getD (st : Stepping) (ti j : Nat) :
@@ -96,11 +122,7 @@ theorem waitVerifying_aTaskVerifies (st : Stepping) (ti : Nat) :
 theorem waitVerifying_of_not_holdable (st : Stepping) (ti : Nat)
     (h : holdable (st.s.tasks.getD ti default) = false ∨ (st.s.tasks.getD ti default).wait = WaitVerifying) :
     waitVerifying st ti = st := by
-  have hc : (!holdable (st.s.tasks.getD ti default) ||
-      (st.s.tasks.getD ti default).wait == WaitVerifying) = true := by
-    rcases h with h | h
-    · rw [h]; rfl
-    · rw [h]; simp
+  have hc : skipWaitVerifying (st.s.tasks.getD ti default) = true := (skipWaitVerifying_eq_true _).2 h
   unfold waitVerifying
   rw [if_pos hc]
 
@@ -120,12 +142,12 @@ theorem waitVerifying_getD_self (st : Stepping) (ti : Nat) (hl : ti < st.s.tasks
       dsimp only at hw
       subst hw
       rfl
-    · have hc : ¬ (!holdable (st.s.tasks.getD ti default) ||
-          (st.s.tasks.getD ti default).wait == WaitVerifying) = true := by
-        rw [hp]
-        simpa using hw
-      unfold waitVerifying
-      rw [if_neg hc]
+    · have hc : ¬ skipWaitVerifying (st.s.tasks.getD ti default) = true := by
+        intro hs
+        rcases (skipWaitVerifying_eq_true _).1 hs with hn | hn
+        · exact Bool.false_ne_true (hn.symm.trans hp)
+        · exact hw hn
+      rw [waitVerifying_write st ti hc]
       show (putTask st.s.tasks ti _).getD ti default = _
       simp [putTask, List.getD_eq_getElem?_getD, hl]
   · rw [if_neg hp, waitVerifying_of_not_holdable st ti (Or.inl (Bool.eq_false_iff.mpr hp))]

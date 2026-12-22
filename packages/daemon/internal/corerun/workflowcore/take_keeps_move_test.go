@@ -215,3 +215,80 @@ func TestAMoveIntoVerifyingNoTakeClaimsFailsTheApply(t *testing.T) {
 		t.Errorf("the task stands at place %d, %s after the failed apply; want place %d, %s, as before it", task.At, task.State, before.At, before.State)
 	}
 }
+
+func TestALoadedRetroRunNeverStandsAtANumberedStepPlace(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		besideMerge bool
+		wantRetro   int64
+	}{
+		{name: "retro appended to the line", wantRetro: 4},
+		{name: "retro of no phase beside the merge", besideMerge: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, phase.Admitted, nil)
+			const implementer = claim.Token("legion-legion-legion-208-implementer")
+			const tester = claim.Token("legion-legion-legion-208-tester")
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				records := record.NewStore()
+				if err := putContractPlan(ctx, tx, false,
+					contractTask{id: "default", roles: []string{"implementer", "tester", "reviewer"}}); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `update plan_steps set together = true where issue = $1
+					and generation = 7 and task = 'default' and position = 3`, issueKey); err != nil {
+					return err
+				}
+				if err := standTask(ctx, tx, "default", contractStep(2), record.TaskRunning); err != nil {
+					return err
+				}
+				if err := records.MarkRunStarted(ctx, tx, issueKey, 7, issueKey, epoch.Add(-time.Hour), tc.besideMerge); err != nil {
+					return err
+				}
+				if err := records.MarkRetroStarted(ctx, tx, issueKey, 7, epoch); err != nil {
+					return err
+				}
+				if err := records.OpenRetroAfterClose(ctx, tx, issueKey, 7, issueKey, epoch, epoch.Add(time.Hour), implementer, 2); err != nil {
+					return err
+				}
+				id, err := recordtest.TaskOf(ctx, tx, records, issueKey, 7, "default")
+				if err != nil {
+					return err
+				}
+				for _, seed := range []struct {
+					place record.TaskPlace
+					role  claim.Role
+					token claim.Token
+					entry int64
+				}{
+					{contractStep(2), claim.RoleTester, tester, 1},
+					{record.TaskPlace{Kind: record.PlaceRetro}, claim.RoleImplementer, implementer, 2},
+				} {
+					if _, err := records.StartRun(ctx, tx, id, seed.place, record.RunStart{
+						Claim: seed.token, StartedAt: epoch, Entry: record.RunEntry{Entry: seed.entry, Task: "Work"},
+						Record: func(ref record.StepRef) record.StepRecord {
+							return record.StepRecord{ID: engine.StepID(issueKey, 7, ref.Place(), ref.Starts()), Task: "default",
+								Step: seed.place.Position, Kind: seed.place.Kind, Role: string(seed.role)}
+						},
+					}); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			s := r.load(workflow.NewSettle(ms(epoch)))
+			if len(s.Tasks) != 1 || len(s.Tasks[0].Line) < 3 || !s.Tasks[0].Line[2].Together {
+				t.Fatalf("the fixture did not load its numbered tester/reviewer join: %+v", s.Tasks)
+			}
+			wantRetro := workflow.OpenRun{Task: "default", Place: tc.wantRetro, Generation: 7,
+				Claim: string(implementer), Role: workflow.Implementer, Entry: 2, RetroOpen: true}
+			wantStep := workflow.OpenRun{Task: "default", Place: 2, Generation: 7,
+				Claim: string(tester), Role: workflow.Tester, Entry: 1}
+			if len(s.OpenRuns) != 2 || !slices.Contains(s.OpenRuns, wantStep) || !slices.Contains(s.OpenRuns, wantRetro) {
+				t.Fatalf("loaded runs = %+v, want one numbered step %+v and one open retro %+v", s.OpenRuns, wantStep, wantRetro)
+			}
+		})
+	}
+}

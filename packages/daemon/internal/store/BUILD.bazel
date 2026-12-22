@@ -139,6 +139,11 @@ go_test(
     ],
 )
 
+exports_files(
+    ["attestation_record_way_back.sql"],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
+)
+
 # The daemon's and the record's traced claims tests read the plan fixture's list of callers.
 exports_files(
     ["testdata/claims-statements.txt"],

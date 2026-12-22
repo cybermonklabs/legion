@@ -187,3 +187,57 @@ func TestAFailureReportReturnsNoInputWhileATaskVerifies(t *testing.T) {
 		})
 	}
 }
+
+func TestADeferredVerifyingRejoinKeepsNoAttesterOccupant(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                string
+		verifying, occupant bool
+		wantWait            string
+	}{
+		{"held with old occupancy", true, true, WaitVerifying},
+		{"held without old occupancy", true, false, WaitVerifying},
+		{"rejoin once verifying ends", false, true, WaitJoin},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := State{Issue: "I", Generation: 3, LastEffect: 2, Attests: true, RunningAgentsKnown: true,
+				Tasks: []Task{
+					{ID: "a", At: 1, State: TaskPassed, Needs: []string{"b"}, Line: []LineStep{
+						{Phase: Testing, Role: Tester, Agent: "tester", Claim: "I/tester", Attests: true},
+						{Phase: Reviewing, Role: Reviewer, Agent: "reviewer", Claim: "I/reviewer", Together: true},
+					}},
+					{ID: "b", At: 2, State: TaskDone, PassedHead: "hb"},
+				},
+			}
+			if tc.verifying {
+				s.Tasks = append(s.Tasks, Task{ID: "v", State: TaskVerifying})
+			}
+			if tc.occupant {
+				s.RunningAgents = []AgentOccupant{{Task: "a", Place: 2, Agent: "reviewer", ClaimAgent: "I/reviewer"}}
+				s.Owed = []Owed{{Task: "a", Place: 2, Role: Reviewer, Claim: "I/reviewer", Effect: 2}}
+			}
+			got, effects := Step(s, NewSettle(4))
+			if got.Tasks[0].Wait != tc.wantWait {
+				t.Fatalf("attester wait = %q, want %q", got.Tasks[0].Wait, tc.wantWait)
+			}
+			if len(got.RunningAgents) != 0 {
+				t.Errorf("attester waits for %q but keeps occupants %+v", got.Tasks[0].Wait, got.RunningAgents)
+			}
+			if tc.verifying && (!slices.Equal(s.Owed, got.Owed) || len(effects) != 0) {
+				t.Errorf("the verifying hold changed owed starts or emitted effects: owes %+v, effects %v", got.Owed, kindsOf(effects))
+			}
+		})
+	}
+}
+
+func TestAnIdleRunningAttesterStillReservesItsAgentWhileAnotherTaskVerifies(t *testing.T) {
+	t.Parallel()
+	s := verifyingWaitState(verifyingWaitXMerged())
+	s.Tasks[1].State = TaskRunning
+	s.RunningAgents = []AgentOccupant{{Task: "t", Place: 1, Agent: "reviewer", ClaimAgent: "LEG-7/reviewer"}}
+	got, effects := Step(s, NewSettle(4))
+	if got.Tasks[1].Wait != "" || !slices.Equal(got.RunningAgents, s.RunningAgents) {
+		t.Errorf("idle attester: wait %q, occupants %+v, effects %v; want the existing running reservation", got.Tasks[1].Wait, got.RunningAgents, kindsOf(effects))
+	}
+}
