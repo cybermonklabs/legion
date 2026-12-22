@@ -182,7 +182,7 @@ func storeReads(source []*ast.File, signed []string) []read {
 				switch types.ExprString(parameter.Type) {
 				case "model.Actor", "*model.Actor":
 					viewer = true
-				case "store.Queryer", "batchSender", "*store.Pool", "*pgx.Batch":
+				case "store.Queryer", "batchSender", "*pgx.Batch":
 					queries = true
 				}
 			}
