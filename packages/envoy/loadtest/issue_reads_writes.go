@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // writes.json is what the capture (loadgen issue-reads-capture-writes) records of production's
@@ -1883,7 +1884,11 @@ func (w *issueReadsWriter) indexLiveState(ctx context.Context, scratch, target s
 	if err != nil {
 		return err
 	}
-	_, won, stated, err := refs.IndexBlocks(ctx, tx, target, version, versionAt, live.Markdown, live.Blocks, located, pointers, origins, typed)
+	form, err := versions.ReadFormIn(ctx, tx, "public")
+	if err != nil {
+		return fmt.Errorf("read the version form of the database: %w", err)
+	}
+	_, won, stated, err := refs.IndexBlocks(ctx, tx, form, target, version, versionAt, live.Markdown, live.Blocks, located, pointers, origins, typed)
 	if err != nil {
 		return fmt.Errorf("index version %d's live state: %w", version, err)
 	}
