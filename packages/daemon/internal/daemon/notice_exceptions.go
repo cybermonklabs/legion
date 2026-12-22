@@ -550,12 +550,20 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	if err != nil {
 		return err
 	}
-	if !holdsRole(held) {
+	if held.ProjectReleased() || !holdsRole(held) {
 		root, lingers, err := r.issueTree(ctx, issue)
 		if err != nil {
 			return err
 		}
-		if stoppedWithTree(lingers, held) {
+		stopped := stoppedWithTree(lingers, held)
+		if lingers && !stopped && held.ProjectReleased() {
+			_, starts, err := r.bootStartComing(ctx, held)
+			if err != nil {
+				return err
+			}
+			stopped = !starts
+		}
+		if stopped {
 			if err := r.parkDecision(ctx, issue, root, notice, key, reported.row); err != nil {
 				return err
 			}

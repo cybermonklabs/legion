@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // olderCause is the cause of the record every row of the relaunch record's table starts its claim
@@ -48,10 +49,10 @@ func (c *letGoCell) endCompaction(want error) {
 	}
 	c.release()
 	c.release = nil
-	if err := <-c.compacted; !errors.Is(err, want) {
+	if err := testwait.Receive(c.h.t, "the held compaction's answer", c.compacted); !errors.Is(err, want) {
 		c.h.t.Fatalf("the compaction answered %v, want %v", err, want)
 	}
-	c.h.m.Wait()
+	testwait.Returns(c.h.t, "the machine's decisions in flight to end", c.h.m.Wait)
 }
 
 // claimState is one state a claim can be in when a let-go lands: its name, the background work
@@ -369,7 +370,7 @@ func (row relaunchRecordRow) run(t *testing.T) {
 	c.endCompaction(ErrCompactProcessGone)
 	next := len(h.prompts())
 	row.kind.next(h)
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	h.wantNoTaskSentInterruptedWithoutItsRecord(row.record.cause, letGo, h.prompts()[from:])
 	row.wantFirstPrompt(h, h.prompts()[next:])
 	if row.record.cause != "" {

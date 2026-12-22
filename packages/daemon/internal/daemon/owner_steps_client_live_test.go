@@ -56,6 +56,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -776,9 +777,7 @@ func (l *ownerStepsClientLive) run(dir, name string, args ...string) string {
 
 // client runs owner-steps-client.ts once: call with args as c's session, the client imported from
 // tree, report the fields `complete` sends beside its summary, and the host's reminder record kept
-// in a directory of c's session alone. It answers what the script printed. The run, and with it
-// the client's requests to the daemon, ends at replyContext's moment, so a daemon that never
-// answers fails the test by name before Go's alarm.
+// in a directory of c's session alone. It answers what the script printed.
 func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string, args, report map[string]any) clientOutcome {
 	t := l.t
 	t.Helper()
@@ -797,9 +796,9 @@ func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string,
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := replyContext(t)
-	defer cancel()
+	ctx := testwait.Context(t)
 	cmd := exec.CommandContext(ctx, l.bun, filepath.Join(l.root, "scripts/e2e/owner-steps-client.ts"))
+	cmd.WaitDelay = time.Second
 	cmd.Dir = l.workspaces[c.issue]
 	cmd.Env = append(slices.Clone(l.fixture.Env),
 		"ENVOY_CONFIG_FILE="+filepath.Join(l.home, "envoy.json"),
@@ -812,7 +811,7 @@ func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string,
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("bun owner-steps-client.ts %s (client of %s): %v (replyContext: %v); stdout %q; stderr %q", call, tree, err, ctx.Err(), out, stderr.String())
+		t.Fatalf("bun owner-steps-client.ts %s (client of %s): %v (testwait.Context: %v); stdout %q; stderr %q", call, tree, err, ctx.Err(), out, stderr.String())
 	}
 	var last string
 	for scanner := bufio.NewScanner(bytes.NewReader(out)); scanner.Scan(); {
