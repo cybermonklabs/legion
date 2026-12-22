@@ -1,0 +1,14 @@
+# nats-residual-row-republish-past-cut: the pre-cut exposure of a stream creator's republish lasts until the containment cut, past the stream-configuration cut.
+# package: ./natslayout/reviewed/
+# must fail: TestTheResidualExceptionsAreTheStatedOnes
+--- a/packages/envoy/natslayout/reviewed/residual-exceptions.json
++++ b/packages/envoy/natslayout/reviewed/residual-exceptions.json
+@@ -6,7 +6,7 @@
+     "identity": "stream-creator",
+     "phase": "",
+     "route": "republish",
+-    "ends_at": "stream-configuration-cut"
++    "ends_at": "containment"
+   },
+   { "identity": "consumer-creator", "phase": "", "route": "deliver", "ends_at": "containment" }
+ ]

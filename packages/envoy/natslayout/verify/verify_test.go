@@ -162,26 +162,29 @@ func TestTheDeclaredStepsPass(t *testing.T) {
 	}
 }
 
+// Judged against today's listener and webhook listener grants in place of their cut writer sets,
+// the containment step draws only condition 6's refusals, stream-config-cut, each naming the
+// creator and the stream its create or update configures.
 func TestTheContainmentStepRefusesTodaysListenerGrant(t *testing.T) {
 	in := productionInput(t, natslayout.StepContainment)
-	listener := natslayout.Occupant{Kind: natsgrant.KindListener, User: "service"}
-	webhook := natslayout.Occupant{Kind: natsgrant.KindWebhookListener, User: "service"}
-	in.CutWriters[listener] = natsgrant.Listener(testMachine)
-	in.CutWriters[webhook] = natsgrant.WebhookListener(testMachine)
+	in.CutWriters[natslayout.Occupant{Kind: natsgrant.KindListener, User: "service"}] = natsgrant.Listener(testMachine)
+	in.CutWriters[natslayout.Occupant{Kind: natsgrant.KindWebhookListener, User: "service"}] = natsgrant.WebhookListener(testMachine)
 	refusals := Check(in)
 	require.NotEmpty(t, refusals)
 	for _, r := range refusals {
 		require.Equal(t, RuleStreamConfigCut, r.Rule, "%v", r)
 	}
-	names := func(o natslayout.Occupant, subject string) bool {
-		return slices.ContainsFunc(refusals, func(r Refusal) bool {
-			return r.Subject == subject && strings.HasPrefix(r.Detail, occupantName(o)+":")
-		})
+	for _, want := range []struct{ creator, stream, subject string }{
+		{"listener/service", "ENVOY_NOTIFICATIONS", "$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS"},
+		{"listener/service", "ENVOY_NOTIFICATIONS", "$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS"},
+		{"listener/service", "KV_envoy_consumer_repairs", "$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs"},
+		{"webhook-listener/service", "ENVOY_CI_EVENTS", "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS"},
+		{"webhook-listener/service", "ENVOY_CI_EVENTS", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>"},
+	} {
+		require.True(t, slices.ContainsFunc(refusals, func(r Refusal) bool {
+			return r.Subject == want.subject && r.Creator == want.creator && r.Stream == want.stream
+		}), "no refusal names %s's %s on %s: %v", want.creator, want.subject, want.stream, refusals)
 	}
-	require.True(t, names(listener, "$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS"), "no refusal names the listener's create of the notification stream: %v", refusals)
-	require.True(t, names(listener, "$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs"), "no refusal names the listener's create of the repair claims' bucket: %v", refusals)
-	require.True(t, names(webhook, "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS"), "no refusal names the webhook listener's CI create: %v", refusals)
-	require.True(t, names(webhook, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>"), "no refusal names the webhook listener's CI durable create: %v", refusals)
 }
 
 func TestTheCoverageGuardRefusesAnUnknownDeclaredSubject(t *testing.T) {
@@ -367,7 +370,7 @@ func verifierRows() []verifierRow {
 	intakeDeliveries := bus.IntakeDeliverySubjects + ".github.>"
 	intakeBodies := "$O." + bus.IntakeBodiesBucket + ".C.>"
 	intakeReceiver := natslayout.Occupant{Kind: natsgrant.KindIntakeReceiver, User: natscred.ServiceUser}
-	return []verifierRow{
+	rows := []verifierRow{
 		{"intake-crossing-into-clients-first-hold", firstHold, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, intakeDeliveries, "")
 		}, RuleClassification, bus.IntakeDeliverySubjects + ".>", false},
@@ -406,6 +409,18 @@ func verifierRows() []verifierRow {
 		{"fc-export-to-clients", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.FC.>", "")
 		}, RuleFlowControlExport, "$JS.FC.>", false},
+		{"fc-export-first-form-row-to-clients", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.FC.KV_envoy_context_records.>", "")
+		}, RuleFlowControlExport, "$JS.FC.KV_envoy_context_records.>", false},
+		{"fc-export-second-form-row-to-clients", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.FC.*.*.KV_envoy_context_records.>", "")
+		}, RuleFlowControlExport, "$JS.FC.*.*.KV_envoy_context_records.>", false},
+		{"fc-export-under-first-form-to-clients", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.FC.KV_envoy_context_records.zz.>", "")
+		}, RuleFlowControlExport, "$JS.FC.KV_envoy_context_records.zz.>", false},
+		{"fc-export-under-second-form-to-clients", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.FC._.>", "")
+		}, RuleFlowControlExport, "$JS.FC._.>", false},
 		{"catchup-session-import-elsewhere", firstHold, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.ServingAccount, bus.CatchupSessionSubjects, "")
 		}, RuleCatchupSessionImport, bus.CatchupSessionSubjects, false},
@@ -788,6 +803,9 @@ func verifierRows() []verifierRow {
 		{"alias-covered", containment, func(t *testing.T, in *Input) {
 			importStream(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "$JS.envoyctx.API.>", natslayout.SameName())
 		}, RuleJSAPIAlias, contextInfo.Subject, false},
+		{"alias-covered-by-service-import", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "$JS.envoyctx.API.CONSUMER.INFO.>", "")
+		}, RuleJSAPIAlias, contextInfo.Subject, false},
 		{"alias-protected", containment, func(t *testing.T, in *Input) {
 			serviceImport(t, &in.Layout, natslayout.JetStreamAccount, contextInfo.Subject).Alias = "notifications.envoy.authority.cinfo"
 		}, RuleJSAPIAlias, contextInfo.Subject, false},
@@ -823,6 +841,12 @@ func verifierRows() []verifierRow {
 			grant.Publish = append(grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci")
 			in.CutWriters[webhook] = grant
 		}, RuleStreamConfigCut, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci", false},
+		{"listener-bucket-update-kept", containment, func(t *testing.T, in *Input) {
+			listener := natslayout.Occupant{Kind: natsgrant.KindListener, User: "service"}
+			grant := in.CutWriters[listener]
+			grant.Publish = append(grant.Publish, "$JS.API.STREAM.UPDATE.KV_envoy_consumer_repairs")
+			in.CutWriters[listener] = grant
+		}, RuleStreamConfigCut, "$JS.API.STREAM.UPDATE.KV_envoy_consumer_repairs", false},
 		{"residual-grant", firstHold, func(t *testing.T, in *Input) {
 			place(&in.Layout, releasedOperator, natslayout.JetStreamAccount)
 			in.Grants[releasedOperator] = natsgrant.Permissions{Publish: []string{"notifications.envoy.kept.zz.>"}, Subscribe: []string{natsgrant.OperatorInbox + ".>"}}
@@ -899,17 +923,80 @@ func verifierRows() []verifierRow {
 			place(&in.Layout, releasedOperator, natslayout.StoreAccount)
 			in.Grants[releasedOperator] = operatorFanoutLane
 		}, RuleCaptureResidual, "notifications.envoy.control.fanout.zz", false},
+		{"fanout-lane-residual-crossing-first-hold", firstHold, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "notifications.envoy.control.fanout.zz", "")
+		}, RuleCaptureResidual, "notifications.envoy.control.fanout.zz", false},
+		{"fanout-lane-residual-crossing", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "notifications.envoy.control.fanout.zz", "")
+		}, RuleCaptureResidual, "notifications.envoy.control.fanout.zz", false},
 		{"fanout-lane-residual-held-operator-grant", containment, func(t *testing.T, in *Input) {
 			in.Grants[natslayout.Occupant{Kind: natsgrant.KindOperator, User: natslayout.OperatorUser(natslayout.StoreAccount)}] = operatorFanoutLane
 		}, RuleCaptureResidual, "", true},
 	}
+	// A key under the control store and two covering wildcards, which equality with the store's two
+	// direct-get subjects misses and the server's matcher holds, beside the stream-level get.
+	for _, get := range []struct{ label, subject string }{
+		{"key", "$JS.API.DIRECT.GET.ENVOY_CONTROL.notifications.envoy.control.catchup.visibility"},
+		{"stream-level", "$JS.API.DIRECT.GET.ENVOY_CONTROL"},
+		{"any-stream", "$JS.API.DIRECT.GET.*.>"},
+		{"whole-api", "$JS.API.>"},
+	} {
+		rows = append(rows,
+			verifierRow{"control-direct-get-" + get.label + "-in-dispatchs-grant", firstHold, func(t *testing.T, in *Input) {
+				grant, ok := in.Grants[dispatchOccupant]
+				require.True(t, ok, "the step's grants hold no %v", dispatchOccupant)
+				grant.Publish = append(slices.Clone(grant.Publish), get.subject)
+				in.Grants[dispatchOccupant] = grant
+			}, RuleControlDirectGet, get.subject, false},
+			verifierRow{"control-direct-get-" + get.label + "-in-static-dispatch", firstHold, func(t *testing.T, in *Input) {
+				static := natslayout.Occupant{Kind: natslayout.KindStatic, User: "example-dispatch"}
+				grant := natsgrant.Dispatch(testMachine)
+				grant.Publish = append(grant.Publish, get.subject)
+				in.Grants[static] = grant
+				in.StaticKinds = map[string]string{static.User: natsgrant.KindDispatch}
+			}, RuleControlDirectGet, get.subject, false},
+		)
+		for _, into := range []struct{ label, account string }{
+			{"clients", natslayout.ClientsAccount},
+			{"fanout", natslayout.FanoutAccount},
+			{"catchup-store", natslayout.CatchupStoreAccount},
+		} {
+			rows = append(rows, verifierRow{"control-direct-get-" + get.label + "-into-" + into.label, containment, func(t *testing.T, in *Input) {
+				importService(t, &in.Layout, into.account, natslayout.StoreAccount, get.subject, "")
+			}, RuleControlDirectGet, get.subject, false})
+		}
+	}
+	return rows
+}
+
+// rowReaches are what the refusal of each row that a consumer or stream creator's reach decides
+// names beside its rule and subject, read from the declaration: the creator, the stream it creates
+// consumers on or configures, and the subject its delivery reaches.
+var rowReaches = map[string]struct{ creator, stream, capture string }{
+	"context-records-in-legacy":      {natslayout.ClientsAccount, "KV_envoy_interests", "$KV.envoy_context_records.>"},
+	"roles-in-legacy":                {natslayout.ClientsAccount, "KV_envoy_interests", "$KV.envoy_roles.>"},
+	"ci-state-in-legacy":             {natslayout.ClientsAccount, "KV_envoy_interests", "$KV.envoy_ci_state.>"},
+	"redelivery-in-legacy":           {natslayout.ClientsAccount, "KV_envoy_interests", "$KV.envoy_webhook_redelivery.>"},
+	"mailboxes-in-notifications":     {natslayout.ClientsAccount, "ENVOY_NOTIFICATIONS", "notifications.envoy.mailbox.>"},
+	"leases-and-succession-together": {natslayout.RoleAccount, "KV_envoy_role_succession", "$KV.envoy_role_leases.>"},
+	"shared-delivery-prefix":         {natslayout.ClientsAccount, "KV_envoy_ci_state", "_INBOX_envoy.listener.*.legacy.>"},
+	"imported-deliver-over-capture":  {natslayout.ClientsAccount, "KV_envoy_interests", "notifications.team.>"},
+	"five-token-create":              {"listener/service", "ENVOY_NOTIFICATIONS", ""},
+	"durable-create":                 {"listener/service", "ENVOY_NOTIFICATIONS", ""},
+	"free-name-without-deny":         {"listener/service", "ENVOY_NOTIFICATIONS", ""},
+	"webhook-ci-creates-kept":        {"webhook-listener/service", "ENVOY_CI_EVENTS", ""},
+	"listener-bucket-update-kept":    {"listener/service", "KV_envoy_consumer_repairs", ""},
 }
 
 func TestTheVerifierRefuses(t *testing.T) {
 	for _, step := range []natslayout.Step{firstHold, containment} {
 		require.Empty(t, Check(fixtureInput(t, step)), "the %s declaration with the fixture rows draws a refusal before any mutation", step)
 	}
-	for _, row := range verifierRows() {
+	rows := verifierRows()
+	for name := range rowReaches {
+		require.True(t, slices.ContainsFunc(rows, func(row verifierRow) bool { return row.name == name }), "no row %s", name)
+	}
+	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			in := fixtureInput(t, row.step)
 			row.mutate(t, &in)
@@ -919,7 +1006,50 @@ func TestTheVerifierRefuses(t *testing.T) {
 				return
 			}
 			requireRefusal(t, refusals, row.rule, row.subject)
+			if want, ok := rowReaches[row.name]; ok {
+				require.True(t, slices.ContainsFunc(refusals, func(r Refusal) bool {
+					return r.Rule == row.rule && r.Subject == row.subject && r.Creator == want.creator && r.Stream == want.stream && r.Capture == want.capture
+				}), "no %s refusal of %s names the creator %s, the stream %s and the capture %q among %v", row.rule, row.subject, want.creator, want.stream, want.capture, refusals)
+			}
 		})
+	}
+}
+
+// Condition 5's refusal of a context-source row crossing outside Notifications is the
+// context-source-crossing rule's: on the containment declaration with the fixture rows, each row
+// (the source's subject, the epoch consumer's info and reset, and both flow-control forms) exported
+// from the account that holds the context records to any declared account but Notifications draws
+// a context-source-crossing refusal naming that row.
+func TestTheVerifierRefusesEachContextSourceCrossingOutsideNotifications(t *testing.T) {
+	var into []string
+	for _, a := range fixtureInput(t, containment).Layout.Accounts {
+		if a.Name != natslayout.JetStreamAccount && a.Name != natslayout.StoreAccount {
+			into = append(into, a.Name)
+		}
+	}
+	require.Subset(t, into, []string{natslayout.ClientsAccount, natslayout.FanoutAccount, natslayout.RoleAccount, natslayout.LegacyAccount, natslayout.ServingAccount})
+	crossings := []struct {
+		label, subject string
+		stream         bool
+	}{
+		{"subject", "envoyctx.deliver.>", true},
+		{"info", "$JS.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1", false},
+		{"reset", "$JS.API.CONSUMER.RESET.KV_envoy_context_records.ctx-epoch-1", false},
+		{"first-flow-control", "$JS.FC.KV_envoy_context_records.>", false},
+		{"second-flow-control", "$JS.FC.*.*.KV_envoy_context_records.>", false},
+	}
+	for _, account := range into {
+		for _, c := range crossings {
+			t.Run(account+"/"+c.label, func(t *testing.T) {
+				in := fixtureInput(t, containment)
+				if c.stream {
+					importStream(t, &in.Layout, account, natslayout.StoreAccount, c.subject, natslayout.SameName())
+				} else {
+					importService(t, &in.Layout, account, natslayout.StoreAccount, c.subject, "")
+				}
+				requireRefusal(t, Check(in), RuleContextSourceCrossing, c.subject)
+			})
+		}
 	}
 }
 

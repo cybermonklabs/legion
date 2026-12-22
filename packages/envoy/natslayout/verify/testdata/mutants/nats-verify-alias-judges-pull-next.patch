@@ -1,0 +1,14 @@
+# nats-verify-alias-judges-pull-next: jsapi-alias requires an alias of a pull next request too, which a store account's own $JS.API.> import drops, so a same-name pull next import into a JetStream-enabled account is refused.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/direct-get-and-next-same-name-alias-rule
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -964,7 +964,7 @@
+ 		}
+ 		for k, i := range a.ServiceImports {
+ 			if i.From == a.Name || !strings.HasPrefix(i.Subject, jsAPI) ||
+-				strings.HasPrefix(i.Subject, jsAPI+"DIRECT.GET.") || strings.HasPrefix(i.Subject, jsAPI+"CONSUMER.MSG.NEXT.") {
++				strings.HasPrefix(i.Subject, jsAPI+"DIRECT.GET.") {
+ 				continue
+ 			}
+ 			alias := i.Alias

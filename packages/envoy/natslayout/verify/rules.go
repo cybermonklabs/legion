@@ -636,9 +636,7 @@ func createsOn(subject, stream string) bool {
 
 // containmentAccount: a store account holds several streams only if every consumer
 // creator in it writes every subject the other streams capture, since a push consumer's delivery
-// can aim at any subject of its stream's account. A creator in an account is an account that
-// imports a consumer create of one of its streams, or an occupant placed there whose grant holds
-// one; an importing account writes what it imports from there.
+// can aim at any subject of its stream's account.
 func containmentAccount(j *judge) {
 	if j.l.Step != natslayout.StepContainment {
 		return
@@ -648,39 +646,83 @@ func containmentAccount(j *judge) {
 			continue
 		}
 		for _, s := range a.JetStream.Streams {
-			for _, b := range j.l.Accounts {
-				creates := slices.ContainsFunc(b.ServiceImports, func(i natslayout.ServiceImport) bool { return i.From == a.Name && createsOn(i.Subject, s) })
-				if b.Name == a.Name || !creates {
-					continue
-				}
-				j.otherCaptures(a, s, b.Name, func(p string) bool {
-					return slices.ContainsFunc(b.ServiceImports, func(i natslayout.ServiceImport) bool { return i.From == a.Name && subjectUnder(p, i.Subject) })
-				})
-			}
-			for _, o := range j.placed(a.Name) {
-				if o.hasGrant && slices.ContainsFunc(o.grant.Publish, func(allow string) bool { return createsOn(allow, s) }) {
-					j.otherCaptures(a, s, occupantName(o.Occupant), func(p string) bool {
-						return slices.ContainsFunc(o.grant.Publish, func(allow string) bool { return subjectUnder(p, allow) })
-					})
-				}
+			for _, c := range j.creators(a.Name, s) {
+				j.otherCaptures(a, s, c)
 			}
 		}
 	}
 }
 
-// otherCaptures refuses each subject a stream of a other than s captures that creator, a consumer
+// creator is a consumer creator on a stream, named as a refusal names it, with what it writes in
+// the stream's account.
+type creator struct {
+	name   string
+	writes func(subject string) bool
+}
+
+// creators are the consumer creators on stream s of account: each other account that imports a
+// consumer create of s from there, which writes what it imports from there, and each occupant
+// placed there whose grant holds one.
+func (j *judge) creators(account, s string) []creator {
+	var out []creator
+	for _, b := range j.l.Accounts {
+		if b.Name == account || !slices.ContainsFunc(b.ServiceImports, func(i natslayout.ServiceImport) bool { return i.From == account && createsOn(i.Subject, s) }) {
+			continue
+		}
+		out = append(out, creator{b.Name, func(p string) bool {
+			return slices.ContainsFunc(b.ServiceImports, func(i natslayout.ServiceImport) bool { return i.From == account && subjectUnder(p, i.Subject) })
+		}})
+	}
+	for _, o := range j.placed(account) {
+		if o.hasGrant && slices.ContainsFunc(o.grant.Publish, func(allow string) bool { return createsOn(allow, s) }) {
+			out = append(out, creator{occupantName(o.Occupant), func(p string) bool {
+				return slices.ContainsFunc(o.grant.Publish, func(allow string) bool { return subjectUnder(p, allow) })
+			}})
+		}
+	}
+	return out
+}
+
+// otherCaptures refuses each subject a stream of a other than s captures that c, a consumer
 // creator on s, does not write.
-func (j *judge) otherCaptures(a natslayout.Account, s, creator string, writes func(string) bool) {
+func (j *judge) otherCaptures(a natslayout.Account, s string, c creator) {
 	for _, t := range a.JetStream.Streams {
 		if t == s {
 			continue
 		}
 		for _, p := range j.in.Captures[t] {
-			if !writes(p) {
-				j.refuse(RuleContainmentAccount, a.Name, p, "%s creates consumers on %s and does not write %s, which %s captures beside it", creator, s, p, t)
+			if !c.writes(p) {
+				j.refuseReach(RuleContainmentAccount, a.Name, p, c.name, s, p, "%s creates consumers on %s and does not write %s, which %s captures beside it", c.name, s, p, t)
 			}
 		}
 	}
+}
+
+// reachFrom refuses subject, a stream import of account from from, once for each consumer creator
+// on each stream from holds, whose deliveries there cross by it onto reached, or once naming no
+// creator where from holds none, since its clients' publishes cross too.
+func (j *judge) reachFrom(rule Rule, account, subject, from, reached, format string, args ...any) {
+	named := false
+	if f := j.account(from); f != nil && f.JetStream != nil {
+		for _, s := range f.JetStream.Streams {
+			for _, c := range j.creators(from, s) {
+				j.refuseReach(rule, account, subject, c.name, s, reached, format, args...)
+				named = true
+			}
+		}
+	}
+	if !named {
+		j.refuse(rule, account, subject, format, args...)
+	}
+}
+
+// apiStream is the stream token of a JetStream API subject whose verb is literal, "" for none.
+func apiStream(subject string) string {
+	tokens := strings.Split(subject, ".")
+	if p := streamTokens(tokens); len(p) == 1 && p[0] < len(tokens) {
+		return tokens[p[0]]
+	}
+	return ""
 }
 
 // fiveTokenCreate: no grant holds the create subject that names no consumer, nor the
@@ -692,7 +734,7 @@ func fiveTokenCreate(j *judge) {
 	for _, o := range j.occupants() {
 		for _, allow := range o.grant.Publish {
 			if natsgrant.SubjectsOverlap(allow, jsAPI+"CONSUMER.CREATE.*") || natsgrant.SubjectsOverlap(allow, jsAPI+"CONSUMER.DURABLE.CREATE.>") {
-				j.refuse(RuleFiveTokenCreate, o.account, allow, "%s: a create that names no consumer in its subject", occupantName(o.Occupant))
+				j.refuseReach(RuleFiveTokenCreate, o.account, allow, occupantName(o.Occupant), apiStream(allow), "", "%s: a create that names no consumer in its subject", occupantName(o.Occupant))
 			}
 		}
 	}
@@ -711,7 +753,7 @@ func deliveryPrefix(j *judge) {
 		for k, x := range streams {
 			for _, y := range streams[:k] {
 				if x.From != y.From && natsgrant.SubjectsOverlap(x.Subject, y.Subject) {
-					j.refuse(RuleDeliveryPrefix, x.Account, x.Subject, "it comes from %s and overlaps %s from %s", x.From, y.Subject, y.From)
+					j.reachFrom(RuleDeliveryPrefix, x.Account, x.Subject, x.From, y.Subject, "it comes from %s and overlaps %s from %s", x.From, y.Subject, y.From)
 				}
 			}
 		}
@@ -737,7 +779,7 @@ func jetStreamAccountImport(j *judge) {
 			}
 			for _, c := range j.captures(a.Name) {
 				if natsgrant.SubjectsOverlap(x.Subject, c.subject) {
-					j.refuse(RuleJetStreamAccountImport, a.Name, x.Subject, "it is imported from %s and overlaps %s, which %s captures", x.From, c.subject, c.stream)
+					j.reachFrom(RuleJetStreamAccountImport, a.Name, x.Subject, x.From, c.subject, "it is imported from %s and overlaps %s, which %s captures", x.From, c.subject, c.stream)
 				}
 			}
 		}
@@ -775,8 +817,10 @@ func streamConfigCut(j *judge) {
 			continue
 		}
 		for _, allow := range o.grant.Publish {
-			if slices.ContainsFunc(forbidden, func(f string) bool { return natsgrant.SubjectsOverlap(allow, f) }) {
-				j.refuse(RuleStreamConfigCut, o.account, allow, "%s: the stream-configuration cut takes it from every writer set", occupantName(o.Occupant))
+			for _, f := range forbidden {
+				if natsgrant.SubjectsOverlap(allow, f) {
+					j.refuseReach(RuleStreamConfigCut, o.account, allow, occupantName(o.Occupant), apiStream(f), "", "%s: the stream-configuration cut takes it from every writer set", occupantName(o.Occupant))
+				}
 			}
 		}
 	}
@@ -793,7 +837,7 @@ func freeNameDeny(j *judge) {
 		for _, target := range []string{create + name, create + name + ".>"} {
 			for _, o := range j.occupants() {
 				if o.hasGrant && publishes(o.grant, target) {
-					j.refuse(RuleFreeNameDeny, o.account, target, "%s can create the context source's consumer %s", occupantName(o.Occupant), name)
+					j.refuseReach(RuleFreeNameDeny, o.account, target, occupantName(o.Occupant), bus.Stream, "", "%s can create the context source's consumer %s", occupantName(o.Occupant), name)
 				}
 			}
 		}

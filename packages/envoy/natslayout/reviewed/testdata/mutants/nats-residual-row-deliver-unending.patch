@@ -1,0 +1,12 @@
+# nats-residual-row-deliver-unending: the pre-cut exposure of a consumer creator's deliver subject never ends, past the containment cut.
+# package: ./natslayout/reviewed/
+# must fail: TestTheResidualExceptionsAreTheStatedOnes
+--- a/packages/envoy/natslayout/reviewed/residual-exceptions.json
++++ b/packages/envoy/natslayout/reviewed/residual-exceptions.json
+@@ -8,5 +8,5 @@
+     "route": "republish",
+     "ends_at": "stream-configuration-cut"
+   },
+-  { "identity": "consumer-creator", "phase": "", "route": "deliver", "ends_at": "containment" }
++  { "identity": "consumer-creator", "phase": "", "route": "deliver", "ends_at": "" }
+ ]

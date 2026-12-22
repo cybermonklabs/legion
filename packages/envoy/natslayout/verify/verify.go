@@ -70,10 +70,14 @@ const (
 )
 
 // Refusal is one fault of a step: the rule it breaks, the account it is in, the subject or
-// occupant it names, and what is wrong.
+// occupant it names, and what is wrong. A refusal of what a consumer or stream creator reaches also
+// names the creator (an occupant, or an account whose clients create through an import), the stream
+// it creates consumers on or configures, and the subject its delivery reaches (a capture, or the
+// delivery prefix of another account's import), each "" where the rule judges none.
 type Refusal struct {
 	Rule                     Rule
 	Account, Subject, Detail string
+	Creator, Stream, Capture string
 }
 
 func (r Refusal) Error() string {
@@ -258,7 +262,15 @@ func newJudge(in Input) *judge {
 }
 
 func (j *judge) refuse(rule Rule, account, subject, format string, args ...any) {
-	r := Refusal{Rule: rule, Account: account, Subject: subject, Detail: fmt.Sprintf(format, args...)}
+	j.add(Refusal{Rule: rule, Account: account, Subject: subject, Detail: fmt.Sprintf(format, args...)})
+}
+
+// refuseReach is refuse for a creator that creates on stream, or configures it, and reaches capture.
+func (j *judge) refuseReach(rule Rule, account, subject, creator, stream, capture, format string, args ...any) {
+	j.add(Refusal{Rule: rule, Account: account, Subject: subject, Detail: fmt.Sprintf(format, args...), Creator: creator, Stream: stream, Capture: capture})
+}
+
+func (j *judge) add(r Refusal) {
 	if !slices.Contains(j.refusals, r) {
 		j.refusals = append(j.refusals, r)
 	}

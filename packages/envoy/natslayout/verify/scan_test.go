@@ -102,6 +102,35 @@ const controlFanoutFence = "notifications.envoy.control.fanout.fence.0"`)
 }`)
 		require.Empty(t, s.findings)
 	})
+	t.Run("prefix-outside-a-filter", func(t *testing.T) {
+		s := fixture(t, `func Kept(subject string) bool {
+	_ = contracts.CanonicalTopic
+	return strings.Contains(subject, bus.KeptTopicPrefix)
+}`)
+		require.Len(t, s.findings, 1, "%v", s.findings)
+	})
+	t.Run("pattern-outside-a-filter", func(t *testing.T) {
+		s := fixture(t, `var _ = contracts.CanonicalTopic
+
+const keptAll = "notifications.envoy.kept.>"
+
+func All() []string { return []string{keptAll} }`)
+		require.Len(t, s.findings, 1, "%v", s.findings)
+	})
+	t.Run("cut-prefix-filter", func(t *testing.T) {
+		s := fixture(t, `func Lane(subject string) (string, bool) {
+	_ = contracts.CanonicalTopic
+	return strings.CutPrefix(subject, bus.KeptTopicPrefix)
+}`)
+		require.Empty(t, s.findings)
+	})
+	t.Run("trim-prefix-filter", func(t *testing.T) {
+		s := fixture(t, `func Lane(subject string) string {
+	_ = contracts.CanonicalTopic
+	return strings.TrimPrefix(subject, bus.KeptTopicPrefix)
+}`)
+		require.Empty(t, s.findings)
+	})
 }
 
 // scanModule is the module's production packages, parsed, and those the scan takes.

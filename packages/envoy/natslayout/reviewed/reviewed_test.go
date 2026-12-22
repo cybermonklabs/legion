@@ -334,6 +334,57 @@ func TestCatchupsRecordsHaveTheirRows(t *testing.T) {
 	}
 }
 
+// The writer rows of the spec's publisher-coverage section, written here as literals: the kept role
+// lane is the listener processes', takeover copies among them, and Dispatch's outbox's; the kept
+// cursor and for lanes, the takeover lane and the team exception lane are the listener processes'
+// alone; the resume lane is the NATS and webhook listeners' and Edge's, never Dispatch's; the agent
+// exception lane is the listener processes' and Edge's, whose grant writes it; the expiry notices
+// are the listener processes' and the role service's storage identity's; and the role service's
+// session and daemon lanes are its storage identity's alone.
+func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
+	for pattern, writers := range map[string][]string{
+		"notifications.envoy.kept.role.>":                      {"listener", "webhook-listener", "dispatch-listener", "dispatch-outbox"},
+		"notifications.envoy.kept.cursor.>":                    {"listener", "webhook-listener", "dispatch-listener"},
+		"notifications.envoy.kept.for.>":                       {"listener", "webhook-listener", "dispatch-listener"},
+		"notifications.envoy.takeover.>":                       {"listener", "webhook-listener", "dispatch-listener"},
+		"notifications.envoy.resume.>":                         {"listener", "webhook-listener", "edge-listener"},
+		"notifications.envoy.exceptions.notifications.agent.>": {"listener", "webhook-listener", "dispatch-listener", "edge-listener"},
+		"notifications.envoy.exceptions.notifications.team.>":  {"listener", "webhook-listener", "dispatch-listener"},
+		"notifications.envoy.kept.expired.>":                   {"listener", "webhook-listener", "dispatch-listener", "role-storage"},
+		"notifications.envoy.kept.session.>":                   {"role-storage"},
+		"notifications.envoy.kept.daemon.>":                    {"role-storage"},
+	} {
+		family, ok := familyOf(Families(), pattern)
+		if !ok {
+			t.Errorf("no family row for %s", pattern)
+			continue
+		}
+		if !sameSet(family.Writers, writers) {
+			t.Errorf("the row %s names the writers %q, not %q", pattern, family.Writers, writers)
+		}
+	}
+}
+
+// The residual exceptions are the stated ones, written here as literals: the held operator in the
+// held phase and the retirement writer while its window is open, each on every route with no end,
+// and the three pre-cut exposures, each on its one route until its cut: an answer aimed at a reply
+// subject until the first hold, a stream creator's republish until the stream-configuration cut, and
+// a consumer creator's deliver subject until the containment cut. The window writer's placement,
+// which only a read of the window's record can make, belongs to the change that adds that read.
+func TestTheResidualExceptionsAreTheStatedOnes(t *testing.T) {
+	want := []ResidualException{
+		{Identity: "held-operator", Phase: "held", Route: "any", EndsAt: ""},
+		{Identity: "retirement-writer", Phase: "window", Route: "any", EndsAt: ""},
+		{Identity: "jsapi-requester", Phase: "", Route: "reply", EndsAt: "first-hold"},
+		{Identity: "stream-creator", Phase: "", Route: "republish", EndsAt: "stream-configuration-cut"},
+		{Identity: "consumer-creator", Phase: "", Route: "deliver", EndsAt: "containment"},
+	}
+	got := ResidualExceptions()
+	if len(got) != len(want) || slices.ContainsFunc(want, func(e ResidualException) bool { return !slices.Contains(got, e) }) {
+		t.Errorf("the residual exceptions are %+v, not %+v", got, want)
+	}
+}
+
 func TestTheReviewedKindsAreNatsgrantKinds(t *testing.T) {
 	kinds := []string{
 		natsgrant.KindDispatch, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,
