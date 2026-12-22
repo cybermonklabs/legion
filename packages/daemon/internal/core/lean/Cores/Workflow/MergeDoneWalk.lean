@@ -513,12 +513,6 @@ theorem KeepsMain.rememberRunningAgent {a x : Stepping} {t : Task} {step : LineS
   rw [hra]
   exact KeepsMain.mk h rfl
 
-theorem KeepsMain.rememberHeldRetroAgent {a x : Stepping} {task : String} (h : KeepsMain a x) :
-    KeepsMain a (rememberHeldRetroAgent x task) := by
-  obtain ⟨ra, hra⟩ := rememberHeldRetroAgent_eq x task
-  rw [hra]
-  exact KeepsMain.mk h rfl
-
 theorem KeepsMain.removeAgentWait {a x : Stepping} {i : Nat} (h : KeepsMain a x) :
     KeepsMain a (removeAgentWait x i) :=
   KeepsMain.mk h rfl
@@ -971,14 +965,6 @@ macro "kmn_close" ht:term : tactic => `(tactic| first
   | exact TaskMain.plain $ht rfl rfl rfl (by kmn_dec) (by kmn_dec) (by kmn_dec)
   | exact TaskMain.stateSet $ht rfl rfl rfl (by kmn_dec) (by kmn_dec) rfl rfl)
 
-theorem KeepsMain.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice}
-    (h : KeepsMain a x) (ht : TaskMain a.s ti t) : KeepsMain a (holdRetro x ti t hold n) := by
-  ok_unfold [Workflow.holdRetro]
-  repeat' kmn_step
-  all_goals first
-    | kmn_close ht
-    | (split <;> kmn_close ht)
-
 theorem KeepsMain.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
     {reason : String} {kids : List OpenChild} (h : KeepsMain a x) (ht : TaskMain a.s ti t) :
     KeepsMain a (awaitChildren x ti t mb c n reason kids) := by
@@ -1379,18 +1365,6 @@ theorem KeepsMain.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Hando
     | (show TaskMain a.s (taskIndex a.s.tasks _).1 _
        rw [← hr.index, Rows.taskIndex_nodup hr.nodup hti']
        exact TaskMain.waitOff (hr.task ti) rfl rfl rfl rfl (by kmn_dec))
-
-theorem KeepsMain.releaseHeldRetro {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (releaseHeldRetro x) := by
-  ok_unfold [Workflow.releaseHeldRetro]
-  repeat' kmn_step
-  all_goals
-    rename_i ti y hy hc _ _
-    by_cases hti : ti < y.s.tasks.length
-    · exact KeepsMain.enter_at hy hti rfl
-        (TaskMain.stateSet (hy.task ti) rfl rfl rfl (by kmn_dec) (by kmn_dec) rfl rfl)
-    · exfalso
-      rw [getD_default_of_le (by omega)] at hc
-      exact hc (by kmn_dec)
 
 /-- A reviewer's round, of the task at `ti`, which stands at a step of its line that is no merge. -/
 theorem KeepsMain.settleRound {a x : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time}

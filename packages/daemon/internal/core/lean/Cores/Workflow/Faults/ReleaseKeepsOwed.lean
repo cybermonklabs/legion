@@ -19,7 +19,7 @@ def settleKeep (s : State) (at_ : Core.Time) : State × List Effect :=
   let st0 : Stepping := { s, effects := [], «at» := at_ }
   let sa := settleAttestations st0
   let mid := endOverRuns sa none
-  let st := joinCarried (releaseHeldRetro { mid with s.owed := sa.s.owed })
+  let st := joinCarried { mid with s.owed := sa.s.owed }
   (st.s, st.effects)
 
 def step (s : State) (e : Event) : State × List Effect :=

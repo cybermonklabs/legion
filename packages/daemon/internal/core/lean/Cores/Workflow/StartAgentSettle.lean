@@ -9,8 +9,6 @@ import Cores.Workflow.SignOffRest
 of a `Settle` and of a `SettleStart`, where it held before:
 
 - `endOverRuns` ends runs: it withdraws owed starts and writes the open runs, and moves no task.
-- `releaseHeldRetro` holds a retro again (the task stays held for its children, no live start) or releases it and
-  enters its place (`move_entry_keeps`, from the state before the release, where the held task is no live start).
 - `joinCarried` marks a join queued: the task keeps every field a live start is read from.
 - `settleAttestations` makes passed tasks done (no done task runs), asks an attester to rejoin (it waits for its join
   and owes nothing), or moves a task on (`moveOn`).
@@ -148,25 +146,6 @@ theorem enter_keeps' {X B : Stepping} {i : Nat} {T' : Task} (hX : X = { B with s
   obtain ⟨h1, h2⟩ := enter_keeps hidB hlt mb c reason ended h fresh
   exact ⟨h1, h2.trans hM⟩
 
-/-! ## The release of a held retro -/
-
-theorem holdRetro_calm (x : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (n : Notice)
-    (hid : (x.s.tasks.getD ti default).id = t.id) :
-    Calm x.s (holdRetro x ti t hold n).s ∧ (holdRetro x ti t hold n).s.tasks.map (·.id) = x.s.tasks.map (·.id) := by
-  refine ⟨?_, (SettleFrame.frame_holdRetro x ti t hold n hid).1.2.2.1⟩
-  have e := holdRetro_eq x ti t hold n
-  dsimp only at e
-  rw [e]
-  have hq : ∀ (T' : Task) (y : Stepping), y.s.tasks = x.s.tasks.set ti T' → T'.id = t.id →
-      T'.state = TaskHeldForChildren →
-      y.s.runningAgentsKnown = x.s.runningAgentsKnown → y.s.ownArchitect = x.s.ownArchitect →
-      y.s.runningAgents = x.s.runningAgents → y.s.owed = x.s.owed → Calm x.s y.s := by
-    intro T' y ht hT hs hk ha hr ho
-    refine calm_set ht (hid.trans hT.symm) hk ha hr (fun o h => by rw [ho] at h; exact h) ?_
-    intro _ hl _
-    exact absurd (hs ▸ hl.1) heldForChildren_ne_running
-  split <;> (unfold tellEnded; split) <;> exact hq _ _ rfl rfl rfl rfl rfl rfl rfl
-
 /-- A start held for the children (`awaitChildren`) is no live start: the task awaits its children, so it runs not. -/
 theorem awaitChildren_calm (x : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice)
     (reason : String) (hid : (x.s.tasks.getD ti default).id = t.id) :
@@ -186,35 +165,6 @@ theorem awaitChildren_calm (x : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c :
 theorem range_lt {ti n : Nat} (h : ti ∈ List.range' [0:n].start [0:n].size [0:n].step) : ti < n := by
   simp [Std.Legacy.Range.size, List.mem_range'] at h
   omega
-
-theorem releaseHeldRetro_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (releaseHeldRetro st).s := by
-  unfold releaseHeldRetro
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact h
-  · rw [Std.Legacy.Range.forIn_eq_forIn_range']
-    refine (forIn_inv (fun x : Stepping => AgentInv x.s ∧ x.s.tasks.map (·.id) = st.s.tasks.map (·.id))
-      ⟨h, rfl⟩ ?_).1
-    intro ti hti x hx
-    have hlt : ti < x.s.tasks.length := by
-      rw [SettleFrame.length_of_ids hx.2]; exact range_lt hti
-    try dsimp only
-    split
-    · exact hx
-    split
-    · exact hx
-    split
-    · -- held again: the task stays held for its children
-      obtain ⟨hc, hi⟩ := holdRetro_calm x ti (x.s.tasks.getD ti default)
-        (retroHoldOf x.s (x.s.tasks.getD ti default)).fst default rfl
-      exact ⟨calm_keeps hc hx.1, hi.trans hx.2⟩
-    · -- released: its place is entered from the state before, where it held for its children
-      have hB : AgentInv ({ x with s.movedAt := x.«at» } : Stepping).s :=
-        calm_keeps (calm_of_tasks rfl rfl rfl rfl (fun _ h => h)) hx.1
-      dsimp only [Id.run, ForInStep.value]
-      exact enter_keeps' (B := { x with s.movedAt := x.«at» }) (i := ti)
-        (T' := { x.s.tasks.getD ti default with state := TaskRunning, retroHeldMovedBack := false }) rfl rfl hlt _ _ _ _
-        hB hx.2
 
 /-! ## The join of the carried joins -/
 
@@ -414,16 +364,15 @@ theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (retu
         · exact hq
 
 /-- A whole `Settle` keeps the invariant, where every move on keeps it: the attestations' settle, each of whose rounds
-runs the owner's sign-offs, the run end, the release of held retros, the join of the carried joins and the return
-pass, in that order. -/
+run the owner's sign-offs, followed by the run end, carried joins and the return pass. -/
 theorem settle_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
     (s : State) (at_ : Core.Time) (h : AgentInv s) : AgentInv (settle s at_).1 := by
-  show AgentInv (returnLacking (joinCarried (releaseHeldRetro (endOverRuns
-    (settleAttestations (releaseVerifying { s, effects := [], «at» := at_ })) none)))).s
-  exact returnLacking_keeps _ (joinCarried_keeps _ (releaseHeldRetro_keeps _ (endOverRuns_keeps _ _
-    (settleAttestations_keeps_of hmove _ (calm_keeps (releaseVerifying_calm _) h)))))
+  show AgentInv (returnLacking (joinCarried (endOverRuns
+    (settleAttestations (releaseVerifying { s, effects := [], «at» := at_ })) none))).s
+  exact returnLacking_keeps _ (joinCarried_keeps _ (endOverRuns_keeps _ _
+    (settleAttestations_keeps_of hmove _ (calm_keeps (releaseVerifying_calm _) h))))
 
 end StartAgentSettle
 

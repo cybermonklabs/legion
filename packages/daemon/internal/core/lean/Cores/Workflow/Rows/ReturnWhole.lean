@@ -237,13 +237,6 @@ theorem opensSince_remember {issue owner : String} {pre : List Effect} (st : Ste
   unfold rememberRunningAgent
   split <;> exact h
 
-theorem opensSince_rememberHeld {issue owner : String} {pre : List Effect} (st : Stepping) (task : String)
-    (h : OpensSince issue owner pre st) : OpensSince issue owner pre (rememberHeldRetroAgent st task) := by
-  unfold rememberHeldRetroAgent
-  simp only [Id.run_bind, Id.run_pure]
-  repeat' split
-  all_goals first | exact h | exact opensSince_remember _ _ _ _ h
-
 theorem opensSince_ite {issue owner : String} {pre : List Effect} {c : Prop} [Decidable c] {a b : Stepping}
     (ha : OpensSince issue owner pre a) (hb : OpensSince issue owner pre b) :
     OpensSince issue owner pre (if c then a else b) := by
@@ -264,7 +257,6 @@ macro "opens_since" : tactic =>
     | with_reducible refine opensSince_mootAgentTask _ _ _ ?_
     | with_reducible refine opensSince_waitAgent _ _ _ _ _ ?_
     | with_reducible refine opensSince_remember _ _ _ _ ?_
-    | with_reducible refine opensSince_rememberHeld _ _ ?_
     | dsimp only))
 
 theorem opensSince_takeMerge {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task) (step : LineStep)
@@ -281,27 +273,17 @@ theorem opensSince_awaitChildren {issue owner : String} {pre : List Effect} (st 
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
   opens_since
 
-theorem opensSince_holdRetro {issue owner : String} {pre : List Effect} (st : Stepping) (ti : Nat) (t : Task)
-    (hold : RetroHold) (ended : Notice) (h : OpensSince issue owner pre st) :
-    OpensSince issue owner pre (holdRetro st ti t hold ended) := by
-  unfold holdRetro
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
-  opens_since
-
 theorem opensSince_holdsStart {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task) (mb : Bool)
     (c : Handoff) (ended : Notice) {reason : String} (h : OpensSince issue owner pre st) :
     OpensSince issue owner pre (holdsStart st t mb c ended reason).2 := by
-  cases hr : (retroHoldOf st.s t).2
-  · cases hc : childrenHold st t ended.phase
-    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
-      split <;> exact h
-    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
-      exact opensSince_awaitChildren st (taskIndex st.s.tasks t.id).1 t mb c ended h
-  · simp only [holdsStart, hr, ↓reduceIte, Id.run_pure]
-    split
-    · exact opensSince_holdRetro st (taskIndex st.s.tasks t.id).1 { t with retroHeldMovedBack := mb } _ ended h
-    · exact opensSince_awaitChildren (tellEnded st ended) (taskIndex st.s.tasks t.id).1 t mb c ended
-        (opensSince_tellEnded st ended h)
+  unfold holdsStart
+  dsimp only
+  split
+  · exact opensSince_awaitChildren (tellEnded st ended) (taskIndex st.s.tasks t.id).1 t mb c ended
+      (opensSince_tellEnded st ended h)
+  · split
+    · exact opensSince_awaitChildren st (taskIndex st.s.tasks t.id).1 t mb c ended h
+    · exact h
 
 theorem opensSince_enterReady {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task) (step : LineStep)
     (claim : String) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool)

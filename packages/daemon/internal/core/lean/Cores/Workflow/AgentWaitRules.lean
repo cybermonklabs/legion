@@ -19,7 +19,7 @@ def taskWithId (s : State) (id : String) : Option Task := s.tasks.find? (·.id =
 /-- `t` still waits for an agent at `place`, in a state that keeps a held start. -/
 def KeepsWaitAt (t : Task) (place : Int64) : Prop :=
   t.wait = WaitAgent ∧ t.«at» = place ∧
-    (t.state = TaskRunning ∨ t.state = TaskAwaitingChildren ∨ t.state = TaskHeldForChildren ∨ t.state = TaskHeld)
+    (t.state = TaskRunning ∨ t.state = TaskAwaitingChildren)
 
 instance (t : Task) (place : Int64) : Decidable (KeepsWaitAt t place) := by unfold KeepsWaitAt; infer_instance
 
@@ -53,25 +53,17 @@ def SameAgent (a b : AgentIdentity) : Prop :=
 
 instance (a b : AgentIdentity) : Decidable (SameAgent a b) := by unfold SameAgent; infer_instance
 
-/-- The place whose step `u` runs: its own, or, for a task held for its children at the merge outside its owner's
-retro, its last implementing place. -/
-def runPlace (u : Task) : Int64 :=
-  if (stepAt u u.«at»).2 = true ∧ u.state = TaskHeldForChildren ∧ (stepAt u u.«at»).1.phase = Merging ∧
-      u.ownersRetro = false then lastImplementation u
-  else u.«at»
-
-/-- A task other than `except` runs a step under the agent `a`: one of the running agents, where `s` knows them;
-else a task running, held or held for its children, waiting for nothing, at a step that is neither the owner's
-nor the merge. -/
+/-- A task other than `except` runs under `a` if it has a known occupancy, or if the snapshot
+lacks occupancies and the task runs a non-owner, non-merge step waiting for nothing. -/
 def RunsUnder (s : State) (except : String) (a : AgentIdentity) : Prop :=
   if s.runningAgentsKnown = true then
     ∃ o ∈ s.runningAgents, o.task ≠ except ∧ SameAgent a ⟨o.agent, o.claimAgent⟩
   else
-    ∃ u ∈ s.tasks, (stepAt u (runPlace u)).2 = true ∧ u.id ≠ except ∧
-      (u.state = TaskRunning ∨ u.state = TaskHeld ∨ u.state = TaskHeldForChildren) ∧ u.wait = "" ∧
-      (stepAt u (runPlace u)).1.owner = false ∧
-      (stepAt u (runPlace u)).1.phase ≠ Merging ∧
-      SameAgent a (agentOfStep (stepAt u (runPlace u)).1 (claimOf s u (runPlace u)))
+    ∃ u ∈ s.tasks, (stepAt u u.«at»).2 = true ∧ u.id ≠ except ∧
+      u.state = TaskRunning ∧ u.wait = "" ∧
+      (stepAt u u.«at»).1.owner = false ∧
+      (stepAt u u.«at»).1.phase ≠ Merging ∧
+      SameAgent a (agentOfStep (stepAt u u.«at»).1 (claimOf s u u.«at»))
 
 instance (s : State) (except : String) (a : AgentIdentity) : Decidable (RunsUnder s except a) := by
   unfold RunsUnder; infer_instance
@@ -227,9 +219,8 @@ theorem staleWait_eq (s : State) (w : AgentWaiter) : staleWait s w = invalidAgen
     · simp [hg]
     · by_cases hk : KeepsWaitAt t w.place
       · obtain ⟨hk1, hk2, hk3⟩ := hk
-        have hs : ¬ (((¬t.state = TaskRunning ∧ ¬t.state = TaskAwaitingChildren) ∧ ¬t.state = TaskHeldForChildren) ∧
-            ¬t.state = TaskHeld) := by
-          rcases hk3 with h | h | h | h <;> simp [h]
+        have hs : ¬ (t.state ≠ TaskRunning ∧ t.state ≠ TaskAwaitingChildren) := by
+          rcases hk3 with h | h <;> simp [h]
         by_cases hw : WantsWait s t w
         · obtain ⟨hw1, hw2, hw3, hw4⟩ := hw
           simp only [hg, hk1, hk2, hk3, hs, hw1, hw2, hw3, KeepsWaitAt, WantsWait, ne_eq, not_true_eq_false,
@@ -264,8 +255,7 @@ theorem staleWait_eq (s : State) (w : AgentWaiter) : staleWait s w = invalidAgen
         unfold KeepsWaitAt at hk
         by_cases hw1 : t.wait = WaitAgent
         · by_cases ha : t.«at» = w.place
-          · have hs : ¬ (t.state = TaskRunning ∨ t.state = TaskAwaitingChildren ∨ t.state = TaskHeldForChildren ∨
-                t.state = TaskHeld) := fun h => hk ⟨hw1, ha, h⟩
+          · have hs : ¬ (t.state = TaskRunning ∨ t.state = TaskAwaitingChildren) := fun h => hk ⟨hw1, ha, h⟩
             simp only [not_or] at hs
             simp [hw1, ha, hs]
           · simp [ha]
@@ -302,11 +292,11 @@ theorem runsUnder_iff (s : State) (except : String) (a : AgentIdentity) :
       exact hany (List.any_eq_true.2 ⟨o, ho, by simp [h1, (sameAgent_iff _ _).1 h2]⟩)
   · have hk' : s.runningAgentsKnown = false := by simpa using hk
     simp only [hk', Bool.false_eq_true, ↓reduceIte, Id.run_bind]
-    let P := fun u : Task => (stepAt u (runPlace u)).2 = true ∧ u.id ≠ except ∧
-      (u.state = TaskRunning ∨ u.state = TaskHeld ∨ u.state = TaskHeldForChildren) ∧ u.wait = "" ∧
-      (stepAt u (runPlace u)).1.owner = false ∧
-      (stepAt u (runPlace u)).1.phase ≠ Merging ∧
-      SameAgent a (agentOfStep (stepAt u (runPlace u)).1 (claimOf s u (runPlace u)))
+    let P := fun u : Task => (stepAt u u.«at»).2 = true ∧ u.id ≠ except ∧
+      u.state = TaskRunning ∧ u.wait = "" ∧
+      (stepAt u u.«at»).1.owner = false ∧
+      (stepAt u u.«at»).1.phase ≠ Merging ∧
+      SameAgent a (agentOfStep (stepAt u u.«at»).1 (claimOf s u u.«at»))
     rw [forIn_congr _ _ (g := fun u _ => if decide (P u) = true then pure (ForInStep.done (some true, ()))
       else pure (ForInStep.yield (none, ()))) ?_, forIn_any]
     · by_cases hany : (s.tasks.any fun u => decide (P u)) = true
@@ -318,23 +308,9 @@ theorem runsUnder_iff (s : State) (except : String) (a : AgentIdentity) :
         rintro ⟨u, hu, hp⟩
         exact hany (List.any_eq_true.2 ⟨u, hu, decide_eq_true hp⟩)
     · intro u b
-      by_cases hm : ((stepAt u u.«at»).snd && u.state == TaskHeldForChildren &&
-          (stepAt u u.«at»).fst.phase == Merging && !u.ownersRetro) = true
-      · have hr : runPlace u = lastImplementation u := by
-          unfold runPlace
-          simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hm
-          simp [hm]
-        simp only [hm, ↓reduceIte, P, hr]
-        rw [skip_or_done]
-        split <;> split <;> first | rfl | (exfalso; simp_all [sameAgent_iff, bne_iff_ne]; done)
-      · have hr : runPlace u = u.«at» := by
-          unfold runPlace
-          rw [ite_eq_right]
-          rintro ⟨h1, h2, h3, h4⟩
-          exact hm (by simp [h1, h2, h3, h4])
-        simp only [hm, Bool.false_eq_true, ↓reduceIte, P, hr]
-        rw [skip_or_done]
-        split <;> split <;> first | rfl | (exfalso; simp_all [sameAgent_iff, bne_iff_ne]; done)
+      rw [skip_or_done]
+      unfold P
+      split <;> split <;> first | rfl | (exfalso; simp_all [sameAgent_iff, bne_iff_ne]; done)
 
 /-- The busy rule under one agent is the copy's `agentBusyUnder`. -/
 theorem agentBusyUnder_iff (s : State) (t : Task) (step : LineStep) (claim : String) (a : AgentIdentity) :
@@ -467,7 +443,7 @@ theorem waitReady_iff (s : State) (j : Nat) : WaitReady s j ↔ agentWaitReady s
 
 /-- info: 'Workflow.staleWait_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms staleWait_eq
-/-- info: 'Workflow.runsUnder_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.runsUnder_iff' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms runsUnder_iff
 /-- info: 'Workflow.agentBusyUnder_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms agentBusyUnder_iff

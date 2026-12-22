@@ -1943,7 +1943,7 @@ theorem entry_tasks {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handof
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  cases hh : (retroHoldOf B.s T').2
+  cases hh : terminalHold B.s T'
   · cases hc : childrenHold B T' ended.phase
     · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
       · exact ⟨_, hout (h3 hh hc ha)⟩
@@ -1955,8 +1955,7 @@ theorem entry_tasks {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handof
         obtain ⟨j6, j7⟩ := hr
         exact by_bool j6 j7 (fun ho => ⟨_, hout ho⟩) (fun ho => ⟨_, hout ho⟩)
     · exact ⟨_, hout (h2 hh hc)⟩
-  · have he := hout (h1 hh)
-    split at he <;> exact ⟨_, he⟩
+  · exact ⟨_, hout (h1 hh)⟩
 
 /-- A move from `B` of the task at index `k` leaves every other task of `B`. -/
 theorem movesFrom_other {s : State} {B : Stepping} {k : Nat} {c : Handoff} {e : Notice} {w : StepRecord}
@@ -2777,7 +2776,7 @@ theorem entry_unique {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hando
   dsimp only at h1 h2
   obtain ⟨a1, a2, a3, a4, a5, a6, a7⟩ := h1
   obtain ⟨b1, b2, b3, b4, b5, b6, b7⟩ := h2
-  cases hh : (retroHoldOf B.s T').2
+  cases hh : terminalHold B.s T'
   · cases hc : childrenHold B T' ended.phase
     · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
       · exact entryOutput_unique (a3 hh hc ha) (b3 hh hc ha)
@@ -2984,14 +2983,14 @@ theorem entry_task_at {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
     (s'.tasks.getD i default).«at» = T'.«at» := by
   have hw : ∀ X : Task, X.«at» = T'.«at» → ((B.s.tasks.set i X).getD i default).«at» = T'.«at» := fun X hX => by
     rw [getD_set_self hi]; exact hX
-  have hwait : (if HoldPoint T' then { T' with retroHeldTold := [] } else T').«at» = T'.«at» := by split <;> rfl
+  have hwait : T'.«at» = T'.«at» := rfl
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs → s'.tasks = next.tasks :=
     fun ho => by rw [ho.1]
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  cases hh : (retroHoldOf B.s T').2
+  cases hh : terminalHold B.s T'
   · cases hc : childrenHold B T' ended.phase
     · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
       · rw [hout (h3 hh hc ha)]; exact hw _ rfl
@@ -3005,7 +3004,7 @@ theorem entry_task_at {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
         exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait) (fun ho => by rw [hout ho]; exact hw _ hwait)
     · rw [hout (h2 hh hc)]; exact hw _ rfl
   · rw [hout (h1 hh)]
-    split <;> exact hw _ rfl
+    exact hw _ rfl
 
 /-- A move from `B` of the task at index `k`, its pass `T` with its wait left: past the last place it waits for
 nothing; else it stands at the next place. -/

@@ -167,11 +167,11 @@ abbrev heldHold (st : Stepping) (i : Nat) : Bool × Stepping :=
 
 /-- The release where a hold holds the start (`Step.lean:763-765`). -/
 abbrev releaseHeld (st : Stepping) (i : Nat) : Stepping :=
-  rememberHeldRetroAgent (heldHold st i).2 { heldT st i with wait := "" }.id
+  (heldHold st i).2
 
 /-- The release where nothing holds it: its entry from the wait, with the held start's Fresh (`Step.lean:883-885`). -/
 abbrev releaseFree (st : Stepping) (i : Nat) : Stepping :=
-  enterReady (heldHold st i).2 ((heldHold st i).2.s.tasks.getD (heldIdx st i) default)
+  enterReady (heldHold st i).2 { heldT st i with wait := "" }
     (stepAt (heldT st i) (heldT st i).«at»).1 (heldW st i).claim (heldW st i).start.movedBack
     (heldW st i).start.report (heldW st i).start.reason default true (heldW st i).start.failed
     (heldW st i).start.fresh
@@ -193,8 +193,7 @@ structure ReleaseFacts (st : Stepping) (i : Nat) : Prop where
   place : (heldT st i).«at» = (heldW st i).place
   step : (stepAt (heldT st i) (heldT st i).«at»).2 = true
   claim : claimOf st.s (heldT st i) (heldT st i).«at» = (heldW st i).claim
-  unheld : (heldT st i).state ≠ TaskHeld ∧ (heldT st i).state ≠ TaskHeldForChildren ∧
-    (heldT st i).state ≠ TaskAwaitingChildren
+  unheld : (heldT st i).state ≠ TaskHeld ∧ (heldT st i).state ≠ TaskAwaitingChildren
   alone : ∀ u ∈ st.s.tasks, u.id = (heldT st i).id → u = heldT st i
   noOccupant : ∀ o ∈ st.s.runningAgents, o.task ≠ (heldT st i).id
 
@@ -211,7 +210,7 @@ theorem releaseFacts {P : List (String × Int64)} {st : Stepping} {i : Nat} (h :
   have halone : ∀ u ∈ st.s.tasks, u.id = (heldT st i).id → u = heldT st i := fun u hu he =>
     task_of_id hN hti' hu he
   refine ⟨hlt, hmem, hti', hid, hrun, hw, hat, by rw [hat]; exact hok, by rw [hat]; exact hcl,
-    h.2.1.2.2.2.2 _ hmem, halone, fun o ho he => ?_⟩
+    h.2.1.2.2.2 _ hmem, halone, fun o ho he => ?_⟩
   obtain ⟨u, hu, hu', hidle⟩ := h.2.2.2.2 o ho
   obtain rfl := halone u hu (hu'.trans he)
   rcases hidle with ⟨hi, -⟩ | ⟨-, hj⟩
@@ -228,7 +227,7 @@ theorem released_index {P : List (String × Int64)} {st : Stepping} {i : Nat} (h
   rw [released_tasks]
   exact taskIndex_putTask h.1.1.1 hlt rfl
 
-/-- The hold reads nothing under the invariant, and writes at most the released task's told holds. -/
+/-- Without a child hold, the guard leaves the released task unchanged. -/
 theorem heldHold_task {P : List (String × Int64)} {st : Stepping} {i : Nat} (h : InvAt P st.s)
     (hlt : heldIdx st i < st.s.tasks.length) :
     (heldHold st i).1 = false ∧ Fr (released st i) (heldHold st i).2 ∧
@@ -237,8 +236,7 @@ theorem heldHold_task {P : List (String × Int64)} {st : Stepping} {i : Nat} (h 
   have hget : (released st i).s.tasks.getD (heldIdx st i) default = releasedT st i := by
     rw [released_tasks]; exact getD_putTask_self hlt _
   obtain ⟨h1, hF⟩ := fr_holdsStart (released st i) (releasedT st i) (heldW st i).start.movedBack
-    (heldW st i).start.report default (reason := (heldW st i).start.reason) h.2.1.2.1 h.2.1.2.2.1 h.2.1.2.2.2.1
-    (by rw [released_index h hlt, hget])
+    (heldW st i).start.report default (reason := (heldW st i).start.reason) h.2.1.2.1 h.2.1.2.2.1
   refine ⟨h1, hF, ?_, ?_⟩
   · rw [view_getD hF.1.tasks, hget]
   · rw [length_of_view hF.1.tasks, released_tasks, putTask, List.length_set]
@@ -250,7 +248,7 @@ theorem releaseHeld_keeps {P : List (String × Int64)} {st : Stepping} {i : Nat}
     (hh : (heldHold st i).1 = true) : ProgressEntry.Keeps P (releaseHeld st i) := by
   rcases hb with hb | hi
   · refine Or.inl (hb.grows ?_)
-    exact ((grows_released st i).trans (grows_holdsStart _ _ _ _ _)).trans (grows_rememberHeldRetroAgent _ _)
+    exact (grows_released st i).trans (grows_holdsStart _ _ _ _ _)
   · rw [(heldHold_task hi (releaseFacts hi hval hready).lt).1] at hh
     exact absurd hh (by decide)
 

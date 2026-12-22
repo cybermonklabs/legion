@@ -93,7 +93,6 @@ def roundtrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
   | 24 => marked StuckTold b
   | 25 => marked ChildrenWait b
   | 26 => marked OpenChild b
-  | 27 => marked RestingRoot b
   | 28 => marked Input b
   | 29 => marked ReviewRead b
   | 30 => marked AttestationRead b
