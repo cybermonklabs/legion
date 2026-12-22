@@ -181,7 +181,7 @@ func registerOn(t *testing.T, database *store.Store, commit string, heartbeats *
 	if heartbeats != nil {
 		instance.Clock = heartbeats
 	}
-	registration, err := processes.Register(context.Background(), database.Pool, instance)
+	registration, err := processes.Register(context.Background(), database.Pool, instance, nil)
 	if err != nil {
 		t.Fatalf("register a process serving %q: %v", commit, err)
 	}
