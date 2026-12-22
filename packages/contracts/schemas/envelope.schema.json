@@ -77,6 +77,29 @@
     "expects_reply": {
       "enum": [false, "optional", "required"],
       "x-go-type": "ExpectsReply"
+    },
+    "github_event": { "type": "string", "minLength": 1 },
+    "github_body": { "type": "string", "minLength": 2 },
+    "github_body_omitted": {
+      "type": "object",
+      "required": ["body_omitted", "body_bytes", "event", "delivery", "repository"],
+      "properties": {
+        "body_omitted": { "type": "string", "minLength": 1 },
+        "body_bytes": { "type": "integer", "minimum": 0 },
+        "event": { "type": "string", "minLength": 1 },
+        "action": { "type": "string" },
+        "delivery": { "type": "string", "minLength": 1 },
+        "repository": { "type": "string", "minLength": 1 },
+        "object_id": { "type": "string" },
+        "object_name": { "type": "string" },
+        "number": { "type": "string" },
+        "head_sha": { "type": "string" },
+        "before": { "type": "string" },
+        "pusher": { "type": "string" },
+        "sender": { "type": "string" },
+        "head_subject": { "type": "string" }
+      },
+      "additionalProperties": false
     }
   },
   "additionalProperties": false

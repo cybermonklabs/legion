@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // staleContract is the plugin contract a claim of the release before this daemon's records, and
@@ -210,7 +211,7 @@ func TestACompactionAskedOverTheRefreshsWaitingRelaunchIsNotTaken(t *testing.T) 
 	if !errors.Is(err, ErrCompactNotTaken) {
 		t.Fatalf("a compaction asked over the refresh's waiting relaunch answered %v, want ErrCompactNotTaken", err)
 	}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	if asked := h.conn.Compactions(); len(asked) != 0 {
 		t.Fatalf("Oh My Pi was asked %+v, want nothing: the claim was never taken", asked)
 	}
