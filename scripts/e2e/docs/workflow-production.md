@@ -89,8 +89,10 @@ The full judge, without `--rehearsal`, checks each operation's standing passes a
 `--controls` runs the identity control in this driver and 13 controls from the release's [`composed-workflows.sh`](./composed-workflows.md#composed-workflowssh):
 
 - Unplanned takeover: `exclusive-ownership`, `plan-before-start`, `silent-holder`, `live-manager`.
+
 - Handover: `fresh-adoption`, `management-fence`,
   `skip-acknowledgement`, `forget-skipped`.
+
 - Subset: `issue-wide`, `both-schedulers`, `stale-completion`,
   `parent-approval`, `access-bypass`.
 
