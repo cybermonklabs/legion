@@ -975,7 +975,7 @@ After all of its tasks finish or are cancelled, a merged issue stands in `verify
 It holds no admission slot, no worker starts for the phase, and the move suspends no role.
 It stays there until all of these hold:
 
-- each check of its Verification document passes at a basis that counts for the recorded merge;
+- each check of its Verification document passes at a basis that counts for the recorded merge; a `before_merge` check that names no repository or branch must pass at the final head of each task merge;
 - every required [production check](#the-production-check) of its actual merges passes;
 - no issue beneath it is in the workflow, and no open child beneath it;
 - no defect waits, and no next change is open.
