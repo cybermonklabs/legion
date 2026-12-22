@@ -10,19 +10,22 @@
 # paths from the repository's root; the download runs there, and the caller may delete it after.
 # <out> is the directory the proxy tree is written into. <who> names the caller in each refusal.
 #
-# Both modes download the workspace's modules and each module's own: a build of the tree runs in
-# the workspace the tree carries, whose version choice can be higher than any one module's
+# Both modes download the workspace's modules at the root: a build of the tree runs in the
+# workspace the tree carries, whose version choice can be higher than any one module's
 # requirements, so a module-by-module download alone leaves a build short of the zip it resolves.
+# Then each module's own, with GOWORK=off: in workspace mode each go.mod of the tree, which holds
+# only the module files the caller names; in released mode each module go.work uses. A release's
+# whole tree also holds modules no build of it reads, such as a test module whose go line can
+# need a newer go than the SDK that go.work selects, which GOTOOLCHAIN=local refuses.
 #
 # <mode> is workspace, the default, for a tree whose module files the caller can fix
 # (go_module_proxy, over this repository's own files): a download that changes a go.mod, go.work,
 # go.sum or go.work.sum is a defect it refuses (`go mod download` in module mode still fixes an
 # inconsistent go.mod, cmd/go/internal/modcmd/download.go), and so is a kept zip no sums file
 # pins. It is released for the tree of a commit already released (dispatch_release_source), whose
-# files nobody can change now: there a module file the download writes is reported, a zip the
+# files nobody can change now: there a module file the download writes is reported, and a zip the
 # commit's sums do not pin is dropped rather than kept, since the workspace download of an old
-# tree reaches every module of that tree and its checked-in sums pin what its own builds read, and
-# a module whose go line is above this download's Go is skipped and reported.
+# tree reaches every module of that tree and its checked-in sums pin what its own builds read.
 # Either way the tree this script writes holds only modules those sums pin.
 #
 # Either way it takes the sums as the tree holds them before the download: `go mod download` in
@@ -67,28 +70,19 @@ export GOROOT="${go%/bin/go}" GOMODCACHE="$work/cache" GOFLAGS=-modcacherw GOTOO
 cd "$tree"
 # A build of this tree runs in the workspace the tree carries, and the workspace's own version
 # choice can be higher than any one module's requirements, so both downloads run in both modes:
-# the workspace's, for what a build of the tree resolves, and each module's own.
+# the workspace's, for what a build of the tree resolves, and each module's own (see above for
+# which modules each mode takes).
 if [ -f go.work ]; then
   "$go" mod download
 fi
-# A released commit can hold a module of its own that requires a newer Go than this download runs
-# (a go line above the SDK's VERSION), such as a standalone test module outside its go.work. No
-# build of that commit with this Go reads it, and go refuses to download for it, so released mode
-# skips it and says so; the workspace download above still reaches every module go.work uses.
-sdk=$(head -n 1 "$GOROOT/VERSION" 2>/dev/null || true)
-sdk=${sdk#go}
+if [ "$mode" = released ]; then
+  "$go" list -m -f '{{.Dir}}' > "$work/modules"
+else
+  find . -name node_modules -prune -o -name go.mod -print | LC_ALL=C sort | sed 's|/go\.mod$||' > "$work/modules"
+fi
 while IFS= read -r mod; do
-  dir=${mod%/go.mod}
-  if [ "$mode" = released ] && [ -n "$sdk" ]; then
-    need=$(awk '$1 == "go" { print $2; exit }' "$mod")
-    if [ -n "$need" ] && [ "$need" != "$sdk" ] &&
-      [ "$(printf '%s\n%s\n' "$need" "$sdk" | LC_ALL=C sort -V | tail -n 1)" = "$need" ]; then
-      echo "$who: skipped $dir, whose go.mod requires go $need, above this download's go $sdk" >&2
-      continue
-    fi
-  fi
-  (cd "$dir" && GOWORK=off "$go" mod download)
-done < <(find . -name node_modules -prune -o -name go.mod -print | LC_ALL=C sort)
+  (cd "$mod" && GOWORK=off "$go" mod download)
+done < "$work/modules"
 
 module_files_of > "$work/files-after"
 if ! diff "$work/files-before" "$work/files-after" >&2; then
