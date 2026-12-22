@@ -33,15 +33,9 @@ theorem joinedTask_state (t : Task) : (joinedTask t).state = t.state := by
 
 theorem identity_not_settle_passes : ¬ SettlePassesFor (settleWith id) := by
   intro h
-<<<<<<< HEAD
-  obtain ⟨A, B, C, D, E, F, hA, hB, hC, hD, hE, hF, hS⟩ := h completeCase.s 0 (by decide)
-||||||| 78952305fa53
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h completeCase.s 0 (by decide)
-=======
-  obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hS⟩ := h completeCase.s 0 (by decide)
+  obtain ⟨R, A, B, C, D, E, F, hR0, hA, hB, hC, hD, hE, hF, hS⟩ := h completeCase.s 0 (by decide)
   rw [show R = releaseVerifying { s := completeCase.s, effects := [], «at» := 0 } from hR0,
     releaseVerifying_of_none _ (by decide +kernel)] at hA
->>>>>>> origin/main
   have hK := hA.kept
   have hid := hA.ids
   have hAc := hA.is_the_copy (by decide)
