@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Actor, AskResolution, Project } from "./dispatch-api.generated";
+import type { Actor, AskResolution, Deploy, Project } from "./dispatch-api.generated";
 import type {
   AskAnsweredEventPayload,
   AskEditEventPayload,
@@ -360,6 +360,15 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "deploy.recorded";
       readonly payload: DeployRecordedEventPayload;
+    })
+  /** Each write of a deploy row, in the write's transaction, on each project that names the
+   *  deploy's repository as its default or as one of its issues' own: `issue_key` is null and
+   *  `project` that project. The payload is the row as the write left it, the shape
+   *  `GET /api/v1/deploys` answers; a production run's rerun that moves its row writes it again
+   *  under the same `id`. It never notifies. */
+  | (DispatchEventBase & {
+      readonly type: "deploy.written";
+      readonly payload: Deploy;
     })
   | (DispatchEventBase & {
       readonly type: "handoff.recorded";

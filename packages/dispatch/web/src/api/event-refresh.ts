@@ -1349,6 +1349,7 @@ export const QUESTION_MAP_RULES: Record<
   "comment.resolved": "none",
   "decision.kept": "none",
   "deploy.recorded": "none",
+  "deploy.written": "none",
   "document.retired": "none",
   "github_repository.invalidated": "none",
   "handoff.recorded": "none",
@@ -1795,6 +1796,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (event.type === "project.controller_changed") {
     // No dashboard read includes the controller binding.
+    return [];
+  }
+  if (event.type === "deploy.written") {
+    // A deploy's write on a project that names its repository: no dashboard read lists deploys,
+    // and the open issues that check the program live refresh on their deploy.recorded.
     return [];
   }
   if (event.type === "subscription.remove_requested") {
