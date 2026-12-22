@@ -99,8 +99,7 @@ var ErrUnrecognizedRawTx = errors.New("platform/pg: raw transaction was not open
 
 // FromRaw gives the typed API over a raw transaction. Only a transaction opened by this layer
 // records its mode; an unrecognized or nil one refuses every statement and savepoint before
-// sending. In particular, the merge-read slot's bare pgx transaction (store/merge_read_slot.go)
-// is unrecognized until that slot opens through the layer's session form.
+// sending.
 //
 // class is the class the call names, which dispatch://INFRA-8409/spec gives this call; it never
 // changes the connection's accounting, and nothing reads it yet.
