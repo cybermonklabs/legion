@@ -13,28 +13,18 @@ import Cores.Workflow.SettleFixpoint
 # The close of a fact: its return pass and the state that pass reads (INFRA-6532)
 
 `closeFact step s at mid post` is `Settle`, the engine's acts `mid`, `AgentAvailable` at the generation the settle
-<<<<<<< HEAD
-leaves, then the engine's acts `post` (`Fact.closeFact`). After `returnLacking`, the settle rejoins blocking attesters
-and ends their stale runs.
-||||||| 78952305fa53
-leaves, then the engine's acts `post` (`Fact.closeFact`). The settle is
-`returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))` (`Step.lean:1013-1016`).
-=======
-leaves, then the engine's acts `post` (`Fact.closeFact`). The settle is
-`returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations (releaseVerifying st)) none)))`
-(`Step.lean`, `settle`).
->>>>>>> origin/main
+leaves, then the engine's acts `post` (`Fact.closeFact`). The settle first releases waits for a verifying where none
+verifies; after `returnLacking`, it rejoins blocking attesters and ends their stale runs.
 This file reads:
 
 * `closeFact_eq`: the close as the full settle, then the acts `mid`, then `agentAvailable` at the settled state's
   generation, then the acts `post`;
 * `settleInput_contract`: the state `returnLacking` reads keeps the rows' contract (`Rows.Contract`: distinct ids, steps
   of the type implementation at step places, bounded lines), the plan's attests and the tree's lingers of the input;
-* `returnLacking_tasks`: what `returnLacking` leaves of each task: one it returns (`returnsLacking`) stands at its last
-  implementation step, running, waiting for nothing or its agent, its count of returns raised, every other field kept
-  (`Rows.returnInput_exact`); one it rejoins (`rejoinsUnread`) stands rejoined where its first attesting place is a
-  step (`RejoinedBy`); every other task is as it was. It is `LackingRules.returnLacking_spec` with the exact form of
-  the return.
+* `returnLacking_tasks`: where no task verifies, each task returned (`returnsLacking`) stands at its last implementation
+  step, running, waiting for nothing or its agent, with its count of returns raised (`Rows.returnInput_exact`); each
+  task rejoined (`rejoinsUnread`) stands at its first attesting step (`RejoinedBy`). While a task verifies, eligible
+  returns and rejoins are held (`returnLacking_tasks_verifying`).
 -/
 
 namespace Workflow
@@ -45,16 +35,8 @@ open Workflow.SettleFrame (frame_holdRetro frame_enter)
 
 /-! ## The close, as the settle and the release of the agents -/
 
-<<<<<<< HEAD
-/-- The state the settle's return pass reads: the attestations settled, the runs over ended, the held retros released,
-the carried joins made again. -/
-||||||| 78952305fa53
-/-- The state the settle's last pass reads: the attestations settled, the runs over ended, the held retros released,
-the carried joins made again. -/
-=======
-/-- The state the settle's last pass reads: the waits for a verifying ended where no task verifies, the attestations
+/-- The state the settle's return pass reads: the waits for a verifying ended where no task verifies, the attestations
 settled, the runs over ended, the held retros released, the carried joins made again. -/
->>>>>>> origin/main
 def settleInput (s : State) («at» : Core.Time) : Stepping :=
   joinCarried (releaseHeldRetro (endOverRuns (settleAttestations (releaseVerifying { s, effects := [], «at» := «at» }))
     none))
@@ -340,23 +322,11 @@ theorem rowsOf_returnInput (st : Stepping) (id : String) (place : Int64) (why : 
   intro p r
   rw [hT p r, hLr]
 
-<<<<<<< HEAD
-/-- **The settle's return pass**, task by task: each task it returns stands returned (`ReturnedBy`), each it rejoins
-stands rejoined (`RejoinedBy`), every other task is as it was; and the rows of each task it neither returns nor
-rejoins into a step stand (a rejoin clears the round of the step it enters, `clearRejoinedRound`, LEGION 2026-12-19
-11:30:16Z). -/
-||||||| 78952305fa53
-/-- **The settle's last pass**, task by task: each task it returns stands returned (`ReturnedBy`), each it rejoins
-stands rejoined (`RejoinedBy`), every other task is as it was; and the rows of each task it neither returns nor
-rejoins into a step stand (a rejoin clears the round of the step it enters, `clearRejoinedRound`, LEGION 2026-12-19
-11:30:16Z). -/
-=======
 /-- **The settle's last pass**, task by task: where no task verifies, each task it returns stands returned
 (`ReturnedBy`), each it rejoins stands rejoined (`RejoinedBy`); every other task is as it was; and the rows of each task
 it neither returns nor rejoins into a step stand (a rejoin clears the round of the step it enters, `clearRejoinedRound`,
 LEGION 2026-12-19 11:30:16Z). While a task verifies the pass returns and rejoins nothing
 (`SettleAttest.returnLacking_verifying`, LEGION's rule). -/
->>>>>>> origin/main
 theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
     let out := returnLacking st
     out.s.tasks.length = st.s.tasks.length ∧

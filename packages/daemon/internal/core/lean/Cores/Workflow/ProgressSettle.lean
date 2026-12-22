@@ -13,10 +13,9 @@ linger, `NoHolds`), unless a `SettleStart` names that place, whose start the fac
 it withdraws is the owe of a run of its task, role and entry, so of a run at the owe's place in the generation
 (`OwesApart`), which that run's own end covers. So `EventSettleStart` keeps the invariant (`eventKeeps_settleStart`).
 
-A `Settle` (`settle`, `Step.lean:960-963`) runs the settle of the attestations (`ProgressReport`), the run end, the
-release of a retro held for children (`releaseHeldRetro`, which moves no task where none is held, `NoHolds`), the join
-of the carried joins (`joinCarried`, which writes only a task's `joinUnqueued` and emits,
-`SettleKeeps.joinedAgain_joinCarried`) and the last pass (`returnLacking`, a return or a rejoin of each task it reads);
+A `Settle` first releases waits for a verifying where no task verifies, then runs the settle of the attestations
+(`ProgressReport`), the run end, the release of a retro held for children (`releaseHeldRetro`), the carried joins,
+and the return pass (`returnLacking`). It then releases blocking attesters and ends their stale runs.
 `eventKeeps_settle_of` reduces it to what those moves keep.
 -/
 
@@ -471,21 +470,12 @@ theorem eventKeeps_settle_of
   unfold settle at hid ⊢
   dsimp only at hid ⊢
   have h0 : ProgressEntry.Keeps P { s, effects := [], «at» := e.«at» } := ProgressEntry.Keeps.start h
-<<<<<<< HEAD
-  have hA := hSA P _ h0
-  generalize settleAttestations { s, effects := [], «at» := e.«at» } = A at hA hid ⊢
+  have hA := hSA P _ (ProgressEntry.releaseVerifying_keeps h0)
+  generalize settleAttestations (releaseVerifying { s, effects := [], «at» := e.«at» }) = A at hA hid ⊢
   have h1 := endOverRuns_keeps (starting := none) hA (fun x hx => hx) (fun p hp => by cases hp)
   have h2 := releaseBlockingAttesters_keeps_of hRJ
     (returnLacking_keeps_of hRM hRJ (joinCarried_keeps (releaseHeldRetro_keeps_of hE h1)))
   exact (endOverRuns_keeps (starting := none) h2 (fun x hx => hx) (fun p hp => by cases hp)).invAt hid
-||||||| 78952305fa53
-  have h1 := endOverRuns_keeps (starting := none) (hSA P _ h0) (fun x hx => hx) (fun p hp => by cases hp)
-  exact (returnLacking_keeps_of hRM hRJ (joinCarried_keeps (releaseHeldRetro_keeps_of hE h1))).invAt hid
-=======
-  have h1 := endOverRuns_keeps (starting := none) (hSA P _ (ProgressEntry.releaseVerifying_keeps h0)) (fun x hx => hx)
-    (fun p hp => by cases hp)
-  exact (returnLacking_keeps_of hRM hRJ (joinCarried_keeps (releaseHeldRetro_keeps_of hE h1))).invAt hid
->>>>>>> origin/main
 
 /-- info: 'Workflow.ProgressSettle.eventKeeps_settleStart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms eventKeeps_settleStart
