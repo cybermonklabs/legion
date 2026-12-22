@@ -1,4 +1,4 @@
--- 20261222161500_release_pass_receipts.up.sql
+-- 20261222175000_release_pass_receipts.up.sql
 --
 -- One receipt per build and pass records that the pass completed for that build. Nothing prunes
 -- these rows. This is an expand migration: no older build reads or writes the table, and creating
