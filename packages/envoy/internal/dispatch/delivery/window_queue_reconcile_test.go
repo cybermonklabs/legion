@@ -341,19 +341,17 @@ func TestQueueRefreshReadsCurrentMembership(t *testing.T) {
 	})
 }
 
-// A queue refresh reads through the reconcile's own pace: the queue moves of three pull requests,
-// a push to one already waiting for the read among them, fold into one read of the queue, that
-// read's query is followed by a wait of twice the query's time, as every query of a complete pass
-// is (githubapp.GraphQLWait at the reconcile's share), and a refresh with no move left to answer
-// asks GitHub nothing. Each query takes took on the reconcile's clock, a fake the fake GitHub
-// moves that far as it begins to answer it, and each wait is a timer the pace arms on that clock
-// (windowPace).
-func TestAQueueRefreshKeepsTheWindowsGraphQLPace(t *testing.T) {
+// A queue refresh folds its moves into one read: the queue moves of three pull requests, a push to
+// one already waiting for the read among them, fold into one read of the queue, which waits for no
+// share of the reconcile's own after its query, and a refresh with no move left to answer asks
+// GitHub nothing. Each query takes took on the reconcile's clock, a fake the fake GitHub moves that
+// far as it begins to answer it (windowPace).
+func TestAQueueRefreshFoldsItsMovesIntoOneRead(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 	const took = 1234 * time.Millisecond
-	pace := newWindowPace(t, took)
-	r.clock = pace.clock
+	pace := newWindowPace(took)
+	r.clock = pace
 	fake.mu.Lock()
 	fake.beforeQuery = pace.query
 	fake.mu.Unlock()
@@ -367,15 +365,16 @@ func TestAQueueRefreshKeepsTheWindowsGraphQLPace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var waits []time.Duration
+	var queries int
+	var spent time.Duration
 	for range 2 {
-		spans, _, err := pace.run(t, func() error { return r.Refresh(t.Context()) })
+		n, refresh, err := pace.run(func() error { return r.Refresh(t.Context()) })
 		if err != nil {
 			t.Fatalf("Refresh: %v", err)
 		}
-		waits = append(waits, spans...)
+		queries, spent = queries+n, spent+refresh
 	}
-	if armed := pace.clock.Armed(); len(armed) != 0 {
+	if armed := pace.Armed(); len(armed) != 0 {
 		t.Fatalf("armed on the reconcile's clock after both refreshes = %v, want nothing", armed)
 	}
 	var waiting int
@@ -385,8 +384,9 @@ func TestAQueueRefreshKeepsTheWindowsGraphQLPace(t *testing.T) {
 	fake.mu.Lock()
 	reads, direct, reviews := fake.queueReads, fake.directReads, fake.reviewPages
 	fake.mu.Unlock()
-	if reads != 1 || direct != 0 || reviews != 0 || !slices.Equal(waits, []time.Duration{2 * took}) {
-		t.Fatalf("two refreshes after three moves read the queue %d times, %d direct pages and %d review pages, with waits %v; want one read of the queue, no other pages and a wait of %s", reads, direct, reviews, waits, 2*took)
+	if reads != 1 || direct != 0 || reviews != 0 || queries != 1 || spent != took {
+		t.Fatalf("two refreshes after three moves read the queue %d times, %d direct pages and %d review pages, in %d queries taking %s; want one read of the queue, no other pages, and its one query's %s",
+			reads, direct, reviews, queries, spent, took)
 	}
 }
 

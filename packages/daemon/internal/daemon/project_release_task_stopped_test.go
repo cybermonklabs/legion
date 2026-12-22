@@ -63,8 +63,14 @@ func TestTheReleaseLeavesAClaimOnAStoppedTasksStepToTheTasksRestartAndNoDelivery
 					{Issue: issue.Key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation"},
 					{Issue: issue.Key, Generation: 1, Task: "a", Position: 2, Role: string(tc.role), Type: "testing"},
 				}
-				// The plan goes first, its task waiting, and the issue's seed places the task at the
-				// step of tc.at, as a start of that step leaves it (recordtest.SeedAt).
+				// The rig seeded the issue at implementing on the default plan (recordtest.SeedAt),
+				// whose task would stand beside a as a second task with no needs, which holds the
+				// issue for its plan (record.HoldPlanSinks), so that plan goes first. The plan goes
+				// next, its task waiting, and the issue's seed places the task at the step of tc.at,
+				// as a start of that step leaves it (recordtest.SeedAt).
+				if err := rig.records.DeletePlan(ctx, tx, issue.Key, issue.Generation); err != nil {
+					return err
+				}
 				if err := rig.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
 					return err
 				}

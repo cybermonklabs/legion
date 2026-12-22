@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+  With `ENVOY_GITHUB_BODIES=on`, the webhook listener carries GitHub's own body on each envelope
+  of a non-CI kind it publishes (`pull_request`, `pull_request_review`,
+  `pull_request_review_comment`, `issue_comment`, `issues`, `sub_issues`, `push`, `merge_group`
+  and the four authority kinds), every mention copy and former-name copy among them:
+  `github_event` and `github_body`, the bytes GitHub sent, beside the capped `payload`. An envelope
+  whose encoding would be within 8 KiB of the hub's max payload, or that the hub refuses as too
+  large, is published as a marker instead, `github_body_omitted`, naming the delivery and its
+  object (id, number, head commit; for a push its ref, before, pusher, sender and head subject),
+  with the capped `payload` kept, and the delivery is answered 2xx. A body that holds an object of
+  another repository (a cross-repository sub-issue, an issue transferred out) goes as the marker
+  too, so a reader held to the delivery's repository never gets the other repository's object.
+  Unset, the envelopes are as before. The `github published` line names `body=whole|omitted|none`
+  and the body's `body_bytes` whatever the setting. The public package `githubbody` reads an
+  envelope's body and refuses one of another repository or number than its subject's. The kind
+  `stream`, GitHub's Event Streams
+  events, joins `ci` as a kind a session, a Legion daemon or Dispatch's intake gets only by
+  naming it: a topic or filter with a wildcard at or before the kind leaves both out, so the
+  filters of sessions, daemons and Dispatch's intake are the ones they were.
+time: 2026-12-20T10:16:20Z
+custom:
+  Issue: INFRA-3663

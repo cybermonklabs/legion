@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // seamWrite is one registration request the stub broker received.
@@ -244,7 +245,7 @@ func newSeamRig(t *testing.T, pod string) *seamRig {
 	t.Cleanup(func() {
 		rig.h.shutdown()
 		if rig.h.m != nil {
-			rig.h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", rig.h.m.Wait)
 		}
 	})
 	rig.wireClient()
@@ -311,7 +312,7 @@ func (r *seamRig) restart() {
 	r.t.Helper()
 	r.h.shutdown()
 	if r.h.m != nil {
-		r.h.m.Wait()
+		testwait.Returns(r.t, "the previous machine's decisions in flight to end", r.h.m.Wait)
 	}
 	r.h.ctx, r.h.cancel = context.WithCancel(context.Background())
 	r.t.Cleanup(r.h.cancel)
