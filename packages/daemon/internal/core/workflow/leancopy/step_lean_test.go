@@ -2557,10 +2557,10 @@ var stepRules = []string{
 	"await agent: a start handed to a task that waits for its attestation changes nothing",
 }
 
-// genWaitingTester is the core's waitingTester read from s: t runs at a step of testing and waits on
-// nothing else, and that step's row is completed with a serial and no verdict; the run is the
-// latest of that row's role at the place.
-func genWaitingTester(s workflow.State, t workflow.Task) (workflow.Row, workflow.Run, bool) {
+// genWaitingReport is the tester's row and run of t's report that waits on the check states, read
+// from s: t runs at a step of testing and waits on nothing else, and that step's row is completed
+// with a serial and no verdict; the run is the latest of that row's role at the place.
+func genWaitingReport(s workflow.State, t workflow.Task) (workflow.Row, workflow.Run, bool) {
 	if t.State != workflow.TaskRunning || t.Wait != "" || t.At < 1 || t.At > int64(len(t.Line)) ||
 		t.Line[t.At-1].Phase != workflow.Testing {
 		return workflow.Row{}, workflow.Run{}, false
@@ -2675,7 +2675,7 @@ func testingReached(seen map[string]bool, before workflow.State, e workflow.Even
 		if !ok {
 			continue
 		}
-		row, _, waiting := genWaitingTester(before, t)
+		row, _, waiting := genWaitingReport(before, t)
 		if !waiting && e.Kind == workflow.EventReport && e.Report.SerialKnown {
 			row, waiting = workflow.Row{ReturnTo: e.Report.ReturnTo}, true
 		}
@@ -2701,7 +2701,7 @@ func testingReached(seen map[string]bool, before workflow.State, e workflow.Even
 	}
 	waiters := 0
 	for _, t := range before.Tasks {
-		row, _, ok := genWaitingTester(before, t)
+		row, _, ok := genWaitingReport(before, t)
 		if !ok {
 			continue
 		}
@@ -2765,7 +2765,7 @@ func boundsReached(seen map[string]bool, before workflow.State, e workflow.Event
 		}
 	}
 	for _, t := range before.Tasks {
-		row, entry, ok := genWaitingTester(before, t)
+		row, entry, ok := genWaitingReport(before, t)
 		if ok && w.Task == t.ID && w.Completed == row.Completed && w.Record == row.Record && w.Serial == row.Serial &&
 			w.Entry != entry.Entry && len(effects) > 0 {
 			seen["testing: a wait-bound after a later run of the step still decides its report"] = true

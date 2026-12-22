@@ -8,10 +8,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
 )
 
-var testingRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.TestingRules",
-	"Workflow.TestingRules.testing_rule", "Workflow.TestingRules.testingMoveOf_rule",
+var testingJudgement = leanlink.NewTheorems("../../lean", "Cores.Workflow.TestingJudgement",
 	"Workflow.TestingRules.judge_waits_missing", "Workflow.TestingRules.judge_pass_iff_yes",
-	"Workflow.TestingRules.judge_leavesCI_skips_ci", "Workflow.TestingRules.judge_former_head_fails_not_ended",
+	"Workflow.TestingRules.judge_leavesCI_skips_ci", "Workflow.TestingRules.judge_former_head_fails_not_ended")
+
+var testingRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.TestingRules",
+	"Workflow.TestingRules.testing_rule", "Workflow.TestingRules.testingMoveOf_rule")
+
+var testingLaws = leanlink.NewTheorems("../../lean", "Cores.Workflow.TestingLaws",
 	"Workflow.TestingRules.fence_unmet_moves_nothing", "Workflow.TestingRules.early_fail_moves_nothing",
 	"Workflow.TestingRules.tested_head_only", "Workflow.TestingRules.report_asks_bound",
 	"Workflow.TestingRules.bound_told_once", "Workflow.TestingRules.serial_report_keeps_no_verdict",
@@ -26,49 +30,49 @@ func TestLean_TestingRules_testingMoveOf_rule(t *testing.T) {
 	testingRules.Check(t, "Workflow.TestingRules.testingMoveOf_rule")
 }
 func TestLean_TestingRules_judge_waits_missing(t *testing.T) {
-	testingRules.Check(t, "Workflow.TestingRules.judge_waits_missing")
+	testingJudgement.Check(t, "Workflow.TestingRules.judge_waits_missing")
 }
 func TestLean_TestingRules_judge_pass_iff_yes(t *testing.T) {
-	testingRules.Check(t, "Workflow.TestingRules.judge_pass_iff_yes")
+	testingJudgement.Check(t, "Workflow.TestingRules.judge_pass_iff_yes")
 }
 func TestLean_TestingRules_judge_leavesCI_skips_ci(t *testing.T) {
-	testingRules.Check(t, "Workflow.TestingRules.judge_leavesCI_skips_ci")
+	testingJudgement.Check(t, "Workflow.TestingRules.judge_leavesCI_skips_ci")
 }
 func TestLean_TestingRules_judge_former_head_fails_not_ended(t *testing.T) {
-	testingRules.Check(t, "Workflow.TestingRules.judge_former_head_fails_not_ended")
+	testingJudgement.Check(t, "Workflow.TestingRules.judge_former_head_fails_not_ended")
 }
 func TestLean_TestingRules_fence_unmet_moves_nothing(t *testing.T) {
-	testingRules.Check(t, "Workflow.TestingRules.fence_unmet_moves_nothing")
+	testingLaws.Check(t, "Workflow.TestingRules.fence_unmet_moves_nothing")
 }
 func TestLean_TestingRules_early_fail_moves_nothing(t *testing.T) {
-	testingRules.Check(t, "Workflow.TestingRules.early_fail_moves_nothing")
+	testingLaws.Check(t, "Workflow.TestingRules.early_fail_moves_nothing")
 }
 func TestLean_TestingRules_tested_head_only(t *testing.T) {
-	testingRules.Check(t, "Workflow.TestingRules.tested_head_only")
+	testingLaws.Check(t, "Workflow.TestingRules.tested_head_only")
 }
 func TestLean_TestingRules_report_asks_bound(t *testing.T) {
-	testingRules.Check(t, "Workflow.TestingRules.report_asks_bound")
+	testingLaws.Check(t, "Workflow.TestingRules.report_asks_bound")
 }
 func TestLean_TestingRules_bound_told_once(t *testing.T) {
-	testingRules.Check(t, "Workflow.TestingRules.bound_told_once")
+	testingLaws.Check(t, "Workflow.TestingRules.bound_told_once")
 }
 func TestLean_TestingRules_serial_report_keeps_no_verdict(t *testing.T) {
-	testingRules.Check(t, "Workflow.TestingRules.serial_report_keeps_no_verdict")
+	testingLaws.Check(t, "Workflow.TestingRules.serial_report_keeps_no_verdict")
 }
 func TestLean_TestingRules_report_holds_bound(t *testing.T) {
-	testingRules.Check(t, "Workflow.TestingRules.report_holds_bound")
+	testingLaws.Check(t, "Workflow.TestingRules.report_holds_bound")
 }
 func TestLean_TestingRules_no_head_marks_bound(t *testing.T) {
-	testingRules.Check(t, "Workflow.TestingRules.no_head_marks_bound")
+	testingLaws.Check(t, "Workflow.TestingRules.no_head_marks_bound")
 }
 func TestLean_TestingRules_wait_bound_drops_its_wait(t *testing.T) {
-	testingRules.Check(t, "Workflow.TestingRules.wait_bound_drops_its_wait")
+	testingLaws.Check(t, "Workflow.TestingRules.wait_bound_drops_its_wait")
 }
 func TestLean_TestingRules_task_wait_decides_nothing(t *testing.T) {
-	testingRules.Check(t, "Workflow.TestingRules.task_wait_decides_nothing")
+	testingLaws.Check(t, "Workflow.TestingRules.task_wait_decides_nothing")
 }
 func TestLean_TestingRules_task_wait_bound_marks(t *testing.T) {
-	testingRules.Check(t, "Workflow.TestingRules.task_wait_bound_marks")
+	testingLaws.Check(t, "Workflow.TestingRules.task_wait_bound_marks")
 }
 
 var testingTaskWaitIgnored = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.TestingTaskWaitIgnored",
