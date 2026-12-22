@@ -1315,41 +1315,22 @@ for its attestation at an attesting step, which is no merge. -/
 theorem KeepsMain.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : KeepsMain a x) :
     KeepsMainP a (returnAttested x ti c) := by
   show KeepsMain a (Workflow.returnAttested x ti c).2
-  by_cases hg : (!x.s.attests || implements (x.s.tasks.getD ti default) ||
-      (attestedInputs x.s (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).length == 0) = true
-  · unfold Workflow.returnAttested
-    simp only [Id.run_pure, hg, ↓reduceIte]
-    exact h
-  by_cases hf : (failedFor x ti).length == 0
-  · unfold Workflow.returnAttested
-    simp only [hg, Bool.false_eq_true, ↓reduceIte]
-    simp only [failedFor] at hf
-    simp only [hf, ↓reduceIte]
-    exact h
-  have hg' := Bool.of_not_eq_true hg
-  simp only [Bool.or_eq_false_iff, Bool.not_eq_false', beq_eq_false_iff_ne, ne_eq, List.length_eq_zero_iff] at hg'
-  obtain ⟨⟨ha, himp⟩, hins⟩ := hg'
-  have hf' : failedFor x ti ≠ [] := by
+  refine returnAttested_inv (KeepsMain a) h ?_
+    (fun _ _ _ _ _ hp => KeepsMain.tellInputHead hp) (fun _ _ hp => KeepsMain.waitVerifying hp)
+    (fun _ _ _ _ hp => KeepsMain.returnInputStep hp)
+  intro hf
+  have hins : attestedInputs x.s (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at» ≠ [] := by
     intro hn
-    rw [hn] at hf
-    exact hf rfl
+    apply hf
+    unfold failedFor
+    rw [failedInputs_eq_filter, hn]
+    rfl
+  have hatt := attests_of_attestedInputs hins
   have hti : ti < x.s.tasks.length := by
     refine Nat.lt_of_not_le fun hn => ?_
     rw [getD_default_of_le hn] at hins
     exact List.not_mem_nil (mem_of_stepAt_attests (attests_of_attestedInputs hins))
-  have hatt := attests_of_attestedInputs hins
-  have hph : (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).1.phase ≠ Merging :=
-    (h.line hti).2.1 _ (mem_of_stepAt_attests hatt) hatt
-  have htells : KeepsMain a (failedTells (Workflow.waitAttestation x ti) (x.s.tasks.getD ti default)
-      (toldFor x ti)) := by
-    unfold failedTells
-    exact forIn_inv (KeepsMain a) (KeepsMain.waitAttestation h hph) fun _ _ p hp => KeepsMain.tellInputHead hp
-  rcases Bool.eq_false_or_eq_true (aTaskVerifies x.s.tasks) with hv | hv
-  -- while a task verifies the failed inputs are held, each hold writing one task's wait
-  · rw [returnAttested_held_trace x ti c ha himp hins hf' hv]
-    exact holdInputs_inv (KeepsMain a) (fun _ _ hp => KeepsMain.waitVerifying hp) _ _ htells
-  · rw [returnAttested_input_trace x ti c ha himp hins hf' hv, returnInputTrace_loop]
-    exact forIn_inv (KeepsMain a) htells fun _ _ p hp => KeepsMain.returnInputStep hp
+  exact KeepsMain.waitAttestation h ((h.line hti).2.1 _ (mem_of_stepAt_attests hatt) hatt)
 
 /-- A return of the step's own task `ti`, which stands in the list: it writes the task at an earlier place, waiting
 for nothing, its state kept, where the attested work claims nothing. -/

@@ -2443,8 +2443,8 @@ theorem emitAll_eq (st : Stepping) (es : List Effect) :
 
 theorem returnAttested_off {st : Stepping} {ti : Nat} {c : Handoff} (h : st.s.attests = false) :
     returnAttested st ti c = (false, st) := by
-  unfold returnAttested
-  simp only [h, Bool.not_false, Bool.true_or, ↓reduceIte, Id.run_pure]
+  apply returnAttested_no_external_failure st ti c
+  exact Or.inl (by simp [failedInputs, attestedInputs, h])
 
 theorem returnTarget_wait (t : Task) (w : String) : returnTarget { t with wait := w } = returnTarget t := rfl
 
@@ -2479,6 +2479,22 @@ theorem returnWork_back {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {r
   unfold returnWork
   rw [h]
   have h0' : (targetOf (st.s.tasks.getD ti default) rt == 0) = false := by simpa using h0
+  simp only [Bool.false_eq_true, ↓reduceIte, putTask, returnPlace_eq, h0', leftFrom_leavesFor, LeavesFor_tasks] <;>
+    rfl
+
+theorem returnWork_back_from {st p : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
+    {n : Notice} {w : StepRecord} (h : returnAttested st ti c = (false, p))
+    (h0 : targetOf (p.s.tasks.getD ti default) rt ≠ 0) :
+    let T := p.s.tasks.getD ti default
+    let n' := targetOf T rt
+    let T₂ := { T with wait := "", «at» := n', pass := T.pass + 1 }
+    returnWork st ti rt c reason n w =
+      (emit (enter { LeavesFor p T n' with s.tasks := p.s.tasks.set ti T₂ } T₂ true c reason n)
+        (endStepOf { w with result := ResultFailed, returnedTo := n' })).2 := by
+  dsimp only
+  unfold returnWork
+  rw [h]
+  have h0' : (targetOf (p.s.tasks.getD ti default) rt == 0) = false := by simpa using h0
   simp only [Bool.false_eq_true, ↓reduceIte, putTask, returnPlace_eq, h0', leftFrom_leavesFor, LeavesFor_tasks] <;>
     rfl
 
@@ -6737,8 +6753,10 @@ theorem moveOn_through {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w 
         (emit (tellEnded { forgetRunningAgent L T.id with
           s.tasks := B.s.tasks.set ti { T with state := doneState B.s T } } n) e).2
       else
-        (emit (enter { L with s.tasks := B.s.tasks.set ti { T with «at» := T.«at» + 1 } }
-          { T with «at» := T.«at» + 1 } false c "" n) e).2 := by
+        let U := { T with «at» := T.«at» + 1 }
+        let P := { L with s.tasks := B.s.tasks.set ti U }
+        (emit (if retriesListedInput P.s U (stepAt U U.«at»).1.role
+          then tellEnded (waitAttestation P ti) n else enter P U false c "" n) e).2 := by
   intro B T e L
   unfold moveOn
   simp only [Id.run_bind]
@@ -7961,10 +7979,7 @@ theorem clause_holdsInputs (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ La
     HoldsInputs s t r (report s t r) := by
   have hc : Case.current s r = true := hv.2
   obtain ⟨-, -, k3, k4, -, -, katt⟩ := failBase_frame (t := t) hc ha
-  have hr : (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).1 = true := by
-    obtain ⟨hg, hfe⟩ := returnAttested_guards katt himp hin hf
-    unfold returnAttested
-    simp only [Id.run_pure, Id.run_bind, hg, hfe, Bool.false_eq_true, ↓reduceIte]
+  have hr := returnAttested_nonimplementing (failBase s t r) (Case.index s r) (carried s t r) himp hf
   have heq : returnAttested (failBase s t r) (Case.index s r) (carried s t r) =
       (true, (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2) := Prod.ext hr rfl
   obtain ⟨last, hYS, -⟩ := returnWork_returned_shape (rt := failRt s r) (reason := failReason s t r)
@@ -8084,38 +8099,47 @@ theorem clause_inputsReturn (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
     rfl
 
 /-- A fail that does not return its inputs returns its task, from the given base stepping. -/
+theorem returns_from_after_inputs {B P : Stepping} {i : Nat} {rt : Int64} {reason : String}
+    (hret : returnAttested B i (carried s t r) = (false, P))
+    (hidx : (taskIndex P.s.tasks (P.s.tasks.getD i default).id).1 = i) (hlt : i < P.s.tasks.length)
+    (hat : (P.s.tasks.getD i default).«at» ≠ 0) (hi : i = Case.index s r) :
+    let pre := readStep s t r (rateStep s t r
+      (returnWork B i rt (carried s t r) reason (ended s t r) (worked s t r)))
+    ReturnsFrom P i rt reason s t r pre.s pre.effects := by
+  subst i
+  unfold ReturnsFrom
+  dsimp only
+  rw [returnWork_back_from hret (targetOf_ne rt hat)]
+  let T := P.s.tasks.getD (Case.index s r) default
+  rcases leavesFor_cases P T (targetOf T rt) with hB | hB
+  · rw [hB]
+    obtain ⟨-, -, -, he⟩ := enters_from (s := s) (t := t) (r := r) (B := P)
+      (T' := { T with wait := "", «at» := targetOf T rt, pass := T.pass + 1 }) rfl hidx hlt true reason
+      (endStepOf { worked s t r with result := ResultFailed, returnedTo := targetOf T rt })
+    unfold preSettle at he
+    exact he
+  · rw [hB]
+    obtain ⟨-, -, -, he⟩ := enters_from (s := s) (t := t) (r := r) (B := Leaves P T.id T.«at»)
+      (T' := { T with wait := "", «at» := targetOf T rt, pass := T.pass + 1 }) rfl hidx hlt true reason
+      (endStepOf { worked s t r with result := ResultFailed, returnedTo := targetOf T rt })
+    unfold preSettle at he
+    exact he
+
 theorem returns_from {B : Stepping} {i : Nat} {rt : Int64} {reason : String}
     (hret : returnAttested B i (carried s t r) = (false, B))
     (hidx : (taskIndex B.s.tasks (B.s.tasks.getD i default).id).1 = i) (hlt : i < B.s.tasks.length)
     (hat : (B.s.tasks.getD i default).«at» ≠ 0) (hi : i = Case.index s r) :
     let pre := readStep s t r (rateStep s t r
       (returnWork B i rt (carried s t r) reason (ended s t r) (worked s t r)))
-    ReturnsFrom B i rt reason s t r pre.s pre.effects := by
-  subst i
-  unfold ReturnsFrom
-  dsimp only
-  rw [returnWork_back hret (targetOf_ne rt hat)]
-  let T := B.s.tasks.getD (Case.index s r) default
-  rcases leavesFor_cases B T (targetOf T rt) with hB | hB
-  · rw [hB]
-    obtain ⟨-, -, -, he⟩ := enters_from (s := s) (t := t) (r := r) (B := B)
-      (T' := { T with wait := "", «at» := targetOf T rt, pass := T.pass + 1 }) rfl hidx hlt true reason
-      (endStepOf { worked s t r with result := ResultFailed, returnedTo := targetOf T rt })
-    unfold preSettle at he
-    exact he
-  · rw [hB]
-    obtain ⟨-, -, -, he⟩ := enters_from (s := s) (t := t) (r := r) (B := Leaves B T.id T.«at»)
-      (T' := { T with wait := "", «at» := targetOf T rt, pass := T.pass + 1 }) rfl hidx hlt true reason
-      (endStepOf { worked s t r with result := ResultFailed, returnedTo := targetOf T rt })
-    unfold preSettle at he
-    exact he
+    ReturnsFrom B i rt reason s t r pre.s pre.effects :=
+  returns_from_after_inputs hret hidx hlt hat hi
 
-/-- No inputs are returned: the failed task implements, or its step attests no inputs, so `ReturnsFrom` states the
-outcome. A failure of inputs never returns its task by `returnPlace` (LEGION's decision of 2026-12-16 16:46Z), which is
-what kept a task running its step again at the same failing head. -/
+/-- The own return has no preceding input writes when no input failed or only the task itself failed. -/
 def NormalReturnAttest (s : State) (t : Core.Time) (r : Report) : Prop :=
-  implements (failTask s t r) = true ∨
-  attestedInputs (failBase s t r).s (failTask s t r) (failTask s t r).«at» = []
+  let B := failBase s t r
+  let i := Case.index s r
+  let ids := failedFor B i
+  ids = [] ∨ ids = [(B.s.tasks.getD i default).id]
 instance (s : State) (t : Core.Time) (r : Report) : Decidable (NormalReturnAttest s t r) := by
   unfold NormalReturnAttest
   infer_instance
@@ -8129,6 +8153,29 @@ def NormalReturnOutcomeWith (S : Stepping → State × List Effect → Prop) (s 
 
 /-- `NormalReturnOutcomeWith` with the copy's settle (`Settles`). -/
 abbrev NormalReturnOutcome := NormalReturnOutcomeWith Settles
+
+/-- External failures are told and returned (or held) before any own return. Without an own failure, the
+reporting task waits and only its failed step ends. With an own failure, the own return starts after the
+external prefix. The `InputReturns` witness records the order and every intervening state. -/
+def ListedFailureOutcomeWith (S : Stepping → State × List Effect → Prop)
+    (s : State) (t : Core.Time) (r : Report) (out : State × List Effect) : Prop :=
+  let B := failBase s t r
+  let i := Case.index s r
+  let T := B.s.tasks.getD i default
+  let row := rowAt B.s.rows T.id T.«at» (stepAt T T.«at»).1.role
+  let own := ownFailure B i
+  let ids := failedExternalFor B i
+  let F := afterFailureTells B i
+  ∃ P pre : Stepping, S pre out ∧
+    (aTaskVerifies B.s.tasks = true → P = holdInputs F ids) ∧
+    (aTaskVerifies B.s.tasks = false →
+      InputReturns T row (carried s t r) ids F { s := P.s, effects := P.effects, «at» := F.«at» }) ∧
+    (own = true → ReturnsFrom P i (failRt s r) (failReason s t r) s t r pre.s pre.effects) ∧
+    (own = false →
+      pre = readStep s t r (rateStep s t r (if T.wait == WaitAttestation then P
+        else (emit P (endStepOf { worked s t r with result := ResultFailed })).2)))
+
+abbrev ListedFailureOutcome := ListedFailureOutcomeWith Settles
 
 /-- A valid fail of an attesting plan stands at a place of its task's line. -/
 theorem failedAttest_at (hf : FailedAttest s t r) : (Case.task s r).«at» ≠ 0 :=
@@ -8166,10 +8213,56 @@ theorem normalReturn_of_ret (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
 
 theorem clause_normalReturnAttest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r)
     (hf : FailedAttest s t r) (hn : NormalReturnAttest s t r) : NormalReturnOutcome s t r (report s t r) := by
-  refine normalReturn_of_ret hv ha hnl hf ?_
-  rcases hn with h | h
-  · exact (returnAttested_answers _ _ _).1 (Or.inr (Or.inl h))
-  · exact (returnAttested_answers _ _ _).1 (Or.inr (Or.inr h))
+  exact normalReturn_of_ret hv ha hnl hf (returnAttested_no_external_failure _ _ _ hn)
+
+theorem clause_listedFailure (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r)
+    (hf : FailedAttest s t r) (hn : failedFor (failBase s t r) (Case.index s r) ≠ []) :
+    ListedFailureOutcome s t r (report s t r) := by
+  let B := failBase s t r
+  let i := Case.index s r
+  let P := (returnAttested B i (carried s t r)).2
+  let F := afterFailureTells B i
+  let T := B.s.tasks.getD i default
+  have hr := returnAttested_of_failed B i (carried s t r) hn
+  have hm := afterTaken_failAttest hv ha hnl hf
+  refine ⟨P, afterTaken s t r, by rw [report_afterTaken hv.1]; rfl, ?_, ?_, ?_, ?_⟩
+  · intro hvf
+    change P = _
+    unfold P
+    rw [hr]
+    simp only [hvf, ↓reduceIte]
+  · intro hvf
+    have hp : P = _ := returnAttested_external_trace B i (carried s t r) hn hvf
+    change InputReturns T _ _ _ F { s := P.s, effects := P.effects, «at» := F.«at» }
+    rw [hp]
+    exact inputReturns_trace T _ (carried s t r) F.«at» _ F rfl
+  · intro ho
+    have hfalse : (returnAttested B i (carried s t r)).1 = false := by rw [hr]; simp [ho]
+    have hret : returnAttested B i (carried s t r) = (false, P) := Prod.ext hfalse rfl
+    obtain ⟨-, -, -, -, -, hNT, _⟩ := failBase_frame (t := t) hv.2 ha
+    obtain ⟨hlt, hti⟩ := hv.found
+    have hids := ids_of_noTaskMoves hNT
+    have hlen : i < B.s.tasks.length := by
+      have e := congrArg List.length hids
+      simp only [List.length_map] at e
+      rwa [show B.s.tasks.length = s.tasks.length from e]
+    have hpids := returnAttested_task_ids B i (carried s t r) hlen
+    have hprow : P.s.tasks.getD i default = T := returnAttested_false_row hfalse
+    have hpindex : (taskIndex P.s.tasks (P.s.tasks.getD i default).id).1 = i := by
+      rw [hprow, taskIndex_map (hpids.trans hids), getD_id_of_map hids]
+      exact hti
+    have hplen : i < P.s.tasks.length := by
+      have e := congrArg List.length hpids
+      simp only [List.length_map] at e
+      rwa [show P.s.tasks.length = B.s.tasks.length from e]
+    rw [hm]
+    exact returns_from_after_inputs hret hpindex hplen
+      (by rw [hprow]; exact (getD_at_of_noTaskMoves_base hNT i).symm ▸ failedAttest_at hf) rfl
+  · intro ho
+    have htrue : (returnAttested B i (carried s t r)).1 = true := by rw [hr]; simp [ho]
+    have hret : returnAttested B i (carried s t r) = (true, P) := Prod.ext htrue rfl
+    rw [hm, returnWork_returned hret]
+    rfl
 
 /-- A normal return emits the entered task and the run's end. -/
 theorem returnsFrom_ne {B : Stepping} {i : Nat} {rt : Int64} {reason : String}
@@ -8196,10 +8289,7 @@ again. This is LEGION's decision of 2026-12-16 11:25Z. -/
 theorem clause_emptyFailedAttest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r)
     (hf : FailedAttest s t r) (he : EmptyFailedAttest s t r) :
     NormalReturnOutcome s t r (report s t r) := by
-  have hc : Case.current s r = true := hv.2
-  obtain ⟨-, -, -, -, -, -, katt⟩ := failBase_frame (t := t) hc ha
-  obtain ⟨himp, hin, hfailed⟩ := he
-  exact normalReturn_of_ret hv ha hnl hf ((returnAttested_answers _ _ _).2.2 katt himp hin hfailed)
+  exact normalReturn_of_ret hv ha hnl hf (returnAttested_no_external_failure _ _ _ (Or.inl he.2.2))
 end
 
 
@@ -8555,7 +8645,7 @@ theorem clause7_any (hv : Valid s r) (hp : Passing s t r) :
 theorem clause8_any (hv : Valid s r) (hf : Failed s t r) :
     PlanCases s (TakenBase s t r (report s t r).1 ∧ Returns s t r (report s t r).1 (report s t r).2)
       (LateReviewOutcome s t r (report s t r) ∨ NormalReturnOutcome s t r (report s t r) ∨
-       (ReturnsInputs s t r (report s t r) ∨ HoldsInputs s t r (report s t r)) ∨
+       ListedFailureOutcome s t r (report s t r) ∨
          StaysToldAttest s t r (report s t r)) := by
   refine ⟨fun h => clause8 hv h hf, fun ha => ?_⟩
   by_cases hlate : LateReviewed s r
@@ -8563,17 +8653,7 @@ theorem clause8_any (hv : Valid s r) (hf : Failed s t r) :
   · rcases failedAttest_cases hv ha hf with hfail | hreject
     · by_cases hnormal : NormalReturnAttest s t r
       · exact Or.inr (Or.inl (clause_normalReturnAttest hv ha hlate hfail hnormal))
-      · have himp : implements (failTask s t r) = false := by
-          cases h : implements (failTask s t r)
-          · rfl
-          · exact absurd (Or.inl h) hnormal
-        have hin : attestedInputs (failBase s t r).s (failTask s t r) (failTask s t r).«at» ≠ [] :=
-          fun h => hnormal (Or.inr h)
-        by_cases hempty : failedOf (failBase s t r) (Case.index s r) = []
-        · exact Or.inr (Or.inl (clause_emptyFailedAttest hv ha hlate hfail ⟨himp, hin, hempty⟩))
-        · rcases Bool.eq_false_or_eq_true (aTaskVerifies (failBase s t r).s.tasks) with hvt | hvt
-          · exact Or.inr (Or.inr (Or.inl (Or.inr (clause_holdsInputs hv ha hlate hfail himp hin hempty hvt))))
-          · exact Or.inr (Or.inr (Or.inl (Or.inl (clause_inputsReturn hv ha hlate hfail himp hin hempty hvt))))
+      · exact Or.inr (Or.inr (Or.inl (clause_listedFailure hv ha hlate hfail (fun he => hnormal (Or.inl he)))))
     · exact Or.inr (Or.inr (Or.inr (clause_reviewRejectRefused hv ha hlate hreject)))
 
 /-- LEGION's rule of 2026-12-17 22:52Z and its decision (iii) of 22:48Z on either kind of plan: the rejected review round
@@ -8700,7 +8780,7 @@ def ValidReportAdvancesOn (out : State × List Effect) (s : State) (t : Core.Tim
     (Valid s r → Failed s t r →
       PlanCases s (TakenBase s t r s' ∧ Returns s t r s' effs)
         (LateReviewOutcome s t r out ∨ NormalReturnOutcome s t r out ∨
-          (ReturnsInputs s t r out ∨ HoldsInputs s t r out) ∨ StaysToldAttest s t r out)) ∧
+          ListedFailureOutcome s t r out ∨ StaysToldAttest s t r out)) ∧
     (Valid s r → HeldImplementation s r →
       PlanCases s (TakenBase s t r s' ∧ Stays s t r s' effs [missingNotice s r])
         (LateReviewOutcome s t r out ∨ StaysAttest s t r out [missingNotice s r])) ∧
@@ -8755,7 +8835,9 @@ def ValidReportAdvancesOn (out : State × List Effect) (s : State) (t : Core.Tim
       PlanCases s (TakenBase s t r s' ∧ StaysTold s t r s' effs)
         (LateReviewOutcome s t r out ∨ StaysToldAttest s t r out)) ∧
     (RunSuperseded s r → Refused s 409 "HANDOFF_RUN_SUPERSEDED" out) ∧
-    (StalePlace s r → Refused s 409 "HANDOFF_NOT_CURRENT_STEP" out)
+    (StalePlace s r → Refused s 409 "HANDOFF_NOT_CURRENT_STEP" out) ∧
+    (Valid s r → s.attests = true → ¬ LateReviewed s r → FailedAttest s t r →
+      failedFor (failBase s t r) (Case.index s r) ≠ [] → ListedFailureOutcome s t r out)
 
 /-- INFRA-6532 R9 over a step function, at `NewReport t r`. -/
 def ValidReportAdvancesAt (stepFn : State → Event → State × List Effect)
@@ -9944,7 +10026,7 @@ theorem valid_report_advances : ValidReportAdvances step := by
     clause_defer_attest, clause_normalReturnAttest,
     fun h1 h2 h3 h4 h5 h6 h7 => ⟨clause_inputsReturn h1 h2 h3 h4 h5 h6 h7, clause_holdsInputs h1 h2 h3 h4 h5 h6 h7⟩,
     clause_emptyFailedAttest, clause_heldAny, clause_reviewAttestRefused, clause_reviewRejectRefused,
-    clauseMergedRejected_any, clause4a, clause3a⟩
+    clauseMergedRejected_any, clause4a, clause3a, clause_listedFailure⟩
 
 /-! ## The axioms check: `lake build` fails when a theorem rests on any other axiom -/
 
@@ -10631,7 +10713,7 @@ def ValidReportAdvancesRuleWithOn (S : Stepping → State × List Effect → Pro
     (ReportRule.Valid s r → ReportRule.Failed s t r →
       PlanCases s (TakenBase s t r s' ∧ Returns s t r s' effs)
         (LateReviewOutcomeWith S s t r out ∨ NormalReturnOutcomeWith S s t r out ∨
-          (ReturnsInputsWith S s t r out ∨ HoldsInputsWith S s t r out) ∨ StaysToldAttestWith S s t r out)) ∧
+          ListedFailureOutcomeWith S s t r out ∨ StaysToldAttestWith S s t r out)) ∧
     (ReportRule.Valid s r → ReportRule.HeldImplementation s r →
       PlanCases s (TakenBase s t r s' ∧ Stays s t r s' effs [missingNotice s r])
         (LateReviewOutcomeWith S s t r out ∨ StaysAttestWith S s t r out [missingNotice s r])) ∧
@@ -10690,7 +10772,9 @@ def ValidReportAdvancesRuleWithOn (S : Stepping → State × List Effect → Pro
       PlanCases s (TakenBase s t r s' ∧ StaysTold s t r s' effs)
         (LateReviewOutcomeWith S s t r out ∨ StaysToldAttestWith S s t r out)) ∧
     (ReportRule.RunSuperseded s r → Refused s 409 "HANDOFF_RUN_SUPERSEDED" out) ∧
-    (ReportRule.StalePlace s r → Refused s 409 "HANDOFF_NOT_CURRENT_STEP" out)
+    (ReportRule.StalePlace s r → Refused s 409 "HANDOFF_NOT_CURRENT_STEP" out) ∧
+    (ReportRule.Valid s r → s.attests = true → ¬ ReportRule.Late s r → FailedAttest s t r →
+      failedFor (failBase s t r) (Case.index s r) ≠ [] → ListedFailureOutcomeWith S s t r out)
 
 /-- `ValidReportAdvancesRuleWithOn` over a step function, at `NewReport t r`. -/
 def ValidReportAdvancesRuleWithAt (S : Stepping → State × List Effect → Prop)

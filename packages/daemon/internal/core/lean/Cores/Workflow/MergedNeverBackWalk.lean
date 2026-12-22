@@ -1148,34 +1148,9 @@ theorem KeepsMerged.returnLacking {a x : Stepping} (h : KeepsMerged a x) : Keeps
 theorem KeepsMerged.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : KeepsMerged a x) :
     KeepsMergedP a (returnAttested x ti c) := by
   show KeepsMerged a (Workflow.returnAttested x ti c).2
-  by_cases hg : (!x.s.attests || implements (x.s.tasks.getD ti default) ||
-      (attestedInputs x.s (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).length == 0) = true
-  · unfold Workflow.returnAttested
-    simp only [Id.run_pure, hg, ↓reduceIte]
-    exact h
-  by_cases hf : (failedFor x ti).length == 0
-  · unfold Workflow.returnAttested
-    simp only [hg, Bool.false_eq_true, ↓reduceIte]
-    simp only [failedFor] at hf
-    simp only [hf, ↓reduceIte]
-    exact h
-  have hg' := Bool.of_not_eq_true hg
-  simp only [Bool.or_eq_false_iff, Bool.not_eq_false', beq_eq_false_iff_ne, ne_eq, List.length_eq_zero_iff] at hg'
-  obtain ⟨⟨ha, himp⟩, hins⟩ := hg'
-  have hf' : failedFor x ti ≠ [] := by
-    intro hn
-    rw [hn] at hf
-    exact hf rfl
-  have htells : KeepsMerged a (failedTells (Workflow.waitAttestation x ti) (x.s.tasks.getD ti default)
-      (toldFor x ti)) := by
-    unfold failedTells
-    exact forIn_inv (KeepsMerged a) (KeepsMerged.waitAttestation h) fun _ _ p hp => KeepsMerged.tellInputHead hp
-  rcases Bool.eq_false_or_eq_true (aTaskVerifies x.s.tasks) with hv | hv
-  -- while a task verifies the failed inputs are held, each hold writing one task's wait
-  · rw [returnAttested_held_trace x ti c ha himp hins hf' hv]
-    exact holdInputs_inv (KeepsMerged a) (fun _ _ hp => KeepsMerged.waitVerifying hp) _ _ htells
-  · rw [returnAttested_input_trace x ti c ha himp hins hf' hv, returnInputTrace_loop]
-    exact forIn_inv (KeepsMerged a) htells fun _ _ p hp => KeepsMerged.returnInputStep hp
+  exact returnAttested_inv (KeepsMerged a) h (fun _ => KeepsMerged.waitAttestation h)
+    (fun _ _ _ _ _ hp => KeepsMerged.tellInputHead hp) (fun _ _ hp => KeepsMerged.waitVerifying hp)
+    (fun _ _ _ _ hp => KeepsMerged.returnInputStep hp)
 
 /-- A return of the reporting task `ti`, not on main. -/
 theorem KeepsMerged.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}

@@ -36,8 +36,8 @@ theorem meets_r3_of (f : Stepping → Task → List Effect → List Effect)
     (hwrong : ∀ st T m sp, m.countP (wrongStart sp) = 0 → (f st T m).countP (wrongStart sp) = 0)
     (hopen : ∀ st T m, OpensRight st.s.issue st.s.owner m → OpensRight st.s.issue st.s.owner (f st T m)) :
     ReturnExactR3 (withAdded f) := by
-  intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  have h' := returnExact_r3 return_exact st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt hOwn
+  have h' := returnExact_r3 return_own_exact st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt hOwn
   simp only [withAdded]
   simp only [] at h' ⊢
   generalize returnWork st ti rt c reason ended worked = out at h' ⊢
@@ -204,7 +204,7 @@ theorem strayMoot_refused : ¬ ReturnWhole strayMoot := by
   intro h
   obtain ⟨M, E, rest, hadd, hM, hE, -⟩ := (h.2 owedOther 0 0 default "" default default (by decide) (by decide)
     (by decide) (by decide) (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide)
-    (fun h => absurd h (by decide))).2.2.2.2
+    (fun h => absurd h (by decide)) (by decide +kernel)).2.2.2.2
   rw [no_left hM (by decide), List.nil_append] at hadd
   refine ready_head (rest := rest) (EnterExact.not_childrenHold_default _ _)
     (fun hb => absurd ((EnterExact.busy_iff _ _).mp hb) (by decide)) hE ?_
@@ -216,7 +216,7 @@ theorem childrenInstead_refused : ¬ ReturnWhole childrenInstead := by
   intro h
   obtain ⟨M, E, rest, hadd, hM, hE, -⟩ := (h.2 fixing 0 0 default "" default default (by decide) (by decide)
     (by decide) (by decide) (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide)
-    (fun h => absurd h (by decide))).2.2.2.2
+    (fun h => absurd h (by decide)) (by decide +kernel)).2.2.2.2
   rw [no_left hM (by decide), List.nil_append] at hadd
   refine ready_head (rest := rest) (EnterExact.not_childrenHold_default _ _)
     (fun hb => absurd ((EnterExact.busy_iff _ _).mp hb) (by decide)) hE ?_

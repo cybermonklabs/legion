@@ -49,18 +49,20 @@ namespace Progress
 open Close.Cx
 open Stalls (implStep testStep reviewPlain no_move_all)
 
-/-- **The invariant.** Each task that implements and passed holds, at each attesting place of its line and for each
-input its step there reads, its own evidence as the coverage reads it: found, of the input's current passed head, a
-pass. -/
-def SelfCovered (s : State) : Prop :=
+/-- Passed implementing tasks hold evidence at each named input's supplied head. -/
+def SelfCoveredAt (s : State) (head : String → String) : Prop :=
   ∀ t ∈ s.tasks, implements t = true → t.state = TaskPassed →
     ∀ k < t.line.length, isStepPlace t (Int64.ofNat (k + 1)) = true →
       ∀ id ∈ attestedInputs s t (Int64.ofNat (k + 1)),
         (evidenceOf s.evidence id t.id (Int64.ofNat (k + 1))).2 = true ∧
-          (evidenceOf s.evidence id t.id (Int64.ofNat (k + 1))).1.sourceHead = (taskOf s.tasks id).1.passedHead ∧
+          (evidenceOf s.evidence id t.id (Int64.ofNat (k + 1))).1.sourceHead = head id ∧
           (evidenceOf s.evidence id t.id (Int64.ofNat (k + 1))).1.verdict = VerdictPass
 
-instance (s : State) : Decidable (SelfCovered s) := by unfold SelfCovered; infer_instance
+/-- Current coverage uses the input's current passed head, not a prior head. -/
+def SelfCovered (s : State) : Prop :=
+  SelfCoveredAt s (fun id => (taskOf s.tasks id).1.passedHead)
+
+instance (s : State) : Decidable (SelfCovered s) := by unfold SelfCovered SelfCoveredAt; infer_instance
 
 /-! ## The controls -/
 
@@ -76,8 +78,8 @@ theorem selfCovered_control :
 /-! ## Every engine write keeps it -/
 
 /-- What `SelfCovered` reads of a task. -/
-def selfView (t : Task) : String × List String × List LineStep × TaskState × String :=
-  (t.id, t.needs, t.line, t.state, t.passedHead)
+def selfView (t : Task) : String × List String × List LineStep × TaskState × String × Option (List String) :=
+  (t.id, t.needs, t.line, t.state, t.passedHead, t.attestationTargets)
 
 theorem ids_of_selfView {a b : List Task} (h : a.map selfView = b.map selfView) : a.map (·.id) = b.map (·.id) := by
   have := congrArg (List.map Prod.fst) h
@@ -100,31 +102,12 @@ theorem taskOf_view {a b : List Task} (h : a.map selfView = b.map selfView) (id 
   · rfl
   · have := getD_view h i
     simp only [selfView, Prod.mk.injEq] at this
-    exact this.2.2.2.2
+    exact this.2.2.2.2.1
 
-/-- What a task that implements attests at a place: itself, at an attesting step place not before its last
-implementation, on a plan that attests (`Attest.lean:118-125`). -/
-theorem attested_impl {s : State} {u : Task} {p : Int64} (himp : implements u = true) :
-    attestedInputs s u p = (if !s.attests then [] else if !(stepAt u p).2 || !(stepAt u p).1.attests then []
-      else if p < lastImplementation u then [] else [u.id]) := by
-  unfold attestedInputs
-  rcases stepAt u p with ⟨step, ok⟩
-  simp [himp]
-
-theorem mem_attested_impl {s : State} {u : Task} {p : Int64} {id : String} (himp : implements u = true)
-    (h : id ∈ attestedInputs s u p) : id = u.id := by
-  rw [attested_impl himp] at h
-  split at h
-  · simp at h
-  split at h
-  · simp at h
-  split at h
-  · simp at h
-  simpa using h
-
-/-- `SelfCovered` reads the plan's attests, the evidence and each task's id, needs, line, state and passed head. -/
-theorem selfCovered_congr {s s' : State} (ha : s'.attests = s.attests) (he : s'.evidence = s.evidence)
-    (hv : s'.tasks.map selfView = s.tasks.map selfView) (h : SelfCovered s) : SelfCovered s' := by
+/-- `SelfCovered` reads the plan's attests, the evidence, and each task's shape, state and passed head. -/
+theorem selfCoveredAt_congr {s s' : State} {head : String → String}
+    (ha : s'.attests = s.attests) (he : s'.evidence = s.evidence)
+    (hv : s'.tasks.map selfView = s.tasks.map selfView) (h : SelfCoveredAt s head) : SelfCoveredAt s' head := by
   intro t' ht' himp hp k hk hpl id hid
   obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem ht'
   have hlen : s'.tasks.length = s.tasks.length := by simpa using congrArg List.length hv
@@ -132,6 +115,11 @@ theorem selfCovered_congr {s s' : State} (ha : s'.attests = s.attests) (he : s'.
   have hvj : selfView s'.tasks[j] = selfView s.tasks[j] := by
     have := getD_view hv j
     simpa [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, List.getElem?_eq_getElem hj'] using this
+  let project := fun v : String × List String × List LineStep × TaskState × String × Option (List String) =>
+    (v.1, v.2.1, v.2.2.1, v.2.2.2.2.2)
+  have hshape : s'.tasks.map DoneOnly.shape = s.tasks.map DoneOnly.shape := by
+    simpa only [List.map_map, Function.comp_def, selfView, DoneOnly.shape, project] using congrArg (List.map project) hv
+  have hrow : DoneOnly.shape s'.tasks[j] = DoneOnly.shape s.tasks[j] := congrArg project hvj
   simp only [selfView, Prod.mk.injEq] at hvj
   obtain ⟨hid', -, hline, hst, -⟩ := hvj
   have himp' : implements s.tasks[j] = true := by
@@ -141,13 +129,13 @@ theorem selfCovered_congr {s s' : State} (ha : s'.attests = s.attests) (he : s'.
   have hstep := Rows.stepAt_congr hline (Int64.ofNat (k + 1))
   have hai : attestedInputs s' s'.tasks[j] (Int64.ofNat (k + 1)) =
       attestedInputs s s.tasks[j] (Int64.ofNat (k + 1)) := by
-    rw [attested_impl himp, attested_impl himp', ha, hstep, lastImplementation_line hline, hid']
+    exact DoneOnly.attestedInputs_shape ha hshape hrow _
   rw [hai] at hid
   have hpl' : isStepPlace s.tasks[j] (Int64.ofNat (k + 1)) = true := by
     unfold isStepPlace at hpl ⊢
     rwa [hstep] at hpl
   obtain ⟨h1, h2, h3⟩ := h s.tasks[j] (List.getElem_mem hj') himp' (hst ▸ hp) k (hline ▸ hk) hpl' id hid
-  rw [he, hid', taskOf_view hv id]
+  rw [he, hid']
   exact ⟨h1, h2, h3⟩
 
 theorem view_set {l : List Task} {i : Nat} {t : Task} (h : selfView t = selfView (l.getD i default)) :
@@ -183,11 +171,10 @@ theorem taskOf_self {l : List Task} (hN : (l.map (·.id)).Nodup) {j : Nat} (hj :
   subst h1 h2
   simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj]
 
-/-- A write of one task that keeps its id and is not passed keeps `SelfCovered` where the written state's task ids are
-distinct: every other task is kept, and a task that implements attests only itself (`mem_attested_impl`). -/
-theorem selfCovered_unpassed {s : State} {i : Nat} {t : Task} (hid : t.id = (s.tasks.getD i default).id)
-    (hnp : t.state ≠ TaskPassed) (hN : ((withTask s i t).tasks.map (·.id)).Nodup) (h : SelfCovered s) :
-    SelfCovered (withTask s i t) := by
+/-- A replacement that is not passed leaves the passed attesters and the input selection for them unchanged. -/
+theorem selfCoveredAt_unpassed {s : State} {i : Nat} {t : Task} {head : String → String}
+    (hid : t.id = (s.tasks.getD i default).id) (hl : t.line = (s.tasks.getD i default).line)
+    (hnp : t.state ≠ TaskPassed) (h : SelfCoveredAt s head) : SelfCoveredAt (withTask s i t) head := by
   intro u hu himp hp k hk hpl id hid'
   have hu' : u ∈ (s.tasks.set i t) := hu
   obtain ⟨j, hj, hju⟩ := List.getElem_of_mem hu'
@@ -200,33 +187,31 @@ theorem selfCovered_unpassed {s : State} {i : Nat} {t : Task} (hid : t.id = (s.t
       simp [hij]
     rw [hsj] at hju
     subst hju
-    have hidsEq : (s.tasks.set i t).map (·.id) = s.tasks.map (·.id) := by
-      refine List.ext_getElem (by simp) fun m h1 h2 => ?_
-      simp only [List.getElem_map, List.getElem_set]
-      split
-      · rename_i him
-        subst him
-        rw [hid]
-        simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by simpa using h2)]
-      · rfl
-    have hNs : (s.tasks.map (·.id)).Nodup := hidsEq ▸ hN
+    have hidsEq := C5Frames.map_id_set hid.symm
+    have hlines : (s.tasks.set i t).map (·.line) = s.tasks.map (·.line) := by
+      rw [List.map_set]
+      conv => rhs; rw [← C5Frames.set_getD_self s.tasks i, List.map_set]
+      rw [hl]
+    have himpls (id : String) : implements (taskOf (s.tasks.set i t) id).1 = implements (taskOf s.tasks id).1 := by
+      unfold taskOf
+      rw [taskIndex_of_ids id hidsEq]
+      cases taskIndex s.tasks id with
+      | mk n ok =>
+        cases ok
+        · rfl
+        · have ht := congrArg (fun (l : List (List LineStep)) => l[n]?) hlines
+          simp only [List.getElem?_map] at ht
+          unfold implements
+          simp only [List.getD_eq_getElem?_getD]
+          rcases he₁ : (s.tasks.set i t)[n]? <;> rcases he₂ : s.tasks[n]? <;> simp_all
     have hj' : j < s.tasks.length := hlen ▸ hj
     have hai : attestedInputs (withTask s i t) s.tasks[j] (Int64.ofNat (k + 1)) =
         attestedInputs s s.tasks[j] (Int64.ofNat (k + 1)) := by
-      rw [attested_impl himp, attested_impl himp]
-      rfl
+      change attestedInputs { s with tasks := s.tasks.set i t } _ _ = _
+      unfold attestedInputs attestationTargets
+      rw [integrationAttestationTargets_congr hidsEq rfl rfl himpls]
     rw [hai] at hid'
-    obtain ⟨h1, h2, h3⟩ := h s.tasks[j] (List.getElem_mem hj') himp hp k hk hpl id hid'
-    have hidu : id = s.tasks[j].id := mem_attested_impl himp hid'
-    subst hidu
-    have ht1 : taskOf (s.tasks.set i t) s.tasks[j].id = (s.tasks[j], true) := by
-      have := taskOf_self (l := s.tasks.set i t) hN hj
-      rw [hsj] at this
-      exact this
-    have ht2 : taskOf s.tasks s.tasks[j].id = (s.tasks[j], true) := taskOf_self hNs hj'
-    refine ⟨h1, ?_, h3⟩
-    show (evidenceOf s.evidence _ _ _).1.sourceHead = (taskOf (s.tasks.set i t) _).1.passedHead
-    rw [ht1, h2, ht2]
+    exact h s.tasks[j] (List.getElem_mem hj') himp hp k hk hpl id hid'
 
 /-- The engine writes the copy models (`Fact.lean`) whose proof of `SelfCovered` is here: every constructor of
 `EngineWrite` but the engine's review writes (`reviewHandler`, `roundSettle`: R6, `round_write_breaks`) and `unlisted`
@@ -296,22 +281,18 @@ theorem ModelledWrite.write {s s' : State} (h : ModelledWrite s s') : ∃ Q R, E
   | stopTask i h1 h2 => exact ⟨_, _, .stopTask s i h1 h2⟩
   | childrenHold i cw since mf h1 h2 => exact ⟨_, _, .childrenHold s i cw since mf h1 h2⟩
 
-/-- **Every engine write the copy models keeps `SelfCovered`**, wherever the written state has distinct task ids
-(`Contract`): the writes but six keep what it reads (`selfCovered_congr`); a re-admission that does not carry the
-plan, the first step's plan and the run's row a first start writes leave no task passed; the engine's move, the stop of
-a lost role and the hold on the issue's children each write a task that keeps its id and is not passed (verifying,
-done, running, held or awaiting its children), and keep every other task (`selfCovered_unpassed`). The engine's review
-writes are outside `ModelledWrite` (`round_write_breaks`), and the unmodelled writes (`unlisted`) admit any state. -/
-theorem write_selfCovered {s s' : State} (hw : ModelledWrite s s') (hN : (s'.tasks.map (·.id)).Nodup)
-    (h : SelfCovered s) : SelfCovered s' := by
+/-- A modelled write keeps evidence of the heads that were read. It does not turn an old pass into a pass
+of a new head. -/
+theorem write_selfCoveredAt {s s' : State} {head : String → String} (hw : ModelledWrite s s')
+    (h : SelfCoveredAt s head) : SelfCoveredAt s' head := by
   cases hw with
-  | readAnswer i inputs => exact selfCovered_congr (s := s) rfl rfl (view_set (l := s.tasks) (i := i) rfl) h
-  | joinAnswer i head inputs => exact selfCovered_congr (s := s) rfl rfl (view_set (l := s.tasks) (i := i) rfl) h
+  | readAnswer i inputs => exact selfCoveredAt_congr (s := s) rfl rfl (view_set (l := s.tasks) (i := i) rfl) h
+  | joinAnswer i head inputs => exact selfCoveredAt_congr (s := s) rfl rfl (view_set (l := s.tasks) (i := i) rfl) h
   | startRun => exact h
   | runEnd => exact h
   | gitHub pr linked rows tasks hg =>
     obtain ⟨-, -, -, hl, hk⟩ := hg
-    refine selfCovered_congr (s := s) rfl rfl ?_ h
+    refine selfCoveredAt_congr (s := s) rfl rfl ?_ h
     refine List.ext_getElem (by simp [hl]) fun j h1 h2 => ?_
     have hj : j < tasks.length := by simpa using h1
     have := (hk j hj).1
@@ -322,7 +303,7 @@ theorem write_selfCovered {s s' : State} (hw : ModelledWrite s s') (hN : (s'.tas
   | snapshot => exact h
   | readmit s' hr =>
     obtain ⟨-, -, hl, hk, -, he⟩ := hr
-    refine selfCovered_congr (s := s) (by rw [he]) (by rw [he]) ?_ h
+    refine selfCoveredAt_congr (s := s) (by rw [he]) (by rw [he]) ?_ h
     refine List.ext_getElem (by simp [hl]) fun j h1 h2 => ?_
     have hj : j < s.tasks.length := by simpa using h2
     have := (hk j hj).1
@@ -344,7 +325,7 @@ theorem write_selfCovered {s s' : State} (hw : ModelledWrite s s') (hN : (s'.tas
     exact absurd hp (by decide)
   | ancestry tasks ha =>
     obtain ⟨hl, hk⟩ := ha
-    refine selfCovered_congr (s := s) rfl rfl ?_ h
+    refine selfCoveredAt_congr (s := s) rfl rfl ?_ h
     refine List.ext_getElem (by simp [hl]) fun j h1 h2 => ?_
     have hj : j < tasks.length := by simpa using h1
     have := (hk j hj).1
@@ -358,17 +339,48 @@ theorem write_selfCovered {s s' : State} (hw : ModelledWrite s s') (hN : (s'.tas
       · intro hp
         simp [isDone, hp, TaskPassed, TaskVerifying, TaskDone] at hd
       · rw [hr]; decide
-    exact selfCovered_unpassed hid hnp hN h
+    exact selfCoveredAt_unpassed hid hline hnp h
   | wanted => exact h
-  | readyJoin i => exact selfCovered_congr (s := s) rfl rfl (view_set (l := s.tasks) (i := i) rfl) h
+  | readyJoin i => exact selfCoveredAt_congr (s := s) rfl rfl (view_set (l := s.tasks) (i := i) rfl) h
   | moved => exact h
   | clearHandoff => exact h
-  | stopTask i => exact selfCovered_unpassed rfl (show TaskHeld ≠ TaskPassed by decide) hN h
+  | stopTask i => exact selfCoveredAt_unpassed rfl rfl (show TaskHeld ≠ TaskPassed by decide) h
   | childrenHold i cw since mf =>
-    have hw : SelfCovered (withTask s i { (s.tasks.getD i default) with
-        «at» := 1, state := TaskAwaitingChildren, pullMergeForward := mf }) :=
-      selfCovered_unpassed rfl (show TaskAwaitingChildren ≠ TaskPassed by decide) hN h
-    refine selfCovered_congr ?_ ?_ ?_ hw <;> rfl
+    have hw : SelfCoveredAt (withTask s i { (s.tasks.getD i default) with
+        «at» := 1, state := TaskAwaitingChildren, pullMergeForward := mf }) head :=
+      selfCoveredAt_unpassed rfl rfl (show TaskAwaitingChildren ≠ TaskPassed by decide) h
+    refine selfCoveredAt_congr ?_ ?_ ?_ hw <;> rfl
+
+/-- A modelled write preserves each pass at the head it covered. A pass covers an input after the write exactly
+when that input is still at the covered head. Go records replacement heads in `attest.go:867–879` and
+`held.go:111–117`, and checks for fresh evidence in `attest.go:1433–1444`. -/
+theorem write_selfCovered {s s' : State} (hw : ModelledWrite s s') (h : SelfCovered s) :
+    SelfCovered s' ↔
+      ∀ t ∈ s'.tasks, implements t = true → t.state = TaskPassed →
+        ∀ k < t.line.length, isStepPlace t (Int64.ofNat (k + 1)) = true →
+          ∀ id ∈ attestedInputs s' t (Int64.ofNat (k + 1)),
+            (taskOf s'.tasks id).1.passedHead = (taskOf s.tasks id).1.passedHead := by
+  have hprior := write_selfCoveredAt hw h
+  constructor
+  · intro hnow t ht hi hp k hk hs id hm
+    exact (hnow t ht hi hp k hk hs id hm).2.1.symm.trans (hprior t ht hi hp k hk hs id hm).2.1
+  · intro hsame t ht hi hp k hk hs id hm
+    obtain ⟨found, hhead, pass⟩ := hprior t ht hi hp k hk hs id hm
+    exact ⟨found, hhead.trans (hsame t ht hi hp k hk hs id hm).symm, pass⟩
+
+private def listedPasses (inputHead : String) : State :=
+  let a : Task := { (default : Task) with id := "a", line := [implStep], state := TaskDone, passedHead := inputHead }
+  let t : Task := { (default : Task) with
+    id := "t", line := [implStep, testStep], state := TaskPassed, passedHead := "t1",
+    needs := ["a"], attestationTargets := some ["a"] }
+  { (default : State) with
+    attests := true, tasks := [a, t],
+    evidence := [
+      { (default : Attestation) with task := "t", attester := "t", position := 2, sourceHead := "t1", verdict := VerdictPass },
+      { (default : Attestation) with task := "a", attester := "t", position := 2, sourceHead := "a1", verdict := VerdictPass }] }
+
+-- Re-passing the listed input at a new head does not turn an old pass into current coverage.
+example : SelfCovered (listedPasses "a1") ∧ ¬ SelfCovered (listedPasses "a2") := by decide +kernel
 
 /-- **Every engine write the copy models keeps `NoMergeWaits`** (no held start is a merge's, `Progress.lean`): each
 keeps the held starts but the re-admissions, whose held starts name the phases held starts before them named, or none

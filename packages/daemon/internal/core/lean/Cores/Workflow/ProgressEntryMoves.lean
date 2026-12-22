@@ -251,13 +251,14 @@ theorem carried_passedTask (s : State) (u : Task) (hs : u.state = TaskPassed) (h
 
 /-! ## `waitAttestation`, its task's exemption discharged -/
 
-/-- `waitAttestation` keeps the invariant with the task's exemptions discharged: the task waits for its attestation,
-running at its step on a plan that attests, merging if it implements, so it carries what it must. -/
-theorem waitAttestation_keepsQ {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
+/-- Beginning an attestation wait discharges the task's exemptions. A non-merging implementer can
+leave this write waiting when its listed input still needs a retry. -/
+theorem waitAttestation_keepsListedQ {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
     (hi : ti < st.s.tasks.length) (hrun : (st.s.tasks.getD ti default).state = TaskRunning)
     (hstep : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true)
     (hatt : st.s.attests = true)
-    (hmer : implements (st.s.tasks.getD ti default) = true → merges (st.s.tasks.getD ti default) = true)
+    (hmer : implements (st.s.tasks.getD ti default) = true →
+      merges (st.s.tasks.getD ti default) = true ∨ PendingListedAttestation st.s (st.s.tasks.getD ti default))
     (hPQ : ∀ x ∈ P, x.1 ≠ (st.s.tasks.getD ti default).id → x ∈ Q) :
     Keeps Q (waitAttestation st ti) := by
   rcases h with hb | hI
@@ -293,7 +294,8 @@ theorem waitAttestation_keepsQ {P Q : List (String × Int64)} {st : Stepping} (h
         o.role == (stepAt T T.«at»).1.role) Core.EntrySuperseded).s.runningAgents.Pairwise
         (fun a b => a.task < b.task) := by
       rw [mootOwed_eq]; exact hc.occupants.1
-    refine putTask_keeps h2 (by rw [hmt]; exact hi) _ (by rw [hmt, hT]) (by rw [hmt, hT]) (by rw [hmt, hT]) ?_ ?_ ?_
+    refine putTask_keeps h2 (by rw [hmt]; exact hi) _ (by rw [hmt, hT]) (by rw [hmt, hT]) (by rw [hmt, hT])
+      (by rw [hmt, hT]) ?_ ?_ ?_
       ?_ ?_
     · intro _
       refine ⟨?_, ?_, ?_, (hc.noHolds.2.2.2.2.1 T hTm).2.2.2⟩ <;> (dsimp only; rw [hrun]; decide)
@@ -309,12 +311,28 @@ theorem waitAttestation_keepsQ {P Q : List (String × Int64)} {st : Stepping} (h
       · exact hPQ x hx hne
     · right
       intro _
-      exact carried_waitAttestation _ _ hrun rfl (by rw [Rows.stepAt_congr rfl]; exact hstep)
-        (by dsimp only; rw [hat]; exact hatt) hmer
+      refine carried_listedWaitAttestation _ _ hrun rfl (by rw [Rows.stepAt_congr rfl]; exact hstep)
+        (by dsimp only; rw [hat]; exact hatt) (fun hi => (hmer hi).imp id ?_)
+      intro hp
+      apply (pendingListedAttestation_wait _ _ _).mpr
+      dsimp only
+      obtain ⟨ra, hra⟩ := forgetRunningAgent_eq (mootOwed st (fun o => o.task == T.id && o.place == T.«at» &&
+        o.role == (stepAt T T.«at»).1.role) Core.EntrySuperseded) T.id
+      rw [hra, mootOwed_eq]
+      exact (pendingListedAttestation_putTask (by rw [hT]) T).mp hp
   · rename_i hwa
     have hw : (st.s.tasks.getD ti default).wait = WaitAttestation := by simpa using hwa
     exact Keeps.discharge (Or.inr hI) (getD_mem hi)
-      (fun _ => carried_waitAttestation _ _ hrun hw hstep hatt hmer) hPQ
+      (fun _ => carried_listedWaitAttestation _ _ hrun hw hstep hatt hmer) hPQ
+
+theorem waitAttestation_keepsQ {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
+    (hi : ti < st.s.tasks.length) (hrun : (st.s.tasks.getD ti default).state = TaskRunning)
+    (hstep : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true)
+    (hatt : st.s.attests = true)
+    (hmer : implements (st.s.tasks.getD ti default) = true → merges (st.s.tasks.getD ti default) = true)
+    (hPQ : ∀ x ∈ P, x.1 ≠ (st.s.tasks.getD ti default).id → x ∈ Q) :
+    Keeps Q (waitAttestation st ti) :=
+  waitAttestation_keepsListedQ h hi hrun hstep hatt (fun hi => Or.inl (hmer hi)) hPQ
 
 /-! ## `passAttested` where its gate holds -/
 
@@ -502,7 +520,7 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
         rw [hra]
         exact hLa
       refine putTask_keeps (forgetRunningAgent_keeps (Or.inr hIB) T'.id) (by rw [hFt]; exact hiL) _
-        (by rw [hgetF]) (by rw [hgetF]) (by rw [hgetF]) ?_ ?_ ?_ ?_ ?_
+        (by rw [hgetF]) (by rw [hgetF]) (by rw [hgetF]) (by rw [hgetF]) ?_ ?_ ?_ ?_ ?_
       · intro _
         refine ⟨?_, ?_, ?_, (hcB.noHolds.2.2.2.2.1 T' hT'mL).2.2.2⟩ <;> dsimp only <;>
           rcases doneState_cases B.s T' with ⟨hd, -⟩ | hd <;> rw [hd] <;> decide
@@ -538,7 +556,7 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
         exact hlt
       have hK1 : Keeps ((({ T' with «at» := T'.«at» + 1 } : Task).id, ({ T' with «at» := T'.«at» + 1 } : Task).«at») ::
           (T.id, T.«at») :: P) { L with s.tasks := putTask L.s.tasks ti { T' with «at» := T'.«at» + 1 } } := by
-        refine putTask_keeps hL hiL _ (by rw [hTL]) (by rw [hTL]) (by rw [hTL]) ?_ ?_ ?_ ?_
+        refine putTask_keeps hL hiL _ (by rw [hTL]) (by rw [hTL]) (by rw [hTL]) (by rw [hTL]) ?_ ?_ ?_ ?_
           (Or.inl ⟨List.mem_cons_self, by dsimp only; rw [hw']; decide⟩)
         · intro hIB
           refine ⟨?_, ?_, ?_, ((invAt_iff.mp hIB).1.noHolds.2.2.2.2.1 T' hT'mL).2.2.2⟩ <;>
@@ -754,13 +772,14 @@ theorem inputTail_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
     (why : FailedInput) (carried : Handoff) {k : Nat} (hkk : (taskIndex st.s.tasks id).1 = k)
     (hk : k < st.s.tasks.length) (hid : input.id = (st.s.tasks.getD k default).id)
     (hl : input.line = (st.s.tasks.getD k default).line) (hn : input.needs = (st.s.tasks.getD k default).needs)
+    (hAT : input.attestationTargets = (st.s.tasks.getD k default).attestationTargets)
     (hheld : input.agentHeldByChildren = (st.s.tasks.getD k default).agentHeldByChildren)
     (hrun : input.state = TaskRunning) (hw : input.wait = "") (hstep : (stepAt input input.«at»).2 = true)
     (hPQ : ∀ x ∈ P, x.1 ≠ input.id → x ∈ Q) : Keeps Q (Rows.inputTail st id input why carried) := by
   rw [inputTail_loop, hkk]
   refine markAgentWait_keeps (Keeps.fr ?_ (fr_oweFailed _ _ _ _)) _ _ _
   have hK1 : Keeps ((input.id, input.«at») :: P) { st with s.tasks := putTask st.s.tasks k input } := by
-    refine putTask_keeps h hk input hid hl hn ?_ (always_of_ne (by rw [hrun]; decide))
+    refine putTask_keeps h hk input hid hl hn hAT ?_ (always_of_ne (by rw [hrun]; decide))
       (fun _ _ _ _ => Or.inl ⟨⟨hrun, hw⟩, hstep⟩) (fun x hx _ => List.mem_cons_of_mem _ hx)
       (Or.inl ⟨List.mem_cons_self, by rw [hw]; decide⟩)
     intro hI
@@ -807,7 +826,8 @@ theorem returnInput_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Ke
   have hLt : (leftFrom st (st.s.tasks.getD k default) place).s.tasks = st.s.tasks := by
     rw [leftFrom_leavesFor]; exact LeavesFor_tasks _ _ _
   refine inputTail_keeps (k := k) hLK id _ why carried (by rw [hLt]; exact hk) (by rw [hLt]; exact hi)
-    (by rw [hLt]; try rfl) (by rw [hLt]; try rfl) (by rw [hLt]; try rfl) (by rw [hLt]; try rfl) rfl rfl hplace
+    (by rw [hLt]; try rfl) (by rw [hLt]; try rfl) (by rw [hLt]; try rfl) (by rw [hLt]; try rfl)
+    (by rw [hLt]; try rfl) rfl rfl hplace
     fun x hx hne => ?_
   rcases List.mem_cons.mp hx with rfl | hx
   · exact absurd rfl hne
@@ -864,22 +884,16 @@ theorem grows_waitVerifying (x : Stepping) (ti : Nat) : Grows x (waitVerifying x
 
 /-- `returnAttested` only adds effects. -/
 theorem grows_returnAttested (st : Stepping) (ti : Nat) (c : Handoff) : Grows st (returnAttested st ti c).2 := by
-  unfold returnAttested
-  simp only [Id.run_pure, Id.run_bind]
-  split
-  · exact Grows.refl _
-  · split
-    · exact Grows.refl _
-    · split
-      -- while a task verifies the failed inputs are held, each hold adding no effect
-      · refine holdInputs_inv (Grows st) (fun x _ hx => hx.trans (grows_waitVerifying x _)) _ _ ?_
-        refine forIn_invariant _ _ _ (fun r => Grows st r) (grows_waitAttestation st ti) ?_
-        intro id r hr
-        exact hr.trans (fr_tellInputHead _ _ _ _ _).2
-      · refine Grows.trans ?_ (grows_returnInputs _ _ _ _)
-        refine forIn_invariant _ _ _ (fun r => Grows st r) (grows_waitAttestation st ti) ?_
-        intro id r hr
-        exact hr.trans (fr_tellInputHead _ _ _ _ _).2
+  refine returnAttested_inv (Grows st) (Grows.refl _) (fun _ => grows_waitAttestation st ti)
+    (fun _ _ _ _ _ h => h.trans (fr_tellInputHead _ _ _ _ _).2)
+    (fun x i h => h.trans (grows_waitVerifying x i)) ?_
+  intro q t row id h
+  by_cases hg : (!revocable (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) ||
+      lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) == 0) = true
+  · rw [returnInputStep_skipped q t row c id hg]
+    exact h
+  · rw [← returnInput_returnInputStep q t row c id (Bool.of_not_eq_true hg)]
+    exact h.trans (grows_returnInput _ _ _ _ _)
 
 /-- Where `returnAttested` returns failed inputs, the task waits for its attestation (running at its step on a plan
 that attests, implementing nothing, so carried) and its exemptions leave the list; the tells keep every field the
@@ -889,30 +903,46 @@ theorem returnAttested_true_keeps {P Q : List (String × Int64)} {st : Stepping}
     (hstep : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true)
     (hPQ : ∀ x ∈ P, x.1 ≠ (st.s.tasks.getD ti default).id → x ∈ Q) (c : Handoff) :
     (returnAttested st ti c).1 = true → Keeps Q (returnAttested st ti c).2 := by
-  unfold returnAttested
-  simp only [Id.run_pure, Id.run_bind]
+  intro htrue
+  by_cases hf : failedFor st ti = []
+  · rw [returnAttested_no_external_failure st ti c (Or.inl hf)] at htrue
+    exact Bool.noConfusion htrue
+  have he := returnAttested_of_failed st ti c hf
+  have ho : ownFailure st ti = false := by
+    rw [he] at htrue
+    change (!ownFailure st ti) = true at htrue
+    cases ho : ownFailure st ti <;> simp [ho] at htrue ⊢
+  have hp : PendingListedAttestation st.s (st.s.tasks.getD ti default) :=
+    Or.inl ⟨hf, beq_eq_false_iff_ne.mp ho⟩
+  have hW : Keeps Q (waitAttestation st ti) :=
+    waitAttestation_keepsListedQ h hi hrun hstep (failedFor_ready hf).1 (fun _ => Or.inr hp) hPQ
+  have hT : Keeps Q (afterFailureTells st ti) := by
+    unfold afterFailureTells waitingAfterFailure failedTells
+    simp only [ho, Bool.not_false, ↓reduceIte]
+    exact forIn_invariant_mem _ _ _ (Keeps Q) hW fun _ _ _ hk => hk.fr (fr_tellInputHead _ _ _ _ _)
+  rw [he]
   split
-  · intro hb; exact Bool.noConfusion hb
-  · rename_i hg
-    split
-    · intro hb; exact Bool.noConfusion hb
-    · intro _
-      have hatt : st.s.attests = true := by
-        cases ha : st.s.attests
-        · exact absurd (by simp only [ha, Bool.not_false, Bool.true_or]) hg
-        · rfl
-      have himp : implements (st.s.tasks.getD ti default) = false := by
-        cases hm : implements (st.s.tasks.getD ti default)
-        · rfl
-        · exact absurd (by simp only [hm, Bool.or_true, Bool.true_or]) hg
-      have hW : Keeps Q (waitAttestation st ti) := waitAttestation_keepsQ h hi hrun hstep hatt
-        (fun hm => absurd (hm.symm.trans himp) (by decide)) hPQ
-      split
-      -- while a task verifies the failed inputs are held (`waitVerifying_keeps`)
-      · refine holdInputs_inv (Keeps Q) (fun x ti' hx => waitVerifying_keeps hx ti') _ _ ?_
-        exact forIn_invariant _ _ _ (Keeps Q) hW (fun id r hr => hr.fr (fr_tellInputHead _ _ _ _ _))
-      · refine returnInputs_keeps ?_ _ _ _
-        exact forIn_invariant _ _ _ (Keeps Q) hW (fun id r hr => hr.fr (fr_tellInputHead _ _ _ _ _))
+  · exact holdInputs_inv (Keeps Q) (fun _ i hk => waitVerifying_keeps hk i) _ _ hT
+  · exact returnInputs_keeps hT _ _ _
+
+theorem returnAttested_false_keeps {P : List (String × Int64)} {st : Stepping} {ti : Nat} {c : Handoff}
+    (h : Keeps P st) (hfalse : (returnAttested st ti c).1 = false) : Keeps P (returnAttested st ti c).2 := by
+  by_cases hf : failedFor st ti = []
+  · rw [returnAttested_no_external_failure st ti c (Or.inl hf)]
+    exact h
+  have he := returnAttested_of_failed st ti c hf
+  have ho : ownFailure st ti = true := by
+    rw [he] at hfalse
+    change (!ownFailure st ti) = false at hfalse
+    cases ho : ownFailure st ti <;> simp [ho] at hfalse ⊢
+  have hT : Keeps P (afterFailureTells st ti) := by
+    unfold afterFailureTells waitingAfterFailure failedTells
+    simp only [ho, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    exact forIn_invariant_mem _ _ _ (Keeps P) h fun _ _ _ hk => hk.fr (fr_tellInputHead _ _ _ _ _)
+  rw [he]
+  split
+  · exact holdInputs_inv (Keeps P) (fun _ i hk => waitVerifying_keeps hk i) _ _ hT
+  · exact returnInputs_keeps hT _ _ _
 
 /-- `returnAttested` keeps the invariant: where it returns nothing the stepping stands; where it returns the failed
 inputs, the task waits for its attestation, carried, so its exemptions leave the list. -/
@@ -923,7 +953,7 @@ theorem returnAttested_keeps {P Q : List (String × Int64)} {st : Stepping} (h :
     Keeps P (returnAttested st ti c).2 ∧ ((returnAttested st ti c).1 = true → Keeps Q (returnAttested st ti c).2) := by
   refine ⟨?_, returnAttested_true_keeps h hi hrun hstep hPQ c⟩
   cases hr : (returnAttested st ti c).1
-  · rw [returnAttested_false hr]; exact h
+  · exact returnAttested_false_keeps h hr
   · exact returnAttested_true_keeps h hi hrun hstep (fun x hx _ => hx) c hr
 
 /-! ## `returnWork` -/
@@ -972,11 +1002,18 @@ theorem returnWork_zero {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {r
 theorem grows_returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord) : Grows st (returnWork st ti returnTo carried reason ended worked) := by
   cases hr : (returnAttested st ti carried).1
-  · have he : returnAttested st ti carried = (false, st) := Prod.ext hr (returnAttested_false hr)
-    by_cases h0 : targetOf (st.s.tasks.getD ti default) returnTo = 0
-    · rw [returnWork_zero he h0]; exact Grows.refl _
-    · rw [returnWork_back he h0]
-      exact (((grows_leavesFor _ _ _).trans (grows_tasks _ _)).trans (grows_enter _ _ _ _ _ _)).trans (grows_emit _ _)
+  · let p := (returnAttested st ti carried).2
+    have he : returnAttested st ti carried = (false, p) := Prod.ext hr rfl
+    by_cases h0 : targetOf (p.s.tasks.getD ti default) returnTo = 0
+    · have e : returnWork st ti returnTo carried reason ended worked = p := by
+        unfold returnWork
+        rw [he]
+        simp [returnPlace_eq, h0]
+      rw [e]
+      exact grows_returnAttested st ti carried
+    · rw [returnWork_back_from he h0]
+      exact (grows_returnAttested st ti carried).trans
+        ((((grows_leavesFor _ _ _).trans (grows_tasks _ _)).trans (grows_enter _ _ _ _ _ _)).trans (grows_emit _ _))
   · have he : returnAttested st ti carried = (true, (returnAttested st ti carried).2) := Prod.ext hr rfl
     rw [returnWork_returned he]
     split
@@ -997,15 +1034,23 @@ theorem returnWork_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
   rcases h with hb | hI
   · exact Or.inl (hb.grows (grows_returnWork st ti returnTo carried reason ended worked))
   have h : Keeps P st := Or.inr hI
-  have hc := (invAt_iff.mp hI).1
   cases hr : (returnAttested st ti carried).1
-  · have he : returnAttested st ti carried = (false, st) := Prod.ext hr (returnAttested_false hr)
-    have h0 : targetOf (st.s.tasks.getD ti default) returnTo ≠ 0 := targetOf_ne _ (at_ne_zero_of_stepAt hT.2)
-    rw [returnWork_back he h0]
+  · let p := (returnAttested st ti carried).2
+    have he : returnAttested st ti carried = (false, p) := Prod.ext hr rfl
+    have hp := returnAttested_false_keeps h hr
+    have hrow : p.s.tasks.getD ti default = st.s.tasks.getD ti default := returnAttested_false_row hr
+    have hiP : ti < p.s.tasks.length := by
+      have ids := C5Reach.ids_returnAttested st ti carried (invAt_iff.mp hI).1.contract.nodup
+      have hlen := congrArg List.length ids
+      simp only [C5Reach.ids, List.length_map] at hlen
+      rwa [hlen]
+    rw [← hrow] at hT hto hPQ
+    have h0 : targetOf (p.s.tasks.getD ti default) returnTo ≠ 0 := targetOf_ne _ (at_ne_zero_of_stepAt hT.2)
+    rw [returnWork_back_from he h0]
     dsimp only
     refine emit_keeps ?_ _
-    have hTm : st.s.tasks.getD ti default ∈ st.s.tasks := getD_mem hi
-    generalize hT0 : st.s.tasks.getD ti default = T at hT hto hPQ hTm ⊢
+    have hTm : p.s.tasks.getD ti default ∈ p.s.tasks := getD_mem hiP
+    generalize hT0 : p.s.tasks.getD ti default = T at hT hto hPQ hTm ⊢
     have htarget : (stepAt T (targetOf T returnTo)).2 = true := by
       unfold targetOf
       split
@@ -1015,10 +1060,10 @@ theorem returnWork_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
         · exact hT.2
         · rename_i hne
           exact returnTarget_step hne
-    have hLv := leavesFor_keeps h T (targetOf T returnTo)
-    generalize hLdef : LeavesFor st T (targetOf T returnTo) = L at hLv ⊢
-    have hLt : L.s.tasks = st.s.tasks := by rw [← hLdef]; exact LeavesFor_tasks _ _ _
-    have hiL : ti < L.s.tasks.length := by rw [hLt]; exact hi
+    have hLv := leavesFor_keeps hp T (targetOf T returnTo)
+    generalize hLdef : LeavesFor p T (targetOf T returnTo) = L at hLv ⊢
+    have hLt : L.s.tasks = p.s.tasks := by rw [← hLdef]; exact LeavesFor_tasks _ _ _
+    have hiL : ti < L.s.tasks.length := by rw [hLt]; exact hiP
     have hTL : L.s.tasks.getD ti default = T := by rw [hLt]; exact hT0
     rw [← hLt]
     have hK1 : Keeps ((T.id, targetOf T returnTo) :: (T.id, T.«at») :: P)
@@ -1028,10 +1073,12 @@ theorem returnWork_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
               wait := ""
               «at» := targetOf T returnTo
               pass := T.pass + 1 } } := by
-      refine putTask_keeps hLv hiL _ (by rw [hTL]) (by rw [hTL]) (by rw [hTL]) ?_ ?_ ?_
+      refine putTask_keeps hLv hiL _ (by rw [hTL]) (by rw [hTL]) (by rw [hTL]) (by rw [hTL]) ?_ ?_ ?_
         (fun x hx _ => List.mem_cons_of_mem _ hx) (Or.inl ⟨List.mem_cons_self, by dsimp only; decide⟩)
-      · intro _
-        refine ⟨?_, ?_, ?_, (hc.noHolds.2.2.2.2.1 T hTm).2.2.2⟩ <;> (dsimp only; rw [hT.1]; decide)
+      · intro hIL
+        have hTLmem : T ∈ L.s.tasks := hLt ▸ hTm
+        refine ⟨?_, ?_, ?, ((invAt_iff.mp hIL).1.noHolds.2.2.2.2.1 T hTLmem).2.2.2⟩ <;>
+          (dsimp only; rw [hT.1]; decide)
       · exact always_of_ne (by dsimp only; rw [hT.1]; decide)
       · intro _ _ _ _
         exact Or.inl ⟨⟨hT.1, rfl⟩, htarget⟩

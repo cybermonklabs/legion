@@ -21,7 +21,7 @@ theorem poisoned_refused : ¬ ReturnWhole ReviewReturnWholeSol.poisonedReturn :=
   intro h
   have ho := (h.2 fixing 0 0 default "" default default (by decide) (by decide)
     (by decide) (by decide) (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide)
-    (fun h => absurd h (by decide))).2.2.2.1
+    (fun h => absurd h (by decide)) (by decide +kernel)).2.2.2.1
   generalize hL : (ReviewReturnWholeSol.poisonedReturn fixing 0 0 default "" default
     default).effects.drop fixing.effects.length = L at ho
   have hk : (L.getD 0 default).kind = EffectOweTask ∧ (L.getD 1 default).«open».kind = "wrong-kind" ∧
