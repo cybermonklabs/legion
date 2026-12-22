@@ -29,6 +29,7 @@ var _ = capabilityMatrixStates{
 	"api.callbackDroppedRefusal":     {noFixture: "a rule of the corpus's judgecarry tree"},
 	"api.callbackRefusal":            {noFixture: "a rule of the corpus's judgecarry tree"},
 	"api.passedBeneathRefusal":       {noFixture: "a rule of the corpus's judgecarry tree"},
+	"api.nestedDropRefusal":          {noFixture: "a rule of the corpus's judgecarry tree"},
 	"api.writeOnlyRefusal":           {noFixture: "a rule of the corpus's judgecarry tree"},
 	"api.groupRefusal":               {noFixture: "a rule of the corpus's judgecarry tree"},
 	"api.droppedConflictOf":          {noFixture: "a rule of the corpus's judgecarry tree"},

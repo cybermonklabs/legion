@@ -446,6 +446,7 @@ var corpusRows = []corpusRow{
 	{kind: "judgecarry", form: "callback-dropped", check: ckRule},
 	{kind: "judgecarry", form: "admitted-callback", check: ckAdmitted},
 	{kind: "judgecarry", form: "callback-passed-beneath-dropped", check: ckRule},
+	{kind: "judgecarry", form: "admitted-nested-drop", check: ckAdmitted},
 	{kind: "judgecarry", form: "param-callback-judge-differs", check: ckRule},
 	{kind: "judgecarry", form: "errgroup-wait-dropped", check: ckRule},
 	{kind: "judgecarry", form: "conflict-result-dropped", check: ckRule},

@@ -15,6 +15,7 @@ func (s *server) handleCallbacks(w http.ResponseWriter, r *http.Request) {
 		runPassedCheck(r.Method, writeOnlyRefusal),
 		groupRefusal(r.Method),
 		passedBeneathRefusal(r.Method),
+		nestedDropRefusal(r.Method),
 	} {
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -37,7 +38,34 @@ func (s *server) judgeCallbacks(input string) (*ruleAtCall, error) {
 		return nil, err
 	}
 	_ = beneathDropped(input)
+	_ = nestedDropOuter(input)
+	if err := nestedDropRefusal(input); err != nil {
+		return nil, err
+	}
 	return nil, nil
+}
+
+// nestedDropOuter answers what nestedDropHelper answers; the judge drops its result.
+// corpus+: judgecarry/admitted-nested-drop
+func nestedDropOuter(state string) error {
+	return nestedDropHelper(state)
+}
+
+// nestedDropHelper drops the predicate's error, so nestedDropOuter's result never holds it.
+// corpus+: judgecarry/admitted-nested-drop
+func nestedDropHelper(state string) error {
+	_ = nestedDropRefusal(state)
+	return nil
+}
+
+// The judge's dropped call of nestedDropOuter reaches this predicate only beneath
+// nestedDropHelper's drop, so that call loses no refusal of it; the judge's own call carries it.
+// corpus: judgecarry/admitted-nested-drop
+func nestedDropRefusal(state string) error {
+	if state == "locked" {
+		return errorf(apicode.PreconditionFailed, "the issue is locked")
+	}
+	return nil
 }
 
 // runCheckDropped runs the check it is passed and binds its error to _.
