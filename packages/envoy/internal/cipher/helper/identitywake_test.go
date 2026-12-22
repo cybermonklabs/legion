@@ -5,9 +5,9 @@
 //
 // In machine-login mode a dropped credential is handed to the refresh loop, which settles it at
 // once. In identity mode there is no refresh loop: the trade loop (cipherclient.Client.Run)
-// holds the credential and sleeps until the token in hand is nearly spent. A drop that does not
-// wake it leaves the helper answering NO_CREDENTIAL to every register and sign for the rest of
-// that sleep — ten minutes at a 900 s token, fifty-five at an hour's.
+// holds the credential and sleeps until half the token in hand's life has passed. A drop that does
+// not wake it leaves the helper answering NO_CREDENTIAL to every register and sign for the rest of
+// that sleep: seven and a half minutes at a 900 s token, thirty at an hour's.
 //
 // Like enrolauthority_test.go's, these drive Broker's launcher calls against an httptest server
 // directly: no unix socket and no pidfd.

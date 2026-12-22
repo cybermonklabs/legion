@@ -12,10 +12,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // openChild writes key as a Dispatch child of the issue that Dispatch shows open, in status.
@@ -166,10 +166,10 @@ func TestAPullRequestEventAtTheHeldCommitMovesTheImplementationOn(t *testing.T) 
 	r.seedPullRequest(moved)
 	core := r.adapter()
 	events := workflowcore.NewEvents(workflowcore.Runner(r.facts, core).WithClock(r.clock), core)
-	if err := store.Transact(pg.InClass(r.t.Context(), pg.ClassFacts), r.facts, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(r.t.Context(), r.facts, "the synchronize's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		return events.PullRequest(ctx, tx, issueKey, "pull_request:synchronize:sjawhar/legion#42:c2:t1", "default",
 			record.PullRequest{Issue: issueKey, Repo: "sjawhar/legion", Number: 42, Task: "default", Branch: claim.IssueBranch(issueKey), HeadSHA: "c2",
-				State: record.PullRequestOpen}, true, true, r.clock.Now())
+				State: record.PullRequestOpen}, true, r.clock.Now())
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -185,6 +185,35 @@ func TestAPullRequestEventAtTheHeldCommitMovesTheImplementationOn(t *testing.T) 
 	}
 	if missing != 1 {
 		t.Errorf("pull-request-missing notices = %d, want the held completion's one", missing)
+	}
+}
+
+// The pull request event carries the row the record holds, not the handler's own record: where the
+// two disagree (a handler's write onto a merged row writes nothing, record.PutPullRequest), the core
+// judges the stored row. The record holds the pull request at h-old while the handler's record says
+// it moved to the held completion's commit c2, so the event moves nothing and starts no tester. The
+// event built from the handler's record would move the task on.
+func TestAPullRequestEventCarriesTheStoredRowNotTheHandlersRecord(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Implementing, nil)
+	r.seedEntry(claim.RoleImplementer, record.RunEntry{Entry: 1, Task: "implement", Given: "implement"})
+	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h-old"})
+	implementer := runOf(t, r.load(workflow.Event{}), string(claim.RoleImplementer))
+	report := workflow.Report{Key: "handoff:LEGION-208:7:7:7:implementer:implementing:default:0:1:c2:", Claim: implementer.Claim, Role: "implementer",
+		Task: "default", Generation: 7, Serving: 7, Entry: 1, Commit: "c2", Body: `{"head":"c2"}`, Record: "rec-implement",
+		Version: 1, Session: "ses-implementer", GitHubUnread: true}
+	r.apply(report.Key, workflow.NewReport(0, report))
+	core := r.adapter()
+	events := workflowcore.NewEvents(workflowcore.Runner(r.facts, core).WithClock(r.clock), core)
+	if err := store.TransactScoped(r.t.Context(), r.facts, "the synchronize's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		return events.PullRequest(ctx, tx, issueKey, "pull_request:synchronize:sjawhar/legion#42:c2:t1", "default",
+			record.PullRequest{Issue: issueKey, Repo: "sjawhar/legion", Number: 42, Task: "default", Branch: claim.IssueBranch(issueKey), HeadSHA: "c2",
+				State: record.PullRequestOpen}, true, r.clock.Now())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if starts := r.starts(); len(starts) != 0 {
+		t.Fatalf("the outbox holds the starts %+v, want none: the record holds the pull request at h-old, not at the completion's commit", starts)
 	}
 }
 
