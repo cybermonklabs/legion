@@ -414,26 +414,35 @@ def ContractBase (s : State) : Prop :=
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
     (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
 
-/-- The proof's input conditions for held starts and occupants of a joined line. -/
+/-- The proof's input conditions for held starts and occupants of a joined line, preserved by the Go writers and their
+projection. -/
 def MemberContract (s : State) : Prop :=
-  HeldRelease.MemberAgentsMatch s ∧ HeldRelease.MemberWaitsUnowed s ∧ HeldRelease.MemberWaitsUnique s ∧
-    HeldRelease.NoGroupedTaskAgentWait s
+  HeldRelease.MemberAgentsMatch s ∧ HeldRelease.MemberWaitsUnowed s ∧ HeldRelease.CurrentOwnedKeysUnique s ∧
+    HeldRelease.NoGroupedTaskAgentWait s ∧ HeldRelease.MemberWaitsUnowedOnClear s
 
 def Contract (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
-    (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n) ∧ MemberContract s
+    (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n) ∧ MemberContract s ∧
+    HeldRelease.OccupantTasksWaitEmpty s ∧ HeldRelease.ChildrenHeldTaskAwaits s ∧ HeldRelease.ChildrenWaitOwnerAwaits s
 
 theorem Contract.base {s : State} (h : Contract s) : ContractBase s := by
   obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, -⟩ := h
   exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩
 
 theorem Contract.members {s : State} (h : Contract s) : MemberContract s :=
-  h.2.2.2.2.2.2.2.2.2.2
+  h.2.2.2.2.2.2.2.2.2.2.1
 
-theorem ContractBase.withMembers {s : State} (h : ContractBase s) (hm : MemberContract s) : Contract s := by
+theorem Contract.loadTasks {s : State} (h : Contract s) :
+    HeldRelease.OccupantTasksWaitEmpty s ∧ HeldRelease.ChildrenHeldTaskAwaits s ∧ HeldRelease.ChildrenWaitOwnerAwaits s := by
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, ht⟩ := h
+  exact ht
+
+theorem ContractBase.withMembers {s : State} (h : ContractBase s) (hm : MemberContract s)
+    (hw : HeldRelease.OccupantTasksWaitEmpty s) (hh : HeldRelease.ChildrenHeldTaskAwaits s)
+    (hc : HeldRelease.ChildrenWaitOwnerAwaits s) : Contract s := by
   obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := h
-  exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, hm⟩
+  exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, hm, hw, hh, hc⟩
 
 /-! ## No hold: the holds R29, R41 and R42 forbid (#10082) -/
 
@@ -596,12 +605,10 @@ def Ledger (P : List (String × Int64)) (s : State) : Prop :=
     (t.state = TaskRunning → t.wait = WaitAgent → ∃ i, HeldStart s t i) ∧
     ((t.id, t.«at») ∉ P → Carried s t)
 
-/-- Each occupant of the running steps names a task of the state that runs at a step and waits for nothing, or for a
-join the core asked after it ran (`rejoinAttester`, `Attest.lean:805-820`, leaves the occupant). A task that has not
-started stands at no step and runs nothing, so it is no occupant. The record's running
-steps (`pods.RunningColumn`, `pods/pods.go:385`, read at every load by `corerun/workflowcore/load.go:99-107`) list a
-task whose `step_wait` is empty, and the core forgets an occupant where its task waits for its agent or its
-attestation, or finishes. M2 reads the occupant's task as the one that holds the agent. The occupants are in strictly
+/-- Each running occupant names a task running at a step with an empty wait. An unstarted task stands at no step,
+and `rejoinAttester` removes the task's occupants when it starts waiting for its join. The record's running
+steps (`pods.RunningColumn`, `pods/pods.go:388–398`) list only tasks whose `step_wait` is empty. M2 reads the
+occupant's task as the one that holds the agent. The occupants are in strictly
 ascending order by task and place: each active member can hold its own agent. The invariant reads every occupant
 because a running snapshot could otherwise keep a blocker whose task waits for its agent. The
 loader drops every running step of the task the children wait holds before it marks a step held for children
@@ -612,7 +619,31 @@ def Occupants (s : State) : Prop :=
   s.runningAgents.Pairwise (fun a b => a.task < b.task ∨ a.task = b.task ∧ a.place < b.place) ∧
   ∀ a ∈ s.runningAgents,
     ∃ t ∈ s.tasks, t.id = a.task ∧
-      (Idle t ∧ (stepAt t t.«at»).2 = true ∨ t.state = TaskRunning ∧ t.wait = WaitJoin)
+      Idle t ∧ (stepAt t t.«at»).2 = true
+
+theorem Occupants.waitEmpty {s : State} (h : Occupants s) (hN : (s.tasks.map (·.id)).Nodup) :
+    HeldRelease.OccupantTasksWaitEmpty s := by
+  intro o ho t ht
+  unfold taskWithId at ht
+  cases hf : s.tasks.find? (fun v => v.id == o.task) with
+  | none => simp [hf] at ht
+  | some v =>
+    have htv : t = v := by simpa [hf] using ht
+    subst t
+    have hv := List.mem_of_find?_eq_some hf
+    have hmatch := _root_.List.find?_some (p := fun (u : Task) => u.id == o.task) (a := v) hf
+    have hvid : v.id = o.task := beq_iff_eq.mp hmatch
+    obtain ⟨u, hu, huid, hI, -⟩ := h.2 o ho
+    obtain ⟨i, hi, hv⟩ := List.mem_iff_getElem.mp hv
+    obtain ⟨j, hj, hu⟩ := List.mem_iff_getElem.mp hu
+    have hi' : i < (s.tasks.map (·.id)).length := by simpa only [List.length_map] using hi
+    have hj' : j < (s.tasks.map (·.id)).length := by simpa only [List.length_map] using hj
+    have he : (s.tasks.map (·.id))[i]'hi' = (s.tasks.map (·.id))[j]'hj' := by
+      simpa only [List.getElem_map, hv, hu] using hvid.trans huid.symm
+    have hij := (List.Nodup.getElem_inj hN).mp he
+    subst j
+    rw [← hv, hu]
+    exact hI.2
 
 /-- The invariant a fact keeps, the proof's: the contract, no forbidden hold, every task's history, and the running
 steps. The statement starts from `InvL` (`ProgressStated.lean`), without `NoHolds` and `OwesApart`. -/
@@ -733,8 +764,12 @@ def InvAt (P : List (String × Int64)) (s : State) : Prop := ContractBase s ∧ 
 
 theorem Inv.base {s : State} (h : Inv s) : InvAt [] s := ⟨h.1.base, h.2⟩
 
-theorem InvAt.withMembers {s : State} (h : InvAt [] s) (hm : MemberContract s) : Inv s :=
-  ⟨h.1.withMembers hm, h.2⟩
+theorem InvAt.withMembers {s : State} (h : InvAt [] s) (hm : MemberContract s)
+    (hc : HeldRelease.ChildrenWaitOwnerAwaits s) : Inv s := by
+  have hh : HeldRelease.ChildrenHeldTaskAwaits s := by
+    intro t ht hf
+    exact Bool.noConfusion (hf.symm.trans (h.2.1.2.2.2.2.1 t ht).2.2.2)
+  exact ⟨h.1.withMembers hm (h.2.2.2.waitEmpty h.1.1.1) hh hc, h.2⟩
 
 /-- An event of the kind `kind` keeps the invariant within a fact, wherever its contract holds. -/
 def EventKeeps (stepFn : State → Event → State × List Effect) (kind : EventKind) : Prop :=
