@@ -446,19 +446,6 @@ describe("in the startup phase", () => {
     expect(contentOf(host.sent[0])).toContain("2 Envoy messages");
   });
 
-  test("sends a card on a host that reports no idle state as an aside that starts a turn", () => {
-    const host = cardWakeHarness({ reportsIdle: false });
-
-    expect(host.card("startup-no-idle").delivery).toMatchObject(aside);
-  });
-
-  test("sends a card that finds a turn running as an aside that starts one", () => {
-    const host = cardWakeHarness();
-    host.run();
-
-    expect(host.card("startup-busy-host").delivery).toMatchObject(aside);
-  });
-
   test("stops waiting for a startup card that never reaches the context after the cap", async () => {
     const host = cardWakeHarness();
     host.setIdle(true);

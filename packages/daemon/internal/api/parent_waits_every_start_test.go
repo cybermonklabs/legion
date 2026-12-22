@@ -10,19 +10,19 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// inEngineFact runs fn in one transaction scoped as a fact's is (intake.ApplyFact): commit hooks,
-// the engine's open fact and its settle before the commit. It is how the admission pass calls the
-// engine's moves of a parent into awaiting_children and back (workflow's StopForChildren and
-// ReturnFromChildren), which the API's harness has no admission pass to call.
+// inEngineFact runs fn in one transaction opened as a fact's is (store.TransactScoped): commit
+// hooks, the engine's open fact and its settle before the commit. It is how the admission pass
+// calls the engine's moves of a parent into awaiting_children and back (workflow's
+// StopForChildren and ReturnFromChildren), which the API's harness has no admission pass to call.
 func inEngineFact(t *testing.T, h *harness, engine *workflow.Engine, fn func(ctx context.Context, tx pgx.Tx) error) {
 	t.Helper()
-	if err := store.Transact(engine.OpenFact(pg.InClass(context.Background(), pg.ClassFacts)), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(engine.OpenFact(context.Background()), h.store.Pool(), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := fn(ctx, tx); err != nil {
 			return err
 		}
