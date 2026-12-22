@@ -16,9 +16,9 @@ import (
 // publishes it to the role's topic and asks Envoy to keep it for the role's next session for the
 // part of Envoy's keep left (publishKeptNotice, the core's KeepFor), starts a role whose session
 // ended (startTarget), and writes it on its issue with one alert when the role cannot take it (a
-// failed claim, a role nobody holds, a claim a decision in flight is stopping, an issue out of the
-// workflow, a paused project, a refusal of the publish), at Envoy's dead letter of its copy and when
-// no session took it by the core's bound. No agent carries it for the role, the controller included.
+// failed claim, a role nobody holds, an issue out of the workflow, a paused project, a refusal of
+// the publish), at Envoy's dead letter of its copy and when no session took it by the core's bound.
+// No agent carries it for the role, the controller included.
 type roleNotice struct {
 	token    claim.Token
 	role     claim.Role

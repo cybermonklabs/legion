@@ -29,11 +29,13 @@ func (r *outbox) projectPaused(ctx context.Context, tx pgx.Tx) (bool, error) {
 
 // roleHolder is what the core is told of token's holder: its state as this daemon supervises the
 // claim, and whether its issue is eligible. A claim that runs a session is running; a claim whose
-// session ended (queued with its session kept), a claim whose launch is under way, and a failed or
-// absent claim whose start that brings it work is queued are startable; a claim a decision in
-// flight is stopping is suspended; a failed claim with no such start queued cannot be started; and
-// a token with no claim and no start queued has no holder. An issue is eligible while it is
-// recorded and in the workflow, its tree does not linger, and its project is not paused.
+// session ended (queued with its session kept), a claim whose launch is under way, a claim a stop
+// in flight is ending (#10680: every stop leaves the claim queued with its session kept, and a
+// close or a move out of the workflow leaves its issue ineligible), and a failed or absent claim
+// whose start that brings it work is queued are startable; a failed claim with no such start
+// queued cannot be started; and a token with no claim and no start queued has no holder. An issue
+// is eligible while it is recorded and in the workflow, its tree does not linger, and its project
+// is not paused.
 func (r *outbox) roleHolder(ctx context.Context, tx pgx.Tx, token claim.Token, paused bool) (notice.Holder, error) {
 	key, ok := token.IssueKey()
 	if !ok {
@@ -106,7 +108,7 @@ func (r *outbox) roleHolder(ctx context.Context, tx pgx.Tx, token claim.Token, p
 			state = notice.NotStartable
 		}
 	case held.Stopping:
-		state = notice.Suspended
+		state = notice.Startable
 	case runsNoticeSession(held):
 		state = notice.Running
 	default:
