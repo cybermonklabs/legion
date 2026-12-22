@@ -60,7 +60,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // speedCustomPlans is how many runs of a prepared statement on one connection Postgres plans for
@@ -112,6 +111,17 @@ const (
 	priorityBodyStatements    = 2
 	prioritySummaryStatements = 2
 	priorityReadRoundTrips    = 2
+)
+
+// The statement and the round trip the sight gate adds to every request it judges, before the
+// route's handler runs: its one resolve of what the caller sees (access.Resolve, isViewerResolve),
+// a QueryRow of its own on the server's pool. The priorities read takes that viewer from the
+// request (priorityProjectsSeen through viewerFrom) and sends no statement for it, so a request of
+// either form is the read's own statements and round trips (priorityBodyStatements,
+// prioritySummaryStatements, priorityReadRoundTrips) and these beside them.
+const (
+	viewerResolveStatements = 1
+	viewerResolveRoundTrips = 1
 )
 
 // speedPageWalks is how many parent walks (Recursive Union nodes) the page's plan holds with the
@@ -248,10 +258,9 @@ func speedCorpusReadings(t *testing.T) speedReadings {
 //
 // The page is the heaviest the corpus holds: the chain as deep as the parent-depth cap, the
 // issue that states every priority the store holds, and the issues below both.
+//
+//nolint:paralleltest // it counts allocations with testing.AllocsPerRun, which counts every goroutine of the process, and reads the memo measuredSpeedReadings, which speedCorpusReadings writes with no lock.
 func TestAdvancesListingSpeed(t *testing.T) {
-	// Not parallel: it counts allocations with testing.AllocsPerRun, which counts every goroutine of
-	// the process, and reads the memo measuredSpeedReadings, which speedCorpusReadings writes with no
-	// lock.
 	readings := speedCorpusReadings(t)
 	reference := readings.advancesUnread
 	t.Log(reference.String())
@@ -287,7 +296,11 @@ func TestAdvancesListingSpeed(t *testing.T) {
 // relations, and the summary the navigation rail reads on every page in its two statements and
 // two round trips, each in no more shared buffer accesses than its fixed ceiling under each plan
 // (speedBodyCustomBuffers and the three beside it). Hit plus read is every page a statement asked
-// for, cached or not, so the count is the read's work and not the cache's state.
+// for, cached or not, so the count is the read's work and not the cache's state. Each request
+// sends the sight gate's one resolve of what the caller sees beside the read's own statements,
+// which the count of its statements and round trips holds and names, and which no ceiling holds:
+// the ceilings are the read's own, set before the gate sent it, and a line of its own says what
+// the resolve took (speedRequestWork.gate).
 //
 // The ceilings were once ratios to the paged listing of every open issue, the read the priorities
 // read stands beside and the one a reader already waits for: the body at no more than five times
@@ -327,10 +340,9 @@ func TestAdvancesListingSpeed(t *testing.T) {
 //
 // Buffer accesses are hit and read shared blocks. A statement that spills a hash or a sort to
 // temporary files reads and writes temporary blocks, which no count here reads.
+//
+//nolint:paralleltest // it counts allocations with testing.AllocsPerRun, which counts every goroutine of the process, and reads the memo measuredSpeedReadings, which speedCorpusReadings writes with no lock.
 func TestPrioritiesReadSpeed(t *testing.T) {
-	// Not parallel: it counts allocations with testing.AllocsPerRun, which counts every goroutine of
-	// the process, and reads the memo measuredSpeedReadings, which speedCorpusReadings writes with no
-	// lock.
 	readings := speedCorpusReadings(t)
 	paged := readings.pagedIssues
 	for _, read := range []speedRequestWork{paged, readings.prioritiesFull, readings.prioritiesLite} {
@@ -338,6 +350,7 @@ func TestPrioritiesReadSpeed(t *testing.T) {
 		for _, work := range slices.Concat(read.custom, read.generic) {
 			t.Log("  " + work.String())
 		}
+		t.Log("  " + read.gate())
 	}
 	for _, held := range []struct {
 		read                          speedRequestWork
@@ -348,9 +361,13 @@ func TestPrioritiesReadSpeed(t *testing.T) {
 		{readings.prioritiesLite, prioritySummaryStatements, speedSummaryCustomBuffers, speedSummaryGenericBuffers},
 	} {
 		read := held.read
-		if len(read.custom) != held.statements || read.roundTrips != priorityReadRoundTrips {
-			t.Errorf("%s over %d priorities and %d relations sends %d statements in %d round trips, want %d in %d",
-				read.name, speedCorpusPriorities, speedCorpusRelations, len(read.custom), read.roundTrips, held.statements, priorityReadRoundTrips)
+		// The whole request, every statement it sent: the read's own and the sight gate's one
+		// resolve beside them, named each, the resolve among them.
+		wantStatements, wantRoundTrips := held.statements+viewerResolveStatements, priorityReadRoundTrips+viewerResolveRoundTrips
+		if len(read.sent) != wantStatements || read.roundTrips != wantRoundTrips {
+			t.Errorf("%s over %d priorities and %d relations sends %d statements in %d round trips, want %d in %d, its own %d in %d and the sight gate's resolve (access.Resolve) in %d: %s",
+				read.name, speedCorpusPriorities, speedCorpusRelations, len(read.sent), read.roundTrips, wantStatements, wantRoundTrips,
+				held.statements, priorityReadRoundTrips, viewerResolveRoundTrips, strings.Join(read.sent, "; "))
 		}
 		for _, generic := range []bool{false, true} {
 			work, reference := read.total(generic), paged.total(generic)
@@ -625,25 +642,40 @@ func countSpeedStatement(t *testing.T, connection *pgx.Conn, name, query string,
 	return settled
 }
 
-// speedRequestWork is the work of one request: the statements the server sent to answer it, in
-// the order it sent them, and the round trips they went in, as the corpus's traced pool saw them
-// (speedTrace); and the work of each of those statements under each of the two plans a
-// connection runs it with (speedCustomPlans), one entry a statement in custom and in generic.
+// speedRequestWork is the work of one request: every statement the server sent to answer it,
+// named in the order it sent them (sent), and the round trips the whole request went in, as the
+// corpus's traced pool saw them (speedTrace); the work of each of the read's own statements under
+// each of the two plans a connection runs it with (speedCustomPlans), one entry a statement in
+// custom and in generic; and the work of the sight gate's one resolve of what the caller sees,
+// under the plan made for its arguments and under the generic plan (resolve). The request holds
+// exactly one resolve (withoutViewerResolve), which every count of its statements and round trips
+// takes in and no total of the read's own work does: the ceilings were set on the read's own
+// statements before the gate sent it.
 type speedRequestWork struct {
 	name       string
+	sent       []string
 	roundTrips int
 	custom     []speedWork
 	generic    []speedWork
+	resolve    [2]speedWork
 }
 
 func (w speedRequestWork) String() string {
 	custom, generic := w.total(false), w.total(true)
-	return fmt.Sprintf("%s: %d statements in %d round trips, %.0f rows and %.0f buffer accesses under the plans made for their arguments, %.0f rows and %.0f buffer accesses under the generic plans",
+	return fmt.Sprintf("%s: %d statements of its own and the sight gate's resolve in %d round trips, %.0f rows and %.0f buffer accesses under the plans made for their arguments, %.0f rows and %.0f buffer accesses under the generic plans",
 		w.name, len(w.custom), w.roundTrips, custom.rows, custom.buffers, generic.rows, generic.buffers)
 }
 
-// total is the work of every statement the request sent, summed, under the generic plans where
-// generic is set and under the plans made for each statement's arguments where it is not.
+// gate says what the sight gate's resolve beside the read's own statements took, on a line of
+// its own.
+func (w speedRequestWork) gate() string {
+	return fmt.Sprintf("the sight gate's resolve of what the caller sees (access.Resolve) beside %s: %s; %s",
+		w.name, w.resolve[0], w.resolve[1])
+}
+
+// total is the work of every statement of the read's own the request sent, summed, under the
+// generic plans where generic is set and under the plans made for each statement's arguments where
+// it is not; the gate's resolve is in no total.
 func (w speedRequestWork) total(generic bool) speedWork {
 	works, plans := w.custom, "the plans made for their arguments"
 	if generic {
@@ -661,10 +693,10 @@ func (w speedRequestWork) total(generic bool) speedWork {
 }
 
 // countSpeedRequest makes one GET of target on a context the corpus's trace counts (countedRead)
-// and counts what the server sent to answer it: the statements and the round trips, and the work
-// of each statement under both plans (countSpeedStatement), run again with the arguments the
-// request sent it, on a connection of the untraced pool so the counting sends nothing the trace
-// sees.
+// and counts what the server sent to answer it: the statements and the round trips, held to
+// exactly one resolve of what the caller sees (withoutViewerResolve), and the work of each
+// statement under both plans (countSpeedStatement), run again with the arguments the request sent
+// it, on a connection of the untraced pool so the counting sends nothing the trace sees.
 func countSpeedRequest(t *testing.T, corpus speedCorpusShape, name, target string) speedRequestWork {
 	t.Helper()
 	ctx := context.Background()
@@ -674,6 +706,11 @@ func countSpeedRequest(t *testing.T, corpus speedCorpusShape, name, target strin
 	if len(sent) == 0 {
 		t.Fatalf("%s sent no statement the trace saw, so nothing was counted", name)
 	}
+	texts := make([]string, len(sent))
+	for index, statement := range sent {
+		texts[index] = statement.sql
+	}
+	withoutViewerResolve(t, texts)
 	connection, err := corpus.database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("take a connection to count %s: %v", name, err)
@@ -682,10 +719,21 @@ func countSpeedRequest(t *testing.T, corpus speedCorpusShape, name, target strin
 	work := speedRequestWork{name: name, roundTrips: roundTrips}
 	for index, statement := range sent {
 		described := fmt.Sprintf("statement %d of %s (%.60s…)", index+1, name, strings.Join(strings.Fields(statement.sql), " "))
-		work.custom = append(work.custom, countSpeedStatement(t, connection.Conn(),
-			described+" under the plan made for its arguments", statement.sql, statement.arguments, false))
-		work.generic = append(work.generic, countSpeedStatement(t, connection.Conn(),
-			described+" under the generic plan", statement.sql, statement.arguments, true))
+		resolve := isViewerResolve(statement.sql)
+		if resolve {
+			described += ", the sight gate's resolve of what the caller sees (access.Resolve)"
+		}
+		work.sent = append(work.sent, described)
+		custom := countSpeedStatement(t, connection.Conn(),
+			described+" under the plan made for its arguments", statement.sql, statement.arguments, false)
+		generic := countSpeedStatement(t, connection.Conn(),
+			described+" under the generic plan", statement.sql, statement.arguments, true)
+		if resolve {
+			work.resolve = [2]speedWork{custom, generic}
+			continue
+		}
+		work.custom = append(work.custom, custom)
+		work.generic = append(work.generic, generic)
 	}
 	return work
 }
@@ -774,11 +822,15 @@ func speedScanAllocs(t *testing.T, corpus speedCorpusShape, query string, argume
 
 // speedLiterals writes a statement's arguments as the list an EXECUTE names after the statement,
 // since an EXECUTE under EXPLAIN takes no bound parameter: a string, a flag, a number, a list of
-// strings, an empty list of numbers and a time are every value the arguments of the reads counted
-// here hold, and any other stops the test rather than be written wrong. Each is written as pgx
-// sends it: a nil list of strings and a nil time as null, as GET /api/v2/issues sends the keys of
-// no ref= (issueListFiltersV2's $19) and a window it was given no bound of, and an empty list as
-// '{}'. A statement that takes no argument is named with no list.
+// strings, an empty list of numbers, a time, a string that may be absent and a JSON document are
+// every value the arguments of the reads counted here hold, and any other stops the test rather
+// than be written wrong. Each is written as pgx sends it: a nil list of strings, a nil time and a
+// nil string as null, as GET /api/v2/issues sends the keys of no ref= (issueListFiltersV2's $19)
+// and a window it was given no bound of, and the read of the caller's projects the person of a
+// caller who is none (access.Resolve, VisibleProjectsSQL's $1); an empty list as '{}'; and a
+// document as its text, as the read of a reference's target sends the credential its visibility
+// casts to jsonb (refs.VisibilityArg), where bytes that are no JSON document stop the test. A
+// statement that takes no argument is named with no list.
 func speedLiterals(t *testing.T, arguments []any) string {
 	t.Helper()
 	if len(arguments) == 0 {
@@ -813,6 +865,17 @@ func speedLiterals(t *testing.T, arguments []any) string {
 				t.Fatalf("write %v as a literal: only the empty list is written", value)
 			}
 			literals = append(literals, "'{}'")
+		case *string:
+			if value == nil {
+				literals = append(literals, "null")
+				continue
+			}
+			literals = append(literals, quote(*value))
+		case []byte:
+			if !json.Valid(value) {
+				t.Fatalf("write %q as a literal: only a JSON document is written", value)
+			}
+			literals = append(literals, quote(string(value)))
 		case *time.Time:
 			if value == nil {
 				literals = append(literals, "null")
@@ -841,7 +904,7 @@ func assertSpeedPage(t *testing.T, corpus speedCorpusShape, query string, argume
 		t.Fatalf("the page holds %d issues of %d, want %d of %d",
 			len(issues), total, speedCorpusPage, speedCorpusIssues)
 	}
-	rows := make(map[string]model.IssueSummary, len(issues))
+	rows := make(map[string]displaymodel.IssueSummary, len(issues))
 	for _, issue := range issues {
 		rows[issue.Key] = issue
 	}
@@ -877,7 +940,7 @@ func assertSpeedPage(t *testing.T, corpus speedCorpusShape, query string, argume
 func assertSpeedPriorities(t *testing.T, corpus speedCorpusShape) {
 	t.Helper()
 	ctx := context.Background()
-	page := decodeBody[model.IssueSummaryPage](t, speedRequest(t, ctx, corpus, speedPagedListingTarget))
+	page := decodeBody[displaymodel.IssueSummaryPage](t, speedRequest(t, ctx, corpus, speedPagedListingTarget))
 	if len(page.Issues) != speedCorpusPage || page.Total != speedCorpusIssues {
 		t.Fatalf("the paged listing holds %d issues of %d, want %d of %d",
 			len(page.Issues), page.Total, speedCorpusPage, speedCorpusIssues)

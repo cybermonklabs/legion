@@ -1,0 +1,5 @@
+kind: Fixed
+body: Keep private project activity from moving the public GitHub usage and refused-call reporting window.
+time: 2026-12-21T05:23:05.322109073Z
+custom:
+    Issue: LINUX-2194

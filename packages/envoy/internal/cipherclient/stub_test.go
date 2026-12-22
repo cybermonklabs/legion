@@ -163,7 +163,7 @@ func newRawServer(t *testing.T, handler http.HandlerFunc) string {
 // that test ends. A test that runs beside others sends on it rather than on http.DefaultTransport:
 // every other test's httptest.Server.Close closes the idle connections of http.DefaultTransport,
 // and a request about to reuse one of them at that moment fails with "http: CloseIdleConnections
-// called" (docs/testing.md, "A request on `http.DefaultTransport` beside other tests' servers").
+// called" (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md, "A request on `http.DefaultTransport` beside other tests' servers").
 // It reads nothing of http.DefaultTransport.
 func ownTransport(t testing.TB) *http.Transport {
 	transport := &http.Transport{}

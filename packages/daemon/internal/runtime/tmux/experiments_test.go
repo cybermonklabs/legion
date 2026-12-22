@@ -69,14 +69,17 @@ func drawnIntoBoth(t *testing.T, f *fakeServerRuntime, dir string, role claim.Ro
 		{Experiment: "alpha", Name: "on", ConfigFiles: alphaOverlays},
 		{Experiment: "beta", Name: "on", ConfigFiles: betaOverlays},
 	}
-	instructions := []string{write("alpha-on.md", armInstructions["alpha-on.md"]+"\n"), write("beta-on.md", armInstructions["beta-on.md"]+"\n")}
+	instructions := []runtime.VariantInstruction{
+		{Experiment: "alpha", Arm: "on", Path: write("alpha-on.md", armInstructions["alpha-on.md"]+"\n")},
+		{Experiment: "beta", Arm: "on", Path: write("beta-on.md", armInstructions["beta-on.md"]+"\n")},
+	}
 	if reversed {
 		slices.Reverse(variants)
 		slices.Reverse(instructions)
 	}
 	spec := f.spec(t, role)
 	spec.Prompt.DeploymentInstructionsPath = write("deployment.md", "Deployment instructions.\n")
-	spec.Variants, spec.Prompt.VariantInstructionsPaths = variants, instructions
+	spec.Variants, spec.Prompt.VariantInstructions = variants, instructions
 	return spec
 }
 
@@ -249,7 +252,7 @@ func TestAControllerCarryingAVariantIsRefused(t *testing.T) {
 		{"an arm", func(s *runtime.SpawnSpec) { s.Variants = twoExperimentVariants()[:1] },
 			"spawn legion-omp-controller: the controller runs in no tree, so it is in no experiment"},
 		{"a variant's instructions", func(s *runtime.SpawnSpec) {
-			s.Prompt.VariantInstructionsPaths = []string{"/state/experiments/alpha/on.md"}
+			s.Prompt.VariantInstructions = []runtime.VariantInstruction{{Experiment: "alpha", Arm: "on", Path: "/state/experiments/alpha/on.md"}}
 		}, "spawn legion-omp-controller: the controller is told no variant instructions (got /state/experiments/alpha/on.md)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

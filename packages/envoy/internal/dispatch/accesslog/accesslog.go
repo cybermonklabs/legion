@@ -30,6 +30,8 @@
 // carries none.
 // The priorities production check (packages/dispatch/e2e/acceptance/priorities-production.sh)
 // reads user_agent, status, elapsed_ms and bytes as adjacent fields; nothing goes between them.
+// With Dispatch's test hooks enabled, a request's line also carries request_started_at: the UTC
+// wall-clock time at entry to the server's root handler, independent of the clock for elapsed_ms.
 //
 // A websocket's heartbeat resolves its caller again on a context [Detached] from the line,
 // so the line names the caller the socket was admitted as.
@@ -233,9 +235,10 @@ func (rec *recorder) log() *slog.Logger {
 // adds nothing to the line. That work is the listener fetch behind roster_wait_ms and its write of
 // the stored copy (api's readRouteRoster), the work a request hands to the background, which is a
 // broadcast's delivery, a question's answering run and the store of display trees (api's
-// detachedFrom, each on a context that masks the request's line), and a websocket's heartbeat
-// checks of its caller (api's whileCallerResolves). Each add is atomic: statements a request runs
-// side by side each add their own time, so db_ms can pass elapsed_ms.
+// detachedFrom, each on a context that masks the request's line), and a websocket's credential
+// checks of its caller, once a second (api's whileCallerResolves, api.Deps.CredentialCheck). Each
+// add is atomic: statements a request runs side by side each add their own time, so db_ms can
+// pass elapsed_ms.
 // The time is the real clock's, whatever clock elapsed_ms is read on (HandlerOn), and each sum
 // is kept in nanoseconds and cut to milliseconds once, when the line is written.
 type Timing struct {
@@ -281,6 +284,15 @@ func (t *Timing) AddRosterWait(waited time.Duration) {
 	}
 }
 
+type gitHubCallsKey struct{}
+
+// CountGitHubCalls counts the requests a background operation sends through GitHubTransport.
+// A shared fetch's requests belong to the operation that started it, not to its waiters.
+func CountGitHubCalls(ctx context.Context) (context.Context, *atomic.Int64) {
+	count := new(atomic.Int64)
+	return context.WithValue(ctx, gitHubCallsKey{}, count), count
+}
+
 // GitHubTransport is base, http.DefaultTransport where base is nil, adding each request it hands
 // to base to the github_calls of the request whose line the request's context carries (TimingOf),
 // whatever GitHub answers. Each of Dispatch's clients of GitHub sends through it (githubapp.New,
@@ -302,8 +314,14 @@ type gitHubTransport struct {
 
 func (t gitHubTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	ctx := request.Context()
-	if timing := TimingOf(ctx); timing != nil && githubrate.Counted(ctx) {
-		timing.githubCalls.Add(1)
+	var count *atomic.Int64
+	if timing := TimingOf(ctx); timing != nil {
+		count = &timing.githubCalls
+	} else {
+		count, _ = ctx.Value(gitHubCallsKey{}).(*atomic.Int64)
+	}
+	if count != nil && githubrate.Counted(ctx) {
+		count.Add(1)
 	}
 	return t.base.RoundTrip(request)
 }
@@ -477,6 +495,16 @@ func (s *sourceRead) Read(p []byte) (int, error) {
 // connection's deadlines reaches it through this wrapper.
 func (rec *recorder) Unwrap() http.ResponseWriter { return rec.ResponseWriter }
 
+type requestStartKey struct{}
+
+// RecordRequestStart stamps each request at the server's root handler, where Dispatch installs
+// it only when test hooks are enabled. Handler and Refused read the same timestamp.
+func RecordRequestStart(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), requestStartKey{}, time.Now())))
+	})
+}
+
 // Handler serves one route and logs the request when it ends. route is the route's own pattern
 // (`/api/v1/issues/{key}`), mounted once, so the line groups a route's requests together whatever
 // ids their paths carry. A handler that panics (an artifact download whose store fails mid-stream
@@ -638,10 +666,10 @@ func MarkedClosedByClient(ctx context.Context) bool {
 }
 
 // Detached returns ctx with its request's recorder masked, so a caller resolved on it names no
-// one on the line. A connection that resolves its caller again on every heartbeat
-// (api.whileCallerResolves: the document socket and the live socket) does so on it: the line
-// names the caller the request was admitted as, and a heartbeat that resolves only the bearer's
-// credential would otherwise replace the session the request named.
+// one on the line. A connection that resolves its caller again on its credential check
+// (api.whileCallerResolves: the document socket and the live socket, every api.Deps.CredentialCheck)
+// does so on it: the line names the caller the request was admitted as, and a check that resolves
+// only the bearer's credential would otherwise replace the session the request named.
 func Detached(ctx context.Context) context.Context {
 	return context.WithValue(ctx, callerKey{}, (*recorder)(nil))
 }
@@ -1252,6 +1280,9 @@ const (
 	// and the panic still reaches net/http.
 	fieldAborted = "aborted"
 
+	// fieldRequestStartedAt is the real wall-clock start, only on requests stamped at the root.
+	fieldRequestStartedAt = "request_started_at"
+
 	// fieldMemberOf is on a member's line alone (Member): the route of the read of several whose
 	// member answered a server fault, which write never emits.
 	fieldMemberOf = "member_of"
@@ -1360,9 +1391,8 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 			}
 		}
 	}
-	// The Inbox fields come after every other field, on a signed-in person's request that
-	// succeeded: a refused, failed, aborted or closed request (499) names none of what its
-	// handler noted.
+	// The Inbox fields appear only on a signed-in person's successful request. A refused,
+	// failed, aborted or closed request (499) names none of what its handler noted.
 	if kind == KindUser && status >= http.StatusOK && status < http.StatusMultipleChoices && !aborted {
 		if inboxDismissedSet {
 			attrs = append(attrs, fieldInboxDismissed, inboxDismissed)
@@ -1382,6 +1412,10 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	if aborted {
 		attrs = append(attrs, fieldAborted, true)
+	}
+	if wallStart, ok := r.Context().Value(requestStartKey{}).(time.Time); ok {
+		// Format explicitly: slog's text handler truncates time-valued attributes to milliseconds.
+		attrs = append(attrs, fieldRequestStartedAt, wallStart.UTC().Format(time.RFC3339Nano))
 	}
 	rec.log().Info(Message, attrs...)
 }

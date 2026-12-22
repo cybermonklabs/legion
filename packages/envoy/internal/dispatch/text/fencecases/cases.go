@@ -1,8 +1,7 @@
-// Package fencecases is what the tests of every reader of a fence share of
-// text/testdata/cases/fences.json, the table text's CodeBlockLines, pmdoc's Parse,
-// QuestionBlocks and SearchSnippet, refs' QuestionMap and the load test's scanners answer alike:
-// one row's schema (Case) and the table's decoder (Read). No production code imports it, and it
-// imports no package of the module, so text's own tests can use it.
+// Package fencecases is what the tests of text's CodeBlockLines, pmdoc's Parse, QuestionBlocks and
+// SearchSnippet, and refs' QuestionMap share of text/testdata/cases/fences.json, the table those
+// readers answer alike: one row's schema (Case) and the table's decoder (Read). No production code
+// imports it, and it imports no package of the module, so text's own tests can use it.
 package fencecases
 
 import (

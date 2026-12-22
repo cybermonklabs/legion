@@ -16,13 +16,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// longSpan is the span these tests give programbound beside a deadline an hour away: longer than
+// that hour, so the deadline less the margin comes first and is what each bound read here takes.
+const longSpan = 2 * time.Hour
+
 // Each stop bound of the bridge is registered: under a deadline, a wait takes what is left of it
 // less the margin.
+//
+//nolint:paralleltest // it changes programbound's process-wide deadline.
 func TestBridgeStopBoundsUseTheProgramDeadline(t *testing.T) {
-	// Not parallel: it changes programbound's process-wide deadline.
 	end := time.Now().Add(time.Hour)
-	programbound.SetDeadline(end)
-	t.Cleanup(func() { programbound.SetDeadline(time.Time{}) })
+	programbound.SetDeadline(end, longSpan)
+	t.Cleanup(func() { programbound.SetDeadline(time.Time{}, 0) })
 	for _, term := range []struct {
 		name  string
 		bound *time.Duration
@@ -45,10 +50,11 @@ func TestBridgeStopBoundsUseTheProgramDeadline(t *testing.T) {
 
 // The input-ending grace and the later SIGTERM grace take their bounds separately. Moving the
 // bridge's clock must kill and reap the real child even when the earlier wait had a longer bound.
+//
+//nolint:paralleltest // it changes programbound's process-wide deadline.
 func TestBridgeKillGraceUsesTheDeadlineWhenArmed(t *testing.T) {
-	// Not parallel: it changes programbound's process-wide deadline.
-	programbound.SetDeadline(time.Now().Add(time.Hour))
-	t.Cleanup(func() { programbound.SetDeadline(time.Time{}) })
+	programbound.SetDeadline(time.Now().Add(time.Hour), longSpan)
+	t.Cleanup(func() { programbound.SetDeadline(time.Time{}, 0) })
 
 	child, exited := startBridgeGraceChild(t)
 
@@ -68,7 +74,7 @@ func TestBridgeKillGraceUsesTheDeadlineWhenArmed(t *testing.T) {
 
 	// Resetting the deadline leaves the already armed input wait intact, but the kill wait
 	// that starts afterward must take the product grace rather than that earlier hour.
-	programbound.SetDeadline(time.Time{})
+	programbound.SetDeadline(time.Time{}, 0)
 	clock.Set(inputAt)
 	killAt := clock.AwaitArmed(t, "the SIGTERM-to-kill grace", 1)[0]
 	if got := killAt.Sub(inputAt); got != Grace {
@@ -91,10 +97,11 @@ func TestBridgeKillGraceUsesTheDeadlineWhenArmed(t *testing.T) {
 }
 
 // The input-ending wait takes its deadline when armed, even after stopping has armed the kill wait.
+//
+//nolint:paralleltest // it changes programbound's process-wide deadline.
 func TestBridgeInputGraceUsesTheDeadlineWhenArmed(t *testing.T) {
-	// Not parallel: it changes programbound's process-wide deadline.
-	programbound.SetDeadline(time.Time{})
-	t.Cleanup(func() { programbound.SetDeadline(time.Time{}) })
+	programbound.SetDeadline(time.Time{}, 0)
+	t.Cleanup(func() { programbound.SetDeadline(time.Time{}, 0) })
 	child, exited := startBridgeGraceChild(t)
 	clock := clocktest.New(time.Unix(0, 0))
 	logged := &lockedBuffer{}
@@ -116,7 +123,7 @@ func TestBridgeInputGraceUsesTheDeadlineWhenArmed(t *testing.T) {
 	// The kill timer proves end has entered with no deadline. The later input timer must
 	// take the newly set deadline, not the product grace that end saw on entry.
 	deadline := time.Now().Add(time.Hour)
-	programbound.SetDeadline(deadline)
+	programbound.SetDeadline(deadline, longSpan)
 	most := time.Until(deadline) - programbound.Margin
 	close(inputEnded)
 	armed := clock.AwaitArmed(t, "the input-ending grace beside the earlier kill wait", 2)

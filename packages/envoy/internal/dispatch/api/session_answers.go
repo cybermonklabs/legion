@@ -8,9 +8,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const (
@@ -124,7 +126,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	}
 	items := []model.SessionAnswer{}
 	if !since.After(now) {
-		viewer, err := s.viewerOf(r.Context(), caller)
+		viewer, err := s.viewerAt(r.Context(), caller)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -132,22 +134,60 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, viewer, session, since, commandOutcomes); err != nil {
 			if errors.Is(err, sessionanswers.ErrPublicationAtCutUnknown) {
 				leaveOut(r.Context(), "/items", "/total")
-				WriteJSON(w, http.StatusOK, model.SessionAnswersResponse{SessionID: session, Since: since})
+				WriteJSON(w, http.StatusOK, displaymodel.SessionAnswersResponse{SessionID: session, Since: since})
 				return
 			}
 			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
-	response := model.SessionAnswersResponse{SessionID: session, Since: since, Total: len(items), Items: items, Cursor: cursor}
+	within := items
 	if limited {
-		response.Items = sessionAnswersWithin(items, maxChars)
+		within = sessionAnswersWithin(items, maxChars)
 	}
-	if err := s.sessionAnswersAtTheCut(r.Context(), response.Items); err != nil {
+	response := displaymodel.SessionAnswersResponse{
+		SessionID: session, Since: since, Total: len(items), Items: displaymodel.SessionAnswersWithTrees(within), Cursor: cursor,
+	}
+	trees := wantsDisplayTrees(r)
+	if err := s.sessionAnswersAtTheCut(r.Context(), response.Items, trees); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The cut leaves out the question of an ask whose wording no record at the cut gives, and the
+	// tree of that question beside it, so the registration below reads a tree the answer then
+	// drops rather than one it shows (sessionAnswersAtTheCut).
+	reader := s.readDisplayTrees(r.Context(), trees)
+	shapeSessionAnswers(reader, response.Items)
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, response)
+}
+
+// shapeSessionAnswers registers the stored texts of each item with reader: the person's own
+// words, the question of the ask the item answers, declines or replies in, and each label an
+// answer chose (registerSelectedLabels), which fills the entry of SelectedTrees at its own
+// index so a reader draws a chosen option from the tree of exactly the label beside it.
+//
+// Every one of them is a stored text - a comment's or a message's body, an ask's answer text, an
+// ask's question, an option's label - so they go through the request's own reader, which copies
+// the bytes the write stored. The person's own words are read in the mode of the item's kind
+// (texttrees.ModeOfKind): a comment's and a message's body in the body mode their writers stored,
+// which draws the `<!-- legion: … -->` footer an agent appends as nothing, and an ask's answer
+// text and a decline's note in the latest mode, as every ask text is read. The question and the
+// labels are an ask's and are read in the latest mode, the reader's own. Dispatch's own words on
+// a decline are no stored text and carry no tree. With no reader every item stays as it stood, so
+// a caller that asked for no trees reads the bytes it read before.
+func shapeSessionAnswers(reader *displayTreeReader, items []displaymodel.SessionAnswerWithTrees) {
+	if reader == nil {
+		return
+	}
+	for index := range items {
+		item := &items[index]
+		reader.textIn(texttrees.ModeOfKind(item.Kind), &item.TextTree, item.Text)
+		if item.Ask != nil {
+			reader.text(&item.Ask.QuestionTree, item.Ask.Question)
+		}
+		registerSelectedLabels(reader, item.Selected, &item.SelectedTrees)
+	}
 }
 
 // listSessionAnswerChanges answers GET /api/v1/agents/{session_id}/answers?after=<cursor>: what
@@ -155,9 +195,11 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 // (sessionanswers.Changes), up to the event log's horizon (sinceHorizon), each item rendered over
 // the oldest window a read takes (sessionAnswersOldest), and the cursor the next read names. It
 // reads the whole of what changed, so it takes no since and no max_chars; command_outcomes reads as
-// the full read reads it. A cursor the log no longer holds, or one too far behind the horizon,
-// answers 409 ANSWERS_CURSOR_STALE, and the caller reads the whole list again. At a cut nothing
-// changes after any point, so the read answers no change and the cursor it was given.
+// the full read reads it. Each changed item carries the trees of its texts for a caller that sent
+// `Dispatch-Trees: 1`, as the full read's items do (shapeSessionAnswers). A cursor the log no
+// longer holds, or one too far behind the horizon, answers 409 ANSWERS_CURSOR_STALE, and the
+// caller reads the whole list again. At a cut nothing changes after any point, so the read answers
+// no change and the cursor it was given.
 func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request, caller model.Actor, session string, query url.Values) {
 	values := query["after"]
 	if len(values) != 1 {
@@ -181,8 +223,8 @@ func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		writeError(w, r, apicode.InvalidQuery, "command_outcomes must be true or false")
 		return
 	}
-	answer := model.SessionAnswersChanges{
-		SessionID: session, Cursor: after.Cursor(), Changed: []model.SessionAnswer{}, Removed: []model.SessionAnswerRef{},
+	answer := displaymodel.SessionAnswersChanges{
+		SessionID: session, Cursor: after.Cursor(), Changed: []displaymodel.SessionAnswerWithTrees{}, Removed: []model.SessionAnswerRef{},
 	}
 	if _, atCut := asof.CutFrom(r.Context()); atCut {
 		WriteJSON(w, http.StatusOK, answer)
@@ -194,7 +236,7 @@ func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		return
 	}
 	since := s.clock().Now().UTC().Add(-sessionAnswersOldest)
-	viewer, err := s.viewerOf(r.Context(), caller)
+	viewer, err := s.viewerAt(r.Context(), caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -209,7 +251,10 @@ func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer.Cursor, answer.Changed, answer.Removed = change.Next.Cursor(), change.Changed, change.Removed
+	answer.Cursor, answer.Changed, answer.Removed = change.Next.Cursor(), displaymodel.SessionAnswersWithTrees(change.Changed), change.Removed
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	shapeSessionAnswers(reader, answer.Changed)
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, answer)
 }
 
@@ -263,7 +308,7 @@ func sessionAnswersStart(name string, start, now time.Time) (time.Time, error) {
 func sessionAnswersWithin(items []model.SessionAnswer, maxChars int) []model.SessionAnswer {
 	sum := 0
 	for index, item := range items {
-		sum += itemblocks.Units16(item.Text) + itemblocks.Units16(item.DispatchWords)
+		sum += text.Units16(item.Text) + text.Units16(item.DispatchWords)
 		if sum > maxChars {
 			return items[:index+1]
 		}

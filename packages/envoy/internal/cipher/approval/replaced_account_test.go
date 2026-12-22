@@ -229,7 +229,7 @@ func TestARevokeAndAPageDecisionOfTheReplacedAccountNeverLeaveADecisionAfterIt(t
 		case "pending":
 			refused++
 			requireSignInLink(t, ciphertest.Response{Status: answer.Code, Header: answer.Header(), Body: answer.Body.String()}, p.recordID)
-			if err := r.machine.Cancel(ctx, p.requestID, enrollmentID); err != nil {
+			if err := r.machine.Cancel(ctx, p.requestID, enrollmentID, nil); err != nil {
 				t.Fatalf("round %d: cancel the request the round decided nothing on: %v", i, err)
 			}
 		default:

@@ -32,12 +32,12 @@ func useCommandBudget(t *testing.T) {
 }
 
 // A shim command ends with the shim itself. Under the tmux runtime a `kill-pane` gives every
-// process of the pane SIGHUP (internal/runtime/tmux's stop), and the jj of a read or an adoption
-// used to get it because it shared the pane's process group. Each command has a group of its own
-// now, so that signal reaches the shim alone (internal/procgroup), and the shim is what has to
-// pass the stop on: every command site builds its context from the one Run was given, so the stop
-// ends the command at once instead of leaving it to run against the clone every role of the issue
-// shares until its own budget ends it.
+// process of the pane SIGHUP (internal/runtime/tmux's stop), and the jj of a read used to get it
+// because it shared the pane's process group. Each command has a group of its own now, so that
+// signal reaches the shim alone (internal/procgroup), and the shim is what has to pass the stop
+// on: every command site builds its context from the one Run was given, so the stop ends the
+// command at once instead of leaving it to run against the clone every role of the issue shares
+// until its own budget ends it.
 //
 // What each case reads is the command's own end: its whole process group — the leader and the
 // child it had started — was signalled, and the shim returned without waiting for the command's
@@ -78,18 +78,17 @@ func TestTheShimsCommandEndsWithTheShimsStop(t *testing.T) {
 		request   shimwire.Frame
 	}{
 		{
-			name:      "the working-copy adoption",
-			workspace: func(t *testing.T) string { return t.TempDir() },
-			request: shimwire.AdoptWorkingCopy{
-				ID: "adopt-1", JJUser: "legion-implementer[bot]", JJEmail: "implementer@example.test",
-				TimeoutMs: commandBudgetMillis(t),
-			},
-		},
-		{
 			name:      "the workspace read",
 			workspace: func(t *testing.T) string { return t.TempDir() },
 			request: shimwire.WorkspaceWork{
 				ID: "read-1", Issue: workIssue, TimeoutMs: commandBudgetMillis(t),
+			},
+		},
+		{
+			name:      "the project release's read of unpushed work",
+			workspace: func(t *testing.T) string { return t.TempDir() },
+			request: shimwire.ReadUnpushed{
+				ID: "read-1", Issue: "ACME-3098", TimeoutMs: commandBudgetMillis(t),
 			},
 		},
 	} {
@@ -111,9 +110,8 @@ func TestTheShimsCommandEndsWithTheShimsStop(t *testing.T) {
 	}
 
 	t.Run("the daemon's shutdown, which reaches the shim as a frame and not as a signal", func(t *testing.T) {
-		r, p, record, _ := shimRunningACommand(t, t.TempDir(), shimwire.AdoptWorkingCopy{
-			ID: "adopt-2", JJUser: "legion-implementer[bot]", JJEmail: "implementer@example.test",
-			TimeoutMs: commandBudgetMillis(t),
+		r, p, record, _ := shimRunningACommand(t, t.TempDir(), shimwire.WorkspaceWork{
+			ID: "read-2", Issue: workIssue, TimeoutMs: commandBudgetMillis(t),
 		})
 
 		p.send(t, shimwire.Shutdown{})
@@ -135,9 +133,8 @@ func TestTheShimsCommandEndsWithTheShimsStop(t *testing.T) {
 		// for nothing at all and takes no wait on the clock (drainCommands). What ends this jj is
 		// procgroup's SIGKILL at the end of the command's own grace, a whole second after the
 		// SIGTERM this case reads and well past the step below that reads the bound.
-		r, p, record, clock := shimRunningACommand(t, t.TempDir(), shimwire.AdoptWorkingCopy{
-			ID: "adopt-3", JJUser: "legion-implementer[bot]", JJEmail: "implementer@example.test",
-			TimeoutMs: commandBudgetMillis(t),
+		r, p, record, clock := shimRunningACommand(t, t.TempDir(), shimwire.WorkspaceWork{
+			ID: "read-3", Issue: workIssue, TimeoutMs: commandBudgetMillis(t),
 		}, "FAKE_OMP_IGNORE_SIGTERM=1", "HANGING_JJ_IGNORE_SIGTERM=1")
 
 		p.send(t, shimwire.Shutdown{})
@@ -186,30 +183,29 @@ func TestTheShimsCommandEndsWithTheShimsStop(t *testing.T) {
 	})
 
 	t.Run("the daemon's shutdown, with the commands' whole stop span spent inside the agent's grace", func(t *testing.T) {
-		r, p, _, clock := shimRunningACommand(t, t.TempDir(), shimwire.AdoptWorkingCopy{
-			ID: "adopt-4", JJUser: "legion-implementer[bot]", JJEmail: "implementer@example.test",
-			TimeoutMs: commandBudgetMillis(t),
+		r, p, _, clock := shimRunningACommand(t, t.TempDir(), shimwire.WorkspaceWork{
+			ID: "read-4", Issue: workIssue, TimeoutMs: commandBudgetMillis(t),
 		}, "FAKE_OMP_IGNORE_SIGTERM=1")
 
 		p.send(t, shimwire.Shutdown{})
 		// terminate ends the commands just before it signals the agent, so the agent's notice of
-		// that signal and the adoption's own answer — its jj is ended by that same cancellation —
-		// are both on their way, in either order. The answer is what this case waits for: the one
+		// that signal and the read's own answer — its jj is ended by that same cancellation — are
+		// both on their way, in either order. The answer is what this case waits for: the one
 		// command this shim ever answered has returned by the time it is sent, which is the drain
 		// this case is about.
 		for seen := false; !seen; {
 			switch frame := p.next(t).(type) {
 			case shimwire.Raw:
 				if frame.Type != "fake_sigterm" {
-					t.Fatalf("the shim sent a %s frame, want the agent's notice of its SIGTERM or the adoption's answer", frame.Type)
+					t.Fatalf("the shim sent a %s frame, want the agent's notice of its SIGTERM or the read's answer", frame.Type)
 				}
-			case shimwire.AdoptWorkingCopyResult:
-				if frame.ID != "adopt-4" {
-					t.Fatalf("the shim answered %#v, want the result of adopt-4", frame)
+			case shimwire.WorkspaceWorkResult:
+				if frame.ID != "read-4" {
+					t.Fatalf("the shim answered %#v, want the result of read-4", frame)
 				}
 				seen = true
 			default:
-				t.Fatalf("the shim sent %#v, want the agent's notice of its SIGTERM or the adoption's answer", frame)
+				t.Fatalf("the shim sent %#v, want the agent's notice of its SIGTERM or the read's answer", frame)
 			}
 		}
 		answered := time.Now()

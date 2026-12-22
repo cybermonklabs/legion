@@ -11,8 +11,7 @@ import {
 import { verdict } from "./outside-path-reach-fixtures";
 
 const { check, planLists } = edgeFixtures(import.meta.url);
-const requireBlackhole =
-  process.env.GITHUB_ACTIONS === "true" && process.env.DISPATCH_REQUIRE_BLACKHOLE === "1";
+const requireBlackhole = process.env.DISPATCH_REQUIRE_BLACKHOLE === "1";
 
 if (requireBlackhole && withoutTools) {
   throw new Error("the blackhole tests require the edge script's host tools");

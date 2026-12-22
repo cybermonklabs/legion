@@ -21,7 +21,7 @@
 -- Use PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1.
 -- Run the way back of 20261203095600_join_reports before this one when the rollback requires both.
 -- Both run before the way back that drops plan_tasks or plan_steps.
--- Follow the recorded application order, not migration stamps ("The ways back a rollback runs" in docs/kubernetes.md).
+-- Follow the recorded application order, not migration stamps ("The ways back a rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md).
 -- plan_steps holds every project's rows, so the way back applies to the whole database.
 -- It drops the column and its check, then deletes this migration's version row.
 -- Each statement runs again without error, even after 20261117034837's way back drops plan_steps.

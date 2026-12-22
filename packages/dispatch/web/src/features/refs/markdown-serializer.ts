@@ -8,6 +8,7 @@ import {
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type { HeadlessProofEditor } from "@legion/proof-editor/headless";
 
+import { HELD_IMAGE_SOURCE } from "./held-markdown";
 import type { MarkdownEngine } from "./markdown-engine";
 import {
   buildDispatchReference,
@@ -16,6 +17,8 @@ import {
   referenceHref,
 } from "./routes";
 import { SEARCH_HIGHLIGHT_ATTRIBUTE } from "./search-highlight";
+import { timeTitle } from "./Timestamp";
+import { instantOf, isTimeAddress, TIME_LINK_ATTRIBUTE } from "./time-link";
 
 /**
  * The half of the Markdown engine written against ProseMirror's own classes, behind the same
@@ -43,7 +46,7 @@ import { SEARCH_HIGHLIGHT_ATTRIBUTE } from "./search-highlight";
  * any other and becomes a link `collectReferenceAnchors` titles. A picture on another website, or
  * another address that is neither pending nor a reference, is serialized as Proof serializes it.
  */
-function pictureSerializer(schema: Schema): DOMSerializer {
+function pictureSerializer(schema: Schema, held = false): DOMSerializer {
   const base = DOMSerializer.fromSchema(schema);
   const image = base.nodes.image;
   if (image === undefined) {
@@ -57,7 +60,12 @@ function pictureSerializer(schema: Schema): DOMSerializer {
         if (pending !== undefined) return pending;
         const picture = pictureReference(node.attrs);
         if (picture === undefined) {
-          return image(node);
+          const spec = image(node);
+          // Setting an image's source can fetch even before its node reaches the page.
+          if (held && Array.isArray(spec) && spec[0] === "img") {
+            return ["img", { ...spec[1], [HELD_IMAGE_SOURCE]: spec[1]?.src, src: null }];
+          }
+          return spec;
         }
         const { named, route } = picture;
         // The gate every sink of a typed reference goes through (`appHref`): a picture whose
@@ -79,6 +87,44 @@ function pictureSerializer(schema: Schema): DOMSerializer {
     },
     base.marks
   );
+}
+
+/**
+ * `base`, except for a link to a time the command bar's agent wrote
+ * (`[5 days ago](dispatch-time:2026-11-18T11:35:00Z)`, `dispatch-time.tsx`): a `<time>` of the
+ * instant its address names, showing the link's words, with the instant whole on hover as every
+ * other time the page draws in words has it (`Timestamp`). An address that names no instant draws
+ * the words alone. Either carries `TIME_LINK_ATTRIBUTE`, by which a body drawn with chips finds a
+ * time link whose words are an issue's key (`MarkdownBody`). Every other link is serialized as
+ * `base` serializes it: Proof's link sanitizer would draw a time's address as an empty link back
+ * to the page.
+ */
+function timeSerializer(base: DOMSerializer): DOMSerializer {
+  const link = base.marks.link;
+  if (link === undefined) {
+    return base;
+  }
+  return new DOMSerializer(base.nodes, {
+    ...base.marks,
+    link: (mark, inline) => {
+      const href: unknown = mark.attrs.href;
+      if (!isTimeAddress(href)) {
+        return link(mark, inline);
+      }
+      const instant = instantOf(href);
+      return instant === undefined
+        ? ["span", { [TIME_LINK_ATTRIBUTE]: "" }, 0]
+        : [
+            "time",
+            {
+              [TIME_LINK_ATTRIBUTE]: "",
+              datetime: instant,
+              title: timeTitle(new Date(instant)),
+            },
+            0,
+          ];
+    },
+  });
 }
 
 /** Proof's schema with the search highlight beside its own marks, which is what a tree the
@@ -103,7 +149,8 @@ export function buildEngine(proof: HeadlessProofEditor): MarkdownEngine {
     displaySchema,
     schema: proof.schema,
     renderSpec: DOMSerializer.renderSpec as RenderSpecWithAttrs,
-    serializer: pictureSerializer(displaySchema),
+    heldSerializer: timeSerializer(pictureSerializer(displaySchema, true)),
+    serializer: timeSerializer(pictureSerializer(displaySchema)),
     draw(tree) {
       try {
         // Built node by node rather than through `Node.fromJSON`, for the reason

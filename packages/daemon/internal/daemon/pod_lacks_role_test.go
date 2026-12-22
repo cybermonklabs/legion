@@ -265,13 +265,14 @@ func (r *lacksRoleRuntime) ReleaseIssue(ctx context.Context, issue, sandbox stri
 
 // SuspendIssue is the pause rig's teardown of a close, which takes the issue's pod once the store
 // authorized it.
-func (r *lacksRoleRuntime) SuspendIssue(ctx context.Context, issue, sandbox string, authorize func(context.Context) (bool, error)) error {
+func (r *lacksRoleRuntime) SuspendIssue(ctx context.Context, issue, sandbox string, authorize func(context.Context) (bool, error),
+	settle ...func(context.Context, runtime.ActRead) error) error {
 	authorized := false
 	err := r.pauseRuntime.SuspendIssue(ctx, issue, sandbox, func(ctx context.Context) (bool, error) {
 		act, err := authorize(ctx)
 		authorized = act && err == nil
 		return act, err
-	})
+	}, settle...)
 	if err == nil && authorized {
 		r.takeIssue(issue)
 	}
@@ -374,8 +375,8 @@ func (r *lacksRoleRig) startsTheChecker(method, path string, body any) {
 // lacksRoleBound is how long each wait of this test waits for what it waits for: a minute of the
 // rig's sweeps, each 200 ms after the last. The pause rig's waits for the daemon wait under it too
 // (pauseDaemonRig.waitFor, through await). The cases run in parallel, so a wait bounded by the
-// binary's deadline alone (testwait.Eventually) that never sees its state would fail every case
-// beside it at that deadline, not for a reason of its own.
+// binary's deadline alone that never sees its state would fail every case beside it at that
+// deadline, not for a reason of its own.
 const lacksRoleBound = time.Minute
 
 // await waits for holds at most lacksRoleBound, asking it every 100 ms, and otherwise fails the

@@ -9,7 +9,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/forward-merge", Auth: authAny, Versions: onlyV2,
-		Read: readNoHistoryNoted("The App reads GitHub and records its rate-limit observations, as the app-installation read does; the conflict worker writes no Dispatch data."),
+		Sight: sightOpenOnly,
+		Read:  readNoHistoryNoted("The App reads GitHub and records its rate-limit observations, as the app-installation read does; the conflict worker writes no Dispatch data."),
 		Description: "Read one approved from commit and new to commit against base, a branch resolved once through Dispatch's contents-read App token. " +
 			"The merge window's conflict worker answers forward_merge_only, base_merges_only and the complete conflict_merges inventory. " +
 			"base_merges_only is true when from is an ancestor of to and every commit from..to adds that base lacks is a two-parent merge of base, whatever tree it records; a commit beside a base commit the branch already holds counts only where it records the branch's own tree, so it hides no edit. forward_merge_only also requires each merge to re-merge cleanly to its recorded tree. " +

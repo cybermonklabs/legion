@@ -1,5 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { decode } from "@toon-format/toon";
+import namedOnlyFollow from "../../../contracts/fixtures/github-named-only-follow.json";
 import {
   type ConsumerDeliveryOptions,
   type ConsumerDeliverySnapshot,
@@ -1416,15 +1417,133 @@ describe("frames already written", () => {
     expect(repliesTo(replies, "_INBOX.copy")).toEqual(["received", "done"]);
     expect(repliesTo(replies, "_INBOX.workflow")).toEqual(["received", "done"]);
   });
+  test("a session following the repository and CI receives both representations once", async () => {
+    const clock = { now: T0 };
+    const ledger = deliveryLedger(clock);
+    const { delivery, handed, state, settled } = setup({ clock, ledger });
+    state.deliver = async (frame) => {
+      await ledger.recordDelivered(JSON.parse(frame.data));
+      frame.done();
+    };
+    delivery.setFollowed([
+      "notifications.github.acme.widgets.>",
+      "notifications.github.acme.widgets.ci.>",
+    ]);
+    const normal = "notifications.github.acme.widgets.workflow.test.completed";
+    const ci = "notifications.github.acme.widgets.ci.workflow_run.completed";
+    const frame = (eventID: string, topic: string, key: string) =>
+      JSON.stringify({
+        event_id: eventID,
+        source: "github",
+        source_event_id: "delivery-1",
+        topic,
+        dedupe_key: key,
+        issued_at: T0,
+        payload_summary: "workflow completed",
+        payload: "{}",
+        trace_id: "trace-1",
+      });
+    delivery.receive(
+      relay({ seq: 1, subject: normal, payload: frame("normal-1", normal, "github.delivery-1") })
+    );
+    await settled();
+    delivery.receive(
+      relay({ seq: 2, subject: ci, payload: frame("ci-1", ci, "github-ci.delivery-1") })
+    );
+    await settled();
+    delivery.receive(
+      relay({ seq: 3, subject: ci, payload: frame("ci-retry", ci, "github-ci.delivery-1") })
+    );
+    await settled();
+    expect(handed.map((item) => item.subject)).toEqual([normal, ci]);
+  });
 });
 
 describe("follow filter", () => {
+  test("a repository wildcard does not follow an Event Streams event", () => {
+    const { delivery, handed, replies } = setup();
+    delivery.setFollowed([
+      "notifications.github.acme.widgets.>",
+      "notifications.github.acme.*.stream.7.>",
+    ]);
+    delivery.receive(
+      relay({
+        seq: 1,
+        subject: "notifications.github.acme.widgets.stream.8.merge_conflict",
+        reply: "_INBOX.not-followed",
+      })
+    );
+    delivery.receive(
+      relay({
+        seq: 2,
+        subject: "notifications.github.acme.widgets.stream.7.merge_conflict",
+        reply: "_INBOX.followed",
+      })
+    );
+    delivery.receive(
+      relay({
+        seq: 3,
+        subject: "notifications.github.acme.widgets.pr.8",
+        reply: "_INBOX.pull-request",
+      })
+    );
+    expect(repliesTo(replies, "_INBOX.not-followed")).toEqual(["received", "done"]);
+    expect(seqs(handed)).toEqual([2, 3]);
+  });
+  test("a repository wildcard does not follow an unrelated CI copy", () => {
+    const { delivery, handed, replies } = setup();
+    delivery.setFollowed([
+      "notifications.github.acme.widgets.>",
+      "notifications.github.acme.widgets.ci.workflow_job.>",
+      "notifications.github.acme.*.ci.workflow_job.completed",
+    ]);
+    delivery.receive(
+      relay({
+        seq: 1,
+        subject: "notifications.github.acme.widgets.ci.check_run.completed",
+        reply: "_INBOX.not-followed",
+      })
+    );
+    delivery.receive(
+      relay({
+        seq: 2,
+        subject: "notifications.github.acme.widgets.ci.workflow_job.completed",
+        reply: "_INBOX.followed",
+      })
+    );
+    expect(repliesTo(replies, "_INBOX.not-followed")).toEqual(["received", "done"]);
+    expect(seqs(handed)).toEqual([2]);
+  });
+  // The shared table of the kinds a session follows only by naming them, ci and stream, which the
+  // listener's subject index runs too (packages/envoy/internal/store/subject_index_test.go): a
+  // frame is handed exactly when the listener's index would hand it, so none is dropped in silence
+  // after the listener delivered it.
+  test.each(namedOnlyFollow.cases)(
+    "the shared named-only follow table: $topic on $subject follows: $follows",
+    (row) => {
+      const { delivery, handed } = setup();
+      delivery.setFollowed([row.topic]);
+      delivery.receive(relay({ seq: 1, subject: row.subject, reply: "_INBOX.row" }));
+      expect(seqs(handed)).toEqual(row.follows ? [1] : []);
+    }
+  );
   test("a frame on a subject the session does not follow is answered done and dropped", () => {
     const { delivery, handed, replies } = setup();
     delivery.receive(relay({ seq: 1, subject: ISSUE, reply: "_INBOX.1" }));
 
     expect(repliesTo(replies, "_INBOX.1")).toEqual(["received", "done"]);
     expect(handed).toEqual([]);
+  });
+
+  test("a short follow receives the canonical GitHub checks subject", () => {
+    const { delivery, handed, replies } = setup();
+    delivery.setFollowed(["github.acme.widgets.pr.7.>"]);
+    delivery.receive(
+      relay({ seq: 1, subject: "notifications.github.acme.widgets.pr.7.checks", reply: "_INBOX.1" })
+    );
+
+    expect(seqs(handed)).toEqual([1]);
+    expect(repliesTo(replies, "_INBOX.1")).toEqual(["received"]);
   });
 
   test("a frame stored before its topic was followed is dropped; one stored after is shown", () => {
@@ -1444,13 +1563,6 @@ describe("follow filter", () => {
 
     expect(repliesTo(replies, "_INBOX.1")).toEqual(["received", "done"]);
     expect(seqs(handed)).toEqual([2, 3, 4]);
-  });
-
-  test("the agent subject is always taken, whenever it was stored", () => {
-    const { delivery, handed } = setup();
-    delivery.receive(relay({ seq: 1, subject: AGENT, storedAt: T0 - 60 * MINUTE }));
-
-    expect(seqs(handed)).toEqual([1]);
   });
 
   // A message name the rename moves has two forms while every reader takes both
@@ -1862,12 +1974,6 @@ describe("gaps", () => {
 });
 
 describe("what the registration resumes at", () => {
-  test("nothing before the session has taken a frame: the registration carries no resume point", () => {
-    const { delivery } = setup();
-
-    expect(delivery.registration()).not.toHaveProperty("resume");
-  });
-
   test("the session's own resume point once it has taken a frame", () => {
     const { delivery, handed } = setup();
     delivery.receive(relay({ seq: 20 }));

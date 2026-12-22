@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -235,7 +236,7 @@ var readOnlyAt = time.Date(2026, 11, 27, 11, 0, 0, 0, time.UTC).UnixMilli()
 
 // prepareLeftServer makes, as the test's superuser, what the cases need: the client's login, to
 // which the role without rights (noRightsRole) is granted, so that SET ROLE of it is allowed; the
-// login locked out of every table; and the two databases, each made as docs/testing.md asks
+// login locked out of every table; and the two databases, each made as docs/testing/a-database-a-go-test-creates.md asks
 // (strategy file_copy, then testdb.WithoutJIT). In each, public grants nothing to PUBLIC and USAGE
 // and CREATE to the client's login, so that the client makes and owns the tables in names.database,
 // as a pod's agent login may, and neither the login locked out nor the role without rights reaches a
@@ -493,7 +494,7 @@ func (p packageClient) inside(ctx context.Context) (app, isolation string, pid u
 	return app, isolation, uint32(backend), err
 }
 
-func (p packageClient) conn() *pgx.Conn { return p.c.c }
+func (p packageClient) conn() *pgx.Conn { return raw(p.c) }
 
 // pauseInNextTransaction waits before the first work statement after the opening.
 func pauseInNextTransaction() func(sql string) {
@@ -999,7 +1000,7 @@ func (r *leftRun) entryCase(t *testing.T, c leftCase) *leftOutcome {
 			address = r.server.admin
 		}
 		conn = tracedConn(t, address, trace)
-		if left, leftValue, err = leaveOn(ctx, conn.c, c); err != nil {
+		if left, leftValue, err = leaveOn(ctx, raw(conn), c); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1101,13 +1102,13 @@ func (r *leftRun) fourInARow(t *testing.T) *leftOutcome {
 	sent, connects := trace.take()
 	pids := openings(sent)
 	r.record(sent)
-	if err == nil || !strings.Contains(err.Error(), "SQLSTATE 42501") || !strings.Contains(err.Error(), fmt.Sprintf("%d tries", tries)) {
+	if err == nil || !strings.Contains(err.Error(), "SQLSTATE 42501") || !strings.Contains(err.Error(), fmt.Sprintf("%d tries", pg.SessionStoreTries)) {
 		o.fail(condOperations, "Written as a login locked out of every table = %v, %t, %v; want it to fail after %d tries naming SQLSTATE 42501",
-			at, found, err, tries)
+			at, found, err, pg.SessionStoreTries)
 	}
-	if connects != tries-1 || len(pids) != tries || !distinct(pids) {
+	if connects != pg.SessionStoreTries-1 || len(pids) != pg.SessionStoreTries || !distinct(pids) {
 		o.fail(condClosed, "the client opened %d new connections and its transaction on backends %v; want %d opened and %d distinct backends",
-			connects, pids, tries-1, tries)
+			connects, pids, pg.SessionStoreTries-1, pg.SessionStoreTries)
 	}
 	if !r.gone(t, pids...) {
 		o.fail(condClosed, "the backends %v the client closed are not all gone from pg_stat_activity", pids)

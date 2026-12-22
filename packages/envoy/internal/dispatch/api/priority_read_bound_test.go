@@ -27,14 +27,27 @@ import (
 const (
 	prioritiesReadReads    = 200
 	prioritiesReadQuantile = 0.9
+	// prioritiesReadReferenceStatements and prioritiesReadReferenceRoundTrips are what resolving
+	// the corpus's description references adds to the full form (readPriorityReferences), as a
+	// run of this test measured them on PostgreSQL 18.6 (2026-12-18): the corpus cites issues
+	// alone, so the resolver reads the cited issues (refs.TargetNames), a statement and a round
+	// trip. What the caller sees it takes from the sight gate's one read (referenceTargets,
+	// requestViewer), which requireShape counts beside the read's own.
+	prioritiesReadReferenceStatements = 1
+	prioritiesReadReferenceRoundTrips = 1
 )
 
 // TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan reads GET /api/v1/priorities and GET
-// /api/v1/priorities?summary=true, with no project as the pages send them, on the corpus of
-// production's counts (seedPrioritiesReadCorpus), under each of the two plans a connection runs a
-// statement with: the generic plan and the plan made for its values, each forced on the one
-// connection of the server's pool (newPrioritiesReadServer), which runs with JIT off as
-// production's Cloud SQL does.
+// /api/v1/priorities?summary=true, with no project and with `Dispatch-Trees: 1` as the pages send
+// them, so every read gives each description its display tree and its references
+// (readPriorityTrees, readPriorityReferences), on the corpus of production's counts
+// (seedPrioritiesReadCorpus), under each of the two plans a connection runs a statement with: the
+// generic plan and the plan made for its values, each forced on the one connection of the server's
+// pool (newPrioritiesReadServer), which runs with JIT off as production's Cloud SQL does. The
+// corpus's descriptions cite issues, so the full form also pays for resolving them
+// (prioritiesReadReferenceStatements); the summary lists no priority and resolves none.
+// TestThePrioritiesReadResolvesItsDescriptionsReferencesInStatementsPerKind holds that cost to a
+// statement per kind of target however many references.
 //
 // For each form it first holds the answer to the counts the corpus was built to hold
 // (readCorpusAnswerFaults), because a time of a wrong answer shows nothing. Then it times 200
@@ -58,14 +71,18 @@ const (
 //	c-both-forms: shape: form=full plan=<generic|custom> statements=<n> round_trips=<n> event_probes=<n> fields=<source> pair=<source>
 //	c-both-forms: shape: form=summary plan=<generic|custom> statements=<n> round_trips=<n> event_probes=<n> fields=<source>
 //
-// statements and round_trips are what the server sent for the counted read, as the trace of
-// TestPrioritiesReadSpeed counts them (speedTrace), and event_probes the runs of every scan of
-// events_issue_key_seq_key in the read's plans (prioritiesStatementPlan.eventProbes). fields and
-// pair say where the form's statement takes its member issues' fields and their newest-event pair
-// from, priority_members or issues, as a write of them onto priority_members alone shows
-// (prioritiesReadSources). This is the steady state: the test fails where a form sends other than
-// 2 statements in 2 round trips, where it probes an event, and where it takes a member issue's
-// fields or its pair from anything but priority_members.
+// statements and round_trips are the read's own, of what the server sent for the counted read as
+// the trace of TestPrioritiesReadSpeed counts them (speedTrace), and event_probes the runs of every
+// scan of events_issue_key_seq_key in the read's plans (prioritiesStatementPlan.eventProbes). fields
+// and pair say where the form's statement takes its member issues' fields and their newest-event
+// pair from, priority_members or issues, as a write of them onto priority_members alone shows
+// (prioritiesReadSources). This is the steady state: the test fails, before it reads anything of
+// the read's statements, where a request sends other than the read's own 2 statements in 2 round
+// trips and the sight gate's one resolve of what the caller sees in 1 beside them
+// (prioritiesRequest.requireShape); and it fails where it probes an event, and where it takes a
+// member issue's fields or its pair from anything but priority_members. The resolve is no part of
+// the read's database time, plans or bound, which are the read's own as they were before the gate
+// sent it; a line of its own says what it took (c-both-forms: gate).
 //
 // Last, it holds each form's own statement to the two plans reading alike, the rule this read is
 // held under wherever its plans are read (planBuffersRatio), which this test holds for the
@@ -80,10 +97,9 @@ const (
 // TestThePrioritiesReadKeepsItsPlansWithAProjectNamed holds every statement of both forms to the
 // same ratio with the largest project named; this holds the statement each form sends with none,
 // which is what the pages send.
+//
+//nolint:paralleltest // it times reads with a wall clock and reads shared-buffer counts, and the clock, the cores and Postgres's shared buffers are the whole process's and server's, which the package's parallel tests use at the same time; it runs before them, alone.
 func TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan(t *testing.T) {
-	// Not parallel: it times reads with a wall clock and reads shared-buffer counts, and the
-	// clock, the cores and Postgres's shared buffers are the whole process's and server's, which
-	// the package's parallel tests use at the same time; it runs before them, alone.
 	corpus := seedPrioritiesReadCorpus(t)
 	t.Log(corpus.census)
 	corpus.census.hold(t)
@@ -135,7 +151,19 @@ func measurePrioritiesRead(t *testing.T, corpus readCorpus, served prioritiesRea
 	t.Helper()
 	target := form.target(nil)
 	described := form.called + " under " + served.plan.called
-	answer, statements, roundTrips := served.warm(t, target)
+	answer, request := served.warm(t, target)
+	// The request's shape first, every statement it sent counted: the read's own, with the full
+	// form's resolve of the references its descriptions hold (prioritiesReadReferenceStatements),
+	// and the gate's one resolve beside them (requireShape). What follows reads the read's own
+	// statements by their text, so a request of other statements would time, plan and EXPLAIN
+	// those instead.
+	wantOwn := priorityBodyStatements + prioritiesReadReferenceStatements
+	wantOwnTrips := priorityReadRoundTrips + prioritiesReadReferenceRoundTrips
+	if form.summary {
+		wantOwn, wantOwnTrips = prioritySummaryStatements, priorityReadRoundTrips
+	}
+	request.requireShape(t, form.called, wantOwn, wantOwnTrips)
+	statements, roundTrips := request.own, request.roundTrips-viewerResolveRoundTrips
 	if faults := readCorpusAnswerFaults(decodeBody[displaymodel.Priorities](t, answer), form.summary); len(faults) > 0 {
 		t.Fatalf("%s answers what the corpus was not built to answer, so its time would show nothing: %v", described, faults)
 	}
@@ -172,6 +200,13 @@ func measurePrioritiesRead(t *testing.T, corpus readCorpus, served prioritiesRea
 	for index, statement := range statements {
 		plans[index] = served.explain(t, statement)
 	}
+	// The gate's resolve is a statement of every request and no part of the read's own time,
+	// plans or bound, which are the read's alone, as they were before the gate sent it; its own
+	// line says what it took beside them.
+	resolve := served.explain(t, request.resolve)
+	t.Logf("c-both-forms: gate: form=%s plan=%s %s, 1 statement in 1 round trip beside the read's own: EXPLAIN (ANALYZE, BUFFERS) %.1f ms executing and %.1f planning, %.0f shared buffers (hit %.0f, read %.0f)\n%s",
+		form.name, served.plan.name, request.resolve.name, resolve.milliseconds, resolve.planning, resolve.buffers(), resolve.hit, resolve.read,
+		indentPlan(resolve.text))
 
 	sorted := slices.Clone(reads)
 	slices.Sort(sorted)
@@ -200,13 +235,6 @@ func measurePrioritiesRead(t *testing.T, corpus readCorpus, served prioritiesRea
 	sources := prioritiesReadSources(t, corpus, served, form, target)
 	fmt.Printf("c-both-forms: shape: form=%s plan=%s statements=%d round_trips=%d event_probes=%.0f%s\n",
 		form.name, served.plan.name, len(statements), roundTrips, probes, sources.shape())
-	wantStatements := priorityBodyStatements
-	if form.summary {
-		wantStatements = prioritySummaryStatements
-	}
-	if len(statements) != wantStatements || roundTrips != priorityReadRoundTrips {
-		t.Errorf("%s sends %d statements in %d round trips, want %d in %d", form.called, len(statements), roundTrips, wantStatements, priorityReadRoundTrips)
-	}
 	if probes != 0 {
 		t.Errorf("%s under %s probes %s %.0f times, want 0 in steady state", form.called, served.plan.called, newestEventIndex, probes)
 	}

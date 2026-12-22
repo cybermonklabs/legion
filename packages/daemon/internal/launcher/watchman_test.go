@@ -68,8 +68,9 @@ const watchmanDefaultStateRoot = "/usr/local/var/run"
 // launcher clones it into namespaces of its own, and it reads what it would have been given on the
 // command line from its environment. It exits rather than returning, so nothing of the test
 // framework is written on the output the launcher copies into its log.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestWatchmanHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	body := os.Getenv(watchmanHelperEnv)
 	if body == "" {
 		return
@@ -128,9 +129,9 @@ func watchmanClock(t *testing.T, ws string) string {
 // tree, as it does with no watchman. watchman runs where every directory a role's namespace covers
 // is empty, so a trigger any client of the socket registers, which watchman runs as itself, reads
 // no role's files. A watchman that ends is started again, and the launcher's end ends it.
+//
+//nolint:paralleltest // it writes the package variables watchmanLaunch, containerInit, the role layout and watchmanRestartDelay.
 func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing.T) {
-	// Not parallel: it writes the package variables watchmanLaunch, containerInit, the role layout
-	// and watchmanRestartDelay.
 	requireRoleNamespaces(t)
 	program := requireWatchman(t)
 	tmp := useWatchmanHelper(t)
@@ -173,7 +174,7 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(cleanupBeforeDeadline(t)):
+		case <-time.After(cleanupBound(t)):
 			t.Errorf("the pod's watchman did not end with the launcher's context; the log:\n%s", log.String())
 		}
 	})
@@ -185,7 +186,7 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 	const snapshotKept = "; jj in the workspace now reads only what watchman says changed"
 	primed := func(times int) {
 		t.Helper()
-		if !testwait.Holds(beforeDeadline(t), testwait.Poll, func() bool {
+		if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
 			lines := log.String()
 			return strings.Count(lines, "launcher: watchman: serving at "+sock) >= times && strings.Count(lines, snapshotKept) >= times
 		}) {
@@ -212,7 +213,7 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 	// one for a new file.
 	client := func(stdin string, args ...string) string {
 		t.Helper()
-		cmd := exec.Command(program, append(append([]string{"--no-spawn", "--no-pretty"}, watchmanPaths(root, root, sock)...), args...)...)
+		cmd := exec.CommandContext(testwait.Context(t), program, append(append([]string{"--no-spawn", "--no-pretty"}, watchmanPaths(root, root, sock)...), args...)...)
 		cmd.Env, cmd.Dir, cmd.Stdin = fixtureenv.Isolated(gitHome), root, strings.NewReader(stdin)
 		output, err := cmd.Output()
 		if err != nil {
@@ -227,7 +228,7 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 	// A role's jj: told the socket, it reads a planted edit through watchman, whose clock it keeps.
 	jj := func(sockAt string, args ...string) string {
 		t.Helper()
-		cmd := exec.Command("jj", append([]string{`--config=fsmonitor.backend="watchman"`, "--config=git.abandon-unreachable-commits=false"}, args...)...)
+		cmd := exec.CommandContext(testwait.Context(t), "jj", append([]string{`--config=fsmonitor.backend="watchman"`, "--config=git.abandon-unreachable-commits=false"}, args...)...)
 		cmd.Env, cmd.Dir = append(f.run.Env, WatchmanSockVariable+"="+sockAt), f.ws
 		output, err := cmd.CombinedOutput()
 		if err != nil {
@@ -281,7 +282,7 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 		t.Fatal(err)
 	}
 	var listed []byte
-	if !testwait.Holds(beforeDeadline(t), testwait.Poll, func() bool {
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
 		listed, err = os.ReadFile(saw)
 		return err == nil
 	}) {
@@ -300,7 +301,7 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 	// one serves there is no socket, and an edit planted meanwhile is read by a role's jj walking the
 	// tree, then by the next watchman's jj.
 	client("", "shutdown-server")
-	if !testwait.Holds(beforeDeadline(t), testwait.Poll, func() bool {
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
 		lines := log.String()
 		return strings.Contains(lines, "launcher: watchman: watchman ended (exit status 0)") && strings.Contains(lines, "launcher: watchman: its init ended")
 	}) {
@@ -339,7 +340,7 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(beforeDeadline(t)):
+	case <-time.After(waitBound(t)):
 		t.Fatalf("the pod's watchman did not end with the launcher's context; the log:\n%s", log.String())
 	}
 	// Each of the two inits made a home of its own under its TMPDIR, and removed it as it ended.
@@ -350,8 +351,9 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 
 // A launcher that is not its container's first process, or whose working directory is no issue
 // workspace, serves no watchman: it says why in one line and tells its generations no socket.
+//
+//nolint:paralleltest // it writes the package variable containerInit.
 func TestALauncherServesNoWatchmanWhereThePodHasNoIssueWorkspace(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit.
 	for _, tc := range []struct {
 		name, says string
 		first      bool

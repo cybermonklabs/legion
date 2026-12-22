@@ -11,6 +11,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/messages/{id}/deliveries",
 	Auth:        authAny,
+	Sight:       sightPath,
 	Description: "Retry delivering a targeted message.",
 	Handler:     (*server).createDelivery,
 	Successor:   successorIs(http.MethodPost, "/messages/{id}/deliveries"),

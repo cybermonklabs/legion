@@ -395,15 +395,24 @@ streams, moves to that place once the journal holds it.
 
 ## A `task` subagent
 
-A `task` subagent runs its own instance of this extension inside its parent's process and shares
-the parent's Envoy identity (`subagentSessionCheck` in `@legion/pi-shared/subagent-session`): the
-instance skips its `session_start` and its session switches, so it registers nothing and opens no
-relay subject. Its reply address is its parent's session, found through the sessions each
-top-level instance publishes under `Symbol.for("legion.pi-envoy.envoy-session")`
-(`src/envoy-session.ts`); when none of them is its parent, it has no reply address. The listener
-forwards a role message to no holder that is the message's own source, so a subagent's
-`envoy_publish` to a role its parent holds reaches no session: the subagent reaches its parent
-with a `write` to the parent's `agent://` address.
+A `task` subagent runs its own instance of this extension inside its parent's process.
+When it runs on the main thread, it can use `envoy_subscribe`, `envoy_unsubscribe` and `envoy_list` for its own topic subscriptions.
+The parent's listener registration carries those topics, but a matching event reaches the
+subagent's conversation, not the parent's unless the parent also follows it.
+The subagent's subscriptions end when its session shuts down.
+
+On a listener with direct subagent support, `envoy_whoami` and `envoy_send` register the subagent's private address on the parent's relay.
+The host roster or transcript ancestry identifies the parent, including after it switches sessions.
+Worker threads ask the main thread to register the address and pass replies to them.
+The reply hint names the subagent, and direct replies do not appear in the parent's `envoy_inbox`.
+The parent can revive a parked subagent to deliver a reply.
+The tools use the parent's address only after a successful registration with a listener that has never advertised direct subagent support.
+Once the listener advertises that support, failed registration or a missing capability returns an error instead of using the parent's address.
+
+`envoy_publish` uses the parent's session as the source when it can find the parent.
+The listener forwards a role message to no holder that is the message's own source, so a
+subagent's `envoy_publish` to a role its parent holds reaches no session.
+The subagent reaches its parent with a `write` to the parent's `agent://` address.
 
 ## Session identity
 
@@ -625,7 +634,7 @@ From this directory:
 
 ```sh
 bun run test
-bun test extensions/envoy.test.ts -t "<name>"   # one test
+bun run test:main extensions/envoy.test.ts -t "<name>"   # one test, under the scripts' guard
 bun run typecheck   # renders the Dispatch API types from the documents first, then tsc --noEmit
 bun run lint
 bun run build

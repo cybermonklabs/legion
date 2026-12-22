@@ -4,9 +4,11 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -23,6 +25,33 @@ import (
 
 // hexOf is a commit id of 40 hexadecimal digits that repeats digit.
 func hexOf(digit string) string { return strings.Repeat(digit, 40) }
+
+func init() { sightWalkSeeds = append(sightWalkSeeds, seedHiddenAttestation) }
+
+// seedHiddenAttestation records one attestation of HIDDEN's issue as HIDDEN's own daemon writes it
+// (workflowstore.PutAttestation), so GET /api/v1|v2/issues/{key}/attestations answers a viewer that
+// sees HIDDEN that attestation at HIDDEN's values, and the mounted walk can tell the read holds it
+// to its caller: the outsider and the restricted member read none of it.
+func seedHiddenAttestation(t *testing.T, tour *routeTour, f *sightFixture) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := tour.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the attestation of HIDDEN's issue: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	daemon := model.Actor{Kind: "session", ID: legionDaemonSessionPrefix + sightHidden, Proven: true}
+	if _, err := workflowstore.PutAttestation(ctx, tx, workflowstore.AttestationWrite{
+		Issue: f.hidden.issue, Project: sightHidden, Generation: 1, Task: "a", Attester: "c", Place: 1,
+		Step: uuid.NewString(), Entry: 1, Attempt: 1, SourceHead: hexOf("a"), ReadHead: hexOf("c"),
+		Verdict: workflowstore.VerdictPass,
+	}, daemon, time.Now()); err != nil {
+		t.Fatalf("record an attestation of HIDDEN's issue %s: %v", f.hidden.issue, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the attestation of HIDDEN's issue: %v", err)
+	}
+}
 
 // attestationBody is the daemon's write of the attestation step 1 of task c gives on task a: it
 // read a's head aaaa… at cccc… and passed it, with its run's step record id and entry and attempt 1.
@@ -274,6 +303,62 @@ func TestAnAcceptanceWriteRefusesAllButTheAssignee(t *testing.T) {
 	if code, text := refusalOf(t, unassigned); unassigned.Code != http.StatusForbidden || code != apicode.StepWriter.V1Name() || !strings.Contains(text, "has no assignee") {
 		t.Fatalf("an issue with no assignee: status=%d body=%s, want 403 STEP_WRITER saying it has no assignee", unassigned.Code, unassigned.Body.String())
 	}
+}
+
+// An acceptance the issue's assignee records appends one step.recorded, as the daemon's write of
+// a run does: a row no issue owns, by alice and waking nobody, carrying the record as the steps
+// read lists it and the fields her write set. The same write again, at /api/v1 and at /api/v2,
+// appends none, and so do the refused writes: bob's acceptance and her commits on the daemon's run.
+func TestAnAssigneesAcceptanceAppendsItsStepRecorded(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createTestIssue(t, handler, "LEG", "Accepted with an event")
+	daemons := uuid.NewString()
+	if written := putStep(t, handler, issue, daemons, withFields(acceptanceBody(), map[string]any{"actor": daemonSessionOf("LEG")})); written.Code != http.StatusOK {
+		t.Fatalf("the daemon's acceptance: status=%d body=%s, want 200", written.Code, written.Body.String())
+	}
+	before := len(stepEventsOf(t, database, issue))
+
+	id := workflowstore.AcceptanceStepID(issue, "acme/widgets", 12, hexOf("e"))
+	body := withFields(acceptanceBody(), map[string]any{"end_commit": hexOf("e")})
+	if written := dispatchRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+id, body, "alice"); written.Code != http.StatusOK {
+		t.Fatalf("her acceptance: status=%d body=%s, want 200", written.Code, written.Body.String())
+	}
+	recorded := stepEventsOf(t, database, issue)
+	if len(recorded) != before+1 {
+		t.Fatalf("her acceptance left %d step.recorded events beside the daemon's %d, want one", len(recorded)-before, before)
+	}
+	hers := recorded[before]
+	if hers.Actor.Kind != "user" || hers.Actor.ID != "alice" || hers.Notify {
+		t.Fatalf("her acceptance's event is by %+v, notify %t, want alice and no wake", hers.Actor, hers.Notify)
+	}
+	if read := stepRead(t, handler, issue, id); !reflect.DeepEqual(hers.Record.StepRecord, read) {
+		t.Fatalf("her acceptance's event carries %+v, want the record the steps read lists, %+v", hers.Record.StepRecord, read)
+	}
+	if record := hers.Record.StepRecord; record.Role != "acceptance" || record.EndCommit == nil || *record.EndCommit != hexOf("e") {
+		t.Fatalf("her acceptance's event carries %+v, want role acceptance at end commit %s", record, hexOf("e"))
+	}
+	stated := []string{"issue", "task", "kind", "step", "role", "generation", "ended_at", "result", "repo", "pull_request", "end_commit"}
+	if changed := slices.Sorted(slices.Values(hers.Record.Changed)); !slices.Equal(changed, slices.Sorted(slices.Values(stated))) {
+		t.Fatalf("her acceptance's event names %v changed, want the fields her write set, %v", hers.Record.Changed, stated)
+	}
+
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		if written := dispatchRequest(t, handler, http.MethodPut, prefix+"/issues/"+issue+"/steps/"+id, body, "alice"); written.Code != http.StatusOK {
+			t.Fatalf("her acceptance again at %s: status=%d body=%s, want 200", prefix, written.Code, written.Body.String())
+		}
+	}
+	under := "/api/v1/issues/" + issue + "/steps/"
+	if refused := dispatchRequest(t, handler, http.MethodPut, under+uuid.NewString(), acceptanceBody(), "bob"); refused.Code != http.StatusForbidden {
+		t.Fatalf("bob's acceptance: status=%d body=%s, want 403", refused.Code, refused.Body.String())
+	}
+	if refused := dispatchRequest(t, handler, http.MethodPut, under+daemons+"/commit-set", map[string]any{"end_commit": hexOf("f")}, "alice"); refused.Code != http.StatusForbidden {
+		t.Fatalf("her commits on the daemon's run: status=%d body=%s, want 403", refused.Code, refused.Body.String())
+	}
+	if after := stepEventsOf(t, database, issue); len(after) != before+1 {
+		t.Fatalf("her acceptance again and the refused writes left %d step.recorded events beside the daemon's, want her one", len(after)-before)
+	}
+	ownedByNoIssue(t, issue, stepEventsOf(t, database, issue))
 }
 
 // The assignee's acceptance client names the accepted head in the step write that makes the run,

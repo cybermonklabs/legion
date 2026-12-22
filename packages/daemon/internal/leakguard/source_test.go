@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/testport"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // sourceToken is the read-only token the tests' Source mints, and the bearer the fake GitHub
@@ -578,7 +579,7 @@ func TestACallerThatGivesUpDoesNotEndTheReadOthersWaitOn(t *testing.T) {
 		_, err := source.Get(gaveUp, theTag)
 		first <- err
 	}()
-	<-arrived
+	testwait.Receive(t, "the first read to reach the fake", arrived)
 	type answer struct {
 		served Served
 		err    error

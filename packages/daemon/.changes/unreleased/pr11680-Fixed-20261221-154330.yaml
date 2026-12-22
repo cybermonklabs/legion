@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    The workspace read that a pod update round and the idle release make no longer fails when a clone
+    holds thousands of side heads. Each jj query that names those heads or the listed work reads its
+    revision set from a private temporary configuration file instead of a command-line argument, which
+    Linux limits to 128 KiB. A pod's launcher stages the file in the read's own home. A failed query
+    still fails the whole read, with no partial work.
+time: 2026-12-21T15:43:30.44303658Z
+custom:
+    Issue: pr11680

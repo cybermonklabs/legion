@@ -16,7 +16,7 @@ import { readStored, type StoredState, sameStored, storedForRecord } from "../wi
 import { formFixtures, negativeFixtures } from "./fixtures";
 import { openLiveDocument, openReadOnlyDocument, openVersion } from "./mounts";
 import { expectEditorDrawing, expectKept, PROJECT } from "./rows";
-import { latestText, seedDocument, storedVersion, storeVersion } from "./seed";
+import { latestText, seedDocument, storedVersion, storeUncountedVersion } from "./seed";
 import { type EditorState, RowEvidence, settledEditor, watchAnswers } from "./surfaces";
 import { blockIdsOf, COMMENT, comparableDifferences, treeDifferences } from "./trees";
 
@@ -295,7 +295,9 @@ export async function definitionBrowserParseRow(
     await serveWithoutDisplayTrees(alice);
     for (const { checked, markdown } of DEFINITIONS) {
       const issue = await createIssue({ force: true, project: PROJECT, title: "Drawn definition" });
-      const stored = await storeVersion(issue.primary_artifact_id, markdown);
+      // A definition is markdown the server renders no tree of, and this row reads the editor's
+      // parses, not the task count, so the version is stored uncounted.
+      const stored = await storeUncountedVersion(issue.primary_artifact_id, markdown);
       const page = await alice.newPage();
       const { state } = await openVersion(page, issue.key, stored.version.number);
       const counts = await readParseCounts(page);
