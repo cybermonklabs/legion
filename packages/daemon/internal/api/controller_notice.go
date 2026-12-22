@@ -28,7 +28,7 @@ type ControllerNoticeResponse struct {
 // or a notice published by another project, even when the projects share a store.
 func (s *server) controllerNoticeRead(w http.ResponseWriter, r *http.Request) {
 	var req ControllerNoticeRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
+	if !s.readBody(w, r, &req, nil) || !s.requireFailureFields(w, r,
 		field{"grantId", req.GrantID}, field{"key", req.Key}) {
 		return
 	}

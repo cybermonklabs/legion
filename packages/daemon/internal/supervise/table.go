@@ -1877,7 +1877,7 @@ func fillTable(t *builder) {
 	t.row(onDeliver, "queue the task and send it", deliverNow, []ClaimState{StateWorking}, prompted...)
 	t.row(onDeliver, "queue the task and resume the claim for it", deliverResuming,
 		[]ClaimState{StateLaunching, StateFailed}, StateSuspended)
-	t.row(onDeliver, "keep the marked work that this launch could not run", deliverAfterIncompatibleLaunch, nil, StateFailed)
+	t.ignore(onDeliver, failedClaim, StateFailed)
 	t.ignore(onDeliver, retiredClaim, StateRetired)
 
 	t.row(onExit, "the agent reported its exit: release a worker's claim, suspend the tree's root", exit,
@@ -3920,8 +3920,10 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 // boot intervals end with the registration, but not the deadline: it is armed again at its base
 // bound, and only the agent's ready ends it. A registration whose answer never reached its agent
 // leaves a claim no ready will ever come for, and from here that looks exactly like an agent slow
-// to boot. A registration whose plugin still differs from the daemon's is relaunched at once and
-// refused (staleRegistration): the agent that just registered is not the one that relaunch starts.
+// to boot. A registration on an older plugin stands, below its work's minimum contract as well
+// (R43): the claim records the contract it declared, and the work's delivery decides a restart
+// (gatePluginTask). One on this daemon's own contract ends a plugin round an earlier daemon left
+// (endCurrentPluginRound).
 //
 // The registering process's pod is one an agent of the claim registered a session in, so it goes
 // in the claim's set (Claim.RegisteredPods) and stays there, whatever the claim does next. A
@@ -3947,9 +3949,10 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 		return err
 	}
 	m.registered(ctx)
-	// Do not enroll an incompatible launch or give it work.
-	if err := m.checkLaunchPluginContract(ctx); err != nil {
-		return err
+	if r.PluginContract == m.deps.PluginContract {
+		if err := m.endCurrentPluginRound(ctx); err != nil {
+			return err
+		}
 	}
 	return m.ensureEnrolled(ctx)
 }
@@ -3960,7 +3963,8 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 // it: one the claim recorded before the daemon held sessions is the claim's, unless another claim
 // recorded it too, when it is held for neither (the claim_sessions migration). It writes the file
 // alone, since the session is the one register recorded with a file at this launch's first
-// registration. A retry of an adopted registration is not a replacement request.
+// registration. A retry of an adopted registration is not a replacement request, on any contract
+// (R43); one on this daemon's own contract ends a plugin round an earlier daemon left.
 func reregister(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(RequestRegister)
 	if err := checkSessionNames(r.Session, r.SessionFile, m.paneDataDirs()); err != nil {
@@ -3976,8 +3980,8 @@ func reregister(m *Machine, ctx context.Context, ev Event) error {
 		return err
 	}
 	m.registered(ctx)
-	if m.claim.State == StateRegistered && (m.claim.Start.MinPluginContract > 0 || m.claim.PluginRelaunchFor > 0) {
-		return m.checkLaunchPluginContract(ctx)
+	if r.PluginContract == m.deps.PluginContract {
+		return m.endCurrentPluginRound(ctx)
 	}
 	return nil
 }
@@ -3985,14 +3989,17 @@ func reregister(m *Machine, ctx context.Context, ev Event) error {
 // ready is the agent saying it can be prompted. The time is kept on the claim (Claim.LastReady),
 // since a death recorded before this ready (Claim.LastDeathAt) is one the agent running now has
 // survived (machine.go's Claim).
+//
+// The launch's own floor ends here: the work it was raised for is the claim's delivery from now
+// on, which carries its own. The mark of a stale-plugin relaunch ends where the process meets the
+// floor of the work the claim holds, and stays where it does not: the relaunch onto this daemon's
+// plugin has run for that work and started a process that is still below it, so another would
+// start the same plugin again (Claim.PluginRelaunchSpent).
 func ready(m *Machine, ctx context.Context, _ Event) error {
-	if m.claim.Start.MinPluginContract > 0 || m.claim.PluginRelaunchFor > 0 {
-		if err := m.checkLaunchPluginContract(ctx); err != nil {
-			return err
-		}
+	if !m.claim.NeedsPluginContract(m.claim.PluginContractFloor()) {
+		m.claim.PluginRelaunchFor = 0
 	}
 	m.claim.Start.MinPluginContract = 0
-	m.claim.PluginRelaunchFor = 0
 	m.keptPlace = wakepace.KeptPlace{}
 	m.claim.State = StateReady
 	// The cause of a forget is kept for the launches of the fresh agent until it comes up
@@ -4042,6 +4049,10 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 // readyWorkerTask). A claim that holds a delivery is sent it with the sentence in front, and one
 // whose held task that send drops instead is given the daemon's own delivery there
 // (sendPending's relaunchAfterDrop).
+//
+// Work the process cannot take, whose plugin contract no relaunch can bring (gatePluginTask,
+// PluginContractUnavailable), is no failure of the ready: the agent is ready, the work stays owed
+// unsent, and one Warn line names both contracts and why no relaunch can bring the newer one.
 func finishReady(m *Machine, ctx context.Context) error {
 	if err := m.durableWrite(ctx, StateReady, m.persist); err != nil {
 		return err
@@ -4049,7 +4060,15 @@ func finishReady(m *Machine, ctx context.Context) error {
 	if err := m.queueRelaunch(ctx); err != nil {
 		return err
 	}
-	return m.sendPending(ctx)
+	err := m.sendPending(ctx)
+	var unavailable *PluginContractUnavailable
+	if errors.As(err, &unavailable) {
+		m.log.Warn("supervise: the ready process cannot take the work it owes; the work stays owed",
+			"delivery", pendingID(m.claim.Pending), "registered", unavailable.Registered, "required", unavailable.Required,
+			"error", unavailable.Cause)
+		return nil
+	}
+	return err
 }
 
 // reready persists the in-memory ready state before answering an agent retry: a prior ready's
@@ -4513,14 +4532,6 @@ func rootStopRefusal(state ClaimState, closable bool) error {
 
 func deliverLater(m *Machine, ctx context.Context, ev Event) error {
 	return m.queue(ctx, ev.(RequestDeliver))
-}
-
-func deliverAfterIncompatibleLaunch(m *Machine, ctx context.Context, ev Event) error {
-	d := ev.(RequestDeliver)
-	if m.claim.FailureCause != CauseStalePlugin || d.MinPluginContract <= 0 || d.Row == 0 || d.Row != m.claim.LastStartRow {
-		return &RefusedError{State: m.claim.State, Request: "deliver", Reason: failedClaim}
-	}
-	return m.queue(ctx, d)
 }
 
 func deliverNow(m *Machine, ctx context.Context, ev Event) error {

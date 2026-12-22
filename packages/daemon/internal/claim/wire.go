@@ -457,12 +457,6 @@ func staleContract(got, want int, remedy string) Refusal {
 		"pi-legion speaks daemon API contract %d; this daemon requires %d: %s", got, want, remedy)}
 }
 
-// PluginWorkContract refuses an attempt that cannot run its marked work.
-func PluginWorkContract(registered, required int) Refusal {
-	return Refusal{Status: http.StatusConflict, Message: fmt.Sprintf(
-		"plugin registered contract %d; the pending work requires contract %d", registered, required)}
-}
-
 // StalePluginContract refuses a call from a claim whose plugin speaks a contract this daemon does
 // not while the claim's relaunch onto the current plugin is under way: a claim that is registered
 // and not yet ready, and the daemon-launched controller, which the daemon relaunches at once.

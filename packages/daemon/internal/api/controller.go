@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/controller"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -466,15 +467,11 @@ func (s *server) registerLaunchedController(w http.ResponseWriter, r *http.Reque
 	secret := rand.Text()
 	s.controllerMu.Lock()
 	defer s.controllerMu.Unlock()
-	ended, err := s.registration(ctx, w, r, decided, m, supervise.RequestRegister{
+	defer decided()
+	if err := m.Handle(pg.Worker(ctx, pg.ClassAPI), supervise.RequestRegister{
 		Claim: launch.Claim, Generation: launch.Generation, Session: req.SessionID, SessionFile: req.OmpSessionFile,
 		CapabilityHash: capabilityHash(secret), PluginContract: req.PluginContract,
-	})
-	if !ended {
-		return
-	}
-	defer decided()
-	if err != nil {
+	}); err != nil {
 		s.claimFailure(w, r, "register", launch.Claim, err)
 		return
 	}
@@ -555,41 +552,19 @@ func controllerSecretHeld(stored controller.Record, secret string) bool {
 }
 
 // refuseIfStaleController is the stale-caller refusal for the operator's controller record
-// (LEGION-164). When the deployment launches its own controller (`controller: daemon`), the caller named
-// by this record is a claim: its machine (claim.ControllerToken) carries the contract its own
-// registration recorded, and it is refused by staleController with claim.StalePluginContract's
-// sentence — no machine recorded means nothing is stale. Otherwise (the operator's own `legion
-// controller start`) the daemon never relaunches the operator's controller, so there is no
-// relaunch to wait for: it is stale, with claim.StaleControllerContract's sentence, whenever its
-// recorded contract differs at all.
+// (LEGION-164): the operator's own `legion controller start` is never the daemon's to relaunch, so
+// it is stale, with claim.StaleControllerContract's sentence telling the operator to restart it,
+// whenever its recorded contract differs at all. When the deployment launches its own controller
+// (`controller: daemon`), the caller this record names is a claim the daemon restarts only for
+// work that needs the current plugin (R43), so its calls are served on its recorded contract.
 func (s *server) refuseIfStaleController(w http.ResponseWriter, r *http.Request, stored controller.Record) bool {
-	if !s.controllerLaunched {
-		if stored.PluginContract == DaemonAPIVersion() {
-			return false
-		}
-		s.logStaleRefusal(r, "session", stored.Session, stored.PluginContract)
-		refusal := claim.StaleControllerContract(stored.PluginContract, DaemonAPIVersion())
-		s.writeFailure(w, r, http.StatusConflict, "STALE_PLUGIN_CONTRACT", refusal.Message)
-		return true
-	}
-	m, found := s.supervisor.Machine(claim.ControllerToken(s.project))
-	if !found {
+	if s.controllerLaunched || stored.PluginContract == DaemonAPIVersion() {
 		return false
 	}
-	c := m.Claim()
-	if !s.staleController(r.Context(), c) {
-		return false
-	}
-	s.logStaleRefusal(r, "session", stored.Session, c.PluginContract)
-	refusal := claim.PluginWorkContract(c.PluginContract, c.Start.MinPluginContract)
+	s.logStaleRefusal(r, "session", stored.Session, stored.PluginContract)
+	refusal := claim.StaleControllerContract(stored.PluginContract, DaemonAPIVersion())
 	s.writeFailure(w, r, http.StatusConflict, "STALE_PLUGIN_CONTRACT", refusal.Message)
 	return true
-}
-
-// A managed controller uses the same adopted-process rule as a worker.
-func (s *server) staleController(ctx context.Context, c supervise.Claim) bool {
-	_, stale := s.staleClaim(ctx, c)
-	return stale
 }
 
 // refuseIfStaleControllerSession is readBody's identity check for the grants route's controller

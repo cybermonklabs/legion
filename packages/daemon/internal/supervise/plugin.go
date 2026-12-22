@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -76,6 +75,16 @@ func (c Claim) PluginContractFloor() int {
 func (c Claim) PluginRefreshWanted() bool {
 	p := c.Pending
 	return SaidReady(c.State) && HoldsWork(p) && p.ConfirmedAt.IsZero() && c.NeedsPluginContract(p.MinPluginContract)
+}
+
+// PluginRelaunchSpent reports whether a stale-plugin relaunch onto the plugin of daemon contract
+// daemonContract has already run for the work this claim holds and started a process that still
+// registered below that work's floor: the mark stays past the ready only then (ready). Another
+// relaunch onto the same plugin would start the same older plugin again, so none is raised (R43:
+// one restart with the work, no repeated futile launch). A daemon of another contract installs
+// another plugin, so the mark spends nothing of its relaunch.
+func (c Claim) PluginRelaunchSpent(daemonContract int) bool {
+	return c.PluginRelaunchFor == daemonContract && c.PluginContract < daemonContract
 }
 
 // PluginContractUnavailable refuses a send without taking its pending work away.
@@ -381,44 +390,20 @@ func (m *Machine) refreshOverturned() bool {
 	return !m.claim.PluginRefreshWanted() || m.claim.State == StateWorking
 }
 
-// checkLaunchPluginContract refuses an incompatible launch exactly once. An adopted
-// process instead uses gatePluginTask, which leaves it running while the work waits.
-func (m *Machine) checkLaunchPluginContract(ctx context.Context) error {
-	floor := m.claim.Start.MinPluginContract
-	// The queued task can leave its step while the replacement starts.
-	// A direct launch's own requirement is independent of that delivery.
-	if p := m.claim.Pending; !m.claim.NeedsPluginContract(floor) && p != nil &&
-		m.claim.NeedsPluginContract(p.MinPluginContract) {
-		holds, err := m.pendingWorkHolds(ctx)
-		if err != nil {
-			return err
-		}
-		if holds {
-			floor = max(floor, p.MinPluginContract)
-		}
-	}
-	if !m.claim.NeedsPluginContract(floor) {
-		if m.claim.PluginContract == m.deps.PluginContract {
-			return m.endCurrentPluginRound(ctx)
-		}
-		return nil
-	}
-	refusal := claim.PluginWorkContract(m.claim.PluginContract, floor)
-	m.answerEarly(ctx, refusal)
-	if err := m.fail(ctx, CauseStalePlugin, refusal.Message); err != nil {
-		return err
-	}
-	return refusal
-}
-
 // pluginRefreshAvailable checks whether this daemon can install a plugin that meets
-// the floor. A pod replacement already in progress can supply it instead.
+// the floor. A pod replacement already in progress can supply it instead. A relaunch onto this
+// daemon's plugin that already ran for the work and came up below it raises no second one
+// (Claim.PluginRelaunchSpent).
 func (m *Machine) pluginRefreshAvailable(ctx context.Context, floor int) (bool, error) {
 	if m.claim.UpdateRound != "" {
 		return false, nil
 	}
 	unavailable := func(why error) (bool, error) {
 		return false, &PluginContractUnavailable{Registered: m.claim.PluginContract, Required: floor, Cause: why}
+	}
+	if m.claim.PluginRelaunchSpent(m.deps.PluginContract) {
+		return unavailable(fmt.Errorf("a relaunch onto this daemon's plugin, contract %d, already ran for this work and its process registered below it",
+			m.claim.PluginRelaunchFor))
 	}
 	if !m.deps.PluginRelaunchable || m.deps.PluginContract < floor {
 		return unavailable(errors.New("the daemon cannot install a qualifying plugin"))

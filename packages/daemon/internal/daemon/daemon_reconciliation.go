@@ -85,7 +85,9 @@ func (s *supervision) endPluginRounds(claims []supervise.Claim) {
 // refreshStalePlugins posts only for an adopted stale claim that holds work.
 //
 // Use the machine's published claim because its state may have changed during the sweep.
-// Without replacement plugins, the boot still reports stale claims it cannot move.
+// Without replacement plugins, the boot still reports stale claims it cannot move, and so it
+// does for a claim whose relaunch onto this daemon's plugin already ran for its work and came up
+// below it (supervise.Claim.PluginRelaunchSpent): R43 restarts a session once with the work.
 // A failed install read decides nothing; the next sweep reads it again.
 func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervise.Claim, trigger string) {
 	noInstall := func(ctx context.Context, c supervise.Claim) (bool, error) {
@@ -119,7 +121,7 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 		if !stale {
 			continue
 		}
-		if !s.plan.pluginRelaunchable || api.DaemonAPIVersion() < c.PluginContractFloor() {
+		if !s.plan.pluginRelaunchable || api.DaemonAPIVersion() < c.PluginContractFloor() || c.PluginRelaunchSpent(api.DaemonAPIVersion()) {
 			if trigger == "boot" {
 				s.log.Error("supervise: the daemon cannot install a plugin that meets the claim's work",
 					"claim", c.Token, "registered", c.PluginContract, "required", c.PluginContractFloor())

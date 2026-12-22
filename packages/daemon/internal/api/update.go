@@ -27,7 +27,7 @@ import (
 // round no early answer from it, and the round would wait for its bound.
 func (s *server) readyForUpdate(w http.ResponseWriter, r *http.Request) {
 	var req claim.ReadyForUpdateRequest
-	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
+	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r,
 		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID},
 		field{"secret", req.Secret}, field{"round", req.Round},
 	) || !s.requireGeneration(w, r, req.Generation) {

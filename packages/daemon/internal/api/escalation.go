@@ -38,7 +38,7 @@ const escalationSource = "architect-escalation"
 // queues nothing and is answered the same.
 func (s *server) escalate(w http.ResponseWriter, r *http.Request) {
 	var req EscalateRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
+	if !s.readBody(w, r, &req, nil) || !s.requireFailureFields(w, r,
 		field{"grantId", req.GrantID}, field{"requestId", req.RequestID}, field{"reason", req.Reason}) {
 		return
 	}

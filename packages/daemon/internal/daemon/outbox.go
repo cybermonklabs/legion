@@ -5169,13 +5169,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			readmission := readmissionOf(payload)
 			releasedHold = !current.Readmissions.Took(readmission) && machine.Claim().Readmissions.Took(readmission)
 		case supervise.StateFailed:
-			if task != nil && work.MinPluginContract > 0 && current.FailureCause == supervise.CauseStalePlugin &&
-				((current.Start.MinPluginContract == work.MinPluginContract && row.ID == held.LastStartRow) ||
-					(current.Pending != nil && current.Pending.ID == task.ID)) {
-				// A direct launch can register before the outbox queues its task.
-				// Give this attempt the work it failed to run, without retrying it.
-				break
-			}
 			// A boot rule-resume that spent its launch budget is terminal for this row: retrying it
 			// with RequestRetry would reset that budget and launch forever. The failure's workflow
 			// fact and boot report name it. Other workflow starts retain their existing retry rule.

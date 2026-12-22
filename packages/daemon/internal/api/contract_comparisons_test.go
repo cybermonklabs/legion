@@ -185,7 +185,9 @@ var contractComparisonRows = []contractComparisonRow{
 	}},
 	{row: "Work requiring a plugin contract", compares: []comparisonSite{
 		comparedIn("internal/supervise/plugin.go", "Claim.NeedsPluginContract", "c.PluginContract < floor"),
-		comparedIn("internal/supervise/plugin.go", "Machine.checkLaunchPluginContract", "m.claim.PluginContract == m.deps.PluginContract"),
+		// A relaunch onto this daemon's plugin that already ran for the work and came up below it
+		// raises no second one (R43).
+		comparedIn("internal/supervise/plugin.go", "Claim.PluginRelaunchSpent", "c.PluginRelaunchFor == daemonContract", "c.PluginContract < daemonContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.pluginRefreshAvailable", "m.deps.PluginContract < floor"),
 		comparedIn("internal/daemon/daemon_reconciliation.go", "supervision.refreshStalePlugins", "api.DaemonAPIVersion() < c.PluginContractFloor()"),
 		comparedIn("internal/daemon/specs.go", "specs.stalePluginInstall", "c.PluginContract == api.DaemonAPIVersion()"),
@@ -197,10 +199,11 @@ var contractComparisonRows = []contractComparisonRow{
 		{"internal/supervise/plugin.go", "Claim.PluginRefreshWanted"},
 		{"internal/daemon/daemon_reconciliation.go", "supervision.refreshStalePlugins"},
 	}},
-	{row: "Registration work", declares: []declarationSite{
-		{"internal/supervise/table.go", "register"},
-		{"internal/supervise/table.go", "reregister"},
-		{"internal/api/claims.go", "server.staleClaim"},
+	// A registration on this daemon's own contract ends a plugin round an earlier daemon left; one on
+	// any other contract stands (R43).
+	{row: "Registration work", compares: []comparisonSite{
+		comparedIn("internal/supervise/table.go", "register", "r.PluginContract == m.deps.PluginContract"),
+		comparedIn("internal/supervise/table.go", "reregister", "r.PluginContract == m.deps.PluginContract"),
 	}},
 	// The secret's refusal says whether the request named a contract at all, which is its second
 	// comparison.
