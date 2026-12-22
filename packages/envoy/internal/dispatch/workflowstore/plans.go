@@ -93,7 +93,7 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 			}
 			raw, holdsTasks := held[AttributeTasks]
 			if version != heldVersion || !holdsTasks || !slices.ContainsFunc(write.Tasks, func(task PlanTask) bool {
-				return task.BlockID != "" || task.Attesters != nil || task.View != ""
+				return task.BlockID != "" || task.Attesters != nil
 			}) {
 				return nil, nil
 			}
@@ -227,12 +227,10 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 		switch {
 		case task.Owner != "" && !roleForm.MatchString(task.Owner):
 			return "", nil, refusal(ErrPlanInput, "owner of task %s is not a role: %s", task.ID, roleRule)
-		case task.Issue != "" && (!dispatchtext.IsIssueKey(task.Issue) || task.Owner == "" || task.View != ""):
-			return "", nil, refusal(ErrPlanInput, "issue of task %s must name a child workflow key, with an owner and no view", task.ID)
+		case task.Issue != "" && (!dispatchtext.IsIssueKey(task.Issue) || task.View != ""):
+			return "", nil, refusal(ErrPlanInput, "issue of task %s must name a child workflow key, without an inline view", task.ID)
 		case task.View != "" && (!dispatchtext.IsIssueKey(task.View) || task.Owner == ""):
 			return "", nil, refusal(ErrPlanInput, "view of task %s must name a child issue key, with an owner", task.ID)
-		case task.Issue != "" && len(task.Steps) != 0:
-			return "", nil, refusal(ErrPlanInput, "steps of task %s must be empty: issue names a separate workflow", task.ID)
 		case task.Issue == "" && len(task.Steps) == 0:
 			return "", nil, refusal(ErrPlanInput, "steps of task %s are empty: a task has at least one step unless it names a child workflow", task.ID)
 		}
@@ -322,12 +320,6 @@ func fillPlanTaskMetadata(held, incoming []PlanTask) bool {
 		}
 		if task.BlockID == "" && incomingTask.BlockID != "" {
 			task.BlockID = incomingTask.BlockID
-			changed = true
-		}
-		// The reservation can arrive after the daemon publishes the selected version.
-		if task.View == "" && incomingTask.View != "" && task.Owner == incomingTask.Owner &&
-			task.Issue == "" && task.BlockID == incomingTask.BlockID {
-			task.View = incomingTask.View
 			changed = true
 		}
 		if task.Attesters == nil && incomingTask.Attesters != nil &&

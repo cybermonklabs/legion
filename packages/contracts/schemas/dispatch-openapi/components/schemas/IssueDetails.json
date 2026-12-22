@@ -274,6 +274,9 @@
     "status": {
       "type": "string"
     },
+    "sub_workflow_view": {
+      "type": "boolean"
+    },
     "takeable_at": {
       "format": "date-time",
       "type": [

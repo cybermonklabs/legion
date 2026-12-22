@@ -1,0 +1,18 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "child": {
+      "type": "string"
+    },
+    "management_revision": {
+      "format": "int64",
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "child",
+    "management_revision"
+  ],
+  "type": "object"
+}

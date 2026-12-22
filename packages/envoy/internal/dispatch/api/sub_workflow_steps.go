@@ -106,17 +106,18 @@ func (r stepsIssueReader) read(key, rootTask string) ([]model.StepTask, error) {
 		}
 		tasks = slices.DeleteFunc(tasks, func(task model.StepTask) bool { return !inSubtree[task.Task] })
 	}
-	if !slices.ContainsFunc(tasks, func(task model.StepTask) bool { return task.Owner != "" }) {
+	plan := latestStepPlan(plans)
+	if plan == nil || !slices.ContainsFunc(plan.Tasks, func(task workflowstore.PlanTask) bool { return task.Owner != "" || task.Issue != "" }) {
 		return tasks, nil
 	}
 	bindings, err := workflowstore.BindingsFrom(r.ctx, q, key)
 	if err != nil {
 		return nil, err
 	}
-	plan := latestStepPlan(plans)
 	byTask := map[string]workflowstore.Binding{}
 	for _, b := range bindings {
 		if b.PublishedTask(plan) != nil {
+			b.Generation = plan.Generation
 			byTask[b.Task] = b
 		}
 	}

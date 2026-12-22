@@ -21,7 +21,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"Send expected_revision as the issue's current management revision (zero before its first takeover). " +
 			"Send acknowledged as the sessions of all architect holders on the issue, its open descendants in this project and its old authority chain. " +
 			"A missing acknowledgement returns 409 TAKE_IN_HELD; running workers keep their roles. " +
-			"For either kind, send tree as the reserved Legion root; a mismatched root, a parent outside the project or a Legion tree, " +
+			"For take_in or takeover, send tree as the reserved Legion root; a mismatched root, a parent outside the project or a Legion tree, " +
 			"or a session without the required role returns 403 TAKE_IN_NOT_PERMITTED. " +
 			"For a parent move, send expected_parent as the parent you read, or null if there was none. A changed parent or management revision returns 409 ISSUE_CHANGED. " +
 			"A Dispatch claim on the issue or an included open descendant returns 409 TAKE_IN_HELD. A takeover transfers only descendants in the same project. " +
@@ -31,7 +31,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"A successful write includes the taken_in receipt in its issue.updated event, including when takeover keeps the parent. " +
 			"The 200 answer gives the issue, receipt and whether the request wrote a change. The receipt's revision is zero for a take-in and the new management revision for a takeover. " +
 			"A takeover receipt includes issues, the keys whose management changed, sorted by key and including the issue named by the request. " +
-			"A replay returns the stored result. Moving work does not discharge its checks.",
+			"For kind sub_workflow, name the declaring issue in both the path and parent, its tree, session, generation and operation UUID, " +
+			"and children with each child's key, task, block_id and manager_role. All children move management together, without moving their parent links. " +
+			"The receipt names the operation, kind and each child's management_revision. Repeating the same operation and terms returns changed: false. " +
+			"Other terms under the same operation return 409 OPERATION_REUSED. Another live sub-workflow operation holding a child returns 409 TAKE_IN_HELD. " +
+			"Moving work does not discharge its checks.",
 		Handler:  s.takeInIssue,
 		Resource: "take-in", Kind: kindCollection,
 		Body: requestBody{Kind: bodyJSON, Type: issueTakeInInput{}},
@@ -51,6 +55,7 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.TakeInForbidden, Code: apicode.TakeInNotPermitted},
 			{Condition: apicode.TakeInHasHolder, Code: apicode.TakeInHeld},
 			{Condition: apicode.TakeInHasChildren, Code: apicode.TakeInChildren},
+			{Condition: apicode.TakeInOtherOperationTerms, Code: apicode.TakeInOperationReused},
 		},
 	}
 })

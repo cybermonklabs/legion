@@ -35,6 +35,9 @@
     "status": {
       "type": "string"
     },
+    "sub_workflow_view": {
+      "type": "boolean"
+    },
     "subtree_done": {
       "type": "integer"
     },

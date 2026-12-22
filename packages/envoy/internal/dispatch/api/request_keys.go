@@ -499,6 +499,12 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			s.refuseKeyed(w, r, route, err, nil)
 			return
 		}
+		if isIssueTakeInRoute(mounted) && v2Body[issueTakeInInput](r).Kind == model.TakeInKindSubWorkflow {
+			// The staged operation owns replay even under the same HTTP key.
+			// The generic key would preserve changed:true and hide OPERATION_REUSED.
+			handler(w, r)
+			return
+		}
 		actor, human, err := s.optionalActor(r)
 		if err != nil {
 			s.refuseKeyed(w, r, route, err, nil)

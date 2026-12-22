@@ -20,6 +20,13 @@ const (
 	relationBinds = "binds"
 )
 
+// InlineViewExists reads the immutable origin of an issue even after its plan no
+// longer holds the declaring task.
+func InlineViewExists(issue string) string {
+	return `exists (select from workflow_tuples b where b.to_kind = '` + KindIssue + `' and b.to_id = ` + issue +
+		` and b.kind = '` + relationBinds + `' and b.from_kind = '` + kindBinding + `' and b.asserted)`
+}
+
 // Binding is a reservation under the declaring plan block, independent of the order
 // in which the daemon delivers the reservation and publishes that plan.
 type Binding struct {
@@ -102,9 +109,11 @@ func readBindings(ctx context.Context, q store.Queryer, key, relation string) ([
 			from jsonb_array_elements(n.attributes->'tasks') task
 			where n.kind = '`+KindPlan+`' and task->>'issue' <> ''
 		) binding
-		join issues child on child.key = binding.attributes->>'child' and child.parent_key = binding.attributes->>'issue'
-		join issues parent on parent.key = child.parent_key and parent.project_key = child.project_key
-		where $2 <> '`+relationBinds+`' or child.key = $1
+		join issues child on child.key = binding.attributes->>'child'
+		left join issue_managers manager on manager.issue_key = child.key and n.kind = '`+KindPlan+`'
+		join issues parent on parent.key = binding.attributes->>'issue' and parent.project_key = child.project_key
+		where coalesce(manager.authority_parent, child.parent_key) = parent.key
+		  and ($2 <> '`+relationBinds+`' or child.key = $1)
 		order by n.kind <> '`+kindBinding+`', n.id
 	`, key, relation)
 	if err != nil {
@@ -123,15 +132,18 @@ func readBindings(ctx context.Context, q store.Queryer, key, relation string) ([
 
 // PublishedTask matches the declaration by block, not by a slug another plan can reuse.
 func (b Binding) PublishedTask(plan *Plan) *PlanTask {
-	if plan == nil || plan.Generation != b.Generation {
+	if plan == nil || b.Generation > plan.Generation || !b.View && b.Generation != plan.Generation {
+		return nil
+	}
+	if b.View && plan.Document != nil && plan.Document.Version < b.Version {
 		return nil
 	}
 	index := slices.IndexFunc(plan.Tasks, func(task PlanTask) bool {
-		if task.BlockID != b.BlockID || task.ID != b.Task || task.Owner == "" {
+		if task.BlockID != b.BlockID || task.ID != b.Task {
 			return false
 		}
 		if b.View {
-			return task.View == b.Child
+			return task.Owner != "" && task.Issue == ""
 		}
 		return task.Issue == b.Child
 	})
@@ -141,16 +153,15 @@ func (b Binding) PublishedTask(plan *Plan) *PlanTask {
 	return &plan.Tasks[index]
 }
 
-// The physical parent relation keeps notification and revision reads within the
-// project even if a recorded child is later moved. Historical candidates can wake
-// a page, but only PublishedTask can add records to it.
+// Follow the management parent for a bound workflow and the physical parent for
+// an inline view. Old candidates can wake a page but cannot add records to it.
 const relatedBindingIssues = `
 	with recursive related(key) as (
 		select $1::text
 		union
 		select neighbor.key from related r
 		cross join lateral (
-			select case when edge.kind = '` + relationBinds + `' then child.parent_key else child.key end as key
+			select case when edge.kind = '` + relationBinds + `' then parent.key else child.key end as key
 			from workflow_tuples edge
 			join workflow_nodes n on n.kind = edge.from_kind and n.id = edge.from_id
 			cross join lateral (
@@ -160,8 +171,10 @@ const relatedBindingIssues = `
 				where edge.kind = '` + RelationPartOf + `' and b.from_kind = n.kind and b.from_id = n.id
 				and b.kind = '` + relationBinds + `' and b.to_kind = '` + KindIssue + `' and b.asserted
 			) targets
-			join issues child on child.key = targets.child and child.parent_key = n.attributes->>'issue'
-			join issues parent on parent.key = child.parent_key and parent.project_key = child.project_key
+			join issues child on child.key = targets.child
+			left join issue_managers manager on manager.issue_key = child.key and n.kind = '` + KindPlan + `'
+			join issues parent on parent.key = n.attributes->>'issue' and parent.project_key = child.project_key
+			  and coalesce(manager.authority_parent, child.parent_key) = parent.key
 			where edge.to_kind = '` + KindIssue + `' and edge.to_id = r.key
 			and edge.from_kind in ('` + kindBinding + `', '` + KindPlan + `') and edge.asserted
 		) neighbor

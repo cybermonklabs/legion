@@ -177,6 +177,9 @@
     "status": {
       "type": "string"
     },
+    "sub_workflow_view": {
+      "type": "boolean"
+    },
     "title": {
       "type": "string"
     },
