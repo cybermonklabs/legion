@@ -1927,14 +1927,15 @@ const (
 
 // listenerStandIn is the Envoy listener as the daemon's own publisher (publisher, a
 // notify.HTTPPublisher pointed at it) meets it: its publish route (POST /v1/messages/publish)
-// records every publish and answers each with status and body, and its role route
-// (GET /v1/roles/<role>) names the session holders maps a role to as that role's live holder, and
-// answers every other role unclaimed.
+// records every publish and answers each with status and body, or through serve where a test sets
+// it, and its role route (GET /v1/roles/<role>) names the session holders maps a role to as that
+// role's live holder, and answers every other role unclaimed.
 type listenerStandIn struct {
 	publisher *notify.HTTPPublisher
 	mu        sync.Mutex
 	status    int
 	body      string
+	serve     func(http.ResponseWriter, listenerwire.PublishRequest)
 	holders   map[string]string
 	published []listenerwire.PublishRequest
 }
@@ -1970,6 +1971,10 @@ func (l *listenerStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	l.published = append(l.published, request)
+	if l.serve != nil {
+		l.serve(w, request)
+		return
+	}
 	w.WriteHeader(l.status)
 	_, _ = io.WriteString(w, l.body)
 }

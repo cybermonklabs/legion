@@ -1743,6 +1743,17 @@ type Store interface {
 	// join it opens one: a new row made at now and due window after now.
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
 	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
+	// NoteOutboxRefusal counts one more refusal of row id's publish by the Envoy listener while
+	// leaseToken holds it, a lease an enqueue marked queued again included, so its next attempt
+	// goes out under a key no earlier attempt sent (OutboxRow.Refusals, SendKey). A stale lease's
+	// note is a no-op.
+	NoteOutboxRefusal(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error
+	// NoteOutboxTake records that session took the attempt of row id that was for another
+	// session's launch, while leaseToken holds the row, a lease an enqueue marked queued again
+	// included: it counts one more as NoteOutboxRefusal does, so the row's next attempt goes out
+	// under a key the taking session was not handed, and names session the row's taker
+	// (OutboxRow.TakenBy). A stale lease's note is a no-op.
+	NoteOutboxTake(ctx context.Context, tx pgx.Tx, id int64, leaseToken, session string) error
 	// HoldOutbox returns row id to the outbox unrun while leaseToken holds it, a lease an enqueue
 	// marked queued again included: due again at nextAt with lastErr as its last error and its
 	// lease cleared, and its attempts as they were, since nothing of the row was tried. A stale

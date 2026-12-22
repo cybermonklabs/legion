@@ -162,8 +162,9 @@ func typedRefusal(err error) string {
 // none of those typed answers. ErrNotDelivered and ErrMessageRefused also match none of the four
 // answers typedRefusal names: their own assertions check their reason and holder, or status.
 // The daemon's noticeAnswered handles an ErrNotDelivered by its reason; permanentRefusal and
-// finishRefused end an ErrMessageRefused. Each fixture is replayed by a stand-in listener as it
-// was captured.
+// finishRefused end an ErrMessageRefused. Each 400, 403, 404, 409 and 413 carries the mark of a
+// refusal (ErrPublishRefused), and no other answer does. Each fixture is replayed by a stand-in
+// listener as it was captured.
 //
 // The controls: the parser that reads the holder from another key fails on 200-holder; one that
 // reads every 403 as the holder's capability refusal fails on 403-publish-denied; one that reads
@@ -179,6 +180,11 @@ func TestPublishAnswersTheHolderTheListenerForwardedTo(t *testing.T) {
 				t.Fatalf("read the fixture %s: %v", id, err)
 			}
 			holder, _, err := publishCaptured(t, fixture, saved)
+			marked := slices.Contains([]int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusRequestEntityTooLarge},
+				fixture.Response.Status)
+			if errors.Is(err, ErrPublishRefused) != marked {
+				t.Fatalf("Publish answered %v, marked refused: %t; want %t for a %d", err, errors.Is(err, ErrPublishRefused), marked, fixture.Response.Status)
+			}
 			var answer struct {
 				Holder string `json:"holder"`
 				Reason string `json:"reason"`

@@ -132,6 +132,7 @@ go_library(
         "contract_20261222003224_retro-rating-optional.go",
         "contract_20261222014317_merge-report.go",
         "contract_20261222102342_close-checks-not-passing.go",
+        "contract_20261222215651_controller-notice-refusal-key.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",

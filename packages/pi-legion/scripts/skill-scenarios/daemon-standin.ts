@@ -958,23 +958,26 @@ function noPostRoute(route: string): Answer {
 }
 
 /** The greatest number an outbox key names: Go's math.MaxInt64, the bound of the int64 the daemon
- *  parses the row's id and its created_at into. */
+ *  parses the row's id, its created_at and the count of refusals into. */
 const OUTBOX_NUMBER_MOST = 9_223_372_036_854_775_807n;
 
 /**
  * The row an outbox key names as the daemon reads one (record.ParseOutboxKey): `legion-outbox:`,
  * the row's id, and after it `:` and the row's created_at in microseconds since the epoch, or no
- * time at all, the form of a release before; each number a positive int64 written as
- * `strconv.FormatInt` writes it, with no sign and no leading zero. A number past the int64 range is
- * no key, as the daemon's parse of it fails.
+ * time at all, the form of a release before; once the listener refused the row, `:r` and the
+ * count of its refusals follow the created_at (record.AfterRefusals), never the id alone; each
+ * number a positive int64 written as `strconv.FormatInt` writes it, with no sign and no leading
+ * zero. A number past the int64 range is no key, as the daemon's parse of it fails. `row` is the
+ * row's own key, the id and the created_at, `undefined` for a key of a release before.
  */
-function outboxKeyRow(key: string): { id: bigint; timed: boolean } | undefined {
-  const parts = /^legion-outbox:([1-9][0-9]*)(?::([1-9][0-9]*))?$/.exec(key);
+function outboxKeyRow(key: string): { id: bigint; row: string | undefined } | undefined {
+  const parts = /^legion-outbox:([1-9][0-9]*)(?::([1-9][0-9]*)(?::r([1-9][0-9]*))?)?$/.exec(key);
   if (parts?.[1] === undefined) return undefined;
   const id = BigInt(parts[1]);
-  if (id > OUTBOX_NUMBER_MOST) return undefined;
-  if (parts[2] !== undefined && BigInt(parts[2]) > OUTBOX_NUMBER_MOST) return undefined;
-  return { id, timed: parts[2] !== undefined };
+  if (parts.slice(1).some((part) => part !== undefined && BigInt(part) > OUTBOX_NUMBER_MOST)) {
+    return undefined;
+  }
+  return { id, row: parts[2] === undefined ? undefined : `legion-outbox:${parts[1]}:${parts[2]}` };
 }
 
 /**
@@ -982,9 +985,10 @@ function outboxKeyRow(key: string): { id: bigint; timed: boolean } | undefined {
  * (a 400 naming its schema), an outbox key (`400 INVALID_KEY`), a live grant (the 403 every grant
  * route gives), then the notice the label's launch published under the key, read from `--notices`
  * now, `{issue, notice}`, or `404 NOTICE_NOT_FOUND`. A key that names the row's created_at reads
- * the notice published under that very key; one of a release before, the row's id alone, reads the
- * notice of that row whatever its key (store.PublishedControllerNotice). A launch answer that
- * cannot be read is the daemon's failed read of its store, `500 NOTICE_READ_FAILED`.
+ * the notice published under that row's key, with or without a count of refusals after it; one of
+ * a release before, the row's id alone, reads the notice of that row whatever its key
+ * (store.PublishedControllerNotice). A launch answer that cannot be read is the daemon's failed
+ * read of its store, `500 NOTICE_READ_FAILED`.
  */
 async function controllerNotice(body: unknown): Promise<Response> {
   const parsed = parseBody(
@@ -1016,7 +1020,9 @@ async function controllerNotice(body: unknown): Promise<Response> {
     }
   }
   const kept = published.find((each) =>
-    asked.timed ? each.key === key : outboxKeyRow(each.key)?.id === asked.id
+    asked.row === undefined
+      ? outboxKeyRow(each.key)?.id === asked.id
+      : outboxKeyRow(each.key)?.row === asked.row
   );
   if (kept?.issue === undefined || kept.notice === undefined) {
     return failure(

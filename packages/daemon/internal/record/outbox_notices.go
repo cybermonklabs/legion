@@ -112,9 +112,10 @@ type Notice struct {
 	PacedPassedBy  int           `json:"paced_passed_by,omitempty"`
 	PacedLeftAhead int           `json:"paced_left_ahead,omitempty"`
 	PacedLate      time.Duration `json:"paced_late,omitempty"`
-	// ResendOf is the outbox row a re-held copy copies. The copy is published under that row's
-	// dedupe key (Notice.PublishKey: that row's id, and its created_at, which the copy's row takes
-	// as its own), so the listener's report of a failed forward names the original row, whichever
+	// ResendOf is the outbox row a re-held copy copies. The copy is published under the dedupe key
+	// the failed publish had (Notice.PublishKey: that row's id, its created_at, which the copy's row
+	// takes as its own, and the refusals that publish had met, which the copy's row starts at), so
+	// the listener's report of a failed forward names the original row, whichever
 	// copy failed (exceptionNotice), and the listener's role lane drops a copy that reaches the
 	// holder the original reached within its delivery caches
 	// (packages/envoy/cmd/listener/delivery.go). The stream and the hosts treat the key as no dedupe
@@ -828,12 +829,13 @@ func (n Notice) Published(id int64) (Notice, string) {
 	return n, OutboxKey(copied)
 }
 
-// PublishKey is the dedupe key the runner publishes the notice of row under (OutboxPublishKey): a
-// re-held copy goes out under the key of the row it copies, so a session that did get the first
-// forward recognises the copy. The copy's row keeps the created_at of the row it copies (the
-// daemon's reholdNotice), since that row is gone by the time its copy runs.
+// PublishKey is the dedupe key the runner publishes the notice of row under (SendKey): a re-held
+// copy goes out under the key of the row it copies, so a session that did get the first forward
+// recognises the copy, after the refusals row met (AfterRefusals). The copy's row keeps the
+// created_at of the row it copies, and starts at the refusals of the attempt whose forward failed
+// (the daemon's reholdNotice), since that row is gone by the time its copy runs.
 func (n Notice) PublishKey(row OutboxRow) string {
-	return OutboxPublishKey(cmp.Or(n.ResendOf, row.ID), row.CreatedAt)
+	return AfterRefusals(OutboxPublishKey(cmp.Or(n.ResendOf, row.ID), row.CreatedAt), row.Refusals)
 }
 
 // WithPacingOf is n carrying from's account of the wake pacing: the moment the pacing let the

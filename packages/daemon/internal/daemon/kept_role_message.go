@@ -149,10 +149,10 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 //     report of a publish to a role with no live holder meets the role's open resume, and the pod
 //     starts once.
 //   - The publish, with keep, to the Envoy topic of the role's claim (notify.RoleTopicPrefix and
-//     the claim's token), under the row's own key, through the gate every publish of the outbox
-//     goes through (publishKept). A retry of the row while its copy is still on the role's kept
-//     lane stores nothing new; notify.HTTPPublisher.PublishKept gives the listener's answers and
-//     what a repeat after the copy's hand-over does.
+//     the claim's token), under the row's key (record.SendKey), through the gate every publish of
+//     the outbox goes through (publishKept). A retry of the row while its copy is still on the
+//     role's kept lane stores nothing new; notify.HTTPPublisher.PublishKept gives the listener's
+//     answers and what a repeat after the copy's hand-over does.
 //
 // What each answer of the publish does to the row:
 //
@@ -170,7 +170,7 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 //     a few attempts after the resume launched it, and a role with no claim yet may be started
 //     inside the hour. A refused publish stores nothing, so the one publish a session takes is the
 //     one it is handed, and a retry of a publish whose answer was lost is stored once, under the
-//     row's own key (record.OutboxPublishKey), which every attempt sends;
+//     key its attempt sent, which every retry sends but one after a refusal (record.SendKey);
 //   - the listener refused the message itself (notify.ErrMessageRefused): the error is returned,
 //     and the row ends at that run with one ERROR line and no follow-up of the kind
 //     (messageRefused, permanentRefusal, finishRefused);
@@ -231,7 +231,7 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 	if err := r.deliveryWake(ctx, token, wake, m.subject, row.HeldByPause); err != nil {
 		return nil, err
 	}
-	keeps, err := r.publishKept(ctx, notify.RoleTopicPrefix+string(token), m.message, m.message, record.OutboxPublishKey(row.ID, row.CreatedAt))
+	keeps, err := r.publishKept(ctx, row, notify.RoleTopicPrefix+string(token), m.message, m.message)
 	switch {
 	case err == nil:
 		if keeps {

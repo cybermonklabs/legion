@@ -777,8 +777,13 @@ func TestAFailedAppendedMarkDoesNotAnswerTheQuestionTwice(t *testing.T) {
 }
 
 // A question to a running agent goes to it alone. While no session holds its role the forward is
-// held and offered again; once the role is held it is delivered. A forward whose claim stops first
-// goes back to the loop, which answers it.
+// held and offered again; once the role is held it is delivered, under the question's key with the
+// count of the listener's refusals after it, since the listener answers a key it refused with the
+// same refusal (the rig's refused): a forward sent again under its refused key would never reach
+// the agent. A 503 is no refusal: the forward it met is offered again under its key. The loop
+// still reads that key as its own forward, and never answers it; the control is the same key
+// without the loop's prefix, another agent's question. A forward whose claim stops first goes back
+// to the loop, which answers it.
 func TestAForwardIsHeldUntilTheRoleIsHeldAndReturnsWhenTheClaimStops(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -789,10 +794,50 @@ func TestAForwardIsHeldUntilTheRoleIsHeldAndReturnsWhenTheClaimStops(t *testing.
 	if q := r.only(); q.State != store.QuestionForwarded || q.ForwardDelivered || r.answerCount() != 0 {
 		t.Fatalf("question = %s, delivered %t; want a held forward, nothing answered", q.State, q.ForwardDelivered)
 	}
-	r.held = false
+	forwards := func() []string {
+		var keys []string
+		for _, published := range r.listener.posts() {
+			if published.Path == "/v1/messages/publish" {
+				keys = append(keys, fmt.Sprint(published.Body["dedupe_key"]))
+			}
+		}
+		return keys
+	}
+	refused := forwards()
+	r.held, r.busDown = false, true
+	r.drain()
+	if q := r.only(); q.ForwardDelivered {
+		t.Fatalf("UNKNOWN: the forward was delivered while the listener's bus did not answer, so the 503 tests nothing")
+	}
+	r.busDown = false
 	r.drain()
 	if q := r.only(); !q.ForwardDelivered || len(r.dispatch.posts()) != 0 {
 		t.Fatalf("question = %s, delivered %t; want delivered to the agent alone", q.State, q.ForwardDelivered)
+	}
+	keys := forwards()
+	if len(refused) == 0 || len(keys) < len(refused)+2 {
+		t.Fatalf("forwards under %v, %d of them refused; want the refused ones, then at least one the 503 met and the delivered one", keys, len(refused))
+	}
+	base := "legion-answer:" + r.only().ID
+	for i, key := range keys {
+		want := fmt.Sprintf("%s:r%d", base, min(i, len(refused)))
+		if i == 0 {
+			want = base
+		}
+		if key != want {
+			t.Fatalf("forwards under %v; want the first under %s, each after a refusal under the count of the refusals before it, and each after the 503 under the key the 503 met", keys, base)
+		}
+	}
+	delivered := keys[len(keys)-1]
+	for _, tc := range []struct {
+		key string
+		own bool
+	}{{delivered, true}, {strings.TrimPrefix(delivered, "legion-"), false}} {
+		verdict, err := Classify(r.ctx, envoyHandoff(notify.RoleTopicPrefix+string(testerToken), "ses_tester", "evt-forward", tc.key, "A question for the tester"),
+			store.AgentConversation{Session: "ses_tester"}, reads{})
+		if err != nil || (verdict.Because == "the loop's own answer") != tc.own || (tc.own && verdict.Question != nil) {
+			t.Fatalf("a hand-off under %s is classified %+v (%v); want the loop's own forward: %t", tc.key, verdict, err, tc.own)
+		}
 	}
 
 	r.held = true

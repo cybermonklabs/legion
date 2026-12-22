@@ -48,11 +48,12 @@ const (
 // the conversation that answers it (its session, role token, issue and role); where it came from
 // (Kind: message, mention, ask_reply, thread_reply, envoy); whether the agent may reply that it
 // asks nothing; the hand-off as received; its state; the reply decided for it (its kind, its text,
-// why it is passed on); whether a forward reached the running agent; whether its agent is given
-// its message through the daemon's wake row (Wake); whether it holds a person's decision for that
-// row (HoldsDecision), and whether the parked-decision relay carries that decision
-// (DecisionRelayed); how many hand-offs carried it; and when it was first and last handed off and
-// last changed.
+// why it is passed on); whether a forward reached the running agent, and how many of its forwards
+// the Envoy listener refused (ForwardRefusals, NoteForwardRefusal), which the key of its next
+// forward names; whether its agent is given its message through the daemon's wake row (Wake);
+// whether it holds a person's decision for that row (HoldsDecision), and whether the
+// parked-decision relay carries that decision (DecisionRelayed); how many hand-offs carried it;
+// and when it was first and last handed off and last changed.
 //
 // Wake is set for a question whose claim was released when the loop received or decided it: a
 // person's decision that also asks, received for a released claim, holds the decision for the
@@ -88,6 +89,7 @@ type AnswerQuestion struct {
 	ReplyText        string
 	PassReason       string
 	ForwardDelivered bool
+	ForwardRefusals  int
 	Wake             bool
 	HoldsDecision    bool
 	DecisionRelayed  bool
@@ -98,7 +100,7 @@ type AnswerQuestion struct {
 }
 
 const questionColumns = `id, project, identity, session, token, issue, role, kind, may_ask_nothing, handoff, state, reply_kind,
-	reply_text, pass_reason, forward_delivered, wake, holds_decision, decision_relayed, deliveries, received_at, last_seen_at, updated_at`
+	reply_text, pass_reason, forward_delivered, forward_refusals, wake, holds_decision, decision_relayed, deliveries, received_at, last_seen_at, updated_at`
 
 // ErrQuestionMoved is UpdateQuestion's refusal of a question no longer in a state the update moves
 // it from: another writer moved it first.
@@ -198,6 +200,19 @@ func (s *Store) UpdateQuestion(ctx context.Context, q AnswerQuestion, from ...Qu
 	}
 	if !updated {
 		return fmt.Errorf("move the question %s to %s from %v: %w", q.ID, q.State, from, ErrQuestionMoved)
+	}
+	return nil
+}
+
+// NoteForwardRefusal counts one more refusal of a forward of question id by the Envoy listener, so
+// the question's next forward goes out under a key no earlier forward sent (ForwardRefusals).
+// Nothing else writes the count.
+func (s *Store) NoteForwardRefusal(ctx context.Context, id string) error {
+	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update answer_questions set forward_refusals = forward_refusals + 1 where id = $1`, id)
+		return err
+	}); err != nil {
+		return fmt.Errorf("count the listener's refusal of the forward of the question %s: %w", id, err)
 	}
 	return nil
 }
@@ -363,8 +378,8 @@ func scanQuestions(rows pgx.Rows, inserted *bool) ([]AnswerQuestion, error) {
 		var token, role, state string
 		var handoff []byte
 		dest := []any{&q.ID, &q.Project, &q.Identity, &q.Session, &token, &q.Issue, &role, &q.Kind, &q.MayAskNothing, &handoff,
-			&state, &q.ReplyKind, &q.ReplyText, &q.PassReason, &q.ForwardDelivered, &q.Wake, &q.HoldsDecision, &q.DecisionRelayed, &q.Deliveries,
-			&q.ReceivedAt, &q.LastSeenAt, &q.UpdatedAt}
+			&state, &q.ReplyKind, &q.ReplyText, &q.PassReason, &q.ForwardDelivered, &q.ForwardRefusals, &q.Wake, &q.HoldsDecision, &q.DecisionRelayed,
+			&q.Deliveries, &q.ReceivedAt, &q.LastSeenAt, &q.UpdatedAt}
 		if inserted != nil {
 			dest = append(dest, inserted)
 		}

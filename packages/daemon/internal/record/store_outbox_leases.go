@@ -224,6 +224,28 @@ func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseTo
 	return nil
 }
 
+// NoteOutboxRefusal counts one more refusal of row id's publish by the Envoy listener while
+// leaseToken holds it, a lease an enqueue marked queued again (queuedAgainMark) included. Nothing
+// else but NoteOutboxTake writes the count, so no retry, free or re-queue of the row takes it back,
+// and the next attempt's key names it (SendKey).
+func (s *Postgres) NoteOutboxRefusal(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error {
+	if _, err := tx.Exec(ctx, `update outbox set refusals = refusals + 1 where id = $1 and `+heldUnder("$2"), id, leaseToken); err != nil {
+		return fmt.Errorf("count the listener's refusal of outbox row %d: %w", id, err)
+	}
+	return nil
+}
+
+// NoteOutboxTake counts the take of row id's attempt by session, which the row was not for, as
+// NoteOutboxRefusal counts a refusal, and names session the row's taker (OutboxRow.TakenBy), in one
+// write while leaseToken holds the row, a lease an enqueue marked queued again (queuedAgainMark)
+// included.
+func (s *Postgres) NoteOutboxTake(ctx context.Context, tx pgx.Tx, id int64, leaseToken, session string) error {
+	if _, err := tx.Exec(ctx, `update outbox set refusals = refusals + 1, taken_by = $3 where id = $1 and `+heldUnder("$2"), id, leaseToken, session); err != nil {
+		return fmt.Errorf("count the take of outbox row %d by session %s: %w", id, session, err)
+	}
+	return nil
+}
+
 // HoldOutbox is RetryOutbox without the attempt: it puts back a row its lane claimed and did not
 // run, which is a row the daemon's project release holds (the daemon's outbox.runRow), while
 // leaseToken holds it, a lease an enqueue marked queued again (queuedAgainMark) included.

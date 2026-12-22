@@ -18,16 +18,18 @@ func UpdateAskKey(token claim.Token, row int64, createdAt time.Time) string {
 }
 
 // IsUpdateAskKey recognizes only this claim's ask, including a listener-forwarded copy, in the form
-// UpdateAskKey writes and in the form of a release before it, legion-update-ask:<token>:<row>, which
-// an ask in flight across that upgrade still names.
+// UpdateAskKey writes, whatever count of refusals AfterRefusals put after it, and in the form of a
+// release before it, legion-update-ask:<token>:<row>, which an ask in flight across that upgrade
+// still names and which carries no refusals.
 func IsUpdateAskKey(token claim.Token, key string) bool {
 	if token == "" {
 		return false
 	}
-	_, rest, found := strings.Cut(key, updateAskKeyPrefix+string(token)+":")
+	base, refusals := CutRefusals(key)
+	_, rest, found := strings.Cut(base, updateAskKeyPrefix+string(token)+":")
 	if !found {
 		return false
 	}
-	_, _, ok := parseRowAt(rest)
-	return ok
+	_, createdAt, ok := parseRowAt(rest)
+	return ok && (refusals == 0 || !createdAt.IsZero())
 }

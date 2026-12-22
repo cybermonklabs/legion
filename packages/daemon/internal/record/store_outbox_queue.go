@@ -106,13 +106,19 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 // try did not end in a wait for its pod (OutboxRow.AwaitsPodSince), and the three state columns
 // are null on every row but a committed state row's (OutboxRow.StateSeq).
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
-	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx`
+	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, refusals, taken_by, state_seq, state_at, state_tx`
 
 // enqueueOutboxSQL is EnqueueID's insert of an outbox row, created_at its $7 or the column's own
-// now() where $7 is null, and enqueueGatewayClassConflictSQL the clause a gateway_class row adds to it.
+// now() where $7 is null, enqueueRefusedOutboxSQL the same insert of a row that carries a count of
+// the listener's refusals (OutboxRow.Refusals, a re-held copy of a refused notice's attempt), and
+// enqueueGatewayClassConflictSQL the clause a gateway_class row adds to either. Only a row with a
+// count names the column, so a store whose schema predates it, as a migration test seeds one with
+// this release's writes, takes every other row.
 const (
 	enqueueOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
 		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9)`
+	enqueueRefusedOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, refusals)
+		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9, $10)`
 	enqueueGatewayClassConflictSQL = `
 		on conflict (issue, payload) where kind = 'gateway_class'
 		do update set next_at = least(outbox.next_at, excluded.next_at), lease_token = ` + queueAgainLeaseSQL
@@ -150,12 +156,15 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 		}
 	}
 	statement := enqueueOutboxSQL
+	args := []any{string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, createdAt, row.LeaseToken, row.LeaseUntil}
+	if row.Refusals != 0 {
+		statement, args = enqueueRefusedOutboxSQL, append(args, row.Refusals)
+	}
 	if row.Kind == OutboxKindGatewayClass {
 		statement += enqueueGatewayClassConflictSQL
 	}
 	var id int64
-	if err := tx.QueryRow(ctx, statement+" returning id",
-		string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, createdAt, row.LeaseToken, row.LeaseUntil).Scan(&id); err != nil {
+	if err := tx.QueryRow(ctx, statement+" returning id", args...).Scan(&id); err != nil {
 		return 0, fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
 	}
 	noticelog.Queued(ctx, id, string(row.Kind), row.Issue, row.Payload)

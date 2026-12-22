@@ -1,6 +1,7 @@
 package record
 
 import (
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -91,17 +92,76 @@ func OutboxPublishKey(id int64, createdAt time.Time) string {
 	return outboxKeyPrefix + rowAt(id, createdAt)
 }
 
+// SendKey is the dedupe key the outbox publishes the next attempt of row, whose payload is
+// payload, under, and the one place that key is made: a notice's (Notice.PublishKey), an update
+// ask's, which names the claim it asks (UpdateAskKey, the claim named in project, the daemon's
+// project token, as UpdateAsk.ClaimOf names it), and every other row's own (OutboxPublishKey),
+// each after the refusals the row met (AfterRefusals, OutboxRow.Refusals).
+func SendKey(row OutboxRow, payload OutboxPayload, project string) (string, error) {
+	switch payload := payload.(type) {
+	case Notice:
+		return payload.PublishKey(row), nil
+	case UpdateAsk:
+		token, err := payload.ClaimOf(project, row.Issue)
+		if err != nil {
+			return "", fmt.Errorf("the key of outbox row %d: the %s of %s: %w", row.ID, payload.Role, row.Issue, err)
+		}
+		return AfterRefusals(UpdateAskKey(token, row.ID, row.CreatedAt), row.Refusals), nil
+	}
+	return AfterRefusals(OutboxPublishKey(row.ID, row.CreatedAt), row.Refusals), nil
+}
+
 // ParseOutboxKey is the row id and the created_at an outbox key names, and whether key is one: the
-// id and the created_at, in UTC, of a key OutboxPublishKey writes, and the id alone, with the zero
-// time, of one OutboxKey writes, the form of a release before OutboxPublishKey, which a row in
-// flight across that upgrade still names. Each number is read only in the one form
-// strconv.FormatInt writes a positive int64, so one row has one key.
+// id and the created_at, in UTC, of a key OutboxPublishKey writes, whatever count of refusals
+// AfterRefusals put after it, and the id alone, with the zero time, of one OutboxKey writes, the
+// form of a release before OutboxPublishKey, which a row in flight across that upgrade still names
+// and which carries no refusals. Each number is read only in the one form strconv.FormatInt writes
+// a positive int64, so one attempt of one row has one key.
 func ParseOutboxKey(key string) (id int64, createdAt time.Time, ok bool) {
-	rest, found := strings.CutPrefix(key, outboxKeyPrefix)
+	base, refusals := CutRefusals(key)
+	rest, found := strings.CutPrefix(base, outboxKeyPrefix)
 	if !found {
 		return 0, time.Time{}, false
 	}
-	return parseRowAt(rest)
+	id, createdAt, ok = parseRowAt(rest)
+	if !ok || (refusals > 0 && createdAt.IsZero()) {
+		return 0, time.Time{}, false
+	}
+	return id, createdAt, true
+}
+
+// refusalsMark parts the key of a message from the count of the listener's refusals of it that
+// AfterRefusals puts after that key.
+const refusalsMark = ":r"
+
+// AfterRefusals is the dedupe key an attempt to send a message goes out under once the listener
+// has refused refusals earlier attempts of it: key itself before any refusal, and key, then :r and
+// the count, from the first on. The role service a listener hands the daemon's sends to answers a
+// publication id with the outcome it recorded for that id for 72 hours, a refusal included, so an
+// attempt under a key it refused would meet that refusal however soon a session that takes the
+// message holds the role. Each refusal raises the count, so no attempt after a refusal goes out
+// under a key an earlier attempt sent. Every other retry sends the key its last attempt sent, so a
+// message the listener may have taken is recognised as the same message.
+func AfterRefusals(key string, refusals int) string {
+	if refusals <= 0 {
+		return key
+	}
+	return key + refusalsMark + strconv.Itoa(refusals)
+}
+
+// CutRefusals is key without the count of refusals AfterRefusals put after it, and that count:
+// key itself and 0 where it carries none, the count read only in the one form strconv.Itoa writes
+// a positive int.
+func CutRefusals(key string) (string, int) {
+	at := strings.LastIndex(key, refusalsMark)
+	if at < 0 {
+		return key, 0
+	}
+	count, ok := keyNumber(key[at+len(refusalsMark):])
+	if !ok {
+		return key, 0
+	}
+	return key[:at], int(count)
 }
 
 // rowAt is the part of a key that names a row and its created_at:

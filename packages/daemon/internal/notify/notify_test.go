@@ -233,6 +233,60 @@ func TestHTTPPublisherTellsANoHolderRefusalFromAnyOther(t *testing.T) {
 	}
 }
 
+// The listener's refusal of a publish carries the one mark of a refusal (ErrPublishRefused) by its
+// status alone, a 400, 403, 404, 409 or 413 whose body the daemon read, whatever that body or its
+// reason: one the daemon does not know, such as the role service's session_stopped and lost, and a
+// body that is no error object of the listener's, as a proxy writes, among them. The error it marks
+// is the one the daemon decides on, a plain refusal for each of these. The control is a 401, a 421,
+// a 422 marked_limit, which takes no count, a 500, a 503, and a 404 and a 503 whose body is cut off,
+// an answer the daemon did not read: none is marked.
+func TestAPublishTheListenerRefusesIsMarkedByItsStatusAlone(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  int
+		body    string
+		cut     bool
+		refused bool
+	}{
+		{"404 session_stopped", http.StatusNotFound, `{"error":"the session of the role's holder stopped","reason":"session_stopped"}`, false, true},
+		{"409 session_stopped", http.StatusConflict, `{"error":"the session is stopped","reason":"session_stopped"}`, false, true},
+		{"409 lost", http.StatusConflict, `{"error":"the record of this send ended","reason":"lost"}`, false, true},
+		{"403 of another reason", http.StatusForbidden, `{"error":"this caller may not send to the role","reason":"caller"}`, false, true},
+		{"404 whose body is no JSON", http.StatusNotFound, `<html><body>404 Not Found</body></html>`, false, true},
+		{"403 whose body is no JSON", http.StatusForbidden, `Forbidden`, false, true},
+		{"403 with no error", http.StatusForbidden, `{"message":"forbidden"}`, false, true},
+		{"control: 404 whose body is cut off", http.StatusNotFound, `{"error":"no holder`, true, false},
+		{"control: 401", http.StatusUnauthorized, `{"error":"unauthorized"}`, false, false},
+		{"control: 421", http.StatusMisdirectedRequest, `{"error":"request Host is not a host this listener serves"}`, false, false},
+		{"control: 422 marked_limit", http.StatusUnprocessableEntity, `{"error":"the role's marked sends are at their limit","reason":"marked_limit"}`, false, false},
+		{"control: 500", http.StatusInternalServerError, `{"error":"nats: no response from stream"}`, false, false},
+		{"control: 503", http.StatusServiceUnavailable, `{"error":"envoy: the message bus did not answer"}`, false, false},
+		{"control: 503 whose body is cut off", http.StatusServiceUnavailable, `{"error":"envoy: the message`, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tc.cut {
+					w.Header().Set("Content-Length", strconv.Itoa(len(tc.body)+64))
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+				if tc.cut {
+					w.(http.Flusher).Flush()
+					if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+						_ = conn.Close()
+					}
+				}
+			}))
+			defer server.Close()
+
+			_, err := New(server.URL, "").Publish(context.Background(), "notifications.role.legion-demo-controller", "held on DEMO-1", map[string]string{"kind": "held"}, "legion-outbox:9:1797665400123456")
+			if err == nil || errors.Is(err, ErrPublishRefused) != tc.refused || typedRefusal(err) != "" {
+				t.Fatalf("publish error = %v, marked refused: %t, read as %q; want a plain refusal, marked refused: %t", err, errors.Is(err, ErrPublishRefused), typedRefusal(err), tc.refused)
+			}
+		})
+	}
+}
+
 // A kept publish asks the listener to keep a role message no live session holds the role for
 // (keep: true), and the listener's answers are told apart by status alone: 200, a live holder
 // took it; 202 kept, for a claim whose holder is not live (holder_lapsed) or a role nobody claims

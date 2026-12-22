@@ -948,7 +948,10 @@ func (l *Loop) forward(ctx context.Context, q store.AnswerQuestion, origin Origi
 
 // deliverForward publishes a forwarded question to its agent's role topic. While no live session
 // holds the role it is held and offered again at each sweep; once the claim no longer runs the
-// conversation it goes back to the loop to answer.
+// conversation it goes back to the loop to answer. Each forward goes under the question's key after
+// the listener's refusals of its forwards so far (record.AfterRefusals, ForwardRefusals), and a
+// refusal (notify.ErrPublishRefused) is counted on the question before the loop decides on it, so
+// the next forward sends a key no refused forward sent; every other retry sends the key again.
 func (l *Loop) deliverForward(ctx context.Context, q store.AnswerQuestion, origin Origin) error {
 	if !l.cfg.Gate.Running(q.Token, q.Session) {
 		l.cfg.Log.Info("answers: the agent stopped before the forwarded question reached it; the loop answers it", "question", q.ID)
@@ -975,7 +978,12 @@ func (l *Loop) deliverForward(ctx context.Context, q store.AnswerQuestion, origi
 	}
 	payload.Text = text.String()
 	summary := fmt.Sprintf("A question for the %s of %s from %s", q.Role, q.Issue, origin.Asker)
-	_, err = l.cfg.Envoy.Publish(ctx, notify.RoleTopicPrefix+string(q.Token), summary, payload, answerDedupePrefix+q.ID)
+	_, err = l.cfg.Envoy.Publish(ctx, notify.RoleTopicPrefix+string(q.Token), summary, payload, record.AfterRefusals(answerDedupePrefix+q.ID, q.ForwardRefusals))
+	if errors.Is(err, notify.ErrPublishRefused) {
+		if noted := l.cfg.Store.NoteForwardRefusal(ctx, q.ID); noted != nil {
+			return fmt.Errorf("forward the question to %s: %w; the refusal is not counted, so its next forward sends the same key: %w", q.Token, err, noted)
+		}
+	}
 	if errors.Is(err, notify.ErrNoHolder) {
 		l.cfg.Log.Info("answers: the forwarded question waits until the agent holds its role", "question", q.ID, "token", q.Token)
 		return nil

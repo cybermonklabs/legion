@@ -50,11 +50,12 @@ func answerMark(id string) string { return intake.AnswerMarker + id + " -->" }
 // Envoy payload carrying a Dispatch event's JSON holds it.
 var escapedAnswerMarker = `\u003c` + intake.AnswerMarker[1:]
 
-// answerDedupePrefix marks the loop's own Envoy publishes (a forward's dedupe key).
+// answerDedupePrefix marks the loop's own Envoy publishes (a forward's dedupe key, whatever count
+// of refusals record.AfterRefusals put after it).
 const answerDedupePrefix = "legion-answer:"
 
-// outboxDedupePrefix marks the daemon's own notices, in both forms of their key
-// (record.OutboxPublishKey, and record.OutboxKey of a release before it).
+// outboxDedupePrefix marks the daemon's own notices, in every form of their key (record.SendKey,
+// and record.OutboxKey of a release before it).
 const outboxDedupePrefix = "legion-outbox:"
 
 // Origin is a question as its hand-off carries it: where it came from and its identity, its text,

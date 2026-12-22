@@ -7,9 +7,11 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -74,12 +76,13 @@ func retiredHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string
 	publisher.holdBy(func() string { return "ses-listener" })
 	runner := &outbox{supervisor: sup, project: "legion", log: log, notices: publisher}
 	topic := notify.RoleTopicPrefix + string(token)
+	row := mustOutboxRow(t, "LEGION-209", record.RoleMessage{Role: string(token), Body: "message"}, time.Time{})
 	message := ""
 	for attempt := range 2 {
 		if operation == "publish" {
-			_, err = runner.publishTo(ctx, topic, "message", "payload", "dedupe")
+			_, err = runner.publishTo(ctx, row, topic, "message", "payload")
 		} else {
-			_, err = runner.publishKept(ctx, topic, "message", "payload", "dedupe")
+			_, err = runner.publishKept(ctx, row, topic, "message", "payload")
 		}
 		current := ""
 		if err != nil {

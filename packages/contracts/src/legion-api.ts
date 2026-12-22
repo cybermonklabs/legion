@@ -3216,11 +3216,13 @@ export const LegionPodUpdateResponse = z.object({
 /** `api.ControllerNoticeRequest`, the controller reading back one of its daemon notices: its
  * grant, and `key`, the outbox key the notice's Envoy delivery names (`legion-outbox:<id>:<created_at>`,
  * the row's id and its created_at in microseconds since the epoch, entry 20261219111956
- * (controller-notice-key); a release before published `legion-outbox:<id>`, which the route still
- * reads as the row of that id). It takes a controller grant alone (`CONTROLLER_REQUIRED`); a key
- * that is no outbox key is `INVALID_KEY`, and one under which the daemon published no notice to
- * this project's controller, one that names the row's id with another created_at, or one it no
- * longer keeps past its retention, is `NOTICE_NOT_FOUND` (404). */
+ * (controller-notice-key), with `:r<n>` after it once the listener refused the notice n times,
+ * which reads the row's notice under any count, entry 20261222215651
+ * (controller-notice-refusal-key); a release before published `legion-outbox:<id>`, which the
+ * route still reads as the row of that id). It takes a controller grant alone
+ * (`CONTROLLER_REQUIRED`); a key that is no outbox key is `INVALID_KEY`, and one under which the
+ * daemon published no notice to this project's controller, one that names the row's id with
+ * another created_at, or one it no longer keeps past its retention, is `NOTICE_NOT_FOUND` (404). */
 export const LegionControllerNoticeRequest = z.strictObject({
   grantId: nonEmptyString,
   key: nonEmptyString,

@@ -241,10 +241,12 @@ type heldMessage struct {
 // so the message waits while the launch has not registered its session, and once it has, it is
 // delivered unless the listener names a session other than the one the claim records, as the
 // daemon's forget reads the listener's holder (supervise's mayForget). A copy stored for
-// another session tells this launch nothing: the row waits, and its next attempt under the same
-// key is answered from the listener's record while that session still holds the role, and
-// forwarded to this launch's session once it claims the role (the listener's
-// settledBeforeForward).
+// another session tells this launch nothing. The role service a listener hands the daemon's sends
+// to answers a key it gave a session with that same delivery for 72 hours, so the take is counted
+// once on the row, as a refusal is, with the session that took it (record.Store.NoteOutboxTake),
+// and the row waits: each later attempt first reads the role's holder (notify.HTTPPublisher's
+// RoleHolder) and sends nothing while it names that session, since a new key would reach that
+// session again, and goes out under the counted key once it does not.
 //
 // Where m has an end, the row ends undelivered at a claim that failed or retired, or delivered
 // after the publish. The delivery credits the launch read before the publish if the listener
@@ -326,9 +328,18 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 			return err
 		}
 	}
-	holder, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(m.token), m.message, m.message, record.OutboxPublishKey(row.ID, row.CreatedAt))
+	if row.TakenBy != "" {
+		if err := r.takerLeft(ctx, row, m); err != nil {
+			return err
+		}
+	}
+	holder, published := r.publishTo(ctx, row, notify.RoleTopicPrefix+string(m.token), m.message, m.message)
 	switch {
 	case published == nil && holder != "" && launch.Session != "" && !launch.HoldsSession(holder):
+		if err := r.noteTake(ctx, row, holder); err != nil {
+			return fmt.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d, and the take is not counted, so its next attempt sends the same key: %w",
+				m.what, holder, launch.Session, m.role, launch.Generation, err)
+		}
 		return wait.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d: it waits for that session to hold the role",
 			m.what, holder, launch.Session, m.role, launch.Generation)
 	case published == nil:
@@ -347,6 +358,32 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		return wait.Errorf("%s waits for its %s, whose session the listener reports %s: %w", m.what, m.role, notify.StateUnresponsive, published)
 	}
 	return fmt.Errorf("publish %s to its %s: %w", m.what, m.role, published)
+}
+
+// noteTake counts on row the take of its attempt by session, which the row was not for, and names
+// session its taker (record.Store.NoteOutboxTake), in a transaction of its own. A row no lease
+// holds has no run to count it under, as noteRefusal says, so nothing is written for it.
+func (r *outbox) noteTake(ctx context.Context, row record.OutboxRow, session string) error {
+	if row.LeaseToken == "" {
+		return nil
+	}
+	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.NoteOutboxTake(ctx, tx, row.ID, row.LeaseToken, session)
+	})
+}
+
+// takerLeft is nil once the listener no longer names row's taker (record.OutboxRow.TakenBy) the
+// holder of m's role, and otherwise the wait deliverHeld returns: an attempt now would be handed to
+// that session again.
+func (r *outbox) takerLeft(ctx context.Context, row record.OutboxRow, m heldMessage) error {
+	holder, _, err := r.notices.RoleHolder(ctx, string(m.token))
+	if err != nil {
+		return fmt.Errorf("read the holder of its %s's role before %s goes out again: %w", m.role, m.what, err)
+	}
+	if holder == row.TakenBy {
+		return wait.Errorf("%s waits for session %s, which took its last attempt, to stop holding its %s's role", m.what, row.TakenBy, m.role)
+	}
+	return nil
 }
 
 // reviewerAtRecordedHead is nil once the review role m is for works at the head its record holds

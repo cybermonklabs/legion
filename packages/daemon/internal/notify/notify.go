@@ -54,6 +54,14 @@ var ErrNoHolder = errors.New("no live session holds the role")
 // again rather than acting on a death: the session answers for itself once its heartbeats land.
 var ErrHolderUnresponsive = errors.New("the role's holder is unresponsive")
 
+// ErrPublishRefused marks the listener's refusal of a publish, the one value every Publisher
+// returns for one, beside the error that says which refusal it was. The role service a listener
+// hands the daemon's sends to answers one publication id with the outcome it recorded for that id
+// for 72 hours, a refusal included, so a message sent again after a refusal goes out under a key no
+// refused attempt sent (record.AfterRefusals). A caller counts the refusal by this mark alone, and
+// decides what to do with the message by the error it marks.
+var ErrPublishRefused = errors.New("the listener refused the publish")
+
 // ReasonHolderLapsed is the listener's 404 reason for a role whose holder is past its live window,
 // and StateUnresponsive the `holder_state` it carries while that holder is inside the gone horizon
 // (writeRoleHolderError, packages/envoy/cmd/listener/api.go). A 404 that names no `holder_state` is
@@ -293,11 +301,16 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	answered, cut, readErr := redact.ReadBounded(response.Body, refusalBodyLimit)
 	if readErr != nil {
 		// Part of a refusal is no refusal: which one it was, a role nobody holds among them,
-		// is unknown, so it is the failure a request that never got its answer is.
+		// is unknown, so it is the failure a request that never got its answer is, and its next
+		// attempt sends the same key.
 		return published{}, unreadAnswer("publish notice to "+topic, response.Status, readErr)
 	}
 	refusal := fmt.Errorf("publish notice to %s: listener returned %s: %s", topic, response.Status, excerpt(answered, cut))
-	return published{}, publishRefusal(op, response.StatusCode, answered, refusal)
+	err = publishRefusal(op, response.StatusCode, answered, refusal)
+	if refusalStatus(response.StatusCode) {
+		err = refusedPublish{err}
+	}
+	return published{}, err
 }
 
 // storedFor is the session a publish's 200 names as the holder the listener stored the message
@@ -340,6 +353,30 @@ func publishRefusal(op fault.Op, status int, body []byte, refusal error) error {
 		}
 	}
 	return refusal
+}
+
+// refusedPublish is a publish the listener refused (refusalStatus): its error is the refusal as
+// publishRefusal reads it, typed where the daemon knows the refusal, and it is ErrPublishRefused
+// too.
+type refusedPublish struct{ error }
+
+func (r refusedPublish) Unwrap() error { return r.error }
+
+func (refusedPublish) Is(target error) bool { return target == ErrPublishRefused }
+
+// refusalStatus is whether a publish answered status is the listener's refusal of it: a 400, 403,
+// 404, 409 or 413 whose body the daemon read, whatever that body says. A proxy in front of the
+// listener can write the same status and the same JSON error, so the daemon cannot tell its answer
+// from the listener's; it forwarded nothing, so a new key costs nothing there. Every other answer
+// keeps the key: a 5xx or a 504 may follow a message the listener stored, a 401 or a 421 is no
+// answer of the role service, and an answer whose body the daemon could not read is an outcome it
+// did not read, which the role service answers in full under the same key.
+func refusalStatus(status int) bool {
+	switch status {
+	case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusRequestEntityTooLarge:
+		return true
+	}
+	return false
 }
 
 // SessionDeleted is what the listener did with a conditional clean stop: Deleted is false only

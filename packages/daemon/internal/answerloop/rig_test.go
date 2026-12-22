@@ -311,12 +311,17 @@ type rig struct {
 	requests []answer.Request
 	// ask is what GET /api/v1/asks/{id} answers, thread what GET /api/v1/comments/{id} does, and
 	// unreadable the paths whose GET answers 503 instead; held makes a role publish 404 unclaimed,
-	// and unknown are the sessions a direct send to which the listener refuses 404, as it does a
+	// refused is each dedupe key the listener answered so, which it answers so again whatever held
+	// says, as the role service it hands the daemon's sends to answers a publication id it refused,
+	// busDown answers every other role publish 503, the listener's bus not answering, and
+	// unknown are the sessions a direct send to which the listener refuses 404, as it does a
 	// session it knows nothing of.
 	ask        map[string]any
 	thread     map[string]any
 	unreadable map[string]bool
 	held       bool
+	refused    map[string]bool
+	busDown    bool
 	unknown    map[string]bool
 	// tick moves the clock a millisecond each time it is read, so questions are received in order.
 	tick atomic.Int64
@@ -379,15 +384,25 @@ func newRig(t *testing.T) *rig {
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"id":"reply"}`))
 	})
+	r.refused = map[string]bool{}
 	r.listener = newStandIn(t, func(w http.ResponseWriter, req request) {
 		r.mu.Lock()
-		held := r.held
+		key, _ := req.Body["dedupe_key"].(string)
+		refused := req.Path == "/v1/messages/publish" && (r.held || r.refused[key])
+		if refused {
+			r.refused[key] = true
+		}
+		down := req.Path == "/v1/messages/publish" && r.busDown
 		unknown := req.Path == "/v1/messages/send" && r.unknown[fmt.Sprint(req.Body["target_session"])]
 		r.mu.Unlock()
 		switch {
-		case req.Path == "/v1/messages/publish" && held:
+		case refused:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":"no holder","reason":"unclaimed"}`))
+			return
+		case down:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"envoy: the message bus did not answer"}`))
 			return
 		case unknown:
 			w.WriteHeader(http.StatusNotFound)
