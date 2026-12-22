@@ -4281,6 +4281,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         now: () => Date.now(),
         journalOrder: true,
         publish: (subject, payload) => connection?.publish(subject, codec.encode(payload)),
+        failed: (error) =>
+          logger.warn("envoy: the agent stream could not order the whole transcript", {
+            error: messageFor(error),
+            sessionID: session,
+          }),
       });
       agentStreamUserOrigins.set(ring, new UserTurnOrigins());
       agentStreams.set(session, ring);

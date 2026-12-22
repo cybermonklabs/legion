@@ -13,6 +13,7 @@ import {
 } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { until } from "@legion/test-fixtures/wait";
 
 import {
   type AgentStreamContextTiming,
@@ -3141,6 +3142,49 @@ describe("a row's place in the conversation", () => {
     ]);
     expect(draft[1]?.seq).toBeGreaterThan(draft[0]?.seq ?? Number.POSITIVE_INFINITY);
   });
+
+  test.each([
+    ["a read that ends in the call", 500, 0],
+    ["a read in slices", 8_000, 5],
+  ])(
+    "a draft a viewer has read that its host commits once a restore's read began stands after the rows the read places at its place (%s)",
+    async (_read, count, micros) => {
+      // Events behind the restored tail, each read taking `micros` µs.
+      const older = Array.from({ length: count }, (_, index) =>
+        Object.defineProperty(
+          { id: `older-${index}`, origin: "Oh My Pi", role: "event", timestamp: 50 },
+          "tag",
+          {
+            get() {
+              const end = performance.now() + micros / 1_000;
+              while (performance.now() < end);
+              return undefined;
+            },
+          }
+        )
+      );
+      const { publisher } = journalHarness();
+      publisher.attachHistory("s1", { read: () => undefined }, () => true);
+      publisher.noteViewer();
+      const reply = assistant(100, [{ text: "A reply.", type: "text" }]);
+      const request = user(100, "A request.");
+      const restored = {
+        id: "restored",
+        origin: "Oh My Pi background result",
+        role: "event",
+        timestamp: 100,
+      };
+      publisher.record(SUBJECT, request, false, undefined, "journal");
+      publisher.record(SUBJECT, reply, false);
+      publisher.restore([restored], undefined, () => [...older, request, restored]);
+      publisher.record(SUBJECT, reply, false, undefined, "journal");
+      await until("the read arms the ring", () => publisher.watched);
+
+      const rows = placed(publisher.replay("s1").frames).slice(-2);
+      expect(rows.map(([id]) => id)).toEqual(["e:restored", "a100"]);
+      expect(rows[1]?.[1]).toBe((rows[0]?.[1] ?? Number.NaN) + 1);
+    }
+  );
 
   test.each(["placed by its host", "moved by its host"])(
     "a draft its host places moves past a row the journal then places at its place (%s)",

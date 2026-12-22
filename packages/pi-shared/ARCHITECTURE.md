@@ -50,6 +50,9 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 - Work that runs on each model request or each card reads a field that Oh My Pi keeps behind an accessor, such as an older message's tag or content or a card's details, at most once per process for each entry or message object (`src/read-once.ts`), as `branchPosition`'s read of failed replies does.
   Oh My Pi parses an entry's stored record again on each such access, so a walk of a long session's branch that read them each time would block the loop for seconds.
 
+- The agent stream reads a session's whole history only in slices of the event loop: the first watch after a restore of part of the transcript reads the rest of it a slice at a time (`src/agent-stream.ts`), since that read takes each card's details cold and a walk of a long session's history in one call blocks the loop for seconds.
+  The stream arms, and puts anything on the wire, only once that read has placed every entry, so no frame, replay or cursor carries a place it would change; a record or a watch that comes meanwhile waits for it.
+
 - The session and role commit trailers come from a jj config overlay, never from the role, and a failure gives no trailer rather than a wrong one.
 
 - The claim boot takes the session's Envoy name at its first turn, or at a bound if no turn comes: the listener hands a role's kept lane over the moment the role is claimed, so a claim before the daemon's task would let that lane take the first turn, and a session given no task would stay unaddressable without the bound.

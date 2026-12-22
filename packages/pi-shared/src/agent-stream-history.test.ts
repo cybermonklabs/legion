@@ -12,6 +12,7 @@ import {
   isAgentStreamHistoryTie,
   parseAgentStreamHistoryRequest,
 } from "@legion/contracts";
+import { until } from "@legion/test-fixtures/wait";
 import { type AgentStreamHistoryRead, AgentStreamPublisher } from "./agent-stream";
 import { HistoryFrames } from "./agent-stream-history";
 
@@ -703,6 +704,109 @@ test("a viewer is armed only once the whole transcript can be read, and is never
     { at: 152, id: "u65" },
     { at: 153, id: "u70" },
   ]);
+});
+
+/** Holds the event loop for about `micros` microseconds. */
+function spin(micros: number): void {
+  const end = performance.now() + micros / 1_000;
+  while (performance.now() < end);
+}
+
+/** `compacted`'s transcript behind `count` older events, as a long session's history stands
+ *  behind its live context: each event's read takes about 5 µs of the event loop, as a cold read
+ *  of a stored message takes longer than a read of one in memory, and is counted. */
+function longCompacted(count: number): { cut: number; reads: () => number; transcript: unknown[] } {
+  let reads = 0;
+  const older = Array.from({ length: count }, (_, index) => {
+    const event = { content: `older ${index}`, id: `older-${index}`, origin: "Oh My Pi" };
+    return Object.defineProperties(event, {
+      role: { enumerable: true, value: "event" },
+      timestamp: { enumerable: true, value: 50 },
+      tag: {
+        get() {
+          reads += 1;
+          spin(5);
+          return undefined;
+        },
+      },
+    });
+  });
+  const { cut, transcript } = compacted();
+  return { cut: count + cut, reads: () => reads, transcript: [...older, ...transcript] };
+}
+
+const placesOf = (frames: readonly AgentStreamFrame[]) =>
+  messagesOf(frames).map(({ at, id }) => ({ at, id }));
+
+test("the first watch after a partial restore of a long transcript reads it in slices of the event loop, and arms the ring once the read ends", async () => {
+  const { cut, reads, transcript } = longCompacted(8_000);
+  const { published, stream } = restoredAfterCut(transcript, cut);
+  stream.noteViewer();
+  expect(reads()).toBeLessThan(8_000);
+  expect(stream.watched).toBe(false);
+
+  await until("the read of the whole transcript arms the ring", () => stream.watched);
+  expect(reads()).toBe(8_000);
+  // The viewer's watch armed nothing when it came, so the arm tells it to replay.
+  expect(published.map(({ kind }): string => kind)).toEqual(["replay-needed"]);
+});
+
+test("records and a second watch during a sliced read of the whole transcript put nothing on the wire, and the replay and the first frame after it carry the order that read gives", async () => {
+  const { cut, reads, transcript } = longCompacted(8_000);
+  // A copy, as pi-envoy hands the branch read when the walk starts: a record made during the walk
+  // is no message of the transcript it reads.
+  const { published, stream } = restoredAfterCut(transcript, cut, () => [...transcript]);
+  const write = (message: unknown) => {
+    transcript.push(message);
+    stream.record(SUBJECT, message, false);
+  };
+  stream.noteViewer();
+  write(user(65, "a second follow-up queued during the run"));
+  stream.noteViewer();
+  expect(stream.watched).toBe(false);
+  expect(stream.replay(SESSION).frames).toEqual([]);
+  expect(published).toEqual([]);
+
+  await until("the read of the whole transcript arms the ring", () => stream.watched);
+  // The second watch joined the read under way rather than starting another.
+  expect(reads()).toBe(8_000);
+  expect(messagesOf(published)).toEqual([]);
+  write(user(70, "a third follow-up queued during the run"));
+
+  // A process that takes the final transcript up, its read with nothing beside it.
+  const reference = restoredAfterCut(transcript, cut).stream;
+  reference.noteViewer();
+  await until("the reference's read arms its ring", () => reference.watched);
+  const order = placesOf(reference.replay(SESSION).frames);
+  expect(order.map(({ id }) => id).slice(-3)).toEqual(["u120", "u65", "u70"]);
+  expect(placesOf(stream.replay(SESSION).frames)).toEqual(order);
+  expect(placesOf(published)).toEqual(order.slice(-1));
+});
+
+test("a restore while a viewer watches, whose read of the whole transcript takes more than a slice, shows nothing until the read ends and then tells the viewer to replay the order it gives", async () => {
+  const { cut, transcript } = longCompacted(8_000);
+  const { published, stream } = recordingPublisher();
+  stream.noteViewer();
+  // A branch move as pi-envoy makes one: the conversation is replaced, then the new branch's tail
+  // restored, with the whole branch to order it by.
+  stream.resetConversation();
+  stream.replaceConversation(SUBJECT, undefined, undefined, false);
+  stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) }, () => true);
+  stream.restore(transcript.slice(cut), undefined, () => [...transcript]);
+  const sent = published.length;
+  expect(stream.watched).toBe(false);
+  expect(stream.replay(SESSION).frames).toEqual([]);
+
+  await until("the read of the whole transcript arms the ring again", () => stream.watched);
+  const reference = restoredAfterCut(transcript, cut).stream;
+  reference.noteViewer();
+  await until("the reference's read arms its ring", () => reference.watched);
+  const order = placesOf(reference.replay(SESSION).frames);
+  const atArm = published.slice(sent);
+  expect(atArm.map(({ kind }): string => kind)).toContain("replay-needed");
+  expect(atArm.map(({ kind }): string => kind)).toContain("conversation-cleared");
+  expect(placesOf(atArm)).toEqual(order);
+  expect(placesOf(stream.replay(SESSION).frames)).toEqual(order);
 });
 
 test("a report recorded after a partial restore's walk stands above the reports the walk placed, at an `at` no other row holds", async () => {

@@ -216,7 +216,20 @@ export interface AgentStreamPublisherDeps {
    *  says the journal holds it; a record the host hands over before that stands where its commit
    *  would place it now, and no later row stands after it until then. */
   readonly journalOrder?: boolean;
+  /** Told of an error the read of the whole transcript threw in a slice that ran after the call
+   *  that started it returned (`noteViewer`): the ring stays unarmed, and the next watch reads the
+   *  transcript again. */
+  readonly failed?: (error: unknown) => void;
 }
+
+/** How long one slice of the read of the whole transcript (`#continueOrdering`) holds the event
+ *  loop before the read goes on in a later turn of it, so a Stop or a Send waits no longer. */
+const ORDER_SLICE_MS = 10;
+
+/** The longest transcript read in the call that asks for it, so a viewer of a short session is
+ *  armed at once; a longer one is read in slices, since each of its cards' details can be read
+ *  back from the session store, about a millisecond a card at production size. */
+const ORDER_UNSLICED_MESSAGES = 1_024;
 
 interface AttachedHistory {
   readonly framesSubject: string;
@@ -872,10 +885,24 @@ export class AgentStreamPublisher {
   #order = new ConversationOrder();
   /**
    * The whole transcript a restore of only part of it was handed (`restore`'s `whole`), read when
-   * a viewer first arms the ring (`#prepareOrder`); undefined once read, and for a restore that
-   * read the whole transcript itself.
+   * a viewer first arms the ring (`#continueOrdering`); undefined once read, and for a restore
+   * that read the whole transcript itself.
    */
   #pendingOrder: (() => Iterable<unknown> | undefined) | undefined;
+  /** The read of `#pendingOrder` under way (`#orderWalk`), between the slices it runs in, and
+   *  whether its next slice is already due. */
+  #ordering:
+    | {
+        readonly pending: () => Iterable<unknown> | undefined;
+        readonly walk: Generator<undefined, boolean>;
+        due: boolean;
+      }
+    | undefined;
+  /** A viewer asked for the ring while `#pendingOrder` was unread: arm it once the read ends. */
+  #armWhenOrdered = false;
+  /** That arm also publishes the state and the replacement (`publishState`,
+   *  `publishReplacement`), as the call that asked for it did not arm the ring. */
+  #announceWhenArmed = false;
   /** The newest `seq` a viewer can have read: every entry the ring held while one watched. Only
    *  entries above it are placed again when the whole transcript is read. */
   #observedThrough = 0;
@@ -926,12 +953,24 @@ export class AgentStreamPublisher {
 
   /** A viewer asked for this session: publish for the next `AGENT_STREAM_WATCH_TTL_MS`. A ring a
    *  restore filled from part of the transcript is armed only once the whole of it has been read
-   *  and every entry no viewer has read stands where that read places it (`#prepareOrder`), so no
-   *  frame, replay or cursor ever carries a place that read would change. */
+   *  and every entry no viewer has read stands where that read places it (`#continueOrdering`), so
+   *  no frame, replay or cursor ever carries a place that read would change. A read longer than a
+   *  slice ends in later turns of the event loop, and the arm then publishes the state and the
+   *  replacement itself; a watch meanwhile joins it. */
   noteViewer(): void {
-    if (this.#pendingOrder !== undefined && !this.#prepareOrder()) return;
+    if (this.#pendingOrder === undefined) {
+      this.#arm();
+      return;
+    }
+    this.#armWhenOrdered = true;
+    if (this.#ordering?.pending !== this.#pendingOrder) this.#continueOrdering();
+  }
+
+  #arm(): void {
     this.#watchedUntil = this.#deps.now() + AGENT_STREAM_WATCH_TTL_MS;
     this.#observedThrough = this.#seq;
+    this.#armWhenOrdered = false;
+    this.#announceWhenArmed = false;
   }
 
   /**
@@ -1048,6 +1087,8 @@ export class AgentStreamPublisher {
   reset(): void {
     this.resetConversation();
     this.#watchedUntil = 0;
+    this.#armWhenOrdered = false;
+    this.#announceWhenArmed = false;
     this.#listedCommands = undefined;
     this.#commands = undefined;
     this.#fitListed = undefined;
@@ -1079,6 +1120,7 @@ export class AgentStreamPublisher {
     this.#publishedAt.clear();
     this.#order.reset();
     this.#pendingOrder = undefined;
+    this.#ordering = undefined;
   }
 
   /** Announce the bounded replacement again, for a viewer that might not have seen it change. */
@@ -1468,7 +1510,8 @@ export class AgentStreamPublisher {
    * does, taking of each message only what its place takes: when the first viewer arms the ring
    * (`noteViewer`), or at once if one already watches, and never at a restore no viewer watches,
    * such as a session's start. That read places every message no viewer has read where a page
-   * places it (`#prepareOrder`).
+   * places it, in slices of the event loop, and a watching viewer is shown nothing until it ends
+   * (`#continueOrdering`).
    */
   restore<M>(
     messages: Iterable<M>,
@@ -1494,14 +1537,18 @@ export class AgentStreamPublisher {
     this.#order.adopt(walk);
     this.#restoreSlots(slots, dispatchMessageIdOf);
     if (whole !== undefined && this.#attachedHistory() !== undefined) this.#pendingOrder = whole;
-    if (!this.watched) return;
-    // No frame has shown these places yet. Order them now, or publish nothing until a later watch
-    // can.
-    if (this.#pendingOrder !== undefined && !this.#prepareOrder()) {
-      this.#watchedUntil = 0;
+    // A read under way placed what it passed against the ring this restore replaced.
+    this.#ordering = undefined;
+    // A viewer that watches, or one that asked while the read of a whole transcript an earlier
+    // restore left was under way, is shown none of these places before they are ordered.
+    if (!this.watched && !this.#armWhenOrdered) return;
+    if (this.#pendingOrder === undefined) {
+      if (this.watched) this.#observedThrough = this.#seq;
+      else this.#ordered(true);
       return;
     }
-    this.#observedThrough = this.#seq;
+    this.#armWhenOrdered = true;
+    this.#continueOrdering();
   }
 
   /** Restore an indexed native tail without reading message bodies outside the retained slots. */
@@ -1532,23 +1579,100 @@ export class AgentStreamPublisher {
   }
 
   /**
-   * Reads the whole transcript a partial restore left (`#pendingOrder`) in the order the session
-   * wrote it, from no row counted, as a page reads it, and gives each entry no viewer has read
-   * (`#observedThrough`) the place that walk gives it. An entry a viewer has read stands where it
-   * is, but a draft moves past a row the walk places at or before it, as live moves it; the move
-   * goes out under a new `seq`, since the viewer holds the draft's frame. An entry the transcript
-   * does not hold (a message the host has not written yet, a report it never writes) is placed
-   * after the walk, as live would place it now, and the walk's order is the conversation's order
-   * from then on.
+   * Runs the read of the whole transcript a partial restore left (`#orderWalk` over
+   * `#pendingOrder`) for one slice of the event loop, until `ORDER_SLICE_MS` has passed after a
+   * message; the read of a transcript no longer than `ORDER_UNSLICED_MESSAGES` is one slice. A
+   * read that ends in the slice changes the ring as one call would, a viewer that watches seeing
+   * each move. One that does not leaves the ring unarmed and goes on in a later turn of the loop,
+   * so a Stop or a Send waits for no more than a slice of it and nothing goes out until it ends; a
+   * record made meanwhile is kept, and placed when the read ends, as one made before it is. A read
+   * that a forget, a reset or another restore replaced is left as it stands, and one that throws
+   * is ended before its error goes on.
+   */
+  #continueOrdering(): void {
+    const pending = this.#pendingOrder;
+    if (pending === undefined) return;
+    if (this.#ordering?.pending !== pending) {
+      this.#ordering = { due: false, pending, walk: this.#orderWalk(pending) };
+    }
+    const ordering = this.#ordering;
+    const until = performance.now() + ORDER_SLICE_MS;
+    try {
+      for (;;) {
+        const step = ordering.walk.next();
+        if (step.done === true) {
+          this.#ordered(step.value);
+          return;
+        }
+        if (performance.now() >= until) break;
+      }
+    } catch (error) {
+      this.#ordered(false);
+      throw error;
+    }
+    this.#watchedUntil = 0;
+    this.#announceWhenArmed = true;
+    if (ordering.due) return;
+    ordering.due = true;
+    setTimeout(() => {
+      ordering.due = false;
+      if (this.#ordering !== ordering) return;
+      try {
+        this.#continueOrdering();
+      } catch (error) {
+        this.#deps.failed?.(error);
+      }
+    }, 0);
+  }
+
+  /** The read of the whole transcript ended: `ready` once it placed every entry, else it could
+   *  not read the transcript and the ring stays unarmed until a later watch reads it again. A ring
+   *  a viewer still watches, as after a restore whose read ended in its first slice, keeps that
+   *  watch as it stands. Else a viewer that asked meanwhile arms the ring now, with the state and
+   *  the replacement where the call that asked for it did not arm it. */
+  #ordered(ready: boolean): void {
+    this.#ordering = undefined;
+    const announce = this.#announceWhenArmed;
+    if (!ready || !this.#armWhenOrdered) {
+      this.#watchedUntil = 0;
+      this.#armWhenOrdered = false;
+      this.#announceWhenArmed = false;
+      return;
+    }
+    if (this.watched) {
+      this.#observedThrough = this.#seq;
+      this.#armWhenOrdered = false;
+      this.#announceWhenArmed = false;
+      return;
+    }
+    this.#arm();
+    const history = this.#attachedHistory();
+    if (!announce || history === undefined) return;
+    this.publishState(history.framesSubject);
+    this.publishReplacement(history.framesSubject);
+  }
+
+  /**
+   * Reads the whole transcript `pending` gives (a partial restore's `#pendingOrder`) in the order
+   * the session wrote it, from no row counted, as a page reads it, and gives each entry no viewer
+   * has read (`#observedThrough`) the place that walk gives it. An entry a viewer has read stands
+   * where it is, but a draft moves past a row the walk places at or before it, as live moves it;
+   * the move goes out under a new `seq`, since the viewer holds the draft's frame. An entry the
+   * transcript does not hold (a message the host has not written yet, a report it never writes) is
+   * placed after the walk, as live would place it now, and the walk's order is the conversation's
+   * order from then on.
    * The ring stays the newest end of the conversation: an entry the transcript holds that sorts no
    * higher than a message only a page holds leaves the ring, as an eviction drops one, since the
-   * replay's cursor would stand at it and no page would reach that message. Returns false, and
+   * replay's cursor would stand at it and no page would reach that message. It yields before each
+   * message it reads of a transcript longer than `ORDER_UNSLICED_MESSAGES` (`#continueOrdering`
+   * runs it in slices), and changes the ring only once it has read the last. Returns false, and
    * changes nothing, while the transcript cannot be read.
    */
-  #prepareOrder(): boolean {
+  *#orderWalk(pending: () => Iterable<unknown> | undefined): Generator<undefined, boolean> {
     const history = this.#attachedHistory();
-    const messages = this.#pendingOrder?.();
+    const messages = pending();
     if (history === undefined || messages === undefined) return false;
+    const sliced = !Array.isArray(messages) || messages.length > ORDER_UNSLICED_MESSAGES;
     const order = new ConversationOrder();
     // The walk's own drafts and reports, at the places it gives them: the ring's places for the
     // entries the walk has not reached yet are the ones it replaces.
@@ -1570,6 +1694,7 @@ export class AgentStreamPublisher {
     const inTranscript = new Set<string>();
     let pagesOnly: OrderedHistoryEntry | undefined;
     for (const raw of messages) {
+      if (sliced) yield;
       const slot = readSlot(raw, order.next(undefined));
       if (slot === null) continue;
       const { key, message } = slot;
