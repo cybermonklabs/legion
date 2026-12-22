@@ -438,6 +438,7 @@ func (w *walk) removeAt(parent int, dir *node, name string) *walkError {
 		return nil
 	}
 	at := &node{parent: dir, name: name}
+	diagSink = append(diagSink, at.path())
 	// EISDIR: a directory, whose entries go first. EPERM or EACCES: no write to parent, but name
 	// may still be a directory whose entries can go. Anything else is the answer.
 	if !errors.Is(unlinkErr, unix.EISDIR) && !errors.Is(unlinkErr, unix.EPERM) && !errors.Is(unlinkErr, unix.EACCES) {
@@ -589,3 +590,6 @@ func kindAt(dirfd int, name string) string {
 	}
 	return Kind(mode)
 }
+
+// diagSink holds every directory's whole path: a planted quadratic walk (diagnosis only).
+var diagSink []string
