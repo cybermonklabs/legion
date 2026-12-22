@@ -12,6 +12,9 @@ const (
 	// https://platform.claude.com/docs/en/build-with-claude/vision#request-limits
 	manyImageThreshold = 20
 	manyImageMaxSide   = 3000
+	imageMarkerPrefix  = "[Image not sent: image "
+	imageMarkerSuffix  = ". The session log retains the original.]"
+	noVisionReason     = "cannot be shown on a model that does not accept images"
 )
 
 type imagePolicy struct {
@@ -24,13 +27,13 @@ type imagePolicy struct {
 
 // routeImages walks the wire order, keeping the same decision for each image when a turn appends
 // to the window. Copy only a slice whose contents change; another route may reuse the originals.
-func routeImages(req Request, route Route) (Request, bool) {
+func routeImages(req Request, route Route) (Request, int, bool) {
 	count, bytes := providerImageLimits(route)
 	p := imagePolicy{route: route, providerCount: count, byteBudget: bytes}
 	var historyChanged, inputChanged bool
 	req.History, historyChanged = p.messages(req.History)
 	req.Input, inputChanged = p.messages(req.Input)
-	return req, historyChanged || inputChanged
+	return req, p.seen, historyChanged || inputChanged
 }
 
 func (p *imagePolicy) messages(messages []agentloop.Message) ([]agentloop.Message, bool) {
@@ -54,7 +57,7 @@ func (p *imagePolicy) blocks(blocks []agentloop.Block) ([]agentloop.Block, bool)
 		case agentloop.ImageBlock:
 			if reason := p.omission(block.Data); reason != "" {
 				block = agentloop.Block{Kind: agentloop.TextBlock,
-					Text: fmt.Sprintf("[Image not sent: image %d (%s) %s. The session log retains the original.]", p.seen, block.MediaType, reason)}
+					Text: fmt.Sprintf(imageMarkerPrefix+"%d (%s) %s"+imageMarkerSuffix, p.seen, block.MediaType, reason)}
 			} else {
 				continue
 			}
@@ -80,7 +83,7 @@ func (p *imagePolicy) omission(data string) string {
 	p.seen++
 	entry := p.route.Entry
 	if !entry.Vision {
-		return "cannot be shown on a model that does not accept images"
+		return noVisionReason
 	}
 	if p.providerCount > 0 && p.sent >= p.providerCount {
 		return "would exceed the provider's image count for one request"

@@ -2,6 +2,7 @@ package modelcall
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
@@ -17,6 +18,17 @@ import (
 // TextTokens estimates the input tokens in text for admission and context-window checks.
 func TextTokens(s string) int {
 	return (utf8.RuneCountInString(s) + 3) / 4
+}
+
+// ToolTokens estimates the input cost of a tool's name, description and schema.
+func ToolTokens(name, description string, schema json.RawMessage) int {
+	return TextTokens(name) + TextTokens(description) + (utf8.RuneCount(schema)+3)/4
+}
+
+// NoVisionImageTokens estimates the text marker, with room for four ordinal digits.
+func NoVisionImageTokens(mediaType string) int {
+	const fixed = len(imageMarkerPrefix + "0000 () " + noVisionReason + imageMarkerSuffix)
+	return (fixed + utf8.RuneCountInString(mediaType) + 3) / 4
 }
 
 func imageConfig(data string) (image.Config, error) {
@@ -54,6 +66,9 @@ func ImageTokens(data, detail string, kind agentloop.Kind) int {
 // RequestTokens estimates the input size of an assembled request.
 func RequestTokens(req Request, kind agentloop.Kind) int {
 	n := TextTokens(req.System)
+	for _, tool := range req.Tools {
+		n += ToolTokens(tool.Name, tool.Description, tool.Schema)
+	}
 	for _, messages := range [2][]agentloop.Message{req.History, req.Input} {
 		for _, msg := range messages {
 			n += blockTokens(msg.Blocks, kind)

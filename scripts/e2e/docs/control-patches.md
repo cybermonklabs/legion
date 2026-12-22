@@ -57,6 +57,9 @@ A test that carries a patch it never applies names no patch, so the inventory fa
 | | `ignore-summary-size` | `//packages/daemon/internal/agentsession/e2e:control_e2e_ignore_summary_size` |
 | | `unbound-summary-transcript` | `//packages/daemon/internal/agentsession/e2e:control_e2e_unbound_summary_transcript` |
 | | `ignore-provider-image-budgets` | `//packages/daemon/internal/agentsession/e2e:control_e2e_ignore_provider_image_budgets` |
+| | `ignore-tool-tokens` | `//packages/daemon/internal/agentsession/e2e:control_e2e_ignore_tool_tokens` |
+| | `fail-when-no-compaction-fits` | `//packages/daemon/internal/agentsession/e2e:control_e2e_fail_when_no_compaction_fits` |
+| | `treat-all-images-as-wide` | `//packages/daemon/internal/agentsession/e2e:control_e2e_treat_all_images_as_wide` |
 
 The harness's patches sit beside `controls.sh` under `packages/daemon/internal/agentsession/e2e/controls/`, outside the directories the inventory reads, so the inventory does not count them; each has its control test all the same.
 

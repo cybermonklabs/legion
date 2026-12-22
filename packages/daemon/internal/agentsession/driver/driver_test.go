@@ -1583,7 +1583,7 @@ func sizedRig(t *testing.T) *rig {
 func withWindows(big, small int) func(*Config) {
 	return func(c *Config) {
 		fake := c.Deployment.Providers["fake"]
-		fake.Models = map[string]agentdef.ModelEntry{"big": {ContextWindow: big}, "small": {ContextWindow: small}}
+		fake.Models = map[string]agentdef.ModelEntry{"big": {ContextWindow: big, Vision: true}, "small": {ContextWindow: small, Vision: true}}
 		c.Deployment.Providers["fake"] = fake
 	}
 }
@@ -1731,12 +1731,12 @@ func TestASessionNearItsContextWindowCompactsByItself(t *testing.T) {
 	r.start("driver", func(c *Config) {
 		c.CompactAt = CompactAtWindow
 		fake := c.Deployment.Providers["fake"]
-		// 85% of 400 tokens is 340: turn 1's request stays under it, and turn 2's input of about
-		// 360 tokens passes it while it still fits the window, so the model is called.
-		fake.Models = map[string]agentdef.ModelEntry{"m1": {ContextWindow: 400}}
+		// The notes declaration fits on turn 1. With turn 2's long input it crosses
+		// 85% of the 500-token window, while the compacted request still fits.
+		fake.Models = map[string]agentdef.ModelEntry{"m1": {ContextWindow: 500}}
 		c.Deployment.Providers["fake"] = fake
 	})
-	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"notes"}})
 	r.send(sid, "d1", "first")
 	r.await(sid, "turn 1 to end", turnEnded(1))
 	r.send(sid, "d2", strings.Repeat("a long input ", 110))

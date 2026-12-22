@@ -184,10 +184,12 @@ func newRig(t *testing.T, m mode) *rig {
       mock-model: {vision: true}
       provider-count: {vision: true}
       plain: {vision: false}
-      tight-plain: {vision: false, context_window: 250}
+      tight-plain: {vision: false, context_window: 600}
       limited: {vision: true, image_limit: 1}
       small-window: {context_window: 1024}
-      large-window: {context_window: 8192}
+      large-window: {vision: true, context_window: 8192}
+      tool-narrow: {vision: false, context_window: 300}
+      tool-compaction: {vision: true, context_window: 2400}
   azure:
     api: azure-anthropic
     base_url: %s

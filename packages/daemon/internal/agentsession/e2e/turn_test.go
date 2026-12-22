@@ -297,14 +297,10 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 		r := newRig(t, m)
 		r.startAll()
 		c := r.dial()
-		session := func(t *testing.T, model string, order ...string) uuid.UUID {
+		openSession := func(t *testing.T, model, frontmatter string) uuid.UUID {
 			t.Helper()
 			req := acp.NewSessionRequest{Cwd: r.workDir, McpServers: []acp.McpServer{}}
-			compaction := "compaction: [shake]\n"
-			if len(order) != 0 {
-				compaction = order[0]
-			}
-			definition := legionacp.AgentDefinition{Name: "replay", Body: "---\nname: replay\nmodel: " + model + "\n" + compaction + "---\nAnswer briefly.\n"}
+			definition := legionacp.AgentDefinition{Name: "replay", Body: "---\nname: replay\nmodel: " + model + "\n" + frontmatter + "---\nAnswer briefly.\n"}
 			if err := req.Meta.Set(legionacp.KeyAgentDefinition, definition); err != nil {
 				t.Fatal(err)
 			}
@@ -315,6 +311,14 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 			sid := uuid.MustParse(string(resp.SessionId))
 			r.sessions = append(r.sessions, sid)
 			return sid
+		}
+		session := func(t *testing.T, model string, order ...string) uuid.UUID {
+			t.Helper()
+			compaction := "compaction: [shake]\n"
+			if len(order) != 0 {
+				compaction = order[0]
+			}
+			return openSession(t, model, "tools: []\n"+compaction)
 		}
 		send := func(t *testing.T, sid uuid.UUID, content ...acp.ContentBlock) (legionacp.TurnEnded, error) {
 			t.Helper()
@@ -428,13 +432,19 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 				t.Errorf("prompt with an image marker ended %+v (%v), want done", end, err)
 			}
 			follow(t, sid, 2)
+			for _, ev := range r.events(sid) {
+				if ev.Kind == event.KindCompactionFailed ||
+					(ev.Kind == event.KindCheckpoint && decode[event.Checkpoint](t, ev).Method != event.MethodOpen) {
+					t.Fatalf("a prompt with a text marker triggered unnecessary compaction at seq %d", ev.Seq)
+				}
+			}
 		})
 		for _, tc := range []struct {
 			name, model, order, first, second string
 		}{
 			{"shake leaves the request too large", "mock/large-window", "", strings.Repeat("alpha part ", 1640), strings.Repeat("bravo part ", 1640)},
 			{"summary fits the larger fallback", "[mock/small-window, mock/large-window]", "compaction: [soft]\n", strings.Repeat("fallback text ", 450), "Trigger soft compaction."},
-			{"summary bounds the covered transcript", "mock/large-window", "compaction: [soft]\n", strings.Repeat("long supplied context ", 1470), "Trigger soft compaction."},
+			{"summary bounds the covered transcript", "mock/large-window", "compaction: [soft]\n", strings.Repeat("long supplied context ", 1380), "Trigger soft compaction."},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				sid := session(t, tc.model, tc.order)
@@ -454,6 +464,53 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 				}
 			})
 		}
+		t.Run("tools count toward the model window", func(t *testing.T) {
+			for _, image := range []bool{false, true} {
+				sid := openSession(t, "[mock/tool-narrow, mock/large-window]", "compaction: [shake]\n")
+				label := fmt.Sprintf("A short request with the built-in tools (image=%t).", image)
+				blocks := []acp.ContentBlock{acp.TextBlock(label)}
+				if image {
+					data := base64.StdEncoding.EncodeToString(pngFixture(t, 768, 768))
+					blocks = append(blocks, acp.ImageBlock(data, "image/png"))
+				}
+				got, err := send(t, sid, blocks...)
+				if err != nil || got.Code != string(event.CodeDone) || got.Model != "large-window" {
+					t.Errorf("request with image=%t ended %s on %q (%v), want the larger fallback", image, got.Code, got.Model, err)
+				}
+				if image && got.Code == string(event.CodeDone) && got.Model == "large-window" {
+					request := inputModelRequest(t, r, "large-window", label)
+					if n := bytes.Count(request, []byte(`"type":"image"`)); n != 1 {
+						t.Errorf("the vision fallback received %d images, want 1", n)
+					}
+				}
+			}
+		})
+		t.Run("tools count toward compaction", func(t *testing.T) {
+			sid := openSession(t, "mock/tool-compaction", "")
+			for i, text := range []string{strings.Repeat("abcd", 1000), strings.Repeat("efgh", 970)} {
+				got, err := send(t, sid, acp.TextBlock(text))
+				if err != nil || got.Code != string(event.CodeDone) {
+					t.Errorf("prompt %d ended %s (%v), want done", i+1, got.Code, err)
+				}
+			}
+			follow(t, sid, 3)
+			for _, ev := range ofKind(r.events(sid), event.KindCheckpoint) {
+				if cp := decode[event.Checkpoint](t, ev); cp.Method == event.MethodSoft {
+					return
+				}
+			}
+			t.Error("the tools-sized margin stopped compaction before soft")
+		})
+		t.Run("no compaction fits the first route", func(t *testing.T) {
+			sid := session(t, "[mock/small-window, mock/large-window]", "")
+			for i, text := range []string{"Ordinary prompt.", strings.Repeat("fallback text ", 450)} {
+				got, err := send(t, sid, acp.TextBlock(text))
+				if err != nil || got.Code != string(event.CodeDone) || (i == 1 && got.Model != "large-window") {
+					t.Errorf("prompt %d ended %s on %q (%v), want done, with the second on the larger fallback", i+1, got.Code, got.Model, err)
+				}
+			}
+			follow(t, sid, 3)
+		})
 		t.Run("provider image count across turns", func(t *testing.T) {
 			sid := session(t, "mock/provider-count")
 			for i, count := range []int{50, 50, 1} {
@@ -502,6 +559,19 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 			lastImage := decode[event.Input](t, inputs[20])
 			if lastImage.Items[0].Content[1].ImageURL != "data:image/png;base64,"+smallPNG {
 				t.Error("the log did not retain the image that was replaced by a marker")
+			}
+		})
+		t.Run("Anthropic small images past twenty", func(t *testing.T) {
+			sid := session(t, "mock/mock-model")
+			for i := range 21 {
+				end, err := send(t, sid, acp.TextBlock(fmt.Sprintf("Small picture %02d.", i+1)), acp.ImageBlock(smallPNG, "image/png"))
+				if err != nil || end.Code != string(event.CodeDone) {
+					t.Errorf("small image %d ended %s (%v), want done", i+1, end.Code, err)
+				}
+			}
+			req := inputModelRequest(t, r, "mock-model", "Small picture 21.")
+			if n := bytes.Count(req, []byte(`"type":"image"`)); n != 21 || bytes.Contains(req, []byte("[Image not sent:")) {
+				t.Errorf("the 21st small-image request carried %d images; want 21 images and no marker", n)
 			}
 		})
 		t.Run("provider request bytes across turns", func(t *testing.T) {

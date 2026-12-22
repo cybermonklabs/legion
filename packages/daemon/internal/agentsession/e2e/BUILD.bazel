@@ -211,3 +211,27 @@ go_control_test(
     library = "//packages/daemon/internal/agentsession/modelcall",
     patch = "controls/ignore-provider-image-budgets.patch",
 )
+
+# keep
+go_control_test(
+    name = "control_e2e_ignore_tool_tokens",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/modelcall",
+    patch = "controls/ignore-tool-tokens.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_fail_when_no_compaction_fits",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/fail-when-no-compaction-fits.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_treat_all_images_as_wide",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/modelcall",
+    patch = "controls/treat-all-images-as-wide.patch",
+)

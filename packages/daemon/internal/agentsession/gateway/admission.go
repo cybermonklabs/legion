@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -19,9 +20,13 @@ import (
 func (c *conn) appendPrompt(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Input, opts sessionlog.AppendOpts) (int64, bool, error) {
 	if c.g.checkPromptSize {
 		err := c.g.promptSize(ctx, sid, in)
-		if err != nil {
+		var refusal *acp.RequestError
+		switch {
+		case errors.As(err, &refusal):
 			// A retry returns its committed sequence even if the new body would be too large.
-			opts.ValidateInput = func() error { return err }
+			opts.ValidateInput = func() error { return refusal }
+		case err != nil:
+			c.g.opts.Logger.Warn("gateway: prompt size not checked", "session", sid, "error", err)
 		}
 	}
 	return c.appendRequest(ctx, sid, actor, event.KindInput, in, opts)

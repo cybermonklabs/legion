@@ -1,6 +1,8 @@
 package driver
 
 import (
+	"strings"
+
 	"github.com/sjawhar/envoy/agentloop"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
@@ -15,7 +17,7 @@ import (
 // send. With no such reply in the window, the request is estimated whole the same way. The size
 // trigger and the routes' context windows both read this number.
 func (s *session) requestTokens() int {
-	kind := s.apiKind()
+	sizing := s.imageEstimate()
 	evs := s.window.Events
 	n, from := -1, 0
 	for i := len(evs) - 1; i >= 0 && n < 0; i-- {
@@ -34,14 +36,11 @@ func (s *session) requestTokens() int {
 	if n < 0 {
 		n = 0
 		if cp := s.window.Checkpoint; cp != nil {
-			if cp.WindowHead != nil {
-				n += modelcall.TextTokens(cp.WindowHead.SystemPrompt)
-			}
-			n += itemTokens(cp.WindowItems, kind)
+			n = windowHeadTokens(cp.WindowHead) + sizing.itemTokens(cp.WindowItems)
 		}
 	}
 	for _, ev := range evs[from:] {
-		n += eventTokens(ev, kind)
+		n += sizing.eventTokens(ev)
 	}
 	return n
 }
@@ -54,17 +53,47 @@ func (s *session) apiKind() agentloop.Kind {
 	return s.routes[0].Model.Endpoint.Kind
 }
 
+func windowHeadTokens(head *event.WindowHead) int {
+	if head == nil {
+		return 0
+	}
+	n := modelcall.TextTokens(head.SystemPrompt)
+	for _, tool := range head.Tools {
+		n += modelcall.ToolTokens(tool.Name, tool.Description, tool.Schema)
+	}
+	return n
+}
+
+type imageEstimate struct {
+	kind   agentloop.Kind
+	vision bool
+}
+
+func (s *session) imageEstimate() imageEstimate {
+	return imageEstimate{kind: s.apiKind(), vision: len(s.routes) == 0 || s.routes[0].Entry.Vision}
+}
+
+func (s imageEstimate) imageTokens(data, detail, mediaType string) int {
+	if !s.vision {
+		if mediaType == "" {
+			mediaType, _, _ = strings.Cut(strings.TrimPrefix(data, "data:"), ";base64,")
+		}
+		return modelcall.NoVisionImageTokens(mediaType)
+	}
+	return modelcall.ImageTokens(data, detail, s.kind)
+}
+
 // eventTokens is what a request carries of one event: the items of an input or an answered reply,
 // and a tool's result.
-func eventTokens(ev event.Event, kind agentloop.Kind) int {
+func (s imageEstimate) eventTokens(ev event.Event) int {
 	switch ev.Kind {
 	case event.KindInput:
 		if in, err := event.Decode[event.Input](ev.Body); err == nil {
-			return itemTokens(in.Items, kind)
+			return s.itemTokens(in.Items)
 		}
 	case event.KindModelReply:
 		if r, err := event.Decode[event.ModelReply](ev.Body); err == nil && r.Fault == nil {
-			return itemTokens(r.Items, kind)
+			return s.itemTokens(r.Items)
 		}
 	case event.KindToolResult:
 		if r, err := event.Decode[event.ToolResult](ev.Body); err == nil {
@@ -72,7 +101,7 @@ func eventTokens(ev event.Event, kind agentloop.Kind) int {
 			for _, c := range r.Result.Content {
 				switch {
 				case c.Type == "image" && c.Data != "":
-					n += modelcall.ImageTokens(c.Data, "", kind)
+					n += s.imageTokens(c.Data, "", c.MimeType)
 				default:
 					n += modelcall.TextTokens(c.Text)
 				}
@@ -85,7 +114,7 @@ func eventTokens(ev event.Event, kind agentloop.Kind) int {
 
 // itemTokens is what a request carries of items: their text, call arguments and outputs, and
 // their images, with no signature or encrypted payload.
-func itemTokens(items []event.Item, kind agentloop.Kind) int {
+func (s imageEstimate) itemTokens(items []event.Item) int {
 	n := 0
 	for _, item := range items {
 		n += modelcall.TextTokens(item.Name) + modelcall.TextTokens(item.Arguments)
@@ -93,7 +122,7 @@ func itemTokens(items []event.Item, kind agentloop.Kind) int {
 			for _, p := range parts {
 				n += modelcall.TextTokens(p.Text) + modelcall.TextTokens(p.Refusal)
 				if p.ImageURL != "" {
-					n += modelcall.ImageTokens(p.ImageURL, p.Detail, kind)
+					n += s.imageTokens(p.ImageURL, p.Detail, "")
 				}
 			}
 		}

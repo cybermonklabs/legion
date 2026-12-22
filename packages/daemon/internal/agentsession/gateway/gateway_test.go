@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
@@ -265,6 +266,35 @@ func TestLoadReplaysFromTheNewestCheckpoint(t *testing.T) {
 	}
 	if got, want := again.texts(sid, "agent"), []string{"new answer"}; !slices.Equal(got, want) {
 		t.Fatalf("a load after seq %d showed the agent %q, want %q", covers, got, want)
+	}
+}
+
+func TestAnUncheckablePromptStillCommits(t *testing.T) {
+	t.Parallel()
+	r := newRigWith(t, Options{
+		Agent: "default", StdioActor: event.Person(testOwner),
+		Agents: func(string) ([]byte, error) {
+			return []byte("---\nname: default\nmodel: mock/window\nskills: [missing-at-gateway]\n---\nAnswer.\n"), nil
+		},
+		Deployment: agentdef.Deployment{Providers: map[string]agentdef.Provider{
+			"mock": {Models: map[string]agentdef.ModelEntry{"window": {ContextWindow: 4000}}},
+		}},
+	}, sessionlog.Config{}, nil)
+	c := r.dialStdio()
+	c.initialize()
+	sid := c.newSession()
+	raw, err := c.conn.CallExtension(c.ctx, legionacp.MethodSubmit, legionacp.SubmitParams{
+		SessionID: sid.String(), DeliveryID: "missing-skill", Prompt: []acp.ContentBlock{acp.TextBlock("An ordinary prompt.")},
+	})
+	if err != nil {
+		t.Fatalf("size lookup prevented admission: %v", err)
+	}
+	var res legionacp.SubmitResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Seq != r.waitInput(sid, "missing-skill") {
+		t.Fatalf("submit did not return the committed sequence: %+v", res)
 	}
 }
 

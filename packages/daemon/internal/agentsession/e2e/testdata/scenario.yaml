@@ -4,12 +4,16 @@
 image_limits:
   plain: 0
   tight-plain: 0
+  tool-narrow: 0
   limited: 1
   mock-model: 600
   provider-count: 100
 context_windows:
   small-window: 1024
   large-window: 8192
+  tight-plain: 600
+  tool-narrow: 300
+  tool-compaction: 2400
 request_bytes:
   claude-byte-budget: 32000000
 rules:

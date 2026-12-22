@@ -152,16 +152,16 @@ func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build
 		tracer = otel.Tracer(tracerName)
 	}
 	var out Outcome
-	for _, route := range routes {
+	for i, route := range routes {
 		window := route.Entry.ContextWindow
 		size := inputTokens
 		req, err := build(route)
 		if err != nil {
 			return out, err
 		}
-		req, imagesChanged := routeImages(req, route)
-		if imagesChanged && window > 0 && size > window {
-			// The driver's estimate still counts images that became text on this route.
+		req, images, imagesChanged := routeImages(req, route)
+		if window > 0 && (imagesChanged || (i > 0 && images > 0)) {
+			// Images may cost different tokens on this route than on the primary.
 			size = RequestTokens(req, route.Model.Endpoint.Kind)
 		}
 		skip := window > 0 && size > window

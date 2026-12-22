@@ -26,11 +26,14 @@ declare -A runs=(
 	[driver-keeps-history]='^TestDriverMemory$'
 	[driver-reads-whole-log]='^(TestDriverMemory|TestStepOverhead)$'
 	[executor-ignores-lost-records]='^TestAnExecutorThatIsGoneEndsItsCalls$/^records_removed_while_running$'
+	[fail-when-no-compaction-fits]='^TestAcceptedInputsStaySendable$/^(run|split)$/^no_compaction_fits_the_first_route$'
 	[ignore-anthropic-many-image-limit]='^TestAcceptedInputsStaySendable$/^(run|split)$/^Anthropic_many-image_history$'
 	[ignore-provider-image-budgets]='^TestAcceptedInputsStaySendable$/^(run|split)$/^provider_(image_count|request_bytes)_across_turns$'
 	[ignore-route-image-limits]='^TestAcceptedInputsStaySendable$/^(run|split)$/^(plain|limited)$'
 	[ignore-summary-size]='^TestAcceptedInputsStaySendable$/^(run|split)$/^summary_fits_the_larger_fallback$'
+	[ignore-tool-tokens]='^TestAcceptedInputsStaySendable$/^(run|split)$/^tools_count_toward_(the_model_window|compaction)$'
 	[log-permits-every-actor]='^TestActorsAcceptance$'
+	[treat-all-images-as-wide]='^TestAcceptedInputsStaySendable$/^(run|split)$/^Anthropic_small_images_past_twenty$'
 	[unbound-summary-transcript]='^TestAcceptedInputsStaySendable$/^(run|split)$/^summary_bounds_the_covered_transcript$'
 )
 declare -A messages=(
@@ -42,11 +45,14 @@ declare -A messages=(
 	[driver-keeps-history]='an idle session must cost it nothing'
 	[driver-reads-whole-log]='must not grow with the history|a step must read no more as the history grows|a step must cost no more as the history grows'
 	[executor-ignores-lost-records]='the executor kept running without its records'
+	[fail-when-no-compaction-fits]='prompt 2 ended context_overflow'
 	[ignore-anthropic-many-image-limit]='image 21 ended|Code:provider_error|an image exceeds 3000 pixels in a many-image request'
 	[ignore-provider-image-budgets]='third request had 101 images|large image 4 ended provider_error|provider request byte limit exceeded'
 	[ignore-route-image-limits]='model received 2 images, want 0|model received 2 images, want 1|Code:provider_error'
 	[ignore-summary-size]='prompt 2 ended context_overflow|no soft checkpoint kept the session sendable'
+	[ignore-tool-tokens]='request with image=false ended context_overflow|request with image=true ended context_overflow|prompt 2 ended context_overflow'
 	[log-permits-every-actor]="the peer must not read the owner's session"
+	[treat-all-images-as-wide]='the 21st small-image request carried 20 images'
 	[unbound-summary-transcript]='prompt 2 ended context_overflow|no soft checkpoint kept the session sendable'
 )
 

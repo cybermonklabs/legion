@@ -18,6 +18,11 @@ type request struct {
 	Messages  []message       `json:"messages"`
 	System    json.RawMessage `json:"system"`
 	MaxTokens int             `json:"max_tokens"`
+	Tools     []struct {
+		Name        string          `json:"name"`
+		Description string          `json:"description"`
+		Schema      json.RawMessage `json:"input_schema"`
+	} `json:"tools"`
 }
 
 type message struct {
@@ -66,6 +71,9 @@ func (r request) contextFault(window int) string {
 		n += utf8.RuneCountInString(m.text())
 	}
 	tokens := (n + 3) / 4
+	for _, tool := range r.Tools {
+		tokens += (utf8.RuneCountInString(tool.Name) + utf8.RuneCountInString(tool.Description) + utf8.RuneCount(tool.Schema) + 3) / 4
+	}
 	if strings.HasPrefix(system, "You write the summary") {
 		tokens += r.MaxTokens
 	}

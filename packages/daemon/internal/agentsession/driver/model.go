@@ -250,12 +250,12 @@ func (s *session) compact(e core.Compact) error {
 		at = window
 	}
 	head := s.newWindowHead()
-	kind := s.apiKind()
-	base := modelcall.TextTokens(head.SystemPrompt)
+	sizing := s.imageEstimate()
+	base := windowHeadTokens(&head)
 	// Metering after CoversTo describes the old request, not the new checkpoint.
 	for _, ev := range s.window.Events {
 		if ev.Seq > e.CoversTo {
-			base += eventTokens(ev, kind)
+			base += sizing.eventTokens(ev)
 		}
 	}
 	for _, method := range order {
@@ -269,7 +269,7 @@ func (s *session) compact(e core.Compact) error {
 			attempts = append(attempts, event.Attempt{Method: method, Reason: err.Error(), Usage: usage})
 			continue
 		}
-		size := base + itemTokens(items, kind)
+		size := base + sizing.itemTokens(items)
 		current := candidate{method, items, usage, size, len(attempts)}
 		if at <= 0 || size <= at {
 			best, haveCheckpoint = current, true
