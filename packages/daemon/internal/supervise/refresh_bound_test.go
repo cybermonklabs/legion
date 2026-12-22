@@ -13,9 +13,6 @@ package supervise
 // TimerRelaunch. Path 2 is a start whose session hold the store did not answer
 // (errHoldUnanswered), then its retry. Path 3 is the retry a refused lifecycle check arms
 // (relaunchRefused). Path 4 is a let-out of the project pause's gate (letOutHeldLaunch).
-//
-// This file uses only identifiers that exist in internal/supervise on main at 8868205a18f3, so
-// that the negative control compiles and runs against main as well as against the change.
 
 import (
 	"context"
@@ -25,6 +22,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // boundRig is a paced daemon of stale idle claims behind one RefreshGate, sharing one store,
@@ -225,9 +223,9 @@ func (r *boundRig) postAdmitted(m *Machine) {
 // waitAll waits for every machine in the rig (and h.m) to settle.
 func (r *boundRig) waitAll() {
 	r.t.Helper()
-	r.h.m.Wait()
+	testwait.Returns(r.t, "the decisions in flight of "+string(r.h.token)+" to end", r.h.m.Wait)
 	for _, m := range r.machines {
-		m.Wait()
+		testwait.Returns(r.t, "the decisions in flight of "+string(m.Published().Token)+" to end", m.Wait)
 	}
 }
 

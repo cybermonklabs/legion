@@ -3,6 +3,8 @@ package shimwire
 import (
 	"reflect"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A step is one frame crossing the shim in one direction, with what the dedupe must do about it:
@@ -335,7 +337,7 @@ func TestTheDedupeIsSafeForTheShimsTwoPumps(t *testing.T) {
 		dedupe.DaemonFrame(from("r1", "d1"))
 		dedupe.DaemonFrame(from("r2", "d1"))
 	}
-	<-done
+	testwait.Receive(t, "the agent pump's goroutine to end", done)
 }
 
 func sameFrames(got, want []Frame) bool {
