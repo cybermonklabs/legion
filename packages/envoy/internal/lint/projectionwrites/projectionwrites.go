@@ -118,6 +118,11 @@ var RuntimeTableSites = []RuntimeTableSite{
 	// A delete's settle of its post's pending send attempts (queueDeletedPostSettlement):
 	// comment_deliveries or message_deliveries, neither of them projected.
 	{Function: Function{"internal/dispatch/api/post_history.go", "api.queueDeletedPostSettlement"}, Verb: "update", Table: "read.table"},
+	// A delivery intent's claim mirrored onto its attempt row - the relay's re-take of it
+	// (intentClaimMirrorSQL) and the outbox's adoption of an older build's attempt
+	// (Outbox.adoptAttempt): comment_deliveries or message_deliveries, neither of them projected.
+	{Function: Function{"internal/dispatch/api/relay_intent.go", "api.intentClaimMirrorSQL"}, Verb: "update", Table: "table"},
+	{Function: Function{"internal/dispatch/outbox/intents_adoption.go", "outbox.*Outbox.adoptAttempt"}, Verb: "update", Table: "claimed"},
 	// The stamp of an item's block links (refs.Stamp): comment_block_refs, message_block_refs or
 	// ask_block_refs, never block_refs, whose stamp is a statement of its own beside it.
 	{Function: Function{"internal/dispatch/refs/refs.go", "refs.queueStamp"}, Verb: "update", Table: "tables.refs"},
