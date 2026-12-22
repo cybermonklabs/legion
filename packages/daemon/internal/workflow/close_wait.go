@@ -1800,16 +1800,7 @@ func waitedFor(issue record.Issue) []string {
 	return items
 }
 
-// personClosedPast records why the issue was waiting when it closed. Dispatch accepts
-// a message on a closed issue but not a new version of close-wait.md. A person's request
-// ends only on their own done, or any person's done if the request names nobody. A
-// session write carries no person. The message names any requests left open and the
-// act that ends them (requestLeftOpen). The done ends that change, so the record names no change open
-// (Issue.NextChange) and a later request on the closed issue starts the next one, which
-// StartNextChange's guard refuses while a change stands open, carrying each request left open
-// (requestedChangeReasons). The leave that follows writes the issue as this leaves it. An open
-// production check goes on as for any closed issue (leave). A merged child whose check closed while
-// it waited has its pod suspended by the leave, since no check runs on.
+// personClosedPast uses a message because Dispatch rejects updates to close-wait.md on a closed issue.
 func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.Issue, person string) error {
 	now := e.now()
 	members, err := e.treeMembers(ctx, tx, *issue)
@@ -1935,25 +1926,73 @@ func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue
 	return e.heldSnapshotMerge(ctx, issue, e.snapshotRow(issue, row, nil), "the close of the issue") != nil, nil
 }
 
+// personsOpenRequest finds a request attributed to a person in the running change.
+// The pull request of the earlier merge is not a pull request for this change.
+func (e *Engine) personsOpenRequest(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.Defect, error) {
+	if !runsNextChange(issue) {
+		return nil, nil
+	}
+	noPullRequest, err := e.changeOpenedNoPullRequest(ctx, tx, issue)
+	if err != nil || !noPullRequest {
+		return nil, err
+	}
+	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	for i := range open {
+		request := &open[i]
+		if request.Kind == record.DefectKindRequest && request.Role == record.RequesterPerson &&
+			request.Person != "" && request.CarriedBy == issue.NextChange {
+			return request, nil
+		}
+	}
+	return nil, nil
+}
+
+func (e *Engine) keepPersonsRequest(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue, request *record.Defect, canSetBack bool) error {
+	if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
+		return err
+	}
+	if canSetBack {
+		if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq)); err != nil {
+			return err
+		}
+	}
+	told, _, err := e.closeWaitNoticeTarget(ctx, tx, issue, fact)
+	if err != nil {
+		return err
+	}
+	reason := fmt.Sprintf("%s stays open for request %d from %s. The request ends only when that person closes the issue or this change's pull request merges.",
+		issue.Key, request.ID, request.Person)
+	return e.notice(ctx, tx, told, record.Notice{Kind: "close-waits", Role: claim.RoleArchitect, Reason: reason})
+}
+
+func (e *Engine) closeWaitNoticeTarget(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (string, bool, error) {
+	if session := fact.StatusSession(); session != "" && !controllerStatusWrite(fact) {
+		writer, held, err := e.store.ArchitectIssueOfSession(ctx, tx, issue.Tree, session)
+		if err != nil || held {
+			return writer, held, err
+		}
+	}
+	return issue.Key, false, nil
+}
+
 func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fact intake.DispatchIssue) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
 		return err
 	}
-	told := issue.Key
+	told, writerHeld, err := e.closeWaitNoticeTarget(ctx, tx, *issue, fact)
+	if err != nil {
+		return err
+	}
 	session := fact.StatusSession()
 	set := fmt.Sprintf("Session %s set %s to %s, and the daemon set it back.", session, issue.Key, fact.Status)
 	if controllerStatusWrite(fact) {
 		set = fmt.Sprintf("The controller set %s to %s, and the daemon set it back.", issue.Key, fact.Status)
-	} else if session != "" {
-		writer, held, err := e.store.ArchitectIssueOfSession(ctx, tx, issue.Tree, session)
-		if err != nil {
-			return err
-		}
-		if held {
-			told = writer
-			set = fmt.Sprintf("The daemon set your %s on %s back.", fact.Status, issue.Key)
-		}
+	} else if writerHeld {
+		set = fmt.Sprintf("The daemon set your %s on %s back.", fact.Status, issue.Key)
 	}
 	setBack := issue.Status
 	if issue.Phase == phase.Verifying {

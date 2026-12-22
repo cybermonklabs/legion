@@ -411,53 +411,96 @@ func TestAMergeReadAnswerKeepsTheNewerSnapshot(t *testing.T) {
 func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 	t.Parallel()
 
-	t.Run("a person's request", func(t *testing.T) {
+	t.Run("one owner withdraws two requests", func(t *testing.T) {
 		t.Parallel()
 		rig := newWaitRig(t, "")
 		closedChild(t, rig, true)
+		seedArchitectClaim(t, rig.pool, waitRoot)
 		rig.fact(todoBy("person", 2))
 		request := rig.requests(waitChild)
 		rig.started(waitChild, changeGeneration, 1)
-		if len(request) != 1 || request[0].role != record.RequesterPerson || request[0].person != "a-person" {
+		if len(request) != 1 || request[0].role != record.RequesterPerson || request[0].person != "a-person" ||
+			request[0].carriedBy != changeGeneration || request[0].withdrawn != "" {
 			t.Fatalf("the requests of %s = %+v, want one of a person that keeps a-person as its asker", waitChild, request)
 		}
 		result := rig.fact(intake.DefectWithdrawal{Issue: waitChild, Defect: request[0].id, Reason: "the work is done: #43 holds it", By: rig.rootArchitect()})
 		if result.Refusal == nil || result.Refusal.Code != "DEFECT_REQUEST_OF_A_PERSON" {
-			t.Fatalf("the owner's withdrawal of a person's request = %+v, want it refused DEFECT_REQUEST_OF_A_PERSON", result.Refusal)
+			t.Errorf("the owner's withdrawal of a person's request = %+v, want it refused DEFECT_REQUEST_OF_A_PERSON", result.Refusal)
+		}
+		rig.readAt(waitChild, changeGeneration, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
+		rig.started(waitChild, changeGeneration, 1)
+		if rows := rig.requests(waitChild); len(rows) != 1 || rows[0] != request[0] {
+			t.Fatalf("refused withdrawal changed the person's request: before %+v, after %+v", request, rows)
+		}
+
+		const controllerChild = "LEGION-210"
+		rig.seedChild(controllerChild, phase.Done, "done")
+		approvedGate(t, rig, controllerChild)
+		merge := record.Merge{Number: 44, Head: headThree, SHA: waitLaterMerge, Base: "main", Repo: waitRepo, MergedAt: waitMergedAt}
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			_, err := record.NewStore().PutMergeSnapshot(t.Context(), tx, controllerChild, merge)
+			return err
+		})
+		controllerTodo := todoBy("controller", 2)
+		controllerTodo.Key, controllerTodo.Title = controllerChild, controllerChild
+		rig.fact(controllerTodo)
+		rig.started(controllerChild, changeGeneration, 1)
+		control := rig.requests(controllerChild)
+		if len(control) != 1 || control[0].role != claim.RoleController || control[0].person != "" ||
+			control[0].carriedBy != changeGeneration || control[0].withdrawn != "" {
+			t.Fatalf("the requests of %s = %+v, want the controller's open request carried by generation %d", controllerChild, control, changeGeneration)
+		}
+		const evidence = "The earlier merge, pull request #44, already contains the requested work."
+		if result := rig.withdraw(controllerChild, control[0].id, evidence); result.Defect == nil ||
+			result.Defect.Defect != control[0].id || result.Defect.State != intake.DefectWithdrawn {
+			t.Fatalf("the controller's request withdrawal = %+v, want request %d withdrawn", result, control[0].id)
+		}
+		if rows := rig.requests(controllerChild); len(rows) != 1 || rows[0].id != control[0].id || rows[0].withdrawn != evidence {
+			t.Fatalf("the controller's request after withdrawal = %+v, want it withdrawn with the owner's evidence", rows)
+		}
+		rig.readAt(controllerChild, changeGeneration, answerOf(controllerChild, nil, passing("c-after", merge.SHA)))
+		if got := rig.issue(controllerChild); got.Phase != phase.Verifying || got.NextChange != 0 ||
+			got.NextChanges != 1 || got.Generation != changeGeneration {
+			t.Fatalf("the controller's change after withdrawal = %+v, want it ended in verifying at generation %d", got, changeGeneration)
 		}
 		rig.started(waitChild, changeGeneration, 1)
+		assertNoPR := func(key string) {
+			t.Helper()
+			var count int
+			if err := rig.pool.QueryRow(t.Context(), `select count(*) from pull_requests where issue = $1`, key).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("%s has %d pull requests (read error %v), want none", key, count, err)
+			}
+		}
+		assertNoPR(waitChild)
+		assertNoPR(controllerChild)
 		started := rig.issue(waitChild)
-		done := todoBy("person", started.LastDispatchSeq+1)
-		done.Status, done.Type = "done", "issue.closed"
+		ownerDone := todoBy("architect", started.LastDispatchSeq+1)
+		ownerDone.Status, ownerDone.Type = "done", "issue.closed"
+		rig.fact(ownerDone)
+		if got := rig.issue(waitChild); got.Phase != started.Phase || got.Status != started.Status ||
+			got.NextChange != changeGeneration || got.Generation != changeGeneration {
+			t.Fatalf("%s after the owner's done stands in %s with status %s and change %d, want it unchanged with change %d open",
+				waitChild, got.Phase, got.Status, got.NextChange, changeGeneration)
+		}
+		if rows := rig.requests(waitChild); len(rows) != 1 || rows[0] != request[0] {
+			t.Fatalf("the owner's done changed the person's request: before %+v, after %+v", request, rows)
+		}
+		if n := rig.reassertions(waitChild, started.Status); n != 0 {
+			t.Fatalf("marked child close queued %d set-backs, want none: Dispatch controls the child's status", n)
+		}
+		assertRequestCloseNotice(t, rig, waitRoot, waitChild, request[0].id)
+
+		done := childClosedBy("a-person", ownerDone.Seq+1)
 		rig.fact(done)
-		if got := rig.issue(waitChild); got.Phase != phase.Done || got.NextChange != 0 {
+		if got := rig.issue(waitChild); got.Phase != phase.Done || got.NextChange != 0 ||
+			got.NextChanges != 1 || got.Generation != changeGeneration {
 			t.Fatalf("%s stands in %s with change %d open after the person's done, want done with no change open: the done ended it",
 				waitChild, got.Phase, got.NextChange)
 		}
-		if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != record.DefectClosedByPerson {
+		if got := rig.requests(waitChild); len(got) != 1 || got[0].id != request[0].id || got[0].withdrawn != record.DefectClosedByPerson {
 			t.Fatalf("the request after the person's done = %+v, want it ended %s", got, record.DefectClosedByPerson)
 		}
-	})
-
-	t.Run("a request of the controller", func(t *testing.T) {
-		t.Parallel()
-		rig := newWaitRig(t, "")
-		closedChild(t, rig, true)
-		rig.fact(todoBy("controller", 2))
-		request := rig.requests(waitChild)
-		rig.started(waitChild, changeGeneration, 1)
-		if len(request) != 1 || request[0].role != claim.RoleController {
-			t.Fatalf("the requests of %s = %+v, want one of the controller", waitChild, request)
-		}
-		rig.withdraw(waitChild, request[0].id, "the work is done: #43 holds it")
-		// The change opened no pull request, and the withdrawal resolved its one reason: the fresh
-		// read of the change's generation, which every end with no pull request waits for, ends it.
-		rig.readAt(waitChild, changeGeneration, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
-		got := rig.issue(waitChild)
-		if got.Phase != phase.Verifying || got.NextChange != 0 || got.Generation != changeGeneration {
-			t.Fatalf("%s stands in %s with change %d at generation %d after the withdrawal, want the change %d ended in verifying",
-				waitChild, got.Phase, got.NextChange, got.Generation, changeGeneration)
-		}
+		assertNoPR(waitChild)
 	})
 
 	for _, tc := range []struct {
@@ -505,6 +548,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 			closer: "a-person", ends: true},
 		{name: "another person's done leaves a person's request open", asker: "person", role: record.RequesterPerson, person: "a-person",
 			closer: "b-person"},
+		{name: "an unmarked session's done is set back and names the person's request", asker: "person", role: record.RequesterPerson, person: "a-person"},
 		{name: "any person's done ends a request that names nobody", role: record.RequesterPerson, closer: "b-person", ends: true},
 		{name: "an unmarked session's done is set back and leaves an unnamed request open", role: record.RequesterPerson},
 		{name: "another person's done ends a request of the controller", asker: "controller", role: claim.RoleController, closer: "b-person",
@@ -532,6 +576,9 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 				setBackOnItsChange(t, rig, waitChild, started)
 				if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != "" {
 					t.Fatalf("the request after an unmarked session's done = %+v, want it open", got)
+				}
+				if tc.person != "" {
+					assertRequestCloseNotice(t, rig, waitChild, waitChild, request[0].id)
 				}
 				return
 			}
@@ -575,11 +622,13 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		}
 		done := root(started.LastDispatchSeq+1, "done")
 		done.Type, done.ActorSession = "issue.closed", "ses-controller"
+		done.StatusRights = true
 		rig.fact(done)
 		setBackOnItsChange(t, rig, waitRoot, started)
 		if got := rig.requests(waitRoot); len(got) != 1 || got[0].withdrawn != "" {
 			t.Fatalf("the request after the controller session's done = %+v, want it open: only a-person's own done ends it", got)
 		}
+		assertRequestCloseNotice(t, rig, waitRoot, waitRoot, request[0].id)
 	})
 
 	// iceboxThenDone is closer's act that ends a request left open on the closed child, after the
@@ -996,6 +1045,20 @@ func closeMessage(t *testing.T, rig *waitRig, issue string, request requestSeen,
 		t.Fatalf("the line of request %d in the message of the close of %s = %q, want it to name the act that ends it: %q", request.id, issue, line, act)
 	}
 	return found[0]
+}
+
+func assertRequestCloseNotice(t *testing.T, rig *waitRig, owner, issue string, request int64) {
+	t.Helper()
+	notices := noticesOfKind(t, rig.pool, owner, "close-waits")
+	if len(notices) != 1 || notices[0].Role != claim.RoleArchitect {
+		t.Fatalf("%s got close notices %+v, want one for its architect", owner, notices)
+	}
+	reason := notices[0].Reason
+	for _, detail := range []string{issue, fmt.Sprintf("request %d", request), "a-person", "closes the issue", "pull request merges"} {
+		if !strings.Contains(reason, detail) {
+			t.Errorf("the owner's notice = %q, want it to include %q", reason, detail)
+		}
+	}
 }
 
 func setBackOnItsChange(t *testing.T, rig *waitRig, key string, before record.Issue) {
