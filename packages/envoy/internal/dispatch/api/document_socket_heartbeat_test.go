@@ -546,10 +546,9 @@ func TestADocumentSocketOutlivesItsHeartbeatsWhileItsCookieResolves(t *testing.T
 	}
 }
 
-// A document socket whose upgrade presents a token beside a sign-in cookie is the token's
-// (admitDocumentSocket), and the cookie decides nothing: a token that does not resolve, and
-// one that does but acts for no person, are each refused 401 before any upgrade, though the cookie
-// beside them resolves.
+// A presented broker token decides even when a valid cookie rides beside it. A project-scoped
+// broker session that can read the document joins read-only, not as the writable cookie's person.
+// An inactive token and a limited read-only broker token get the broker token's refusal.
 func TestADocumentSocketUpgradePresentingATokenBesideACookieIsTheTokens(t *testing.T) {
 	t.Parallel()
 	rig := newDocumentSocketTokenRig(t, time.Hour, clocktest.New(time.Now()))
@@ -558,29 +557,42 @@ func TestADocumentSocketUpgradePresentingATokenBesideACookieIsTheTokens(t *testi
 	for _, beside := range []struct {
 		name   string
 		answer func(jkt string) ciphertoken.Introspection
+		status int
+		code   string
 	}{
-		{"a token the broker does not hold live", nil},
-		{"a read-only token naming no person", readOnlyToken},
-		{"a token scoped to a project, which holds no person scope", liveNamedToken},
+		{"an inactive broker token", nil, http.StatusUnauthorized, "BROKER_TOKEN_NOT_ACTIVE"},
+		{"a limited read-only broker token", readOnlyToken, http.StatusForbidden, "READ_ONLY_TOKEN"},
+		{"an eligible project-scoped broker session", liveNamedToken, http.StatusSwitchingProtocols, ""},
 	} {
 		caller := newBrokerCaller(t)
+		var session string
 		token := "a-token-beside-the-cookie: " + beside.name
 		if beside.answer != nil {
-			rig.broker.Says(token, beside.answer(caller.jkt))
+			answer := beside.answer(caller.jkt)
+			session = answer.Session
+			rig.broker.Says(token, answer)
 		}
 		headers := presentedHeaders(caller.presenting(t, http.MethodGet, "/ws/doc/"+rig.artifactID, token, nil))
-		headers.Set("Cookie", rig.cookie.Name+"="+rig.cookie.Value)
-		connection, response, err := dialLive(t, gws.DefaultDialer, url, headers)
-		if err == nil {
-			_ = connection.Close()
-			t.Fatalf("%s beside a cookie that resolves: the document socket upgraded, want the token's refusal", beside.name)
+		looked := rig.logins.looked.Load()
+		if beside.status == http.StatusSwitchingProtocols {
+			peer := rig.openDocument(t, rig.artifactID, true, headers)
+			if scope := tokenMessageScope(t, peer); scope != "readonly" {
+				t.Errorf("%s beside a valid cookie: scope %q, want readonly", beside.name, scope)
+			}
+			registered := rig.documents.ConnectedActors(rig.artifactID)
+			if len(registered) != 1 || registered[0].Kind != "session" || registered[0].ID != session {
+				t.Fatalf("room registered %+v, want the broker session %q alone, not the cookie's person", registered, session)
+			}
+			requireEditDropped(t, rig.database, peer, rig.artifactID, "Typed through the project-scoped broker session beside a cookie.")
+			peer.closeAndWait(t)
+		} else if status, heard, code := documentSocketAnswer(t, url, http.Header{
+			"Authorization": headers.Values("Authorization"), "DPoP": headers.Values("DPoP"),
+			"Cookie": {rig.cookie.Name + "=" + rig.cookie.Value},
+		}); code != beside.code || status != beside.status {
+			t.Errorf("%s beside a valid cookie: %d %s, want %d %s", beside.name, status, heard, beside.status, beside.code)
 		}
-		want := http.StatusUnauthorized
-		if beside.name == "a read-only token naming no person" {
-			want = http.StatusForbidden
-		}
-		if response == nil || response.StatusCode != want {
-			t.Fatalf("%s beside a cookie that resolves: the upgrade answered %v (%v), want %d", beside.name, response, err, want)
+		if got := rig.logins.looked.Load() - looked; got != 0 {
+			t.Errorf("%s read the cookie %d times, want none", beside.name, got)
 		}
 	}
 }
