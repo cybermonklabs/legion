@@ -136,6 +136,12 @@ type sessionConsumerSweep struct {
 	// bound is the list of the last gain of the binding (sessionRelays.listConsumers), until a
 	// pass reads it; nil otherwise. Nothing writes the map once the relays made it.
 	bound map[string]*jetstream.ConsumerInfo
+	// lapses is each session whose record lapsed with no delete (lapsed) and whose consumer no pass
+	// has tried since, the cause its delete writes the session's end line for (tryDelete). A pass
+	// that settles, and one that cannot sweep, drop them: the list a settled pass read held every
+	// consumer left to delete, and a listener that cannot sweep leaves the end line to the
+	// listeners that can, each of which heard the lapse too.
+	lapses map[string]struct{}
 }
 
 // newSessionConsumerSweep is the sweep of a listener that runs its passes, every listener but an
@@ -174,11 +180,26 @@ func startSessionConsumerSweep(ctx context.Context, clk clock.Clock, delivery *s
 }
 
 // lapsed is the session cache's lapse hook (session.SessionRegistry.OnLapse): a record that
-// lapsed with no delete took no consumer with it, so the next pass lists.
-func (s *sessionConsumerSweep) lapsed(string) {
+// lapsed with no delete took no consumer with it, so the next pass lists, and the delete of its
+// consumer is the lapse's end.
+func (s *sessionConsumerSweep) lapsed(sessionID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.lapses == nil {
+		s.lapses = map[string]struct{}{}
+	}
+	s.lapses[sessionID] = struct{}{}
 	s.armLocked()
+}
+
+// takeLapse reports whether sessionID's record lapsed, and drops the cause, which its delete now
+// carries.
+func (s *sessionConsumerSweep) takeLapse(sessionID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, lapsed := s.lapses[sessionID]
+	delete(s.lapses, sessionID)
+	return lapsed
 }
 
 // armLocked arms the next pass's list. Callers hold s.mu.
@@ -310,7 +331,7 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 		if !trusted || s.bound != nil {
 			s.armLocked()
 		}
-		s.bound = nil
+		s.bound, s.lapses = nil, nil
 		s.mu.Unlock()
 		return
 	}
@@ -373,7 +394,7 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 		if fromBinding {
 			info = nil
 		}
-		switch s.delivery.tryDelete(ctx, s.deps, sessionID, info) {
+		switch s.delivery.tryDelete(ctx, s.deps, sessionID, info, s.takeLapse(sessionID)) {
 		case consumerDeleted:
 			deleted++
 		case consumerFailed:
@@ -387,6 +408,7 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 		s.armLocked()
 	} else {
 		s.settleLocked(armedAt)
+		s.lapses = nil
 	}
 	s.mu.Unlock()
 	if len(listed) == 0 {

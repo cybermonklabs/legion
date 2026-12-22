@@ -336,9 +336,9 @@ go_binary(
 # The observation builds the listener's tests ask cmdtest for (listenertest.Build with
 # listenertest.ObservationTag), each with the -X assignments its test gives listenertest.Binary, in
 # that order: the store wait of the delivery-outcome, relay-move and barrier tests, the census
-# records' process-record interval and short HTTP stop, and the store wait and keep window of the
-# role-keep tests. The tag compiles observation_hooks_control.go and
-# census_record_hooks_control.go into the listener.
+# records' process-record interval and short HTTP stop, the store wait and keep window of the
+# role-keep tests, and the store wait, keep window and mark interval of the event lines test. The
+# tag compiles observation_hooks_control.go and census_record_hooks_control.go into the listener.
 _OBSERVATION_DEFS = {
     "observation": [("main.storeRequestWaitBuild", "150s")],
     "census_records": [
@@ -349,7 +349,22 @@ _OBSERVATION_DEFS = {
         ("main.storeRequestWaitBuild", "150s"),
         ("main.roleKeepWindowBuild", "20s"),
     ],
+    "event_lines": [
+        ("main.storeRequestWaitBuild", "150s"),
+        ("main.roleKeepWindowBuild", "10s"),
+        ("main.eventMarkIntervalBuild", "2s"),
+    ],
 }
+
+# keep
+go_binary(
+    name = "listener_test_event_lines",
+    embed = [":listener_lib"],
+    gotags = ["envoy_observation_test"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {key: value for key, value in _OBSERVATION_DEFS["event_lines"]},
+)
 
 # keep
 go_binary(
@@ -415,6 +430,7 @@ _LISTENER_TEST_DATA = glob(["testdata/**"]) + [
     ":listener_test_default",
     ":listener_test_alone",
     ":listener_test_census_records",
+    ":listener_test_event_lines",
     ":listener_test_fast_health_held_windows",
     ":listener_test_held_bounds",
     ":listener_test_held_request_wait",
@@ -505,6 +521,7 @@ go_test(
         "delivery_role_stale_holder_test.go",
         "delivery_unplaceable_test.go",
         "deployed_dispatch_compatibility_test.go",
+        "deregistration_lines_test.go",
         "dispatch_kept_role_test.go",
         "dispatch_kept_second_mention_test.go",
         "dispatch_post_keep_test.go",
@@ -547,6 +564,7 @@ go_test(
         "edge_roles_test.go",
         "edge_server_written_test.go",
         "edge_withheld_log_test.go",
+        "event_lines_live_test.go",
         "event_store_route_test.go",
         "fanout_left_out_test.go",
         "fanout_refusal_reports_test.go",
@@ -957,6 +975,8 @@ go_test(
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/consumernames",
+        "//packages/envoy/eventline",
+        "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
@@ -1006,6 +1026,7 @@ go_test(
         "//packages/envoy/internal/kvwatch/kvwatchtest",
         "//packages/envoy/internal/legionagents",
         "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/linequery",
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",

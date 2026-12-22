@@ -80,10 +80,10 @@ type gapNotice struct {
 	revision, epoch uint64
 }
 
-// count counts one gap notice.
-func (n *gapNotices) count() {
+// count counts one gap notice to sessionID.
+func (n *gapNotices) count(sessionID string) {
 	if n.delivery != nil {
-		n.delivery.outcomes.count(outcomeGap)
+		n.delivery.outcomes.gap(sessionID)
 	}
 }
 
@@ -143,7 +143,7 @@ func (n *gapNotices) answered(sessionID string, ok bool, revision uint64) {
 	}
 	n.mu.Unlock()
 	if mark == gapFrameTold || (mark == gapPending && ok) {
-		n.count()
+		n.count(sessionID)
 	}
 }
 
@@ -195,7 +195,7 @@ func (n *gapNotices) frameSent(sessionID string, gap bool) {
 	}
 	n.mu.Unlock()
 	if counts {
-		n.count()
+		n.count(sessionID)
 	}
 }
 

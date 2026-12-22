@@ -1495,6 +1495,11 @@ func (r *SessionRegistry) writeEntryAt(ctx context.Context, kv bus.KeyValue, epo
 		}
 		return 0, false, err
 	}
+	// A write that weighed no prior registration time read no registration of the session, so the
+	// entry it landed is the session's start.
+	if priorUpdatedAt == 0 {
+		eventline.NewSessionStart(sessionID).Write()
+	}
 	return written, false, nil
 }
 

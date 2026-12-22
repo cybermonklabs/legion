@@ -938,6 +938,7 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 // lane already held an answer carries. warnings is what its 200 and 202 name of the topic's old
 // form.
 func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string, retention bus.Keep) {
+	record.writeRoleSend()
 	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, item: item, sender: sender,
 		expectsReply: request.ExpectsReply, role: role, keep: request.Keep == nil || *request.Keep,
 		retention: retention, connectedOnly: request.ConnectedOnly,

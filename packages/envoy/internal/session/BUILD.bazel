@@ -84,6 +84,7 @@ go_test(
         "replicated_conflict_test.go",
         "repository_gap_test.go",
         "republished_record_test.go",
+        "session_lines_test.go",
         "session_test.go",
         "session_timing_test.go",
         "state_test.go",
@@ -97,6 +98,8 @@ go_test(
     # this one race binary with its own args, compiled and linked once.
     shared_inner = True,  # keep
     deps = [
+        "//packages/envoy/eventline",
+        "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/clock",

@@ -13,6 +13,7 @@ import (
 	"log/slog"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -45,6 +46,11 @@ func (r *SessionRegistry) Delete(ctx context.Context, sessionID string) error {
 		return err
 	}
 	r.reconcileDeleted(ctx, kv, epoch, sessionID, max(revision, read.Revision))
+	// The delete ended the session only where it took a writer's record: an absent key, a delete
+	// marker and a record the server wrote are no session to end, so a repeated stop writes none.
+	if read.Kind == bus.LeaderPut {
+		eventline.NewSessionEnd(sessionID, eventline.SessionEndCleanStop).Write()
+	}
 	return nil
 }
 
@@ -241,6 +247,7 @@ func (r *SessionRegistry) DeleteIf(ctx context.Context, sessionID string, condit
 			// DeleteAt landed the fenced delete, or deleted a record the server wrote at the
 			// sequence it is stored at (bus.KeyValue.DeleteAt's leader read): the entry is gone.
 			r.reconcileDeleted(ctx, kv, epoch, sessionID, max(fence, deletedAt))
+			eventline.NewSessionEnd(sessionID, eventline.SessionEndCleanStop).Write()
 			return EntryDeleted, nil
 		case bus.IsCASConflict(err):
 			// A write landed between the read and the delete, or the read was a copy's one write

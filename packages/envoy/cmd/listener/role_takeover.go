@@ -1185,11 +1185,14 @@ func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role str
 
 // roleFrameResult distinguishes a successful takeover from a refusal. A full rewind replaces
 // the consumer and its server-side NAK timer, so a probe must preserve that timer's deadline.
-// ended is set once the frame is copied and acknowledged, so the consumer holds it no more.
+// ended is set once the frame is copied and acknowledged, so the consumer holds it no more. role
+// is the role whose message a frame left to the relay is, empty for one of no role, which the
+// relay's delivery lines name as the frame's recipient.
 type roleFrameResult struct {
 	handled  bool
 	ended    bool
 	nakUntil time.Time
+	role     string
 }
 
 // takeOverFrame judges a frame of session sessionID's consumer before the relay sends it, and
@@ -1231,16 +1234,17 @@ type roleFrameResult struct {
 //
 // An edge listener takes no frame and reads no claim for it: its grant publishes no kept role
 // lane. It does not write takeover records on a claim, release or reap either, so withholding a
-// frame from its former holder would lose it. The edge sends it under the message's event ID.
+// frame from its former holder would lose it. The edge sends it under the message's event ID, and
+// reads its role for the relay's delivery lines alone.
 func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg bus.SessionMessage, reserve func() bool) roleFrameResult {
-	if m.cfg.edge != nil {
-		return roleFrameResult{}
-	}
 	frame, err := readRoleFrame(msg.Data)
 	if err != nil || frame.role == "" {
 		return roleFrameResult{}
 	}
 	role := frame.role
+	if m.cfg.edge != nil {
+		return roleFrameResult{role: role}
+	}
 	// The id the relay's lines name; one that is not a string reads as none.
 	eventID, _ := fieldText("event_id", frame.eventID)
 	giveBack := func(why string, err error) roleFrameResult {
@@ -1257,11 +1261,11 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 	}
 	holder, err := relayClaimHolder(ctx, m.cfg, role)
 	if err == nil && holder == sessionID {
-		return roleFrameResult{}
+		return roleFrameResult{role: role}
 	}
 	// A probe can receive the original frame's reply during the claim read.
 	if reserve != nil && !reserve() {
-		return roleFrameResult{}
+		return roleFrameResult{role: role}
 	}
 	if err != nil {
 		return giveBack("its role's claim could not be read", err)

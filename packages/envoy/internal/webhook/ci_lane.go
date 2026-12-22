@@ -104,8 +104,8 @@ func githubDeliveryGUID(delivery string) bool {
 // since the signature does not cover the header it comes from. An
 // envelope past the connected server's max payload (bus.ErrTooLarge) is published as a marker that
 // names the delivery without its body (contracts.GithubCIMarkerEnvelope), since the same body would
-// fail again on every redelivery.
-func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, delivery, targetID, event, action string, payload map[string]any, raw []byte) bool {
+// fail again on every redelivery. published is told the stream's answer to the publish that landed.
+func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, delivery, targetID, event, action string, payload map[string]any, raw []byte, published func(duplicate, resent bool)) bool {
 	count := func(result string) {
 		o.ciCounted.Inc([2]string{"event", event}, [2]string{"action", action}, [2]string{"result", result})
 	}
@@ -138,6 +138,7 @@ func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter,
 	if ack.Duplicate && !ack.Resent {
 		result = ciLaneDuplicate
 	}
+	published(ack.Duplicate, ack.Resent)
 	count(result)
 	log.Printf("github ci lane %s delivery=%q target_id=%q subject=%s sequence=%d", result, delivery, targetID, item.Topic, ack.Sequence)
 	return true

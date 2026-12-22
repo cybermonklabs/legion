@@ -174,10 +174,11 @@ func (o *presenceObserver) cycle(ctx context.Context) {
 // and answers the sequences, sorted and each once, of the owed messages left to judge: those at
 // or above firstSeq on streamID. An owed message is a stored message a relay framed and saw no
 // completion for. One below firstSeq was removed, and counts one stream_removed, settled; every
-// identity and done range of another stream retires, with no expiry.
+// identity and done range of another stream retires, with no expiry. Each session's removed
+// messages are one expiry of its own, so each session has its line.
 func (m *sessionRelays) presenceSweep(streamID string, firstSeq uint64) []uint64 {
 	var owed []uint64
-	removed := 0
+	var removed map[string]uint64
 	m.framesMu.Lock()
 	for record := range m.records {
 		for key, identity := range record.identities {
@@ -188,7 +189,7 @@ func (m *sessionRelays) presenceSweep(streamID string, firstSeq uint64) []uint64
 				// Refused, and never framed: no copy of it is owed.
 			case key.seq < firstSeq:
 				m.settleLocked(record, identity)
-				removed++
+				removed = removedOf(removed, record.sessionID)
 			default:
 				owed = append(owed, key.seq)
 			}
@@ -200,25 +201,41 @@ func (m *sessionRelays) presenceSweep(streamID string, firstSeq uint64) []uint64
 		}
 	}
 	m.framesMu.Unlock()
-	m.outcomes().expired(expiryStreamRemoved, uint64(removed))
+	m.expiredRemoved(removed)
 	slices.Sort(owed)
 	return slices.Compact(owed)
 }
 
 // presenceRemoved is a presence read that found no message at seq on streamID: every relay's
-// owed identity of it counts one stream_removed, settled.
+// owed identity of it counts one stream_removed for its session, settled.
 func (m *sessionRelays) presenceRemoved(streamID string, seq uint64) {
 	key := relayIdentityKey{streamID: streamID, seq: seq}
-	removed := 0
+	var removed map[string]uint64
 	m.framesMu.Lock()
 	for record := range m.records {
 		if identity := record.identities[key]; identity != nil && identity.sends > 0 {
 			m.settleLocked(record, identity)
-			removed++
+			removed = removedOf(removed, record.sessionID)
 		}
 	}
 	m.framesMu.Unlock()
-	m.outcomes().expired(expiryStreamRemoved, uint64(removed))
+	m.expiredRemoved(removed)
+}
+
+// removedOf is removed with one more message of session, made at its first.
+func removedOf(removed map[string]uint64, session string) map[string]uint64 {
+	if removed == nil {
+		removed = map[string]uint64{}
+	}
+	removed[session]++
+	return removed
+}
+
+// expiredRemoved counts each session's removed messages as one stream_removed expiry of its own.
+func (m *sessionRelays) expiredRemoved(removed map[string]uint64) {
+	for session, n := range removed {
+		m.outcomes().expired(session, expiryStreamRemoved, n)
+	}
 }
 
 // heldStreamFront is the stream's identity and the first sequence it held as the presence

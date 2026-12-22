@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -54,8 +55,11 @@ func refuseRoleMark(w http.ResponseWriter, r *http.Request, d *listenerDeps, rec
 // target gives, with nothing kept or handed off, since a message kept for the role would reach
 // another session at a later time. sender is who the request speaks for, which decides how much
 // of a copy the stream or the kept lane already held the answer may carry
-// (handOffOrKeepRoleSend, keepRoleSend).
-func answerRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target, holder string, keep bus.Keep) {
+// (handOffOrKeepRoleSend, keepRoleSend). It is where such a send enters as a role send, whose line
+// it writes first, its caller read from r (roleSendCaller).
+func answerRoleSend(ctx context.Context, w http.ResponseWriter, r *http.Request, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target, holder string, keep bus.Keep) {
+	class, caller := roleSendCaller(r, d.dispatchPrincipal, item.SourceSession)
+	eventline.NewRoleSend(eventline.ViaSend, item.Role, class, caller).Write()
 	if request.ConnectedOnly {
 		refuseConnectedRoleMiss(w, record, item.Role)
 		return

@@ -34,6 +34,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/session"
@@ -82,18 +83,27 @@ const (
 // starts stops the rest: the names it kept would grow for the life of the process. The listeners
 // that hold the grant try those consumers.
 type failedDeletes struct {
-	mu  sync.Mutex
-	ids map[string]struct{}
+	mu sync.Mutex
+	// ids is each name kept, with whether its session's record lapsed (lapsed), the cause the
+	// delete that lands writes the session's end line for.
+	ids map[string]bool
 }
 
-// keep keeps sessionID's name for the next interval's retry.
-func (f *failedDeletes) keep(sessionID string) {
+// keptDelete is one name failedDeletes kept, and whether its session's record lapsed.
+type keptDelete struct {
+	sessionID string
+	lapsed    bool
+}
+
+// keep keeps sessionID's name for the next interval's retry, with lapsed, its record's lapse, which
+// a name kept again keeps too.
+func (f *failedDeletes) keep(sessionID string, lapsed bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.ids == nil {
-		f.ids = map[string]struct{}{}
+		f.ids = map[string]bool{}
 	}
-	f.ids[sessionID] = struct{}{}
+	f.ids[sessionID] = f.ids[sessionID] || lapsed
 }
 
 // forget drops sessionID's name: its consumer is gone, or a record of the session stands behind
@@ -105,18 +115,18 @@ func (f *failedDeletes) forget(sessionID string) {
 }
 
 // take removes and returns at most n of the names kept, nil when none is.
-func (f *failedDeletes) take(n int) []string {
+func (f *failedDeletes) take(n int) []keptDelete {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if len(f.ids) == 0 {
 		return nil
 	}
-	taken := make([]string, 0, min(n, len(f.ids)))
-	for sessionID := range f.ids {
+	taken := make([]keptDelete, 0, min(n, len(f.ids)))
+	for sessionID, lapsed := range f.ids {
 		if len(taken) == n {
 			break
 		}
-		taken = append(taken, sessionID)
+		taken = append(taken, keptDelete{sessionID: sessionID, lapsed: lapsed})
 		delete(f.ids, sessionID)
 	}
 	return taken
@@ -142,11 +152,11 @@ func (m *sessionDelivery) retryFailedDeletes(ctx context.Context, d *listenerDep
 		return
 	}
 	names := m.failed.take(sessionConsumerSweepCap)
-	for i, sessionID := range names {
-		if ctx.Err() != nil || m.tryDelete(ctx, d, sessionID, nil) == consumerNotTried {
+	for i, name := range names {
+		if ctx.Err() != nil || m.tryDelete(ctx, d, name.sessionID, nil, name.lapsed) == consumerNotTried {
 			// The ones not tried, this one among them, wait for the next interval.
 			for _, left := range names[i:] {
-				m.failed.keep(left)
+				m.failed.keep(left.sessionID, left.lapsed)
 			}
 			return
 		}
@@ -167,7 +177,7 @@ func (m *sessionDelivery) keepObserved(sessionID string) {
 	if m == nil || m.consumers == nil || m.grantRefused() || !m.consumerGrantHeld() {
 		return
 	}
-	m.failed.keep(sessionID)
+	m.failed.keep(sessionID, false)
 }
 
 // awaitDeletes stops starting consumer deletes off a handler's goroutine and waits, within ctx,
@@ -316,15 +326,18 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 // episode stands (grantRefused): the delete would be refused, and the episode's one warning has
 // been logged already. Such a delete, and one the server refuses, keeps no name (failedDeletes).
 func (m *sessionDelivery) deleteConsumer(ctx context.Context, d *listenerDeps, sessionID string, listed *jetstream.ConsumerInfo) bool {
-	return m.tryDelete(ctx, d, sessionID, listed) == consumerDeleted
+	return m.tryDelete(ctx, d, sessionID, listed, false) == consumerDeleted
 }
 
 // tryDelete is deleteConsumer answering what the delete came to (consumerDelete), for the sweep's
 // pass, which arms its next list on a consumer it left standing, and for the retry by name, which
 // keeps the names it could not try. It keeps the name of a consumer whose delete failed and drops
 // the name of one it deleted, of one whose session's record stands, and of one the server refused
-// to delete for want of a grant.
-func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessionID string, listed *jetstream.ConsumerInfo) consumerDelete {
+// to delete for want of a grant. lapsed says the session's record lapsed with no delete
+// (session.SessionRegistry.OnLapse), which reaches every listener: the delete that takes the
+// consumer writes the session's end line, how lapsed, once, and a name kept keeps the cause for
+// the retry. A session the delete route or the reaper ended has its end line already.
+func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessionID string, listed *jetstream.ConsumerInfo, lapsed bool) consumerDelete {
 	if m == nil || m.consumers == nil || m.grantRefused() {
 		return consumerNotTried
 	}
@@ -361,7 +374,7 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		case err != nil:
 			m.logger.Warn("session consumer kept: the session's record could not be read",
 				slog.String("session_id", sessionID), slog.String("error", err.Error()))
-			m.failed.keep(sessionID)
+			m.failed.keep(sessionID, lapsed)
 			return consumerUnread
 		default:
 			m.logger.LogEvent(slog.LevelDebug, "session consumer kept: the session bucket holds a registration for it",
@@ -380,7 +393,10 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		// within the stream's age receives the messages again from the recorded floor, after a
 		// hand-over.
 		if deleted.Deleted {
-			m.outcomes.expired(expirySessionGone, deleted.Owed)
+			m.outcomes.expired(sessionID, expirySessionGone, deleted.Owed)
+			if lapsed {
+				eventline.NewSessionEnd(sessionID, eventline.SessionEndLapsed).Write()
+			}
 		}
 		if m.relockAfterReconnect(ctx, sessionID, &unlock, err) {
 			continue
@@ -391,7 +407,7 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 				return consumerRefused
 			}
 			m.logger.Warn("session consumer delete failed", slog.String("session_id", sessionID), slog.String("error", err.Error()))
-			m.failed.keep(sessionID)
+			m.failed.keep(sessionID, lapsed)
 			return consumerFailed
 		}
 		m.failed.forget(sessionID)

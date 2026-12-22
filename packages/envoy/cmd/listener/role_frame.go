@@ -94,6 +94,16 @@ func readRoleFrame(data []byte) (roleFrame, error) {
 	return frame, nil
 }
 
+// messageRole is the role whose message data is (readRoleFrame), empty for a message of no role
+// and for one whose role no read can tell.
+func messageRole(data []byte) string {
+	frame, err := readRoleFrame(data)
+	if err != nil {
+		return ""
+	}
+	return frame.role
+}
+
 // eachTopLevelField reads data, past JSON whitespace, as a JSON object, and calls visit with each
 // of its top-level fields in order: the key's token as written, its quotes and escapes included,
 // and the value's raw text (topLevelJSONFields). A repeated key is visited each time, so a caller

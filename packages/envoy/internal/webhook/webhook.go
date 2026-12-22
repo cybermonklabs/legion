@@ -8,10 +8,57 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
+
+// webhookLine is the line of one delivery whose signature checked (eventline.Webhook), which its
+// handler writes as it returns, with the result its answer gave the delivery. Each publish of the
+// delivery tells it what the stream answered (published), so a delivery of many topics takes one
+// result as publishResult names each publish's: stored where any stored a message, duplicate where
+// every one answered a copy the stream held already. A delivery the route refused after its
+// signature checked, or whose record or publish failed, is refused, as the intake receiver writes
+// one; one that published nothing and recorded nothing is ignored. A check run the CI record took
+// carries what the record made of it (observation).
+type webhookLine struct {
+	route               eventline.WebhookRoute
+	event, action, hook string
+	bodyBytes           int
+	refused, stored     bool
+	duplicate           bool
+	observation         eventline.Observation
+}
+
+// published takes one publish's answer: the stream stored the message, or held it already.
+func (l *webhookLine) published(duplicate, resent bool) {
+	if publishResult(duplicate, resent) == "duplicate" {
+		l.duplicate = true
+	} else {
+		l.stored = true
+	}
+}
+
+func (l *webhookLine) result() eventline.WebhookResult {
+	switch {
+	case l.refused:
+		return eventline.WebhookRefused
+	case l.stored:
+		return eventline.WebhookStored
+	case l.duplicate:
+		return eventline.WebhookDuplicate
+	}
+	return eventline.WebhookIgnored
+}
+
+func (l *webhookLine) write() {
+	if l.observation != "" {
+		eventline.NewCheckRunWebhook(l.action, l.hook, l.result(), l.bodyBytes, l.observation).Write()
+		return
+	}
+	eventline.NewWebhook(l.route, l.event, l.action, l.hook, l.result(), l.bodyBytes).Write()
+}
 
 // HandlerOption configures one provider for the lifetime of a handler.
 type HandlerOption func(*handlerWaits)

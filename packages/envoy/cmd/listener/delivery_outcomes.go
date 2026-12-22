@@ -14,6 +14,7 @@ package main
 import (
 	"sync/atomic"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -90,8 +91,10 @@ const (
 	recipientUnresponsive = "unresponsive"
 )
 
-// deliveryOutcomes is the delivery series of one listener. A nil deliveryOutcomes counts nothing:
-// a test's delivery that reads no count.
+// deliveryOutcomes is the delivery series of one listener. Each method that counts an outcome
+// of deliveryOutcomeValues writes that outcome's line in the same call (eventline.Delivery), so
+// no site counts without its line. A nil deliveryOutcomes counts nothing, a test's delivery that
+// reads no count, and still writes each line.
 type deliveryOutcomes struct {
 	outcomes   *metrics.FixedCounter
 	refusals   *metrics.FixedCounter
@@ -151,16 +154,35 @@ func (o *deliveryOutcomes) follow(relays *sessionRelays) {
 	}
 }
 
-// count counts one outcome.
-func (o *deliveryOutcomes) count(outcome string) {
-	if o != nil {
-		o.outcomes.Inc(outcome)
-	}
+// countedDelivery is the delivery of one stored message to one recipient whose outcome a method of
+// deliveryOutcomes counts, as the outcome's line names it: the message's stream sequence and
+// subject, the role whose message it is (a role subject's, or the role readRoleFrame reads), the
+// session it went to, and the delivery count of its latest copy. A role's message has the role
+// as its recipient, and every other message its session.
+type countedDelivery struct {
+	streamSeq     uint64
+	subject       string
+	role          string
+	session       string
+	deliveryCount uint64
 }
 
-// sent counts one copy a relay published, and redelivered beside it when the relay classified it
-// as a repeat by stored identity, server delivery count or that stream's prior-delivered position.
-func (o *deliveryOutcomes) sent(redelivered bool) {
+func (d countedDelivery) write(outcome eventline.DeliveryOutcome) {
+	kind, recipient := eventline.RecipientSession, d.session
+	if d.role != "" {
+		kind, recipient = eventline.RecipientRole, d.role
+	}
+	eventline.NewDelivery(d.streamSeq, d.subject, kind, recipient, outcome, d.deliveryCount).Write()
+}
+
+// sent counts d, one copy a relay published, and redelivered beside it when the relay classified
+// it as a repeat by stored identity, server delivery count or that stream's prior-delivered
+// position.
+func (o *deliveryOutcomes) sent(d countedDelivery, redelivered bool) {
+	d.write(eventline.DeliverySent)
+	if redelivered {
+		d.write(eventline.DeliveryRedelivered)
+	}
 	if o == nil {
 		return
 	}
@@ -170,21 +192,49 @@ func (o *deliveryOutcomes) sent(redelivered bool) {
 	}
 }
 
-// received counts a relay's first receipt of a message: as a receipt after a hand-over where its
-// sequence is at or below that stream's boundary, and as received otherwise.
-func (o *deliveryOutcomes) received(handover bool) {
-	if o == nil {
-		return
-	}
+// received counts a relay's first receipt of d: as a receipt after a hand-over where its sequence
+// is at or below that stream's boundary, which no line names, and as received otherwise.
+func (o *deliveryOutcomes) received(d countedDelivery, handover bool) {
 	if handover {
-		o.handovers.Inc()
+		if o != nil {
+			o.handovers.Inc()
+		}
 		return
 	}
-	o.outcomes.Inc(outcomeReceived)
+	d.write(eventline.DeliveryReceived)
+	if o != nil {
+		o.outcomes.Inc(outcomeReceived)
+	}
 }
 
-// refused counts a relay's first refusal of a message, under reason.
-func (o *deliveryOutcomes) refused(reason string) {
+// done counts a relay's first completion of d by its session.
+func (o *deliveryOutcomes) done(d countedDelivery) {
+	d.write(eventline.DeliveryDone)
+	if o != nil {
+		o.outcomes.Inc(outcomeDone)
+	}
+}
+
+// nak counts a session's nak of d.
+func (o *deliveryOutcomes) nak(d countedDelivery) {
+	d.write(eventline.DeliveryNak)
+	if o != nil {
+		o.outcomes.Inc(outcomeNak)
+	}
+}
+
+// nakOf counts a session's nak of a copy its relay holds no identity of, which names no message:
+// one message of session.
+func (o *deliveryOutcomes) nakOf(session string) {
+	eventline.NewDeliveries(session, 1, eventline.DeliveryNak).Write()
+	if o != nil {
+		o.outcomes.Inc(outcomeNak)
+	}
+}
+
+// refused counts a relay's first refusal of d, under reason.
+func (o *deliveryOutcomes) refused(d countedDelivery, reason string) {
+	d.write(eventline.DeliveryRefused)
 	if o == nil {
 		return
 	}
@@ -192,13 +242,44 @@ func (o *deliveryOutcomes) refused(reason string) {
 	o.refusals.Inc(reason)
 }
 
-// expired counts n owed messages the delivery path dropped, under reason.
-func (o *deliveryOutcomes) expired(reason string, n uint64) {
-	if o == nil || n == 0 {
+// expired counts n messages owed to session that the delivery path dropped at once, under reason:
+// one line of the n messages.
+func (o *deliveryOutcomes) expired(session string, reason eventline.ExpiryReason, n uint64) {
+	if n == 0 {
+		return
+	}
+	eventline.NewDeliveries(session, n, reason).Write()
+	if o == nil {
 		return
 	}
 	o.outcomes.Add(int64(n), outcomeExpired)
-	o.expiries.Add(int64(n), reason)
+	o.expiries.Add(int64(n), string(reason))
+}
+
+// keptExpired counts d, a kept role copy dropped at the end of its keep window.
+func (o *deliveryOutcomes) keptExpired(d countedDelivery) {
+	d.write(eventline.ExpiredKeptHour)
+	if o == nil {
+		return
+	}
+	o.outcomes.Inc(outcomeExpired)
+	o.expiries.Inc(expiryKeptHour)
+}
+
+// deadLetter counts d, a kept role copy that ended with a dead letter stored for its sender.
+func (o *deliveryOutcomes) deadLetter(d countedDelivery) {
+	d.write(eventline.DeliveryDeadLetter)
+	if o != nil {
+		o.outcomes.Inc(outcomeDeadLetter)
+	}
+}
+
+// gap counts one notice to session that messages may be missing, which names no message: one.
+func (o *deliveryOutcomes) gap(session string) {
+	eventline.NewDeliveries(session, 1, eventline.DeliveryGap).Write()
+	if o != nil {
+		o.outcomes.Inc(outcomeGap)
+	}
 }
 
 // relayEnded counts the open receipts of a relay the finisher ended.

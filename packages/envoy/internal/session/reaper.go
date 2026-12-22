@@ -288,6 +288,7 @@ func (r *SessionRegistry) deleteGone(ctx context.Context, candidate goneCandidat
 	r.mu.Lock()
 	r.cache.Evict(r.watcher, epoch, candidate.sessionID, revision+1)
 	r.unlockAndNotify()
+	eventline.NewSessionEnd(candidate.sessionID, eventline.SessionEndReaped).Write()
 	return true, nil
 }
 

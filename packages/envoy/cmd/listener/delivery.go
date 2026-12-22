@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -452,6 +454,9 @@ type deliveryMessage struct {
 	// msg is the NATS message: set for durableDelivery, which acknowledges it and reads its
 	// subject.
 	msg *nats.Msg
+	// durable is the logical name of the listener's durable that delivered a durable message
+	// (bus.ListenerDurable), which each acknowledgement's line names.
+	durable string
 	// metadata is a durable message's JetStream metadata, read once by its handler: its stream
 	// sequence, which says which session consumers hold it (storedSeq) and keys the slot that a
 	// message held back for the agent wait or for a session's consumer takes, and its delivery
@@ -494,10 +499,10 @@ func (message deliveryMessage) finalize(retry bool) {
 		return
 	}
 	if retry {
-		_ = message.msg.NakWithDelay(durableRetryDelay)
+		message.answered(eventline.AckNak, message.msg.NakWithDelay(durableRetryDelay))
 		return
 	}
-	_ = message.msg.Ack()
+	message.answered(eventline.AckAck, message.msg.Ack())
 }
 
 // finalizeAfter asks the stream to redeliver this message after delay, for a path whose own
@@ -509,7 +514,26 @@ func (message deliveryMessage) finalizeAfter(delay time.Duration) {
 	if message.mode != durableDelivery {
 		return
 	}
-	_ = message.msg.NakWithDelay(delay)
+	message.answered(eventline.AckNak, message.msg.NakWithDelay(delay))
+}
+
+// answered writes the line of the acknowledgement or nak the durable sent for this delivery of
+// its message, where sendErr says it was sent. The listener gives nothing up and terms nothing: a
+// nak at the stream's last delivery is a nak.
+func (message deliveryMessage) answered(outcome eventline.AckOutcome, sendErr error) {
+	if sendErr == nil {
+		durableAnswered(message.durable, message.msg, message.metadata, outcome)
+	}
+}
+
+// durableAnswered writes the line of outcome, the answer the listener's durable gave msg, at the
+// stream sequence and delivery count metadata names, both 0 for metadata that did not parse.
+func durableAnswered(durable string, msg *nats.Msg, metadata *nats.MsgMetadata, outcome eventline.AckOutcome) {
+	var seq, delivered uint64
+	if metadata != nil {
+		seq, delivered = metadata.Sequence.Stream, metadata.NumDelivered
+	}
+	eventline.NewDurableAck(durable, seq, msg.Subject, outcome, delivered).Write()
 }
 
 // jetStreamDeliveryHandler is the durable's handler. It reads the message's JetStream metadata
@@ -530,15 +554,21 @@ func (message deliveryMessage) finalizeAfter(delay time.Duration) {
 // paths below read (deliveryMessage.heldForConsumer).
 func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler {
 	handler := listenerDeliveryHandler(cfg)
+	durable := bus.ListenerDurable(cfg.machineID)
 	return func(msg *nats.Msg) {
+		// The metadata is read first on every path, so each acknowledgement's line names the
+		// message's sequence and delivery count.
+		metadata, _ := msg.Metadata()
 		// A hand-off (notifications.legion.<project>.agents.<session>) is the Legion daemon's to
 		// read, and holds no envelope, so every listener's durable acknowledges it unread.
 		if isLegionHandoffSubject(msg.Subject) {
-			_ = msg.Ack()
+			if msg.Ack() == nil {
+				durableAnswered(durable, msg, metadata, eventline.AckAck)
+			}
 			return
 		}
-		message := deliveryMessage{data: msg.Data, mode: durableDelivery, msg: msg}
-		if metadata, err := msg.Metadata(); err == nil {
+		message := deliveryMessage{data: msg.Data, mode: durableDelivery, msg: msg, durable: durable}
+		if metadata != nil {
 			message.metadata = metadata
 			message.heldForConsumer = cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
 		}
@@ -548,7 +578,7 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler
 			for range skipped {
 				cfg.messagesDelivered.Inc([2]string{"delivery_status", "skipped"})
 			}
-			_ = msg.Ack()
+			message.answered(eventline.AckAck, msg.Ack())
 			return
 		case durableHoldForConsumer:
 			message.consumerCopy = true
@@ -962,7 +992,12 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 	// and not again where a retried resolution, the session relay or a takeover pass reads the
 	// same topic (roleOfLaneTopic). No caller waits on the lane for an answer to warn.
 	if lane, ok := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix); ok {
-		cfg.registry.ReadRole(lane, roles.Valid)
+		role, _ := cfg.registry.ReadRole(lane, roles.Valid)
+		// A send on the role lane of core NATS proves no caller, so its line names the
+		// envelope's own word for its sender.
+		if message.mode == coreDelivery {
+			eventline.NewRoleSend(eventline.ViaCoreLane, cmp.Or(role, lane), eventline.CallerCoreUnverified, item.SourceSession).Write()
+		}
 	}
 	if forward, ok := resolveRoleForward(cfg, item); ok {
 		cfg.roleForwards.enqueue(forward)

@@ -92,6 +92,9 @@ func (w volumeWindow) close(t *testing.T) map[string]int {
 				continue
 			}
 			message := volumeMessage(t, line)
+			if message == "" {
+				continue
+			}
 			if message == legacySubjectsLogLine {
 				t.Error("volume fixture crossed the next one-minute legacy-subjects reading")
 			}
@@ -106,13 +109,17 @@ var volumeTextAttr = regexp.MustCompile(` [a-zA-Z_][a-zA-Z_0-9]*=`)
 
 // volumeMessage reads both the structured listener logger and the bus's standard logger. It
 // drops only timestamps and text attributes, never a message based on its name or level. A line
-// in an unrecognized shape fails the fixture instead of disappearing from the count.
+// in an unrecognized shape fails the fixture instead of disappearing from the count. A line of the
+// event Log (eventline), whose message is its event's name, is no log volume and reads as "".
 func volumeMessage(t *testing.T, line string) string {
 	t.Helper()
 	var record map[string]any
 	if json.Unmarshal([]byte(line), &record) == nil {
 		if message, ok := record["msg"].(string); ok {
 			return message
+		}
+		if event, ok := record["event"].(string); ok && record["message"] == event {
+			return ""
 		}
 		t.Fatalf("a structured log line has no message: %s", line)
 	}

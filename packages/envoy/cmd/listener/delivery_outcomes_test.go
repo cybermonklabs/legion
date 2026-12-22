@@ -16,6 +16,8 @@ import (
 
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -3168,4 +3170,88 @@ func TestASocketWithheldAnswerIsNotASessionReceipt(t *testing.T) {
 		handoverReceiptsMetric: 0, openReceiptsMetric: 0,
 	})
 	client.none(time.Second, "the frame the socket withheld")
+}
+
+// Each outcome of deliveryOutcomeValues is counted by a method of deliveryOutcomes that writes the
+// outcome's line in the same call, with the delivery it counts: one case for each value, each the
+// one line of that outcome its method writes, its keys besides the stamp, and the count beside it.
+// A role's message names the role as its recipient; an outcome of many messages, or of none, names
+// the session and the number of messages. A value with no case fails, as does a case of no value.
+func TestEachDeliveryOutcomeWritesOneLine(t *testing.T) {
+	// Not parallel: eventlinetest.Install replaces the process's Log.
+	const session, role = "ses_outcome_line", "outcome-line-role"
+	message := countedDelivery{streamSeq: 41, subject: contracts.LegacyAgentSubject(session), session: session, deliveryCount: 2}
+	roleMessage := message
+	roleMessage.role = role
+	kept := countedDelivery{streamSeq: 42, subject: "notifications.envoy.kept." + role, role: role}
+	one := func(seq uint64, family, kind, recipient, outcome string, count uint64) map[string]any {
+		return map[string]any{"stream_seq": float64(seq), "subject_family": family, "recipient_kind": kind, "recipient": recipient,
+			"outcome": outcome, "delivery_count": float64(count)}
+	}
+	sessionLine := func(outcome string) map[string]any { return one(41, "agent", "session", session, outcome, 2) }
+	roleLine := func(outcome string) map[string]any { return one(41, "agent", "role", role, outcome, 2) }
+	cases := map[string]struct {
+		count func(o *deliveryOutcomes)
+		want  []map[string]any
+	}{
+		outcomeSent:        {func(o *deliveryOutcomes) { o.sent(message, false) }, []map[string]any{sessionLine("sent")}},
+		outcomeRedelivered: {func(o *deliveryOutcomes) { o.sent(roleMessage, true) }, []map[string]any{roleLine("sent"), roleLine("redelivered")}},
+		outcomeReceived: {func(o *deliveryOutcomes) {
+			o.received(message, true)
+			o.received(message, false)
+		}, []map[string]any{sessionLine("received")}},
+		outcomeDone: {func(o *deliveryOutcomes) { o.done(roleMessage) }, []map[string]any{roleLine("done")}},
+		outcomeNak: {func(o *deliveryOutcomes) {
+			o.nak(message)
+			o.nakOf(session)
+		}, []map[string]any{sessionLine("nak"), {"messages": float64(1), "recipient_kind": "session", "recipient": session, "outcome": "nak"}}},
+		outcomeRefused: {func(o *deliveryOutcomes) { o.refused(message, refusalTooLarge) }, []map[string]any{sessionLine("refused")}},
+		outcomeExpired: {func(o *deliveryOutcomes) {
+			o.expired(session, expirySessionGone, 3)
+			o.expired(session, expiryStreamRemoved, 0)
+			o.keptExpired(kept)
+		}, []map[string]any{
+			{"messages": float64(3), "recipient_kind": "session", "recipient": session, "outcome": "expired", "reason": "session_gone"},
+			{"stream_seq": float64(42), "subject_family": "envoy_kept", "recipient_kind": "role", "recipient": role, "outcome": "expired",
+				"reason": "kept_hour", "delivery_count": float64(0)},
+		}},
+		outcomeDeadLetter: {func(o *deliveryOutcomes) { o.deadLetter(kept) }, []map[string]any{one(42, "envoy_kept", "role", role, "dead_letter", 0)}},
+		outcomeGap: {func(o *deliveryOutcomes) { o.gap(session) }, []map[string]any{
+			{"messages": float64(1), "recipient_kind": "session", "recipient": session, "outcome": "gap"},
+		}},
+	}
+	for value := range cases {
+		if !slices.Contains(deliveryOutcomeValues, value) {
+			t.Errorf("the case %s is of no value of deliveryOutcomeValues", value)
+		}
+	}
+	for _, value := range deliveryOutcomeValues {
+		c, ok := cases[value]
+		if !ok {
+			t.Errorf("%s has no case", value)
+			continue
+		}
+		t.Run(value, func(t *testing.T) {
+			lines := eventlinetest.Install(t, eventline.Listener, "outcome-lines", time.Hour)
+			met := metrics.New()
+			outcomes := newDeliveryOutcomes(met)
+			c.count(outcomes)
+			var got []map[string]any
+			for _, entry := range lines.Entries(t) {
+				if entry["event"] != "envoy.delivery" {
+					continue
+				}
+				for _, key := range []string{"time", "severity", "message", "event", "program", "replica", "lifetime_id", "lifetime_start", "line"} {
+					delete(entry, key)
+				}
+				got = append(got, entry)
+			}
+			if fmt.Sprint(got) != fmt.Sprint(c.want) {
+				t.Errorf("the %s lines are\n%v\nwant\n%v", value, got, c.want)
+			}
+			if counted := seriesValue(t, met, outcomeSeries(value)); counted == 0 {
+				t.Errorf("%s counted nothing beside its line", value)
+			}
+		})
+	}
 }

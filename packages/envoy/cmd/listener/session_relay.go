@@ -1513,6 +1513,9 @@ type relayFrame struct {
 	identity  *relayIdentity
 	again     bool
 	afterNak  bool
+	// role is the role whose message the frame carries (sessionRelays.takeOverFrame), empty for the
+	// session's own, which its outcomes' lines name as their recipient.
+	role string
 }
 
 // relayEdgeInFlight is how many of a session's frames an edge listener's relay holds in flight,
@@ -3344,11 +3347,11 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			gap, owed = true, mark
 			// The relay's refusal of the message, counted once in its relay under the verdict's
 			// reason; acknowledged, the message is settled.
-			m.refuse(run, streamID, msg, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
+			m.refuse(run, streamID, msg, messageRole(msg.Data), verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
 			continue
 		case frameDrop:
 			m.endGiveBacks(sessionID, verdict)
-			m.refuse(run, streamID, msg, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
+			m.refuse(run, streamID, msg, messageRole(msg.Data), verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
 			continue
 		}
 		// A role message whose role another session holds, or none does, is copied to the role's
@@ -3356,7 +3359,8 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		// frame this run sends. A message it ended, copied and acknowledged, was not sent to the
 		// session, so a refusal of it the relay holds ends with its line there (endRefusal); one it
 		// gave back for a retry, or whose acknowledgement failed, comes back and keeps its refusals.
-		if taken := m.takeOverFrame(ctx, sessionID, msg, nil); taken.handled {
+		taken := m.takeOverFrame(ctx, sessionID, msg, nil)
+		if taken.handled {
 			if taken.ended {
 				m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndKeptLane)
 			}
@@ -3371,7 +3375,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			}
 		}
 		m.endGiveBacks(sessionID, verdict)
-		if err := m.publishFrame(ctx, run, msg, streamID, gap, gapReason, owed); err != nil {
+		if err := m.publishFrame(ctx, run, msg, taken.role, streamID, gap, gapReason, owed); err != nil {
 			// A frame too large to relay is passed even when the run is ending, so its message is
 			// acknowledged and not left unsettled.
 			if errors.Is(err, bus.ErrTooLarge) {
@@ -3705,11 +3709,11 @@ func (m *sessionRelays) pullEnded(run *relayRun, err error) relayOutcome {
 // reply can name it: it is dropped from the frames the relay awaits and marked answered, so the
 // receipt wait passes over it (receiptDeadline), and the error is returned for the caller to
 // acknowledge the message (passTooLarge).
-func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason, owed string) error {
+func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, role, streamID string, gap bool, gapReason, owed string) error {
 	reply := bus.SessionReplySubject(m.inbox, run.sessionID)
 	token := reply[strings.LastIndexByte(reply, '.')+1:]
 	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered, gapMark: owed,
-		reply: reply, subject: msg.Subject, streamID: streamID, streamSeq: msg.StreamSeq, storedAt: msg.StoredAt, gap: gap, gapReason: gapReason}
+		reply: reply, subject: msg.Subject, streamID: streamID, streamSeq: msg.StreamSeq, storedAt: msg.StoredAt, gap: gap, gapReason: gapReason, role: role}
 	if receipt := bus.KeepOf(msg.Header).Receipt; receipt.ID != "" && json.Unmarshal(msg.Data, &frame.item) == nil {
 		frame.receipt = receipt
 	}
@@ -3781,14 +3785,14 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 // restarts at the ack floor, which hands the message back, and the next pass writes the WARN.
 func (m *sessionRelays) passTooLarge(run *relayRun, msg bus.SessionMessage, streamID string, refusal error) bool {
 	if err := msg.Ack(); err != nil {
-		m.refuse(run, streamID, msg, refusalTooLarge, false)
+		m.refuse(run, streamID, msg, "", refusalTooLarge, false)
 		m.logger.Warn("session relay could not acknowledge a message too large to relay; restarting at the ack floor",
 			slog.String("session_id", run.sessionID),
 			slog.Uint64("stream_seq", msg.StreamSeq),
 			slog.String("error", err.Error()))
 		return false
 	}
-	m.refuse(run, streamID, msg, refusalTooLarge, true)
+	m.refuse(run, streamID, msg, "", refusalTooLarge, true)
 	m.endRefusal(run.sessionID, streamID, msg.StreamSeq, relayRefusalEndTooLarge)
 	if !m.passed.first(run.sessionID, streamID, msg.StreamSeq) {
 		return true

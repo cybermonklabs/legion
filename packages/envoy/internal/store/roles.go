@@ -1030,6 +1030,16 @@ func (r *Registry) RolesHeldBy(sessionID string) ([]string, error) {
 	return roles, nil
 }
 
+// RolesHeld is how many roles the role claim watcher's copy of the bucket names a holder of: the
+// claims that stand, which leaves out a deleted claim, whose delete marker the bucket's own count
+// of its messages holds. It makes no bucket call, and answers whatever the copy holds, ready or
+// not. The listener's event Log marks it (eventline.RegisterRolesHeld).
+func (r *Registry) RolesHeld() int {
+	r.holdersMu.RLock()
+	defer r.holdersMu.RUnlock()
+	return r.roleHolders.Len()
+}
+
 // RolesBySession is RolesHeldBy for every session at once: each holder's roles, sorted, read in
 // one pass over the claim copy under one lock, for a caller that would otherwise ask per row
 // (GET /v1/sessions, whose answer carries every listed session's roles). It refuses on the same

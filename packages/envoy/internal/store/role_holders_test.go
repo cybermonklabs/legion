@@ -195,6 +195,44 @@ func TestRolesHeldByFollowsTheRoleClaims(t *testing.T) {
 	open()
 }
 
+// RolesHeld counts the claims that stand in the watcher's copy: a deleted claim leaves the count,
+// though its delete marker stays a message of the bucket's stream.
+func TestRolesHeldCountsTheClaimsThatStand(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	rawRoles, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage})
+	if err != nil {
+		t.Fatalf("create the role bucket: %v", err)
+	}
+	clock := clocktest.New(registryClockStart)
+	putRoleClaim(t, rawRoles, "restored", "ses_a", clock.Now)
+	reg := openRegistry(t, conn, WithClock(clock.Now))
+	if err := reg.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatalf("WaitForCacheReady: %v", err)
+	}
+	if got := reg.RolesHeld(); got != 1 {
+		t.Fatalf("RolesHeld = %d over the one claim stored before Open, want 1", got)
+	}
+	putRoleClaim(t, rawRoles, "reviewer", "ses_b", reg.now)
+	waitFor(t, func() bool { return reg.RolesHeld() == 2 })
+	if err := rawRoles.Delete("reviewer"); err != nil {
+		t.Fatalf("delete reviewer's claim: %v", err)
+	}
+	waitFor(t, func() bool { return reg.RolesHeld() == 1 })
+	status, err := rawRoles.Status()
+	if err != nil {
+		t.Fatalf("read the role bucket's status: %v", err)
+	}
+	if values := status.Values(); values != 2 {
+		t.Fatalf("the role bucket's stream holds %d messages, want 2: restored's claim and reviewer's delete marker", values)
+	}
+}
+
 // A view that cannot answer says so rather than answering that a session holds nothing: the role
 // claim watcher has ended and nothing has replaced it, or no watcher follows the claims at all.
 // The watcher ends here as it ends when its bucket goes away: the updates of its watch close, and

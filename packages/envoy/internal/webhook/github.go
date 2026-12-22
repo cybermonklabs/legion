@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -163,8 +164,11 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			http.Error(w, "invalid signature", http.StatusUnauthorized)
 			return
 		}
+		line := webhookLine{route: eventline.RouteGitHub, event: event, hook: r.Header.Get("X-GitHub-Hook-ID"), bodyBytes: len(body)}
+		defer line.write()
 		var payload map[string]any
 		if err := json.Unmarshal(body, &payload); err != nil {
+			line.refused = true
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
@@ -175,6 +179,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		objectID, changeKey, digest, members := githubDeliveryIdentity(event, payload, body)
 		repository, _ := githubIdentityValue(payload, "repository", "full_name")
 		action, _ := payload["action"].(string)
+		line.action = action
 		headSHA, parent := githubDeliveryContext(event, payload)
 		log.Printf("github delivery identity delivery=%q event=%q action=%q repository=%q object_id=%q change_key=%q target_id=%q payload_digest=%q member_digests=%q head_sha=%q parent=%q",
 			delivery, event, githubLogBodyField(action), githubLogBodyField(repository),
@@ -205,6 +210,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// (mergeGroupFields), or a copy's object_id and change_key.
 		publishedLine := func(key, fields string) func(topic string, duplicate, resent bool) {
 			return func(topic string, duplicate, resent bool) {
+				line.published(duplicate, resent)
 				log.Printf("github published delivery=%q event=%s action=%s topic=%s key=%q target_id=%q result=%s resent=%t%s",
 					delivery, event, action, topic, key, targetID, publishResult(duplicate, resent), resent, fields)
 			}
@@ -233,10 +239,13 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			}
 			for _, o := range obs {
 				if o.CheckName == "" {
-					if _, err := ci.RecordSuite(answer, o); err != nil {
+					decision, err := ci.RecordSuite(answer, o)
+					if err != nil {
+						line.refused = true
 						failures.deliveryFailed(w, "github ci suite record", err, failedOn{delivery: delivery, event: event})
 						return
 					}
+					line.recorded(decision, false)
 					logRecorded(o)
 					recorded++
 					continue
@@ -252,16 +261,20 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					log.Printf("ci: left out the verdict App's own legion-verdict run check_run=%d app_id=%s repo=%s/%s sha=%s pr=%s", o.CheckRunID, o.AppID, o.Owner, o.Repo, o.SHA, o.Number)
 					continue
 				}
-				if _, err := ci.Record(answer, o); err != nil {
+				decision, err := ci.Record(answer, o)
+				if err != nil {
+					line.refused = true
 					failures.deliveryFailed(w, "github ci record", err, failedOn{delivery: delivery, event: event})
 					return
 				}
+				line.recorded(decision, true)
 				logRecorded(o)
 				recorded++
 			}
 			// A copy's own github published line logs it; the outcome stays what the records make
 			// it, as for every CI kind but workflow_job and workflow_run (below).
 			if _, ok := publishCopy(); !ok {
+				line.refused = true
 				return
 			}
 			effect := "ignored"
@@ -286,6 +299,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		}, trigger)
 		for _, item := range items {
 			if err := item.Validate(); err != nil {
+				line.refused = true
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
@@ -294,12 +308,14 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				fields = mergeGroupFields(item.Payload)
 			}
 			if err := publisher.PublishEachWithin(answer, item, publishedLine(item.DedupeKey, fields)); err != nil {
+				line.refused = true
 				failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, item.Topic})
 				return
 			}
 		}
 		copied, ok := publishCopy()
 		if !ok {
+			line.refused = true
 			return
 		}
 		// GitHub's lane goes first, the delivery's copy among it, so a CI-lane failure never holds
@@ -308,7 +324,8 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// the delivery. The CI-record branch above never takes a CI-lane event:
 		// contracts.GithubCIObservations reads check_run and check_suite alone.
 		laneStored := contracts.IsCILaneEvent(event) && options.ciLane != nil
-		if laneStored && !options.publishCILane(answer, w, failures, delivery, targetID, event, action, payload, body) {
+		if laneStored && !options.publishCILane(answer, w, failures, delivery, targetID, event, action, payload, body, line.published) {
+			line.refused = true
 			return
 		}
 		// A stored copy makes the outcome published only where the copy is the delivery's publish
@@ -327,6 +344,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		}
 		if options.mergeState != nil {
 			if err := options.mergeState.Observe(answer, event, payload); err != nil {
+				line.refused = true
 				failures.deliveryFailed(w, "github merge state record", err, failedOn{delivery: delivery, event: event})
 				return
 			}
@@ -347,6 +365,29 @@ func publishResult(duplicate, resent bool) string {
 		return "duplicate"
 	}
 	return "stored"
+}
+
+// recorded takes what the CI record decided of one observation of the delivery
+// (cistore.Decision): a repeat is a copy the record held already, and any other decision stored.
+// A check run's line carries the decision of its first observation the record took, as the
+// observation.
+func (l *webhookLine) recorded(decision cistore.Decision, checkRun bool) {
+	if decision == cistore.DecisionRepeat {
+		l.duplicate = true
+	} else {
+		l.stored = true
+	}
+	if !checkRun || l.observation != "" {
+		return
+	}
+	switch decision {
+	case cistore.DecisionNew:
+		l.observation = eventline.ObservationNew
+	case cistore.DecisionTransition:
+		l.observation = eventline.ObservationChange
+	case cistore.DecisionRepeat:
+		l.observation = eventline.ObservationRedelivery
+	}
 }
 
 // mergeGroupFields is what a merge_group envelope's `github published` line writes after the

@@ -1446,6 +1446,24 @@ var ciSummaryTickBuild string
 // build that set it to no positive duration stops at package init.
 var listenerCISummaryTick = listenerBuildDuration("ciSummaryTickBuild", ciSummaryTickBuild, ciSummaryTick)
 
+// eventMarkIntervalBuild is a test build's interval between the event Log's marks
+// (eventline.MarkEvery), as time.ParseDuration reads it, which a test that runs the listener's
+// binary sets with -ldflags "-X main.eventMarkIntervalBuild=<d>" so marks fall within its run. It
+// is empty in every other build, which keeps eventline's interval.
+var eventMarkIntervalBuild string
+
+// listenerEventLineOptions is how main starts the process's event Log: its first mark awaits the
+// listener's count of the roles it holds (eventline.RegisterRolesHeld), and it marks every
+// eventMarkIntervalBuild where a build set that. A value that is no positive duration stops the
+// binary.
+func listenerEventLineOptions() []eventline.Option {
+	options := []eventline.Option{eventline.AwaitRolesHeld()}
+	if interval := listenerBuildDuration("eventMarkIntervalBuild", eventMarkIntervalBuild, 0); interval > 0 {
+		options = append(options, eventline.MarkEvery(interval))
+	}
+	return options
+}
+
 // listenerBuildDuration is value, a build variable named name, as time.ParseDuration reads it, or
 // fallback when the build left it empty. A value that is no positive duration stops the binary.
 func listenerBuildDuration(name, value string, fallback time.Duration) time.Duration {
@@ -1564,7 +1582,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	eventline.Start(eventline.Listener, instance, eventline.AwaitRolesHeld())
+	eventline.Start(eventline.Listener, instance, listenerEventLineOptions()...)
 	// Go's default logger, which carries internal/bus's lines and the webhooks' plain ones, gets no
 	// instance prefix: the deployed CloudWatch text filters (infra/aws/rendering/metricfilters.go)
 	// match fields by position after the date and time, and a word there would stop three alarms.
@@ -2103,6 +2121,9 @@ func main() {
 			slog.String("error", err.Error()))
 	}
 	cacheReadyCancel()
+	// The marks name the roles the claim copy holds from here, once the warm-up has read the
+	// bucket or given up on it.
+	eventline.RegisterRolesHeld(registry.RolesHeld)
 
 	// A departed session's last heartbeat is kept for the registry's own session.LastSeenMemory
 	// (2 hours), which this listener does not shorten: it is the one value, declared once, and it
