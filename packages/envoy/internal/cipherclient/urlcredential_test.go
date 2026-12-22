@@ -183,8 +183,9 @@ func TestACleanBrokerURLStillPrintsAsWritten(t *testing.T) {
 // into on a 301, 302 or 303 either, which a check reading only bodies would let through. The
 // broker receives the trade itself, once, with the client the caller supplies and with
 // net/http's default alike.
+//
+//nolint:paralleltest // its "the default client" rows send on http.DefaultTransport through New's http.DefaultClient, which another test's httptest.Server.Close cuts
 func TestATradeFollowsNoRedirect(t *testing.T) {
-	// Not parallel: its "the default client" rows send on http.DefaultTransport through New's http.DefaultClient, which another test's httptest.Server.Close cuts
 	for _, status := range []int{
 		http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
 		http.StatusTemporaryRedirect, http.StatusPermanentRedirect,
