@@ -928,3 +928,64 @@ func TestProductionRenderHarnessMatchesPulumitest(t *testing.T) {
 	require.Contains(t, string(prodRenderDocument(t, prodRenderShapes())), `"read":`,
 		"with production's priorityClassName the render holds the PriorityClass reads")
 }
+
+// Production runs its hubs with no nats-server feature flag, so js_ack_fc_v2 is off and a
+// flow-control reply takes the first form. No hub shape of the production render names
+// feature_flags in an object key or a string, in any letter case, since nats-server reads its
+// option keys in any letter case: neither a clustered hub's chart values, from which the chart
+// renders nats.conf, nor the auth.conf they carry, which nats.conf includes, nor the VM hub's
+// nats-server.conf sets one. The same walk reaches what it reads: each hub's authorization block,
+// and each clustered hub's chart config.merge, whose $include of auth.conf a merged option would
+// sit beside.
+func TestProductionRenderSetsNoFeatureFlag(t *testing.T) {
+	t.Parallel()
+	var doc struct {
+		Components []map[string]any `json:"components"`
+	}
+	require.NoError(t, json.Unmarshal(prodRenderDocument(t, prodRenderShapes()), &doc))
+	var hubs []string
+	for _, component := range doc.Components {
+		typ, shape := component["type"].(string), component["shape"].(string)
+		if typ != clusteredHubType && typ != hubType {
+			continue
+		}
+		hubs = append(hubs, shape)
+		t.Run(shape, func(t *testing.T) {
+			texts := prodRenderTexts(nil, component)
+			lines := make([]string, len(texts))
+			for i, text := range texts {
+				lines[i] = strings.TrimSpace(text)
+			}
+			require.Contains(t, lines, "authorization {", "the walk reaches no authorization block of %s", shape)
+			if typ == clusteredHubType {
+				require.Contains(t, texts, "$include", "the walk reaches no chart config.merge of %s", shape)
+			}
+			var flags []string
+			for _, text := range texts {
+				if strings.Contains(strings.ToLower(text), "feature_flags") {
+					flags = append(flags, text)
+				}
+			}
+			require.Empty(t, flags, "%s's render sets a nats-server feature flag", shape)
+		})
+	}
+	require.Equal(t, []string{"clustered-hub", "clustered-hub-with-tailnet", "vm-hub", "clustered-hub-with-tailnet-identity"}, hubs)
+}
+
+// prodRenderTexts appends every object key and string of v, a decoded part of the production
+// render, to texts: each line of a configuration file is one string there (prodRenderSplitLines).
+func prodRenderTexts(texts []string, v any) []string {
+	switch v := v.(type) {
+	case string:
+		return append(texts, v)
+	case []any:
+		for _, e := range v {
+			texts = prodRenderTexts(texts, e)
+		}
+	case map[string]any:
+		for key, value := range v {
+			texts = prodRenderTexts(append(texts, key), value)
+		}
+	}
+	return texts
+}

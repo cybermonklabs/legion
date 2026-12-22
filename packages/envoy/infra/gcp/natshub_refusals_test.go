@@ -869,3 +869,50 @@ func TestTheHubRefusesAUserThatAdmitsAProtectedSubject(t *testing.T) {
 		})
 	}
 }
+
+// The same refusal names the hub's own two users by their input paths: the seeded listener's by
+// the path its listener is declared at, listener on either hub or tailnet.listener on the
+// clustered hub, and the session user by sessionUser, each with the subjects its rules admit and
+// none they refuse, and never by its index among the users or by its name. No hub input reaches
+// these rows: neither user's grant (core.KindGrant) admits any of the four subjects, so each row
+// widens that user's publish rules in the hub's own authorization and runs the refusal on it
+// directly. With their own grants the same users pass, as HubAuthorization's own run of the
+// refusal shows.
+func TestTheHubRefusalNamesItsOwnUsersByTheirPaths(t *testing.T) {
+	t.Parallel()
+	four := []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "$JS.FC.KV_envoy_context_records.>", "$JS.FC._.*.KV_envoy_context_records.>"}
+	const listenerName, sessionName = "envoy-hub", "example-sessions"
+	for _, row := range []struct {
+		name, listenerPath string
+		kind               core.UserKind
+		input, userName    string
+		admitted           []string
+	}{
+		{"listener", "listener", core.KindListener, "listener", listenerName, four[0:1]},
+		{"tailnet-listener", "tailnet.listener", core.KindListener, "tailnet.listener", listenerName, four[2:3]},
+		{"session-user", "tailnet.listener", core.KindSession, "sessionUser", sessionName, []string{four[1], four[3]}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			auth, err := gcp.HubAuthorization(exampleArgs().Users, listenerName, keyListener, &gcp.SessionUserArgs{Name: sessionName, NKey: keySessions})
+			require.NoError(t, err)
+			i := slices.IndexFunc(auth.Users, func(u core.User) bool { return u.Kind == row.kind })
+			require.GreaterOrEqual(t, i, 0, "the hub's authorization holds no %s user", row.kind)
+			require.Equal(t, row.userName, auth.Users[i].Name)
+			deny := slices.DeleteFunc(slices.Clone(four), func(subject string) bool { return slices.Contains(row.admitted, subject) })
+			auth.Users[i].Publish = &core.Rules{Allow: []string{">"}, Deny: deny}
+
+			err = gcp.RefuseProtectedSubjects(auth, row.listenerPath)
+			require.Error(t, err, "the %s user admitting %q passed", row.kind, row.admitted)
+			requireInputError(t, err, row.input)
+			for _, subject := range four {
+				if slices.Contains(row.admitted, subject) {
+					require.ErrorContains(t, err, subject, "the refusal does not name a subject the user admits")
+				} else {
+					require.NotContains(t, err.Error(), subject, "the refusal names a subject the user's rules refuse")
+				}
+			}
+			require.NotContains(t, err.Error(), row.userName, "the refusal quotes the user's name")
+		})
+	}
+}
