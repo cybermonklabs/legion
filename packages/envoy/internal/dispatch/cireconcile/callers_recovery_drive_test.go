@@ -270,10 +270,10 @@ func (g *lossGate) lose(t *testing.T, what string, run func()) {
 	testwait.Receive(t, "the pass whose "+what+" the drop lost to end", ended)
 }
 
-// gatedWriter is the CI writer with its ClearVerifyStop or its ReadHead behind a lossGate.
+// gatedWriter is the CI writer with one or more of its calls behind a lossGate each.
 type gatedWriter struct {
 	Writer
-	clear, read *lossGate
+	clear, read, carry, retire, hold *lossGate
 }
 
 func (w *gatedWriter) ClearVerifyStop(ctx context.Context, head contracts.CIHead, stop cistore.VerifyStop, stream int64) (cleared bool, err error) {
@@ -409,4 +409,326 @@ func TestAVerifyStopClearLostWithItsConnectionIsClearedByTheTakeUpAfterTheUnreco
 		t.Fatalf("the clear after the wait changed more than the three stop fields:\nwant %+v\n got %+v", want, restored)
 	}
 	h.noSettlement(settlements, "after the clear and before an answer of the new episode")
+}
+
+func (w *gatedWriter) CarriesHead(owner, repo, number, sha string) (carriage cistore.Carriage, err error) {
+	if w.carry == nil {
+		return w.Writer.CarriesHead(owner, repo, number, sha)
+	}
+	w.carry.call(func() error {
+		carriage, err = w.Writer.CarriesHead(owner, repo, number, sha)
+		return err
+	})
+	return carriage, err
+}
+
+func (w *gatedWriter) RetireVerify(ctx context.Context, request contracts.CIVerifyRequest) (outcome cistore.Retirement, revision uint64, err error) {
+	if w.retire == nil {
+		return w.Writer.RetireVerify(ctx, request)
+	}
+	w.retire.call(func() error {
+		outcome, revision, err = w.Writer.RetireVerify(ctx, request)
+		return err
+	})
+	return outcome, revision, err
+}
+
+func (w *gatedWriter) MarkHeld(ctx context.Context, head contracts.CIHead, revision uint64, stream int64) (marked bool, err error) {
+	if w.hold == nil {
+		return w.Writer.MarkHeld(ctx, head, revision, stream)
+	}
+	w.hold.call(func() error {
+		marked, err = w.Writer.MarkHeld(ctx, head, revision, stream)
+		return err
+	})
+	return marked, err
+}
+
+// runningSuite lists the harness's head, which GitHub holds on a check suite it still runs beside a
+// finished check run the listener records from its webhook, claims and asks Dispatch to verify, so
+// the verify loop holds its answer (runningSuiteHarness's head). It answers the claim's request.
+func (d *dropHarness) runningSuite() contracts.CIVerifyRequest {
+	d.t.Helper()
+	d.listHead()
+	run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z")
+	running := checkSuite(901, "in_progress", "", actionsApp, "2026-11-22T00:05:01Z")
+	running["latest_check_runs_count"] = 1
+	d.github.setCheckRuns(gitHubRepository, headSHA, run)
+	d.github.setCheckSuites(gitHubRepository, headSHA, running)
+	d.post("check_run", webhookBody("check_run", run), "running-suite")
+	return d.waitForRequest(0)
+}
+
+// stopped has the verify loop stop the episode of the running suite's request (runningSuite) as a
+// retirement of it does, its pull request closed and its last observation the bucket's TTL old so
+// the listener claims it no more, and then opens the pull request at the head again with no suite
+// running, so a pass takes the stopped head up and clears the stop.
+func (d *dropHarness) stopped() {
+	d.t.Helper()
+	request := d.runningSuite()
+	d.github.setPull(gitHubRepository, 7, "closed", headSHA)
+	d.makeProofTTLOld()
+	d.verifyPass()
+	d.requireProofStop(request)
+	d.requireProofRequestGone(request)
+	d.github.setPull(gitHubRepository, 7, "open", headSHA)
+	d.github.setCheckSuites(gitHubRepository, headSHA)
+}
+
+// A verify pass whose retirement of an episode (cistore's Writer.RetireVerify) lost the read of the
+// head's record its compare-and-swap makes (the record's direct get) with its connection answers
+// the loss at WARN, stops nothing and keeps the request; a later verify pass retires the episode
+// again, stops it and deletes the request:
+//
+//   - an obsolete episode, whose pull request is closed (retireObsolete's finishRetirement): "ci
+//     verify did not retire an obsolete episode". The next read of the named pull request, and
+//     with it the retirement, waits verifyCurrentnessInterval, so the pass that stops the episode
+//     is that long on.
+//   - the episode of a former head, its pull request pushed past it (verifyFormer): "ci verify did
+//     not end the episode of a former head; it tries again at its next pass", and the next pass
+//     stops it.
+//
+// The proxy holds the read back from the server and cuts the connection, refusing every reconnect
+// until the retirement has answered.
+//
+// The controls are a finishRetirement and a verifyFormer that delete the request whose retirement
+// failed (verify.go), under which the watch lists no request after the loss for a later pass.
+func TestARetirementLostWithItsConnectionKeepsTheRequestForALaterVerifyPass(t *testing.T) {
+	t.Parallel()
+	key := cistore.Key(gitHubOwner, gitHubName, pullNumber, headSHA)
+	for _, row := range []struct {
+		name, warned string
+		retire       func(d *dropHarness)
+		later        func(d *dropHarness)
+	}{
+		{
+			"an obsolete episode (finishRetirement)", "ci verify did not retire an obsolete episode",
+			func(d *dropHarness) { d.github.setPull(gitHubRepository, 7, "closed", headSHA) },
+			func(d *dropHarness) { d.advanceSummaryTo(d.ciClock.Now().Add(verifyCurrentnessInterval)) },
+		},
+		{
+			"a former head's episode (verifyFormer)", "ci verify did not end the episode of a former head; it tries again at its next pass",
+			func(d *dropHarness) { d.push(gitHubRepository, 7, headSHA, head(8).sha) },
+			func(*dropHarness) {},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			d := newDropHarness(t, true)
+			request := d.runningSuite()
+			row.retire(d)
+			retire := newLossGate(t, d, "$JS.API.DIRECT.GET.KV_"+bus.CIStateBucket+".$KV."+bus.CIStateBucket+"."+key)
+			d.gate(t, &gatedWriter{retire: retire})
+
+			retire.lose(t, "the retirement's record read", d.verifyPass)
+			if lines := d.lines(row.warned); len(lines) != 1 || lines[0]["level"] != "WARN" ||
+				!strings.Contains(lines[0]["error"].(string), bus.ErrRequestLostWithConnection.Error()) {
+				t.Fatalf("the verify pass logged %v, want one WARN naming %q", lines, bus.ErrRequestLostWithConnection)
+			}
+			if state, _, _ := d.record(); state.VerifyStopped != "" {
+				t.Fatalf("the retirement whose record read the drop lost stopped the record %+v", state)
+			}
+			if !d.listing().holds(request.Head, request.Revision) {
+				t.Fatalf("after the lost retirement the watch lists %+v, want request %d kept", d.listing(), request.Revision)
+			}
+
+			row.later(d)
+			d.verifyPass()
+			d.requireProofStop(request)
+			d.requireProofRequestGone(request)
+		})
+	}
+}
+
+// A process's start read (readStart) whose read of a head's record (cistore's Writer.ReadHead) lost
+// its request with its connection leaves the head unjudged: its summary counts the head neither
+// inspected nor missing, says the read is not complete and names the loss, and the same pass takes
+// the head up and reads its record again. The request lost is the record's direct get, of a head
+// whose record a listener's webhook marked, which the take-up's read finds carrying the head, so
+// the pass stamps it read; or the read of the bucket's stream a stopped record takes
+// (streamIdentity), of a head stopped as a retirement of its episode stops it (stopped), whose stop
+// the take-up's read finds and clears. The proxy holds the request back from the server and cuts
+// the connection, refusing every reconnect until the read has answered.
+//
+// The control is a start read that takes a read that failed for a record missing (start.go's
+// failed taken out), under which the summary counts the head inspected and its record missing.
+func TestAStartReadLostWithItsConnectionLeavesTheHeadUnjudged(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, subject  string
+		verify         bool
+		setup          func(d *dropHarness)
+		requireReadNow func(t *testing.T, d *dropHarness)
+	}{
+		{
+			"the record's direct get",
+			"$JS.API.DIRECT.GET.KV_" + bus.CIStateBucket + ".$KV." + bus.CIStateBucket + "." + cistore.Key(gitHubOwner, gitHubName, pullNumber, headSHA),
+			false,
+			func(d *dropHarness) {
+				d.listHead()
+				run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")
+				d.github.setCheckRuns(gitHubRepository, headSHA, run)
+				d.post("check_run", webhookBody("check_run", run), "start-read")
+			},
+			func(t *testing.T, d *dropHarness) {
+				if read := d.ciReadSHA(gitHubRepository, 7); read != headSHA {
+					t.Fatalf("after the lost start read the pass stamped the head read at %q, want %q", read, headSHA)
+				}
+			},
+		},
+		{
+			"a stopped record's stream read",
+			"$JS.API.STREAM.INFO.KV_" + bus.CIStateBucket,
+			true,
+			func(d *dropHarness) { d.stopped() },
+			func(t *testing.T, d *dropHarness) {
+				if state, _, _ := d.record(); state.VerifyStopped != "" || len(d.lines(verifyReactivated)) != 1 {
+					t.Fatalf("after the lost start read the pass left the record %+v with %d reactivations, want the stop cleared once",
+						state, len(d.lines(verifyReactivated)))
+				}
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			d := newDropHarness(t, row.verify)
+			row.setup(d)
+			read := newLossGate(t, d, row.subject)
+			d.gate(t, &gatedWriter{read: read})
+
+			read.lose(t, "the start read's "+row.name, d.pass)
+			summary := startSummary(t, d.harness)
+			wantStartCounts(t, summary, 0, 0, 0, false)
+			wantStartMissing(t, d.harness)
+			if failure, _ := summary["error"].(string); summary != nil && !strings.Contains(failure, bus.ErrRequestLostWithConnection.Error()) {
+				t.Errorf("the start summary names the error %q, want the loss %q", failure, bus.ErrRequestLostWithConnection)
+			}
+			row.requireReadNow(t, d)
+		})
+	}
+}
+
+// A pass whose read of a stopped head's record before its writes (cistore's Writer.ReadHead) lost
+// the read of the bucket's stream a stopped record takes (streamIdentity) with its connection
+// answers the loss in takeUpHead as it answers a lost record read (pass.go's judged): it writes
+// what GitHub answered and names no repair, though its writes changed the record. The head is
+// stopped as a retirement of its episode stops it (stopped), after a pass that made the process's
+// start read before the head was listed, and GitHub then answers a check run the record lacks. The
+// proxy holds the stream read back from the server and cuts the connection, refusing every
+// reconnect until the read has answered.
+//
+// The control is a takeUpHead that judges the writes against a read that failed (pass.go's judged
+// taken as true), under which the pass names a repair of a record it could not read.
+func TestAStoppedHeadsStreamReadLostWithItsConnectionLeavesThePassWritesUnjudged(t *testing.T) {
+	t.Parallel()
+	d := newDropHarness(t, true)
+	d.pass()
+	d.stopped()
+	d.github.setCheckRuns(gitHubRepository, headSHA,
+		checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z"),
+		checkRun(2, "ci-lint", "completed", "success", otherApp, "2026-11-22T00:06:00Z"))
+	read := newLossGate(t, d, "$JS.API.STREAM.INFO.KV_"+bus.CIStateBucket)
+	d.gate(t, &gatedWriter{read: read})
+	d.advanceSummaryTo(d.ciClock.Now())
+
+	read.lose(t, "the stopped head's stream read", d.pass)
+	if state, _, ok := d.record(); !ok || state.Checks["ci-lint"].Conclusion != "success" {
+		t.Fatalf("the head's record after the pass is %+v, want ci-lint's success the pass wrote", state)
+	}
+	if d.logged(repairedLine) {
+		t.Fatalf("the pass whose stream read of the stopped record the drop lost named a repair:\n%s", d.logs)
+	}
+}
+
+// A pass whose look at whether a head's records carry it (cistore's Writer.CarriesHead) lost the
+// read of the bucket's stream it makes for the head's own key (streamIdentity) with its connection
+// answers the loss in carriesHead at WARN, counts the head failed and leaves it to the failed
+// heads' wait (headFailed), verifyRetryAfter of one failure: the pass a millisecond before that
+// wait takes the head up no more, and the pass at the wait looks again, finds the record carrying
+// the head and stamps it read. The record is one a listener's webhook marked, beside a listener
+// that marks records. The proxy holds the stream read back from the server and cuts the
+// connection, refusing every reconnect until the look has answered.
+//
+// The control is a carriesHead whose failed look sets no wait (pass.go's headFailed taken out),
+// under which the pass a millisecond before the wait stamps the head.
+func TestACarriageLookLostWithItsConnectionLooksAgainAfterTheFailedHeadsWait(t *testing.T) {
+	t.Parallel()
+	d := newDropHarness(t, false)
+	d.besideAListenerThatMarksRecords()
+	pull := head(97)
+	run := runAt(pull, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z")
+	d.github.setCheckRuns(gitHubRepository, pull.sha, run)
+	d.post("check_run", webhookFor("check_run", run, pull.number), "carriage-loss")
+	d.seedHead(gitHubRepository, pull.number, pull.sha, "open", longAgo)
+	carry := newLossGate(t, d, "$JS.API.STREAM.INFO.KV_"+bus.CIStateBucket)
+	d.gate(t, &gatedWriter{carry: carry})
+	lost := d.ciClock.Now()
+
+	carry.lose(t, "the carriage look's stream read", d.pass)
+	if lines := d.lines("ci reconcile did not read whether a head's CI record carries it"); len(lines) != 1 || lines[0]["level"] != "WARN" ||
+		!strings.Contains(lines[0]["error"].(string), bus.ErrRequestLostWithConnection.Error()) {
+		t.Fatalf("carriesHead logged %v, want one WARN naming %q", lines, bus.ErrRequestLostWithConnection)
+	}
+	if read := d.ciReadSHA(gitHubRepository, pull.number); read != "" {
+		t.Fatalf("the pass whose look the drop lost stamped the head read at %q, want it unread", read)
+	}
+	wait := verifyRetryAfter(1)
+	d.advanceSummaryTo(lost.Add(wait - time.Millisecond))
+	d.pass()
+	if read := d.ciReadSHA(gitHubRepository, pull.number); read != "" {
+		t.Fatalf("a millisecond before the failed heads' wait %s the pass stamped the head read at %q, want it waiting", wait, read)
+	}
+	d.advanceSummaryTo(lost.Add(wait))
+	d.pass()
+	if read := d.ciReadSHA(gitHubRepository, pull.number); read != pull.sha {
+		t.Fatalf("at the failed heads' wait %s the pass stamped the head read at %q, want %q", wait, read, pull.sha)
+	}
+}
+
+// A verify pass whose write of its held answer (cistore's Writer.MarkHeld) lost the read of the
+// head's record its compare-and-swap makes (the record's direct get) with its connection answers
+// the loss at WARN, writes no hold, and keeps the request and the held head's next read
+// (judgeSuites' readAgain): the pass a millisecond before that read writes nothing, and the pass
+// at it reads the head again and writes the hold. The head's pull request stays open at the head,
+// so no retirement ends the episode. The proxy holds the read back from the server and cuts the
+// connection, refusing every reconnect until the write has answered.
+//
+// The control is a held answer whose failed hold deletes the request (verify.go), under which the
+// pass at the next read finds no request and writes no hold.
+func TestAHeldAnswerWhoseRecordReadLostItsConnectionIsWrittenAtTheHeadsNextRead(t *testing.T) {
+	t.Parallel()
+	d := newDropHarness(t, true)
+	request := d.runningSuite()
+	d.github.setPull(gitHubRepository, 7, "open", headSHA)
+	hold := newLossGate(t, d, "$JS.API.DIRECT.GET.KV_"+bus.CIStateBucket+".$KV."+bus.CIStateBucket+"."+cistore.Key(gitHubOwner, gitHubName, pullNumber, headSHA))
+	d.gate(t, &gatedWriter{hold: hold})
+	read := d.ciClock.Now()
+
+	hold.lose(t, "the held answer's record read", d.verifyPass)
+	if lines := d.lines("ci verify did not write its held answer"); len(lines) != 1 || lines[0]["level"] != "WARN" ||
+		!strings.Contains(lines[0]["error"].(string), bus.ErrRequestLostWithConnection.Error()) {
+		t.Fatalf("the verify pass logged %v, want one WARN naming %q", lines, bus.ErrRequestLostWithConnection)
+	}
+	if state, _, _ := d.record(); state.VerifyHeldRev != 0 {
+		t.Fatalf("the hold whose record read the drop lost wrote the hold of request %d", state.VerifyHeldRev)
+	}
+	lines := d.lines("ci verify held its answer: GitHub still runs a check suite of the head")
+	if len(lines) != 1 {
+		t.Fatalf("the verify pass logged %d held answers, want one:\n%s", len(lines), d.logs)
+	}
+	again, err := time.ParseDuration(lines[0]["retry_in"].(string))
+	if err != nil {
+		t.Fatalf("the held answer's retry_in %v: %v", lines[0]["retry_in"], err)
+	}
+
+	d.advanceSummaryTo(read.Add(again - time.Millisecond))
+	d.verifyPass()
+	if state, _, _ := d.record(); state.VerifyHeldRev != 0 {
+		t.Fatalf("a millisecond before the head's next read %s the verify loop wrote the hold of request %d, want none", again, state.VerifyHeldRev)
+	}
+	d.advanceSummaryTo(read.Add(again))
+	d.verifyPass()
+	if state, _, _ := d.record(); state.VerifyHeldRev != request.Revision {
+		t.Fatalf("at the head's next read %s the verify loop left the hold of request %d, want request %d", again, state.VerifyHeldRev, request.Revision)
+	}
 }
