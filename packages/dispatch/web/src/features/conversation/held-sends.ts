@@ -226,17 +226,14 @@ function refreshAfter(
     // (`readAfterOwnEdit`).
     if (request.edit === undefined) {
       keys.push(comments);
+      // The Inbox reads its open thread by the thread's root, a comment's or a message's.
+      if (inInbox && request.replyTo?.parentKind === "comment") {
+        keys.push(["comment", request.replyTo.id]);
+      } else if (inInbox && request.replyTo?.parentKind === "message" && owner.kind === "issue") {
+        keys.push(["issue-message", owner.issueKey, request.replyTo.id]);
+      }
     } else {
       void readAfterOwnEdit(client, comments, request.edit.id);
-    }
-    // A thread is read by its root too (the Inbox's thread), so a reply refreshes that read, sent
-    // from there or from anywhere else: a comment thread's, or an issue message conversation's.
-    if (request.replyTo !== null) {
-      keys.push(
-        request.replyTo.parentKind === "message" && owner.kind === "issue"
-          ? ["issue-message", owner.issueKey, request.replyTo.id]
-          : ["comment", request.replyTo.id]
-      );
     }
     if (!inInbox) keys.push(inboxQuery().queryKey);
     if (anchor !== undefined) keys.push(["artifact", anchor.artifact, "blocks"]);

@@ -35,6 +35,7 @@ import type { Comment, Message } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
 import { identifyBrowserUser, startBrowserVisit } from "../../lib/browser-timings";
 import type { rumMark } from "../../lib/rum";
+import { INBOX_THREAD_SEND } from "../inbox/inbox-row";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   FIRST_BACKOFF_MS,
@@ -223,7 +224,7 @@ test("a landed session reply refreshes its focused conversation after the compos
 });
 
 for (const kind of ["comment", "message"] as const) {
-  test(`a held ${kind} reply refreshes its focused thread after its composer left`, async () => {
+  test(`a held ${kind} reply sent from the Inbox refreshes the thread's root read after its composer left`, async () => {
     const client = signedIn();
     const { held } = heldOf(keptTab(), client);
     const answer = Promise.withResolvers<never>();
@@ -239,7 +240,7 @@ for (const kind of ["comment", "message"] as const) {
       staleTime: Number.POSITIVE_INFINITY,
     });
     const stop = observer.subscribe(() => {});
-    const key = ["conversation-composer", "CORE-1", kind];
+    const key = [INBOX_THREAD_SEND, "root"];
     try {
       held.send(key, {
         ...request,
