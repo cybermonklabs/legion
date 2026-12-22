@@ -426,16 +426,29 @@ test("an inline conversation reply keeps the active picker option visible as its
       await activeRow.evaluate((row) => row.scrollIntoView({ behavior: "instant", block: "end" }));
       // Measure the correction after the first scroll and the resulting layout have settled.
       await settledScrollTop(page);
-      await activeRow.evaluate((row) => {
-        window.scrollBy({
-          behavior: "instant",
-          top: row.getBoundingClientRect().bottom - document.documentElement.clientHeight + 2,
-        });
+      const first = await activeRow.evaluate((row) => {
+        const bottom = row.getBoundingClientRect().bottom;
+        const root = document.documentElement;
+        const scroll = window.scrollY;
+        const move = bottom - root.clientHeight + 2;
+        window.scrollBy({ behavior: "instant", top: move });
+        return {
+          bottom,
+          height: root.clientHeight,
+          limit: root.scrollHeight - root.clientHeight,
+          move,
+          scroll,
+          immediateBottom: row.getBoundingClientRect().bottom,
+          immediateScroll: window.scrollY,
+        };
       });
-      await settledScrollTop(page);
+      const settled = await settledScrollTop(page);
       const before = await selectedPickerGeometry(list);
       const edge = await page.evaluate(() => document.documentElement.clientHeight);
-      expect(Math.abs(edge - before.bottom - 2)).toBeLessThanOrEqual(1);
+      expect(
+        Math.abs(edge - before.bottom - 2),
+        JSON.stringify({ first, settled, before, edge })
+      ).toBeLessThanOrEqual(1);
       await expectPickerSelection(field, list, id, 0);
       await probe.reset();
 
