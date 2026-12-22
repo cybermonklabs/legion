@@ -128,6 +128,43 @@ func TestEachMergeStatePassWhoseBucketCallTheDropLostAnswersTheLossAndTheNextPas
 				t.Fatalf("the record's read after the scan that followed the lost purge answered %v, want nats.ErrKeyNotFound", err)
 			}
 		}},
+		{"KV.Delete in the scan's prune, a purge the server never received", func(t *testing.T, r *passLossRig) {
+			// The rig's hold withholds a reply, so the purge it loses has landed. This row's
+			// client goes through a proxy that holds the purge back from the server instead, so
+			// the purge the drop cuts off never lands, and the next scan sends it again.
+			r.put(t, testPR, func(rec *Record) { rec.Merged = true })
+			proxy := testnats.StartProxy(t, testnats.URL(t))
+			t.Cleanup(proxy.Restore)
+			client, err := bus.Connect([]string{proxy.URL()}, bus.WithReconnectWait(10*time.Millisecond))
+			if err != nil {
+				t.Fatalf("connect through the proxy: %v", err)
+			}
+			t.Cleanup(client.Close)
+			listener := &Listener{Bucket: &Bound{Client: client}, Subscribers: staticSubscribers{}, Publisher: r.sent, Log: slog.New(slog.NewTextHandler(r.logs, nil))}
+			withheld := proxy.Withhold(purge, "")
+			t.Cleanup(withheld.Release)
+			scanned := make(chan error, 1)
+			go func() { scanned <- listener.Scan() }()
+			testwait.Receive(t, "the proxy to hold the scan's purge back from the server", withheld.Held())
+			proxy.Cut()
+			if err := testwait.Receive(t, "the scan's answer once the drop cut its purge off", scanned); !errors.Is(err, bus.ErrRequestLostWithConnection) {
+				t.Fatalf("the scan whose purge the drop cut off answered %v, want the loss (bus.ErrRequestLostWithConnection)", err)
+			}
+			withheld.Release()
+			if _, _, err := r.bound.Get(key); err != nil {
+				t.Fatalf("the record's read after the purge the server never received answered %v, want the record still there", err)
+			}
+			proxy.Restore()
+			testwait.Until(t, "the proxied client to reconnect once the proxy was restored", func() (string, bool) {
+				return client.Connection().Status().String(), client.Connection().IsConnected()
+			})
+			if err := listener.Scan(); err != nil {
+				t.Fatalf("the scan after the purge the server never received answered %v", err)
+			}
+			if _, _, err := r.bound.Get(key); !errors.Is(err, nats.ErrKeyNotFound) {
+				t.Fatalf("the record's read after the scan that followed the purge the server never received answered %v, want nats.ErrKeyNotFound: the next scan sends the purge again", err)
+			}
+		}},
 		{"drainScan's read in the scan", func(t *testing.T, r *passLossRig) {
 			r.requireLostPass(t, "Scan", 1, streamRead, r.listener.Scan)
 			r.requirePass(t, "the scan after the lost read of the stream", r.listener.Scan, bucketCall{"Scan", AllKeys, nil}, bucketCall{"Create", key, nil})

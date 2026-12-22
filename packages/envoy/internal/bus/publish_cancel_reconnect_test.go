@@ -270,15 +270,22 @@ func TestAPublishCancelledAsTheReconnectCompletesSendsNothing(t *testing.T) {
 // connection events keep coming. The wait's tick (bus.WithReconnectWaitTick) cancels the context and
 // reports a connection event (ReportConnectionEventForTest) at every pass of the wait, so each pass
 // that reads the connection again finds the context ended and another event waiting; the tick's
-// event is read before the wait's select, as an event that wakes the wait is. The row requires the
-// publish to answer the cancellation, naming bus.ErrReconnecting, after the one pass whose tick
-// ended the context, with nothing sent.
+// event is read before the wait's select, as an event that wakes the wait is. The row waits until
+// the publish answers or the wait makes a second pass, whichever comes first, and requires the one
+// pass whose tick ended the context; then the publish's answer names the cancellation and
+// bus.ErrReconnecting, and nothing was sent. Every read of nats.go's state made within a context
+// waits for its answer in this row (bus.WaitForEveryReadForTest), so a second pass's read of the
+// connection is never cut short at its floor and taken for the wait's end, which would answer the
+// publish after one counted pass.
 //
-// The control is the code of e9e8a717, where the wait looked at its context only in its select: it
-// reads the connection again at every event, ended context or not, and the row gives up waiting for
-// the publish's answer.
+// The control is this head with only the fix's two hunks of nats.go taken out, the wait's read of
+// its context before each pass past the first (ensureConnWithContext): the wait reads the
+// connection again at every event, ended context or not, its second pass's tick comes, and the row
+// fails at its check of one pass.
 func TestAReconnectWaitWhoseContextEndedAnswersThoughConnectionEventsKeepComing(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it makes every read within a context wait for its answer, which every client in
+	// the process reads.
+	bus.WaitForEveryReadForTest(t)
 	f := newReconnectWaitFixture(t, "ended-wait-events")
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
@@ -288,12 +295,17 @@ func TestAReconnectWaitWhoseContextEndedAnswersThoughConnectionEventsKeepComing(
 		cancel()
 		f.client.ReportConnectionEventForTest()
 	})
+	defer f.onTick.Store(nil)
+	testwait.Until(t, "the publish to answer, or its reconnect wait to make a second pass", func() (int64, bool) {
+		got := passes.Load()
+		return got, len(answer) > 0 || got > 1
+	})
+	if got := passes.Load(); got != 1 {
+		t.Fatalf("the wait made %d passes, want the one whose tick ended its context: a later pass read the connection again with its context ended", got)
+	}
 	publishErr := f.awaitAnswer(t, answer)
 	if !errors.Is(publishErr, context.Canceled) || !errors.Is(publishErr, bus.ErrReconnecting) {
 		t.Fatalf("the publish whose context ended in its reconnect wait = %v, want an error naming %v and %v", publishErr, context.Canceled, bus.ErrReconnecting)
-	}
-	if got := passes.Load(); got != 1 {
-		t.Fatalf("the wait made %d passes, want the one whose tick ended its context", got)
 	}
 	f.proxy.refuse.Store(false)
 	waitFor(t, "the client to reconnect", f.client.Conn.IsConnected)
