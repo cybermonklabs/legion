@@ -1,12 +1,20 @@
 package workflow
 
 import (
+	"context"
 	"reflect"
+	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // The plan node written at the gate's opening of a run that takes task attestations carries the
@@ -83,5 +91,66 @@ func TestThePlanNodeCarriesEachTasksAttesters(t *testing.T) {
 					task.ID, plan != nil, *task.Attesters)
 			}
 		}
+	}
+}
+
+func TestAttesterChecksJoinedWorkWhileAnotherInputIsBackInImplementation(t *testing.T) {
+	t.Parallel()
+	pool := attestationPool(t)
+	engine := returnEngine()
+	issue := stepRoot(t, pool, phase.Testing)
+	seedRunningPlan(t, pool, issue.Key, issue.Generation, 2, "implementer:k", "tester:k", "reviewer")
+	seedRunClaim(t, pool, issue.Key, claim.RoleImplementer, issue.Generation, string(supervise.StateReady), "", "keyed-session")
+	ctx := t.Context()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		if err := engine.store.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, stepClock, true); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update plan_steps set agent = 'implementer'
+			where issue = $1 and generation = $2 and task = 'a' and agent_key = 'k'`, issue.Key, int64(issue.Generation)); err != nil {
+			return err
+		}
+		_, err := engine.store.StartRun(ctx, tx, storedTaskID(t, tx, engine.store, issue.Key, issue.Generation, "a"), stepPlace(1),
+			record.RunStart{Claim: claim.Token(treeRoleToken(t, issue.Key, claim.RoleImplementer)), StartedAt: stepClock,
+				Record: func(ref record.StepRef) record.StepRecord {
+					return record.StepRecord{ID: StepID(issue.Key, issue.Generation, ref.Place(), ref.Starts()),
+						Task: "a", Step: 1, Kind: record.PlaceStep, Generation: issue.Generation,
+						Role: "implementer", Type: "implementation", StartedAt: new(stepClock)}
+				}})
+		return err
+	})
+	var checked []string
+	engine.cfg.CompareAttesterHistory = func(_ context.Context, _ ghrepo.Repository, h record.AttesterHistory) (bool, error) {
+		checked = h.Inputs
+		// The comparison has found the candidate's implementation below
+		// the task's base, at the previously joined head of the returned input.
+		return slices.Contains(h.Inputs, headEarlier), nil
+	}
+	var assigned claim.Agent
+	err := intake.TransactSettling(ctx, store.NewPool(pool), nil, func(ctx context.Context, tx pgx.Tx, _ func(context.Context, pgx.Tx) error) error {
+		s, err := engine.scopeOf(ctx, tx, issue, "a")
+		if err != nil {
+			return err
+		}
+		s.walk.Place = stepPlace(2)
+		step, ok := s.walk.stepAt(s.walk.Place)
+		if !ok || !s.plan.MayReplaceAttester(step) || step.AgentName() != "implementer" {
+			t.Fatalf("invalid control premise: the named tester did not share the implementation claim: %+v", step)
+		}
+		s.plan.Tasks[0].Needs = []string{"returned", "ready"}
+		s.plan.Tasks[0].JoinedInputs = map[string]string{"returned": headEarlier, "read:a": headThree}
+		s.plan.Tasks = append(s.plan.Tasks,
+			record.PlanTask{Task: "returned", State: record.TaskRunning},
+			record.PlanTask{Task: "ready", State: record.TaskPassed, PassedHead: headOne})
+		pull := taskPull{row: &record.PullRequest{State: record.PullRequestOpen, HeadSHA: headTwo, Base: "stack-base"}}
+		if err := engine.assignIndependentAttester(ctx, tx, &s, &pull, record.OwnerImplementationReport{}); err != nil {
+			return err
+		}
+		step, _ = s.walk.stepAt(s.walk.Place)
+		assigned = step.IndependentAgent
+		return nil
+	})
+	if err != nil || assigned == "" || !slices.Equal(checked, []string{headOne, headEarlier}) {
+		t.Fatalf("attestation with a returned input: compared %v, assigned %q, error %v; want both input heads and a fresh agent", checked, assigned, err)
 	}
 }

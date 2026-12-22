@@ -154,22 +154,58 @@ func (p *StoredPlan) PlanAttesters() map[string][]PlanAttester {
 // JoinInputs snapshots both the direct needs and the implementation inputs carried through
 // non-implementing needs. Empty heads are not usable join inputs.
 func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
+	return p.joinInputs(task, false)
+}
+
+// KnownJoinInputs returns the available inputs and whether the whole join is
+// ready. An attester can read a known input its own head actually contains
+// even when a different input has returned and a new join cannot start.
+func (p *StoredPlan) KnownJoinInputs(task string) (map[string]string, bool) {
+	return p.joinInputs(task, true)
+}
+
+func (p *StoredPlan) joinInputs(task string, partial bool) (map[string]string, bool) {
 	row, ok := p.TaskOf(task)
 	if !ok {
 		return nil, false
 	}
 	inputs := make(map[string]string, len(row.Needs))
+	ready := true
 	for _, id := range slices.Concat(row.Needs, p.ImplementationInputs(task)) {
 		need, ok := p.TaskOf(id)
 		if !ok || !need.State.StepsPassed() || need.PassedHead == "" {
-			return nil, false
+			if !partial {
+				return nil, false
+			}
+			ready = false
+			continue
 		}
 		inputs[id] = need.PassedHead
 		if slices.Contains(row.Needs, id) && need.JoinedHead != "" && need.JoinedHead != need.PassedHead {
 			inputs["work:"+id] = need.JoinedHead
 		}
 	}
-	return inputs, true
+	return inputs, ready
+}
+
+// CarriedInputHeads adds the commits a task already joined. The read markers
+// in this map describe the ancestry check, not inputs to the change.
+func (p *StoredPlan) CarriedInputHeads(task string, heads []string) []string {
+	row, ok := p.TaskOf(task)
+	if !ok {
+		return heads
+	}
+	for key, head := range row.JoinedInputs {
+		if head != "" && isImplementationInputKey(key) {
+			heads = append(heads, head)
+		}
+	}
+	return heads
+}
+
+func isImplementationInputKey(key string) bool {
+	return !strings.HasPrefix(key, "attestation:") && !strings.HasPrefix(key, headReadPrefix) &&
+		!strings.HasPrefix(key, readInputsPrefix)
 }
 
 // CompletionInputs keeps an implementing task's own work independent of later upstream
@@ -188,7 +224,7 @@ func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]str
 			inputs = map[string]string{}
 		}
 		for key := range inputs {
-			if strings.HasPrefix(key, "attestation:") || strings.HasPrefix(key, headReadPrefix) || strings.HasPrefix(key, readInputsPrefix) {
+			if !isImplementationInputKey(key) {
 				delete(inputs, key)
 			}
 		}

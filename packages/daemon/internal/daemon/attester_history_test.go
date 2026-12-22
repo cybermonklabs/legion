@@ -3,6 +3,9 @@ package daemon
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -14,6 +17,7 @@ import (
 
 func TestArchitectTrailerCountsOnlyInsideTheOwnersImplementationRun(t *testing.T) {
 	t.Parallel()
+	gitPath := attesterTestGit(t)
 	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
 	main := repo.Head(t, "main")
 	const trailers = "\n\nOmp-Session: owner-session\nLegion-Role: architect"
@@ -40,7 +44,7 @@ func TestArchitectTrailerCountsOnlyInsideTheOwnersImplementationRun(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			runs := []record.OwnerImplementationRange{{Bases: tc.bases, Head: implemented}}
-			got, err := anyImplementationCommit(t.Context(), github, tc.base, tc.head, tc.session, []string{"implementer"}, runs)
+			got, err := anyImplementationCommit(t.Context(), gitPath, github, tc.base, tc.head, tc.session, []string{"implementer"}, runs)
 			if err != nil || got != tc.want {
 				t.Fatalf("qualified author = %t, error %v; want %t", got, err, tc.want)
 			}
@@ -57,12 +61,12 @@ func TestArchitectTrailerCountsOnlyInsideTheOwnersImplementationRun(t *testing.T
 			},
 		}
 		runs := []record.OwnerImplementationRange{{Task: "owner-work", Bases: []string{before}, Head: implemented}}
-		matched, err := anyImplementationCommit(t.Context(), github, main, implemented, "owner-session", nil, runs)
+		matched, err := anyImplementationCommit(t.Context(), gitPath, github, main, implemented, "owner-session", nil, runs)
 		if err != nil || !matched {
 			t.Fatalf("control without the newer input matched=%t, %v; want match", matched, err)
 		}
 		stored.ExcludeCurrentOwnerInputs(runs)
-		matched, err = anyImplementationCommit(t.Context(), github, main, implemented, "owner-session", nil, runs)
+		matched, err = anyImplementationCommit(t.Context(), gitPath, github, main, implemented, "owner-session", nil, runs)
 		if err != nil || matched {
 			t.Fatalf("the commit from a newer input matched=%t, %v; want no match", matched, err)
 		}
@@ -71,6 +75,7 @@ func TestArchitectTrailerCountsOnlyInsideTheOwnersImplementationRun(t *testing.T
 
 func TestAttesterHistoryUsesGitTrailerRules(t *testing.T) {
 	t.Parallel()
+	gitPath := attesterTestGit(t)
 	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
 	base := repo.Head(t, "main")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -105,7 +110,7 @@ func TestAttesterHistoryUsesGitTrailerRules(t *testing.T) {
 			// Compare only this commit. A match found by the first case must
 			// not leak into the body-only control.
 			head := repo.Commit(t, "work", map[string]string{"file": tc.name}, tc.message)
-			got, err := anyImplementationCommit(t.Context(), github, base, head, "named", []string{"builder"}, nil)
+			got, err := anyImplementationCommit(t.Context(), gitPath, github, base, head, "named", []string{"builder"}, nil)
 			base = head
 			if err != nil || got != tc.want {
 				t.Fatalf("Git history author = %t, error %v; want %t", got, err, tc.want)
@@ -116,6 +121,7 @@ func TestAttesterHistoryUsesGitTrailerRules(t *testing.T) {
 
 func TestAttesterReadsItsOwnBaseAndOnlyInputsThatItsHeadHolds(t *testing.T) {
 	t.Parallel()
+	gitPath := attesterTestGit(t)
 	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
 	main := repo.Head(t, "main")
 	const trailers = "\n\nOmp-Session: named\nLegion-Role: implementer"
@@ -143,7 +149,7 @@ func TestAttesterReadsItsOwnBaseAndOnlyInputsThatItsHeadHolds(t *testing.T) {
 		{"a missing base falls back to this repository's default branch", "deleted-base", own, nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := compareHistory(t.Context(), github, repository, record.AttesterHistory{
+			got, err := compareHistory(t.Context(), gitPath, github, repository, record.AttesterHistory{
 				Base: tc.base, DefaultBranch: "main", Session: "named", Heads: []string{tc.head}, Inputs: tc.inputs, Roles: []string{"implementer"},
 			})
 			if err != nil || got != tc.want {
@@ -151,4 +157,30 @@ func TestAttesterReadsItsOwnBaseAndOnlyInputsThatItsHeadHolds(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAttesterHistoryDoesNotInvokeTheWorkerGitWrapper(t *testing.T) {
+	gitPath := attesterTestGit(t)
+	launcher := t.TempDir()
+	if err := os.WriteFile(filepath.Join(launcher, "git"), []byte("#!/bin/sh\nexit 127\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", launcher)
+	message := "Implement\n\nLegion-Role: implementer\nOmp-Session: named"
+	got, _, err := authoredRoles(t.Context(), gitPath, message, "named", []string{"implementer"})
+	if err != nil || !got {
+		t.Fatalf("parse role-first attribution with an unusable worker git on PATH = %t, %v; want true", got, err)
+	}
+}
+
+func attesterTestGit(t *testing.T) string {
+	t.Helper()
+	path, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !filepath.IsAbs(path) {
+		t.Fatalf("git is not an absolute executable: %q", path)
+	}
+	return path
 }

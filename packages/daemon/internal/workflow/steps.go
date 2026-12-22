@@ -322,12 +322,10 @@ var stepStopped = StepEnd{Result: ResultStopped}
 // inserted at its place's next count (record.Store.StartRun), with the entry the start raised,
 // entry (the zero RunEntry for a start that raised none), and a step record row, committed with
 // the start, carrying every identity field, the moment it started, and the commit it starts at:
-// the head (headOf) of the task's own pull request, none before the task has a pull request,
-// since the daemon reads no branch head at a start and the first implementation step opens the
-// pull request. A start's pull request decision supplies its head and its run's recorded identity,
-// with no second ranking. At a task's first start, which names none in its text (firstStartPull),
-// the decision is the task's row read at its actual start (resolvedFirst): the one startWith
-// resolved before it composed the given task, else read here. The run keeps that commit beside its claim.
+// the head checked for an attester, or the head of the selected pull request for another step.
+// The start keeps one pull request choice (startWith or resolvedFirst), its head, and its claim.
+// For an owner's implementation the daemon also records the comparison bases. If the valid start
+// has no pull request, it reads that task branch or its base outside the start transaction.
 // It carries no session: Dispatch keeps the first value it is given of each field and only the end
 // names the model, so the end writes the session and the model as one read's pair (endRun). The
 // start first ends each run of the issue that is over, the run of its own place among them
@@ -439,21 +437,22 @@ func (e *Engine) endStep(ctx context.Context, tx pgx.Tx, run record.Run, before 
 // it ends at (record.Store.EndRun, record.Run.EndCommit), and an end of a run already marked writes
 // nothing and answers false. The end carries that identity, the moment the start wrote, the moment
 // now, end's fields, the commit it ends at — the one end names (a review decision's head, else the
-// ending completion's commit), else the head of the pull request the run names (runHead), none
-// where it names none — and the session and the model of one read of the run's claim now, the only
-// write that names either (startStep). It also carries the role profile, set model and answers
-// of the run's own launches (writeCounts). Only the end names the pull request: it can change
-// while the run is open, and Dispatch keeps the first value it receives.
+// ending completion's commit), else the most recent head we can read: the owner's task branch or
+// the run's pull request. It also carries the session and model read from the run's claim, plus
+// the role profile, set model and answers of the run's launches (writeCounts).
+// Only the end names the pull request: it can change while the run is open.
 func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end StepEnd, identity func(ended record.Run) record.StepRecord) (bool, error) {
 	endCommit := end.Commit
+	ownerImplementation := run.Role == claim.RoleArchitect && plan.Type(run.Kept.Type) == plan.TypeImplementation
+	var ownerEndUnknown bool
 	if endCommit == "" {
 		head, err := e.runHead(ctx, tx, run.Ref)
 		if err != nil {
 			return false, err
 		}
 		endCommit = head
-		if run.Role == claim.RoleArchitect && plan.Type(run.Kept.Type) == plan.TypeImplementation {
-			endCommit, err = e.ownerImplementationEnd(ctx, tx, run, endCommit)
+		if ownerImplementation {
+			endCommit, ownerEndUnknown, err = e.ownerImplementationEnd(ctx, tx, run, endCommit)
 			if err != nil {
 				return false, err
 			}
@@ -482,13 +481,13 @@ func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end Step
 	if read.Session != "" {
 		write.Session = new(read.Session)
 	}
-	if ended.Role == claim.RoleArchitect && plan.Type(ended.Kept.Type) == plan.TypeImplementation && endCommit != "" {
+	if ownerImplementation {
 		session := ended.OwnerTold.Session
 		if session == "" {
 			session = read.Session
 		}
 		if session != "" {
-			if err := e.store.KeepOwnerImplementationSession(ctx, tx, ended.Ref, session); err != nil {
+			if err := e.store.KeepOwnerImplementationEnd(ctx, tx, ended.Ref, session, ownerEndUnknown); err != nil {
 				return false, err
 			}
 		}
@@ -871,8 +870,8 @@ func (e *Engine) readAgent(ctx context.Context, tx pgx.Tx, agent claim.Token) St
 // Engine.reviewHead records it): the head the daemon posted the reviewer's review at
 // (record.SubmittedReview.Head), else the review's own commit (its commit_id). That head wins over any commit the reviewer's completion names, and
 // over the pull request's head then: a push that landed after the review read X leaves the
-// review's step ending at X. Every other end takes the commit the completion reported, and where
-// that names none endRun reads the head of the pull request the ending run names (runHead).
+// review's step ending at X. Other ends prefer the reported commit to the run's pull request head.
+// An owner implementation that stops without reporting also tries to read its task branch.
 func endOfTransition(w Walk, trigger TriggerKind, from phase.Phase, to stepSite, handoff record.PhaseRow) StepEnd {
 	result, returns := endOf(trigger)
 	end := StepEnd{Result: result}

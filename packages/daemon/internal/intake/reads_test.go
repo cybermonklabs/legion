@@ -3,6 +3,7 @@ package intake
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -159,7 +160,8 @@ func TestAnAttesterHistoryRequestReplaysOutsideTheFactLock(t *testing.T) {
 		if got, err := tryFactLock(ctx, raw); err != nil || got {
 			t.Fatalf("control: the applying transaction did not hold the fact lock: acquired=%t, err=%v", got, err)
 		}
-		matched, err := CompareBeforeFact(ctx, "acme/widget", "main", "head", "session", "implementer", func(ctx context.Context) (bool, error) {
+		site := AttesterReadSite{Issue: "ACME-1", Task: "a", Generation: 1, Place: 2}
+		matched, err := CompareBeforeFact(ctx, site, "acme/widget", "main", "head", "session", "implementer", func(ctx context.Context) (bool, error) {
 			reads++
 			if got, err := tryFactLock(ctx, raw); err != nil || !got {
 				t.Fatalf("the comparison ran while the fact held the lock: acquired=%t, err=%v", got, err)
@@ -176,5 +178,43 @@ func TestAnAttesterHistoryRequestReplaysOutsideTheFactLock(t *testing.T) {
 	}
 	if attempts != 2 || reads != 1 {
 		t.Fatalf("applied %d times, read %d times; want one rolled-back attempt, one comparison, one committed attempt", attempts, reads)
+	}
+}
+
+func TestOneFactCanReadMoreThanSixtyFourDifferentAttesters(t *testing.T) {
+	t.Parallel()
+	var reads int
+	err := WithCommitComparisons(t.Context(), func(ctx context.Context) error {
+		for i := range 65 {
+			head := fmt.Sprintf("head-%d", i)
+			site := AttesterReadSite{Issue: "ACME-1", Task: fmt.Sprintf("task-%d", i), Generation: 1, Place: 2}
+			_, err := CompareBeforeFact(ctx, site, "acme/widget", "main", head, "session", "implementer", func(context.Context) (bool, error) {
+				reads++
+				return false, nil
+			})
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil || reads != 65 {
+		t.Fatalf("65 stable attestation reads = %d, %v; want all 65 read once", reads, err)
+	}
+}
+
+func TestOneAttesterWhoseHeadKeepsChangingStillHasAReadBound(t *testing.T) {
+	t.Parallel()
+	site := AttesterReadSite{Issue: "ACME-1", Task: "a", Generation: 1, Place: 2}
+	var reads int
+	err := WithCommitComparisons(t.Context(), func(ctx context.Context) error {
+		_, err := CompareBeforeFact(ctx, site, "acme/widget", "main", fmt.Sprintf("head-%d", reads), "session", "implementer", func(context.Context) (bool, error) {
+			reads++
+			return false, nil
+		})
+		return err
+	})
+	if err == nil || reads != maxReadReplaysPerSite {
+		t.Fatalf("changing head at one attestation = %d, %v; want the per-site limit to stop it", reads, err)
 	}
 }

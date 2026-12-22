@@ -337,7 +337,7 @@ func TestAttestationExampleGivesCAnIndependentReviewer(t *testing.T) {
 		steps: map[string]string{"a": "implementer:k", "b": "implementer", "t": "tester", "r": "reviewer",
 			"c": "implementer reviewer:k acceptance:owner", "d": "implementer reviewer acceptance:owner"}}
 	natsURL := workflowNATS(t)
-	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL,
+	board := startScratchDispatchOn(t, scratchDispatchOptions{
 		env: []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1"}})
 	r := startTasksRig(t, newLiveProofOn(t, natsURL), board, false)
 	text := r.planText(p)

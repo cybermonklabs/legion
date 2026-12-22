@@ -36,7 +36,8 @@ type AttesterHistory struct {
 type OwnerImplementationRange struct {
 	Task  string
 	Bases []string
-	Head  string
+	// Head is empty when the run ended without a readable branch head.
+	Head string
 }
 
 // OwnerImplementationReport is the authenticated completion being applied
@@ -51,10 +52,11 @@ func (s *Postgres) OwnerImplementationRanges(ctx context.Context, tx pgx.Tx, iss
 	if completing.Claim != string(token) || completing.Session != session {
 		completing = OwnerImplementationReport{}
 	}
-	rows, err := tx.Query(ctx, `select task, owner_implementation_bases, case when run = 'open' then $5 else end_commit end as head
+	rows, err := tx.Query(ctx, `select task, owner_implementation_bases,
+		case when run = 'open' then $5 when owner_implementation_end_unknown then '' else end_commit end as head
 		from step_starts where issue = $1 and claim = $2 and role = 'architect' and kind = 'step'
 		and record->>'type' = 'implementation' and cardinality(owner_implementation_bases) > 0
-		and ((run = 'ended' and owner_implementation_session = $3 and end_commit <> '')
+		and ((run = 'ended' and owner_implementation_session = $3 and (end_commit <> '' or owner_implementation_end_unknown))
 			or (run = 'open' and task = $4 and $5 <> '' and owner_told_session in ('', $3)))
 		order by head, task, owner_implementation_bases`, issue, string(token), session, completing.Task, completing.Head)
 	if err != nil {
@@ -73,19 +75,18 @@ func (s *Postgres) OwnerImplementationRanges(ctx context.Context, tx pgx.Tx, iss
 func (p *StoredPlan) ExcludeCurrentOwnerInputs(ranges []OwnerImplementationRange) {
 	for i := range ranges {
 		span := &ranges[i]
-		if inputs, ready := p.JoinInputs(span.Task); ready {
-			for _, head := range slices.Compact(slices.Sorted(maps.Values(inputs))) {
-				if !slices.Contains(span.Bases, head) {
-					span.Bases = append(span.Bases, head)
-				}
+		inputs, _ := p.KnownJoinInputs(span.Task)
+		for _, head := range slices.Compact(slices.Sorted(maps.Values(inputs))) {
+			if !slices.Contains(span.Bases, head) {
+				span.Bases = append(span.Bases, head)
 			}
 		}
 	}
 }
 
-func (s *Postgres) KeepOwnerImplementationSession(ctx context.Context, tx pgx.Tx, ref StepRef, session string) error {
-	_, err := tx.Exec(ctx, `update step_starts set owner_implementation_session = $7 where `+runKey+
-		` and run = 'ended' and role = 'architect' and record->>'type' = 'implementation'`, ref.keyArgs(session)...)
+func (s *Postgres) KeepOwnerImplementationEnd(ctx context.Context, tx pgx.Tx, ref StepRef, session string, unknown bool) error {
+	_, err := tx.Exec(ctx, `update step_starts set owner_implementation_session = $7, owner_implementation_end_unknown = $8 where `+runKey+
+		` and run = 'ended' and role = 'architect' and record->>'type' = 'implementation'`, ref.keyArgs(session, unknown)...)
 	return err
 }
 

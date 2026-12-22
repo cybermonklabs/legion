@@ -187,7 +187,8 @@ func (*attesterHistorySettlement) OpenFact(ctx context.Context) context.Context 
 
 func (h *attesterHistorySettlement) SettleFact(ctx context.Context, _ pgx.Tx) error {
 	h.attempts++
-	_, err := intake.CompareBeforeFact(ctx, "acme/widgets", "main", "head", "seed-session", "implementer", func(ctx context.Context) (bool, error) {
+	site := intake.AttesterReadSite{Issue: listedRoot, Task: "default", Generation: 1, Place: 2}
+	_, err := intake.CompareBeforeFact(ctx, site, "acme/widgets", "main", "head", "seed-session", "implementer", func(ctx context.Context) (bool, error) {
 		h.reads++
 		// The first admission attempt must have rolled back before an external
 		// read. The final retry makes the admission visible.

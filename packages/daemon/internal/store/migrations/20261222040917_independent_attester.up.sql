@@ -1,7 +1,7 @@
 -- Keep the independent agent for a test or review step whose named session
--- implemented its work. Record the start and session of an owner's run so that
--- an older architect trailer counts only inside that implementation.
--- The way back restores both functions and removes the three columns. Stop
+-- implemented its work. Record the start, session, and any unreadable end
+-- of the owner's run to qualify older architect trailers.
+-- The way back restores both functions and removes the added columns. Stop
 -- the daemon first. A step that had a replacement reuses its original key.
 --
 -- begin;
@@ -28,7 +28,8 @@
 --   order by s.place is not null desc, p.generation desc, p.task desc, p.position desc
 --   limit 1
 -- $$;
--- alter table step_starts drop column if exists owner_implementation_session, drop column if exists owner_implementation_bases;
+-- alter table step_starts drop column if exists owner_implementation_end_unknown,
+--   drop column if exists owner_implementation_session, drop column if exists owner_implementation_bases;
 -- alter table plan_steps drop column if exists independent_agent;
 -- delete from schema_version where version = 20261222040917;
 -- commit;
@@ -36,7 +37,8 @@
 alter table plan_steps add column independent_agent text not null default '';
 alter table step_starts
   add column owner_implementation_bases text[] not null default '{}',
-  add column owner_implementation_session text not null default '';
+  add column owner_implementation_session text not null default '',
+  add column owner_implementation_end_unknown boolean not null default false;
 
 create or replace function claim_agent_from_steps(claim_issue text, claim_token text) returns text language sql stable as $$
   select case when p.independent_agent = claim_name.agent or p.agent_key = ''

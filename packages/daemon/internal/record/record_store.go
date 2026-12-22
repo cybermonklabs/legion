@@ -786,7 +786,7 @@ type Store interface {
 	ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Token) (string, plan.AgentID, error)
 	ImplementationRolesOf(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) ([]string, error)
 	OwnerImplementationRanges(context.Context, pgx.Tx, string, claim.Token, string, OwnerImplementationReport) ([]OwnerImplementationRange, error)
-	KeepOwnerImplementationSession(context.Context, pgx.Tx, StepRef, string) error
+	KeepOwnerImplementationEnd(context.Context, pgx.Tx, StepRef, string, bool) error
 	ReserveIndependentAttester(ctx context.Context, tx pgx.Tx, step PlanStep) (claim.Agent, error)
 	// StartSubmittedReview, PutSubmittedReview, SubmittedReviewOf and SubmittedReviewsOf are the
 	// reviews the daemon submits for a role as the review App (SubmittedReview, submitted_reviews):

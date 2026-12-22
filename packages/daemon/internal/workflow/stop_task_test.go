@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -10,9 +11,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -27,6 +30,75 @@ func ownersStop(t *testing.T, issue record.Issue, task string) intake.TaskStoppe
 // stopsBy is the reason a task stopped by its owner keeps, and the reason its step's process is
 // stopped with.
 const stopsBy = "task a of LEGION-208 was stopped by its owner"
+
+func TestStoppedOwnerWithUnreadableEndGetsAnIndependentAttester(t *testing.T) {
+	t.Parallel()
+	pool := attestationPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedRunningPlan(t, pool, root.Key, root.Generation, 1, "implementer:owner", "tester:owner", "reviewer")
+	const session = "owner-session"
+	owner := claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect))
+	seedRunClaim(t, pool, root.Key, claim.RoleArchitect, root.Generation, string(supervise.StateReady), "", session)
+	ctx := t.Context()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		if err := engine.store.MarkRunStarted(ctx, tx, root.Key, root.Generation, root.Tree, stepClock, true); err != nil {
+			return err
+		}
+		open, err := engine.store.OpenRuns(ctx, tx, []string{root.Key})
+		if err != nil {
+			return err
+		}
+		for _, seeded := range open {
+			if _, _, err := engine.store.EndRun(ctx, tx, seeded.Ref, ""); err != nil {
+				return err
+			}
+		}
+		run, err := engine.store.StartRun(ctx, tx, storedTaskID(t, tx, engine.store, root.Key, root.Generation, "a"), stepPlace(1),
+			record.RunStart{Claim: owner, StartedAt: stepClock, OwnerImplementationBases: []string{headOne},
+				Record: func(ref record.StepRef) record.StepRecord {
+					return record.StepRecord{ID: StepID(root.Key, root.Generation, ref.Place(), ref.Starts()),
+						Task: "a", Step: 1, Kind: record.PlaceStep, Generation: root.Generation, Role: "implementer",
+						Type: "implementation", Agent: string(owner), StartedAt: new(stepClock)}
+				}})
+		if err != nil {
+			return err
+		}
+		return engine.store.MarkOwnerStepTold(ctx, tx, run.Ref, record.OwnerTold{Launch: 1, Session: session})
+	})
+	assertAttestationRun(t, pool, root.Key, root.Generation)
+	reads := 0
+	engine.cfg.ReadOwnerImplementationBase = func(_ context.Context, _ ghrepo.Repository, _, _ string) (string, error) {
+		reads++
+		return "", errors.New("GitHub branch reader unavailable")
+	}
+	engine.cfg.CompareAttesterHistory = func(context.Context, ghrepo.Repository, record.AttesterHistory) (bool, error) {
+		// No exact comparison can recover the stopped run's end.
+		return false, nil
+	}
+	stop, err := intake.ApplyFact(ctx, countedFixturePool(pool), "api", "stop-unreadable-owner", ownersStop(t, root, "a"), engine, admissionStub{})
+	if err != nil || stop.Refusal != nil || reads != 1 {
+		t.Fatalf("the owner stop returned %+v, %v after %d branch reads; want successful stop after the failed read", stop, err, reads)
+	}
+	var reviewer claim.Agent
+	err = intake.TransactSettling(ctx, store.NewPool(pool), nil, func(ctx context.Context, tx pgx.Tx, _ func(context.Context, pgx.Tx) error) error {
+		scope, err := engine.scopeOf(ctx, tx, root, "a")
+		if err != nil {
+			return err
+		}
+		scope.walk.Place = stepPlace(2)
+		pull := taskPull{row: &record.PullRequest{State: record.PullRequestOpen, HeadSHA: headTwo, Base: "main"}}
+		if err := engine.assignIndependentAttester(ctx, tx, &scope, &pull, record.OwnerImplementationReport{}); err != nil {
+			return err
+		}
+		step, _ := scope.walk.stepAt(scope.walk.Place)
+		reviewer = step.IndependentAgent
+		return nil
+	})
+	if err != nil || reviewer == "" {
+		t.Fatalf("attester after the unreadable owner stop = %q, %v; want an independent tester", reviewer, err)
+	}
+}
 
 // The owner's stop_task of a task that is not done, on an issue of no experiment's group (in the
 // group default every stop is refused, plan_experiment_test.go), stops it where it stands, in one

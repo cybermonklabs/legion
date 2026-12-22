@@ -39,10 +39,10 @@ func (w *workflowRuntime) compareAttesterHistory(ctx context.Context, recorded g
 	if err != nil {
 		return false, err
 	}
-	return compareHistory(ctx, github, repo, history)
+	return compareHistory(ctx, w.gitPath, github, repo, history)
 }
 
-func compareHistory(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, history record.AttesterHistory) (bool, error) {
+func compareHistory(ctx context.Context, gitPath string, github githubrest.Client, repo ghrepo.Repository, history record.AttesterHistory) (bool, error) {
 	base := history.Base
 	var baseHead string
 	var err error
@@ -63,7 +63,7 @@ func compareHistory(ctx context.Context, github githubrest.Client, repo ghrepo.R
 		return false, err
 	}
 	for _, head := range history.Heads {
-		matched, err := anyImplementationCommit(ctx, github, baseHead, head, history.Session, history.Roles, history.OwnerRuns)
+		matched, err := anyImplementationCommit(ctx, gitPath, github, baseHead, head, history.Session, history.Roles, history.OwnerRuns)
 		if matched || err != nil {
 			return matched, err
 		}
@@ -91,7 +91,7 @@ func compareHistory(ctx context.Context, github githubrest.Client, repo ghrepo.R
 				return false, err
 			}
 			if contained {
-				matched, err := anyImplementationCommit(ctx, github, defaultHead, input, history.Session, history.Roles, history.OwnerRuns)
+				matched, err := anyImplementationCommit(ctx, gitPath, github, defaultHead, input, history.Session, history.Roles, history.OwnerRuns)
 				if matched || err != nil {
 					return matched, err
 				}
@@ -120,7 +120,7 @@ func attesterHeadContains(ctx context.Context, github githubrest.Client, ancesto
 	}
 }
 
-func anyImplementationCommit(ctx context.Context, github githubrest.Client, base, head, session string,
+func anyImplementationCommit(ctx context.Context, gitPath string, github githubrest.Client, base, head, session string,
 	roles []string, ownerRuns []record.OwnerImplementationRange,
 ) (bool, error) {
 	var architectCommits map[string]bool
@@ -128,7 +128,7 @@ func anyImplementationCommit(ctx context.Context, github githubrest.Client, base
 		if !strings.Contains(message, session) {
 			return false, nil
 		}
-		implementation, architect, err := authoredRoles(ctx, message, session, roles)
+		implementation, architect, err := authoredRoles(ctx, gitPath, message, session, roles)
 		if err != nil {
 			return false, fmt.Errorf("read attribution of commit %s: %w", sha, err)
 		}
@@ -178,8 +178,11 @@ func anyImplementationCommit(ctx context.Context, github githubrest.Client, base
 
 // Git defines which paragraph is a trailer block. Parse the message outside
 // any worktree and without its configuration or the daemon's environment.
-func authoredRoles(ctx context.Context, message, session string, roles []string) (implementation, architect bool, err error) {
-	cmd := exec.CommandContext(ctx, "git", "interpret-trailers", "--parse", "--no-divider")
+func authoredRoles(ctx context.Context, gitPath, message, session string, roles []string) (implementation, architect bool, err error) {
+	if !filepath.IsAbs(gitPath) {
+		return false, false, fmt.Errorf("no absolute Git executable for reading commit attribution")
+	}
+	cmd := exec.CommandContext(ctx, gitPath, "interpret-trailers", "--parse", "--no-divider")
 	cmd.Dir = string(filepath.Separator)
 	cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "LC_ALL=C"}
 	cmd.Stdin = strings.NewReader(message)

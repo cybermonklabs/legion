@@ -142,17 +142,23 @@ func (e *Engine) assignIndependentAttester(ctx context.Context, tx pgx.Tx, s *Ta
 		}
 	}
 	pull.head, pull.pinned = head, true
-	history := record.AttesterHistory{DefaultBranch: issue.DefaultBranch, Session: session, Roles: roles, OwnerRuns: ownerRuns}
-	if inputs, ready := s.plan.JoinInputs(step.Task); ready {
-		history.Inputs = slices.Compact(slices.Sorted(maps.Values(inputs)))
+	if slices.ContainsFunc(ownerRuns, func(run record.OwnerImplementationRange) bool { return run.Head == "" }) {
+		// The stopped run belongs to this session, but its last commit is
+		// unknown. A previously stored pull request head cannot clear it.
+		return e.reserveAttester(ctx, tx, s, step)
 	}
+	history := record.AttesterHistory{DefaultBranch: issue.DefaultBranch, Session: session, Roles: roles, OwnerRuns: ownerRuns}
+	inputs, ready := s.plan.KnownJoinInputs(step.Task)
 	switch {
 	case head != "":
 		history.Heads = []string{head}
-	case pull.row == nil && !s.plan.Implements(step.Task):
+		history.Inputs = s.plan.CarriedInputHeads(step.Task, slices.Collect(maps.Values(inputs)))
+		slices.Sort(history.Inputs)
+		history.Inputs = slices.Compact(history.Inputs)
+	case pull.row == nil && ready && !s.plan.Implements(step.Task):
 		// The first integration step is told these inputs rather than a head
 		// for a join that its agent has not made yet.
-		history.Heads, history.Inputs = history.Inputs, nil
+		history.Heads = slices.Compact(slices.Sorted(maps.Values(inputs)))
 	}
 	if len(history.Heads) == 0 {
 		// This session did implementation work, but the start has no head
@@ -195,7 +201,8 @@ func (e *Engine) assignIndependentAttester(ctx context.Context, tx pgx.Tx, s *Ta
 		}
 		proof.WriteByte(0)
 	}
-	matches, err := intake.CompareBeforeFact(ctx, repo.String(), history.Base, history.Heads[0], session, proof.String(), func(ctx context.Context) (bool, error) {
+	site := intake.AttesterReadSite{Issue: issue.Key, Generation: step.Generation, Task: step.Task, Place: step.Position}
+	matches, err := intake.CompareBeforeFact(ctx, site, repo.String(), history.Base, history.Heads[0], session, proof.String(), func(ctx context.Context) (bool, error) {
 		matches, err := e.cfg.CompareAttesterHistory(ctx, repo, history)
 		if err == nil || ctx.Err() != nil {
 			return matches, err
@@ -258,26 +265,26 @@ func (e *Engine) ownerImplementationBases(ctx context.Context, s TaskScope, head
 
 // A stopped owner can push before the pull request webhook or before opening
 // a pull request. Keep the branch head of that run before the next run adopts it.
-func (e *Engine) ownerImplementationEnd(ctx context.Context, tx pgx.Tx, run record.Run, known string) (string, error) {
+func (e *Engine) ownerImplementationEnd(ctx context.Context, tx pgx.Tx, run record.Run, known string) (headAtEnd string, unknown bool, err error) {
 	ref := run.Ref
 	stored, err := e.store.Plan(ctx, tx, ref.Issue(), ref.Generation())
 	if err != nil || stored == nil || !stored.TaskAttestations {
-		return known, err
+		return known, false, err
 	}
 	task, ok := stored.TaskOf(ref.Task().String())
 	if !ok {
-		return known, nil
+		return known, false, nil
 	}
 	issue, err := e.store.Issue(ctx, tx, ref.Issue())
 	if err != nil || issue == nil {
-		return known, err
+		return known, false, err
 	}
 	if e.cfg.ReadOwnerImplementationBase == nil {
-		return "", fmt.Errorf("read implementation end of %s task %s: repository reader is unavailable", issue.Key, task.Task)
+		return known, true, nil
 	}
 	repo, err := issue.Repository()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	branch := task.BranchOf(issue.Key)
 	head, err := intake.OwnerBaseBeforeFact(ctx, repo.String(), branch, "", func(ctx context.Context) (string, error) {
@@ -292,7 +299,7 @@ func (e *Engine) ownerImplementationEnd(ctx context.Context, tx pgx.Tx, run reco
 		return head, nil
 	})
 	if head == "" {
-		head = known
+		return known, true, err
 	}
-	return head, err
+	return head, false, err
 }
