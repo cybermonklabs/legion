@@ -573,11 +573,16 @@ theorem Kept.acceptedMove {st : Stepping} {p : Phase} {t : Task} {n : Nat} (h : 
   · intro r hr hg
     rw [acceptedMove_s] at hg
     obtain ⟨e, he, hm⟩ := h.2.1.2 r hr hg
-    have hmem : (e.kind, e.step) ∈ (acceptedMove p t n st).effects.map (fun f => (f.kind, f.step)) := by
+    have hmem : (e.kind, e.step) ∈ (Workflow.acceptedMove p t n st).effects.map (fun f => (f.kind, f.step)) := by
       rw [acceptedMove_map _ (fun _ => rfl)]
       exact List.mem_map_of_mem he
     obtain ⟨f, hf, hk⟩ := List.mem_map.mp hmem
-    exact ⟨f, hf, by simpa only [matchesOpenRunEnd, congrArg Prod.fst hk, congrArg Prod.snd hk] using hm⟩
+    refine ⟨f, hf, ?_⟩
+    have hKind : f.kind = e.kind := congrArg Prod.fst hk
+    have hStep : f.step = e.step := congrArg Prod.snd hk
+    unfold matchesOpenRunEnd
+    rw [hKind, hStep]
+    exact hm
   · rw [acceptedMove_s]
     exact h.2.2
 
@@ -590,6 +595,151 @@ theorem Kept.settleSignOffs {st : Stepping} (h : Kept a st) : Kept a (settleSign
 
 theorem Kept.settleAttestations {st : Stepping} (h : Kept a st) : Kept a (settleAttestations st) :=
   SettleRepeat.settle_inv_of (Kept a) (fun _ hx => Kept.settlePass hx) (fun _ hx => Kept.settleSignOffs hx) st h
+
+theorem Kept.mootAgentWaits {st : Stepping} {mask : AgentWaiter → Bool} {by_ : Core.Withdrawal}
+    (h : Kept a st) : Kept a (mootAgentWaits st mask by_) := by
+  kept_unfold [Workflow.mootAgentWaits]
+  repeat' kept_step
+
+theorem Kept.setAgentWaitFailure {st : Stepping} {episode : Core.EffectID} {why : FailedInput}
+    (h : Kept a st) : Kept a (setAgentWaitFailure st episode why) := by
+  obtain ⟨waiters, hx⟩ := setAgentWaitFailure_eq st episode why
+  rw [hx]
+  exact h
+
+private theorem kept_oweFailedFrom {st : Stepping} {n : Nat} {id : String} {p : Int64} {why : FailedInput}
+    (h : Kept a st) :
+    Kept a { st with effects := oweFailedFrom st.effects n id (place := p) why } := by
+  refine ⟨h.1, ⟨h.2.1.1, ?_⟩, h.2.2⟩
+  intro r hr hGone
+  obtain ⟨e, he, hm⟩ := h.2.1.2 r hr hGone
+  let f := fun e : Effect => (e.kind, e.step)
+  have hproj : (oweFailedFrom st.effects n id (place := p) why).map f = st.effects.map f := by
+    rcases oweFailedFrom_shape st.effects n id (place := p) why with h | ⟨i, -, hi⟩
+    · rw [h]
+    · rw [hi, List.map_set]
+      change (st.effects.map f).set i (f (st.effects.getD i default)) = st.effects.map f
+      rw [← List.map_set, C5Frames.set_getD_self]
+  have he' : f e ∈ (oweFailedFrom st.effects n id (place := p) why).map f := by
+    rw [hproj]
+    exact List.mem_map_of_mem he
+  obtain ⟨out, ho, hFields⟩ := List.mem_map.mp he'
+  refine ⟨out, ho, ?_⟩
+  have hKind : out.kind = e.kind := congrArg Prod.fst hFields
+  have hStep : out.step = e.step := congrArg Prod.snd hFields
+  unfold matchesOpenRunEnd
+  rw [hKind, hStep]
+  exact hm
+
+theorem Kept.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
+    (h : Kept a st) : Kept a (returnInput st id place why c) := by
+  let t := st.s.tasks.getD (taskIndex st.s.tasks id).1 default
+  let l := Workflow.leftFrom st t place
+  let u := { t with «at» := place, state := TaskRunning, wait := "", pass := t.pass + 1 }
+  let b := { l with s.tasks := putTask l.s.tasks (taskIndex st.s.tasks id).1 u }
+  let x := Workflow.enter b u true c "" default
+  let y := { x with effects := oweFailedFrom x.effects b.effects.length id place why }
+  have hx : Kept a x := Kept.enter (kept_update (Kept.leftFrom h))
+  have hy : Kept a y := kept_oweFailedFrom hx
+  unfold Workflow.returnInput
+  simp only [Id.run_bind, Id.run_pure]
+  refine kept_forIn hy fun _ _ q hq => ?_
+  dsimp only [Id.run, pure, bind]
+  split
+  · split
+    · exact keptStep_done (Kept.setAgentWaitFailure hq)
+    · exact keptStep_done hq
+  · exact keptStep_yield hq
+
+theorem Kept.returnInputStep {st : Stepping} {t : Task} {r : Row} {c : Handoff} {id : String}
+    (h : Kept a st) : Kept a (returnInputStep st t r c id) := by
+  have mark {x : Stepping} {n : Nat} {id : String} {p : Int64} {why : FailedInput} (hx : Kept a x) :
+      Kept a (markAgentWait x n id p why) := by
+    obtain ⟨ws, hEq⟩ := markAgentWait_eq x n id (place := p) why
+    rw [hEq]
+    exact hx
+  unfold Workflow.returnInputStep
+  dsimp only
+  split
+  · exact h
+  · exact mark (kept_oweFailedFrom (Kept.enter (kept_update (Kept.leftFrom h))))
+
+theorem Kept.returnInputs {st : Stepping} {ids : List String} {why : FailedInput} {c : Handoff}
+    (h : Kept a st) : Kept a (returnInputs st ids why c) := by
+  kept_unfold [Workflow.returnInputs]
+  repeat' kept_step
+
+theorem Kept.holdInputs {ids : List String} {st : Stepping} (h : Kept a st) : Kept a (holdInputs st ids) := by
+  induction ids generalizing st with
+  | nil => exact h
+  | cons id ids ih =>
+    unfold Workflow.holdInputs
+    apply ih
+    split
+    · exact h
+    · exact Kept.waitVerifying h
+
+theorem Kept.returnAttestedAt {st : Stepping} {ti : Nat} {place : Int64} {c : Handoff}
+    (h : Kept a st) : Kept a (returnAttestedAt st ti place c).2 := by
+  show KeptP a _
+  kept_unfold [Workflow.returnAttestedAt]
+  repeat' kept_step
+
+theorem Kept.returnAttested {st : Stepping} {ti : Nat} {c : Handoff}
+    (h : Kept a st) : Kept a (returnAttested st ti c).2 := Kept.returnAttestedAt h
+
+theorem Kept.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
+    {n : Notice} {w : StepRecord} (h : Kept a st) : Kept a (returnWork st ti rt c reason n w) := by
+  kept_unfold [Workflow.returnWork]
+  repeat' kept_step
+
+theorem Kept.startMemberWait {st : Stepping} {ti i : Nat} (h : Kept a st) : Kept a (startMemberWait st ti i) := by
+  kept_unfold [Workflow.startMemberWait]
+  repeat' kept_step
+
+theorem Kept.startWaitingMembers {st : Stepping} {ti : Nat} {ws : List AgentWaiter} (h : Kept a st) :
+    Kept a (startWaitingMembers st ti ws) := by
+  kept_unfold [Workflow.startWaitingMembers]
+  repeat' kept_step
+
+theorem Kept.enterGroupAgain {st : Stepping} {ti : Nat} {p : Int64} (h : Kept a st) :
+    Kept a (enterGroupAgain st ti p) := by
+  kept_unfold [Workflow.enterGroupAgain]
+  repeat' kept_step
+
+theorem Kept.rerunEach {ti : Nat} {rs : List (MemberReport × String)} {st : Stepping} (h : Kept a st) :
+    Kept a (rerunEach st ti rs) := by
+  induction rs generalizing st with
+  | nil => exact h
+  | cons x xs ih => exact ih (Kept.enterMember h)
+
+theorem Kept.returnFailedInput {st : Stepping} {task : String} {f : GroupFailure} {c : Handoff}
+    (h : Kept a st) : Kept a (returnFailedInput st task f c) := by
+  kept_unfold [Workflow.returnFailedInput]
+  repeat' kept_step
+
+theorem Kept.holdAttestedAt {st : Stepping} {ti : Nat} {p : Int64}
+    (h : Kept a st) : Kept a (holdAttestedAt st ti p).2.2.2 := by
+  unfold Workflow.holdAttestedAt
+  simp only [Id.run_bind, Id.run_pure]
+  split
+  · exact h
+  split
+  · exact h
+  · apply kept_forIn (Kept.waitAttestation h)
+    intro _ _ x hx
+    exact keptStep_yield (Kept.tellInputHead hx)
+
+theorem Kept.holdMembersAttested {ti : Nat} {rs : List MemberReport} {p : Stepping × Bool × List GroupFailure}
+    (h : Kept a p.1) : Kept a (holdMembersAttested ti rs p).1 := by
+  induction rs generalizing p with
+  | nil => exact h
+  | cons m ms ih =>
+    obtain ⟨st, held, failures⟩ := p
+    unfold Workflow.holdMembersAttested
+    split
+    · exact ih (Kept.holdAttestedAt h)
+    · exact ih h
 
 theorem Kept.releaseHeldRetro {st : Stepping} (h : Kept a st) : Kept a (releaseHeldRetro st) := by
   kept_unfold [Workflow.releaseHeldRetro]

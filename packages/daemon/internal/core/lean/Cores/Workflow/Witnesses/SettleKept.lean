@@ -1,3 +1,4 @@
+import Cores.Workflow.C5Frames
 import Cores.Workflow.Step
 
 namespace Workflow.Witnesses.SettleKept
@@ -109,3 +110,118 @@ theorem prior_settle :
 #guard_msgs in #print axioms prior_settle
 
 end Workflow.Witnesses.SettleKept
+
+namespace Workflow.Witnesses.DuplicateIdRetry
+
+private def sibling (id : String) : Task :=
+  { (default : Task) with
+    id, «at» := 1, state := TaskRunning, line := [
+      { (default : LineStep) with phase := Testing, role := Tester, claim := "t" },
+      { (default : LineStep) with phase := Implementing, role := Implementer, claim := "i", together := true }] }
+
+private def selected : Task :=
+  { (default : Task) with
+    id := "a", «at» := 1, state := TaskRunning, line := [
+      { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "r" }] }
+
+private def old : OpenRun :=
+  { (default : OpenRun) with task := "a", place := 2, role := Implementer, claim := "i", entry := 2, generation := 3 }
+
+private def input (firstId : String) : State :=
+  { (default : State) with
+    issue := "L-7", generation := 3, runningAgentsKnown := true, lastEffect := 5,
+    tasks := [sibling firstId, selected], openRuns := [old], owed := [
+      { (default : Owed) with task := "a", place := 2, role := Implementer, claim := "i", entry := 2, effect := 4 }] }
+
+private def ev := NewRetry 200 { (default : Retry) with role := Reviewer, reason := "retry" }
+
+private def stops (f : Effect) : Bool :=
+  f.kind == EffectEndStep && f.step.result == ResultStopped && namesRun f.step old &&
+    f.step.generation == old.generation && f.step.claim == old.claim
+
+private def moots (f : Effect) : Bool :=
+  f.kind == EffectMoot && f.moot.kind == ObligationStep && f.moot.by_ == Core.RunEnd && f.moot.episode == 4 &&
+    f.moot.subject == subjectOf "L-7" "a" 2 Implementer 2
+
+private def owesReview (f : Effect) : Bool :=
+  f.kind == EffectOweTask && f.owe.task == "a" && f.owe.place == 1 && f.owe.role == Reviewer
+
+/-- The role scan chooses the serial task, but the entry reloads the first task of that duplicate id. -/
+theorem witness :
+    retryJudge (input "a") ev.«at» ev.retry = .enter 1 false "retry" ∧
+    (input "a").tasks[1]? = some selected ∧ grouped selected = false ∧
+    ¬ ((input "a").tasks.map (·.id)).Nodup ∧
+    (step (input "a") ev).2.any stops = true ∧ (step (input "a") ev).2.any moots = true := by
+  decide +kernel
+
+/-- Renaming only the first task lets the same retry enter the selected reviewer without a run-end withdrawal. -/
+theorem control :
+    retryJudge (input "b") ev.«at» ev.retry = .enter 1 false "retry" ∧
+    ((input "b").tasks.map (·.id)).Nodup ∧
+    (step (input "b") ev).2.any stops = false ∧ (step (input "b") ev).2.any moots = false ∧
+    (step (input "b") ev).2.any owesReview = true := by
+  decide +kernel
+
+/-- info: 'Workflow.Witnesses.DuplicateIdRetry.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms witness
+/-- info: 'Workflow.Witnesses.DuplicateIdRetry.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms control
+
+end Workflow.Witnesses.DuplicateIdRetry
+
+namespace Workflow.Witnesses.DuplicateIdBackward
+
+private def sibling (id : String) : Task :=
+  { (default : Task) with
+    id, «at» := 1, state := TaskRunning, line := [
+      { (default : LineStep) with phase := Testing, role := Tester, claim := "t" },
+      { (default : LineStep) with phase := Implementing, role := Implementer, claim := "i", together := true }] }
+
+private def selected : Task :=
+  { (default : Task) with
+    id := "a", «at» := 2, state := TaskRunning, line := [
+      { (default : LineStep) with phase := Planning, role := Planner, claim := "p" },
+      { (default : LineStep) with phase := Merging, role := Merger, claim := "m" }] }
+
+private def old : OpenRun :=
+  { (default : OpenRun) with task := "a", place := 2, role := Implementer, claim := "i", entry := 2, generation := 3 }
+
+private def input (id : String) : State :=
+  { (default : State) with
+    issue := "L-7", generation := 3, runningAgentsKnown := true, lastEffect := 5,
+    tasks := [sibling id, selected], openRuns := [old], owed := [
+      { (default : Owed) with task := "a", place := 2, role := Implementer, claim := "i", entry := 2, effect := 4 }] }
+
+private def ev := NewBackward 200 { (default : Backward) with role := Merger, to := Planning, returnTo := 1 }
+
+private def stops (f : Effect) : Bool :=
+  f.kind == EffectEndStep && f.step.result == ResultStopped && namesRun f.step old &&
+    f.step.generation == old.generation && f.step.claim == old.claim
+
+private def moots (f : Effect) : Bool :=
+  f.kind == EffectMoot && f.moot.kind == ObligationStep && f.moot.by_ == Core.RunEnd && f.moot.episode == 4 &&
+    f.moot.subject == subjectOf "L-7" "a" 2 Implementer 2
+
+private def owesPlanning (f : Effect) : Bool :=
+  f.kind == EffectOweTask && f.owe.task == "a" && f.owe.place == 1 && f.owe.role == Planner
+
+theorem witness :
+    backwardJudge (input "a") ev.backward = .applied 1 1 ∧
+    (input "a").tasks[1]? = some selected ∧ grouped (memberView selected 1) = false ∧
+    ¬ ((input "a").tasks.map (·.id)).Nodup ∧
+    (step (input "a") ev).2.any stops = true ∧ (step (input "a") ev).2.any moots = true := by
+  decide +kernel
+
+theorem control :
+    backwardJudge (input "b") ev.backward = .applied 1 1 ∧
+    ((input "b").tasks.map (·.id)).Nodup ∧
+    (step (input "b") ev).2.any stops = false ∧ (step (input "b") ev).2.any moots = false ∧
+    (step (input "b") ev).2.any owesPlanning = true := by
+  decide +kernel
+
+/-- info: 'Workflow.Witnesses.DuplicateIdBackward.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms witness
+/-- info: 'Workflow.Witnesses.DuplicateIdBackward.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms control
+
+end Workflow.Witnesses.DuplicateIdBackward

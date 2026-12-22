@@ -398,6 +398,68 @@ there. -/
 def RetryEntry (s : State) (task : String) (place : Int64) : Prop :=
   ∃ t ∈ s.tasks, t.id = task ∧ t.«at» = place ∧ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = "")
 
+/-- The direct sign-off decides the selected task at its active joined acceptance. -/
+def SignOffMemberAt (s : State) (e : Event) (i : Nat) (t : Task) : Prop :=
+  e.kind = EventSignOff ∧ s.tasks[i]? = some t ∧
+    signOffJudged s e.signOffTask = ("", "", i) ∧ grouped t = true ∧ joinedAcceptance t ≠ 0 ∧
+    t.state = TaskRunning ∧ t.wait = "" ∧ s.lingers = false
+
+/-- The prefix just before `afterMemberReport` settles the group: the signed row, taken member and released agent. -/
+def signOffGroupPrefix (s : State) (e : Event) (i : Nat) (t : Task) : Stepping :=
+  let place := joinedAcceptance t
+  let head := groupHead s t
+  let row := rowAt s.rows t.id place (stepAt t place).1.role
+  let row := if row.completed == 0 || row.commit != head then { row with completed := e.«at», commit := head } else row
+  let u := { t with groupTaken := put t.groupTaken place compare }
+  forgetMember
+    { s := { s with tasks := putTask s.tasks i u, rows := putRow s.rows row }, effects := [], «at» := e.«at» }
+    u.id place
+
+def signOffHeldFailures (s : State) (e : Event) (i : Nat) (t : Task) : Stepping × Bool × List GroupFailure :=
+  let z := signOffGroupPrefix s e i t
+  let u := z.s.tasks.getD i default
+  holdMembersAttested i ((groupOf u).map (readMember z u)) (z, false, [])
+
+def SignOffAttestedGroupReturn (s : State) (e : Event) (i : Nat) (t : Task) : Prop :=
+  SignOffMemberAt s e i t ∧
+    let z := signOffGroupPrefix s e i t
+    let u := z.s.tasks.getD i default
+    let members := groupOf u
+    let reports := members.map (readMember z u)
+    let head := groupHead z.s u
+    members.all (tookReport u) = true ∧ reports.any (·.onItsWay) = false ∧
+    (reports.filter (fun m => head != "" && (m.head != head || m.invalidated))).isEmpty = true ∧
+    unreadyEarlier z.s u head = 0 ∧ reports.any (!·.passed) = true ∧ onMain u = false ∧
+    z.s.attests = true ∧ implements u = false ∧ (signOffHeldFailures s e i t).2.1 = true
+
+/-- If the held-member gate declines, the group clears its marks and `returnWork` reads the head's failed inputs.
+Go: `group.go:939–974`; Lean: `Step.lean:1370–1381` and `returnAttestedAt` at `:891–909`. -/
+def SignOffFallbackInput (s : State) (e : Event) (i : Nat) (t : Task) (task : String) : Prop :=
+  SignOffMemberAt s e i t ∧
+    let z := signOffGroupPrefix s e i t
+    let u := z.s.tasks.getD i default
+    let members := groupOf u
+    let reports := members.map (readMember z u)
+    let head := groupHead z.s u
+    let target := groupReturnTarget u (returnPlace (memberView u u.«at») 0) reports
+    let end_ := endGroupRuns z u reports (failedOwn reports (carriedOf reports true)) target
+    let before := { end_.1 with
+      s.tasks := putTask end_.1.s.tasks i { u with groupTaken := [], groupReturnTo := 0 }
+      carry := groupReportsOf reports }
+    let atHead := before.s.tasks.getD i default
+    members.all (tookReport u) = true ∧ reports.any (·.onItsWay) = false ∧
+    (reports.filter (fun m => head != "" && (m.head != head || m.invalidated))).isEmpty = true ∧
+    unreadyEarlier z.s u head = 0 ∧ reports.any (!·.passed) = true ∧ onMain u = false ∧
+    (returnGroupAttested z i reports).1 = false ∧ before.group = none ∧ before.s.attests = true ∧
+    implements atHead = false ∧ aTaskVerifies before.s.tasks = false ∧
+    task ∈ failedInputs before.s atHead atHead.«at»
+      (entryRun before.s.runs atHead.id atHead.«at» (stepAt atHead atHead.«at»).1.role).1.entry
+
+def SignOffInputReturnEntry (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
+  InputReturnEntry s task place ∧
+    ((∃ i t, SignOffAttestedGroupReturn s e i t ∧ ∃ f ∈ (signOffHeldFailures s e i t).2.2, f.input = task) ∨
+      ∃ i t, SignOffFallbackInput s e i t task)
+
 /-- The places the event `e` can enter a task at, by the rules, from the input state `s`: a taken
 report's moves, returns, and settle; a pull request event's move, merge re-entry, or return of an input whose group
 settle fails; a held start; an `AwaitAgent` hand-off; a `Settle`'s attestation moves, releases, returns and sign-offs;
@@ -413,7 +475,8 @@ def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Pro
     e.kind = EventAwaitAgent ∧ AwaitEntry s e.agentStart task place ∨
     e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ ReleaseEntry s task place ∨
       InputReturnEntry s task place ∨ SignOffEntry s task place) ∨
-    e.kind = EventSignOff ∧ (WaitingAttestationPlaceCandidate s task place ∨ SignOffEntry s task place) ∨
+    e.kind = EventSignOff ∧ (WaitingAttestationPlaceCandidate s task place ∨ SignOffEntry s task place ∨
+      SignOffInputReturnEntry s e task place) ∨
     e.kind = EventBackward ∧ BackwardEntry s task place ∨
     e.kind = EventRetry ∧ RetryEntry s task place
 
@@ -429,11 +492,20 @@ again from an earlier member copies Go's `enterGroupAgain` (`packages/daemon/int
 passes on with no such entry. -/
 def GroupTarget (s : State) (e : Event) (t : Task) (q : Int64) : Prop :=
   grouped t = true ∧
-    (e.kind = EventReport ∨ e.kind = EventPullRequest ∨ e.kind = EventAwaitAgent ∨ e.kind = EventAgentAvailable ∨
-      e.kind = EventSettle) ∧
-    (q ∈ wholeGroupOf t ∨ q = (groupOf t).getLastD t.«at» + 1 ∨
-      ∃ p ∈ groupOf t, ∃ x, (x = e.report.returnTo ∨ x = t.groupReturnTo ∨ x = 0) ∧
-        q = returnPlace (memberView t p) x)
+    (((e.kind = EventReport ∨ e.kind = EventPullRequest ∨ e.kind = EventAwaitAgent ∨ e.kind = EventAgentAvailable ∨
+       e.kind = EventSettle) ∧
+      (q ∈ wholeGroupOf t ∨ q = (groupOf t).getLastD t.«at» + 1 ∨
+        ∃ p ∈ groupOf t, ∃ x, (x = e.report.returnTo ∨ x = t.groupReturnTo ∨ x = 0) ∧
+          q = returnPlace (memberView t p) x)) ∨
+      ∃ i, SignOffMemberAt s e i t ∧
+        let z := signOffGroupPrefix s e i t
+        let u := z.s.tasks.getD i default
+        let reports := (groupOf u).map (readMember z u)
+        let target := groupReturnTarget u (returnPlace (memberView u u.«at») 0) reports
+        q ∈ groupOf u ∨ q = (groupOf u).getLastD u.«at» + 1 ∨
+          onMain u = false ∧
+            ((q ≠ 0 ∧ q = unreadyEarlier z.s u (groupHead z.s u)) ∨
+              q = returnPlace u target))
 
 /-- An event enters a task at each active member of the group of joined steps it enters (CHECK's ruling of 2026-12-20
 03:49Z): a group from `q`, where the event enters the task at `q` by the rules (`EnteredByEvent`) or sends its group

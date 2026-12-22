@@ -931,10 +931,9 @@ def returnInputStep (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (
       q.effects.length id (lastImplementation input) (returnWhy st.s t row id)
 
 set_option backward.split false in
-/-- Returning an input leaves the current take and the carried reports available to the next input. -/
-theorem returnInputStep_context (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : String) :
-    (returnInputStep st t row carried id).group = st.group ∧
-      (returnInputStep st t row carried id).carry = st.carry := by
+/-- Entry leaves the current take and the carried member reports available to the caller. -/
+theorem enter_context (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
+    (enter st t mb c reason n).group = st.group ∧ (enter st t mb c reason n).carry = st.carry := by
   let ctx := fun q : Stepping => (q.group, q.carry)
   have mkK (q : Stepping) (s : State) (effects : List Effect) (at' : Core.Time) :
       ctx { s, effects, «at» := at', group := q.group, carry := q.carry } = ctx q := rfl
@@ -1029,6 +1028,17 @@ theorem returnInputStep_context (st : Stepping) (t : Task) (row : Row) (carried 
       obtain ⟨_, hk⟩ := rememberHeldRetroAgent_eq Q u.id
       rw [hk]
       exact h
+  exact ⟨congrArg Prod.fst (enterK st t mb c reason n), congrArg Prod.snd (enterK st t mb c reason n)⟩
+
+/-- info: 'Workflow.enter_context' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms enter_context
+
+set_option backward.split false in
+/-- Returning an input leaves the current take and the carried reports available to the next input. -/
+theorem returnInputStep_context (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : String) :
+    (returnInputStep st t row carried id).group = st.group ∧
+      (returnInputStep st t row carried id).carry = st.carry := by
+  let ctx := fun q : Stepping => (q.group, q.carry)
   have key : ctx (returnInputStep st t row carried id) = ctx st := by
     unfold returnInputStep
     dsimp only
@@ -1046,7 +1056,9 @@ theorem returnInputStep_context (st : Stepping) (t : Task) (row : Row) (carried 
       obtain ⟨_, hm⟩ := markAgentWait_eq prep q.effects.length id (place := place) reason
       rw [hm]
       change ctx (enter { q with s.tasks := putTask q.s.tasks k u } u true carried "" default) = ctx st
-      rw [enterK]
+      have he := enter_context { q with s.tasks := putTask q.s.tasks k u } u true carried "" default
+      unfold ctx
+      rw [he.1, he.2]
       change ctx (leftFrom st input place) = ctx st
       obtain ⟨_, _, _, hl, -⟩ := leftFrom_eq st input place
       rw [hl]
