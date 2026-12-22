@@ -404,10 +404,10 @@
 //   - take_merge: the runner takes, at T's move into merging or at the merge place where T stands,
 //     the merge GitHub already made of Merge, the pull request T's run selected (Repo, Number), as
 //     T's own, as the core chose it (the engine's Engine.TakeMerge, which ends in takeCarried and its
-//     one writer, writeTake, in either tree): the merge step's record written whole on Step
-//     (Task, Place, Role and Claim of the merge; at a merge place T stands at, the Claim, Entry and
-//     Generation of the merge run the record holds open there, where one is), with the retro beside
-//     the merge where the move or a handed entry gives it; the issue's merge snapshot; the
+//     one writer, writeTake, in either tree): the merge step's record written whole at Step (Task,
+//     Place, Role and the Claim the line gives the merge step, at the move into merging and at a
+//     merge place T stands at alike; the engine reads the run that stands there itself), with the
+//     retro beside the merge where the move or a handed entry gives it; the issue's merge snapshot; the
 //     production check of that merge, where the project runs them; the merger's completion T's
 //     merge owes, kept on T; and T done at its merge. A take that leaves another task unfinished
 //     ends T's task alone: the issue goes on running its other tasks, and those T's merge made
@@ -884,8 +884,8 @@
 //     children), merge and merge_batch decide only the merge of the pull request T's merge run
 //     selected (selectedPull), matched by repository and number; merge_recheck decides it whatever
 //     pull request p carries. Where the rule of a merging place takes it, the merger's task still
-//     owed there is mooted as run end and take_merge names that pull request, with the Claim, Entry
-//     and Generation of the merge run OpenRuns holds there (else the place's claim); T stands done,
+//     owed there is mooted as run end and take_merge names that pull request and T's merge step
+//     (its Task, Place, Role and the place's claim), naming no run; T stands done,
 //     or verifying where it is the last to finish, with it as TakenMerge unless T holds one already,
 //     raising no entry and starting nothing. Where CloseHeld holds that take, tell_close_holds names
 //     it and T keeps it as TakenMerge unless T holds one already, untaken, the take still coming once
