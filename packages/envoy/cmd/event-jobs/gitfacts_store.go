@@ -152,7 +152,7 @@ WHERE repo = `+quote(repository)+jsonRows)
 }
 
 func (s *clickhouseGitStore) approvals(ctx context.Context, repository string) ([]storedApproval, error) {
-	return rowsOf[storedApproval](ctx, s.client, `SELECT pr, review_id, toUnixTimestamp64Milli(approved_at) AS approved_ms, approved_head, dismissed
+	return rowsOf[storedApproval](ctx, s.client, `SELECT pr, review_id, reviewer, toUnixTimestamp64Milli(approved_at) AS approved_ms, approved_head, dismissed
 FROM events.git_approvals FINAL
 WHERE repo = `+quote(repository)+jsonRows)
 }
