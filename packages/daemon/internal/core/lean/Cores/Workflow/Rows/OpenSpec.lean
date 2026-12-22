@@ -298,6 +298,7 @@ theorem opensIn_takeMerge {issue owner : String} (st : Stepping) (t : Task) (ste
   unfold takeMerge
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
   opens_in
+  exact opensIn_forget _ _ h
 
 theorem opensIn_awaitChildren {issue owner : String} (st : Stepping) (ti : Nat) (t : Task) (mb : Bool)
     (c : Handoff) (reason : String) (ended : Notice) (h : OpensIn issue owner st) :
@@ -353,12 +354,34 @@ theorem opensIn_enterMembers {issue owner : String} (t : Task) (mb : Bool) (c : 
     exact opensIn_enterMembers t mb c reason ps _ default
       (opensIn_enterMember st t p mb c reason told false default h)
 
+private theorem opensIn_endGroupEntryRuns {issue owner : String} (st : Stepping) (t : Task) (last : Int64)
+    (h : OpensIn issue owner st) : OpensIn issue owner (endGroupEntryRuns st t last) := by
+  have one (x : Stepping) (r : OpenRun) (hx : OpensIn issue owner x) :
+      OpensIn issue owner (endUnnamedGroupRun st.effects.length x r) := by
+    unfold endUnnamedGroupRun
+    split
+    · exact hx
+    · unfold endRunStopped
+      dsimp only
+      split
+      · exact opensIn_emit _ _ (by simp [EffectEndStep, EffectOweTask, EffectAwaitAgent])
+          (opensIn_mootOwed _ _ _ hx)
+      · exact opensIn_emit _ _ (by simp [EffectEndStep, EffectOweTask, EffectAwaitAgent]) hx
+  have walk : ∀ (rs : List OpenRun) (x : Stepping), OpensIn issue owner x →
+      OpensIn issue owner (rs.foldl (endUnnamedGroupRun st.effects.length) x) := by
+    intro rs
+    induction rs with
+    | nil => exact fun _ h => h
+    | cons r rs ih => exact fun _ h => ih _ (one _ r h)
+  exact walk _ _ h
+
 theorem opensIn_enterGroup {issue owner : String} (st : Stepping) (t : Task) (mb : Bool) (c : Handoff)
     (reason : String) (ended : Notice) (h : OpensIn issue owner st) :
     OpensIn issue owner (enterGroup st t mb c reason ended) := by
   unfold enterGroup
   dsimp only
-  exact opensIn_enterMembers _ mb c reason _ _ _ (opensIn_mootAgentTask _ _ _ h)
+  exact opensIn_enterMembers _ mb c reason _ _ _
+    (opensIn_mootAgentTask _ _ _ (opensIn_endGroupEntryRuns st t _ h))
 
 /-- Entering a task keeps the issue and its Owner, and keeps every `owe_task` and `await_agent` followed at once
 by its open as doc.go words it. -/
