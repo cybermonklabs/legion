@@ -31,7 +31,7 @@ body: |-
     history, never taken as handed. A notice held or handed again changes a record built on the
     previous record as it changes one built from every entry, so it never makes the host build a
     record from every entry.
-    Reducer versions: replay ledger 3, card times 7, card reads 4, held notices 4.
+    Reducer versions: replay ledger 4, card times 7, card reads 4, held notices 4.
 time: 2026-12-19T12:00:00Z
 custom:
     Issue: INFRA-7923

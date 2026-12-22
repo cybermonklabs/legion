@@ -75,6 +75,11 @@ import {
   type StallWatchdogProcesses,
 } from "@legion/pi-shared/stall-watchdog";
 import { answersNever } from "@legion/pi-shared/test/daemon-state";
+import {
+  type CleanupRegistrations,
+  cleanupRegistrations,
+  processResource,
+} from "@legion/pi-shared/test/exit-cleanups";
 import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { deliveryFor } from "@legion/pi-shared/test/omp-harness";
 import { clearUpdateAnswered, hasUpdateAnswered } from "@legion/pi-shared/update-answered";
@@ -405,6 +410,9 @@ const LAUNCH_BOOT_TOKEN = fixtureSecret("boot");
 const originalFetch = globalThis.fetch;
 
 const temporaryPaths: string[] = [];
+/** The exit callbacks of the process resources a row makes: the plugin's skill collection, which a
+ *  daemon-launched controller's registration and a skill discovery make. `afterEach` runs them. */
+let resourceCleanups: CleanupRegistrations | undefined;
 const paneStateDirectory = temporaryDirectories("legion-pane-state");
 const controllerStateDirectory = temporaryDirectories("legion-controller");
 /** The working directory of every pane and context a test makes, and its `LEGION_WORKSPACE`: one
@@ -477,6 +485,7 @@ beforeEach(async () => {
   temporaryPaths.push(dispatchState);
   process.env.DISPATCH_STATE_DIR = dispatchState;
   process.env.ENVOY_CONFIG_FILE = envoyConfigFile;
+  resourceCleanups = cleanupRegistrations(processResource);
 });
 
 afterEach(async () => {
@@ -511,6 +520,8 @@ afterEach(async () => {
   await Promise.all(
     temporaryPaths.splice(0).map((directory) => rm(directory, { force: true, recursive: true }))
   );
+  await resourceCleanups?.close();
+  resourceCleanups = undefined;
 });
 
 /** A custom entry as OMP stores what `pi.appendEntry` persisted, and as `getBranch()` returns it

@@ -8,6 +8,7 @@ import {
   DELIVERY_LEDGER_TTL_MS,
   type DeliveryLedgerHost,
   type LedgerSnapshot,
+  LedgerStateSchema,
 } from "@legion/envoy-client/delivery-ledger";
 import { SESSION_ANSWERS_MARKER } from "@legion/envoy-client/session-answers";
 import { liveContext, transcriptPictures } from "@legion/pi-shared/delivery-pictures";
@@ -1717,6 +1718,55 @@ test("the replay state read answers the newest state where the whole read fences
     state: replaySnapshot(entries, now).state,
     ledger: [],
   });
+});
+
+// A compaction's record holds the digest of the reducers it was built under, each one's version
+// among them, and Oh My Pi resumes from its states only under the same digest; under another it
+// reads every entry (`validReducerSnapshot` there). The replay reducer at version 3 parsed each
+// replay state with a schema that had no `unreleasedShortKeys`, so a record it stored dropped them.
+test("a replay record stored before the replay state kept its short keys is read from every entry, as a full open", () => {
+  const storedVersion = 3;
+  const short = "github.acme.widgets.pr.7";
+  const stamp = (hour: number) => new Date(START + hour * HOUR).toISOString();
+  const entries: HostEntry[] = [
+    {
+      id: "e1",
+      parentId: null,
+      timestamp: stamp(0),
+      type: "custom",
+      customType: REPLAY_STATE_ENTRY,
+      data: { topics: ["team.deploys"], unreleasedShortKeys: [short, `${short}.>`] },
+    },
+    {
+      id: "e2",
+      parentId: "e1",
+      timestamp: stamp(1),
+      type: "message",
+      message: { role: "assistant", content: [{ type: "text", text: "Seen." }] },
+    },
+    { id: "e3", parentId: "e2", timestamp: stamp(2), type: "compaction", firstKeptEntryId: "e2" },
+  ];
+  const ledger = replayLedgerReducer(fence);
+  const onPath = new Set(entries.map((entry) => entry.id));
+  const built = storedState(ledger, entries, onPath, "e2", RESUME);
+  const record = {
+    version: storedVersion,
+    cut: built.cut,
+    state: {
+      ...(built.state as Record<string, unknown>),
+      state: LedgerStateSchema.omit({ unreleasedShortKeys: true }).parse(entries[0]?.data),
+    },
+  };
+  /** Oh My Pi's answer to `reducer`'s state read on the session resumed from `record`. */
+  const hostRead = (reducer: typeof ledger) =>
+    record.version === reducer.version
+      ? resumedRead(reducer, entries, entries, record, RESUME, "state")
+      : fullAnswer(reducer, entries, entries, RESUME, "state");
+  const full = fullAnswer(ledger, entries, entries, RESUME, "state");
+  expect(full.state?.unreleasedShortKeys).toEqual([short, `${short}.>`]);
+  expect(hostRead(ledger)).toEqual(full);
+  // The record served under the version it was built with answers without the keys.
+  expect(hostRead({ ...ledger, version: storedVersion })).not.toEqual(full);
 });
 
 test("card times displace whole events past the newest 1,536, keep one row of each, and a late clock difference of a displaced event fences", () => {
