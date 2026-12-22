@@ -115,16 +115,30 @@ theorem production_holds {f : CloseFacts} (h : productionTerm f = "") (hon : f.p
 theorem readAtMergeHead_block {f : CloseFacts} {c x : CheckBlock} {m : Option (List CheckBlock)} {b : Bool}
     (h : f.readAtMergeHead c m = (some x, b)) : x.blockID = c.blockID := by
   unfold CloseFacts.readAtMergeHead at h
-  repeat' split at h
-  all_goals
-    first
-    | (simp at h; done)
-    | (simp only [Prod.mk.injEq, Option.some.injEq] at h; obtain ⟨rfl, -⟩ := h; rfl)
-    | (simp only [Prod.mk.injEq, Option.some.injEq] at h; obtain ⟨rfl, -⟩ := h
-       rename_i hfind
-       have := List.find?_some hfind
-       simp only [Bool.and_eq_true, beq_iff_eq] at this
-       exact this.1.1)
+  cases hm : f.checkMerge c with
+  | mk merge known =>
+    simp only [hm] at h
+    by_cases hknown : (!known || merge.head == "") = true
+    · simp [hknown] at h
+    by_cases hdeferred : (c.passStands.reason == ReasonNotYetDue ||
+        (c.passStands.answer == PassStandsUnknown && c.passStands.reason == ReasonReadFailed)) = true
+    · simp only [hknown, hdeferred, ite_false, ite_true, Prod.mk.injEq, Option.some.injEq] at h
+      rw [← h.1]
+    by_cases hopen : ((!c.branches.isEmpty ||
+        ((f.subjectAtHead c merge).isNone && !f.mergeHeadIsBasis c merge)) &&
+        c.passStands.subjects.any (fun subject => !subject.basis.merged)) = true
+    · simp [hknown, hdeferred, hopen] at h
+    simp only [hknown, hdeferred, hopen, ite_false] at h
+    repeat' split at h
+    all_goals
+      first
+      | (simp at h; done)
+      | (simp only [Prod.mk.injEq, Option.some.injEq] at h; obtain ⟨rfl, -⟩ := h; rfl)
+      | (simp only [Prod.mk.injEq, Option.some.injEq] at h; obtain ⟨rfl, -⟩ := h
+         rename_i hfind
+         have := List.find?_some hfind
+         simp only [Bool.and_eq_true, beq_iff_eq] at this
+         exact this.1.1)
 
 theorem readAtNewestMerge_block {f : CloseFacts} {c x : CheckBlock} {a : CheckReadAnswer} {b : Bool}
     (h : f.readAtNewestMerge c a = (some x, b)) : x.blockID = c.blockID := by
