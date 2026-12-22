@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-const startFenceVersion = 20261221121322
+const startFenceVersion = 20261222063254
 
 func TestTheClaimStartFenceSurvivesBootAndItsWayBackKeepsTheLaunch(t *testing.T) {
 	t.Parallel()

@@ -1,4 +1,4 @@
--- 20261221084813_claims_stopped_start_row.up.sql — a claim records the newest start an asked stop
+-- 20261222063252_claims_stopped_start_row.up.sql — a claim records the newest start an asked stop
 -- ended.
 --
 -- A start the outbox runs against a claim records its row on the claim (claims.last_start_row,
@@ -23,6 +23,6 @@
 --
 -- begin;
 -- alter table claims drop column if exists stopped_start_row;
--- delete from schema_version where version = 20261221084813;
+-- delete from schema_version where version = 20261222063252;
 -- commit;
 alter table claims add column stopped_start_row bigint not null default 0;
