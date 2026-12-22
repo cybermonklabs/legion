@@ -459,8 +459,17 @@ func TestS5AttestedOpenPullPassAcceptsReturnAfterLosingAncestry(t *testing.T) {
 		a.Line = append(a.Line[:2:2], a.Line[5])
 		a.AttestationTargets = []string{}
 		a.PassedHead, a.PassedHeadOnMain = "h0", true
+		// Give the gate a valid read at the held implementation's head, compared against no inputs.
+		a.JoinedHead = open.Head
+		a.JoinedInputs = []Input{{Key: "head:a", Head: open.Head}}
+		a.ReadComparedKnown = true
 		a.PullRepo, a.PullNumber, a.PullState, a.PullHead = open.Repo, open.Number, open.State, open.Head
 		a.DepartingPull.Known = true
+		withoutAncestry := clone(start)
+		withoutAncestry.Tasks[0].PassedHeadOnMain = false
+		if ready, _ := MergeGateJudgement(withoutAncestry, a.ID); !ready {
+			t.Fatal("the fixture's recorded own-head read must satisfy the merge gate without ancestry")
+		}
 		if !onMain(*a) || !implements(*a) {
 			t.Fatal("the probe must start with an implementing task whose old passed head is on main")
 		}
