@@ -126,8 +126,9 @@ func pullRequestRead(ctx context.Context) pullRequestReadInput {
 // start read asks in a read-only transaction (internal/daemon's issuesInWorkflow), after the boot
 // held each issue whose plan records no needs (holdSinksAtBoot): an issue the record holds so owes
 // nothing before any load, since the load writes the hold it finds (Engine.HoldForSinks) and a
-// read-only transaction refuses that write. A load that finds the hold all the same answers
-// nothing too (heldRead).
+// read-only transaction refuses that write. A load that finds a hold the record does not hold yet
+// answers nothing in a writable transaction (heldRead); in the read-only start read it fails on the
+// hold's write, and the start counts the pull request owed (startReadOwed).
 func (e Events) StartupPullRead(ctx context.Context, tx pgx.Tx, issue, task string, pr record.PullRequest) (bool, error) {
 	stood, err := e.core.issue(ctx, tx, issue)
 	if err != nil || record.HeldFor(stood, record.HoldPlanSinks) {

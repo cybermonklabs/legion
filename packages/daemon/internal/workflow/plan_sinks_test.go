@@ -271,6 +271,16 @@ func TestAHeadThatMovedDuringASinksHoldIsReadWhenTheHoldEnds(t *testing.T) {
 	}
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 47,
 		Branch: "legion/LEGION-208.retired", HeadSHA: "head-retired", Failing: []string{}})
+	// seedPR records an unread seed as clean; #47 must stand unread, or the hold's end would skip it
+	// for its answer and the control would pass for that reason alone.
+	if _, err := pool.Exec(t.Context(), `update pull_requests set mergeability = '', merge_state = '' where repo = $1 and number = 47`,
+		"sjawhar/legion"); err != nil {
+		t.Fatalf("clear GitHub's answer on #47: %v", err)
+	}
+	if off := storedPullRequest(t, pool, "sjawhar/legion", 47); off == nil || off.State != record.PullRequestOpen ||
+		off.MergeState != record.MergeStateUnread || off.Linked || off.Task != "" || off.Issue != root.Key {
+		t.Fatalf("UNKNOWN: #47 is %+v, want it open, unread, unlinked, of no task, %s's: the case's premise", off, root.Key)
+	}
 	if result := complete(t, pool, engine, "b-implemented", implemented); result.Refusal == nil || result.Refusal.Code != sinksHeldCode {
 		t.Fatalf("UNKNOWN: b's implementer's completion = %+v (refusal %+v), want refused %s: the case's premise",
 			result, result.Refusal, sinksHeldCode)
