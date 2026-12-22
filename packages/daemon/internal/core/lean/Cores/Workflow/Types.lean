@@ -677,7 +677,6 @@ structure Ready where
 structure ReadyFirstStart where
   generation : Int64
   task : String
-  place : Int64
   origin : String
   source : String
   trigger : String

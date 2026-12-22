@@ -6807,7 +6807,7 @@ func TestStepAgreesWithLean_Ready(t *testing.T) {
 			{ID: "b", State: workflow.TaskRunning, WaitingForNeeds: true, Line: line},
 		}}
 	selection := workflow.NewReady(100, workflow.Ready{Generation: 3, Source: workflow.ReadyGate, Trigger: "gate_work"})
-	first := workflow.ReadyFirstStart{Generation: 3, Task: "b", Place: 1, Source: workflow.ReadyVersion,
+	first := workflow.ReadyFirstStart{Generation: 3, Task: "b", Source: workflow.ReadyVersion,
 		Trigger: "plan_given", Cause: "version adopted"}
 	stale := first
 	stale.Generation--

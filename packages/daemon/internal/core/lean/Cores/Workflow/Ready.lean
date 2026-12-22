@@ -70,7 +70,7 @@ def startJoins (t : Task) : Bool := !t.onIssueBranch || !t.needs.isEmpty
 
 def readyFirstStart (s : State) (r : ReadyFirstStart) : State × List Effect := Id.run do
   let (t, found) := taskOf s.tasks r.task
-  if r.generation != s.generation || !found || r.place < 1 || r.place > stepCount t then
+  if r.generation != s.generation || !found || stepCount t == 0 then
     return (s, [])
   if r.origin == "restart" then
     let stands := if r.waiting then t.waitingForNeeds else t.state == TaskHeld
@@ -78,8 +78,8 @@ def readyFirstStart (s : State) (r : ReadyFirstStart) : State × List Effect := 
       return (s, [])
   else if !t.waitingForNeeds || !needsDone s t || readyHeld s r.source then
     return (s, [])
-  let step := (stepAt t r.place).1
-  let hold := r.source != "gate" && !s.openChildren.isEmpty && childrenAreTaskInputs s &&
+  let step := (stepAt t 1).1
+  let hold := r.source != "gate" && !s.openChildren.isEmpty && childrenAreTaskInputs s (onMainByOwnPullRequest t) &&
     s.childrenWait.start == "" && openChildHolds step.phase
   let op : ReadyOp := { (default : ReadyOp) with
     act := if hold then "hold" else "start"
@@ -93,11 +93,12 @@ def readyFirstStart (s : State) (r : ReadyFirstStart) : State × List Effect := 
 
 private def beforeMerge (s : State) (e : Event) : State :=
   let p := e.pullRequest
-  if e.kind != EventPullRequest || !mergedToMain p.pullRequest || !s.ownsPullRequest p.pullRequest then s
+  if e.kind != EventPullRequest || !mergedToMain p.pullRequest then s
   else
     let (i, found) := taskIndex s.tasks p.task
     let t := s.tasks.getD i default
-    if !found || !onMainByOwnPullRequest t then s
+    if !found || t.pullRepo != p.pullRequest.repo || t.pullNumber != p.pullRequest.number || !onMainByOwnPullRequest t
+    then s
     else { s with tasks := putTask s.tasks i { t with pullState := PullRequestOpen } }
 
 /-- Adds the outer ready doors to an inner workflow transition, including those used by the fault comparisons. -/
@@ -183,7 +184,7 @@ example :
     let pr : PullRequest := { (default : PullRequest) with
       state := PullRequestMerged, task := "m", repo := "o/r", number := 12 }
     let input : Task := { (default : Task) with
-      id := "m", state := TaskRunning, pullState := PullRequestMerged
+      id := "m", state := TaskRunning, pullState := PullRequestMerged, pullRepo := "o/r", pullNumber := 12
       line := [{ (default : LineStep) with phase := Merging, role := Merger }] }
     let consumer : Task := { (default : Task) with
       id := "c", waitingForNeeds := true, state := TaskRunning, needs := ["m"] }

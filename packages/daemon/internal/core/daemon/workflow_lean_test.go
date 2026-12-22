@@ -1336,7 +1336,7 @@ func wfReadyRun() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) 
 		daemon.WorkflowCoreEvent(wfIssue, workflow.NewReady(100, workflow.Ready{Generation: 3,
 			Source: workflow.ReadyGate, Trigger: "gate_work"})),
 		daemon.WorkflowCoreEvent(wfIssue, workflow.NewReadyFirstStart(101, workflow.ReadyFirstStart{Generation: 3,
-			Task: "b", Place: 1, Source: workflow.ReadyVersion, Trigger: "plan_given", Cause: "version adopted"})),
+			Task: "b", Source: workflow.ReadyVersion, Trigger: "plan_given", Cause: "version adopted"})),
 	}
 }
 

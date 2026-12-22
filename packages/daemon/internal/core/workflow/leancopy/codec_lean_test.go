@@ -260,7 +260,7 @@ func (g *codecGen) event() workflow.Event {
 		WorkerLost: g.workerLost(),
 		Ready: workflow.Ready{Generation: g.num(), Source: workflow.ReadySource(g.text()),
 			CompletedTask: g.text(), CompletedRole: g.text(), Trigger: g.text(), Cause: g.text()},
-		FirstStart: workflow.ReadyFirstStart{Generation: g.num(), Task: g.text(), Place: g.num(),
+		FirstStart: workflow.ReadyFirstStart{Generation: g.num(), Task: g.text(),
 			Origin: workflow.ReadyOrigin(g.text()), Source: workflow.ReadySource(g.text()), Trigger: g.text(),
 			CompletedRole: g.text(), Cause: g.text(), Opening: g.flag(), StoppedAt: g.num(), Waiting: g.flag(), Pass: g.num()}}
 }

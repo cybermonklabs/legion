@@ -986,7 +986,6 @@ func MarkReady(at int64, x workflow.Ready) workflow.Ready {
 func PutReadyFirstStart(w *leancodec.Writer, x workflow.ReadyFirstStart) {
 	w.Int64(x.Generation)
 	w.String(x.Task)
-	w.Int64(x.Place)
 	w.String(string(x.Origin))
 	w.String(string(x.Source))
 	w.String(x.Trigger)
@@ -999,7 +998,7 @@ func PutReadyFirstStart(w *leancodec.Writer, x workflow.ReadyFirstStart) {
 }
 
 func GetReadyFirstStart(r *leancodec.Reader) workflow.ReadyFirstStart {
-	return workflow.ReadyFirstStart{Generation: r.Int64(), Task: r.String(), Place: r.Int64(),
+	return workflow.ReadyFirstStart{Generation: r.Int64(), Task: r.String(),
 		Origin: workflow.ReadyOrigin(r.String()), Source: workflow.ReadySource(r.String()),
 		Trigger: r.String(), CompletedRole: r.String(), Cause: r.String(), Opening: r.Bool(),
 		StoppedAt: r.Int64(), Waiting: r.Bool(), Pass: r.Int64()}
@@ -1007,13 +1006,13 @@ func GetReadyFirstStart(r *leancodec.Reader) workflow.ReadyFirstStart {
 
 func MarkReadyFirstStart(at int64, x workflow.ReadyFirstStart) workflow.ReadyFirstStart {
 	return workflow.ReadyFirstStart{Generation: leancodec.MarkInt64(at+1, x.Generation),
-		Task: leancodec.MarkString(at+2, x.Task), Place: leancodec.MarkInt64(at+3, x.Place),
-		Origin:  workflow.ReadyOrigin(leancodec.MarkString(at+4, string(x.Origin))),
-		Source:  workflow.ReadySource(leancodec.MarkString(at+5, string(x.Source))),
-		Trigger: leancodec.MarkString(at+6, x.Trigger), CompletedRole: leancodec.MarkString(at+7, x.CompletedRole),
-		Cause: leancodec.MarkString(at+8, x.Cause), Opening: leancodec.MarkBool(at+9, x.Opening),
-		StoppedAt: leancodec.MarkInt64(at+10, x.StoppedAt), Waiting: leancodec.MarkBool(at+11, x.Waiting),
-		Pass: leancodec.MarkInt64(at+12, x.Pass)}
+		Task:    leancodec.MarkString(at+2, x.Task),
+		Origin:  workflow.ReadyOrigin(leancodec.MarkString(at+3, string(x.Origin))),
+		Source:  workflow.ReadySource(leancodec.MarkString(at+4, string(x.Source))),
+		Trigger: leancodec.MarkString(at+5, x.Trigger), CompletedRole: leancodec.MarkString(at+6, x.CompletedRole),
+		Cause: leancodec.MarkString(at+7, x.Cause), Opening: leancodec.MarkBool(at+8, x.Opening),
+		StoppedAt: leancodec.MarkInt64(at+9, x.StoppedAt), Waiting: leancodec.MarkBool(at+10, x.Waiting),
+		Pass: leancodec.MarkInt64(at+11, x.Pass)}
 }
 
 func PutWorkPoint(w *leancodec.Writer, p workflow.WorkPoint) {

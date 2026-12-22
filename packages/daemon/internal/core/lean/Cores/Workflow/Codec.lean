@@ -749,13 +749,12 @@ instance : Wire Ready where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire ReadyFirstStart where
-  put x rest := Wire.put x.generation <| Wire.put x.task <| Wire.put x.place <| Wire.put x.origin <|
+  put x rest := Wire.put x.generation <| Wire.put x.task <| Wire.put x.origin <|
     Wire.put x.source <| Wire.put x.trigger <| Wire.put x.completedRole <| Wire.put x.cause <|
     Wire.put x.opening <| Wire.put x.stoppedAt <| Wire.put x.waiting <| Wire.put x.pass rest
   get bs := do
     let (generation, bs) ← Wire.get (α := Int64) bs
     let (task, bs) ← Wire.get (α := String) bs
-    let (place, bs) ← Wire.get (α := Int64) bs
     let (origin, bs) ← Wire.get (α := String) bs
     let (source, bs) ← Wire.get (α := String) bs
     let (trigger, bs) ← Wire.get (α := String) bs
@@ -765,7 +764,7 @@ instance : Wire ReadyFirstStart where
     let (stoppedAt, bs) ← Wire.get (α := Int64) bs
     let (waiting, bs) ← Wire.get (α := Bool) bs
     let (pass, bs) ← Wire.get (α := Int64) bs
-    pure (⟨generation, task, place, origin, source, trigger, completedRole, cause, opening, stoppedAt, waiting, pass⟩, bs)
+    pure (⟨generation, task, origin, source, trigger, completedRole, cause, opening, stoppedAt, waiting, pass⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Event where
@@ -1326,10 +1325,10 @@ instance : Mark Ready where
     Mark.mark (p + 4) x.completedRole, Mark.mark (p + 5) x.trigger, Mark.mark (p + 6) x.cause⟩
 
 instance : Mark ReadyFirstStart where
-  mark p x := ⟨Mark.mark (p + 1) x.generation, Mark.mark (p + 2) x.task, Mark.mark (p + 3) x.place,
-    Mark.mark (p + 4) x.origin, Mark.mark (p + 5) x.source, Mark.mark (p + 6) x.trigger,
-    Mark.mark (p + 7) x.completedRole, Mark.mark (p + 8) x.cause, Mark.mark (p + 9) x.opening,
-    Mark.mark (p + 10) x.stoppedAt, Mark.mark (p + 11) x.waiting, Mark.mark (p + 12) x.pass⟩
+  mark p x := ⟨Mark.mark (p + 1) x.generation, Mark.mark (p + 2) x.task,
+    Mark.mark (p + 3) x.origin, Mark.mark (p + 4) x.source, Mark.mark (p + 5) x.trigger,
+    Mark.mark (p + 6) x.completedRole, Mark.mark (p + 7) x.cause, Mark.mark (p + 8) x.opening,
+    Mark.mark (p + 9) x.stoppedAt, Mark.mark (p + 10) x.waiting, Mark.mark (p + 11) x.pass⟩
 
 instance : Mark Event where
   mark p x := ⟨Mark.mark (p + 1) x.kind, Mark.mark (p + 2) x.at, Mark.mark (p + 3) x.report,
