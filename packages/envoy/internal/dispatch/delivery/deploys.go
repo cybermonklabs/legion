@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -99,55 +98,21 @@ func notifyDeployFanOut(ctx context.Context, tx pgx.Tx) error {
 // deploy, where deploy.recorded tells only the open issues that check the program live. A deploy is
 // a fact of the whole deployment, and an event needs an owner that names where it is published, so
 // the event is appended on each project that names the deploy's repository as one of its own
-// (deployProjects), one event a project; a repository no project names gets none. It is quiet
-// (events.Quiet): it records a fact for the log's readers and wakes nobody.
+// (events.RepositoryProjects), one event a project; a repository no project names gets none. It is
+// quiet (events.Quiet): it records a fact for the log's readers and wakes nobody.
 const DeployWrittenEventType = "deploy.written"
 
-// deployProjectsQuery is the projects that name $1, a repository in lower case, as one of theirs,
-// in key order: as their default repository, or as the repository one of their issues names as its
-// own, the two every issue of a project resolves to (api's projectsNameRepositoryQuery). Both
-// columns hold lower case, and the second read takes the issues_repo index.
-const deployProjectsQuery = `
-	select key from projects where default_repo = $1
-	union
-	select project_key from issues where repo = $1 and project_key is not null
-	order by 1`
-
-// deployProjects answers the projects that name repo as one of theirs (deployProjectsQuery), the
-// owners deploy.written is appended on.
-func deployProjects(ctx context.Context, tx pgx.Tx, repo string) ([]string, error) {
-	rows, err := tx.Query(ctx, deployProjectsQuery, strings.ToLower(repo))
-	if err != nil {
-		return nil, fmt.Errorf("read the projects of %s: %w", repo, err)
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
-}
-
 // appendDeployWritten appends one deploy.written of each of deploys, the rows as their writes left
-// them, on each of projects, in tx, after taking every project's owner lock in one order
-// (Broker.LockOwners), and answers the events, which the caller publishes once tx commits. The
-// writer the event names is the deploy's own (recorded_by).
+// them, on each of projects, in tx (Broker.AppendOnProjects), and answers the events, which the
+// caller publishes once tx commits. The writer the event names is the deploy's own (recorded_by).
 func appendDeployWritten(ctx context.Context, tx pgx.Tx, broker *events.Broker, projects []string, deploys ...displaymodel.Deploy) ([]model.Event, error) {
-	if len(projects) == 0 || len(deploys) == 0 {
-		return nil, nil
-	}
-	owners := make([]model.Event, len(projects))
-	for index := range projects {
-		owners[index].ProjectKey = &projects[index]
-	}
-	if err := broker.LockOwners(ctx, tx, owners...); err != nil {
-		return nil, err
-	}
-	written := make([]model.Event, 0, len(owners)*len(deploys))
+	written := make([]model.Event, 0, len(projects)*len(deploys))
 	for _, deploy := range deploys {
-		for _, owner := range owners {
-			owner.Type, owner.Actor, owner.Payload = DeployWrittenEventType, deploy.RecordedBy, deploy
-			event, err := broker.Append(ctx, tx, owner)
-			if err != nil {
-				return nil, fmt.Errorf("append %s of deploy %d on %s: %w", DeployWrittenEventType, deploy.ID, *owner.ProjectKey, err)
-			}
-			written = append(written, event)
+		appended, err := broker.AppendOnProjects(ctx, tx, projects, model.Event{Type: DeployWrittenEventType, Actor: deploy.RecordedBy, Payload: deploy})
+		if err != nil {
+			return nil, fmt.Errorf("deploy %d: %w", deploy.ID, err)
 		}
+		written = append(written, appended...)
 	}
 	return written, nil
 }
@@ -220,7 +185,7 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, 
 	if err != nil {
 		return displaymodel.Deploy{}, false, err
 	}
-	projects, err := deployProjects(ctx, tx, deploy.Repo)
+	projects, err := events.RepositoryProjects(ctx, tx, deploy.Repo)
 	if err != nil {
 		return displaymodel.Deploy{}, false, err
 	}
@@ -363,7 +328,7 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 		}
 		stored = append(stored, row)
 	}
-	projects, err := deployProjects(ctx, tx, settings.DeployRepo)
+	projects, err := events.RepositoryProjects(ctx, tx, settings.DeployRepo)
 	if err != nil {
 		return 0, err
 	}
