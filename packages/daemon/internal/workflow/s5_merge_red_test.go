@@ -665,7 +665,7 @@ func TestLastClosedDoesNotCallAnOwnMergeUnmergedWhileItWaits(t *testing.T) {
 				t.Parallel()
 				r := s5AtLastTest(t)
 				r.seq++
-				linkDeploy(t, r.pool, r.apply, s5Issue, "", r.seq, "fix/deploy")
+				s5LinkDeploy(t, r.pool, r.apply, s5Issue, r.seq)
 				s5PassLastTest(t, r, headOne)
 				issueStandsIn(t, r.pool, s5Issue, phase.Merging)
 				at := r.engine.Now().Add(time.Minute)

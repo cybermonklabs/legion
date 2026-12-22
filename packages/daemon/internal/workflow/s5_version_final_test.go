@@ -56,7 +56,7 @@ func TestAVersionThatCancelsTheLastUnfinishedTaskEntersVerifying(t *testing.T) {
 			}
 			apply := applyFacts(t, pool, engine)
 			if tc.link {
-				linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
+				s5LinkDeploy(t, pool, apply, root.Key, 2)
 			}
 			own := pulls["a"]
 			mustSpend(t, "GitHub's merge of a's own pull request", apply("s5-version-final-a-merged", intake.PullRequestMerged{Repo: own.Repo,

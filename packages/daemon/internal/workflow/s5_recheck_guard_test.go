@@ -71,7 +71,7 @@ func TestAnIssueAPersonMovedOutOfTheWorkflowTakesNoMergeAtALinkOrTheBoot(t *test
 			case !tc.final && !tc.boot:
 				// As TestALinkThatClearsTheHoldOfAMergeBeforeTheLastEndsItsTaskAndNotTheIssue/linked-merge/the-last.
 				pulls := s5Merges(t, pool, root, s5TaskA(record.TaskRunning, s5AtMergePlace), s5Siblings()[1])
-				linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
+				s5LinkDeploy(t, pool, apply, root.Key, 2)
 				merged := pulls["a"]
 				merged.State, merged.MergeSHA, merged.MergedAt = record.PullRequestMerged, "merge-a", stepClock
 				seedPR(t, pool, merged)
@@ -90,7 +90,7 @@ func TestAnIssueAPersonMovedOutOfTheWorkflowTakesNoMergeAtALinkOrTheBoot(t *test
 				if tc.boot {
 					engine.AwaitBoot("api", boot)
 				} else {
-					linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
+					s5LinkDeploy(t, pool, apply, root.Key, 2)
 				}
 				own := pulls["a"]
 				mustSpend(t, "GitHub's merge of a's own pull request", apply("s5-moved-out-a-merged", intake.PullRequestMerged{Repo: own.Repo,
@@ -204,7 +204,7 @@ func TestALinkChangeOfAnIssueAtWorkAsksTheCoreNoMergeRecheck(t *testing.T) {
 			apply := applyFacts(t, pool, engine)
 			if !tc.finished {
 				s5Merges(t, pool, root, s5TaskA(record.TaskRunning, stepPlace(1)), s5Siblings()[0])
-				linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
+				s5LinkDeploy(t, pool, apply, root.Key, 2)
 				if a, b := mergeTaskState(t, pool, root, "a"), mergeTaskState(t, pool, root, "b"); a != record.TaskRunning || b != record.TaskRunning {
 					t.Fatalf("premise: after the link a stands %q and b %q, want both running at their first steps", a, b)
 				}
@@ -216,7 +216,7 @@ func TestALinkChangeOfAnIssueAtWorkAsksTheCoreNoMergeRecheck(t *testing.T) {
 			}
 			pulls := s5Merges(t, pool, root, s5TaskA(record.TaskRunning, s5AtMergePlace), s5UnstartedB())
 			stopTasks(t, pool, root.Key, root.Generation, "b")
-			linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
+			s5LinkDeploy(t, pool, apply, root.Key, 2)
 			own := pulls["a"]
 			mustSpend(t, "GitHub's merge of a's own pull request", apply("s5-asks-a-merged", intake.PullRequestMerged{Repo: own.Repo,
 				Number: own.Number, MergeSHA: "merge-a", HeadSHA: "head-a", MergedAt: stepClock.Add(30 * time.Minute)}))

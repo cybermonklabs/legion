@@ -120,6 +120,23 @@ func s5Merges(t *testing.T, pool *pgxpool.Pool, issue record.Issue, a planTask, 
 	return pulls
 }
 
+// s5LinkDeploy links acme/deploy#6990 to key and reads it open (linkDeploy, sequence seq), once an
+// earlier run of task a names it (s5NamesLink): under an owner's plan a link holds the close only
+// where a run of the plan names it (R30: setHolds, runNamesPullRequest), so a link no run names
+// holds nothing and its doors ask nothing.
+func s5LinkDeploy(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, key string, seq int64) {
+	t.Helper()
+	s5NamesLink(t, pool, key, deployLink)
+	linkDeploy(t, pool, apply, key, "", seq, "fix/deploy")
+}
+
+// s5NamesLink starts and ends an earlier run of task a of key's generation that names link
+// (seedEarlierPlanLinkRun), so a run of the owner's plan names it (record.Store.PlanRunPullRequests).
+func s5NamesLink(t *testing.T, pool *pgxpool.Pool, key string, link intake.PullRequestLink) {
+	t.Helper()
+	seedEarlierPlanLinkRun(t, pool, storedIssue(t, pool, key), record.PullRequest{Repo: link.Repo, Number: link.Number})
+}
+
 // s5EndsOnlyItsTask fails unless what came after mark ended a alone: a done, b still running, the
 // issue standing at want, where b puts it, and at status, written by no status write after mark,
 // with no merger of a started and no read of the close's checks queued.
@@ -284,7 +301,7 @@ func TestALinkThatClearsTheHoldOfAMergeBeforeTheLastEndsItsTaskAndNotTheIssue(t 
 				root := stepRoot(t, pool, phase.Implementing)
 				pulls := s5Merges(t, pool, root, s5TaskA(record.TaskRunning, s5AtMergePlace), sibling)
 				apply := applyFacts(t, pool, engine)
-				linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
+				s5LinkDeploy(t, pool, apply, root.Key, 2)
 				// a's pull request merged while the link held the close, as the release before took it.
 				merged := pulls["a"]
 				merged.State, merged.MergeSHA, merged.MergedAt = record.PullRequestMerged, "merge-a", stepClock
