@@ -308,8 +308,8 @@ type identifierWToBFixture struct {
 	// it with, which WB-5 reads on a replay of a session's reply in its thread
 	// (wtobDirectReplyReplay).
 	DirectRoot *identifierWToBDirectRoot
-	// RereadRoutes are the keyed routes whose replay re-reads its post, as B's own route table
-	// names them (identifierKeyedRereadRoutes), and StoredHeaders the headers B's request_keys row
+	// RereadRoutes are the keyed routes whose replay re-reads its post at B, as the harness pins
+	// them (identifierKeyedRereadRoutesAtB), and StoredHeaders the headers B's request_keys row
 	// stored when the key's first request wrote it: WB-4b holds the replay of such a route to the
 	// Vary those headers hold.
 	RereadRoutes  map[identifierWToBRouteKey]bool

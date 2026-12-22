@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,8 +20,8 @@ import (
 const identifierKeyedRereadsAPI = "packages/envoy/internal/dispatch/api"
 
 // wtobWB4bReplayVary is the Vary WB-4b holds B's keyed answer to: the merged line, except on a
-// B-created replay of a route B's own route table names as re-reading its post
-// (identifierWToBFixture.RereadRoutes), whose Vary is the lines B's key row stored for the first
+// B-created replay of a route that re-reads its post at B (identifierWToBFixture.RereadRoutes, the
+// pinned identifierKeyedRereadRoutesAtB), whose Vary is the lines B's key row stored for the first
 // request (StoredHeaders), as stored. Such a replay without the stored headers is an error.
 func wtobWB4bReplayVary(c *identifierWToBCase) ([]string, error) {
 	route := identifierWToBRouteKey{strings.ToUpper(c.Request.Method), c.Request.Pattern}
@@ -35,7 +36,7 @@ func wtobWB4bReplayVary(c *identifierWToBCase) ([]string, error) {
 }
 
 // identifierKeyedRereadRoutes is every keyed route whose replay re-reads its post, as the build
-// whose tree is dir declares them (keyedRereads, api/request_keys.go:277-286 at B da72fb0f): each
+// whose tree is dir declares them (keyedRereads, api/request_keys.go:278-287 at B 222d669e): each
 // key of its keyedRereads table, an /api/v1 method and pattern that v1Route copies onto the route
 // (api/routes_versions.go:652), and each routeRow of a route file that names its own Reread, which
 // that build mounts under /api/v2 alone (Versions: onlyV2). A row naming other versions, or a key
@@ -158,6 +159,52 @@ func identifierStringLit(e ast.Expr) (string, bool) {
 	return value, err == nil
 }
 
+// identifierKeyedRereadRoutesAtB is every keyed route whose replay re-reads its post at B
+// 222d669e, as identifierKeyedRereadRoutes reads B's tree there. WB-4b takes its routes from this
+// list, never from a tree, so a rule's values hold no input from B's source;
+// identifierKeyedRereadDrift holds the list to B's tree.
+var identifierKeyedRereadRoutesAtB = map[identifierWToBRouteKey]bool{
+	{http.MethodPatch, "/api/v1/comments/{id}"}:        true, // api/request_keys.go:279
+	{http.MethodPost, "/api/v1/comments/{id}/resolve"}: true, // api/request_keys.go:280
+	{http.MethodPost, "/api/v1/comments/{id}/reopen"}:  true, // api/request_keys.go:281
+	{http.MethodPost, "/api/v1/comments/{id}/accept"}:  true, // api/request_keys.go:282
+	{http.MethodPost, "/api/v1/comments/{id}/reject"}:  true, // api/request_keys.go:283
+	{http.MethodPost, "/api/v1/comments/{id}/reply"}:   true, // api/request_keys.go:284
+	{http.MethodPatch, "/api/v1/messages/{id}"}:        true, // api/request_keys.go:285
+	{http.MethodPost, "/api/v1/messages/{id}/reply"}:   true, // api/request_keys.go:286
+	{http.MethodDelete, "/api/v2/comments/{id}"}:       true, // api/route_api_v2_comments_{id}+delete.go:11, :37
+	{http.MethodPatch, "/api/v2/comments/{id}"}:        true, // api/route_api_v2_comments_{id}+patch.go:9, :28
+	{http.MethodPost, "/api/v2/comments/{id}/replies"}: true, // api/route_api_v2_comments_{id}_replies+post.go:12, :40
+	{http.MethodPut, "/api/v2/comments/{id}/state"}:    true, // api/route_api_v2_comments_{id}_state+put.go:11, :46
+	{http.MethodDelete, "/api/v2/messages/{id}"}:       true, // api/route_api_v2_messages_{id}+delete.go:12, :30
+	{http.MethodPatch, "/api/v2/messages/{id}"}:        true, // api/route_api_v2_messages_{id}+patch.go:12, :27
+	{http.MethodPost, "/api/v2/messages/{id}/replies"}: true, // api/route_api_v2_messages_{id}_replies+post.go:12, :43
+}
+
+// identifierKeyedRereadDrift names each route that the build whose tree is dir declares as
+// re-reading its post (identifierKeyedRereadRoutes) and pinned lacks, and each route pinned holds
+// that the tree does not declare, or says why the tree is unread; it is empty where the two sets
+// are equal. WB-4b would hold B's replay of a route B added or dropped to a Vary B does not send.
+func identifierKeyedRereadDrift(pinned map[identifierWToBRouteKey]bool, dir string) []string {
+	declared, err := identifierKeyedRereadRoutes(dir)
+	if err != nil {
+		return []string{fmt.Sprintf("the keyed reread routes of %s are unread: %v", dir, err)}
+	}
+	var drift []string
+	for route := range declared {
+		if !pinned[route] {
+			drift = append(drift, fmt.Sprintf("B's tree adds %s %s, which the pinned list lacks", route.Method, route.Pattern))
+		}
+	}
+	for route := range pinned {
+		if !declared[route] {
+			drift = append(drift, fmt.Sprintf("B's tree drops %s %s, which the pinned list holds", route.Method, route.Pattern))
+		}
+	}
+	slices.Sort(drift)
+	return drift
+}
+
 // TestIdentifierKeyedRereadRoutesReadsTheBuildsRouteTable holds the reader to a tree laid out as
 // B's: the table's /api/v1 keys and the /api/v2 rows that name a Reread, and an error naming a row
 // it cannot read rather than a route left out.
@@ -210,6 +257,59 @@ var _ = declareRow(func(s *server) routeRow {
 	} {
 		if _, err := identifierKeyedRereadRoutes(tree(t, files)); err == nil {
 			t.Errorf("%s: the reader must fail naming it", name)
+		}
+	}
+}
+
+// TestIdentifierKeyedRereadDriftNamesEachRouteBAddsOrDrops holds the drift check to a tree laid out
+// as B's that declares the pinned list: that tree passes, and its keyedRereads table with one route
+// more, or one route fewer, fails naming that route.
+func TestIdentifierKeyedRereadDriftNamesEachRouteBAddsOrDrops(t *testing.T) {
+	t.Parallel()
+	tree := func(t *testing.T, routes map[identifierWToBRouteKey]bool) string {
+		t.Helper()
+		dir := t.TempDir()
+		api := filepath.Join(dir, identifierKeyedRereadsAPI)
+		if err := os.MkdirAll(api, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		constant := func(method string) string { return "http.Method" + method[:1] + strings.ToLower(method[1:]) }
+		keys := "package api\nvar keyedRereads = map[string]keyedReread{\n"
+		for i, route := range slices.SortedFunc(maps.Keys(routes), func(a, b identifierWToBRouteKey) int { return strings.Compare(a.Method+a.Pattern, b.Method+b.Pattern) }) {
+			v2, ok := strings.CutPrefix(route.Pattern, "/api/v2")
+			if !ok {
+				keys += fmt.Sprintf("\t%s + %q: (*server).reread,\n", constant(route.Method), " "+route.Pattern)
+				continue
+			}
+			row := fmt.Sprintf("package api\nvar _ = declareRow(func(s *server) routeRow {\n\treturn routeRow{Method: %s, Pattern: %q, Versions: onlyV2, Reread: (*server).reread}\n})\n", constant(route.Method), v2)
+			if err := os.WriteFile(filepath.Join(api, fmt.Sprintf("route_%d.go", i)), []byte(row), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(api, "request_keys.go"), []byte(keys+"}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	if drift := identifierKeyedRereadDrift(identifierKeyedRereadRoutesAtB, tree(t, identifierKeyedRereadRoutesAtB)); len(drift) != 0 {
+		t.Errorf("a tree that declares the pinned list must pass: %v", drift)
+	}
+	more := maps.Clone(identifierKeyedRereadRoutesAtB)
+	more[identifierWToBRouteKey{http.MethodDelete, "/api/v1/messages/{id}"}] = true
+	fewer := maps.Clone(identifierKeyedRereadRoutesAtB)
+	delete(fewer, identifierWToBRouteKey{http.MethodPatch, "/api/v1/comments/{id}"})
+	for _, c := range []struct {
+		name   string
+		routes map[identifierWToBRouteKey]bool
+		named  string
+	}{
+		{"a keyedRereads table with one route more", more, "B's tree adds DELETE /api/v1/messages/{id}, which the pinned list lacks"},
+		{"a keyedRereads table with one route fewer", fewer, "B's tree drops PATCH /api/v1/comments/{id}, which the pinned list holds"},
+	} {
+		if drift := identifierKeyedRereadDrift(identifierKeyedRereadRoutesAtB, tree(t, c.routes)); !slices.Equal(drift, []string{c.named}) {
+			t.Errorf("%s must fail naming %q alone: %v", c.name, c.named, drift)
+		} else {
+			t.Logf("must-fail control %s: %s", c.name, drift[0])
 		}
 	}
 }

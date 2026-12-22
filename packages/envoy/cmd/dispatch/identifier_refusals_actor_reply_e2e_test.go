@@ -203,7 +203,7 @@ func actorReplyPrediction(rt actorReplyRoute, branch, step string, seed actorRep
 // predict for the step's write (actorReplyPrediction, actorAcceptPrediction), nil for a step that
 // answers no write of its own. root is the direct message the step replies to, as the stack's seed
 // sent it, which WB-5 reads on a replay. rereads is, on a repeat compared W-to-B, the keyed routes
-// B's route table names as re-reading their post (actorRereadRoutes), which WB-4b's replay rule
+// the harness pins as re-reading their post at B (actorRereadRoutes), which WB-4b's replay rule
 // reads. step is the step's name and seed the seed of the item it replies to, as the stack sent
 // them, from which the W-to-B list's reply entries take their inputs (actorStepFixture).
 type actorReplyObs struct {
@@ -366,24 +366,24 @@ func actorCompareRepeat(mode identifierComparisonMode, caseID string, lo, ro act
 	return compareIdentifierAnswers(lo.observed, ro.observed, cfg)
 }
 
-// actorRereadRouteSets is, by B's source tree, the keyed routes whose replay re-reads its post as
-// that tree declares them (identifierKeyedRereadRoutes), read once per tree.
-var actorRereadRouteSets sync.Map
+// actorRereadDrift is, by B's source tree, how the keyed reread routes that tree declares differ
+// from the pinned list (identifierKeyedRereadDrift), read once per tree.
+var actorRereadDrift sync.Map
 
-// actorRereadRoutes is the keyed routes B's own route table names as re-reading their post on a
-// replay, read from B's source tree; a tree the reader cannot read fails the test.
+// actorRereadRoutes is the keyed routes whose replay re-reads its post at B, as the harness pins
+// them (identifierKeyedRereadRoutesAtB). A B source tree that declares other routes fails the
+// test, naming each route it adds or drops.
 func actorRereadRoutes(t *testing.T, h *identifierRefusalsHarness) map[identifierWToBRouteKey]bool {
 	t.Helper()
 	dir := h.Inputs.Base.SourceTree.Dir
-	if routes, ok := actorRereadRouteSets.Load(dir); ok {
-		return routes.(map[identifierWToBRouteKey]bool)
+	drift, ok := actorRereadDrift.Load(dir)
+	if !ok {
+		drift, _ = actorRereadDrift.LoadOrStore(dir, identifierKeyedRereadDrift(identifierKeyedRereadRoutesAtB, dir))
 	}
-	routes, err := identifierKeyedRereadRoutes(dir)
-	if err != nil {
-		t.Fatalf("read B's keyed reread routes from %s: %v", dir, err)
+	if drift := drift.([]string); len(drift) > 0 {
+		t.Fatalf("WB-4b: the keyed reread routes of B %s are not the ones the harness pins: %s", h.Inputs.Base.DispatchCommit, strings.Join(drift, "; "))
 	}
-	actorRereadRouteSets.Store(dir, routes)
-	return routes
+	return identifierKeyedRereadRoutesAtB
 }
 
 // actorStoredHeaders is the headers B's request_keys row stored when first, the step whose key a
