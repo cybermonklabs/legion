@@ -7,8 +7,12 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"sync/atomic"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -22,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/listenfd"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func (state *startupState) prepareServer() {
@@ -276,6 +281,9 @@ func (state *startupState) serve() {
 	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
 	// loop, whose goroutines prepareServer started, begin.
 	close(serving)
+	if natsClient != nil {
+		go awaitAuditControlBucket(ctx, natsClient, boot.NATSReplicas)
+	}
 	// The importer's flights outlive the ticker's context, so they are closed inside the
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still
 	// fetching then would write into a closing pool. The keyword fill is waited for here too, so
@@ -336,3 +344,32 @@ const (
 	// this is 650 seconds, above the balancer's 600 (conn_age_test.go holds it there).
 	idleTimeout = 650 * time.Second
 )
+
+var auditControlWaiting atomic.Bool
+
+func awaitAuditControlBucket(ctx context.Context, natsClient *bus.Client, replicas int) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(10 * time.Second):
+	}
+	for {
+		var err error
+		if natsClient.Connected() {
+			_, err = bus.EnsureKeyValue(ctx, natsClient.Conn, natsClient.JS(), &nats.KeyValueConfig{Bucket: topology.AuditControlBucket, History: 1, Storage: nats.FileStorage, Replicas: max(replicas, 1)})
+		} else {
+			err = errors.New("NATS is not connected")
+		}
+		if err == nil {
+			auditControlWaiting.Store(false)
+			return
+		}
+		auditControlWaiting.Store(true)
+		slog.Warn("dispatch: waiting for KV_"+topology.AuditControlBucket+", which this server opens after readiness", "error", err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(2 * time.Second):
+		}
+	}
+}

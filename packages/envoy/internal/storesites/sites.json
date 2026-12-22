@@ -370,6 +370,28 @@
   ],
   "sites": [
     {
+      "package": "github.com/sjawhar/envoy/cmd/dispatch",
+      "function": "awaitAuditControlBucket",
+      "call": "github.com/sjawhar/envoy/internal/bus.EnsureKeyValue",
+      "store": "KV_envoy_audit_control",
+      "ordinal": 0,
+      "verbs": [
+        "CREATE",
+        "INFO",
+        "UPDATE"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "open",
+          "when": "after-readiness",
+          "by": "start"
+        }
+      ],
+      "gate": "bus.openKeyValue on the connection of a client with ENVOY_STREAMS_OPERATOR_MADE=1 creates no bucket (a missing one is StoreNotMade, or ErrBucketMissing for a copied bucket) and raises no copies (it does not call raiseStream)"
+    },
+    {
       "package": "github.com/sjawhar/envoy/cmd/listener",
       "function": "(*sessionRelays).probeIncarnationMatches",
       "call": "(github.com/nats-io/nats.go.JetStreamManager).GetMsg",
@@ -5692,6 +5714,18 @@
           "store": "ENVOY_NOTIFICATIONS",
           "ordinal": 0
         }
+      }
+    },
+    {
+      "name": "KV_envoy_audit_control",
+      "needed_by": [
+        {
+          "process": "dispatch",
+          "settings": {}
+        }
+      ],
+      "maker": {
+        "kind": "row"
       }
     },
     {
