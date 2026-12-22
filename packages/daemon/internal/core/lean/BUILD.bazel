@@ -54,7 +54,7 @@ lean_cores(
 harness_test(
     name = "entry_test_test",
     src = "entry-test.test.sh",
-    data = ["entry-test.sh"],
+    data = ["entry-test.sh", ":Cores.Workflow.UnreadRules", ":Cores.Workflow.ProgressCloseWhole", ":Cores.Acceptance.Settle.MoveOnUnconstrained", ":Cores.Acceptance.Settle.StayMoved", ":Cores.Acceptance.Settle.DoneUnattested", ":Cores.Acceptance.Workflow.AttestingStillDropsMergerOwed"],
 )
 
 # compare.sh, the run targets' launcher: the variables `bazel run` does not set, the outputs

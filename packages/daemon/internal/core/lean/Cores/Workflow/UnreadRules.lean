@@ -195,7 +195,7 @@ theorem attester_unread_rejoins : RejoinsIn UnreadAttesterCase returnLacking := 
 where its last join's snapshot is not the one its gate reads now. -/
 theorem gate_attester_unread_rejoins : RejoinsIn UnreadGateAttesterCase returnLacking := fun st hc j hj hu =>
   (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadGateAttesterCase hu) hu.1.calm
-    (by rw [stallsAtGate_running hu.2.1]; simp [hu.2.2.2.2.2.2])).1 hu.2.2.2.2.2.1
+    (by rw [stallsAtGate_running hu.2.1, hu.2.2.2.2.2.2]; simp)).1 hu.2.2.2.2.2.1
 
 /-- The copy's settle does not rejoin such a task whose last join's snapshot is the one its gate reads now: it leaves
 it as it was, the told record of its stall standing. `Unread` holds no task verifying: while one does, the
@@ -205,8 +205,11 @@ theorem gate_attester_unread_stalls : StallsIn UnreadGateStallCase returnLacking
     (by
       rw [stallsAtGate_running hu.2.1]
       have hm : passMoved st.s (st.s.tasks.getD j default) = false := by
-        simp [passMoved, hu.1.2.2.2.2.1]
-      simp [hm, hu.2.2.2.2.2])
+        unfold passMoved
+        rw [hu.1.2.2.2.2.1]
+        simp
+      rw [hm, hu.2.2.2.2.2]
+      decide)
 
 /-! ## Every other case is as it was -/
 

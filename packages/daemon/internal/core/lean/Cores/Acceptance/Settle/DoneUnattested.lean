@@ -46,10 +46,11 @@ theorem doneOut_is_not_a_settle :
   have hW : ∀ k, k < 1 →
       ¬ TellsUnreadStalled incompleteCase.s (incompleteCase.s.tasks.getD k default) ∧
         ¬ TellsWorkStalled incompleteCase.s (incompleteCase.s.tasks.getD k default) := by decide +kernel
+  have hV : aTaskVerifies (finishedTasks incompleteCase.s) = false := by decide +kernel
   have hne : doneOut.s.tasks ≠ finishedTasks incompleteCase.s := by decide +kernel
   have key : SettleChain incompleteCase doneOut → False := fun hc =>
     hne (chain_left hc (fun k hk => hL k (by rw [hlen] at hk; exact hk))
-      (fun k hk => hW k (by rw [hlen] at hk; exact hk))).1
+      (fun k hk => hW k (by rw [hlen] at hk; exact hk)) (fun _ _ _ _ => hV)).1
   refine ⟨?_, fun h => ?_⟩
   · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
     exact key (hr rfl rfl).2
@@ -88,10 +89,11 @@ theorem runOut_is_not_a_settle :
   have hW : ∀ k, k < 1 →
       ¬ TellsUnreadStalled runCase.s (runCase.s.tasks.getD k default) ∧
         ¬ TellsWorkStalled runCase.s (runCase.s.tasks.getD k default) := by decide +kernel
+  have hV : aTaskVerifies (finishedTasks runCase.s) = false := by decide +kernel
   have hne : runOut.s.tasks ≠ finishedTasks runCase.s := by decide +kernel
   have key : SettleChain runCase runOut → False := fun hc =>
     hne (chain_left hc (fun k hk => hL k (by rw [hlen] at hk; exact hk))
-      (fun k hk => hW k (by rw [hlen] at hk; exact hk))).1
+      (fun k hk => hW k (by rw [hlen] at hk; exact hk)) (fun _ _ _ _ => hV)).1
   refine ⟨?_, fun h => ?_⟩
   · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
     exact key (hr rfl rfl).2
