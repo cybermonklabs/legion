@@ -85,7 +85,7 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	root := &cobra.Command{
 		Use:   "legion-carry [<target>]",
 		Short: "Merge the target into the checked-out branch, carrying the branch across the target's structural moves",
-		Long: `Merge the target (default origin/main under git, main@origin under jj) into the branch
+		Long: `Merge the target (by default, origin's main branch) into the branch
 checked out in this checkout. Every move map the target added since the branch's merge base is
 applied to the merge base and to the branch head, and the target is merged with the transformed
 head over the transformed base in one merge. A clean merge is committed with the branch head as
