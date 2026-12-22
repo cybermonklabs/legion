@@ -146,6 +146,7 @@ func wantThisContract(t *testing.T, body []byte) {
 // check's `role`, the key contract 54 added. A caller at this daemon's own contract is served
 // the body this contract writes: neither stand-in, and every check's role.
 func TestACallerAtTheFloorIsServedTheStandInsAndNoCheckRole(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		remote string
@@ -189,6 +190,7 @@ func TestACallerAtTheFloorIsServedTheStandInsAndNoCheckRole(t *testing.T) {
 // process keeps failing until it is replaced. The pod of the next case differs in which of its
 // builds reads that body, and in nothing else.
 func TestAMixedPodIsServedTheHighestsKeysAndTheLowestsStandIns(t *testing.T) {
+	t.Parallel()
 	claims := mixedPodClaims(ServingFloor, claimsToRefreshContract)
 	logs := &bytes.Buffer{}
 	handler := shapedServer(t, populatedState(t), claims, logs, true)
@@ -239,6 +241,7 @@ func TestAMixedPodIsServedTheHighestsKeysAndTheLowestsStandIns(t *testing.T) {
 // `check.role`, and every reader from 54 on requires it. The two pods differ in who reads the
 // answer and in nothing else.
 func TestAPodWhoseNewestBuildStatesItsOwnContractIsServedTheOldests(t *testing.T) {
+	t.Parallel()
 	logs := &bytes.Buffer{}
 	handler := shapedServer(t, populatedState(t), mixedPodClaims(ServingFloor, DaemonAPIVersion()), logs, true)
 	floor := stateStating(t, handler, "192.0.2.1:41000", ServingFloor)
@@ -907,6 +910,7 @@ func eachValueStrip(t *testing.T, read func(t *testing.T, row valueStrip, tc val
 // A row with no case fails, so a strip is added to the table with the mixed pod it is read on
 // (eachValueStrip).
 func TestEveryValueStripFollowsThePodsLowestContract(t *testing.T) {
+	t.Parallel()
 	eachValueStrip(t, func(t *testing.T, _ valueStrip, tc valueStripCase) {
 		logs := &bytes.Buffer{}
 		state := tc.state(t)
@@ -965,6 +969,7 @@ func TestEveryValueStripFollowsThePodsLowestContract(t *testing.T) {
 // whose body does not carry the word, so a strip is added to the table with the body it is read
 // on (eachValueStrip).
 func TestEveryValueStripHoldsBackAValueNoRowDeclares(t *testing.T) {
+	t.Parallel()
 	for _, field := range EnumeratedFields() {
 		for _, value := range field.Values {
 			if value.Value == undeclaredValue {
@@ -1092,6 +1097,7 @@ var keysOfThisContract = []string{`"lowestPluginContract"`, `"updateState"`, `"w
 // claim at shapedAnswersContract or above is in no pod's reckoning either: it states its own
 // contract and reads no pod-decided body (podContracts).
 func TestAClaimThatHoldsNoProcessIsInNoPodsReckoning(t *testing.T) {
+	t.Parallel()
 	stopped := []supervise.Claim{
 		{Token: "legion-legion-legion-207-tester", State: supervise.StateRetired, PluginContract: 30},
 		{Token: "legion-legion-legion-207-reviewer", State: supervise.StateFailed, PluginContract: 31},
@@ -1120,6 +1126,7 @@ func TestAClaimThatHoldsNoProcessIsInNoPodsReckoning(t *testing.T) {
 // pod-decided body for a process that never reads it (podContracts). A pod of those alone
 // reports nothing, and its callers that state no contract are served this daemon's own body.
 func TestAClaimThatStatesItsOwnContractIsInNoPodsReckoning(t *testing.T) {
+	t.Parallel()
 	lowest, highest, recorded := podContracts(podClaims(DaemonAPIVersion()), statePodUID)
 
 	if lowest != 0 || highest != 0 || recorded != "" {
@@ -1136,6 +1143,7 @@ func TestAClaimThatStatesItsOwnContractIsInNoPodsReckoning(t *testing.T) {
 // The four edges of the contract a caller is served, and the one log line each of the outer two
 // writes.
 func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
+	t.Parallel()
 	logs := &bytes.Buffer{}
 	full := shapedServer(t, populatedState(t), podClaims(DaemonAPIVersion()), logs, true)
 	whole := stateStating(t, full, statePodAddr+":41000", 0)
@@ -1315,6 +1323,7 @@ func processlessClaims(contract int) []supervise.Claim {
 // the agent actions' answer and the owed answer, and panic on anything else: a row handed the
 // wrong type would fail here as an answer with no row does, and never serve that body unshaped.
 func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
+	t.Parallel()
 	state := populatedState(t)
 	for _, answer := range Answers() {
 		t.Run(string(answer.ID), func(t *testing.T) {
@@ -1450,6 +1459,7 @@ func reflectEqualBody(shaped any, body map[string]string) bool {
 // the stale-caller refusal reading the contract the claim's registration recorded rather than the
 // header's number.
 func TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal(t *testing.T) {
+	t.Parallel()
 	h, logs := newStaleHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"
@@ -1481,6 +1491,7 @@ func TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal(t *testing.T) {
 // no plugin, a claim whose update round is open, a claim stored working, and every claim of a
 // daemon that can relaunch nothing is served on the contract its registration recorded.
 func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
+	t.Parallel()
 	recorded := DaemonAPIVersion() - 1
 	stated := http.Header{pluginContractHeader: []string{strconv.Itoa(ServingFloor)}}
 

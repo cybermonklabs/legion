@@ -110,6 +110,7 @@ func heldRootHarness(t *testing.T, github *heldRootGitHub) (*harness, *factRecor
 // admitted root reads nothing and carries no read (TestAnArchitectClosesItsAdmittedRoot, whose
 // server holds no token source at all).
 func TestTheCloseOfAHeldRootCarriesWhatGitHubShowsOfItsBranches(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		serve func(g *heldRootGitHub)
@@ -160,6 +161,7 @@ func TestTheCloseOfAHeldRootCarriesWhatGitHubShowsOfItsBranches(t *testing.T) {
 // renamed after the record took it), or the two have no common ancestor, for which GitHub's 404
 // says so. Each writes and records nothing.
 func TestTheCloseOfAHeldRootIsRefusedWhereGitHubDoesNotAnswer(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name         string
 		serve        func(g *heldRootGitHub)
@@ -224,6 +226,7 @@ func heldRootWorkflowHarness(t *testing.T, github *heldRootGitHub) (*harness, *s
 // root whose implementer took no turn, passes the record's judgement, reads GitHub, and is answered
 // 502 CLOSE_BRANCHES_UNREAD. Neither writes anything in Dispatch.
 func TestTheRecordsRefusalOfAHeldRootComesBeforeTheReadOfItsBranches(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		turned bool

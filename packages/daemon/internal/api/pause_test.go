@@ -261,6 +261,7 @@ func (h *pauseHarness) wantActs(pauses, resumes int, endedBy, endedBySession str
 // TestPauseRoutes is the API half of check k5 of dispatch://INFRA-3759: the pause and resume
 // routes over the real pause service and a database of their own.
 func TestPauseRoutes(t *testing.T) {
+	t.Parallel()
 	controller := PauseActorView{Kind: "controller", Session: "ses_controller"}
 	operator := PauseActorView{Kind: "operator"}
 
@@ -637,6 +638,7 @@ func TestPauseRoutes(t *testing.T) {
 // paused, the pause with the claims whose stop it waits on and the rows it holds; once it has
 // ended, the last pause with who ended it and no `paused`.
 func TestPauseStateTxReadsThePauseThroughTheStatesSnapshot(t *testing.T) {
+	t.Parallel()
 	h := newPauseHarness(t, pauseCapable())
 	ctx := context.Background()
 	if err := h.store.PutClaim(ctx, supervise.Claim{Token: "legion-legion-legion-208-implementer", Project: testProject,

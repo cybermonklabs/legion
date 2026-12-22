@@ -123,6 +123,7 @@ func askedPattern(pattern string) (method, target string) {
 // whatever the answer: the wrapper sets the header before the mux chooses a route, so a success,
 // a refusal, the catch-all's 404 and a known path asked with the wrong method all carry it.
 func TestEveryAnswerStatesTheDaemonsContract(t *testing.T) {
+	t.Parallel()
 	want := strconv.Itoa(DaemonAPIVersion())
 	server := NewServer("127.0.0.1", 8437, Options{State: fakeSource{}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}}})
 

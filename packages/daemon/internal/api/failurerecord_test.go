@@ -211,6 +211,7 @@ func startedTask(t *testing.T, h *harness, issue string, role claim.Role) string
 // The record is driven through the supervision's own terminal path rather than written by hand:
 // a view built from a claim no failure wrote would pass whatever the daemon records.
 func TestTheFailureRecordOverTheRoutes(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	limits := h.supervisor.deps.Limits
 	failed := failedWorker(t, h, failureHeldIssue, "ses_implementer_220")

@@ -765,6 +765,7 @@ func servedAt(t *testing.T, body []byte, contract int) []byte {
 // everything. The claims are the state snapshot's own, so there is no readable state whose
 // caller's contract is unknown: a snapshot without them is no state, and the route refuses it.
 func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
+	t.Parallel()
 	full := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(supervise.PodUpdateContract-1))
 	fullWakes, fullCarried := wakesServed(t, full)
 	fullCalls, _ := stepsServed(t, full)
@@ -1574,6 +1575,7 @@ func strandedServed(t *testing.T, body []byte) (stranded []map[string]string, ca
 // are served every entry. The populated state's report names LEGION-241's failed checker, a claim
 // of a role of the deployment, so a pod below deploymentRolesContract is served no entry of it.
 func TestTheStateRouteServesAPodItsPluginContractsStrandedClaims(t *testing.T) {
+	t.Parallel()
 	full := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(retiredStrandedContract-1))
 	every, carried := strandedServed(t, full)
 	// A pod below retiredStrandedContract is below deploymentRolesContract too, so its entries are
@@ -1622,6 +1624,7 @@ func TestTheStateRouteServesAPodItsPluginContractsStrandedClaims(t *testing.T) {
 // The body a pod a contract behind is served is a copy: the next caller of the same daemon, at
 // this contract, is served the state as the source answered it, update rounds and all.
 func TestTheStateServedToAPodAContractBehindLeavesTheNextCallersStateWhole(t *testing.T) {
+	t.Parallel()
 	handler := stateServer(t, populatedState(t), podClaims(supervise.PodUpdateContract-1))
 
 	behind := stateAsked(t, handler, statePodAddr+":41000")
@@ -1720,6 +1723,7 @@ func populatedRepositoriesAt152(t *testing.T) repositoriesAt152 {
 // `owners`, `mapped` and `refused`, which its reader requires; and with `withoutWebhookApp` not
 // written on this contract's block, each row of a caller served it fails here.
 func TestTheRepositoriesBlockIsNarrowedBelowItsContract(t *testing.T) {
+	t.Parallel()
 	full := populatedState(t).Repositories
 	if len(full.Live) == 0 || len(full.Caches) == 0 {
 		t.Fatalf("the fixture's repositories %+v name no live repository or no cache; this test proves nothing", full)
@@ -1823,6 +1827,7 @@ func TestTheRepositoriesBlockIsNarrowedBelowItsContract(t *testing.T) {
 // block held by pointer, say): the operator after the caller is then served contract 152's shape,
 // and this fails.
 func TestTheStateServedToAPodBeforeTheRepositoriesContractLeavesTheNextCallersStateWhole(t *testing.T) {
+	t.Parallel()
 	handler := stateServer(t, populatedState(t), podClaims(repositoriesLiveContract-1))
 
 	behind := stateStating(t, handler, statePodAddr+":41000", repositoriesLiveContract-1)

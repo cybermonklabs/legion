@@ -936,6 +936,8 @@ func servedRecordsAt(contract int, served map[shapeKey]answerShape, walked map[s
 // entry whose rows moved after its fixture was written is red here until its fixture is written
 // again.
 func TestEntryFixtures(t *testing.T) {
+	// Not parallel: under -update or -update-entry it writes the entry fixtures under the source
+	// tree (packageEntryFixtures), which the package's record tests read.
 	entries := NumberedEntries()
 	if !rewritingFixtures() {
 		composed := buildRecords(t)

@@ -44,6 +44,7 @@ func stepsServed(t *testing.T, body []byte) (calls []string, views int) {
 // readable state whose caller's contract is unknown: a snapshot without them is no state, and
 // the route refuses it.
 func TestTheStateRouteServesAPodItsPluginContractsStallRecord(t *testing.T) {
+	t.Parallel()
 	full := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(stallRecordContract))
 	wantCalls, wantViews := stepsServed(t, full)
 	if len(wantCalls) == 0 || wantViews == 0 {
@@ -92,6 +93,7 @@ func TestTheStateRouteServesAPodItsPluginContractsStallRecord(t *testing.T) {
 // The body a pod before the contract is served is a copy: the next caller of the same daemon, at
 // that contract, is served the state as the source answered it, step records and all.
 func TestTheStateServedToAPodBeforeTheStallRecordContractLeavesTheNextCallersStateWhole(t *testing.T) {
+	t.Parallel()
 	handler := stateServer(t, populatedState(t), podClaims(stallRecordContract-1))
 
 	behind := stateAsked(t, handler, statePodAddr+":41000")
@@ -112,6 +114,7 @@ func TestTheStateServedToAPodBeforeTheStallRecordContractLeavesTheNextCallersSta
 // issue, so no claim view of the state can carry one, and `legion claims list` is where an
 // operator reads what a stuck controller is doing.
 func TestTheOperatorsControllerClaimCarriesItsStepRecord(t *testing.T) {
+	t.Parallel()
 	startedAt := time.Date(2026, 9, 22, 9, 40, 2, 0, time.UTC)
 	step := supervise.StepRecord{
 		At:            startedAt,
@@ -151,6 +154,7 @@ func TestTheOperatorsControllerClaimCarriesItsStepRecord(t *testing.T) {
 // at all, on either surface: the key is absent rather than an object of empty fields, which is
 // what the schemas on the other side of this wire read it as.
 func TestAClaimWhoseAgentHasNotSteppedCarriesNoRecord(t *testing.T) {
+	t.Parallel()
 	if view := StepViewOf(supervise.StepRecord{}); view != nil {
 		t.Fatalf("StepViewOf(the zero record) = %+v, want nothing", view)
 	}

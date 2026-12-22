@@ -308,6 +308,7 @@ func requestShapeProblems(onFile []requestShape, walked map[string][]string, dec
 // `-update` is red here, and so is one that reads a field its record does not hold and no row
 // declares.
 func TestEveryRecordedRequestFieldIsReadByName(t *testing.T) {
+	t.Parallel()
 	if rewritingFixtures() {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
 	}

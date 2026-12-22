@@ -142,6 +142,7 @@ func returnedToARefusedStart(t *testing.T, defined bool) (*harness, liveClaim) {
 // refuses at every turn's end. The control defines the role, so the start runs, its claim owes its
 // step, and its completion of the run that start opened is taken.
 func TestARefusedStartsClaimOwesNothing(t *testing.T) {
+	t.Parallel()
 	for _, defined := range []bool{false, true} {
 		name := "the deployment defines no role first: the refused start supersedes first's run"
 		if defined {

@@ -421,6 +421,7 @@ func phaseRowOf(t *testing.T, h *harness, key string, role claim.Role) *record.P
 // step, testing in the default steps this issue walks, where without the read it would wait in
 // implementing for that webhook.
 func TestHandoffCompleteRecordsTheImplementersRecordAndTheOpenPullRequestGitHubShows(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	h := newWorkflowHandoffHarness(t, github, io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
@@ -466,6 +467,7 @@ func TestHandoffCompleteRecordsTheImplementersRecordAndTheOpenPullRequestGitHubS
 // under that key is the first, which Dispatch replays, so no second record is written. Sent again
 // with another report it is HANDOFF_RETRY_CHANGED. Neither moves anything.
 func TestOneCallFinishesAStepWithTheReportTheDaemonWrites(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	seedPullRequest(t, h, "LEGION-208", headSHA)
@@ -515,6 +517,7 @@ func TestOneCallFinishesAStepWithTheReportTheDaemonWrites(t *testing.T) {
 // completion is applied as any completion is, rather than refused for a member the request type
 // does not name.
 func TestHandoffCompleteAsAPluginAt85SendsItWithReadyFalseIsApplied(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
@@ -536,6 +539,7 @@ func TestHandoffCompleteAsAPluginAt85SendsItWithReadyFalseIsApplied(t *testing.T
 // daemon's merge. No daemon at 86 or later merges, so accepting it would record a completion that
 // merges nothing: the call is refused with a code of its own, and nothing is recorded.
 func TestHandoffCompleteWithReadyTrueIsRefused(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Merging)
 	merger := newLiveClaim(t, h, "LEGION-208", claim.RoleMerger)
@@ -555,6 +559,7 @@ func TestHandoffCompleteWithReadyTrueIsRefused(t *testing.T) {
 // of another type is no body any plugin builds, and the decoder's type check refuses it before
 // the route reads anything: the refusal names the field's type, and nothing is recorded.
 func TestHandoffCompleteWithReadyNotABooleanIsRefused(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Merging)
 	merger := newLiveClaim(t, h, "LEGION-208", claim.RoleMerger)
@@ -577,6 +582,7 @@ func TestHandoffCompleteWithReadyNotABooleanIsRefused(t *testing.T) {
 // same completion, once the pull request is open, is applied and moves the issue to its task's
 // next step (testing, in the default steps this issue walks).
 func TestHandoffCompleteWithNoOpenPullRequestRecordsNothing(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	github.set(func(g *handoffGitHub) { g.pullState = "closed" })
 	h := newWorkflowHandoffHarness(t, github, io.Discard)
@@ -604,6 +610,7 @@ func TestHandoffCompleteWithNoOpenPullRequestRecordsNothing(t *testing.T) {
 // read, the read's failure logged at warn, and the issue waits in implementing for a pull request
 // to be recorded, by its opened webhook or the required-checks pass.
 func TestHandoffCompleteAppliesTheCompletionWhenGitHubFailsTheRead(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	github.set(func(g *handoffGitHub) { g.fail["pulls"] = http.StatusBadGateway })
 	var logs bytes.Buffer
@@ -637,6 +644,7 @@ func TestHandoffCompleteAppliesTheCompletionWhenGitHubFailsTheRead(t *testing.T)
 // as before. The refusal of a first completion at another head than the open pull request's,
 // HANDOFF_NO_PULL_REQUEST, is handoff_base_test.go's.
 func TestAHeldCompletionWaitsForAPullRequestAtItsOwnHead(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		opened string
@@ -701,6 +709,7 @@ func TestAHeldCompletionWaitsForAPullRequestAtItsOwnHead(t *testing.T) {
 // synchronize that brings the head to its commit moves the issue to its task's next step
 // (testing, in the default steps this issue walks).
 func TestAnUnreadCompletionWaitsForTheRecordedPullRequestToReachItsCommit(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	github.set(func(g *handoffGitHub) { g.fail["pulls"] = http.StatusBadGateway })
 	h := newWorkflowHandoffHarness(t, github, io.Discard)
@@ -731,6 +740,7 @@ func TestAnUnreadCompletionWaitsForTheRecordedPullRequestToReachItsCommit(t *tes
 // at the head GitHub shows the pull request open at moves the issue to its task's next step
 // (testing, in the default steps this issue walks), and no pull-request-missing is queued.
 func TestACompletionsOwnReadTellsNothingOfTheCompletionItReplaces(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	github.set(func(g *handoffGitHub) { g.fail["pulls"] = http.StatusBadGateway })
 	h := newWorkflowHandoffHarness(t, github, io.Discard)
@@ -783,6 +793,7 @@ func recordPullRequest(t *testing.T, h *harness, state record.PullRequestState) 
 // completion is refused naming it, since its close told the architect, which decides the issue's
 // phase, and nothing is recorded.
 func TestHandoffCompleteNamesTheClosedPullRequestTheRecordHolds(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	github.set(func(g *handoffGitHub) { g.pullState = "closed" })
 	h := newWorkflowHandoffHarness(t, github, io.Discard)
@@ -809,6 +820,7 @@ func TestHandoffCompleteNamesTheClosedPullRequestTheRecordHolds(t *testing.T) {
 // walks) on the merged record, where a refusal would leave it in implementing with nothing
 // recorded and nobody told.
 func TestHandoffCompleteOnAMergedPullRequestMovesTheIssueToTesting(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	github.set(func(g *handoffGitHub) { g.pullState, g.merged = "closed", true })
 	h := newWorkflowHandoffHarness(t, github, io.Discard)
@@ -830,6 +842,7 @@ func TestHandoffCompleteOnAMergedPullRequestMovesTheIssueToTesting(t *testing.T)
 // completion - a planner's here, which names no commit - is then applied under the same key,
 // naming the record the daemon wrote of its report under the claim's session.
 func TestHandoffCompleteHoldsTheReportToItsRule(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, code string
 		request    HandoffCompleteRequest
@@ -869,6 +882,7 @@ func TestHandoffCompleteHoldsTheReportToItsRule(t *testing.T) {
 // A handoff record Dispatch did not take is DISPATCH_WRITE_FAILED, 502, with nothing applied, and
 // the same completion sent again once Dispatch takes it is applied, naming the one record written.
 func TestACompletionWhoseRecordDispatchDidNotTakeAppliesNothing(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
@@ -903,6 +917,7 @@ func TestACompletionWhoseRecordDispatchDidNotTakeAppliesNothing(t *testing.T) {
 // HANDOFF_ALREADY_RECORDED and writes no second record, and with another report it is
 // HANDOFF_RETRY_CHANGED again: the applied completion's report is written again under its key.
 func TestAChangedRetryOfACompletionIsRefusedBeforeAndAfterItApplies(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
@@ -937,6 +952,7 @@ func TestAChangedRetryOfACompletionIsRefusedBeforeAndAfterItApplies(t *testing.T
 // workflow core records it there for the next phase to read (its left-phase rule): the daemon writes
 // the reviewer's report as the review record and the row names it.
 func TestHandoffCompleteRecordsALateCompletionOfThePhaseItLeft(t *testing.T) {
+	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	seedEntry(t, h, "LEGION-208", claim.RoleReviewer, 1)
@@ -962,6 +978,7 @@ func TestHandoffCompleteRecordsALateCompletionOfThePhaseItLeft(t *testing.T) {
 // review record back against reviewing's word rather than refusing a record for accepting, and
 // the engine records it on the reviewer's row and leaves the issue in accepting for the architect.
 func TestHandoffCompleteRecordsALateCompletionOfReviewingWhileTheIssueIsAccepting(t *testing.T) {
+	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Accepting)
 	seedApproval(t, h, "LEGION-208", "ccddee")
@@ -989,6 +1006,7 @@ func markPhaseStarted(t *testing.T, h *harness, issue string, role claim.Role) {
 // HANDOFF_ALREADY_RECORDED. A tester of an issue held from testing is answered
 // HANDOFF_NOT_CURRENT_PHASE. The tester's row and the issue's phase stay as they stood.
 func TestHandoffCompleteAnswersALeftCompletionNamingNoRecordAsNoLongerTheRolesPhase(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// stand moves LEGION-208 from testing, its tester working, to where the late completion
@@ -1043,6 +1061,7 @@ func TestHandoffCompleteAnswersALeftCompletionNamingNoRecordAsNoLongerTheRolesPh
 // is answered HANDOFF_NOT_CURRENT_PHASE. The implementer's row stays as it stood either way, so
 // the sibling's commit is never recorded as the implementer's handoff commit.
 func TestHandoffCompleteRefusesAnImplementersLeftCompletionCarryingNoReport(t *testing.T) {
+	t.Parallel()
 	sibling := strings.Repeat("c0de", 10)
 	for _, tc := range []struct {
 		name string
@@ -1097,6 +1116,7 @@ func TestHandoffCompleteRefusesAnImplementersLeftCompletionCarryingNoReport(t *t
 }
 
 func TestHandoffCompleteEnforcesRoleSpecificFieldsAndDeduplicatesTheRecord(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
@@ -1132,6 +1152,7 @@ func TestHandoffCompleteEnforcesRoleSpecificFieldsAndDeduplicatesTheRecord(t *te
 // completion rates the plan, as a retro from a plugin at PlanRatingContract must
 // (handoff_rating_test.go).
 func TestHandoffCompleteRecordsRetroAtTheCommitItStandsOn(t *testing.T) {
+	t.Parallel()
 	github, facts := newHandoffGitHub(t), &factRecorder{}
 	h := newWorkflowHandoffHarness(t, github, io.Discard, func(o *Options) { o.Handlers = append(o.Handlers, facts) })
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
@@ -1230,6 +1251,7 @@ func lastCheckReport(t *testing.T, facts *factRecorder) intake.CheckReport {
 // the issue's Dispatch event log had reached (intake.CheckReport.ResultFloor); the pending and the
 // pass carry none.
 func TestHandoffCompleteRecordsACheckReportOfTheOpenLookWithoutACommit(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
@@ -1271,6 +1293,7 @@ func TestHandoffCompleteRecordsACheckReportOfTheOpenLookWithoutACommit(t *testin
 // A check report names its verdict: one of pass, pending or fail, and nothing else, with nothing
 // recorded otherwise.
 func TestHandoffCompleteRefusesACheckReportWithoutOneOfTheThreeVerdicts(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
@@ -1290,6 +1313,7 @@ func TestHandoffCompleteRefusesACheckReportWithoutOneOfTheThreeVerdicts(t *testi
 // an earlier look closed it. The route refuses it before any fact and never falls back to the
 // phase path.
 func TestHandoffCompleteRefusesALooksCallWhereNoCheckIsOpen(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
@@ -1312,6 +1336,7 @@ func TestHandoffCompleteRefusesALooksCallWhereNoCheckIsOpen(t *testing.T) {
 // checks apart (workflow.openCheck replaces the record; nothing clears processed_events). The
 // first check's first look was reported pending, as a first look is; the rerun's must be too.
 func TestHandoffCompleteTakesAReportOnALaterChecksLookAsANewFact(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
@@ -1393,6 +1418,7 @@ func checkEvents(t *testing.T, h *harness, key string) int {
 // before the fact is applied, so no event is marked processed, the look stays open, and the same
 // report sent again with a time is recorded under the event the refused one would have taken.
 func TestACheckReportOfAPendingWithoutAWakeIsRefusedAndTheSameReportWithOneIsRecorded(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
@@ -1427,6 +1453,7 @@ func TestACheckReportOfAPendingWithoutAWakeIsRefusedAndTheSameReportWithOneIsRec
 // pending on the check's last look closes it as not run. Each is refused CHECK_WAKE_UNEXPECTED
 // with nothing recorded.
 func TestACheckReportNamingAWakeWhereNoLookFollowsIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		verdict string
@@ -1467,6 +1494,7 @@ func TestACheckReportNamingAWakeWhereNoLookFollowsIsRefused(t *testing.T) {
 // role's report is refused for its role even when it gives the current look's id, which only
 // the look's task gives and so no other role's session holds.
 func TestACheckReportFromAnotherRoleIsRefusedAndTheChecksOwnRolesIsRecorded(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
@@ -1498,6 +1526,7 @@ func TestACheckReportFromAnotherRoleIsRefusedAndTheChecksOwnRolesIsRecorded(t *t
 // without a commit is still refused for it, and an implementer's verdict on a phase completion is
 // still a field of the tester's and of a role of the deployment's alone.
 func TestHandoffCompleteReadsTheCommitOnlyForAPhaseCompletionAfterTheGrant(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), credential.New(func() time.Time { return now }), nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
@@ -1517,6 +1546,7 @@ func TestHandoffCompleteReadsTheCommitOnlyForAPhaseCompletionAfterTheGrant(t *te
 }
 
 func TestAMergersPhaseCompletionRequiresACommit(t *testing.T) {
+	t.Parallel()
 	h, _, _ := statusHarness(t)
 	merger := unreadMergeTaskHeldAtTheMerge(t, h, 1)
 	before := mergerRetryStateOf(t, h, merger)
@@ -1539,6 +1569,7 @@ func TestAMergersPhaseCompletionRequiresACommit(t *testing.T) {
 }
 
 func TestHandoffCompleteRefusesAnUnrecordedIssue(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: "aabbcc"}), http.StatusNotFound, "ISSUE_NOT_FOUND")
@@ -1548,6 +1579,7 @@ func TestHandoffCompleteRefusesAnUnrecordedIssue(t *testing.T) {
 }
 
 func TestHandoffCompleteRefusesExpiredAndRevokedGrants(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, credential.New(func() time.Time { return now }), nil)
@@ -1578,6 +1610,7 @@ func TestHandoffCompleteRefusesExpiredAndRevokedGrants(t *testing.T) {
 // completion there belongs to the new generation, so the key names the tree's run and the
 // completion is applied rather than answered already received.
 func TestHandoffCompleteAppliesAfterReadmissionTheCompletionALingeringTreeRefused(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, nil, &intake.Refusal{Status: http.StatusConflict, Code: "TREE_LINGERING", Message: "the tree LEGION-208 is lingering after it left the workflow"})
 	seedTree(t, h, "LEGION-208", "LEGION-209")
@@ -1604,6 +1637,7 @@ func TestHandoffCompleteAppliesAfterReadmissionTheCompletionALingeringTreeRefuse
 // waiting on a person. So the claim keeps the run it is serving past the turn that ended, and
 // only a claim that has taken no task at all is refused.
 func TestHandoffCompleteAcceptsACompletionFromATurnNoDeliveryBacks(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	h, _ := newHandoffHarness(t, github, nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
@@ -1630,6 +1664,7 @@ func TestHandoffCompleteAcceptsACompletionFromATurnNoDeliveryBacks(t *testing.T)
 // ALREADY_RECORDED, which would tell the worker it was received), and the new run's completion of
 // the same phase at the same commit reaches the workflow.
 func TestAStaleCompletionDoesNotTakeTheNewRunsKey(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	github := newHandoffGitHub(t)
 	records := record.NewStore()
@@ -1710,6 +1745,7 @@ func TestAStaleCompletionDoesNotTakeTheNewRunsKey(t *testing.T) {
 // move back is no review, so it counts no review round; the pass it counts is the one the key is
 // built on.
 func TestAMoveBacksCompletionIsTheNewPassesAndNotTheLastOnes(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	// GitHub lists #42 at the head each pass pushed, the commit its completion reports.
 	github.set(func(g *handoffGitHub) { g.pullHead = "head" })
@@ -1791,6 +1827,7 @@ func TestAMoveBacksCompletionIsTheNewPassesAndNotTheLastOnes(t *testing.T) {
 // has to be there, or the completion the worker reports when a notice finally wakes it is refused
 // by a daemon that has forgotten which run it was working.
 func TestTheRunAClaimServesSurvivesARestart(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
@@ -1820,6 +1857,7 @@ func TestTheRunAClaimServesSurvivesARestart(t *testing.T) {
 // and its completion would be refused; the task it holds is the only run it can be working, so
 // that is what the completion is attributed to.
 func TestACompletionFromATurnThatStartedLateNamesTheTaskTheWorkerHolds(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
@@ -1928,6 +1966,7 @@ func (c *turnClock) fire(after time.Duration) int {
 // Machine.outstanding), and the re-send takes back nothing of that turn, whether the shim answers
 // it from its record of the first prompt or the agent refuses it busy at its send.
 func TestACompletionInALateTurnWithABusyResendIsAccepted(t *testing.T) {
+	t.Parallel()
 	// Oh My Pi's busy answer as the stream hands it on: its words for the log, and the outcome the
 	// stream minted from its code, which is all the daemon decides by.
 	const busy = "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."
@@ -2014,6 +2053,7 @@ func TestACompletionInALateTurnWithABusyResendIsAccepted(t *testing.T) {
 // task of the issue's own generation and phase, and the worker that went on and did that phase's
 // work in the turn after the refusal is not made to lose it.
 func TestACompletionInAForeignTurnIsNotTheRefusedTasksRun(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		refusal   string
@@ -2100,6 +2140,7 @@ func TestACompletionInAForeignTurnIsNotTheRefusedTasksRun(t *testing.T) {
 // before, the operator's task became the claim's run and the phase stayed open behind a worker
 // whose every completion was refused.
 func TestAnOperatorsTaskLeavesTheRunTheClaimIsServing(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
@@ -2139,6 +2180,7 @@ func TestAnOperatorsTaskLeavesTheRunTheClaimIsServing(t *testing.T) {
 // run's — and the route refuses it as stale, rather than crediting the new run with a completion
 // of a task nobody has read.
 func TestATakenBackConfirmationDoesNotMoveTheRunTheClaimIsServing(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, nil, nil)
 	// The tester served run 1, and the child is re-entered at run 2 once that turn ends.
@@ -2191,6 +2233,7 @@ func TestATakenBackConfirmationDoesNotMoveTheRunTheClaimIsServing(t *testing.T) 
 // taken. The route itself refuses no completion for its run, so a server with no runner answers it
 // otherwise.
 func TestTheWorkflowCoreRefusesACompletionFromAClaimThatTookNoTask(t *testing.T) {
+	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedPullRequest(t, h, "LEGION-208", headSHA)
@@ -2263,6 +2306,7 @@ func holdingTask(t *testing.T, h *harness, c liveClaim, task supervise.RequestDe
 // entry it adopts with the run is what
 // TestHandoffCompleteHoldsAnAdoptedRunToTheHeldTasksOwnEntry pins.
 func TestHandoffCompleteAdoptsTheRunOfTheTaskTheClaimIsHolding(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedEntry(t, h, "LEGION-208", claim.RoleTester, 1)
@@ -2288,6 +2332,7 @@ func TestHandoffCompleteAdoptsTheRunOfTheTaskTheClaimIsHolding(t *testing.T) {
 // HANDOFF_NO_RUN refusal itself tells it (noRunCompletion): never the work again, never a second
 // handoff.
 func TestHandoffCompleteRefusesTheCompletionNoTaskOfTheIssuesOwnWorkBacks(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		at         phase.Phase
@@ -2394,6 +2439,7 @@ func TestHandoffCompleteRefusesTheCompletionNoTaskOfTheIssuesOwnWorkBacks(t *tes
 // for every completion this fallback admits, and take the next testing phase's completion from
 // the turn before it.
 func TestHandoffCompleteHoldsAnAdoptedRunToTheHeldTasksOwnEntry(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedEntry(t, h, "LEGION-208", claim.RoleTester, 2)
@@ -2428,6 +2474,7 @@ func TestHandoffCompleteHoldsAnAdoptedRunToTheHeldTasksOwnEntry(t *testing.T) {
 // its refusal names that run; the engine's own guard (TestACompletionFromAnInterruptedRunIsRefused)
 // covers an issue that moves between the route's read and the fact's transaction.
 func TestHandoffCompleteCarriesTheRunOfTheTaskBeingWorked(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		delivered uint64
@@ -2501,6 +2548,7 @@ func TestHandoffCompleteCarriesTheRunOfTheTaskBeingWorked(t *testing.T) {
 // answers the other's completion HANDOFF_ALREADY_RECORDED. The role's own claim, and a grant that
 // names no claim, keep the key a completion had before.
 func TestTwoClaimsOfOneRoleCompleteUnderKeysOfTheirOwn(t *testing.T) {
+	t.Parallel()
 	keyed := credential.Grant{Issue: "LEGION-209", Role: claim.RoleTester, Claim: "legion-legion-legion-209-implementer"}
 	own := credential.Grant{Issue: "LEGION-209", Role: claim.RoleTester, Claim: "legion-legion-legion-209-tester"}
 	if completionWho(keyed) == completionWho(own) {
