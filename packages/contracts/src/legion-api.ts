@@ -1895,16 +1895,21 @@ const legionAgentSecretsLoginView = z.object({
  * (contract 275): `session`, the session its own Dispatch calls run under
  * (`legion-daemon:<PROJECT>`); `transitionLaunches`, the launches since the daemon's boot that
  * carried the transition token of `dispatch_token_transition_file`, and `lastTransitionLaunchAt`,
- * when the latest of them was sent, null before the first; and `liveLaunchesWithDispatchToken`,
- * the live launches whose start carried a Dispatch token, whichever daemon started them. A
- * deployment removes `dispatch_token_transition_file` once the last is 0. Never a token. No plugin
- * code reads a field of it (`LEGION_ANSWER_READS` names none), so each is optional, and a value
- * that is present is still held to its type. */
+ * when the latest of them was sent, null before the first; `liveLaunchesWithDispatchToken`,
+ * the live launches whose start carried a Dispatch token, whichever daemon started them; and
+ * `liveLaunchesComplete` (contract entry 20261221143320), whether that count holds the current
+ * generation of every claim, false while a restarted daemon has not yet read each claim it adopted.
+ * It can be true while a process a claim has let go still holds a token (Go
+ * `sandbox.DispatchTokens`, and the operator page on `dispatch_token_broker`). A deployment
+ * removes `dispatch_token_transition_file` once the count is 0 and complete. Never a token. No
+ * plugin code reads a field of it (`LEGION_ANSWER_READS` names none), so each is optional, and a
+ * value that is present is still held to its type. */
 const legionDispatchCredentialView = z.object({
   session: nonEmptyString.optional(),
   transitionLaunches: z.number().int().nonnegative().optional(),
   lastTransitionLaunchAt: timestamp.nullable().optional(),
   liveLaunchesWithDispatchToken: z.number().int().nonnegative().optional(),
+  liveLaunchesComplete: z.boolean().optional(),
 });
 
 /** `api.CapabilityState` — one row of the deployment's capability report
@@ -4526,6 +4531,12 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "intakeGiveUps.consumers[].open",
     "intakeGiveUps.consumers[].newestSeq",
     "consumers[].name",
+    // The summary names each claim of an issue by its `role`, which it reads off the issue's
+    // `claims{}`. The project release's `result` has `claims` too, and the census matches a read
+    // by the field's name under its parent's, so that read is read as one of the release claim's
+    // `role` as well, which is why this set names it; no plugin code reads the release, and the
+    // release claim keeps the field optional all the same.
+    "projectRelease.result.claims[].role",
   ],
   LegionIssueRecordResponse: ISSUE_RECORD_READS,
   LegionHealthResponse: ["project"],

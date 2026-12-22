@@ -18,15 +18,24 @@ It inserts one batch at a time, of at most 100 messages or 100 ms of them, and a
 An insert unanswered for 60 s fails (the DSN's `read_timeout`, which bounds clickhouse-go's wait for the server's answer).
 A durable that does not exist yet fails its input's connect, which Redpanda Connect tries again at a pause that doubles from 100 ms to at most 1 s, logging `Failed to connect to ...` at each try; the other input reads on, and the stream is read with no restart once the durable appears.
 
-It reads its settings from the environment; each is required, and only the HTTP address has a default:
+It reads the bus in one of two forms, each a configuration of its own:
+
+- `telemetry.ReaderConfig`, the file itself, connects as a NATS user with a password: a hub whose secrets broker admits the reader takes the issuer-signed JWT as the password of the user `clickhouse`.
+- `telemetry.ReaderNkeyConfig` is the same file with each input's `user` and `password` replaced by `nkey_file`, for a hub that admits the reader as a static nkey user: it signs the server's challenge with the nkey seed in that file (connect v4.123.0 `internal/impl/nats/auth.go`, `authConfToOptions` lines 130-135).
+  A file that is missing or holds no user seed, and a seed whose user the hub does not know, fail each input's connect, which Redpanda Connect tries again as it does for a missing durable.
+
+One file cannot hold both forms: Redpanda Connect refuses at its start an auth block whose `user` and `password` are both empty, even beside `nkey_file`, and one that sets `nkey_file` beside a user or a password (`auth.go`, `AuthFromParsedConfig` lines 208-226 and 229-251).
+
+It reads its settings from the environment; each that its form reads is required, and only the HTTP address has a default:
 
 | Variable | Meaning |
 | --- | --- |
 | `LEGION_READER_NATS_URLS` | The NATS servers, comma-separated (`nats://host:4222,...`). |
-| `LEGION_READER_NATS_USER` | The NATS user it reads the durables as. |
-| `LEGION_READER_NATS_PASSWORD` | That user's password: the issuer-signed JWT the hub takes. |
+| `LEGION_READER_NATS_USER` | `ReaderConfig` alone: the NATS user it reads the durables as. |
+| `LEGION_READER_NATS_PASSWORD` | `ReaderConfig` alone: that user's password. |
+| `LEGION_READER_NATS_NKEY_FILE` | `ReaderNkeyConfig` alone: the path of a file holding the NATS user's nkey seed. |
 | `LEGION_READER_CLICKHOUSE_ADDRESS` | ClickHouse's native interface, `host:port`. |
-| `LEGION_READER_CLICKHOUSE_USER` | A ClickHouse user of the role `legion_bus_writer`. |
+| `LEGION_READER_CLICKHOUSE_USER` | A ClickHouse user of the role `legion_bus_writer`, or one granted that role's grants (`telemetry.BusWriterGrants`) itself. |
 | `LEGION_READER_CLICKHOUSE_PASSWORD` | That user's password, URL-safe: it goes into a DSN as it is. |
 | `LEGION_READER_HTTP_ADDRESS` | Where it answers `/ping`, `/ready` and `/metrics`; `0.0.0.0:4195` by default. |
 
@@ -42,20 +51,23 @@ Every view of the store runs as its definer, the login the migrations ran as (`D
 - `legion_reader` also reads the step and repository CI views of "Repository CI" below, only through their `_public` views, which keep a repository out as `events.ci_jobs_public` does. Its role sets no read limit; `legion_dispatch_reader`'s 200 MB and 5 s are less than a week of a large repository's jobs reads.
 - `legion_dispatch_reader` reads every table and view below with Dispatch's read limits: 5 s, 2 threads, 2 GB of memory, 200 MB read and 100,000 result rows a query, and a query past one of them fails. A query of that role may lower a limit; it can neither raise one nor take it away by setting it to 0, which ClickHouse reads as no limit. Dispatch filters each of its reads by the viewer's projects.
 
+Both reader roles read with ClickHouse's query condition cache off (`use_query_condition_cache = 0`, migration `20261222131609_reader_query_condition_cache`). On 26.8.34.13 the cache can keep a block as matching no row of an outer `WHERE` above a subquery's `PREWHERE` and `LIMIT`, and the same query then skips a row of that block that a later `INSERT` made match (fixed by ClickHouse#121946 in 26.12.3.7, not in 26.8). A readonly user cannot set it per query, so the roles carry it beside their limits; the schema and admin logins keep ClickHouse's default.
+
 The private rule: a row that names a project reaches `legion_reader` only when the project is marked public, in `events.public_projects`: by the project's row of `events.project_visibility_ranked` (read with `FINAL`, which keeps the live row of a key) with the greatest (`event_id`, `is_snapshot`, `written_at`), leaving out each history row of an event that has a live stream row (see `events.public_projects`).
 A project the store holds no visibility of is left out until a row marks it public, so the window before Dispatch's first boot snapshot shows nothing of a private project.
 A Dispatch row of no project is left out of the Dispatch views; its `owner` and `parties` say who may read it. A daemon's or the listener's row of no project is kept.
-GitHub's and the CI lane's rows name a repository and no project: GitHub's payload names none, and no table of these lanes reads one. Their views keep a row only when its repository, `owner/name` in lower case, is none of `events.private_repositories`: the repositories of the projects not marked public, as Dispatch's newest snapshot of each project lists them. A project's repositories are those Dispatch counts as its own: its default repository (`projects.default_repo`) and each repository one of its issues names (`issues.repo`), the two every issue of the project resolves to. So a public project's repository and a repository of no project show, and a private project's repository does not, even where a public project names it too. Before Dispatch's first snapshot the store knows no project's repositories, so these views show no row. A repository set as a project's default, or named by one of its issues, after the last boot is unknown to the store until the next boot, and its rows show until then.
+GitHub's and the CI lane's rows name a repository and no project: GitHub's payload names none, and no table of these lanes reads one. Their views keep a row only when its repository, `owner/name` in lower case, is none of `events.private_repositories`: the repositories of the projects not marked public, as Dispatch's newest snapshot of each project lists them. GitHub's view reads a row's repository as `named_repository`, which takes the repository of a CI delivery's copy or marker from its payload, and keeps no row that names no repository. A project's repositories are those Dispatch counts as its own: its default repository (`projects.default_repo`) and each repository one of its issues names (`issues.repo`), the two every issue of the project resolves to. So a public project's repository and a repository of no project show, and a private project's repository does not, even where a public project names it too. Before Dispatch's first snapshot the store knows no project's repositories, so these views show no row. A repository set as a project's default, or named by one of its issues, after the last boot is unknown to the store until the next boot, and its rows show until then.
 At each boot, once the migrations apply, Dispatch reads every project's visibility and stores it as a snapshot row (`is_snapshot` 1, `telemetry.Run`). It reads them in one REPEATABLE READ, READ ONLY transaction, each project with Hp, the id of the newest of its `project.created` and `project.access_changed` events that transaction sees, 0 for none, as the row's `event_id`. Hp is the project's own, not the log's newest id: Dispatch's event ids are not in commit order, but each write of a project's visibility takes the project's lock before it takes its event's id, so the project's visibility events are in commit order, and a change the read did not see carries an id above Hp and outranks the snapshot when it lands.
 Two boots' snapshot rows of one project can share an `event_id`: a change of visibility made with no event between the boots (the SQL statement `internal/dispatch/access/store.go` supports) leaves Hp where it was. `written_at`, the store's clock at each insert, tells them apart, so the later boot's row decides even before ClickHouse merges the two.
-`events.bus_freshness` counts what the views keep: a Dispatch row of a project marked public, a daemon's or the listener's row that names a project marked public or names none, and a GitHub or CI row of a repository no project not marked public names. It carries no subject and no body, only counts and times for each stream, lane and minute, so a lane's rows of no project count: such a count says nothing of who may read them.
+`events.bus_freshness` counts what the views keep: a Dispatch row of a project marked public, a daemon's or the listener's row that names a project marked public or names none, and a GitHub or CI row of a repository no project not marked public names (a GitHub row that names no repository is not counted). It carries no subject and no body, only counts and times for each stream, lane and minute, so a lane's rows of no project count: such a count says nothing of who may read them.
 
 ## What a deployment must provide
 
 - The database `events`, made before the first migration, with the `Replicated` engine: the migrations' access statements run `ON CLUSTER events`, the cluster of that database.
 - ClickHouse's access entities (roles and grants) in replicated storage, a `<replicated>` entry of `<user_directories>`. A server that keeps them in `local_directory` holds each one on the replica that made it alone, and the migrations run once, so a replica the autoscaler adds later has no role and refuses its users' queries.
-- The schema login (`DISPATCH_CLICKHOUSE_SCHEMA_USER`) with, on `events.*`, SELECT and INSERT with the grant option and every CREATE, ALTER and DROP of tables and views; CREATE ROLE; ALTER ROLE on `legion_reader` and on `legion_dispatch_reader`, one grant each (`GRANT ALTER ROLE ON legion_reader TO <schema login>`, and the same `ON legion_dispatch_reader`), which the timeline migration needs to give those roles the join setting, and which lets it change no other role; and `GRANT CLUSTER ON *.*`, which an `ON CLUSTER` statement needs. It holds no CREATE SETTINGS PROFILE: the readers' limits are their roles' own settings, and that grant alone would let a leaked schema password make every login read-only. It is the definer of every view, so it keeps those grants for as long as the store runs.
-- A user of `legion_bus_writer` for the reader, with a URL-safe password, and the reader's network reach: the hub's NATS port and ClickHouse's native port.
+- The schema login (`DISPATCH_CLICKHOUSE_SCHEMA_USER`) with `telemetry.SchemaGrants`: on `events.*`, SELECT and INSERT with the grant option and every CREATE, ALTER and DROP of tables and views; CREATE ROLE; ALTER ROLE on `legion_reader` and on `legion_dispatch_reader`, one grant each (`GRANT ALTER ROLE ON legion_reader TO <schema login>`, and the same `ON legion_dispatch_reader`), which the timeline migration needs to give those roles the join setting, and which lets it change no other role; and `GRANT CLUSTER ON *.*`, which an `ON CLUSTER` statement needs. It holds no CREATE SETTINGS PROFILE: the readers' limits are their roles' own settings, and that grant alone would let a leaked schema password make every login read-only. It is the definer of every view, so it keeps those grants for as long as the store runs.
+- A ClickHouse user for the reader, of `legion_bus_writer` or holding its grants (`telemetry.BusWriterGrants`) itself, with a URL-safe password, and the reader's network reach: the hub's NATS port and ClickHouse's native port.
+- The reader's NATS login, with the info, pull and acknowledgement of its two durables and every reply inbox (`natsgrant.ClickHouse`): a user and password for `telemetry.ReaderConfig`, or a static nkey user, its seed in a file, for `telemetry.ReaderNkeyConfig`.
 - The users of `legion_reader` and `legion_dispatch_reader`.
 
 ## Tables
@@ -196,22 +208,25 @@ Each event of a Legion daemon's worker lane: worker launches, prompts and their 
 ### events.github_deliveries
 
 GitHub's lane: one row for each webhook delivery, whatever subjects the listener published it under (a default-branch run's copy, a comment's mention copies), and one for each other message of the lane, such as a checks settlement Envoy makes.
-`legion_reader` reads them through `events.github_deliveries_public`, which keeps a row by its repository.
+`legion_reader` reads them through `events.github_deliveries_public`, which keeps a row by the repository it names (`named_repository`).
 
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `fact_key` | `String` | `github.<delivery GUID>` for a webhook delivery; `event.<event_id>` for any other message of the lane. |
 | `delivery_id` | `String` | GitHub's delivery GUID; empty for a message that is no delivery. |
 | `event_id` | `String` | The envelope's event id, new for each request GitHub sends. |
-| `repository` | `String` | `owner/name`, in lower case. |
+| `repository` | `String` | `owner/name`, in lower case, as the delivery named it: a renamed repository's later rows carry its new name, and a repository made later under an old name carries that name too, so tell repositories apart by `repository_id`. |
 | `kind` | `LowCardinality(String)` | The lane's kind: `pr`, `push`, `review`, `comment`, `checks`, `workflow`, `job` and the others the listener names. |
 | `action` | `LowCardinality(String)` | GitHub's action, such as `opened` or `completed`. |
 | `number` | `UInt64` | The pull request's or issue's number; 0 where the message names none. |
 | `received_at` | `DateTime64(3, 'UTC')` | When Envoy's ingress took the delivery; GitHub's own times are in `payload`. |
 | `payload` | `String` | The listener's payload, JSON. |
 | `subject` | `String` | One subject it arrived on. |
+| `named_repository` | `String` | The repository the row names, which `events.github_deliveries_public` keeps or leaves out a row by: `repository` where it is set, else the payload's own, lower case: the `repository` string of a marker that stands for a CI delivery too large to store whole, or the `repository.full_name` of a CI delivery's copy, GitHub's body whole, neither of which has a `repo`. Empty where the payload names no repository, as an installation's or an App authorization's event does. Read at each insert by the column's `DEFAULT`; a part written before the column was added computes it from `payload` at each read until a merge writes it, or until `ALTER TABLE events.github_deliveries MATERIALIZE COLUMN named_repository` does. |
 | `project_key` | `String` | Always empty: the listener's payload names the repository (`repo`) and no project. |
 | `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
+| `repository_id` | `UInt64` | GitHub's numeric id of the repository, which stays the same across a rename and differs for a new repository under an old name, read at each insert by the column's `DEFAULT` (migration `20261222101353_github_repository_ids`): the payload's `repository_id` (the listener's payload, and the marker of a CI delivery too large to store whole), else its `repository.id` (a CI delivery's copy, GitHub's body whole). 0 where the payload carries none: a message that is no delivery, such as a checks settlement, and a payload or marker from a listener older than the field. |
+| `repository_node_id` | `String` | GitHub's GraphQL node id of the repository, the payload's `repository_node_id`, else its `repository.node_id`, as `repository_id`; empty where the payload carries none. |
 
 ### events.ci_jobs
 
@@ -652,7 +667,7 @@ Until ClickHouse merges the table under it, the view can hold an event twice: co
 
 ### events.github_deliveries_public
 
-`events.github_deliveries`' rows of a repository that no project not marked public names, a repository of no project among them; no row before Dispatch's first snapshot. `legion_reader` reads GitHub's lane here.
+`events.github_deliveries`' rows whose `named_repository` is set and is no repository of a project not marked public, a repository of no project among them; no row that names no repository, and no row before Dispatch's first snapshot. `legion_reader` reads GitHub's lane here.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -666,8 +681,11 @@ Until ClickHouse merges the table under it, the view can hold an event twice: co
 | `received_at` | `DateTime64(3, 'UTC')` | As `events.github_deliveries`. |
 | `payload` | `String` | As `events.github_deliveries`. |
 | `subject` | `String` | As `events.github_deliveries`. |
+| `named_repository` | `String` | As `events.github_deliveries`. |
 | `project_key` | `String` | As `events.github_deliveries`. |
 | `written_at` | `DateTime64(3, 'UTC')` | As `events.github_deliveries`. |
+| `repository_id` | `UInt64` | As `events.github_deliveries`. |
+| `repository_node_id` | `String` | As `events.github_deliveries`. |
 
 ### events.ci_jobs_public
 
@@ -1730,6 +1748,7 @@ These numbers need an input that no event or view gives today, so no view gives 
 - **Waiting for CI** (R16, R26). `events.ci_runs` and `events.ci_jobs` are in the store, but no view joins them to an issue's credited pull requests, so CI time falls inside stage visits and the `handover` and `merge` gaps. It needs a join of CI runs by repository and the credited pull request's head commit.
 - **The time of a return to an earlier stage**, which R32 names as a wait. `stage_visits` marks each return (`return_row`, `returned_to_stage`), but no view gives a figure for how long a return lasts. It needs a rule for when a return ends.
 - **Steps, worker launches and prompts, and design gates of a Legion-run issue** come from `step.recorded`, the worker lane and the state lane's `designGate` change. The views read them as those producers write them (cybermonklabs/legion#9599, #9314 and #10057); until a producer publishes, its part of the timeline is empty, and an issue's phases stand for its steps.
+- **Which of two repositories of one name a pull request is.** `events.pull_request_deliveries` keys a pull request by `repository` (`owner/name`) and `number`, and Dispatch's credit events name a pull request's repository by its name alone, so the deliveries of two repositories that held one name in turn (a rename, or a delete, then a new repository under the old name) fold into one pull request of that number. `events.github_deliveries` holds each delivery's `repository_id`; it needs the credit events to name the repository's id, and the table keyed by it.
 
 ### events.dispatch_events_history
 
