@@ -1,5 +1,5 @@
 exit 0
 PASS	ci.yaml:lint>called.yaml:check/indexed	(github.event_name == 'merge_group')	-
-REVIEW	ci.yaml:test-arm64	((needs.gate.outputs.tests != 'none') && ((needs.targets.outputs.reach-test-arm64 == 'true') && !(github.event.label.name && (github.event.label.name != 'merge-window:held'))))	reads needs.gate.outputs.tests != 'none'; needs.targets.outputs.reach-test-arm64; !(github.event.label.name && github.event.label.name != 'merge-window:held')
+REVIEW	ci.yaml:test-arm64	((needs['gate'].outputs['decision'] == 'check') && (needs.targets.outputs.reach-test-arm64 == 'true'))	reads needs.gate.outputs.decision == 'check'; needs.targets.outputs.reach-test-arm64
 PASS	ci.yaml:test-arm64/env	(github.ref == 'refs/heads/main')	-
 PASS	ci.yaml:test-arm64/matrix	(fromJSON('[1, 2]') == 1)	-

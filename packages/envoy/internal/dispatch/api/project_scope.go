@@ -75,23 +75,26 @@ package api
 // holds from an object it cannot see. Nothing is read out that way: no GET route is
 // project-scoped.
 //
-// Beside the list, this check holds two kinds of write to what its caller reads now. One is a
+// Beside the list, this check holds three kinds of write to what its caller reads now. One is a
 // write whose path names a document by its id (readsDocumentByID). There a document of a private
 // project that the credential names, whose caller does not read that project (requestViewer, the
 // read the document check behind reuses), gets this refusal too, so it answers as an id no
-// document has, the answer the document check gives every other caller (withinSeenDocument). The
-// other is a write whose handler answers a row its caller does not read as an id no row has
+// document has, the answer the document check gives every other caller (withinSeenDocument).
+// Another is a write whose handler answers a row its caller does not read as an id no row has
 // (routeRow.HidesRow). There a row of a project its caller does not read gets this refusal, so
 // it answers as an id no row has here, before the body is read and before every later layer: a
 // row of a private project that the credential names and its caller's person does not read, and a
 // row of a public project whose access list does not name the restricted member the credential
-// acts for; for a result, the project that decides is its check's issue's. On every other write
-// the list alone decides here, and the check reads no caller's projects: a token naming a private
-// project, held by a person that the project's access list does not name, passes this check. A
-// document such a write names by its issue's or its project's key is then the document check's to
-// answer, with the 404 of a document, an issue or a project that does not exist, where a key
-// nobody holds gets this refusal; and its other writes of the project's issues, asks, comments,
-// messages and results reach their handlers, a gap left to row security.
+// acts for; for a result, the project that decides is its check's issue's. The third is a write
+// whose path names an ask by its id, and a comment's create on an issue: an ask and an issue the
+// hidden-target layer outside marked (withinSeenTarget) get this refusal too, so they answer as an
+// id no ask has and a key no issue has. On every other write the list alone decides here, and the
+// check reads no caller's projects: a token naming a private project, held by a person that the
+// project's access list does not name, passes this check. A document such a write names by its
+// issue's or its project's key is then the document check's to answer, with the 404 of a
+// document, an issue or a project that does not exist, where a key nobody holds gets this
+// refusal; and its other writes of the project's issues, comments, messages and results reach
+// their handlers, a gap left to row security.
 //
 // A third check stands outside both, in front of every mutating row whatever its class
 // (writeNeedsASignedInPerson): a broker credential that names a service and no person writes only
@@ -566,9 +569,11 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 // write that does not resolve within its project is refused as the delegation refuses
 // (outsideScopeRefusal). A target that resolves to no project or to nothing is refused, so the
 // check fails closed, and an object of a private project that the credential does not name gets
-// that same refusal. A write whose path names a document by its id, and a write whose route sets
-// HidesRow, is held to its caller's own projects too, as the file comment says, the two places it
-// asks viewer for them. A deployment's write is refused such a caller by name.
+// that same refusal, and so do an ask or an issue its caller does not see, which the hidden-target
+// layer outside marked (withinSeenTarget). A write whose path names a document by its id, and a
+// write whose route sets HidesRow, is held to its caller's own projects too, as the file comment
+// says, the two places it asks viewer for them. A deployment's write is refused such a caller by
+// name.
 func (s *server) projectScopeRefusal(
 	ctx context.Context,
 	q queryer,
@@ -613,9 +618,9 @@ func (s *server) projectScopeRefusal(
 	// An object that belongs to no project, a row that is not there, or an id Postgres will not
 	// read: refusing these is what makes the check fail closed. An object of a private project
 	// that the credential does not name gets the same answer, so the caller cannot tell it from an
-	// id nobody holds. The check does not hide which ids exist, and it does not claim to (the file
-	// comment).
-	if belongsTo == "" || !access.CredentialCovers(credential, belongsTo, private) {
+	// id nobody holds, and so does an ask or an issue its caller does not see (hidesPathTarget).
+	// The check does not hide which ids exist, and it does not claim to (the file comment).
+	if belongsTo == "" || hidesPathTarget(ctx, path) || !access.CredentialCovers(credential, belongsTo, private) {
 		return outsideScopeRefusal(callerProject, delegatedWrite)
 	}
 	if private && readsDocumentByID(*route, documentPathOf(*route)) {

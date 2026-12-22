@@ -56,7 +56,7 @@ func (reads *projectReads) take() int64 {
 // presenting presents the broker token token on a request as the rig's caller holds it: under
 // DPoP, with a proof signed for the request's own method and URL, from the address the verifier
 // keys its bucket on.
-func (rig *privateDocumentRig) presenting(t *testing.T, token string) func(*http.Request) {
+func (rig *privateProjectRig) presenting(t *testing.T, token string) func(*http.Request) {
 	return func(r *http.Request) {
 		signed := rig.caller.caller.Signed(t, r.Method, testServerURL+r.URL.RequestURI(), token)
 		r.RemoteAddr = brokerTestAddress
@@ -259,7 +259,9 @@ func throughChain(t *testing.T, served *server, reads *projectReads, name string
 // handler, as it refuses this token an id no row has. That such a token writes the other objects
 // of a project its person does not read is R-33's open gap, which the project check leaves to row
 // security; a write whose path names a document by its id answers it as a missing id
-// (TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads).
+// (TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads), and every request whose path names
+// an ask by its id is held to the hidden-target rule too
+// (TestARequestForAPrivateProjectsAskAnswersAsAMissingOne).
 func TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed(t *testing.T) {
 	t.Parallel()
 	reads := &projectReads{}

@@ -201,8 +201,10 @@ func (unreadTargetBatch) Tx() pgx.Tx               { return nil }
 // judgeStep judges planned for caller on q, the check's read-only transaction: the judge of each
 // row of routeLayerTable that applies to the route, in the table's order, which is the order a
 // request meets the layers routeLayers wraps the route's handler in from the same rows, then judge.
-// The innermost row's judge reads the path's targets where the handler's first read stands (the
-// judge's own, for a route of targetsReadByJudge). The first refusal is the step's denial, with
+// A row's judge may mark the step's context as its layer marks the call's request (marked), and the
+// judges after it and the route's judge read the step on that context. The innermost row's judge
+// reads the path's targets where the handler's first read stands (the judge's own, for a route of
+// targetsReadByJudge). The first refusal is the step's denial, with
 // the code and message the call answers, in the version of r, the capability request
 // (handlerRefusalOf); a refusal of the call's body is at-call INPUT_REFUSED, and a target the call
 // would answer as not found, or that the caller cannot read, at-call TARGET_NOT_READABLE. A target
@@ -254,6 +256,8 @@ func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, call
 			return unreadableTargetStep(), nil
 		case judged.atCall != nil:
 			return atCallStep(judged.atCall), nil
+		case judged.marked != nil:
+			ctx = judged.marked
 		}
 	}
 	atCall, err := judge(s, ctx, q, caller, step)

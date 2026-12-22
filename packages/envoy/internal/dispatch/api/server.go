@@ -223,6 +223,7 @@ type Deps struct {
 	// (cmd/dispatch: DISPATCH_PROJECT_REPOSITORY_READERS; readsProjectRepositories). Empty refuses
 	// every caller.
 	ProjectRepositoryReaders []ServiceSubject
+	ExclusionRosterReaders   map[string]string
 	// SearchHedgeAfter is how long a search of the present lets its meaning statement run alone
 	// before it starts its keyword statement beside it, on a second connection, under what is left
 	// of searchStatementBound (cmd/dispatch: DISPATCH_SEARCH_HEDGE_AFTER; runHedgedMeaningSearch).
@@ -558,6 +559,7 @@ type DepsInput struct {
 	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
 	// Deps.ProjectRepositoryReaders.
 	ProjectRepositoryReaders []ServiceSubject
+	ExclusionRosterReaders   map[string]string
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
 	// SearchItemsWorkerRuns says the process runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
@@ -727,6 +729,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AgentSecrets:             agentSecretsClient,
 		IssueCreateScope:         input.IssueCreateScope,
 		ProjectRepositoryReaders: input.ProjectRepositoryReaders,
+		ExclusionRosterReaders:   input.ExclusionRosterReaders,
 		SearchHedgeAfter:         input.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    input.SearchItemsWorkerRuns,
 		Files:                    input.Files,
@@ -3152,8 +3155,13 @@ const issueStatusRead = `select status, closed_at is null from issues where key 
 // issueStatus is that read made through read: under the issue's owner lock for the check that
 // decides (ownerStatus), and through the pool for the check a comment makes before
 // its transaction opens, which reads exactly what the locked check will. It refuses nothing:
-// each write that a closed issue refuses decides that from open.
+// each write that a closed issue refuses decides that from open. An issue ctx marks as one its
+// request's caller does not read (hidesIssue) answers pgx.ErrNoRows, as a key no issue has, reading
+// nothing.
 func issueStatus(ctx context.Context, key string, read ownerRead) (string, bool, error) {
+	if hidesIssue(ctx, key) {
+		return "", false, pgx.ErrNoRows
+	}
 	var status string
 	var open bool
 	if err := read(ctx, store.IssueOwner(key), issueStatusStatement, []any{key}, &status, &open); err != nil {

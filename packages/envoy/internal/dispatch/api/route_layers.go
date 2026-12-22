@@ -21,8 +21,9 @@ type routeLayer struct {
 // is the check's own failure.
 type layerJudge func(s *server, ctx context.Context, q queryer, caller ruleCaller, step *ruleStep, body []byte) (layerJudgement, error)
 
-// layerJudgement is what a layer's judge answers of a step: the zero value where the layer lets the
-// step through, and otherwise the one way the layer stops it.
+// layerJudgement is what a layer's judge answers of a step: the zero value, or one that only marks
+// the step's context (marked), where the layer lets the step through, and otherwise the one way the
+// layer stops it.
 type layerJudgement struct {
 	// refusal is the refusal the call answers, which judgeStep answers as the step's denial.
 	refusal error
@@ -38,6 +39,10 @@ type layerJudgement struct {
 	unreadInHandler bool
 	// atCall is a rule the layer applies that the check cannot judge.
 	atCall *ruleAtCall
+	// marked is the context the judges inside the layer and the route's judge read the step on,
+	// where the layer marks the call's request for the layers and the handler inside it; nil leaves
+	// the context as it was.
+	marked context.Context
 }
 
 // routeLayerTable is every layer that reads, gates or refuses a route's request, in the order a
@@ -123,6 +128,11 @@ var routeLayerTable = []routeLayer{
 	// resolves and the value the handler addresses its row by, one value for both
 	// (resolveIDPrefixes, project_scope.go).
 	{applies: everyRoute, wrap: (*server).resolveIDPrefixes, judge: (*server).judgeIDPrefixes},
+	// Just inside the prefix layer and outside every other, so a request for an ask, or for a
+	// comment's create an issue, of a project its caller does not read is marked before any layer
+	// or the handler reads it, and each read of it by its name answers as for a name no row has
+	// (withinSeenTarget).
+	{applies: everyRoute, wrap: (*server).withinSeenTarget, judge: (*server).judgeSeenTarget},
 	// It judges nothing a step can be asked: it reads the Dispatch-Login header, which the going
 	// call never sends.
 	{applies: routeWrites, wrap: (*server).refuseChangedLoginLayer, judge: (*server).judgesNothing},
@@ -420,4 +430,12 @@ func (s *server) judgeStepTargets(ctx context.Context, q queryer, caller ruleCal
 		return layerJudgement{}, err
 	}
 	return layerJudgement{unreadable: read == targetUnread, unreadInHandler: read == targetUnreadInHandler}, nil
+}
+
+// judgeSeenTarget is withinSeenTarget's judge: the step's context marked as the layer marks the
+// call's request (seenStepTarget), so the judges inside it and the route's judge answer a target the
+// caller does not see as the call's layers and handler do.
+func (*server) judgeSeenTarget(ctx context.Context, q queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
+	marked, err := seenStepTarget(ctx, q, step.route, step.path, caller.viewer)
+	return layerJudgement{marked: marked}, err
 }
