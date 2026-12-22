@@ -11,7 +11,7 @@ import { expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { scrub } from "@legion/contracts/held-secrets";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { until } from "@legion/test-fixtures/wait";
+import { settled } from "@legion/test-fixtures/wait";
 import { newDpopKey } from "../dpop";
 import type { SubjectToken, TokenSource } from "../source";
 import { BrokerTokenClient, type BrokerTokenClientOptions } from "../token-client";
@@ -237,8 +237,8 @@ test("a broker's refusal of the placeholder trade is thrown as the trade's refus
     const refusal = await refusalOf(
       async () => await (await personClient(broker.url)).proxyPlaceholder()
     );
-    expect(refusal).not.toBeNull();
-    expect(String(refusal)).toContain("invalid_request");
+    expect(refusal).toBeInstanceOf(BrokerRefusedError);
+    expect(refusal).toMatchObject({ status: 400, code: "invalid_request" });
   } finally {
     broker.stop();
   }
@@ -328,11 +328,11 @@ test("Retry-After: with a signal, the wait ends when the signal does", async () 
   const clock = { now: OUTAGE_START };
   const broker = stubBroker(() => KEY_SET_OUTAGE);
   // The wait holds until the call's own signal ends it, moving no clock.
-  const waits: number[] = [];
+  const waiting = Promise.withResolvers<number>();
   const held = (ms: number, signal?: AbortSignal): Promise<void> => {
-    waits.push(ms);
     const { promise, resolve } = Promise.withResolvers<void>();
     signal?.addEventListener("abort", () => resolve(), { once: true });
+    waiting.resolve(ms);
     return promise;
   };
   try {
@@ -342,8 +342,7 @@ test("Retry-After: with a signal, the wait ends when the signal does", async () 
     });
     const life = new AbortController();
     const call = refusalOf(() => client.proxyPlaceholder(life.signal));
-    await until("the call waiting out the 503's Retry-After", () => waits.length === 1);
-    expect(waits).toEqual([5_000]);
+    expect(await settled("the Retry-After wait", waiting.promise)).toBe(5_000);
     life.abort();
     const error = await call;
     expectOutage(error);
