@@ -239,16 +239,13 @@ func (s *server) listHandoffs(w http.ResponseWriter, r *http.Request) {
 // getLatestHandoff is the newest handoff of one phase of an issue, with its body: GET
 // /api/v1/issues/{key}/handoffs/{phase}/latest.
 func (s *server) getLatestHandoff(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	issueKey, phase := r.PathValue("key"), r.PathValue("phase")
 	if !handoffPhasePattern.MatchString(phase) {
 		writeHandoffPhaseError(w, r, phase)
-		return
-	}
-	_, viewer, ok := s.actingViewer(w, r)
-	if !ok {
 		return
 	}
 	s.writeHandoff(w, r, fmt.Sprintf("issue %s has no %s handoff", issueKey, phase), `

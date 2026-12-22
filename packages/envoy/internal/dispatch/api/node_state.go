@@ -618,7 +618,7 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, fmt.Errorf("read the proposed nodes of %s: %w", key, err))
 		return
 	}
-	if len(targets) == 0 && !s.requireIssueInView(w, r, key, viewer, errorf(apicode.NotFound, "issue not found")) {
+	if len(targets) == 0 && !s.requireIssueInView(w, r, key, viewer, errLegacyIssueNotFound()) {
 		return
 	}
 	// The store keys a document by its ref_key, which is the id its loader reads it by.

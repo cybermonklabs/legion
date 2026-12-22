@@ -55,8 +55,7 @@ func TestEveryReadOfADeletedIssueMessageSaysItIsDeletedAndGivesNoneOfIt(t *testi
 		{read: "1.8 GET /api/v1/issues/{key}/messages", path: "/api/v1/issues/" + f.issue + "/messages", post: thread},
 		// scanMessage's and refs.ReplyBlocks' marks, as 1.8.
 		{read: "1.9 GET /api/v1/issues/{key}/messages/{id}", path: "/api/v1/issues/" + f.issue + "/messages/" + message, post: thread},
-		// scanMessage's and refs.ReplyBlocks' marks, as 1.8: readableMessageThread reads the
-		// thread through readMessage.
+		// The path without an issue key checks the same deletion marks as 1.8.
 		{read: "1.10 GET /api/v1/messages/{id}", path: "/api/v1/messages/" + message, post: thread},
 		// scanMessage's and refs.ReplyBlocks' marks, as 1.8: listAgentMessages scans each root
 		// with scanMessage.

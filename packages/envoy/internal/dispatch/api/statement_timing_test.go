@@ -134,9 +134,9 @@ func TestStatementTimings(t *testing.T) {
 	if !thisReleasesSchema {
 		oneSide = runner.Before
 	}
-	oneSide(t, "listIssueAsksQueryAll",
+	oneSide(t, "listSeenIssueAsksQueryAll",
 		benchtime.Statement{SQL: listSeenIssueAsksQueryAll, Args: []any{subjects.Issue, access.VisibilityArgument(*model.ServerViewer)}})
-	oneSide(t, "listIssueRootMessagesQuery",
+	oneSide(t, "listSeenIssueRootMessagesQuery",
 		benchtime.Statement{SQL: listSeenIssueRootMessagesQuery, Args: []any{subjects.Issue, access.VisibilityArgument(*model.ServerViewer)}})
 	oneSide(t, "listArtifactAsksQueryOpen",
 		benchtime.Statement{SQL: listArtifactAsksQueryOpen, Args: []any{subjects.AnchoredDocument}})

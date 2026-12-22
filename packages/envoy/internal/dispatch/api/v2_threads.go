@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -660,13 +661,15 @@ func (s *server) issueCommentsV2ETag(key, artifactFilter string, basis commentLi
 // /api/v1/issues/{key}/comments answers (answerCommentList), its validator read first, under a
 // validator of its own and kept under the /api/v2 route's own key (commentListV2Route), so a v1
 // read and a v2 read of one issue's comments each answer their own version's body. The validator's
-// own statement says whether the issue is there (readCommentListBasis), as an issue's event log
+// own statement checks issue visibility (readCommentListBasisFor), as an issue's event log
 // reads it (listIssueEventsV2), and only the page it answers is hydrated.
 func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	credential, err := s.requestCredentialArgument(r)
+	credential, err := access.CredentialArgument(caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -681,7 +684,7 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !basis.ownerHeld {
-		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
+		s.writeHandlerError(w, r, errIssueNotFound(key))
 		return
 	}
 	trees := wantsDisplayTrees(r)
@@ -911,24 +914,25 @@ func (s *server) replyMessageV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // listIssueMessagesV2 answers GET /api/v2/issues/{key}/messages: one page of the threads GET
-// /api/v1/issues/{key}/messages lists, the roots read by the statement both versions run
-// (issueRootMessages) and only the page's threads hydrated.
+// /api/v1/issues/{key}/messages lists. Both versions use the same scoped root query
+// (queryIssueRootMessages); only the page's threads are hydrated here.
 func (s *server) listIssueMessagesV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	who, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	key := r.PathValue("key")
-	if !s.requireSeenIssueV2(w, r, key) {
+	if !s.requireIssueInView(w, r, key, viewer, errIssueNotFound(key)) {
 		return
 	}
 	query := v2Query[issueMessagesV2Query](r).pageQuery
-	roots, err := s.queryIssueRootMessages(r.Context(), listIssueRootMessagesQuery, key)
+	roots, err := s.queryIssueRootMessages(r.Context(), key, viewer)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	listed := pageOf(roots, query)
-	reads, err := s.hydrateMessageThreads(r.Context(), s.requestReader(r), listed.Items, wantsDisplayTrees(r))
+	reads, err := s.hydrateMessageThreads(r.Context(), who, listed.Items, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1070,12 +1074,13 @@ func handoffListOrder(sort querySort) string {
 // contracts.DispatchHandoffBodyMax, which the decoder holds before the handler runs
 // (issueHandoffsV2Query's renders tag).
 func (s *server) listIssueHandoffsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	query := v2Query[issueHandoffsV2Query](r)
 	key := r.PathValue("key")
-	if !s.requireSeenIssueV2(w, r, key) {
+	if !s.requireIssueInView(w, r, key, viewer, errIssueNotFound(key)) {
 		return
 	}
 	if query.Phase != "" && !handoffPhasePattern.MatchString(query.Phase) {

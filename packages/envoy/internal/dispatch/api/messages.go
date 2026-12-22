@@ -1240,20 +1240,13 @@ func (s *server) hydrateMessageThreads(ctx context.Context, who model.Actor, roo
 	return reads, nil
 }
 
-// issueRootMessagesSelect is the base of both versions' oldest-first root queries. Its
-// predicate and order match messages_issue_roots (20261101182433).
-const issueRootMessagesSelect = `
+// listSeenIssueRootMessagesQuery reads visible roots in messages_issue_roots order.
+var listSeenIssueRootMessagesQuery = `
 		select ` + messageColumns + `
 		from messages
-		where issue_key = $1 and in_reply_to is null
+		where issue_key = $1 and in_reply_to is null and ` + access.IssueProjectClause("$1", "$2") + `
+		order by created_at, id
 	`
-
-const issueRootMessagesOrder = ` order by created_at, id`
-
-var (
-	listIssueRootMessagesQuery     = issueRootMessagesSelect + issueRootMessagesOrder
-	listSeenIssueRootMessagesQuery = issueRootMessagesSelect + " and " + access.IssueProjectClause("$1", "$2") + issueRootMessagesOrder
-)
 
 // listIssueMessages answers every root message of one issue, oldest first, with its deliveries
 // and every message replying to it: one row per thread. Without order the list is unpaged,
@@ -1285,7 +1278,7 @@ func (s *server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, result)
 		return
 	}
-	roots, err := s.queryIssueRootMessages(r.Context(), listSeenIssueRootMessagesQuery, key, access.VisibilityArgument(viewer))
+	roots, err := s.queryIssueRootMessages(r.Context(), key, viewer)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1299,9 +1292,9 @@ func (s *server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, result)
 }
 
-// queryIssueRootMessages reads the selected root rows, oldest first, without hydrating threads.
-func (s *server) queryIssueRootMessages(ctx context.Context, statement string, args ...any) ([]model.Message, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, statement, args...)
+// queryIssueRootMessages reads visible roots, oldest first, without hydrating threads.
+func (s *server) queryIssueRootMessages(ctx context.Context, key string, viewer model.Viewer) ([]model.Message, error) {
+	rows, err := s.deps.Store.Pool.Query(ctx, listSeenIssueRootMessagesQuery, key, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, err
 	}

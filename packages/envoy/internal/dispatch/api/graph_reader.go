@@ -194,9 +194,12 @@ func (s *server) requireIssueInView(w http.ResponseWriter, r *http.Request, key 
 	return true
 }
 
-func (s *server) requireSeenIssueV2(w http.ResponseWriter, r *http.Request, key string) bool {
-	_, viewer, ok := s.actingViewer(w, r)
-	return ok && s.requireIssueInView(w, r, key, viewer, errorf(apicode.IssueNotFound, "no issue %s", key))
+func errLegacyIssueNotFound() error {
+	return errorf(apicode.NotFound, "issue not found")
+}
+
+func errIssueNotFound(key string) error {
+	return errorf(apicode.IssueNotFound, "no issue %s", key)
 }
 
 func needsProjectFilter(viewer model.Viewer) bool {

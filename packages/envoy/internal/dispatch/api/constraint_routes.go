@@ -297,7 +297,7 @@ func (s *server) listIssueConstraints(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, fmt.Errorf("read the constraints of %s: %w", key, err))
 		return
 	}
-	if len(read.Constraints) == 0 && !s.requireIssueInView(w, r, key, viewer, errorf(apicode.NotFound, "issue not found")) {
+	if len(read.Constraints) == 0 && !s.requireIssueInView(w, r, key, viewer, errLegacyIssueNotFound()) {
 		return
 	}
 	// The list is whole, so each constraint's texts are registered where they stand when the

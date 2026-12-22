@@ -76,11 +76,11 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(answer.Bytes())
 }
 
-// issueReferenceMembers is the issue key names and its references read as GET
-// /api/v1/issues/{key}/references answers it to who: the read one hop in each direction
-// (issueClosure), and the documents of its links, each read whole by its ref_key at depth 1 with
-// its row's via, every version of each or with latestOnly its latest alone (/api/v2 pages its own
-// lists, issueReferenceRowsV2). Each member carries the kind and the address its read answered:
+// issueReferenceMembers returns the visible issue's references as GET
+// /api/v1/issues/{key}/references answers them: one hop in each direction (issueClosure)
+// and the linked documents, each read by its ref_key and via. With latestOnly it reads
+// only the newest version of each document (/api/v2 pages its own lists).
+// Each member carries the kind and the address its read answered:
 // artifact and the document's own, or lens and the lens's where a link names the address of a
 // document the pre-mortem conversion moved to a lens. The issue row must be visible before
 // reading its references.

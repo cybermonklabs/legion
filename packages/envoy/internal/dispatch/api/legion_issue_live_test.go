@@ -698,47 +698,44 @@ func TestLegionIssueLiveHiddenAndMissingResumeParity(t *testing.T) {
 		t.Fatal("owner could not resume")
 	}
 	owner.delta(t, legionIssueSub)
-	for _, key := range []string{issue.Key, "VAULT-999"} {
-		for _, probe := range []struct {
-			name       string
-			resume     *DeliveryLiveResume
-			wantCode   string
-			wantText   string
-			wantQueued bool
-		}{
-			{"no resume", nil, "ISSUE_NOT_FOUND", "no issue " + key, true},
-			{"valid resume", resume, "ISSUE_NOT_FOUND", "no issue " + key, true},
-			{"bad resume", &DeliveryLiveResume{Seq: "not a sequence"}, "INVALID_FRAME", "resume.seq must be a decimal change position", false},
-		} {
-			t.Run(key+"/"+probe.name, func(t *testing.T) {
+	for _, probe := range []struct {
+		name       string
+		resume     *DeliveryLiveResume
+		wantCode   string
+		wantQueued bool
+	}{
+		{"no resume", nil, "ISSUE_NOT_FOUND", true},
+		{"valid resume", resume, "ISSUE_NOT_FOUND", true},
+		{"bad resume", &DeliveryLiveResume{Seq: "not a sequence"}, "INVALID_FRAME", false},
+	} {
+		t.Run(probe.name, func(t *testing.T) {
+			read := func(key string) string {
+				t.Helper()
 				conn := newFakeLiveConn()
 				defer rig.hub.Close(conn)
 				frame := subscribeFrame(legionIssueSub, legionIssueSubscription(key))
 				frame.caller = model.BrowserActor("bob")
 				frame.Resume = probe.resume
 				if got := rig.hub.Subscribe(conn, frame); got != probe.wantQueued {
-					t.Errorf("Subscribe = %t, want %t", got, probe.wantQueued)
+					t.Errorf("Subscribe(%s) = %t, want %t", key, got, probe.wantQueued)
 				}
 				refusal := conn.refusal(t, legionIssueSub, probe.wantCode)
-				if refusal.Message != probe.wantText {
-					t.Errorf("refusal was %q, want %q", refusal.Message, probe.wantText)
-				}
 				conn.empty(t, "the refusal")
-			})
-		}
+				return strings.ReplaceAll(refusal.Message, key, "<issue>")
+			}
+			if hidden, absent := read(issue.Key), read("VAULT-999"); hidden != absent {
+				t.Errorf("hidden refusal %q does not match missing refusal %q", hidden, absent)
+			}
+		})
 	}
 }
 
 type legionSightProbe struct {
-	issueReads atomic.Int32
 	failNext   atomic.Bool
 	failed     atomic.Bool
 }
 
 func (p *legionSightProbe) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "select project_key from issues where key = $1 and") {
-		p.issueReads.Add(1)
-	}
 	if data.SQL != access.VisibleProjectsSQL {
 		return ctx
 	}
@@ -790,29 +787,29 @@ func TestLegionIssueLiveRetriesFailedSightRead(t *testing.T) {
 
 func TestLegionIssueNewTabDoesNotUseCachedSight(t *testing.T) {
 	t.Parallel()
-	probe := &legionSightProbe{}
-	handler, database, deps := newTestServer(t, testServerOptions{tracer: probe})
+	handler, database, deps := newTestServer(t, testServerOptions{})
 	rig := hubOn(t, handler, database, deps, newStillHubClock(), nil)
 	issue := createInteractionIssue(t, handler, "VAULT", "Private issue", "Private issue notes")
 	seedExec(t, database, "restrict issue access", `update projects set owner='alice', visibility='private' where key='VAULT'`)
+	const bob = "bob@example.test"
+	seedMember(t, database, deps, bob, "full", "VAULT")
 	first := newFakeLiveConn()
 	frame := subscribeFrame(legionIssueSub, legionIssueSubscription(issue.Key))
+	frame.caller = model.BrowserActor(bob)
 	if !rig.hub.Subscribe(first, frame) {
-		t.Fatal("owner could not prime the original view")
+		t.Fatal("Bob could not prime the view before revocation")
 	}
 	first.snapshot(t, legionIssueSub)
-	before := probe.issueReads.Load()
-	if before == 0 {
-		t.Fatal("positive control did not see a scoped issue read")
-	}
+	accessWrite(t, database, "remove Bob from VAULT's access list", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, deps.Events, "VAULT", access.PrincipalPerson, bob, model.BrowserActor("alice").Recorded())
+		return err
+	})
 	second := newFakeLiveConn()
 	if !rig.hub.Subscribe(second, frame) {
-		t.Fatal("owner could not subscribe from a second tab")
+		t.Fatal("the second tab did not reach the worker")
 	}
-	second.snapshot(t, legionIssueSub)
-	if probe.issueReads.Load() <= before {
-		t.Error("the second tab got a cached body without a new sight-checked issue read")
-	}
+	second.refusal(t, legionIssueSub, "ISSUE_NOT_FOUND")
+	second.empty(t, "the second tab after revocation")
 }
 
 func TestLegionIssueNewTabDoesNotUseInFlightSight(t *testing.T) {

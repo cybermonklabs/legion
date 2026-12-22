@@ -609,7 +609,7 @@ func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key stri
 		}
 	}
 	if !held {
-		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
+		s.writeHandlerError(w, r, errIssueNotFound(key))
 	}
 	return held
 }
@@ -1086,7 +1086,7 @@ func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	if !s.requireIssueInView(w, r, key, viewer, errorf(apicode.IssueNotFound, "no issue %s", key)) {
+	if !s.requireIssueInView(w, r, key, viewer, errIssueNotFound(key)) {
 		return
 	}
 	query := v2Query[issueAsksV2Query](r)

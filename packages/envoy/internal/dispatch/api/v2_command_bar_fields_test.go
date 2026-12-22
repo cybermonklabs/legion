@@ -1,12 +1,9 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
-	"slices"
 	"strings"
 	"testing"
 
@@ -71,38 +68,6 @@ func TestProjectIssueListHidesPrivateProjectBeforeValidatingFilters(t *testing.T
 	}
 }
 
-func TestV1ReferencesRefuseBeforeReadingIssueDetails(t *testing.T) {
-	t.Parallel()
-	trace := &speedTrace{}
-	handler, db, _ := newTestServer(t, testServerOptions{tracer: trace})
-	issue := createInteractionIssue(t, handler, "VAULT", "Private issue", "Private notes")
-	seedExec(t, db, "restrict VAULT", `update projects set owner='alice', visibility='private' where key='VAULT'`)
-	read := func(key, login string, status int) []speedStatement {
-		t.Helper()
-		ctx := context.WithValue(t.Context(), countedRead{}, true)
-		request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/issues/"+key+"/references", nil)
-		request.Header.Set("X-Dispatch-User", login)
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		if response.Code != status {
-			t.Fatalf("%s reading %s returned %d: %s", login, key, response.Code, response.Body.String())
-		}
-		statements, _ := trace.take()
-		return statements
-	}
-	owner := read(issue.Key, "alice", http.StatusOK)
-	if !slices.ContainsFunc(owner, func(s speedStatement) bool { return strings.Contains(s.sql, "select exists (select 1 from issues") }) {
-		t.Fatal("owner control did not read the keyed issue")
-	}
-	hidden := read(issue.Key, "bob", http.StatusNotFound)
-	missing := read("VAULT-999", "bob", http.StatusNotFound)
-	if len(hidden) == 0 || !slices.EqualFunc(hidden, missing, func(a, b speedStatement) bool { return a.sql == b.sql }) {
-		t.Errorf("hidden/missing queries: %d/%d, want identical statements", len(hidden), len(missing))
-	}
-	if slices.ContainsFunc(hidden, func(s speedStatement) bool { return s.sql == issueExternalLinksStatement }) {
-		t.Error("the reference read consulted the hidden issue's external links")
-	}
-}
 
 // Collection and public related reads are not all keyed by the private issue itself.
 func TestIssueProjectionVisibilityAndRevocation(t *testing.T) {

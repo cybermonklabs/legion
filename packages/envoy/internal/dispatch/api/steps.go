@@ -592,26 +592,33 @@ func (s *server) lockRecordedIssue(w http.ResponseWriter, r *http.Request, tx pg
 // plan nodes and the runs alone, and no document. A closed issue's runs read as an open one's, and a
 // key no visible issue carries answers 404 ISSUE_NOT_FOUND, even when the issue has runs.
 func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
+	if read, ok := s.readIssueSteps(w, r); ok {
+		WriteJSON(w, http.StatusOK, read)
+	}
+}
+
+// readIssueSteps reads only visible issues, and does not read a missing or hidden issue's plans.
+func (s *server) readIssueSteps(w http.ResponseWriter, r *http.Request) (model.IssueSteps, bool) {
 	_, viewer, ok := s.actingViewer(w, r)
 	if !ok {
-		return
+		return model.IssueSteps{}, false
 	}
 	key := r.PathValue("key")
 	steps, found, err := workflowstore.VisibleIssueSteps(r.Context(), s.deps.Store.Pool, key, viewer)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return
+		return model.IssueSteps{}, false
 	}
 	if !found {
-		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
-		return
+		s.writeHandlerError(w, r, errIssueNotFound(key))
+		return model.IssueSteps{}, false
 	}
 	plans, err := workflowstore.IssuesPlans(r.Context(), s.deps.Store.Pool, []string{key})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return
+		return model.IssueSteps{}, false
 	}
-	WriteJSON(w, http.StatusOK, issueStepTasks(key, plans[key].Versions, steps))
+	return issueStepTasks(key, plans[key].Versions, steps), true
 }
 
 // issueStepTasks is what GET /api/v1/issues/{key}/steps answers of issue: the tasks of its newest
@@ -619,7 +626,7 @@ func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 // planned steps and needs, then each other task a run names, in the order of its first run, each
 // task with its runs in the order they ran. GET
 // /api/v2/issues/{key}/step-tasks pages its Tasks, and GET /api/v2/issues/{key}/steps lists the
-// runs in that order (readIssueStepTasksV2).
+// runs in that order (readIssueSteps).
 func issueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workflowstore.StepRead) model.IssueSteps {
 	read := model.IssueSteps{Issue: issue, Tasks: []model.StepTask{}}
 	tasks := map[string]int{}

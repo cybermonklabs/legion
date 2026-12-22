@@ -28,9 +28,6 @@ import (
 // in one of its documents. Under order=activity it answers threads, and the artifact scope
 // applies to the root so the page keeps its replies.
 func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	s.answerCommentList(
 		w, r,
 		issueOwner(r.PathValue("key")),
@@ -92,7 +89,7 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 // since (commentListAnswer).
 //
 // A list at a cut is read whole every time, as a page of the feed at a cut is (listIssueEvents):
-// it reads no basis (readCommentListBasis), whose counters keep no history, and nothing kept, and
+// it reads no basis (readCommentListBasisFor), whose counters keep no history, and nothing kept, and
 // it goes out under an ETag over the cut and its own bytes, kept under no key
 // (writePastListAnswer). An issue's list at a cut answers no page of threads
 // (refuseThreadPageAtCut).
@@ -100,17 +97,21 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 	var page *threadPage
 	var credential []byte
 	if owner.IssueKey != nil {
+		caller, _, err := s.optionalActor(r)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
+			return
+		}
 		// Only the issue route accepts paging parameters, and only at the present.
 		if refuseThreadPageAtCut(w, r) {
 			return
 		}
-		var err error
 		page, err = parseThreadPage(r.URL.Query(), "in")
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		credential, err = s.requestCredentialArgument(r)
+		credential, err = access.CredentialArgument(caller)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -118,11 +119,37 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 	}
 	trees := wantsDisplayTrees(r)
 	cut, atCut := asof.CutFrom(r.Context())
+	var reads any
 	var key listAnswerKey
 	var basis commentListBasis
-	if !atCut {
+	ctx := r.Context()
+	if atCut {
+		// Cut reads aren't kept, but like cached lists they show only what every reader may see.
+		q := s.deps.Store.Pool
+		var comments []model.Comment
 		var err error
-		basis, err = s.readCommentListBasisFor(r.Context(), owner, credential)
+		if owner.IssueKey == nil {
+			comments, err = s.loadOwnerComments(ctx, q, everyReader, owner, artifactFilter)
+		} else {
+			comments, err = queryOwnerComments(ctx, q, owner, artifactFilter, commentVisibilityCTE("$3"),
+				" and "+access.IssueProjectClause("$1", commentVisibilityArgument), credential)
+			if err == nil {
+				comments, err = s.hydrateCommentSideTables(ctx, q, everyReader, comments)
+			}
+		}
+		if err == nil {
+			_, err = s.commentsAtTheCut(ctx, comments, elementsOf(""), trees)
+		}
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		reader := s.readDisplayTrees(ctx, trees)
+		reads = shapedComments(comments, reader)
+		reader.resolve()
+	} else {
+		var err error
+		basis, err = s.readCommentListBasisFor(ctx, owner, credential)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -132,59 +159,30 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 			return
 		}
 		key = listAnswerKeyFor(r, commentListRoute, name, etag)
-		if (basis.ownerHeld || owner.IssueKey == nil) && s.listAnswers.answer(w, key) {
+		switch {
+		case owner.IssueKey != nil && !basis.ownerHeld:
+			if page == nil {
+				reads = []shapedComment{}
+			} else {
+				reads = commentThreadPage{Threads: []commentThreadRow{}}
+			}
+		case s.listAnswers.answer(w, key):
 			return
-		}
-		if page == nil && (basis.ownerHeld || owner.IssueKey == nil) {
-			answer, err := s.commentListAnswer(r.Context(), owner, artifactFilter, name, trees, basis)
+		case page == nil:
+			answer, err := s.commentListAnswer(ctx, owner, artifactFilter, name, trees, basis)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
 			s.writeCommentListAnswer(w, key, answer, basis.keeps())
 			return
-		}
-	}
-	// What is left is a page of threads at the present, kept and handed to every reader whose
-	// request names this owner and ETag (listAnswers), and the whole list at a cut, kept under no
-	// key. Both are read as everyReader: one reader's view of a block reserved for its author must
-	// never be the answer kept for the next, and the list at a cut shows what the list at the
-	// present shows every reader.
-	var reads any
-	var err error
-	switch {
-	case !atCut && owner.IssueKey != nil && !basis.ownerHeld:
-		if page == nil {
-			reads = []shapedComment{}
-		} else {
-			reads = commentThreadPage{Threads: []commentThreadRow{}}
-		}
-	case page == nil:
-		ctx, q := r.Context(), s.deps.Store.Pool
-		var comments []model.Comment
-		if owner.IssueKey == nil {
-			comments, err = s.loadOwnerComments(ctx, q, everyReader, owner, artifactFilter)
-		} else {
-			comments, err = queryOwnerComments(ctx, q, owner, artifactFilter,
-				" and "+access.IssueProjectClause("$1", access.ResolveArgumentSQL("$3")), credential)
-			if err == nil {
-				comments, err = s.hydrateCommentSideTables(ctx, q, everyReader, comments)
+		default:
+			reads, err = s.readCommentThreadPage(ctx, *owner.IssueKey, artifactFilter, *page, trees)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
 			}
 		}
-		if err == nil {
-			_, err = s.commentsAtTheCut(r.Context(), comments, elementsOf(""), trees)
-		}
-		if err == nil {
-			reader := s.readDisplayTrees(r.Context(), trees)
-			reads = shapedComments(comments, reader)
-			reader.resolve()
-		}
-	default:
-		reads, err = s.readCommentThreadPage(r.Context(), *owner.IssueKey, artifactFilter, *page, trees)
-	}
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
 	}
 	encoded, err := encodeListAnswer(reads)
 	if err != nil {
@@ -228,6 +226,12 @@ func (s *server) readCommentListBasis(ctx context.Context, owner owner) (comment
 	return s.readCommentListBasisFor(ctx, owner, nil)
 }
 
+const commentVisibilityArgument = "(select arg from comment_visibility)"
+
+func commentVisibilityCTE(parameter string) string {
+	return `with comment_visibility as materialized (select ` + access.ResolveArgumentSQL(parameter) + ` as arg)`
+}
+
 // readCommentListBasisFor checks issue sight before reading the watermark or consulting the
 // cache. Only the server's cache warmer reads an issue basis without a credential.
 func (s *server) readCommentListBasisFor(ctx context.Context, owner owner, credential []byte) (commentListBasis, error) {
@@ -238,8 +242,8 @@ func (s *server) readCommentListBasisFor(ctx context.Context, owner owner, crede
 		args = []any{*owner.IssueKey}
 		scope, visible := "", ""
 		if credential != nil {
-			scope = `with comment_visibility as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)`
-			visible = " and " + access.ProjectClause("i.project_key", "(select arg from comment_visibility)")
+			scope = commentVisibilityCTE("$2")
+			visible = " and " + access.ProjectClause("i.project_key", commentVisibilityArgument)
 			args = append(args, credential)
 		}
 		query = scope + `
@@ -312,25 +316,25 @@ func (s *server) loadOwnerComments(ctx context.Context, q queryer, who model.Act
 // hydrates the page it answers (hydrateCommentSideTables reads the side tables of only the
 // comments it is given), and none of the rows before or after it.
 func readOwnerComments(ctx context.Context, q queryer, owner owner, artifactFilter string) ([]model.Comment, error) {
-	return queryOwnerComments(ctx, q, owner, artifactFilter, "")
+	return queryOwnerComments(ctx, q, owner, artifactFilter, "", "")
 }
 
 // readOwnerCommentsAmong reads only the comments ids names. A comment that is gone or has moved
 // off the list or out of its scope is absent, so updateCommentList drops its kept row.
 func readOwnerCommentsAmong(ctx context.Context, q queryer, owner owner, artifactFilter string, ids []string) ([]model.Comment, error) {
-	return queryOwnerComments(ctx, q, owner, artifactFilter, ` and id = any($3::uuid[])`, ids)
+	return queryOwnerComments(ctx, q, owner, artifactFilter, "", ` and id = any($3::uuid[])`, ids)
 }
 
-func queryOwnerComments(ctx context.Context, q queryer, owner owner, artifactFilter, among string, extra ...any) ([]model.Comment, error) {
+func queryOwnerComments(ctx context.Context, q queryer, owner owner, artifactFilter, prefix, filter string, extra ...any) ([]model.Comment, error) {
 	column, value, err := commentOwnerColumn(owner)
 	if err != nil {
 		return nil, err
 	}
 	args := append([]any{value, artifactFilter}, extra...)
-	rows, err := q.Query(ctx, `
+	rows, err := q.Query(ctx, prefix+`
 		select `+commentColumns+`
 		from comments
-		where `+column+` = $1 and ($2 = '' or anchor->>'artifact_id' = $2)`+among+`
+		where `+column+` = $1 and ($2 = '' or anchor->>'artifact_id' = $2)`+filter+`
 		order by created_at, id
 	`, args...)
 	if err != nil {

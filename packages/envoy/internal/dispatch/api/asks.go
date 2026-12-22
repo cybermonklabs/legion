@@ -1456,9 +1456,7 @@ var (
 	issueAsksOpen     = ` and ` + asks.NodeStateOf("a") + ` = 'open'`
 	issueAsksAnswered = ` and ` + asks.NodeStateOf("a") + ` = 'answered'`
 
-	listIssueAsksQueryAll      = issueAsksSelect + issueAsksOrder
-	listIssueAsksQueryOpen     = issueAsksSelect + issueAsksOpen + issueAsksOrder
-	listIssueAsksQueryAnswered = issueAsksSelect + issueAsksAnswered + issueAsksOrder
+	listIssueAsksQueryOpen = issueAsksSelect + issueAsksOpen + issueAsksOrder
 
 	listSeenIssueAsksQueryAll      = issueAsksSelect + issueAsksSight + issueAsksOrder
 	listSeenIssueAsksQueryOpen     = issueAsksSelect + issueAsksSight + issueAsksOpen + issueAsksOrder
@@ -1472,24 +1470,20 @@ var (
 		where a.artifact_id = $1 and ` + asks.NodeStateOf("a") + ` = 'answered' order by a.created_at, a.id`
 )
 
-// queryOwnerAsks returns an owner's asks, oldest first, filtered by state ("all",
-// "open", or "answered"), each with its opening event id, its block document, the part ids of its
-// options and answer with its part revision (applyAskPartIDs), its rewrite (queueAskRewrites)
-// and WaitingOn when open. The newest reply in each ask's thread is returned keyed by ask id; an
-// ask nobody has replied to has no entry.
+// queryOwnerAsks returns an issue's open asks or a document's asks by state ("all", "open" or
+// "answered"), oldest first. Each carries its opening event id, block document, option and
+// answer part ids and revision (applyAskPartIDs), rewrite (queueAskRewrites), and WaitingOn
+// when open. The newest reply in each ask's thread is keyed by ask id; an ask nobody has replied
+// to has no entry.
 func (s *server) queryOwnerAsks(ctx context.Context, q queryer, who model.Actor, owner owner, state string) ([]model.Ask, map[string]model.AskLastReply, error) {
 	var query, value string
 	switch {
 	case owner.IssueKey != nil:
 		value = *owner.IssueKey
-		switch state {
-		case "open":
-			query = listIssueAsksQueryOpen
-		case "answered":
-			query = listIssueAsksQueryAnswered
-		default:
-			query = listIssueAsksQueryAll
+		if state != "open" {
+			return nil, nil, fmt.Errorf("unscoped issue ask list requires open state, got %q", state)
 		}
+		query = listIssueAsksQueryOpen
 	case owner.ArtifactID != nil:
 		value = *owner.ArtifactID
 		switch state {

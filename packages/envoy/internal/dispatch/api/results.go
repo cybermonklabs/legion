@@ -769,7 +769,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	issueKey := r.PathValue("key")
-	if !s.requireIssueInView(w, r, issueKey, viewer, errorf(apicode.NotFound, "issue not found")) {
+	if !s.requireIssueInView(w, r, issueKey, viewer, errLegacyIssueNotFound()) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))

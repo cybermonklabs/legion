@@ -127,8 +127,12 @@ func (s *server) putIssueAttestation(w http.ResponseWriter, r *http.Request) {
 // every generation (workflowstore.IssueAttestations), [] for an issue no daemon attested, and 404
 // ISSUE_NOT_FOUND for a key no issue carries.
 func (s *server) listIssueAttestations(w http.ResponseWriter, r *http.Request) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
+		return
+	}
 	key := r.PathValue("key")
-	if !s.requireSeenIssueV2(w, r, key) {
+	if !s.requireIssueInView(w, r, key, viewer, errIssueNotFound(key)) {
 		return
 	}
 	attestations, err := workflowstore.IssueAttestations(r.Context(), s.deps.Store.Pool, key)

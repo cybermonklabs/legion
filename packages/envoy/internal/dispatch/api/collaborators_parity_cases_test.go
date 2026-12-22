@@ -22,9 +22,8 @@ import (
 // from role holders with it.
 const collaboratorsParityGoldenPath = "testdata/collaborators_parity.json"
 
-// The two routes of the view, as the golden names each body. Both read issueCollaboratorsOf: v1
-// answers it whole, and v2 pages its people and its sessions into one list
-// (listIssueCollaboratorsV2), which readCollaboratorsParityBodies reads in one page.
+// Both routes read the same visible collaborators (issueCollaboratorsOf). V1 answers the whole
+// view; V2 pages people and sessions together. The golden compares it in one page.
 const (
 	collaboratorsParityV1Route = "GET /api/v1/issues/{key}/collaborators"
 	collaboratorsParityV2Route = "GET /api/v2/issues/{key}/collaborators"

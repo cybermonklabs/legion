@@ -823,7 +823,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		referencedByCount: wants("referenced_by_count"),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
+		s.writeHandlerError(w, r, errIssueNotFound(key))
 		return
 	}
 	if err != nil {
@@ -856,7 +856,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		answer.ReferencedByCount = &parts.referencedByCount
 	}
 	if wants("open_asks") {
-		asks, err := s.openIssueAsksV2(r.Context(), r, key, "")
+		asks, err := s.openIssueAsksV2(r.Context(), r, caller.Recorded(), key, "")
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -895,7 +895,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 // openIssueAsksV2 is every open ask of the issue key, oldest first, each as a /api/v2 read of
 // asks answers it (askV2), those whose block is in the document inDocument alone where it is not
 // "".
-func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDocument string) ([]askV2, error) {
+func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, who model.Actor, key, inDocument string) ([]askV2, error) {
 	read := askV2Read{order: "a.created_at, a.id"}
 	read.where("a.issue_key = " + read.argument(key))
 	read.where(askStateCondition("open", false))
@@ -906,7 +906,7 @@ func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 	if err != nil {
 		return nil, err
 	}
-	if err := s.completeAsksV2(ctx, r, s.requestReader(r), rows, false, false); err != nil {
+	if err := s.completeAsksV2(ctx, r, who, rows, false, false); err != nil {
 		return nil, err
 	}
 	return rows, nil
@@ -976,14 +976,16 @@ func (s *server) claimIssueV2(w http.ResponseWriter, r *http.Request) {
 // and the sessions GET /api/v1/issues/{key}/collaborators reads (issueCollaboratorsOf), the people
 // first.
 func (s *server) listIssueCollaboratorsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	key := r.PathValue("key")
-	if !s.requireSeenIssueV2(w, r, key) {
+	collaborators, err := s.issueCollaboratorsOf(r.Context(), key, viewer)
+	if errors.Is(err, pgx.ErrNoRows) {
+		s.writeHandlerError(w, r, errIssueNotFound(key))
 		return
 	}
-	collaborators, err := s.issueCollaboratorsOf(r.Context(), key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1009,15 +1011,16 @@ func (s *server) listIssueCollaboratorsV2(w http.ResponseWriter, r *http.Request
 // /api/v1/issues/{key}/coverage answers (issueCoverage), each requirement's text_tree with
 // Dispatch-Trees: 1 as there.
 func (s *server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	who, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	key := r.PathValue("key")
-	if !s.requireSeenIssueV2(w, r, key) {
+	if !s.requireIssueInView(w, r, key, viewer, errIssueNotFound(key)) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	coverage, err := s.issueCoverage(r.Context(), s.deps.Store.Pool, s.requestReader(r), key, trees)
+	coverage, err := s.issueCoverage(r.Context(), s.deps.Store.Pool, who, key, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1033,11 +1036,12 @@ func (s *server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 // the /api/v1 read keeps for one release (compat-objects): that read's removal of it leaves this
 // route its reader.
 func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	who, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	key := r.PathValue("key")
-	if !s.requireSeenIssueV2(w, r, key) {
+	if !s.requireIssueInView(w, r, key, viewer, errIssueNotFound(key)) {
 		return
 	}
 	query := v2Query[issueDecisionsV2Query](r)
@@ -1047,7 +1051,7 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	_, decisions, err := s.decisionEntries(r.Context(), s.requestReader(r), key, reader)
+	_, decisions, err := s.decisionEntries(r.Context(), who, key, reader)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1062,7 +1066,7 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 	if slices.Contains(query.Include, "open_questions") {
 		questions := []askV2{}
 		if specFound {
-			if questions, err = s.openIssueAsksV2(r.Context(), r, key, spec.ID); err != nil {
+			if questions, err = s.openIssueAsksV2(r.Context(), r, who, key, spec.ID); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
@@ -1149,13 +1153,7 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	held, err := issueInView(r.Context(), s.deps.Store.Pool, key, viewer)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if !held {
-		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
+	if !s.requireIssueInView(w, r, key, viewer, errIssueNotFound(key)) {
 		return
 	}
 	query := v2Query[issueReferencesV2Query](r)
@@ -1187,11 +1185,12 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 // want of anything to compare with naming which of the cases stopped it
 // (comparedNothingV2), and no result answering /api/v1's compatibility currency.
 func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	key := r.PathValue("key")
-	if !s.requireSeenIssueV2(w, r, key) {
+	if !s.requireIssueInView(w, r, key, viewer, errIssueNotFound(key)) {
 		return
 	}
 	query := v2Query[issueChecksV2Query](r)
@@ -1284,7 +1283,7 @@ func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Reques
 	if person {
 		project, ok = s.subscriberIssueProject(w, r, key)
 		if ok && project == "" {
-			s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
+			s.writeHandlerError(w, r, errIssueNotFound(key))
 			return
 		}
 	} else {
@@ -1360,63 +1359,38 @@ func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, result)
 }
 
-// readIssueStepTasksV2 is the read GET /api/v2/issues/{key}/steps and GET
-// /api/v2/issues/{key}/step-tasks page: the tasks GET /api/v1/issues/{key}/steps answers
-// (issueStepTasks), the caller authenticated and the issue held to exist first. ok is false once
-// it has answered the request with a refusal or an error.
-func (s *server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (tasks []model.StepTask, ok bool) {
-	if !s.requireAuthenticated(w, r) {
-		return nil, false
-	}
-	key := r.PathValue("key")
-	if !s.requireSeenIssueV2(w, r, key) {
-		return nil, false
-	}
-	steps, err := workflowstore.IssueSteps(r.Context(), s.deps.Store.Pool, key)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, false
-	}
-	plans, err := workflowstore.IssuesPlans(r.Context(), s.deps.Store.Pool, []string{key})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, false
-	}
-	return issueStepTasks(key, plans[key].Versions, steps).Tasks, true
-}
-
 // listIssueStepsV2 answers GET /api/v2/issues/{key}/steps: one page of the runs GET
-// /api/v1/issues/{key}/steps lists (readIssueStepTasksV2), task after task in its order. Its access
+// /api/v1/issues/{key}/steps lists (readIssueSteps), task after task in its order. Its access
 // line names its page size (readShape).
 func (s *server) listIssueStepsV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[issueStepsV2Query](r)
 	var shape readShape
 	shape.page(query.pageQuery)
 	noteReadShape(r.Context(), shape)
-	tasks, ok := s.readIssueStepTasksV2(w, r)
+	read, ok := s.readIssueSteps(w, r)
 	if !ok {
 		return
 	}
 	runs := 0
-	for _, task := range tasks {
+	for _, task := range read.Tasks {
 		runs += len(task.Steps)
 	}
 	records := make([]model.StepRecord, 0, runs)
-	for _, task := range tasks {
+	for _, task := range read.Tasks {
 		records = append(records, task.Steps...)
 	}
 	WriteJSON(w, http.StatusOK, pageOf(records, query.pageQuery))
 }
 
 // listIssueStepTasksV2 answers GET /api/v2/issues/{key}/step-tasks: one page of the tasks GET
-// /api/v1/issues/{key}/steps answers (readIssueStepTasksV2), each with its needs, its planned
+// /api/v1/issues/{key}/steps answers (readIssueSteps), each with its needs, its planned
 // steps and its runs, in its order.
 func (s *server) listIssueStepTasksV2(w http.ResponseWriter, r *http.Request) {
-	tasks, ok := s.readIssueStepTasksV2(w, r)
+	read, ok := s.readIssueSteps(w, r)
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(tasks, v2Query[issueStepTasksV2Query](r).pageQuery))
+	WriteJSON(w, http.StatusOK, pageOf(read.Tasks, v2Query[issueStepTasksV2Query](r).pageQuery))
 }
 
 // putIssueStepV2 answers PUT /api/v2/issues/{key}/steps/{id}: the write PUT

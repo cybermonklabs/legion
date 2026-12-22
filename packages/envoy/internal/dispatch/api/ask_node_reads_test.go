@@ -46,9 +46,9 @@ func describedAnswer(answer *model.AskAnswer) string {
 // ask's state and answer from (GET /api/v1/issues/{key}/asks, askReadColumns), one ask (GET
 // /api/v1/asks/{id}, the same columns), the spec's open questions on the Decisions read
 // (specOpenQuestions) and a search hit's ask (attachAskStates). So does every read that picks asks
-// by their answer state: the issue's asks by state (listIssueAsksQueryOpen and
-// listIssueAsksQueryAnswered), the issue's ask page by state (askThreadPageQueryOpen and
-// askThreadPageQueryAnswered), the open asks of the issue's detail (the first of them) and the
+// by their answer state: the issue's asks by state (listSeenIssueAsksQueryOpen and
+// listSeenIssueAsksQueryAnswered), the issue's ask page by state (askThreadPageQueryOpen and
+// askThreadPageQueryAnswered), the open asks of the issue's detail (listIssueAsksQueryOpen) and the
 // Inbox (listInbox, asks.NodeStateOf). The node and the row differ only while a process of the
 // release before has written the row and the decisions step's catch-up has not yet stated that
 // write on the node: here the catch-up stated alice's answer on both (asks.Settle with
@@ -132,8 +132,8 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 		reader, state string
 		holds         bool
 	}{
-		{"the issue's open asks (GET /api/v1/issues/{key}/asks?state=open, listIssueAsksQueryOpen)", "open", false},
-		{"the issue's answered asks (GET /api/v1/issues/{key}/asks?state=answered, listIssueAsksQueryAnswered)", "answered", true},
+		{"the issue's open asks (GET /api/v1/issues/{key}/asks?state=open)", "open", false},
+		{"the issue's answered asks (GET /api/v1/issues/{key}/asks?state=answered)", "answered", true},
 	} {
 		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks?state="+list.state, nil, "alice")
 		if response.Code != http.StatusOK {
