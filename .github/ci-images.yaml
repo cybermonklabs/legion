@@ -332,7 +332,7 @@ images:
   # in ci.yaml's test-browser and dispatch-browser.yaml's container jobs.
   - built: .github/docker/browser.Dockerfile
     tag: browser-048540b6
-    digest: sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de
+    digest: sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
 
   # The Alpine 3.24.4 tar builder the worker's tar stage builds GNU tar in: image-publish.yaml's
   # tar-build-image job calls .github/workflows/ci-image-build.yaml to build and push it.
