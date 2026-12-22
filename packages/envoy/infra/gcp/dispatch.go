@@ -831,9 +831,10 @@ type DispatchArgs struct {
 	// key of that name of the Secret <hostname>-dispatch. Dispatch applies the schema in the
 	// background once its Postgres migrations have run, and runs it again every 5 minutes until
 	// it has all applied, so the app starts and serves whether the store answers or not. Its url,
-	// schemaUser and schemaPassword are all required. Each is an Input, since a consumer takes it
+	// schemaUser and schemaPassword are all required, schemaPassword the empty string for a user
+	// with no password. Each is an Input, since a consumer takes it
 	// from the store's own outputs, and is judged once it resolves as Dispatch's boot judges its
-	// setting (dispatchEventStoreURL, dispatchEventStoreSchemaUser, refuseDispatchSeedInSecret).
+	// setting (dispatchEventStoreURL, dispatchEventStoreSchemaUser, dispatchEventStorePassword).
 	// The app's NetworkPolicy fences ingress alone, so nothing here admits the app to the store:
 	// the store's own policy must admit Dispatch's namespace. Unset renders nothing. Refused with
 	// clusterOnly.

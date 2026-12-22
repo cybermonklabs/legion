@@ -110,7 +110,7 @@ func TestDispatchRefusesAnEventStoreMissingAnInput(t *testing.T) {
 		{"eventStore.schemaUser", func(e *gcp.DispatchEventStoreArgs) { e.SchemaUser = nil },
 			"eventStore.schemaUser is required when eventStore is set: it is the ClickHouse user the event schema's migrations run as"},
 		{"eventStore.schemaPassword", func(e *gcp.DispatchEventStoreArgs) { e.SchemaPassword = nil },
-			"eventStore.schemaPassword is required when eventStore is set: it is the password of eventStore.schemaUser"},
+			"eventStore.schemaPassword is required when eventStore is set: it is the password of eventStore.schemaUser, the empty string for a user with none"},
 	} {
 		t.Run(row.input, func(t *testing.T) {
 			args := dispatchArgs()
@@ -135,10 +135,9 @@ func TestDispatchRefusesAnEventStoreValueDispatchWouldRefuse(t *testing.T) {
 	seed, _ := testnats.User(t)
 	lower := strings.ToLower(seed)
 	const (
-		notURL   = "eventStore.url must be an absolute http(s) URL, such as http://<name>.<namespace>.svc.cluster.local:8123, as Dispatch requires of DISPATCH_CLICKHOUSE_URL (not echoed)"
-		credURL  = "eventStore.url must carry no user, password, query or fragment: Dispatch refuses DISPATCH_CLICKHOUSE_URL holding one, and it renders as a plain environment variable (not echoed)"
-		noUser   = "eventStore.schemaUser is blank: Dispatch refuses DISPATCH_CLICKHOUSE_SCHEMA_USER blank beside DISPATCH_CLICKHOUSE_URL, since the event schema's migrations run as that user"
-		noSecret = "eventStore.schemaPassword is blank, which no credential is"
+		notURL  = "eventStore.url must be an absolute http(s) URL, such as http://<name>.<namespace>.svc.cluster.local:8123, as Dispatch requires of DISPATCH_CLICKHOUSE_URL (not echoed)"
+		credURL = "eventStore.url must carry no user, password, query or fragment: Dispatch refuses DISPATCH_CLICKHOUSE_URL holding one, and it renders as a plain environment variable (not echoed)"
+		noUser  = "eventStore.schemaUser is blank: Dispatch refuses DISPATCH_CLICKHOUSE_SCHEMA_USER blank beside DISPATCH_CLICKHOUSE_URL, since the event schema's migrations run as that user"
 	)
 	for _, row := range []struct {
 		name, input string
@@ -176,8 +175,6 @@ func TestDispatchRefusesAnEventStoreValueDispatchWouldRefuse(t *testing.T) {
 		{"a whitespace user", "eventStore.schemaUser", func(e *gcp.DispatchEventStoreArgs) { e.SchemaUser = pulumi.String(" \t") }, noUser},
 		{"a seed as the user", "eventStore.schemaUser", func(e *gcp.DispatchEventStoreArgs) { e.SchemaUser = pulumi.String(seed) },
 			"eventStore.schemaUser holds an nkey seed (not echoed)"},
-		{"an empty password", "eventStore.schemaPassword", func(e *gcp.DispatchEventStoreArgs) { e.SchemaPassword = pulumi.String("") }, noSecret},
-		{"a whitespace password", "eventStore.schemaPassword", func(e *gcp.DispatchEventStoreArgs) { e.SchemaPassword = pulumi.String(" \n") }, noSecret},
 		{"a lowercase seed as the password", "eventStore.schemaPassword", func(e *gcp.DispatchEventStoreArgs) { e.SchemaPassword = pulumi.String(lower) },
 			"eventStore.schemaPassword holds an nkey seed (not echoed)"},
 	} {
@@ -224,6 +221,28 @@ func TestDispatchTakesEveryEventStoreURLDispatchTakes(t *testing.T) {
 	}
 }
 
+// Dispatch's boot reads DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD trimmed and takes an empty one as a
+// schema user with no password, so the component takes an empty or blank schemaPassword too: the
+// Secret holds it as given, and the app reads it from there.
+func TestDispatchTakesEveryEventStorePasswordDispatchTakes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, value string }{
+		{"an empty password", ""},
+		{"a whitespace password", " \n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := dispatchArgs()
+			setEventStore(args)
+			args.EventStore.SchemaPassword = pulumi.String(row.value)
+			m, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+			require.Equal(t, row.value, unwrappedProperty(dispatchSecretData(t, m)["DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"]).StringValue())
+			require.Equal(t, map[string]any{"name": "example-dispatch-dispatch", "key": "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"},
+				appEnv(t, m)["DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"])
+		})
+	}
+}
+
 // eventStoreConstructInput is eventStore as a consumer's program sends it, each field the output of
 // the store it declares (upstream), the password a secret.
 func eventStoreConstructInput(url, user, password property.Value) property.Value {
@@ -263,6 +282,29 @@ func TestConstructTakesTheEventStoreFromAnotherResource(t *testing.T) {
 	}
 	for _, s := range plainStrings(resource.NewProperty(resource.ToResourcePropertyMap(response.State))) {
 		require.NotContains(t, s, eventStorePassword, "an output holds the password outside a secret")
+	}
+}
+
+// An empty or blank schemaPassword, as the store's secret output for a schema user with no
+// password, passes Construct as it passes Dispatch's boot: the Secret holds it as given and waits
+// for the resource it came from.
+func TestConstructTakesAnEmptyEventStorePassword(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, value string }{
+		{"an empty password", ""},
+		{"a whitespace password", " \t\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			inputs := dispatchConstructBaseInputs()
+			inputs["eventStore"] = eventStoreConstructInput(property.New(eventStoreURL), property.New(eventStoreUser), property.New(row.value))
+			m, _, err := constructDispatch(t, inputs, false)
+			require.NoError(t, err)
+			require.Equal(t, row.value, unwrappedProperty(dispatchSecretData(t, m)["DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"]).StringValue())
+			require.Contains(t, m.Named(t, "kubernetes:core/v1:Secret", "example-dispatch-dispatch").RPC.GetDependencies(), string(upstream),
+				"the Secret holding the password waits for the resource it came from")
+			require.Equal(t, map[string]any{"name": "example-dispatch-dispatch", "key": "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"},
+				appEnv(t, m)["DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"])
+		})
 	}
 }
 

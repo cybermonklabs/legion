@@ -28,7 +28,7 @@ type DispatchEventStoreArgs struct {
 	// DISPATCH_CLICKHOUSE_SCHEMA_USER.
 	SchemaUser pulumi.StringInput `pulumi:"schemaUser"`
 	// SchemaPassword is that user's password, DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD, which the app
-	// reads from the Secret <hostname>-dispatch.
+	// reads from the Secret <hostname>-dispatch: the empty string for a user with no password.
 	SchemaPassword pulumi.StringInput `pulumi:"schemaPassword" provider:"secret"`
 }
 
@@ -38,8 +38,9 @@ func (e *DispatchEventStoreArgs) Annotate(a infer.Annotator) { a.SetToken("gcp",
 
 // refuseDispatchEventStore refuses eventStore set with any of its three Inputs missing, naming the
 // first: Dispatch's boot refuses DISPATCH_CLICKHOUSE_URL without DISPATCH_CLICKHOUSE_SCHEMA_USER,
-// and the store's schema user has a password. The values are judged once they resolve
-// (dispatchEventStoreURL, dispatchEventStoreSchemaUser, refuseDispatchSeedInSecret), so a value
+// and schemaPassword is sent even for a user with no password, as the empty string, so a password
+// left out by mistake is refused rather than read as none. The values are judged once they resolve
+// (dispatchEventStoreURL, dispatchEventStoreSchemaUser, dispatchEventStorePassword), so a value
 // unknown at preview passes as it will at update.
 func refuseDispatchEventStore(store *DispatchEventStoreArgs) error {
 	if store == nil {
@@ -52,7 +53,7 @@ func refuseDispatchEventStore(store *DispatchEventStoreArgs) error {
 	}{
 		{"eventStore.url", store.Url, "the HTTP interface of the ClickHouse Dispatch applies the event schema to"},
 		{"eventStore.schemaUser", store.SchemaUser, "the ClickHouse user the event schema's migrations run as"},
-		{"eventStore.schemaPassword", store.SchemaPassword, "the password of eventStore.schemaUser"},
+		{"eventStore.schemaPassword", store.SchemaPassword, "the password of eventStore.schemaUser, the empty string for a user with none"},
 	} {
 		if in.value == nil {
 			return core.InputErrorf(in.input, "%s is required when eventStore is set: it is %s", in.input, in.what)
@@ -96,6 +97,14 @@ func dispatchEventStoreSchemaUser(value pulumi.StringInput, dispatch string) pul
 		}
 		return v, nil
 	}).(pulumi.StringOutput)
+}
+
+// dispatchEventStorePassword is eventStore.schemaPassword as the Secret <hostname>-dispatch holds
+// it, a secret, with a seed refused once it resolves (refuseDispatchSeed). A blank value is taken:
+// Dispatch's boot reads DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD trimmed, and an empty one as a schema
+// user with no password. ToSecret marks the result secret whatever value's own marking.
+func dispatchEventStorePassword(value pulumi.StringInput, dispatch string) pulumi.StringOutput {
+	return pulumi.ToSecret(refuseDispatchSeed(value, dispatch, "eventStore.schemaPassword")).(pulumi.StringOutput)
 }
 
 // dispatchEventStoreEnv is what eventStore adds to the app's envoy-dispatch container, in the

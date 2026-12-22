@@ -2189,7 +2189,8 @@ template does.
 Dispatch applies. It is an object of three fields, all required: `url`, the base URL of
 ClickHouse's HTTP interface, such as `http://<name>.<namespace>.svc.cluster.local:8123`;
 `schemaUser`, the ClickHouse user the schema's migrations run as; and `schemaPassword`, that
-user's password, a secret. Each is a Pulumi input, which a deployment takes from the outputs of
+user's password, a secret, which is the empty string for a user with no password, as Dispatch
+reads it. Each is a Pulumi input, which a deployment takes from the outputs of
 the program that runs its store; that store meets "What a deployment must provide" in
 `packages/envoy/internal/dispatch/telemetry/REFERENCE.md`. The component sets
 `DISPATCH_CLICKHOUSE_URL` and `DISPATCH_CLICKHOUSE_SCHEMA_USER` to the first two on the
@@ -2199,8 +2200,8 @@ once its Postgres migrations have run, and runs it again every 5 minutes until e
 applied, so the app starts and serves while the store is down or not yet made. Once each value
 resolves, the component refuses what Dispatch refuses at its start, naming the field, such as
 `eventStore.url`, and never quoting a URL or the password: a URL that is not an absolute http(s)
-URL, or that carries a user, a password, a query or a fragment; a blank user; a blank password;
-and a value that holds an nkey seed. In a preview where a value is unknown, as it is while the
+URL, or that carries a user, a password, a query or a fragment; a blank user; and a value that
+holds an nkey seed. In a preview where a value is unknown, as it is while the
 store is made in the same update, the component judges it at the update. The app's
 NetworkPolicy admits traffic in and fences none out, so nothing here admits the app to the store:
 the store's own policy must admit Dispatch's namespace. `clusterOnly` refuses the input. Unset,
