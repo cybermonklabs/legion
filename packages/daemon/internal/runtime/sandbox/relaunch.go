@@ -602,7 +602,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// launch that trades nothing resumes by its file as before (ompResumeRefusal).
 	if !l.trades(r) {
 		if r.captureSessionEvidence && !l.runsClaude() {
-			return fail("bind session evidence", errors.New("the kept pod does not name an Oh My Pi session; replace it before enabling evidence"))
+			return runtime.Locator{}, r.awaitingPodRound(&l, pod, "capture_session_evidence needs a named Oh My Pi session")
 		}
 		l.omp = ompInputs{}
 	}

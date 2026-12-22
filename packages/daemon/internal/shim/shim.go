@@ -926,17 +926,12 @@ func (s *shim) reap(cmd *exec.Cmd, stdout *os.File, pumped <-chan struct{}) {
 	_ = cmd.Wait()
 	s.children.Done(cmd.Process.Pid)
 	close(s.childExited)
-	drain := DrainTimeout
-	if s.evidence != nil {
-		// Give pending complete output its write budget without letting a stuck database or
-		// a descendant holding stdout extend teardown indefinitely.
-		deadline := time.AfterFunc(evidenceWriteTimeout, s.cancelEvidence)
-		defer deadline.Stop()
-		drain += evidenceWriteTimeout
-	}
 	select {
 	case <-pumped:
-	case <-time.After(drain):
+	case <-time.After(DrainTimeout):
+		if s.cancelEvidence != nil {
+			s.cancelEvidence()
+		}
 		s.log.Printf("[worker-shim] the wrapped process exited and something it started still holds its stdout; closing it")
 		_ = stdout.Close()
 		<-pumped

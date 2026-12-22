@@ -361,6 +361,8 @@ Subsequent `agent_end` rows start at sequence `1` and hold whole RPC objects, in
 Read only the authorized session and order each launch by `sequence`.
 Do not combine different launches' prompts when a session resumed.
 If a write fails, the shim reports an evidence failure and stops the opted-in launch.
+It cancels pending evidence writes at the existing stdout drain deadline instead of extending the worker stop budget.
+A kept pod without an exchange identity waits for its normal update round before an opted-in Oh My Pi launch.
 The setting does not grant additional database access or modify the native session tables.
 Workers that hold the shared PostgreSQL login can read or change these records.
 The session ID identifies a managed launch; it does not authenticate the records or restrict access to them.

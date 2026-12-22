@@ -65,7 +65,7 @@ func OpenEvidence(ctx context.Context, dsnFile, session string, prompt []byte) (
 			}
 		}
 		return e.insert(ctx, tx, "composed_prompt", prompt)
-	})
+	}, true)
 	if err != nil {
 		_ = e.Close(ctx)
 		return nil, errors.New("cannot persist its composed prompt in the evidence database")
@@ -85,7 +85,7 @@ func (e *Evidence) AgentEnd(ctx context.Context, raw []byte) error {
 	e.sequence++
 	if err := inTransaction(ctx, e.conn, false, func(tx pinned) error {
 		return e.insert(ctx, tx, "agent_end", raw)
-	}); err != nil {
+	}, true); err != nil {
 		// A database statement error can quote parameter values. Never expose evidence in logs.
 		return errors.New("cannot persist its agent_end in the evidence database")
 	}

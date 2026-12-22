@@ -63,7 +63,8 @@ func (s *shim) closeEvidence() {
 	if s.evidence == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), evidenceWriteTimeout)
-	defer cancel()
-	_ = s.evidence.Close(ctx)
+	// This connection is private to one launch. Close its socket without starting another
+	// network timeout after the stdout drain and the child have already ended.
+	s.cancelEvidence()
+	_ = s.evidence.Close(s.evidenceContext)
 }

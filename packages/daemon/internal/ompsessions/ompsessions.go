@@ -200,10 +200,14 @@ func (p pinned) query(ctx context.Context, sql string, arguments ...any) (pgx.Ro
 // place, and a refusal of that open, which names the database's address and never the URL's password
 // (pgdsn.ConnectError), ends the call, for the caller's own retry. Every driver call of the repair is
 // in this body, which TestNoStatementRunsOutsideTheHelper counts as the helper's.
-func inTransaction(ctx context.Context, conn *Conn, readOnly bool, fn func(pinned) error) error {
-	// drop closes the connection with no ROLLBACK: pgx sends Terminate and closes the socket. Its
-	// context is not the caller's, which may have ended, and under which pgx would skip the Terminate.
+func inTransaction(ctx context.Context, conn *Conn, readOnly bool, fn func(pinned) error, closeWithCallDeadline ...bool) error {
+	// Normally use a separate short deadline to let pgx send Terminate. The evidence writer
+	// opts out because it must finish before the worker shim's existing shutdown deadline.
 	drop := func() {
+		if len(closeWithCallDeadline) != 0 && closeWithCallDeadline[0] {
+			_ = conn.c.Close(ctx)
+			return
+		}
 		closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeBound)
 		defer cancel()
 		_ = conn.c.Close(closing)
