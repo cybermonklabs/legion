@@ -4,7 +4,7 @@
 import { INBOX_THREAD_KINDS } from "@legion/contracts";
 import { openAgents } from "./agents";
 import { listMyReplies } from "./api";
-import { drawer } from "./inbox-drawer";
+import { openDrawerRow } from "./inbox-drawer";
 import { inboxPane, selectRow } from "./inbox-pane";
 import { holdReadMarks, replyRowId } from "./inbox-threads";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
@@ -155,6 +155,15 @@ test("the Inbox's pane, its reading view and the drawer's card read a thread in 
     await holdReadMarks(page);
     await page.goto("/");
     const id = replyRowId(scene.comment);
+    const drawerOrder = async () => {
+      // `openAgents` waits for sign-in, which binds the drawer's key.
+      await openAgents(page);
+      await page.keyboard.press("i");
+      const row = await openDrawerRow(page, id);
+      const thread = row.locator("[data-inbox-thread-body]");
+      const reply = thread.getByRole("textbox", { name: "Reply" });
+      return verticalOrder(collapsedParts(thread, 4, reply));
+    };
 
     // Oldest first: the root, the fold over the four read replies, 5, 6, then the reply box.
     await setThreadOrder(page, "oldest");
@@ -189,6 +198,7 @@ test("the Inbox's pane, its reading view and the drawer's card read a thread in 
         return rect.bottom > box.top && rect.top < box.bottom;
       }, REPLIES[4] ?? "")
     ).toBe(true);
+    expect(await drawerOrder()).toEqual(["root", "fold", "reply-5", "reply-6", "box"]);
 
     // Newest first: the root, the box, 6, 5, then the fold.
     await setThreadOrder(page, "newest");
@@ -214,14 +224,7 @@ test("the Inbox's pane, its reading view and the drawer's card read a thread in 
     expect(
       await verticalOrder(collapsedParts(body, 4, body.getByRole("textbox", { name: "Reply" })))
     ).toEqual(["root", "box", "reply-6", "reply-5", "fold"]);
-    // The drawer's key is bound once sign-in answers, which `openAgents` waits for.
-    await openAgents(page);
-    await page.keyboard.press("i");
-    const card = drawer(page).locator(`[data-inbox-row="${id}"] [data-inbox-thread-body]`);
-    await expect(card).toBeVisible();
-    expect(
-      await verticalOrder(collapsedParts(card, 4, card.getByRole("textbox", { name: "Reply" })))
-    ).toEqual(["root", "box", "reply-6", "reply-5", "fold"]);
+    expect(await drawerOrder()).toEqual(["root", "box", "reply-6", "reply-5", "fold"]);
   } finally {
     await alice.close();
   }

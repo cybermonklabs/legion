@@ -350,7 +350,9 @@ export async function heightOf(locator: Locator): Promise<number> {
 
 const PHONE_BAR_HEIGHT = 44;
 const PHONE_WORDS_TOP = 56;
-const PHONE_ASK_BODY_TOP = 56;
+const PHONE_ASK_HEAD_TOP = 56;
+const PHONE_ASK_BODY_TOP = 92;
+const PHONE_ASK_BODY_INSET = 8;
 
 interface PhoneBarScene {
   readonly count: number;
@@ -400,13 +402,24 @@ async function expectPhoneWords(locator: Locator, where: string): Promise<void> 
   expect(top, `${where}: first words at ${top}px`).toBeLessThanOrEqual(PHONE_WORDS_TOP);
 }
 
-/** The opened card starts with its author line; check the question separately. */
+/** The shared card starts just below the one reading strip. Its body follows its own head. */
 async function expectPhoneAskBody(card: Locator, question: string, where: string): Promise<void> {
   await expect(card.getByText(question, { exact: true }), where).toBeVisible();
+  const head = card.locator("[data-ask-card-head]").first();
+  await expect(head, where).toBeVisible();
+  const headBox = await head.boundingBox();
+  if (headBox === null) throw new Error(`${where}: the card head has no box`);
+  expect(headBox.y, `${where}: card head top`).toBeGreaterThanOrEqual(0);
+  expect(headBox.y, `${where}: card head top`).toBeLessThanOrEqual(PHONE_ASK_HEAD_TOP);
   const body = card.locator("[data-ask-body]").first();
   await expect(body, where).toBeVisible();
   const top = await topOf(body);
   expect(top, `${where}: card body at ${top}px`).toBeGreaterThanOrEqual(0);
+  const gap = top - (headBox.y + headBox.height);
+  expect(gap, `${where}: the body does not overlap the card head`).toBeGreaterThanOrEqual(-1);
+  expect(gap, `${where}: only the card's normal body inset follows the head`).toBeLessThanOrEqual(
+    PHONE_ASK_BODY_INSET + 1
+  );
   expect(top, `${where}: card body at ${top}px`).toBeLessThanOrEqual(PHONE_ASK_BODY_TOP);
 }
 
@@ -458,7 +471,6 @@ const PHONE_SELECTION_BUTTONS = [
   "Back to the Inbox list",
   "Previous item",
   "Next item",
-  "More",
   "Clear selection",
   "More selection actions",
 ];
@@ -485,7 +497,7 @@ async function expectPhoneSelectionLine(
     const { left, right, width } = node.getBoundingClientRect();
     return { left, right, width };
   });
-  const line = [...controls.slice(0, 4), words, ...controls.slice(4)];
+  const line = [...controls.slice(0, 3), words, ...controls.slice(3)];
   const boxes = line.map(({ name, left, width }) => ({ left, name, width }));
   await test.info().attach(`${where}: ${count}`, {
     body: JSON.stringify({ bar, boxes, count: words }),
@@ -505,7 +517,7 @@ async function expectPhoneSelectionLine(
   // These buttons touch. Chromium can round a fractional probe onto the next button, so
   // probe the first and last integer CSS pixels inside each box, and its center.
   const itemTargets = await selection.getByRole("button").evaluateAll((buttons) =>
-    buttons.slice(0, 4).map((button) => {
+    buttons.slice(0, 3).map((button) => {
       const { bottom, height, left, right, top, width } = button.getBoundingClientRect();
       const misses: string[] = [];
       for (const x of [Math.ceil(left), Math.floor((left + right) / 2), Math.ceil(right) - 1]) {
@@ -595,6 +607,13 @@ export async function expectPhoneInboxOneRow(
   }
   await expectPhoneSelectionLine(selection, "1 selected", where);
   const more = cardHead(page).locator("[data-ask-more]");
+  // More belongs to the shared card, even when the selection bar replaces the strip.
+  const moreTarget = await more.evaluate((button) => {
+    const square = getComputedStyle(button, "::after");
+    return { height: Number.parseFloat(square.height), width: Number.parseFloat(square.width) };
+  });
+  expect(moreTarget.width, `${where}: card More press width`).toBeGreaterThanOrEqual(44);
+  expect(moreTarget.height, `${where}: card More press height`).toBeGreaterThanOrEqual(44);
   const itemMenu = await openCardHeadMore(page);
   await expect(itemMenu.getByRole("menuitem", { exact: true, name: "Open page" })).toBeVisible();
   await more.click();

@@ -157,7 +157,9 @@ async function seedThreads(): Promise<Seeded> {
 /** The parts of a thread whose places the order decides: its root, each reply and its box. */
 function parts(thread: Drawn): Record<string, Locator> {
   const named: Record<string, Locator> = {};
-  if (thread.root !== undefined) named.root = thread.scope.getByText(thread.root).first();
+  if (thread.root !== undefined) {
+    named.root = thread.scope.getByText(thread.root, { exact: true }).filter({ visible: true });
+  }
   thread.replies.forEach((line, index) => {
     named[`reply-${index + 1}`] = thread.scope.getByText(line).first();
   });

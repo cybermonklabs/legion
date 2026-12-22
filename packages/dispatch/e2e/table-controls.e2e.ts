@@ -112,6 +112,7 @@ import {
   inboxList,
   inboxPane,
   inboxRow,
+  openCardHeadMore,
   paneScroller,
   readingView,
   readingViewOf,
@@ -1332,13 +1333,30 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   ).toBeFocused();
   await escapeToRow(ask, "the Escape key, back to the row");
   await page.keyboard.press("h");
-  await expect(
-    readingViewOf(page, ledger.id).locator("[data-inbox-snooze]"),
-    "the h key"
-  ).toBeFocused();
-  const readingMore = view.getByRole("button", { exact: true, name: "More" });
-  await expect(readingMore).toHaveAttribute("aria-expanded", "true");
+  const opened = readingViewOf(page, ledger.id);
+  const head = opened.locator("[data-ask-card-head]");
+  const snooze = head.locator("[data-inbox-snooze]");
+  const readingMore = head.locator("[data-ask-more]");
+  await expect(snooze, "the h key focuses the card head's Snooze").toBeVisible();
+  await expect(snooze).toBeFocused();
+  await expect(snooze).toHaveAttribute("aria-expanded", "false");
+  await expect(readingMore, "the h key leaves More closed").toHaveAttribute(
+    "aria-expanded",
+    "false"
+  );
   await page.keyboard.press("Escape");
+  await expect(opened).toHaveCount(0);
+  await expect(ask, "Escape from Snooze returns to the row").toBeFocused();
+
+  await page.keyboard.press("Enter");
+  await expect(opened).toBeVisible();
+  const readingMenu = await openCardHeadMore(page);
+  await expect(readingMore).toHaveAttribute("aria-expanded", "true");
+  const openPage = readingMenu.getByRole("menuitem", { exact: true, name: "Open page" });
+  await openPage.focus();
+  await expect(openPage).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(readingMenu).toBeHidden();
   await expect(readingMore, "Escape closes More and returns focus to its trigger").toBeFocused();
   await expect(readingMore).toHaveAttribute("aria-expanded", "false");
   await page.keyboard.press("Escape");

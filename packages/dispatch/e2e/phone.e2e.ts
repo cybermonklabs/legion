@@ -32,6 +32,7 @@ import { refPicker } from "./ref-picker";
 import { insertExternalLink } from "./seed";
 import { navigateInApp, refusePosts, WRITE_REFUSED_TEXT } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
+import { assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
 const session = {
@@ -999,10 +1000,25 @@ test("a long name ends in an ellipsis wherever a link or control truncates it @p
       exact: true,
       name: longTitle,
     });
-    await expectEllipsis(authorChip);
-    await expect
-      .soft(authorChip.getByText(longTitle, { exact: true }))
-      .toHaveAttribute("title", `${longTitle} · e2e-long-title`);
+    // Unlike a short title link, the opened card's byline wraps the complete author name.
+    const authorName = authorChip.getByText(longTitle, { exact: true });
+    await expect(authorName).toBeVisible();
+    await assertWhole(authorName);
+    const wrapped = await authorName.evaluate((element) => {
+      const card = element.closest("[data-ask-card]")?.getBoundingClientRect();
+      const range = element.ownerDocument.createRange();
+      range.selectNodeContents(element);
+      const words = [...range.getClientRects()].filter((rect) => rect.width > 0);
+      return {
+        fits:
+          card !== undefined &&
+          words.every((rect) => rect.left >= card.left - 1 && rect.right <= card.right + 1),
+        lines: new Set(words.map(({ top }) => Math.round(top))).size,
+      };
+    });
+    expect(wrapped.fits, "the whole author name fits inside the card").toBe(true);
+    expect(wrapped.lines, "the long author name wraps").toBeGreaterThan(1);
+    await expect.soft(authorName).toHaveAttribute("title", `${longTitle} · e2e-long-title`);
 
     await navigateInApp(page, `/issues/${issue.key}`);
     // The issue's links and its message route are rows of the header's Details, which the reader

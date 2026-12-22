@@ -238,6 +238,7 @@ function AskByline({
   ask,
   author,
   at,
+  recipients,
   marks,
   onOpenChange,
   open,
@@ -249,6 +250,7 @@ function AskByline({
   ask: Ask;
   author: Ask["author"];
   at: string;
+  recipients: boolean;
   marks?: TextMarks;
   onOpenChange: (open: boolean) => void;
   open: boolean;
@@ -261,33 +263,32 @@ function AskByline({
   const asker = author === ask.author ? ask : { ...ask, author };
   const title =
     author.kind === "session" ? `${text.author(author)} · ${author.id}` : text.author(author);
-  const labelled = (name: ReactNode) => (
-    <AskAsker
-      ask={asker}
-      label={
-        <span
-          className="min-w-0 [overflow-wrap:break-word]"
-          data-ask-asker-name=""
-          title={tooltips ? title : undefined}
-        >
-          {typeof name === "string" && name.includes("-")
-            ? Array.from(name.matchAll(/\s+|\S+/gu), ({ 0: word, index }) =>
-                BYLINE_ISSUE_KEY.test(word) ? (
-                  <span className="inline-block whitespace-pre" key={index}>
-                    {word}
-                  </span>
-                ) : (
-                  word
-                )
+  const labelled = (name: ReactNode) => {
+    const label = (
+      <span
+        className="min-w-0 [overflow-wrap:break-word]"
+        data-ask-asker-name=""
+        title={tooltips ? title : undefined}
+      >
+        {typeof name === "string" && name.includes("-")
+          ? Array.from(name.matchAll(/\s+|\S+/gu), ({ 0: word, index }) =>
+              BYLINE_ISSUE_KEY.test(word) ? (
+                <span className="inline-block whitespace-pre" key={index}>
+                  {word}
+                </span>
+              ) : (
+                word
               )
-            : name}
-        </span>
-      }
-      onOpenChange={onOpenChange}
-      open={open}
-      thread={thread}
-    />
-  );
+            )
+          : name}
+      </span>
+    );
+    return recipients ? (
+      <AskAsker ask={asker} label={label} onOpenChange={onOpenChange} open={open} thread={thread} />
+    ) : (
+      label
+    );
+  };
   const named =
     agentNames === "live" ? (
       // The name starts at the avatar's text inset; the state mark takes room after its text.
@@ -723,6 +724,10 @@ export function AskBody({
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   // The asker's chevron opens a popover: the session's handles and whom the answer reaches.
   const [askerOpen, setAskerOpen] = useState(false);
+  const canSeeRecipients = completed === null && displayedAsk.state === "open";
+  useEffect(() => {
+    if (!canSeeRecipients) setAskerOpen(false);
+  }, [canSeeRecipients]);
   // The reader's Rewrite, the rewrite the body shows, and which wording it shows.
   const rewriting = useAskRewrite({
     ask: displayedAsk,
@@ -994,6 +999,7 @@ export function AskBody({
       marks={marks}
       onOpenChange={setAskerOpen}
       open={askerOpen}
+      recipients={canSeeRecipients}
       rewrite={isApproval ? undefined : rewriting.badge}
       status={statusLine}
       thread={threadQuery.data}

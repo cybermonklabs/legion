@@ -505,10 +505,24 @@ async function expectFramedRow(card: Locator, question: string, author?: string)
   expect(moreBox.x, "More follows the status").toBeGreaterThanOrEqual(
     statusBox.x + statusBox.width - 1
   );
+  // Below the byline's 20 rem container break, Asked and time share a second line.
+  const wrapAt = await byline.evaluate(
+    (node) => 20 * Number.parseFloat(getComputedStyle(node.ownerDocument.documentElement).fontSize)
+  );
   for (const [before, after] of [
     [namedBox, askedBox],
     [askedBox, timeBox],
   ]) {
+    if (before === namedBox && bylineBox.width < wrapAt) {
+      expect(after.y, "Asked starts below the full author name").toBeGreaterThanOrEqual(
+        before.y + before.height - 1
+      );
+      expect(
+        Math.abs(after.x - before.x),
+        "the two byline rows keep their left edge"
+      ).toBeLessThanOrEqual(1);
+      continue;
+    }
     expect(after.x, "the byline runs out of order").toBeGreaterThanOrEqual(
       before.x + before.width - 1
     );
@@ -1425,6 +1439,17 @@ function referenceTargetReads(traffic: ApiRequests): string[][] {
   });
 }
 
+/** Count direct reads and every batch member, including repeats, for the exact seeded thread. */
+function commentThreadReads(traffic: ApiRequests, threadPath: string): string[] {
+  return traffic.requests.flatMap(({ method, path }) => {
+    if (method !== "GET") return [];
+    if (path === threadPath) return [path];
+    const sent = new URL(path, "http://ask-body.test");
+    if (sent.pathname !== "/api/v1/reference-reads") return [];
+    return sent.searchParams.getAll("read").flatMap((read) => (read === threadPath ? [path] : []));
+  });
+}
+
 /** The statements the seeded decisions shaped, r1 to r4 of the spec (`seededDecisions` in
  *  `dashboard-seed.ts`), each once by the address its ties name, sorted. */
 function shapedStatements(data: AskTodaySeed): string[] {
@@ -1450,6 +1475,24 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
         }
       });
       expectReads(traffic, data, surface.name);
+      if (surface.name === "Inbox drawer") {
+        const threadPath = `/api/v1/comments/${data.threads.comment}`;
+        expect(
+          commentThreadReads(traffic, threadPath),
+          "the closed comment row reads no thread"
+        ).toEqual([]);
+        const row = await openDrawerRow(page, replyRowId(data.threads.comment));
+        const thread = row.getByTestId("inbox-thread-comment");
+        await expectNothingLater(page, traffic, () =>
+          expect(
+            thread.getByText("It drops when the write lands, with no reload.", { exact: true })
+          ).toBeVisible()
+        );
+        expect(
+          commentThreadReads(traffic, threadPath),
+          "opening the comment row reads its thread directly and exactly once"
+        ).toEqual([threadPath]);
+      }
     } finally {
       await page.close();
     }
@@ -1688,7 +1731,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       if (surface === INBOX_PHONE_SURFACE) {
         return path === askRead(data.asks.byOption.id);
       }
-      // Every row of the drawer holds its own card.
+      // Only the open drawer row draws its card.
       if (surface === "Inbox drawer") {
         // This drawer opens over Agents, whose groups read the sessions' ask counts.
         if (path === `${api}/me/asks/by-session`) return true;
@@ -1749,20 +1792,6 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     paths.filter((path) => !allowed(path)),
     `${surface} sent reads absent on main`
   ).toEqual([]);
-  if (surface === "Inbox drawer") {
-    // Each batch member is served as its own read; preserve repeats and the request that carried it.
-    const threadReads = traffic.requests.flatMap(({ method, path }) => {
-      if (method !== "GET") return [];
-      if (path === commentThreadRead) return [path];
-      const sent = new URL(path, "http://ask-body.test");
-      if (sent.pathname !== referenceReads) return [];
-      return sent.searchParams
-        .getAll("read")
-        .flatMap((read) => (read === commentThreadRead ? [path] : []));
-    });
-    expect(threadReads, "the drawer reads the seeded comment thread exactly once").toHaveLength(1);
-    expect(threadReads[0], "the drawer reads its comment thread directly").toBe(commentThreadRead);
-  }
   // R21: a list of decision cards reads the first lines of the statements its decisions shaped
   // in one batch, so a surface that draws one sends that read at most once on its load, naming
   // them all and never one alone, and a surface that draws no decision card sends none. Every

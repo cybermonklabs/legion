@@ -179,7 +179,8 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
     const fromPick = shownOnPage.values.length - 1;
     await expect.poll(() => held.sent.length).toBe(1);
     await openInboxDrawer(page);
-    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toBeVisible();
+    const rowPicker = listTrigger(await openDrawerRow(page, askId), `Priority of ${key}`);
+    await expect(rowPicker).toBeVisible();
     // A rename of the issue, straight to the server, with the issue's row painted in the drawer
     // and the save held: its live event has the page read the issue and its Inbox rows again, and
     // each answer, carrying bob, lands while the save is held.
@@ -188,7 +189,7 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
     await expect
       .poll(() => [detailReads, inboxReads].every((reads) => readAnsweredSince(reads, renamedAt)))
       .toBe(true);
-    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toBeVisible();
+    await expect(rowPicker).toBeVisible();
     held.release();
     await savesEnded(page, held);
 
@@ -215,7 +216,7 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
     expect(await getIssue(key)).toMatchObject({ assignee: "alice", title: renamed });
     expect((await getAsk(askId)).ask).toMatchObject({ asked_of: null, waiting_on_person: "alice" });
     await expect(picker).toHaveAccessibleName(`Assignee of ${key} alice`);
-    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toBeVisible();
+    await expect(rowPicker).toBeVisible();
   } finally {
     await context.close();
   }

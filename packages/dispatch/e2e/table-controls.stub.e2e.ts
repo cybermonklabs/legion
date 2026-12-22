@@ -19,6 +19,7 @@ import {
 } from "../web/src/components/control-names";
 import { control, controlRow, openFilterPanel } from "./filters";
 import { nextFrames } from "./frames";
+import { openDrawerRow } from "./inbox-drawer";
 import { stubbed } from "./stub/stub-test";
 import {
   closeControlPanel,
@@ -467,11 +468,19 @@ test("each page draws every shared control its design gives it, and no other", a
       ).toBeVisible();
       await page.keyboard.press("Escape");
     }
-    // Every control the page draws as it opens, read before anything is pressed, so a page
-    // pointed at a copy of a control is named here rather than found missing by the act that
-    // would have driven it. The chip and the selection bar are not among them: a chip is drawn
-    // only under a narrowing and a selection bar only under a selection.
-    const resting = opened.viewInMore ? await readLayout() : opened;
+    // The drawer starts with short rows. Open the seeded question whose full card supplies the
+    // split button, without replacing the census of the drawer's own controls.
+    if (name === "Inbox drawer") {
+      const question = surface.root.locator("[data-inbox-row]").filter({
+        has: page.getByText("Rollout order: what is the rule?", { exact: true }),
+      });
+      const id = await question.getAttribute("data-inbox-row");
+      if (!id) throw new Error("The Rollout order question has no drawer row id");
+      const openedRow = await openDrawerRow(page, id);
+      await expect(control(openedRow, CONTROL.splitButton)).toBeVisible();
+    }
+    // The chip and selection bar are absent until narrowing and selection, respectively.
+    const resting = await readLayout();
     for (const wanted of resting.expected) {
       if (wanted === CONTROL.chip || wanted === CONTROL.selectionBar) continue;
       await expect(
