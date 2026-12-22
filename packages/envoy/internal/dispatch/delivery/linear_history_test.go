@@ -56,7 +56,7 @@ func attributeLinearHistory(t *testing.T, ctx context.Context, pool *store.Pool,
 	// Every merged pull request of repo, with no cap: a test's history can hold more than a
 	// window's read does.
 	rows, err := pool.Query(ctx, `select number, merged_at, coalesce(merge_commit_sha, '') from delivery_pull_requests
-		where repo = $1 and merged_at is not null`, repo)
+		where lower(repo) = lower($1) and merged_at is not null`, repo)
 	if err != nil {
 		t.Fatalf("read the pull requests: %v", err)
 	}

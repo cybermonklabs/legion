@@ -327,7 +327,7 @@ func TestWhichFilterShapeDeliversAWorkflowSubject(t *testing.T) {
 		if err := natsClient.Publish(contracts.Envelope{
 			EventID: id, Source: "github", SourceEventID: id, DedupeKey: "github." + id,
 			Topic:   fmt.Sprintf("notifications.github.acme.widgets.pr.%d", n+1),
-			Payload: string(payload), TraceID: id, IssuedAt: time.Now().Unix(),
+			Payload: string(payload), TraceID: id, IssuedAt: time.Now().UnixMilli(),
 		}); err != nil {
 			t.Fatalf("publish pull request envelope: %v", err)
 		}

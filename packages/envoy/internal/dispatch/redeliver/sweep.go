@@ -126,9 +126,7 @@ type Decision struct {
 	Outcome      Outcome
 }
 
-// Report is one sweep's listing and decisions: the deliveries the listing named, newest first,
-// then the open deliveries it did not name that the index says are due: still owed a request, or
-// claimed by a sweeper that never recorded GitHub's answer.
+// Report describes one pass over the listing and queue.
 type Report struct {
 	// Since is where the oldest stretch the sweep listed ends.
 	Since time.Time
@@ -244,8 +242,8 @@ type Sweeper struct {
 	Pace time.Duration
 	// MaxRequests caps redelivery requests per sweep; zero is 300.
 	MaxRequests int
-	// MaxDecisions caps the deliveries a running sweep decides before it stops at the end of a
-	// page and leaves the rest of its listing to the next sweep; zero is 10,000 (defaultDecisions).
+	// MaxDecisions bounds a running sweep's discovery and decisions, allowing
+	// the last listing page to finish. Zero is 10,000.
 	MaxDecisions int
 	GitHubReads  githubreads.Recorder
 
@@ -346,10 +344,7 @@ func (s *Sweeper) sweepAndReport(ctx context.Context) {
 	s.Logger.Info("webhook redelivery sweep", append(s.hookAttrs(), attrs...)...)
 }
 
-// Sweep lists the hook's newest attempts page by page and decides each page's deliveries before it
-// reads the next; then the open deliveries its listing did not name: those the index says are due
-// for a running sweep, every open one of the hook for a sweep given a window of its own; and then,
-// for a running sweep, the older stretch an earlier sweep left unfinished.
+// Sweep discovers failures before spending its redelivery budget.
 func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 	if err := s.openState(ctx); err != nil {
 		return Report{}, err
@@ -428,19 +423,8 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 			run.report.Complete = false
 		}
 	}
-	// The deliveries the listing may not name are read before it, so the read that finds them
-	// comes before the head's writes; decide reads each of their records again when it acts on it
-	// after the head. Deciding reads (decide, openRedelivered), in the head, for each due delivery
-	// and in the backlog: a write lost with its connection leaves the sweep incomplete when it is
-	// the sweep's last decision, and otherwise the next read through the dropped connection fails
-	// the sweep. A write lost before its request loses no request: a later sweep asks for the
-	// delivery once, after a landed claim ends (claimDeadline). One lost after its request leaves
-	// the claim standing, and the delivery may be asked for a second time once it ends
-	// (outcomeNotRecorded). The running sweep reads the records the index says are due in its
-	// window; a sweep given a window of its own reads every record of its hook, since an operator
-	// asking what the sweep would do with a delivery must be answered for one not due for an hour
-	// too. They are acted on after the head, which decides the newest deliveries first, less those
-	// it decided.
+	// Read the due index before the listing changes it. Listing candidates and
+	// due records share one order when we decide which requests to make.
 	var unlisted []openRecord
 	if run.continuous {
 		unlisted, run.report.IndexEntries, err = s.openDue(floor, now, opts.DryRun)
@@ -451,28 +435,30 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 		run.keepProgress()
 		return run.report, err
 	}
-	if limited, err := run.read(head); limited || err != nil {
-		run.keepProgress()
-		return run.report, err
-	}
+	run.due = make(map[string]bool, len(unlisted))
 	for _, open := range unlisted {
-		if run.decided[open.guid] {
-			continue
-		}
-		if run.halted() || run.atDecisionCap() {
-			run.report.Complete = false
-			break
-		}
-		if _, limited, err := run.act(open.guid, []githubapp.Delivery{open.record.Delivery}, run.delivered[open.guid]); limited || err != nil {
-			run.keepProgress()
-			return run.report, err
-		}
+		run.due[open.guid] = true
 	}
-	if run.backlog != nil {
-		if limited, err := run.read(*run.backlog); limited || err != nil {
-			run.keepProgress()
-			return run.report, err
-		}
+	// A listing page GitHub fails leaves the sweep incomplete, but the deliveries it already knows
+	// of are still asked for: a merge that waits in the index must not wait on a later page too.
+	limited, listErr := run.read(head)
+	if !limited && listErr == nil && run.backlog != nil {
+		limited, listErr = run.read(*run.backlog)
+	}
+	if limited {
+		run.keepProgress()
+		return run.report, listErr
+	}
+	if listErr != nil {
+		run.report.Complete = false
+	}
+	if limited, err := run.requestDue(unlisted); limited || err != nil {
+		run.keepProgress()
+		return run.report, errors.Join(listErr, err)
+	}
+	if listErr != nil {
+		run.keepProgress()
+		return run.report, listErr
 	}
 	if recorded && !opts.DryRun {
 		s.clearBackoff(ctx, read)
@@ -528,19 +514,20 @@ func (s *Sweeper) rateLimited(ctx context.Context, report *Report, limited *gith
 	s.Logger.Warn("webhook redelivery rate-limited by GitHub", append(s.hookAttrs(), "status", limited.Status, "until", next.Until.Format(time.RFC3339), "strikes", next.Strikes, "error", limited.Error())...)
 }
 
-// decide settles one delivery from its failed attempts (newest first), whether GitHub recorded an
-// OK attempt for it, and its record, in this order: closed by an earlier sweep, held by another
-// sweeper's claim, delivered, expired 72 hours after its first failed attempt, waiting for its
-// next request, or asked for. requested reports that a redelivery request was made, accepted or
-// not.
+// decide settles one delivery from its newest failed attempt and the oldest failed attempt the
+// sweep knows for it (delivery), whether GitHub recorded an OK attempt for it, and its record, in
+// this order: closed by an earlier sweep, held by another sweeper's claim, delivered, expired 72
+// hours after its first failed attempt, waiting for its next request, or asked for. requested
+// reports that a redelivery request was made, accepted or not.
 //
 // A request is made under a claim: one compare-and-set write that marks the record in flight and
 // changes nothing else, then the request, then one write over the claim's revision that records
 // GitHub's answer and ends the claim. A record in flight is another sweeper's while the claim is
 // younger than claimDeadline, and void after it, when the delivery is decided from the record as
 // it was before the claim.
-func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.Delivery, delivered bool, now time.Time, dryRun bool) (Decision, bool, error) {
-	newest := attempts[0]
+func (s *Sweeper) decide(ctx context.Context, delivery deliveryCandidate, delivered bool, now time.Time, dryRun bool) (Decision, bool, error) {
+	newest := delivery.attempt
+	guid := newest.GUID
 	decision := Decision{
 		GUID:         guid,
 		DeliveryID:   newest.ID,
@@ -580,7 +567,7 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 		current.InFlight, current.ClaimedAt = false, time.Time{}
 	}
 	requests := current.Attempts + current.Refusals
-	first := firstDeliveredAt(current, attempts)
+	first := firstDeliveredAt(current, delivery.first)
 	if delivered {
 		// GitHub's own test, whatever the failures and whatever a request's answer said: an
 		// accepted request whose 202 was lost left a refusal here.
@@ -599,7 +586,7 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 		}
 		return decision, false, nil
 	}
-	if !now.Before(first.Add(retention)) {
+	if !s.now().Before(first.Add(retention)) {
 		decision.Outcome = Expired
 		if !dryRun {
 			next := current
@@ -729,18 +716,13 @@ func (s *Sweeper) expire(guid string, next record, claimedAt time.Time, revision
 	return err
 }
 
-// firstDeliveredAt is the oldest failed attempt the sweep has seen for a delivery: the record's
-// and the attempts listed now, whichever is older. A record written before it kept one takes the
-// attempt its last request named.
-func firstDeliveredAt(current record, attempts []githubapp.Delivery) time.Time {
+func firstDeliveredAt(current record, listed time.Time) time.Time {
 	first := current.FirstDeliveredAt
 	if first.IsZero() {
 		first = current.Delivery.DeliveredAt
 	}
-	for _, attempt := range attempts {
-		if first.IsZero() || attempt.DeliveredAt.Before(first) {
-			first = attempt.DeliveredAt
-		}
+	if !listed.IsZero() && (first.IsZero() || listed.Before(first)) {
+		return listed
 	}
 	return first
 }
@@ -766,17 +748,8 @@ func (s *Sweeper) outcomeNotRecorded(claimedAt time.Time, decision Decision) {
 		append(s.attrs(decision), "outcome", string(decision.Outcome), "claim_expires_at", claimEndsAt(claimedAt).Format(time.RFC3339))...)
 }
 
-// undoClaim puts back the record this sweep read before it claimed the delivery, when the request
-// was never taken: nothing counts against the delivery. Where the claim was the delivery's first
-// write, that record is the zero record (readState), whose zero delivery leaves it not open.
-//
-// It is the one record write that leaves the index alone. The claim's write moved the delivery's
-// entry to the claim's own key and deleted the entry before it, so the record put back here keeps
-// the claim's key and this deletes nothing: a restored open record is due now, and the claim's
-// entry, a claimDeadline after the claim, is what the sweep after this one finds it by; the record
-// a first claim puts back is not open, so a sweep reads its entry as a stray (openDue). Deleting
-// the entry here would leave an open record nothing looks at again until its failed attempt is
-// listed, which for an attempt already older than the window never happens.
+// Keep the claim's index entry so the next sweep can find the restored
+// record even if GitHub's listing no longer reaches it.
 func (s *Sweeper) undoClaim(guid string, before record, claim record, claimRevision uint64, decision Decision) {
 	before.Pending = claim.Pending
 	_, written, err := s.putRecord(guid, before, claimRevision)

@@ -50,6 +50,10 @@ type fakeGitHubApp struct {
 	installations map[string]string
 	tokenMints    int
 	repos         map[string]*fakeArchitectureRepo
+	workflows     map[string]string
+	// workflowStatus, when set, answers every workflow read with that status, as GitHub answers an
+	// App without Actions read 403 and an outage 5xx.
+	workflowStatus int
 	// headReads lists every branch head lookup, as "owner/repo@branch", in order: the saves'
 	// exact branch reads and the syncs' commit reads, which sources each attempted.
 	headReads []string
@@ -111,6 +115,21 @@ func (f *fakeGitHubApp) handler(t *testing.T) http.Handler {
 			return
 		}
 		fmt.Fprint(w, `{}`)
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/actions/workflows/{workflow}", func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ghs_fake_") {
+			t.Errorf("workflow read used %q, want an installation token", r.Header.Get("Authorization"))
+		}
+		if f.workflowStatus != 0 {
+			http.Error(w, `{"message":"refused"}`, f.workflowStatus)
+			return
+		}
+		path := f.workflows[r.PathValue("workflow")]
+		if _, ok := f.installations[r.PathValue("owner")+"/"+r.PathValue("repo")]; !ok || path == "" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprintf(w, `{"path":%q}`, path)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{branch}", func(w http.ResponseWriter, r *http.Request) {
 		f.headReads = append(f.headReads, r.PathValue("owner")+"/"+r.PathValue("repo")+"@"+r.PathValue("branch"))

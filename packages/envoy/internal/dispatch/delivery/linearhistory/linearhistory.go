@@ -90,7 +90,7 @@ func ShipLinearly(ctx context.Context, pool *store.Pool, settings delivery.Deliv
 	}
 	prs, err := pool.Query(ctx, `
 		select number, merged_at, coalesce(merge_commit_sha, '') from delivery_pull_requests
-		where repo = $1 and merged_at is not null
+		where lower(repo) = lower($1) and merged_at is not null
 		order by merged_at, (repo || '#' || number) collate "C"`, repo)
 	if err != nil {
 		return Shipping{}, fmt.Errorf("read the pull requests of %s: %w", repo, err)

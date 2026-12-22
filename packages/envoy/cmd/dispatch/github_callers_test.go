@@ -56,7 +56,7 @@ import (
 //
 // The rows cover every call site of the GitHub client that a path of the server reaches, as
 //
-//	git grep -n -E '\b(client|github|GitHub)\.(AppIdentity|ArtifactZip|Branch|BranchRuleChecks|CheckRun|CheckRunAnnotationMessages|CheckRunsAt|CheckSource|ClosePullRequest|CommitCheckRuns|CommitCheckSuites|CommitOnBranch|CommitStatuses|CommitTree|CompleteCheckRun|CreateCheckRun|CreateIssueComment|DeliveryPage|DeliveryPermissions|Dir|DirFiles|File|FileAtRefs|ForceCancel|GitCommit|GraphQL|HasCommit|Installation|Installed|ListCommitPullRequests|ListInstallationRepositoriesByID|ListInstallations|ListIssueCommentsSince|ListPullRequestFiles|ListRepositoryArtifacts|ListWorkflowRunArtifacts|ListWorkflowRunAttemptJobs|ListWorkflowRunJobs|ListWorkflowRuns|ListWorkflowRunsAtHead|MergePullRequestAsync|MergeRequestStatus|NewestIssueCloseEventSince|PullRequestCommitMessages|Read|ReadConditionalWithin|ReadInstallations|ReadListPages|ReadPastHold|ReadToken|ReadWithin|Redeliver|Ref|Repository|RepositoryAuthority|RepositoryAuthorityREST|RepositoryChecksToken|RepositoryContentsToken|RepositoryInstallation|RepositoryPullRequestsToken|RepositoryToken|RepositoryTokenWithStatuses|ScanCommitCheckRuns|SquashMergePullRequest|Token|UpdateCheckRunOutput|WriteToken)\b' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
+//	git grep -n -E '\b(client|github|GitHub)\.(AppIdentity|ArtifactZip|Branch|BranchRuleChecks|CheckRun|CheckRunAnnotationMessages|CheckRunsAt|CheckSource|ClosePullRequest|CommitCheckRuns|CommitCheckSuites|CommitStatuses|CommitTree|CompleteCheckRun|CreateCheckRun|CreateIssueComment|DeliveryPage|DeliveryPermissions|Dir|DirFiles|File|FileAtRefs|ForceCancel|GitCommit|GraphQL|HasCommit|Installation|Installed|ListCommitPullRequests|ListInstallationRepositoriesByID|ListInstallations|ListIssueCommentsSince|ListPullRequestFiles|ListRepositoryArtifacts|ListWorkflowRunArtifacts|ListWorkflowRunAttemptJobs|ListWorkflowRunJobs|ListWorkflowRuns|ListWorkflowRunsAtHead|MergePullRequestAsync|MergeRequestStatus|NewestIssueCloseEventSince|PullRequestCommitMessages|Read|ReadConditionalWithin|ReadInstallations|ReadListPages|ReadPastHold|ReadToken|ReadWithin|Redeliver|Ref|Repository|RepositoryAuthority|RepositoryAuthorityREST|RepositoryChecksToken|RepositoryContentsToken|RepositoryInstallation|RepositoryPullRequestsToken|RepositoryToken|RepositoryTokenWithStatuses|ScanCommitCheckRuns|SquashMergePullRequest|Token|UpdateCheckRunOutput|WorkflowPath|WriteToken)\b' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
 //
 // finds them. Four of the call sites are method values: the token mints the merge window evaluator hands its
 // token cache (mergewindow/evaluator.go), and the cancel client's ReadToken and WriteToken, which
@@ -195,7 +195,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	// that its pass's start read asked for the CI rollups (cireconcile.readRollups), and
 	// checkRunListings the listings of a commit's check runs, which the merge bot's results read
 	// makes none of.
-	var answered, rollupQueries, checkRunListings atomic.Int64
+	var answered, rollupQueries, checkRunListings, workflowReads atomic.Int64
 	server := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if !ciResults.serve(w, r) {
 			fake.serve(w, r)
@@ -210,6 +210,10 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		}
 		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/check-runs") {
 			checkRunListings.Add(1)
+		}
+		workflow, single := strings.CutPrefix(r.URL.EscapedPath(), "/repos/acme/deploy/actions/workflows/")
+		if r.Method == http.MethodGet && single && !strings.Contains(workflow, "/") {
+			workflowReads.Add(1)
 		}
 	}})
 	kinds := &gitHubCallKinds{row: map[string]int{}}
@@ -450,10 +454,14 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		{"proxy", "the GitHub proxy, GET /api/github/rest/*", "proxy", func(t *testing.T) {
 			call(t, http.MethodGet, "/api/github/rest/repos/acme/widgets/pulls/1", "", http.StatusOK)
 		}},
-		{"api", "a route of the API, PUT /api/v1/settings/delivery, whose access check reads the deploy repository", "api", func(t *testing.T) {
+		{"api", "the delivery settings save and its GitHub access check and workflow reads", "api", func(t *testing.T) {
+			before := workflowReads.Load()
 			call(t, http.MethodPut, "/api/v1/settings/delivery", `{"deploy_repo":"acme/deploy",
 				"deploy_workflow_path":".github/workflows/deploy.yaml","pr_checks_workflow_path":".github/workflows/pr.yaml",
 				"production_job_names":["production"],"population_authors":["octocat"]}`, http.StatusOK)
+			if read := workflowReads.Load() - before; read != 2 {
+				t.Errorf("the delivery settings save read %d workflows, want two", read)
+			}
 		}},
 		{"rate_reading", "the rate reading's pass", "rate_reading", func(t *testing.T) {
 			readPasses(t, appCtx.GitHub(), &logtest.Buffer{}, &steppedClock{at: time.Now(), passes: 1})

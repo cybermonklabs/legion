@@ -231,9 +231,9 @@ func (f *pullRequestFake) serve(t *testing.T, build string) string {
 }
 
 // requireNoEligiblePartialPullRequests requires that the reconcile's counted FetchPullRequest
-// producer has no work. The fake lists no App installations, so the reconcile's merged-PR search
-// has none to search, and the unlabelled deploy pull requests fail classification before the
-// intake writes a row.
+// producer has no work. The fake lists no App installations, so the merged-PR search of a previous
+// build that still has one has none to search, and the unlabelled deploy pull requests fail
+// classification before the intake writes a row.
 func requireNoEligiblePartialPullRequests(t *testing.T, pool *store.Pool, when string) {
 	t.Helper()
 	partials, err := delivery.ListPartialPullRequests(testwait.Context(t), pool)
@@ -299,7 +299,7 @@ func publishMergedPullRequest(t *testing.T, js natsgo.JetStreamContext, number i
 		SourceEventID: delivery,
 		Topic:         contracts.GithubResourceSubject("acme", "deploy", "pr", strconv.Itoa(number)),
 		DedupeKey:     delivery,
-		IssuedAt:      time.Now().Unix(),
+		IssuedAt:      time.Now().UnixMilli(),
 		Payload:       string(payload),
 		TraceID:       delivery,
 	}

@@ -7377,8 +7377,14 @@ test("Save delivery settings keeps the keyboard focus through a save whose re-re
 }) => {
   test.setTimeout(120_000);
   await seedDeliveryFixture();
-  // The save proves the GitHub App can read the deploy repository; the fake answers it.
-  await seedFakeGithub({ "acme/widgets": { contents: "read", installation_id: 301 } });
+  await seedFakeGithub({
+    "acme/widgets": {
+      actions: "read",
+      contents: "read",
+      installation_id: 301,
+      workflows: [".github/workflows/deploy-two.yml", ".github/workflows/pr-checks.yml"],
+    },
+  });
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/settings");
   const save = page.getByRole("button", { name: "Save delivery settings" });

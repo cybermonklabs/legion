@@ -49,6 +49,7 @@ interface FakeGithubRepo {
     }[]
   >;
   readonly check_run_faults?: Record<string, { status: number } | { hold_ms: number }>;
+  readonly workflows?: readonly string[];
   readonly workflow_runs?: Record<
     string,
     readonly { check_suite_id: number; event: string; id: number; name: string }[]

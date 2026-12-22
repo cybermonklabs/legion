@@ -260,7 +260,7 @@ func publishPullRequestEnvelope(t *testing.T, natsClient *bus.Client, owner, rep
 		Topic:         contracts.GithubResourceSubject(owner, repo, "pr", fmt.Sprintf("%d", number)),
 		Payload:       string(payload),
 		TraceID:       "test-trace",
-		IssuedAt:      time.Now().Unix(),
+		IssuedAt:      time.Now().UnixMilli(),
 	}
 	stored, err := natsClient.PublishAckWithin(testwait.Context(t), envelope)
 	if err != nil {
@@ -276,7 +276,7 @@ func publishGitHubEnvelope(t *testing.T, natsClient *bus.Client, topic, payload 
 	id := testID(t)
 	if err := natsClient.Publish(contracts.Envelope{
 		EventID: id, Source: "github", SourceEventID: id, Topic: topic, Payload: payload,
-		TraceID: "test-trace", IssuedAt: time.Now().Unix(),
+		TraceID: "test-trace", IssuedAt: time.Now().UnixMilli(),
 	}); err != nil {
 		t.Fatalf("publish %s: %v", topic, err)
 	}
@@ -457,7 +457,7 @@ func publishWorkflowEnvelope(t *testing.T, natsClient *bus.Client, owner, repo, 
 		Topic:         contracts.GithubWorkflowSubject(owner, repo, pathBaseForTest(workflowPath), "in_progress"),
 		Payload:       string(payload),
 		TraceID:       deliveryID,
-		IssuedAt:      time.Now().Unix(),
+		IssuedAt:      time.Now().UnixMilli(),
 	}
 	if !contracts.DedupeKeyNamesTheUpstreamEvent(envelope) {
 		t.Fatalf("the test envelope's dedupe key does not name its event, so it is not published the way production publishes")

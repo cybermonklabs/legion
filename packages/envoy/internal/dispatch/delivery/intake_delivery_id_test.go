@@ -26,7 +26,7 @@ func publishDelivery(t *testing.T, natsClient *bus.Client, topic, delivery strin
 	id := fmt.Sprintf("%s-%d", t.Name(), time.Now().UnixNano())
 	if err := natsClient.Publish(contracts.Envelope{
 		EventID: id, Source: "github", SourceEventID: delivery, Topic: topic, Payload: string(payload),
-		TraceID: id, IssuedAt: time.Now().Unix(),
+		TraceID: id, IssuedAt: time.Now().UnixMilli(),
 	}); err != nil {
 		t.Fatalf("publish %s: %v", topic, err)
 	}

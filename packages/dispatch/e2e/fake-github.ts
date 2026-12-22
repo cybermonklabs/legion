@@ -192,6 +192,7 @@ interface FakeRepo {
   /** What the check-runs read of a commit does instead of answering at once, keyed by commit
    *  sha; a commit not here answers at once. */
   readonly check_run_faults?: Record<string, FakeCheckRunFault>;
+  readonly workflows?: readonly string[];
   /** Workflow runs keyed by head sha. */
   readonly workflow_runs?: Record<string, readonly FakeWorkflowRun[]>;
   /** The repository's default branch; "main" when unset. */
@@ -1180,6 +1181,24 @@ const fake = {
         return Response.json({ message: "Not Found" }, { status: 404 });
       }
       return Response.json({ total_count: 0, workflow_runs: [] });
+    }
+
+    const workflow = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/actions\/workflows\/([^/]+)$/);
+    if (request.method === "GET" && workflow !== null) {
+      const repo = repos.get(`${workflow[1]}/${workflow[2]}`);
+      if (
+        repo === undefined ||
+        request.headers.get("Authorization") !== `Bearer ghs_fake_${repo.installation_id}`
+      ) {
+        return Response.json({ message: "Not Found" }, { status: 404 });
+      }
+      const name = decodeURIComponent(workflow[3] ?? "");
+      const path = repo.workflows?.find(
+        (path) => path === name || path.slice(path.lastIndexOf("/") + 1) === name
+      );
+      return path === undefined
+        ? Response.json({ message: "Not Found" }, { status: 404 })
+        : Response.json({ path });
     }
 
     // A commit's workflow runs (`actions/runs?head_sha=`), which the GitHub link joins to the

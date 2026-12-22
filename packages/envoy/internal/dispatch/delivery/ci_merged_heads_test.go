@@ -373,6 +373,7 @@ func TestAMergeReplayRepairsTheWriteThatOwedIt(t *testing.T) {
 		configured  bool
 	}{
 		{"head write without delivery settings", "pull_request_heads", false},
+		{"head write with delivery settings", "pull_request_heads", true},
 		{"CI write with delivery settings", "ci_merged_head_runs", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -394,6 +395,18 @@ func TestAMergeReplayRepairsTheWriteThatOwedIt(t *testing.T) {
 			t.Cleanup(client.Close)
 			fake := newFakeGitHub(t)
 			answerGitHub(t, fake, nil)
+			fake.handle(fmt.Sprintf("GET /repos/acme/tools/pulls/%d", number), func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, map[string]any{
+					"number": number, "title": "feat: a tool", "html_url": fmt.Sprintf("https://github.com/acme/tools/pull/%d", number),
+					"user": map[string]any{"login": "octocat"}, "state": "closed", "merged": true,
+					"created_at": "2024-01-01T00:00:00Z", "updated_at": "2024-01-01T02:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
+				})
+			})
+			fake.handle(fmt.Sprintf("GET /repos/acme/tools/pulls/%d/commits", number), func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []any{map[string]any{"commit": map[string]any{
+					"message": "feat: a tool", "author": map[string]any{"date": "2024-01-01T00:00:00Z"},
+				}}})
+			})
 			github := fake.newTestClient()
 			tuning := tuningFor(t)
 			tuning.headWriteMaxDeliveries = 1
@@ -416,6 +429,16 @@ func TestAMergeReplayRepairsTheWriteThatOwedIt(t *testing.T) {
 			}
 			if !owed() {
 				t.Fatal("intake acknowledged without retaining the envelope")
+			}
+			// The merge's own row waits for neither write.
+			if tc.configured {
+				var stored bool
+				if err := rig.pool.QueryRow(rig.ctx, `select exists (select from delivery_pull_requests where repo = 'acme/tools' and number = $1)`, number).Scan(&stored); err != nil {
+					t.Fatal(err)
+				}
+				if !stored {
+					t.Errorf("the merge was not stored while the %s write failed", tc.table)
+				}
 			}
 			pass := NewReconcile(rig.pool, github, events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(client))
 			pass.runOnce(rig.ctx)

@@ -1052,21 +1052,21 @@ func TestASweepClearsOnlyTheRateLimitItRead(t *testing.T) {
 	}
 }
 
-// pausedClaim is the sweep's state bucket, whose first Create (a sweeper claiming a delivery)
-// waits to be released once it is written: a sweeper preempted between its claim and its request.
+// A landed claim must still check the shared limits before issuing its request.
 type pausedClaim struct {
 	natsgo.KeyValue
 	once             sync.Once
 	entered, release chan struct{}
 }
 
-func (p *pausedClaim) Create(key string, value []byte) (uint64, error) {
-	revision, err := p.KeyValue.Create(key, value)
-	p.once.Do(func() {
-		close(p.entered)
-		// The test defers releasing the claim, even if it fails before the explicit release.
-		<-p.release
-	})
+func (p *pausedClaim) Update(key string, value []byte, last uint64) (uint64, error) {
+	revision, err := p.KeyValue.Update(key, value, last)
+	if err == nil && strings.Contains(string(value), `"in_flight":true`) {
+		p.once.Do(func() {
+			close(p.entered)
+			<-p.release
+		})
+	}
 	return revision, err
 }
 

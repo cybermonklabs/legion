@@ -1631,8 +1631,8 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	if own[intakeKind] < float64(intakeReads) {
 		t.Errorf("the reading counts %v calls of the intakes, want at least their %d reads of the pull request and the run's jobs: %v", own[intakeKind], intakeReads, own)
 	}
-	if own["api"] != 1 || own["proxy"] != 1 {
-		t.Errorf("the reading counts %v calls of the API and %v of the GitHub proxy, want the settings save's one and the proxy's one: %v", own["api"], own["proxy"], own)
+	if own["api"] != 3 || own["proxy"] != 1 {
+		t.Errorf("the reading counts %v calls of the API and %v of the GitHub proxy, want the settings save's repository and two workflow reads and the proxy's one: %v", own["api"], own["proxy"], own)
 	}
 	if _, untagged := own[githubrate.Other]; untagged {
 		t.Errorf("the reading counts calls no caller tagged: %v", own)
@@ -1702,7 +1702,7 @@ func publishGitHubEvent(t *testing.T, publisher *bus.Client, subject string, pay
 	id := "rate-reading-" + strings.ReplaceAll(subject, ".", "-")
 	if err := publisher.Publish(contracts.Envelope{
 		EventID: id, Source: "github", SourceEventID: id, TraceID: id, DedupeKey: id,
-		Topic: subject, Payload: string(encoded), IssuedAt: time.Now().Unix(),
+		Topic: subject, Payload: string(encoded), IssuedAt: time.Now().UnixMilli(),
 	}); err != nil {
 		t.Fatalf("publish %s: %v", subject, err)
 	}
@@ -1810,6 +1810,10 @@ func (g *serverRateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprint(w, `{"total_count":1,"repositories":[{"full_name":"acme/widgets"}]}`)
 	case r.Method == http.MethodGet && r.URL.Path == serverCoreReadPath:
 		_, _ = fmt.Fprint(w, `{"total_count":0,"workflows":[]}`)
+	case r.Method == http.MethodGet && (r.URL.Path == "/repos/acme/deploy/actions/workflows/.github/workflows/deploy.yaml" ||
+		r.URL.Path == "/repos/acme/deploy/actions/workflows/.github/workflows/pr.yaml"):
+		_, path, _ := strings.Cut(r.URL.Path, "/actions/workflows/")
+		_ = json.NewEncoder(w).Encode(map[string]string{"path": path})
 	case r.Method == http.MethodGet && r.URL.Path == "/rate_limit":
 		_ = json.NewEncoder(w).Encode(map[string]any{"resources": map[string]any{
 			"core":    map[string]any{"limit": limit, "used": 250, "remaining": limit - 250, "reset": g.coreReset},

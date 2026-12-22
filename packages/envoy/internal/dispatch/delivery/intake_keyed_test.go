@@ -1059,7 +1059,7 @@ func githubEnvelopeData(t *testing.T, topic, payload string) []byte {
 	t.Helper()
 	data, err := json.Marshal(contracts.Envelope{
 		EventID: "event-1", Source: "github", SourceEventID: "1", Topic: topic,
-		DedupeKey: "github.1", Payload: payload, TraceID: "test-trace", IssuedAt: time.Now().Unix(),
+		DedupeKey: "github.1", Payload: payload, TraceID: "test-trace", IssuedAt: time.Now().UnixMilli(),
 	})
 	if err != nil {
 		t.Fatalf("encode the envelope of %s: %v", topic, err)
@@ -1284,7 +1284,7 @@ func TestTheCopyUnderARepositorysFormerNameRunsNoSecondHandler(t *testing.T) {
 		EventID: id, Source: "github", SourceEventID: id, DedupeKey: "github." + id,
 		Topic:   "notifications.github.cybermonklabs.legion.pr.42",
 		Payload: `{"kind":"pr","action":"closed","merged":"true","repo":"cybermonklabs/legion","number":"42","author":"octocat"}`,
-		TraceID: id, IssuedAt: time.Now().Unix(),
+		TraceID: id, IssuedAt: time.Now().UnixMilli(),
 	}
 	renamed := published
 	renamed.Topic = "notifications.github.sjawhar.legion.pr.42"

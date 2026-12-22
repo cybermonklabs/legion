@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -24,11 +23,7 @@ import (
 
 var updateBucketGolden = flag.Bool("update", false, "rewrite testdata/bucket-golden.json from the bucket TestTheRedeliveryBucketKeepsItsFormat builds")
 
-// bucketGolden is the redelivery bucket as today's sweep leaves it, from this package's directory:
-// an object of every key the bucket holds, sorted, each value that is a JSON object as that object
-// and any other value as a JSON string of its bytes. Envoy intake takes the bucket over from the
-// sweep and reads its format from this file and from the package comment (doc.go), which carries
-// the rules the bytes do not.
+// Out-of-package readers can use this fixture with the rules in doc.go.
 const bucketGolden = "testdata/bucket-golden.json"
 
 const rewriteBucketGolden = "go -C packages/envoy test -count=1 -run '^TestTheRedeliveryBucketKeepsItsFormat$' ./internal/dispatch/redeliver/ -args -update"
@@ -49,16 +44,12 @@ const (
 // are not zero, so the index keys show the minute they are truncated to.
 var goldenStart = time.Date(2026, time.January, 15, 10, 0, 30, 0, time.UTC)
 
-// goldenState is one record of the golden: the members it holds and the members it lacks, which
-// is what makes it the state it is named for, and whether its delivery member is the zero
-// githubapp.Delivery, which names no delivery. Every record that holds pending names an index
-// entry the bucket holds, an open record's and an undone first claim's alike.
+// A record's pending member must name an entry the bucket holds.
 type goldenState struct {
-	name            string
-	guid            string
-	holds           []string
-	lacks           []string
-	namesNoDelivery bool
+	name  string
+	guid  string
+	holds []string
+	lacks []string
 }
 
 var goldenStates = []goldenState{
@@ -68,26 +59,13 @@ var goldenStates = []goldenState{
 	{name: "delivered", guid: goldenDeliveredGUID, holds: []string{"delivery", "delivered"}, lacks: []string{"pending", "in_flight", "expired"}},
 	{name: "expired", guid: goldenExpiredGUID, holds: []string{"delivery", "expired", "expired_reason"}, lacks: []string{"pending", "in_flight", "delivered"}},
 	{
-		name: "first claim undone", guid: goldenUndoneGUID, holds: []string{"delivery", "pending"},
-		lacks:           []string{"next_attempt_at", "last_attempt_at", "first_delivered_at", "in_flight", "claimed_at", "delivered", "expired"},
-		namesNoDelivery: true,
+		name: "first claim undone", guid: goldenUndoneGUID, holds: []string{"delivery", "pending", "first_delivered_at"},
+		lacks: []string{"next_attempt_at", "last_attempt_at", "in_flight", "claimed_at", "delivered", "expired"},
 	},
 }
 
-// TestTheRedeliveryBucketKeepsItsFormat holds the bucket today's sweep writes to
-// testdata/bucket-golden.json: one record in each state (open and due with no next_attempt_at, in
-// backoff with a next_attempt_at, claimed in_flight, delivered, expired, and a first claim undone
-// at a rate limit), the index entry each record names, the open records' and the undone claim's,
-// the cursor marked indexed and the back-fill marker. Each key is compared exactly, and each value
-// as JSON with its members in any order, so a change of a member's name, type or default, or of
-// the key layout, fails here until the same change rewrites the golden: rewriteBucketGolden.
-//
-// The sweep reaches every state itself, on the harness's GitHub and a clock set to goldenStart:
-// the open record is a claim a sweeper died under, claimed again once void and put back as it was
-// when GitHub rate-limited the request (undoClaim), which is the one way the sweep leaves an open
-// record with no next request; the undone first claim is the record undoClaim puts back when
-// GitHub rate-limits the first request for a delivery the bucket held no record of: the zero
-// record, whose zero delivery names no delivery, with the claim's index entry.
+// Compare JSON by field and keys byte-for-byte so the test catches a format
+// change without requiring the writer to preserve object member order.
 func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -125,15 +103,14 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 	h.fail(goldenClaimedGUID, http.StatusServiceUnavailable, 5*time.Second)
 	h.sweepAndDie(false)
 
-	// 10:01:00. A complete sweep closes the delivered record on GitHub's OK attempt and writes
-	// the cursor. Both claims still stand.
+	// The pass that died during its POST already closed the delivered record.
 	h.clock.Set(goldenStart.Add(30 * time.Second))
 	report := h.sweep(redeliver.Options{})
 	requireGoldenOutcomes(t, "the sweep at 10:01:00", report, map[string]redeliver.Outcome{
 		goldenOpenGUID:      redeliver.ClaimedElsewhere,
 		goldenBackoffGUID:   redeliver.Waiting,
 		goldenClaimedGUID:   redeliver.ClaimedElsewhere,
-		goldenDeliveredGUID: redeliver.Delivered,
+		goldenDeliveredGUID: redeliver.Closed,
 		goldenExpiredGUID:   redeliver.Closed,
 	})
 	if !report.Complete {
@@ -153,24 +130,21 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 		goldenExpiredGUID:   redeliver.Closed,
 	})
 
-	// 10:01:50. A delivery fails that the bucket holds no record of. Its attempt is the newest
-	// listed, so its first request is the sweep's first. The limits the last sweep recorded are
-	// passed on the database's clock (PassLimits), and GitHub still rate-limits every request, so
-	// the sweep undoes its claim, putting back the record it read before it -- none, so the zero
-	// record -- with the claim's index entry (undoClaim), and stops there: no other delivery is
-	// decided and no cursor is written.
+	// A rate limit on the first request must leave an open record that the
+	// due index can find without another listing of the failure.
 	h.clock.Set(goldenStart.Add(claimDeadline + 20*time.Second))
 	h.fail(goldenUndoneGUID, http.StatusServiceUnavailable, 5*time.Second)
 	if slices.Contains(h.keys(), "guid."+goldenUndoneGUID) {
-		t.Fatalf("the bucket holds a record of %s before its first claim", goldenUndoneGUID)
+		t.Fatalf("the bucket holds a record of %s before discovery", goldenUndoneGUID)
 	}
 	ratelimittest.PassLimits(t, h.database)
 	report = h.sweep(redeliver.Options{})
 	requireGoldenOutcomes(t, "the sweep at 10:01:50", report, map[string]redeliver.Outcome{
-		goldenUndoneGUID: redeliver.RateLimited,
+		goldenDeliveredGUID: redeliver.Closed,
+		goldenUndoneGUID:    redeliver.RateLimited,
 	})
-	if len(report.Decisions) != 1 {
-		t.Fatalf("the sweep at 10:01:50 decided %d deliveries, want the undone claim's alone: %+v", len(report.Decisions), report.Decisions)
+	if len(report.Decisions) != 2 {
+		t.Fatalf("the sweep at 10:01:50 decided %d deliveries, want the closed delivery and the undone claim: %+v", len(report.Decisions), report.Decisions)
 	}
 
 	held := h.bucketValues()
@@ -211,8 +185,7 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 		t.Error(diff)
 	}
 	if len(diffs) > 0 {
-		t.Errorf("the bucket is not %s. Envoy intake reads that format; when the change is meant, "+
-			"change intake and the package comment (doc.go) with it and rewrite the golden: %s", bucketGolden, rewriteBucketGolden)
+		t.Errorf("the bucket is not %s; for an intentional change update doc.go and rewrite the golden: %s", bucketGolden, rewriteBucketGolden)
 	}
 }
 
@@ -246,17 +219,9 @@ func (h *harness) bucketValues() map[string][]byte {
 	return held
 }
 
-// requireGoldenStates checks that got, the bucket as its scan read it (bucketValues), holds what
-// the golden is meant to pin: the record of each state under its key guid.<GUID>, the undone
-// first claim's with the zero githubapp.Delivery as its delivery; the index entry every record
-// that holds pending names, open or not, and no entry that no record names; and the cursor, under
-// its key cursor and marked indexed.
+// Check the references before allowing the fixture to be regenerated.
 func (h *harness) requireGoldenStates(got map[string]any) {
 	h.t.Helper()
-	zeroDelivery, err := json.Marshal(githubapp.Delivery{})
-	if err != nil {
-		h.t.Fatalf("encode the zero delivery: %v", err)
-	}
 	named := map[string]bool{}
 	for _, state := range goldenStates {
 		key := "guid." + state.guid
@@ -275,10 +240,9 @@ func (h *harness) requireGoldenStates(got map[string]any) {
 				h.t.Errorf("the %s record %s holds %s %s, which a record in that state lacks", state.name, key, member, shownGolden(value))
 			}
 		}
-		if state.namesNoDelivery {
-			for _, diff := range valueDiffs(key, "$.delivery", goldenValue(zeroDelivery), record["delivery"]) {
-				h.t.Errorf("the %s record's delivery is not the zero githubapp.Delivery: %s", state.name, diff)
-			}
+		delivery, _ := record["delivery"].(map[string]any)
+		if delivery["guid"] != state.guid {
+			h.t.Errorf("the %s record's delivery GUID is %v, want %s", state.name, delivery["guid"], state.guid)
 		}
 		value, names := record["pending"]
 		if !names {

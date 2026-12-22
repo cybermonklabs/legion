@@ -288,6 +288,18 @@ func TestANarrowedPipelinePopulationComputesWhatAFreshReadReturns(t *testing.T) 
 	}
 }
 
+// A pull request row keeps GitHub's spelling of its repository, and the settings hold the deploy
+// repository in lower case, so one that leaves the window still joins the waiting line.
+func TestANarrowedWaitingLineKeepsADeployPullRequestSpelledInCapitals(t *testing.T) {
+	t.Parallel()
+	merged := narrowFrom.Add(10 * time.Minute)
+	population := deliveryPopulation{withWaiting: true, prs: []delivery.DeliveryPullRequest{{Repo: "Acme/Widgets", Number: 8, MergedAt: &merged}}}
+	narrowed := population.narrowedTo(delivery.DeliverySettings{DeployRepo: "acme/widgets"}, narrowFrom.Add(time.Hour))
+	if len(narrowed.waiting) != 1 || narrowed.waiting[0].Number != 8 {
+		t.Errorf("the narrowed waiting line = %+v, want Acme/Widgets#8", narrowed.waiting)
+	}
+}
+
 // TestNextExpiryIsTheOldestMergeLeaving: with nothing else leaving sooner, a preset window's next
 // expiry is just past the oldest pull request's merge plus the window's length.
 func TestNextExpiryIsTheOldestMergeLeaving(t *testing.T) {

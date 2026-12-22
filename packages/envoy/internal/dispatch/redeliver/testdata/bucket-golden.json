@@ -16,6 +16,7 @@
       "status": "Invalid HTTP Response: 503",
       "status_code": 503
     },
+    "first_delivered_at": "2026-01-15T09:59:30Z",
     "pending": "pending.20260115.10.02.10000000-0000-4000-8000-000000000001",
     "refusals": 0
   },
@@ -52,6 +53,7 @@
       "status": "Invalid HTTP Response: 503",
       "status_code": 503
     },
+    "first_delivered_at": "2026-01-15T10:00:45Z",
     "in_flight": true,
     "pending": "pending.20260115.10.01.30000000-0000-4000-8000-000000000003",
     "refusals": 0
@@ -98,21 +100,25 @@
   "guid.60000000-0000-4000-8000-000000000006": {
     "attempts": 0,
     "delivery": {
-      "action": "",
-      "delivered_at": "0001-01-01T00:00:00Z",
-      "event": "",
-      "guid": "",
-      "id": 0,
+      "action": "submitted",
+      "delivered_at": "2026-01-15T10:01:45Z",
+      "event": "pull_request_review",
+      "guid": "60000000-0000-4000-8000-000000000006",
+      "id": 3844000000000000136,
       "redelivery": false,
-      "repository_id": 0,
-      "status": "",
-      "status_code": 0
+      "repository_id": 7,
+      "status": "Invalid HTTP Response: 503",
+      "status_code": 503
     },
+    "first_delivered_at": "2026-01-15T10:01:45Z",
     "pending": "pending.20260115.10.02.60000000-0000-4000-8000-000000000006",
     "refusals": 0
   },
   "index": {
     "at": "2026-01-15T10:00:30Z"
+  },
+  "listing": {
+    "at": "2026-01-15T10:01:50Z"
   },
   "pending.20260115.10.01.30000000-0000-4000-8000-000000000003": "",
   "pending.20260115.10.02.10000000-0000-4000-8000-000000000001": "",

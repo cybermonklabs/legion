@@ -29,6 +29,7 @@ const messages = Array.from({length: 101}, (_, i) => "Commit " + i + "\\n\\nDisp
 const seed = {"acme/widgets": {
   installation_id: 1, contents: "read", actions: "read", pull_requests: "read",
   commit_pulls: {[sha]: [7]},
+  workflows: [".github/workflows/deploy.yml"],
   check_runs: {[sha]: [
     {app_id: null, check_suite_id: 1, conclusion: null, id: 1, name: "no-app", status: "queued"},
     {check_suite_id: 2, conclusion: null, id: 2, name: "actions", status: "queued"}
@@ -49,6 +50,15 @@ const get = async (path) => {
   assert.equal(response.status, 200, path);
   return response.json();
 };
+const workflowPath = ".github/workflows/deploy.yml";
+const workflowsURL = origin + "/repos/acme/widgets/actions/workflows/";
+const token = {headers: {Authorization: "Bearer ghs_fake_1"}};
+for (const workflow of ["deploy.yml", encodeURIComponent(workflowPath)]) {
+  const response = await fetch(workflowsURL + workflow, token);
+  assert.equal(response.status, 200, workflow);
+  assert.equal((await response.json()).path, workflowPath);
+}
+assert.equal((await fetch(workflowsURL + "missing.yml", token)).status, 404);
 const pull = await get("/repos/acme/widgets/pulls/7");
 assert.equal(pull.html_url, "https://github.com/acme/widgets/pull/7");
 assert.deepEqual(pull.user, {login: "octocat"});

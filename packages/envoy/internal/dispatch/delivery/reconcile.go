@@ -203,12 +203,6 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 // A person must grant that permission. Waiting for the grant is not a failed read and does not
 // leave last_reconcile_at or the Delivery page's freshness row stale.
 //
-// Every other step stays gated on the settings and on that check, in that order: the merged
-// pull-request search, the partial rows, both workflows' runs, the runs backfills, the
-// attribution of stored pull requests and RecordDeployedEvents all read a setting (the
-// population, the deploy repository, its workflow paths) or run against the deploy repository's
-// own grants.
-//
 // The intake's NATS consumer follows the same split: it binds its durable and writes every
 // `pull_request` envelope's head row whatever the settings say, and hands its delivery-timeline
 // work to the settings (Intake.Run, route). Its first bind starts at the stream's next sequence,
@@ -238,7 +232,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if _, err := PruneAppliedDeliveries(ctx, r.pool, now.Add(-AppliedDeliveriesKept)); err != nil {
 		slog.Error("dispatch delivery: prune the applied deliveries", "error", err)
 	}
-	if err := expireOwedDeliveries(ctx, r.pool, now.Add(-BackfillWindow)); err != nil {
+	if err := expireOwedDeliveries(ctx, r.pool, now.Add(-BackfillWindow), slog.Default()); err != nil {
 		slog.Error("dispatch delivery: expire owed deliveries", "error", err)
 	}
 	var closeErr error
@@ -267,7 +261,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if err != nil {
 		if errors.Is(err, ErrNoSettings) {
 			// PR head writes and retractions do not require delivery settings.
-			replayErr = r.replayOwedDeliveries(ctx, nil, now)
+			replayErr = r.replayOwedDeliveries(ctx, nil, now, false)
 		}
 		logEarlyFailures()
 		if errors.Is(err, ErrNoSettings) {
@@ -277,7 +271,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 		slog.Error("dispatch delivery: read settings for reconcile", "error", err)
 		return
 	}
-	replayErr = r.replayOwedDeliveries(ctx, &settings, now)
+	replayErr = r.replayOwedDeliveries(ctx, &settings, now, false)
 	owner, repo, err := refs.SplitGitHubRepo(settings.DeployRepo)
 	if err != nil {
 		logEarlyFailures()
@@ -322,7 +316,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	}
 
 	recordRead("reconcile partial pull requests", r.reconcilePartialPullRequests(ctx))
-	// The head refresh, close and replay can run without the deploy repository's grant.
+	// The head refresh and close can run without the deploy repository's grant.
 	recordRead("reconcile pull request heads", headErr)
 	recordRead("close pull requests", closeErr)
 	recordRead("reconcile PR-checks workflow runs", r.reconcileChecksWorkflow(ctx, owner, repo, settings, now))
@@ -336,7 +330,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	} else if changed > 0 {
 		slog.Info("dispatch delivery: attributed stored pull requests", "changed", changed)
 	}
-	recordRead("replay owed deliveries", replayErr)
+	recordRead("replay owed deliveries", errors.Join(replayErr, r.replayOwedDeliveries(ctx, &settings, now, true)))
 	// Record deploy facts already stored by intake before attributing merges to production.
 	if _, err := RecordProductionDeploys(ctx, r.pool, settings); err != nil {
 		record("record production deploys", err)

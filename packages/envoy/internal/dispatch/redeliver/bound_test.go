@@ -251,10 +251,11 @@ func (h *harness) sweeperOver(legacy natsgo.KeyValue) (*redeliver.Sweeper, bus.K
 type refusingCall struct {
 	natsgo.KeyValue
 	call, prefix string
+	when         func() bool
 }
 
 func (r refusingCall) refuses(call, key string) bool {
-	return call == r.call && strings.HasPrefix(key, r.prefix)
+	return call == r.call && strings.HasPrefix(key, r.prefix) && (r.when == nil || r.when())
 }
 
 func (r refusingCall) Get(key string) (natsgo.KeyValueEntry, error) {
@@ -456,9 +457,10 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 		{"a claim not undone, whose refusal quotes the record's key", func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
 			h.failText(texts, http.StatusServiceUnavailable, time.Minute)
 			h.webhook.Limit(http.MethodPost, http.StatusTooManyRequests, http.Header{"Retry-After": {"60"}})
-			// The claim creates the record; the write that puts it back after the rate limit is
-			// an update, and the bucket refuses it.
-			sweeper, kv := h.sweeperOver(refusingCall{KeyValue: h.state.Legacy(), call: "Update", prefix: "guid."})
+			sweeper, kv := h.sweeperOver(refusingCall{
+				KeyValue: h.state.Legacy(), call: "Update", prefix: "guid.",
+				when: func() bool { return len(h.requests()) > 0 },
+			})
 			report, err := sweeper.Sweep(context.Background(), redeliver.Options{})
 			if err != nil {
 				t.Fatalf("the sweep at the rate limit: %.200v", err)

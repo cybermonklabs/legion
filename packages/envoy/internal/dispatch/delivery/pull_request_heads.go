@@ -3277,7 +3277,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		BaseRef: payload["base_ref"], State: state,
 		IssueKey: attributed.issueKey, AttributionSource: attributed.source, AttributionReason: attributed.reason,
 		AttributionComplete: attributed.complete, Title: payload["title"], URL: payload["url"],
-		EventAt: envelopeTime(payload["updated_at"]), CheckedAt: checkedAt,
+		EventAt: envelopeEventTime(payload["updated_at"], receivedAt(ctx)), CheckedAt: checkedAt,
 		MergeCommitSHA: payload["merge_commit_sha"], MergedAt: envelopeTime(payload["merged_at"]),
 		FromEvent: true, Before: before, Reopened: reopened, attributionCheck: check,
 		windowClaimKey: claim, windowClaimRead: claimRead, windowClaimInRepo: headInOwnRepository(repoFull, headRepo),
@@ -3295,4 +3295,39 @@ func envelopeTime(value string) *time.Time {
 		return nil
 	}
 	return &at
+}
+
+// envelopeClockLead is how far an envelope's updated_at may run ahead of the moment the listener
+// received it and still be taken as GitHub's clock running ahead of the listener's.
+const envelopeClockLead = 5 * time.Minute
+
+// envelopeEventTime is envelopeTime for the time a pull request's event orders its writes by, read
+// as received where it is more than envelopeClockLead past received: a misdated reopen would
+// otherwise hold off every later merge of the pull request, and a misdated event every later head
+// write, until its date.
+func envelopeEventTime(value string, received time.Time) *time.Time {
+	at := envelopeTime(value)
+	if at != nil && at.After(received.Add(envelopeClockLead)) {
+		return &received
+	}
+	return at
+}
+
+type receivedAtKey struct{}
+
+// withReceivedAt is ctx carrying when the listener received the envelope (contracts.Envelope's
+// IssuedAt), which a retry and a replay keep, so a misdated event orders the same way each time.
+func withReceivedAt(ctx context.Context, at time.Time) context.Context {
+	if at.IsZero() {
+		return ctx
+	}
+	return context.WithValue(ctx, receivedAtKey{}, at)
+}
+
+// receivedAt is the receipt time ctx carries, else now.
+func receivedAt(ctx context.Context) time.Time {
+	if at, ok := ctx.Value(receivedAtKey{}).(time.Time); ok {
+		return at
+	}
+	return time.Now()
 }

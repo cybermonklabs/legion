@@ -236,10 +236,8 @@ func TestAtTwentyEightDeliveriesASecondADeliveryThatGotNoAnswerIsRedelivered(t *
 	}
 }
 
-// A listing GitHub answers part way, and then fails, has decided the deliveries of the pages it
-// finished. The cursor stays where it was, and the next sweep reads the newest attempts back to
-// where the failed sweep began, then takes the listing up at the page that failed: each failed
-// delivery is asked for once, none is skipped and none is asked for twice.
+// The next sweep must find durably queued deliveries as well as its saved
+// page link after an interrupted listing.
 func TestAnInterruptedListingResumesAtItsFirstUnfinishedPage(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -274,8 +272,11 @@ func TestAnInterruptedListingResumesAtItsFirstUnfinishedPage(t *testing.T) {
 	if got := h.cursor(); !got.Equal(cursor) {
 		t.Fatalf("the interrupted sweep moved the cursor from %s to %s", cursor.Format(time.RFC3339), got.Format(time.RFC3339))
 	}
-	if got, want := h.requests(), []int64{failed[0].ID}; !slices.Equal(got, want) {
-		t.Fatalf("the interrupted sweep requested %v, want %v: the failed delivery of the one page it finished", got, want)
+	if got, want := h.requests(), ids(failed[:1]); !slices.Equal(got, want) {
+		t.Fatalf("the interrupted listing sent redelivery requests %v, want %v: the failure on the page it read", got, want)
+	}
+	if pending := h.pendingOf(failed[0].GUID); pending == "" {
+		t.Fatal("the interrupted listing did not persist the failed delivery on the page it read")
 	}
 
 	h.clock.Advance(30 * time.Second)
@@ -326,12 +327,8 @@ func TestASweepGivenAWindowListsToItsOwnBoundAndLeavesTheCursor(t *testing.T) {
 	}
 }
 
-// A sweep given a window that stops at its request cap keeps where its listing stopped, apart
-// from the running sweep's progress, and the next sweep given a window takes it up after its own
-// window, down to the bound the stopped one had: a burst too large for one such sweep, which a
-// window that has moved on no longer reaches, still has every failure asked for, each once. Here
-// each sweep looks back 30 minutes, every 30 minutes, and asks for at most 50; 200 of 600
-// deliveries failed 25 minutes before the first.
+// A POST cap is smaller than the discovery window. An operator's later
+// sweep can use stored failures even when its window no longer lists them.
 func TestASweepGivenAWindowThatStopsAtItsCapKeepsWhereItStopped(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

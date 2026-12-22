@@ -46,8 +46,10 @@ finishes, without waiting for the rest of its run.
 Dispatch records merges and deploy runs from GitHub webhook deliveries.
 The [redelivery sweep](/legion/dispatch/server/webhook-redelivery/) requests failed deliveries again while GitHub keeps them.
 If intake accepted a delivery but cannot store its facts, it saves the envelope for the five-minute reconcile to retry by pull request or run ID.
+A saved delivery that still fails waits longer after each failure, up to an hour, and does not mark the reconcile failed.
 Dispatch logs an error and stops retrying saved deliveries after 28 days.
 The reconcile does not search for merges or list deploy runs.
+With `DISPATCH_NATS_DISABLED=1`, Dispatch receives no deliveries, so it finds no new merges or deploy runs.
 Dispatch does not count a merge delivery superseded by a reopen with a later GitHub `updated_at`, even if the reopen arrives first.
 
 Each page's freshness row says **Live** while the connection is open, with how long ago the last

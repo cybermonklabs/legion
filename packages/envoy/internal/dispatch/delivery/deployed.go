@@ -82,7 +82,7 @@ func listUnrecordedShipped(ctx context.Context, pool *store.Pool, deployRepo str
 		select pr.repo, pr.number, pr.issue_key, ship.ship_run, ship.ship_at
 		from delivery_pull_requests pr
 		`+pullRequestShipJoin("pr")+`
-		where pr.repo = $1 and pr.merged_at is not null and pr.issue_key is not null
+		where lower(pr.repo) = lower($1) and pr.merged_at is not null and pr.issue_key is not null
 			and pr.deployed_event_at is null and ship.ship_run is not null
 		order by pr.merged_at, (pr.repo || '#' || pr.number) collate "C"
 	`, deployRepo)

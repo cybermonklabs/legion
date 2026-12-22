@@ -638,10 +638,14 @@ test("an unfetchable pull request shows on the freshness row by count", async ({
 test("an unconfigured Delivery page sets itself up from its form and then shows the timeline", async ({
   browser,
 }, testInfo) => {
-  // The save proves the GitHub App can read the deploy repository (the installation with
-  // Contents: read, a minted token, then the repository read under it); the fake answers all
-  // three for a seeded repository and 404s an unseeded one.
-  await seedFakeGithub({ "acme/widgets": { contents: "read", installation_id: 301 } });
+  await seedFakeGithub({
+    "acme/widgets": {
+      actions: "read",
+      contents: "read",
+      installation_id: 301,
+      workflows: [".github/workflows/deploy.yml", ".github/workflows/pr-checks.yml"],
+    },
+  });
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
 

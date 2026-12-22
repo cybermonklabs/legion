@@ -451,7 +451,7 @@ func earlierPullRequests(repo, runIDs, before string) string {
 			join deploys deploy on deploy.source = 'delivery_run' and deploy.run_id = window_run.run_id
 			join pull_request_deploys a on a.deploy_id = deploy.id and a.repo = lower(` + repo + `)
 		) ship
-		join delivery_pull_requests on repo = ` + repo + ` and number = ship.shipped
+		join delivery_pull_requests on lower(repo) = lower(` + repo + `) and number = ship.shipped
 		where merged_at < ` + before
 }
 

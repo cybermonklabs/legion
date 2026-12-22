@@ -140,12 +140,11 @@ func minute(at time.Time) time.Time { return at.UTC().Truncate(time.Minute) }
 // later sweep whose own now puts that key behind the margin.
 const strayMargin = cursorOverlap + time.Minute
 
-// openDue returns the open deliveries of this sweeper's hook that the index says need a sweep in
-// the window from floor to now, newest first, and how many entries its watch delivered; the sweep
-// acts on those its listing did not decide (Sweep). An entry a record disowns is deleted as
-// it is read: a sweeper that died between its index write and its record write, or between a
-// record write and the delete of the entry before it, leaves one stray entry, and the sweep that
-// reads it repairs it. A record disowns an entry by being closed, by being gone, or by naming an
+// Keep due-time selection separate from request ordering: GitHub's expiry
+// depends on the first failure, not when the next request is due.
+// It deletes strays left by a process that died between its index and record
+// writes, or between replacing the record and deleting the previous entry.
+// A record disowns an entry by being closed, by being gone, or by naming an
 // entry of its own; a record that names no entry at all disowns none. That last is a record whose
 // writer did not keep the field -- a build without this index, which an ordinary rolling deploy
 // and a rollback both leave records of -- so its entry is adopted rather than deleted, its
@@ -220,7 +219,6 @@ func (s *Sweeper) openDue(floor, now time.Time, dryRun bool) ([]openRecord, int,
 		seen[guid] = true
 		open = append(open, openRecord{guid: guid, record: current, revision: revision})
 	}
-	sortOpenRecords(open)
 	return open, scan.Puts, nil
 }
 

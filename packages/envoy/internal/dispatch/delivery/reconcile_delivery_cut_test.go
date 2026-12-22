@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,8 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 const deployListing = "GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml/runs"
@@ -508,4 +513,505 @@ func TestAReopenSurvivesARefusedTimelineRetraction(t *testing.T) {
 	}
 	NewReconcile(pool, github, events.NewBroker(), NewAttributor()).runOnce(ctx)
 	assertStored(false)
+}
+
+func TestAnExpiredOwedDeliveryLogsItsLastError(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const lastError = "GET /repos/acme/widgets/pulls/42: 503 Service Unavailable"
+	guid := testID(t)
+	oweEnvelope(t, ctx, pool, guid, "notifications.github.acme.widgets.pr.42", `{"kind":"pr"}`, lastError)
+	if _, err := pool.Exec(ctx, `update delivery_owed_envelopes set owed_since = now() - interval '29 days' where delivery_guid = $1`, guid); err != nil {
+		t.Fatal(err)
+	}
+	// Dispatch's default logger is a text handler (cmd/dispatch/startup_preflight.go).
+	var logs logtest.Buffer
+	if err := expireOwedDeliveries(ctx, pool, time.Now().Add(-BackfillWindow), slog.New(slog.NewTextHandler(&logs, nil))); err != nil {
+		t.Fatal(err)
+	}
+	line := logs.Lines("owed envelope expired")
+	if saved := owedCount(t, ctx, pool); saved != 0 || !strings.Contains(line, fmt.Sprintf("last_error=%q", lastError)) {
+		t.Errorf("%d saved envelopes and the expiry line %q; want none and the line to hold %q", saved, line, lastError)
+	}
+}
+
+func TestADeployRunOfTheDeployRepositorySpelledInCapitalsIsStoredUnderTheSetting(t *testing.T) {
+	t.Parallel()
+	const payload = `{"kind":"workflow","action":"completed","repo":"Acme/Widgets","path":".github/workflows/deploy.yml","run_id":"900","run_attempt":"1"}`
+	subject := contracts.GithubWorkflowSubject("Acme", "Widgets", "deploy.yml", "completed")
+	for _, replay := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replay=%t", replay), func(t *testing.T) {
+			pool, ctx := deliveryTestPool(t)
+			seedDeliverySettings(t, ctx, pool)
+			fake := newFakeGitHub(t)
+			answerGitHub(t, fake, nil)
+			answerDeployRun900(t, fake)
+			if replay {
+				oweEnvelope(t, ctx, pool, testID(t), subject, payload, "")
+				NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
+			} else {
+				natsClient := intakeTestClient(t)
+				startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
+					events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+				awaitBoundDurable(t, natsClient)
+				publishGitHubEnvelope(t, natsClient, subject, payload)
+				awaitAcknowledged(t, natsClient)
+			}
+			if runs, jobs, elsewhere := deployRun900(t, ctx, pool); runs != 1 || jobs != 1 || elsewhere != 0 {
+				t.Errorf("run 900 under acme/widgets: %d runs and %d jobs, and %d runs under another spelling; want 1, 1 and 0", runs, jobs, elsewhere)
+			}
+		})
+	}
+}
+
+func TestADeployRunOfARepositoryTheAppIsNotInstalledOnIsSavedAtOnce(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, nil)
+	answerDeployRun900(t, fake)
+	fake.answerInstallation("acme/widgets", http.StatusNotFound)
+	var lookups atomic.Int32
+	natsClient := intakeTestClient(t)
+	tuning := tuningFor(t)
+	tuning.headWriteMaxDeliveries = 3
+	tuning.headWriteRedeliverAfter = 20 * time.Millisecond
+	startIntake(t, newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), countInstallationLookups(t, fake, &lookups),
+		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	awaitBoundDurable(t, natsClient)
+	publishWorkflowEnvelope(t, natsClient, "acme", "widgets", ".github/workflows/deploy.yml", 900)
+	awaitAcknowledged(t, natsClient)
+	if got, saved := lookups.Load(), owedCount(t, ctx, pool); got != 1 || saved != 1 {
+		t.Fatalf("with the App not installed: %d installation lookups and %d saved envelopes, want 1 and 1", got, saved)
+	}
+	fake.answerInstallation("acme/widgets", 0)
+	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
+	if runs, jobs, _ := deployRun900(t, ctx, pool); runs != 1 || jobs != 1 || owedCount(t, ctx, pool) != 0 {
+		t.Errorf("after the App was installed again: %d runs and %d jobs stored, %d saved envelopes; want 1, 1 and 0", runs, jobs, owedCount(t, ctx, pool))
+	}
+}
+
+func TestASavedDeployRunIsKeptWhileTheAppIsNotInstalled(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, nil)
+	answerDeployRun900(t, fake)
+	guid := testID(t)
+	oweEnvelope(t, ctx, pool, guid, deployRun900Subject, deployRun900Payload, "")
+	fake.answerInstallation("acme/widgets", http.StatusNotFound)
+	r := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	r.runOnce(ctx)
+	if saved := owedCount(t, ctx, pool); saved != 1 {
+		t.Fatalf("the replay cleared a deploy run it could not read while the App was not installed: %d saved envelopes, want 1", saved)
+	}
+	fake.answerInstallation("acme/widgets", 0)
+	if _, err := pool.Exec(ctx, `update delivery_owed_envelopes set next_attempt_at = now() where delivery_guid = $1`, guid); err != nil {
+		t.Fatal(err)
+	}
+	r.runOnce(ctx)
+	if runs, jobs, _ := deployRun900(t, ctx, pool); runs != 1 || jobs != 1 || owedCount(t, ctx, pool) != 0 {
+		t.Errorf("after the App was installed again: %d runs and %d jobs stored, %d saved envelopes; want 1, 1 and 0", runs, jobs, owedCount(t, ctx, pool))
+	}
+}
+
+// A population author can merge in a repository no installation covers, so a merge keeps the
+// missing installation as a final answer, at intake and on replay. A saved merge of the deploy
+// repository itself waits for its permission check instead
+// (TestASavedMergeWaitsForThePermissionCheckForItsTimelineRow), so the replay here reads a merge
+// of another repository while the deploy repository's check passes.
+func TestAMergeOfARepositoryTheAppIsNotInstalledOnIsNotSaved(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, nil)
+	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z")
+	fake.answerInstallation("acme/widgets", http.StatusNotFound)
+	natsClient := intakeTestClient(t)
+	tuning := tuningFor(t)
+	tuning.headWriteMaxDeliveries = 3
+	tuning.headWriteRedeliverAfter = 20 * time.Millisecond
+	startIntake(t, newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
+		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	awaitBoundDurable(t, natsClient)
+	merge := map[string]string{
+		"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": "42", "author": "octocat",
+		"state": "closed", "merged": "true", "merged_at": "2024-01-01T02:00:00Z", "updated_at": "2024-01-01T02:00:00Z",
+		"head_repo": "acme/fork", "head_sha": sha("b"), "base_ref": "main",
+	}
+	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, merge)
+	awaitAcknowledged(t, natsClient)
+	if saved := owedCount(t, ctx, pool); saved != 0 {
+		t.Errorf("intake saved %d merges of a repository the App is not installed on, want none", saved)
+	}
+	fake.answerInstallation("acme/widgets", 0)
+	fake.answerInstallation("other/repo", http.StatusNotFound)
+	foreign := maps.Clone(merge)
+	foreign["repo"], foreign["number"], foreign["head_repo"] = "other/repo", "7", "other/repo"
+	raw, err := json.Marshal(foreign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oweEnvelope(t, ctx, pool, testID(t), "notifications.github.other.repo.pr.7", string(raw), "")
+	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(natsClient)).runOnce(ctx)
+	if saved := owedCount(t, ctx, pool); saved != 0 {
+		t.Errorf("replay kept %d merges of a repository the App is not installed on, want none", saved)
+	}
+	if settings, err := GetSettings(ctx, pool); err != nil || settings.LastError != nil {
+		t.Errorf("the pass that replayed the merge did not pass the deploy repository's check: %+v, %v", settings, err)
+	}
+}
+
+func TestANewerSavedDeliveryIsReplayedAheadOfABatchThatKeepsFailing(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, nil)
+	answerDeployRun900(t, fake)
+	fake.handle("GET /repos/acme/widgets/actions/runs/901", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "Resource not accessible by integration", http.StatusForbidden)
+	})
+	refused := strings.Replace(deployRun900Payload, `"900"`, `"901"`, 1)
+	for i := range owedDeliveryBatch {
+		oweEnvelope(t, ctx, pool, fmt.Sprintf("%s-refused-%d", testID(t), i), deployRun900Subject, refused, "a refused read")
+	}
+	// A full batch saved a day ago fell due a minute ago; a newer delivery fell due before it.
+	if _, err := pool.Exec(ctx, `update delivery_owed_envelopes set owed_since = now() - interval '1 day', next_attempt_at = now() - interval '1 minute'`); err != nil {
+		t.Fatal(err)
+	}
+	newer := testID(t)
+	oweEnvelope(t, ctx, pool, newer, deployRun900Subject, deployRun900Payload, "")
+	if _, err := pool.Exec(ctx, `update delivery_owed_envelopes set owed_since = now() - interval '2 minutes', next_attempt_at = now() - interval '2 minutes' where delivery_guid = $1`, newer); err != nil {
+		t.Fatal(err)
+	}
+	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
+	if runs, jobs, _ := deployRun900(t, ctx, pool); runs != 1 || jobs != 1 {
+		t.Errorf("the pass stored %d runs and %d jobs of the newer saved deploy run, want 1 and 1", runs, jobs)
+	}
+}
+
+func TestADeployRunWhosePayloadHoldsANulEscapeIsSavedAndReplayed(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, nil)
+	var recovered atomic.Bool
+	run := shippedRun(900)
+	run["run_attempt"] = 1
+	fake.handle("GET /repos/acme/widgets/actions/runs/900", func(w http.ResponseWriter, _ *http.Request) {
+		if !recovered.Load() {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		mustEncode(t, w, run)
+	})
+	fake.handle("GET /repos/acme/widgets/actions/runs/900/jobs", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, shippedRunJobs())
+	})
+	natsClient := intakeTestClient(t)
+	tuning := tuningFor(t)
+	tuning.headWriteMaxDeliveries = 1
+	startIntake(t, newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
+		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	awaitBoundDurable(t, natsClient)
+	// PostgreSQL's jsonb refuses the \u0000 escape, which a run's display title can carry.
+	publishGitHubEnvelope(t, natsClient, deployRun900Subject, strings.Replace(deployRun900Payload, `}`, `,"display_title":"a\u0000b"}`, 1))
+	waitFor(t, func() bool { return owedCount(t, ctx, pool) == 1 }, func() string {
+		return "the envelope whose payload holds a \\u0000 escape was not saved"
+	})
+	awaitAcknowledged(t, natsClient)
+	recovered.Store(true)
+	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
+	if runs, jobs, _ := deployRun900(t, ctx, pool); runs != 1 || jobs != 1 || owedCount(t, ctx, pool) != 0 {
+		t.Errorf("after GitHub recovered: %d runs and %d jobs stored, %d saved envelopes; want 1, 1 and 0", runs, jobs, owedCount(t, ctx, pool))
+	}
+}
+
+func TestAnEnvelopeTheOwedTableRefusesIsAcknowledged(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, nil)
+	fake.handle("GET /repos/acme/widgets/actions/runs/900", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	})
+	logs := captureIntakeLogs(t)
+	natsClient := intakeTestClient(t)
+	tuning := tuningFor(t)
+	tuning.headWriteMaxDeliveries = 1
+	tuning.headWriteRedeliverAfter = 20 * time.Millisecond
+	startIntake(t, newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
+		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	awaitBoundDurable(t, natsClient)
+	// The owed table refuses an empty delivery GUID on every delivery.
+	if err := natsClient.Publish(contracts.Envelope{
+		EventID: testID(t), Source: "github", Topic: deployRun900Subject, Payload: deployRun900Payload,
+		TraceID: "test-trace", IssuedAt: time.Now().UnixMilli(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	awaitAcknowledged(t, natsClient)
+	const lost = "dispatch delivery: could not retain the owed envelope; acknowledging it, and the facts it carries are lost"
+	if _, found := logtest.LineWhere(logs(), func(line map[string]any) bool { return line["msg"] == lost }); !found {
+		t.Errorf("no %q line in %v", lost, logs())
+	}
+}
+
+// A server without the listener's CI reader still writes a saved merge's head and timeline rows,
+// and keeps the saved envelope for a server that can keep the final head's CI runs, without
+// failing its pass.
+func TestAPassWithNoCIReaderStoresTheMergeAndKeepsItsSavedRow(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, nil)
+	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z")
+	guid := testID(t)
+	oweEnvelope(t, ctx, pool, guid, "notifications.github.acme.widgets.pr.42", mergeOf42Payload, "a refused read")
+	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
+	settings, err := GetSettings(ctx, pool)
+	if err != nil || settings.LastReconcileAt == nil || settings.LastError != nil {
+		t.Errorf("a pass with no CI reader did not complete: %+v, %v", settings, err)
+	}
+	if !mergeOf42Stored(t, ctx, pool) {
+		t.Error("a pass with no CI reader did not store the saved merge's timeline row")
+	}
+	var lastError string
+	if err := pool.QueryRow(ctx, `select last_error from delivery_owed_envelopes where delivery_guid = $1`, guid).Scan(&lastError); err != nil || !strings.Contains(lastError, "no reader") {
+		t.Errorf("the saved merge's last error = %q, %v; want it kept, naming the missing reader", lastError, err)
+	}
+}
+
+// A saved merge's head row is written before the deploy repository's permission check, as the
+// intake writes it; its timeline row waits for the check to pass.
+func TestASavedMergeWaitsForThePermissionCheckForItsTimelineRow(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, nil)
+	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z")
+	fake.permissions["actions"] = "none"
+	oweEnvelope(t, ctx, pool, testID(t), "notifications.github.acme.widgets.pr.42", mergeOf42Payload, "")
+	records := newMergedHeadRecords(intakeTestClient(t))
+	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(records).runOnce(ctx)
+	var state string
+	if err := pool.QueryRow(ctx, `select state from pull_request_heads where repo = 'acme/widgets' and number = 42`).Scan(&state); err != nil {
+		t.Fatalf("read the head row of acme/widgets#42: %v", err)
+	}
+	if state != "merged" || mergeOf42Stored(t, ctx, pool) || owedCount(t, ctx, pool) != 1 {
+		t.Fatalf("while the permission check fails: head %q, merge stored %t, %d saved envelopes; want merged, false and 1", state, mergeOf42Stored(t, ctx, pool), owedCount(t, ctx, pool))
+	}
+	fake.permissions["actions"] = "read"
+	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(records).runOnce(ctx)
+	if !mergeOf42Stored(t, ctx, pool) || owedCount(t, ctx, pool) != 0 {
+		t.Errorf("once the check passes: merge stored %t, %d saved envelopes; want true and 0", mergeOf42Stored(t, ctx, pool), owedCount(t, ctx, pool))
+	}
+}
+
+// A deploy workflow setting stored as its file name alone still names the run GitHub sends with
+// the workflow's full path.
+func TestADeployRunOfAWorkflowSettingStoredAsItsFileNameIsStored(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	settings.DeployWorkflowPath = "deploy.yml"
+	if _, err := PutSettings(ctx, pool, settings, model.Actor{Kind: "system", ID: "delivery-test"}); err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, nil)
+	answerDeployRun900(t, fake)
+	natsClient := intakeTestClient(t)
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
+		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	awaitBoundDurable(t, natsClient)
+	publishGitHubEnvelope(t, natsClient, deployRun900Subject, deployRun900Payload)
+	awaitAcknowledged(t, natsClient)
+	if runs, jobs, _ := deployRun900(t, ctx, pool); runs != 1 || jobs != 1 {
+		t.Errorf("a run of .github/workflows/deploy.yml with the setting deploy.yml: %d runs and %d jobs stored, want 1 and 1", runs, jobs)
+	}
+}
+
+func TestAMergeGitHubKeepsRefusingInAnotherRepositoryFailsNoPass(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, nil)
+	fake.handle("GET /repos/other/repo/pulls/7", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "Resource not accessible by integration", http.StatusForbidden)
+	})
+	guid := testID(t)
+	oweEnvelope(t, ctx, pool, guid, "notifications.github.other.repo.pr.7", `{"kind":"pr","action":"closed","repo":"other/repo",`+
+		`"number":"7","author":"octocat","state":"closed","merged":"true","merged_at":"2024-01-01T02:00:00Z",`+
+		`"updated_at":"2024-01-01T02:00:00Z","head_repo":"other/repo","head_sha":"`+sha("d")+`","base_ref":"main"}`, "")
+	r := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(intakeTestClient(t)))
+	r.runOnce(ctx)
+	settings, err := GetSettings(ctx, pool)
+	if err != nil || settings.LastReconcileAt == nil || settings.LastError != nil {
+		t.Errorf("a merge GitHub refuses outside the deploy repository failed the pass: %+v, %v", settings, err)
+	}
+	r.runOnce(ctx)
+	var attempts int64
+	if err := pool.QueryRow(ctx, `select attempts from delivery_owed_envelopes where delivery_guid = $1`, guid).Scan(&attempts); err != nil || attempts != 1 {
+		t.Errorf("after two passes the refused merge was replayed %d times, %v; want 1, the second pass waiting out its backoff", attempts, err)
+	}
+}
+
+func mergeOf42Stored(t *testing.T, ctx context.Context, pool *store.Pool) bool {
+	t.Helper()
+	var stored bool
+	if err := pool.QueryRow(ctx, `select exists (select from delivery_pull_requests where repo = 'acme/widgets' and number = 42)`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	return stored
+}
+
+func TestAMisdatedReopenHoldsOffNoLaterMerge(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, nil)
+	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z")
+	natsClient := intakeTestClient(t)
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
+		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	awaitBoundDurable(t, natsClient)
+	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, map[string]string{
+		"kind": "pr", "action": "reopened", "repo": "acme/widgets", "number": "42", "author": "octocat",
+		"state": "open", "merged": "false", "updated_at": "2999-01-01T00:00:00Z",
+		"head_repo": "acme/fork", "head_sha": "cafef00d", "base_ref": "main",
+	})
+	awaitAcknowledged(t, natsClient)
+	mergedAt := time.Now().Add(time.Minute).UTC().Format(time.RFC3339)
+	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, map[string]string{
+		"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": "42", "author": "octocat",
+		"state": "closed", "merged": "true", "merged_at": mergedAt, "updated_at": mergedAt,
+		"head_repo": "acme/fork", "head_sha": "cafef00d", "base_ref": "main",
+	})
+	awaitAcknowledged(t, natsClient)
+	var stored bool
+	if err := pool.QueryRow(ctx, `select exists (select from delivery_pull_requests where repo = 'acme/widgets' and number = 42)`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if !stored {
+		t.Error("a merge after a reopen dated in the year 2999 was not stored")
+	}
+}
+
+// The listener received a misdated reopen before the merge, so the reopen retracts nothing,
+// however late Dispatch handles it.
+func TestAMisdatedReopenReceivedBeforeAMergeDoesNotRetractIt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, nil)
+	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z")
+	natsClient := intakeTestClient(t)
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
+		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	awaitBoundDurable(t, natsClient)
+	mergedAt := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, map[string]string{
+		"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": "42", "author": "octocat",
+		"state": "closed", "merged": "true", "merged_at": mergedAt, "updated_at": mergedAt,
+		"head_repo": "acme/fork", "head_sha": "cafef00d", "base_ref": "main",
+	})
+	awaitAcknowledged(t, natsClient)
+	reopen, err := json.Marshal(map[string]string{
+		"kind": "pr", "action": "reopened", "repo": "acme/widgets", "number": "42", "author": "octocat",
+		"state": "open", "merged": "false", "updated_at": "2999-01-01T00:00:00Z",
+		"head_repo": "acme/fork", "head_sha": "cafef00d", "base_ref": "main",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := testID(t)
+	if _, err := natsClient.PublishAckWithin(ctx, contracts.Envelope{
+		EventID: id, Source: "github", SourceEventID: id, Payload: string(reopen), TraceID: "test-trace",
+		Topic: contracts.GithubResourceSubject("acme", "widgets", "pr", "42"), IssuedAt: time.Now().Add(-2 * time.Minute).UnixMilli(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	awaitAcknowledged(t, natsClient)
+	var stored bool
+	if err := pool.QueryRow(ctx, `select exists (select from delivery_pull_requests where repo = 'acme/widgets' and number = 42)`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if !stored {
+		t.Error("a reopen dated in the year 2999, received before the merge, retracted the merge")
+	}
+}
+
+const (
+	deployRun900Payload = `{"kind":"workflow","action":"completed","repo":"acme/widgets","path":".github/workflows/deploy.yml","run_id":"900","run_attempt":"1"}`
+	mergeOf42Payload    = `{"kind":"pr","action":"closed","repo":"acme/widgets","number":"42","author":"octocat","state":"closed",` +
+		`"merged":"true","merged_at":"2024-01-01T02:00:00Z","updated_at":"2024-01-01T02:00:00Z","head_repo":"acme/fork","head_sha":"cafef00d","base_ref":"main"}`
+)
+
+var deployRun900Subject = contracts.GithubWorkflowSubject("acme", "widgets", "deploy.yml", "completed")
+
+func oweEnvelope(t *testing.T, ctx context.Context, pool *store.Pool, guid, subject, payload, lastError string) {
+	t.Helper()
+	if _, err := saveOwedEnvelope(ctx, pool, guid, subject, payload, lastError, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// answerDeployRun900 answers run 900 of acme/widgets as its first attempt, completed, and its
+// one production job.
+func answerDeployRun900(t *testing.T, fake *fakeGitHub) {
+	t.Helper()
+	run := shippedRun(900)
+	run["run_attempt"] = 1
+	fake.handle("GET /repos/acme/widgets/actions/runs/900", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, run)
+	})
+	fake.handle("GET /repos/acme/widgets/actions/runs/900/jobs", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, shippedRunJobs())
+	})
+}
+
+// deployRun900 counts run 900's run and job rows under acme/widgets, the setting's spelling, and
+// its run rows under any other spelling.
+func deployRun900(t *testing.T, ctx context.Context, pool *store.Pool) (runs, jobs, elsewhere int) {
+	t.Helper()
+	if err := pool.QueryRow(ctx, `select
+		(select count(*) from delivery_runs where repo = 'acme/widgets' and run_id = 900),
+		(select count(*) from delivery_run_jobs where repo = 'acme/widgets' and run_id = 900),
+		(select count(*) from delivery_runs where repo <> 'acme/widgets' and run_id = 900)`).Scan(&runs, &jobs, &elsewhere); err != nil {
+		t.Fatal(err)
+	}
+	return runs, jobs, elsewhere
+}
+
+func owedCount(t *testing.T, ctx context.Context, pool *store.Pool) int {
+	t.Helper()
+	var saved int
+	if err := pool.QueryRow(ctx, `select count(*) from delivery_owed_envelopes`).Scan(&saved); err != nil {
+		t.Fatal(err)
+	}
+	return saved
+}
+
+// countInstallationLookups is a client of fake that counts the installation lookups of
+// acme/widgets it makes.
+func countInstallationLookups(t *testing.T, fake *fakeGitHub, lookups *atomic.Int32) *githubapp.Client {
+	t.Helper()
+	return newAppClient(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/acme/widgets/installation" {
+			lookups.Add(1)
+		}
+		fake.mux.ServeHTTP(w, r)
+	}})
 }

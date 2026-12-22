@@ -85,7 +85,7 @@ func IsPopulationPR(pr RawPullRequest, settings DeliverySettings, window TimeWin
 // branch is not ported here -- naming the gap rather than silently porting an unrequested second
 // repository's rule or silently dropping it without a trace.
 func IsTaskPR(repo string, number int, labels []string, settings DeliverySettings) (bool, error) {
-	if repo != settings.DeployRepo {
+	if !strings.EqualFold(repo, settings.DeployRepo) {
 		return false, nil
 	}
 

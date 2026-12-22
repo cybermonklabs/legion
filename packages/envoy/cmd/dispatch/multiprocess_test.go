@@ -3492,7 +3492,7 @@ func publishMergedPullRequests(t *testing.T, js natsgo.JetStreamContext, run str
 			SourceEventID: id,
 			Topic:         contracts.GithubResourceSubject("acme", "deploy", "pr", strconv.Itoa(number)),
 			DedupeKey:     id,
-			IssuedAt:      time.Now().Unix(),
+			IssuedAt:      time.Now().UnixMilli(),
 			Payload:       string(payload),
 			TraceID:       id,
 		}
@@ -3711,7 +3711,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 	eventID := "nats-cut-pr-" + number
 	envelope, err := json.Marshal(contracts.Envelope{
 		EventID: eventID, Source: "github", SourceEventID: eventID, TraceID: eventID,
-		Topic: subject, Payload: string(payload), IssuedAt: time.Now().Unix(),
+		Topic: subject, Payload: string(payload), IssuedAt: time.Now().UnixMilli(),
 	})
 	if err != nil {
 		t.Fatalf("encode the merged pull request's envelope: %v", err)

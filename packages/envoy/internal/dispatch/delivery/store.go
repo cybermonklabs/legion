@@ -465,7 +465,8 @@ func ForgetAttributionInputs(ctx context.Context, pool *store.Pool, repo string,
 // shipped it afterwards (DeliveryPullRequest.Deploy, nil while it still waits): what the
 // timeline's waiting line starts its window from. A pull request had shipped by at where its
 // stored deploy (pull_request_deploys, the first deploy whose commit holds its merge) was deployed
-// before at, and waits where it has none.
+// before at, and waits where it has none. A pull request row keeps its repository as GitHub spells
+// it and the setting is in lower case, so both are read in lower case.
 func ListPullRequestsWaitingAt(ctx context.Context, pool *store.Pool, deployRepo string, at time.Time) ([]DeliveryPullRequest, error) {
 	rows, err := pool.Query(ctx, pullRequestsWaitingAtQuery, deployRepo, at, maxPullRequestsPerWindow)
 	if err != nil {
@@ -488,17 +489,16 @@ var pullRequestsWaitingAtQuery = `
 		select ` + PullRequestColumns + `, ` + pullRequestShipColumns + `
 		from delivery_pull_requests pr
 		` + pullRequestShipJoin("pr") + `
-		where pr.repo = $1 and pr.merged_at < $2 and (ship.ship_at is null or ship.ship_at >= $2)
+		where lower(pr.repo) = lower($1) and pr.merged_at < $2 and (ship.ship_at is null or ship.ship_at >= $2)
 		order by pr.merged_at, (pr.repo || '#' || pr.number) collate "C"
 		limit $3`
 
 // shippingJobs is the from and where clauses of the successful production jobs (jobNames), alias j,
 // of the deploy runs on main of repo, alias r, as Production.Conclusion reads a job, applyStep being
-// its step. A run on another branch, or one stored before head_branch was (null until the
-// reconcile's backfill fills it), counts for nothing. Each statement that embeds it adds its own
-// bounds on j.completed_at and on the run's creation (runCreatedAt). repo, jobNames and applyStep
-// are the placeholders of the query that embeds it, bound to the deploy repository,
-// Production.JobNames and Production.ApplyStep.
+// its step. A run on another branch, or one stored with no head_branch, counts for nothing. Each
+// statement that embeds it adds its own bounds on j.completed_at and on the run's creation
+// (runCreatedAt). repo, jobNames and applyStep are the placeholders of the query that embeds it,
+// bound to the deploy repository, Production.JobNames and Production.ApplyStep.
 func shippingJobs(repo, jobNames, applyStep string) string {
 	return `from delivery_runs r
 			join delivery_run_jobs j on j.repo = r.repo and j.run_id = r.run_id and j.name = any(` + jobNames + `)

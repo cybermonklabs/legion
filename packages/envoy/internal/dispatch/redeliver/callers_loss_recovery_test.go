@@ -99,17 +99,8 @@ func stateRead(key string) string {
 	return "$JS.API.DIRECT.GET.KV_" + bus.WebhookRedeliveryBucket + ".$KV." + bus.WebhookRedeliveryBucket + "." + key
 }
 
-// Every bucket call a sweep makes whose reply the drop of its connection lost is answered while the
-// connection is still down, and the sweep after the reconnect carries on what the lost call did
-// not: a lost read of the cursor (readState) or of the index marker (indexFresh) ends the sweep
-// with the loss, and the next sweep completes; a lost write of the index marker (backfillIndex)
-// and a lost delete of a stray index entry (dropPending) are logged at WARN, naming the loss, and
-// the next sweep completes; and a lost write of an index entry (putPending) or of a delivery's
-// claim, its create and its update (writeState), leaves the sweep incomplete and GitHub not asked,
-// and a later sweep asks for the delivery once: at once after a lost entry, and once the claim the
-// lost write landed has ended after a lost claim. Each row's hold withholds one reply, then cuts
-// the connection and refuses every reconnect until the sweep has answered, so a sweep that waited
-// for the reconnect never answers and the row gives up.
+// The held reply is withheld until the connection is cut. A sweep must return
+// while reconnects are still refused; the next sweep can recover once reconnected.
 func TestEverySweepBucketCallLostWithItsConnectionIsCarriedOnByTheNextSweep(t *testing.T) {
 	t.Parallel()
 	completes := func(t *testing.T, s *heldState) {
@@ -172,25 +163,29 @@ func TestEverySweepBucketCallLostWithItsConnectionIsCarriedOnByTheNextSweep(t *t
 				t.Fatalf("the sweep once the connection was back: outcome %q (%v), requests %v; want %q and one request of %d", got, err, s.h.requests(), redeliver.Redelivered, failed.ID)
 			}
 		}},
-		{"a claim's create and update", func(t *testing.T, s *heldState) {
+		{"a discovery create and a claim update", func(t *testing.T, s *heldState) {
 			failed := s.h.fail("guid-claim", http.StatusServiceUnavailable, time.Minute)
-			for _, write := range []string{"create", "update"} {
-				report, err := s.losing(t, stateWrite("guid.guid-claim"))
-				if err != nil || report.Complete || len(s.h.requests()) != 0 {
-					t.Fatalf("the sweep whose claim %s the drop lost answered %+v (%v) and asked GitHub for %v, want an incomplete sweep that asked nothing", write, report, err, s.h.requests())
-				}
-				// The lost write landed: its claim stands until it ends, and only then is the
-				// delivery decided again.
-				report, err = s.sweep()
-				if got := outcome(report, "guid-claim"); err != nil || got != redeliver.ClaimedElsewhere {
-					t.Fatalf("the sweep after the lost claim %s, inside the claim it landed: outcome %q (%v), want %q", write, got, err, redeliver.ClaimedElsewhere)
-				}
-				s.h.clock.Advance(3*githubapp.RequestTimeout + time.Second)
+			report, err := s.losing(t, stateWrite("guid.guid-claim"))
+			if err != nil || report.Complete || len(s.h.requests()) != 0 {
+				t.Fatalf("the lost discovery write answered %+v (%v) and asked GitHub for %v, want an incomplete sweep that asked nothing", report, err, s.h.requests())
 			}
+			preview := s.h.sweep(redeliver.Options{DryRun: true})
+			if got := outcome(preview, "guid-claim"); got != redeliver.WouldRedeliver {
+				t.Fatalf("the discovery write landed without a claim: outcome %q, want %q", got, redeliver.WouldRedeliver)
+			}
+			report, err = s.losing(t, stateWrite("guid.guid-claim"))
+			if err != nil || report.Complete || len(s.h.requests()) != 0 {
+				t.Fatalf("the lost claim write answered %+v (%v) and asked GitHub for %v, want an incomplete sweep that asked nothing", report, err, s.h.requests())
+			}
+			report, err = s.sweep()
+			if got := outcome(report, "guid-claim"); err != nil || got != redeliver.ClaimedElsewhere {
+				t.Fatalf("the claim write landed: outcome %q (%v), want %q", got, err, redeliver.ClaimedElsewhere)
+			}
+			s.h.clock.Advance(3*githubapp.RequestTimeout + time.Second)
 			if n := s.h.logs.count("webhook redelivery record not written; the delivery is decided again by the next sweep", "guid=guid-claim", lost); n != 2 {
-				t.Fatalf("the sweeps logged the lost claim writes %d times naming the loss, want twice:\n%s", n, s.h.logs)
+				t.Fatalf("the sweeps logged the lost record writes %d times naming the loss, want twice:\n%s", n, s.h.logs)
 			}
-			report, err := s.sweep()
+			report, err = s.sweep()
 			if got := outcome(report, "guid-claim"); err != nil || got != redeliver.Redelivered || !slices.Equal(s.h.requests(), []int64{failed.ID}) {
 				t.Fatalf("the sweep once the lost claims had ended: outcome %q (%v), requests %v; want %q and one request of %d", got, err, s.h.requests(), redeliver.Redelivered, failed.ID)
 			}

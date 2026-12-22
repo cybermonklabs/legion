@@ -2,6 +2,7 @@ package githubapp
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -14,6 +15,71 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
+
+func TestWorkflowPathReadsGitHubsPathAndPreservesErrors(t *testing.T) {
+	t.Parallel()
+	const token = "ghs_test"
+	for _, row := range []struct {
+		name, body, want string
+		status           int
+	}{
+		{"found", `{"id":1,"name":"Deploy","path":".github/workflows/Deploy.yml","state":"active"}`, ".github/workflows/Deploy.yml", http.StatusOK},
+		{"missing", `{"message":"Not Found"}`, "", http.StatusNotFound},
+		{"unavailable", `{"message":"Try again later"}`, "", http.StatusBadGateway},
+		{"limited", `{"message":"API rate limit exceeded"}`, "", http.StatusTooManyRequests},
+		{"no path", `{"id":1}`, "", http.StatusOK},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.EscapedPath() != "/repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml" ||
+					r.Header.Get("Authorization") != "Bearer "+token {
+					githubtest.Unexpected(t, w, r)
+					return
+				}
+				if row.status == http.StatusTooManyRequests {
+					w.Header().Set("Retry-After", "60")
+				}
+				w.WriteHeader(row.status)
+				fmt.Fprint(w, row.body)
+			}})
+			_, pem := githubtest.Key(t)
+			client, err := New(&auth.AppConfig{ClientID: "Iv1.test", PEM: pem}, base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.RegisterInstallationToken(token, 7, time.Now().Add(time.Hour))
+			var counter RequestCounter
+			got, err := client.WorkflowPath(counter.Observe(t.Context(), "acme/widgets"), token, "acme", "widgets", ".github/workflows/deploy.yml")
+			if got != row.want {
+				t.Errorf("WorkflowPath = %q, want %q", got, row.want)
+			}
+			switch row.name {
+			case "found":
+				if err != nil {
+					t.Errorf("WorkflowPath: %v", err)
+				}
+			case "limited":
+				if limited, ok := AsRateLimit(err); !ok || limited.Status != row.status {
+					t.Errorf("WorkflowPath error = %v, want a GitHub rate limit", err)
+				}
+			case "no path":
+				if err == nil {
+					t.Error("WorkflowPath accepted a response without a path")
+				}
+			default:
+				if refusal, ok := errors.AsType[*StatusError](err); !ok || refusal.Status != row.status ||
+					!strings.Contains(err.Error(), "GET "+base+"/repos/acme/widgets/actions/workflows/") ||
+					!strings.Contains(err.Error(), row.body) {
+					t.Errorf("WorkflowPath error = %v, want a shown GitHub %d refusal", err, row.status)
+				}
+			}
+			wantCount := RequestCount{Endpoint: "GET /repos/{owner}/{repo}/actions/workflows/{workflow}", Repository: "acme/widgets", Installation: "7", Answer: row.status, Count: 1}
+			if counts := counter.Counts(); len(counts) != 1 || counts[0] != wantCount {
+				t.Errorf("request counts = %+v, want %+v", counts, wantCount)
+			}
+		})
+	}
+}
 
 func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 	ctx := t.Context()

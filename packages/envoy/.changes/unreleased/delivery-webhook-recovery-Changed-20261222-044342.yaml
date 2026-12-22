@@ -2,9 +2,23 @@ kind: Changed
 body: |-
   Dispatch no longer searches for merged pull requests or lists deploy runs in its delivery
   reconcile. Its webhook redelivery sweep recovers failed merge and deploy-run deliveries.
+  The sweep saves the failures it finds before it asks GitHub to send any again, and redelivers
+  the oldest failed pull request and workflow run webhooks before other events, within the same
+  request cap.
+  Delivery settings save the workflow paths GitHub returns and refuse a workflow GitHub cannot
+  find, or cannot be read for want of the Actions permission, without changing the stored settings.
   The listener relays default-branch runs even when GitHub associates an open pull request.
   Reconcile retries saved deliveries by pull request or run ID without searching or listing.
-  A newer reopen retracts an older merge, even when the reopen's first write fails.
+  A saved delivery that still fails waits longer after each failure, up to an hour, and does not
+  fail the reconcile pass. A merge waits for a server with the listener's CI reader.
+  A newer reopen retracts an older merge, even when the reopen's first write fails. An event time
+  more than five minutes after the listener received the event is read as that receipt time.
+  Pull-request rows match the deploy repository in any letter case in the measures.
+  A merge's row is stored even while its head row or final-head CI runs cannot be written.
+  Deploy runs match the deploy repository's setting in any letter case and are stored under it.
+  A deploy run that the App cannot read because it is not installed is saved and retried.
+  The expiry log line names the saved delivery's last error.
+  With `DISPATCH_NATS_DISABLED=1`, Dispatch finds no new merges or deploy runs.
 time: 2026-12-22T04:43:42Z
 custom:
   Issue: INFRA-4192

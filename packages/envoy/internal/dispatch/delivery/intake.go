@@ -300,7 +300,7 @@ func (in *Intake) Run(ctx context.Context) {
 // before its jobs fetch failed may still be the run that shipped a pull request stored earlier.
 // A handler stores such a fact only by the settings, so one that reports it wrote had settings.
 func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelope *contracts.Envelope) (handled bool, err error) {
-	ctx = withDeliveryID(ctx, envelope.SourceEventID)
+	ctx = withReceivedAt(withDeliveryID(ctx, envelope.SourceEventID), envelopeReceivedAt(envelope))
 	raw := envelope.Payload
 	if raw == "" {
 		return false, nil
@@ -414,7 +414,7 @@ func (in *Intake) recordDeployed(ctx context.Context, settings DeliverySettings)
 
 // routeWorkflowEnvelope hands the reader of CI-results runs (readCIResultsRun), which reads no
 // delivery setting, a completed run of either CI-results workflow of a repository a project
-// defaults to, and hands every other workflow run to handleWorkflowEnvelope as the run kind its
+// defaults to, and hands every other workflow run to storeWorkflowDelivery as the run kind its
 // file is configured as. The runs the delivery timeline records are the deploy repository's own:
 // another repository's run of a file with the same path is not one of them, and routing it would
 // fetch a run this slice never stores. A run of a file neither setting names is not fetched
@@ -424,36 +424,60 @@ func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliveryS
 	if taken, err := in.readCIResultsRun(ctx, payload); taken {
 		return false, err
 	}
-	if settings == nil || payload["repo"] != settings.DeployRepo {
+	if settings == nil || !strings.EqualFold(payload["repo"], settings.DeployRepo) {
 		return false, nil
 	}
-	switch payload["path"] {
-	case settings.DeployWorkflowPath:
-		wrote, err := in.handleWorkflowEnvelope(ctx, *settings, DeliveryRunKindDeploy, payload)
-		return wrote, timelineRetry(err)
-	case settings.PRChecksWorkflowPath:
+	switch path := payload["path"]; {
+	case workflowPathIs(path, settings.DeployWorkflowPath):
+		return storeDeployDelivery(ctx, in.clock, in.pool, in.github, *settings, payload)
+	case workflowPathIs(path, settings.PRChecksWorkflowPath):
 		// A pr_checks run records no deploy (RecordProductionDeploys reads deploy runs alone), so
 		// storing one can ship nothing: the envelope ends with no deployed pass.
-		_, err := in.handleWorkflowEnvelope(ctx, *settings, DeliveryRunKindPRChecks, payload)
+		_, err := storeWorkflowDelivery(ctx, in.clock, in.pool, in.github, *settings, DeliveryRunKindPRChecks, payload)
 		return false, err
 	default:
 		return false, nil
 	}
 }
 
+// workflowPathIs reports whether path, a run's workflow path as GitHub sends it, is the workflow a
+// setting names. A stored setting can hold the file name alone, such as deploy.yml, which GitHub's
+// workflow API takes too.
+func workflowPathIs(path, setting string) bool {
+	return path == setting || (!strings.Contains(setting, "/") && path == ".github/workflows/"+setting)
+}
+
 var (
 	errTimelineNotStored = errors.New("delivery timeline row not stored")
 	errWorkflowRunID     = errors.New("workflow envelope: malformed run_id")
+	// A deploy run has no other source once its delivery is acknowledged, and the App can be off
+	// the deploy repository for a while, as when Dispatch moves to another App.
+	errDeployNotInstalled = fmt.Errorf("%w: the App is not installed on the deploy repository", errTimelineNotStored)
 )
+
+// timelineFinal reports whether err is an answer about the envelope that no retry changes. A
+// merge in a repository no installation covers stays final: a population author can merge
+// there, and its saved envelope would be read again for 28 days.
+func timelineFinal(err error) bool {
+	return errors.Is(err, errWorkflowRunID) || errors.Is(err, githubapp.ErrNoInstallation) ||
+		errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, ErrRunNotFound)
+}
 
 // GitHub's sweep only retries failed HTTP deliveries. If intake already received the envelope,
 // its durable consumer must retry failures that prevented it from storing the timeline row.
 func timelineRetry(err error) error {
-	if err == nil || errors.Is(err, errWorkflowRunID) || errors.Is(err, githubapp.ErrNoInstallation) ||
-		errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, ErrRunNotFound) {
+	if err == nil || timelineFinal(err) {
 		return err
 	}
 	return fmt.Errorf("%w: %w", errTimelineNotStored, err)
+}
+
+func storeDeployDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, payload map[string]string) (bool, error) {
+	wrote, err := storeWorkflowDelivery(ctx, clock, pool, github, settings, DeliveryRunKindDeploy, payload)
+	if errors.Is(err, githubapp.ErrNoInstallation) {
+		return wrote, fmt.Errorf("%w: %w", errDeployNotInstalled, err)
+	}
+	return wrote, timelineRetry(err)
 }
 
 // readCIResultsRun reads the run a workflow envelope names with the reader of CI-results runs
@@ -643,9 +667,8 @@ func consumerGenerationMetadata() map[string]string {
 // event's time, whatever its handler decided.
 //
 // The one message it does not ack is one whose handling the stop gave up (handling cancelled,
-// StopDelivering): that is handed back, so the next holder of the durable redoes it at once
-// rather than this event waiting five minutes for the reconcile. Its writes are the upserts
-// reconcile makes too, so redoing what had in fact finished just before the stop gave it up
+// StopDelivering): that is handed back, so the next holder of the durable redoes it at once.
+// Its writes are upserts, so redoing what had in fact finished just before the stop gave it up
 // writes the same facts again. That hand-back is withheld once the hold's loss deadline has
 // passed (intakeDelivery.handBack), as the stop's own hand-backs are, and the message is then
 // the next holder's take-over to hand over.
@@ -1040,11 +1063,12 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 // A `closed` envelope then keeps the CI runs of the pull request's final head, where the head row
 // holds the pull request merged at the envelope's head (keepMergedHeadCI): the listener's record of
 // a head leaves its bucket a week after its last write. The keep runs after the head write has
-// committed, in a transaction of its own, and before the settings guard, so it keeps with no
+// committed and after a merge's timeline row, in a transaction of its own, and it keeps with no
 // settings saved as well. It claims no effect of the delivery: it folds the record into what is kept
 // (RecordMergedHeadCI), so a redelivery writes nothing kept already. A failure to keep them is
 // errMergedHeadCINotKept. Retrying goes straight to the keep when the head write has
-// already claimed the delivery.
+// already claimed the delivery. A merge's delivery row is stored even when the head write or
+// the keep fails, and the error joins theirs, so the saved delivery stays until both are made.
 //
 // An `edited` envelope of a merged pull request first marks the attribution inputs of its
 // delivery rows stale, every spelling of its repository (ForgetAttributionInputs), so the backfill reads the edited text from
@@ -1072,26 +1096,47 @@ func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings
 			return false, markHeadNotStored(err)
 		}
 	}
+	merge := payload["action"] == "closed" && payload["merged"] == "true"
+	// A merge's own row does not wait on the head write or the CI keep: both are retried from the
+	// saved delivery, and a merge held back by them would be lost when its saved delivery expires.
+	storesMerge := merge && settings != nil
 	// The commit messages the head write read, when it needed them, so the merge below pages
 	// the same commits once rather than twice.
 	messages, headErr := w.recordPullRequestHead(ctx, payload, number)
+	headStored := true
 	if headErr != nil {
 		w.log.Warn("dispatch delivery: record a pull request's head",
 			"repo", repoFull, "number", number, "error", headErr)
 		if errors.Is(headErr, ErrHeadNotStored) {
-			return false, headErr
+			if !storesMerge {
+				return false, headErr
+			}
+			headStored = false
 		}
 	}
-	if payload["action"] == "closed" {
+	var owed error
+	if !headStored {
+		owed = headErr
+	}
+	// The timeline row goes before the CI keep, whose read of the listener's record can take the
+	// whole of a replay's deadline. Its writes are upserts, so a redo writes it again.
+	var wrote bool
+	var timelineErr error
+	if storesMerge {
+		var err error
+		wrote, err = w.attributor.storeMergedDelivery(ctx, w.clock, w.pool, w.github, *settings, payload, number, messages)
+		timelineErr = timelineRetry(err)
+	}
+	// The keep reads the head row the head write stores, so it waits for that write.
+	if payload["action"] == "closed" && headStored {
 		if err := w.keepMergedHeadCI(ctx, repoFull, number, payload["head_sha"], mergedHeadSourceMerge); err != nil {
-			return false, err
+			if !storesMerge {
+				return false, err
+			}
+			owed = errors.Join(owed, err)
 		}
 	}
-	if settings == nil || payload["action"] != "closed" || payload["merged"] != "true" {
-		return false, nil
-	}
-	wrote, err := w.attributor.storeMergedDelivery(ctx, w.clock, w.pool, w.github, *settings, payload, number, messages)
-	return wrote, timelineRetry(err)
+	return wrote, errors.Join(owed, timelineErr)
 }
 
 func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, payload map[string]string, number int, messages []string) (bool, error) {
@@ -1127,7 +1172,7 @@ func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, p
 		return false, DeletePullRequest(ctx, pool, repoFull, number)
 	}
 
-	return a.completePullRequest(ctx, clock, pool, github, owner, repo, repoFull, number, fetched, messages, envelopeTime(payload["updated_at"]))
+	return a.completePullRequest(ctx, clock, pool, github, owner, repo, repoFull, number, fetched, messages, envelopeEventTime(payload["updated_at"], receivedAt(ctx)))
 }
 
 // envelopeHeadMove is what a `pull_request` envelope's payload says of how the pull request
@@ -1193,19 +1238,16 @@ func liveIntakeWindow() TimeWindow {
 	return TimeWindow{Start: time.Unix(0, 0), End: time.Now().Add(time.Hour)}
 }
 
-// handleWorkflowEnvelope processes one `kind:"workflow"` envelope for the workflow bound to kind
-// (the deploy workflow or the PR-checks workflow, whichever subject this consumer was bound to).
-// The envelope identifies the run; FetchWorkflowRun supplies the timeline facts. A run can
-// appear before it concludes, but jobs are fetched here only once GitHub reports it concluded.
-func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliverySettings, kind DeliveryRunKind, payload map[string]string) (wrote bool, err error) {
-	return storeWorkflowDelivery(ctx, in.clock, in.pool, in.github, settings, kind, payload)
-}
-
+// storeWorkflowDelivery stores the run a `kind:"workflow"` envelope names, as kind, and its jobs
+// once GitHub reports the run concluded; FetchWorkflowRun supplies the facts. The caller has
+// matched the envelope's repository to the deploy repository's setting, and the run is stored
+// under the setting: the settings hold the name in lower case (refs.ParseGitHubRepo), the key the
+// measures read, while GitHub's payload spells it as the repository does.
 func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, kind DeliveryRunKind, payload map[string]string) (bool, error) {
 	if payload["kind"] != "workflow" {
 		return false, nil
 	}
-	repoFull := payload["repo"]
+	repoFull := settings.DeployRepo
 	owner, repo, err := refs.SplitGitHubRepo(repoFull)
 	if err != nil {
 		return false, err

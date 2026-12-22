@@ -645,7 +645,7 @@ func (p deliveryPopulation) narrowedTo(settings delivery.DeliverySettings, from 
 		}
 	}
 	for _, pr := range left {
-		if pr.Repo == settings.DeployRepo && waitsAt(pr) {
+		if strings.EqualFold(pr.Repo, settings.DeployRepo) && waitsAt(pr) {
 			narrowed.waiting = append(narrowed.waiting, pr)
 		}
 	}

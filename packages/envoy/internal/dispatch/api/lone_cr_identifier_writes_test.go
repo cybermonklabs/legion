@@ -252,7 +252,8 @@ func TestIssueIdentifierWritesWarnOfALoneCR(t *testing.T) {
 
 // Uploads, session groups and broadcast recovery points keep their trims, and a broadcast refuses a
 // session id outside a session route's grammar; deploys and markers keep their stored bytes.
-// Delivery settings retain each field's existing trim or lack of one.
+// Delivery settings retain each field's existing trim or lack of one, except a workflow path,
+// which is refused when its bytes name no workflow GitHub knows.
 func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	// Not parallel: it swaps the default logger (identifierWarnings, logtest.SetDefault).
 	logs := identifierWarnings(t)
@@ -260,7 +261,7 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	sends := []map[string]any{}
 	listener := sessionListener(t, &live, &sends)
 	testcleanup.Add(t, listener.Close)
-	options := architectureAppOptions(t, &fakeGitHubApp{installations: map[string]string{"acme/widgets": "read"}})
+	options := architectureAppOptions(t, deliverySettingsGitHub())
 	options.envoyURL, options.files = listener.URL, filestest.NewMemory()
 	handler, database, _ := newTestServer(t, options)
 	handler = eachIdentifierCaller(handler)
@@ -425,7 +426,7 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 					}
 				})
 			}
-			texts := map[string]string{"deploy_workflow_path": "deploy.yaml", "pr_checks_workflow_path": "checks.yaml", "production_apply_step_name": "apply step", "staging_e2e_job_name": "e2e job", "staging_apply_job_name": "staging apply", "pr_checks_rollup_job_name": "rollup job"}
+			texts := map[string]string{"deploy_workflow_path": ".github/workflows/deploy.yml", "pr_checks_workflow_path": ".github/workflows/pr-checks.yml", "production_apply_step_name": "apply step", "staging_e2e_job_name": "e2e job", "staging_apply_job_name": "staging apply", "pr_checks_rollup_job_name": "rollup job"}
 			lists := map[string]string{"production_job_names": "release job", "population_authors": "author", "excluded_repos": "acme/old"}
 			for _, values := range []map[string]string{texts, lists} {
 				for field, value := range values {
@@ -446,6 +447,10 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 							response := identifierWrite(t, logs, "PUT "+prefix+"/settings/delivery", field, sent, func() *httptest.ResponseRecorder {
 								return dispatchRequest(t, handler, http.MethodPut, prefix+"/settings/delivery", body, "alice")
 							})
+							if strings.HasSuffix(field, "_workflow_path") && sent != value {
+								wantStatus(t, "delivery settings with an unknown workflow", response, http.StatusBadRequest)
+								continue
+							}
 							wantStatus(t, "delivery settings", response, http.StatusOK)
 							want := sent
 							if field == "production_job_names" || strings.HasSuffix(field, "_name") {

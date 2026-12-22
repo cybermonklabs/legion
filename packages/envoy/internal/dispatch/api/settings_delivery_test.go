@@ -11,6 +11,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
+func deliverySettingsGitHub() *fakeGitHubApp {
+	return &fakeGitHubApp{
+		installations: map[string]string{"acme/widgets": "read"},
+		workflows: map[string]string{
+			"deploy.yml":                      ".github/workflows/deploy.yml",
+			".github/workflows/deploy.yml":    ".github/workflows/deploy.yml",
+			".github/workflows/PR-CHECKS.yml": ".github/workflows/pr-checks.yml",
+			".github/workflows/pr-checks.yml": ".github/workflows/pr-checks.yml",
+		},
+	}
+}
+
 func TestGetDeliverySettingsWithoutAnyIsNull(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -34,19 +46,15 @@ func TestPutDeliverySettingsRejectsIncompleteInput(t *testing.T) {
 	}
 }
 
-// TestPutDeliverySettingsWritesSettings proves putDeliverySettings actually persists the row
-// (no event is appended: delivery_settings has no project/issue/artifact to own one -- see the
-// handler's own doc comment).
-func TestPutDeliverySettingsWritesSettings(t *testing.T) {
+func TestPutDeliverySettingsStoresGitHubWorkflowPaths(t *testing.T) {
 	t.Parallel()
-	fake := &fakeGitHubApp{installations: map[string]string{"acme/widgets": "read"}}
-	handler, database := newArchitectureSourceServer(t, fake)
+	handler, database := newArchitectureSourceServer(t, deliverySettingsGitHub())
 
 	response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/settings/delivery", map[string]any{
 		"deploy_repo":             "acme/widgets",
-		"deploy_workflow_path":    ".github/workflows/deploy.yml",
+		"deploy_workflow_path":    "deploy.yml",
 		"production_job_names":    []string{"widgets-release / widgets-release"},
-		"pr_checks_workflow_path": ".github/workflows/pr-checks.yml",
+		"pr_checks_workflow_path": ".github/workflows/PR-CHECKS.yml",
 		"population_authors":      []string{"octocat"},
 	}, "alice")
 	if response.Code != http.StatusOK {
@@ -67,14 +75,63 @@ func TestPutDeliverySettingsWritesSettings(t *testing.T) {
 	if stored.DeployRepo != "acme/widgets" {
 		t.Errorf("stored settings.DeployRepo = %q, want acme/widgets", stored.DeployRepo)
 	}
+	if stored.DeployWorkflowPath != ".github/workflows/deploy.yml" || stored.PRChecksWorkflowPath != ".github/workflows/pr-checks.yml" {
+		t.Errorf("stored workflow paths = %q, %q, want .github/workflows/deploy.yml and .github/workflows/pr-checks.yml", stored.DeployWorkflowPath, stored.PRChecksWorkflowPath)
+	}
+	if settings.DeployWorkflowPath != stored.DeployWorkflowPath || settings.PRChecksWorkflowPath != stored.PRChecksWorkflowPath {
+		t.Errorf("PUT returned workflow paths %q, %q, want the stored paths %q, %q", settings.DeployWorkflowPath, settings.PRChecksWorkflowPath, stored.DeployWorkflowPath, stored.PRChecksWorkflowPath)
+	}
+}
+
+func TestPutDeliverySettingsRefusesMissingWorkflowWithoutChangingSettings(t *testing.T) {
+	t.Parallel()
+	handler, _ := newArchitectureSourceServer(t, deliverySettingsGitHub())
+	const route = "/api/v2/settings/delivery"
+	body := map[string]any{
+		"deploy_repo":             "acme/widgets",
+		"deploy_workflow_path":    ".github/workflows/deploy.yml",
+		"production_job_names":    []string{"release"},
+		"pr_checks_workflow_path": ".github/workflows/pr-checks.yml",
+		"population_authors":      []string{"octocat"},
+	}
+	wantStatus(t, "initial PUT", dispatchRequest(t, handler, http.MethodPut, route, body, "alice"), http.StatusOK)
+	read := func(t *testing.T) string {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, route, nil, "alice")
+		wantStatus(t, "read settings", response, http.StatusOK)
+		return response.Body.String()
+	}
+	before := read(t)
+	for _, field := range []string{"deploy_workflow_path", "pr_checks_workflow_path"} {
+		t.Run(field, func(t *testing.T) {
+			original := body[field]
+			const missing = "missing.yml"
+			body[field] = missing
+			response := dispatchRequest(t, handler, http.MethodPut, route, body, "alice")
+			body[field] = original
+			var refusal struct {
+				Code  string `json:"code"`
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &refusal); err != nil {
+				t.Fatalf("decode refusal: %v (%s)", err, response.Body.String())
+			}
+			if response.Code != http.StatusBadRequest || refusal.Code != "DELIVERY_SETTINGS_INPUT" ||
+				!strings.Contains(refusal.Error, field) || !strings.Contains(refusal.Error, missing) {
+				t.Errorf("PUT = %d %s, want 400 DELIVERY_SETTINGS_INPUT naming %s and %q", response.Code, response.Body.String(), field, missing)
+			}
+			if after := read(t); after != before {
+				t.Errorf("settings changed on a refused PUT: before %s, after %s", before, after)
+			}
+		})
+	}
 }
 
 // TestPutDeliverySettingsTrimsTheProductionJobNamesAndApplyStep checks that each production-job
 // name and the optional apply step are trimmed, and that the GET preserves the names' order.
 func TestPutDeliverySettingsTrimsTheProductionJobNamesAndApplyStep(t *testing.T) {
 	t.Parallel()
-	fake := &fakeGitHubApp{installations: map[string]string{"acme/widgets": "read"}}
-	handler, _ := newArchitectureSourceServer(t, fake)
+	handler, _ := newArchitectureSourceServer(t, deliverySettingsGitHub())
 	response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/settings/delivery", map[string]any{
 		"deploy_repo":                "acme/widgets",
 		"deploy_workflow_path":       ".github/workflows/deploy.yml",
@@ -113,8 +170,7 @@ func TestPutDeliverySettingsRefusesABadProductionJobList(t *testing.T) {
 		"duplicate": {[]string{"release / release", " release / release"}, `production_job_names names "release / release" twice`},
 	} {
 		t.Run(name, func(t *testing.T) {
-			fake := &fakeGitHubApp{installations: map[string]string{"acme/widgets": "read"}}
-			handler, database := newArchitectureSourceServer(t, fake)
+			handler, database := newArchitectureSourceServer(t, deliverySettingsGitHub())
 			body := map[string]any{
 				"deploy_repo":             "acme/widgets",
 				"deploy_workflow_path":    ".github/workflows/deploy.yml",
@@ -144,18 +200,32 @@ func TestPutDeliverySettingsRefusesABadProductionJobList(t *testing.T) {
 
 func TestPutDeliverySettingsRefusesWithoutGitHubAccess(t *testing.T) {
 	t.Parallel()
-	fake := &fakeGitHubApp{installations: map[string]string{}}
-	handler, _ := newArchitectureSourceServer(t, fake)
-
-	response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/settings/delivery", map[string]any{
-		"deploy_repo":             "acme/widgets",
-		"deploy_workflow_path":    ".github/workflows/deploy.yml",
-		"production_job_names":    []string{"widgets-release / widgets-release"},
-		"pr_checks_workflow_path": ".github/workflows/pr-checks.yml",
-		"population_authors":      []string{"octocat"},
-	}, "alice")
-	if response.Code != http.StatusConflict {
-		t.Fatalf("status = %d, body = %s, want 409 DELIVERY_SETTINGS_ACCESS", response.Code, response.Body.String())
+	withoutActions := deliverySettingsGitHub()
+	withoutActions.workflowStatus = http.StatusForbidden
+	unavailable := deliverySettingsGitHub()
+	unavailable.workflowStatus = http.StatusServiceUnavailable
+	for name, tc := range map[string]struct {
+		fake   *fakeGitHubApp
+		status int
+		code   string
+	}{
+		"no installation":    {&fakeGitHubApp{installations: map[string]string{}}, http.StatusConflict, "DELIVERY_SETTINGS_ACCESS"},
+		"no Actions read":    {withoutActions, http.StatusConflict, "DELIVERY_SETTINGS_ACCESS"},
+		"GitHub unavailable": {unavailable, http.StatusBadGateway, "GITHUB_UNREADABLE"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			handler, _ := newArchitectureSourceServer(t, tc.fake)
+			response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/settings/delivery", map[string]any{
+				"deploy_repo":             "acme/widgets",
+				"deploy_workflow_path":    ".github/workflows/deploy.yml",
+				"production_job_names":    []string{"widgets-release / widgets-release"},
+				"pr_checks_workflow_path": ".github/workflows/pr-checks.yml",
+				"population_authors":      []string{"octocat"},
+			}, "alice")
+			if response.Code != tc.status || !strings.Contains(response.Body.String(), tc.code) {
+				t.Fatalf("status = %d, body = %s, want %d %s", response.Code, response.Body.String(), tc.status, tc.code)
+			}
+		})
 	}
 }
 
@@ -163,8 +233,7 @@ func TestPutDeliverySettingsRefusesWithoutGitHubAccess(t *testing.T) {
 // Pipeline page follows are stored as sent and read back through the GET.
 func TestPutDeliverySettingsRoundTripsThePipelineJobNames(t *testing.T) {
 	t.Parallel()
-	fake := &fakeGitHubApp{installations: map[string]string{"acme/widgets": "read"}}
-	handler, _ := newArchitectureSourceServer(t, fake)
+	handler, _ := newArchitectureSourceServer(t, deliverySettingsGitHub())
 
 	response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/settings/delivery", map[string]any{
 		"deploy_repo":               "acme/widgets",
@@ -201,8 +270,7 @@ func TestPutDeliverySettingsRoundTripsThePipelineJobNames(t *testing.T) {
 // optional: a PUT that leaves them out, or sends one empty, stores null, and the GET answers null.
 func TestPutDeliverySettingsWithoutThePipelineJobNamesStoresNull(t *testing.T) {
 	t.Parallel()
-	fake := &fakeGitHubApp{installations: map[string]string{"acme/widgets": "read"}}
-	handler, database := newArchitectureSourceServer(t, fake)
+	handler, database := newArchitectureSourceServer(t, deliverySettingsGitHub())
 
 	response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/settings/delivery", map[string]any{
 		"deploy_repo":             "acme/widgets",
@@ -240,8 +308,7 @@ func TestPutDeliverySettingsWithoutThePipelineJobNamesStoresNull(t *testing.T) {
 
 func TestAgentPutsDeliverySettingsWithItsActor(t *testing.T) {
 	t.Parallel()
-	fake := &fakeGitHubApp{installations: map[string]string{"acme/widgets": "read"}}
-	handler, database := newArchitectureSourceServer(t, fake)
+	handler, database := newArchitectureSourceServer(t, deliverySettingsGitHub())
 
 	response := agentRequest(t, handler, http.MethodPut, "/api/v1/settings/delivery", map[string]any{
 		"deploy_repo":             "acme/widgets",

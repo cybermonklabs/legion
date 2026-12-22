@@ -910,7 +910,7 @@ func (r *ciSettlementRig) pushed(t *testing.T, number int, before, head, issue s
 	stored, err := r.publisher.PublishAckWithin(testwait.Context(t), contracts.Envelope{
 		EventID: id, Source: "github", SourceEventID: id,
 		Topic:   contracts.GithubResourceSubject(ciSettlementOwner, ciSettlementName, "pr", strconv.Itoa(number)),
-		Payload: string(payload), TraceID: id, IssuedAt: time.Now().Unix(),
+		Payload: string(payload), TraceID: id, IssuedAt: time.Now().UnixMilli(),
 	})
 	if err != nil {
 		t.Fatalf("publish the push of #%d: %v", number, err)

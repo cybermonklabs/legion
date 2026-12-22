@@ -37,9 +37,8 @@ type record struct {
 	// Expired is the sweep having stopped asking for an undelivered delivery, for ExpiredReason.
 	Expired       bool   `json:"expired,omitempty"`
 	ExpiredReason string `json:"expired_reason,omitempty"`
-	// Delivery is the attempt the last request, or the claim in flight, named. A refused request
-	// adds no attempt to GitHub's log, so this is how a sweep asks again for a delivery its listing
-	// no longer returns.
+	// Delivery carries a failed attempt, so the due index can bring the GUID
+	// back even after its failed attempts leave the listing window.
 	Delivery githubapp.Delivery `json:"delivery"`
 	// InFlight is a claim: a sweeper is asking GitHub for the delivery and has not recorded the
 	// answer. The claim is the only write before the request, so a sweeper that dies before its
@@ -124,19 +123,8 @@ type openRecord struct {
 	revision uint64
 }
 
-// sortOpenRecords puts the newest delivery first, the order a listing returns them in.
-func sortOpenRecords(open []openRecord) {
-	slices.SortFunc(open, func(a, b openRecord) int {
-		return b.record.Delivery.DeliveredAt.Compare(a.record.Delivery.DeliveredAt)
-	})
-}
-
-// scanOpenRecords reads every record of this sweeper's hook and returns the deliveries, newest
-// first, whose record is open (neither Delivered nor Expired); the sweep acts on those its listing
-// did not decide (Sweep). A refused request adds no attempt to
-// GitHub's log, and a failed attempt leaves the listing long before 72 hours have passed, so once a
-// delivery's failed attempts are older than the listing, its record is all that brings it back:
-// to be asked again when it is due, expired, or closed when the listing shows GitHub delivered it.
+// The due index can still find an open record when the listing no longer
+// reaches its failed attempts.
 // A record in flight is a sweeper's claim, which made no request yet: it comes back too, as
 // ClaimedElsewhere while the claim stands (claimDeadline) and asked for again after it. A record
 // that names no delivery is a claim undone before its request was sent; no request was made, and
@@ -179,7 +167,6 @@ func (s *Sweeper) scanOpenRecords() ([]openRecord, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list the redelivery records: %w", err)
 	}
-	sortOpenRecords(open)
 	return open, nil
 }
 

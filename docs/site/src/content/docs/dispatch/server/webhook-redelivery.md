@@ -13,12 +13,17 @@ A redelivery carries the original `X-GitHub-Delivery`, and the listener publishe
 So redelivering a delivery that did reach the stream adds nothing to the stream.
 `DISPATCH_TEST_REDELIVERY_INTERVAL` replaces the sweep's two minutes for an end-to-end test, and a deployment never sets it.
 
-- Every failed delivery is asked for again, whatever status code its failed attempts carry:
-  a 5xx, an attempt GitHub could not complete, and a 4xx alike (the listener's 401 for a signature it cannot check, 400 for a body it cannot use, 422 for a publish NATS refused), since what the listener cannot take now it may take later.
-  The first request goes on the next sweep.
-  While no attempt is `OK`, the next request waits a backoff of 2, 4, 8, 16 and 32 minutes after the one before, then 60 minutes each time: one, two, four, eight and sixteen two-minute intervals, then thirty.
-  It is due nine tenths of that backoff after the sweep that made the request before it (`duty.LeasePeriod`), since a sweep comes more than nine tenths of two minutes after the one before: so the sweep that many intervals on makes it at the latest, and the first retry is the next sweep's.
-  A redelivery request GitHub refuses (for example 422) delivers nothing and is asked again on the same schedule, as is an accepted request whose redelivery never appears in GitHub's log.
+- The sweep lists and saves failed deliveries before asking GitHub to send any again.
+  It stops discovery at a page boundary after about 10,000 deliveries in a running sweep, or earlier to leave room in the App's rate budget for the deliveries it found and the retries its index says are due.
+  The next sweep resumes from the saved page link.
+  Of the deliveries due for a request, including retries, it asks for `pull_request` and `workflow_run` first, oldest first by the first failed attempt it knows about.
+  Other events use the rest of the same 300-request budget, and a delivery already past GitHub's 72 hours is settled last, since it costs no request.
+  A listing page GitHub fails leaves the listing to the next sweep, and the sweep still asks for the deliveries it already knows of.
+
+- Any failed status qualifies, including a connection that got no HTTP answer and a 4xx.
+  If no attempt is `OK`, the time before the next request grows from 2 to 4, 8, 16 and 32 minutes, then stays at 60 minutes.
+  The retry becomes due nine tenths of that interval after the previous request went out.
+  A refused request or an accepted request with no recorded attempt follows the same schedule.
 
 - The sweep stops asking 72 hours after the first failed attempt it saw for the delivery, since GitHub keeps a delivery 72 hours, or when GitHub answers the redelivery request 404 (it no longer has the delivery).
   It logs `level=ERROR msg="webhook delivery expired undelivered"` once per delivery, with `requests`, `first_delivered_at` and `reason` (`GitHub keeps a delivery 72 hours` or `GitHub no longer has the delivery`).
@@ -47,15 +52,12 @@ So redelivering a delivery that did reach the stream adds nothing to the stream.
   A claim whose answer could not be written logs `level=ERROR msg="webhook redelivery outcome not recorded; the delivery is decided again once its claim expires"` with `claim_expires_at`.
 
 - Every sweep logs an INFO `msg="webhook redelivery sweep"` line:
-  `failed_attempts` (the failed attempts listed), `deliveries` (the deliveries the sweep decided:
-  the GUIDs of the listed failed attempts, less any it left out (below), plus the open deliveries the listing no longer returns that the index says are due, one whose claim was never answered included), `index_entries` (the entries the index read returned, none in the operator command, which reads no index), and one count per outcome, which add up to `deliveries`.
-  `closed` is a delivery an earlier sweep settled (GitHub recorded it `OK`, or it expired):
-  its failed attempt stays listed until it is older than the sweep's look-back, so after a burst of failures is redelivered, the sweeps of the next hour and six minutes count the burst as `closed`.
-  `waiting` is a delivery whose next request is not due yet:
-  in the running sweep one the listing returned, one whose index entry is keyed to the sweep's own minute with its request later in that minute, since the index is keyed by the minute and brings back only the deliveries due by it, or one whose entry the sweep adopts because a build without the sweep's index rewrote its record, which the sweep indexes again before it waits, whatever minute that entry is keyed to;
-  and in the operator command every open delivery it reads that is not due and not claimed, listed or not.
+  `failed_attempts` counts the failed attempts it listed, `deliveries` counts the delivery decisions it made, and `index_entries` counts the entries it read from the due index.
+  The per-outcome counts add up to `deliveries`.
+  `closed` means the record already shows an `OK` attempt or expiry.
+  `waiting` means the next request is not due yet.
   `claimed_elsewhere` is a delivery another sweep is asking GitHub for.
-  A delivery the sweep's cap of 300 requests left over is not counted; the next sweep takes it.
+  A delivery left in the queue when the sweep reaches its request cap is not counted as a decision.
 
 - A delivery whose GUID the sweep's bucket cannot key is left out of the sweep:
   a GUID outside the characters a NATS key may hold (letters, digits, `-`, `/`, `_`, `=` and `.`), one holding a space or an empty token, or one so long that its index entry's key passes the bucket's bound for a write (`bus.KeyValue.RefusesWrite`).
@@ -82,19 +84,17 @@ So redelivering a delivery that did reach the stream adds nothing to the stream.
   These refusals show the target as `githubapp.ShownBody` shows it.
   It also refuses a next link whose cursor go-github cannot read, so the listing never ends there as if it were whole.
 
-- The running sweep lists the last hour and six minutes (`redeliver.Lookback`, the longest backoff plus three sweep intervals), long enough that a delivery coming due still sees GitHub's answer to its last request in the listing.
-  To that it adds the open deliveries the listing no longer returns that its index says are due, one still owed a request and one whose claim has run out alike.
-  It reads the index from two minutes before its last sweep's start up to now, and over the last three days when it has no cursor yet.
-  The operator command reads every record in the bucket instead, so it decides every delivery whose record is still open, neither delivered nor expired, even when its attempts are older than its window.
-  After a gap in sweeping (Dispatch down), the running sweep resumes its listing from its cursor, back to GitHub's three days.
-  The first sweep ever made, with no cursor, looks back 72 hours.
+- The running sweep lists from the newest attempts back to the start saved in the listing's progress or the cursor, with a two-minute overlap.
+  It goes back at most 72 hours, including when it has no cursor.
+  It also reads open deliveries from the due index, which can find queued deliveries and retries after their failed attempts leave the listing.
+  The index read starts two minutes before the start of the last complete sweep, or 72 hours back with no cursor, while the listing can resume from newer saved progress.
+  The operator command reads all open records instead of the index.
 
-The cursor, one record per delivery acted on, one index entry per open delivery, keyed `pending.<YYYYMMDD>.<HH>.<MM>.<GUID>` by the minute that delivery next needs a sweep, and the marker that says when a back-fill last gave every open record an entry live in the JetStream KV bucket `envoy_webhook_redelivery`.
-Its 72-hour TTL matches GitHub's horizon, and an index entry a sweeper died before deleting expires with the records.
-A sweep that meets open records an older build wrote without entries gives each one an entry and then writes the marker, which holds the moment that sweep started, at or before the scan it read the records with.
-Once that moment is further behind than the sweep's look-back, the next sweep reads every record again, so the whole-bucket read costs one sweep an hour at most for as long as those back-fills land:
-a back-fill that leaves a record unindexed writes no marker, so the sweep after it reads every record again;
-a sweep that reads a cursor an older build wrote — one carrying no mark of this build's — back-fills at once rather than waiting out that hour.
+The JetStream key-value bucket `envoy_webhook_redelivery` holds the cursor, the listing's progress, the delivery records and their due index.
+An index entry uses `pending.<YYYYMMDD>.<HH>.<MM>.<GUID>`, keyed by the UTC minute the delivery needs attention.
+The bucket keeps each entry for 72 hours after its last write.
+During a rolling release, a sweep can find open records without index entries.
+It reads every record at once if the cursor has no index marker, or after the last successful back-fill is more than 66 minutes old.
 The server opens the bucket on the first sweep that finds NATS connected, not at boot, so a NATS that is down at boot skips the sweeps until it answers, each logged as failed.
 A compare-and-swap claim, written before the request and replaced by GitHub's answer after it, keeps two Dispatch processes from requesting the same attempt twice, and the operator command honours the same rate limits.
 
