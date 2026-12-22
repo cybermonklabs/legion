@@ -332,6 +332,98 @@ func TestReviewMergeBaseDoesNotReadMergeDenseHistoryBehindIt(t *testing.T) {
 	})
 }
 
+func TestReviewPreparationBatchesCommitReadsAcrossDates(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	const branches = 256
+	var stream strings.Builder
+	mark := 0
+	id := func(n int) string { return ":" + strconv.Itoa(n) }
+	add := func(ref, message string, parents ...int) int {
+		mark++
+		from := ""
+		if len(parents) != 0 {
+			from = id(parents[0])
+			parents = parents[1:]
+		}
+		// Distinct dates make a date bucket hold only one commit.
+		reviewImportCommit(&stream, "refs/heads/"+ref, mark, from, mark, message)
+		for _, parent := range parents {
+			fmt.Fprintf(&stream, "merge %s\n", id(parent))
+		}
+		return mark
+	}
+	old := add("history", "old")
+	fork := add("fork", "fork", old)
+	add("review", "head", fork)
+	level := make([]int, branches)
+	for i := range level {
+		level[i] = add("side", "side", old)
+	}
+	for len(level) > 1 {
+		for i := 0; i < len(level); i += 2 {
+			level[i/2] = add("side", "join side branches", level[i], level[i+1])
+		}
+		level = level[:len(level)/2]
+	}
+	add("base", "base", fork, level[0])
+	argv := []string{"git", "fast-import", "--quiet"}
+	setUp := NewRunnerIn(procgroup.NoReaper, f.fixture.Env, CloneTimeout, map[string]string{"git": f.git})
+	result, err := setUp.Run(t.Context(), Command{Argv: argv, Dir: f.ws.Clone, Stdin: stream.String(), Timeout: CloneTimeout})
+	if _, err := checkedResult(argv, result, err); err != nil {
+		t.Fatal(err)
+	}
+
+	held := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", "review")
+	side := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", "base")
+	f.checkout(held)
+	for _, tc := range []struct {
+		name    string
+		missing bool
+	}{
+		{"both_present", false},
+		{"base_missing", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			receiver, origin := f, ReviewOrigin{}
+			if tc.missing {
+				receiver = newReviewFixture(t)
+				receiver.fixture.Run(receiver.ws.Clone, receiver.git, "fetch", "--quiet", "--no-tags", f.ws.Clone, held)
+				receiver.checkout(held)
+				if _, err := receiver.fixture.Try(receiver.ws.Clone, receiver.git, "cat-file", "-e", side); err == nil {
+					t.Fatal("the receiver already holds the recorded base")
+				}
+				origin = ReviewOrigin{URL: f.ws.Clone, credential: func() (remote, error) { return remote{}, nil }}
+			}
+			run := &reviewCommandLog{Runner: NewRunnerIn(procgroup.NoReaper, receiver.fixture.Env, CommandTimeout, map[string]string{"git": receiver.git})}
+			store, err := openReviewObjectStore(t.Context(), run, receiver.ws.Dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(store.close)
+			if err := store.prepare(t.Context(), side, held, origin); err != nil {
+				t.Fatal(err)
+			}
+			var reads, fetches int
+			for _, args := range run.argv {
+				switch {
+				case slices.Contains(args, "cat-file") && slices.Contains(args, "--batch"):
+					reads++
+				case slices.Contains(args, "fetch"):
+					fetches++
+				}
+			}
+			if tc.missing != (fetches > 0) || store.readObjects < branches {
+				t.Fatalf("fixture did not exercise preparation: verified %d objects, %d fetches", store.readObjects, fetches)
+			}
+			t.Logf("preparation verified %d objects in %d cat-file body reads (%d Git commands, %d fetches)", store.readObjects, reads, len(run.argv), fetches)
+			if reads == 0 || reads > branches/4 {
+				t.Fatalf("preparation used %d cat-file body reads for %d side branches, want 1 to %d", reads, branches, branches/4)
+			}
+		})
+	}
+}
+
 func TestReviewMergeBasePrunesHistoryWithEqualCommitDates(t *testing.T) {
 	t.Parallel()
 	f := newReviewFixture(t).at(1)

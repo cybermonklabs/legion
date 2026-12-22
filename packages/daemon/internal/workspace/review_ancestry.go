@@ -340,13 +340,21 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 			visit, live = live, visit[:0]
 		} else {
 			queue, limit := &live, reviewChunkObjects
+			crossDateLimit := 16
 			if credit != 0 && len(stale) != 0 && stale[0].before(live[0]) {
 				queue, limit = &stale, min(credit, reviewChunkObjects)
+				crossDateLimit = 128
 				advanceStale = true
 			}
+			// Batch across dates without letting a full heap of older entries
+			// delay reconsidering which paths are still live.
 			date := (*queue)[0].date
 			visit = visit[:0]
-			for len(*queue) != 0 && (*queue)[0].date == date && len(visit) < limit {
+			for len(*queue) != 0 && len(visit) < limit {
+				next := (*queue)[0]
+				if next.date != date && (len(visit) >= crossDateLimit || (advanceStale && !next.before(live[0]))) {
+					break
+				}
 				entry := heap.Pop(queue).(*reviewPaintEntry)
 				if advanceStale || entry.marks&reviewDominated == 0 {
 					visit = append(visit, entry)
