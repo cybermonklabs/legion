@@ -512,6 +512,7 @@ exports_files(
         "fixtures/github-ci-follow.json",
     ],
     visibility = [
+        "//packages/envoy/internal/fanout/protocol:__pkg__",
         "//packages/envoy/internal/store:__pkg__",
     ],
 )

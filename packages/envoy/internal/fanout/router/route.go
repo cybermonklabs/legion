@@ -846,9 +846,9 @@ func (r *Router) routed(seq uint64, partitions []uint32) {
 // concerns are the partitions src concerns, in ascending order: a context head's session's,
 // which the index of contexts takes first; every partition for an authority change or pass record;
 // the session's for direct mail, an agent input or a sender notice; each partition with a
-// registered context whose topics hold a topic's or a repository event's subject; and none for any
-// other source. Whether a context's scope permits a copy, or a cut or the authority withholds it,
-// the owner's core decides.
+// registered context whose topics hold a topic's or a repository event's subject
+// (protocol.TopicHolds); and none for any other source. Whether a context's scope permits a copy,
+// or a cut or the authority withholds it, the owner's core decides.
 func (r *Router) concerns(ctx context.Context, src protocol.Source) ([]uint32, error) {
 	cls := protocol.Classify(src.Subject)
 	switch cls.Class {
@@ -871,7 +871,7 @@ func (r *Router) concerns(ctx context.Context, src protocol.Source) ([]uint32, e
 			if st.Status != listenerwire.FanoutContextStatusRegistered {
 				continue
 			}
-			if slices.ContainsFunc(st.Topics, func(topic string) bool { return bus.SubjectContains(topic, src.Subject) }) {
+			if slices.ContainsFunc(st.Topics, func(topic string) bool { return protocol.TopicHolds(topic, src.Subject) }) {
 				out = append(out, native.FanoutPartition(key.Session, r.cfg.Partitions))
 			}
 		}

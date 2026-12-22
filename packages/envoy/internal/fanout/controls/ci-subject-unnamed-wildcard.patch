@@ -1,0 +1,27 @@
+Control ci-subject-unnamed-wildcard of fanout-v-eligibility: a followed topic that does not name
+GitHub's CI kind holds a CI subject its wildcard matches.
+It must fail TestFanoutsFollowMatcherRunsTheGithubCIFollowTable, its rows of a wildcard that does
+not name the CI kind on a CI subject:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestFanoutsFollowMatcherRunsTheGithubCIFollowTable$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/route.go
++++ b/packages/envoy/internal/fanout/protocol/route.go
+@@ -7,7 +7,6 @@ import (
+ 	"slices"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+-	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/sjawhar/envoy/internal/rolenotice"
+ 	"github.com/sjawhar/envoy/listenerwire"
+ 	"github.com/sjawhar/envoy/listenerwire/native"
+@@ -101,7 +100,9 @@ func follows(topics []string, subject string) bool {
+ // hands it and no other. Each of fan-out's decisions whether a followed topic holds a source's
+ // subject is this one.
+ func TopicHolds(topic, subject string) bool {
+-	return bus.SubjectContains(topic, subject) && (!contracts.IsGithubCIKindSubject(subject) || contracts.NamesGithubCI(topic))
++	// Control ci-subject-unnamed-wildcard: a topic that does not name the CI kind holds a CI subject
++	// its wildcard matches.
++	return bus.SubjectContains(topic, subject)
+ }
+ 
+ // permits asks the contracts' predicate whether st's scope permits a copy of project and subject.

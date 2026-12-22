@@ -6,7 +6,6 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -129,9 +128,10 @@ type FollowState struct {
 }
 
 // Takes reports, for a source on subject at P, whether the follow state copies it to the context
-// by a followed topic, before its scope decides it, and whether the source's state is unknown for
-// the context: it matches no topic followed at P whose text the bucket holds, while a topic
-// followed at P has no text there, or a topic of unknown state may hold it.
+// by a followed topic that holds it (TopicHolds), before its scope decides it, and whether the
+// source's state is unknown for the context: it matches no topic followed at P whose text the
+// bucket holds, while a topic followed at P has no text there, or a topic of unknown state may hold
+// it.
 func (f FollowState) Takes(subject string) (copied, unknown bool) {
 	if !f.Known {
 		return false, true
@@ -146,7 +146,7 @@ func (f FollowState) Takes(subject string) (copied, unknown bool) {
 			unread = true
 			continue
 		}
-		if bus.SubjectContains(text, subject) {
+		if TopicHolds(text, subject) {
 			return true, false
 		}
 	}
