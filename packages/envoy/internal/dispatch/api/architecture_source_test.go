@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1140,7 +1141,7 @@ func TestArchitectureSyncThatRecordsNothingAnswersAsItsImportEnded(t *testing.T)
 		createTestProject(t, handler, project)
 		putSource(t, handler, project, repo, "main")
 		ctx, closeClient := context.WithCancel(context.Background())
-		t.Cleanup(closeClient)
+		testcleanup.Add(t, closeClient)
 		request := newDispatchRequest(t, http.MethodPost, "/api/v2/projects/"+project+"/architecture-syncs", body, "alice")
 		return handler, database, request.WithContext(ctx), closeClient
 	}
@@ -1208,7 +1209,7 @@ func TestArchitectureSyncThatRecordsNothingAnswersAsItsImportEnded(t *testing.T)
 				t.Fatal(err)
 			}
 			release := func() { _ = holder.Rollback(context.Background()) }
-			t.Cleanup(release)
+			testcleanup.Add(t, release)
 			if _, err := holder.Exec(t.Context(), `select 1 from architecture_sources where project_key = $1 for update`, project); err != nil {
 				t.Fatal(err)
 			}
