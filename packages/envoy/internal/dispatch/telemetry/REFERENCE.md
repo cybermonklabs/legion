@@ -2024,7 +2024,10 @@ Each deploy Dispatch announced on the issue (`deploy.recorded`: a deploy of a pr
 
 ### events.issue_blocked_by_edges
 
-Each edge of an issue's `blocked_by` set, from the event that put the blocker in the set to the event that took it out, or to no end while it stays (LINUX-2194 R26; dependency edges with their since-when). Every `issue.created`, `issue.updated` and `issue.closed` carries the whole issue after its write, so an edge's history is the sets those events carry in the order Dispatch wrote them (`issued_at`, then `event_id`). Dispatch keeps a blocked-by edge as a link between two issues (its `issue_links` table, kind `blocked_by`, whose target is an issue), so a blocker is always an issue key: a pull request blocks an issue only through the issue it is credited to, and no other Dispatch record states a blocking edge. A stacked prerequisite recorded as a blocker keeps its edge after it is removed, with when it was added and removed and by whom.
+Each edge from an issue to an issue that blocks it, from when it started to when it ended, or to no end while it stays (LINUX-2194 R26; dependency edges with their since-when), from two kinds of Dispatch record. Migration `20261222070702_acceptance_edges` made the view from the first; `20261222075634_prerequisite_edges` makes it again with the second (see "Pull requests that wait for others" below).
+
+- **The issue's `blocked_by` set** (`source` `blocked_by`). Every `issue.created`, `issue.updated` and `issue.closed` carries the whole issue after its write, so an edge's history is the sets those events carry in the order Dispatch wrote them (`issued_at`, then `event_id`). Dispatch keeps such an edge as a link between two issues (its `issue_links` table, kind `blocked_by`, whose target is an issue). A stacked prerequisite recorded as a blocker keeps its edge after it is removed, with when it was added and removed and by whom.
+- **A pull request that waits for another** (`source` `waits_for_layer` or `stack_lending`), which Dispatch records apart from any `blocked_by` link: a merge bot group leaves a pull request out because it waits for the layer below it (`merge_bot_groups.left_out`, reason `waits_for_layer`, the lower layer in `behind`), and the merge window lends a ready upper layer's rank to the open lower layer it waits for (`merge_window_stack_lending`). The edge runs from the waiting pull request's issue to the issue of the pull request it waits for, each the issue its project's newest credit names (`events.pull_request_credits`), from the record that started the wait to the record that ended it (`events.pull_request_prerequisites`). A wait between two pull requests of one issue, or of a pull request credited to no issue, makes no edge.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -2032,13 +2035,17 @@ Each edge of an issue's `blocked_by` set, from the event that put the blocker in
 | `issue_key` | `String` | The blocked issue. |
 | `blocker_key` | `String` | The issue that blocks it. |
 | `blocker_project` | `String` | The blocker's project: its key's prefix before the first `-`. |
-| `from_at` | `DateTime64(3, 'UTC')` | When the event that put it in the set was written. |
-| `to_at` | `Nullable(DateTime64(3, 'UTC'))` | When the event that took it out was written; NULL while it stays. |
+| `from_at` | `DateTime64(3, 'UTC')` | When the event that put it in the set was written; for a pull request's wait, the pass of the record that started it. |
+| `to_at` | `Nullable(DateTime64(3, 'UTC'))` | When the event that took it out was written, or the pass of the record that ended the wait; NULL while it stays. |
 | `open` | `UInt8` | 1 while it stays. |
-| `added_event_id` | `UInt64` | The event that put it in the set. |
-| `added_by` | `String` | That event's writer as `kind:id`. |
-| `removed_event_id` | `UInt64` | The event that took it out; 0 while it stays. |
+| `added_event_id` | `UInt64` | The event that put it in the set, or the record that started the wait. |
+| `added_by` | `String` | That event's writer as `kind:id`; `system:merge-bot` or `system:merge-window` for a wait. |
+| `removed_event_id` | `UInt64` | The event that took it out, or the record that ended the wait; 0 while it stays. |
 | `removed_by` | `String` | That event's writer; empty while it stays. |
+| `source` | `String` | `blocked_by` (the issue's set), `waits_for_layer` (a merge bot group) or `stack_lending` (the merge window's stack lending). |
+| `repo` | `String` | For a pull request's wait, the repository, `owner/name` in lower case; empty for `blocked_by`. |
+| `pull_request` | `UInt64` | For a pull request's wait, the waiting pull request; 0 for `blocked_by`. |
+| `blocker_pull_request` | `UInt64` | For a pull request's wait, the pull request it waits for; 0 for `blocked_by`. |
 
 ### events.issue_check_results_public
 
@@ -2102,6 +2109,52 @@ Each edge of an issue's `blocked_by` set, from the event that put the blocker in
 | `added_by` | `String` | As `events.issue_blocked_by_edges`. |
 | `removed_event_id` | `UInt64` | As `events.issue_blocked_by_edges`. |
 | `removed_by` | `String` | As `events.issue_blocked_by_edges`. |
+| `source` | `String` | As `events.issue_blocked_by_edges`. |
+| `repo` | `String` | As `events.issue_blocked_by_edges`. |
+| `pull_request` | `UInt64` | As `events.issue_blocked_by_edges`. |
+| `blocker_pull_request` | `UInt64` | As `events.issue_blocked_by_edges`. |
+
+## Pull requests that wait for others
+
+Migration `20261222075634_prerequisite_edges` makes the objects below from two Dispatch events, each appended on every project that names the repository (its default repository, or one of its issues' own), in the transaction of the record, quiet, and naming pull requests by number alone, since a rank names an issue a reader of one of those projects may not see:
+
+- `merge_bot.group_recorded` (`mergebotstore.RecordGroup`): each group the merge bot records for a repository, with its `judgement` and each pull request it leaves out because it waits for the layer below it (`waits`: `number`, `behind`).
+- `merge_window.stack_lending_changed` (`mergewindow`'s `storeStackLending`): each completed pass of the merge window that changes a repository's stack lending, and each Dispatch process's first completed pass of it, with the pass's number (`pass`, taken from the same sequence as judgements, under the merge window's lease) and each ready upper layer that lends its rank to the open lower layer it waits for (`lending`: `lower`, `lender`, `stack`, `trunk`).
+
+Each record is the whole set at its pass, so a wait runs from the record that holds it to the first later record of its repository and source that does not. `events.issue_blocked_by_edges` turns each wait into an edge between the pull requests' issues. `legion_dispatch_reader` reads both objects; `legion_reader` reads neither, since they name repositories and pull requests of projects not marked public, and reads the waits only as edges, through `events.issue_blocked_by_edges_public`.
+
+A group recorded or a lending stored before the Dispatch release that appends these events has no record: a merge bot group's waits reach the store with the repository's next group, and the stack lending with the first completed pass of a Dispatch process of that release.
+
+### events.pull_request_prerequisite_records
+
+One row for each repository, source and record, filled by `events.pull_request_prerequisite_records_mv` from each insert into `events.dispatch_events`: Dispatch appends the same record on each project that names the repository, and the copies share the key, so `FINAL` keeps one. A source's records are in the order of (`sequence`, `pass_at`, `record`), never of `pass_at` alone: two Dispatch replicas' clocks can disagree, and two records of one time are two records. Both events are newer than the history load, so `events.dispatch_events_history` holds none.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repo` | `LowCardinality(String)` | The repository, `owner/name` in lower case. |
+| `source` | `LowCardinality(String)` | `waits_for_layer` (a merge bot group) or `stack_lending` (the merge window's stack lending). |
+| `sequence` | `UInt64` | The record's place among its source's: a group's judgement, or a lending pass's number, both from Dispatch's `merge_window_judgements` sequence. |
+| `pass_at` | `DateTime64(6, 'UTC')` | The pass the record is of: the group's, or the merge window pass's completion. |
+| `record` | `String` | The group's id (a recheck of the current judgement that records another group keeps the judgement and has its own id); empty for a lending. |
+| `edges` | `Array(Tuple(UInt64, UInt64))` | Each wait the record holds: (the waiting pull request, the pull request it waits for). |
+| `event_id` | `UInt64` | The Dispatch event of one of its copies. |
+| `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row. |
+
+### events.pull_request_prerequisites
+
+Each wait of a pull request for another, from the first record that holds it to the first later record of its repository and source that does not, in the records' order, or to no end while it stays. A wait ends no earlier than the latest pass of the records that hold it, from its start to its end, so a record stamped by a clock that runs behind, or a run of them, ends it at that pass rather than before it began: no wait ends before it starts.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repo` | `LowCardinality(String)` | The repository, `owner/name` in lower case. |
+| `source` | `LowCardinality(String)` | `waits_for_layer` or `stack_lending`. |
+| `pull_request` | `UInt64` | The waiting pull request: the layer a group leaves out, or the upper layer that lends its rank. |
+| `prerequisite` | `UInt64` | The pull request it waits for: the layer below, or the lower layer it lends to. |
+| `from_at` | `DateTime64(6, 'UTC')` | The pass of the record that started the wait. |
+| `to_at` | `Nullable(DateTime64(6, 'UTC'))` | The pass of the first later record without it, or the latest pass of the records that hold it where that is later; NULL while it stays. |
+| `open` | `UInt8` | 1 while it stays. |
+| `added_event_id` | `UInt64` | The record that started it. |
+| `removed_event_id` | `UInt64` | The record that ended it; 0 while it stays. |
 
 ## Every deploy of a project's repositories
 
@@ -2355,4 +2408,13 @@ SELECT program, commit_sha, deployed_at, source, recorded_by, url
 FROM events.project_deploys
 WHERE project = 'ACME' AND repo = 'acme/widgets' AND current
 ORDER BY program
+```
+
+Each issue that waited on another through its pull requests, as a merge bot group or the merge window's stack lending recorded it, and since when:
+
+```sql
+SELECT issue_key, blocker_key, source, pull_request, blocker_pull_request, from_at, to_at
+FROM events.issue_blocked_by_edges
+WHERE project = 'ACME' AND source != 'blocked_by'
+ORDER BY from_at
 ```
