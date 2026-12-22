@@ -3,7 +3,7 @@
 -- begin;
 -- update outbox set payload = payload - 'allocation' where kind = 'task_branch' and payload ? 'allocation';
 -- delete from outbox where kind = 'notice' and payload->>'kind' = 'task-ref-kept';
--- delete from processed_events where source in ('task-ref-kept', 'task-ref-kept-open-pull');
+-- delete from processed_events where source in ('task-ref-kept', 'task-ref-kept-open-pull', 'task-ref-retention');
 -- drop table if exists plan_task_removals;
 -- alter table cleared_pull_requests drop column if exists retired_task;
 -- drop table if exists task_ref_merges;

@@ -102,7 +102,7 @@ func TestFixedTaskBranchMigrationPreservesNumberedBranches(t *testing.T) {
 	if _, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 		values ('notice', 'ACME-1', '{"kind":"task-ref-kept","role":"architect"}', 0, now(), '');
 		insert into processed_events (source, event_id) values
-			('task-ref-kept', '1:legion/ACME-1.b'), ('task-ref-kept-open-pull', '1:legion/ACME-1.b')`); err != nil {
+			('task-ref-kept', '1:legion/ACME-1.b'), ('task-ref-kept-open-pull', '1:legion/ACME-1.b'), ('task-ref-retention', '1:legion/ACME-1.b')`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.Pool().Exec(ctx, wayBackOf(t, fixedTaskBranchesVersion, fixedTaskBranchesRelease), pgx.QueryExecModeSimpleProtocol); err != nil {
@@ -113,7 +113,7 @@ func TestFixedTaskBranchMigrationPreservesNumberedBranches(t *testing.T) {
 		to_regclass('task_ref_merges') is not null, to_regclass('plan_task_removals') is not null,
 		exists (select from pg_attribute where attrelid = 'plan_tasks'::regclass and attname = 'readded_refs' and not attisdropped),
 		exists (select from outbox where payload->>'kind' = 'task-ref-kept'),
-		exists (select from processed_events where source in ('task-ref-kept', 'task-ref-kept-open-pull'))`).
+		exists (select from processed_events where source in ('task-ref-kept', 'task-ref-kept-open-pull', 'task-ref-retention'))`).
 		Scan(&checkpoints, &merges, &removals, &refReads, &notice, &mark); err != nil || checkpoints || merges || removals || refReads || notice || mark {
 		t.Fatalf("ref starts, merges, removal history, registered heads, notice and mark after rollback = (%v, %v, %v, %v, %v, %v, %v), want none",
 			checkpoints, merges, removals, refReads, notice, mark, err)
