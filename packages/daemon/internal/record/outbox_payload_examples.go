@@ -56,6 +56,7 @@ func OnePayloadOfEachKind(issue string, at time.Time) map[OutboxKind]OutboxPaylo
 		AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer", Text: "Thanks, that settles it."},
 		MergeRead{Issue: issue, Generation: 3, Requester: RequesterPerson, Request: "issue.updated todo by user:a-person"},
 		ForwardMergeRead{ID: "observation", Generation: 1, Repo: "acme/widgets", Number: 42, BaseBranch: "main", From: "c0de", Head: "d00d"},
+		StackedCarryRead{Repo: "acme/widgets", Branch: "legion/LEGION-208", Base: "legion/LEGION-207.b", After: at, Commit: "c0de", Number: 42, Head: "d00d"},
 		DesignNewsReconcile{}, PullRequestLinkRead{Repo: "acme/gadgets", Number: 7},
 		PullRequestBranchRead{Generation: 1, Repo: "acme/gadgets", Number: 7, Branches: []string{"legion/LEGION-208"}},
 		CoreOutage{Project: project, Action: "join", Item: 1, Effect: 4, Obligation: &obligation, LastError: "no start error is recorded"},
