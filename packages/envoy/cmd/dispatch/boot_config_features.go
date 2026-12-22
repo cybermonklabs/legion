@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -29,7 +30,7 @@ import (
 )
 
 var (
-	rosterProjectKey  = regexp.MustCompile(contracts.ProjectKeyPattern)
+	projectKeyForm    = regexp.MustCompile(contracts.ProjectKeyPattern)
 	rosterServiceName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 )
 
@@ -38,7 +39,7 @@ func exclusionRosterReaders(value string) (map[string]string, error) {
 	readers := make(map[string]string)
 	for i, entry := range strings.Fields(value) {
 		project, service, found := strings.Cut(entry, "=")
-		if !found || !rosterProjectKey.MatchString(project) || !rosterServiceName.MatchString(service) {
+		if !found || !projectKeyForm.MatchString(project) || !rosterServiceName.MatchString(service) {
 			return nil, fmt.Errorf("%s entry %d must be PROJECT=service", setting, i+1)
 		}
 		if readers[project] != "" {
@@ -47,6 +48,23 @@ func exclusionRosterReaders(value string) (map[string]string, error) {
 		readers[project] = service
 	}
 	return readers, nil
+}
+
+// outageIssueProjects reads DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS: project keys separated by
+// white space, as the broker's BROKER_EXCHANGE_ISSUE_CREATE_PODS separates its pairs. It refuses a
+// word that is no project key and a key named twice.
+func outageIssueProjects(value string) ([]string, error) {
+	const setting = "DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS"
+	projects := strings.Fields(value)
+	for i, project := range projects {
+		if !projectKeyForm.MatchString(project) {
+			return nil, fmt.Errorf("%s entry %d (%q) is no project key", setting, i+1, project)
+		}
+		if slices.Contains(projects[:i], project) {
+			return nil, fmt.Errorf("%s names project %s twice", setting, project)
+		}
+	}
+	return projects, nil
 }
 
 func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error) {
@@ -216,6 +234,9 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	// The value is strict, as DISPATCH_DEV_SIGNIN's is: a misspelt `on` must refuse the boot, not
 	// leave a deployment that meant to refuse issue creation taking it.
 	if boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE"); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.OutageIssueProjects, err = outageIssueProjects(env.get("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS")); err != nil {
 		return bootConfig{}, err
 	}
 	boot.ProofOrigins, err = proofOriginEntries(env.get("DISPATCH_PROOF_ORIGINS"))
