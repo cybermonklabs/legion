@@ -195,22 +195,24 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
   if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
     return .yield st
   let row := rowAt st.s.rows t.id t.«at» step.role
-  if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
+  if row.completed == 0 then
     return .yield st
-  let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
+  let rejected := waitingReviewRejected settled.evidence step.phase t row
   if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
     return .yield (rejoinAttester st ti)
+  let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
   if step.phase == Reviewing && !onMain t &&
-      !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
-        (!row.decision.person || row.commit != "" || row.record != "")) then
+      (!reviewAttestationStands settled.pullRequest t row || !reviewAttestationApproved step.phase row entry ran) then
+    return .yield st
+  if step.phase == Merging && !t.reruns.isEmpty then
     return .yield st
   let (word, writer) := handoffOf step.phase
   let word := if writer != row.role then "" else word
-  let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
   let (ended, worked) := endingOf st.s t step.phase row entry
-  return .yield (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
-                                head := row.commit, verdict := row.verdict, summary := row.summary,
-                                body := row.report } ended worked)
+  return .yield (moveOnWithApproval st ti
+    { word, version := row.version, role := row.role, session := row.session, head := row.commit,
+      verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+    (settledApprovalHead (reviewAttestationApproved step.phase row entry ran) row entry) entry.pullRequest)
 
 /-- The stepping one pass of the loop leaves. -/
 def settleStep (settled : State) (t : Task) (st : Stepping) : Stepping :=
@@ -237,30 +239,24 @@ def WorkStands (s : State) (t : Task) : Prop :=
   (stepRow s t).role = Reviewer →
     (stepRow s t).completed ≠ 0 ∨ (stepRow s t).decision.state = DecisionApproved ∧ (stepRow s t).decision.person = false
 
-/-- doc.go line 653: a step's work stands once its row completed (Completed above 0, doc.go:16), or on a reviewer's
-own approval: the row's Decision, which is the reviewer's of the round (doc.go:99), approved and not a person's. -/
+/-- A step's work stands when its row records a completion. -/
 def WorkStandsDoc (s : State) (t : Task) : Prop :=
-  (stepRow s t).completed ≠ 0 ∨
-    (stepRow s t).decision.state = DecisionApproved ∧ (stepRow s t).decision.person = false
+  (stepRow s t).completed ≠ 0
 
-/-- doc.go line 658: that work failed or requested changes. -/
+/-- A failed row requires a rejoin unless it records a failure on main with no matching revoked input. -/
 def WorkRejected (s : State) (t : Task) : Prop :=
-  (stepRow s t).verdict = VerdictFail ∨ (stepRow s t).decision.state = DecisionChangesRequested
+  waitingReviewRejected s.evidence (stepAt t t.«at»).1.phase t (stepRow s t) = true
 
-/-- doc.go lines 726-728: that step's row holds only the completion a rejoin kept (a completion, no Commit and no
-Record) and no reviewer's own approval decides it (`unreported`; LEGION's ruling (A), 2026-12-19 12:50:38Z). -/
+/-- A rejoin can retain completion metadata without retaining a report for the new join. -/
 def WorkUnreported (s : State) (t : Task) : Prop := unreported (stepRow s t) = true
 
-/-- doc.go lines 733-736: at reviewing only on an approval of its pull request's head, and on a person's approval only
-where its reviewer's row holds a report (`RoundRules.Completed`: a Commit or a Record), as the round reads a person's
-approval (doc.go:824-825), unless the task's own pull request merged to main (LEGION 2026-12-17 22:52Z, INFRA-3570:
-such a task stands as on main and its gate opens on its own merge). The rejoin keeps of its step's report only the
-completion's time and verdict (`rejoinedRow`), so a report from before it passes nothing (LEGION 2026-12-19
-11:30:16Z). -/
+/-- Off main, releasing a review's attestation wait requires a standing completion approval. -/
 def ReviewLets (s : State) (t : Task) : Prop :=
-  (stepAt t t.«at»).1.phase = Reviewing → onMain t = false →
-    (stepRow s t).decision.state = DecisionApproved ∧ (stepRow s t).decision.head = t.pullHead ∧
-      ((stepRow s t).decision.person = true → (stepRow s t).commit ≠ "" ∨ (stepRow s t).record ≠ "")
+  let (step, _) := stepAt t t.«at»
+  let (entry, ran) := entryRun s.runs t.id t.«at» step.role
+  step.phase = Reviewing → onMain t = false →
+    reviewAttestationStands s.pullRequest t (stepRow s t) = true ∧
+    reviewAttestationApproved step.phase (stepRow s t) entry ran = true
 
 /-- doc.go lines 654-657: a task that implements nothing, past its first step, its join ready and no longer current,
 passed or running with no wait and an unblocked join, whether or not its own work is on main: main's engine rejoins
@@ -277,22 +273,18 @@ stands, its join ready. -/
 def WaitsSettled (s : State) (t : Task) : Prop :=
   t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧ (stepAt t t.«at»).2 = true ∧ WorkStandsDoc s t
 
-/-- doc.go lines 725-729: such a task that implements nothing, its work failed or requested changes, or its row holding
-only the completion a rejoin kept (`WorkUnreported`, LEGION's ruling (A) of 2026-12-19 12:50:38Z, whatever a person
-decided), or its join no longer current, whether or not its own work is on main: main's engine rejoins such a task
-whose own pull request merged (`workflow/attestation.go:719` at 6ad3bb3e), and the rejoin sends none of its merged work
-back (LEGION 2026-12-19 02:28:59Z, its 2026-12-18 20:16Z rule for this branch, which replaced the skip of 2026-12-17
-22:52Z here too; `MergedNeverBack.lean`). -/
+/-- An attestation waiter rejoins where its failure still requires rereading inputs, or its report or join is stale. -/
 def RejoinsWaiting (s : State) (t : Task) : Prop :=
   implements t = false ∧ WaitsSettled s t ∧
     (WorkRejected s t ∨ WorkUnreported s t ∨ joinedCurrent s.tasks t = false)
 
 /-- doc.go lines 737-740: any other such task, at reviewing only on an approval of its pull request's head unless its
-own pull request merged to main. -/
+own pull request merged to main; since S3 not at its merge while a stale step still has to pass again there (LEGION
+2026-12-18 16:27Z, decision (b): the merge waits until every owed rerun passed again; A8). -/
 def MovesOn (s : State) (t : Task) : Prop :=
   WaitsSettled s t ∧
     ¬ (implements t = false ∧ (WorkRejected s t ∨ WorkUnreported s t ∨ joinedCurrent s.tasks t = false)) ∧
-    ReviewLets s t
+    ReviewLets s t ∧ ¬ ((stepAt t t.«at»).1.phase = Merging ∧ t.reruns ≠ [])
 
 instance (s : State) (t : Task) : Decidable (JoinReady s t) := by unfold JoinReady; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkStands s t) := by unfold WorkStands; infer_instance
@@ -306,10 +298,12 @@ instance (s : State) (t : Task) : Decidable (RejoinsWaiting s t) := by unfold Re
 instance (s : State) (t : Task) : Decidable (MovesOn s t) := by unfold MovesOn; infer_instance
 
 /-- doc.go lines 654-656: `t` back at its first attesting place, running, its Pass and JoinAttempt raised, its join
-asked. -/
+asked. Since LEGION's answer (a) of 2026-12-18 16:54Z the rejoin is a return out of wherever `t` stood, so it leaves its
+owed reruns behind (`reruns := []`, LEGION's Q2). Since INFRA-6532 spec R7, revised 2026-12-19, it leaves its round too:
+an open round obligation ends with the rejoin (`round := 0`; the copy moots that episode, `rejoinAttester`). -/
 def Rejoined (t : Task) : Task :=
   { t with «at» := firstAttesting t, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1,
-           joinAttempt := t.joinAttempt + 1 }
+           joinAttempt := t.joinAttempt + 1, reruns := [], round := 0 }
 
 /-- The join asked for `t` at its first attesting place, its attempt raised. -/
 def AsksJoin (t : Task) (l : List Effect) : Prop :=

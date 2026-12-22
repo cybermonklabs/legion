@@ -25,18 +25,17 @@ theorem refutes_resend : ¬ ResendOpensNothing step := by
   let s := (Workflow.step reentered (NewReport 200 staleTester)).1
   exact h s (NewReport 200 staleTester) 0 (by decide) (by decide) (by decide) (by decide) (by decide)
 
+open C5Witness in
 theorem refutes_open_once : ¬ OpenOnce step := by
   intro h
-  apply refutes_resend
-  intro s e
-  dsimp only
-  intro i hi hk hr hnext hopen
-  obtain ⟨j, hj, o, hji, hex, _⟩ := (h s e).2.1 (i + 1) hnext hopen
-  have hj0 : j = i := by omega
-  subst j
-  have ha : (step s e).2[i].kind ≠ EffectAwaitAgent := by
-    rcases hk with hk | hk <;> rw [hk] <;> decide
-  have hn : expects s ((step s e).2[i]'hj) = none := by simp [expects, hr, ha]
+  let s := (Workflow.step reentered (NewReport 200 staleTester)).1
+  let e := NewReport 200 staleTester
+  have hi : 1 < (step s e).2.length := by decide +kernel
+  have hkind : ((step s e).2[1]'hi).open.kind ≠ ObligationRound := by decide +kernel
+  obtain ⟨j, hj, o, hji, hex, -⟩ :=
+    ((h s e).2.1 1 hi (by decide +kernel)).resolve_right (fun hr => hkind hr.kind)
+  obtain rfl : j = 0 := by omega
+  have hn : expects s ((step s e).2[0]'hj) = none := by decide +kernel
   rw [hn] at hex
   cases hex
 

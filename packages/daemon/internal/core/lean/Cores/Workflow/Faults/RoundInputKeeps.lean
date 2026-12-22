@@ -31,6 +31,7 @@ def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput
   let mut st := st
   let (ii, _) := taskIndex st.s.tasks id
   let mut input := st.s.tasks.getD ii default
+  st := leftFrom st input place
   input := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1 }
   st := { st with s.tasks := putTask st.s.tasks ii input }
   let owed := st.effects.length
@@ -67,7 +68,7 @@ theorem returnInput_clears : InputReturnClears Workflow.returnInput := by
   have h := Rows.returnInput_exact st id place why carried k hkk hk hid (by rw [hph]; decide) (by rw [hph]; decide)
     (by rw [hph]; decide)
   dsimp only at h
-  obtain ⟨-, -, -, hB, hN⟩ := h
+  obtain ⟨-, -, -, M, -, hB, hN⟩ := h
   generalize st.s.tasks.getD k default = X at hB hN
   by_cases hb : Rows.Busy st.s
     { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1, reruns := [] }
