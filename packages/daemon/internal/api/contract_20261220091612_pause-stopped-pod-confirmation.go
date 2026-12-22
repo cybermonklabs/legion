@@ -9,8 +9,9 @@ package api
 // would-be refusal `POD_PAUSE_STOPPED`, the issue, pod, confirmation and whether it was recorded
 // or already existed. The header says that idle release, update round and launch cannot use this
 // confirmation; only a later left-pod close may use it once the issue has left the workflow and
-// no retro holds the pod. It points to `docs/kubernetes.md`, `Carrying unpushed work out of an
-// issue's pod`, to preserve work. All pre-existing refusals still apply before warning-success.
+// no retro holds the pod. It points to
+// `docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md`, `Carrying unpushed work out of
+// an issue's pod`, to preserve work. All pre-existing refusals still apply before warning-success.
 // Repeats at the same pod and fence return the original record and any applicable warning again.
 // Owed-only stops do not warn, and every act keeps its own safety fences, including for stops
 // recorded after confirmation. There is no automatic later enforcement. An older client may

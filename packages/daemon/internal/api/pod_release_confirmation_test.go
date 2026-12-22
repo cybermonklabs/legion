@@ -379,7 +379,7 @@ func TestPodReleaseConfirmationWarnsForPauseStoppedPodsWithoutChangingTheRecord(
 					}
 					for _, part := range []string{"pod-a", issue, "recorded pause stop", "workflow", "retro",
 						"Idle release", "update round", "launch", "cannot use this confirmation", "left-pod close",
-						"has left the workflow", "no retro holds the pod", "docs/kubernetes.md",
+						"has left the workflow", "no retro holds the pod", "docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md",
 						"Carrying unpushed work out of an issue's pod"} {
 						if !strings.Contains(warning, part) {
 							t.Errorf("warning %q lacks the required restriction or remedy %q", warning, part)
@@ -420,7 +420,7 @@ func TestPodReleaseConfirmationWarnsForPauseStoppedPodsWithoutChangingTheRecord(
 					warned, recorded = 2, 0
 				}
 				identity := []string{"would refuse a confirmation", "code=" + podPauseStopped, "issue=" + issue,
-					"pod=pod-a", "confirmation=" + strconv.FormatInt(original.ID, 10), "warning=", "docs/kubernetes.md"}
+					"pod=pod-a", "confirmation=" + strconv.FormatInt(original.ID, 10), "warning=", "docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md"}
 				if lines := h.serverLog.lines(identity...); len(lines) != warned {
 					t.Errorf("warning log lines = %q, want %d with the would-be code, issue, pod, confirmation and remedy", lines, warned)
 				}

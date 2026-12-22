@@ -178,7 +178,7 @@ func TestConfirmPodReleaseCommandShowsHeaderWarningWithoutChangingSuccess(t *tes
 	const warning = "A recorded pause stop covers the pod pod-a of LEGION-208 while the workflow or a retro keeps it live. " +
 		"Idle release, an update round and a launch cannot use this confirmation. " +
 		"Only a later left-pod close may use it once LEGION-208 has left the workflow and no retro holds the pod. " +
-		"To preserve work on the disk, follow docs/kubernetes.md, \"Carrying unpushed work out of an issue's pod\"."
+		"To preserve work on the disk, follow docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md, \"Carrying unpushed work out of an issue's pod\"."
 	const records = `{"observations":[],"confirmations":[{"id":3,"podUid":"pod-a","caller":{"kind":"operator"},` +
 		`"confirmedBy":"a person","source":"dispatch://ACME-1115/ask/7","reason":"The person lets the workspace go.",` +
 		`"confirmedAt":"2026-12-07T05:00:00Z","startedRow":0}]}` + "\n"

@@ -3051,7 +3051,8 @@ export const LegionControllerNoticeResponse = z.object({
  * than refusing consent. A stop still owed by a machine does not trigger the warning. Neither
  * kind of stop lets idle release, an update round or a launch use the confirmation. Only a later
  * left-pod close may use it once the issue has left the workflow and no retro holds the pod. To
- * preserve work, follow docs/kubernetes.md, "Carrying unpushed work out of an issue's pod".
+ * preserve work, follow docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md,
+ * "Carrying unpushed work out of an issue's pod".
  * The daemon also refuses a request while a role of the issue is in a turn, whose work can write
  * to the disk (`POD_IN_TURN`). Each refusal records nothing. A daemon before the operation answers
  * the route 404 `no route`. The confirmation stops no role and ends no turn. */

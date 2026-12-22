@@ -346,7 +346,7 @@ func (s *server) confirmPodRelease(w http.ResponseWriter, r *http.Request, answe
 				"A recorded pause stop covers the pod %s of %s while the workflow or a retro keeps it live. "+
 					"Idle release, an update round and a launch cannot use this confirmation. "+
 					"Only a later left-pod close may use it once %s has left the workflow and no retro holds the pod. "+
-					"To preserve work on the disk, follow docs/kubernetes.md, \"Carrying unpushed work out of an issue's pod\".",
+					"To preserve work on the disk, follow docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md, \"Carrying unpushed work out of an issue's pod\".",
 				confirmed.PodUID, confirmed.Issue, confirmed.Issue)
 			w.Header().Set(PodReleaseWarningHeader, warning)
 			s.log.Warn("api: would refuse a confirmation of the release of an issue pod",
