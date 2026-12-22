@@ -74,7 +74,11 @@ func (s *Template) Clone(t testing.TB, prefix string) string {
 	}
 	var made spareClone
 	if prefix == s.prefix {
-		made = <-s.spare
+		select {
+		case made = <-s.spare:
+		case <-testwait.Context(t).Done():
+			t.Fatalf("testdb: no spare maker had made a clone of %s by the end of the wait (testwait.Context)", s.prefix)
+		}
 	} else {
 		made.name, made.err = s.newClone(prefix)
 	}
@@ -143,7 +147,13 @@ func (s *Template) Main(prefix string, migrate func(context.Context, string) err
 	s.spare, s.stopSpares = make(chan spareClone), make(chan struct{})
 	code := run()
 	close(s.stopSpares)
-	s.spares.Wait()
+	// After run Go's alarm no longer runs, so the makers' wait has a bound of its own. A maker still
+	// in its clone's create database holds an admin connection, which the pool's Close would wait
+	// for: Main then ends here, leaving the template database behind.
+	if !returnsBy(s.spares.Wait, testwait.TeardownDeadline()) {
+		fmt.Fprintf(os.Stderr, "testdb: the spare makers of %s had not ended by the teardown deadline (testwait.TeardownDeadline): a clone is still being made\n", s.prefix)
+		return max(code, 1)
+	}
 	if s.admin == nil {
 		return code
 	}
@@ -191,6 +201,24 @@ func (s *Template) dropInBackground(name string) {
 
 func templateTeardownContext() (context.Context, context.CancelFunc) {
 	return context.WithDeadline(context.Background(), testwait.TeardownDeadline())
+}
+
+// returnsBy reports whether wait returns before end. A wait still running at end goes on, on a
+// goroutine of its own.
+func returnsBy(wait func(), end time.Time) bool {
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		wait()
+	}()
+	bound := time.NewTimer(time.Until(end))
+	defer bound.Stop()
+	select {
+	case <-returned:
+		return true
+	case <-bound.C:
+		return false
+	}
 }
 
 func (s *Template) prepare(dsn string) error {
