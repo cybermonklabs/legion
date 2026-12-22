@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/consumernames"
+
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // An open that has ended leaves its logical name's count of opens in flight at 0 (opening), so a
@@ -23,7 +25,7 @@ func TestAnEndedOpenLeavesAReaderFreeToClose(t *testing.T) {
 	cutover(t, pool, consumernames.CutoverDone)
 	js, _, _ := freshJetStream(t)
 	spec := freshSpec(t, &lockedBuffer{}, js)
-	d, err := newDurableNames(js, pool, spec, &remadeFailures{})
+	d, err := newDurableNames(js, testpg.ForProject(pool).(Pool), spec, &remadeFailures{})
 	if err != nil {
 		t.Fatalf("the daemon's creator: %v", err)
 	}

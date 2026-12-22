@@ -433,7 +433,7 @@ func TestACreateRefusedAtTheCapLeavesNoConnectionOpen(t *testing.T) {
 		t.Fatalf("create a consumer to fill the cap: %v", err)
 	}
 	spec := freshSpec(t, &lockedBuffer{}, js)
-	d, err := newDurableNames(js, pool, spec, &remadeFailures{})
+	d, err := newDurableNames(js, testpg.ForProject(pool).(Pool), spec, &remadeFailures{})
 	if err != nil {
 		t.Fatalf("the daemon's creator: %v", err)
 	}
@@ -723,9 +723,25 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 	createWrites(t, pool)
 	js, stream, _ := freshJetStream(t)
 	fixedSpec := consumerSpec(&lockedBuffer{})
+	ctx := t.Context()
 	openIntake(t, js, pool, fixedSpec)
 	for _, name := range fixedNames(fixedSpec.Project) {
-		if err := stream.DeleteConsumer(context.Background(), name); err != nil {
+		info := heldInfo(t, stream, name)
+		if info == nil {
+			t.Fatalf("the fixed boot did not create %s", name)
+		}
+		// Convert creates a selected fresh name at the successor of the fixed name's
+		// floor, then removes the fixed one. The sentinel alone is not a conversion.
+		physical, start := consumernames.FreshName(name), info.AckFloor.Stream+1
+		config := info.Config
+		config.Durable = physical
+		config.Metadata = map[string]string{consumernames.LogicalMetadataKey: name}
+		config.DeliverPolicy, config.OptStartSeq, config.OptStartTime = jetstream.DeliverByStartSequencePolicy, start, nil
+		if _, err := stream.CreateConsumer(ctx, config); err != nil {
+			t.Fatalf("create the converted consumer %s: %v", physical, err)
+		}
+		putRecord(t, pool, name, consumernames.Record{Current: physical, Start: start})
+		if err := stream.DeleteConsumer(ctx, name); err != nil {
 			t.Fatalf("delete the fixed name %s, as the cutover's convert does: %v", name, err)
 		}
 	}
@@ -733,7 +749,6 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 	spec := freshSpec(t, &lockedBuffer{}, js)
 	consumers := openIntake(t, js, pool, spec)
 	github := githubConsumerName(spec.Project)
-	ctx := context.Background()
 
 	waiting := publish(t, js, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1))
 	position, err := consumers.DispatchPosition(ctx)
