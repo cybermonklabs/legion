@@ -257,7 +257,9 @@ Legion writes nothing to that pull request's branch, and opens, closes or resets
 The task's own `tester` and `reviewer` steps attest the pull request; a plan that names no such step for it runs as written.
 Where such a step fails, the task goes on to its next step with the report, and the step runs again at the pull request's current head once the task's last step has passed.
 The task's `needs` gate its start, but their work is not joined into the pull request.
-This release refuses two tasks naming one pull request, and a pull request of a repository that is not the issue's; a later version cannot give a bound pull request to another task.
+Legion refuses a plan when another task already holds its pull request, even on another issue, and names the task that holds it.
+A later version cannot give a bound pull request to another task.
+Legion also refuses a pull request from another repository.
 When GitHub refuses such a task's merge for a conflict its merger cannot resolve, the task's named attester is woken, or else the owner is told, and the merger retries once the pull request can merge.
 Where Dispatch opened the issue for a pull request no issue owned, and the owner gives no plan, the default task has that pull request as its work and runs the default steps less every step of the type `implementation`.
 The plan defines each of its roles in a `plan_role` block such as `:::plan_role{#prober type="testing" model="<a listed model>"}`, whose text is the role's prompt.

@@ -281,6 +281,20 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if given.taken {
 		return given, nil, nil
 	}
+	project := e.cfg.Project
+	if project == "" {
+		project = claim.ProjectOfKey(fact.Issue)
+	}
+	index, holder, err := record.OtherPlanPullRequestHolder(ctx, tx, project, fact.Issue, fact.Plan.Tasks, e.cfg.RepositoryRenames)
+	if err != nil {
+		return givenVersion{}, nil, err
+	}
+	if holder != "" {
+		task := fact.Plan.Tasks[index]
+		reason := fmt.Sprintf("task %s names the pull request %s, which already belongs to task %s.",
+			task.ID, plan.Quoted(task.PullRequest.String()), plan.Quoted(holder))
+		return givenVersion{}, intake.PlanRefused([]plan.Refusal{{Task: task.ID, Reason: reason}}), nil
+	}
 	given.version, given.tasks, given.steps = givenRows(fact, given, e.cfg.DefaultSteps, e.cfg.Deployment, e.now())
 	earlier, err := e.store.PlanStepsOf(ctx, tx, fact.Issue)
 	if err != nil {

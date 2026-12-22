@@ -219,6 +219,57 @@ func TestRefusalExistingPullRequestRevision(t *testing.T) {
 	}
 }
 
+func TestRegisterPlanNamesThePullRequestHolderOnAnotherIssue(t *testing.T) {
+	t.Parallel()
+	for _, same := range []bool{true, false} {
+		name := "different_pull_request"
+		if same {
+			name = "same_pull_request"
+		}
+		t.Run(name, func(t *testing.T) {
+			proof := newLiveProofOn(t, workflowNATS(t))
+			r := &importedRig{tasksRig: newTasksPodRig(t, &proof, false)}
+			dispatch := startScratchDispatchOn(t, scratchDispatchOptions{env: []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1"}})
+			r.ownerStepsRig = seededOwnerStepsRig(t, proof, dispatch, 2, config.Project{}, nil)
+			r.number, _ = r.openExistingPull("bot", importedBranch, map[string]string{"deps.txt": "Dependency update\n"})
+			r.boot()
+			r.registerArchitects()
+			pull := r.pullRequest()
+			holder := r.key + "/holder"
+			wantFirst := []string{"holder=" + pull}
+			r.registerExistingPullPlan(existingPullTask("holder", pull, "reviewer", ""))
+			if got := r.selectedPullTasks(1); !slices.Equal(got, wantFirst) {
+				t.Fatalf("first issue's selected tasks = %v, want %v", got, wantFirst)
+			}
+			if !same {
+				number, _ := r.openExistingPull("bot", "deps/y", map[string]string{"other.txt": "Another dependency update\n"})
+				pull = fmt.Sprintf("%s#%d", liveRepo, number)
+			}
+			r.on(r.issues[1].key)
+			artifact := r.document("plan.md", existingPullTask("incoming", pull, "reviewer", ""))
+			status, body := r.registerPlan(artifact, 1)
+			if same {
+				var refusal api.PlanRefusal
+				if status != http.StatusConflict || json.Unmarshal([]byte(body), &refusal) != nil || refusal.Code != "PLAN_REFUSED" ||
+					!slices.ContainsFunc(refusal.Reasons, func(reason api.PlanReason) bool {
+						return reason.Task == "incoming" && strings.Contains(reason.Reason, pull) && strings.Contains(reason.Reason, holder)
+					}) {
+					t.Errorf("second issue's registration = %d %s, want PLAN_REFUSED naming %s and %s", status, body, pull, holder)
+				}
+				if got := r.selectedPullTasks(1); len(got) != 0 {
+					t.Errorf("refused registration stored bindings %v, want none", got)
+				}
+			} else if got, want := r.selectedPullTasks(1), []string{"incoming=" + pull}; status != http.StatusOK || !slices.Equal(got, want) {
+				t.Errorf("different pull request registration = %d %s with bindings %v, want 200 and %v", status, body, got, want)
+			}
+			r.on(r.issues[0].key)
+			if got := r.selectedPullTasks(1); !slices.Equal(got, wantFirst) {
+				t.Errorf("first issue's selected tasks after registration = %v, want %v", got, wantFirst)
+			}
+		})
+	}
+}
+
 func TestRefusalExistingPullRequestReview(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -7,9 +7,9 @@ body: |-
     Its own tester or reviewer attests it, the owner accepts it, and its merger merges it.
     The daemon creates, resets, joins, opens or closes nothing on it.
     An issue Dispatch opened for a pull request no issue owned runs, with no plan of its owner, the
-    project's default steps less every implementation step on that pull request. register_plan
-    refuses two tasks naming one pull request and a pull request of another repository than the
-    issue's, which this release cannot run.
+    project's default steps without implementation. Plan registration refuses a pull request that
+    another task already holds, even on another issue, and names that task. It also refuses a pull
+    request in another repository.
 time: 2026-12-22T05:16:45Z
 custom:
     Issue: INFRA-3570
