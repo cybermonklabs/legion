@@ -146,6 +146,14 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 	return marked, nil
 }
 
+func (s *Postgres) ProcessedOf(ctx context.Context, tx pgx.Tx, source string, eventIDs []string) ([]string, error) {
+	rows, err := tx.Query(ctx, `select event_id from processed_events where source = $1 and event_id = any($2::text[])`, source, eventIDs)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 // issueColumns reads an empty ancestry as NULL, so a record with none scans as a nil Ancestry, as
 // it was written, and so an empty list of the children a wait was on, and a NULL view_of as "", an
 // issue that is a view on no ancestor; and it reads the priority column as it stands, Dispatch's
