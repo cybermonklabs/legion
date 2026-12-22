@@ -60,6 +60,9 @@ func TestJ1InstalledFieldLiterals(t *testing.T) {
 			if plan != nil || (ask == nil) == (err == nil) || !rig.schemaRead || (tc.unavailable == "" && !rig.fieldBatch) {
 				t.Fatalf("invalid or rejected field must suppress the whole draft: plan=%+v ask=%+v err=%v field questions=%v", plan, ask, err, rig.fieldBatch)
 			}
+			if tc.declinePriority && !rig.completed {
+				t.Fatal("the typed completeness judgment must evaluate the remaining status change")
+			}
 			if tc.unavailable != "" && err == nil {
 				t.Fatalf("missing installed priority needs a technical refusal, got %+v", ask)
 			}
@@ -290,7 +293,10 @@ func (r *fieldRig) readPeople(_ context.Context, mention string, limit int) (age
 
 func (r *fieldRig) decide(_ context.Context, req agentloop.DecideRequest) (agentloop.DecideResult, error) {
 	r.t.Helper()
-	var state struct{ Words string }
+	var state struct {
+		Words  string
+		Fields map[string]json.RawMessage
+	}
 	if err := json.Unmarshal(req.State, &state); err != nil || state.Words != r.input.Words {
 		r.t.Fatalf("typed request lost the person's words: %s (%v)", req.State, err)
 	}
@@ -338,6 +344,13 @@ func (r *fieldRig) decide(_ context.Context, req agentloop.DecideRequest) (agent
 			answers[name] = noul(.99)
 		case "complete":
 			r.completed = true
+			if r.declineOperation == prioQuestion {
+				if _, included := state.Fields["priority"]; included || len(state.Fields) != 1 || len(state.Fields["status"]) == 0 {
+					r.t.Fatalf("the completeness judgment must receive the partial status-only draft: %s", req.State)
+				}
+				answers[name] = noul(0)
+				continue
+			}
 			answers[name] = noul(.99)
 		case "operation:dispatch_issue", "operation:dispatch_issue_update", statusQuestion, prioQuestion, assignQuestion:
 			if !r.schemaRead {
