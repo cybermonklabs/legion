@@ -202,9 +202,9 @@ func TestAGitHubHeadReleasesAHeldImplementerJoinedToAPlanner(t *testing.T) {
 	steps[1].Together = true
 	seedPlanSteps(t, pool, root.Key, root.Generation, steps)
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-
+	planner := claim.Token(treeRoleToken(t, root.Key, claim.RolePlanner))
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Issue: root.Key, Generation: 1, Task: "a",
-		Role: claim.RolePlanner, Claim: claim.Token(treeRoleToken(t, root.Key, claim.RolePlanner)), Commit: headTwo,
+		Role: claim.RolePlanner, Claim: planner, Commit: headTwo,
 		Summary: "planned", HandoffRecord: "plan-1", HandoffVersion: 1})
 	report := implementerCompletion(t, root.Key, headTwo, "implement-1")
 	report.Task, report.GitHubUnread = "a", true
@@ -218,12 +218,15 @@ func TestAGitHubHeadReleasesAHeldImplementerJoinedToAPlanner(t *testing.T) {
 		}
 	}
 	checkHeld()
-	// The shared branch's writes refresh the open implementation run, but cannot change
-	// the ended planner's history. Its different pull request must not release the hold.
+	// A taken report can leave its run open until the group moves. Give this case a
+	// recorded prior planner run, and verify both bindings before either webhook.
+	prior := seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{
+		Task: "a", Kind: record.PlaceStep, Place: 1,
+	}, planner, record.RunEntry{Entry: 1, Task: "plan the change"}, stepClock, false)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(t.Context(), `update step_starts set pr_repo = $2, pr_number = $3
-			where issue = $1 and generation = 1 and task = 'a' and kind = 'step' and place = 1 and run = 'ended'`,
-			root.Key, plannerPR.Repo, plannerPR.Number)
+			where issue = $1 and generation = 1 and task = 'a' and kind = 'step' and place = 1 and run = 'ended' and starts = $4`,
+			root.Key, plannerPR.Repo, plannerPR.Number, prior.Ref.Starts())
 		if err != nil {
 			return err
 		}
