@@ -265,6 +265,27 @@ func TestAMergeWindowRunLeavesTheClaimInPlace(t *testing.T) {
 	})
 }
 
+func TestReconcileDoesNotRetainAnOlderRunOfTheMarkedApp(t *testing.T) {
+	h := claimWindowHead(t, windowApp)
+	h.observe(t, windowRun(3, "success", "2026-11-22T00:08:00Z", windowApp))
+	before, revision := recordRunsStored(t, h.s)
+	changed, err := h.writer.RecordRuns(t.Context(), []contracts.CIObservation{h.window})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, gotRevision := recordRunsStored(t, h.s)
+	if changed || gotRevision != revision || len(after.ChecksByApp) != 0 {
+		t.Errorf("Dispatch reread the older run: changed=%t, revision=%d (was %d), secondary App runs=%+v",
+			changed, gotRevision, revision, after.ChecksByApp)
+	}
+	h.observe(t, windowRun(4, "success", "2026-11-22T00:09:00Z", windowApp))
+	after, _ = recordRunsStored(t, h.s)
+	if after.SettledHash != before.SettledHash {
+		t.Errorf("new own run changed settled hash from %q to %q", before.SettledHash, after.SettledHash)
+	}
+	h.requireClaimStands(t, before, h.request, "the older reread and the next own run")
+}
+
 // botApp is the merge bot's App given only to the listener (WithMergeBotApp).
 const botApp = "5341240"
 
