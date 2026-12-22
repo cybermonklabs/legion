@@ -1,0 +1,12 @@
+# withheld-without-gap: a source withheld for stale project authority gets no repository_withheld marker, which violates deliveredOrGap.
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -359,7 +359,7 @@
+     else if (e.kind != "msg") []
+     else COPY_ORDER.foldl([], (acc, c) =>
+       if (not(recipient(p, c, i))) acc
+-      else if (e.topic == "G" and freshness(i) == "stale") acc.append(newItem(c, "repository_withheld", i, Set(), t, now))
++      else if (e.topic == "G" and freshness(i) == "stale") acc
+       else acc.append(newItem(c, "copy", i, Set(), t, now)))
+ 
+   // Whether the mailbox stream's duplicate window holds w's id: an unexpired message of the same

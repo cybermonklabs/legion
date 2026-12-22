@@ -327,7 +327,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 		for index, form := range sessionForms {
 			event := model.Event{ID: int64(51 + index), IssueKey: new("T-1"), Project: "TT", Type: "message.created", Actor: alice,
 				Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "To " + form}, CreatedAt: time.Now()}
-			item, err := envelope(event, "")
+			item, err := envelope(event, "", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
