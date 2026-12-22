@@ -31,6 +31,10 @@ filegroup(
 # A target for each module (modules.bzl), and each entry's archive, link and tests, the harness's,
 # and the model entries' (cores.bzl). go_tests holds, for each step entry and for the harness, the
 # go_test target of each package of its go.packages, which its test holds to them.
+# To explore new inputs instead of replaying the fixed corpus:
+# bazel run //packages/daemon/internal/core/lean:step_daemon_fuzz
+# bazel run //packages/daemon/internal/core/lean:step_workflow_fuzz
+# The corresponding step_daemon_seeded and step_workflow_seeded commands compare fresh seeds.
 lean_cores(
     go_tests = {
         "harness": [
@@ -46,11 +50,18 @@ lean_cores(
         ],
         "step-workflow": ["//packages/daemon/internal/core/workflow/leancopy:leancopy_test"],
     },
+    sizes = {
+        "harness": "small",
+        "models": "small",
+        "step-daemon": "medium",
+        "step-workflow": "small",
+    },
 )
 
-# entry-test.sh's deep fuzz runs four workers whatever CPU count the box reports.
+# Check the runner's worker count, replay verdict routing and failure artifacts.
 harness_test(
     name = "entry_test_test",
+    size = "small",
     src = "entry-test.test.sh",
     data = ["entry-test.sh"],
 )

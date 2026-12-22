@@ -20,6 +20,7 @@ go_binary(
 
 go_test(
     name = "leancores_test",
+    size = "small",
     srcs = ["leancores_test.go"],
     # The Lean files, the entries and modules.bzl, which the test holds to what leancores writes.
     data = ["//packages/daemon/internal/core/lean:modules_inputs"],  # keep

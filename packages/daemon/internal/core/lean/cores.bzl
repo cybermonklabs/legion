@@ -27,18 +27,19 @@ module and what each entry builds; no BUILD line names a module. lean_cores decl
     build of each of the entry's modules and nothing else, where each TestLean_ test's own
     `lake build` finds every module it names built, so no test builds Lean (leancores refuses an
     entry whose theorem or fault names a module its lean.modules does not reach);
-    the entry's fuzz target for 60 s beside them; every test the entry names held to a pass, the
-    binaries' packages to the entry's go.packages, and the run to the entry's limit, its deadline;
-  - `<id>_seeded_test` and `<id>_fuzz_test`, the deep runs: the comparison over seeds of its own
-    for 20 minutes, and the fuzz target for 30 minutes. Each runs on the scheduled run alone,
-    held to no bar (DEEP_TAGS).
+    every test the entry names and its checked-in fuzz corpus held to a pass, the binaries'
+    packages to the entry's go.packages, and the run to the entry's limit, its deadline;
+  - `<id>_seeded` and `<id>_fuzz`, explicit `bazel run` commands: the comparison over fresh seeds
+    for 20 minutes, and the coverage-guided fuzz target for 30 minutes.
 - `harness_archive`, `harness_link`, `harness_go_tests` and `harness_test`, the same for the harness
   every copy links (entries/harness/harness.json).
 - `models_test`: every model entry's modules (entries/models/<id>.json) built, and no model entry
   at all a failure, as UNKNOWN.
 """
 
-load("//bazel/tools:defs.bzl", "with_tools_test")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/sh:defs.bzl", "deadline_test")
+load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
 load(":modules.bzl", "ENTRIES", "HARNESS", "MODELS", "MODULES")
 
 _LINK_FLAG = "//packages/daemon/internal/core/lean:link"
@@ -62,18 +63,6 @@ _ENTRY_DEADLINE = 300
 # 30 minutes, each with its setup.
 _SEEDED_DEADLINE = 1860
 _FUZZ_DEADLINE = 2100
-
-# A deep run's tags. CI's selection (.github/scripts/ci-targets/targets.py) leaves a test tagged
-# merge-group-placement off pull requests and one tagged merge-group-excluded out of merge groups,
-# so the two together run it on the scheduled run alone, held to no bar. external, as its seeds are
-# new each run: no cached result stands for it. manual keeps it out of `bazel test` over a wildcard,
-# so a developer's run of the package does not start a run of half an hour.
-DEEP_TAGS = [
-    "external",
-    "manual",
-    "merge-group-excluded",
-    "merge-group-placement",
-]
 
 LeanModuleInfo = provider(
     doc = "A module of the Lake project and what a build of a module that imports it reads.",
@@ -350,9 +339,8 @@ lean_fuzz_binary = rule(
     ),
 )
 
-def _entry_tests(name, entry, modules, archive, go_tests, fuzz_test, mode_args, deadline):
-    """`<name>_archive`, `<name>_link`, `<name>_go_tests`, with fuzz_test `<name>_fuzz_binary`, and
-    the test `<name>_test`."""
+def _entry_tests(name, entry, modules, archive, go_tests, fuzz_test, mode_args, size, replay = []):
+    """Build an entry's archive, linked Go binaries and test, plus its two optional deep runs."""
     lean_archive(
         name = name + "_archive",
         module = ":" + archive,
@@ -378,6 +366,7 @@ def _entry_tests(name, entry, modules, archive, go_tests, fuzz_test, mode_args, 
             name = fuzz_binary,
             gc_goopts = _FUZZ_GC_GOOPTS,
             link = link,
+            tags = ["manual"],
             testonly = True,
             test = fuzz_test,
         )
@@ -385,12 +374,15 @@ def _entry_tests(name, entry, modules, archive, go_tests, fuzz_test, mode_args, 
     # The archive the binaries link as well as the modules: the binaries reach it through :link,
     # which `bazel query` does not follow, so without it a change to a module only the archive
     # imports would select no test of the entry.
-    data = [":" + module for module in modules] + [":%s_archive" % name]
-    _runner(name + "_test", mode_args, entry, data, name + "_go_tests", fuzz_binary, [], deadline)
+    linked = [":%s_archive" % name] + replay
+    go_binary = name + "_go_tests"
+    _runner(name + "_test", mode_args, entry, linked + [":" + module for module in modules], go_binary, None, size = size, deadline = _ENTRY_DEADLINE)
+    if fuzz_test:
+        _runner(name + "_seeded", ["seeded"], entry, linked, go_binary, None, deadline = _SEEDED_DEADLINE)
+        _runner(name + "_fuzz", ["fuzz"], entry, linked, go_binary, fuzz_binary, deadline = _FUZZ_DEADLINE)
 
-def _runner(name, mode_args, entry, data, go_tests, fuzz_binary, tags, deadline):
-    """A test that runs entry-test.sh with lean, lake, go (its test2json) and leancores, and the
-    coverage-instrumented fuzz binary in FUZZ_BINARY."""
+def _runner(name, mode_args, entry, data, go_tests, fuzz_binary, size = None, deadline = None):
+    """Run entry-test.sh under the declared tools, as a test or an explicit deep command."""
     args = list(mode_args)
     env = {"LEANCORES": "$(rlocationpath //packages/daemon/internal/core/lean/leancores)"}
     if entry:
@@ -402,24 +394,44 @@ def _runner(name, mode_args, entry, data, go_tests, fuzz_binary, tags, deadline)
     if fuzz_binary:
         env["FUZZ_BINARY"] = "$(rlocationpath :%s)" % fuzz_binary
         data = data + [":" + fuzz_binary]
-    with_tools_test(
-        name = name,
-        test = ":entry-test.sh",
-        tools = [
-            "go",
-            "lean",
-        ],
-        args = args,
-        data = data + [
-            "lakefile.lean",
-            "lean-toolchain",
-            "//:bazel_pins",
-            "//packages/daemon/internal/core/lean/leancores",
-        ],
-        env = env,
-        deadline = deadline,
-        tags = tags,
-    )
+    data = data + [
+        "lakefile.lean",
+        "lean-toolchain",
+        "//:bazel_pins",
+        "//packages/daemon/internal/core/lean/leancores",
+    ]
+    tools = ["go", "lean"]
+    if mode_args[0] not in ["seeded", "fuzz"]:
+        if not size:
+            fail("lean_cores: %s needs an explicit test size" % name)
+        with_tools_test(
+            name = name,
+            test = ":entry-test.sh",
+            tools = tools,
+            args = args,
+            data = data,
+            env = env,
+            deadline = deadline,
+            size = size,
+        )
+    else:
+        declared = tool_attributes(tools)
+        sh_binary(
+            name = name,
+            srcs = ["entry-run.sh"],
+            args = args,
+            data = merge_data(data + ["entry-test.sh", "//bazel/sh:deadline.sh", "//bazel/tools:with-tools.sh"], declared.data),
+            env = dict(
+                env,
+                LEGION_WRAPPED_TEST = "$(rlocationpath :entry-test.sh)",
+                LEAN_RUN_DEADLINE = "$(rlocationpath //bazel/sh:deadline.sh)",
+                LEAN_TOOLS_WRAPPER = "$(rlocationpath //bazel/tools:with-tools.sh)",
+                TEST_TIMEOUT = str(deadline),
+                **declared.env
+            ),
+            tags = ["manual"],
+            testonly = True,
+        )
 
 def _fuzz_test(id, entry, go_tests):
     """The go_test target of go_tests in the package of the entry's go.fuzz target."""
@@ -428,12 +440,13 @@ def _fuzz_test(id, entry, go_tests):
             return label
     fail("lean_cores: entries/%s.json fuzzes in %s, and its go_tests hold no target of that package" % (id, entry["fuzz_package"]))
 
-def lean_cores(go_tests):
+def lean_cores(go_tests, sizes):
     """The targets of every module, entry, model entry and of the harness (modules.bzl).
 
     Args:
       go_tests: for each step entry's id and for "harness", the go_test targets of its go.packages,
         which its test holds to them. An entry without them, and an id with no entry, fail here.
+      sizes: measured Bazel test sizes, keyed by entry id, plus "harness" and "models".
     """
     for module, imports in MODULES.items():
         lean_module(
@@ -465,14 +478,9 @@ def lean_cores(go_tests):
             go_tests = go_tests[id],
             fuzz_test = fuzz_test,
             mode_args = ["entry", str(_ENTRY_DEADLINE)],
-            deadline = _ENTRY_DEADLINE,
+            size = sizes[id],
+            replay = native.glob(["replay/%s/*" % id], allow_empty = True),
         )
-
-        # The archive the binaries link, which they reach through :link where `bazel query` does
-        # not follow, so a change to a module of it reaches the deep runs in the graph too.
-        archive = [":%s_archive" % name]
-        _runner(name + "_seeded_test", ["seeded"], entry_file, archive, name + "_go_tests", None, DEEP_TAGS, _SEEDED_DEADLINE)
-        _runner(name + "_fuzz_test", ["fuzz"], entry_file, archive, name + "_go_tests", name + "_fuzz_binary", DEEP_TAGS, _FUZZ_DEADLINE)
 
     if "harness" not in go_tests:
         fail("lean_cores: entries/harness/harness.json has no go_tests, the go_test targets of its go.packages")
@@ -484,8 +492,14 @@ def lean_cores(go_tests):
         go_tests = go_tests["harness"],
         fuzz_test = None,
         mode_args = ["harness"],
-        deadline = _ENTRY_DEADLINE,
+        size = sizes["harness"],
     )
 
     models = sorted({module: True for modules in MODELS.values() for module in modules}.keys())
-    _runner("models_test", ["models"] + models, None, [":" + module for module in models], None, None, [], None)
+    deadline_test(
+        name = "models_test",
+        src = ":entry-test.sh",
+        args = ["models"] + models,
+        data = [":" + module for module in models],
+        size = sizes["models"],
+    )
