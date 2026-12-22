@@ -22,6 +22,8 @@ go_library(
         "dispatch_kube.go",
         "dispatch_listener.go",
         "dispatch_merge_window.go",
+        "eventstore.go",
+        "eventstore_kube.go",
         "nats_credential.go",
         "natshub.go",
         "networkpolicy.go",
@@ -34,6 +36,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/eventstore",
         "//packages/envoy/infra/internal/natschart",
         "//packages/envoy/infra/internal/providers",
         "//packages/envoy/infra/nats",
@@ -66,6 +69,7 @@ go_library(
         "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/policy/v1:policy",
         "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/rbac/v1:rbac",
         "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/scheduling/v1:scheduling",
+        "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/storage/v1:storage",
         "@com_github_pulumi_pulumi_random_sdk_v4//go/random",
         "@com_github_pulumi_pulumi_sdk_v3//go/common/resource",
         "@com_github_pulumi_pulumi_sdk_v3//go/common/tokens",
@@ -146,6 +150,7 @@ go_test(
         "dispatch_signin_workspace_domains_test.go",
         "dispatch_test.go",
         "dispatch_trusted_proxy_ranges_test.go",
+        "eventstore_test.go",
         "export_test.go",
         "fetch_key_test.go",
         "listener_grace_test.go",
@@ -181,6 +186,7 @@ go_test(
     tags = ["resources:memory:1300"],  # keep
     deps = [
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/eventstore",
         "//packages/envoy/infra/internal/natschart",
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/infra/nats",
