@@ -134,7 +134,9 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 	case view.body != nil && !view.dirty && !view.computing:
 		h.answerLocked(g, sub)
 	case view.computing || view.dirty:
-		// The recompute under way, or the one the view already waits for, answers it.
+		// The recompute under way, or the one the view already waits for, answers it; for a
+		// legion view the one under way marks the view again instead, and the next answers it,
+		// once it has read the sub's caller's projects (sendCheckedLocked).
 	default:
 		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
 	}

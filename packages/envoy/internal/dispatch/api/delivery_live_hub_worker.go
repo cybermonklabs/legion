@@ -224,7 +224,11 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		view.from, view.at, view.expiry = read.from, read.at, read.expiry
 		view.issues, view.ancestors, view.sessions = read.issues, read.ancestors, read.sessions
 		sending := time.Now()
-		sent = h.sendLocked(g, view)
+		if spec.kind == legionBoardView {
+			sent = h.sendCheckedLocked(g, view, checks, now)
+		} else {
+			sent = h.sendLocked(g, view)
+		}
 		read.times.diff = time.Since(sending)
 		if classes.reads != viewReadsDelivery {
 			// A view that reads no delivery row holds no delivery settings, so it judges no
@@ -595,6 +599,30 @@ func deliveryLiveCompute(kind string, settings delivery.DeliverySettings, pop de
 func (h *deliveryHub) sendLocked(g *hubGeneration, view *deliveryView) int {
 	sent := 0
 	for sub := range view.subs {
+		if h.answerLocked(g, sub) {
+			sent++
+		}
+	}
+	return sent
+}
+
+// sendCheckedLocked answers the subs of view, a legion view, whose callers' projects this
+// recompute read (checks) and kept on view (holdLegionSubsLocked), and counts the frames it sent.
+// A sub that joined view while the recompute ran is answered nothing from it: its caller's projects
+// were read when it subscribed, and a change of them since then is one only the recompute's own
+// read could have caught. The view is marked again for it, as a subscribe marks a view, so the next
+// recompute reads its caller's projects before it answers it.
+func (h *deliveryHub) sendCheckedLocked(g *hubGeneration, view *deliveryView, checks []legionSubCheck, now time.Time) int {
+	checked := make(map[*deliverySub]bool, len(checks))
+	for _, check := range checks {
+		checked[check.sub] = true
+	}
+	sent := 0
+	for sub := range view.subs {
+		if !checked[sub] {
+			h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
+			continue
+		}
 		if h.answerLocked(g, sub) {
 			sent++
 		}
