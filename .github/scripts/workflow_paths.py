@@ -10,9 +10,11 @@ what a Docker build's context holds: a `.dockerignore` read
 as Docker reads it, the instructions of a Dockerfile, the sources and the destination of a COPY
 or ADD, and the bind mounts of a RUN, each read one way for each check that reads them.
 
-check-image-trigger-paths.sh and check-image-build-inputs.sh import it from the repository they
-check, running
-`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3` from that repository's root.
+check-image-trigger-paths.sh, check-image-build-inputs.sh and check-go-work-sum.sh import it from
+the repository they check, running
+`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3` from
+that repository's root, which keeps the caller's PYTHONPATH, where a Bazel target's declared
+PyYAML is (bazel/tools/defs.bzl).
 check-workflow-files.sh imports it from beside its own file, which a test fixture's link to that
 script leads back to.
 """
@@ -264,12 +266,14 @@ class Filter:
 
 
 def events(document: dict) -> dict:
-    """The workflow's `on:` as a mapping; YAML 1.1 reads a bare `on` key as True."""
+    """The workflow's `on:` as a mapping; YAML 1.1 reads a bare `on` key as True. An item of an
+    `on:` list that is not a string, such as a mapping, names no event: GitHub's syntax takes event
+    names alone in that list, and a mapping is no key of the result."""
     triggers = document.get("on", document.get(True))
     if isinstance(triggers, str):
         return {triggers: None}
     if isinstance(triggers, list):
-        return {name: None for name in triggers}
+        return {name: None for name in triggers if isinstance(name, str)}
     return triggers if isinstance(triggers, dict) else {}
 
 

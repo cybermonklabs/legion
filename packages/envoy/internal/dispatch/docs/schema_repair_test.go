@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 
@@ -446,10 +447,10 @@ func TestLoggedFaultKeepsOnlyFixedClassesAndDatabaseMetadata(t *testing.T) {
 		{
 			name: "database fields without row detail",
 			err: fmt.Errorf("store %s: %w", address, &pgconn.PgError{
-				Code: "23505", ConstraintName: "document_versions_pkey",
+				Code: pgerrcode.UniqueViolation, ConstraintName: "document_versions_pkey",
 				Message: "cannot store " + address, Detail: "the row holds " + address,
 			}),
-			fields: map[string]string{"sqlstate": "23505", "constraint": "document_versions_pkey"},
+			fields: map[string]string{"sqlstate": pgerrcode.UniqueViolation, "constraint": "document_versions_pkey"},
 			types:  []string{"*fmt.wrapError", "*pgconn.PgError"},
 		},
 		{

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -348,9 +349,8 @@ func TestPriorityMembersEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 		t.Fatalf("reparent statement under REPEATABLE READ: %v", err)
 	}
 	err = rrParentTx.Commit(ctx)
-	var pgErr *pgconn.PgError
-	if err == nil || !errors.As(err, &pgErr) || pgErr.Code != "55000" || !strings.Contains(err.Error(), "READ COMMITTED") {
-		t.Fatalf("commit reparent under REPEATABLE READ = %v, want SQLSTATE 55000 naming READ COMMITTED", err)
+	if err == nil || !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), "READ COMMITTED") {
+		t.Fatalf("commit reparent under REPEATABLE READ = %v, want SQLSTATE %s naming READ COMMITTED", err, pgerrcode.ObjectNotInPrerequisiteState)
 	}
 	requirePriorityMembersEqual(t, database, "after refused REPEATABLE READ reparent")
 

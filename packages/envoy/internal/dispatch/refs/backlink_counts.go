@@ -34,7 +34,7 @@ import (
 //
 // It is the sequential half of the one count: QueueBacklinkCounts queues the same statement and
 // reads it with the same scan, for a caller that counts beside its other reads (the issue read's
-// own count, and api.queueAskDetails for every list of asks), so the two paths cannot drift.
+// own count), so the two paths cannot drift.
 func BacklinkCounts(
 	ctx context.Context,
 	q store.Queryer,
@@ -64,7 +64,7 @@ func BacklinkCounts(
 
 // QueueBacklinkCounts is the batched half: it queues BacklinkCounts's statement in b and reads its
 // rows into counts, for a caller that counts beside its other reads instead of spending a round
-// trip on it (the issue read's own count, api.getIssue, and api.queueAskDetails). No id queues
+// trip on it (the issue read's own count, api.getIssue). No id queues
 // nothing and leaves counts as it is, so a caller need not ask whether it has any. A kind the arm
 // table does not declare is refused here as BacklinkCounts refuses it, before anything is queued.
 // ctx is the read's, which names the statement a test reads the count under (WithCountStatement).

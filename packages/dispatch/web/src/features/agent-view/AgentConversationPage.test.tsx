@@ -49,6 +49,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useParams } from "react-router-dom";
 import { jump, onFakeClock, tick } from "../../__tests__/fake-clock";
+import { spyOnTimingMarks } from "../../__tests__/first-screen-timing";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import {
@@ -804,7 +805,7 @@ describe("Stop", () => {
       send,
       begin,
       spyOn(rum, "rumTracking").mockReturnValue(true),
-      spyOn(rum, "rumMark").mockImplementation(() => {}),
+      spyOnTimingMarks(),
       spyOn(rum, "setRumUser").mockReturnValue("changed"),
       spyOn(rum, "startRumView").mockImplementation(() => {})
     );
@@ -6586,6 +6587,21 @@ test("one row under the message box holds the delivery picker, the machine, the 
         .querySelectorAll('[data-testid="agent-composer"], [data-testid="agent-composer-footer"]'),
     ].map((part) => part.getAttribute("data-testid"))
   ).toEqual(["agent-composer", "agent-composer-footer"]);
+});
+
+test("the row under the message box names the machine label its session's launch named", async () => {
+  renderLiveView({
+    agentState: {},
+    agents: [{ ...agent, host: "example-pod-a", machine_label: "example-devpods" }],
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+  });
+
+  const machine = await screen.findByTestId("agent-footer-machine");
+  expect(machine.textContent).toBe("example-devpods (example-pod-a)");
+  expect(machine.getAttribute("title")).toBe(
+    "The machine this session runs on: example-devpods (example-pod-a)"
+  );
 });
 
 // The Layout rule (`web/src/AGENTS.md`), point 2: the row's facts give way one whole group at a
