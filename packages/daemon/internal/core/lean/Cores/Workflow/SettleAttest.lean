@@ -1975,6 +1975,10 @@ private theorem same_atRun (x : Stepping) (s : State) (T : Task) :
   repeat' split
   all_goals first | exact SettleFrame.Same.refl _ | exact SettleFrame.same_emit _ _
 
+-- The old `split` simplifies the whole body of `settleBody` at each split, and an alternative tried at default
+-- transparency compares whole steppings: together past the heartbeats. The new `split` reduces only the `if` it splits,
+-- and every alternative but the move on is tried at reducible transparency.
+set_option backward.split false in
 private theorem settleAt_frame_upto (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     ∀ k ≤ (finishAttested st).s.tasks.length, Inv st (finishAttested st).s.tasks k (settleAt st k) ∧
       ∀ j, SettleInert (st.s.tasks.getD j default) →
@@ -2039,7 +2043,7 @@ private theorem settleAt_frame_upto (st : Stepping) (hN : (st.s.tasks.map (·.id
     repeat' split at hy'
     all_goals (injection hy' with h; subst h)
     all_goals first
-      | exact ⟨hI.skip, hJ⟩
+      | with_reducible exact ⟨hI.skip, hJ⟩
       | with_reducible exact ⟨rejoin_step hI (fun _ _ _ _ => hW.2 n), preserve (rejoin_frame x n _).1⟩
       | with_reducible exact ⟨hI.same_step (same_atRun _ _ _), preserve (same_atRun _ _ _).whole.frame n⟩
       | with_reducible exact ⟨hI.same_step (same_tellGate _ _), preserve (same_tellGate _ _).whole.frame n⟩
@@ -2834,6 +2838,9 @@ theorem twin {T y : Task} (h : DoneOrSame T y) (l : List Effect) :
   · exact ⟨rfl, rfl, rfl, Iff.rfl, rfl⟩
   · exact ⟨rfl, rfl, rfl, Iff.rfl, rfl⟩
 
+-- The old `split` simplifies the whole body of `settleBody` at each of the loop's splits, past the heartbeats; the new
+-- `split` reduces only the `if` it splits.
+set_option backward.split false in
 theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
     (hlin : st.s.lingers = false) : LoopQ st (finishAttested st).s.tasks.length (settlePass st) := by
   have hW := whole_finishAttested st
@@ -3926,8 +3933,12 @@ theorem settlePass_holdsPending (st : Stepping) (hN : (st.s.tasks.map (·.id)).N
     hp.elim (fun p => ((hunread p).2 hv').1 hok) (fun p => ((hwork p).2 hv').1 hok)
   have he : verifyingHeld (st.s.tasks.getD j default) =
       { st.s.tasks.getD j default with wait := WaitVerifying } := by
-    have hrp : (TaskRunning == TaskPassed) = false := by decide
-    simp [verifyingHeld, holdable, hw.1, hw.2.1, hrp]
+    have hh : holdable (st.s.tasks.getD j default) = true := by
+      unfold holdable
+      rw [hw.1, hw.2.1]
+      all_goals decide
+    unfold verifyingHeld
+    rw [ite_eq_left hh]
   rw [he] at hd
   exact hd.of_ne (by change (st.s.tasks.getD j default).state ≠ TaskPassed; rw [hw.1]; decide)
 

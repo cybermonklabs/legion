@@ -363,6 +363,7 @@ elab "settle_carry " x:ident hx:ident hrej:ident hmv:ident : tactic => withMainC
       | _ => throwError "settle_carry: no case for{indentExpr y}" : TacticM (TSyntax `tactic))
   evalTactic t
 
+set_option backward.split false in
 /-- One settle pass keeps the start invariant if every move on keeps it. A rejoin either waits for verification or
 withdraws owed starts and waits for its join; reads and stall notices write no task. -/
 theorem settlePass_keeps_of
