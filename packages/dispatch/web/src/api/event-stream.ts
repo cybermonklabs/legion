@@ -120,7 +120,7 @@ export async function readEventStream(
   signal.addEventListener("abort", stop, { once: true });
   try {
     while (!draftEnded && !signal.aborted) {
-      let piece;
+      let piece: { done: true } | { done: false; value: Uint8Array };
       try {
         piece = await reader.read();
       } catch (error) {
