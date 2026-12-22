@@ -343,6 +343,95 @@ func TestWorkingCopyStartsTheIssuesWorkspaceAtItsBranchAfterAMerge(t *testing.T)
 	}
 }
 
+func TestWorkingCopyNextChangeWorkerMergesBaseAndKeepsLaterCommits(t *testing.T) {
+	t.Parallel()
+	const branch, base = "legion/" + workingCopyIssue, "main"
+	const branchRef, baseRef = "refs/heads/" + branch, "refs/heads/" + base
+	const firstWork, secondWork, baseWork = "first unmerged change\n", "second unmerged change\n", "independent base change\n"
+	const worker = `
+case "$3" in
+	*"Merge $2 into $1 before you start this task."*) ;;
+	*) printf '%s\n' "$3" >&2; exit 1 ;;
+esac
+[ "$4" != stop ] || exit 0
+jj new @- "$2@origin" -m "Merge $2 into $1" &&
+jj bookmark set "$1" -r @ &&
+jj new @
+`
+	for _, tc := range []struct {
+		name, action string
+	}{
+		{name: "returns_after_advice", action: "stop"},
+		{name: "merges_the_base", action: "merge"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v, ws, mergedHead := mergedIssue(t)
+			remote := v.env["WINIT_REMOTE"]
+			// The issue branch has work atop the reviewed head, not atop the squash on main.
+			v.commitAddingAFile(t, remote, mergedHead, branchRef, "first.txt", firstWork)
+			first := v.remoteCommit(t, branchRef)
+			v.commitAddingAFile(t, remote, branchRef, branchRef, "second.txt", secondWork)
+			branchTip := v.remoteCommit(t, branchRef)
+			v.commitAddingAFile(t, remote, baseRef, baseRef, "base.txt", baseWork)
+			baseTip := v.remoteCommit(t, baseRef)
+			if fork := v.git(t, "--git-dir="+remote, "merge-base", branchTip, baseTip); fork == branchTip || fork == baseTip {
+				t.Fatalf("branch %s and base %s must have diverged, but their merge base is %s", branchTip, baseTip, fork)
+			}
+			refs := v.git(t, "--git-dir="+remote, "for-each-ref")
+
+			code, stdout, stderr := v.workingCopy("--branch", branch, "--base", base, "--merged-head", mergedHead)
+			if code != 0 || stdout != ws+"\n" {
+				t.Fatalf("legion working-copy = exit %d, stdout %q, stderr %q; want exit 0 and workspace %s", code, stdout, stderr, ws)
+			}
+			if parent, bookmark := v.commitAt(t, ws, "@-"), v.commitAt(t, ws, branch); parent != branchTip || bookmark != branchTip {
+				t.Fatalf("before the worker acts the workspace parent is %s and %s is at %s; want both at the unmerged branch tip %s", parent, branch, bookmark, branchTip)
+			}
+
+			cmd := exec.CommandContext(testwait.Context(t), "sh", "-c", worker, "next-change-worker", branch, base, stderr, tc.action)
+			cmd.Dir, cmd.Env = strings.TrimSuffix(stdout, "\n"), v.process().environ
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("the worker in %s returned %v:\n%s", cmd.Dir, err, out)
+			}
+			if got := v.git(t, "--git-dir="+remote, "for-each-ref"); got != refs {
+				t.Fatalf("origin's refs changed from %q to %q; the worker's merge is local", refs, got)
+			}
+
+			at := v.commitAt(t, ws, "@-")
+			gitDir := "--git-dir=" + filepath.Join(v.clone(), ".git")
+			parents, wantParents := v.git(t, gitDir, "show", "-s", "--format=%P", at), branchTip+" "+baseTip
+			if tc.action == "stop" {
+				if parents == wantParents || at != branchTip {
+					t.Fatalf("the worker returned after reading the advice, but the workspace moved to %s (parents %q); want it still on %s", at, parents, branchTip)
+				}
+				return
+			}
+			if parents != wantParents {
+				t.Fatalf("the worker left the workspace on %s with parents %q; want a merge of the unmerged branch tip and the advanced base, %q", at, parents, wantParents)
+			}
+			if bookmark := v.commitAt(t, ws, branch); bookmark != at {
+				t.Fatalf("the workspace stands on merge %s, but the issue branch %s is at %s", at, branch, bookmark)
+			}
+			if ancestor := v.git(t, gitDir, "merge-base", first, at); ancestor != first {
+				t.Fatalf("the merge %s did not retain the first unmerged commit %s; merge base is %s", at, first, ancestor)
+			}
+			git := v.runner(t)
+			for _, file := range []struct{ name, content string }{
+				{"change.txt", "the change\n"},
+				{"first.txt", firstWork},
+				{"second.txt", secondWork},
+				{"base.txt", baseWork},
+			} {
+				if body := git.Out(v.root, v.env["WINIT_REAL_GIT"], gitDir, "show", at+":"+file.name); body != file.content {
+					t.Errorf("%s in the merge reads %q, want %q", file.name, body, file.content)
+				}
+				if body, err := os.ReadFile(filepath.Join(ws, file.name)); err != nil || string(body) != file.content {
+					t.Errorf("%s in the worker's workspace reads %q, %v; want %q", file.name, body, err, file.content)
+				}
+			}
+		})
+	}
+}
+
 // Work in the issue's workspace that no bookmark holds would be lost once a move left it behind, so
 // the start refuses, naming that work and the jj command that saves it, and moves nothing.
 func TestWorkingCopyRefusesToLeaveWorkBehind(t *testing.T) {
