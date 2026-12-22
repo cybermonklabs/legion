@@ -30,6 +30,10 @@ const WHOLE_SECONDS = /^[0-9]+$/;
 const POSTGRES_URL = /^postgres(?:ql)?:\/\//;
 /** A2 looks for the issue's own row among this many results, and asks search for no more. */
 const A2_DEPTH = 5;
+/** How many times A1 and each A2 pair search before judging a degraded answer. An embedding
+ * that outlasts its budget can degrade a search even when the deployment answers later, so the
+ * check retries before judging the last answer. */
+const SEARCH_ATTEMPTS = 3;
 const COVERAGE_INTERVAL_MS = 5000;
 const DEFAULT_COVERAGE_WAIT_SECONDS = 600;
 /** `search_text`'s pattern and replacement (`migrations/0056_search_text.up.sql`), bound as
@@ -142,9 +146,19 @@ type A1Judgement =
       readonly category: Category;
     };
 
+/** The answer `searchPatiently` judges: whether it carries `degraded`, and how many searches it
+ * took. */
+interface Searched {
+  readonly answer: unknown;
+  readonly degraded: boolean;
+  readonly attempts: number;
+}
+
 interface PairFound {
   readonly shared: number | null;
   readonly position: number | null;
+  readonly degraded: boolean;
+  readonly attempts: number;
 }
 
 type PairResult =
@@ -253,9 +267,25 @@ function sharedLexemes(lexemes: Lexemes): number {
 }
 
 /**
- * A1 fails when search answered with `degraded`, and passes only on a non-empty answer without it.
- * A query with no indexable word gets an empty answer without `degraded` before Dispatch tries the
- * embedder at all, so an empty answer does not show meaning search ran and is unavailable.
+ * Searches up to `SEARCH_ATTEMPTS` times, and answers the first answer without `degraded`, or the
+ * last, which carries it, with how many searches it took. A failed search ends it with its error.
+ * An answer whose shape is not a search answer's is not searched again: its judge finds it
+ * malformed.
+ */
+async function searchPatiently(search: () => Promise<unknown>): Promise<Searched> {
+  for (let attempts = 1; ; attempts += 1) {
+    const answer = await search();
+    const parsed = SearchAnswer.safeParse(answer);
+    const degraded = parsed.success && Object.hasOwn(parsed.data, "degraded");
+    if (!degraded || attempts === SEARCH_ATTEMPTS) return { answer, degraded, attempts };
+  }
+}
+
+/**
+ * A1 fails when search answered with `degraded` on every attempt, and passes only on a non-empty
+ * answer without it. A query with no indexable word gets an empty answer without `degraded` before
+ * Dispatch tries the embedder at all, so an empty answer does not show meaning search ran and is
+ * unavailable.
  */
 function judgeA1(response: unknown): A1Judgement {
   const answer = SearchAnswer.parse(response);
@@ -308,7 +338,8 @@ async function sharedCount(
 
 /**
  * One pair: the lexemes its query shares with the issue's own row (when a lexer is given), and
- * the issue row's position in the query's top five. A failed search makes the pair unavailable
+ * the issue row's position in the top five of the query's first answer without `degraded`, or of
+ * its last answer where every attempt was degraded. A failed search makes the pair unavailable
  * with its category; otherwise an unknown shared count does, with the category `sharedCount` gave.
  */
 async function checkPair(
@@ -317,21 +348,28 @@ async function checkPair(
   lexer: Lexer | undefined
 ): Promise<PairResult> {
   const shared = await sharedCount(pair, dispatch, lexer);
+  let searched: Searched;
   let position: number | null;
   try {
-    position = searchPosition(await dispatch.search(pair.query, { limit: A2_DEPTH }), pair.key);
+    searched = await searchPatiently(() => dispatch.search(pair.query, { limit: A2_DEPTH }));
+    position = searchPosition(searched.answer, pair.key);
   } catch (error) {
     return { key: pair.key, verdict: "unavailable", found: null, category: errorCategory(error) };
   }
+  const { degraded, attempts } = searched;
   if (typeof shared !== "number") {
     return {
       key: pair.key,
       verdict: "unavailable",
-      found: { shared: null, position },
+      found: { shared: null, position, degraded, attempts },
       category: shared,
     };
   }
-  return { key: pair.key, verdict: judgeA2Pair(shared, position), found: { shared, position } };
+  return {
+    key: pair.key,
+    verdict: judgeA2Pair(shared, position),
+    found: { shared, position, degraded, attempts },
+  };
 }
 
 /** A2 passes when any pair passes; else it is unavailable when any pair is; else it fails. */
@@ -393,15 +431,21 @@ function countsLine(counts: CoverageCounts): string {
   );
 }
 
+/** How a pair's search answered: whether its judged answer carries `degraded`, and how many
+ * searches it took. */
+function searchedLine(found: PairFound): string {
+  return `degraded=${found.degraded ? "yes" : "no"} attempts=${found.attempts}`;
+}
+
 function formatPair(pair: PairResult): string {
   if (pair.verdict !== "unavailable") {
     const { shared, position } = pair.found;
-    return `A2 ${pair.key} shared=${shared} position=${position ?? "none"} ${pair.verdict}`;
+    return `A2 ${pair.key} shared=${shared} position=${position ?? "none"} ${searchedLine(pair.found)} ${pair.verdict}`;
   }
   if (pair.found === null) return `A2 ${pair.key} unavailable: ${pair.category}`;
   const shared = pair.found.shared ?? "unchecked";
   const position = pair.found.position ?? "none";
-  return `A2 ${pair.key} shared=${shared} position=${position} unavailable: ${pair.category}`;
+  return `A2 ${pair.key} shared=${shared} position=${position} ${searchedLine(pair.found)} unavailable: ${pair.category}`;
 }
 
 function formatCoverage(result: CoverageResult): string[] {
@@ -424,8 +468,11 @@ async function checkA1(
   out: (line: string) => void
 ): Promise<Verdict> {
   let judgement: A1Judgement;
+  let attempts: number;
   try {
-    judgement = judgeA1(await dispatch.search(query));
+    const searched = await searchPatiently(() => dispatch.search(query));
+    attempts = searched.attempts;
+    judgement = judgeA1(searched.answer);
   } catch (error) {
     out(`A1 unavailable: ${errorCategory(error)}`);
     return "unavailable";
@@ -433,7 +480,7 @@ async function checkA1(
   const degraded = judgement.degraded ? "yes" : "no";
   const verdict =
     judgement.verdict === "unavailable" ? `unavailable: ${judgement.category}` : judgement.verdict;
-  out(`A1 degraded=${degraded} results=${judgement.results} ${verdict}`);
+  out(`A1 degraded=${degraded} results=${judgement.results} attempts=${attempts} ${verdict}`);
   return judgement.verdict;
 }
 

@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT, optional and Azure-only, sends each query embedding's
+  second call to another deployment of the same model and version on the same endpoint with the
+  same credential, such as eval-embed-v-4-0; unset, both calls go to
+  DISPATCH_AZURE_EMBED_DEPLOYMENT. The answer is compared as the primary deployment's vectors, and
+  the embedding queue never calls the second deployment. A call to the second deployment that
+  fails is logged at WARN once, and again only after a call to it has answered. A search record's
+  embed step now lists each call its embedding sent, in a new `calls` member of the step that both
+  search-records routes answer: the deployment, its time, its outcome, whether its answer was the
+  one taken, how long the endpoint's host had had no call from the process when the embedding
+  began, the same for each of its calls, Azure's routing headers, and the names alone of the
+  answer's other headers. DISPATCH_EMBED_KEEP_WARM_INTERVAL, off unless set and Azure-only, sends
+  one short query embedding to the one deployment DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT names, the
+  primary's (warm-same, the default) or the hedge deployment (warm-other), whenever the host has had
+  no call for that long; such a call stores no search record.
+time: 2026-12-18T23:34:12Z
+custom:
+  Issue: INFRA-8556

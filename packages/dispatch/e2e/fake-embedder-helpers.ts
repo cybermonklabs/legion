@@ -46,14 +46,27 @@ export async function embedCalls(): Promise<readonly FakeEmbedCall[]> {
   return ((await response.json()) as FakeEmbedCalls).calls;
 }
 
-/** How many queries the server has embedded since the last reset: one per search that asked for
- *  meaning as well as words, and none at all behind a keystroke, which asks for the keyword leg
- *  alone. The texts are answered with the count so a failure says which queries were embedded,
- *  not only how many. */
-export async function embeddedQueries(): Promise<readonly string[]> {
-  return (await embedCalls())
+/** The calls the server sends for one query embedding: it sends the embedding's call twice at
+ *  once and takes the first answer (`embed.FirstOf` through the api package's queryEmbedders),
+ *  both to the one deployment where no hedge deployment is configured, as in this harness. The
+ *  first answer ends the other call, which reaches this listener only if it was already sent. */
+const callsPerQueryEmbedding = 2;
+
+/** How many times the server has embedded each query since the last reset, keyed by its text:
+ *  one per search that asked for meaning as well as words, and none at all behind a keystroke,
+ *  which asks for the keyword leg alone. A text's calls count two to an embedding, rounded up,
+ *  as one embedding sends one or two (callsPerQueryEmbedding). The counts are keyed by text so a
+ *  failure says which queries were embedded, not only how many. */
+export async function queryEmbeddings(): Promise<Readonly<Record<string, number>>> {
+  const texts = (await embedCalls())
     .filter((call) => call.input_type === "search_query")
     .flatMap((call) => [...call.texts]);
+  const embeddings: Record<string, number> = {};
+  for (const text of new Set(texts)) {
+    const calls = texts.filter((each) => each === text).length;
+    embeddings[text] = Math.ceil(calls / callsPerQueryEmbedding);
+  }
+  return embeddings;
 }
 
 /** Clears the fake embedder between rows, so the calls one row made are never counted by the
