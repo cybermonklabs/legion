@@ -32,6 +32,7 @@ func TestMain(m *testing.M) {
 }
 
 const (
+	fenceProject = "TEST"
 	fenceIssueA  = "TEST-1"
 	fenceIssueB  = "TEST-2"
 	fenceChildA  = "TEST-3"
@@ -51,6 +52,7 @@ func TestALockReadableStatementInAFencedTransactionTouchesOnlyHeldTrees(t *testi
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			st := testpg.CloneStore(t, "outbox_fence")
+			st.Pool().UseProject(fenceProject)
 			if st.Pool().Config().MaxConns < 2 {
 				t.Fatal("the fence test needs two database connections, one for each tree")
 			}
@@ -59,7 +61,7 @@ func TestALockReadableStatementInAFencedTransactionTouchesOnlyHeldTrees(t *testi
 				values ($1, $1, $4, 'tree A', 'implementing', 1, 'in_progress', 'A', 1),
 				       ($2, $2, $4, 'tree B', 'implementing', 1, 'in_progress', 'B', 1),
 				       ($3, $1, $4, 'in tree A', 'implementing', 1, 'in_progress', 'C', 1)`,
-				fenceIssueA, fenceIssueB, fenceChildA, testpg.Project); err != nil {
+				fenceIssueA, fenceIssueB, fenceChildA, fenceProject); err != nil {
 				t.Fatal(err)
 			}
 			if tc.setup != nil {
@@ -141,7 +143,7 @@ func requireOutboxFenceB(ctx context.Context, tx pgx.Tx) error {
 	if err := tx.QueryRow(ctx, `select coalesce(current_setting('legion.fence', true), '')`).Scan(&fence); err != nil {
 		return err
 	}
-	if want := "trees:" + fenceIssueB + ";issues:;project:" + testpg.Project; fence != want {
+	if want := "trees:" + fenceIssueB + ";issues:;project:" + fenceProject; fence != want {
 		return fmt.Errorf("transaction fence = %q, want %q (only B, no exclusive retry)", fence, want)
 	}
 	return nil
@@ -326,7 +328,7 @@ func fencedOutboxWriters() []fencedOutboxWriter {
 		{name: "EnqueueRoleHolders", due: time.Hour, payload: func(issue string) record.OutboxPayload {
 			return record.RoleHoldersPublish{Issue: issue}
 		}, run: func(ctx context.Context, tx pgx.Tx, row record.OutboxRow, now time.Time) error {
-			_, err := store.EnqueueRoleHolders(ctx, tx, testpg.Project, row.Issue, now)
+			_, err := store.EnqueueRoleHolders(ctx, tx, fenceProject, row.Issue, now)
 			return err
 		}},
 		{name: "EnqueueGatewayClass", due: time.Hour, leased: true, payload: func(issue string) record.OutboxPayload {
@@ -416,7 +418,7 @@ func seedFencedRelease(ctx context.Context, st *store.Store, now time.Time) erro
 }
 
 func seedFencedReplacement(ctx context.Context, st *store.Store, now time.Time) error {
-	pause, _, err := st.Pause(ctx, store.PauseRequest{Project: testpg.Project, By: store.PauseActor{Kind: store.PauseByOperator},
+	pause, _, err := st.Pause(ctx, store.PauseRequest{Project: fenceProject, By: store.PauseActor{Kind: store.PauseByOperator},
 		Reason: "provider unavailable", At: now.Add(-time.Hour),
 		StopRow: func(store.Pause, store.PauseStopClaim) (store.PauseRow, error) {
 			return store.PauseRow{}, errors.New("the fixture has no claim to stop")
@@ -429,7 +431,7 @@ func seedFencedReplacement(ctx context.Context, st *store.Store, now time.Time) 
 			return err
 		}
 		if _, err := st.Pool().Exec(ctx, `insert into project_pause_pod_holds (pause_id, project, issue, held_at)
-			values ($1, $2, $3, $4)`, pause.ID, testpg.Project, issue, now.Add(-time.Hour)); err != nil {
+			values ($1, $2, $3, $4)`, pause.ID, fenceProject, issue, now.Add(-time.Hour)); err != nil {
 			return err
 		}
 		if err := st.RecordPodReplacement(ctx, "test", store.PodReplacement{
