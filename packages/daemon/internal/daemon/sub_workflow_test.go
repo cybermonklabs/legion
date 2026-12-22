@@ -763,14 +763,25 @@ func (r *tasksRig) registerBoundStateReader() func() {
 	// The composed upgrade reuses this board after the bound fixture ends.
 	t.Cleanup(func() { r.person(http.MethodDelete, setting, nil, http.StatusNoContent, nil) })
 	// Establish the cursor before any report. The following readiness must come from the state lane.
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "Dispatch's initial read of the bound workflow's daemon", func() bool {
-		var board struct {
-			ReadAt *time.Time `json:"read_at"`
-			ReadOK bool       `json:"read_ok"`
+	var board struct {
+		Header struct {
+			ReadAt    *time.Time `json:"read_at"`
+			ReadOK    bool       `json:"read_ok"`
+			ReadError *string    `json:"read_error"`
+		} `json:"header"`
+	}
+	var lastBoardError error
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+		lastBoardError = r.personRead("/api/v1/projects/"+r.cfg.Project+"/legion/board", &board)
+		return lastBoardError == nil && board.Header.ReadAt != nil && board.Header.ReadOK
+	}) {
+		readError := ""
+		if board.Header.ReadError != nil {
+			readError = *board.Header.ReadError
 		}
-		return r.personRead("/api/v1/projects/"+r.cfg.Project+"/legion/board", &board) == nil &&
-			board.ReadAt != nil && board.ReadOK
-	})
+		t.Fatalf("Dispatch did not complete its initial daemon read: read_at=%v read_ok=%t read_error=%q board_error=%v",
+			board.Header.ReadAt, board.Header.ReadOK, readError, lastBoardError)
+	}
 	return func() {
 		t.Helper()
 		mu.Lock()
