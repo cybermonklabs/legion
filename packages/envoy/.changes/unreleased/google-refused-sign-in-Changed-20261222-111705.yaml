@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  When Google refuses a person's Dispatch sign-in, Dispatch and the secrets broker stop accepting
+  that person's personal tokens and broker credentials without revoking them. The person can sign
+  in again to use credentials that are still live. Dispatch refuses to start in Identity-Aware
+  Proxy mode and accepts verified Kubernetes service-account tokens only on routes that list
+  their subjects.
+time: 2026-12-22T11:17:05Z
