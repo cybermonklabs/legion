@@ -58,74 +58,59 @@ test("Retry keeps the focus while the read it sent is out, and a press then send
   }
 });
 
-/** A retry that clears its error at the press, before the request has a new answer. */
-function ClearsOnRetry(): ReactNode {
+/** A retry whose error goes at its press, before the request has a new answer, or once the read
+ *  it sends answers. */
+function RetryPage({
+  answer,
+  clears,
+}: {
+  answer: Promise<void>;
+  clears: "at press" | "at answer";
+}): ReactNode {
+  const [retrying, setRetrying] = useState(false);
   const [failed, setFailed] = useState(true);
   return (
     <main>
       <button type="button">Back</button>
       {failed ? (
-        <QueryError message="References unavailable" onRetry={() => setFailed(false)} />
+        <QueryError
+          message="References unavailable"
+          onRetry={() => {
+            if (clears === "at press") {
+              setFailed(false);
+              return;
+            }
+            setRetrying(true);
+            void answer.then(() => {
+              setRetrying(false);
+              setFailed(false);
+            });
+          }}
+          retrying={retrying}
+        />
       ) : null}
     </main>
   );
 }
 
-test("Retry hands the focus on when its press takes the error away", async () => {
-  const stopFocusFixup = emulateChromiumFocusFixup();
-  const view = render(<ClearsOnRetry />);
-  try {
-    const back = screen.getByRole("button", { name: "Back" });
-    const retry = screen.getByRole("button", { name: "Retry" });
-    act(() => retry.focus());
-    await userEvent.setup().keyboard("{Enter}");
-    await afterFrameAndTasks();
-    expect(retry).not.toBeInTheDocument();
-    expect(document.activeElement).toBe(back);
-  } finally {
-    disarm();
-    view.unmount();
-    stopFocusFixup();
-  }
-});
-
-/** A retry whose read takes the error away only once it answers. */
-function RetryLanding({ answer }: { answer: Promise<void> }): ReactNode {
-  const [retrying, setRetrying] = useState(false);
-  const [done, setDone] = useState(false);
-  return (
-    <main>
-      <button type="button">Back</button>
-      {done ? null : (
-        <QueryError
-          message="References unavailable"
-          onRetry={() => {
-            setRetrying(true);
-            void answer.then(() => {
-              setRetrying(false);
-              setDone(true);
-            });
-          }}
-          retrying={retrying}
-        />
-      )}
-    </main>
-  );
-}
-
-test("Retry hands the focus on when the landing takes the error away", async () => {
+test.each([
+  ["Retry hands the focus on when its press takes the error away", "at press"],
+  ["Retry hands the focus on when the landing takes the error away", "at answer"],
+] as const)("%s", async (_name, clears) => {
   const answer = Promise.withResolvers<void>();
   const stopFocusFixup = emulateChromiumFocusFixup();
-  const view = render(<RetryLanding answer={answer.promise} />);
+  const view = render(<RetryPage answer={answer.promise} clears={clears} />);
   try {
     const back = screen.getByRole("button", { name: "Back" });
     const retry = screen.getByRole("button", { name: "Retry" });
     act(() => retry.focus());
     await userEvent.setup().keyboard("{Enter}");
-    await afterFrameAndTasks();
-    expect(retry).toHaveAttribute("aria-disabled", "true");
-    expect(document.activeElement).toBe(retry);
-    await act(async () => answer.resolve());
+    if (clears === "at answer") {
+      await afterFrameAndTasks();
+      expect(retry).toHaveAttribute("aria-disabled", "true");
+      expect(document.activeElement).toBe(retry);
+      await act(async () => answer.resolve());
+    }
     await afterFrameAndTasks();
     expect(retry).not.toBeInTheDocument();
     expect(document.activeElement).toBe(back);
