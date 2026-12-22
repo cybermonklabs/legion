@@ -144,7 +144,7 @@ func TestDefaultControllerPublicationLetsTheControllerReopenButNotSetP0(t *testi
 	}
 	patch(session, parent.Key, `{"priority":0}`, http.StatusForbidden, "OAUTH_SCOPE_REQUIRED")
 	person(http.MethodPatch, "/api/v1/issues/"+parent.Key, map[string]string{"status": "done"}, nil)
-	patch("unregistered-controller", child.Key, `{"status":"todo"}`, http.StatusConflict, "ISSUE_CLOSED")
+	patch("unregistered-controller", child.Key, `{"status":"todo"}`, http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED")
 	patch(session, child.Key, `{"status":"todo"}`, http.StatusOK, "")
 	for _, issue := range []struct{ key, want string }{{child.Key, "todo"}, {parent.Key, "in_progress"}} {
 		if got := scratchIssueOf(t, board.base, issue.key); got.Status != issue.want {
