@@ -170,8 +170,9 @@ func issueConsumer(t *testing.T, stream jetstream.Stream, durable string, ackWai
 // The fix: the first fact of a backlog is held for three acknowledgement windows, the daemon
 // reports it in progress for as long as it holds, and JetStream still delivers every event of
 // that backlog once and has every one of them prepared once.
+//
+//nolint:paralleltest // its counts hold only while the keeper's ticks, a third of its 2 s window apart, land inside that window: a margin the load of tests beside it can eat.
 func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredOnceAndPreparedOnce(t *testing.T) {
-	// Not parallel: its counts hold only while the keeper's ticks, a third of its 2 s window apart, land inside that window: a margin the load of tests beside it can eat.
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
 	// Watched before the daemon opens, so no signal of the held fact's can be made before the
@@ -606,8 +607,9 @@ func (h *heldNak) window() (time.Time, time.Time) {
 // is report the message in progress between its handler's end and the nak, which is where the row
 // looks, and the one thing between the two the row can hold is the line nakResolve writes there
 // (heldNak).
+//
+//nolint:paralleltest // it bounds the retry at a quarter of its 2 s window, 500 ms, a wall-clock bound the load of tests beside it can cross.
 func TestTheProgressSignalStopsBeforeTheNakThatKeepsItsDelay(t *testing.T) {
-	// Not parallel: it bounds the retry at a quarter of its 2 s window, 500 ms, a wall-clock bound the load of tests beside it can cross.
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
 	progress := watchProgressSignals(t, js)
@@ -678,8 +680,9 @@ func TestTheProgressSignalStopsBeforeTheNakThatKeepsItsDelay(t *testing.T) {
 // nothing in progress would not have this message delivered again before the cut: what the row
 // measures is the cut itself, the redelivery the nak after it brings, and the attributes of the
 // warn line that names the cut. It says nothing about the keeper.
+//
+//nolint:paralleltest // it bounds the cut at twice its 600 ms limit, a wall-clock bound the load of tests beside it can cross.
 func TestTheProgressSignalsHandlerIsCutAtItsLimit(t *testing.T) {
-	// Not parallel: it bounds the cut at twice its 600 ms limit, a wall-clock bound the load of tests beside it can cross.
 	pool := migratedPool(t)
 	js, _ := testJetStream(t)
 	logs := &lockedBuffer{}
@@ -687,9 +690,8 @@ func TestTheProgressSignalsHandlerIsCutAtItsLimit(t *testing.T) {
 	feed := newDispatchFeed()
 	spec.ReadDispatchEvent = feed.read
 	// Three times the acknowledgement window, so the redelivery this row measures cannot be read
-	// as the window's own, and a small fraction of the row's patience (testwait.Eventually waits
-	// until 30 s before the test binary's deadline), so a limit that never cuts fails the row
-	// instead of holding it.
+	// as the window's own, and a small fraction of the row's patience (testwait.Eventually), so a
+	// limit that never cuts fails the row instead of holding it.
 	spec.HandlerLimit = 600 * time.Millisecond
 	consumers, err := OpenConsumers(testwait.Context(t), js, countedFixturePool(pool), spec)
 	if err != nil {
@@ -771,8 +773,9 @@ const heldFactLine = "an intake fact outlived its acknowledgement window and was
 // comment in consume.go). It rests as well on heldOnce.hold returning at once for every delivery
 // after the first, so a redelivered copy is handled in milliseconds and outlives no window of
 // its own.
+//
+//nolint:paralleltest // its one line holds only while the keeper ticks inside consumerSpec's 200 ms window and a redelivered copy is handled within it: a margin the load of tests beside it can eat.
 func TestAFactHeldPastItsAcknowledgementWindowSaysSoOnceWithHowLongItTook(t *testing.T) {
-	// Not parallel: its one line holds only while the keeper ticks inside consumerSpec's 200 ms window and a redelivered copy is handled within it: a margin the load of tests beside it can eat.
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
 	logs := &lockedBuffer{}
