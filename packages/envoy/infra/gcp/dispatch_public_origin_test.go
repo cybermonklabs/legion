@@ -199,7 +199,7 @@ func TestDispatchRendersTheIAPDoor(t *testing.T) {
 	require.Equal(t, dispatchIAPAudience, env["DISPATCH_IAP_AUDIENCE"])
 	require.Equal(t, "example.com", env["DISPATCH_SIGNIN_DOMAIN"])
 	require.Equal(t, dispatchPublicOrigin, env["DISPATCH_SERVER_URL"])
-	requireRightAfter(t, m, "DISPATCH_SIGNING_KEY", "DISPATCH_IDENTITY")
+	requireRightAfter(t, m, "DISPATCH_PUSH_VAPID_KEY", "DISPATCH_IDENTITY")
 	requireRightAfter(t, m, "DISPATCH_IDENTITY", "DISPATCH_IAP_AUDIENCE")
 	requireRightAfter(t, m, "DISPATCH_IAP_AUDIENCE", "DISPATCH_SIGNIN_DOMAIN")
 	requireRightAfter(t, m, "DISPATCH_SIGNIN_DOMAIN", "DISPATCH_SERVER_URL")
@@ -208,7 +208,7 @@ func TestDispatchRendersTheIAPDoor(t *testing.T) {
 			require.False(t, strings.HasPrefix(name, "DISPATCH_SIGNIN_"), "%s configures Google sign-in beside IAP", name)
 		}
 	}
-	require.ElementsMatch(t, []string{"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY"}, secretDataKeys(dispatchSecretData(t, m)))
+	require.ElementsMatch(t, []string{"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_PUSH_VAPID_KEY"}, secretDataKeys(dispatchSecretData(t, m)))
 	require.Equal(t, dispatchSandboxGolden(t), dispatchRegistrations(m))
 }
 
