@@ -82,9 +82,11 @@ type twoMerges struct {
 // each an implementer's step that needs nothing, so each merges by itself (plan.Merging). a runs at
 // aAt, held there where aHeld says so, and b runs at bAt, each under its implementer at its step
 // (a's the role's own agent, b's its second, implementer-2) and under the merger's claim at its
-// merge, its run open. Each task runs on the branch its first start gave it, with its own pull
-// request open there, which its runs name. Every claim is released, as in seed. The issue is first
-// seeded through seedWorkflowTree, whose default plan is then replaced, as
+// merge, its run open. The run walks each task's retro beside its merge, as a run this release
+// starts does (record.Store.MarkRunStarted), so a task's line ends at its merge. Each task runs on
+// the branch its first start gave it, with its own pull request open there, which its runs name.
+// Every claim is released, as in seed. The issue is first seeded through seedWorkflowTree, whose
+// default plan is then replaced, as
 // TestAReleaseArmsABackstopForTheWorkerOfEachRunningStep replaces it, and the workflow's one writer
 // must put the issue where it was seeded (writesAsSeeded).
 func (r *dequeueRig) seedTwoMerges(t *testing.T, stands phase.Phase, aAt record.TaskPlace, aHeld bool, bAt record.TaskPlace) twoMerges {
@@ -142,6 +144,9 @@ func (r *dequeueRig) seedTwoMerges(t *testing.T, stands phase.Phase, aAt record.
 			return err
 		}
 		if err := r.records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		if err := r.records.MarkRunStarted(ctx, tx, key, 1, key, now, true); err != nil {
 			return err
 		}
 		for _, started := range []struct {
