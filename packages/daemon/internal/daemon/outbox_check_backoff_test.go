@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -527,6 +527,20 @@ func TestAPersistedReassessmentStartChecksTheEligibleClaimForPhaseWork(t *testin
 
 func TestProductionLookHoldsWhenNothingCanReplaceItsPod(t *testing.T) {
 	t.Parallel()
+	t.Run("idle release is off", func(t *testing.T) { productionLookHoldsOnItsPod(t, workflow.IdleHoldNone) })
+	t.Run("the pod has no workspace reader", func(t *testing.T) {
+		productionLookHoldsOnItsPod(t, workflow.IdleHoldUnownedWorkspaceNoReader)
+	})
+	t.Run("the pod holds unpushed work", func(t *testing.T) {
+		productionLookHoldsOnItsPod(t, workflow.IdleHoldUnownedUnpushedWork)
+	})
+	t.Run("a failed read has a retry time", func(t *testing.T) {
+		productionLookHoldsOnItsPod(t, workflow.IdleHoldUnownedWorkspaceUnread)
+	})
+}
+
+func productionLookHoldsOnItsPod(t *testing.T, hold workflow.IdleHold) {
+	t.Helper()
 	r := newBuilderRig(t)
 	issue := checkRoot()
 	r.put(issue)
@@ -535,12 +549,55 @@ func TestProductionLookHoldsWhenNothingCanReplaceItsPod(t *testing.T) {
 	r.sup.deps.Runtime = podFacts{lacks: map[claim.Role]string{claim.RoleTester: "old-pod"}}.over(r.rt)
 
 	now := time.Now().UTC().Truncate(time.Microsecond)
+	if hold != workflow.IdleHoldNone {
+		r.runner.idleReleases = true
+		var decline store.IdleReleaseDecline
+		switch hold {
+		case workflow.IdleHoldUnownedWorkspaceNoReader:
+			var err error
+			decline, err = noReaderDecline(issue.Key, claim.RoleArchitect, store.PodReleaseUpdateRound, now.Add(-2*time.Hour),
+				noReaderRead(issue.Key, "old-pod"), store.DeclinedWork{})
+			if err != nil {
+				t.Fatal(err)
+			}
+		case workflow.IdleHoldUnownedUnpushedWork:
+			const head = "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128"
+			decline = declineOf(claim.RoleImplementer, "old-pod", now.Add(-2*time.Hour),
+				runtime.WorkspaceWork{Head: head, Commits: []string{head}, Count: 1}, nil)
+		case workflow.IdleHoldUnownedWorkspaceUnread:
+			decline = declineOf(claim.RoleImplementer, "old-pod", now.Add(-10*time.Minute),
+				runtime.WorkspaceWork{}, errors.New("the launcher could not read the workspace"))
+		default:
+			t.Fatalf("unexpected fixture hold %s", hold)
+		}
+		if _, err := r.st.DeclinePodReplacement(r.ctx, "legion", issue.Key, decline); err != nil {
+			t.Fatalf("save the pod's decline: %v", err)
+		}
+	}
 	clock := func() time.Time { return now }
 	engine := workflow.New(r.records, workflow.Config{Project: builderProject, Clock: clock}, quietLogger(), workflowtest.Core)
 	r.runner.handlers, r.runner.now = []intake.Handler{engine}, clock
 	check := openCheck(issue, "a1b2c3d4")
+	check.Role, check.BoundAt = claim.RoleTester, now.Add(6*time.Hour)
+	if hold == workflow.IdleHoldUnownedWorkspaceUnread {
+		putProductionCheck(t, r.pool, r.records, check)
+		row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role,
+			Generation: issue.Generation, CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt,
+			LookID: check.CurrentLookID(), Task: "Production check of " + issue.Key}, now)
+		row.ID = 103
+		if err := r.runner.execute(r.ctx, row); !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
+			t.Fatalf("the temporarily unread pod returned %v; want a retryable pod wait", err)
+		}
+		if got := readCheckOpenedAt(t, r.pool, r.records, check); !got.LookOpen {
+			t.Fatal("the temporarily unread pod ended the current look")
+		}
+		if notices := outboxPodWaitHeld(t, r.runner, issue.Key); len(notices) != 1 {
+			t.Fatalf("the temporarily unread pod queued %d ordinary wait notices; want one", len(notices))
+		}
+		return
+	}
 	wake := now
-	check.Role, check.LookOpen, check.WakeAt, check.BoundAt = claim.RoleTester, false, &wake, now.Add(6*time.Hour)
+	check.LookOpen, check.WakeAt = false, &wake
 	putProductionCheck(t, r.pool, r.records, check)
 	runProductionLookWake(t, r, check)
 	r.run()
@@ -585,18 +642,29 @@ func TestProductionLookRejectsAnIneligibleClaimFoundDuringCreate(t *testing.T) {
 	worker := r.live(issue.Key, issue.Key, claim.RoleTester)
 	worker.Role = claim.RoleReviewer
 	conn := r.worker(worker.Token)
+	admitted := false
 	r.runner.acts = outboxActs{provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
 		r.admitClaims(worker)
+		admitted = true
 		return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + req.Issue}, nil
 	}}
 	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role,
 		Generation: issue.Generation, CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, LookID: check.CurrentLookID(),
 		Task: "Production check of " + issue.Key}, check.OpenedAt)
 	row.ID = 93
-	if err := r.runner.execute(r.ctx, row); err == nil || !strings.Contains(err.Error(), "cannot report as tester") {
-		t.Fatalf("the look start returned %v; want refusal of the ineligible claim", err)
+	err := r.runner.execute(r.ctx, row)
+	if !admitted || err == nil {
+		t.Fatalf("provision admitted the competing claim = %t, start error = %v; want admission followed by refusal", admitted, err)
 	}
 	r.settle()
+	held, found, err := r.st.ClaimOfProject(r.ctx, "legion", worker.Token)
+	if err != nil || !found || held.Role != claim.RoleReviewer {
+		t.Fatalf("the competing reviewer claim was not stored: found=%t, role=%q, error=%v", found, held.Role, err)
+	}
+	if held.Pending != nil || held.Start != worker.Start || held.State != worker.State {
+		t.Fatalf("the ineligible claim recorded a start or delivery: start=%+v, pending=%+v, state=%s",
+			held.Start, held.Pending, held.State)
+	}
 	if got := len(conn.Prompts()); got != 0 {
 		t.Fatalf("the ineligible claim received %d prompts; want none", got)
 	}
