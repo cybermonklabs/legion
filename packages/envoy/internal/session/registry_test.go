@@ -813,7 +813,7 @@ func TestSessionRegistryWatcherEvictsMalformedValue(t *testing.T) {
 	// No TTL: nothing expires, so only the watcher's eviction of the malformed value empties the
 	// cache. With a TTL the entry's own deadline would empty it too, and the wait below, which ends
 	// at the test's deadline rather than at a span, would pass with the eviction broken.
-	reg := givenUpRegistry(t, client, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	reg := givenUpRegistry(t, client, WithSessionTTL(10*time.Second), WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 	cacheReady(t, reg)
 
 	const sessionID = "ses_malformed"
