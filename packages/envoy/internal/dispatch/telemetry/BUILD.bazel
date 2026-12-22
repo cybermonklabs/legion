@@ -95,6 +95,7 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_9_test": [
         "TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFirst",
+        "TestIssueFactsKeepARepairCommentWhole",
         "TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot",
     ],
 }
@@ -119,6 +120,7 @@ go_test(
         "github_rate_test.go",
         "github_use_instant_test.go",
         "github_use_test.go",
+        "issue_facts_body_test.go",
         "store_schema_test.go",
         "store_test.go",
         "telemetry_test.go",
