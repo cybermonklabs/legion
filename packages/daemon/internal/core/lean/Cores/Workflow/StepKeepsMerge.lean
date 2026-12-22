@@ -1425,7 +1425,7 @@ theorem stays_refuse {X : Stepping} {status : Int64} {code w : String} (h : Stay
 theorem stays_report (s : State) (t : Core.Time) (r : Report) (hS : StaysIn id s.tasks)
     (hN : (s.tasks.map (·.id)).Nodup) : StaysOut id (report s t r) := by
   have ha : Stays id { s, effects := [], «at» := t } := hS
-  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]
     exact stays_refuse ha
   · rw [report_noRun h]
@@ -1451,6 +1451,9 @@ theorem stays_report (s : State) (t : Core.Time) (r : Report) (hS : StaysIn id s
   · obtain ⟨w, hw⟩ := report_behind (t := t) h
     rw [hw]
     exact stays_refuse (ms_ite (ms_ite (Stays.emit ha) (Stays.owe ha)) ha)
+  · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
+    rw [hw]
+    exact stays_refuse ha
   · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]
       exact stays_refuse (Stays.spend ha)

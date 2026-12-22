@@ -93,11 +93,11 @@ theorem old_rerunPassed_tasks_false :
       false := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.RerunWhyKept.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.Faults.RerunWhyKept.fires' depends on axioms: [propext] -/
 #guard_msgs in #print axioms fires
-/-- info: 'Workflow.Faults.RerunWhyKept.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.Faults.RerunWhyKept.refutes' depends on axioms: [propext] -/
 #guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.RerunWhyKept.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.Faults.RerunWhyKept.control' depends on axioms: [propext] -/
 #guard_msgs in #print axioms control
 /-- info: 'Workflow.Faults.RerunWhyKept.control_here' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control_here

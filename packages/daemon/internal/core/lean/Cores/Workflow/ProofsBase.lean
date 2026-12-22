@@ -18,7 +18,8 @@ lemmas both prove them with, so that each theorem module reads one copy of doc.g
   write) are gone: the runner never hands the step such a report (`Workflow.report`'s docstring cites its contracts).
 - One lemma per refusal (`report_invalidReturnTo` ... `report_superseded`, ... `report_behind`, `report_stalePlace`,
   `report_later`) gives what `report` returns in that case; `report_taken` gives the shape of every taken report's
-  output (`Finishes`: a `Reach` chain of the step's movers, then `settleAttestations`).
+  output (`Finishes`: a `Reach` chain of the step's movers, then `settleAttestations`, then, since S3's Go c2101c3a, the
+  `answered` close of the round episode a reviewer's completion cleared, where it cleared one: `AnswersRound`).
 
 `report` is one `Id.run do` block whose join points `simp` would otherwise copy into every branch:
 `zetaData` substitutes only the `have`s that hold data, and `ite_app` folds the branches that call
@@ -852,12 +853,12 @@ inductive Reach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
 `core/workflow/review.go:581-591` at c2101c3a): kind `round` (`ObligationRound`), the subject `roundSubject` of the
 report's task, outcome `answered`, and an episode that is not 0. Since S3's Go c2101c3a `report` emits it as its last
 effect, after the attestations settle (Go `core/workflow/step.go:280` and `:293-299`). -/
-def Answers (s : State) (r : Report) (f : Effect) : Prop :=
+def AnswersRound (s : State) (r : Report) (f : Effect) : Prop :=
   f.kind = EffectClose ∧ f.close.kind = ObligationRound ∧ f.close.subject = roundSubject s.issue (Case.task s r).id ∧
     f.close.outcome = Core.Answered ∧ f.close.episode ≠ 0
 
 /-- The output of a taken report: some stepping rule 17 reaches, after the attestations settle, and, where the
-completion answered a round episode, that episode's `answered` close as the last effect (`Answers`; Go
+completion answered a round episode, that episode's `answered` close as the last effect (`AnswersRound`; Go
 `core/workflow/step.go:293-299` at c2101c3a). Old form, before c2101c3a: the first disjunct alone, `out =
 ((settleAttestations st).s, (settleAttestations st).effects)`; c2101c3a makes it false, since the reviewer's completion
 of a task that held a round episode closes that episode after the settle (`Faults/RoundCloseRouted.lean` plants the
@@ -865,7 +866,7 @@ old `report`, which closed no round). -/
 def Finishes (s : State) (t : Core.Time) (r : Report) (out : State × List Effect) : Prop :=
   ∃ st, Reach s t r st ∧
     (out = ((settleAttestations st).s, (settleAttestations st).effects) ∨
-      ∃ f, Answers s r f ∧ out = ((emit (settleAttestations st) f).2.s, (emit (settleAttestations st) f).2.effects))
+      ∃ f, AnswersRound s r f ∧ out = ((emit (settleAttestations st) f).2.s, (emit (settleAttestations st) f).2.effects))
 
 theorem ite_app {α β : Type} {p : Prop} [Decidable p] (f : α → β) (a b : α) :
     (if p then f a else f b) = f (if p then a else b) := by
@@ -918,7 +919,7 @@ theorem finishes_settled {s : State} {t : Core.Time} {r : Report} {st : Stepping
 /-- `report`'s tail since c2101c3a (Go `core/workflow/step.go:293-299`): the settle, then, where the episode it
 answered is not 0 (`p`), that episode's `answered` close `f`. -/
 theorem finishes_answered {s : State} {t : Core.Time} {r : Report} {st : Stepping} {p : Prop} [Decidable p]
-    {f : Effect} (hf : p → Answers s r f) (h : Reach s t r st) :
+    {f : Effect} (hf : p → AnswersRound s r f) (h : Reach s t r st) :
     Finishes s t r
       (pure ((if p then (emit (settleAttestations st) f).2 else settleAttestations st).s,
         (if p then (emit (settleAttestations st) f).2 else settleAttestations st).effects) :

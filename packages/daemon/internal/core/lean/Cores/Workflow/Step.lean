@@ -418,16 +418,21 @@ forgets it (`enter`): a rerun before this one ended, or this start replaces one 
 remembers its own agent (`enterReady`) or holds for it, as the record reads the task then (the loader's rerun
 occupant). Since 08819779 the start is told why the reruns are owed as the task holds it (`Task.rerunWhy`; Go
 `oweRerun`, `core/workflow/approval.go:109-129` at 08819779), never the reason of whichever pull request the state
-loaded, which can be another task's or a replacement's that never reset (`Faults/RerunToldLoadedWhy.lean`). -/
+loaded, which can be another task's or a replacement's that never reset (`Faults/RerunToldLoadedWhy.lean`). Since S3's
+Q4 (Go `approval.go:111-137` at ea608809) it is the one start of a rerun, so a lingering tree starts no rerun at any of
+its callers (the merge's entry, a rerun's pass, a reset that binds reruns, the replacement's reset, the settle's start
+of a carried rerun): the guard stands here, first. -/
 def oweRerun (st : Stepping) (ti : Nat) : Stepping :=
   let t := st.s.tasks.getD ti default
-  match t.reruns.head? with
-  | none => st
-  | some place =>
-    if (stepAt t place).2 && standing t == Merging then
-      { rerunStart (forgetRunningAgent st t.id) { t with «at» := place } (stepAt t place).1 (claimOf st.s t place)
-          (rerunWords t t.rerunWhy) with s.tasks := st.s.tasks }
-    else st
+  if st.s.lingers then st
+  else
+    match t.reruns.head? with
+    | none => st
+    | some place =>
+      if (stepAt t place).2 && standing t == Merging then
+        { rerunStart (forgetRunningAgent st t.id) { t with «at» := place } (stepAt t place).1 (claimOf st.s t place)
+            (rerunWords t t.rerunWhy) with s.tasks := st.s.tasks }
+      else st
 
 /-- Why the merger holds, A8 (Go `holdWhy`, `core/workflow/approval.go:129-142` at c2101c3a). Where the task's line has
 a reviewer's step (`rolePlace t Reviewer ≠ 0`) and the approval reads no, the words name why it last reset in brackets,
@@ -2349,13 +2354,14 @@ it), told why the task's reruns are owed (`Task.rerunWhy`). -/
 def oweCarriedRerun (st : Stepping) (ti : Nat) : Stepping :=
   let t := st.s.tasks.getD ti default
   -- Since a0b5c07f (`settle.go:68-75`, commits 4187ac3c and 54283899): the reset applies only where the settle loaded the
-  -- replacement's row, else the carried first rerun is started as any other's; and a lingering tree starts no rerun.
+  -- replacement's row, else the carried first rerun is started as any other's. A lingering tree starts no rerun: since
+  -- S3's Q4 that guard is `oweRerun`'s own (Go `settle.go:63-73` at ea608809).
   if resetsForReplacement st ti then resetForReplacement st ti
   else
     match t.reruns.head? with
     | none => st
     | some place =>
-      if st.s.lingers || standing t != Merging || rerunStarted st.s t place then st
+      if standing t != Merging || rerunStarted st.s t place then st
       else oweRerun st ti
 
 /-- Go's `oweCarriedReruns` (`settle.go` at ee7c1f79; CHECK's S3OnMain finding of 2026-12-20 18:16Z): a re-admission
