@@ -46,6 +46,7 @@ The scratch pull request contains the CSV export and a passing check of its time
 Staging verifies a completed implementer, tester and reviewer run for every done root task.
 The faulty run checks the document's first creation: one ordinary issue event that does not wake a session or enter the person's Inbox.
 The clean run updates an existing document and checks that the owner-topic event is quiet and reaches no recipients.
+The driver pairs the successful upload with its recipients receipt, whether the architect uses Bash or another tool to run the command.
 
 The role run replaces the repository's architect prompt.
 Its control removes the goal-check operation from the prompt the same launch would use, but sends the same notice.
