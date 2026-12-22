@@ -35,6 +35,10 @@ const (
 	unlockClaimIndexBuild = `select pg_advisory_unlock(4849322681856246872)`
 )
 
+// takeLeaderShared is the leader key in shared mode, which each write's opening batch takes on a
+// gated pool (beginOn), and the take (TakeEpoch) waits for, holding it exclusively (takeLeader).
+const takeLeaderShared = `select pg_advisory_xact_lock_shared(1208002, hashtext($1::text))`
+
 func TakeLock(ctx context.Context, q pgx.Tx, key Key, params ...any) error {
 	sql, err := takeSQL(key)
 	if err != nil {

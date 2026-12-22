@@ -81,22 +81,22 @@ func (drainRepositories) ResolveRepository(resolved string) (workflow.Resolution
 	return workflow.Resolution{Refusal: "GitHub has not been read for " + resolved + " yet", Unread: true}, nil
 }
 
-// transactions counts the read-write transactions a pool's connections begin. A read-only
-// transaction, which every read outside a fact runs in (store.TransactWith), is not counted: it
-// takes no fact lock and writes nothing. Each durable's periodic checkpoint
-// (record.PutIntakeCheckpoint) is a read-write transaction of its own, written every
-// CheckpointEvery whatever the messages are, so it is counted apart (checkpoints) and taken off
-// the messages' count (perMessage).
+// transactions counts read-write transactions, including a BEGIN sent in an opening batch.
+// Checkpoints are writes of their own outside message handling, so perMessage subtracts them.
 type transactions struct{ begun, checkpoints atomic.Int64 }
 
-func (c *transactions) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	sql := strings.ToLower(strings.TrimSpace(data.SQL))
+func (c *transactions) count(sql string) {
+	sql = strings.ToLower(strings.TrimSpace(sql))
 	if strings.HasPrefix(sql, "begin") && !strings.Contains(sql, "read only") {
 		c.begun.Add(1)
 	}
 	if strings.HasPrefix(sql, "update intake_epochs set checkpoint_seq") {
 		c.checkpoints.Add(1)
 	}
+}
+
+func (c *transactions) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	c.count(data.SQL)
 	return ctx
 }
 
@@ -104,6 +104,17 @@ func (c *transactions) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pg
 func (c *transactions) perMessage() int64 { return c.begun.Load() - c.checkpoints.Load() }
 
 func (c *transactions) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (c *transactions) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		c.count(query.SQL)
+	}
+	return ctx
+}
+
+func (*transactions) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*transactions) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // warnings keeps every log line at warn or above the consumer and the handlers write, one JSON
 // object a line, so the row reads each line's message and fields as slog wrote them.
