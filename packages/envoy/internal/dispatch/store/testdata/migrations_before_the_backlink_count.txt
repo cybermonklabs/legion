@@ -6,7 +6,7 @@
 # Make the list again whenever the count's migrations are numbered again: keep these comment lines
 # and replace the rest with what this prints, run in packages/envoy/internal/dispatch/store with
 # first set to the count's new first version:
-#   LC_ALL=C ls migrations | awk -F_ -v first=20261221090000 '/\.up\.sql$/ && $1 + 0 < first'
+#   LC_ALL=C ls migrations | awk -F_ -v first=20261222060000 '/\.up\.sql$/ && $1 + 0 < first'
 0001_init.up.sql
 0002_ask_custom.up.sql
 0003_events_unpublished_all.up.sql
@@ -718,3 +718,15 @@
 20261221081301_text_trees_legacy_validate.up.sql
 20261221081302_text_trees_partitioned.up.sql
 20261221082654_owner_lock_gate_retired.up.sql
+20261221100612_user_threads_unread_covering.up.sql
+20261221120305_user_threads_dismissed_covering.up.sql
+20261221162726_artifacts_project_order.up.sql
+20261221211037_legion_current_tree_above.up.sql
+20261221220000_merge_bot_pull_request_claims.up.sql
+20261221220100_merge_bot_drop_person_order_journal.up.sql
+20261221234500_project_controller_status_binding.up.sql
+20261222010748_artifact_versions_text_form.up.sql
+20261222010749_artifact_version_text_functions.up.sql
+20261222010750_server_processes_version_forms.up.sql
+20261222023259_duty_holds_token_write.up.sql
+20261222051742_server_build_announcements_emits.up.sql

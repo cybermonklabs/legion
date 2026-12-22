@@ -14,10 +14,10 @@ import (
 )
 
 // backlinkMarksVersion is the first of the backlink count's migrations
-// (20261221090000_issue_backlink_counts), which creates the functions the fourteen after it run in
+// (20261222060000_issue_backlink_counts), which creates the functions the fourteen after it run in
 // the triggers that mark each write of what the count reads, one counted relation each. The count's
 // migrations are the ones whose file name holds backlinkCountMigrationName.
-const backlinkMarksVersion = 20261221090000
+const backlinkMarksVersion = 20261222060000
 
 // backlinkCountMigrationName is the part of a file name every migration of the backlink count
 // holds, as the glob *_issue_backlink_*.up.sql reads it.
