@@ -121,7 +121,10 @@ theorem rowsKept_rejoin {x c : Stepping} {k : Nat} (h : RowsKept x k c)
     rw [hT]; exact hid k (Nat.lt_succ_self k) hr
   unfold rejoinedFrom
   dsimp only
-  rw [rowOf_map_fix _ (fun row => by split <;> exact ⟨rfl, rfl, rfl⟩) (fun row hrow => ?_) p r]
+  rw [rowOf_map_fix _ (fun row => by
+      split
+      · unfold rejoinedRow; split <;> exact ⟨rfl, rfl, rfl⟩
+      · exact ⟨rfl, rfl, rfl⟩) (fun row hrow => ?_) p r]
   · exact h id (fun j hj => hid j (Nat.lt_succ_of_lt hj)) p r
   · have : (row.task == (c.s.tasks.getD k default).id) = false := by
       rw [hrow]; exact beq_eq_false_iff_ne.mpr (Ne.symm hne)

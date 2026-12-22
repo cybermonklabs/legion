@@ -562,4 +562,64 @@ info: 'Workflow.Witnesses.MergedFailureEvidence.newer_evidence_kept' depends on 
 -/
 #guard_msgs in #print axioms newer_evidence_kept
 
+/-! ## Probe: a rejoin in the settle's second pass -/
+
+instance (u : Task) : Decidable (Rows.ImplementsAtSteps u) := by unfold Rows.ImplementsAtSteps; infer_instance
+instance (s : State) : Decidable (Rows.Contract s) := by unfold Rows.Contract; infer_instance
+
+/-- `e` implements and passed at `e1`, not done. -/
+def ePassed : Task :=
+  { (default : Task) with
+    id := "e", line := implementing "LEG-7/impl-e", «at» := 1, state := TaskPassed, passedHead := "e1",
+    joinedHead := "e1", joinedInputs := [{ key := "head:e", head := "e1" }] }
+
+/-- `b` implements nothing, passed at `b1`, and needs `e`; its own join is no longer current (it holds no input). -/
+def bStale : Task :=
+  { (default : Task) with
+    id := "b", line := [gateTestStep], «at» := 1, state := TaskPassed, needs := ["e"], passedHead := "b1" }
+
+/-- `joinedState` with `t` also needing `b`, its join current at the report. -/
+def secondPassState : State :=
+  let s := integration PullRequestMerged
+  let ts := [s.tasks.getD 0 default, bStale, s.tasks.getD 1 default, s.tasks.getD 2 default, ePassed]
+  let t0 := { s.tasks.getD 3 default with
+    line := [staleStep], passedHead := "t1", passedHeadOnMain := true, needs := ["a", "b", "c"] }
+  { s with tasks := ts ++ [{ t0 with joinedInputs := (joinInputs (ts ++ [t0]) t0).1 }] }
+
+def secondPassOut : State × List Effect := step secondPassState (NewReport 200 staleFailure)
+
+/-- The settle's first pass rejoins `b`; its second pass rejoins `t`, whose join was current at the report and stays
+current against the report's tasks. -/
+theorem second_pass_facts :
+    Rows.Contract secondPassState ∧
+    Taken secondPassState staleFailure ∧ Current secondPassState staleFailure ∧
+    Case.late secondPassState staleFailure = false ∧
+    MergedNeverBack.SortedUniqueRows secondPassState ∧ MergedNeverBack.SortedUniqueEvidence secondPassState ∧
+    MergedNeverBack.reportedFailureNames secondPassState staleFailure = ["t"] ∧
+    onMain (taskOf secondPassState.tasks "t").1 = true ∧
+    implements (Case.task secondPassState staleFailure) = false ∧
+    joinedCurrent secondPassState.tasks (Case.task secondPassState staleFailure) = true ∧
+    (taskOf secondPassOut.1.tasks "b").1.wait = WaitJoin ∧
+    (taskOf secondPassOut.1.tasks "t").1.wait = WaitJoin ∧
+    (taskOf secondPassOut.1.tasks "t").1.pass = (Case.task secondPassState staleFailure).pass + 1 ∧
+    joinedCurrent secondPassState.tasks (taskOf secondPassOut.1.tasks "t").1 = true := by
+  decide +kernel
+
+/-- So R7's clause (c) fails on the copy's step at this state. -/
+theorem second_pass_refutes_stands :
+    ¬ MergedNeverBack.MergedFailureStands secondPassState (NewReport 200 staleFailure) secondPassOut := by
+  intro h
+  have h3 := (h (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel)).2.2.1
+  rcases h3 with hg | ⟨-, M, -, hM, hT'⟩
+  · revert hg
+    decide +kernel
+  · have hc : joinedCurrent secondPassState.tasks (MergedNeverBack.rejoinedTask M) = true := by
+      rw [← hT']
+      decide +kernel
+    have hcM : joinedCurrent secondPassState.tasks (MergedNeverBack.rejoinedTask M) =
+        joinedCurrent secondPassState.tasks M := rfl
+    rw [hcM, hM] at hc
+    exact Bool.false_ne_true hc
+
 end Workflow.Witnesses.MergedFailureEvidence
