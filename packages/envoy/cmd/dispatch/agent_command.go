@@ -52,8 +52,9 @@ func runAgentFixture(ctx context.Context, env settingValues, stdin io.Reader, st
 		fmt.Fprintln(stderr, "agent: could not read the socket secret from stdin")
 		return 1
 	}
-	cfg, err := resolveModelGroup(env, commandBarModelSpec.prefix, commandBarModelSpec.whose, env.get("DISPATCH_TEST_MODEL_URL"))
-	if err != nil {
+	problems := settingProblems{firstOnly: true}
+	cfg := resolveCommandBarModel(env, standInModel{URL: env.get("DISPATCH_TEST_MODEL_URL")}, &problems)
+	if err := problems.first(); err != nil {
 		fmt.Fprintf(stderr, "agent: %v\n", err)
 		return 1
 	}
