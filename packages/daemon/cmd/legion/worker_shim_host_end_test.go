@@ -33,8 +33,9 @@ import (
 // through the operator's sudo rule, where the end op is the one signal the daemon's user has on
 // that user's processes. The helpers run on the product's bounds of their own, so their
 // environment carries no deadline of this test binary's (legionCopyEnviron).
+//
+//nolint:paralleltest // each row gives the run op a bound of its own (paneusertest.Bound).
 func TestTheRealSwitchEndsAHelperThatWillNotStop(t *testing.T) {
-	// Not parallel: each row gives the run op a bound of its own (paneusertest.Bound).
 	account, sudo, legion := paneUserForTheSwitch(t)
 	// One directory for the rows' files, which the helper must be able to walk into: testtmp.Dir
 	// makes it 0700, the test user's own, and under the Job's sudo the helper is another user.
@@ -132,8 +133,9 @@ func TestTheRealSwitchEndsAHelperThatWillNotStop(t *testing.T) {
 // what is read here is whether the daemon's user signals and reaps the sudo between.
 // scripts/e2e/pane-user-sudo.sh runs it as the daemon user in a throwaway container, whose procps
 // is the stopper's pkill (scripts/e2e/lib/pane-user-box.sh).
+//
+//nolint:paralleltest // it gives the run and the end ops bounds of their own (paneusertest.Bound).
 func TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails(t *testing.T) {
-	// Not parallel: it gives the run and the end ops bounds of their own (paneusertest.Bound).
 	if os.Getenv("LEGION_TEST_PANE_USER") == "" && os.Getenv("LEGION_TEST_SUDO") == "" && os.Getenv("LEGION_TEST_LEGION") == "" {
 		t.Skip("it reads the daemon's sudo between it and the pane user, so it runs only where LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and LEGION_TEST_LEGION name a real sudo rule (scripts/e2e/pane-user-sudo.sh)")
 	}
