@@ -46,13 +46,7 @@
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values ('attribute', 'plan_task/workspace', 'attribute', 'project', 'live',
         '{"kind":"enum","choices":["issue","worktree","pod"],"since":22,"creatable_since":24,"name":"workspace","store_name":"workspace","position":12}'::jsonb,
-        now(), '{"kind":"system","id":"block-schema-plan-task-workspace"}'::jsonb, 0)
-on conflict (kind, id) do update set
-  supertag = excluded.supertag,
-  visibility = excluded.visibility,
-  state = excluded.state,
-  attributes = excluded.attributes,
-  source_event = excluded.source_event;
+        now(), '{"kind":"system","id":"block-schema-plan-task-workspace"}'::jsonb, 0);
 
 insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
 values ('attribute','plan_task/workspace','state','value','live',now(),'{"kind":"system","id":"block-schema-plan-task-workspace"}'::jsonb,0,null,true),
