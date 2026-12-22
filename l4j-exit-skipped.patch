@@ -1,11 +1,11 @@
 diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
-index 691c316..5a4c5d0 100644
+index 919bf74e2b..942dd63b38 100644
 --- a/packages/daemon/internal/daemon/outbox.go
 +++ b/packages/daemon/internal/daemon/outbox.go
-@@ -3426,7 +3426,13 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
- 	// suspended: the wake below can start it again, where a wake reaches its issue and no pause or
- 	// queued start holds it, but the rule can refuse that resume, as it can a queued start, and
- 	// nothing then brings the architect back, so the telling waits on neither.
+@@ -3454,7 +3454,13 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
+ 	// an architect a project release stopped, the row waits for that boot, and the telling with it,
+ 	// unwritten; where none is, the architect counts as stopped with its tree, and the stopped
+ 	// branch writes the telling.
 -	if waitsOnSuspendedOwner(tree.root.Lingers(), owner) {
 +	// Mutant l4j-exit-skipped: the telling is neither written nor alerted for an owner its own exit
 +	// suspended whose wake is due.
