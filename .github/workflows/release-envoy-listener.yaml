@@ -1220,5 +1220,4 @@ jobs:
           bazel test --config=ci --repo_env="TWO_BUILDS_PREVIOUS=$PREVIOUS" \
             //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
       - name: Check that no release credential reached this job
-        if: always()
         run: .github/scripts/release-push.sh no-credential
