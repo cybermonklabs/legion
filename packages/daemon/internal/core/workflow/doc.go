@@ -111,13 +111,14 @@
 //     PassedHeadOnMain was read at (a pass, the end of a hold as work on main) drops the fact and
 //     sets WasOnMain, which nothing clears (record.PlanTask.WasOnMain keeps it). The return rule
 //     reads it (neverReturns: on main, or WasOnMain) where it would send back the work that was on
-//     main: a move back of the task is refused (BACKWARD_REFUSED), and so is a failure that would
-//     return its work (both FAILED_INPUTS_ON_MAIN refusals of rule 3); a failure that names it
-//     among other inputs does not return it (To return the inputs). So do the tells that would name
-//     such a return: the tell of its failed head to the tasks that need it and the late review's
+//     main: a move back of the task is refused (BACKWARD_REFUSED), and so is another task's failure
+//     that names only such work (FAILED_INPUTS_ON_MAIN of rule 3); a failure that names it among
+//     other inputs does not return it (To return the inputs). So do the tells that would name such
+//     a return: the tell of its failed head to the tasks that need it and the late review's
 //     (late_review). A rule that sends back only the task's current head, not the one that was on
-//     main, reads the fact alone: the settle's last pass and a rejection of its review; so does the
-//     settle's rejoin of a task that implements nothing.
+//     main, reads the fact alone: the settle's last pass, a rejection of its review and its own
+//     failing report (both FAILED_INPUTS_ON_MAIN refusals of rule 3 for the task itself); so does
+//     the settle's rejoin of a task that implements nothing.
 //     Forward is Dispatch's answer, of the branch-ranked pull request's newest forward-merge observation, to
 //     whether only merges of main lead From one head To another (record.PullRequest.ForwardRead,
 //     the conflict worker's base_merges_only): Carries where they do, whatever each changes; From ""
@@ -516,8 +517,9 @@
 // An exact reporting entry reads the place of its own run where the line still holds that role.
 // Otherwise rolePlace(T, role) is T's place where role works it, else the first place with that
 // role, else 0. Read the row and the run with the highest entry at the selected place. If the task
-// gives the role no place, read the highest entry of the role on the issue, preferring the later
-// task and then the later place on equal entries, and that run's row.
+// gives the role no place, entry is r's run (rule 9) where it is a run of T and r.Role, else the
+// zero run, and row is role's row at entry's place on T. checked is entry, and at place 0 role's
+// run of its highest entry on the issue, of the later task and then place where entries are equal.
 //
 // Before every rule below, r.ReturnTo below 0 is refused 400 INVALID_RETURN_TO with the words of
 // intake.InvalidReturnTo, unspent, the state as it was: no step has a place below 1, and the route
@@ -540,24 +542,24 @@
 //  5. r's scope is no task of the state: refuse 409 HANDOFF_NOT_CURRENT_PHASE (no step of the plan);
 //     spent.
 //  6. T is passed: refuse 409 HANDOFF_NOT_CURRENT_PHASE (waits for attestation); spent.
-//  7. On a task of a plan (ID not ""), the step's worker is entry's claim, or where no run is, the
+//  7. On a task of a plan (ID not ""), the step's worker is checked's claim, or where no run is, the
 //     claim of the step at rolePlace(T, role) (OwnArchitect at the retro of a task whose owner does
-//     it), or none at place 0. A worker that is not r.Claim, both named: refuse 409
-//     HANDOFF_NOT_THE_STEPS_WORKER; unspent. An issue with no plan rows keeps one row of no step for
-//     each role, so the engine holds none of its claims to a worker.
-//     7a. Owed holds a start of T at rolePlace(T, role) and r.Role whose Entry is above entry's:
-//     entry's run is superseded by a start whose run the record does not hold (its role or model
+//     it). A worker that is not r.Claim, both named: refuse 409 HANDOFF_NOT_THE_STEPS_WORKER;
+//     unspent. An issue with no plan rows keeps one row of no step for each role, so the engine
+//     holds none of its claims to a worker.
+//     7a. Owed holds a start of T at rolePlace(T, role) and r.Role whose Entry is above checked's:
+//     checked's run is superseded by a start whose run the record does not hold (its role or model
 //     gone, the start refused): refuse 409 HANDOFF_RUN_SUPERSEDED, naming both entries; unspent.
-//  8. r.Entry and entry's Entry are both above 0 and differ, at = phase(T):
+//  8. r.Entry and checked's Entry are both above 0 and differ, at = phase(T):
 //     a. not runsAt(at, r.Role): refuse 409 HANDOFF_NOT_CURRENT_PHASE; unspent.
-//     b. r.Entry is above entry's: refuse 409 HANDOFF_STALE_ENTRY (an entry no task carried);
+//     b. r.Entry is above checked's: refuse 409 HANDOFF_STALE_ENTRY (an entry no task carried);
 //     unspent.
-//     c. at ends with no handoff record, or entry was raised by a move back, or r.Commit is ""
-//     or is not PullRequest.Head: where entry's task runs at entry's place and waits for nothing,
-//     owe_entry of entry to r.Claim, at every such refusal as the engine re-sends it, with its open
-//     unless Owed already holds that claim, task, place and entry; at a task in any wait, nothing is
-//     owed (the wait's release owes a fresh entry); then refuse 409 HANDOFF_STALE_ENTRY; unspent.
-//     Otherwise the report goes on.
+//     c. at ends with no handoff record, or checked was raised by a move back, or r.Commit is ""
+//     or is not PullRequest.Head: where checked's task runs at its place and waits for nothing,
+//     owe_entry of checked to r.Claim, at every such refusal as the engine re-sends it, with its
+//     open unless Owed already holds that claim, task, place and entry; at a task in any wait,
+//     nothing is owed (the wait's release owes a fresh entry); then refuse 409 HANDOFF_STALE_ENTRY;
+//     unspent. Otherwise the report goes on.
 //  9. reported is the phase of r's run: the first run, in Runs' order, of r.Claim and r.Role at
 //     r.Entry where r.Entry is above 0, else the first run of r.Claim of the highest entry; the
 //     phase its start recorded, else the phase of its place on its task's line; phase(T) where
@@ -600,12 +602,13 @@
 //     reviewer's run of T's place, given, a step place, T waits for attestation, row is of that
 //     place, not completed, and its Decision is changes_requested at the Head r.Commit, which is
 //     named.
-//     c. Current, two refusals come first, each 409 and unspent: FAILED_INPUTS_ON_MAIN where no
-//     return takes T's work back (neverReturns: on main, or WasOnMain) and r would send T back (at
-//     testing or step a fail verdict; at reviewing a row that requested changes), whether or not
-//     Attests and whatever inputs it names: no step changes a task whose work is on main except to
-//     close it; and HANDOFF_NO_PULL_REQUEST where T
-//     stands at implementing and its own pull request can change no more and does not hold
+//     c. Current, two refusals come first, each 409 and unspent: FAILED_INPUTS_ON_MAIN where T's
+//     work is on main (onMain; WasOnMain alone does not refuse, since T's own failing report at its
+//     current head concerns new work) and r would send T back (at testing or step a fail verdict;
+//     at reviewing a row that requested changes), whether or not Attests and whatever inputs it
+//     names: no step changes a task whose work is on main except to close it; and
+//     HANDOFF_NO_PULL_REQUEST where T stands at implementing and its own pull request can change no
+//     more and does not hold
 //     r.Commit: closed without merging, or merged, into any branch, at another Head; the words give
 //     the reason and, for a merge, name the merged head and the route that works: after a merge into
 //     another issue's branch, a pull request of the task's branch to its base; after a merge to main,
@@ -623,9 +626,9 @@
 //     several inputs names none), FAILED_TASKS_NEED_REJECTION (an approval whose report fails an
 //     input: failed holds, whether r.FailedTasks named it or a fail verdict implied it) and
 //     FAILED_INPUTS_ON_MAIN (r is no late review, failed names at least one task and no return
-//     takes back the work of any task it names (neverReturns), a task that implements and is failed
-//     by its own tester or reviewer included, so the failure is main's; a late review is not
-//     refused);
+//     takes back the work of any task it names (neverReturns; for T itself, a task that implements
+//     and is failed by its own tester or reviewer, onMain alone), so the failure is main's; a late
+//     review is not refused);
 //     then nothing is attested, and nothing more refused, where the step reads no input and does
 //     not implement, or where r is a late review; else ATTESTATION_WAITING (T's step waits),
 //     ATTESTATION_INPUT_RUNNING (an input has not passed at a recorded head),

@@ -110,7 +110,7 @@ theorem report_still_left {s : State} {t : Core.Time} {r : Report} (h : Taken s 
   have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
   have hlf := RefusedLater.left hR hC
   simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, reportBy]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
     Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Id.run_pure, f0, g1, g2, g3, fc, l1,
     l3, l4, l5, l6, fwk, hlf]
@@ -133,7 +133,7 @@ theorem report_still_current {s : State} {t : Core.Time} {r : Report} (h : Taken
   obtain ⟨m1, m2, m3, m4, m5, m6⟩ := standing_still hJ.1.1.2.2.2 hM
   have fc : Case.current s r = true := hC
   simp only [Case.late, fc, Bool.true_and] at l3 l4
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, reportBy]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
     Bool.not_true, Bool.not_false, Bool.true_and, Bool.false_and, Bool.and_false, Bool.false_or, Bool.or_false, f0,
     g1, g2, g3, fc, l1,

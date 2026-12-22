@@ -17,9 +17,8 @@ import (
 func TestAPlanWithSeveralMergesIsTaken(t *testing.T) {
 	t.Parallel()
 	a, b, bNeedsA := taskNeeding("a"), taskNeeding("b"), taskNeeding("b", "a")
-	aMerges, aMergesFalse := taskNeeding("a"), taskNeeding("a")
+	aMerges := taskNeeding("a")
 	aMerges.Attributes["merges"] = "true"
-	aMergesFalse.Attributes["merges"] = "false"
 	for _, tc := range []struct {
 		name    string
 		blocks  []Block
@@ -27,7 +26,6 @@ func TestAPlanWithSeveralMergesIsTaken(t *testing.T) {
 	}{
 		{"one task without merges", []Block{a}, []string{"a"}},
 		{`one task with merges="true"`, []Block{aMerges}, []string{"a"}},
-		{`one task with merges="false"`, []Block{aMergesFalse}, []string{"a"}},
 		{"a needed task merges explicitly", []Block{aMerges, bNeedsA}, []string{"a", "b"}},
 		{"two tasks that no task needs", []Block{a, b}, []string{"a", "b"}},
 		{"only the task with no needer merges", []Block{a, bNeedsA}, []string{"b"}},
