@@ -142,9 +142,13 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting []claim.Toke
 // deployment no longer defines: for each such launch the workflow hands the step's start to its
 // core, which refuses it once and holds nothing (lostLaunch), and the pass launches nothing for it.
 // A launch of a lost role could not build its spec, and one of a lost model would start on a model
-// the deployment no longer lists. The claim of an unfinished launch stays queued, released; the
-// claim of a recorded death keeps its record of that death. A read that fails relaunches the claim
-// as before, and is logged.
+// the deployment no longer lists. The claim of an unfinished launch stays queued, released, with
+// the boot's relaunch owed ended (supervise.Machine.ForgoBootRelaunch), since no relaunch of it
+// comes: the workflow's start of the queued owners would otherwise pass the claim over to that
+// relaunch, and the start the refusal's hand-back makes once a version or a boot defines the role
+// again would wait behind it. An end of that relaunch owed the store does not take leaves the mark
+// for the next boot, and is logged: the pass still launches nothing. The claim of a recorded death
+// keeps its record of that death. A read that fails relaunches the claim as before, and is logged.
 func (s *supervision) skipLostLaunches(ctx context.Context, launches []*bootRelaunch) []*bootRelaunch {
 	if s.lostLaunch == nil {
 		return launches
@@ -157,11 +161,16 @@ func (s *supervision) skipLostLaunches(ctx context.Context, launches []*bootRela
 				"claim", l.token, "error", err)
 			return false
 		}
-		if lost {
-			s.log.Info("supervise: the boot relaunches nothing for a claim whose step's role or model the deployment no longer defines; its start is refused",
-				"claim", l.token)
+		if !lost {
+			return false
 		}
-		return lost
+		s.log.Info("supervise: the boot relaunches nothing for a claim whose step's role or model the deployment no longer defines; its start is refused",
+			"claim", l.token)
+		if err := l.m.ForgoBootRelaunch(ctx); err != nil {
+			s.log.Warn("supervise: could not end the boot's relaunch owed of a claim whose step's role or model the deployment no longer defines; the next boot reads it owed",
+				"claim", l.token, "error", err)
+		}
+		return true
 	})
 }
 

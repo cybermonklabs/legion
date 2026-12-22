@@ -3337,6 +3337,39 @@ func (m *Machine) ReleaseUnfinishedLaunch(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
+// ForgoBootRelaunch ends the boot's relaunch owed of the launch it released (Claim.RelaunchOwedAt)
+// without making it: the boot's pass makes no relaunch of a claim whose step's role or model the
+// deployment no longer defines, and hands the step's start to the workflow's refusal instead
+// (internal/daemon's skipLostLaunches). The mark and the launch's provenance are cleared and
+// written, as the end of a relaunch decision an answer decided clears them (endBootRelaunch), so
+// the claim is left to its next start: the workflow's start of its queued owners no longer passes
+// it over to a relaunch that never comes (BootRelaunchOwed), and the start row of the refused
+// start's hand-back, once a version or a boot defines the role again, waits behind no launch
+// (startWaitsBehindLaunch). A claim that owes no such relaunch, or whose launch this machine waits
+// on (launchMet), is left as it is. A write whose policy owes it stands, as the release's does; one
+// the rule refuses is undone, and the rebuild over the row arms the relaunch the row still owes.
+func (m *Machine) ForgoBootRelaunch(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "ForgoBootRelaunch"
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if !m.claim.OwedBootRelaunch() || m.launchMet() {
+		return nil
+	}
+	if until, waits := m.writesWait(); waits {
+		return m.writesHeld(until)
+	}
+	owed, from := m.claim.RelaunchOwedAt, m.claim.LaunchFrom
+	m.claim.RelaunchOwedAt, m.claim.LaunchFrom = time.Time{}, LaunchFrom{}
+	if err := m.persist(ctx); err != nil && writeFailureOf(err) == WriteRefused {
+		m.claim.RelaunchOwedAt, m.claim.LaunchFrom = owed, from
+		return err
+	}
+	return nil
+}
+
 // RelaunchUnfinished arms the relaunch of a launch no process carries (Claim.UnfinishedLaunch)
 // that no launch of this machine waits on (launchMet), as the rebuild arms one over such a row
 // (rebuild, relaunchLater): launched again at the probe interval, uncharged and paced. The daemon
@@ -4333,14 +4366,14 @@ func (m *Machine) stoppingProcess() func() {
 // locked section that can change the wake, the credit, the intent or the claim's process, or write
 // the claim, ends in unlock, and a section that takes mu without it reads the claim or counts
 // goroutines and changes none of them. The sections that defer it are Handle, which every event
-// and every timer of this package comes through, ReleaseUnfinishedLaunch, markRound
-// (PodUpdateTold), PublishUpdateAsk, StartedBy, EntryGiven, RetireStoppedTask, RetireLookTask,
-// ReleaseNames, ReadProcess, ReviewHeadHolds, Retree, PrepareAskedRetry, TakeReadmission and the
-// refresh gate's reclaimCredit; each but Handle names itself as it takes mu (Machine.section),
-// so a wake it drops names it as the cause (decisionCause). The sections that take mu without it
-// are Claim, OnDurableState, Wait, compaction, HoldForPodReplacement and the two goroutine tails in
-// delivery.go and secrets.go. It is that rule a section added later has to keep, rather than this
-// list of the sections there are now.
+// and every timer of this package comes through, ReleaseUnfinishedLaunch, ForgoBootRelaunch,
+// markRound (PodUpdateTold), PublishUpdateAsk, StartedBy, EntryGiven, RetireStoppedTask,
+// RetireLookTask, ReleaseNames, ReadProcess, ReviewHeadHolds, Retree, PrepareAskedRetry,
+// TakeReadmission and the refresh gate's reclaimCredit; each but Handle names itself as it takes mu
+// (Machine.section), so a wake it drops names it as the cause (decisionCause). The sections that
+// take mu without it are Claim, OnDurableState, Wait, compaction, HoldForPodReplacement and the
+// two goroutine tails in delivery.go and secrets.go. It is that rule a section added later has to
+// keep, rather than this list of the sections there are now.
 func (m *Machine) unlock() {
 	if m.evicted.Load() {
 		m.section = ""

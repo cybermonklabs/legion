@@ -245,7 +245,10 @@ func (e *Engine) takeHeldTaskMerge(ctx context.Context, tx pgx.Tx, s TaskScope, 
 // (standingStep) with no open run of the issue's at that place is started here, as the step it
 // stands at, once: the workflow core decides each start at the fact's settle, owing it, holding it
 // for its agent, or answering nothing where it owes that start or holds it already (its guard:
-// handedStartRefusedLine).
+// handedStartRefusedLine). A step whose role or model the deployment no longer defines is handed to
+// the core's refusal as every door's is (handLostStart), and a start the core owes refused already
+// is handed nothing again: its controller was told once, and a version that defines the role hands
+// it back (CoreEvents.HandBack).
 func (e *Engine) endSinksHold(ctx context.Context, tx pgx.Tx, held record.Issue, version int) error {
 	if !record.HeldFor(held, record.HoldPlanSinks) {
 		return nil
@@ -264,7 +267,9 @@ func (e *Engine) endSinksHold(ctx context.Context, tx pgx.Tx, held record.Issue,
 }
 
 // startDeferredSteps starts each task of issue's plan that stands running at a step, waiting for
-// nothing, with no open run at that place (endSinksHold), as the step it stands at.
+// nothing, with no open run at that place (endSinksHold), as the step it stands at, or hands it to
+// the workflow core's refusal where the deployment no longer defines its role or model
+// (handLostStart).
 func (e *Engine) startDeferredSteps(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -288,6 +293,11 @@ func (e *Engine) startDeferredSteps(ctx context.Context, tx pgx.Tx, issue record
 			continue
 		}
 		role := s.walk.endingRole(s.placedAt())
+		if lost, err := e.handLostStart(ctx, tx, s.of(role), role, s.placedAt(), taskPull{}); err != nil {
+			return err
+		} else if lost {
+			continue
+		}
 		e.logOnCommit(ctx, sinksEndStartsLine, "issue", issue.Key, "task", s.walk.Task, "place", placeWords(s.walk.Place), "role", role)
 		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: s.placedAt()}, taskPull{}); err != nil {
 			return err

@@ -191,12 +191,18 @@ func TestABootRelaunchesUnfinishedLaunchesInTheOrderTheirWorkWasOwed(t *testing.
 // core's refusal, and posts no spawn for a claim it answers lost; every other claim relaunches as
 // before. Of two unfinished launches, the one owed longest is lost: it is not launched, and the
 // other takes the first turn and launches at once. The workflow is asked of both, with each claim's
-// issue and role. The control is the same boot with no claim lost, where the one owed longest takes
-// that turn instead. That the refusal is told once whichever of this ask and the workflow's own boot
-// comes first is the workflow's (TestABootRelaunchOfALostModelIsRefusedOnceWhicheverComesFirst).
+// issue and role. The lost claim stays queued with the boot's relaunch owed ended
+// (supervise.Machine.ForgoBootRelaunch), in memory and in the store, since no relaunch of it comes;
+// the claim that waits for its turn keeps its own owed. The control is the same boot with no claim
+// lost, where the one owed longest takes that turn instead. That the refusal is told once whichever
+// of this ask and the workflow's own boot comes first is the workflow's
+// (TestABootRelaunchOfALostModelIsRefusedOnceWhicheverComesFirst).
 //
 // The fault it catches is a relaunch that asks nothing (skipLostLaunches answering its launches
-// whole, agents-b-red-tip-lost-launch-daemon.patch), which launches the lost claim.
+// whole, agents-b-red-tip-lost-launch-daemon.patch), which launches the lost claim, and one that
+// leaves the lost claim's relaunch owed (agents-b-red-handback-relaunch-owed-kept.patch), under
+// which the workflow's start of the queued owners passes the claim over to a relaunch that never
+// comes.
 func TestABootRelaunchesNothingForAClaimOfALostRoleOrModel(t *testing.T) {
 	t.Parallel()
 	for _, lost := range []bool{true, false} {
@@ -206,7 +212,8 @@ func TestABootRelaunchesNothingForAClaimOfALostRoleOrModel(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			r := newBootRig(t, 2, &outboxClaimStore{})
+			store := &outboxClaimStore{}
+			r := newBootRig(t, 2, store)
 			asked := map[claim.Token]string{}
 			r.s.lostLaunch = func(_ context.Context, issue string, role claim.Role, token claim.Token) (bool, error) {
 				asked[token] = issue + "/" + string(role)
@@ -224,10 +231,21 @@ func TestABootRelaunchesNothingForAClaimOfALostRoleOrModel(t *testing.T) {
 			}
 			if lost {
 				r.wantSpawned(0)
+				m, _ := r.sup.Machine(r.claims[1].Token)
+				store.mu.Lock()
+				stored := store.claims[r.claims[1].Token]
+				store.mu.Unlock()
+				if m.BootRelaunchOwed() || m.View().Claim.State != supervise.StateQueued || !stored.RelaunchOwedAt.IsZero() {
+					t.Fatalf("the lost claim %s is %s with the boot's relaunch owed %t (the store's mark %v), want it queued with none owed: no relaunch of it comes",
+						r.claims[1].Token, m.View().Claim.State, m.BootRelaunchOwed(), stored.RelaunchOwedAt)
+				}
 				return
 			}
 			r.wantSpawned(1)
 			r.wantWaitingAt(0, 1)
+			if m, _ := r.sup.Machine(r.claims[0].Token); !m.BootRelaunchOwed() {
+				t.Fatalf("the claim %s waiting for its turn owes no boot relaunch, want it owed until its launch", r.claims[0].Token)
+			}
 		})
 	}
 }

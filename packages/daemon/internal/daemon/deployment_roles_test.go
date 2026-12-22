@@ -632,7 +632,15 @@ func (r *deploymentRolesRig) deletePlanRows() {
 // token it has held since its launch; every other claimant is forgotten, its issue done.
 func (r *deploymentRolesRig) restartWith(roles []config.Role, live ...string) {
 	r.t.Helper()
+	r.restartWithBetween(roles, func() {}, live...)
+}
+
+// restartWithBetween is restartWith with between run on the store while no daemon runs
+// (stepRecordsRig.restartWith).
+func (r *deploymentRolesRig) restartWithBetween(roles []config.Role, between func(), live ...string) {
+	r.t.Helper()
 	r.d.stop()
+	between()
 	rebindHeldPorts(r.t, &r.cfg)
 	r.cfg.Roles = roles
 	r.boot()

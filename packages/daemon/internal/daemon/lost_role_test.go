@@ -209,3 +209,84 @@ func TestARestartWithoutARoleRefusesOnlyTheDueStart(t *testing.T) {
 		{kind: "merge", role: "merger"},
 	})
 }
+
+// skipLostLaunchLine is what the boot's relaunch logs of a claim whose step's role or model the
+// deployment no longer defines, which it launches nothing for (skipLostLaunches).
+const skipLostLaunchLine = "supervise: the boot relaunches nothing for a claim whose step's role or model the deployment no longer defines; its start is refused"
+
+// The boot's relaunch of a launch the previous daemon left unfinished, of a claim whose step's role
+// the deployment no longer defines, launches nothing, through the supervision the daemon's run
+// builds (run's s.lostLaunch, workflowRuntime.handLostLaunch). `relaunched` stands at the checker's
+// step of `implementer checker`, and the checker's launch was still unfinished, launching with no
+// process recorded, when the daemon stopped. It restarts under a deployment without the checker:
+// the boot's relaunch asks the workflow, which hands the step's start to the workflow core, whose
+// door refuses it. The boot logs that it relaunches nothing for the claim, the runtime is asked to
+// launch nothing of it, and the claim stands queued with no failure and no boot relaunch owed
+// (supervise.Machine.ForgoBootRelaunch), so nothing passes it over to a relaunch that never comes.
+// The refusal is recorded once, the controller is told once, and nothing is held.
+//
+// The fault it catches is the hook left unwired (run without s.lostLaunch,
+// agents-b-red-handback-lost-launch-unwired.patch), which the supervision a test builds by hand
+// cannot see (TestABootRelaunchesNothingForAClaimOfALostRoleOrModel stubs it), under which the
+// boot relaunches the claim as before; and the relaunch owed left standing
+// (agents-b-red-handback-relaunch-owed-kept.patch).
+func TestABootRelaunchOfAnUnfinishedLaunchOfALostRoleLaunchesNothing(t *testing.T) {
+	t.Parallel()
+	roles := deploymentRoles(t)
+	r := newDeploymentRolesRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), roles,
+		[]string{"Unfinished checker launch is not relaunched"})
+	relaunched := r.issues[0].key
+	r.on(relaunched)
+	r.givePlan("implementer", "checker")
+	if first := r.openGate(); first != phase.Implementing {
+		t.Fatalf("%s, given `implementer checker`, opened its gate at %s, want implementing", relaunched, first)
+	}
+	r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Step)
+	checker := r.tokenOf(relaunched, deploymentChecker)
+	r.awaitLaunch(checker)
+
+	told := countCoreObligationTold(t, r.st.Pool())
+	withoutChecker := slices.DeleteFunc(slices.Clone(roles), func(role config.Role) bool { return role.Name == deploymentChecker })
+	r.restartWithBetween(withoutChecker, func() {
+		// The checker's launch is left unfinished: launching, with no process recorded, as a stop
+		// between its Spawn and the write of the process it started leaves it.
+		tag, err := r.st.Pool().Exec(context.Background(), `update claims set state = $2, locator = null where token = $1`,
+			string(checker), string(supervise.StateLaunching))
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("leave the checker's launch of %s unfinished = %d rows, %v; want its one row", relaunched, tag.RowsAffected(), err)
+		}
+	})
+
+	testwait.Eventually(t, "the boot's relaunch to hand "+relaunched+"'s checker start to the workflow and launch nothing", func() bool {
+		for line := range strings.Lines(r.logs.String()) {
+			if strings.Contains(line, skipLostLaunchLine) && strings.Contains(line, string(checker)) {
+				return true
+			}
+		}
+		return false
+	})
+	const refused = "step 2 names the role checker, which the deployment no longer defines"
+	testwait.Eventually(t, "the checker's start of "+relaunched+" refused on record", func() bool {
+		recorded := startErrorsOfIssue(t, r.st.Pool(), relaunched)
+		return len(recorded) == 1 && strings.HasPrefix(recorded[0], refused)
+	})
+	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool { return len(launchesOf(r.rt, checker)) != 0 }) {
+		t.Fatalf("the boot launched %s's checker %s (%v), want no launch of a lost role", relaunched, checker, launchesOf(r.rt, checker))
+	}
+	var state, failure string
+	var owed bool
+	if err := r.st.Pool().QueryRow(context.Background(), `select state, failure, relaunch_owed_at is not null from claims where token = $1`,
+		string(checker)).Scan(&state, &failure, &owed); err != nil {
+		t.Fatalf("read the claim %s: %v", checker, err)
+	}
+	if state != string(supervise.StateQueued) || failure != "" || owed {
+		t.Fatalf("the checker's claim %s is %s with failure %q and the boot's relaunch owed %t, want queued with no failure and no relaunch owed",
+			checker, state, failure, owed)
+	}
+	if got := told(relaunched); got != 1 {
+		t.Fatalf("%s told the controller of its refused start %d times, want exactly once", relaunched, got)
+	}
+	if got := r.d.state().Issues[relaunched]; got.Phase != phase.Step || got.HoldReason != "" {
+		t.Fatalf("%s after the boot = %s with hold %q, want step without a hold", relaunched, got.Phase, got.HoldReason)
+	}
+}
