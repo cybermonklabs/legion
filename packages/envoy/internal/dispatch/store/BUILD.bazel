@@ -44,6 +44,7 @@ go_library(
         "meaning_vectors_partitions.go",
         "microsecond_ceiling.go",
         "moment.go",
+        "moved_comment_vectors.go",
         "moved_embeddings_copy.go",
         "operating_limits.go",
         "ownerlock.go",
