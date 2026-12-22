@@ -352,6 +352,7 @@ export async function expectQueriesSettled(
   loaded: () => Promise<unknown>
 ): Promise<void> {
   await loaded();
+  // Null means the build exposes no activity reader, which no later instant changes.
   if ((await activityAfterFrames(page)) === null) {
     await quietWindow(traffic);
     return;
@@ -420,6 +421,7 @@ export async function expectNothingLater(
   loaded: () => Promise<unknown>
 ): Promise<void> {
   await loaded();
+  // Null means the build exposes no activity reader, which no later instant changes.
   if ((await activityAfterFrames(page)) === null) {
     await quietWindow(traffic);
     return;
