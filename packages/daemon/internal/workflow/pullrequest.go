@@ -2387,26 +2387,28 @@ func (e *Engine) dequeued(ctx context.Context, tx pgx.Tx, fact intake.PullReques
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
+	logRemoval := func(message string, reads int, extra ...any) {
+		e.logOnCommit(ctx, message, append([]any{
+			"issue", issue.Key, "pullRequest", fact.Number, "head", fact.HeadSHA,
+			"reason", fact.Reason, "merging_at_head", why == "", "merge_queue_reads", reads,
+		}, extra...)...)
+	}
 	if why != "" {
-		e.logOnCommit(ctx, "workflow: a pull request left the merge queue where its issue does not merge at that head; nothing is read",
-			"issue", issue.Key, "pullRequest", fact.Number, "head", fact.HeadSHA, "why", why)
+		logRemoval("workflow: a pull request left the merge queue where its issue does not merge at that head; nothing is read", 0, "why", why)
 		return intake.Result{}, nil
 	}
 	if fact.Reason == intake.DequeuedByMerge {
 		if fact.Merge != nil {
-			e.logOnCommit(ctx, "workflow: a pull request in merging left the merge queue by its merge, which the event reports; the merge is applied, and nothing is read",
-				"issue", issue.Key, "pullRequest", fact.Number, "head", fact.HeadSHA, "mergeCommit", fact.Merge.MergeSHA)
+			logRemoval("workflow: a pull request in merging left the merge queue by its merge, which the event reports; the merge is applied, and nothing is read", 0, "mergeCommit", fact.Merge.MergeSHA)
 			return e.merged(ctx, tx, *fact.Merge)
 		}
-		e.logOnCommit(ctx, "workflow: a pull request in merging left the merge queue by its merge; nothing is read, and its closed applies the merge",
-			"issue", issue.Key, "pullRequest", fact.Number, "head", fact.HeadSHA)
+		logRemoval("workflow: a pull request in merging left the merge queue by its merge; nothing is read, and its closed applies the merge", 0)
 		return intake.Result{}, nil
 	}
 	if err := e.enqueue(ctx, tx, issue.Key, read); err != nil {
 		return intake.Result{}, err
 	}
-	e.logOnCommit(ctx, "workflow: a pull request in merging left the merge queue; the daemon reads it from GitHub once",
-		"issue", issue.Key, "pullRequest", fact.Number, "head", fact.HeadSHA)
+	logRemoval("workflow: a pull request in merging left the merge queue; the daemon reads it from GitHub once", 1)
 	return intake.Result{}, nil
 }
 
