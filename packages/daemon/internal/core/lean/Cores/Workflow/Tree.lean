@@ -205,22 +205,12 @@ def retroHoldOf (s : State) (t : Task) : RetroHold × Bool :=
   else if s.openChildren.length > 0 then ({ code := signOffChildOpen, names := openChildNames s.openChildren, before }, true)
   else (default, false)
 
-/-- When a planned task has an explicit retro and at least one implementation, the loader gives
-the retro the role of the last implementation on that line. The adapter also maps that role's
-place-zero row to the retro; neither a non-retro row nor a different role is relabelled.
-Go: `TestRetroLineLoadsLastImplementationRole`, `corerun/workflowcore/line_state_test.go`;
-`daemon-go-7swk5` passes and `daemon-go-86vzx` fails when the adapter's retro role read is
-replaced by `Implementer`. -/
-def RetroLineLoaded (t : Task) : Prop :=
-  ∀ impl, t.line.reverse.find? (·.implements) = some impl →
-    ∀ retro ∈ t.line, retro.phase = Retro → retro.role = impl.role
-
 /-- A pre-merge retro is held at its own line place; a retro beside the merge has no line place. -/
 def heldRetroRole (t : Task) : String :=
   let step := (stepAt t t.«at»).1
   if step.phase == Retro && step.role != "" then step.role
   else
-    let role := ((t.line.reverse.find? (·.implements)).getD default).role
+    let role := (stepAt t (lastImplementation t)).1.role
     if role != "" then role else Implementer
 
 /-- Go's `holdRetro`: `t` held for its children at its retro, which starts nothing: the owner is told the step finished,
