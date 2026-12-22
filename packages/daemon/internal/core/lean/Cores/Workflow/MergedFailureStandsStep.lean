@@ -18,9 +18,9 @@ tasks, each on main), `report` is the settle of `preSettle`: the failure's defec
   move on and the settle (`MergedFailureFrames.rowAt_moveOn`, `rowAt_settleAttestations`), and the evidence
   (`MergedFailureKept.evidence_kept`);
 - (b) one defect of each named task, holding the report's words and its step's run (`MergedFailureRecorded`);
-- (c) the move on goes on as after a pass (`MergedFailureFrames.task_moveOn`); the settle leaves the task, moves it on,
-  or rejoins it for a join that, as the move left it, is no longer current against the report's tasks
-  (`task_settleAttestations`, `MergedFailureJoin.joinedCurrent_report`), the failure's own rejoin excluded by its mark
+- (c) the move on goes on as after a pass (`MergedFailureFrames.task_moveOn`); the settle, its pass repeated, leaves the
+  task, moves it on, or rejoins it, or the task it moved on, for a join no longer current against the report's tasks
+  (`task_settleAttestations`, `MergedFailureJoin.joinedCurrent_frame`), the failure's own rejoin excluded by its mark
   (`preSettle_marked`); the only end of its run at its place is failed (`endSteps_moveOn`,
   `endSteps_settleAttestations`).
 -/
@@ -418,7 +418,7 @@ theorem out_task (h : Prem s r) :
     rw [← (DoneOnly.shape_eq e).2.2]
     exact h.contract.2.2 v hv
   rcases MergedFailureFrames.task_settleAttestations (MergedFailureReads.preSettle s t r) (Case.index s r)
-    (pre_nodup h) (pre_ti h) hlen (preSettle_marked (t := t) h) with e | g | ⟨himp, hj, e⟩
+    (pre_nodup h) (pre_ti h) hlen (preSettle_marked (t := t) h) with e | g | ⟨himp, M, hMT, hj, e⟩
   · left
     rw [e]
     exact hM.1
@@ -426,7 +426,17 @@ theorem out_task (h : Prem s r) :
   · right
     have hi : implements (taskM s t r) = implements (Case.task s r) := by
       unfold implements; rw [hM.2.2.1]
-    exact ⟨hi ▸ himp, taskM s t r, hM.1, MergedFailureJoin.joinedCurrent_report h _ hj, e⟩
+    -- The settle read `M`'s join on its own pass's tasks, a join stale on the settle's input, so on the report's tasks.
+    have hjs : joinedCurrent s.tasks M = false := by
+      cases hc : joinedCurrent s.tasks M
+      · rfl
+      · rw [MergedFailureJoin.joinedCurrent_frame (MergedFailureJoin.preSettle_frame (t := t) h)
+          (MergedFailureJoin.task_not_passed h) M hc] at hj
+        exact absurd hj (by decide)
+    refine ⟨hi ▸ himp, M, ?_, hjs, e⟩
+    rcases hMT with rfl | g
+    · exact hM.1
+    · exact GoesOnAsPass.trans hM.1 g
 
 end
 

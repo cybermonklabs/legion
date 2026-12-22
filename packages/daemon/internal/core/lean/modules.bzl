@@ -1211,6 +1211,7 @@ MODULES = {
     "Cores.Workflow.MergedFailureFrames": [
         "Cores.Workflow.MergedNeverBack",
         "Cores.Workflow.Proofs",
+        "Cores.Workflow.SettleWaits",
     ],
     "Cores.Workflow.MergedFailureJoin": [
         "Cores.Workflow.MergedFailureReads",
