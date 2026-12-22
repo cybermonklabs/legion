@@ -108,7 +108,7 @@ func RebuildAll(ctx context.Context, pool Pool, origins text.Origins) (Rebuild, 
 	}{
 		{"artifact", `
 			select a.id::text from artifacts a
-			where exists (select 1 from artifact_versions v where v.artifact_id = a.id and v.markdown is not null)
+			where exists (select 1 from artifact_versions v where v.artifact_id = a.id and v.markdown is null)
 			  and not ` + DocumentRetired(`a.id`) + `
 			order by a.id`, &report.Documents},
 		{"ask", `select id::text from asks order by id`, &report.Asks},
