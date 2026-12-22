@@ -42,7 +42,7 @@ func TestIssueFactsKeepARepairCommentWhole(t *testing.T) {
 		"mention\tSee the Affected at merge " + merge + ": record",
 		"long\t" + firstLine,
 	}, "\n")
-	insert("RB", 9400001)
+	insert("RB", 9500001)
 	if got := bodies("RB"); got != want {
 		t.Errorf("events.issue_facts' bodies:\n got %s\nwant %s", got, want)
 	}
@@ -67,7 +67,7 @@ func TestIssueFactsKeepARepairCommentWhole(t *testing.T) {
 	}
 	alter(t.Context(), strings.Replace(current, repairRule, "", 1))
 	t.Cleanup(func() { alter(context.Background(), current) })
-	insert("RC", 9400011)
+	insert("RC", 9500011)
 	controlWant := strings.Replace(want, "||VLX-165, VLX-197||python3 -I .legion/spec-change/route.py affected", "", 1)
 	if got := bodies("RC"); got != controlWant {
 		t.Errorf("control: under the timeline migration's DEFAULT the bodies are\n %s\nwant\n %s", got, controlWant)
