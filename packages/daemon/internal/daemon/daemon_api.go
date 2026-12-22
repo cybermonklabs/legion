@@ -129,6 +129,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var keeper *controllerKeeper
 	if cfg.ControllerLaunch == config.ControllerLaunchDaemon {
 		keeper = newControllerKeeper(s.supervisor.ctx, s.supervisor, p.project, p.controllerRetry, cfg.ControllerTurnBound, s.log)
+		keeper.release = p.release
 		keeper.recordLaunchesIn(s.runtime, st)
 	}
 	// The runtime's read of which pod an issue's Sandbox holds now, which the confirmation of an
@@ -200,6 +201,8 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		RoleHoldersChanged:   roleHoldersChanged,
 		ReleaseRecords:       st,
 		ClaimActivity:        st,
+		ProjectReleaseHolds:  p.release.held,
+		ProjectRelease:       newProjectReleaser(s, st, workflow),
 		// Three test seams alone (overrides.gateRegistrationRead, overrides.statusWriteRead,
 		// overrides.afterSignOffStatusWrite); nil in production.
 		GateRegistrationRead:    p.gateRegistrationRead,
