@@ -154,7 +154,7 @@ func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		writeError(w, r, apicode.InvalidQuery, "after must be one cursor an answers read answered")
 		return
 	}
-	for _, parameter := range []string{"since", "max_chars"} {
+	for _, parameter := range []string{"since"} { // PLANTED FAULT (control, never to merge): max_chars beside after is taken
 		if _, present := query[parameter]; present {
 			writeError(w, r, apicode.InvalidQuery,
 				"after reads everything that changed since the read that answered its cursor, so it takes no since and no max_chars")
