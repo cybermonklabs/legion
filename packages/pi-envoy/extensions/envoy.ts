@@ -27,7 +27,7 @@ import {
   DELIVERY_CAPABILITIES,
   type DeliveryCapability,
   GITHUB_TOPIC_PREFIX,
-  isGithubCIKindSubject,
+  githubNamedOnlyKind,
   LISTENER_CALL_ATTEMPTS,
   LISTENER_CALL_RETRY_DELAY_MS,
   LISTENER_CALL_TIMEOUT_MS,
@@ -42,7 +42,7 @@ import {
   SHELL_INPUT_CAPABILITY,
   slackTopicChannel,
   topicForms,
-  topicNamesGithubCIKind,
+  topicNamesGithubKind,
   zodSchemaApi,
 } from "@legion/contracts";
 import { MOVED_ACCEPTED_SEND_REPLY, shellCommandFrom } from "@legion/contracts/agent-stream";
@@ -4157,10 +4157,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     await underWay(owner.sessionID, async () => {
       if (hasRelayedSubagentTopics) {
         const forms = topicForms(frame.subject);
-        const ci = forms.some(isGithubCIKindSubject);
+        const namedOnly = forms.map(githubNamedOnlyKind).find((kind) => kind !== undefined);
         const sinceLimit = frame.storedAtMs + FOLLOW_CLOCK_ALLOWANCE_MS;
         const reaches = (topic: string): boolean =>
-          (!ci || topicNamesGithubCIKind(topic)) &&
+          (namedOnly === undefined || topicNamesGithubKind(topic, namedOnly)) &&
           topicForms(topic).some((pattern) =>
             forms.some((subject) => subjectsOverlap(pattern, subject))
           );

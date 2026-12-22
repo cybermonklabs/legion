@@ -24748,9 +24748,19 @@ describe("envoy OMP extension", () => {
       expect(host.parent.messages.join("\n")).toContain("parent-only-delivery");
       expect(natsState.controls.has(shared)).toBe(true);
 
+      const streamPrefix = "notifications.github.acme.current.stream";
+      await tool(host.parent, "subscribe", [`${streamPrefix}.>`]);
+      await tool(child, "subscribe", ["notifications.github.acme.current.>"]);
+      await publish(`${streamPrefix}.read`, "named-stream-parent-only", 11, true);
+      expect(child.messages.join("\n")).not.toContain("named-stream-parent-only");
+
+      await tool(child, "subscribe", [`${streamPrefix}.>`]);
+      await publish(`${streamPrefix}.read`, "named-stream-shared", 12, true);
+      expect(child.messages.join("\n")).toContain("named-stream-shared");
+
       await child.handlers.get("session_shutdown")?.({}, child.context);
       expect(removed).toContain(childOnly);
-      await publish(childOnly, "late-child-delivery", 11);
+      await publish(childOnly, "late-child-delivery", 13);
       expect(child.messages.join("\n")).not.toContain("late-child-delivery");
       expect(host.parent.messages.join("\n")).not.toContain("late-child-delivery");
     } finally {
