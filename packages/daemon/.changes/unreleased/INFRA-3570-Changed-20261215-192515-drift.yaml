@@ -14,9 +14,8 @@ body: |-
   `pod_update_rounds_per_minute` allows, which it shares with the update rounds the sweep opens.
   Other drift that drains still waits for the pod to be next made.
 
-  The silence sweep judges the worker of each open step of an issue, whatever phase the issue's
-  record names, and an architect silent over an open acceptance of any task of its plan is told
-  that acceptance again, each acceptance judged by its own run.
+  An architect silent over an open acceptance of any task of its plan is told that acceptance
+  again, each acceptance judged by its own run.
 time: 2026-12-15T19:25:15Z
 custom:
   Issue: INFRA-3570

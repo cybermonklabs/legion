@@ -251,21 +251,30 @@ func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ su
 	return hears, nil
 }
 
-// rootRun answers supervise's Deps.RootRun from the issue record: the run the root's architect of
-// c's tree runs on, the tree's run (record.Issue.ArchitectGeneration), which is the run a root
-// architect's task is stamped with (the workflow's start of it, record.Issue.GenerationOf), and
-// which such a task held by a launch that waited across the tree's close and reopen must be of to
-// launch the claim. A root's next change raises the root's own generation and leaves this run. A
-// tree no issue backs stands in no run, and answers 0.
-func (w *workflowRuntime) rootRun(ctx context.Context, c supervise.Claim) (uint64, error) {
-	root, err := w.recordedIssue(ctx, c.Tree)
-	if err != nil {
-		return 0, fmt.Errorf("read the run the root of %s stands in: %w", c.Tree, err)
+// rootRunHears answers supervise's Deps.RootRunHears from one read of the root issue's record, in
+// a read-only transaction of its own: whether d, a root architect's task held by a launch that
+// waited across its tree's close and reopen, is of the run the root's architect of c's tree runs
+// on, the tree's run (record.Issue.ArchitectGeneration), which is the run such a task is stamped
+// with (the workflow's start of it, record.Issue.GenerationOf) and which a root's next change
+// leaves, and whether that root has an architect to hear it (workflow.ArchitectHears, as
+// rootHears reads it). The run and the answer come from the same read: a re-admission that commits
+// between two reads raises the tree's run and can give the root its slot, so a run read before it
+// and an answer read after it would launch an earlier run's task. A tree no issue backs stands in
+// no run, and answers false.
+func (w *workflowRuntime) rootRunHears(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
+	var holds bool
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		holds = false
+		root, err := w.records.Issue(ctx, tx, c.Tree)
+		if err != nil || root == nil || root.ArchitectGeneration() != d.Generation {
+			return err
+		}
+		holds, err = workflow.ArchitectHears(ctx, tx, w.records, *root, w.gatedSteps)
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("read whether the root of %s stands in run %d and has an architect to hear its task: %w", c.Tree, d.Generation, err)
 	}
-	if root == nil {
-		return 0, nil
-	}
-	return root.ArchitectGeneration(), nil
+	return holds, nil
 }
 
 // treeClosable answers supervise's Deps.TreeClosable: a tree a workflow issue backs closes when
@@ -295,61 +304,4 @@ func (w *workflowRuntime) recordedIssue(ctx context.Context, key string) (*recor
 		return err
 	})
 	return issue, err
-}
-
-// worksCurrentRun answers the supervisor's question of whether c still works its issue's current
-// run (supervisor.worksCurrentRun), which decides whether c's background work holds another claim's
-// adoption of the issue's working copy (supervisor.claimBackgroundWork), in one read-only
-// transaction. An architect does: it owns its issue in every phase, and its background work, a
-// subagent among it, may write in the issue's copy. Any other role does while it works an open
-// step of the issue's run (openStepRun), except its retro: a worker in its retro, beside the merge
-// or after it, has handed off its work on the copy, and the retro's task names no phase and adopts
-// no copy (workflow's handRetroTask). Its open retro run would otherwise keep its jobs holding the
-// merger's task for as long as the retro stands, up to its bound; its turns still hold through
-// claimInTurn. A claim on an issue the daemon does not record does, as stepStands holds such a
-// claim's task: the workflow never made it.
-func (w *workflowRuntime) worksCurrentRun(ctx context.Context, c supervise.Claim) (bool, error) {
-	if c.Role == claim.RoleArchitect {
-		return true, nil
-	}
-	works := true
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := w.records.Issue(ctx, tx, c.Issue)
-		if err != nil || issue == nil {
-			return err
-		}
-		var at phase.Phase
-		_, at, works, err = openStepRun(ctx, w.records, tx, issue.Key, issue.Generation, c.Token)
-		works = works && at != phase.Retro
-		return err
-	}); err != nil {
-		return false, fmt.Errorf("read whether %s's %s works the issue's current run: %w", c.Issue, c.Role, err)
-	}
-	return works, nil
-}
-
-// openStepRun is the run token's claim works at an open step of issue's run generation, and that
-// step's phase: the run the claim runs or last ran there (record.Store.RunOfClaim) is open and of
-// that run, its kind and role name a phase, and its step still stands at that phase
-// (record.Store.StandingRun, held to that run's task, role and entry). works is false for a claim
-// that works no such step: one whose step has ended, one whose run is of an earlier run of the
-// issue, and one that ran no step of it. It is the one statement of that rule for the reader that
-// asks whether a claim works its issue now: the background hold of another claim's adoption of the
-// issue's working copy (workflowRuntime.worksCurrentRun).
-func openStepRun(ctx context.Context, records record.Store, tx pgx.Tx, issue string, generation uint64,
-	token claim.Token) (run record.Run, at phase.Phase, works bool, err error) {
-	run, found, err := records.RunOfClaim(ctx, tx, issue, generation, token)
-	if err != nil || !found || run.Mark != record.RunOpen || run.Ref.Generation() != generation {
-		return record.Run{}, "", false, err
-	}
-	at, known := run.Phase()
-	if !known {
-		return record.Run{}, "", false, nil
-	}
-	standing, stands, err := records.StandingRun(ctx, tx, record.RunScope{Issue: issue, Generation: generation, Claim: token,
-		Phase: at, PlanTask: run.Ref.Task().String(), Role: run.Role, Entry: run.Entry.Entry})
-	if err != nil || !stands || standing.Ref != run.Ref {
-		return record.Run{}, "", false, err
-	}
-	return run, at, true, nil
 }

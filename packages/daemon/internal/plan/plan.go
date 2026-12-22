@@ -373,11 +373,11 @@ func (d Deployment) Defines(role string) bool {
 // decides over d's role of its name (Overrides), as RoleOf has it decide every other part of the
 // role; a name of Legion's is never the plan's. A step whose role is of type review — the
 // reviewer, any review role the deployment defines and any review role the issue's plan defines —
-// commits nothing in its phase, so its phase task adopts no working copy, though it works in that
-// checkout as every other role does and its turn still holds another claim's adoption. Every other
-// role that works the checkout commits in its phase: a role of any other type, of the plan or of
-// the deployment, and a role nobody defines. The project controller works no checkout and commits
-// nothing. RoleCommits is the reading of it for a claim of an issue.
+// commits nothing in its phase, so it is a review worker (ReviewWorker), told the recorded head it
+// reviews, though it works in that checkout as every other role does. Every other role that works
+// the checkout commits in its phase: a role of any other type, of the plan or of the deployment,
+// and a role nobody defines. The project controller works no checkout and commits nothing.
+// RoleCommits is the reading of it for a claim of an issue.
 func (d Deployment) CommitsInPhase(role claim.Role, planned *PlanRole) bool {
 	if role == claim.RoleController {
 		return false

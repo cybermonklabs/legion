@@ -159,7 +159,11 @@ func StateChangesAt(changes []stateevent.FieldChange, contract int) ([]stateeven
 }
 
 // storedClaimState is the stored state a row's claim value holds, and the empty state for null,
-// the old value of a claim the store held no row of.
+// the old value of a claim the store held no row of. A row the release before queued holds that
+// release's states, which the upgrade's migrations rewrote in the claims table but not in pending
+// rows: a suspended or retired claim is queued with its session kept
+// (20261222043500_claim_suspension_removed, 20261222043505_claims_over), and a launch_uncertain
+// claim is launching, so such a row is served in those states' words.
 func storedClaimState(value json.RawMessage) (supervise.ClaimState, error) {
 	var state *string
 	if err := json.Unmarshal(value, &state); err != nil {
@@ -167,6 +171,12 @@ func storedClaimState(value json.RawMessage) (supervise.ClaimState, error) {
 	}
 	if state == nil {
 		return "", nil
+	}
+	switch *state {
+	case "suspended", "retired":
+		return supervise.StateQueued, nil
+	case "launch_uncertain":
+		return supervise.StateLaunching, nil
 	}
 	return supervise.ClaimState(*state), nil
 }
