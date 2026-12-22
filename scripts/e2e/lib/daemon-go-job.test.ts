@@ -3068,7 +3068,11 @@ test.each([
   const listedTest = { Action: "output", Package: event.Package, Output: "TestWanted\n" };
   const listed = fault === "empty inventory" ? [] : [listedTest];
   if (fault === "duplicate inventory name") listed.push(listedTest);
-  const records = [start, ...listed, { ...start, Action: "pass" }];
+  const records: { Action: string; Package: string; Output?: string }[] = [
+    start,
+    ...listed,
+    { ...start, Action: "pass" },
+  ];
   if (fault === "two inventory packages") {
     const Package = "example.test/daemon/other";
     records.push(
