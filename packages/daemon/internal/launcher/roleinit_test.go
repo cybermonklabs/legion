@@ -49,7 +49,7 @@ func init() {
 // stagePlan is what the stage builds and runs. Mount is the directory it covers with a memory
 // filesystem of its own, so the layout it builds — and the role's own mounts over it — stay out
 // of the machine's filesystem and out of the test process's view. Deadline is when a wait of the
-// stage's, or of its agents', gives up: the test's beforeDeadline, which ends before the stage's
+// stage's, or of its agents', gives up: the test's waitBound, which ends before the stage's
 // own -test.timeout (reentry) and its agents', so a wait spent to it still leaves the stage its
 // time to print what it read.
 type stagePlan struct {
@@ -127,7 +127,7 @@ func TestARoleRunsInNamespacesOfItsOwn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan := stagePlan{Mount: stageMountPoint(t), Role: "a", Sibling: "b", Owner: "acme", Deadline: time.Now().Add(beforeDeadline(t))}
+	plan := stagePlan{Mount: stageMountPoint(t), Role: "a", Sibling: "b", Owner: "acme", Deadline: time.Now().Add(waitBound(t))}
 	encoded, err := json.Marshal(plan)
 	if err != nil {
 		t.Fatal(err)
@@ -1014,8 +1014,8 @@ func takeDetached(who, token string, hold roleHold) detachedReading {
 // for only once every other process of the namespace is gone (kernel/pid_namespace.c,
 // zap_pid_ns_processes), so there the first reading is the answer. gVisor's init sends each of
 // them SIGKILL and exits without that wait (pkg/sentry/kernel/task_exit.go, exitChildrenLocked),
-// so a process can still be ending: the reading waits for it until deadline, the test binary's
-// own less beforeDeadline's margin, and a process still there then is one the namespace's end
+// so a process can still be ending: the reading waits for it until deadline, the end of the
+// test's waitBound, and a process still there then is one the namespace's end
 // left alive. It reads every generation's at once, after the last generation: a wait spent to
 // the deadline then leaves no generation still to run, so the row fails by name rather than at
 // the binary's own deadline. A scan reads every process of the machine, which on a loaded

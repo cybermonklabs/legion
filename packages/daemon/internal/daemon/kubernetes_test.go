@@ -1186,10 +1186,9 @@ func TestTheNatsSeedReachesTheSandboxRuntimeAsTheProvidersSecrets(t *testing.T) 
 }
 
 // awaitHealthz returns once the daemon answers /healthz, and fails at once if it exits first. The
-// wait sets no span of its own: it asks until the test binary's deadline less testwait's margin
-// (testwait.Remaining), so a daemon a loaded machine boots slowly is waited for (one beside six
-// busy loops on a two-CPU pod took 14 s to reach its intake stage), and one that never answers
-// fails naming the last error its poll read.
+// wait asks until testwait.Remaining's bound ends, so a daemon a loaded machine boots slowly is
+// waited for (one beside six busy loops on a two-CPU pod took 14 s to reach its intake stage), and
+// one that never answers fails naming the last error its poll read.
 func awaitHealthz(t *testing.T, cfg config.Config, done chan error) {
 	t.Helper()
 	var err error
