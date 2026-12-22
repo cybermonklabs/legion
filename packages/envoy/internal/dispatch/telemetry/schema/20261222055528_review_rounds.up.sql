@@ -13,7 +13,7 @@
 -- the GitHub lane caps a body at 2,048 runes (contracts.maxEnvelopeTextRunes), which cuts most
 -- footers off, and legion_footer, which the lane computes from the whole body, says so.
 --
--- As the timeline's views do (20261222010854_issue_timeline), the view reads a narrow table that
+-- As the timeline's views do (20261222030000_issue_timeline), the view reads a narrow table that
 -- ClickHouse fills from each insert into events.github_deliveries, keyed by what a read names: the
 -- pull request, then the review. A reader names the issues it wants by project and issue_key;
 -- the view joins the issue's credited pull requests (events.pull_request_credits) to the table, so

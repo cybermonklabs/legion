@@ -56,7 +56,8 @@ import {
 rowWaits(libRowBoundMs);
 
 // The parser is fetched into this file's own directory, which its afterAll removes: bun test runs
-// no `exit` handler, so a directory of the scan's own would outlive the run.
+// no `exit` handler, so a directory of the scan's own would outlive the run. Under Bazel the shfmt
+// tool names the parser in LEGION_TEST_SHFMT, and nothing is fetched.
 const shfmtHome = temporaryDirectory("source-scan-shfmt");
 beforeAll(() => fetchShfmtIn(shfmtHome));
 afterAll(() => fetchShfmtIn(undefined));
