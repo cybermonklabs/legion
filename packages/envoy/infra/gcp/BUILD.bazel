@@ -148,6 +148,7 @@ go_test(
         "listener_grace_test.go",
         "listener_seed_env_test.go",
         "natshub_callout_test.go",
+        "natshub_clickhouse_test.go",
         "natshub_listener_test.go",
         "natshub_refusals_test.go",
         "natshub_test.go",
