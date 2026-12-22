@@ -6,7 +6,7 @@ set -euo pipefail
 # case prints a `PASS:` line, and each group ends with a line of its own, once the bound of every
 # database client container its cases ran is checked.
 group_names=(env-spellings-1 env-spellings-2 env-reads env-writer-1 env-writer-2 rollback-1 rollback-2
-  schema-key url-refused-1 url-refused-2 url-accepted)
+  schema-key url-refused-1 url-refused-2 url-accepted latest-selector)
 if (($# == 1)) && [[ "$1" == --groups ]]; then
   printf '%s\n' "${group_names[@]}"
   exit 0
@@ -125,11 +125,22 @@ EOF
   : >"$argv"
 }
 
+# AUTODEPLOY_TEST_COMMITS: the commits jj lists for the 30 ancestors of origin main's default tip,
+# newest first. Default: new-image (the one commit the existing cases use).
 cat >"$bin/jj" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
-  *" git fetch"*) ;;
-  *"ancestors(main@origin, 30)"*) printf 'new-image\n' ;;
+  # Like jj's, this fetch writes to standard error when nothing changed, and names a failure there.
+  *" git fetch"*)
+    if [[ "${AUTODEPLOY_TEST_ORIGIN:-}" == fetch-failed ]]; then
+      printf 'Error: fake fetch refused\n' >&2
+      exit 1
+    fi
+    printf 'Nothing changed.\n' >&2
+    ;;
+  *" bookmark list "*) printf '%s' "${AUTODEPLOY_TEST_ORIGIN_TIP-1111111111111111111111111111111111111111}" ;;
+  *'ancestors(commit_id("1111111111111111111111111111111111111111"), 30)'*) printf '%s\n' ${AUTODEPLOY_TEST_COMMITS:-new-image} ;;
+  *'ancestors('*) printf 'unpinned-image\n' ;;
   *"description.first_line()"*) printf 'test deployment\n' ;;
 esac
 EOF
@@ -147,8 +158,35 @@ held_migration_commits() {
     touch "$AUTODEPLOY_TEST_SCHEMA.held"
   fi
 }
+# Both ways of reading an image are recorded, so a case can show the deployer read none.
+if [[ -n "${AUTODEPLOY_TEST_MANIFEST_MARKER:-}" && ("$1" == buildx || "$1" == manifest) ]]; then
+  printf '%s\n' "$*" >>"$AUTODEPLOY_TEST_MANIFEST_MARKER"
+fi
 case "$1" in
+  buildx)
+    # docker buildx imagetools inspect --format <the revision annotation> IMAGE:TAG
+    if [[ $# != 6 || "$2 $3 $4" != 'imagetools inspect --format' ||
+      "$5" != '{{index .Manifest.Annotations "org.opencontainers.image.revision"}}' ]]; then
+      exit 1
+    fi
+    mf="${AUTODEPLOY_TEST_MANIFESTS:-}/${6##*:}"
+    if [[ -n "${AUTODEPLOY_TEST_MANIFESTS:-}" && -f "$mf" ]]; then
+      exec jq -j '(.annotations // {})["org.opencontainers.image.revision"] |
+        if . == null then "" elif type == "string" then . else error("invalid revision annotation") end' "$mf"
+    fi
+    exit 1
+    ;;
   manifest)
+    # Serve manifests from $AUTODEPLOY_TEST_MANIFESTS/<tag> when that directory is set;
+    # otherwise exit 0 with no output, as the old stub did.
+    if [[ -n "${AUTODEPLOY_TEST_MANIFESTS:-}" ]]; then
+      shift  # manifest
+      shift  # inspect
+      tag="${1##*:}"
+      mf="$AUTODEPLOY_TEST_MANIFESTS/$tag"
+      if [[ -f "$mf" ]]; then cat "$mf"; exit 0; fi
+      exit 1
+    fi
     exit 0
     ;;
   run)
@@ -225,6 +263,16 @@ case "$1" in
     ;;
 esac
 EOF
+# Default manifests: the existing groups use `new-image` as the one commit on main. The deployer
+# reads latest's revision annotation to find which commit to deploy, so the default latest
+# manifest names `new-image`. Groups that need a different fixture set AUTODEPLOY_TEST_MANIFESTS
+# to a directory of their own.
+default_manifests="$root/default-manifests"
+mkdir -p "$default_manifests"
+jq -n --arg sha new-image '{"mediaType":"application/vnd.oci.image.index.v1+json","annotations":{"org.opencontainers.image.revision":$sha}}' > "$default_manifests/latest"
+printf '{"mediaType":"application/vnd.oci.image.index.v1+json"}\n' > "$default_manifests/new-image"
+export AUTODEPLOY_TEST_MANIFESTS="$default_manifests"
+
 # curl answers on Dispatch's port alone, AUTODEPLOY_TEST_PORT (default 8766): a check that dials
 # another, a quoted port among them, gets nothing, as from a port no process listens on. /healthz
 # answers 200 with NATS connected, but for new-image with AUTODEPLOY_TEST_CANDIDATE_NATS set, which
@@ -644,6 +692,29 @@ done
 # This file's groups: each is a function whose body is its cases as they stood at the top level,
 # unindented.
 group_rollback_1() {
+for fault in fetch-failed no-unconflicted-bookmark; do
+  fresh_env
+  marker="$root/manifest-$fault"
+  if [[ "$fault" == fetch-failed ]]; then
+    tip=1111111111111111111111111111111111111111
+    reason="could not fetch origin: Error: fake fetch refused"
+  else
+    tip=
+    reason="origin's main bookmark has no single unconflicted tip"
+  fi
+  # Standard error goes to a file of its own: the stop reason belongs on standard output, the
+  # deployer's log, beside every other line it writes.
+  output=$(AUTODEPLOY_TEST_ORIGIN="$fault" AUTODEPLOY_TEST_ORIGIN_TIP="$tip" \
+    AUTODEPLOY_TEST_MANIFEST_MARKER="$marker" test_stderr_fd=4 deploy_once 4>"$root/stderr-$fault") || true
+  if [[ -e "$marker" || -s "$log" ]]; then
+    fail "deployer looked for or started an image with origin state $fault"
+  fi
+  if [[ "$output" != *"$reason; not deploying"* || "$(<"$root/stderr-$fault")" == *"$reason"* ]]; then
+    fail "deployer did not report on its standard output why origin state $fault stopped it; its standard error held: $(<"$root/stderr-$fault")"
+  fi
+  printf 'PASS: %s stops before any image inspection\n' "$fault"
+done
+
 # A deploy that fails its origin check with the schema where it was stops the candidate, confirms
 # it stopped, reads the schema, and rolls back. Every database client gets the URL without its
 # password and the password as PGPASSWORD.
@@ -676,7 +747,10 @@ fi
 if [[ $(grep -c '^docker run ' "$argv") -ne 3 || $(grep -c '^docker run --init ' "$argv") -ne 3 ]]; then
   fail 'deployer ran a database client container without --init, which a timeout could not stop'
 fi
-printf 'PASS: %s\n' 'a deploy that fails its origin check stops the candidate, confirms the stop, reads the schema, backs up once and rolls back, with no password in any output or argument'
+if [[ "$output" == *"Nothing changed."* ]]; then
+  fail "deployer printed what jj's fetch wrote on a fetch that succeeded"
+fi
+printf 'PASS: %s\n' 'a deploy that fails its origin check stops the candidate, confirms the stop, reads the schema, backs up once and rolls back, with no password in any output or argument and nothing of a fetch that succeeded'
 
 # A new image that serves with its NATS connection failing (`nats` false) fails the health check
 # and is rolled back, as when Dispatch exited at boot without NATS; one with NATS turned off
@@ -1046,6 +1120,77 @@ if [[ $(<"$compose/.env") != *"ENVOY_IMAGE_TAG=old-image"* ]]; then
   fail 'deployer persisted the failed image tag after a pull failure'
 fi
 printf 'PASS: %s\n' 'a failed pull changes nothing, and the next --once pass tries the pull again'
+}
+
+latest_refused() {
+  local case_name=$1 diagnostic=$2
+  fresh_env
+  output=$(test_stderr_fd=2 deploy_once 2>"$root/latest.stderr") ||
+    fail "$case_name: deployer exited $?"
+  if [[ -s "$log" ]] || ! grep -qx 'ENVOY_IMAGE_TAG=old-image' "$compose/.env"; then
+    fail "$case_name: deployment attempted"
+  fi
+  [[ ! -s "$root/latest.stderr" ]] ||
+    fail "$case_name: unexpected stderr: $(<"$root/latest.stderr")"
+  [[ "${output#* }" == "$diagnostic" ]] ||
+    fail "$case_name: expected only '$diagnostic' on stdout"
+  printf 'PASS: %s leaves the deployed tag unchanged and logs on stdout\n' "$case_name"
+}
+
+group_latest_selector() {
+# The deployer selects the main commit whose image `latest` names (its revision annotation),
+# not the newest commit with any published image.
+manifests="$root/manifests"
+mkdir -p "$manifests"
+export AUTODEPLOY_TEST_MANIFESTS="$manifests"
+export AUTODEPLOY_TEST_COMMITS="newer-image new-image"
+
+# Both commits have published images (distinct manifests).
+printf '{"mediaType":"application/vnd.oci.image.index.v1+json","config":{"digest":"sha256:aaa"}}\n' > "$manifests/newer-image"
+printf '{"mediaType":"application/vnd.oci.image.index.v1+json","config":{"digest":"sha256:bbb"}}\n' > "$manifests/new-image"
+# latest is annotated with the OLDER commit (new-image), not the newer one.
+jq -n --arg sha new-image '{"mediaType":"application/vnd.oci.image.index.v1+json","annotations":{"org.opencontainers.image.revision":$sha}}' > "$manifests/latest"
+
+fresh_env
+output=$(AUTODEPLOY_TEST_REDIRECT=http://browser.test:8766/auth/callback deploy_once) ||
+  fail "deployer exited $? for a readable latest"
+if [[ "$output" == *"deployed new-image ("* ]]; then
+  printf 'PASS: %s\n' 'deployer selects the commit latest names (new-image), not the newest published (newer-image)'
+else
+  fail "deployer did not deploy new-image; output: $output"
+fi
+grep -qx 'ENVOY_IMAGE_TAG=new-image' "$compose/.env" ||
+  fail "deployer did not persist new-image"
+# The deployer must not have tried newer-image at all.
+if [[ "$output" == *"newer-image"* ]]; then
+  fail "deployer mentioned newer-image, which it should never consider"
+fi
+printf 'PASS: %s\n' 'deployer did not consider the newer published commit'
+
+printf '%s\n' '{"annotations":{"org.opencontainers.image.revision":"off-main"}}' >"$manifests/latest"
+latest_refused 'revision outside the selected main history' 'latest image revision does not match any of the last 30 main commits'
+
+rm -f "$manifests/latest"
+latest_refused 'missing latest' 'could not read latest image'
+
+printf '%s\n' '{' >"$manifests/latest"
+latest_refused 'malformed latest index' 'could not read latest image'
+
+printf '%s\n' '{}' >"$manifests/latest"
+latest_refused 'missing annotations' 'latest image has no readable revision annotation'
+
+printf '%s\n' '{"annotations":null}' >"$manifests/latest"
+latest_refused 'null annotations' 'latest image has no readable revision annotation'
+
+printf '%s\n' '{"annotations":{"org.opencontainers.image.revision":null}}' >"$manifests/latest"
+latest_refused 'null revision' 'latest image has no readable revision annotation'
+
+printf '%s\n' '{"annotations":{"org.opencontainers.image.revision":123}}' >"$manifests/latest"
+latest_refused 'non-string revision' 'could not read latest image'
+
+# Restore defaults.
+export AUTODEPLOY_TEST_MANIFESTS="$default_manifests"
+unset AUTODEPLOY_TEST_COMMITS
 }
 
 # Each group runs as the function group_ and its name with each - as _. A group_ function the list

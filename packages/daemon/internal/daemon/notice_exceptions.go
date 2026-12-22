@@ -531,10 +531,10 @@ func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, re
 // supersededKept), the copy that would have carried its claims on never being written. Nor is
 // a notice whose architect stopped with its finished tree (stoppedWithTree): nothing of the close
 // is sent to it, and a person's spec decision such a notice reports goes to the controller instead
-// (parkDecision), and a notice of the issue's pod is written on the issue (writeUnheardPodNotice). Those checks
-// read the claim from memory, outside ApplyFact's lock, which the
-// ready handler holds, so a copy can still lose the race to a ready; the notice executor checks
-// again when it runs the row. An owner-step that is not queued again writes no end of its notice
+// (parkDecision), and a notice of the issue's pod is written on the issue (writeUnheardPodNotice).
+// Those checks read the claim (heldClaim) outside ApplyFact's lock, which the ready handler holds,
+// so a copy can still lose the race to a ready; the notice executor checks again when it runs
+// the row. An owner-step that is not queued again writes no end of its notice
 // here: the row the executor runs ends it as it finishes (finishOwnerStep), and an earlier
 // listener reports a failed forward only after that finish.
 //
@@ -685,7 +685,7 @@ func (r *outbox) issueTree(ctx context.Context, issue string) (root string, ling
 }
 
 // catchUpSuperseded says whether a newer catch-up than catchUp exists for its architect, the
-// architect of the catch-up's own issue: held, that claim as this daemon supervises it, has said it
+// architect of the catch-up's own issue: held, that claim as heldClaim reads it, has said it
 // is ready at a later launch than the one catchUp was written for, and that launch's ready wrote
 // one (workflow's claimReady), queued or delivered; or issue, the catch-up's own issue as recorded
 // now, is at a later generation — a root re-admitted, or a child re-entered — whose start writes
@@ -702,7 +702,7 @@ func catchUpSuperseded(catchUp record.CatchUp, held supervise.Claim, issue *reco
 }
 
 // copyDueAtOnce says whether the next copy of a notice is due at once, given held, the architect's
-// claim as this daemon supervises it (the zero Claim when it does not), resends, the copies of the
+// claim as heldClaim reads it (the zero Claim where there is none), resends, the copies of the
 // notice already sent, and recipient, the session the report (or the listener's 504 answer, as its
 // holder) names. A copy is due at once when the architect's agent has said it is ready
 // (supervise.SaidReady), and it is the first copy or its report names a session other than the

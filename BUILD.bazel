@@ -210,6 +210,21 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# Not .git: in a linked worktree it is a file naming the main repository's git directory (REPO.bazel
+# leaves out .git only where it is a directory, as in CI's clone), and a copy of the tree that holds
+# it, as bazel/bun/runner.sh makes for //:tree, would read and write the checkout's own repository:
+# its git_index `git init` reinitialized it and indexed the copy into the worktree's index
+# (INFRA-7852).
+# keep
+filegroup(
+    name = "all_files",
+    srcs = glob(
+        ["**"],
+        exclude = [".git"],
+    ),
+    visibility = ["//visibility:public"],
+)
+
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 

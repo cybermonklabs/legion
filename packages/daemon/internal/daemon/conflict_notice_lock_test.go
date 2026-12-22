@@ -17,7 +17,7 @@ import (
 // conflict notice's row reaches it. While the row's end holds the fact lock, the start of the
 // implementer comes: supervisor.Create takes the supervisor's lock and waits in Store.AdmitClaim
 // for the fact lock. The end reads the tester's claim under the fact lock without the
-// supervisor's lock (supervisedClaim), so it commits within rowEndBound with no SQLSTATE 25P03,
+// supervisor's lock (heldClaim), so it commits within rowEndBound with no SQLSTATE 25P03,
 // the Create then admits the implementer's claim (createDuringEnd), and the tester is told the
 // conflict once. An end that read the claim through the supervisor's lock would leave the row
 // queued to tell the tester a second time.
