@@ -1254,7 +1254,23 @@ The held rows pair where they agree once every timestamp is masked and every gen
 Once nothing more pairs, each unpaired held row whose key maps through the binder (each id in it its counterpart, every other token itself) to a row the other side holds no hold of holds that row, as `mapped from <side>'s unpaired row`, and the rows pair again until no new row is held (`famMiscPriorStateDiffs`): a row a background pass wrote inside a builder window on one side and outside it on the other is compared with its counterpart; a key holding an unbound id maps to none.
 
 A case with a held row on one side that pairs with none, or a side whose capture read no prior rows, records it: its first 50 differing rows, findings first, each by its table, the SHA-256 of its key, its side, its class with the writer it names, its `xmin` and why it was held (`seed`, `request`, `read <file:line>`, `named by <table>.<column>` or `mapped from <side>'s unpaired row`).
-Each row takes its class by who wrote it, from its `xmin` and the transaction windows the family records on each database (`famMiscWriterLog`): each stack's start-up (its sign-in, token mints, seed project and listener sessions) and each project the family creates there, as the set-up of the build that ran it, and each case's `B` and `H` builder calls and requests (`famMiscPriorStateClass`, `famMiscPriorRecord`):
+Each row takes its class by who wrote it, from its `xmin` and the transaction windows the family records on each database (`famMiscWriterLog`): each stack's start-up (its sign-in, token mints, seed project and listener sessions) and each project the family creates there, as the set-up of the build that ran it, and each case's `B` and `H` builder calls, block-index passes and requests (`famMiscPriorStateClass`, `famMiscPriorRecord`).
+A step's window closes only once the background work it started has committed (`famMiscWriterLog.awaitContinuations`), each work by a fact of its own within its own bound, cited at `B` `da72fb0f`, so the rows that work writes are the step's:
+
+- the outbox's publish record of each event the step wrote, which sets `published_at` and writes its `delivered_to` tuples (`outbox/publisher.go:968`, `:1054-1075`): no such event unpublished and due, within the quiesce's 20 s;
+
+- each term-statistics refresh a related-item check of the step started (`api/related_terms.go:433-450`): its project holds a `search_term_totals` row, or the process logged the refresh's failure (`:440`), within `SearchTermStatsInterval`, 10 minutes (`:46`).
+  A refresh starts where the project held no totals row as the step began and a `related_checks` row of that project, committed in the step's window, records a reason that reaches the refresh's start (`:720-728`); `blank_text`, `project_unresolved` and `too_many_blocks` return before it, and a check recording `search_failed`, `timeout` or `cancelled`, which can come before or after it, fails the step by name (`famMiscRelatedCheckStarts`, `famMiscTermStatsOwed`);
+
+- the coverage fold of the step's coverage deltas (`embedqueue/counts.go:117-121`): no `search_coverage_deltas` row left, within one fold period, its jitter and one fold's timeout, 21 s (`:43-45`);
+
+- the decisions step's node backfill (`docs/decision_step.go:644`): it owes no node (`graphcensus.AsksOwed`), within two of its ticks (`famKeyedSettler.nodeBackfillOwed`);
+
+- the live-edit settlement (`docs/service.go:71-73`, `docs/settlement.go:212`): no document marked pending in the last 5 s and no statement of the settlement's running, within the quiesce's 20 s.
+
+A request's captured effects stay those of its own window; only its writer window closes later.
+Each wait is logged on a `continuation-wait:` line with the time each fact took, and each `doc_updates` row its own window wrote on a `continuation-doc-update:` line with its image; one whose document was never pending while the wait read fails the step by name (`famMiscUnsettledDocUpdates`).
+The classes are:
 
 - `b-seeds`: its `xmin` committed in a window of `B`'s, a set-up step or the builder or the request of any case, named, so it is a difference of `B`'s own two builds;
 
@@ -1262,7 +1278,8 @@ Each row takes its class by who wrote it, from its `xmin` and the transaction wi
 
 - `w-seeds`: its `xmin` committed before the first process after `W`'s seeding served the shared database, `H`'s, or `B`'s where `B` started first (`identifierRoleStack.startXact`), a row `W`'s seeding wrote and the copy holds too; a `B-own` row of `W`'s whose `B-shared` row of the same table and key is `h-writes` is `h-writes`, the copy's state of a row `H`'s side changed;
 
-- `unclassed`: a row in no recorded window, named with its table and `xmin`; each such row is also logged on a `prior-state no-writer row:` line naming the recorded windows it committed between, the last that ended before its `xmin` and the first that began after (`famMiscBetweenWriters`), so its writer can be found.
+- `unclassed`: a row in no recorded window, named with its table and `xmin`; each such row is also logged on a `prior-state no-writer row:` line naming the recorded windows it committed between, the last that ended before its `xmin` and the first that began after (`famMiscBetweenWriters`), so its writer can be found, with its image for a `doc_updates` row.
+  A row of a table a continuation writes is named as a continuation that landed after its window closed, with its work and the step whose window last began before its transaction (`famMiscLateContinuation`); without the wait such a row stays `unclassed` and fails by that name, and inside the window the wait closes it is the step's (`TestFamMiscLateContinuationNamesItsStepAndWriter`).
 
 Two rows a background pass derives from rows `H` wrote are `h-writes`, named by that rule (`famMiscDeriveCounts`), counted from the full prior snapshot:
 

@@ -749,28 +749,36 @@ func (s *famKeyedSettler) settle(t *testing.T, label string, target *identifierR
 // processes.Live.
 func (s *famKeyedSettler) awaitNodeBackfill(t *testing.T, label string, target *identifierRoleStack) {
 	t.Helper()
-	ctx := context.Background()
 	began := time.Now()
 	testwait.Until(t, label+": the decisions step to owe no node on "+target.Role+"'s database", func() (string, bool) {
-		var builds int
-		if err := target.Pool.QueryRow(ctx, identifierLiveBuildsSQL, identifierServerLiveWindow.Seconds()).Scan(&builds); err != nil {
-			t.Fatalf("%s: read the builds live on %s's database: %v", label, target.Role, err)
-		}
-		if builds < 2 {
-			return fmt.Sprintf("%d build(s) live", builds), true
-		}
-		owed, err := graphcensus.AsksOwed(ctx, s.storeOf(t, target))
-		if err != nil {
-			t.Fatalf("%s: read what the decisions step owes on %s's database: %v", label, target.Role, err)
-		}
-		if !owed {
-			return "nothing owed", true
-		}
-		if waited := time.Since(began); waited > 2*docs.BlockIndexReconcileInterval+15*time.Second {
-			t.Fatalf("%s: the decisions step still owes nodes on %s's database after %s, two of its ticks", label, target.Role, waited.Round(time.Second))
-		}
-		return fmt.Sprintf("%d builds live, nodes owed", builds), false
+		return s.nodeBackfillOwed(t, label, target, began)
 	})
+}
+
+// nodeBackfillOwed is one read of awaitNodeBackfill: whether the decisions step owes target's
+// database no node, and what it read, failing the case once it has owed one for two of its ticks
+// since began.
+func (s *famKeyedSettler) nodeBackfillOwed(t *testing.T, label string, target *identifierRoleStack, began time.Time) (string, bool) {
+	t.Helper()
+	ctx := context.Background()
+	var builds int
+	if err := target.Pool.QueryRow(ctx, identifierLiveBuildsSQL, identifierServerLiveWindow.Seconds()).Scan(&builds); err != nil {
+		t.Fatalf("%s: read the builds live on %s's database: %v", label, target.Role, err)
+	}
+	if builds < 2 {
+		return fmt.Sprintf("%d build(s) live", builds), true
+	}
+	owed, err := graphcensus.AsksOwed(ctx, s.storeOf(t, target))
+	if err != nil {
+		t.Fatalf("%s: read what the decisions step owes on %s's database: %v", label, target.Role, err)
+	}
+	if !owed {
+		return "nothing owed", true
+	}
+	if waited := time.Since(began); waited > 2*docs.BlockIndexReconcileInterval+15*time.Second {
+		t.Fatalf("%s: the decisions step still owes nodes on %s's database after %s, two of its ticks", label, target.Role, waited.Round(time.Second))
+	}
+	return fmt.Sprintf("%d builds live, nodes owed", builds), false
 }
 
 // identifierServerLiveWindow is the live window of each server process a stack starts: three of
