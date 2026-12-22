@@ -160,7 +160,6 @@ _RIG_DATA = _PLUGIN_DATA + [
     # scripts/skill-scenarios/rig.test.ts's judge-omp rows (rig.sh's judge_profiles) and its
     # controller profile row (cmd_profile) copy this repository's Oh My Pi pin.
     "//:.omp-pin",
-    "//docs/site:src/content/docs/legion/concepts.md",
     "//packages/dispatch:e2e_files",
     # rig.sh reads the worker image's ARG OMP_SHA256 for the Oh My Pi it installs.
     "//packages/daemon:docker/worker.Dockerfile",
