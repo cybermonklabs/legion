@@ -1,0 +1,15 @@
+Control copy-lag-counts-markers of a native step's copy lag: a marker in ENVOY_MAILBOXES that
+names a source, as a registration marker names its registration record, counts as a copy of it.
+It must fail the copy lag subtest of TestEachNativeStepRecordsItsCopyLagNATSCPUAndAPIRequests:
+  go -C packages/envoy test -count=1 -run '^TestEachNativeStepRecordsItsCopyLagNATSCPUAndAPIRequests$/^copy_lag$' ./loadtest/envoyload/
+
+diff --git a/packages/envoy/loadtest/envoyload/native_kinds.go b/packages/envoy/loadtest/envoyload/native_kinds.go
+--- a/packages/envoy/loadtest/envoyload/native_kinds.go
++++ b/packages/envoy/loadtest/envoyload/native_kinds.go
+@@ -332,5 +332,5 @@
+ 			inside := from != nil && !at.Before(*from)
+-			if stream == native.MailboxStream && header.Get(native.HeaderMarker) == "" {
++			if stream == native.MailboxStream {
+ 				seq, err := strconv.ParseUint(header.Get(native.HeaderSourceSeq), 10, 64)
+ 				if source, ok := sources[seq]; err == nil && ok {
+ 					lags = append(lags, float64(at.Sub(source))/float64(time.Millisecond))
