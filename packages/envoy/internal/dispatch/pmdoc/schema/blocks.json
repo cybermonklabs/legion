@@ -1,5 +1,5 @@
 {
-  "version": 19,
+  "version": 20,
   "nodes": [
     { "name": "doc" },
     { "name": "paragraph" },
@@ -132,6 +132,13 @@
           "targets": ["plan_task"],
           "scope": "document"
         },
+        "attests": {
+          "kind": "block[]",
+          "targets": ["plan_task"],
+          "scope": "document",
+          "since": 20,
+          "creatable_since": 22
+        },
         "steps": {
           "kind": "string",
           "since": 5,
@@ -172,6 +179,11 @@
           "kind": "issue",
           "since": 17,
           "creatable_since": 19
+        },
+        "pull_request": {
+          "kind": "string",
+          "since": 20,
+          "creatable_since": 22
         }
       },
       "since": 3,
