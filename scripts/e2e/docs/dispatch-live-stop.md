@@ -149,12 +149,19 @@ Callers who override a default must supply their own suitable bound.
 Native Bun dependency installs, contracts builds and plugin packing additionally run with soft and hard Linux `RLIMIT_AS` at most `3221225472` bytes (3 GiB), retaining either inherited limit when stricter.
 The subprocess-local `ulimit -v` uses `3145728` KiB and fails the build if it cannot set the bound.
 The native contracts bundle has completed under this 3 GiB address-space limit.
-Bun's native bundler does not obey `NODE_OPTIONS`.
+Bun does not obey `NODE_OPTIONS`.
 
-The browser build receives the separate Node/V8 old-space heap bound, not an added address-space limit that could prevent V8 from reserving virtual memory.
+The browser builds run Vite on Bun (`bun --bun run build:web`), as each commit's image build does, so `NODE_OPTIONS` does not bound them.
+With a systemd user manager, each browser build runs in its own scope with `MemoryMax=4G` and `MemorySwapMax=0`.
+The kernel bounds the scope's aggregate memory, including its children, without restricting Bun's virtual address reservations.
+The caller's user-bus path reaches only the scope launcher, not the build or services.
+Without a user manager, the rig requires the container's cgroup memory limit to be at most 8 GiB; it records that limit and refuses an unlimited, larger or unreadable limit.
+A failed scope or bounded build is never retried without its bound.
+The builds run one at a time.
+At review, the dashboard built byte-identically under 4 GiB and 8 GiB cgroup limits; 1 GiB and 3 GiB controls were OOM-killed.
+The 3 GiB address-space limit for native builds cannot replace this cgroup bound: Vite on Bun fails under it.
 `GOMEMLIMIT` is Go's soft runtime memory target and `GOGC` its collection setting, not hard native-memory limits.
-None of these is a process-tree RSS or cgroup ceiling.
-Each build log records the effective environment, and each bounded native command records `/proc/self/limits`.
+Each build log records the effective environment and browser memory bound, and each bounded native command records `/proc/self/limits`.
 
 The script prints the evidence directory under `TMPDIR` and preserves it through teardown.
 It contains:
