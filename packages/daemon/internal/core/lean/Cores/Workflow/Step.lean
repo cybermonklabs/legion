@@ -1467,7 +1467,7 @@ def retryJudge (s : State) («at» : Core.Time) (r : Retry) : Restart :=
     else .rehold ti { (heldStart s t (stepWorker s t r.role) r.reason «at»).2.1 with
         claim := claimOf s t t.«at», role := step.role, task := t.id, place := t.«at», phase := step.phase, fresh := true }
       (heldStart s t (stepWorker s t r.role) r.reason «at»).1
-  else if !runsFreeAt s.tasks t.id t.«at» then
+  else if !freeTaskAt s.tasks t.id t.«at» then
     .refused 409 "PHASE_NOT_RESTARTED" (phaseNotRestartedWords r.role s.issue (stoodAt t))
   else if childrenHold { s, effects := [], «at» } t step.phase then .awaitChildren ti r.reason
   else if !(entryRun s.runs t.id t.«at» r.role).2 || (entryRun s.runs t.id t.«at» r.role).1.entry == 0 then
@@ -1502,7 +1502,7 @@ def workerLostJudge (s : State) («at» : Core.Time) (w : WorkerLost) : Restart 
     | some run =>
       let t := s.tasks.getD (taskIndex s.tasks run.task).1 default
       if run.entry == 0 || (entryRun s.runs run.task run.place w.role).1.entry != run.entry ||
-          !runsFreeAt s.tasks run.task run.place || owes s.owed w.claim run || !(stepAt t run.place).2 ||
+          !freeTaskAt s.tasks run.task run.place || owes s.owed w.claim run || !(stepAt t run.place).2 ||
           (stepAt t run.place).1.role != w.role then .nothing
       else
         let o : Owe := { (default : Owe) with
