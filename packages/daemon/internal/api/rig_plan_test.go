@@ -75,9 +75,10 @@ func TestRigPlanCheck(t *testing.T) {
 			map[string]string{"rig-critic.md": "---\ntype: review\n---\n# Critic\n"}, http.StatusOK, `"id":"rig-a"`},
 		{"a file role of the type implementation after the tester is refused", []rigPlanBlock{task("rig-a", "implementer tester rig-critic")},
 			map[string]string{"rig-critic.md": "---\ntype: implementation\n---\n# Critic\n"}, http.StatusConflict, "names tester before step 3 (rig-critic), its last implementation step"},
-		// A step of a role neither Legion nor the plan defines is refused at every label this entry
-		// builds at, where a plan of two tasks is not: a label that runs several tasks of one plan
-		// takes one.
+		// A step of a role neither Legion, the plan nor the repository's .legion/roles defines is
+		// refused at every label this entry builds at, where a plan of two tasks is not: a label that
+		// runs several tasks of one plan takes one. A role file of the repository that gives a type
+		// defines the role; a file with no type defines none, and the refusal names it.
 		{"a plan whose step names a role nobody defines is refused", []rigPlanBlock{task("rig-a", "implementer rig-prober")}, nil, http.StatusConflict, "rig-prober"},
 		{"a role a file of the repository defines is taken", []rigPlanBlock{task("rig-a", "implementer rig-prober")},
 			map[string]string{"rig-prober.md": "---\ntype: testing\n---\n# Prober\n"}, http.StatusOK, `"id":"rig-a"`},
