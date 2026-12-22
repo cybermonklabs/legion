@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // boardMember is the restricted member of the board's tests: named on INFRA's access list alone,
@@ -62,7 +63,7 @@ func withoutViewerFilter(t *testing.T, target string) string {
 		w.WriteHeader(answer.StatusCode)
 		_, _ = io.Copy(w, answer.Body)
 	}))
-	t.Cleanup(proxy.Close)
+	testcleanup.Add(t, proxy.Close)
 	return proxy.URL
 }
 
