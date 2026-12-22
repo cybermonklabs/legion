@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -42,6 +43,7 @@ type closeReadBoard struct {
 	mu            sync.Mutex
 	results       dispatch.IssueResults
 	atHead        dispatch.IssueResults
+	atHeads       map[string]dispatch.IssueResults
 	askedAt       []string
 	children      []dispatch.IssueChild
 	approved      int
@@ -65,6 +67,9 @@ func (d *closeReadBoard) IssueResultsAt(_ context.Context, _, commit string) (di
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.askedAt = append(d.askedAt, commit)
+	if at, ok := d.atHeads[commit]; ok {
+		return at, nil
+	}
 	return d.atHead, nil
 }
 
@@ -82,6 +87,124 @@ func (d *closeReadBoard) PlanDocument(_ context.Context, artifactID string, vers
 		return dispatch.DocumentVersion{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "the document has no such version"}
 	}
 	return dispatch.DocumentVersion{ArtifactID: artifactID, IssueKey: "LEGION-208", Version: version, Blocks: blocks}, nil
+}
+
+func TestTheCloseReadsBeforeMergeChecksAtEachActualTaskMerge(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		pass, recovery bool
+	}{
+		{name: "earlier check fails"},
+		{name: "both checks pass", pass: true},
+		{name: "earlier merge needs its head read from GitHub", recovery: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			since := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
+			issue := waitingIssue(t, since, record.StoredWait{Entered: since})
+			issue.OwnState = record.IssueVerifying
+			earlier := record.Merge{Repo: issue.Repo, Number: 42, Base: "main", MergedAt: since.Add(-time.Minute),
+				Head: strings.Repeat("1", 40), SHA: strings.Repeat("a", 40)}
+			newest := record.Merge{Repo: issue.Repo, Number: 43, Base: "main", MergedAt: since,
+				Head: strings.Repeat("2", 40), SHA: strings.Repeat("b", 40)}
+			var earlierBranch string
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Verifying}); err != nil {
+					return err
+				}
+				version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1,
+					ArtifactID: "plan", Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: since.Add(-time.Hour)}
+				tasks := []record.PlanTask{
+					{Issue: issue.Key, Generation: issue.Generation, PlanVersion: 1, Task: "a", BlockText: "A.", Merges: true, State: record.TaskDone, Place: record.TaskPlace{Kind: record.PlaceMerge}},
+					{Issue: issue.Key, Generation: issue.Generation, PlanVersion: 1, Task: "b", BlockText: "B.", Merges: true, State: record.TaskDone, Place: record.TaskPlace{Kind: record.PlaceMerge}},
+				}
+				if err := records.PutPlan(ctx, tx, version, tasks, nil); err != nil {
+					return err
+				}
+				for i, merge := range []record.Merge{earlier, newest} {
+					task := tasks[i].Task
+					id, err := recordtest.TaskOf(ctx, tx, records, issue.Key, issue.Generation, task)
+					if err != nil {
+						return err
+					}
+					branch, err := records.AssignTaskBranch(ctx, tx, id)
+					if err != nil {
+						return err
+					}
+					if i == 0 {
+						earlierBranch = branch
+						if tc.recovery {
+							merge.Head = ""
+						}
+					}
+					if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Task: task, Branch: branch,
+						Repo: merge.Repo, Number: merge.Number, Base: merge.Base, HeadSHA: merge.Head, MergeSHA: merge.SHA, MergedAt: merge.MergedAt,
+						State: record.PullRequestMerged, MergedAsOwn: true, Failing: []string{}}); err != nil {
+						return err
+					}
+				}
+				if err := records.MarkVerifyingOver(ctx, tx, issue.Key, issue.Generation, "b"); err != nil {
+					return err
+				}
+				_, err := records.PutMergeSnapshot(ctx, tx, issue.Key, newest)
+				return err
+			}); err != nil {
+				t.Fatalf("record the two taken merges: %v", err)
+			}
+			const checkID = "c-before"
+			atA := dispatch.PassStands{Answer: dispatch.PassStandsYes}
+			if !tc.pass {
+				atA = dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonFail,
+					Commit: earlier.Head, Results: []string{"failing-result-on-a"}}
+			}
+			board := &closeReadBoard{outboxDispatch: &outboxDispatch{},
+				results: dispatch.IssueResults{Issue: issue.Key, Checks: []dispatch.CheckBlock{{
+					BlockID: checkID, When: dispatch.CheckBeforeMerge, PassStands: dispatch.PassStands{Answer: dispatch.PassStandsYes,
+						Subjects: []dispatch.PassStandsSubject{{Basis: dispatch.CheckBasis{
+							Kind: dispatch.CheckBasisPullRequest, Repo: issue.Repo, Commit: newest.Head, Merged: true}, Answer: dispatch.PassStandsYes}}},
+				}}},
+				atHeads: map[string]dispatch.IssueResults{earlier.Head: {Issue: issue.Key, Checks: []dispatch.CheckBlock{{
+					BlockID: checkID, When: dispatch.CheckBeforeMerge, PassStands: atA,
+					ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisNamed, Commit: earlier.Head}},
+				}}}},
+			}
+			now := since.Add(time.Minute)
+			clock := func() time.Time { return now }
+			engine := workflow.New(records, workflow.Config{Project: issue.Project, Clock: clock}, quietLogger(), workflowtest.Core)
+			runner := &outbox{log: quietLogger(), pool: pool, records: records, dispatch: board,
+				handlers: []intake.Handler{engine}, now: clock, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock}
+			if tc.recovery {
+				runner.tokens = roleTokens{}
+				runner.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+					if req.Method != http.MethodGet || req.URL.Path != "/repos/acme/widgets/pulls/42" {
+						t.Errorf("read %s %s, want GitHub's earlier pull request #42", req.Method, req.URL.Path)
+						http.NotFound(w, req)
+						return
+					}
+					pull := githubPullRequest{Number: earlier.Number, State: "closed", Merged: true, MergedAt: earlier.MergedAt, MergeCommitSHA: earlier.SHA}
+					pull.Head.Ref, pull.Head.SHA, pull.Base.Ref = earlierBranch, earlier.Head, earlier.Base
+					_ = json.NewEncoder(w).Encode(pull)
+				}})
+			}
+			row := mustOutboxRow(t, issue.Key, record.CloseRead{Generation: issue.Generation}, now)
+			row.ID = 91
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatalf("read the before-merge checks: %v", err)
+			}
+			got := storedIssueOf(t, ctx, pool, records, issue.Key)
+			if (got.Phase == phase.Done) != tc.pass {
+				t.Errorf("issue phase = %s, closed = %t, want closed = %t after the read, targets = %q", got.Phase, got.Phase == phase.Done, tc.pass, board.askedAt)
+			}
+			if !slices.Equal(board.askedAt, []string{earlier.Head}) {
+				t.Errorf("asked results at %q, want the earlier merge head %s only (the newer one has a subject)", board.askedAt, earlier.Head)
+			}
+			if got.Merge.Number != newest.Number || got.Merge.Head != newest.Head {
+				t.Errorf("issue snapshot = %+v, want the newest merge %+v", got.Merge, newest)
+			}
+		})
+	}
 }
 
 // The read of an issue's checks for its close reads Dispatch's results, the results at the recorded
@@ -404,7 +527,7 @@ func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			results := dispatch.IssueResults{Issue: "LEGION-208", VerificationArtifactID: "verification-208", Checks: tc.checks}
-			if got := needsReadAtHead(results, record.CloseFacts{Merge: record.Merge{Head: mergeHead}}); got != tc.want {
+			if got := needsReadAtHead(results, record.CloseFacts{}, record.Merge{Head: mergeHead}); got != tc.want {
 				t.Fatalf("needsReadAtHead = %t, want %t", got, tc.want)
 			}
 			board := &closeReadBoard{
@@ -415,7 +538,7 @@ func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) 
 			}
 			runner := &outbox{dispatch: board, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 			answer, err := runner.readCloseChecks(t.Context(), record.Issue{Key: results.Issue, Repo: "acme/widgets",
-				Merge: record.Merge{Head: mergeHead, Repo: "acme/widgets"}})
+				Merge: record.Merge{Head: mergeHead, Repo: "acme/widgets"}}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

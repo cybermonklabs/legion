@@ -664,7 +664,7 @@ func TestAStepWhoseModelTheDeploymentLostStartsNothingAndTellsTheController(t *t
 			pool := migratedPool(t)
 			before := listingModels("m-a", "m-b")
 			root := stepRoot(t, pool, phase.Admitted)
-			planProbedOnModel(t, pool, before, root, "m-b", "implementer", "prober")
+			planProbedOnModel(t, pool, before, root, "m-b", plan.TypeTesting, "implementer", "prober")
 			move(t, pool, before, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			engine := listingModels(tc.models...)
 			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
