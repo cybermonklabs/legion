@@ -28,7 +28,7 @@ func TestTheTokenFileIsReadAgainForEveryCall(t *testing.T) {
 	if err := os.WriteFile(path, []byte("first-token\n"), 0o600); err != nil {
 		t.Fatalf("write token file: %v", err)
 	}
-	model := goingtest.NewModel(t, answer("Dispatch holds no answer to that question."))
+	model := goingtest.NewModel(t, answer("The auth route's spec holds the broadcast order."))
 	answerer := tokenFileAnswerer(t, model, path)
 	for i, token := range []string{"first-token", "second-token"} {
 		if err := os.WriteFile(path, []byte(token+"\n"), 0o600); err != nil {

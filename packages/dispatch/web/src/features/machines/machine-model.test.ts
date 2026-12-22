@@ -307,16 +307,33 @@ test("the drawing's age is the oldest pane it drew, and over three minutes it is
   expect(machineDrawingAge(grouping, NOW - 100_000)?.stale).toBe(false);
 });
 
-test("a machine whose sessions all report no place says so instead of drawing a tmux server", () => {
+test("a machine whose sessions all report no place carries them to be listed, and draws no tmux server", () => {
   const model = machineGrouping(
-    [session({ session_id: "one" }), session({ last_seen: NOW, session_id: "two" })],
+    [session({ last_seen: NOW, session_id: "two" }), session({ session_id: "one" })],
     "devbox"
   );
 
-  expect(model.noneInTmux).toBe(true);
+  expect(model.outsideTmux.map((agent) => agent.session_id)).toEqual(["two", "one"]);
   expect(model.servers).toEqual([]);
   expect(machineDrawingAge(model, NOW)).toBeUndefined();
   expect(model.summary).toEqual({ inTmux: 0, machine: "devbox", sessions: 2 });
+});
+
+test("a machine label's sessions outside tmux are each carried, whichever pod they run in, and those in a pane are not", () => {
+  const labelled = { machine_label: "example-devpods" };
+  const model = machineGrouping(
+    [
+      session({ ...labelled, host: "example-pod-b", session_id: "pod-b" }),
+      session({ ...labelled, host: "example-pod-a", session_id: "pod-a" }),
+      session({ ...labelled, host: "example-pod-c", session_id: "pod-c", tmux_place: place() }),
+      session({ host: "example-pod-d", session_id: "unlabelled" }),
+    ],
+    "example-devpods"
+  );
+
+  expect(model.outsideTmux.map((agent) => agent.session_id)).toEqual(["pod-b", "pod-a"]);
+  expect(panesOf(model).map((pane) => pane.session.session_id)).toEqual(["pod-c"]);
+  expect(model.summary).toEqual({ inTmux: 1, machine: "example-devpods", sessions: 3 });
 });
 
 test("a machine whose sessions report two directories is marked as a name many hosts may share", () => {

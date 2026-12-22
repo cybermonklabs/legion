@@ -1,0 +1,28 @@
+on: [pull_request, merge_group, schedule]
+env:
+  CI_EXEMPT_RIG_JOB: test-rig
+jobs:
+  targets:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo targets
+  rig-image:
+    needs: [targets]
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo image
+  test-rig:
+    needs: [targets, rig-image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 23
+    strategy:
+      matrix:
+        rig: [one, two]
+    steps:
+      - run: echo rig
+  test-arm64:
+    needs: [targets]
+    if: needs.targets.outputs.reach-test-rig == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo test

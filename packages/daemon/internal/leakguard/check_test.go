@@ -455,9 +455,8 @@ func stoppedPush(t *testing.T, ctx context.Context, onceSleeping func()) (*Setup
 	return failed, took, pids, began
 }
 
-// answered runs call and waits for it to return with the test binary's deadline as its only bound
-// (testwait.Receive): a call that never returns fails the row by name before the package's
-// timeout, and one a loaded machine makes slow passes.
+// answered runs call and waits for it to return with testwait.Receive: a call that never returns
+// fails the row by name before the package's timeout, and one a loaded machine makes slow passes.
 func answered(t *testing.T, what string, call func()) {
 	t.Helper()
 	done := make(chan struct{})
