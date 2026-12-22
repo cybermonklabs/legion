@@ -1963,7 +1963,7 @@ func TestAFailureOfMergedWorkSendsNothingBack(t *testing.T) {
 	}
 }
 
-func TestAReviewFailureOfMergedInputsIsRefusedWithoutReturningWork(t *testing.T) {
+func TestAReviewFailureOfMergedInputsIsRecordedWithoutReturningWork(t *testing.T) {
 	t.Parallel()
 	for _, afterTest := range []bool{false, true} {
 		name, steps, agents, place := "review alone", []string{"reviewer"}, []claim.Agent{"rev-c"}, 1
@@ -1988,25 +1988,29 @@ func TestAReviewFailureOfMergedInputsIsRefusedWithoutReturningWork(t *testing.T)
 			report := reviewCompletion(t, f.pool, key, "head-c", "fail")
 			report.FailedTasks = []string{"a"}
 			report.Report = "A fails."
-			result := completeRaw(t, f.pool, f.engine, "review-failed-merged-a", report)
-			if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "FAILED_INPUTS_ON_MAIN" || !result.Unspent {
-				t.Fatalf("the review of merged A = %+v (refusal %+v), want 409 FAILED_INPUTS_ON_MAIN, unspent", result, result.Refusal)
-			}
+			mustTake(t, "the review failure of merged A", completeRaw(t, f.pool, f.engine, "review-failed-merged-a", report))
 			tasks := tasksOf(t, f.pool, f.engine, key)
 			if a := tasks["a"]; a.State != record.TaskPassed || a.Counts.Pass != 0 {
-				t.Fatalf("A, whose own pull request merged, after the refusal = %+v, want it passed and not returned", a)
+				t.Fatalf("A, whose own pull request merged, after the failed review = %+v, want it passed and not returned", a)
 			}
-			if c := tasks["c"]; c.Place != stepPlace(place) || c.StepWait != record.StepWaitNone || c.JoinAttempt != before.JoinAttempt {
-				t.Fatalf("C after the refusal = %+v, want it still reviewing at join attempt %d with no wait", c, before.JoinAttempt)
+			if c := tasks["c"]; c.Place != stepPlace(place) || c.JoinAttempt != before.JoinAttempt || c.Counts.Pass != before.Counts.Pass {
+				t.Fatalf("C after the failed review = %+v, want the same step with no rejoin or return", c)
 			}
-			if row := reviewerRowOf(t, f.pool, key, "c"); row.Completed() || row.Decision != nil {
-				t.Fatalf("refused review changed C's review row: %+v", row)
+			if row := reviewerRowOf(t, f.pool, key, "c"); !row.Completed() || row.Verdict != "fail" ||
+				row.Decision == nil || row.Decision.State != "changes_requested" || row.Decision.Head != report.Commit ||
+				row.Decision.Entry != report.Entry || row.HandoffRecord != report.HandoffRecord {
+				t.Fatalf("C's review row = %+v, want completed changes at %s with report %s", row, report.Commit, report.HandoffRecord)
+			}
+			if end := lastEndOfStep(t, f.pool, key, place); end.Task != "c" || end.Role != string(report.Role) ||
+				resultOf(end) != string(ResultFailed) || end.ReturnedTo != nil ||
+				end.Report == nil || *end.Report != report.HandoffRecord {
+				t.Fatalf("the end of C's review = %+v, want failed with report %s and no return", end, report.HandoffRecord)
 			}
 			applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
 				return f.engine.coreEvents.Settle(ctx, tx, key, "settle:"+key)
 			})
 			if again := startsOfTask(t, f.pool, key, claim.RoleReviewer, "c"); len(again) != 0 {
-				t.Fatalf("the refused review started C's reviewer again: %+v", again)
+				t.Fatalf("the failed review started C's reviewer again: %+v", again)
 			}
 			for _, message := range attestationMessages(t, f.pool, key) {
 				if message.Claim == agentClaim(t, key, "impl-a") {
@@ -2306,7 +2310,7 @@ func TestAGitHubReviewOfMergedInputsDoesNotDecideAStoredJoin(t *testing.T) {
 	}
 }
 
-func TestAReviewFailureDoesNotReturnItsOwnMergedImplementation(t *testing.T) {
+func TestAReviewOfItsOwnMergedImplementationRecordsFailureWithoutReturningWork(t *testing.T) {
 	t.Parallel()
 	for _, merged := range []bool{false, true} {
 		name := "its pull request open"
@@ -2382,9 +2386,9 @@ func TestAReviewFailureDoesNotReturnItsOwnMergedImplementation(t *testing.T) {
 			if writes := stepWrites(t, f.pool, key); !slices.ContainsFunc(writes, func(write record.StepRecord) bool {
 				return write.Task == "c" && write.Role == string(claim.RoleReviewer) &&
 					write.Report != nil && *write.Report == report.HandoffRecord &&
-					write.Result != nil && *write.Result == string(ResultPassed)
+					resultOf(write) == string(ResultFailed) && write.ReturnedTo == nil
 			}) {
-				t.Fatalf("the completed review of merged C did not end its step as passed: %+v", writes)
+				t.Fatalf("the review of merged C did not end failed with its report and no return: %+v", writes)
 			}
 		})
 	}

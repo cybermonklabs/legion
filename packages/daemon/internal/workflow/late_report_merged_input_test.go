@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -9,17 +10,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A historical review already returned A before its reviewer sent the report.
-// Even if A merged in the meantime, the report belongs to the ended review
-// run. It must not create a new attestation or return A again.
-func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
+func TestALateReviewCannotAttachAReportToAnUnbackedRejection(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		merged bool
 	}{
 		{name: "a merged after its return", merged: true},
-		{name: "control: a still open", merged: false},
+		{name: "a still open", merged: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -30,6 +28,7 @@ func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 			deliverStart(t, f.pool, key, "c", claim.RoleReviewer)
 			review := taskRoleRun(t, f.pool, f.engine, key, "c", claim.RoleReviewer)
 			c := tasksOf(t, f.pool, f.engine, key)["c"]
+			// A legacy rejection can name an entry without a recorded completion.
 			decision := record.ReviewDecision{State: "changes_requested", Head: "head-c", Body: "A fails.", Entry: review.Entry.Entry}
 			evidence := record.Attestation{Issue: key, Generation: generation, Task: "a", Attester: "c", Position: 1,
 				Step: review.Kept.ID, Entry: review.Entry.Entry, Attempt: c.JoinAttempt, SourceHead: "head-a", ReadHead: "head-c", Verdict: "fail"}
@@ -66,18 +65,27 @@ func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 				a.State = record.PullRequestMerged
 				seedPR(t, f.pool, a)
 			}
+			beforeTasks := tasksOf(t, f.pool, f.engine, key)
+			beforeReview := taskRoleRow(t, f.pool, f.engine, key, "c", claim.RoleReviewer)
+			beforeOutbox := lastOutboxID(t, f.pool)
 			report := reviewCompletionOfRun(key, review, decision.Head, "fail")
 			report.HandoffRecord, report.FailedTasks = "review-report", []string{"a"}
 			result := completeRaw(t, f.pool, f.engine, "late-review", report)
-			if result.Refusal != nil || result.Unspent || result.Duplicate {
-				t.Fatalf("C's reviewer's late report = %+v (refusal %+v), want it taken", result, result.Refusal)
+			if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "ATTESTATION_WAITING" || !result.Unspent || result.Duplicate {
+				t.Fatalf("C's reviewer's late report = %+v (refusal %+v), want 409 ATTESTATION_WAITING, unspent", result, result.Refusal)
 			}
-			if a := tasksOf(t, f.pool, f.engine, key)["a"]; a.Counts.Pass != 1 {
+			afterTasks := tasksOf(t, f.pool, f.engine, key)
+			if a := afterTasks["a"]; a.Counts.Pass != 1 {
 				t.Fatalf("the late report returned A again: %+v", a)
 			}
-			if row := taskRoleRow(t, f.pool, f.engine, key, "c", claim.RoleReviewer); row.HandoffRecord != report.HandoffRecord ||
-				row.Decision == nil || row.Decision.State != decision.State || row.Decision.Head != decision.Head {
-				t.Fatalf("the late report did not attach to the saved review: %+v", row)
+			if !reflect.DeepEqual(afterTasks, beforeTasks) {
+				t.Fatalf("the refused late report changed the tasks: before %+v, after %+v", beforeTasks, afterTasks)
+			}
+			if row := taskRoleRow(t, f.pool, f.engine, key, "c", claim.RoleReviewer); !reflect.DeepEqual(row, beforeReview) {
+				t.Fatalf("the refused late report changed the saved review: before %+v, after %+v", beforeReview, row)
+			}
+			if afterOutbox := lastOutboxID(t, f.pool); afterOutbox != beforeOutbox {
+				t.Fatalf("the refused late report queued effects: last outbox ID moved from %d to %d", beforeOutbox, afterOutbox)
 			}
 			seedRecord(t, f.pool, func(tx pgx.Tx) error {
 				got, err := record.NewStore().Attestations(t.Context(), tx, key, generation)
