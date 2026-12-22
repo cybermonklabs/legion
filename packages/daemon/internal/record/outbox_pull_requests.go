@@ -171,8 +171,7 @@ const (
 
 // MergeForwardReaches says whether step of a merge forward goes to role (mergeForwardRoles): the
 // one list MergeForwardWorker reads for the hold and the landed and a row is validated against
-// (validateOutboxPayload), a merge-forward message by its step and the dropped merge forward a
-// phase-ended message names by the ask. The ask, the hold, the landed and the withdrawal also go
+// (validateOutboxPayload). The ask, the hold, the landed and the withdrawal also go
 // to a role the deployment or the plan defines: the ask and the withdrawal to the agent of a step
 // of the type implementation whose role has another name than implementer (workflow's
 // implementationAgent), which a role's name alone does not tell, and the hold and the landed to the

@@ -352,8 +352,8 @@ func heldCause(trigger TriggerKind, from phase.Phase, ended claim.Role, replaced
 	return fmt.Sprintf("the %s completed %s", ended, from)
 }
 
-// childrenWaitReason is the reason the held start keeps (record.ChildrenWait.Reason) and the
-// phase-ended message carries: what the start was for, and the open children that held it.
+// childrenWaitReason is the reason the held start keeps (record.ChildrenWait.Reason):
+// what the start was for, and the open children that held it.
 func childrenWaitReason(parent string, hold childrenHold) string {
 	return fmt.Sprintf("%s, while these Dispatch children of %s were open: %s", hold.Cause, parent, openChildNames(hold.Open))
 }
@@ -402,8 +402,8 @@ func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold, 
 
 // HoldPromotedStart is R9's guard on a phase worker's start at promotion, the first pass that
 // finds its re-admitted tree running, or the hand-over of a parent whose old wait ended with its
-// generation. It returns true when it holds task without a launch, a new entry, a retirement or a
-// phase-ended message. Besides the merged pull request and accepted-entry exemptions
+// generation. It returns true when it holds task without a launch or a new entry. Besides the
+// merged pull request and accepted-entry exemptions
 // (childrenHoldingSamePhaseStart), carriedSlot
 // exempts the start: it is k12's exemption of "a root handed over from another tree carrying its
 // slot in `implementing` (`record.QueuedRoot`)".

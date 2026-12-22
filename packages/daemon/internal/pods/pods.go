@@ -21,8 +21,8 @@ import (
 
 // Wake kinds, the vocabulary of a recorded resume's kind: the eight ways a released pod comes
 // back. WakeDelivery is a delivery the daemon already had for a role of the
-// pod — a phase start, a task, a backward move, a notice, a phase-ended message, a merge forward's
-// message, a production check's look, a slot resume; WakeChecks is a CI settlement on the head of
+// pod — a phase start, a task, a backward move, a notice, a merge forward's message, a production
+// check's look, a slot resume; WakeChecks is a CI settlement on the head of
 // the issue's pull request; WakeRoleMessage, WakeAgentMessage and WakeFollowedTopic are what only
 // the Envoy listener sees, a message published to a role topic of the pod, one sent to the agent
 // subject of a released session and one published on a topic a released session follows;
@@ -625,7 +625,7 @@ type IdleView struct {
 	// wakes the claim a release suspends when it runs. Nor is a kept role message (a row the daemon
 	// publishes with keep and no source session) whose claim is no claim this pod answers (store's
 	// heldMessageForNoClaimThisPodAnswers, which says which claim each such row is for): for a cap
-	// prompt the claim the row names, and for a hook prompt or a phase-ended message the claim the
+	// prompt the claim the row names, and for a hook prompt the claim the
 	// row names, else its role's own (record.ClaimOrOwn), as the daemon's executor delivers it.
 	// Such a claim comes back only by a start or a resume, the operator's or the controller's,
 	// which brings a pod of its own (store's idleWaitingRow). A start that waits for the pod, built
