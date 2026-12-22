@@ -29,8 +29,9 @@ module and what each entry builds; no BUILD line names a module. lean_cores decl
     entry whose theorem or fault names a module its lean.modules does not reach);
     every test the entry names and its checked-in fuzz corpus held to a pass, the binaries'
     packages to the entry's go.packages, and the run to the entry's limit, its deadline;
-  - `<id>_seeded` and `<id>_fuzz`, explicit `bazel run` commands: the comparison over fresh seeds
-    for 20 minutes, and the coverage-guided fuzz target for 30 minutes.
+  - `<id>_fixed_seed_test`: extra fixed seeds and a control that must report a planted difference;
+  - `<id>_seeded_compare` and `<id>_fuzz_compare`: explicit run targets for fresh inputs, with a
+    result line and saved failures (README.md).
 - `harness_archive`, `harness_link`, `harness_go_tests` and `harness_test`, the same for the harness
   every copy links (entries/harness/harness.json).
 - `models_test`: every model entry's modules (entries/models/<id>.json) built, and no model entry
@@ -59,10 +60,34 @@ _FUZZ_GC_GOOPTS = ["-d=libfuzzer"]
 # equal to it.
 _ENTRY_DEADLINE = 300
 
-# The deep runs' deadlines: the seeded comparison's 20 minutes under go test's 30, and the fuzz's
-# 30 minutes, each with its setup.
-_SEEDED_DEADLINE = 1860
-_FUZZ_DEADLINE = 2100
+# The run targets' time limits, their TEST_TIMEOUT (compare.sh): the fresh-seed comparison's 20
+# minutes under go test's 30, and the fuzz's 30 minutes, each with its setup.
+_SEEDED_TIMEOUT = 1860
+_FUZZ_TIMEOUT = 2100
+
+# Each step entry's fixed-seed test (<id>_fixed_seed_test): `count` seeds from `base`, which follow
+# the seeds its entry test compares (the Go tests' stepSeedBase and wfSeedBase, 6532, and their
+# counts, 1024 and 48), and `test`, the Go test whose seed comparison its control runs with one
+# difference planted (LEANCOMPARE_PLANT=1). The counts keep each test inside its deadline,
+# _FIXED_SEED_DEADLINE (Bazel's moderate timeout), on CI's hosted arm64 runner, the slowest machine
+# that runs it, where a seed takes 2.2 times as long as on a 16-CPU arm64 build pod for
+# step-workflow (1024 seeds: 14.2 s there, 6.4 s on the pod) and 4.1 times for step-daemon (48
+# seeds and the fixed cases: 10.3 s there, 2.5 s on the pod). On that pod step-workflow took 68 s at
+# 12000 seeds, about 150 s on CI's runner, and step-daemon 51 s at 900, about 209 s there (1600
+# seeds took 72 s, about 295 s there).
+#
+# A run target's finding becomes a fixed seed by a pull request: a failing seed <n> (the run's
+# `difference at seed <n>` lines, failures.txt, or a fuzz run's kept input, which holds the seed)
+# goes in the file <fuzz package>/testdata/fuzz/<fuzz target>/seed-<n> (the entry's go.fuzz),
+# holding the two lines `go test fuzz v1` and `uint64(<n>)`. The fuzz target compares that seed as
+# the fresh-seed comparison does, and a Go test binary runs its fuzz targets' corpus whenever it runs
+# without -test.fuzz, so the fixed-seed test and the entry test run it from then on. Where the package
+# has no testdata directory yet, `bazel run //:gazelle` adds it to its go_test's data.
+_FIXED_SEEDS = {
+    "step-daemon": struct(base = 6580, count = 900, test = "^TestWorkflowStepAgreesWithLean$"),
+    "step-workflow": struct(base = 7556, count = 12000, test = "^TestStepAgreesWithLean$/^seeds$"),
+}
+_FIXED_SEED_DEADLINE = 300
 
 LeanModuleInfo = provider(
     doc = "A module of the Lake project and what a build of a module that imports it reads.",
@@ -339,8 +364,8 @@ lean_fuzz_binary = rule(
     ),
 )
 
-def _entry_tests(name, entry, modules, archive, go_tests, fuzz_test, mode_args, size, replay = []):
-    """Build an entry's archive, linked Go binaries and test, plus its two optional deep runs."""
+def _entry_tests(name, entry, modules, archive, go_tests, fuzz_test, mode_args, size, replay = [], fixed = None):
+    """Build an entry's archive and linked tests, and its comparison commands if it has a fuzzer."""
     lean_archive(
         name = name + "_archive",
         module = ":" + archive,
@@ -376,13 +401,24 @@ def _entry_tests(name, entry, modules, archive, go_tests, fuzz_test, mode_args, 
     # imports would select no test of the entry.
     linked = [":%s_archive" % name] + replay
     go_binary = name + "_go_tests"
-    _runner(name + "_test", mode_args, entry, linked + [":" + module for module in modules], go_binary, None, size = size, deadline = _ENTRY_DEADLINE)
+    _runner(name + "_test", mode_args, entry, linked + [":" + module for module in modules], go_binary, size, _ENTRY_DEADLINE)
     if fuzz_test:
-        _runner(name + "_seeded", ["seeded"], entry, linked, go_binary, None, deadline = _SEEDED_DEADLINE)
-        _runner(name + "_fuzz", ["fuzz"], entry, linked, go_binary, fuzz_binary, deadline = _FUZZ_DEADLINE)
+        _runner(
+            name + "_fixed_seed_test",
+            # Bazel expands $, so double the regex pattern's anchors.
+            ["fixed-seed", str(fixed.base), str(fixed.count), fixed.test.replace("$", "$$")],
+            entry,
+            linked,
+            go_binary,
+            size,
+            _FIXED_SEED_DEADLINE,
+        )
+        _compare(name + "_seeded_compare", ["seeded"], entry, linked, go_binary, None, _SEEDED_TIMEOUT)
+        _compare(name + "_fuzz_compare", ["fuzz"], entry, linked, go_binary, fuzz_binary, _FUZZ_TIMEOUT)
 
-def _runner(name, mode_args, entry, data, go_tests, fuzz_binary, size = None, deadline = None):
-    """Run entry-test.sh under the declared tools, as a test or an explicit deep command."""
+def _runner_attributes(mode_args, entry, data, go_tests, fuzz_binary):
+    """The args, env and data with which entry-test.sh runs: lean, lake, go (its test2json) and
+    leancores, and the coverage-instrumented fuzz binary in FUZZ_BINARY."""
     args = list(mode_args)
     env = {"LEANCORES": "$(rlocationpath //packages/daemon/internal/core/lean/leancores)"}
     if entry:
@@ -400,38 +436,47 @@ def _runner(name, mode_args, entry, data, go_tests, fuzz_binary, size = None, de
         "//:bazel_pins",
         "//packages/daemon/internal/core/lean/leancores",
     ]
-    tools = ["go", "lean"]
-    if mode_args[0] not in ["seeded", "fuzz"]:
-        if not size:
-            fail("lean_cores: %s needs an explicit test size" % name)
-        with_tools_test(
-            name = name,
-            test = ":entry-test.sh",
-            tools = tools,
-            args = args,
-            data = data,
-            env = env,
-            deadline = deadline,
-            size = size,
-        )
-    else:
-        declared = tool_attributes(tools)
-        sh_binary(
-            name = name,
-            srcs = ["entry-run.sh"],
-            args = args,
-            data = merge_data(data + ["entry-test.sh", "//bazel/sh:deadline.sh", "//bazel/tools:with-tools.sh"], declared.data),
-            env = dict(
-                env,
-                LEGION_WRAPPED_TEST = "$(rlocationpath :entry-test.sh)",
-                LEAN_RUN_DEADLINE = "$(rlocationpath //bazel/sh:deadline.sh)",
-                LEAN_TOOLS_WRAPPER = "$(rlocationpath //bazel/tools:with-tools.sh)",
-                TEST_TIMEOUT = str(deadline),
-                **declared.env
-            ),
-            tags = ["manual"],
-            testonly = True,
-        )
+    return args, env, data
+
+_TOOLS = [
+    "go",
+    "lean",
+]
+
+def _runner(name, mode_args, entry, data, go_tests, size, deadline):
+    """A test that runs entry-test.sh under with-tools.sh without the instrumented fuzzer."""
+    args, env, data = _runner_attributes(mode_args, entry, data, go_tests, None)
+    with_tools_test(
+        name = name,
+        test = ":entry-test.sh",
+        tools = _TOOLS,
+        args = args,
+        data = data,
+        env = env,
+        size = size,
+        deadline = deadline,
+    )
+
+def _compare(name, mode_args, entry, data, go_tests, fuzz_binary, timeout):
+    """A run target (`bazel run`) that runs entry-test.sh under with-tools.sh as _runner's test
+    does, through compare.sh, which gives it the variables Bazel gives a test, its TEST_TIMEOUT the
+    timeout here."""
+    args, env, data = _runner_attributes(mode_args, entry, data, go_tests, fuzz_binary)
+    declared = tool_attributes(_TOOLS)
+    env.update(declared.env)
+    env.update(
+        LEANCOMPARE_TARGET = name,
+        LEANCOMPARE_TIMEOUT = str(timeout),
+        LEGION_WRAPPED_TEST = "$(rlocationpath :entry-test.sh)",
+    )
+    sh_binary(
+        name = name,
+        testonly = True,
+        srcs = ["compare.sh"],
+        args = args,
+        data = merge_data(merge_data([":entry-test.sh", "//bazel/sh:deadline.sh", "//bazel/tools:with-tools.sh"], data), declared.data),
+        env = env,
+    )
 
 def _fuzz_test(id, entry, go_tests):
     """The go_test target of go_tests in the package of the entry's go.fuzz target."""
@@ -470,6 +515,8 @@ def lean_cores(go_tests, sizes):
         name = id.replace("-", "_")
         entry_file = "entries/%s.json" % id
         fuzz_test = _fuzz_test(id, entry, go_tests[id])
+        if id not in _FIXED_SEEDS:
+            fail("lean_cores: entries/%s.json has no fixed seeds: give it a row of _FIXED_SEEDS" % id)
         _entry_tests(
             name = name,
             entry = entry_file,
@@ -480,6 +527,7 @@ def lean_cores(go_tests, sizes):
             mode_args = ["entry", str(_ENTRY_DEADLINE)],
             size = sizes[id],
             replay = native.glob(["replay/%s/*" % id], allow_empty = True),
+            fixed = _FIXED_SEEDS[id],
         )
 
     if "harness" not in go_tests:
