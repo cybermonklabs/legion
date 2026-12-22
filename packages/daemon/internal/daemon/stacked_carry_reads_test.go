@@ -55,8 +55,8 @@ func (c *carriedReads) applied() []intake.StackedCarryReadDone {
 //     and spends its waits, so the row finishes without reading GitHub and applies nothing.
 //
 // The fault it catches is a read that decides the carry without GitHub's compare, one that gives
-// up on a failed read without telling the engine, so the architect is never told, or one that
-// asks GitHub's compare for an issue whose waits a leave spent, even if the answer gets discarded.
+// up on a failed read without applying the failure in the fact (Unread), or one that asks GitHub's
+// compare for an issue whose waits a leave spent, even if the answer gets discarded.
 func TestAStackedCarryReadAppliesGitHubsCompareOfTheWaitingMerge(t *testing.T) {
 	t.Parallel()
 	const branch = "legion/LEGION-208.b"

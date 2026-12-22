@@ -12,11 +12,12 @@ body: >-
   production check that waits on the branch of another task of its parent is carried by the merge
   of the parent's task that merges into the default branch only where GitHub's compare shows the
   head of that pull request holding the merge commit on which the wait stands, whether the pull
-  request was merged or squashed; otherwise, or where the read fails, no check opens on that
-  merge, the child's architect is told in `pr-merged-into-base` that it is not shown to hold the
-  change, and the wait stands, so a later merge of that task's branch can still carry it; a later
-  return of the child to done can ask that read again, and another such answer tells the architect
-  again. A child that leaves the
+  request was merged or squashed; any other answer, or a read that fails, opens no check on that
+  merge, tells the child's architect in `pr-merged-into-base` that it is not shown to hold the
+  change, and leaves the wait standing, so a later merge of that task's branch can still carry it.
+  An answer decides nothing where the child is no longer closed as done or its wait has moved
+  since the read was queued. A later return of the child to done can ask the read again, and
+  another such answer tells the architect again. A child that leaves the
   workflow at a status other than done drops its queued read, and a read that runs for a child not
   closed as done reads nothing of GitHub. A done after the backlog asks the read again. A person's
   triage that keeps a
