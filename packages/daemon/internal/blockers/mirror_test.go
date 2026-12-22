@@ -74,6 +74,7 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		// A turn with nothing waiting reads nothing from Dispatch, which is almost every turn.
 		{name: "ControllerTick with no observation", fact: intake.ControllerTick{}},
 		{fact: intake.DispatchClaim{Key: "LEGION-903", Seq: 3, ClaimedBy: "user:alice"}, claims: []string{"LEGION-903"}},
+		{fact: intake.DispatchChildRemoved{CloseIssues: []string{"LEGION-905", "LEGION-906"}}},
 		// A check's state is a reading of Dispatch that carries no value of the copy.
 		{fact: intake.DispatchCheckState{Key: "LEGION-904", Mark: record.EventMark{Seq: 8}, Repo: "acme/widgets",
 			Head: "1111111111111111111111111111111111111111", Checks: []string{"k1"}, Check: "k1", State: "yes"}},

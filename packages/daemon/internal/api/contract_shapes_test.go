@@ -1591,6 +1591,13 @@ func TestTheTwoCallersAreServedTheSameContracts(t *testing.T) {
 // contracts below it are left as they are, which is the reader the serving-down is for.
 const anEntryRecordsIt = "A change of what the daemon serves is a new entry (scripts/daemon-contract-entry.sh), whose fixture `go test ./internal/api/ -update` writes from what the daemon serves at the entry's number (`-update-entry=<id>` writes it again); the records of the contracts below it stay as they are."
 
+// Older readers accept the absence of the optional linger deadline. A value would tell
+// them that a root still lingers, so the daemon must omit it at every contract.
+func retiredLingerPath(answer AnswerID, path string) bool {
+	return answer == AnswerState && path == "issues.*.lingerUntil" ||
+		answer == AnswerIssueRecord && path == "lingerUntil"
+}
+
 // shapeProblems is every difference between what a caller is served and what the record
 // describes, each naming the contract, the answer, the key or the value, and the direction.
 func shapeProblems(key shapeKey, served answerShape, record contractShape) []string {
@@ -1624,6 +1631,12 @@ func shapeProblems(key shapeKey, served answerShape, record contractShape) []str
 	shaped := key.answer == AnswerState || key.answer == AnswerIssueRecord
 	ownRow := key.answer == AnswerReleaseRecords || key.answer == AnswerRefusal
 	for _, path := range served.paths {
+		if retiredLingerPath(key.answer, path) {
+			problems = append(problems, fmt.Sprintf(
+				"contract %d, the %s answer: the body carries retired key `%s`; no tree lingers",
+				key.contract, key.answer, path))
+			continue
+		}
 		if !described[path] {
 			advice := "Write a band that leaves the key out below the contract that adds it (shaping.go's stateNarrowings)."
 			switch {
@@ -1638,6 +1651,14 @@ func shapeProblems(key shapeKey, served answerShape, record contractShape) []str
 		}
 	}
 	for _, path := range record.KeyPaths {
+		if retiredLingerPath(key.answer, path) {
+			if key.contract >= entryNumber(treeClosesAfterRetrosContract) {
+				problems = append(problems, fmt.Sprintf(
+					"contract %d, the %s answer: the record still describes retired key `%s`. %s",
+					key.contract, key.answer, path, anEntryRecordsIt))
+			}
+			continue
+		}
 		if !carried[path] {
 			advice := fmt.Sprintf("Serve the key to this contract with a stand-in (shaping.go's withFixAttempts is one): a reader at %d may require the key, and the removed-key half of the serving rule stands for good.",
 				key.contract)
@@ -1991,6 +2012,38 @@ func TestTheGateCatchesAShapeChangeWithNoServingDown(t *testing.T) {
 		changed := withServedKey(t, served, AnswerState, added)
 		problems := allShapeProblems(afterUpdate(changed, EnumeratedFields()), changed, contracts)
 		wantProblemsNaming(t, problems, added, contracts, next)
+	})
+
+	t.Run("the retired linger deadline is served again", func(t *testing.T) {
+		for _, tc := range []struct {
+			answer AnswerID
+			path   string
+		}{
+			{AnswerState, "issues.*.lingerUntil"},
+			{AnswerIssueRecord, "lingerUntil"},
+		} {
+			t.Run(string(tc.answer), func(t *testing.T) {
+				changed := withServedKey(t, served, tc.answer, tc.path)
+				problems := allShapeProblems(recordsByKey(onFile), changed, SupportedContracts())
+				var servesAnswer []int
+				for _, contract := range SupportedContracts() {
+					if _, ok := served[shapeKey{contract: contract, answer: tc.answer}]; ok {
+						servesAnswer = append(servesAnswer, contract)
+					}
+				}
+				wantProblemsNaming(t, problems, tc.path, servesAnswer, 0)
+
+				key := shapeKey{contract: entryNumber(treeClosesAfterRetrosContract), answer: tc.answer}
+				records := recordsByKey(onFile)
+				record := records[key]
+				if slices.Contains(record.KeyPaths, tc.path) {
+					t.Fatalf("the removal entry still records `%s`; adding it proves nothing", tc.path)
+				}
+				record.KeyPaths = append(slices.Clone(record.KeyPaths), tc.path)
+				records[key] = record
+				wantProblemsNaming(t, allShapeProblems(records, served, SupportedContracts()), tc.path, []int{key.contract}, 0)
+			})
+		}
 	})
 
 	t.Run("a record of a contract below this daemon's own is rewritten", func(t *testing.T) {

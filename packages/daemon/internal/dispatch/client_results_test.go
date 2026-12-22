@@ -218,17 +218,8 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 	})
 }
 
-// TestIssueChildrenReadsTheChildrenAndFallsBackOnADispatchWithoutTheRead: IssueChildren reads one
-// issue's row with its children, GET /api/v2/issues/{key}?exclude=artifacts&include=children, and
-// keeps each child Dispatch lists by key and status. Where Dispatch refuses that read as one it
-// does not serve, it reads GET /api/v2/issues/{key}?include=children, and on the same refusal of
-// that the /api/v1 detail, which lists the children unasked, logging one Warn line before each of
-// those reads. A 200 answer with no `children` member is an error, never an issue with no child,
-// and `"children": []` is an issue with none. A missing issue is Missing at the first read, which
-// makes no other. The /api/v1 answer is Dispatch's own of an issue with one child in backlog
-// (packages/contracts/fixtures/dispatch-results); the other captured bodies are
-// testdata/issue-row's, and the rest are written here, since the rule reads a refusal's status and
-// code alone.
+// The v1 fallback uses a captured Dispatch response, so its subtree counts cannot
+// accidentally follow the client's decoding.
 func TestIssueChildrenReadsTheChildrenAndFallsBackOnADispatchWithoutTheRead(t *testing.T) {
 	const fallback = "Dispatch does not serve the issue children read; reading the issue's whole detail"
 	withChildren := madeRead{http.MethodGet, "/api/v2/issues/ACME-1", "exclude=artifacts&include=children"}
@@ -240,7 +231,7 @@ func TestIssueChildrenReadsTheChildrenAndFallsBackOnADispatchWithoutTheRead(t *t
 	written := func(status int, body string) issueRowAnswer {
 		return issueRowAnswer{status: status, contentType: "application/json", body: body}
 	}
-	backlogChild := []IssueChild{{Key: "ACME-2", Status: "backlog"}}
+	backlogChild := []IssueChild{{Key: "ACME-2", Status: "backlog", SubtreeTotal: 1}}
 	rowWithAChild := written(http.StatusOK, `{"key":"ACME-1","project":"ACME","title":"A parent","status":"triage","parent":null,"rank":"U",`+
 		`"labels":[],"last_seq":3,"resolved_repo":"acme/widgets","blocked_by":[],"claim":null,"external_links":[],"children":[`+
 		`{"key":"ACME-2","title":"A child","status":"backlog","subtree_done":0,"subtree_total":1,`+

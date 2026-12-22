@@ -761,7 +761,7 @@ var frozenStateNarrowings = []stateNarrowing{
 	{contract: recordFieldsContract, state: withoutContractMark, issue: withoutRecordFields,
 		dropped: "the claim views' servingGeneration, " +
 			"updateReasons, providerErrorRun, pendingTask, failure and pendingCause, the issues' heldFrom, " +
-			"lingerUntil and ancestry, and the contract mark"},
+			"ancestry, and the contract mark"},
 	{contract: whyAndLineFieldsContract, issue: withoutWhyAndLineFields,
 		dropped: "the issues' why and " +
 			"every field of the waiting line beside place and length"},
@@ -1011,19 +1011,7 @@ const backwardMovesContract = 62
 // below recordFieldsContract's: a pod at 73 or 74 is served the count and no older pod is.
 const claimsToRefreshContract = 73
 
-// recordFieldsContract is the daemon contract that decided every field of the claim record and
-// of the issue record, served or withheld (dispatch://INFRA-3083, ClaimRecordFields and
-// IssueRecordFields). It added to this route a claim view's `servingGeneration`,
-// `updateReasons`, `providerErrorRun`, `pendingTask`, `failure` and `pendingCause`, an issue's
-// `heldFrom`, `lingerUntil` and `ancestry`, and the `contract` mark beside the daemon's block,
-// which is what its row of stateNarrowings names as dropped. A plugin before it is served the
-// state without any of them: one built before sjawhar/legion#2788 reads it with a strict schema
-// and would refuse the whole body for a key it does not name, and one built after strips the key
-// instead.
-//
-// The nine arrive at this one number and leave together, so the issue's half takes one pass
-// (withoutRecordFields) rather than one for each, and the mark, which is the state's own key,
-// leaves under the same number (withoutContractMark).
+// Older readers used a strict schema that refused the whole body for an unknown key.
 const recordFieldsContract = 75
 
 // whyAndLineFieldsContract is the daemon contract that added the one rendered answer every issue

@@ -169,6 +169,7 @@ func TestACommittedMoveKeepsTheRecordedMembersPlan(t *testing.T) {
 		steps := []record.PlanStep{
 			{Issue: member, Generation: 1, Task: "a", Position: 1, Role: "planner", Type: "planning", Agent: "planner"},
 			{Issue: member, Generation: 1, Task: "a", Position: 2, Role: "implementer", Type: "implementation", Agent: "implementer"},
+			{Issue: member, Generation: 1, Task: "a", Position: 3, Role: "tester", Type: "testing", Agent: "tester"},
 		}
 		return a.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps)
 	}); err != nil {
@@ -181,13 +182,13 @@ func TestACommittedMoveKeepsTheRecordedMembersPlan(t *testing.T) {
 	if before == nil || len(before.Tasks) != 1 || before.Tasks[0].Task != "a" || before.Tasks[0].State != record.TaskRunning {
 		t.Fatalf("the plan of %s at planning = %+v, want its one task a running", member, before)
 	}
-	original := taskBlock("a", "planner implementer")
+	original := taskBlock("a", "planner implementer tester")
 	original.Text = "Original plan."
 	a.statuses.documents = map[string]string{doc: member}
 	a.statuses.approvals = map[string]dispatch.Approval{doc: {State: "none", LatestVersion: 2}}
 	a.statuses.plans = map[string]dispatch.DocumentVersion{}
 	a.statuses.givePlan(doc, 1, original)
-	a.statuses.givePlan(doc, 2, taskBlock("a", "planner implementer"))
+	a.statuses.givePlan(doc, 2, taskBlock("a", "planner implementer tester"))
 	a.shows(member, "in_progress", adoptionTree, 2, false)
 	refused(t, registerPlan(a.harness, a.architect.grant(t), member, doc, 2), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
 	if got := a.planAt(member, 0); got != nil {
@@ -231,6 +232,15 @@ func TestAMergedParkedMembersParentLinkKeepsItsMergeUntilASeparateTodo(t *testin
 		t.Fatalf("%s has %d rows for its merge after the link, want 1", member, n)
 	}
 	a.observeTodo(member, 3)
+	if got := a.record(member); got.Phase != phase.Verifying || got.Status != "todo" || got.Generation != 1 ||
+		got.NextChange != 0 || got.Merge.SHA != merge.SHA {
+		t.Fatalf("resuming verification after the move = %+v; want the original merge and generation", got)
+	}
+	if n := a.count(`select count(*) from outbox where issue = $1 and kind = $2`, member, record.OutboxKindCloseRead); n != 1 {
+		t.Fatalf("%s has %d close reads queued after resume, want one", member, n)
+	}
+	a.observe(intake.DispatchIssue{Key: member, Seq: 4, Status: "done", Parent: adoptionTree, StatusChanged: true, StatusRights: true})
+	a.observeTodo(member, 5)
 	if got := a.record(member); got.Generation != 2 || got.NextChange != 2 || got.NextChangeFollows != merge.Number || got.NextChangeFollowsRepo != merge.Repo {
 		t.Fatalf("person's todo on the moved member = %+v; want its next change based on the original merge", got)
 	}
