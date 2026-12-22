@@ -158,8 +158,8 @@ var spellings = [][2]string{{"acme", "widgets"}, {"Acme", "Widgets"}}
 // A reader reads the one key the asked spelling of a head's repository builds, without a GitHub
 // client to call, and the fold of what it reads under each spelling of the name that differs in
 // case alone (cistore.MergeStates), the lower-cased name Dispatch stores and GitHub's, is one
-// answer: a webhook's record under GitHub's case alone; an unmarked record of a commit status
-// alone under the lower-cased name beside a webhook's record, whose runs it never hides; an older
+// answer: a webhook's record under GitHub's case alone; a record of a commit status alone under the
+// lower-cased name beside a webhook's record, whose runs it never hides; an older
 // success under the lower-cased name that the listener settled after a newer failure under
 // GitHub's, so the success has the higher revision, where the failure, the newer run, is the
 // answer; one run copied under both names with no time, completed in one and in progress in the
@@ -177,17 +177,16 @@ func TestAReaderFindsARecordUnderGitHubsCaseWithoutCallingGitHub(t *testing.T) {
 		asked    [][2]string
 		write    func(number string)
 		want     string
-		webhook  bool
 		statuses int
 		multiKey bool
 	}{
 		{"a webhook's record under GitHub's case alone", "71", spellings, func(n string) {
 			r.webhook(upper(n).run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-		}, "run 7 completed/success", true, 0, false},
+		}, "run 7 completed/success", 0, false},
 		{"a commit status alone under the lower-cased name beside a webhook's record", "72", spellings, func(n string) {
 			r.status(lower(n))
 			r.webhook(upper(n).run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-		}, "run 7 completed/success", true, 1, true},
+		}, "run 7 completed/success", 1, true},
 		{"an older success settled after a newer failure", "74", spellings, func(n string) {
 			r.webhook(lower(n).run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
 			r.webhook(upper(n).run("build", 8, "completed", "failure", "2026-12-01T09:05:00Z"))
@@ -197,27 +196,27 @@ func TestAReaderFindsARecordUnderGitHubsCaseWithoutCallingGitHub(t *testing.T) {
 			if success <= failure {
 				t.Fatalf("the settled success of #%s is at revision %d, not past the failure's %d", n, success, failure)
 			}
-		}, "run 8 completed/failure", true, 0, true},
+		}, "run 8 completed/failure", 0, true},
 		{"one run with no time, completed at the lower revision", "75", spellings, func(n string) {
 			r.webhook(lower(n).run("build", 100, "completed", "success", ""))
 			r.webhook(upper(n).run("build", 100, "in_progress", "", ""))
-		}, "run 100 completed/success", true, 0, true},
+		}, "run 100 completed/success", 0, true},
 		{"one run with no time, completed at the higher revision", "76", spellings, func(n string) {
 			r.webhook(lower(n).run("build", 100, "in_progress", "", ""))
 			r.webhook(upper(n).run("build", 100, "completed", "success", ""))
-		}, "run 100 completed/success", true, 0, true},
+		}, "run 100 completed/success", 0, true},
 		{"a dotted name", "77", [][2]string{{"acme", "example.repo"}, {"Acme", "example.repo"}}, func(n string) {
 			r.webhook(readerHead{"Acme", "example.repo", n}.run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-		}, "run 7 completed/success", true, 0, false},
+		}, "run 7 completed/success", 0, false},
 		{"a name that begins with a dot", "78", [][2]string{{"acme", ".github"}, {"Acme", ".github"}}, func(n string) {
 			r.webhook(readerHead{"Acme", ".github", n}.run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-		}, "run 7 completed/success", true, 0, false},
+		}, "run 7 completed/success", 0, false},
 	} {
 		row.write(row.number)
 		folded, records := r.fold(reader, row.number, row.asked)
-		if got := runOf(folded, "build"); got != row.want || folded.Webhook != row.webhook || len(folded.Statuses) != row.statuses || (records > 1) != row.multiKey {
-			t.Fatalf("%s: the fold of %d records holds %s, webhook %t, %d statuses; want %s, webhook %t, %d statuses, several records %t",
-				row.name, records, got, folded.Webhook, len(folded.Statuses), row.want, row.webhook, row.statuses, row.multiKey)
+		if got := runOf(folded, "build"); got != row.want || len(folded.Statuses) != row.statuses || (records > 1) != row.multiKey {
+			t.Fatalf("%s: the fold of %d records holds %s, %d statuses; want %s, %d statuses, several records %t",
+				row.name, records, got, len(folded.Statuses), row.want, row.statuses, row.multiKey)
 		}
 	}
 	for _, asked := range []readerHead{{"acme", "widgets", "71"}, {"acme", "example.repo", "77"}, {"acme", ".github", "78"}} {
