@@ -37,8 +37,7 @@ single_version_override(
 # of each pull's name is rules_oci's alias over its platforms, which picks the target CPU's image;
 # bazel/images/defs.bzl makes a loader of that name from it, which oci_load streams into the test's
 # Docker before the test runs, so the image is a declared input and no test pulls it. The loader's
-# tag (bazel/images/tags.bzl) is the one the row of this digest gives
-# (.github/scripts/check-ci-images.sh holds both), and a pull is added with the first test that
+# tag in bazel/images/tags.bzl includes the digest prefix. Add a pull with the first test that
 # starts the image. An index whose arm64 image is linux/arm64/v8 is named so: rules_oci matches the
 # platform string whole. A new image's oci.pull also needs its per-platform repositories
 # (<name>_linux_amd64, and <name>_linux_arm64 or <name>_linux_arm64_v8) in the use_repo call

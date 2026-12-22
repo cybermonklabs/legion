@@ -211,8 +211,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         env["BUN_RUNNER_BEFORE"] = before if services else before.replace("$", "$$")
     tags = test_tags(list(tags or []))
 
-    # bazel/test-inventory.sh and .github/scripts/graph_inputs.py select every Bun test target by
-    # this tag, whatever runs first: the runner, deadline.sh before it, or with-tools.sh.
+    # bazel/test-inventory.sh selects Bun tests by this tag regardless of the runner wrapper.
     tags.append("bun-runner")
     if not install:
         # bazel/test-inventory.sh's lock-inputs check holds the install's inputs to every Bun target

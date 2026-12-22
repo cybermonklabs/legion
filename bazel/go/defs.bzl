@@ -69,11 +69,8 @@ wildcard and no selection names it, and only its public test runs it (bazel/test
 holds each ci-inner test to that). Bazel applies a test's args, env, env_inherit, size, timeout,
 shard_count, flaky, local and tags only to the test it runs itself, the public one, so each goes
 there and passes on to the inner; data and target_compatible_with go on both. The inner keeps its
-args too, inert as only its public test runs it, so a reader of a go_test's args
-(.github/scripts/go_name_lists.py) still finds each part's list of tests; with shared_inner it
-keeps none, and a go_test_part with shared runs the same inner, compiled and linked once, with args
-of its own (the wrapper names the inner in its args, or in LEGION_WRAPPED_TEST when it runs tools,
-and that reader reads either).
+args too, inert as only its public test runs it. A shared inner keeps no args of its own;
+each go_test_part supplies the args for its invocation of the same compiled and linked binary.
 - deadline: the hard outer deadline, in whole seconds (//bazel/sh:defs.bzl, deadline_test): the
   public test runs the inner, setup and cleanup included, under //bazel/sh:deadline.sh, is tagged
   deadline:<seconds>, and takes the shortest timeout category that covers it. The inner gets no

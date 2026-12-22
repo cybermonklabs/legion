@@ -46,9 +46,8 @@ runner carries other versions, and curl 8.5.0, the ubuntu-24.04 runners', differ
   alone, `node -e 'fetch("https://api.github.com/")'` goes to the origin and the proxy logs
   nothing, and with NODE_USE_ENV_PROXY=1 beside it the fetch fails on one 504 to CONNECT.
   A step that is not about which name a client reads sets all four names, empties no_proxy and
-  NO_PROXY, and sets NODE_USE_ENV_PROXY=1 for a node client. It sets them through $GITHUB_ENV, as
-  fault_env in .github/scripts/ci-tools-proof.sh does, and that function's comment says why a
-  step env: map will not do.
+  NO_PROXY, and sets NODE_USE_ENV_PROXY=1 for a node client. In GitHub Actions, write these
+  values through $GITHUB_ENV if later steps need to read them.
 
   A 504 to CONNECT is not a 504 from the origin. The first is a tunnel that never opened, the
   second an HTTP response, and curl takes them down different paths:
