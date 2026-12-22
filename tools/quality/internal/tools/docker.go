@@ -47,7 +47,7 @@ func dockerRunNamed(ctx context.Context, dir, name string, cleanupWait time.Dura
 	}
 	// The callback only records time: removal must not race a live client's create/start.
 	// Reuse the cancellation-anchored deadline rather than granting a fresh removal budget.
-	cleanupErr := removeContainer(ctx, dir, name, (<-cancelledAt).Add(cleanupWait))
+	cleanupErr := removeContainer(ctx, dir, name, (<-cancelledAt).Add(min(cleanupWait, time.Second)))
 	if cleanupErr != nil {
 		log.Printf("quality: Docker cancellation cleanup: %v", cleanupErr)
 	}
