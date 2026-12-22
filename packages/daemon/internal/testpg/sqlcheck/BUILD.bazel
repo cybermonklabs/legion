@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "sqlcheck",
@@ -27,4 +27,11 @@ go_library(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
     ],
+)
+
+go_test(
+    name = "sqlcheck_test",
+    srcs = ["keys_test.go"],
+    embed = [":sqlcheck"],
+    tags = ["no-test-services"],  # keep
 )

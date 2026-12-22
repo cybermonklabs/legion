@@ -223,8 +223,8 @@ func formatNode(out *bytes.Buffer, fset *token.FileSet, node ast.Node) error {
 // end and re-hold, and the finish of a refused no-reader notice), and the workflow core's runner
 // and its lock of the composition.
 var wantLockSites = []string{
-	"internal/corerun/apply.go Runner.Apply store.TransactScoped(treelock.ForIssues(subject))",
-	"internal/corerun/apply.go Runner.DeliverPoint store.TransactScoped(treelock.ForIssues(p.Issue))",
+	"internal/corerun/apply.go Runner.Apply store.TransactScoped(treelock.ForIssueWork(subject))",
+	"internal/corerun/apply.go Runner.DeliverPoint store.TransactScoped(treelock.ForIssueWork(p.Issue))",
 	"internal/corerun/apply.go Runner.lock treelock.RequireIssues(treelock.RequireIssues)",
 	"internal/corerun/workflowcore/composed.go composedCore.carryTable treelock.RequireIssues(treelock.RequireIssues)",
 	"internal/api/pod_release.go server.confirmPodRelease store.TransactScoped(treelock.Exclusive())",

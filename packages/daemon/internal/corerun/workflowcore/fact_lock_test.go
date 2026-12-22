@@ -157,6 +157,77 @@ func TestApplyInRefusesAnUnheldRestingRootOnTheSubject(t *testing.T) {
 	}
 }
 
+func TestApplyInRequiresCoverageOfRelevantDispatchChildren(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name   string
+		tree   string
+		status string
+		open   bool
+	}{
+		{name: "open in the subject's tree", tree: issueKey, status: "todo", open: true},
+		{name: "open in another tree", tree: otherLockIssue, status: "todo", open: true},
+		{name: "open but known only to Dispatch", status: "todo", open: true},
+		{name: "unreleased in the backlog", status: "backlog", open: true},
+		{name: "shown done by Dispatch", tree: otherLockIssue, status: "done"},
+		{name: "shown in icebox by Dispatch", tree: otherLockIssue, status: "icebox"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			r, report := planned(t)
+			seedComposition(r)
+			if test.tree != "" {
+				parent := issueKey
+				recordtest.Seed(t, r.pool, record.Issue{Key: otherLockIssue, Repo: "sjawhar/legion", DefaultBranch: "main",
+					GitHubRepo: "sjawhar/legion", Tree: test.tree, Parent: &parent, Project: rigProject, Title: "child",
+					Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "V1", LastDispatchSeq: 1}, phase.Implementing)
+			}
+			r.openChild(otherLockIssue, test.status)
+			runner := r.runner()
+			event := workflowcore.Event(issueKey, workflow.NewReport(0, report))
+			scope := treelock.ForIssues(issueKey)
+			if test.open && test.tree != issueKey {
+				abort := errors.New("roll back the uncovered apply without retrying")
+				var refusal error
+				err := store.TransactScoped(t.Context(), r.facts, "test an uncovered Dispatch child", scope, func(ctx context.Context, tx pgx.Tx) error {
+					_, refusal = runner.ApplyIn(ctx, tx, issueKey, report.Key, event)
+					return abort
+				})
+				if !errors.Is(err, abort) || !errors.Is(refusal, treelock.ErrNeedsExclusive) || !strings.Contains(refusal.Error(), "load the state:") {
+					t.Fatalf("apply without the Dispatch child's coverage = %v (transaction: %v); want a scope refusal while loading", refusal, err)
+				}
+				scope.Resting = &treelock.RestingRef{ChildrenOf: []string{issueKey}}
+			}
+			if err := store.TransactScoped(t.Context(), r.facts, "test a covered Dispatch child", scope, func(ctx context.Context, tx pgx.Tx) error {
+				if err := treelock.ProjectRead(ctx); !errors.Is(err, treelock.ErrNeedsExclusive) {
+					return fmt.Errorf("the covered apply did not take a shared scope: project read = %v", err)
+				}
+				result, err := runner.ApplyIn(ctx, tx, issueKey, report.Key, event)
+				if err != nil {
+					return fmt.Errorf("apply with the Dispatch child's coverage, without an exclusive retry: %v", err)
+				}
+				if !result.Spent || result.Repeat {
+					return fmt.Errorf("apply with the Dispatch child's coverage = %+v, want the first application of the report", result)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			starts := r.starts()
+			if test.open {
+				if len(starts) != 0 {
+					t.Fatalf("starts = %+v, want none while the Dispatch child is open", starts)
+				}
+				if n := r.count(`select count(*) from issues where key = $1 and children_wait_children = array[$2]::text[]`, issueKey, otherLockIssue); n != 1 {
+					t.Fatalf("the applied report left %d waits naming child %s, want one", n, otherLockIssue)
+				}
+			} else if len(starts) != 1 || starts[0].Phase != phase.Implementing {
+				t.Fatalf("starts = %+v, want the implementer's start after the child closed in Dispatch", starts)
+			}
+		})
+	}
+}
+
 // A due work point tells its owner under the tree key, not under the old global fact key.
 func TestAComposedPointHoldsItsTreeWithoutTheExclusiveBarrier(t *testing.T) {
 	t.Parallel()
@@ -207,24 +278,6 @@ func TestApplyInRefusesAnUnheldTreeBeforeLockingComposition(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// A missing table requires a cross-subject scan of spent keys. It must not run under a tree take.
-func TestAnUninitializedCompositionRefusesASharedApply(t *testing.T) {
-	t.Parallel()
-	r, report := planned(t)
-	if err := store.TransactScoped(t.Context(), r.facts, "test shared composition bootstrap", treelock.ForIssues(issueKey), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := r.runner().ApplyIn(ctx, tx, issueKey, report.Key, workflowcore.Event(issueKey, workflow.NewReport(0, report)))
-		if !errors.Is(err, treelock.ErrNeedsExclusive) {
-			return fmt.Errorf("apply before the project's table exists: %v; want the scope refusal", err)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if n := r.count(`select count(*) from core_obligation_tables where core = $1 and project = $2`, workflowcore.Name, rigProject); n != 0 {
-		t.Fatalf("the refused shared apply inserted %d project rows, want none", n)
 	}
 }
 

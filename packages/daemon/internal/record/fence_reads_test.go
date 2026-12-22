@@ -592,6 +592,62 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 	t.Logf("called %d functions; %d of them read tree state across the project", len(calls), len(reading))
 }
 
+func TestSubmittedReviewOfChecksTheOwnersTree(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	trace := &sqlcheck.Tracer{}
+	st, err := store.OpenTraced(ctx, testpg.Clone(t, "legion_record_test"), trace)
+	must(t, err)
+	t.Cleanup(st.Close)
+	records := NewStore()
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, fixture := range []struct{ issue, repo, requestDigit string }{
+			{"LEGION-301", "acme/widgets", "a"},
+			{"LEGION-302", "acme/gadgets", "b"},
+		} {
+			must(t, writeIssue(ctx, tx, records, issueFixture(fixture.issue)))
+			must(t, records.PutSubmittedReview(ctx, tx, SubmittedReview{
+				Request: strings.Repeat(fixture.requestDigit, 64), Issue: fixture.issue, Repo: fixture.repo, Number: 42,
+				Head: strings.Repeat("a", 40), Event: ReviewApprove, Claim: "reviewer", ReviewID: 7, RecordedAt: time.Now(),
+			}))
+		}
+	})
+
+	shared, exclusive := treelock.ForIssues("LEGION-301"), treelock.Exclusive()
+	for _, tc := range []struct {
+		name, repo, owner string
+		scope             *treelock.Scope
+		wantErr           error
+	}{
+		{name: "held owner", repo: "ACME/Widgets", owner: "LEGION-301", scope: &shared},
+		{name: "unheld owner with the same review ID", repo: "acme/gadgets", scope: &shared, wantErr: treelock.ErrNeedsExclusive},
+		{name: "exclusive retry can read the owner", repo: "acme/gadgets", owner: "LEGION-302", scope: &exclusive},
+		{name: "no matching repository", repo: "acme/other", scope: &shared},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got *SubmittedReview
+			mark := trace.Mark()
+			sent, err := readUnder(st, trace, tc.scope, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				got, err = records.SubmittedReviewOf(ctx, tx, tc.repo, 7)
+				return err
+			})
+			if sent == 0 {
+				t.Fatal("the tracer saw no submitted review query")
+			}
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("lookup = %+v, %v; want error %v", got, err, tc.wantErr)
+			}
+			if tc.owner == "" && got != nil || tc.owner != "" && (got == nil || got.Issue != tc.owner) {
+				t.Fatalf("lookup = %+v, want a review owned by %q (empty means no review)", got, tc.owner)
+			}
+			if reads := trace.Since(mark); len(reads) != 0 {
+				t.Fatalf("the lookup sent a project read or unclassified statement under a shared scope: %v", reads)
+			}
+		})
+	}
+}
+
 // readUnder calls read in a transaction of st after taking scope where it is set, and answers how
 // many statements trace saw the call send, in any transaction. The transaction stands for the
 // runner's, as writeUnder's does: the runner would answer ErrNeedsExclusive by running the read

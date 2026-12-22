@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -214,7 +215,10 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil {
 		return nil, err
 	}
-	rows := mirrored[issue.Key]
+	// ChildOpen rejects these statuses without consulting the child's own record.
+	rows := slices.DeleteFunc(mirrored[issue.Key], func(row record.DispatchIssueRow) bool {
+		return row.Status == record.DoneStatus || row.Status == "icebox"
+	})
 	if len(rows) == 0 {
 		return nil, nil
 	}

@@ -110,7 +110,7 @@ func typeScope(fact Fact) treelock.Scope {
 		}
 		return scope
 	case PullRequestLinkReadDone:
-		scope := treelock.ForIssues(f.Issue)
+		scope := treelock.ForIssueWork(f.Issue)
 		ref := treelock.PullRequestRef{Repo: f.Repo, Number: f.Number}
 		scope.OptionalPullRequests = []treelock.PullRequestRef{ref}
 		scope.LinkOwners = []treelock.PullRequestRef{ref}
@@ -228,7 +228,7 @@ func typeScope(fact Fact) treelock.Scope {
 	case ClaimLaunched:
 		return claimScope(f.Issue)
 	case PlanGiven:
-		return claimScope(f.Issue)
+		return claimScope(f.Issue).WithIssueWork(f.Issue)
 	case DispatchCheckState:
 		// A check state is held only for an issue the workflow records.
 		return treelock.ForIssueIfRecorded(f.Key)
@@ -296,6 +296,11 @@ func typeScope(fact Fact) treelock.Scope {
 			}
 		}
 		return scope
+	case TaskJoined, CloseChecksRead, RetroReport, HandoffComplete, TaskStopped:
+		// These facts ask the core to settle the issue, including its open children and
+		// resting roots, not only the writes in the fact's own handler.
+		issue, _ := IssueOf(fact)
+		return treelock.ForIssueWork(issue)
 	}
 	if issue, ok := IssueOf(fact); ok {
 		return treelock.ForIssues(issue)

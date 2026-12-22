@@ -150,3 +150,45 @@ func TestTreeScopeResolvesEveryPullRequestOnAHead(t *testing.T) {
 		t.Fatalf("an unrecorded head: %v, want LGT03", err)
 	}
 }
+
+func TestCorePointHighWaterMigrationPreservesSpentIDsAndExistingRows(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := migratedStore(t)
+	for _, version := range []int{20261222073043, 20261222072933} {
+		if _, err := st.Pool().Exec(ctx, wayBackOf(t, version, "the spent point index and backfill")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into core_obligation_tables (core, project, now, state)
+		values ('workflow', 'kept', 7, '{"Table":{"LastEffect":19}}');
+		insert into core_events(core, subject, key, at, source_at, effects) values
+		('workflow','EARLIER-1','point:legacy:99',1,1,'[]'),
+		('workflow','EARLIER-2','point:legacy:100',1,1,'[]'),
+		('workflow','EARLIER-3','point:kept:200',1,1,'[]'),
+		('workflow','EARLIER-3','point:legacy:bad',1,1,'[]'),
+		('workflow','EARLIER-3','point:legacy:9223372036854775808',1,1,'[]'),
+		('workflow','EARLIER-3','report:legacy:999',1,1,'[]')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		project string
+		now, id int64
+	}{{"legacy", 0, 100}, {"kept", 7, 19}} {
+		var now, id int64
+		if err := st.Pool().QueryRow(ctx, `select now, (state #>> '{Table,LastEffect}')::bigint
+			from core_obligation_tables where core = 'workflow' and project = $1`, row.project).Scan(&now, &id); err != nil {
+			t.Fatalf("read point state of %s: %v", row.project, err)
+		}
+		if now != row.now || id != row.id {
+			t.Errorf("%s point state = (%d, %d), want (%d, %d)", row.project, now, id, row.now, row.id)
+		}
+	}
+	var n int
+	if err := st.Pool().QueryRow(ctx, `select count(*) from core_events where key like 'point:%'`).Scan(&n); err != nil || n != 5 {
+		t.Fatalf("spent keys after backfill = %d (%v), want all five event records", n, err)
+	}
+}

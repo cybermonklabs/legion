@@ -62,7 +62,7 @@ type Scope struct {
 	// one on the head, and no tree where it does not (ForPullRequestHeadIfRecorded, recordedHeads).
 	OptionalHeads []HeadRef
 	Base          *BaseRef
-	ExtraBases []BaseRef
+	ExtraBases    []BaseRef
 	// LinkOwners names pull requests whose existing links a recorder can refuse or reassign.
 	LinkOwners []PullRequestRef
 	// IssueKeys are issues whose own key, `issue/<key>`, the take holds beside the tree keys: the
@@ -185,7 +185,7 @@ func ForOwnIssueIfRecorded(issue string) Scope {
 // and the pull request's Branch where the fact names it (a link read's).
 type MergedRef struct {
 	Repo   string
-	Alias string
+	Alias  string
 	Number int
 	Base   string
 	Branch string
@@ -276,13 +276,13 @@ type allowReadKey struct{}
 // hold is a transaction's one successful take: its mode, the roots it resolved, the issue keys and
 // the projects whose barriers it holds.
 type hold struct {
-	kind      Kind
-	roots     []string
-	issueKeys []string
-	projects  []string
-	base      *BaseRef
+	kind       Kind
+	roots      []string
+	issueKeys  []string
+	projects   []string
+	base       *BaseRef
 	extraBases []BaseRef
-	unfenced  bool
+	unfenced   bool
 }
 
 // Projects are the projects whose barriers the record's take holds, its own included where the
@@ -456,11 +456,6 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 			return err
 		}
 	}
-	if scope.Resting != nil {
-		if scope, err = withRestingTrees(ctx, tx, scope); err != nil {
-			return err
-		}
-	}
 	if len(scope.LinkOwners) != 0 {
 		if scope, err = withLinkOwners(ctx, tx, scope); err != nil {
 			return err
@@ -468,6 +463,11 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 	}
 	if scope.Merged != nil {
 		if scope, err = withMergedTrees(ctx, tx, scope); err != nil {
+			return err
+		}
+	}
+	if scope.Resting != nil {
+		if scope, err = withRestingTrees(ctx, tx, scope); err != nil {
 			return err
 		}
 	}
@@ -573,16 +573,26 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 	return nil
 }
 
-// approvalOwesSlot is an early hint for the default plan only. A stored multi-step or
-// joined round is judged by the workflow and the admission pass's guard, not issue.phase.
+// approvalOwesSlot is an early hint for a default plan's active, unjoined reviewer. It does not
+// treat later review-shaped steps, such as acceptance, as part of the current review.
 func approvalOwesSlot(ctx context.Context, tx pgx.Tx, ref PullRequestRef) (bool, error) {
 	var reviewing bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from pull_requests p join issues i on i.key = p.issue
-		where lower(p.repo) in (lower($1), lower($3)) and p.number = $2 and i.phase = 'reviewing'
-		  and not exists (select 1 from plan_tasks t where t.issue = i.key and t.generation = i.generation
-			and (t.task <> 'default' or exists (
+	if err := tx.QueryRow(ctx, `select exists (
+		select 1 from (
+			select issue from pull_requests where lower(repo) in (lower($1), lower($3)) and number = $2
+			order by (lower(repo) <> lower($1)) limit 1
+		) p join issues i on i.key = p.issue where i.phase = 'reviewing'
+		and not exists (
+			select 1 from plan_tasks t where t.issue = i.key and t.generation = i.generation
+			and (t.task <> 'default' or t.running_kind <> 'step' or not exists (
 				select 1 from plan_steps s where s.issue = t.issue and s.generation = t.generation
-				and s.task = t.task and s.role <> 'reviewer' and s.type = 'review'))))`,
+				and s.task = t.task and s.position = t.position and s.role = 'reviewer'
+				and s.type = 'review' and not s.together
+			) or exists (
+				select 1 from plan_steps s where s.issue = t.issue and s.generation = t.generation
+				and s.task = t.task and s.position = t.position + 1 and s.together
+			))
+		))`,
 		ref.Repo, ref.Number, ref.Alias).Scan(&reviewing); err != nil {
 		return false, fmt.Errorf("read whether the approval of %s#%d owes its issue's slot: %w", ref.Repo, ref.Number, err)
 	}
@@ -702,7 +712,7 @@ func withNewsTrees(ctx context.Context, tx pgx.Tx, scope Scope) (Scope, error) {
 
 // mergedRow is pull request $2 of repository $1 (compared without case) as the record holds it:
 // its repository, branch and base.
-const mergedRow = `select repo, branch, base from pull_requests where lower(repo) in (lower($1), lower($3)) and number = $2
+const mergedRow = `select repo, branch, base, issue from pull_requests where lower(repo) in (lower($1), lower($3)) and number = $2
 	order by (lower(repo) <> lower($1)) limit 1`
 
 // mergedTrees is the trees of the pull requests a merge of branch $2 of repository $1 reads
@@ -728,14 +738,15 @@ const mergedTrees = `select coalesce(array_agg(distinct i.tree order by i.tree),
 // exclusive.
 func withMergedTrees(ctx context.Context, tx pgx.Tx, scope Scope) (Scope, error) {
 	merged := scope.Merged
-	repo, branch, base := merged.Repo, merged.Branch, ""
-	err := tx.QueryRow(ctx, mergedRow, merged.Repo, merged.Number, merged.Alias).Scan(&repo, &branch, &base)
+	repo, branch, base, subject := merged.Repo, merged.Branch, "", ""
+	err := tx.QueryRow(ctx, mergedRow, merged.Repo, merged.Number, merged.Alias).Scan(&repo, &branch, &base, &subject)
 	if errors.Is(err, pgx.ErrNoRows) {
 		repo, branch, err = merged.Repo, merged.Branch, nil
 	}
 	if err != nil {
 		return scope, fmt.Errorf("read the merge of %s#%d: %w", merged.Repo, merged.Number, err)
 	}
+	scope = scope.WithIssueWork(subject)
 	if branch == "" {
 		return scope, nil
 	}
@@ -793,7 +804,7 @@ const restingTrees = `with keys as (
 		unnest(coalesce(g.rests_on, '{}') || coalesce(array[g.basis_issue], '{}')) a(key)
 		where g.issue = any($4::text[]) or g.artifact_id = any($2) or g.basis_artifact_id = any($2)
 	union
-	select key from dispatch_issues where parent = any($5::text[])
+	select key from dispatch_issues where parent = any($5::text[]) and status not in ('done', 'icebox')
 )
 select coalesce(array_agg(distinct i.tree) filter (where i.tree is not null), '{}'),
 	coalesce(array_agg(k.key) filter (where i.tree is null), '{}')
@@ -812,6 +823,27 @@ func withRestingTrees(ctx context.Context, tx pgx.Tx, scope Scope) (Scope, error
 	scope.Trees = append(slices.Clone(scope.Trees), trees...)
 	scope.IssueKeys = append(slices.Clone(scope.IssueKeys), issueKeys...)
 	return scope, nil
+}
+
+// WithIssueWork adds the children and roots a composed workflow apply reads for subject. Their
+// exact ownership is checked again after the take, before the workflow uses their standing.
+func (scope Scope) WithIssueWork(subject string) Scope {
+	if subject == "" {
+		return scope
+	}
+	var resting RestingRef
+	if scope.Resting != nil {
+		resting = *scope.Resting
+	}
+	resting.Issues = append(slices.Clone(resting.Issues), subject)
+	resting.ChildrenOf = append(slices.Clone(resting.ChildrenOf), subject)
+	scope.Resting = &resting
+	return scope
+}
+
+// ForIssueWork takes the subject's tree and the keys of the roots and children it reads.
+func ForIssueWork(subject string) Scope {
+	return ForIssues(subject).WithIssueWork(subject)
 }
 
 // ProjectReadOfNews guards a read of the news told in tree (record's TreeTold), which counts the
@@ -928,6 +960,27 @@ func RequireTrees(ctx context.Context, tx pgx.Tx, roots ...string) error {
 		return nil
 	}
 	return ErrNeedsExclusive
+}
+
+// HasCurrentIssueTree is true only for a real shared take of the recorded issue's current tree.
+// An optional key of an unrecorded issue and a test waiver are not tree coverage.
+func HasCurrentIssueTree(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+	h, err := heldFor(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	if h.taken == nil || h.taken.kind != KindTrees || h.taken.unfenced || len(h.taken.roots) == 0 {
+		return false, nil
+	}
+	var root string
+	err = tx.QueryRow(ctx, `select tree from issues where key = $1`, issue).Scan(&root)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return root != "" && slices.Contains(h.taken.roots, root), nil
 }
 
 // RequireIssues checks issue coverage without taking another lock.
