@@ -627,7 +627,8 @@ func TestHeldAirlockCarriedCallWhileDispatchIsDown(t *testing.T) {
 		bob := h.openSide(t, "bob", bobPlaceholder, bobValue, bobGrantID)
 
 		h.dispatchDown()
-		if err := h.store.KeepPersonAnswer(context.Background(), heldPerson, projectaccess.MemberFull, new(true), time.Now(), nil); err != nil {
+		at := time.Now()
+		if _, err := h.store.KeepPersonAnswer(context.Background(), heldPerson, projectaccess.MemberFull, at, new(true), at, nil); err != nil {
 			t.Fatalf("keep a held answer of %s: %v", heldPerson, err)
 		}
 		h.passThirtySeconds()

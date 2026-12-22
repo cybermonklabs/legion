@@ -5,12 +5,11 @@
 // (internal/cipher/store, projectaccess.Client.Keep), so that while Dispatch cannot be asked the
 // gate answers from the last answer Dispatch gave (projectaccess.Client.KeptHold): a person last
 // answered held stays held, since only Dispatch ends a hold, and everyone else is served, with one
-// WARN line a minute per person and broker_hold_unchecked_total. A Dispatch older than the hold
-// answers with no held field (projectaccess.ErrNoHeldField); the gate answers each person from the
-// last answer the same way, with one WARN line a minute for every person at once and no count. The
-// answer is kept in the database rather than in this process, so a restart or a second broker
-// process answers alike, and each process keeps the latest answer by Dispatch's own clock (the
-// answer's as_of) whatever order the writes arrive in.
+// WARN line a minute per person and broker_hold_unchecked_total. An older Dispatch's reply
+// without member_kind_as_of and a failed Dispatch hold read both use the last kept hold
+// (projectaccess.ErrNoHeldField), with one WARN line per source per minute and no count. The
+// database keeps the hold across process restarts, and as_of orders answers even if the writes
+// arrive out of order.
 //
 // An IAP deployment's Dispatch puts a deadline on every answer that a person is not held
 // (not_held_until). The gate serves such an answer, fresh, cached or kept, until its deadline and
@@ -136,8 +135,9 @@ type Gate struct {
 	warned map[string]time.Time
 	// refusalLogged is when the gate last logged Dispatch refusing the broker's own account.
 	refusalLogged time.Time
-	// noHeldLogged is when the gate last logged Dispatch answering with no held field.
-	noHeldLogged time.Time
+	// The two sources have separate stamps so a rollout does not hide a failed hold read.
+	noKindTimeLogged time.Time
+	noHeldLogged     time.Time
 }
 
 // New builds the gate.
@@ -174,10 +174,9 @@ func New(cfg Config) *Gate {
 // for a caller with a deadline, by that deadline less readReserve, and answers from Dispatch's
 // answer, which its client keeps in person_standing, deadline included, whichever read fetched it
 // (projectaccess.Client.Keep). Dispatch refusing the broker's own account is errUncheckable for
-// every person, logged at ERROR once a minute. Dispatch's answer naming no held, a Dispatch older
-// than the hold (projectaccess.ErrNoHeldField), cached or fresh, is answered as a failure to ask
-// is, logged at WARN once a minute for every person at once rather than per person, and not
-// counted. Every other failure to ask, the ask's own bound running out among them, is answered
+// every person, logged at ERROR once a minute. A fresh or cached ErrNoHeldField, from an older
+// Dispatch or a failed hold read, uses the kept answer and logs at WARN once a minute per source
+// for all people, without counting it. Every other failure to ask, including a timeout, is answered
 // from the later, by as_of, of the kept row and a held answer the client could not keep
 // (projectaccess.Client.KeptHold), read in the time the bound left the caller. The client's one
 // failure memory (projectaccess.failureTTL) is shared with MemberKind, so a trade's membership
@@ -229,8 +228,7 @@ func (g *Gate) checkUntil(ctx context.Context, person string) (time.Time, error)
 		g.logRefusal(person, err)
 		return time.Time{}, fmt.Errorf("%w: %s: %w", errUncheckable, person, err)
 	case errors.Is(err, projectaccess.ErrNoHeldField):
-		// Dispatch answered, and its answer says nothing of a hold: the deployment's state, logged
-		// once a minute for everyone, and answered below as a failure to ask is.
+		// Dispatch answered but could not say whether it holds the person.
 		g.logNoHeld(person, err)
 	}
 	// Every failure to ask is answered from the kept row. A hang is no special case: the client
@@ -298,7 +296,7 @@ func (g *Gate) unasked(ctx context.Context, person string, cause error) (time.Ti
 		}
 	}
 	if errors.Is(cause, projectaccess.ErrNoHeldField) {
-		// logNoHeld says this once a minute for every person at once.
+		// A partial answer is not an outage.
 		return until, nil
 	}
 	lastAnswer := "none"
@@ -335,17 +333,20 @@ func (g *Gate) logRefusal(person string, err error) {
 	}
 }
 
-// logNoHeld logs Dispatch answering with no held field (err) at WARN, once a minute for every
-// person at once: a Dispatch older than the hold answers every person so, which is the
-// deployment's state during a roll, not this person's.
+// logNoHeld keeps a separate warning time for older Dispatch replies and failed hold reads.
 func (g *Gate) logNoHeld(person string, err error) {
 	now := g.now()
+	message := "broker: Dispatch answered a person's member kind but could not read whether it holds their credentials; answering each person from the last hold answer kept for them"
+	stamp := &g.noHeldLogged
+	if errors.Is(err, projectaccess.ErrNoMemberKindTime) {
+		message = "broker: Dispatch's person answer carries no member_kind_as_of, as a Dispatch older than this broker sends; answering each person from the last hold answer kept for them"
+		stamp = &g.noKindTimeLogged
+	}
 	g.mu.Lock()
-	due := g.due(&g.noHeldLogged, now)
+	due := g.due(stamp, now)
 	g.mu.Unlock()
 	if due {
-		g.log.Warn("broker: Dispatch answers no held, as a Dispatch older than the hold does; serving each person on the last answer Dispatch gave for them",
-			"person", person, "error", err)
+		g.log.Warn(message, "person", person, "error", err)
 	}
 }
 

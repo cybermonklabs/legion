@@ -3,6 +3,7 @@ package projectaccess_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -317,7 +318,7 @@ func TestADemotionDispatchAnswersIsKeptAndRefusedOnceItIsDown(t *testing.T) {
 // kind, not held, as of asOf, until t ends.
 func personDispatch(t *testing.T, kind string, asOf time.Time) string {
 	t.Helper()
-	body := `{"person":"` + keptAda + `","member_kind":"` + kind + `","held":false,"as_of":"` + asOf.Format(time.RFC3339Nano) + `"}`
+	body := fmt.Sprintf(`{"person":%q,"member_kind":%q,"member_kind_as_of":%[3]q,"held":false,"as_of":%[3]q}`, keptAda, kind, asOf.Format(time.RFC3339Nano))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(body))
@@ -412,55 +413,9 @@ func TestADemotionNoWriteKeptStandsOverTheKeptFull(t *testing.T) {
 	r.kindOf(t, keptAda, projectaccess.MemberFull, "while Dispatch is down after the kept promotion")
 }
 
-// TestADemotionAnsweredWithHeldLeftOutIsKeptAndRefusedOnceItIsDown: ada is kept full as of t1.
-// Dispatch's person answer then leaves held out, as Dispatch in this tree leaves it out of every
-// answer (access.PersonAnswer), while it names her restricted as of t2. The read answers
-// restricted, and that answer's kind is kept as any other's, so once Dispatch is down she is
-// refused, at this process and at a second one over the same database, which never read the
-// demotion.
-//
-// The fault: keepPerson writing no answer whose held Dispatch left out; this process serves her
-// full. Remembering such an answer in this process alone; the second process serves her full.
-func TestADemotionAnsweredWithHeldLeftOutIsKeptAndRefusedOnceItIsDown(t *testing.T) {
-	url := storetest.URL(t)
-	st := openStore(t, url)
-	t1 := time.Date(2026, 11, 22, 1, 0, 0, 0, time.UTC)
-	t2 := t1.Add(time.Minute)
-	var phase atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch phase.Load() {
-		case 0:
-			_, _ = w.Write([]byte(`{"person":"` + keptAda + `","member_kind":"full","held":false,"as_of":"` + t1.Format(time.RFC3339Nano) + `"}`))
-		case 1:
-			_, _ = w.Write([]byte(`{"person":"` + keptAda + `","member_kind":"restricted","as_of":"` + t2.Format(time.RFC3339Nano) + `"}`))
-		default:
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte(`{"error":"down"}`))
-		}
-	}))
-	t.Cleanup(server.Close)
-	r := newKeptRig(server.URL, "token", st)
-	r.kindOf(t, keptAda, projectaccess.MemberFull, "before the demotion")
-	keptKind(t, st, keptAda, projectaccess.MemberFull, "the full answer")
-	phase.Store(1)
-	r.clock.advance(projectaccess.CacheTTL)
-	r.kindOf(t, keptAda, projectaccess.MemberRestricted, "once Dispatch answers the demotion with held left out")
-	phase.Store(2)
-	r.clock.advance(projectaccess.CacheTTL)
-	r.refused(t, keptAda, "while Dispatch is down after a demotion it answered with held left out")
-	newKeptRig(server.URL, "token", openStore(t, url)).refused(t, keptAda,
-		"at a second process while Dispatch is down after a demotion the first answered with held left out")
-}
-
-// TestOneAnswerIsKeptInBothRowsOrNeither: a client that keeps its answers (Keep) is the one writer
-// of both rows of an answer of the person route, whichever read fetched it: a member-kind read
-// alone keeps ada's kind in person_member_kind and her hold in person_standing, at the one as_of
-// the answer rests on, so the hold gate, which writes nothing, answers from the hold this client
-// kept. A later answer, a demotion that also holds her, whose hold the database refuses to write,
-// keeps neither row: the kind kept stays the earlier full, at the as_of of the hold kept beside
-// it. While Dispatch is then down, this client refuses her on the answer it could not keep, and
-// its kept hold says she is held and that no write keeps it (KeptHold, Unkept).
+// TestOneAnswerIsKeptInBothRowsOrNeither checks that a member-kind read also keeps the hold
+// at its own time. If the hold write fails during a demotion, neither row changes and the
+// client that read the failed write still refuses the person.
 //
 // The fault: keepPerson writing the kind and the hold in two writes, outside one transaction; the
 // demotion's kind is kept though its hold is not, and the test fails naming that answer. And
@@ -470,19 +425,23 @@ func TestOneAnswerIsKeptInBothRowsOrNeither(t *testing.T) {
 	st := storetest.Open(t)
 	dispatch := projectaccesstest.NewServer(t, nil, keptKinds())
 	r := keepingClientOf(dispatch, st)
+	asOf := r.clock.read().Add(-time.Minute)
+	kindAsOf := asOf.Add(-time.Second)
+	dispatch.SetAnswer(http.StatusOK, fmt.Sprintf(`{"person":%q,"member_kind":"full","member_kind_as_of":%q,"held":false,"as_of":%q}`, keptAda, kindAsOf.Format(time.RFC3339Nano), asOf.Format(time.RFC3339Nano)))
 	r.kindOf(t, keptAda, projectaccess.MemberFull, "while Dispatch answers")
-	asOf := keptKind(t, st, keptAda, projectaccess.MemberFull, "the first read")
+	if got := keptKind(t, st, keptAda, projectaccess.MemberFull, "the first read"); !got.Equal(kindAsOf) {
+		t.Fatalf("person_member_kind after the first member-kind read = %s, want %s", got, kindAsOf)
+	}
 	if standing, found, err := st.PersonStanding(t.Context(), keptAda); err != nil || !found || standing.Held || !standing.AsOf.Equal(asOf) {
-		t.Fatalf("person_standing for %s after a member-kind read = %+v (found %t, %v); want not held as of the kind's as_of %v", keptAda, standing, found, err, asOf)
+		t.Fatalf("person_standing for %s after a member-kind read = %+v (found %t, %v); want not held as of %v", keptAda, standing, found, err, asOf)
 	}
 
 	refuseStandingKeeps(t, st)
-	dispatch.SetMemberKind(keptAda, projectaccess.MemberRestricted)
-	dispatch.SetHeld(keptAda, true)
+	dispatch.SetAnswer(http.StatusOK, fmt.Sprintf(`{"person":%q,"member_kind":"restricted","member_kind_as_of":%q,"held":true,"as_of":%q}`, keptAda, asOf.Format(time.RFC3339Nano), asOf.Add(time.Second).Format(time.RFC3339Nano)))
 	r.clock.advance(projectaccess.CacheTTL)
 	r.kindOf(t, keptAda, projectaccess.MemberRestricted, "once Dispatch answers her restricted and held")
-	if again := keptKind(t, st, keptAda, projectaccess.MemberFull, "the demotion whose hold the database refused"); !again.Equal(asOf) {
-		t.Fatalf("the kind kept for %s after the demotion whose hold the database refused rests on %v; want the earlier answer's %v", keptAda, again, asOf)
+	if again := keptKind(t, st, keptAda, projectaccess.MemberFull, "the demotion whose hold the database refused"); !again.Equal(kindAsOf) {
+		t.Fatalf("the kind kept for %s after the demotion whose hold the database refused rests on %v; want the earlier answer's %v", keptAda, again, kindAsOf)
 	}
 
 	dispatch.SetDown(true)

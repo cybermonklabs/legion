@@ -2,7 +2,7 @@
 // answers from them while Dispatch cannot be asked: a person's member kind (MemberKind, from
 // person_member_kind), whether Dispatch holds a person (KeptHold, from person_standing, for the
 // hold gate) and whether a person may see a project (Access under OrKept, from project_standing).
-// The call that fetches a person answer writes its kind and, where it names held, its standing.
+// The member kind and hold each use the time of their own Dispatch read.
 // A held answer the broker could not write is written again by each read that rests on it
 // (keepHeldAgain).
 package projectaccess
@@ -59,6 +59,8 @@ const KeptStaleProjectMessage = "broker: the project answer Dispatch last gave i
 // where this one named a kind other than full or held them (keeping.unkept, keeping.unkeptHeld).
 const keepFailedMessage = "broker: Dispatch's answer for a person could not be kept; while Dispatch cannot be asked they are answered from the answer kept before it, and refused where this one is not full or holds them"
 
+const forgetKindFailedMessage = "broker: Dispatch's person answer carries no member_kind_as_of, and the member kind kept for the person could not be removed; this process refuses their member-kind read while Dispatch cannot be asked"
+
 // errKeepsNothing is KeptHold's failure, and a held answer's Unkept, on a client never given a
 // keeper (Keep): it keeps no answer to serve while Dispatch cannot be asked.
 var errKeepsNothing = errors.New("projectaccess: this client keeps no answer of Dispatch's (Keep)")
@@ -69,15 +71,15 @@ var errNotKeptYet = errors.New("projectaccess: no write has kept Dispatch's answ
 // Keeper is where a Client keeps each answer of Dispatch it fetches, and reads back the last one,
 // so that while Dispatch cannot be asked it answers from what Dispatch last gave (Keep): the
 // broker's person_member_kind, person_standing and project_standing (internal/cipher/store). A
-// write keeps its answer unless the row holds a later one: a person answer later by Dispatch's own
-// clock (as_of), a project answer asked later, since Dispatch's project answer names no time of its
-// own. So every broker process and a restart read the same answer.
+// write keeps its answer unless the row holds a later one: a kind later by member_kind_as_of,
+// a hold later by as_of, or a project answer asked later because the wire answer names no time.
 type Keeper interface {
-	// KeepPersonAnswer writes one answer of Dispatch's person route for person, as of asOf, in one
-	// transaction: the member kind memberKind it named ("" for none), and, where held is not nil,
-	// whether Dispatch holds the person, with the deadline notHeldUntil (nil for none); each
-	// unless its row holds an answer Dispatch gave later.
-	KeepPersonAnswer(ctx context.Context, person, memberKind string, held *bool, asOf time.Time, notHeldUntil *time.Time) error
+	// KeepPersonAnswer writes the member kind ("" for none) by kindAsOf and, if held is not nil,
+	// the hold and its deadline by asOf, in one transaction when writing both.
+	// It reports whether the kind write changed a row and committed.
+	KeepPersonAnswer(ctx context.Context, person, memberKind string, kindAsOf time.Time, held *bool, asOf time.Time, notHeldUntil *time.Time) (bool, error)
+	// ForgetMemberKind removes the member kind without changing the hold.
+	ForgetMemberKind(ctx context.Context, person string) error
 	// KeptMemberKind is the member kind kept for person. found is false when no kind is kept.
 	KeptMemberKind(ctx context.Context, person string) (member store.MemberKind, found bool, err error)
 	// PersonStanding is the last answer kept of whether Dispatch holds person; found is false
@@ -107,6 +109,8 @@ type keeping struct {
 	// answer, so a kind this process last read as not full is never served on an older full. It is
 	// forgotten once a write keeps that answer or a later one, and never otherwise.
 	unkept map[string]unkeptKind
+	// kindRemoveFailed blocks outage fallback to a row this process could not remove.
+	kindRemoveFailed map[string]struct{}
 	// unkeptHeld is, for each person, the latest answer that Dispatch holds them that no write has
 	// kept. It is written again at each read that rests on it (keepHeldAgain), and while Dispatch
 	// cannot be asked it stands over an older kept answer (KeptHold), so a person this process last
@@ -136,10 +140,10 @@ type keeping struct {
 	projectNoted map[accessKey]keptNote
 }
 
-// unkeptKind is an answer's member kind that no write has kept, and the as_of it rests on.
+// unkeptKind is a member kind that no write has kept, with its member_kind_as_of.
 type unkeptKind struct {
-	kind string
-	asOf time.Time
+	kind     string
+	kindAsOf time.Time
 }
 
 // keptNote is one count of a read answered from what was kept: its label and when.
@@ -160,15 +164,16 @@ func (c *Client) Keep(keeper Keeper, log *slog.Logger, registry *metrics.Registr
 		log = slog.Default()
 	}
 	kept := &keeping{
-		keeper:         keeper,
-		log:            log,
-		unkept:         map[string]unkeptKind{},
-		unkeptHeld:     map[string]cachedPerson{},
-		unkeptProjects: map[accessKey]time.Time{},
-		unkeptExists:   map[string]time.Time{},
-		unkeptPrivate:  map[string]time.Time{},
-		kindNoted:      map[string]keptNote{},
-		projectNoted:   map[accessKey]keptNote{},
+		keeper:           keeper,
+		log:              log,
+		unkept:           map[string]unkeptKind{},
+		kindRemoveFailed: map[string]struct{}{},
+		unkeptHeld:       map[string]cachedPerson{},
+		unkeptProjects:   map[accessKey]time.Time{},
+		unkeptExists:     map[string]time.Time{},
+		unkeptPrivate:    map[string]time.Time{},
+		kindNoted:        map[string]keptNote{},
+		projectNoted:     map[accessKey]keptNote{},
 	}
 	if registry != nil {
 		kept.kindUnchecked = registry.NewCounter("broker_member_kind_unchecked_total",
@@ -226,9 +231,9 @@ func (c *Client) keptAnswerExpired(at time.Time) bool {
 // keptKind is MemberKind's answer for person while Dispatch cannot be asked (cause): MemberFull
 // where the last answer kept for them is full, and cause otherwise, wrapped with what was kept, so
 // the caller refuses as it refuses with no Keeper (Restricted's *MemberKindUncheckable, in
-// uncheckableReason's words). The last answer is the later, by as_of, of the one the Keeper holds
-// and one this process read and could not keep (keeping.unkept), which is never full. The Keeper
-// is read apart from ctx, bounded by keptReadTimeout. Each read is counted in
+// uncheckableReason's words). The two kinds are compared by member_kind_as_of; a failed removal
+// blocks fallback to either. The Keeper is read apart from ctx, bounded by keptReadTimeout.
+// Each read is counted in
 // broker_member_kind_unchecked_total by its label (keptFull, keptRestricted, keptNone,
 // keptUnreadable or keptStale), and a served full (KeptFullMessage) or a refused stale
 // (KeptStaleMessage) one logged at WARN, at most once a minute per person.
@@ -238,11 +243,14 @@ func (c *Client) keptKind(ctx context.Context, person string, cause error) (stri
 	cancel()
 	c.mu.Lock()
 	unkept, remembered := c.kept.unkept[person]
+	_, removalFailed := c.kept.kindRemoveFailed[person]
 	c.mu.Unlock()
 	var kept string
 	switch {
-	case remembered && (readErr != nil || !found || !unkept.asOf.Before(member.AsOf)):
-		member, kept = store.MemberKind{Kind: unkept.kind, AsOf: unkept.asOf}, keptLabel(unkept.kind)
+	case removalFailed:
+		kept = keptNone
+	case remembered && (readErr != nil || !found || !unkept.kindAsOf.Before(member.AsOf)):
+		member, kept = store.MemberKind{Kind: unkept.kind, AsOf: unkept.kindAsOf}, keptLabel(unkept.kind)
 	case readErr != nil:
 		kept = keptUnreadable
 	case !found:
@@ -286,19 +294,30 @@ func keptLabel(kind string) string {
 	return keptUnreadable
 }
 
-// keepPerson keeps answer, the person route's answer for person, in c's Keeper (Keep), whichever
-// read fetched it: its member kind, and, where it names held, whether Dispatch holds the person
-// with the deadline of a not-held answer (deadline), in one write (writePerson). An answer whose
-// held Dispatch left out, as Dispatch in this tree leaves it out of every answer, keeps its kind
-// alone: its kind is Dispatch's answer whatever the hold. An answer with no as_of cannot be
-// ordered against a kept one, and is not written. A write that fails is logged at WARN, and what
-// it would have kept is remembered (keeping.settleLocked).
+// keepPerson keeps the timed facts in the answer. An older Dispatch's answer cannot order
+// either fact; drop the kept kind but leave the last usable hold in place.
 func (c *Client) keepPerson(ctx context.Context, person string, answer cachedPerson) {
-	if c.kept == nil || answer.asOf.IsZero() {
+	if c.kept == nil {
 		return
 	}
+	if answer.kindAsOf.IsZero() {
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keepTimeout)
+		err := c.kept.keeper.ForgetMemberKind(writeCtx, person)
+		cancel()
+		if err != nil {
+			c.mu.Lock()
+			c.kept.kindRemoveFailed[person] = struct{}{}
+			c.mu.Unlock()
+			c.kept.log.Warn(forgetKindFailedMessage, "person", person, "error", err)
+		}
+		return
+	}
+	if answer.asOf.IsZero() {
+		answer.held = nil
+	}
 	if err := c.writePerson(ctx, person, answer); err != nil {
-		c.kept.log.Warn(keepFailedMessage, "person", person, "member_kind", answer.kind, "as_of", answer.asOf.UTC().Format(time.RFC3339Nano), "error", err)
+		c.kept.log.Warn(keepFailedMessage, "person", person, "member_kind", answer.kind,
+			"member_kind_as_of", answer.kindAsOf.UTC().Format(time.RFC3339Nano), "as_of", answer.asOf.UTC().Format(time.RFC3339Nano), "error", err)
 	}
 }
 
@@ -307,10 +326,10 @@ func (c *Client) keepPerson(ctx context.Context, person string, answer cachedPer
 // write took. c.kept is set.
 func (c *Client) writePerson(ctx context.Context, person string, answer cachedPerson) error {
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keepTimeout)
-	err := c.kept.keeper.KeepPersonAnswer(writeCtx, person, answer.kind, answer.held, answer.asOf, deadline(answer))
+	kindWritten, err := c.kept.keeper.KeepPersonAnswer(writeCtx, person, answer.kind, answer.kindAsOf, answer.held, answer.asOf, deadline(answer))
 	cancel()
 	c.mu.Lock()
-	c.kept.settleLocked(person, answer, err)
+	c.kept.settleLocked(person, answer, kindWritten, err)
 	c.mu.Unlock()
 	return err
 }
@@ -326,18 +345,17 @@ func deadline(answer cachedPerson) *time.Time {
 	return &until
 }
 
-// settleLocked updates what k remembers for person of the answers no write took, by err, the
-// outcome of the write of answer. A write that takes forgets an unkept kind, and an unkept held
-// answer, as of no later than its own. One that fails remembers its kind where it is not full, and
-// the answer where it holds the person, each unless an answer as of later is remembered. And an
-// answer of whether Dispatch holds the person, as of later than a remembered held one, forgets
-// that one whether or not its own write took: it is Dispatch's later answer. c.mu is held.
-func (k *keeping) settleLocked(person string, answer cachedPerson, err error) {
+// settleLocked remembers refused writes of non-full kinds by member_kind_as_of and of holds
+// by as_of. A newer hold supersedes a remembered one even if its own write fails. c.mu is held.
+func (k *keeping) settleLocked(person string, answer cachedPerson, kindWritten bool, err error) {
+	if kindWritten {
+		delete(k.kindRemoveFailed, person)
+	}
 	switch remembered, ok := k.unkept[person]; {
-	case err == nil && ok && !remembered.asOf.After(answer.asOf):
+	case err == nil && ok && !remembered.kindAsOf.After(answer.kindAsOf):
 		delete(k.unkept, person)
-	case err != nil && answer.kind != MemberFull && (!ok || answer.asOf.After(remembered.asOf)):
-		k.unkept[person] = unkeptKind{kind: answer.kind, asOf: answer.asOf}
+	case err != nil && answer.kind != MemberFull && (!ok || answer.kindAsOf.After(remembered.kindAsOf)):
+		k.unkept[person] = unkeptKind{kind: answer.kind, kindAsOf: answer.kindAsOf}
 	}
 	if answer.held == nil {
 		return

@@ -25,6 +25,7 @@ go_test(
         "export_test.go",
         "kept_project_test.go",
         "kept_test.go",
+        "member_kind_time_test.go",
         "person_test.go",
         "projectaccess_test.go",
         "slack_channels_test.go",

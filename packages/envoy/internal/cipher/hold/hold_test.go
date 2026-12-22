@@ -329,7 +329,7 @@ func standingUntil(t *testing.T, st *store.Store, person string) (held bool, ans
 // held answer of a full member.
 func keepHeld(t *testing.T, st *store.Store, person string, asOf time.Time) {
 	t.Helper()
-	if err := st.KeepPersonAnswer(context.Background(), person, projectaccess.MemberFull, new(true), asOf, nil); err != nil {
+	if _, err := st.KeepPersonAnswer(context.Background(), person, projectaccess.MemberFull, asOf, new(true), asOf, nil); err != nil {
 		t.Fatalf("keep a held answer of %s: %v", person, err)
 	}
 }
@@ -467,10 +467,10 @@ func TestHoldGateReadsEachFailureAsCannotBeAsked(t *testing.T) {
 			return answeringCounted(t, http.StatusTooManyRequests, `{"code":"RATE_LIMITED","error":"slow down"}`)
 		}},
 		{"an answer with no held field", false, func(t *testing.T) (string, func() int) {
-			return answeringCounted(t, http.StatusOK, `{"person":"x","member_kind":"full","as_of":"`+asOf.Format(time.RFC3339Nano)+`"}`)
+			return answeringCounted(t, http.StatusOK, fmt.Sprintf(`{"person":"x","member_kind":"full","member_kind_as_of":%q}`, asOf.Format(time.RFC3339Nano)))
 		}},
 		{"an answer with held and no as_of", false, func(t *testing.T) (string, func() int) {
-			return answeringCounted(t, http.StatusOK, `{"person":"x","member_kind":"full","held":false}`)
+			return answeringCounted(t, http.StatusOK, fmt.Sprintf(`{"person":"x","member_kind":"full","member_kind_as_of":%q,"held":false}`, asOf.Format(time.RFC3339Nano)))
 		}},
 		{"an answer that does not decode", false, func(t *testing.T) (string, func() int) {
 			return answeringCounted(t, http.StatusOK, `not json`)
@@ -503,7 +503,7 @@ func TestHoldGateReadsEachFailureAsCannotBeAsked(t *testing.T) {
 	t.Run("an answer naming a member kind the broker does not know", func(t *testing.T) {
 		const person = "guest@example.com"
 		keepHeld(t, st, person, kept)
-		r := newRig(answering(t, http.StatusOK, `{"person":"`+person+`","member_kind":"guest","held":false,"as_of":"`+asOf.Format(time.RFC3339Nano)+`"}`),
+		r := newRig(answering(t, http.StatusOK, fmt.Sprintf(`{"person":%q,"member_kind":"guest","member_kind_as_of":%[2]q,"held":false,"as_of":%[2]q}`, person, asOf.Format(time.RFC3339Nano))),
 			projectaccesstest.StaticAccount("token"), st)
 		if err := r.gate.Check(ctx, person); err != nil {
 			t.Fatalf("Check(%s) answered not held under an unknown member kind = %v, want nil: its held decodes, so it is an answer", person, err)
@@ -533,12 +533,8 @@ func TestHoldGateReadsEachFailureAsCannotBeAsked(t *testing.T) {
 	}
 }
 
-// noHeldWarning is the line the gate logs, once a minute for every person at once, while Dispatch
-// answers with no held field.
-const noHeldWarning = "broker: Dispatch answers no held, as a Dispatch older than the hold does; serving each person on the last answer Dispatch gave for them"
-
-// TestADispatchThatAnswersNoHeldIsLoggedOnceAMinuteForEveryone: a Dispatch older than the hold
-// answers every person with no held field. That is the deployment's state, not each person's, and
+// TestADispatchThatAnswersNoHeldIsLoggedOnceAMinuteForEveryone: an older Dispatch has no
+// member_kind_as_of, so its held field is not usable. That is the deployment's state, not each person's, and
 // Dispatch was asked: the gate answers each person from the answer it kept, as it does while
 // Dispatch cannot be asked (ada, kept held, stays held; bob, kept not held, and carol, of whom no
 // answer is kept, are served), and logs one WARN line a minute for everyone, naming the error. It
@@ -557,11 +553,11 @@ func TestADispatchThatAnswersNoHeldIsLoggedOnceAMinuteForEveryone(t *testing.T) 
 	st := storetest.Open(t)
 	kept := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	keepHeld(t, st, ada, kept)
-	if err := st.KeepPersonAnswer(ctx, bob, projectaccess.MemberFull, new(false), kept, nil); err != nil {
+	if _, err := st.KeepPersonAnswer(ctx, bob, projectaccess.MemberFull, kept, new(false), kept, nil); err != nil {
 		t.Fatal(err)
 	}
 	asOf := time.Now().UTC().Truncate(time.Microsecond)
-	r := newRig(answering(t, http.StatusOK, `{"person":"x","member_kind":"full","as_of":"`+asOf.Format(time.RFC3339Nano)+`"}`),
+	r := newRig(answering(t, http.StatusOK, fmt.Sprintf(`{"person":"x","member_kind":"full","held":false,"as_of":%q}`, asOf.Format(time.RFC3339Nano))),
 		projectaccesstest.StaticAccount("token"), st)
 	if err := r.gate.Check(ctx, ada); !isHeld(err) {
 		t.Fatalf("Check(%s), kept held, against a Dispatch that answers no held = %v, want hold.ErrHeld", ada, err)
@@ -579,9 +575,9 @@ func TestADispatchThatAnswersNoHeldIsLoggedOnceAMinuteForEveryone(t *testing.T) 
 			t.Fatalf("broker_hold_unchecked_total{last_answer=%q} against a Dispatch that answers no held = %d, want 0", lastAnswer, got)
 		}
 	}
-	noHeld := r.logs.at(slog.LevelWarn, noHeldWarning, "")
-	if len(noHeld) != 1 || !strings.Contains(noHeld[0].attrs["error"], "names no held") {
-		t.Fatalf("five checks in a minute against a Dispatch that answers no held logged %+v, want one WARN %q naming the error", noHeld, noHeldWarning)
+	noHeld := r.logs.at(slog.LevelWarn, oldDispatchWarning, "")
+	if len(noHeld) != 1 || !strings.Contains(noHeld[0].attrs["error"], "names no member_kind_as_of") {
+		t.Fatalf("five checks in a minute against an older Dispatch logged %+v, want one WARN %q naming the error", noHeld, oldDispatchWarning)
 	}
 	if all := r.logs.at(slog.LevelWarn, "", ""); len(all) != 1 {
 		t.Fatalf("five checks in a minute against a Dispatch that answers no held logged %d WARN lines, want 1: %+v", len(all), all)
@@ -590,8 +586,8 @@ func TestADispatchThatAnswersNoHeldIsLoggedOnceAMinuteForEveryone(t *testing.T) 
 	if err := r.gate.Check(ctx, bob); err != nil {
 		t.Fatalf("Check(%s) a minute later = %v, want nil", bob, err)
 	}
-	if got := len(r.logs.at(slog.LevelWarn, noHeldWarning, "")); got != 2 {
-		t.Fatalf("a check a minute later left %d lines %q, want 2", got, noHeldWarning)
+	if got := len(r.logs.at(slog.LevelWarn, oldDispatchWarning, "")); got != 2 {
+		t.Fatalf("a check a minute later left %d lines %q, want 2", got, oldDispatchWarning)
 	}
 
 	logged := &logs{}
@@ -605,8 +601,8 @@ func TestADispatchThatAnswersNoHeldIsLoggedOnceAMinuteForEveryone(t *testing.T) 
 	if warned := second.logs.at(slog.LevelWarn, servedWarning, ""); len(warned) != 0 || second.unchecked(t, "not_held") != 0 {
 		t.Fatalf("Check(%s) with 0.3 s left logged %+v and counted %d, want no line per person and no count", bob, warned, second.unchecked(t, "not_held"))
 	}
-	if got := len(second.logs.at(slog.LevelWarn, noHeldWarning, "")); got != 1 {
-		t.Fatalf("Check(%s) with 0.3 s left logged %d lines %q, want 1", bob, got, noHeldWarning)
+	if got := len(second.logs.at(slog.LevelWarn, oldDispatchWarning, "")); got != 1 {
+		t.Fatalf("Check(%s) with 0.3 s left logged %d lines %q, want 1", bob, got, oldDispatchWarning)
 	}
 }
 
@@ -632,7 +628,7 @@ func TestADispatchThatAnswersNoHeldIsLoggedOnceAMinuteForEveryone(t *testing.T) 
 func TestAHangingDispatchServesALaterCheckAtOnce(t *testing.T) {
 	databaseURL := storetest.URL(t)
 	asOf := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
-	_ = newRig(answering(t, http.StatusOK, fmt.Sprintf(`{"person":%q,"member_kind":"full","held":false,"as_of":%q}`, ada, asOf.Format(time.RFC3339Nano))),
+	_ = newRig(answering(t, http.StatusOK, fmt.Sprintf(`{"person":%q,"member_kind":"full","member_kind_as_of":%[2]q,"held":false,"as_of":%[2]q}`, ada, asOf.Format(time.RFC3339Nano))),
 		projectaccesstest.StaticAccount("token"), openStore(t, databaseURL)).gate.Check(t.Context(), ada)
 	url, calls := never(t)
 	r := newRig(url, projectaccesstest.StaticAccount("token"), openStore(t, databaseURL),
@@ -777,7 +773,7 @@ func TestAHangingDispatchIsAnsweredFromTheKeptRowWithinTheCalloutsBudget(t *test
 	asOf := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
 	keep := func(person string, held bool) {
 		t.Helper()
-		body := fmt.Sprintf(`{"person":%q,"member_kind":"full","held":%t,"as_of":%q}`, person, held, asOf.Format(time.RFC3339Nano))
+		body := fmt.Sprintf(`{"person":%q,"member_kind":"full","member_kind_as_of":%[3]q,"held":%[2]t,"as_of":%[3]q}`, person, held, asOf.Format(time.RFC3339Nano))
 		_ = newRig(answering(t, http.StatusOK, body), projectaccesstest.StaticAccount("token"), openStore(t, databaseURL)).gate.Check(t.Context(), person)
 		if kept, _, found := standing(t, openStore(t, databaseURL), person); !found || kept != held {
 			t.Fatalf("person_standing for %s = held %t (found %t), want held %t kept", person, kept, found, held)
@@ -853,7 +849,7 @@ func TestACallerWithNoTimeToAskIsServedFromTheCache(t *testing.T) {
 		calls++
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"person":%q,"member_kind":"full","held":false,"as_of":%q}`, ada, asOf.Format(time.RFC3339Nano))
+		_, _ = fmt.Fprintf(w, `{"person":%q,"member_kind":"full","member_kind_as_of":%[2]q,"held":false,"as_of":%[2]q}`, ada, asOf.Format(time.RFC3339Nano))
 	}))
 	t.Cleanup(server.Close)
 	r := newRig(server.URL, projectaccesstest.StaticAccount("token"), storetest.Open(t))
@@ -886,9 +882,9 @@ func TestHoldGateKeepsTheLatestAnswer(t *testing.T) {
 	databaseURL := storetest.URL(t)
 	t2 := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
 	t1 := t2.Add(-time.Second)
-	later := newRig(answering(t, http.StatusOK, `{"person":"ada","member_kind":"full","held":false,"as_of":"`+t2.Format(time.RFC3339Nano)+`"}`),
+	later := newRig(answering(t, http.StatusOK, fmt.Sprintf(`{"person":"ada","member_kind":"full","member_kind_as_of":%[1]q,"held":false,"as_of":%[1]q}`, t2.Format(time.RFC3339Nano))),
 		projectaccesstest.StaticAccount("token"), openStore(t, databaseURL))
-	earlier := newRig(answering(t, http.StatusOK, `{"person":"ada","member_kind":"full","held":true,"as_of":"`+t1.Format(time.RFC3339Nano)+`"}`),
+	earlier := newRig(answering(t, http.StatusOK, fmt.Sprintf(`{"person":"ada","member_kind":"full","member_kind_as_of":%[1]q,"held":true,"as_of":%[1]q}`, t1.Format(time.RFC3339Nano))),
 		projectaccesstest.StaticAccount("token"), openStore(t, databaseURL))
 	if err := later.gate.Check(ctx, ada); err != nil {
 		t.Fatalf("Check(%s) given not held as of t2 = %v, want nil", ada, err)
@@ -942,11 +938,11 @@ func TestHoldGateKeepsTheHeldAnswerAgainstAnOlderNotHeld(t *testing.T) {
 	t2 := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
 	t1 := t2.Add(-time.Second)
 	newerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"person":"ada","member_kind":"full","held":true,"as_of":"` + t2.Format(time.RFC3339Nano) + `"}`))
+		_, _ = fmt.Fprintf(w, `{"person":"ada","member_kind":"full","member_kind_as_of":%[1]q,"held":true,"as_of":%[1]q}`, t2.Format(time.RFC3339Nano))
 	}))
 	t.Cleanup(newerServer.Close)
 	olderServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"person":"ada","member_kind":"full","held":false,"as_of":"` + t1.Format(time.RFC3339Nano) + `"}`))
+		_, _ = fmt.Fprintf(w, `{"person":"ada","member_kind":"full","member_kind_as_of":%[1]q,"held":false,"as_of":%[1]q}`, t1.Format(time.RFC3339Nano))
 	}))
 	t.Cleanup(olderServer.Close)
 	newer := newRig(newerServer.URL, projectaccesstest.StaticAccount("token"), openStore(t, databaseURL))

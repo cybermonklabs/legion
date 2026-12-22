@@ -86,6 +86,7 @@ type Server struct {
 	answer       *rawAnswer
 	stall        time.Duration
 	held         map[string]bool
+	answerForms  map[string]AnswerForm
 	// until is the not_held_until the person route answers each person with while it answers them
 	// not held, as an IAP deployment's Dispatch does; a person with none is answered with none.
 	until map[string]time.Time
@@ -100,6 +101,15 @@ type rawAnswer struct {
 	status int
 	body   string
 }
+
+// AnswerForm selects which version of Dispatch's person response the server sends.
+type AnswerForm int
+
+const (
+	AnswerOfThisChange AnswerForm = iota
+	AnswerOfAnOlderDispatch
+	AnswerWithNoHeld
+)
 
 // StaticAccount is a bearer that never rotates: a ciphertoken.Account for a test.
 type StaticAccount string
@@ -117,6 +127,7 @@ func NewServer(t testing.TB, rows map[string]Row, people map[string]string) *Ser
 		t.Fatalf("mint the stand-in's bearer: %v", err)
 	}
 	s := &Server{Token: "dispatch-access-" + hex.EncodeToString(bearer[:]), rows: map[string]Row{}, people: map[string]string{}, held: map[string]bool{}, until: map[string]time.Time{}}
+	s.answerForms = make(map[string]AnswerForm)
 	for key, row := range rows {
 		row.Listed, row.Repositories, row.Resolved = slices.Clone(row.Listed), slices.Clone(row.Repositories), slices.Clone(row.Resolved)
 		row.SlackChannels = slices.Clone(row.SlackChannels)
@@ -209,6 +220,13 @@ func (s *Server) SetHeld(person string, held bool) {
 	s.held[person] = held
 }
 
+// AnswerAs changes the form of person's next and later answers.
+func (s *Server) AnswerAs(person string, form AnswerForm) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.answerForms[person] = form
+}
+
 // SetNotHeldUntil makes the person route answer person (a lowercase login), while it answers them
 // not held, with not_held_until, as an IAP deployment's Dispatch answers every not-held person
 // with the last active Workspace Directory answer plus 24 hours, or with as_of itself once that
@@ -227,7 +245,7 @@ func (s *Server) SetNotHeldUntil(person string, until time.Time) {
 // standing is whether person is held, the as_of of this answer, later than every as_of the
 // stand-in answered before, and the not_held_until it answers a not-held person with (the zero
 // time for none).
-func (s *Server) standing(person string) (bool, time.Time, time.Time) {
+func (s *Server) standing(person string) (bool, time.Time, time.Time, AnswerForm) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	asOf := time.Now().UTC().Truncate(time.Microsecond)
@@ -236,9 +254,9 @@ func (s *Server) standing(person string) (bool, time.Time, time.Time) {
 	}
 	s.asOf = asOf
 	if s.held[person] {
-		return true, asOf, time.Time{}
+		return true, asOf, time.Time{}, s.answerForms[person]
 	}
-	return false, asOf, s.until[person]
+	return false, asOf, s.until[person], s.answerForms[person]
 }
 
 // SetRow makes Dispatch hold row for key from the next request on, as an owner's change of a
@@ -301,10 +319,19 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"code": "INVALID_QUERY", "error": "person is required"})
 			return
 		}
-		held, asOf, until := s.standing(person)
-		answer := map[string]any{"person": person, "member_kind": s.kind(person), "held": held, "as_of": asOf.Format(time.RFC3339Nano)}
-		if !until.IsZero() {
-			answer["not_held_until"] = until.UTC().Format(time.RFC3339Nano)
+		held, asOf, until, form := s.standing(person)
+		at := asOf.Format(time.RFC3339Nano)
+		answer := map[string]any{"person": person, "member_kind": s.kind(person)}
+		switch form {
+		case AnswerOfAnOlderDispatch:
+			answer["held"], answer["as_of"] = false, at
+		case AnswerWithNoHeld:
+			answer["member_kind_as_of"] = at
+		default:
+			answer["member_kind_as_of"], answer["held"], answer["as_of"] = at, held, at
+			if !until.IsZero() {
+				answer["not_held_until"] = until.UTC().Format(time.RFC3339Nano)
+			}
 		}
 		writeJSON(w, http.StatusOK, answer)
 	case repositories:

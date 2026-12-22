@@ -24,6 +24,7 @@ go_test(
         "deadline_test.go",
         "export_test.go",
         "hold_test.go",
+        "no_held_sources_test.go",
         "verdict_internal_test.go",
     ],
     # After its tests pass, the database-skip count over this run's log.

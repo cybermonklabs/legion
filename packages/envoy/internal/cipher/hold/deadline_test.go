@@ -86,7 +86,7 @@ func TestHoldGateEnforcesNotHeldUntil(t *testing.T) {
 	}
 
 	asOf := r.clock.Now().Format(time.RFC3339Nano)
-	unavailable := newRig(answering(t, http.StatusOK, `{"person":"`+ada+`","member_kind":"full","held":false,"as_of":"`+asOf+`","not_held_until":"`+asOf+`"}`),
+	unavailable := newRig(answering(t, http.StatusOK, `{"person":"`+ada+`","member_kind":"full","member_kind_as_of":"`+asOf+`","held":false,"as_of":"`+asOf+`","not_held_until":"`+asOf+`"}`),
 		projectaccesstest.StaticAccount("token"), storetest.Open(t))
 	unavailable.clock.Advance(r.clock.Now().Sub(unavailable.clock.Now()))
 	until, err = unavailable.gate.CheckUntil(ctx, ada)
@@ -125,7 +125,7 @@ func TestHoldGateReadsAnUnavailableAnswerByDispatchsTimes(t *testing.T) {
 	// Every rig's clock starts at the same instant: Dispatch's as_of is five minutes after it.
 	asOf := newRig("http://127.0.0.1:1", projectaccesstest.StaticAccount("token"), st).clock.Now().Add(5 * time.Minute)
 	answer := func(until time.Time) string {
-		return `{"person":"` + ada + `","member_kind":"full","held":false,"as_of":"` + asOf.Format(time.RFC3339Nano) +
+		return `{"person":"` + ada + `","member_kind":"full","member_kind_as_of":"` + asOf.Format(time.RFC3339Nano) + `","held":false,"as_of":"` + asOf.Format(time.RFC3339Nano) +
 			`","not_held_until":"` + until.Format(time.RFC3339Nano) + `"}`
 	}
 
@@ -181,10 +181,11 @@ func TestHoldGateKeepsAHeldAnswerPastItsDeadline(t *testing.T) {
 	held(r.gate, ada, "with Dispatch stopped, from the kept held answer")
 	held(newRig(dispatch.URL, dispatch.Account, st).gate, ada, "at a new gate, Dispatch stopped")
 
-	wire := newRig(answering(t, http.StatusOK, `{"person":"`+carol+`","member_kind":"full","held":true,"as_of":"2026-11-15T00:00:00Z","not_held_until":"2026-11-15T00:00:01Z"}`),
+	wire := newRig(answering(t, http.StatusOK, `{"person":"`+carol+`","member_kind":"full","member_kind_as_of":"2026-11-15T00:00:00Z","held":true,"as_of":"2026-11-15T00:00:00Z","not_held_until":"2026-11-15T00:00:01Z"}`),
 		projectaccesstest.StaticAccount("token"), st)
 	held(wire.gate, carol, "from a held answer carrying a not_held_until already past")
-	if err := st.KeepPersonAnswer(ctx, dave, projectaccess.MemberFull, new(true), time.Date(2026, 11, 15, 0, 0, 0, 0, time.UTC), new(time.Date(2026, 11, 15, 0, 0, 1, 0, time.UTC))); err != nil {
+	at := time.Date(2026, 11, 15, 0, 0, 0, 0, time.UTC)
+	if _, err := st.KeepPersonAnswer(ctx, dave, projectaccess.MemberFull, at, new(true), at, new(at.Add(time.Second))); err != nil {
 		t.Fatal(err)
 	}
 	stopped := newRig(answering(t, http.StatusServiceUnavailable, `{"code":"UNAVAILABLE","error":"down"}`), projectaccesstest.StaticAccount("token"), st)

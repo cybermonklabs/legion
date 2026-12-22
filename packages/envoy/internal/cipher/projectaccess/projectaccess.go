@@ -25,17 +25,20 @@
 // each person one call at a time, not one per caller. A read under Fresh takes neither: it asks
 // Dispatch itself.
 //
-// A broker keeps each answer of the person route it fetches in its database (Keep, kept.go), in
-// one write whichever read fetched it: its member kind in person_member_kind, and, where it names
-// held, whether Dispatch holds the person in person_standing, each under the later-as_of rule. So
-// while Dispatch cannot be asked (Unanswered) MemberKind answers from the member kind Dispatch last
-// gave, for at most KeptAnswerTTL (one hour) after Dispatch gave it: a person last kept as a full
+// The broker keeps the member kind in person_member_kind by member_kind_as_of and the hold in
+// person_standing by as_of, in one transaction when both are usable. Without member_kind_as_of,
+// the client reads the live kind but ignores the reply's hold fields and writes neither fact.
+// It removes the kept kind. If removal fails, that process refuses kind fallback until a timed
+// kind write changes the row and commits.
+//
+// While Dispatch cannot be asked (Unanswered), MemberKind answers from the member kind Dispatch
+// last gave, for at most KeptAnswerTTL (one hour) after Dispatch gave it: a person last kept as a full
 // member within the hour is served as one, and every other person, one kept restricted, one of
 // whom no kind is kept, one whose kept kind cannot be read, and one whose kept kind is older than
 // the hour (counted stale), is refused; and the hold gate answers from the hold Dispatch
-// last gave (KeptHold). A demotion that Dispatch answers, during an outage or before it, is written
-// and refuses from then on; one it never answered takes effect when it answers again, or once the
-// hour has passed. An answer Dispatch gives always wins. It keeps each answer of the project route
+// last gave (KeptHold). A demotion that Dispatch answers can be kept even when Dispatch cannot
+// read the hold. One it never answered takes effect when it answers again or the kept kind
+// expires. A live reply decides the current read. It keeps each answer of the project route
 // the same way (project_standing, later by the time it was asked), and a read under OrKept, the
 // request machine's person rule's, answers from it while Dispatch cannot be asked, each for at most
 // KeptAnswerTTL after it was asked: a project last answered private and visible to the person shows
@@ -176,11 +179,11 @@ var (
 	// could not be asked for: the list is allowed, but unchecked, so the caller that goes on to
 	// mint or enroll logs that it did so. It wraps the failure it stands for.
 	ErrUnchecked = errors.New("projectaccess: dispatch could not be asked, so the empty list is allowed unchecked")
-	// ErrNoHeldField is Person's answer for a person whose answer from Dispatch has no held
-	// field: a Dispatch older than the hold of refused people. It is a failure to ask and never
-	// read as not held, since during a roll such a Dispatch cannot say whether a newer one holds
-	// the person.
+	// ErrNoHeldField tells the gate to use the last kept hold. An older Dispatch sends no
+	// member_kind_as_of; a Dispatch that cannot read the hold leaves out held.
 	ErrNoHeldField = errors.New("projectaccess: dispatch's answer for a person names no held")
+	// ErrNoMemberKindTime distinguishes the older Dispatch answer within ErrNoHeldField.
+	ErrNoMemberKindTime = errors.New("projectaccess: dispatch's answer for a person names no member_kind_as_of")
 	// errUnavailable is a status that says Dispatch is not answering now (Unanswered): a 408 or a
 	// 429, whatever its body names (RFC 9110 section 15.5.9, RFC 6585 section 4: the request was
 	// not taken in time, or is to be made later); a 502, 503 or 504 whose body names no code of
