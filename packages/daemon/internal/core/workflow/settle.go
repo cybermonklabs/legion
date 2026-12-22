@@ -154,6 +154,9 @@ func (st *stepping) returnLacking() {
 		} else if rejoinsUnread(s0, t) && len(u.Line) > 0 {
 			if !aTaskVerifies(s0.Tasks) && t.State == TaskRunning && !passMoved(s0, t) && gateSnapshotSame(s0, t) {
 				st.tellGateStalled(t)
+				if head, due := forwardWaits(s0, t); due {
+					st.readForward(t, head)
+				}
 			} else {
 				st.rejoinAttester(ii, false)
 			}
