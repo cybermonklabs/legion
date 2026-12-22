@@ -611,7 +611,14 @@ func proveObsoleteHoldsPlan(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixt
 		}
 		worker := r.workerForObsoleteHoldsClaim(f.Entry)
 		worker.take()
-		r.finish(worker, "implement", api.HandoffCompleteRequest{Summary: "The planner's change is ready", Commit: f.Head}, r.lastStepInto())
+		// Task default keeps the steps the planner's release stored (planner, implementer, tester,
+		// reviewer, acceptance:owner), so the tester, the reviewer and the owner's sign-off follow.
+		r.finish(worker, "implement", api.HandoffCompleteRequest{Summary: "The planner's change is ready", Commit: f.Head}, phase.Testing)
+		r.test()
+		r.review("APPROVED", phase.Accepting)
+		// The owner's pane comes up in the launch that followed its exit, and signs off there.
+		architect.relaunched()
+		r.accept()
 		r.retro()
 		r.merge()
 		r.waitPhase(phase.Done)
