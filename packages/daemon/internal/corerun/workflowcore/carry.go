@@ -1093,6 +1093,7 @@ type starts struct {
 	signOffs        []record.SignOff
 	entries         map[string]entryWrite
 	entryCarriers   map[string]bool
+	waitedMerges    map[string]int64
 }
 
 // applied is the report an apply's step applied to the issue subject, at the step's time, and where

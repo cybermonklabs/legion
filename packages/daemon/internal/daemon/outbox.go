@@ -1639,6 +1639,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.conflictConfirm(ctx, row, value)
 	case record.MergeForwardMessage:
 		return r.mergeForwardMessage(ctx, row, value)
+	case record.ScopedForwardAsk:
+		return r.scopedMergeForwardAsk(ctx, row, value)
 	case record.PullRequestLinkRead:
 		return r.pullRequestLinkRead(ctx, row, value)
 	case record.PullRequestBranchRead:

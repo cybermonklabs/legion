@@ -2307,6 +2307,7 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		// The merger's message that its pull request left the queue, and a merge forward's message.
 		record.OutboxKindMergeQueueRemoval: true,
 		record.OutboxKindMergeForward:      true,
+		record.OutboxKindScopedForwardAsk:  true,
 		// The kept messages to one worker: a hook's words and a review cap.
 		record.OutboxKindHookPrompt: true,
 		record.OutboxKindCapPrompt:  true,

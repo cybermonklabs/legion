@@ -584,6 +584,13 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Step != MergeForwardAsk && value.SentLaunch != 0 {
 			return fmt.Errorf("only a merge-forward ask sent again at a launch names the launch it was sent at; a %s names %d", value.Step, value.SentLaunch)
 		}
+	case ScopedForwardAsk:
+		if value.Role != claim.RoleMerger || value.Step != MergeForwardAsk || value.Repo == "" ||
+			value.Target.Generation == 0 || value.Target.Task == "" || value.Target.Entry <= 0 ||
+			value.Target.Place != (TaskPlace{Kind: PlaceMerge}) {
+			return fmt.Errorf("a scoped merge-forward ask must name a repository and an exact task's merger entry")
+		}
+		return validateOutboxPayload(issue, value.MergeForwardMessage)
 	case AgentMessage:
 		if !claim.IsRole(value.Role) {
 			return fmt.Errorf("a message for a released agent names the agent's role on the issue; %q is no role", value.Role)

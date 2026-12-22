@@ -461,3 +461,105 @@ func TestAMergeForwardAskInMergingGoesToTheMerger(t *testing.T) {
 		}
 	})
 }
+
+func TestScopedMergeForwardDeliveryUsesTheConfirmedEntryOnTheSameLaunch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		entry int64
+		sends int
+	}{
+		{"a later sibling turn cannot publish or earn credit", 3, 0},
+		{"the target turn publishes and earns its exact receipt", 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const key = "LEGION-208"
+			const session = "ses-merger"
+			now := time.Now().UTC()
+			publisher := &holderPublisher{}
+			publisher.holdBy(func() string { return session })
+			asked := record.MergeForward{Head: "sha-1", Base: "main", Role: claim.RoleMerger, Phase: phase.Merging,
+				Why: record.ConflictMergeNext, AskedAt: now, SentLaunch: 7}
+			runner, sup, pool, _ := mergeForwardRunnerAt(t, publisher, phase.Merging, "retro", record.PullRequestOpen, &asked)
+			token := mustClaimToken(t, key, claim.RoleMerger)
+			place := record.TaskPlace{Kind: record.PlaceMerge}
+			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+				runs, err := runner.records.OpenRuns(ctx, tx, []string{key})
+				if err != nil {
+					return err
+				}
+				for _, run := range runs {
+					if run.Role == claim.RoleMerger {
+						if _, _, err := runner.records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+							return err
+						}
+					}
+				}
+				if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, branch)
+					select issue, generation, 'other', plan_version, 'The later sibling.', 'running', 'merge', 'legion/LEGION-208/other'
+					from plan_tasks where issue = $1 and generation = 1 and task = $2`, key, planwords.DefaultTask); err != nil {
+					return err
+				}
+				for index, id := range []string{planwords.DefaultTask, "other"} {
+					entry := int64(index + 2)
+					task := storedTaskID(t, tx, runner.records, key, 1, id)
+					if _, err := runner.records.StartRun(ctx, tx, task, place, record.RunStart{
+						Claim: token, StartedAt: now, Entry: record.RunEntry{Entry: entry, Task: "Merge " + id},
+						Record: func(record.StepRef) record.StepRecord {
+							return record.StepRecord{Kind: record.PlaceMerge, Task: id, Role: string(claim.RoleMerger),
+								Agent: string(token), Generation: 1, StartedAt: &now}
+						},
+					}); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			c := supervise.Claim{Token: token, Project: "legion", Issue: key, Tree: key, Role: claim.RoleMerger, State: supervise.StateIdle,
+				Generation: 7, ServingGeneration: 1, ServedEntry: tc.entry, GivenEntry: tc.entry,
+				Session: session, SessionFile: t.TempDir() + "/session.jsonl"}
+			m, err := supervise.NewMachine(sup.ctx, sup.deps, c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sup.mu.Lock()
+			sup.add(token, m)
+			sup.mu.Unlock()
+			target := record.ScopedForwardEntry{Generation: 1, Task: planwords.DefaultTask, Place: place, Entry: 2}
+			ask := record.ScopedForwardAsk{Target: target, AskedAt: now, MergeForwardMessage: record.MergeForwardMessage{
+				Role: claim.RoleMerger, Step: record.MergeForwardAsk, Phase: phase.Merging, Repo: "acme/widgets", PullRequest: 86,
+				Head: "sha-1", Base: "main", Why: record.ConflictMergeNext, SentLaunch: 7,
+			}}
+			enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, key, ask, now.Add(-time.Minute)))
+			row := claimedRow(t, runner, noticeRowID(t, pool))
+			if err := runner.execute(t.Context(), row); err != nil {
+				t.Fatal(err)
+			}
+			if attempts, _ := publisher.snapshot(); attempts != tc.sends {
+				t.Fatalf("publishes = %d; want %d for serving entry %d", attempts, tc.sends, tc.entry)
+			}
+			if _, kept := outboxRowOf(t, pool, row.ID); kept {
+				t.Fatal("the scoped row did not finish")
+			}
+			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+				pr, err := runner.records.PullRequestByNumber(ctx, tx, ask.Repo, ask.PullRequest)
+				if err != nil {
+					return err
+				}
+				if pr == nil || pr.MergeForward == nil {
+					t.Fatal("the live ask disappeared")
+				}
+				receipt := pr.MergeForward.ScopedReceipt
+				if tc.sends == 0 && receipt != nil || tc.sends == 1 &&
+					(receipt == nil || *receipt != (record.ScopedForwardReceipt{Target: target, Recipient: token, Launch: 7})) {
+					t.Fatalf("receipt = %+v for serving entry %d", receipt, tc.entry)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

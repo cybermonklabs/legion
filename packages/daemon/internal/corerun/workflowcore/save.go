@@ -337,7 +337,7 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				return "", err
 			}
 		}
-		if task.Wait != before.Wait && (task.Wait != "" || !waitEnded) {
+		if task.Wait != before.Wait && (task.Wait != "" || !waitEnded) && !writesWaitedMerge(ctx, before, task) {
 			if err := c.saveWait(ctx, tx, issue, task, clockOf(next.MovedAt)); err != nil {
 				return "", err
 			}

@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -328,8 +329,8 @@ func TestEachMergingTaskKeepsOneRetroThroughMergeRetry(t *testing.T) {
 	}
 }
 
-// A busy merger's entry consumes the input mark and opens the entering task's retro now, but
-// logs unproved credit only when a new engine actually starts the saved work.
+// A busy merger's entry consumes its sign-off and opens its retro now. The unproved reason
+// and the scoped merge-forward ask both stay on that start until a new engine starts it.
 func TestABusyMergeEntryKeepsItsUnprovedReasonUntilTheSavedStart(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -352,7 +353,8 @@ func TestABusyMergeEntryKeepsItsUnprovedReasonUntilTheSavedStart(t *testing.T) {
 	seedTaskBranch(t, pool, key, "a", branchA)
 	seedTaskBranch(t, pool, key, "b", branchB)
 	seedPR(t, pool, record.PullRequest{Issue: key, Repo: root.GitHubRepo, Number: 42, Branch: branchA, HeadSHA: "head-a", Base: "main", State: record.PullRequestOpen})
-	seedPR(t, pool, record.PullRequest{Issue: key, Repo: root.GitHubRepo, Number: 45, Branch: branchB, HeadSHA: "head-b", Base: "main", State: record.PullRequestOpen})
+	seedPR(t, pool, record.PullRequest{Issue: key, Repo: root.GitHubRepo, Number: 45, Branch: branchB, HeadSHA: "head-b", Base: "main",
+		State: record.PullRequestOpen, Mergeability: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ConflictingHead: "head-b"})
 	onTask(t, pool, engine, key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 		return engine.writeEntryStart(ctx, tx, s, nil, entryStart{into: phase.Merging, role: claim.RoleMerger, entry: mergeEntryWrites{selectEntry: true}})
 	})
@@ -393,6 +395,9 @@ func TestABusyMergeEntryKeepsItsUnprovedReasonUntilTheSavedStart(t *testing.T) {
 			b.SignOffUnproved != reason || b.AfterSignOff || len(marks) != 0 {
 			t.Fatalf("entry left b at %v waiting %q with start %+v and marks %+v; want the original saved start and no mark", b.Place, b.StepWait, b.WaitedStart, marks)
 		}
+		if a := b.ForwardAsk; a == nil || a.Task != "b" || a.Number != 45 || a.Head != "head-b" || a.WaitEffect != b.AgentWaitEffect {
+			t.Fatalf("b's saved merge-forward ask = %+v; want #45 at head-b bound to its original wait", a)
+		}
 	})
 	starts := supervisesSince(t, pool, key, mark)
 	if mergers, retros := phaseStartsOf(starts, phase.Merging), retroStartsOf(starts); len(mergers) != 0 ||
@@ -401,6 +406,10 @@ func TestABusyMergeEntryKeepsItsUnprovedReasonUntilTheSavedStart(t *testing.T) {
 	}
 	if strings.Contains(logged.String(), UnprovedStartLine) {
 		t.Fatal("the busy entry logged credit before the saved start")
+	}
+	const scopedAsk = string(record.OutboxKindScopedForwardAsk)
+	if got := rowsSince(t, pool, key, scopedAsk, mark); len(got) != 0 {
+		t.Fatalf("busy entry queued %d scoped merger asks; want the ask saved with b, not queued on a's turn", len(got))
 	}
 
 	reloaded, afterBoot := loggedEngine()
@@ -424,8 +433,20 @@ func TestABusyMergeEntryKeepsItsUnprovedReasonUntilTheSavedStart(t *testing.T) {
 	if logs := afterBoot.String(); strings.Count(logs, UnprovedStartLine) != 1 || !strings.Contains(logs, reason) {
 		t.Fatalf("release log = %q; want the saved reason once", logs)
 	}
+	rows := rowsSince(t, pool, key, scopedAsk, releaseMark)
+	if len(rows) != 1 {
+		t.Fatalf("release queued %d scoped merger asks, want one", len(rows))
+	}
+	var ask record.ScopedForwardAsk
+	if err := json.Unmarshal(rows[0].payload, &ask); err != nil {
+		t.Fatal(err)
+	}
+	if ask.Target.Task != "b" || ask.Target.Entry != phaseStartsOf(starts, phase.Merging)[0].Entry ||
+		ask.PullRequest != 45 || ask.Head != "head-b" {
+		t.Fatalf("scoped merger ask = %+v; want b's just-started entry and #45 at head-b", ask)
+	}
 	readB(reloaded, func(b record.PlanTask, marks []record.SignOff) {
-		if b.StepWait != record.StepWaitNone || b.SignOffUnproved != "" || len(marks) != 0 {
+		if b.StepWait != record.StepWaitNone || b.SignOffUnproved != "" || b.ForwardAsk != nil || len(marks) != 0 {
 			t.Fatalf("after release b kept %+v, wait %q, and marks %+v; want the original start spent", b.WaitedStart, b.StepWait, marks)
 		}
 	})

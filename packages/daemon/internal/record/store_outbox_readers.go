@@ -523,7 +523,7 @@ func pauseHeldRows(ctx context.Context, tx pgx.Tx, statement, project string, no
 // (record.CapPrompt.Claim, the daemon's capPrompt).
 func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Token) claim.Token {
 	switch row.Kind {
-	case OutboxKindSupervise, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeForward, OutboxKindAgentMessage:
+	case OutboxKindSupervise, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeForward, OutboxKindScopedForwardAsk, OutboxKindAgentMessage:
 		if named != "" {
 			return named
 		}

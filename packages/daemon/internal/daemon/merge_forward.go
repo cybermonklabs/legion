@@ -9,9 +9,12 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -155,6 +158,117 @@ func (r *outbox) endMergeForwardAsk(ctx context.Context, row record.OutboxRow, p
 	}
 	if asked {
 		r.log.Info("outbox merge-forward ask sent again, to a launch its row did not reach", append(attributes, "told", told, "launch", launch)...)
+	}
+	return nil
+}
+
+// scopedMergeForwardAsk publishes the same ask as the legacy executor, but only during the
+// confirmed task entry it names. The fact lock protects the live ask; the merger's machine
+// orders the serving-entry check, publication and receipt against its own turn changes.
+func (r *outbox) scopedMergeForwardAsk(ctx context.Context, row record.OutboxRow, ask record.ScopedForwardAsk) error {
+	if r.notices == nil || r.supervisor == nil {
+		return errors.New("scoped merge-forward ask requires the publisher and claim supervisor")
+	}
+	token, err := record.ClaimOrOwn(r.project, row.Issue, ask.Role, ask.Claim)
+	if err != nil {
+		return err
+	}
+	var wake bool
+	var delivered bool
+	err = store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := intake.SerializeFacts(ctx, tx); err != nil {
+			return err
+		}
+		pr, err := workflow.ScopedForwardAt(ctx, r.records, tx, row.Issue, ask, token)
+		if err != nil {
+			return err
+		}
+		finish := func() error { return r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken) }
+		if pr == nil {
+			return finish()
+		}
+		machine, ok := r.supervisor.Machine(token)
+		if !ok {
+			claims, err := r.records.RoleClaims(ctx, tx, []claim.Token{token})
+			if err != nil {
+				return err
+			}
+			if c := claims[token]; c != nil && supervise.FailedOrRetired(c.State) {
+				return finish()
+			}
+			return wait.Errorf("the merge-forward ask waits for %s to be supervised", token)
+		}
+		err = machine.WithMergeForwardClaim(func(c supervise.Claim) error {
+			gen, entry := c.ConfirmedMergeEntry()
+			switch {
+			case supervise.FailedOrRetired(c.State), ask.SentLaunch != 0 && c.Generation > ask.SentLaunch,
+				gen > ask.Target.Generation, gen == ask.Target.Generation && entry > ask.Target.Entry:
+				return finish()
+			case c.Generation < ask.SentLaunch || gen != ask.Target.Generation || entry != ask.Target.Entry:
+				return wait.Errorf("the merge-forward ask waits for task %s of %s to serve entry %d", ask.Target.Task, row.Issue, ask.Target.Entry)
+			}
+			if receipt := pr.MergeForward.ScopedReceipt; receipt != nil && receipt.Target == ask.Target && receipt.Recipient == token && receipt.Launch >= c.Generation {
+				return finish()
+			}
+			if c.Released() {
+				wake = true
+				return nil
+			}
+			if c.Generation == 0 || c.Session == "" || supervise.Unregistered(c.State) {
+				return wait.Errorf("the merger of %s has not registered its serving session", row.Issue)
+			}
+			message := ask.MessageOf(row.Issue, *pr, false)
+			key := fmt.Sprintf("%s:launch:%d", record.OutboxPublishKey(row.ID, row.CreatedAt), c.Generation)
+			holder, err := r.publishTo(ctx, notify.RoleTopicPrefix+string(token), message, message, key)
+			if errors.Is(err, notify.ErrNoHolder) || errors.Is(err, notify.ErrHolderUnresponsive) {
+				return wait.Errorf("the merge-forward ask waits for the merger of %s: %w", row.Issue, err)
+			}
+			if err != nil {
+				return err
+			}
+			if holder == "" || !c.HoldsSession(holder) {
+				return wait.Errorf("the merge-forward ask has no receipt from the serving session of %s", token)
+			}
+			pr.MergeForward.ScopedReceipt = &record.ScopedForwardReceipt{Target: ask.Target, Recipient: token, Launch: c.Generation}
+			if err := r.records.PutPullRequest(ctx, tx, *pr); err != nil {
+				return err
+			}
+			delivered = true
+			return finish()
+		})
+		if errors.Is(err, supervise.ErrMachineBusy) {
+			return wait.Errorf("the merge-forward ask waits for the merger's decision: %w", err)
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if wake {
+		// Do not wake an occupying sibling for an unconfirmed target. A wake only requests a
+		// launch; publication is still fenced on the next attempt under both locks.
+		var issue *record.Issue
+		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			issue, err = r.records.Issue(ctx, tx, row.Issue)
+			return err
+		}); err != nil {
+			return err
+		}
+		if issue != nil {
+			if err := r.mergerWaitsForTheDesignGate(ctx, *issue, ask.Role); err != nil {
+				return err
+			}
+			if _, turn, err := r.wakeForDelivery(ctx, token, "the merge-forward ask of "+row.Issue, row.HeldByPause); err != nil {
+				return err
+			} else if !turn.IsZero() {
+				return r.parkedWait(turn, "the merge-forward ask waits for the merger's paced launch")
+			}
+		}
+		return wait.Errorf("the merge-forward ask waits for the released merger of %s", row.Issue)
+	}
+	if delivered {
+		r.log.Info("outbox scoped merge-forward ask delivered", "row", row.ID, "issue", row.Issue, "task", ask.Target.Task, "entry", ask.Target.Entry)
 	}
 	return nil
 }

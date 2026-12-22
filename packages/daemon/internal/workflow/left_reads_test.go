@@ -161,6 +161,7 @@ var leaveDecisions = map[record.OutboxKind]leaveDecision{
 	record.OutboxKindMergeQueueRemoval:     keptByLeave,
 	record.OutboxKindConflictConfirm:       keptByLeave,
 	record.OutboxKindMergeForward:          keptByLeave,
+	record.OutboxKindScopedForwardAsk:      keptByLeave,
 	record.OutboxKindPullRequestLinkRead:   keptByLeave,
 	record.OutboxKindPullRequestBranchRead: keptByLeave,
 	record.OutboxKindAgentMessage:          keptByLeave,
