@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `envoy-infra topology apply` provisions the webhook intake delivery stream, both route
+  durables, and the body object store from the same declaration the receiver checks at
+  startup. The apply accepts `--google-audience` to use its own Google service identity
+  through the NATS auth callout.
+time: 2026-12-21T14:01:17Z
+custom:
+  Issue: intake-topology
