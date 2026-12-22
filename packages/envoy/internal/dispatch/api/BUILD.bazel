@@ -199,6 +199,13 @@ APPEND_COST = ["TestAnAppendWaitsAtMostOneFillBatchWithThePairStored"]
 # holds an inner carries the inner's env (bazel/test-inventory.sh), so a part that adds a variable
 # adds it to this.
 _API_ENV = {
+    "ENVOY_TEST_BINARIES": json.encode({
+        "command": "envoy-dispatch",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+        }],
+    }),
     # The mergewindow harness's git runs in repositories of the test's own: no file of the
     # runner's configures it.
     "GIT_CONFIG_NOSYSTEM": "1",
@@ -253,6 +260,7 @@ go_test(
         "//packages/contracts:testdata/approval-readers.json",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
+        "//packages/envoy/cmd/dispatch",  # keep
         # The broker's refusals that TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers holds the
         # broker calls to, as cipher-refgen prints them from the broker's source and its own test
         # holds the file to that source: the file, not the source, which is every non-test Go file
@@ -340,6 +348,7 @@ go_test(
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dispatch/access",
