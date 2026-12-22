@@ -130,7 +130,7 @@ var (
 		{"paused-former-holder", nativeRunPhase("paused-former-holder", "1", "    fault:\n      fault: paused_former_holder\n"), 0},
 	}
 	nativeRouterKinds = []nativeRunKind{
-		{"kill-router-owner", nativeRunPhase("kill-router-owner", "1", "    events:\n      - event: kill_delivering_replica\n        at: 9m\n        owner: router\n        messages_after_move: 200\n"), 0},
+		{"kill-router-owner", nativeRunPhase("kill-router-owner", "10", "    events:\n      - event: kill_delivering_replica\n        at: 9m\n        owner: router\n        messages_after_move: 200\n"), 0},
 	}
 )
 
@@ -214,7 +214,7 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 		{"runs/native/router/reconnect-all-p2-s20904.yaml", NativeLayoutRouter, 2, 20904, 1, []phase{{scale: "1", event: "reconnect_all"}}},
 		{"runs/native/scan/kill-delivering-replica-p4-s20903.yaml", NativeLayoutScan, 4, 20903, 0, []phase{{scale: "10", event: "kill_delivering_replica"}}},
 		{"runs/native/router/kill-delivering-replica-p8-s20904.yaml", NativeLayoutRouter, 8, 20904, 0, []phase{{scale: "10", event: "kill_delivering_replica"}}},
-		{"runs/native/router/kill-router-owner-p16-s20905.yaml", NativeLayoutRouter, 16, 20905, 0, []phase{{scale: "1", event: "kill_delivering_replica", owner: killOwnerRouter}}},
+		{"runs/native/router/kill-router-owner-p16-s20905.yaml", NativeLayoutRouter, 16, 20905, 0, []phase{{scale: "10", event: "kill_delivering_replica", owner: killOwnerRouter}}},
 		{"runs/native/router/kill-nats-server-p1-s20903.yaml", NativeLayoutRouter, 1, 20903, 1, []phase{{scale: "1", event: "kill_nats_server"}}},
 		{"runs/native/scan/paused-former-holder-p32-s20904.yaml", NativeLayoutScan, 32, 20904, 0, []phase{{scale: "1", fault: "paused_former_holder"}}},
 	}
@@ -302,11 +302,16 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 			t.Errorf("%s holds the full-store phase %t, want %t: only each load-p<n>-s20903.yaml does", name, holds, full)
 		}
 	}
-	// Each kill-delivering-replica file runs its kill at ten times, where R5 measures a takeover.
+	// Each kill file, of either kind, runs its kill at ten times, where R2 and R5 time a takeover.
 	kills, err := filepath.Glob("runs/native/*/kill-delivering-replica-*.yaml")
 	if err != nil || len(kills) == 0 {
 		t.Fatalf("no committed kill-delivering-replica file (%v)", err)
 	}
+	routerKills, err := filepath.Glob("runs/native/router/kill-router-owner-*.yaml")
+	if err != nil || len(routerKills) == 0 {
+		t.Fatalf("no committed kill-router-owner file (%v)", err)
+	}
+	kills = append(kills, routerKills...)
 	for _, name := range kills {
 		data, err := os.ReadFile(name)
 		if err != nil {
