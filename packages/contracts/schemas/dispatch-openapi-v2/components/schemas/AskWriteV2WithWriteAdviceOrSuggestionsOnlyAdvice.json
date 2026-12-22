@@ -189,7 +189,7 @@
       "type": "integer"
     },
     "rewrite": {
-      "$ref": "#/components/schemas/TextRewrite"
+      "$ref": "#/components/schemas/TextRewriteWithTrees"
     },
     "scope_artifact_id": {
       "type": "string"

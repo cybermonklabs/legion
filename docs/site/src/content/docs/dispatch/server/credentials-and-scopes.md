@@ -237,10 +237,11 @@ The document socket answers a read-only broker token as `GET /ws/live` does: `40
 It reads no personal token, so a read-only personal token with no sign-in beside it is `401 DOC_SOCKET_CREDENTIAL_REFUSED`, as every personal token is there (above).
 The other mounts outside the table, `/auth/*`, `/api/github/rest/*`, `/healthz`, `/livez` and `/metrics`, take no broker token at all.
 `/healthz`, `/livez` and `/metrics` take no credential (`dispatchHandler`), so they answer a request that carries a read-only token as they answer any other caller, and none of the five makes a write for it.
-The document socket's heartbeat asks again only of the credential that opened it (`api.documentSocketStillResolves`).
-A socket that a broker token opened asks the broker, as the live socket does (above), and a socket that a sign-in opened checks only that sign-in again, the sign-in cookie or, under `DISPATCH_IDENTITY=iap`, the IAP assertion its upgrade carried ([browser credentials](/legion/dispatch/server/identity/)), and nothing the request carries beside it (`api.signInStillReadsRoom`).
+The document socket's check, once a second, asks again only of the credential that opened it (`api.documentSocketStillResolves`).
+A socket that a broker token opened asks the broker, as the live socket does, within the same bound (`ciphertoken.AffirmativeCacheTTL`), and a socket that a sign-in opened checks only that sign-in again, the sign-in cookie or, under `DISPATCH_IDENTITY=iap`, the IAP assertion its upgrade carried ([browser credentials](/legion/dispatch/server/identity/)), and nothing the request carries beside it.
 So a bearer sent beside a cookie, a read-only personal token among them, cannot keep that socket open once the cookie ends.
-The heartbeat also asks whether that credential still sees the project of the socket's room (`404 ARTIFACT_NOT_FOUND`, [API errors](/legion/dispatch/server/api-errors/)): for a socket that a broker token opened, the token's caller as the upgrade decided it; for a socket that a sign-in opened, the person that sign-in names, as that person's browser.
+Every 15 seconds, beside those checks, the socket also reads whether that credential still sees the project of its room (`api.documentSocketStillReadsRoom`, `404 ARTIFACT_NOT_FOUND`, [API errors](/legion/dispatch/server/api-errors/)): for a socket that a broker token opened, the token's caller as the upgrade decided it; for a socket that a sign-in opened, the person that sign-in names, as that person's browser.
+A check or a project read that has no answer within three seconds closes the socket with the code on which its client reopens it.
 A service whose verifier does not set the switch, the Envoy listener among them, answers a read-only broker token `401`, and the NATS auth service, which reads the broker's answer through `ciphertoken.SessionCaller` with the switch off, refuses a connection that presents one as `not_a_session`.
 
 ## Delegated tokens
@@ -447,9 +448,10 @@ So such a check alone is `400 UNKNOWN_CHECK`, the answer for a check that does n
 Then they make the same check for the check's issue once, before anything is written.
 `POST /api/v1/results/{id}/retract` makes it in the project check, beside the check of the result's own issue, before the request's `Idempotency-Key` is read and before the body is read, and again before it takes that issue's owner lock.
 For a check of a private project that the credential does not name, it answers `403 PROJECT_SCOPE` with the message of a result that does not exist, whatever the request holds.
-A status change's cascade can write an issue of another project, since a parent may be one: an ancestor that `include_parent` moves, and an issue under the issue that `include_children` moves or `unlink_children` unlinks.
+A status change's cascade can write a descendant of another project: `include_children` moves it or `unlink_children` unlinks it.
 `POST /api/v1/issues/{key}/status-change` and its dry run make the same check for each issue a step of the call writes, under the issues' owner locks and before the first step (`planStatusChangeUnderLocks`).
-The call leaves out each issue of a private project that the credential does not name, and each issue that it reaches only through such an issue (a descendant below it, or an ancestor above it): it does not move or unlink those issues, and neither its answer nor its dry run names them.
+The cascade leaves out each issue of a private project that the credential does not name, and each descendant that it reaches only through such an issue.
+It does not move or unlink those issues, and neither its answer nor its dry run names them.
 The parent status rule still judges an issue of such a project, and the `issues` of a `409 PARENT_STATUS_CONFLICT` leave it out.
 An acceptance write of `PATCH /api/v1/issues/{key}` (`refuse_open_foreign_children`) is still refused while such an issue is an open child of the issue, and the `issues` and `error` of its `409 FOREIGN_CHILD_OPEN` leave that child out.
 

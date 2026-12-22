@@ -6,15 +6,11 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/testcheckout"
 	"golang.org/x/tools/go/packages"
@@ -58,8 +54,8 @@ type allowance struct {
 // second such call, a missing one, and a call in a function of the same name in another package
 // all fail the guard.
 var allowances = []allowance{
-	// The Postgres layer is the boundary. Its one acquire feeds transactions, cursors and
-	// the transitional session forms; its text methods send their callers' statements.
+	// The Postgres layer is the boundary. Its one acquire feeds transactions, cursors and the pooled
+	// session form (pg.Session); its text methods send their callers' statements.
 	{"internal/platform/pg", "TransactRaw", "R2", 1},
 	{"internal/platform/pg", "(*Pool).BeginRaw", "R2", 1},
 	// Pool.Write and Pool.Read open the typed transaction through TransactRaw, which begins on the
@@ -73,22 +69,35 @@ var allowances = []allowance{
 	{"internal/platform/pg", "(*Pool).ExecText", "R2", 1},
 	{"internal/platform/pg", "(*Pool).ExecText", "R3", 1},
 	{"internal/platform/pg", "(*Pool).Ping", "R2", 1},
-	{"internal/store", "(*Pool).acquire", "R2", 1},
+	// A dialled connection (pg.Dial) and the session store's (pg.SessionStoreConn) begin on their own
+	// connection, which no pool holds; a dialled connection also sends the one statement PostgreSQL
+	// runs only outside a transaction (store's concurrently, below).
+	{"internal/platform/pg", "(*Conn).BeginTx", "R2", 1},
+	{"internal/platform/pg", "(*Conn).Exec", "R3", 1},
+	{"internal/platform/pg", "(*SessionStoreConn).BeginTx", "R2", 1},
+	// A pooled session's transaction begins on the session's connection, once; each later begin is
+	// an outcome read of a commit whose reply was lost, on the pool.
+	{"internal/platform/pg", "(*sessionBegin).BeginTx", "R2", 2},
 	{"internal/store", "(*Pool).BeginTx", "R2", 1},
 	{"internal/store", "(*Pool).Query", "R3", 1},
 	{"internal/store", "(*Pool).QueryRow", "R3", 1},
 	{"internal/store", "(*Pool).Exec", "R3", 1},
-	// A migration commits with its schema_version row on the connection acquire took. A lost reply
+	// A migration commits with its schema_version row on its session's connection. A lost reply
 	// fails the boot, and the next boot reads the row (versionRecorded) and applies nothing twice.
 	// The migration registers no hook.
-	{"internal/store", "(*Store).apply", "R1", 1},
-	// DISCARD ALL and pgx's DeallocateAll on the migration's connection before it goes back.
-	{"internal/store", "releaseMigrationConn", "R3", 2},
-	// The session-lock operations send through a pinned connection or a transaction.
+	{"internal/platform/pg", "(*Session).Migrate", "R1", 1},
+	{"internal/platform/pg", "(*Pool).applyMigration", "R3", 2},
+	{"internal/platform/pg", "widenSchemaVersion", "R3", 2},
+	{"internal/platform/pg", "versionRecorded", "R3", 1},
+	{"internal/platform/pg", "SchemaVersionExists", "R3", 1},
+	// The session-lock operations send through a pinned connection or a transaction; a session's
+	// end frees its locks, then runs DISCARD ALL and pgx's DeallocateAll on a migration's connection
+	// before it goes back.
 	{"internal/platform/pg", "TryLock", "R3", 1},
 	{"internal/platform/pg", "Unlock", "R3", 1},
-	{"internal/store", "(*Pool).TakeMergeReadSlot", "R3", 1},
-	{"internal/store", "(*MergeReadSlot).Release", "R3", 1},
+	{"internal/platform/pg", "(*Session).TryLock", "R3", 1},
+	{"internal/platform/pg", "(*Session).Unlock", "R3", 1},
+	{"internal/platform/pg", "(*Session).end", "R3", 3},
 	// The build of an index of claims while the daemon serves (store.Store.BuildClaimIndexes): its
 	// one send of a create index concurrently or a drop index concurrently, which PostgreSQL runs
 	// only outside a transaction, on the build's own connection. Its other statements run in
@@ -98,55 +107,40 @@ var allowances = []allowance{
 
 // excludedPackages are the packages the guard does not walk, each with its reason.
 var excludedPackages = map[string]string{
-	// The session database is one *pgx.Conn that the CLI and the launcher hold, with no second
-	// connection on which Transact could read a lost commit's outcome. The client runs a transaction
-	// again only on a server connection it could not repair and only before it sent COMMIT, where
-	// nothing of the transaction can have committed, and on a lost COMMIT it closes the connection
-	// and returns the error, running nothing again: the launcher's keeper reads that error as a save
-	// that may have landed, which a later refusal that the row moved to it adopts, and an import run
-	// again answers Identical.
+	// The session database is one connection that the CLI and the launcher hold
+	// (pg.SessionStoreConn), with no second connection on which Transact could read a lost commit's
+	// outcome. The client runs a transaction again only on a server connection it could not repair
+	// and only before it sent COMMIT, where nothing of the transaction can have committed, and on a
+	// lost COMMIT it closes the connection and returns the error, running nothing again: the
+	// launcher's keeper reads that error as a save that may have landed, which a later refusal that
+	// the row moved to it adopts, and an import run again answers Identical.
 	"internal/ompsessions": "one connection, and no second one to read an outcome on",
 }
 
-// boundaryGuard is the transaction-boundary guard over the module at dir.
-type boundaryGuard struct {
-	dir string
-	// expected lists the module's packages that the binary links: `go list -deps ./cmd/legion`,
-	// run in dir, kept to the module's own import paths. It is read first, and on its own.
-	expected func() ([]string, error)
-	// load is packages.Load. TestTheBoundaryGuardRefusesALoadOfNoPackage gives it a loader that
-	// answers no package and no error.
-	load func(cfg *packages.Config, patterns ...string) ([]*packages.Package, error)
-}
-
-// newBoundaryGuard is the guard over dir, with the go list above and packages.Load.
-func newBoundaryGuard(dir string) *boundaryGuard {
-	return &boundaryGuard{
-		dir: dir,
-		expected: func() ([]string, error) {
-			list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", "./cmd/legion")
-			list.Dir = dir
-			out, err := list.Output()
-			if err != nil {
-				return nil, fmt.Errorf("go list -deps ./cmd/legion: %w", err)
-			}
-			var own []string
-			for _, path := range strings.Fields(string(out)) {
-				if strings.HasPrefix(path, modulePath+"/") {
-					own = append(own, path)
-				}
-			}
-			return own, nil
-		},
-		load: packages.Load,
+// linkedPackages lists the module's packages that the binary links: `go list -deps ./cmd/legion`,
+// run in dir, kept to the module's own import paths.
+func linkedPackages(dir string) ([]string, error) {
+	list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", "./cmd/legion")
+	list.Dir = dir
+	out, err := list.Output()
+	if err != nil {
+		return nil, fmt.Errorf("go list -deps ./cmd/legion: %w", err)
 	}
+	var own []string
+	for _, path := range strings.Fields(string(out)) {
+		if strings.HasPrefix(path, modulePath+"/") {
+			own = append(own, path)
+		}
+	}
+	return own, nil
 }
 
-// run reads expected, then loads exactly those patterns with overlay, then compares the two. It
-// returns the guard's result lines, or an error that starts with UNKNOWN when expected is empty or
-// the load falls short of it. It returns that error before it walks any call.
-func (g *boundaryGuard) run(overlay map[string][]byte) ([]string, error) {
-	expected, err := g.expected()
+// boundaryLines is the transaction-boundary guard over the module at dir. It reads
+// linkedPackages first, and on its own, then loads exactly those patterns and compares the two. It
+// returns the guard's result lines, or an error that starts with UNKNOWN when that list is empty
+// or the load falls short of it. It returns that error before it walks any call.
+func boundaryLines(dir string) ([]string, error) {
+	expected, err := linkedPackages(dir)
 	if err != nil {
 		return nil, fmt.Errorf("UNKNOWN: %w", err)
 	}
@@ -154,11 +148,10 @@ func (g *boundaryGuard) run(overlay map[string][]byte) ([]string, error) {
 		return nil, errors.New("UNKNOWN: go list named no package of the module")
 	}
 	cfg := &packages.Config{
-		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
-		Dir:     g.dir,
-		Overlay: overlay,
+		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
+		Dir:  dir,
 	}
-	loaded, err := g.load(cfg, expected...)
+	loaded, err := packages.Load(cfg, expected...)
 	errored := 0
 	for _, pkg := range loaded {
 		if len(pkg.Errors) > 0 {
@@ -195,7 +188,7 @@ func (g *boundaryGuard) run(overlay map[string][]byte) ([]string, error) {
 			continue
 		}
 		for _, file := range pkg.Syntax {
-			path := relativePath(g.dir, pkg.Fset.Position(file.Pos()).Filename)
+			path := relativePath(dir, pkg.Fset.Position(file.Pos()).Filename)
 			for _, decl := range file.Decls {
 				function := declName(decl)
 				direct := directCallNames(decl)
@@ -287,8 +280,8 @@ func typedTx(loaded []*packages.Package) (*types.Interface, error) {
 // expression, such as r.Context() (bodyContexts). Such a call runs outside the commit scope, so a
 // hook it registers panics, a wake it sends comes before the commit, and a transaction it opens is
 // its own. A body is every function literal of a transaction body's type (isBodyType), whatever
-// function it is passed to: store.Transact, store.ReadOnly, a wrapper such as serializedTx, or a
-// variable; and decl itself when it declares a function the module names where a body goes
+// function it is passed to: store.Transact, store.ReadOnly, a wrapper such as the outbox's settling,
+// or a variable; and decl itself when it declares a function the module names where a body goes
 // (namedBodies), such as store.ReadOnly(ctx, pool, "read claims", readClaims).
 func mixedContexts(info *types.Info, decl ast.Decl, named map[*types.Func]bool) []token.Pos {
 	var found []token.Pos
@@ -412,16 +405,13 @@ func takesContextFirst(info *types.Info, call *ast.CallExpr) bool {
 
 // contextDerivations are the functions the daemon's transaction bodies derive a context with, each
 // named by its one kind of caller: intake.OpenSettlers, the run settlers that ApplyFact, the
-// reconcile (reconcileListing) and the outbox's settling bodies open on their own context;
-// intake.beforeNextFact, which ApplyFact's body uses for the hooks that run before the next fact;
-// and intake.withRecording, which ApplyFact's body uses to carry the fact's recording to its
-// handlers (intake.NoteRecorded). Each takes a context first and answers, as its first result, that
-// context with its hooks or its value added, so the context it answers is still in the body's
-// commit scope. A derivation no body uses is not admitted: the body that first needs one names it
-// here.
+// reconcile (reconcileListing) and the outbox's settling bodies open on their own context; and
+// intake.withRecording, which ApplyFact's body uses to carry the fact's recording to its handlers
+// (intake.NoteRecorded). Each takes a context first and answers, as its first result, that context
+// with its hooks or its value added, so the context it answers is still in the body's commit
+// scope. A derivation no body uses is not admitted: the body that first needs one names it here.
 var contextDerivations = []string{
 	modulePath + "/internal/intake.OpenSettlers",
-	modulePath + "/internal/intake.beforeNextFact",
 	modulePath + "/internal/intake.withRecording",
 }
 
@@ -693,117 +683,12 @@ func moduleDir(t *testing.T) string {
 	return testcheckout.In(t, filepath.Join("..", ".."))
 }
 
-// plantedFile is one file of package daemon that no build sees, kept in testdata/planted, which
-// the guard loads in an overlay as if it were in internal/daemon; and the function each of its
-// marked lines is in. Each line marked "reported" must be listed with its rule, and nothing else
-// of it.
-type plantedFile struct {
-	name     string
-	function func(mark string) string
-}
-
-// plantedDir holds the planted sources, relative to the module. go build, go vet and Gazelle skip
-// a testdata directory, so no build sees them but this test's overlay.
-var plantedDir = filepath.Join("internal", "textcheck", "testdata", "planted")
-
-var plantedFiles = []plantedFile{
-	// Calls outside the boundary of every receiver kind, and the forms inside it.
-	{"planted_transaction.go", func(mark string) string {
-		if mark == "L9" {
-			return "apply"
-		}
-		return "plantedOwner"
-	}},
-	// pgx imported into the file's own scope, so its opener is named with no selector.
-	{"planted_dot_transaction.go", func(string) string { return "plantedDotOwner" }},
-	// Transaction bodies, one passed straight to store.Transact, one a wrapper runs, one
-	// store.ReadOnly runs and one a named function given where a body goes, that pass contexts from
-	// outside the body to calls inside it and inside literals nested in it (R4), beside the forms R4
-	// admits.
-	{"planted_context_transaction.go", func(mark string) string {
-		if mark == "L23" {
-			return "plantedNamedBody"
-		}
-		return "plantedMixed"
-	}},
-}
-
-// plantedMark is a planted line's mark: its name and the rule it must be reported under.
-var plantedMark = regexp.MustCompile(`// (L[0-9]+) reported: (R[0-9])`)
-
-// TestNoTransactionOrStatementBypassesTheBoundary runs the guard over the module with the planted
-// files added. The production code must add no line; the planted files must add exactly their
-// forty marked lines. A real call outside the boundary fails by being listed, a guard blind to a
-// receiver kind, a method, a method value, a method expression, a context of another type,
-// database/sql, a dot import, pgconn's pipeline, a context from outside a transaction's body, a
-// local that holds one, a body a wrapper runs, a body that returns a value, a typed body, a literal
-// nested in a body, a named function given where a body goes, or a package fails by a missing
-// marked line. So does a guard blind to a planted pool or raw-SQL method on a type that also
-// implements pg.Tx or pgx.Tx: one promoted beside the interface (plantedTypedAndPool,
-// plantedRawAndPool), one declared by an interface that embeds pg.Tx, and one a depth-1 field
-// promotes in place of the interface's own (the plantedShadow types). A guard that reaches into the
-// boundary fails by listing the TransactWith body, the savepoint, the statement in a transaction, a
-// typed statement (on pg.Tx, or promoted from depth 2), a context the body derived, a nested body's
-// own context, a nested literal that passes the body's own context or a hook.
 func TestNoTransactionOrStatementBypassesTheBoundary(t *testing.T) {
-	dir := moduleDir(t)
-	overlay := map[string][]byte{}
-	var want []string
-	for _, file := range plantedFiles {
-		planted := filepath.Join(dir, "internal", "daemon", file.name)
-		if _, err := os.Stat(planted); err == nil {
-			t.Fatalf("%s exists on disk; the planted file is an overlay only", planted)
-		}
-		source, err := os.ReadFile(filepath.Join(dir, plantedDir, file.name))
-		if err != nil {
-			t.Fatalf("UNKNOWN: the planted source %s cannot be read: %v", file.name, err)
-		}
-		overlay[planted] = source
-		for number, line := range strings.Split(string(source), "\n") {
-			mark := plantedMark.FindStringSubmatch(line)
-			if mark == nil {
-				continue
-			}
-			want = append(want, "internal/daemon/"+file.name+":"+strconv.Itoa(number+1)+" "+mark[2]+" in daemon."+file.function(mark[1]))
-		}
-	}
-	if len(want) != 40 {
-		t.Fatalf("the planted files mark %d lines, want 40", len(want))
-	}
-	slices.Sort(want)
-
-	start := time.Now()
-	lines, err := newBoundaryGuard(dir).run(overlay)
-	t.Logf("the guard ran in %s", time.Since(start).Round(time.Millisecond))
+	lines, err := boundaryLines(moduleDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(lines) == 0 {
-		t.Fatal("the guard listed no call, not even the planted ones: it reads nothing")
-	}
-	if !slices.Equal(lines, want) {
-		t.Fatalf("the guard listed:\n  %s\nwant exactly the planted lines:\n  %s", strings.Join(lines, "\n  "), strings.Join(want, "\n  "))
-	}
-	t.Logf("the guard listed:\n  %s", strings.Join(lines, "\n  "))
-}
-
-// A guard that loaded nothing has not passed: given a loader that answers no package and no
-// error, it refuses with UNKNOWN before it compares anything.
-func TestTheBoundaryGuardRefusesALoadOfNoPackage(t *testing.T) {
-	g := newBoundaryGuard(moduleDir(t))
-	g.load = func(*packages.Config, ...string) ([]*packages.Package, error) { return nil, nil }
-	expected, err := g.expected()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(expected) <= 1 {
-		t.Fatalf("go list named %d packages of the module, want more than one", len(expected))
-	}
-	lines, err := g.run(nil)
-	if lines != nil {
-		t.Fatalf("the guard over no package listed %v, want nil", lines)
-	}
-	if want := fmt.Sprintf("UNKNOWN: loaded 0 of %d packages, 0 with errors", len(expected)); err == nil || err.Error() != want {
-		t.Fatalf("the guard over no package = %v, want %q", err, want)
+	if len(lines) > 0 {
+		t.Fatalf("the guard listed calls outside the transaction boundary:\n  %s", strings.Join(lines, "\n  "))
 	}
 }

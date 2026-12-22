@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghtool"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -320,7 +322,9 @@ type rig struct {
 	tick atomic.Int64
 }
 
-func TestMain(m *testing.M) { os.Exit(testpg.Main("legion_answerloop_test", m.Run)) }
+func TestMain(m *testing.M) {
+	os.Exit(testpg.Main("legion_answerloop_test", func() int { return testwait.Run(m) }))
+}
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
@@ -398,7 +402,7 @@ func newRig(t *testing.T) *rig {
 		Answers: config.Answers{Bounds: config.AnswerBounds{
 			Answer: 180 * time.Second, ModelCalls: 8, OutputTokens: 4000, GHCall: 30 * time.Second, GHOutputChars: 60000, GHCalls: 20, Concurrent: 4, DailyUSD: 50,
 		}},
-		Store: st, Dispatch: dispatch.New(r.dispatch.URL, dispatch.BearerTransport("dispatch-token", nil)), Envoy: notify.New(r.listener.URL, "envoy-token"),
+		Store: st, Dispatch: dispatch.New(r.dispatch.URL, dispatchtest.Contract, dispatch.BearerTransport("dispatch-token", nil)), Envoy: notify.New(r.listener.URL, "envoy-token"),
 		Gate: r.gate, Tools: toolsFunc(func(ghtool.Agent) Tool { return r.tool }),
 		Issues: issuesFunc(func(issue string) IssueFacts {
 			return IssueFacts{Recorded: true, DispatchStatus: "done", Phase: "done", Repository: ghrepo.MustParse("acme/widgets"),

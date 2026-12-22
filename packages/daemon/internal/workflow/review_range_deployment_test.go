@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 const (
@@ -257,7 +258,7 @@ func TestAResumedReviewStepIsToldTheCommitItsStepRead(t *testing.T) {
 			engine := withDeployment(testEngine(config.DesignGateRootIssues, nil))
 			bootBefore(t, pool, engine)
 
-			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:ready", intake.ClaimReady{Issue: key, Role: "critic", Launch: 2},
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:ready", intake.ClaimReady{Issue: key, Role: "critic", Launch: 2},
 				engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the ready: %v", err)
 			}

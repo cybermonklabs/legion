@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -298,7 +299,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// and the listener's (listenerCredentialOf) wait out a broker, a Dispatch or a listener that
 	// does not answer, which the boot budget does not bound, as it does not bound the plugin gate.
 	environ := o.environment()
-	settled, err := settleCredentials(ctx, cfg, plan.secrets["ENVOY_TOKEN"], o.release, func(name string) string {
+	settled, err := settleCredentials(ctx, cfg, plan.secrets["ENVOY_TOKEN"], o.release, contractDeclarationEvery, func(name string) string {
 		value, _ := envValue(environ, name)
 		return value
 	}, log)
@@ -361,6 +362,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		return err
 	}
+	// Every write the daemon runs under the project barrier names this project's barrier
+	// (treelock.Take), and `fact_scope: serial` makes every one of them take it exclusive.
+	st.Pool().UseProject(cfg.Project)
+	treelock.UseSerial(cfg.FactScope == config.FactScopeSerial)
 	// The project's hold is the first thing after the open, before the claims check, the
 	// migrations and the boot's record: a live daemon of the project on this database is waited for
 	// and then refused by name (takeProjectHold), before this boot reads or writes the store. A stop
@@ -408,6 +413,21 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	boot, cancelAfterMigration := context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), remaining)
 	defer cancelAfterMigration()
+	// A project release lives in the process that started it, so a release no boot has ended is
+	// one an earlier process left: this boot ends it before anything of the workflow runs, and the
+	// claims it stopped, still suspended by `project_release`, are started again by the boot's
+	// own fact (workflow's booted). The line is logged after the end has committed: the end runs
+	// in a transaction of its own, which has committed once the call returns nil, so the line never
+	// tells of an end that rolled back.
+	ended, err := st.EndProjectReleasesAtBoot(boot, plan.project, time.Now().UTC())
+	if err != nil {
+		st.Close()
+		return err
+	}
+	if ended > 0 {
+		log.Info("legion daemon: the boot ended the project releases an earlier process left; it starts the claims they stopped",
+			"project", cfg.Project, "releases", ended)
+	}
 	if cfg.DispatchURL != "" {
 		log.Info("legion workflow boot stage", "stage", "store")
 	}
@@ -506,11 +526,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// fact before this line.
 		workflow.totalsClock, workflow.totalsRead, workflow.finalsWaitBegan = plan.totalsClock, o.totalsRead, o.finalsWaitBegan
 		workflow.taskConfirmedApplied = o.taskConfirmedApplied
-		// The git identity reads each role's App over the boot's one reader of a claim's App
-		// (claimApps: plan.deploymentApps, and a role of an issue's plan by its type), set before
-		// the plan lends it below: nothing asks it while openWorkflow runs.
-		workflow.roleApps = claimApps
-		plan.identity, plan.identityAs = workflow.identity, workflow.identityAs
+		plan.identityAs = workflow.identityAs
 		plan.knownIdentity = workflow.knownIdentity
 		plan.repository, plan.launchRepository = workflow.issueRepository, workflow.issueLaunchRepository
 		// The repository the record holds for an issue, which the update-round sweep reads a pod
@@ -521,7 +537,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// copies the plan and would otherwise read no drift at all.
 		plan.recordedRepository = recordedRepositoryOf(workflow.recordedIssue)
 		// Supervision's outbox writes use the workflow's transaction and project scope.
-		plan.enqueue, plan.enqueueOnce = workflow.enqueueOutbox, workflow.enqueueOutboxOnce
+		plan.enqueue = workflow.enqueueOutbox
 		plan.ensureWorkspace = workflow.ensureWorkspace
 		plan.prepareReview, plan.reviewHead = workflow.ensureReviewObjects, workflow.reviewHead
 		plan.firstMessageKeepEnds = workflow.firstMessageKeepEnds
@@ -538,7 +554,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.stepStands, plan.rootHears, plan.treeClosable = workflow.stepStands, workflow.rootHears, workflow.treeClosable
 		plan.waitHolds, plan.waitTaskCurrent = workflow.waitHolds, workflow.waitTaskCurrent
 		plan.lookHolds = workflow.lookHolds
-		plan.worksCurrentRun = workflow.worksCurrentRun
 		plan.retroWakeHolds, plan.retroAfterCloseHolds = workflow.retroWakeHolds, workflow.retroAfterCloseHolds
 		plan.phaseRole = workflow.phaseRole
 		plan.cacheRepositories = workflow.cacheRepositories
@@ -547,8 +562,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.recordStartFailure = workflow.startFailures.record
 		plan.launchStarted = workflow.launchStarted
 		plan.sessionLost, plan.sessionStoreFault = workflow.sessionLost, workflow.sessionStoreFault
-		plan.startAtRefused = workflow.startAtRefused
-		plan.branchStarted, plan.markBranchStarted = workflow.branchStarted, workflow.markBranchStarted
 		plan.claimWriteRefused = workflow.claimWriteRefused
 		// The state event of every write the run makes from here on. openWorkflow queued the run's
 		// boot event in its boot's record (recordBoot), with the design-gate answers that boot's

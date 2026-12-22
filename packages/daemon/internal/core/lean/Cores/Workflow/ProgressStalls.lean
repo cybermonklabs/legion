@@ -24,7 +24,6 @@ close's sorry is the one it reaches, that the result keeps the invariant and `Ke
 | A finished attester, uncovered, every input passed (`FinishedAttesterUncovered`) | `finishedAttester_stalls` |
 | `PullMovedAfterPass` | `pullMoved_stalls` |
 | `ApprovalNotAtHead` | `approvalNotAtHead_stalls` |
-| A task that neither implements nor merges, `containsAttestationHeads` false (`TesterMissingAttestationHead`) | `attestHeadScope_stalls` |
 | `MergeMissingAttestationHead` | `mergeMissingHead_stalls` |
 | A wait for attestation whose work does not stand (`WorkNotStanding`) | `workNotStanding_stalls` |
 | A pass at no head (`HeadsRecorded` false) | `headsUnrecorded_stalls` |
@@ -77,8 +76,6 @@ instance (s : State) : Decidable (Close.NoReviewRoundOpen s) := by unfold Close.
 instance (s : State) (t : Task) : Decidable (Close.WorkUnstood s t) := by unfold Close.WorkUnstood; infer_instance
 instance (s : State) : Decidable (Close.StaleOwnEvidence s) := by unfold Close.StaleOwnEvidence; infer_instance
 instance (s : State) : Decidable (Close.ApprovalNotAtHead s) := by unfold Close.ApprovalNotAtHead; infer_instance
-instance (s : State) : Decidable (Close.TesterMissingAttestationHead s) := by
-  unfold Close.TesterMissingAttestationHead; infer_instance
 instance (s : State) : Decidable (Close.WorkNotStanding s) := by unfold Close.WorkNotStanding; infer_instance
 instance (s : State) : Decidable (Close.MainGateWaits s) := by unfold Close.MainGateWaits; infer_instance
 
@@ -405,11 +402,11 @@ theorem finishedAttester_stalls :
 /-! ## A pull request that moved after the pass (row: Pull request moved after the pass) -/
 
 /-- Task `a` implements, passed at `h1`, joined at `h1`, and the read of its own head `h1` stands; its own pull request
-is open at `h2`; its run stands. -/
+is closed at `h2`; its run stands. -/
 def movedTask : Task :=
   { (default : Task) with
     id := "a", line := [implStep], «at» := 1, state := TaskPassed, passedHead := "h1", joinedHead := "h1",
-    joinedInputs := [{ key := "head:a", head := "h1" }], pullState := PullRequestOpen, pullHead := "h2",
+    joinedInputs := [{ key := "head:a", head := "h1" }], pullState := PullRequestClosed, pullHead := "h2",
     readComparedKnown := true }
 
 def pullMoved : State :=
@@ -419,11 +416,11 @@ def pullMoved : State :=
 /-- **Stall: `PullMovedAfterPass`** (the classification's row "Pull request moved after the pass; review approved
 behind the head"; after-cutover PR: pull moved after its pass and the approval re-entry,
 `infra-6532/pull-moved-after-pass`). Task `a` passed at `h1` and the read of its own head stands, while its own pull
-request is open at `h2` (a push after the pass, which the engine's GitHub write records). The close changes nothing:
-`finishAttested` needs its pull request at its joined head (`passedHeadCurrent`), and #10082's `returnLacking` returns
-only a read that lacks an input or a head no read can serve (`returnsLacking`, `Step.lean:961-964`). Its read stands,
-so none is due, and it waits for no task. With the rule (`ProgressCloseCx.pullMoved_control` on b66fed97) the settle
-returns `a` to its implementation (M1). -/
+request stands closed at `h2`. The close changes nothing: `finishAttested` needs its pull request at its joined head or
+at a head to which only merges of main lead from it (`passedHeadCurrent`, `carriedTo`); the read of whether they do is
+asked, and a pass it finds stale is returned, only of an open pull request (`forwardDue`, `movedFrom`). Its
+read stands, so none is due, and it waits for no task. Of an open pull request the settle asks that read
+(`MergesOfMain.passed_unanswered_asks`). -/
 theorem pullMoved_stalls :
     Stalls pullMoved [] 300 [] [] movedTask ∧ factOf step pullMoved [] 300 [] [] = pullMoved ∧ Kept pullMoved ∧
       Close.PullMovedAfterPass pullMoved := by
@@ -472,7 +469,7 @@ theorem approvalNotAtHead_stalls :
     (by decide +kernel) (by decide +kernel) (fun _ h => no_move_all (by decide +kernel) _ h (by decide +kernel)),
     hc, by decide +kernel, by decide +kernel⟩
 
-/-! ## The attestation-head fence of a tester (row: Attestation-head scope) and of the merge task -/
+/-! ## The attestation-head fence of the merge task -/
 
 /-- `w` implements and is done at `hw`. -/
 def wDone : Task := { (default : Task) with
@@ -484,14 +481,6 @@ def vDone : Task := { (default : Task) with
   id := "v", line := [testStep], «at» := 1, state := TaskDone, needs := ["w"], passedHead := "hv", joinedHead := "hv",
   joinedInputs := [{ key := "head:v", head := "hv" }, { key := "w", head := "hw" }] }
 
-/-- `t` tests `w`, implements nothing, does not merge, and passed; the read of its own head stands, having compared
-`w` at `hw` and `v`'s attestation of `w` at `r`, and its join holds no `attestation:w:v:1`. -/
-def tD : Task := { (default : Task) with
-  id := "t", line := [testStep], «at» := 1, state := TaskPassed, needs := ["w"], passedHead := "h", joinedHead := "h",
-  joinedInputs := [{ key := "head:t", head := "h" }, { key := "w", head := "hw" }],
-  readCompared := [{ key := "attestation:w:v:1", head := "r" }, { key := "w", head := "hw" }],
-  readComparedKnown := true }
-
 /-- `t` and `v` each attested `w` at `hw` passing; `v` read at `r`. -/
 def siblingEvidence : List Attestation :=
   [{ (default : Attestation) with
@@ -500,28 +489,6 @@ def siblingEvidence : List Attestation :=
    { (default : Attestation) with
       task := "w", attester := "v", position := 1, entry := 2, sourceHead := "hw", readHead := "r",
       verdict := VerdictPass }]
-
-def sD : State :=
-  { (default : State) with
-    attests := true, tasks := [wDone, vDone, tD], runningAgentsKnown := true, evidence := siblingEvidence }
-
-/-- The rank of the needs `v → w`, `t → w`. -/
-def rankD (x : String) : Nat := if x = "w" then 0 else 1
-
-/-- **Stall: a task that neither implements nor merges, whose read lacks an attestation head**
-(`containsAttestationHeads` false; the classification's row "Attestation-head scope"; after-cutover PR:
-attestation-head scope, `infra-6532/attest-head-scope`). The tester `t` implements nothing, does not merge, and passed;
-its read stands and its join holds no `attestation:w:v:1`, the head `v`, which does not read `t`, read `w` at. #10082's
-finish reads that fence of every task (`finishPass`, `Attest.lean:857-858`), so `t` is never made done; `returnLacking`
-returns only a task that implements (`readLacksInput`), and rejoins one only where no read can serve it. `w` and `v`
-are done and nothing attests `t`, so it waits for no task, and its read stands. With the fence's scope
-(`Witnesses/SiblingTesters.sD_finishes` on b66fed97) the close makes `t` done. -/
-theorem attestHeadScope_stalls :
-    Stalls sD [] 5 [] [] tD ∧ factOf step sD [] 5 [] [] = sD ∧ Kept sD ∧ Close.TesterMissingAttestationHead sD := by
-  have hc : factOf step sD [] 5 [] [] = sD := by decide +kernel
-  exact ⟨stalls_static hc (by inv_dec rankD) (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl
-    (by decide +kernel) (by decide +kernel) (fun _ h => no_move_all (by decide +kernel) _ h (by decide +kernel)),
-    hc, by decide +kernel, by decide +kernel⟩
 
 /-- `t` is the merge task, the plan's one sink: it tests `w`, then merges, implements nothing, needs `w` and `v`, and
 passed; the read of its own head stands, having compared `v` at `hv`, `w` at `hw` and `v`'s attestation of `w` at
@@ -636,7 +603,7 @@ def mainGate : State := { gateDeadlock with tasks := [gateInput, mainMerge] }
 
 /-- **Stall: a task on main waiting at its merge's gate for another task** (the classification's row "mainGate stall
 and the close over an unmerged head"; after-cutover PR: mainGate's workflow half, `infra-6532/main-gate`). As
-`gateDeadlock`, with `m`'s own pull request merged to main: #10082's gate (`mergeAttested`, `Attest.lean:892-900`)
+`gateDeadlock`, with `m`'s own pull request merged to main: #10082's gate (`mergeAttested`, `Attest.lean:905-913`)
 waits for every other task first, so `m` waits for `t`, which is not done, and `t`'s finish waits for its attester `m`,
 which does not cover it at `h1` and which the settle does not rejoin (its work is on main). Neither has a next move.
 With the gate open on main (`ProgressCloseCx3.mainGate_control` on b66fed97) the settle moves `m` on to its merge
@@ -739,9 +706,10 @@ def settleOnce : State :=
     openRuns := [{ generation := 0, task := "w", place := 1, role := Implementer, claim := "i", entry := 1,
                    retroOpen := false }] }
 
-/-- The issue's own pull request's event at `hw`, for `w`. -/
+/-- The issue's own pull request's event at `hw`, for `w`: the core derives it own, as it has the Repo and Number of
+`settleOnce`'s pull request (`State.ownsPullRequest`). -/
 def passes : Event := NewPullRequest 4 {
-  task := "w", own := true, tells := false,
+  task := "w", tells := false,
   pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "hw" } }
 
 def settleFact : List Act := [.event passes]
@@ -943,10 +911,6 @@ info: 'Workflow.Progress.Stalls.finishedAttester_stalls' depends on axioms: [pro
 info: 'Workflow.Progress.Stalls.approvalNotAtHead_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms approvalNotAtHead_stalls
-/--
-info: 'Workflow.Progress.Stalls.attestHeadScope_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms attestHeadScope_stalls
 /--
 info: 'Workflow.Progress.Stalls.mergeMissingHead_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

@@ -425,11 +425,13 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	// `awaiting_children`, which that enumeration names and the daemon writes in neither field.
 	phaseWords := []phase.Phase{phase.Admitted, phase.AwaitingPerson, phase.AwaitingChildren, phase.Planning,
 		phase.Implementing, phase.Testing, phase.Reviewing, phase.Step, phase.Accepting, phase.Retro, phase.Merging,
-		"integrating", phase.Done, phase.Held}
+		"integrating", phase.Verifying, phase.Done, phase.Held}
 	causeWords := []supervise.FailureCause{supervise.CauseLaunchRefused, supervise.CauseDied,
 		supervise.CauseNeverRegistered, supervise.CauseStalePlugin, supervise.CausePromptRetiresExhausted,
 		supervise.CauseProviderError, supervise.CauseCyberPolicy, supervise.CauseAssignedHeadMoved, supervise.CauseUnrecorded}
 	updateWords := []UpdateState{UpdateStateNone, UpdateStateOpen, UpdateStateAsked, UpdateStateAnswered}
+	claimStates := []string{"queued", "launch_uncertain", "launching", "shim_connected", "registered", "ready",
+		"working", "idle", "suspended", "failed", "retired"}
 	mergeWords := []record.MergeState{record.MergeStateClean, record.MergeStateUnstable, record.MergeStateHasHooks,
 		record.MergeStateBlocked, record.MergeStateDirty, record.MergeStateBehind, record.MergeStateDraft,
 		record.MergeStateUnknown}
@@ -492,6 +494,8 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 		// the worker's for that phase itself, so each view carries every phase over the fourteen.
 		// The worker's cause starts three words further along the list than the architect's.
 		architect := claimView("ses_architect_"+key, updateWords[i%len(updateWords)], i, phaseWords[(i+1)%len(phaseWords)])
+		agent := claimView("ses_claim_"+key, updateWords[i%len(updateWords)], i, heldFrom)
+		agent.State = claimStates[i%len(claimStates)]
 		step := GatedStepView{Step: stepWords[i%len(stepWords)], Status: statusWords[i%len(statusWords)]}
 		if step.Status == GatedStepOpenOnBasis || step.Status == GatedStepPendingOnBasis {
 			step.Basis = &GatedStepBasis{Issue: "VALUES-100", ArtifactID: "f3b8d1a6-5c27-4e90-8a14-6e9c2d7b0f58", Version: 2}
@@ -509,6 +513,9 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 			Architect:     &architect,
 			Workers: map[claim.Role]PhaseView{
 				claim.RoleImplementer: {Claim: claimView("ses_implementer_"+key, updateWords[(i+1)%len(updateWords)], i+3, heldFrom)},
+			},
+			Claims: map[claim.Token]IssueClaimView{
+				claim.Token("legion-values-" + strconv.Itoa(i+1) + "-implementer"): {Role: claim.RoleImplementer, Claim: agent},
 			},
 			PullRequest: &PullRequestView{
 				Repo: "acme/widgets", Number: 2000 + i, Head: "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29", State: "open",
@@ -605,6 +612,22 @@ func stateFixtures(t *testing.T) []State {
 	for _, rows := range entriesTestRows() {
 		if rows.states != nil {
 			states = append(states, rows.states(t)...)
+		}
+	}
+	for i := range states {
+		for key, issue := range states[i].Issues {
+			if issue.Claims != nil {
+				continue
+			}
+			claims := make(map[claim.Token]IssueClaimView)
+			if issue.Architect != nil {
+				claims[claim.Token(key+"-architect")] = IssueClaimView{Role: claim.RoleArchitect, Claim: *issue.Architect}
+			}
+			for role, worker := range issue.Workers {
+				claims[claim.Token(key+"-"+string(role))] = IssueClaimView{Role: role, Claim: worker.Claim}
+			}
+			issue.Claims = claims
+			states[i].Issues[key] = issue
 		}
 	}
 	return states
@@ -755,10 +778,10 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		// every answer that is not a success, so the fixture holds each and the record is the keys
 		// of the four read as one set. The pause refusals are the three the goldens hold
 		// (TestPauseRouteGoldens): the setting that turns the pause off, the pause that stands,
-		// and the last pause, ended, which between them carry every key of a PauseFailure. Their
-		// pause is the controller's, richer than the goldens' operator's (controllerPause). The
-		// plan refusal names a cause of the whole plan and a cause of one task, the two kinds a
-		// reason takes.
+		// and the last pause, ended, which between them carry every key the numbered entries gave
+		// a PauseFailure. Their pause is the controller's, richer than the goldens' operator's
+		// (controllerPause). The plan refusal names a cause of the whole plan and a cause of one
+		// task, the two kinds a reason takes.
 		AnswerRefusal: {
 			roots: typesOf(claim.Refusal{}, Failure{}, PauseFailure{}, PlanRefusal{}),
 			bodies: []any{
@@ -2380,6 +2403,9 @@ type answerField struct {
 // whose `cycle` blockedCycleAndMergeReadContract added for the state's `admission.blocked`, which
 // realises it, but release_children judges its children's blocked_by links alone
 // (releaseOutcome) and builds each held row from them, so no body of that answer carries one.
+//
+// An exclusion a contract entry needs is a row of that entry's own test file
+// (entryTestRows.exclusions), which the case below reads after these, in the build's order.
 var excludedDeclaredFields = map[answerField]string{
 	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "repo"}}:         deploysNeverFilled,
 	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "workflow"}}:     deploysNeverFilled,
@@ -2448,18 +2474,22 @@ func TestEveryDeclaredFieldOfAnAnswerIsRealisedByItsFixture(t *testing.T) {
 		t.Fatal("the walk declared no field at all; this proves nothing")
 	}
 
+	exclusions := maps.Clone(excludedDeclaredFields)
+	for _, rows := range entriesTestRows() {
+		maps.Copy(exclusions, rows.exclusions)
+	}
 	for _, key := range sortedAnswerFields(declared) {
 		if realised[key] {
 			continue
 		}
-		if reason, excluded := excludedDeclaredFields[key]; excluded {
+		if reason, excluded := exclusions[key]; excluded {
 			t.Logf("the %s answer declares %s (`%s`) and no fixture realises it: %s", key.answer, key.field, paths[key], reason)
 			continue
 		}
 		t.Errorf("the %s answer declares %s and no fixture body realises it (`%s`): give the fixture a value for it, so the bodies every record is taken from carry every field the daemon can write, and a key a later reader types is one they already carry, rather than leaving the field out of the walk",
 			key.answer, key.field, paths[key])
 	}
-	for _, key := range sortedAnswerFields(excludedDeclaredFields) {
+	for _, key := range sortedAnswerFields(exclusions) {
 		if !declared[key] {
 			t.Errorf("an exclusion names %s of the %s answer and the walk declares no such field: the field is gone or renamed, so the exclusion goes with it",
 				key.field, key.answer)

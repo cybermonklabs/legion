@@ -277,9 +277,9 @@ func TestAnUnansweredCreateOfAMissingCopiedBucketIsSentAgain(t *testing.T) {
 // not a wait for nothing. The test is not parallel: while it runs, every test that calls t.Parallel
 // is paused. The control is the same hold released with the context live: the create goes on and
 // makes the bucket.
+//
+//nolint:paralleltest // it reads every goroutine of the process (goroutinetest.Running), and every other create of a bucket runs addBucketStream too.
 func TestACreateMissingCopiedBucketCancelledWithItsAccountInfoInFlightSendsNoCreate(t *testing.T) {
-	// Not parallel: it reads every goroutine of the process (goroutinetest.Running), and every other
-	// create of a bucket runs addBucketStream too.
 	stream := "KV_" + SessionBucket
 	// A server of the test's own, so no other test's account info rides the relay's subject.
 	_, uri := testnats.Start(t)

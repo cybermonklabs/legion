@@ -271,8 +271,8 @@ func CheckMergedHeads(mergedHeads []string) error {
 // name it. mergedHead is a commit id the caller has already validated, named as mergedAncestry
 // names a merged head. A start needs the merged head — without it the start cannot tell the merged
 // pull request's commits from work only this workspace holds — so an empty mergedHead is refused
-// before the revset is built (StartAt.MergedHead, shimwire.StartAtBranch.Validate, StartAtBranch),
-// where the read takes no head as no merged pull request to leave out.
+// before the revset is built (StartAtBranch, whose caller `legion working-copy` takes --base with
+// --merged-head), where the read takes no head as no merged pull request to leave out.
 func leftBehindRevset(mergedHead string) string {
 	return fmt.Sprintf(`(::@ ~ (::(bookmarks() | remote_bookmarks() | tags() | (working_copies() ~ @)) | %s)) ~ (empty() & description(exact:""))`, mergedAncestry([]string{mergedHead}))
 }
@@ -322,10 +322,7 @@ func leftBehindRevset(mergedHead string) string {
 // refs/remotes/origin can change what the read knows of origin.
 func ReadWork(run func(args ...string) (string, error), jj, dir, tempDir string, mergedHeads []string, global ...string) (head string, changed bool, work []string, err error) {
 	r := jjRead{run: run, jj: jj, dir: dir, tempDir: tempDir, global: global}
-	head, changed, listed, work, err := readWork(r, func() (string, error) {
-		sideHeads, err := ownSideHeads(r, mergedHeads)
-		return workRevsetWith(sideHeads), err
-	}, mergedHeads)
+	head, changed, listed, work, err := readOrdinaryWork(r, "", mergedHeads)
 	if err != nil || len(work) == 0 {
 		return head, changed, work, err
 	}
@@ -350,6 +347,30 @@ func ReadWork(run func(args ...string) (string, error), jj, dir, tempDir string,
 		return "", false, nil, err
 	}
 	return head, changed, work, nil
+}
+
+// ReadReleaseWork counts ordinary workspace work and the caller's additional issue-attributed
+// commits in one jj revset. It does not run Git: the ordinary reader's later Git pass only
+// subtracts commits, so omitting it for the destructive release cannot miss ordinary work.
+// Merged heads and their ancestors are subtracted from the union. Attribution must be a
+// revset constructed from a validated release request.
+func ReadReleaseWork(run func(args ...string) (string, error), jj, dir, attribution string, mergedHeads []string) (changed bool, count int, err error) {
+	_, changed, _, work, err := readOrdinaryWork(jjRead{run: run, jj: jj, dir: dir}, attribution, mergedHeads)
+	return changed, len(work), err
+}
+
+func readOrdinaryWork(r jjRead, attribution string, mergedHeads []string) (string, bool, string, []string, error) {
+	return readWork(r, func() (string, error) {
+		sideHeads, err := ownSideHeads(r, mergedHeads)
+		if err != nil {
+			return "", err
+		}
+		ordinary := workRevsetWith(sideHeads)
+		if attribution == "" {
+			return ordinary, nil
+		}
+		return "(" + ordinary + ") | ((" + attribution + `) ~ ::(` + originRevset + `) ~ root() ~ (empty() & description(exact:"")))`, nil
+	}, mergedHeads)
 }
 
 // allWorkRevset is the jj half of ReadAllWork: every visible commit, less what origin's branches

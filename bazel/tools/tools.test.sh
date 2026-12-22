@@ -7,7 +7,7 @@
 # - each program the tool puts on PATH is what PATH answers for its name, and that is a runfile of
 #   this test: a program of that name first on the PATH the test was given (a host go, a planted
 #   one that exits 1) answers nothing;
-# - the program runs, and prints the release its row file (the repository's ci_tools_row.txt,
+# - the program runs, and if it has a row file, prints the release that file (the repository's ci_tools_row.txt,
 #   `<name> <version> <digest>`) names, exactly: a version that is a prefix of the printed one
 #   (3.20.2 of 3.20.20, or of 3.20.2-rc.1) does not match. Oh My Pi alone is compared by its
 #   release up to the first `-`, since the fork prints its upstream release (omp/18.18.6 for
@@ -26,7 +26,13 @@
 #   download, so no network source stands behind it; its caches are this test's own;
 # - for gofmt: gofmt is the declared runfile, lists a file it would change and leaves a formatted
 #   one unlisted;
+# - for Git: the declared executable clones a local repository through its upload-pack helper;
+# - for the C compiler: the declared compiler builds and runs a C program;
+# - for the strace recorder: the declared recorder captures an executable that it runs;
 # - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version;
+# - for shfmt, which no PATH holds: LEGION_TEST_SHFMT is a runfile that prints its row's release
+#   and prints a script's syntax tree with `--to-json -ln bash`, as scripts/e2e/lib/source-scan.ts
+#   reads it;
 # - for quint: QUINT_HOME holds the evaluator its second row file pins, and a simulation on the
 #   Rust backend runs on it;
 # - for tmux: `tmux -V` names a release, and a server it starts holds a detached session whose pane
@@ -97,11 +103,25 @@ release=$version
 case $tool in
   actionlint) declared actionlint >/dev/null && prints "$release" actionlint -version ;;
   bazel) declared bazel >/dev/null && prints "$release" bazel --version ;;
+  cc)
+    case ${CC:-} in "$runfiles"/*) ;; *) fail "CC does not name a runfile: ${CC:-unset}" ;; esac
+    printf 'int main(void) { return 0; }\n' >"$TEST_TMPDIR/main.c"
+    "$CC" "$TEST_TMPDIR/main.c" -o "$TEST_TMPDIR/main"
+    "$TEST_TMPDIR/main"
+    ;;
   changie) declared changie >/dev/null && prints "$release" changie --version ;;
   crane) declared crane >/dev/null && prints "$release" crane version ;;
   docker_compose_2_12_2)
     case ${DOCKER_COMPOSE_2_12_2:-} in "$runfiles"/*) ;; *) fail "DOCKER_COMPOSE_2_12_2 is '${DOCKER_COMPOSE_2_12_2:-}', which is no runfile" ;; esac
     prints "$release" "$DOCKER_COMPOSE_2_12_2" version --short
+    ;;
+  git)
+    names LEGION_TEST_GIT git
+    git init -q --bare "$TEST_TMPDIR/remote"
+    # Disabling local clone optimization makes Git invoke its upload-pack helper.
+    git -c protocol.file.allow=always clone -q --no-local "$TEST_TMPDIR/remote" "$TEST_TMPDIR/clone"
+    [ "$(git -C "$TEST_TMPDIR/clone" rev-parse --is-inside-work-tree)" = true ] ||
+      fail "the declared Git did not create a working tree"
     ;;
   lean)
     declared lean >/dev/null && declared lake >/dev/null
@@ -161,7 +181,23 @@ case $tool in
     case $out in *"Fetching Rust evaluator"*) fail "Quint tried to fetch an evaluator, QUINT_HOME holding rust-evaluator-v$evaluator, the one its row pins: $out" ;; esac
     echo "tools.test.sh $tool: quint run on the Rust backend with rust-evaluator-v$evaluator passed: $out"
     ;;
+  prepush_strace)
+    case ${LEGION_PREPUSH_STRACE:-} in
+      "$runfiles"/*) ;;
+      *) fail "LEGION_PREPUSH_STRACE does not name a runfile: ${LEGION_PREPUSH_STRACE:-unset}" ;;
+    esac
+    "$LEGION_PREPUSH_STRACE" -f -s 65535 -v -qq -e trace=execve -o "$TEST_TMPDIR/trace" /bin/true
+    grep -F 'execve("/bin/true"' "$TEST_TMPDIR/trace" ||
+      fail "the declared recorder did not capture /bin/true"
+    ;;
   shellcheck) declared shellcheck >/dev/null && prints "$release" shellcheck --version ;;
+  shfmt)
+    case ${LEGION_TEST_SHFMT:-} in "$runfiles"/*) ;; *) fail "LEGION_TEST_SHFMT is '${LEGION_TEST_SHFMT:-}', which is no runfile" ;; esac
+    prints "v$release" "$LEGION_TEST_SHFMT" --version
+    tree=$(echo 'echo control' | "$LEGION_TEST_SHFMT" --to-json -ln bash 2>&1) || fail "shfmt --to-json failed: $tree"
+    [[ $tree =~ \"Type\":[[:space:]]*\"File\" ]] || fail "shfmt --to-json printed '$tree', which is no File syntax tree"
+    echo "tools.test.sh $tool: shfmt --to-json prints a File syntax tree"
+    ;;
   squawk) declared squawk >/dev/null && prints "$release" squawk --version ;;
   tmux)
     names LEGION_TEST_TMUX tmux
@@ -172,8 +208,8 @@ case $tool in
     # the sandbox's own /tmp.
     sockets=$(mktemp -d /tmp/tool-tmux.XXXXXX)
     trap 'tmux -S "$sockets/s" kill-server 2>/dev/null; rm -rf -- "$sockets"' EXIT
-    tmux -u -S "$sockets/s" -f /dev/null new-session -d -s control 'sleep 30' || fail "tmux could not start a detached session"
-    # The pane's shell execs the command, so for a moment the pane may still name the shell.
+    tmux -u -S "$sockets/s" -f /dev/null new-session -d -s control sleep 30 || fail "tmux could not start a detached session"
+    # tmux forks before the pane process has exec'd sleep.
     for _ in $(seq 50); do
       panes=$(tmux -S "$sockets/s" list-panes -a -F '#{session_name} #{pane_current_command}') || fail "tmux list-panes failed"
       [ "$panes" = "control sleep" ] && break
