@@ -3,11 +3,11 @@ import Cores.Acceptance.Settle.Common
 /-!
 # A settle that makes done only the tasks complete before it starts is no settle
 
-The copy's `finishAttested` (Go `attest.go:873-907`, Lean `Attest.lean:623-631`) makes done "until a round makes
-none": a task whose attestation becomes complete once a task it needs is made done is made done in the same settle.
-At `e6eeae09` `AttestRule` read `AttestationComplete` in the settle's input only, so `oneRoundOut` (one round of
-`finishPass`) met `settle_moves` and `settle_passes`. `AttestRule`'s last clause now reads the rounds of doc.go lines
-651-652 repeated until a round makes none (`finishedTasks`), which make `x` done.
+The copy's `finishAttested` (Go `attest.go:873-907`, Lean `Attest.lean:623-631`) makes done "until a round makes none":
+a task whose attestation becomes complete once a task it needs is made done is made done in the same settle. At
+`e6eeae09` `AttestRule` read `AttestationComplete` in the settle's input only, so `oneRoundOut` (one round of
+`finishPass`) met `settle_moves` and `settle_passes`. `AttestRule`'s last clause now reads the rounds of
+doc.go "To settle the attestations" repeated until a round makes none (`finishedTasks`), which make `x` done.
 
 `chainCase`: `y` passed and complete; `x` passed, needs `y`, and is complete once `y` is done. The copy makes both
 done (`chain_facts`, the control); `oneRoundOut_is_not_a_settle` states that `oneRoundOut` fails the rule.
