@@ -784,11 +784,12 @@ func DispatchDurables() []string {
 // whose permissions a deployment writes itself (the hub components' permissions input)
 // has the deployment's grant and is outside this rule.
 //
-// Then it publishes catch-up's removal of a session's follow for its own identity alone, the
-// subject listenerwire's endpoint builder gives for the machine id in the listener's spelling
-// (listenerwire.CatchupDispatchUnfollowSubject of bus.ListenerSpelling), so no other identity's
-// endpoint and no other grant of this package reaches it. A machine id the builder refuses gets no
-// row.
+// Then it publishes catch-up's removal of a session's follow and catch-up's read of a topic's
+// native followers for its own identity alone, the subjects listenerwire's endpoint builders give
+// for the machine id in the listener's spelling (listenerwire.CatchupDispatchUnfollowSubject and
+// listenerwire.CatchupDispatchFollowsSubject of bus.ListenerSpelling), so no other identity's
+// endpoints and no other grant of this package reaches them. A machine id the builders refuse gets
+// neither row.
 //
 // Last, it publishes the direct get of catch-up's served key that listenerwire builds
 // (listenerwire.CatchupServedDirectGetSubject), its one row that reaches envoy_context_records:
@@ -814,8 +815,10 @@ func Dispatch(machineID string) Permissions {
 	}
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">")
-	if unfollow, err := listenerwire.CatchupDispatchUnfollowSubject(bus.ListenerSpelling(machineID)); err == nil {
-		publish = append(publish, unfollow)
+	for _, endpoint := range []func(string) (string, error){listenerwire.CatchupDispatchUnfollowSubject, listenerwire.CatchupDispatchFollowsSubject} {
+		if subject, err := endpoint(bus.ListenerSpelling(machineID)); err == nil {
+			publish = append(publish, subject)
+		}
 	}
 	publish = append(publish, listenerwire.CatchupServedDirectGetSubject())
 	return Permissions{

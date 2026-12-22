@@ -410,10 +410,10 @@ func TestDispatchsLookupThatCannotPlaceAHeadAnswersUnavailableAndWritesNothing(t
 }
 
 // Dispatch's removal asked by the session itself names the session's own id: it commits. One whose
-// session asker names another session, and one whose sid is *, which another session's context
-// would match, are refused bad_request for their request id by the codec, before any read, and
-// write nothing, although the session's second context and the other session's context each follow
-// the topic they name.
+// session asker names another session is refused bad_request by the codec, and one whose sid is *,
+// which another session's context would match, not_native by the endpoint, each for its request id,
+// before any read, and each writes nothing, although the session's second context and the other
+// session's context each follow the topic they name.
 func TestDispatchsRemovalRefusesASessionAskerThatIsNotTheSession(t *testing.T) {
 	const other = "ses_dispatch_other"
 	d := newDispatchCase(t, rigConfig{sessions: []string{other}}, replicaConfig{})
@@ -435,9 +435,10 @@ func TestDispatchsRemovalRefusesASessionAskerThatIsNotTheSession(t *testing.T) {
 	rows := []struct {
 		name    string
 		request listenerwire.CatchupDispatchUnfollowRequest
+		code    listenerwire.CatchupRefusalCode
 	}{
-		{"a session asker that names another session", anotherSession},
-		{"a sid of *", wildcard},
+		{"a session asker that names another session", anotherSession, listenerwire.CatchupRefusalBadRequest},
+		{"a sid of *", wildcard, listenerwire.CatchupRefusalNotNative},
 	}
 	answers := make([]listenerwire.CatchupDispatchUnfollowAnswer, len(rows))
 	for i, row := range rows {
@@ -457,7 +458,7 @@ func TestDispatchsRemovalRefusesASessionAskerThatIsNotTheSession(t *testing.T) {
 		t.Errorf("the refused removals moved the other session's head from %d to %d", others.Revision, h.Revision)
 	}
 	for i, row := range rows {
-		refusedRemoval(t, row.name, row.request.RequestID, answers[i], listenerwire.CatchupRefusalBadRequest)
+		refusedRemoval(t, row.name, row.request.RequestID, answers[i], row.code)
 	}
 }
 

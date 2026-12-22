@@ -34,8 +34,9 @@ import (
 // it, from the field's own raw text, and a native shape (catchupNative) is a piece of native's
 // catch-up codec whole, which that piece's own codec reads and writes. A shape that holds a native
 // piece's fields flat among its own embeds the piece's type, and its table names each of the
-// piece's fields where it stands on the wire. Two values of a context's records are bytes rather
-// than JSON, and have codecs of their own here: a topic text (DecodeCatchupTopicText) and the
+// piece's fields where it stands on the wire. Four values of a context's records are bytes rather
+// than JSON, and have codecs of their own here: a topic text (DecodeCatchupTopicText), its follower
+// and pattern index values (DecodeCatchupFollowerIndex, DecodeCatchupPatternIndex) and the
 // authority parts (DecodeCatchupAuthorityParts). A message of an authority subject or of the pass
 // subject, a record or a validation record, is read with its sequence and header by
 // DecodeCatchupChained.
@@ -47,6 +48,7 @@ const (
 	catchupRandomID catchupKind = iota
 	catchupDigest
 	catchupSession
+	catchupDispatchSession
 	catchupContext
 	catchupStreamID
 	catchupRecoveryID
@@ -331,6 +333,29 @@ func CatchupDispatchUnfollowSubject(identity string) (string, error) {
 	return subject, nil
 }
 
+// catchupDispatchFollowsPrefix is every Dispatch identity's followers read before its identity.
+const catchupDispatchFollowsPrefix = native.CatchupPrefix + CatchupDispatchFollowsVerb + "." + CatchupDispatchKind + "."
+
+// CatchupDispatchFollowsPattern is the subject of every Dispatch identity's read of a topic's
+// native followers, envoy.catchup.v1.follows.dispatch.*, which the service's endpoint and
+// catch-up's subscribe row take.
+const CatchupDispatchFollowsPattern = catchupDispatchFollowsPrefix + "*"
+
+// CatchupDispatchFollowsSubject is Dispatch's read of a topic's native followers for Dispatch's
+// identity, its machine id in the listener's spelling: envoy.catchup.v1.follows.dispatch.<identity>.
+// It refuses an identity that is not one subject token, so one that holds '*' never widens it: the
+// twin of catchupDispatchFollowsSubject in src/envoy-catchup.ts.
+func CatchupDispatchFollowsSubject(identity string) (string, error) {
+	if !native.ValidSubjectToken(identity) {
+		return "", fmt.Errorf("listenerwire: %q is not a Dispatch identity of one subject token", identity)
+	}
+	subject := catchupDispatchFollowsPrefix + identity
+	if len(subject) > native.SubjectMaxBytes {
+		return "", fmt.Errorf("listenerwire: a followers read subject of %d bytes, past %d", len(subject), native.SubjectMaxBytes)
+	}
+	return subject, nil
+}
+
 // CatchupDispatchReplyPrefix is the prefix of Dispatch's reply family for Dispatch's identity,
 // _INBOX_envoy.dispatch.<identity>, which Dispatch's connection takes as its inbox prefix. It refuses
 // an identity that is not one subject token: the twin of catchupDispatchReplyPrefix in
@@ -446,6 +471,26 @@ func CatchupDispatchUnfollowChangeID(change, ctx string) (string, error) {
 		return "", err
 	}
 	return digest[:32], nil
+}
+
+// ValidCatchupDispatchSessionID refuses a session id that Dispatch's removal of a session's follow
+// cannot name: one that is empty, past native.NativeSessionIDMaxBytes bytes, not UTF-8 or holding a
+// control character. It takes one that fails the native session-id rule, which the endpoint refuses
+// not_native. The removal request's decoder calls it, and so does Dispatch's removal of a
+// subscriber before it writes anything: the twin of isCatchupDispatchSessionId in
+// src/envoy-catchup.ts.
+func ValidCatchupDispatchSessionID(sid string) error {
+	switch {
+	case sid == "":
+		return errors.New("listenerwire: an empty session id")
+	case len(sid) > native.NativeSessionIDMaxBytes:
+		return fmt.Errorf("listenerwire: a session id of %d bytes, past %d", len(sid), native.NativeSessionIDMaxBytes)
+	case !utf8.ValidString(sid):
+		return fmt.Errorf("listenerwire: a session id that is not UTF-8: %q", sid)
+	case strings.ContainsFunc(sid, unicode.IsControl):
+		return fmt.Errorf("listenerwire: a session id that holds a control character: %q", sid)
+	}
+	return nil
 }
 
 // validCatchupTopic reports whether subject is a followed subject (native.ValidFollowedSubject) of
@@ -735,6 +780,8 @@ func validCatchupText(field catchupField, text string) (string, bool) {
 		return "a digest of 64 lowercase hexadecimal characters", native.IsLowerHex(text, 64)
 	case catchupSession:
 		return "a session id of the native path", native.ValidNativeSessionID(text)
+	case catchupDispatchSession:
+		return "a session id that Dispatch's removal may name", ValidCatchupDispatchSessionID(text) == nil
 	case catchupContext:
 		return "a context id", native.ValidContextID(text)
 	case catchupStreamID:
@@ -1010,6 +1057,14 @@ func catchupRule(what string, v any) error {
 		}
 	case *CatchupDispatchUnfollowResult:
 		return onlyWhen(what, "seq", v.Seq != nil, v.Contexts != 0, false)
+	case *CatchupDispatchFollowsPage:
+		if v.Cursor != "" && (len(v.Followers) == 0 || v.Followers[len(v.Followers)-1].SessionID != v.Cursor) {
+			return catchupFail(what, "cursor does not name the page's last sid")
+		}
+	case *CatchupDispatchFollower:
+		if v.More > 0 && len(v.Topics) < CatchupDispatchFollowsTopicsMax {
+			return catchupFail(what, "more counts topics past fewer than %d", CatchupDispatchFollowsTopicsMax)
+		}
 	}
 	return nil
 }
@@ -1047,7 +1102,11 @@ func appendCatchupShape(dst []byte, name string, v reflect.Value) ([]byte, error
 	dst = append(dst, '{')
 	first := true
 	if name, version, versioned := catchupVersion(shape); versioned {
-		dst = strconv.AppendUint(append(append(append(dst, '"'), name...), '"', ':'), version, 10)
+		var err error
+		if dst, err = appendCatchupJSONString(dst, name); err != nil {
+			return nil, err
+		}
+		dst = strconv.AppendUint(append(dst, ':'), version, 10)
 		first = false
 	}
 	for _, field := range shape.fields {
@@ -1149,6 +1208,144 @@ func DecodeCatchupTopicText(value []byte) (string, error) {
 		return topic, nil
 	}
 	return "", catchupFail("CatchupTopicText", "not a followed subject under notifications.")
+}
+
+// CatchupFollowerIndexKey is the follower index key of a topic text, f.<topic>.<ckey> of
+// envoy_context_records, topicDigest the topic's digest (native.TopicDigest) and ckey its context's
+// (native.ContextCkey): 131 bytes, by whose digest alone a reader lists every context that follows
+// the topic, f.<topic>.*. It refuses either that is not 64 lowercase hexadecimal characters: the
+// twin of catchupFollowerIndexKey in src/envoy-catchup.ts.
+func CatchupFollowerIndexKey(topicDigest, ckey string) (string, error) {
+	if !native.IsLowerHex(topicDigest, 64) || !native.IsLowerHex(ckey, 64) {
+		return "", fmt.Errorf("listenerwire: %q and %q are not a topic digest and a ckey", topicDigest, ckey)
+	}
+	return CatchupFollowerIndexKeyToken + "." + topicDigest + "." + ckey, nil
+}
+
+// CatchupPatternIndexKey is the pattern index key of a topic text, w.<ckey>.<topic> of
+// envoy_context_records: 131 bytes, which a reader lists whole, w.>, and a context's reads by its
+// ckey, w.<ckey>.>. It refuses a ckey or a topic digest that is not 64 lowercase hexadecimal
+// characters: the twin of catchupPatternIndexKey in src/envoy-catchup.ts.
+func CatchupPatternIndexKey(ckey, topicDigest string) (string, error) {
+	if !native.IsLowerHex(ckey, 64) || !native.IsLowerHex(topicDigest, 64) {
+		return "", fmt.Errorf("listenerwire: %q and %q are not a ckey and a topic digest", ckey, topicDigest)
+	}
+	return CatchupPatternIndexKeyToken + "." + ckey + "." + topicDigest, nil
+}
+
+// ParseCatchupIndexKey is the ckey and the topic digest an index key of a topic text names, with
+// pattern true for a pattern index key, and false ok for every other key of the bucket, whose first
+// token is h, g or a ckey of 64 characters: the twin of parseCatchupIndexKey in src/envoy-catchup.ts.
+func ParseCatchupIndexKey(key string) (ckey, topicDigest string, pattern, ok bool) {
+	token, rest, _ := strings.Cut(key, ".")
+	first, second, cut := strings.Cut(rest, ".")
+	if !cut || !native.IsLowerHex(first, 64) || !native.IsLowerHex(second, 64) {
+		return "", "", false, false
+	}
+	switch token {
+	case CatchupFollowerIndexKeyToken:
+		return second, first, false, true
+	case CatchupPatternIndexKeyToken:
+		return first, second, true, true
+	}
+	return "", "", false, false
+}
+
+// catchupIndexFields is value's n fields, between which it holds CatchupIndexValueSeparator, and
+// refuses a value of any other number of them.
+func catchupIndexFields(what string, value []byte, n int) ([]string, error) {
+	fields := strings.Split(string(value), CatchupIndexValueSeparator)
+	if len(fields) != n {
+		return nil, catchupFail(what, "a value of %d fields, not %d", len(fields), n)
+	}
+	return fields, nil
+}
+
+// catchupIndexContext refuses sid and ctx unless they name a context whose ckey is ckey.
+// native.ContextCkey refuses a sid that is not a session id of the native path and a ctx that is
+// no context id.
+func catchupIndexContext(what, ckey, sid, ctx string) error {
+	named, err := native.ContextCkey(sid, ctx)
+	if err != nil {
+		return catchupFail(what, "%v", err)
+	}
+	if named != ckey {
+		return catchupFail(what, "the value names another context than its key")
+	}
+	return nil
+}
+
+// EncodeCatchupFollowerIndex is the value of a follower index key: the sid,
+// CatchupIndexValueSeparator and the ctx, at most CatchupFollowerIndexMaxBytes. It refuses a sid
+// that is not a session id of the native path and a ctx that is no context id.
+func EncodeCatchupFollowerIndex(sid, ctx string) ([]byte, error) {
+	if _, err := native.ContextCkey(sid, ctx); err != nil {
+		return nil, catchupFail("CatchupFollowerIndex", "%v", err)
+	}
+	return []byte(sid + CatchupIndexValueSeparator + ctx), nil
+}
+
+// DecodeCatchupFollowerIndex is the session and the context that the value of the follower index
+// key key names. It refuses a key that is not a follower index key, a value that is not two fields,
+// a sid that is not a session id of the native path, a ctx that is no context id, and a context
+// whose ckey is not the key's: the twin of decodeCatchupFollowerIndex in
+// src/envoy-catchup-codec.ts.
+func DecodeCatchupFollowerIndex(key string, value []byte) (sid, ctx string, err error) {
+	const what = "CatchupFollowerIndex"
+	ckey, _, pattern, ok := ParseCatchupIndexKey(key)
+	if !ok || pattern {
+		return "", "", catchupFail(what, "%q is not a follower index key", key)
+	}
+	fields, err := catchupIndexFields(what, value, 2)
+	if err != nil {
+		return "", "", err
+	}
+	if err := catchupIndexContext(what, ckey, fields[0], fields[1]); err != nil {
+		return "", "", err
+	}
+	return fields[0], fields[1], nil
+}
+
+// EncodeCatchupPatternIndex is the value of a pattern index key: the sid,
+// CatchupIndexValueSeparator, the ctx, CatchupIndexValueSeparator and the topic's text, at most
+// CatchupPatternIndexMaxBytes. It refuses a sid that is not a session id of the native path, a ctx
+// that is no context id and a topic that EncodeCatchupTopicText refuses.
+func EncodeCatchupPatternIndex(sid, ctx, topic string) ([]byte, error) {
+	const what = "CatchupPatternIndex"
+	if _, err := native.ContextCkey(sid, ctx); err != nil {
+		return nil, catchupFail(what, "%v", err)
+	}
+	if _, err := EncodeCatchupTopicText(topic); err != nil {
+		return nil, catchupFail(what, "%v", err)
+	}
+	return []byte(sid + CatchupIndexValueSeparator + ctx + CatchupIndexValueSeparator + topic), nil
+}
+
+// DecodeCatchupPatternIndex is the session, the context and the topic that the value of the pattern
+// index key key names. It refuses a key that is not a pattern index key, a value that is not three
+// fields, a sid that is not a session id of the native path, a ctx that is no context id, a context
+// whose ckey is not the key's, a text that DecodeCatchupTopicText refuses and a topic whose digest
+// is not the key's: the twin of decodeCatchupPatternIndex in src/envoy-catchup-codec.ts.
+func DecodeCatchupPatternIndex(key string, value []byte) (sid, ctx, topic string, err error) {
+	const what = "CatchupPatternIndex"
+	ckey, digest, pattern, ok := ParseCatchupIndexKey(key)
+	if !ok || !pattern {
+		return "", "", "", catchupFail(what, "%q is not a pattern index key", key)
+	}
+	fields, err := catchupIndexFields(what, value, 3)
+	if err != nil {
+		return "", "", "", err
+	}
+	if err := catchupIndexContext(what, ckey, fields[0], fields[1]); err != nil {
+		return "", "", "", err
+	}
+	if topic, err = DecodeCatchupTopicText([]byte(fields[2])); err != nil {
+		return "", "", "", catchupFail(what, "%v", err)
+	}
+	if named, err := native.TopicDigest(topic); err != nil || named != digest {
+		return "", "", "", catchupFail(what, "the topic's digest is not the key's")
+	}
+	return fields[0], fields[1], topic, nil
 }
 
 // DecodeCatchupAuthorityParts is the authority of context ctx of session sid that its parts hold,

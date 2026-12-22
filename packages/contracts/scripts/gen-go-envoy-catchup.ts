@@ -24,6 +24,10 @@ import {
   CATCHUP_DEAD_LETTER_DEDUPE_PREFIX,
   CATCHUP_DEAD_LETTER_NOTICE_SOURCE,
   CATCHUP_DISPATCH_ASKER_KINDS,
+  CATCHUP_DISPATCH_FOLLOWS_ANSWER_MAX_BYTES,
+  CATCHUP_DISPATCH_FOLLOWS_FORMS_MAX,
+  CATCHUP_DISPATCH_FOLLOWS_TOPICS_MAX,
+  CATCHUP_DISPATCH_FOLLOWS_VERB,
   CATCHUP_DISPATCH_INBOX_PREFIX,
   CATCHUP_DISPATCH_KIND,
   CATCHUP_DISPATCH_PERSON_ID_MAX_BYTES,
@@ -32,12 +36,17 @@ import {
   CATCHUP_DISPATCH_UNFOLLOW_REQUEST_MAX_BYTES,
   CATCHUP_DISPATCH_UNFOLLOW_RESULT_ANSWER_MAX_BYTES,
   CATCHUP_DISPATCH_UNFOLLOW_TOPICS_MAX,
+  CATCHUP_FOLLOWER_INDEX_KEY_TOKEN,
+  CATCHUP_FOLLOWER_INDEX_MAX_BYTES,
   CATCHUP_GENERATION_KEY_TOKEN,
   CATCHUP_IMPORT_REPLY_PREFIX,
+  CATCHUP_INDEX_VALUE_SEPARATOR,
   CATCHUP_LIMITS,
   CATCHUP_OPERATOR_KIND,
   CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES,
   CATCHUP_PASS_OUTCOMES,
+  CATCHUP_PATTERN_INDEX_KEY_TOKEN,
+  CATCHUP_PATTERN_INDEX_MAX_BYTES,
   CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES,
   CATCHUP_QUEUED_REQUEST_MAX_BYTES,
   CATCHUP_RECORD_PROTOCOL,
@@ -202,6 +211,7 @@ const KINDS: Record<CatchupFieldType["of"], string> = {
   random_id: "catchupRandomID",
   digest: "catchupDigest",
   session: "catchupSession",
+  dispatch_session: "catchupDispatchSession",
   context: "catchupContext",
   stream_id: "catchupStreamID",
   recovery_id: "catchupRecoveryID",
@@ -542,14 +552,16 @@ const (
 	CatchupOperatorKind   = ${JSON.stringify(CATCHUP_OPERATOR_KIND)}
 )
 
-// The caller kind of Dispatch's removal of a session's follow, which serves unfollow alone and which
-// the session export does not cover; the start of Dispatch's reply family under the reply root
+// The caller kind of Dispatch's requests, which serves unfollow and follows alone and which the
+// session export does not cover; the verb of Dispatch's read of a topic's native followers, which
+// is no session verb; the start of Dispatch's reply family under the reply root
 // (CatchupDispatchReplyPrefix); the reply family of the session account's import, through which a
 // session reaches the service; and the domain tag of CatchupDispatchUnfollowChangeID. Generated from
-// CATCHUP_DISPATCH_KIND, CATCHUP_DISPATCH_INBOX_PREFIX, CATCHUP_IMPORT_REPLY_PREFIX and
-// CATCHUP_DISPATCH_UNFOLLOW_CHANGE_TAG.
+// CATCHUP_DISPATCH_KIND, CATCHUP_DISPATCH_FOLLOWS_VERB, CATCHUP_DISPATCH_INBOX_PREFIX,
+// CATCHUP_IMPORT_REPLY_PREFIX and CATCHUP_DISPATCH_UNFOLLOW_CHANGE_TAG.
 const (
 	CatchupDispatchKind              = ${JSON.stringify(CATCHUP_DISPATCH_KIND)}
+	CatchupDispatchFollowsVerb       = ${JSON.stringify(CATCHUP_DISPATCH_FOLLOWS_VERB)}
 	CatchupDispatchInboxPrefix       = ${JSON.stringify(CATCHUP_DISPATCH_INBOX_PREFIX)}
 	CatchupImportReplyPrefix         = ${JSON.stringify(CATCHUP_IMPORT_REPLY_PREFIX)}
 	CatchupDispatchUnfollowChangeTag = ${JSON.stringify(CATCHUP_DISPATCH_UNFOLLOW_CHANGE_TAG)}
@@ -600,6 +612,18 @@ const (
 	CatchupDispatchUnfollowRefusalAnswerMaxBytes = ${CATCHUP_DISPATCH_UNFOLLOW_REFUSAL_ANSWER_MAX_BYTES}
 )
 
+// The bounds of Dispatch's read of a topic's native followers: the most forms its request names,
+// the most topics one follower lists before the count of the rest, and the encoded maximum of its
+// answer, one page, past which the answer's decoder refuses. Generated from
+// CATCHUP_DISPATCH_FOLLOWS_FORMS_MAX, CATCHUP_DISPATCH_FOLLOWS_TOPICS_MAX and
+// CATCHUP_DISPATCH_FOLLOWS_ANSWER_MAX_BYTES, whose comment gives each reason; catchup_live_test.go
+// builds the largest page.
+const (
+	CatchupDispatchFollowsFormsMax       = ${CATCHUP_DISPATCH_FOLLOWS_FORMS_MAX}
+	CatchupDispatchFollowsTopicsMax      = ${CATCHUP_DISPATCH_FOLLOWS_TOPICS_MAX}
+	CatchupDispatchFollowsAnswerMaxBytes = ${CATCHUP_DISPATCH_FOLLOWS_ANSWER_MAX_BYTES}
+)
+
 // The sender budget's bounds: the largest effective burst, which every writer refuses a setting
 // past at start; the most entries a budget record holds; the bytes one entry and the record's own
 // fields encode in at most, from which CatchupBudgetRecordMaxBytes is stated; and the domain tag
@@ -640,6 +664,21 @@ const CatchupGenerationKeyToken = ${JSON.stringify(CATCHUP_GENERATION_KEY_TOKEN)
 // (CatchupServedMarker), past which a decoder refuses. Generated from
 // CATCHUP_SERVED_MARKER_MAX_BYTES; catchup_live_test.go builds the longest.
 const CatchupServedMarkerMaxBytes = ${CATCHUP_SERVED_MARKER_MAX_BYTES}
+
+// The index keys of a topic text, each 131 bytes: the first token of its follower index key,
+// f.<topic>.<ckey> (CatchupFollowerIndexKey), and of its pattern index key, w.<ckey>.<topic>
+// (CatchupPatternIndexKey); the byte between the fields of an index key's value; and the encoded
+// maxima of a follower value and of a pattern value. Generated from
+// CATCHUP_FOLLOWER_INDEX_KEY_TOKEN, CATCHUP_PATTERN_INDEX_KEY_TOKEN, CATCHUP_INDEX_VALUE_SEPARATOR,
+// CATCHUP_FOLLOWER_INDEX_MAX_BYTES and CATCHUP_PATTERN_INDEX_MAX_BYTES, whose comments give each
+// derivation; catchup_live_test.go builds the largest value of each.
+const (
+	CatchupFollowerIndexKeyToken = ${JSON.stringify(CATCHUP_FOLLOWER_INDEX_KEY_TOKEN)}
+	CatchupPatternIndexKeyToken  = ${JSON.stringify(CATCHUP_PATTERN_INDEX_KEY_TOKEN)}
+	CatchupIndexValueSeparator   = ${JSON.stringify(CATCHUP_INDEX_VALUE_SEPARATOR)}
+	CatchupFollowerIndexMaxBytes = ${CATCHUP_FOLLOWER_INDEX_MAX_BYTES}
+	CatchupPatternIndexMaxBytes  = ${CATCHUP_PATTERN_INDEX_MAX_BYTES}
+)
 
 // The encoded maxima of the values of a context's records, each at or above the encoding of its
 // largest legal value, past which a decoder refuses, and the bytes of one authority part.

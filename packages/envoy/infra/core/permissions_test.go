@@ -485,6 +485,7 @@ func TestDispatchPermissions(t *testing.T) {
 		"agentstream.*.control",
 		"dispatch.rooms.>",
 		"envoy.catchup.v1.unfollow.dispatch.example-host-a",
+		"envoy.catchup.v1.follows.dispatch.example-host-a",
 		"$JS.API.DIRECT.GET.KV_envoy_context_records.$KV.envoy_context_records.served",
 	)
 	// Dispatch's subscribe holds no deny: its allow list reaches no subject of the CI lane, and the

@@ -146,14 +146,17 @@ func withRoomSubjects(dispatch set) set {
 	}
 }
 
-// withCatchupUnfollow is dispatch, a Dispatch set, with the publish row of Dispatch's removal
-// endpoint for machineID, which Dispatch gained after the merge base, as the last entry of its
-// publish list: listenerwire's endpoint builder for the machine id in the listener's spelling.
-func withCatchupUnfollow(t *testing.T, dispatch set, machineID string) set {
+// withCatchupEndpoints is dispatch, a Dispatch set, with the publish rows of Dispatch's removal
+// endpoint and of its followers read for machineID, which Dispatch gained after the merge base, as
+// the last entries of its publish list, in that order: listenerwire's endpoint builders for the
+// machine id in the listener's spelling.
+func withCatchupEndpoints(t *testing.T, dispatch set, machineID string) set {
 	t.Helper()
-	subject, err := listenerwire.CatchupDispatchUnfollowSubject(bus.ListenerSpelling(machineID))
+	unfollow, err := listenerwire.CatchupDispatchUnfollowSubject(bus.ListenerSpelling(machineID))
 	require.NoError(t, err)
-	return set{Publish: append(slices.Clone(dispatch.Publish), subject), Subscribe: dispatch.Subscribe}
+	follows, err := listenerwire.CatchupDispatchFollowsSubject(bus.ListenerSpelling(machineID))
+	require.NoError(t, err)
+	return set{Publish: append(slices.Clone(dispatch.Publish), unfollow, follows), Subscribe: dispatch.Subscribe}
 }
 
 // withCatchupServed is dispatch, a Dispatch set, with the direct get of catch-up's served key,
@@ -176,7 +179,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 		}{
 			"Listener":     {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.Listener[id], id)))), natsgrant.Listener(id)},
 			"ListenerHost": {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.ListenerHost[id], id)))), natsgrant.ListenerHost(id)},
-			"Dispatch":     {withCatchupServed(withCatchupUnfollow(t, withRoomSubjects(withUnfilteredDeliveryCreate(t, withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)))), id)), natsgrant.Dispatch(id)},
+			"Dispatch":     {withCatchupServed(withCatchupEndpoints(t, withRoomSubjects(withUnfilteredDeliveryCreate(t, withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)))), id)), natsgrant.Dispatch(id)},
 			"Host":         {withoutStreamConfiguration(t, withStateBuckets(t, base.Host[id], id)), natsgrant.Host(id)},
 		} {
 			name := name + "(" + strconv.Quote(id) + ")"

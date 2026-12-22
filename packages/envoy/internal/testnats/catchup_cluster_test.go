@@ -328,13 +328,13 @@ func TestACatchupClusterHoldsEachStoreUserToItsGrant(t *testing.T) {
 	}
 }
 
-// The Dispatch user of a dotted machine id publishes its own removal endpoint, and its request
-// reaches the answering user with a reply under its own reply prefix, where the answer comes back
-// to it. The server refuses its publish on another identity's endpoint and its subscription to
-// another identity's reply prefix and to every direct caller's (_INBOX_envoy.>). The operator keeps
-// its publish on every subject but a session's requests: the server takes its publish on
-// Dispatch's endpoint, the replay, a daemon's read, JetStream's API and a direct subject, and
-// refuses each of its publishes under the session export.
+// The Dispatch user of a dotted machine id publishes its own removal endpoint and its own
+// followers read, and each request reaches the answering user with a reply under its own reply
+// prefix, where the answer comes back to it. The server refuses its publish on another identity's
+// endpoints and its subscription to another identity's reply prefix and to every direct caller's
+// (_INBOX_envoy.>). The operator keeps its publish on every subject but a session's requests: the
+// server takes its publish on Dispatch's endpoint, the replay, a daemon's read, JetStream's API and
+// a direct subject, and refuses each of its publishes under the session export.
 func TestACatchupClusterHoldsTheDispatchUserAndTheOperatorToTheirGrants(t *testing.T) {
 	// Two dotted machine ids as bus.ListenerSpelling spells them, which testnats cannot import.
 	const own, other = "dispatch%2Eexample%2Einternal", "dispatch-b%2Eexample%2Einternal"
@@ -346,14 +346,6 @@ func TestACatchupClusterHoldsTheDispatchUserAndTheOperatorToTheirGrants(t *testi
 		SessionIDs:         []string{sid},
 		DispatchIdentities: []string{own, other},
 	})
-	endpoint, err := listenerwire.CatchupDispatchUnfollowSubject(own)
-	if err != nil {
-		t.Fatalf("Dispatch's endpoint: %v", err)
-	}
-	othersEndpoint, err := listenerwire.CatchupDispatchUnfollowSubject(other)
-	if err != nil {
-		t.Fatalf("the other identity's endpoint: %v", err)
-	}
 	prefix, err := listenerwire.CatchupDispatchReplyPrefix(own)
 	if err != nil {
 		t.Fatalf("Dispatch's reply prefix: %v", err)
@@ -369,34 +361,54 @@ func TestACatchupClusterHoldsTheDispatchUserAndTheOperatorToTheirGrants(t *testi
 
 	received := make(chan *natsgo.Msg, 2)
 	answerer := cluster.ConnectCatchup(t, 0, natscred.CatchupAnswerUser)
-	if _, err := answerer.Subscribe(listenerwire.CatchupDispatchUnfollowPattern, func(msg *natsgo.Msg) {
-		// The operator's publish below names no reply; only Dispatch's request is answered.
-		if msg.Reply == "" {
-			return
-		}
-		received <- msg
-		if err := msg.Respond([]byte("answer")); err != nil {
-			t.Errorf("answer %s: %v", msg.Subject, err)
-		}
-	}); err != nil {
-		t.Fatalf("subscribe the answering user to %s: %v", listenerwire.CatchupDispatchUnfollowPattern, err)
-	}
-	if err := answerer.FlushWithContext(Context(t)); err != nil {
-		t.Fatalf("flush the answering user's subscription: %v", err)
-	}
-	cluster.AwaitAccountInterest(t, CatchupStoreAccount, endpoint)
 	conn := cluster.Connect(t, 1, dispatch)
-	answer, err := conn.RequestWithContext(Context(t), endpoint, []byte("removal"))
-	if err != nil {
-		t.Fatalf("Dispatch's request on %s: %v", endpoint, err)
+	var endpoint string
+	for _, kind := range []struct {
+		pattern string
+		build   func(string) (string, error)
+	}{
+		{listenerwire.CatchupDispatchUnfollowPattern, listenerwire.CatchupDispatchUnfollowSubject},
+		{listenerwire.CatchupDispatchFollowsPattern, listenerwire.CatchupDispatchFollowsSubject},
+	} {
+		ownEndpoint, err := kind.build(own)
+		if err != nil {
+			t.Fatalf("Dispatch's endpoint under %s: %v", kind.pattern, err)
+		}
+		othersEndpoint, err := kind.build(other)
+		if err != nil {
+			t.Fatalf("the other identity's endpoint under %s: %v", kind.pattern, err)
+		}
+		if _, err := answerer.Subscribe(kind.pattern, func(msg *natsgo.Msg) {
+			// The operator's publish below names no reply; only Dispatch's request is answered.
+			if msg.Reply == "" {
+				return
+			}
+			received <- msg
+			if err := msg.Respond([]byte("answer")); err != nil {
+				t.Errorf("answer %s: %v", msg.Subject, err)
+			}
+		}); err != nil {
+			t.Fatalf("subscribe the answering user to %s: %v", kind.pattern, err)
+		}
+		if err := answerer.FlushWithContext(Context(t)); err != nil {
+			t.Fatalf("flush the answering user's subscription: %v", err)
+		}
+		cluster.AwaitAccountInterest(t, CatchupStoreAccount, ownEndpoint)
+		answer, err := conn.RequestWithContext(Context(t), ownEndpoint, []byte("request"))
+		if err != nil {
+			t.Fatalf("Dispatch's request on %s: %v", ownEndpoint, err)
+		}
+		if string(answer.Data) != "answer" {
+			t.Fatalf("Dispatch's request on %s was answered %q, want the answering user's answer", ownEndpoint, answer.Data)
+		}
+		if got := receive(t, boundOf(t), "Dispatch's request at the answering user", received); got.Subject != ownEndpoint || !strings.HasPrefix(got.Reply, prefix+".") {
+			t.Fatalf("the answering user received Dispatch's request on %s with reply %s, want it on %s with a reply under %s", got.Subject, got.Reply, ownEndpoint, prefix)
+		}
+		requireCatchupPublishRefused(t, conn, othersEndpoint)
+		if endpoint == "" {
+			endpoint = ownEndpoint
+		}
 	}
-	if string(answer.Data) != "answer" {
-		t.Fatalf("Dispatch's request was answered %q, want the answering user's answer", answer.Data)
-	}
-	if got := receive(t, boundOf(t), "Dispatch's request at the answering user", received); got.Subject != endpoint || !strings.HasPrefix(got.Reply, prefix+".") {
-		t.Fatalf("the answering user received Dispatch's request on %s with reply %s, want it on %s with a reply under %s", got.Subject, got.Reply, endpoint, prefix)
-	}
-	requireCatchupPublishRefused(t, conn, othersEndpoint)
 	for _, subject := range []string{othersPrefix + ".>", envoyInboxes} {
 		requireCatchupSubscriptionRefused(t, conn, subject)
 	}

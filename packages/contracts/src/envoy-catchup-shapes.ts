@@ -7,6 +7,9 @@ import {
   CATCHUP_CONTEXT_CREATION_MAX_BYTES,
   CATCHUP_CONTEXT_HEAD_MAX_BYTES,
   CATCHUP_CONTEXT_SYNC_MAX_BYTES,
+  CATCHUP_DISPATCH_FOLLOWS_ANSWER_MAX_BYTES,
+  CATCHUP_DISPATCH_FOLLOWS_FORMS_MAX,
+  CATCHUP_DISPATCH_FOLLOWS_TOPICS_MAX,
   CATCHUP_DISPATCH_UNFOLLOW_REFUSAL_ANSWER_MAX_BYTES,
   CATCHUP_DISPATCH_UNFOLLOW_REQUEST_MAX_BYTES,
   CATCHUP_DISPATCH_UNFOLLOW_RESULT_ANSWER_MAX_BYTES,
@@ -70,6 +73,10 @@ export type CatchupFieldType =
   | { readonly of: "digest" }
   /** A session id of the native path (`isNativeSessionId`). */
   | { readonly of: "session" }
+  /** A session id Dispatch's removal may name (`isCatchupDispatchSessionId`): non-empty text of at
+   *  most ENVOY_NATIVE_SESSION_ID_MAX_BYTES UTF-8 bytes with no control character, which may fail
+   *  the native session-id rule. */
+  | { readonly of: "dispatch_session" }
   /** A context id (`isContextId`). */
   | { readonly of: "context" }
   /** A stream identity (`isStreamId`); allowEmpty also reads an omitted or null previous
@@ -902,14 +909,14 @@ export const CATCHUP_SHAPES = {
   CatchupDispatchUnfollowRequest: {
     kind: "body",
     maxBytes: CATCHUP_DISPATCH_UNFOLLOW_REQUEST_MAX_BYTES,
-    doc: "The request of Dispatch's removal of a session's follow, envoy.catchup.v1.unfollow.dispatch.<identity> (CatchupDispatchUnfollowSubject), one message and never parts: the session, one to CatchupDispatchUnfollowTopicsMax topics, Dispatch's change id and who asked. It names no context: the service finds the session's contexts from their heads. A session asker's id is sid, and its encoding is at most CatchupDispatchUnfollowRequestMaxBytes.",
+    doc: "The request of Dispatch's removal of a session's follow, envoy.catchup.v1.unfollow.dispatch.<identity> (CatchupDispatchUnfollowSubject), one message and never parts: the session, one to CatchupDispatchUnfollowTopicsMax topics, Dispatch's change id and who asked. It names no context: the service finds the session's contexts from their heads. A session asker's id is sid, a sid that fails the native session-id rule decodes, which the endpoint refuses not_native, and its encoding is at most CatchupDispatchUnfollowRequestMaxBytes.",
     fields: [
       requestId,
       {
         name: "sid",
         go: "SessionID",
-        type: { of: "session" },
-        doc: "The session whose follow is removed, a session id of the native path.",
+        type: { of: "dispatch_session" },
+        doc: "The session whose follow is removed: a session id that ValidCatchupDispatchSessionID takes, of the native path or not.",
       },
       {
         name: "topics",
@@ -978,6 +985,102 @@ export const CATCHUP_SHAPES = {
     maxBytes: CATCHUP_DISPATCH_UNFOLLOW_RESULT_ANSWER_MAX_BYTES,
     refusalMaxBytes: CATCHUP_DISPATCH_UNFOLLOW_REFUSAL_ANSWER_MAX_BYTES,
     doc: "The answer to Dispatch's removal: the request id of the attempt it answers, then its result or one refusal. Its encoding is at most CatchupDispatchUnfollowResultAnswerMaxBytes, the success answer's maximum, and at most CatchupDispatchUnfollowRefusalAnswerMaxBytes with a refusal, the longest refusal of the endpoint being unavailable with its retry interval.",
+  },
+  CatchupDispatchFollowsRequest: {
+    kind: "body",
+    doc: "The request of Dispatch's read of a topic's native followers, envoy.catchup.v1.follows.dispatch.<identity>: the topic's forms as contracts.TopicForms gives them, one to CatchupDispatchFollowsFormsMax, and, after the first page, the cursor of the page before.",
+    fields: [
+      requestId,
+      {
+        name: "forms",
+        go: "Forms",
+        type: {
+          of: "list",
+          item: { of: "topic" },
+          minItems: 1,
+          maxItems: CATCHUP_DISPATCH_FOLLOWS_FORMS_MAX,
+          unique: true,
+        },
+        doc: "The forms of the topic whose followers the read lists, each once, one to CatchupDispatchFollowsFormsMax.",
+      },
+      {
+        name: "cursor",
+        go: "Cursor",
+        type: { of: "session" },
+        optional: true,
+        doc: "The cursor of the page before, the last sid it listed; absent for the first page.",
+      },
+    ],
+  },
+  CatchupDispatchFollowsPage: {
+    kind: "body",
+    doc: "One page of Dispatch's followers read: each following session once, in sid order, as many as fit its answer's maximum and at least one where it names a cursor, and, until the last page, the cursor that names its last sid.",
+    fields: [
+      {
+        name: "followers",
+        go: "Followers",
+        type: {
+          of: "list",
+          item: { of: "object", shape: "CatchupDispatchFollower" },
+          minItems: 0,
+          unique: true,
+          sorted: true,
+          by: "sid",
+        },
+        doc: "The following sessions of the page, each once, in ascending order of sid.",
+      },
+      {
+        name: "cursor",
+        go: "Cursor",
+        type: { of: "session" },
+        optional: true,
+        doc: "The last sid of the page, which the next page's request names; absent on the last page.",
+      },
+    ],
+  },
+  CatchupDispatchFollower: {
+    kind: "body",
+    doc: "One session that follows the topic: its sid, whether it is removable, the topics through which it follows and the count of the rest.",
+    fields: [
+      {
+        name: "sid",
+        go: "SessionID",
+        type: { of: "session" },
+        doc: "The following session, a session id of the native path.",
+      },
+      {
+        name: "removable",
+        go: "Removable",
+        type: { of: "bool" },
+        doc: "Whether one of its contexts follows <form>.> of one of the topic's forms; false where it follows only through broader topics, which a removal of the topic leaves in place.",
+      },
+      {
+        name: "topics",
+        go: "Topics",
+        type: {
+          of: "list",
+          item: { of: "topic" },
+          minItems: 1,
+          maxItems: CATCHUP_DISPATCH_FOLLOWS_TOPICS_MAX,
+          unique: true,
+        },
+        doc: "The topics through which it follows, the topic's own forms first and then the broader ones in byte order, one to CatchupDispatchFollowsTopicsMax.",
+      },
+      {
+        name: "more",
+        go: "More",
+        type: seq(),
+        doc: "How many more topics it follows the topic through than topics lists, above 0 only when topics holds CatchupDispatchFollowsTopicsMax.",
+      },
+    ],
+  },
+  CatchupDispatchFollowsAnswer: {
+    ...answer("Dispatch followers read", {
+      of: "object",
+      shape: "CatchupDispatchFollowsPage",
+    }),
+    maxBytes: CATCHUP_DISPATCH_FOLLOWS_ANSWER_MAX_BYTES,
+    doc: "The answer to Dispatch's followers read: the request id of the attempt it answers, then one page of followers or one refusal. Its encoding is at most CatchupDispatchFollowsAnswerMaxBytes.",
   },
   CatchupQueuedRequest: {
     kind: "record",
@@ -2156,5 +2259,7 @@ export const CATCHUP_WIRE_TYPES = [
   "CatchupDispatchUnfollowAnswer",
   "CatchupDispatchUnfollowResult",
   "CatchupServedMarker",
+  "CatchupDispatchFollowsRequest",
+  "CatchupDispatchFollowsAnswer",
 ] as const satisfies readonly CatchupShapeName[];
 export type CatchupWireTypeName = (typeof CATCHUP_WIRE_TYPES)[number];

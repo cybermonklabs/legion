@@ -165,7 +165,8 @@ type CatchupCluster struct {
 //     user, one daemon user for each of config.DaemonTokens, which publishes only its
 //     trusted read (native.DaemonReadSubject) and subscribes only to its reply prefix
 //     (native.DaemonReplyPrefix), one Dispatch user for each of config.DispatchIdentities, which
-//     publishes only its removal endpoint (listenerwire.CatchupDispatchUnfollowSubject) and
+//     publishes only its removal endpoint and its followers read
+//     (listenerwire.CatchupDispatchUnfollowSubject, listenerwire.CatchupDispatchFollowsSubject) and
 //     subscribes only to its reply prefix (listenerwire.CatchupDispatchReplyPrefix), and the
 //     no_auth_user AwaitReady connects as, which may only ask JetStream for the account's
 //     information. No user of it but the operator may subscribe to catchupImportReplies or >, and
@@ -459,12 +460,16 @@ func (c *CatchupCluster) authorization(t testing.TB, config CatchupClusterConfig
 		static = append(static, daemon.Public)
 	}
 	for _, identity := range config.DispatchIdentities {
-		endpoint, err := listenerwire.CatchupDispatchUnfollowSubject(identity)
-		if err != nil {
-			t.Fatalf("a catch-up cluster's Dispatch user: %v", err)
+		var endpoints []string
+		for _, build := range []func(string) (string, error){listenerwire.CatchupDispatchUnfollowSubject, listenerwire.CatchupDispatchFollowsSubject} {
+			endpoint, err := build(identity)
+			if err != nil {
+				t.Fatalf("a catch-up cluster's Dispatch user: %v", err)
+			}
+			endpoints = append(endpoints, endpoint)
 		}
 		dispatch := c.dispatches[identity]
-		store = append(store, userEntry(dispatch.Public, []string{endpoint}, []string{dispatch.InboxPrefix + ".>"}))
+		store = append(store, userEntry(dispatch.Public, endpoints, []string{dispatch.InboxPrefix + ".>"}))
 		static = append(static, dispatch.Public)
 	}
 	sessions := []string{fmt.Sprintf("{ nkey: %q, permissions: { publish: { allow: [%q] }, subscribe: { deny: [%q] } } }", c.UnboundSession.Public, native.CatchupPrefix+">", ">")}
