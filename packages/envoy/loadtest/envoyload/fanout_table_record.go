@@ -38,8 +38,9 @@ var (
 )
 
 // fanoutMadePhase is one phase of a made run: its name, scale, ramp and duration, its decision
-// trace, its deliveries, and the multiple of the one-times phase's stored kinds that the stores
-// hold outside the full-store phase at its end.
+// trace, its deliveries, the multiple of the one-times phase's stored kinds that the stores hold
+// outside the full-store phase at its end, its copy lag, and the peak and mean CPU in cores of
+// nats-0's steady window, each other server's a quarter core more for each place it stands after.
 type fanoutMadePhase struct {
 	name      string
 	scale     string
@@ -48,13 +49,20 @@ type fanoutMadePhase struct {
 	trace     string
 	delivered int
 	stored    uint64
+	copyLag   LatencySummary
+	peakCPU   float64
+	meanCPU   float64
 }
 
 var fanoutMadePhases = []fanoutMadePhase{
-	{"one-times", "1", 2 * time.Minute, 15 * time.Minute, "off", 4000, 1},
-	{"ten-times", "10", 2 * time.Minute, 15 * time.Minute, "off", 40000, 11},
-	{fanoutFullStorePhase, "1", 0, 11 * time.Minute, "on", 6000, 11},
+	{"one-times", "1", 2 * time.Minute, 15 * time.Minute, "off", 4000, 1, LatencySummary{Count: 3000, P50MS: new(40.0), P99MS: new(180.0), MaxMS: new(600.0)}, 0.75, 0.5},
+	{"ten-times", "10", 2 * time.Minute, 15 * time.Minute, "off", 40000, 11, LatencySummary{Count: 30000, P50MS: new(55.0), P99MS: new(400.0), MaxMS: new(1500.0)}, 2.5, 1.75},
+	{fanoutFullStorePhase, "1", 0, 11 * time.Minute, "on", 6000, 11, LatencySummary{Count: 2948, P50MS: new(900.0), P99MS: new(4000.0), MaxMS: new(9000.0)}, 9, 7.5},
 }
+
+// fanoutMadeAPIRequestsPerS is the replicas' JetStream API requests a second over a made phase's
+// steady window at scale 1, two in three of them direct gets and the rest stream infos.
+const fanoutMadeAPIRequestsPerS = 100
 
 // fanoutMadeKindBytes is a made record's stored bytes of one message or key of each kind, by its
 // kind or else its store, with fanoutMadeKindBytesDefault for any other.
@@ -83,7 +91,8 @@ var fanoutMadeInside = map[string]uint64{
 
 // fanoutMadeKinds is a made run's stored kinds at the end of the step of phase: the one-times
 // step's kinds outside the full-store phase times its multiple, those of the full-store phase
-// inside it where the step is that phase's, each store's read of them, and from the phase's start.
+// inside it where the step is that phase's, each kind's largest record half again its mean, each
+// store's read of them, and from the phase's start.
 func fanoutMadeKinds(phase fanoutMadePhase, layout string, read time.Time, from *time.Time) StoredKinds {
 	rows := storedKindRows()
 	kinds := StoredKinds{FullStoreFrom: from, Stores: []StoredKindStore{}, Kinds: []StoredKind{}}
@@ -119,6 +128,12 @@ func fanoutMadeKinds(phase fanoutMadePhase, layout string, read time.Time, from 
 				k.Inside.Count = count(fanoutMadeInside, row, kind)
 			}
 			k.Outside.Bytes, k.Inside.Bytes = k.Outside.Count*size(row, kind), k.Inside.Count*size(row, kind)
+			if k.Outside.Count > 0 {
+				k.Outside.Largest = size(row, kind) * 3 / 2
+			}
+			if k.Inside.Count > 0 {
+				k.Inside.Largest = size(row, kind) * 3 / 2
+			}
 			read_[row.store] += k.Outside.Count + k.Inside.Count
 			kinds.Kinds = append(kinds.Kinds, k)
 		}
@@ -167,9 +182,9 @@ func fanoutTableMadeRecord(arm string) (*EndRecord, error) {
 	meta = meta.normalized()
 
 	var phases, steps []any
-	var windows [][]ReplicaWindow
+	var windows, natsWindows [][]ReplicaWindow
 	replicas := []string{fanoutInstanceID(0), fanoutInstanceID(1)}
-	windows = make([][]ReplicaWindow, len(replicas))
+	windows, natsWindows = make([][]ReplicaWindow, len(replicas)), make([][]ReplicaWindow, len(jobServers))
 	var fill *FullStoreRecord
 	var fillRecord EventRecord
 	var from *time.Time
@@ -210,6 +225,11 @@ func fanoutTableMadeRecord(arm string) (*EndRecord, error) {
 			events = []string{fillMailboxes}
 		}
 		bytesRead := uint64(counts.Delivered) * 1900
+		scale := map[string]float64{"1": 1, "10": 10}[p.scale]
+		window := ended.Sub(rampEnd).Seconds()
+		requests := int(fanoutMadeAPIRequestsPerS * scale * window)
+		api := PhaseAPIRequests{From: rampEnd, To: ended, Requests: requests, PerS: fanoutMadeAPIRequestsPerS * scale,
+			ByFamily: map[string]int{"DIRECT.GET": requests * 2 / 3, "STREAM.INFO": requests - requests*2/3}}
 		phases = append(phases, map[string]any{
 			"name": p.name, "profile": map[string]any{"version": "measured-synthetic", "provisional": false, "scale": p.scale, "steps": nil,
 				"axes": map[string]float64{}, "seed": fanoutMadeSeed},
@@ -222,7 +242,7 @@ func fanoutTableMadeRecord(arm string) (*EndRecord, error) {
 			"answers": R3Answers{SendDirect: latency(200, 6), SendRole: latency(0, 0), Publish: latency(counts.Stored, 4), Webhook: latency(0, 0)},
 			"step":    0, "kv_writes_per_s": map[string]float64{topology.FanoutStateBucket: 4, native.PositionsBucket: 30},
 			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered),
-			"fanout_streams": streams, "stored_kinds": kinds, "events": events, "fault": nil,
+			"fanout_streams": streams, "stored_kinds": kinds, "copy_lag": p.copyLag, "jetstream_api_requests": api, "events": events, "fault": nil,
 		})
 		var servers []StepServerReads
 		for i, name := range jobServers {
@@ -234,12 +254,16 @@ func fanoutTableMadeRecord(arm string) (*EndRecord, error) {
 				JSZPages: []TimedRead{read("jsz-0")}, Raftz: read("raftz"), MemoryCurrent: read("memory.current"), MemoryStat: read("memory.stat"),
 				MemoryCurrentBytes: new(fanoutMadeNATSMemory[p.name]), MemoryStatValues: map[string]uint64{"anon": fanoutMadeNATSMemory[p.name] / 2}})
 		}
-		steps = append(steps, StepRecord{Phase: p.name, LoadFactor: map[string]float64{"1": 1, "10": 10}[p.scale], StartedAt: started, EndedAt: ended,
+		steps = append(steps, StepRecord{Phase: p.name, LoadFactor: scale, StartedAt: started, EndedAt: ended,
 			Collection: StepCollectionWindow{EarliestStart: settled, LatestCompletion: new(settled.Add(3 * time.Second)), SpanS: new(3.0), Within5S: true},
 			Servers:    servers, PublishAck: LatencySummary{Count: 0}, Fetch: LatencySummary{Count: 0}, Failures: []FailureRecord{}})
 		for i := range replicas {
 			windows[i] = append(windows[i], ReplicaWindow{Phase: p.name, Kind: replicaWindowSteady, From: rampEnd, To: ended, Samples: int(p.duration / (10 * time.Second)),
 				PeakMemoryBytes: new(fanoutMadeReplicaMemory[p.name]), PeakCPUCores: new(0.6), MeanCPUCores: new(0.4)})
+		}
+		for i := range jobServers {
+			natsWindows[i] = append(natsWindows[i], ReplicaWindow{Phase: p.name, Kind: replicaWindowSteady, From: rampEnd, To: ended, Samples: int(p.duration / (10 * time.Second)),
+				PeakMemoryBytes: new(fanoutMadeNATSMemory[p.name]), PeakCPUCores: new(p.peakCPU + float64(i)/4), MeanCPUCores: new(p.meanCPU + float64(i)/4)})
 		}
 		if p.name == fanoutFullStorePhase {
 			fill, fillRecord = fanoutMadeFill(arm, started, settled)
@@ -254,6 +278,14 @@ func fanoutTableMadeRecord(arm string) (*EndRecord, error) {
 				MemoryEvents: map[string]uint64{"oom": 0}, CPUMax: &CPUMax{QuotaUsec: new(uint64(200000)), PeriodUsec: 100000}, Windows: windows[i]},
 			ProcessResourceSummary: ProcessResourceSummary{PeakMemoryBytes: new(fanoutMadeReplicaMemory["ten-times"]), EndMemoryBytes: new(fanoutMadeReplicaMemory["one-times"]),
 				PeakCPUCores: new(1.1), EndCPUCores: new(0.2), CPUSeconds: new(1500.0)}})
+	}
+	for i, name := range jobServers {
+		processes = append(processes, R3Process{Name: name, Kind: "nats_server", MemorySource: "cgroup",
+			Container: &NATSContainer{ReadAt: new(end), MemoryCurrent: new(fanoutMadeNATSMemory["one-times"]), MemoryMax: new("10737418240"),
+				MemoryEvents: map[string]uint64{"oom": 0, "oom_kill": 0}, CPUMax: &CPUMax{QuotaUsec: new(uint64(400000)), PeriodUsec: 100000},
+				CPUUsageUsec: new(uint64(5400000000)), GoMemLimit: new(""), Windows: natsWindows[i]},
+			ProcessResourceSummary: ProcessResourceSummary{PeakMemoryBytes: new(fanoutMadeNATSMemory["ten-times"]), EndMemoryBytes: new(fanoutMadeNATSMemory["one-times"]),
+				PeakCPUCores: new(9.5), EndCPUCores: new(0.5), CPUSeconds: new(5400.0)}})
 	}
 	setFullStoreFields(&fillRecord, *fill)
 	var clusterServers []any

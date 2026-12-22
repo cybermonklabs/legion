@@ -1,0 +1,17 @@
+Control table-kind-gain-from-empty-store of the fan-out table: each stored kind's gain in a measured
+phase counts every message its stores hold, not the ones stored since the step before's read.
+It must fail the gain row of TestTheFanoutTableReadsEachCriterionFromItsPhase:
+  go -C packages/envoy test -count=1 -run '^TestTheFanoutTableReadsEachCriterionFromItsPhase$/gain' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/fanout_table.go
++++ b/packages/envoy/loadtest/envoyload/fanout_table.go
+@@ -420,7 +420,8 @@
+ 		if !ok {
+ 			start = p.StartedAt
+ 		}
+-		prior := was[kindKey{k.Store, k.Form, k.Kind}]
++		// Control table-kind-gain-from-empty-store: each kind's gain counts every message its stores hold.
++		prior := KindTally{}
+ 		rate := FanoutTableKindRate{Store: k.Store, Form: k.Form, Kind: k.Kind, Count: int64(k.Outside.Count) - int64(prior.Count),
+ 			Bytes: int64(k.Outside.Bytes) - int64(prior.Bytes), From: start, To: to[k.Store], IntervalS: to[k.Store].Sub(start).Seconds(), Largest: k.Outside.Largest}
+ 		if rate.IntervalS > 0 {

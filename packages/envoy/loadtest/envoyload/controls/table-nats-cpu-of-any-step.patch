@@ -1,0 +1,17 @@
+Control table-nats-cpu-of-any-step of the fan-out table: a measured phase's NATS CPU is each NATS
+container's last steady window of the run, whatever its step, not the phase's own step's.
+It must fail the NATS CPU row of TestTheFanoutTableReadsEachCriterionFromItsPhase:
+  go -C packages/envoy test -count=1 -run '^TestTheFanoutTableReadsEachCriterionFromItsPhase$/NATS_CPU' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/fanout_table.go
++++ b/packages/envoy/loadtest/envoyload/fanout_table.go
+@@ -378,7 +378,8 @@
+ 		}
+ 		if proc.Container != nil {
+ 			for _, w := range proc.Container.Windows {
+-				if w.Phase == p.Name && w.Step == p.Step && w.Kind == replicaWindowSteady {
++				// Control table-nats-cpu-of-any-step: each NATS container's last steady window of the run is read.
++				if w.Kind == replicaWindowSteady {
+ 					out.NATSCPU[proc.Name] = FanoutTableCPU{PeakCPUCores: w.PeakCPUCores, MeanCPUCores: w.MeanCPUCores}
+ 				}
+ 			}

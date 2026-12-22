@@ -53,10 +53,12 @@ type FanoutTableRow struct {
 
 // FanoutTablePhase is a measured phase's values, each from its own record alone: its window, its
 // counts with the receipt latencies, the deliveries a second over its steady window, the copies
-// ENVOY_MAILBOXES gained since the step before's read and those a second over the step, the
-// harness's stored publishes' answer times, the key-value write rates, the stream bytes read, each
-// stream fan-out writes as its leader answered at the step's end, each replica's steady window of
-// the step, each NATS server's memory.current at the step's reads, and the decision trace.
+// ENVOY_MAILBOXES gained since the step before's read and those a second over the step, each
+// stored kind's growth since the step before's read, the harness's stored publishes' answer times,
+// the key-value write rates, the stream bytes read, each stream fan-out writes as its leader
+// answered at the step's end, each replica's steady window of the step, each NATS server's
+// memory.current at the step's reads and its container's CPU over the steady window, the copy lag,
+// the replicas' JetStream API requests, and the decision trace.
 type FanoutTablePhase struct {
 	Name                    string                      `json:"name"`
 	StartedAt               time.Time                   `json:"started_at"`
@@ -66,6 +68,7 @@ type FanoutTablePhase struct {
 	DeliveredPerS           *float64                    `json:"delivered_per_s"`
 	CopiesStored            *uint64                     `json:"copies_stored"`
 	CopiesPerS              *float64                    `json:"copies_per_s"`
+	Kinds                   []FanoutTableKindRate       `json:"kinds"`
 	Publish                 AnswerSummary               `json:"publish"`
 	KVWritesPerS            map[string]float64          `json:"kv_writes_per_s"`
 	StreamBytesRead         *uint64                     `json:"stream_bytes_read"`
@@ -73,7 +76,37 @@ type FanoutTablePhase struct {
 	FanoutStreams           map[string]FanoutStreamRead `json:"fanout_streams"`
 	Replicas                []FanoutTableReplica        `json:"replicas"`
 	NATSMemory              map[string]*uint64          `json:"nats_memory_current_bytes"`
+	NATSCPU                 map[string]FanoutTableCPU   `json:"nats_cpu"`
+	CopyLag                 *LatencySummary             `json:"copy_lag"`
+	JetStreamAPIRequests    *PhaseAPIRequests           `json:"jetstream_api_requests"`
 	DecisionTrace           *DecisionTraceRecord        `json:"decision_trace"`
+}
+
+// FanoutTableKindRate is one stored kind's growth over a measured phase's step: the count and
+// bytes it gained from the step before's read of its store to this step's read of it, that
+// interval, each a second, and the largest complete stored record this step's read found. A run's
+// first step has no read before it: its interval runs from its phase's start, and its gains count
+// every message stored since the stores were made, the run's setup included. A count or bytes can
+// fall, as a purged key leaves a bucket.
+type FanoutTableKindRate struct {
+	Store     string    `json:"store"`
+	Form      string    `json:"form"`
+	Kind      string    `json:"kind,omitempty"`
+	Count     int64     `json:"count"`
+	Bytes     int64     `json:"bytes"`
+	From      time.Time `json:"from"`
+	To        time.Time `json:"to"`
+	IntervalS float64   `json:"interval_s"`
+	CountPerS *float64  `json:"count_per_s"`
+	BytesPerS *float64  `json:"bytes_per_s"`
+	Largest   uint64    `json:"largest"`
+}
+
+// FanoutTableCPU is a NATS server's container over a measured phase's steady window: its peak and
+// mean CPU in cores.
+type FanoutTableCPU struct {
+	PeakCPUCores *float64 `json:"peak_cpu_cores"`
+	MeanCPUCores *float64 `json:"mean_cpu_cores"`
 }
 
 // FanoutTableReplica is a replica's steady window of a measured phase's step.
@@ -124,6 +157,8 @@ type fanoutTablePhaseRecord struct {
 	StreamBytesPerDelivered *float64                    `json:"stream_bytes_per_delivered"`
 	FanoutStreams           map[string]FanoutStreamRead `json:"fanout_streams"`
 	StoredKinds             *StoredKinds                `json:"stored_kinds"`
+	CopyLag                 *LatencySummary             `json:"copy_lag"`
+	JetStreamAPIRequests    *PhaseAPIRequests           `json:"jetstream_api_requests"`
 	DecisionTrace           *DecisionTraceRecord        `json:"decision_trace"`
 }
 
@@ -272,12 +307,13 @@ func (r *fanoutTableRecord) row() FanoutTableRow {
 		}
 	}
 	var copiesBefore uint64
+	var before *StoredKinds
 	for _, p := range r.phases {
 		copies := fanoutCopies(p.StoredKinds)
 		if slices.Contains(fanoutMeasuredPhases, p.Name) {
-			row.Phases = append(row.Phases, r.phase(p, copies-min(copies, copiesBefore)))
+			row.Phases = append(row.Phases, r.phase(p, copies-min(copies, copiesBefore), before))
 		}
-		copiesBefore = copies
+		copiesBefore, before = copies, p.StoredKinds
 		for _, k := range p.StoredKinds.Kinds {
 			i := slices.IndexFunc(row.Retained, func(o FanoutTableKind) bool { return o.Store == k.Store && o.Form == k.Form && o.Kind == k.Kind })
 			if i < 0 {
@@ -312,11 +348,13 @@ func fanoutCopies(read *StoredKinds) uint64 {
 	return 0
 }
 
-// phase is the row of measured phase p, whose step stored copies copies.
-func (r *fanoutTableRecord) phase(p fanoutTablePhaseRecord, copies uint64) FanoutTablePhase {
+// phase is the row of measured phase p, whose step stored copies copies, and whose step before
+// read the stores as before holds, nil for the run's first step.
+func (r *fanoutTableRecord) phase(p fanoutTablePhaseRecord, copies uint64, before *StoredKinds) FanoutTablePhase {
 	out := FanoutTablePhase{Name: p.Name, StartedAt: p.StartedAt, RampEndAt: p.RampEndAt, EndedAt: p.EndedAt, KVWritesPerS: p.KVWritesPerS,
 		StreamBytesRead: p.StreamBytesRead, StreamBytesPerDelivered: p.StreamBytesPerDelivered, FanoutStreams: p.FanoutStreams,
-		Replicas: []FanoutTableReplica{}, NATSMemory: map[string]*uint64{}, DecisionTrace: p.DecisionTrace, CopiesStored: &copies}
+		Replicas: []FanoutTableReplica{}, NATSMemory: map[string]*uint64{}, NATSCPU: map[string]FanoutTableCPU{}, CopyLag: p.CopyLag,
+		JetStreamAPIRequests: p.JetStreamAPIRequests, DecisionTrace: p.DecisionTrace, CopiesStored: &copies, Kinds: kindRates(p, before)}
 	if p.Counts != nil {
 		out.Counts = *p.Counts
 	}
@@ -330,13 +368,19 @@ func (r *fanoutTableRecord) phase(p fanoutTablePhaseRecord, copies uint64) Fanou
 		out.CopiesPerS = new(float64(copies) / span)
 	}
 	for _, proc := range r.processes {
-		if proc.ReplicaContainer == nil || proc.InstanceID == nil {
-			continue
+		if proc.ReplicaContainer != nil && proc.InstanceID != nil {
+			for _, w := range proc.ReplicaContainer.Windows {
+				if w.Phase == p.Name && w.Step == p.Step && w.Kind == replicaWindowSteady {
+					out.Replicas = append(out.Replicas, FanoutTableReplica{InstanceID: *proc.InstanceID, PeakMemoryBytes: w.PeakMemoryBytes,
+						PeakCPUCores: w.PeakCPUCores, MeanCPUCores: w.MeanCPUCores})
+				}
+			}
 		}
-		for _, w := range proc.ReplicaContainer.Windows {
-			if w.Phase == p.Name && w.Step == p.Step && w.Kind == replicaWindowSteady {
-				out.Replicas = append(out.Replicas, FanoutTableReplica{InstanceID: *proc.InstanceID, PeakMemoryBytes: w.PeakMemoryBytes,
-					PeakCPUCores: w.PeakCPUCores, MeanCPUCores: w.MeanCPUCores})
+		if proc.Container != nil {
+			for _, w := range proc.Container.Windows {
+				if w.Phase == p.Name && w.Step == p.Step && w.Kind == replicaWindowSteady {
+					out.NATSCPU[proc.Name] = FanoutTableCPU{PeakCPUCores: w.PeakCPUCores, MeanCPUCores: w.MeanCPUCores}
+				}
 			}
 		}
 	}
@@ -351,6 +395,40 @@ func (r *fanoutTableRecord) phase(p fanoutTablePhaseRecord, copies uint64) Fanou
 		}
 	}
 	return out
+}
+
+// kindRates is each kind's growth over step p (FanoutTableKindRate) from before, the step
+// before's read of the stores, nil for the run's first step: from each store's read in before, or
+// from p's start, to its read in p, outside the full-store phase.
+func kindRates(p fanoutTablePhaseRecord, before *StoredKinds) []FanoutTableKindRate {
+	type kindKey struct{ store, form, kind string }
+	from, to, was := map[string]time.Time{}, map[string]time.Time{}, map[kindKey]KindTally{}
+	if before != nil {
+		for _, s := range before.Stores {
+			from[s.Stream] = s.StartedAt
+		}
+		for _, k := range before.Kinds {
+			was[kindKey{k.Store, k.Form, k.Kind}] = k.Outside
+		}
+	}
+	for _, s := range p.StoredKinds.Stores {
+		to[s.Stream] = s.StartedAt
+	}
+	rates := []FanoutTableKindRate{}
+	for _, k := range p.StoredKinds.Kinds {
+		start, ok := from[k.Store]
+		if !ok {
+			start = p.StartedAt
+		}
+		prior := was[kindKey{k.Store, k.Form, k.Kind}]
+		rate := FanoutTableKindRate{Store: k.Store, Form: k.Form, Kind: k.Kind, Count: int64(k.Outside.Count) - int64(prior.Count),
+			Bytes: int64(k.Outside.Bytes) - int64(prior.Bytes), From: start, To: to[k.Store], IntervalS: to[k.Store].Sub(start).Seconds(), Largest: k.Outside.Largest}
+		if rate.IntervalS > 0 {
+			rate.CountPerS, rate.BytesPerS = new(float64(rate.Count)/rate.IntervalS), new(float64(rate.Bytes)/rate.IntervalS)
+		}
+		rates = append(rates, rate)
+	}
+	return rates
 }
 
 // fullStore is the row of the full-store phase p, of r's fill_mailboxes event.

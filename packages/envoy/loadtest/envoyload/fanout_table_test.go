@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
@@ -102,6 +103,21 @@ func fanoutRefused(t *testing.T, want string, records ...jobj) {
 		t.Errorf("the table answers %+v (%v), want a refusal naming %q", table, err, want)
 	}
 }
+
+// fanoutKindRateOf is phase's growth of the kind of store, form and kind.
+func fanoutKindRateOf(t *testing.T, phase FanoutTablePhase, store, form, kind string) FanoutTableKindRate {
+	t.Helper()
+	for _, k := range phase.Kinds {
+		if k.Store == store && k.Form == form && k.Kind == kind {
+			return k
+		}
+	}
+	t.Fatalf("phase %s's kinds are %s, with no %s %s %q", phase.Name, workloadRaw(phase.Kinds), store, form, kind)
+	return FanoutTableKindRate{}
+}
+
+// fanoutAt is the made records' clock at hour 12, minute m and second s of their day.
+func fanoutAt(m, s int) time.Time { return time.Date(2026, 12, 21, 12, m, s, 0, time.UTC) }
 
 // The table reads each record, of one arm, partition count and seed, as its made record holds it:
 // each measured phase's values from that phase's own record and steps alone, and from the
@@ -227,6 +243,61 @@ func TestTheFanoutTableReadsEachCriterionFromItsPhase(t *testing.T) {
 		m := fanoutMade(t, NativeLayoutScan)
 		delete(m["run"].(jobj)["effective"].(jobj)["native"].(jobj), "deciding")
 		fanoutRefused(t, "no deciding record", m)
+	})
+	t.Run("each stored kind's gain since the step before, its interval, rates and largest record", func(t *testing.T) {
+		t.Parallel()
+		row := fanoutRowOf(t, fanoutMade(t, NativeLayoutScan))
+		// The one-times step is the run's first: it gains each kind from empty stores over the
+		// time from its phase's start to its read of the kind's store. The ten-times step gains
+		// what the stores hold above the one-times read, over the time between the two reads, which
+		// read ENVOY_MAILBOXES at 12:23:00 and 12:42:00 and the liveness bucket 2 seconds later.
+		copyForm := native.SessionMailboxPrefix + "<sid>.<ctx>"
+		for _, want := range []struct {
+			phase       int
+			store, form string
+			kind        string
+			rate        FanoutTableKindRate
+		}{
+			{0, native.MailboxStream, copyForm, kindCopy, FanoutTableKindRate{Count: 3000, Bytes: 5400000, From: fanoutAt(5, 0), To: fanoutAt(23, 0),
+				IntervalS: 1080, CountPerS: new(3000.0 / 1080), BytesPerS: new(5400000.0 / 1080), Largest: 2700}},
+			{1, native.MailboxStream, copyForm, kindCopy, FanoutTableKindRate{Count: 30000, Bytes: 54000000, From: fanoutAt(23, 0), To: fanoutAt(42, 0),
+				IntervalS: 1140, CountPerS: new(30000.0 / 1140), BytesPerS: new(54000000.0 / 1140), Largest: 2700}},
+			{1, "KV_" + topology.FanoutLivenessBucket, "<partition>", "", FanoutTableKindRate{Count: 20, Bytes: 1920, From: fanoutAt(23, 2), To: fanoutAt(42, 2),
+				IntervalS: 1140, CountPerS: new(20.0 / 1140), BytesPerS: new(1920.0 / 1140), Largest: 144}},
+		} {
+			want.rate.Store, want.rate.Form, want.rate.Kind = want.store, want.form, want.kind
+			got := fanoutKindRateOf(t, row.Phases[want.phase], want.store, want.form, want.kind)
+			if !bytes.Equal(workloadRaw(got), workloadRaw(want.rate)) {
+				t.Errorf("the %s row's %s %s %q is %s, want %s", row.Phases[want.phase].Name, want.store, want.form, want.kind, workloadRaw(got), workloadRaw(want.rate))
+			}
+		}
+	})
+	t.Run("the phase's own copy lag, NATS CPU and JetStream API requests", func(t *testing.T) {
+		t.Parallel()
+		row := fanoutRowOf(t, fanoutMade(t, NativeLayoutScan))
+		one, ten := row.Phases[0], row.Phases[1]
+		if want := (LatencySummary{Count: 30000, P50MS: new(55.0), P99MS: new(400.0), MaxMS: new(1500.0)}); !bytes.Equal(workloadRaw(ten.CopyLag), workloadRaw(want)) {
+			t.Errorf("the ten-times row's copy lag is %s, want the phase's %s", workloadRaw(ten.CopyLag), workloadRaw(want))
+		}
+		// Each NATS container's steady window of the phase's step, never the full-store step's,
+		// whose CPU is far above both.
+		for _, want := range []struct {
+			phase  FanoutTablePhase
+			server string
+			cpu    FanoutTableCPU
+		}{
+			{one, "nats-0", FanoutTableCPU{PeakCPUCores: new(0.75), MeanCPUCores: new(0.5)}},
+			{ten, "nats-1", FanoutTableCPU{PeakCPUCores: new(2.75), MeanCPUCores: new(2.0)}},
+			{ten, "nats-2", FanoutTableCPU{PeakCPUCores: new(3.0), MeanCPUCores: new(2.25)}},
+		} {
+			if got := want.phase.NATSCPU[want.server]; !bytes.Equal(workloadRaw(got), workloadRaw(want.cpu)) {
+				t.Errorf("the %s row's CPU of %s is %s, want %s", want.phase.Name, want.server, workloadRaw(got), workloadRaw(want.cpu))
+			}
+		}
+		want := &PhaseAPIRequests{From: fanoutAt(26, 0), To: fanoutAt(41, 0), Requests: 900000, PerS: 1000, ByFamily: map[string]int{"DIRECT.GET": 600000, "STREAM.INFO": 300000}}
+		if !bytes.Equal(workloadRaw(ten.JetStreamAPIRequests), workloadRaw(want)) {
+			t.Errorf("the ten-times row's JetStream API requests are %s, want the phase's %s", workloadRaw(ten.JetStreamAPIRequests), workloadRaw(want))
+		}
 	})
 	t.Run("both read-once values where the ten-times values miss the marks, unmarked", func(t *testing.T) {
 		t.Parallel()

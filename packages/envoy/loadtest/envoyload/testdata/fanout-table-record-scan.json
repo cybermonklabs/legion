@@ -367,6 +367,12 @@
         }
       },
       "comparison_cut_at": "2026-12-21T12:23:00Z",
+      "copy_lag": {
+        "count": 3000,
+        "p50_ms": 40,
+        "p99_ms": 180,
+        "max_ms": 600
+      },
       "counts": {
         "stored": 1000,
         "eligible": 4000,
@@ -410,6 +416,16 @@
         }
       },
       "fault": null,
+      "jetstream_api_requests": {
+        "from": "2026-12-21T12:07:00Z",
+        "to": "2026-12-21T12:22:00Z",
+        "requests": 90000,
+        "per_s": 100,
+        "by_family": {
+          "DIRECT.GET": 60000,
+          "STREAM.INFO": 30000
+        }
+      },
       "kv_writes_per_s": {
         "envoy_fanout": 4,
         "envoy_session_positions": 30
@@ -627,7 +643,7 @@
             "outside": {
               "count": 2,
               "bytes": 760,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -641,7 +657,7 @@
             "outside": {
               "count": 2,
               "bytes": 760,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -655,7 +671,7 @@
             "outside": {
               "count": 40,
               "bytes": 15200,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -684,7 +700,7 @@
             "outside": {
               "count": 4,
               "bytes": 1520,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -699,7 +715,7 @@
             "outside": {
               "count": 8,
               "bytes": 3040,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -755,7 +771,7 @@
             "outside": {
               "count": 2,
               "bytes": 192,
-              "largest": 0
+              "largest": 144
             }
           },
           {
@@ -783,7 +799,7 @@
             "outside": {
               "count": 2,
               "bytes": 760,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -811,7 +827,7 @@
             "outside": {
               "count": 2,
               "bytes": 760,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -856,7 +872,7 @@
             "outside": {
               "count": 40,
               "bytes": 15200,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -916,7 +932,7 @@
             "outside": {
               "count": 40,
               "bytes": 36000,
-              "largest": 0
+              "largest": 1350
             }
           },
           {
@@ -931,7 +947,7 @@
             "outside": {
               "count": 3000,
               "bytes": 5400000,
-              "largest": 0
+              "largest": 2700
             }
           },
           {
@@ -976,7 +992,7 @@
             "outside": {
               "count": 1,
               "bytes": 380,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -991,7 +1007,7 @@
             "outside": {
               "count": 1,
               "bytes": 140,
-              "largest": 0
+              "largest": 210
             }
           },
           {
@@ -1006,7 +1022,7 @@
             "outside": {
               "count": 1,
               "bytes": 380,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -1021,7 +1037,7 @@
             "outside": {
               "count": 1,
               "bytes": 140,
-              "largest": 0
+              "largest": 210
             }
           },
           {
@@ -1035,7 +1051,7 @@
             "outside": {
               "count": 1,
               "bytes": 380,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -1063,7 +1079,7 @@
             "outside": {
               "count": 1,
               "bytes": 380,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -1078,7 +1094,7 @@
             "outside": {
               "count": 30,
               "bytes": 63000,
-              "largest": 0
+              "largest": 3150
             }
           },
           {
@@ -1093,7 +1109,7 @@
             "outside": {
               "count": 1,
               "bytes": 140,
-              "largest": 0
+              "largest": 210
             }
           },
           {
@@ -1108,7 +1124,7 @@
             "outside": {
               "count": 40,
               "bytes": 8400,
-              "largest": 0
+              "largest": 315
             }
           },
           {
@@ -1123,7 +1139,7 @@
             "outside": {
               "count": 20,
               "bytes": 8400,
-              "largest": 0
+              "largest": 630
             }
           },
           {
@@ -1212,6 +1228,12 @@
         }
       },
       "comparison_cut_at": "2026-12-21T12:42:00Z",
+      "copy_lag": {
+        "count": 30000,
+        "p50_ms": 55,
+        "p99_ms": 400,
+        "max_ms": 1500
+      },
       "counts": {
         "stored": 10000,
         "eligible": 40000,
@@ -1255,6 +1277,16 @@
         }
       },
       "fault": null,
+      "jetstream_api_requests": {
+        "from": "2026-12-21T12:26:00Z",
+        "to": "2026-12-21T12:41:00Z",
+        "requests": 900000,
+        "per_s": 1000,
+        "by_family": {
+          "DIRECT.GET": 600000,
+          "STREAM.INFO": 300000
+        }
+      },
       "kv_writes_per_s": {
         "envoy_fanout": 4,
         "envoy_session_positions": 30
@@ -1472,7 +1504,7 @@
             "outside": {
               "count": 22,
               "bytes": 8360,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -1486,7 +1518,7 @@
             "outside": {
               "count": 22,
               "bytes": 8360,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -1500,7 +1532,7 @@
             "outside": {
               "count": 440,
               "bytes": 167200,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -1529,7 +1561,7 @@
             "outside": {
               "count": 44,
               "bytes": 16720,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -1544,7 +1576,7 @@
             "outside": {
               "count": 88,
               "bytes": 33440,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -1600,7 +1632,7 @@
             "outside": {
               "count": 22,
               "bytes": 2112,
-              "largest": 0
+              "largest": 144
             }
           },
           {
@@ -1628,7 +1660,7 @@
             "outside": {
               "count": 22,
               "bytes": 8360,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -1656,7 +1688,7 @@
             "outside": {
               "count": 22,
               "bytes": 8360,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -1701,7 +1733,7 @@
             "outside": {
               "count": 440,
               "bytes": 167200,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -1761,7 +1793,7 @@
             "outside": {
               "count": 440,
               "bytes": 396000,
-              "largest": 0
+              "largest": 1350
             }
           },
           {
@@ -1776,7 +1808,7 @@
             "outside": {
               "count": 33000,
               "bytes": 59400000,
-              "largest": 0
+              "largest": 2700
             }
           },
           {
@@ -1821,7 +1853,7 @@
             "outside": {
               "count": 11,
               "bytes": 4180,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -1836,7 +1868,7 @@
             "outside": {
               "count": 11,
               "bytes": 1540,
-              "largest": 0
+              "largest": 210
             }
           },
           {
@@ -1851,7 +1883,7 @@
             "outside": {
               "count": 11,
               "bytes": 4180,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -1866,7 +1898,7 @@
             "outside": {
               "count": 11,
               "bytes": 1540,
-              "largest": 0
+              "largest": 210
             }
           },
           {
@@ -1880,7 +1912,7 @@
             "outside": {
               "count": 11,
               "bytes": 4180,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -1908,7 +1940,7 @@
             "outside": {
               "count": 11,
               "bytes": 4180,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -1923,7 +1955,7 @@
             "outside": {
               "count": 330,
               "bytes": 693000,
-              "largest": 0
+              "largest": 3150
             }
           },
           {
@@ -1938,7 +1970,7 @@
             "outside": {
               "count": 11,
               "bytes": 1540,
-              "largest": 0
+              "largest": 210
             }
           },
           {
@@ -1953,7 +1985,7 @@
             "outside": {
               "count": 440,
               "bytes": 92400,
-              "largest": 0
+              "largest": 315
             }
           },
           {
@@ -1968,7 +2000,7 @@
             "outside": {
               "count": 220,
               "bytes": 92400,
-              "largest": 0
+              "largest": 630
             }
           },
           {
@@ -2057,6 +2089,12 @@
         }
       },
       "comparison_cut_at": "2026-12-21T12:55:00Z",
+      "copy_lag": {
+        "count": 2948,
+        "p50_ms": 900,
+        "p99_ms": 4000,
+        "max_ms": 9000
+      },
       "counts": {
         "stored": 1500,
         "eligible": 6000,
@@ -2103,6 +2141,16 @@
         }
       },
       "fault": null,
+      "jetstream_api_requests": {
+        "from": "2026-12-21T12:43:00Z",
+        "to": "2026-12-21T12:54:00Z",
+        "requests": 66000,
+        "per_s": 100,
+        "by_family": {
+          "DIRECT.GET": 44000,
+          "STREAM.INFO": 22000
+        }
+      },
       "kv_writes_per_s": {
         "envoy_fanout": 4,
         "envoy_session_positions": 30
@@ -2320,7 +2368,7 @@
             "outside": {
               "count": 22,
               "bytes": 8360,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -2329,12 +2377,12 @@
             "inside": {
               "count": 2,
               "bytes": 760,
-              "largest": 0
+              "largest": 570
             },
             "outside": {
               "count": 22,
               "bytes": 8360,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -2348,7 +2396,7 @@
             "outside": {
               "count": 440,
               "bytes": 167200,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -2377,7 +2425,7 @@
             "outside": {
               "count": 44,
               "bytes": 16720,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -2387,12 +2435,12 @@
             "inside": {
               "count": 8,
               "bytes": 3040,
-              "largest": 0
+              "largest": 570
             },
             "outside": {
               "count": 88,
               "bytes": 33440,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -2443,12 +2491,12 @@
             "inside": {
               "count": 2,
               "bytes": 192,
-              "largest": 0
+              "largest": 144
             },
             "outside": {
               "count": 22,
               "bytes": 2112,
-              "largest": 0
+              "largest": 144
             }
           },
           {
@@ -2471,12 +2519,12 @@
             "inside": {
               "count": 1,
               "bytes": 380,
-              "largest": 0
+              "largest": 570
             },
             "outside": {
               "count": 22,
               "bytes": 8360,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -2504,7 +2552,7 @@
             "outside": {
               "count": 22,
               "bytes": 8360,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -2549,7 +2597,7 @@
             "outside": {
               "count": 440,
               "bytes": 167200,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -2609,7 +2657,7 @@
             "outside": {
               "count": 440,
               "bytes": 396000,
-              "largest": 0
+              "largest": 1350
             }
           },
           {
@@ -2624,7 +2672,7 @@
             "outside": {
               "count": 33000,
               "bytes": 59400000,
-              "largest": 0
+              "largest": 2700
             }
           },
           {
@@ -2634,7 +2682,7 @@
             "inside": {
               "count": 2048,
               "bytes": 3686400,
-              "largest": 0
+              "largest": 2700
             },
             "outside": {
               "count": 0,
@@ -2649,7 +2697,7 @@
             "inside": {
               "count": 900,
               "bytes": 1620000,
-              "largest": 0
+              "largest": 2700
             },
             "outside": {
               "count": 0,
@@ -2669,7 +2717,7 @@
             "outside": {
               "count": 11,
               "bytes": 4180,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -2684,7 +2732,7 @@
             "outside": {
               "count": 11,
               "bytes": 1540,
-              "largest": 0
+              "largest": 210
             }
           },
           {
@@ -2699,7 +2747,7 @@
             "outside": {
               "count": 11,
               "bytes": 4180,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -2714,7 +2762,7 @@
             "outside": {
               "count": 11,
               "bytes": 1540,
-              "largest": 0
+              "largest": 210
             }
           },
           {
@@ -2728,7 +2776,7 @@
             "outside": {
               "count": 11,
               "bytes": 4180,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -2756,7 +2804,7 @@
             "outside": {
               "count": 11,
               "bytes": 4180,
-              "largest": 0
+              "largest": 570
             }
           },
           {
@@ -2766,12 +2814,12 @@
             "inside": {
               "count": 22,
               "bytes": 46200,
-              "largest": 0
+              "largest": 3150
             },
             "outside": {
               "count": 330,
               "bytes": 693000,
-              "largest": 0
+              "largest": 3150
             }
           },
           {
@@ -2786,7 +2834,7 @@
             "outside": {
               "count": 11,
               "bytes": 1540,
-              "largest": 0
+              "largest": 210
             }
           },
           {
@@ -2796,12 +2844,12 @@
             "inside": {
               "count": 30,
               "bytes": 6300,
-              "largest": 0
+              "largest": 315
             },
             "outside": {
               "count": 440,
               "bytes": 92400,
-              "largest": 0
+              "largest": 315
             }
           },
           {
@@ -2811,12 +2859,12 @@
             "inside": {
               "count": 10,
               "bytes": 4200,
-              "largest": 0
+              "largest": 630
             },
             "outside": {
               "count": 220,
               "bytes": 92400,
-              "largest": 0
+              "largest": 630
             }
           },
           {
@@ -3883,6 +3931,201 @@
       "peak_cpu_cores": 1.1,
       "end_cpu_cores": 0.2,
       "cpu_seconds": 1500
+    },
+    {
+      "name": "nats-0",
+      "kind": "nats_server",
+      "instance_id": null,
+      "memory_source": "cgroup",
+      "container": {
+        "read_at": "2026-12-21T12:56:00Z",
+        "memory_current": 3221225472,
+        "memory_max": "10737418240",
+        "memory_events": {
+          "oom": 0,
+          "oom_kill": 0
+        },
+        "cpu_max": {
+          "quota_usec": 400000,
+          "period_usec": 100000
+        },
+        "cpu_usage_usec": 5400000000,
+        "gomemlimit": "",
+        "lost_at": null,
+        "windows": [
+          {
+            "phase": "one-times",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:07:00Z",
+            "to": "2026-12-21T12:22:00Z",
+            "samples": 90,
+            "peak_memory_bytes": 3221225472,
+            "peak_cpu_cores": 0.75,
+            "mean_cpu_cores": 0.5
+          },
+          {
+            "phase": "ten-times",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:26:00Z",
+            "to": "2026-12-21T12:41:00Z",
+            "samples": 90,
+            "peak_memory_bytes": 6442450944,
+            "peak_cpu_cores": 2.5,
+            "mean_cpu_cores": 1.75
+          },
+          {
+            "phase": "full-store",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:43:00Z",
+            "to": "2026-12-21T12:54:00Z",
+            "samples": 66,
+            "peak_memory_bytes": 4294967296,
+            "peak_cpu_cores": 9,
+            "mean_cpu_cores": 7.5
+          }
+        ]
+      },
+      "peak_memory_bytes": 6442450944,
+      "end_memory_bytes": 3221225472,
+      "peak_cpu_cores": 9.5,
+      "end_cpu_cores": 0.5,
+      "cpu_seconds": 5400
+    },
+    {
+      "name": "nats-1",
+      "kind": "nats_server",
+      "instance_id": null,
+      "memory_source": "cgroup",
+      "container": {
+        "read_at": "2026-12-21T12:56:00Z",
+        "memory_current": 3221225472,
+        "memory_max": "10737418240",
+        "memory_events": {
+          "oom": 0,
+          "oom_kill": 0
+        },
+        "cpu_max": {
+          "quota_usec": 400000,
+          "period_usec": 100000
+        },
+        "cpu_usage_usec": 5400000000,
+        "gomemlimit": "",
+        "lost_at": null,
+        "windows": [
+          {
+            "phase": "one-times",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:07:00Z",
+            "to": "2026-12-21T12:22:00Z",
+            "samples": 90,
+            "peak_memory_bytes": 3221225472,
+            "peak_cpu_cores": 1,
+            "mean_cpu_cores": 0.75
+          },
+          {
+            "phase": "ten-times",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:26:00Z",
+            "to": "2026-12-21T12:41:00Z",
+            "samples": 90,
+            "peak_memory_bytes": 6442450944,
+            "peak_cpu_cores": 2.75,
+            "mean_cpu_cores": 2
+          },
+          {
+            "phase": "full-store",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:43:00Z",
+            "to": "2026-12-21T12:54:00Z",
+            "samples": 66,
+            "peak_memory_bytes": 4294967296,
+            "peak_cpu_cores": 9.25,
+            "mean_cpu_cores": 7.75
+          }
+        ]
+      },
+      "peak_memory_bytes": 6442450944,
+      "end_memory_bytes": 3221225472,
+      "peak_cpu_cores": 9.5,
+      "end_cpu_cores": 0.5,
+      "cpu_seconds": 5400
+    },
+    {
+      "name": "nats-2",
+      "kind": "nats_server",
+      "instance_id": null,
+      "memory_source": "cgroup",
+      "container": {
+        "read_at": "2026-12-21T12:56:00Z",
+        "memory_current": 3221225472,
+        "memory_max": "10737418240",
+        "memory_events": {
+          "oom": 0,
+          "oom_kill": 0
+        },
+        "cpu_max": {
+          "quota_usec": 400000,
+          "period_usec": 100000
+        },
+        "cpu_usage_usec": 5400000000,
+        "gomemlimit": "",
+        "lost_at": null,
+        "windows": [
+          {
+            "phase": "one-times",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:07:00Z",
+            "to": "2026-12-21T12:22:00Z",
+            "samples": 90,
+            "peak_memory_bytes": 3221225472,
+            "peak_cpu_cores": 1.25,
+            "mean_cpu_cores": 1
+          },
+          {
+            "phase": "ten-times",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:26:00Z",
+            "to": "2026-12-21T12:41:00Z",
+            "samples": 90,
+            "peak_memory_bytes": 6442450944,
+            "peak_cpu_cores": 3,
+            "mean_cpu_cores": 2.25
+          },
+          {
+            "phase": "full-store",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:43:00Z",
+            "to": "2026-12-21T12:54:00Z",
+            "samples": 66,
+            "peak_memory_bytes": 4294967296,
+            "peak_cpu_cores": 9.5,
+            "mean_cpu_cores": 8
+          }
+        ]
+      },
+      "peak_memory_bytes": 6442450944,
+      "end_memory_bytes": 3221225472,
+      "peak_cpu_cores": 9.5,
+      "end_cpu_cores": 0.5,
+      "cpu_seconds": 5400
     }
   ],
   "events": {
