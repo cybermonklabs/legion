@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -155,7 +154,37 @@ func readyPluginFloorAttempt(t *testing.T, r *pauseDaemonRig, c supervise.Claim,
 	}
 }
 
-func TestMarkedReplacementRegistrationBelowTheFloorFailsOnce(t *testing.T) {
+// readyOlderAttempt registers an attempt of c's claim on contract below its work's floor, has the
+// same process register again, and has it say it is ready, each through the daemon's own routes,
+// and requires each to be answered as any process's is (R43). It returns the secret the last
+// registration issued.
+func readyOlderAttempt(t *testing.T, r *pauseDaemonRig, token claim.Token, register claim.RegisterRequest, generation uint64) string {
+	t.Helper()
+	var registered claim.RegisterResponse
+	for _, which := range []string{"registration", "repeated registration"} {
+		status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", register, false)
+		if status != http.StatusOK {
+			t.Fatalf("the %s below the work's floor on contract %d = %d %s, want 200: the registration stands",
+				which, register.PluginContract, status, body)
+		}
+		if err := json.Unmarshal(body, &registered); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: token, SessionID: register.SessionID, Secret: registered.Secret, Generation: generation,
+	}, false); status != http.StatusNoContent {
+		t.Fatalf("ready after the registration below the work's floor = %d %s, want 204", status, body)
+	}
+	return registered.Secret
+}
+
+// An adopted process on an older plugin is restarted once for marked work (R43). Where that
+// replacement loads the older plugin again and registers below the work's floor, its
+// registration, the same process registering again and its ready are answered as any process's
+// are. Nothing restarts it again: it keeps its launch, the work stays owed under the same
+// delivery and reaches no process, and no failure is recorded.
+func TestAMarkedReplacementBelowTheFloorIsAcceptedAndRestartsNoMore(t *testing.T) {
 	t.Parallel()
 	floor := api.DaemonAPIVersion() - 1
 	r := newPauseDaemonRig(t, func(cfg *config.Config) {
@@ -172,23 +201,35 @@ func TestMarkedReplacementRegistrationBelowTheFloorFailsOnce(t *testing.T) {
 		Op: "start", Tree: issue, Role: old.Role, Generation: 1, Task: task, MinPluginContract: floor,
 	}, time.Now().Add(-time.Minute)))
 	testwait.Eventually(t, "one owed replacement to start", func() bool { return len(r.rt.launchesOf(old.Token)) == 1 })
-	launch := lastLaunch(t, r.rt.Runtime, old.Token)
-	r.dialShim(launch.BootToken)
-	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: launch.BootToken, SessionID: old.Session, OmpSessionFile: old.SessionFile, AgentID: "old-replacement", PluginContract: floor - 1,
-	}, false)
-	if status != http.StatusConflict || !strings.Contains(string(body), fmt.Sprint(floor)) {
-		t.Fatalf("below-floor replacement registration = %d %s, want 409 naming floor %d", status, body, floor)
-	}
 	r.machine(old.Token).Wait()
-	c := r.awaitState(old.Token, supervise.StateFailed, "a replacement registered below the work's floor")
-	if c.FailureCause != supervise.CauseStalePlugin || c.Pending == nil || c.Pending.Task != task ||
-		c.Pending.MinPluginContract != floor || !c.Pending.ConfirmedAt.IsZero() || len(r.rt.launchesOf(old.Token)) != 1 {
-		t.Fatalf("incompatible attempt's failure = %+v; want one replacement and the same work left owed", c)
+	owed := r.claim(old.Token).Pending
+	if owed == nil || owed.Task != task {
+		t.Fatalf("the restart holds %+v, want the marked task %q", owed, task)
+	}
+	launch := lastLaunch(t, r.rt.Runtime, old.Token)
+	sh := r.dialShim(launch.BootToken)
+
+	readyOlderAttempt(t, r, old.Token, claim.RegisterRequest{
+		BootToken: launch.BootToken, SessionID: old.Session, OmpSessionFile: old.SessionFile, AgentID: "old-replacement", PluginContract: floor - 1,
+	}, launch.Generation)
+	r.machine(old.Token).Wait()
+	noPluginFloorPrompt(t, sh)
+
+	c := r.claim(old.Token)
+	if c.State != supervise.StateReady || c.FailureCause != "" || c.Generation != launch.Generation || c.PluginContract != floor-1 ||
+		c.Pending == nil || c.Pending.ID != owed.ID || c.Pending.MinPluginContract != floor || !c.Pending.ConfirmedAt.IsZero() ||
+		len(r.rt.launchesOf(old.Token)) != 1 {
+		t.Fatalf("the replacement below the floor left %+v with launches %+v; want it ready on contract %d at generation %d, failed by nothing, with delivery %s owed and no second replacement",
+			c, r.rt.launchesOf(old.Token), floor-1, launch.Generation, owed.ID)
 	}
 }
 
-func TestMarkedDirectLaunchRejectsRegistrationBeforeItsTaskIsQueued(t *testing.T) {
+// A direct launch whose start names a minimum plugin contract can register below it before the
+// outbox queues its task, and is answered as any launch is (R43). Once its task is queued, the
+// task restarts the process once onto this daemon's plugin, holding the same delivery; a
+// replacement that loads the older plugin again is accepted too and restarted no more, and the
+// task stays owed with no failure recorded.
+func TestAMarkedDirectLaunchBelowItsFloorIsAcceptedAndRestartsOnceForItsTask(t *testing.T) {
 	t.Parallel()
 	floor := api.DaemonAPIVersion()
 	r := newPauseDaemonRig(t, func(cfg *config.Config) {
@@ -227,17 +268,41 @@ func TestMarkedDirectLaunchRejectsRegistrationBeforeItsTaskIsQueued(t *testing.T
 		BootToken: launch.BootToken, SessionID: "ses_floor_direct", OmpSessionFile: "/sessions/ses_floor_direct.jsonl",
 		AgentID: "plugin-floor-direct-test", PluginContract: floor - 1,
 	}, false)
-	if status != http.StatusConflict || !strings.Contains(string(body), fmt.Sprintf("requires contract %d", floor)) {
-		t.Fatalf("the direct launch registered below the floor: %d %s", status, body)
+	if status != http.StatusOK {
+		t.Fatalf("the direct launch's registration below its floor %d = %d %s, want 200: the registration stands", floor, status, body)
+	}
+	var registered claim.RegisterResponse
+	if err := json.Unmarshal(body, &registered); err != nil {
+		t.Fatal(err)
 	}
 	releaseTask()
-	testwait.Eventually(t, "the failed launch retaining the task its outbox row still owed", func() bool {
+	testwait.Eventually(t, "the task its outbox row owed to reach the registered launch", func() bool {
 		c := r.claim(token)
-		return c.State == supervise.StateFailed && c.Pending != nil && c.Pending.Task == task
+		return c.Pending != nil && c.Pending.Task == task
 	})
+	owed := r.claim(token).Pending.ID
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: token, SessionID: "ses_floor_direct", Secret: registered.Secret, Generation: launch.Generation,
+	}, false); status != http.StatusNoContent {
+		t.Fatalf("ready of the direct launch below its floor = %d %s, want 204", status, body)
+	}
+	testwait.Eventually(t, "the task's one restart of the direct launch", func() bool { return len(r.rt.launchesOf(token)) == 2 })
+	r.machine(token).Wait()
+	restart := lastLaunch(t, r.rt.Runtime, token)
+	sh := r.dialShim(restart.BootToken)
+
+	readyOlderAttempt(t, r, token, claim.RegisterRequest{
+		BootToken: restart.BootToken, SessionID: "ses_floor_direct", OmpSessionFile: "/sessions/ses_floor_direct.jsonl",
+		AgentID: "plugin-floor-direct-test", PluginContract: floor - 1,
+	}, restart.Generation)
+	r.machine(token).Wait()
+	noPluginFloorPrompt(t, sh)
+
 	c = r.claim(token)
-	if c.FailureCause != supervise.CauseStalePlugin || c.Pending.MinPluginContract != floor ||
-		!c.Pending.ConfirmedAt.IsZero() || len(r.rt.launchesOf(token)) != 1 {
-		t.Fatalf("direct launch's failure = %+v: want one attempt and marked task still owed", c)
+	if c.State != supervise.StateReady || c.FailureCause != "" || c.Generation != restart.Generation || c.PluginContract != floor-1 ||
+		c.Pending == nil || c.Pending.ID != owed || c.Pending.MinPluginContract != floor || !c.Pending.ConfirmedAt.IsZero() ||
+		len(r.rt.launchesOf(token)) != 2 {
+		t.Fatalf("the direct launch's replacement below the floor left %+v with launches %+v; want it ready on contract %d at generation %d, failed by nothing, with delivery %s owed and no third launch",
+			c, r.rt.launchesOf(token), floor-1, restart.Generation, owed)
 	}
 }

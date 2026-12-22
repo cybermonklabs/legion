@@ -1,7 +1,7 @@
 package supervise
 
-// A task's minimum contract governs replacement. Ordinary work remains on its
-// adopted process, and a marked attempt that registers below its floor fails once.
+// A task's minimum contract governs replacement. Ordinary work remains on its adopted process, a
+// marked attempt that registers below its floor is accepted, and its work restarts it once.
 
 import (
 	"context"
@@ -9,12 +9,8 @@ import (
 	"fmt"
 	"slices"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -254,121 +250,114 @@ func TestAStalePluginIsIgnoredWhileLaunchingOrGone(t *testing.T) {
 	}
 }
 
-// A direct launch that registered below its work's floor has already tried.
-// The real refusal and failure do not start a replacement loop.
-func TestMarkedRegistrationFailsWithoutRelaunching(t *testing.T) {
+// A direct launch whose work names a minimum plugin contract can register below it (R43): the
+// registration stands on the contract it declared, none included, on the process that registered.
+// Nothing is failed, charged, stopped or launched, by the registration, by the same process
+// registering again or by its ready. The work's delivery decides a restart
+// (TestARegistrationBelowItsPendingWorkTakesOneRestartForThatWork).
+func TestAMarkedLaunchRegisteringBelowItsFloorIsAccepted(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
-	h.m.deps.PluginContract = 24
-	h.m.deps.PluginRelaunchable = true
-	h.must(RequestSpawn{Claim: h.token, Start: StartWork{MinPluginContract: 24}})
+	for _, declared := range []int{1, 0} {
+		t.Run(fmt.Sprintf("declared contract %d", declared), func(t *testing.T) {
+			h := newHarness(t)
+			h.m.deps.PluginContract = 24
+			h.m.deps.PluginRelaunchable = true
+			h.must(RequestSpawn{Claim: h.token, Start: StartWork{MinPluginContract: 24}})
+			registered := h.locator()
+			register := RequestRegister{
+				Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
+				CapabilityHash: []byte("capability"), PluginContract: declared,
+			}
 
-	register := func() error {
-		return h.handle(RequestRegister{
-			Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-			CapabilityHash: []byte("capability"), PluginContract: 1,
+			if err := h.handle(register); err != nil {
+				t.Fatalf("register on contract %d below the launch's floor 24 = %v, want it accepted", declared, err)
+			}
+			h.wantState(StateRegistered)
+			if c := h.claim(); c.PluginContract != declared || c.Session != session || c.Locator == nil || *c.Locator != registered {
+				t.Fatalf("claim after the registration = %+v, want contract %d recorded for session %s on the process %+v that registered",
+					c, declared, session, registered)
+			}
+			h.must(register)
+			h.ready()
+
+			h.wantState(StateReady)
+			h.wantNoFailure()
+			h.wantBudgets(Budgets{})
+			h.wantCalls("Suspend", 0)
+			h.wantCalls("Resume", 0)
+			h.wantCalls("Spawn", 1)
+			if c := h.claim(); c.PluginContract != declared || c.Locator == nil || *c.Locator != registered {
+				t.Fatalf("claim after its ready = %+v, want contract %d on the process %+v that registered", c, declared, registered)
+			}
 		})
-	}
-	wantStale := func(err error) {
-		t.Helper()
-		var refusal claim.Refusal
-		if !errors.As(err, &refusal) || refusal != claim.PluginWorkContract(1, 24) {
-			t.Fatalf("register = %v, want the stale-plugin refusal naming 1 and 24", err)
-		}
-	}
-
-	wantStale(register())
-	h.wantState(StateFailed)
-	h.wantCalls("Spawn", 1)
-	h.wantCalls("Resume", 0)
-	h.wantBudgets(Budgets{})
-	if got := h.claim().FailureCause; got != CauseStalePlugin {
-		t.Fatalf("incompatible registration recorded %s, want %s", got, CauseStalePlugin)
 	}
 }
 
-func TestLaunchRegistrationChecksThatMarkedPendingWorkStillStands(t *testing.T) {
+// A launch whose pending work names a minimum plugin contract can register below it (R43). Where
+// that work still stands, its ready sends it to no process: the process on the older plugin is
+// restarted once onto this daemon's plugin, holding the same delivery, and a replacement that
+// still registers below the minimum is accepted, ready and restarted no more, by its ready or by
+// a repeated registration; the work stays owed. Where the work no longer stands, the
+// registration and the ready restart nothing.
+func TestARegistrationBelowItsPendingWorkTakesOneRestartForThatWork(t *testing.T) {
 	t.Parallel()
 	for _, stands := range []bool{false, true} {
 		t.Run(fmt.Sprintf("pending step stands=%t", stands), func(t *testing.T) {
 			h := newHarness(t)
+			h.m.deps.PluginRelaunchable = true
 			h.launch()
 			h.connect()
 			h.must(RequestDeliver{Claim: h.token, ID: "outbox:task", Task: "marked step",
 				Phase: phase.Implementing, Generation: 7, MinPluginContract: h.deps.PluginContract})
 			h.m.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return stands, nil }
-			err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
-				SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract - 1})
-			h.wantCalls("Resume", 0)
-			if stands {
-				want := claim.PluginWorkContract(h.deps.PluginContract-1, h.deps.PluginContract)
-				if !errors.Is(err, want) || h.claim().FailureCause != CauseStalePlugin {
-					t.Fatalf("registration of an attempt owing marked work = %v; claim %+v", err, h.claim())
-				}
-				h.wantState(StateFailed)
-				if got := h.pending(); got.ID != "outbox:task" || !got.ConfirmedAt.IsZero() {
-					t.Fatalf("the failed registration lost its work: %+v", got)
-				}
+			older := RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
+				SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract - 1}
+
+			if err := h.handle(older); err != nil {
+				t.Fatalf("registration below the pending work's floor = %v, want it accepted", err)
+			}
+			h.wantState(StateRegistered)
+			h.ready()
+			h.wantPrompts(0)
+			h.wantNoFailure()
+			h.wantBudgets(Budgets{})
+			if !stands {
+				h.wantState(StateReady)
+				h.wantCalls("Resume", 0)
 				return
 			}
-			if err != nil {
-				t.Fatalf("registration was refused by work that stopped being owed before it registered: %v", err)
+
+			h.wantState(StateLaunching)
+			h.wantCalls("Resume", 1)
+			if got := h.pending(); got.ID != "outbox:task" || !got.ConfirmedAt.IsZero() {
+				t.Fatalf("the restart holds %+v, want the same delivery outbox:task unconfirmed", got)
+			}
+			if got := h.claim().PluginRelaunchFor; got != h.deps.PluginContract {
+				t.Fatalf("the restart is marked for %d, want %d", got, h.deps.PluginContract)
+			}
+
+			// The replacement loads the older plugin again.
+			h.connect()
+			older.Generation = h.generation()
+			if err := h.handle(older); err != nil {
+				t.Fatalf("the replacement's registration below the pending work's floor = %v, want it accepted", err)
 			}
 			h.ready()
+			h.must(older)
+
 			h.wantState(StateReady)
+			h.wantCalls("Resume", 1)
 			h.wantPrompts(0)
+			h.wantNoFailure()
+			h.wantBudgets(Budgets{})
+			if got := h.pending(); got.ID != "outbox:task" || !got.ConfirmedAt.IsZero() || got.MinPluginContract != h.deps.PluginContract {
+				t.Fatalf("after the replacement's ready the claim holds %+v, want the same marked delivery outbox:task still owed", got)
+			}
+			if got := h.claim().PluginRelaunchFor; got != h.deps.PluginContract {
+				t.Fatalf("after the replacement's ready the claim is marked for %d, want %d: the restart for this work has run",
+					got, h.deps.PluginContract)
+			}
 		})
-	}
-}
-
-// The incompatible registration's 409 must be written before its process stops.
-func TestMarkedRegistrationRefusalIsWrittenBeforeItsProcessStops(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.must(RequestSpawn{Claim: h.token, Start: StartWork{MinPluginContract: 24}})
-	h.m.deps.PluginContract = 24
-	h.m.deps.PluginRelaunchable = true
-	registered := h.locator()
-	stops := make(chan runtime.Locator, 1)
-	h.rt.HoldSuspend(func(loc runtime.Locator) { stops <- loc })
-
-	answered, written, done := h.m.HandleAnswering(h.ctx, RequestRegister{
-		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: 1,
-	})
-
-	if refusal := testwait.Receive(t, "the early answer", answered); !errors.Is(refusal, claim.PluginWorkContract(1, 24)) {
-		t.Fatalf("the early answer = %v, want the stale-plugin refusal naming 1 and 24", refusal)
-	}
-	if testwait.Holds(testwait.Bounded(t, 300*time.Millisecond, time.Second), testwait.Poll, func() bool { return len(stops) > 0 }) {
-		t.Fatalf("the relaunch stopped %+v before the refusal was written out", <-stops)
-	}
-	written()
-	if loc := testwait.Receive(t, "the stop once the refusal is written", stops); loc != registered {
-		t.Fatalf("the relaunch stopped %+v, want the process that registered, %+v", loc, registered)
-	}
-	if err := testwait.Receive(t, "the decision's end", done); !errors.Is(err, claim.PluginWorkContract(1, 24)) {
-		t.Fatalf("the decision answered %v, want the stale-plugin refusal", err)
-	}
-	h.wantState(StateFailed)
-	h.wantBudgets(Budgets{})
-}
-
-// A registration whose plugin declares no contract at all is the same refusal, worded for it.
-func TestMarkedRegistrationWithNoDeclaredContractNamesIt(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.must(RequestSpawn{Claim: h.token, Start: StartWork{MinPluginContract: 24}})
-	h.m.deps.PluginContract = 24
-	h.m.deps.PluginRelaunchable = true
-
-	err := h.handle(RequestRegister{
-		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: 0,
-	})
-	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.PluginWorkContract(0, 24) {
-		t.Fatalf("register with no declared contract = %v, want the refusal naming 0 and 24", err)
 	}
 }
 

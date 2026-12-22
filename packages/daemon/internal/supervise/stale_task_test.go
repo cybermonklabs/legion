@@ -27,6 +27,9 @@ const (
 	// staleDroppedLine is the line a stale-plugin relaunch's wake writes where its claim started a
 	// turn while it waited (runWake, refreshOverturned).
 	staleDroppedLine = "supervise: this plugin refresh is dropped"
+	// owedWorkUnavailableLine is the line a ready writes where the work the claim owes needs a
+	// plugin contract its process cannot take and no relaunch can bring (finishReady).
+	owedWorkUnavailableLine = "supervise: the ready process cannot take the work it owes; the work stays owed"
 )
 
 // stale makes the daemon of h speak the next plugin contract, onto which it can relaunch, so the

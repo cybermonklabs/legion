@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
@@ -122,24 +121,6 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 			detail:  "launch failures ran out",
 			budgets: Budgets{LaunchFailures: limit},
 		}, {
-			name: "an attempt registering below the contract its work requires",
-			drive: func(t *testing.T) (*harness, time.Time) {
-				h := newHarness(t)
-				floor := h.deps.PluginContract
-				refusal := claim.PluginWorkContract(1, floor)
-				h.must(RequestSpawn{Claim: h.token, Start: StartWork{MinPluginContract: floor}})
-				h.connect()
-				at := h.clock.Now()
-				if err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
-					SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 1}); !errors.Is(err, refusal) {
-					t.Fatalf("marked registration = %v, want %v", err, refusal)
-				}
-				h.wantCalls("Resume", 0)
-				return h, at
-			},
-			cause:  CauseStalePlugin,
-			detail: "plugin registered contract 1; the pending work requires contract 24",
-		}, {
 			name: "prompt retirements that run out",
 			drive: func(t *testing.T) (*harness, time.Time) {
 				h := newHarness(t)
@@ -209,6 +190,17 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 			drive: func(t *testing.T) *harness {
 				h := newHarness(t)
 				h.reach(StateSuspended)
+				return h
+			},
+		}, {
+			name: "an attempt that registers below the contract its work requires",
+			drive: func(t *testing.T) *harness {
+				h := newHarness(t)
+				h.must(RequestSpawn{Claim: h.token, Start: StartWork{MinPluginContract: h.deps.PluginContract}})
+				h.connect()
+				h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
+					SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 1})
+				h.wantState(StateRegistered)
 				return h
 			},
 		}, {

@@ -16,20 +16,15 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -42,8 +37,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // newPluginSupervisor is a bare supervisor over the fake runtime, deps set for the stale-plugin
@@ -936,36 +929,6 @@ func jsonLogger(buf *syncBuffer) *slog.Logger {
 	return slog.New(slog.NewJSONHandler(buf, nil))
 }
 
-// staleRegistrationGolden is internal/api's golden of the sentence a registration on an older
-// plugin contract is refused with, its two contract numbers written {plugin} and {daemon}
-// (TestAMarkedLaunchRefusesRegistrationBelowItsFloor pins it).
-var staleRegistrationGolden = filepath.Join("..", "api", "testdata", "stale-registration.txt")
-
-// staleRegistrationSentence is that golden's sentence for a registration on contract plugin to
-// this daemon.
-func staleRegistrationSentence(t *testing.T, plugin int) string {
-	t.Helper()
-	held, err := os.ReadFile(staleRegistrationGolden)
-	if err != nil {
-		t.Fatalf("read %s: %v", staleRegistrationGolden, err)
-	}
-	return strings.NewReplacer("{plugin}", strconv.Itoa(plugin), "{daemon}", strconv.Itoa(api.DaemonAPIVersion())).
-		Replace(strings.TrimSuffix(string(held), "\n"))
-}
-
-// wantStaleRegistration holds a registration's answer to the 409 whose one sentence is the
-// golden's for contract plugin.
-func wantStaleRegistration(t *testing.T, status int, body []byte, plugin int) {
-	t.Helper()
-	var refusal map[string]string
-	if status != http.StatusConflict || json.Unmarshal(body, &refusal) != nil || len(refusal) != 1 {
-		t.Fatalf("the registration on contract %d = %d %s, want 409 with one sentence", plugin, status, body)
-	}
-	if want := staleRegistrationSentence(t, plugin); refusal["error"] != want {
-		t.Fatalf("the registration on contract %d is refused %q, want %q", plugin, refusal["error"], want)
-	}
-}
-
 // A built-in worker's unmarked launch does not require this daemon's contract.
 func TestAnUnmarkedWorkerRegistersAnOlderPluginWithoutRelaunching(t *testing.T) {
 	t.Parallel()
@@ -1033,98 +996,6 @@ func TestAnUnmarkedControllerRegistersAnOlderPluginWithoutRelaunching(t *testing
 	c := d.claim(token)
 	if status != http.StatusOK || c.Generation != launch.Generation || c.PluginContract != 1 || len(resumesOf(rt, token)) != 0 {
 		t.Fatalf("unmarked controller registration = %d %s, claim %+v; want the original launch at contract 1", status, body, c)
-	}
-}
-
-// The workflow hears the failure of the single incompatible attempt, just as
-// it hears the failure of any start. The marked work causes no retry loop.
-func TestAMarkedIncompatibleLaunchSendsOneWorkerDiedNotice(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	ctx := context.Background()
-	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
-	putOutboxIssue(t, pool, records, issue)
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RolePlanner, Claim: "planner", HandoffRecord: "plan-1", HandoffVersion: 1})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.PluginContract = 24
-	sup.deps.PluginRelaunchable = true
-	sup.deps.Limits.LaunchFailures = 2
-	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-	// The terminal hook carries the deployment's limits into the fact, as the boot's attach does
-	// (workflowRuntime.attach), so the notice below names each count against its own limit.
-	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger(), limits: sup.deps.Limits}).claimDurableState)
-	planner, err := claim.NewToken("legion", issue.Key, claim.RolePlanner)
-	if err != nil {
-		t.Fatal(err)
-	}
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: planner, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RolePlanner, State: supervise.StateQueued}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn := fake.NewConn()
-	sup.deps.Conns.(*fake.Conns).Register(planner, conn)
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner, Start: supervise.StartWork{MinPluginContract: 24}}); err != nil {
-		t.Fatalf("spawn the planner: %v", err)
-	}
-
-	register := func() error {
-		return machine.Handle(ctx, supervise.RequestRegister{
-			Claim: planner, Generation: machine.Claim().Generation, Session: "ses-plan", SessionFile: "/tmp/plan.jsonl",
-			CapabilityHash: []byte("planner-capability"), PluginContract: 1,
-		})
-	}
-	wantStale := func(err error) {
-		t.Helper()
-		var refusal claim.Refusal
-		if !errors.As(err, &refusal) {
-			t.Fatalf("register = %v, want the stale-plugin refusal", err)
-		}
-	}
-
-	wantStale(register())
-	failed := machine.Claim()
-	if failed.State != supervise.StateFailed {
-		t.Fatalf("after its incompatible registration the planner is %s, want failed", failed.State)
-	}
-	if calls := rt.CallsOf("Resume"); len(calls) != 0 {
-		t.Fatalf("Resume calls = %d, want none after the incompatible registration", len(calls))
-	}
-
-	// The notice names the actual registration failure without a fabricated retry budget charge.
-	died := record.Notice{Kind: "worker-died", Role: claim.RolePlanner, Phase: phase.Implementing,
-		Reason: "the planner does not work LEGION-208's phase implementing; nothing is held",
-		Failure: &record.NoticeFailure{Cause: string(supervise.CauseStalePlugin), Detail: failed.Failure,
-			LaunchFailures: record.FailureBudget{Limit: 2}, Deaths: record.FailureBudget{Limit: 2},
-			PromptFailures: record.FailureBudget{Limit: 2}, PromptRetires: record.FailureBudget{Limit: 2}}}
-	var notices []record.OutboxPayload
-	testwait.Eventually(t, "the architect to be told of the finished planner's failure", func() bool {
-		notices = nil
-		rows, err := pool.Query(ctx, "select id, kind, issue, payload from outbox where kind in ('notice', 'controller_notice') order by id")
-		if err != nil {
-			t.Fatalf("read the notice rows: %v", err)
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var row record.OutboxRow
-			if err := rows.Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload); err != nil {
-				t.Fatalf("scan a notice row: %v", err)
-			}
-			payload, err := record.DecodeOutboxPayload(row)
-			if err != nil {
-				t.Fatalf("decode notice row %d: %v", row.ID, err)
-			}
-			notices = append(notices, payload)
-		}
-		return len(notices) > 0
-	})
-	if len(notices) != 1 || !reflect.DeepEqual(notices[0], record.OutboxPayload(died)) {
-		t.Fatalf("notices = %+v, want the one worker-died %+v", notices, died)
 	}
 }
 

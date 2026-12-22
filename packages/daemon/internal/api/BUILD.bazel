@@ -599,7 +599,6 @@ go_test_part(
 exports_files(
     [
         "state_golden_test.go",
-        "testdata/stale-registration.txt",
     ],
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",

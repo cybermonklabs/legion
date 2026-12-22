@@ -3040,8 +3040,10 @@ func TestAReRegistrationInsideAStalePluginRelaunchsWaitIsChargedNothing(t *testi
 	}
 }
 
-// The mark is written with the launch, not the parked wake. A replacement
-// that still registers below the floor fails once and leaves its work owed.
+// The mark is written with the launch, not the parked wake. A replacement that still registers
+// below the work's floor is accepted (R43) and keeps the mark: the relaunch onto this daemon's
+// plugin has run once for this work, so neither the replacement's ready, nor its repeated
+// registration, nor the sweep starts another, and the same work stays owed.
 func TestAStalePluginRelaunchThatRunsMarksTheClaim(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
@@ -3049,6 +3051,7 @@ func TestAStalePluginRelaunchThatRunsMarksTheClaim(t *testing.T) {
 	h.m.deps.PluginContract = 25
 	h.m.deps.PluginRelaunchable = true
 	h.queueRefreshWork()
+	owed := h.pending().ID
 
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	waiting := h.wantWaitingWake(WakePluginRefresh)
@@ -3067,20 +3070,37 @@ func TestAStalePluginRelaunchThatRunsMarksTheClaim(t *testing.T) {
 			stored.PluginRelaunchFor)
 	}
 
-	// The replacement's old registration still cannot run the marked task.
+	// The replacement loads the older plugin again and registers below the work's floor.
 	h.connect()
-	err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
-		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
-
-	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.PluginWorkContract(24, 25) {
-		t.Fatalf("the registration of the relaunched process = %v, want the stale-plugin refusal naming 24 and 25", err)
+	register := RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
+		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24}
+	if err := h.handle(register); err != nil {
+		t.Fatalf("the registration of the relaunched process below the work's floor = %v, want it accepted", err)
 	}
-	h.wantState(StateFailed)
+	h.wantState(StateRegistered)
+	h.ready()
+	h.wantState(StateReady)
+	h.must(register)
+	var unavailable *PluginContractUnavailable
+	if err := h.handle(StalePlugin{Claim: h.token, Trigger: "sweep"}); !errors.As(err, &unavailable) ||
+		unavailable.Registered != 24 || unavailable.Required != 25 {
+		t.Fatalf("the sweep over the replacement below the floor = %v, want the work's unavailable contract naming 24 and 25", err)
+	}
+
+	h.wantState(StateReady)
 	h.wantStarts(h.token, 2)
 	h.wantBudgets(Budgets{})
-	if p := h.pending(); p.MinPluginContract != 25 || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("the failed replacement left pending %+v, want the same marked work unconfirmed", p)
+	h.wantNoFailure()
+	h.wantPrompts(0)
+	if p := h.pending(); p.ID != owed || p.MinPluginContract != 25 || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("the replacement below the floor left pending %+v, want the same marked work %s unconfirmed", p, owed)
+	}
+	if got := h.claim(); got.PluginRelaunchFor != 25 || got.PluginContract != 24 {
+		t.Fatalf("the replacement records contract %d marked for %d, want 24 marked for 25: the relaunch for this work has run",
+			got.PluginContract, got.PluginRelaunchFor)
+	}
+	if lines := h.logs.lines(owedWorkUnavailableLine, "registered=24", "required=25"); len(lines) != 1 {
+		t.Fatalf("the lines naming the owed work's contracts = %v, want the one the replacement's ready wrote", lines)
 	}
 }
 

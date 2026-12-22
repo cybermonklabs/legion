@@ -44,9 +44,10 @@ func (h *claimFailures) applied() []intake.ClaimFailed {
 // four counters that failure left on it and the three limits those counters run out against, not
 // the sentence alone.
 //
-// The failure comes from one marked launch whose plugin cannot take its work.
-// The terminal fact must carry its existing budgets and limits without charging
-// another launch failure or starting a replacement.
+// The failure here is a real one: the runtime refuses the planner's launch until its launch
+// failures run out, which fails the claim under launch_refused with its launch failures at the
+// limit and its other counters as they stood. The hook the fact travels is the daemon's own, as
+// the boot's attach wires it (claimDurableState, applyTerminal), limits included.
 func TestTheHeldNoticeNamesTheFailure(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -70,30 +71,24 @@ func TestTheHeldNoticeNamesTheFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	sup.deps.Conns.(*fake.Conns).Register(planner, fake.NewConn())
-	const floor = 24
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner, Start: supervise.StartWork{MinPluginContract: floor}}); err != nil {
-		t.Fatalf("spawn the planner: %v", err)
-	}
-	launch := machine.Claim()
-	if launch.Budgets != budgets {
-		t.Fatalf("the marked launch's budgets = %+v, want %+v before the refusal", launch.Budgets, budgets)
-	}
-	err = machine.Handle(ctx, supervise.RequestRegister{Claim: planner, Generation: launch.Generation,
-		Session: "ses-plan", SessionFile: "/tmp/plan.jsonl", CapabilityHash: []byte("planner-capability"), PluginContract: 1})
-	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.PluginWorkContract(1, floor) {
-		t.Fatalf("register answered %v, want the refusal for plugin contract 1 below %d", err, floor)
+	refused := errors.New("the runtime refused the planner's launch")
+	rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner}); !errors.Is(err, refused) {
+		t.Fatalf("spawn the planner = %v, want the runtime's refusal once its launch failures run out", err)
 	}
 	failed := machine.Claim()
-	if failed.State != supervise.StateFailed || failed.Generation != launch.Generation || len(rt.CallsOf("Resume")) != 0 {
-		t.Fatalf("the incompatible attempt left %+v, want one failed launch with no replacement", failed)
+	if failed.State != supervise.StateFailed || failed.FailureCause != supervise.CauseLaunchRefused ||
+		failed.Budgets.LaunchFailures != limits.LaunchFailures || failed.Budgets.Deaths != budgets.Deaths ||
+		failed.Budgets.PromptFailures != budgets.PromptFailures || failed.Budgets.PromptRetires != budgets.PromptRetires {
+		t.Fatalf("the refused launch left %+v, want it failed under %s with its launch failures at %d and its other counters %+v",
+			failed, supervise.CauseLaunchRefused, limits.LaunchFailures, budgets)
 	}
 	if failed.Failure == "" {
 		t.Fatal("the failed planner carries no sentence, so the fact below proves nothing of the one the daemon applies")
 	}
 
 	want := intake.ClaimFailed{Issue: issue, Role: claim.RolePlanner, Reason: failed.Failure,
-		Cause: supervise.CauseStalePlugin, Budgets: budgets, Limits: limits}
+		Cause: supervise.CauseLaunchRefused, Budgets: failed.Budgets, Limits: limits}
 	var applied []intake.ClaimFailed
 	testwait.Eventually(t, "the planner's failure to reach the workflow", func() bool {
 		applied = facts.applied()

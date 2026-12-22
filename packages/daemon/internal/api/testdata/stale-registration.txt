@@ -1,1 +1,0 @@
-plugin registered contract {plugin}; the pending work requires contract {daemon}

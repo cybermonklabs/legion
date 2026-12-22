@@ -1532,10 +1532,10 @@ func reflectEqualBody(shaped any, body map[string]string) bool {
 }
 
 // The header decides the shape and nothing else: a caller that states a contract other than this
-// daemon's own is answered on a claim route and on a grant-bearing route exactly as it is today,
-// the stale-caller refusal reading the contract the claim's registration recorded rather than the
-// header's number.
-func TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal(t *testing.T) {
+// daemon's own is answered on a claim route and on a grant-bearing route as any caller is, and so
+// is a replacement whose plugin registered below its work's minimum (R43). No line names the
+// header's contract.
+func TestTheHeaderRefusesNoCaller(t *testing.T) {
 	h, logs := newStaleHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"
@@ -1544,19 +1544,18 @@ func TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal(t *testing.T) {
 	h.makeStaleReplacement(t, token, session, current.Secret, recorded)
 	stated := http.Header{pluginContractHeader: []string{strconv.Itoa(ServingFloor)}}
 
-	wantRefusal(t,
-		h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-			ClaimToken: token, SessionID: session, Secret: current.Secret, Generation: current.Generation,
-		}, stated),
-		http.StatusConflict, claim.PluginWorkContract(recorded, DaemonAPIVersion()).Message)
-	refused(t, h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{
+	if ready := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: token, SessionID: session, Secret: current.Secret, Generation: current.Generation,
+	}, stated); ready.Code != http.StatusNoContent {
+		t.Fatalf("ready with a stated header from a claim recorded at %d = %d, want 204; body %s", recorded, ready.Code, ready.Body)
+	}
+	if grants := h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{
 		SessionID: session, Secret: current.Secret, Tree: "LEGION-208", Issue: "LEGION-208",
-	}, stated), http.StatusConflict, "STALE_PLUGIN_CONTRACT")
+	}, stated); grants.Code != http.StatusOK {
+		t.Fatalf("grants with a stated header from a claim recorded at %d = %d, want 200; body %s", recorded, grants.Code, grants.Body)
+	}
 
 	logged := logs.String()
-	if !strings.Contains(logged, fmt.Sprintf(`"pluginContract":%d`, recorded)) {
-		t.Errorf("logs %s do not name the contract the claim's registration recorded", logged)
-	}
 	if strings.Contains(logged, fmt.Sprintf(`"pluginContract":%d`, ServingFloor)) {
 		t.Errorf("logs %s name the header's contract, which decides the shape and nothing else", logged)
 	}
