@@ -185,6 +185,7 @@ func (w *writesWalk) judgeText(statement writeStatement, at reading, text string
 		return
 	}
 	read := w.readSQL(text)
+	w.experimentCalls(at, text, "text")
 	switch {
 	case transactionControl.MatchString(text):
 		if !w.admits(statement, at, "", nil) {
@@ -499,6 +500,7 @@ func (w *writesWalk) builder(statement writeStatement, functions []string) built
 				}
 			}
 			for _, piece := range pieces {
+				w.experimentCalls(reading{fn: statement.fn, at: statement.at}, piece, "piece")
 				if keyedwrite.Writes(piece) || writeLock.MatchString(piece) || transactionControl.MatchString(uncommented(piece)) {
 					built.writes = append(built.writes, strconv.Quote(piece))
 				}
@@ -509,6 +511,36 @@ func (w *writesWalk) builder(statement writeStatement, functions []string) built
 		return built
 	}
 	return builtText{}
+}
+
+func (w *writesWalk) experimentCalls(at reading, text, what string) {
+	scanned, err := pgquery.Scan(text)
+	if err != nil {
+		w.report(at.fn, at.at, "EXPERIMENT "+what+"-unscanned "+strconv.Quote(text))
+		return
+	}
+	tokens := scanned.GetTokens()
+	for index, token := range tokens {
+		switch token.GetToken() {
+		case pg_query.Token_FOR, pg_query.Token_LOCK_P, pg_query.Token_NOTIFY, pg_query.Token_BEGIN_P, pg_query.Token_COMMIT, pg_query.Token_ROLLBACK,
+			pg_query.Token_END_P, pg_query.Token_SAVEPOINT, pg_query.Token_RELEASE, pg_query.Token_START, pg_query.Token_ABORT_P:
+			w.report(at.fn, at.at, "EXPERIMENT "+what+"-keyword "+text[token.GetStart():token.GetEnd()]+" in "+strconv.Quote(text))
+		}
+		if token.GetToken() != pg_query.Token_ASCII_40 {
+			continue
+		}
+		last := index - 1
+		for last >= 0 && tokens[last].GetToken() == pg_query.Token_C_COMMENT {
+			last--
+		}
+		if last < 0 || slices.Contains(callsNothing, tokens[last].GetToken()) {
+			continue
+		}
+		name := tokens[last]
+		qualified := last > 0 && tokens[last-1].GetToken() == pg_query.Token_ASCII_46
+		w.report(at.fn, at.at, "EXPERIMENT "+what+"-call tx="+strconv.FormatBool(at.onTx)+" qualified="+strconv.FormatBool(qualified)+
+			" kind="+name.GetKeywordKind().String()+" name="+text[name.GetStart():name.GetEnd()])
+	}
 }
 
 // admits reports whether Census.Resolution admits statement on this reading: its site is an
