@@ -18,7 +18,9 @@
 -- The tables:
 --
 --   - search_coverage_counts, the folded base: one row per class, with how many items it holds.
---   - search_coverage_deltas, one row per class a write statement moved, items signed. The fold
+--   - search_coverage_deltas, items signed by class: a statement trigger writes one row for each
+--     class its statement moved, and the row trigger on search_coverage_issues writes one for each
+--     class an issue left or joined, so a statement that moves many issues writes many. The fold
 --     deletes the rows it sees and adds their sums to the base in one transaction, and the route
 --     sums the base and the rows not yet folded.
 --   - search_coverage_issues, one row per issue: the issue arm of main's statement kept per issue.
