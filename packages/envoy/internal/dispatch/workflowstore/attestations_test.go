@@ -221,7 +221,8 @@ func acceptanceOf(id string) StepWrite {
 
 func tryPutOwn(pool *store.Pool, write StepWrite, actor model.Actor, at time.Time) (Step, error) {
 	return committed(pool, func(ctx context.Context, tx pgx.Tx) (Step, error) {
-		return PutOwnAcceptance(ctx, tx, write, actor, at)
+		step, _, err := PutOwnAcceptance(ctx, tx, write, actor, at)
+		return step, err
 	})
 }
 
@@ -333,7 +334,8 @@ func TestAcceptanceStepsSelectsTheNewerUnprovenDaemonRun(t *testing.T) {
 	proven := daemon
 	proven.Proven = true
 	if _, err := committed(pool, func(ctx context.Context, tx pgx.Tx) (Step, error) {
-		return PutStep(ctx, tx, older, proven, minute(1))
+		step, _, err := PutStep(ctx, tx, older, proven, minute(1))
+		return step, err
 	}); err != nil {
 		t.Fatalf("record the older proven run: %v", err)
 	}

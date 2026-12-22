@@ -89,6 +89,29 @@ func TestACheckOfAPartIsComparedWithTheHeadsOfItsBranches(t *testing.T) {
 	t.Run("repository-qualified branches", checkQualifiedBranchesAcrossRepositories)
 }
 
+func TestResultsKeepAKnownForkOffTheTargetsBranches(t *testing.T) {
+	t.Parallel()
+	rig := newHeadRuleRig(t)
+	text := ciCheckBlock("p1", `branches="`+partRef+`"`) + "\n" + ciCheckBlock("w1", "")
+	if w := uploadVerification(t, rig.handler, rig.issue, text); w.Code != http.StatusCreated {
+		t.Fatalf("write verification.md: status %d: %s", w.Code, w.Body)
+	}
+	writeBranchCheckHead(t, rig, 1, partRef, ciJobCommit, nil)
+	writeBranchCheckHead(t, rig, 2, partRef, ciJobHead, nil)
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
+		select repo, number, head_sha, event_at, $1, false from pull_request_heads where repo = $2 and number = 2`,
+		rig.issue, ciJobRepository); err != nil {
+		t.Fatal(err)
+	}
+	recordStored(t, rig.handler, rig.issue, "p1", ciJobCommit)
+	recordStored(t, rig.handler, rig.issue, "w1", ciJobHead)
+
+	read := readResults(t, rig.handler, rig.issue)
+	requireBranchCheck(t, "in-repo", checkOf(t, read, "p1"), []string{ciJobCommit}, []string{ciJobCommit}, "yes", "")
+	requireBranchCheck(t, "fork", checkOf(t, read, "w1"), []string{ciJobHead}, []string{ciJobHead}, "yes", "")
+}
+
 func TestACheckThatNamesNoBranchComparesWithThePullRequestsOnUnnamedBranches(t *testing.T) {
 	t.Parallel()
 	rig := newHeadRuleRig(t)

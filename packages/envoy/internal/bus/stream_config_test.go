@@ -521,6 +521,30 @@ var streamGenerations = map[int]struct {
 			"issue", "job", "mention", "merge_group", "pr", "push", "repository", "review", "sub_issue", "workflow",
 		},
 	},
+	// Generation 7 keeps cipher's Event Streams without changing the carried subjects.
+	7: {
+		maxAge:     72 * time.Hour,
+		duplicates: 72 * time.Hour,
+		subjects: []string{
+			"notifications.agent.>",
+			"notifications.dispatch.>",
+			"notifications.github.>",
+			"notifications.slack.>",
+			"notifications.legion.>",
+			"notifications.ghostwispr.>",
+			"notifications.whatsapp.>",
+			"notifications.team.>",
+			"notifications.envoy.exceptions.notifications.agent.>",
+			"notifications.envoy.exceptions.notifications.team.>",
+			"notifications.envoy.kept.>",
+			"notifications.envoy.resume.>",
+			"notifications.envoy.takeover.>",
+		},
+		githubKinds: []string{
+			"comment", "default_branch", "github_app_authorization", "installation", "installation_repositories",
+			"issue", "job", "mention", "merge_group", "pr", "push", "repository", "review", "stream", "sub_issue", "workflow",
+		},
+	},
 }
 
 // The stream this build ensures, and the retention durable it creates, have exactly the settings

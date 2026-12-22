@@ -5,11 +5,15 @@
 package testbuild
 
 import (
+	"debug/buildinfo"
 	"fmt"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime/debug"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -24,9 +28,18 @@ const RootEnv = "LEGION_E2E_REPO_ROOT"
 
 // PrebuiltEnv names a directory of commands built elsewhere, one file per command named for the
 // command's last path element (dispatch, listener): a live proof run in a box that may not compile
-// the envoy module (an issue pod) builds them in a build Job and names where it fetched them.
-// Unset, Bazel tests use declared runfiles when configured; local tests build the command.
+// the envoy module (an issue pod) builds them in a build Job and names where it fetched them. Its
+// dispatch must be the testhooks build (`go build -tags testhooks`), which prebuiltBinary reads from
+// the binary's build settings. Unset, Bazel tests use declared runfiles when configured; local
+// tests build the command.
 const PrebuiltEnv = "LEGION_E2E_PREBUILT_ENVOY"
+
+// dispatchCommand is the Dispatch server's command, which a test starts only as the test build:
+// `go build -tags dispatchTestTag`, the build that holds the test hooks.
+const (
+	dispatchCommand = "./cmd/dispatch"
+	dispatchTestTag = "testhooks"
+)
 
 // shared is this test process's build directory and the build of each command. Main sets main
 // before the package's tests run; EnvoyBinary refuses to run without it, since only Main removes
@@ -51,7 +64,7 @@ type build struct {
 func EnvoyBinary(t testing.TB, command string) string {
 	t.Helper()
 	if !shared.main {
-		t.Fatal("testbuild.EnvoyBinary needs the package's TestMain to be: func TestMain(m *testing.M) { os.Exit(testbuild.Main(m.Run)) }")
+		t.Fatal("testbuild.EnvoyBinary needs the package's TestMain to be: func TestMain(m *testing.M) { os.Exit(testbuild.Main(func() int { return testwait.Run(m) })) }")
 	}
 	built := memo(command)
 	built.once.Do(func() { built.path, built.err = buildEnvoy(command) })
@@ -110,14 +123,9 @@ func buildEnvoy(command string) (string, error) {
 	}
 	// A run that may not compile in its own box (an issue pod's memory rules) builds each command in
 	// a build Job and names the directory it fetched them into (PrebuiltEnv); a command found there
-	// is taken as built.
+	// is taken as built, but for a Dispatch built without testhooks (prebuiltBinary).
 	if prebuilt := os.Getenv(PrebuiltEnv); prebuilt != "" {
-		binary := filepath.Join(prebuilt, path.Base(command))
-		if info, err := os.Stat(binary); err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
-			fmt.Fprintf(os.Stderr, "testbuild: took %s from %s (%s)\n", command, prebuilt, PrebuiltEnv)
-			return binary, nil
-		}
-		return "", fmt.Errorf("%s names %s, which holds no executable %s", PrebuiltEnv, prebuilt, path.Base(command))
+		return prebuiltBinary(prebuilt, command)
 	}
 	module, err := envoyModule()
 	if err != nil {
@@ -129,12 +137,52 @@ func buildEnvoy(command string) (string, error) {
 	}
 	binary := filepath.Join(dir, path.Base(command))
 	started := time.Now()
-	build := exec.Command("go", "build", "-C", module, "-o", binary, command)
+	args := []string{"build", "-C", module, "-o", binary}
+	if command == dispatchCommand {
+		// A Dispatch server a test starts is the testhooks build, as every launcher of one builds it.
+		args = append(args, "-tags", dispatchTestTag)
+	}
+	build := exec.Command("go", append(args, command)...)
 	if output, err := build.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("build %s in %s: %v\n%s", command, module, err, output)
 	}
 	fmt.Fprintf(os.Stderr, "testbuild: built %s in %s\n", command, time.Since(started).Round(time.Millisecond))
 	return binary, nil
+}
+
+// prebuiltBinary is command's executable in prebuilt, PrebuiltEnv's directory. It refuses a
+// Dispatch whose build settings, as `go version -m` prints them, do not hold the testhooks tag:
+// such a server is the production build, which compiles out every test hook that builds only under
+// the tag, so a test that starts it with the DISPATCH_TEST_* setting of such a hook would run
+// against a binary without that hook.
+func prebuiltBinary(prebuilt, command string) (string, error) {
+	binary := filepath.Join(prebuilt, path.Base(command))
+	if info, err := os.Stat(binary); err != nil || !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
+		return "", fmt.Errorf("%s names %s, which holds no executable %s", PrebuiltEnv, prebuilt, path.Base(command))
+	}
+	if command == dispatchCommand {
+		info, err := buildinfo.ReadFile(binary)
+		if err != nil || !builtWithTesthooks(info) {
+			reason := "was built without -tags " + dispatchTestTag
+			if err != nil {
+				reason = fmt.Sprintf("has no build settings to read (%v)", err)
+			}
+			return "", fmt.Errorf("%s names %s, whose dispatch %s: build it in packages/envoy with `go build -tags %s -o %s %s`",
+				PrebuiltEnv, prebuilt, reason, dispatchTestTag, binary, dispatchCommand)
+		}
+	}
+	fmt.Fprintf(os.Stderr, "testbuild: took %s from %s (%s)\n", command, prebuilt, PrebuiltEnv)
+	return binary, nil
+}
+
+// builtWithTesthooks reports whether info's -tags build setting names dispatchTestTag.
+func builtWithTesthooks(info *debug.BuildInfo) bool {
+	for _, setting := range info.Settings {
+		if setting.Key == "-tags" && slices.Contains(strings.Split(setting.Value, ","), dispatchTestTag) {
+			return true
+		}
+	}
+	return false
 }
 
 // bazelBinary resolves commands declared by a Bazel test. Once enabled, a missing

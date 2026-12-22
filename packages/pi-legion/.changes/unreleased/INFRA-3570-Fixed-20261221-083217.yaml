@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  The Legion tool no longer tells architects to move a signed-off ancestor back before they
+  release or rerun a child.
+time: 2026-12-21T08:32:17Z
+custom:
+  Issue: INFRA-3570
