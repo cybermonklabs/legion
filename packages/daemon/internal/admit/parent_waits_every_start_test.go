@@ -23,10 +23,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
-
-// pwRoundCap is the review_round_cap of the deployment these cases run under (pwAdmission).
-const pwRoundCap = 3
 
 // pwBackFromRetro is the reason of the implementer's move back out of retro, the one move from a
 // phase past the daemon's acceptance that starts implementing.
@@ -36,8 +34,8 @@ const pwBackFromRetro = "the retro found a defect to fix"
 const pwReviewSummary = "every thread of the round read"
 
 // pwAdmission is the admission pass of these cases, quiet as quiet builds one, over a workflow
-// engine of the test project whose deployment counts review rounds to a review_round_cap of
-// pwRoundCap and carries a hook on every move back (`every: 1`, no `moves`, prompting the
+// engine of the test project whose deployment carries a hook on every move back (`every: 1`, no
+// `moves`, prompting the
 // implementer), configured as the workflow package's own tests configure a deployment hook
 // (TestAHeldMoveCountsAsTodayAndFiresNoHook). The facts apply through this engine and the pass
 // moves parents through it, as in the daemon, where both are one engine.
@@ -45,9 +43,9 @@ func pwAdmission(t *testing.T, cap int) *Admission {
 	t.Helper()
 	admission := quiet(t, cap)
 	admission.engine = workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: pwRoundCap, Clock: func() time.Time { return fixedNow },
+		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow },
 		Hooks: []workflow.Hook{{Name: "back", On: workflow.HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleImplementer},
-			Prompt: "Read the failing check first."}}}, nil)
+			Prompt: "Read the failing check first."}}}, nil, workflowtest.Core)
 	return admission
 }
 
@@ -314,8 +312,7 @@ func pwSeedCounts(t *testing.T, pool *pgxpool.Pool, key string, counts record.Re
 // more. They are the words record.PhaseEnded.Message gives and the implementer's role message
 // carries.
 // internal/record's TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords reads the
-// three forms of the phase-ended message word for word, and internal/daemon's
-// TestParentWaitsHoldsEveryPhaseStart reads the published texts.
+// three forms of the phase-ended message word for word.
 const (
 	// pwCommitAndPush is what the plain form and the implementer's form tell the worker of the
 	// phase that ended (%s).
@@ -595,7 +592,6 @@ type pwMove struct {
 	summary string
 	verdict string
 	pass    int
-	rounds  int
 	pairs   map[string]int
 }
 
@@ -635,11 +631,11 @@ func pwMoves(t *testing.T) []pwMove {
 		{name: "the reviewer's approval", from: phase.Reviewing, seed: func(t *testing.T, pool *pgxpool.Pool) { pwReviewed(t, pool) },
 			source: "github", fact: pwReview("APPROVED", "the change is right"),
 			start: phase.Accepting, cause: "a review approved the head", summary: pwReviewSummary},
-		{name: "the reviewer's request for changes counts one round", from: phase.Reviewing,
+		{name: "the reviewer's request for changes sends the work back", from: phase.Reviewing,
 			seed:   func(t *testing.T, pool *pgxpool.Pool) { pwReviewed(t, pool) },
 			source: "github", fact: pwReview("CHANGES_REQUESTED", "rename the widget"),
 			start: phase.Implementing, cause: "a review asked for changes: rename the widget", summary: pwReviewSummary,
-			pass: 1, rounds: 1, pairs: map[string]int{"reviewing-implementing": 1}},
+			pass: 1, pairs: map[string]int{"reviewing-implementing": 1}},
 		{name: "the architect's request_backward_move from accepting to implementing", from: phase.Accepting, source: "api",
 			fact:  back(claim.RoleArchitect, phase.Implementing, "the acceptance found a gap"),
 			start: phase.Implementing, cause: "moved back to implementing by the architect: the acceptance found a gap",
@@ -688,9 +684,9 @@ func pwHoldsMove(t *testing.T, move pwMove) {
 	pwStatuses(t, pool, spParent, pwInProgressOver(workflow.PhaseStatus(move.from)))
 	// The counts live on the task, where the workflow keeps them for an issue with plan rows
 	// (record.Store.ReturnCounts), not on the implementer's phases row.
-	if counts := pwCounts(t, pool, spParent); counts.Pass != move.pass || counts.Rounds != move.rounds || !maps.Equal(counts.BackwardMoves, move.pairs) {
-		t.Fatalf("the task's counts = pass %d, rounds %d, moves %v; want pass %d, rounds %d, moves %v", counts.Pass,
-			counts.Rounds, counts.BackwardMoves, move.pass, move.rounds, move.pairs)
+	if counts := pwCounts(t, pool, spParent); counts.Pass != move.pass || !maps.Equal(counts.BackwardMoves, move.pairs) {
+		t.Fatalf("the task's counts = pass %d, moves %v; want pass %d, moves %v", counts.Pass,
+			counts.BackwardMoves, move.pass, move.pairs)
 	}
 	if prompts := pwPayloads[record.HookPrompt](t, pool, spParent); len(prompts) != 0 {
 		t.Fatalf("hook prompts = %+v, want none while the parent waits", prompts)
@@ -960,10 +956,9 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	// which finds a child filed under the parent, stops the tester into awaiting_children, holding
 	// testing, and drops the record's merge forward before it landed (R11: no role of a waiting
 	// parent works). The ask row still queued then finishes undelivered and wakes no role. The
-	// implementer is sent a role message that names the dropped merge forward (the daemon's
-	// TestParentWaitsHoldsEveryPhaseStart reads that a released implementer gets nothing of it),
-	// and the tester, whose hold was delivered, is told in the R10 message to write and push
-	// nothing more, with no `Commit and push`.
+	// implementer is sent a role message that names the dropped merge forward, and the tester,
+	// whose hold was delivered, is told in the R10 message to write and push nothing more, with no
+	// `Commit and push`.
 	t.Run("a merge forward an older daemon asked in testing, its hold delivered, is dropped when the next pass stops the tester", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 2)
@@ -1084,56 +1079,6 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		writeNothing := "Write and push nothing more, because the merger may be merging in the workspace you share: put what you found on the Dispatch issue, and do no more work on testing."
 		if message := ended[0].Message(spParent); !strings.Contains(message, writeNothing) || strings.Contains(message, "Commit and push") {
 			t.Fatalf("the tester was told %q, want %q in it and no %q", message, writeNothing, "Commit and push")
-		}
-	})
-
-	// The request for changes that reaches the cap counts its round as today, the cap's message
-	// names the parent as waiting on its children, and the architect is sent one pr-blocked notice.
-	// The same move prompts each agent of the task's planning, implementation, testing and review
-	// steps on the role topic its claim names, as the cap does at a parent that waits on nothing
-	// (workflow's recordRound).
-	t.Run("a request for changes at review_round_cap names the parent as waiting on its children", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := pwAdmission(t, 2)
-		spSeedParent(t, pool, spParent, phase.Reviewing, true, nil)
-		pwPullRequest(t, pool, spParent, record.PullRequestOpen)
-		seedMirrorChild(t, pool, spChild, "todo", spParent)
-		pwReviewed(t, pool)
-		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: pwRoleToken(t, spParent, claim.RoleImplementer)})
-		pwSeedCounts(t, pool, spParent, record.ReturnCounts{Rounds: pwRoundCap - 1})
-
-		pwApplied(t, pool, admission, "github", "changes", pwReview("CHANGES_REQUESTED", "rename the widget"))
-
-		pwHeld(t, pool, spParent, phase.Implementing, "a review asked for changes: rename the widget", spChild+" (todo)")
-		if rounds := pwCounts(t, pool, spParent).Rounds; rounds != pwRoundCap {
-			t.Fatalf("rounds = %d, want %d: the request for changes counts its round", rounds, pwRoundCap)
-		}
-		opens := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, 0 conflict rounds not counted. %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s (todo).",
-			pwRoundCap, pwRoundCap, spParent, spChild)
-		posts := pwPayloads[record.MessagePost](t, pool, spParent)
-		if len(posts) != 1 || !strings.HasPrefix(posts[0].Body, opens) {
-			t.Fatalf("messages = %+v, want the cap's one, opening with %q", posts, opens)
-		}
-		capped := gateNotices(t, pool, spParent, "pr-blocked")
-		if len(capped) != 1 || capped[0].Role != claim.RoleArchitect {
-			t.Fatalf("pr-blocked notices = %+v, want one to the architect", capped)
-		}
-		kinds := map[record.NoticeKind]int{workflow.AwaitingChildrenNoticeKind: 1, "pr-blocked": 1}
-		if got := pwNoticeKinds(t, pool, spParent); !maps.Equal(got, kinds) {
-			t.Fatalf("notices by kind = %v, want %v", got, kinds)
-		}
-		// The prompt is the workflow's to hold (TestTheReviewRoundCapPromptsTheAgentsOfTheTask); here
-		// each agent its claim names gets one, and all of them the same.
-		told := pwPayloads[record.CapPrompt](t, pool, spParent)
-		var tokens, wantTokens []claim.Token
-		for _, prompt := range told {
-			tokens = append(tokens, prompt.Claim)
-		}
-		for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
-			wantTokens = append(wantTokens, pwRoleToken(t, spParent, role))
-		}
-		if !reflect.DeepEqual(tokens, wantTokens) || told[0].Body == "" || slices.ContainsFunc(told, func(prompt record.CapPrompt) bool { return prompt.Body != told[0].Body }) {
-			t.Fatalf("cap prompts = %+v, want one to each of %v, the same body to all of them", told, wantTokens)
 		}
 	})
 
@@ -1363,8 +1308,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	// before it publishes, which finds the claim released, takes a pods.WakeDelivery resume
 	// (store.TakePodWake, one pod_resumes row) and resumes the claim, the row waiting on its backoff
 	// for the pod. The admission package cannot run that executor; the daemon's
-	// TestAHookPromptForAReleasedPodWakesItAndWaits drives that same wakeForDelivery call for a hook
-	// prompt to a released implementer and reads its one delivery wake.
+	// TestAHookPromptForAReleasedPodIsKeptForItsWokenSession drives that same wakeForDelivery call
+	// for a hook prompt to a released implementer and reads its one delivery wake.
 	t.Run("an implementer whose pod the daemon released for idleness is sent the message that wakes it", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 2)
@@ -1810,14 +1755,14 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	// waits (HANDOFF_NOT_CURRENT_PHASE, the engine's: the tester's entry was raised before the
 	// parent's move into awaiting_children, record.Issue.ChildrenWaitedAt). The return takes the
 	// held testing back as testing, where the engine reads the stopped tester's completion as one of
-	// the current phase. What refuses it after the return is the entry fence (intake.EntryFence,
-	// intake.BehindEntryClause), which the completion route judges first and the workflow's handoff
-	// again under the fact's lock: the return's start is on an entry of its own, raised as a move
-	// back out of awaiting_children (record.RunEntry.MovedBack), so the tester's claim, which
-	// still serves the stopped entry (supervise's RetireStoppedTask leaves its ServedEntry), reports
-	// a completion behind an entry a move back raised, which the fence refuses HANDOFF_STALE_ENTRY
-	// whatever head it names (internal/api's TestParentWaitsHoldsEveryPhaseStart drives it through
-	// the route). Here the return's entry is read as the mark the fence reads.
+	// the current phase. What refuses it after the return is rule 8 of the workflow core's report
+	// (its behindClause), which the completion's fact applies under the fact's lock: the return's
+	// start is on an entry of its own, raised as a move back out of awaiting_children
+	// (record.RunEntry.MovedBack), so the tester's claim, which still serves the stopped entry
+	// (supervise's RetireStoppedTask leaves its ServedEntry), reports a completion behind an entry a
+	// move back raised, which rule 8 refuses HANDOFF_STALE_ENTRY whatever head it names
+	// (internal/api's TestParentWaitsHoldsEveryPhaseStart drives it through the route). Here the
+	// return's entry is read as the mark rule 8 reads.
 	t.Run("a late completion of the stopped phase is refused during the wait, and the return raises the entry the route's fence refuses it behind", func(t *testing.T) {
 		pool, admission, token := pwStopTester(t)
 		stopped := entryRun(t, pool, spParent, claim.RoleTester)

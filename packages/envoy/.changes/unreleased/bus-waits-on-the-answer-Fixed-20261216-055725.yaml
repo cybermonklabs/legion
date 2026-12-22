@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  The tests of `internal/bus` and `internal/session` no longer fail on a loaded runner when a call
+  they need answered is merely slow. Such a call now runs under the shared wait's context, not a
+  context with no deadline, which took the five seconds of the session consumers' selection store
+  or of nats.go's JetStream requests, or the bus's ten-second `RequestTimeout`; each wait for a
+  state is the shared wait rather than a span of the test's own. A request on the session
+  consumers' client that sent nothing because the client read its connection down is sent again
+  once the connection is back. The known-session touch row runs and judges one sweep pass.
+  `testnats.Cluster.AwaitReady` restarts a member nobody has heard only on nats-server 2.10.29,
+  the one linked version that can start a member whose Raft messages go nowhere. The forced-order
+  rows keep their read window, now read from `SessionConsumerAckWait`, and give their setup waits
+  the shared wait. No product code changes.
+time: 2026-12-16T05:57:25Z
+custom:
+    Issue: bus-waits-on-the-answer

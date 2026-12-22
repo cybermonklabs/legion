@@ -27,6 +27,7 @@ func ompOnly(invocation string) map[runtime.Backend]Launcher {
 // resumed one carries exactly OMP_SESSION_EXCLUSIVE=1, which holds its Oh My Pi to the session it
 // resumes.
 func TestOmpLauncherLaunchIsInnerCommand(t *testing.T) {
+	t.Parallel()
 	spec := testSpec()
 	const promptFile = "/state/secrets/legion-omp-legion-43-tester-system-prompt.md"
 	prefix := []string{"env", "K=v", "--"}
@@ -51,6 +52,7 @@ func TestOmpLauncherLaunchIsInnerCommand(t *testing.T) {
 // The Oh My Pi launcher passes the model its spec names: a role of the deployment whose settings
 // give a model runs it, not the profile's @default.
 func TestTheOmpLauncherNamesTheSpecsModel(t *testing.T) {
+	t.Parallel()
 	spec := testSpec()
 	spec.Model = "checker-model"
 	inner, _, err := NewOmpLauncher(nil, "/opt/oh-my-pi/18.0.3/omp").Launch(spec, Host{StateDir: "/state", Legion: "/opt/legion"}, "/state/secrets/p-system-prompt.md")
@@ -67,6 +69,7 @@ func TestTheOmpLauncherNamesTheSpecsModel(t *testing.T) {
 // which flattens the `agent/` prefix (getSessionsDir); a Claude Code pane keeps its transcripts in
 // its claim's own projects directory.
 func TestEachLauncherNamesWhereItsPaneKeepsSessions(t *testing.T) {
+	t.Parallel()
 	spec := testSpec()
 	host := Host{StateDir: "/state", Legion: "/opt/legion"}
 	for _, tc := range []struct {
@@ -128,6 +131,7 @@ const (
 // accepts, as it always has; a daemon with Claude Code's launcher beside it accepts a Claude Code
 // pane too, and a process that merely names claude-bridge is still no agent.
 func TestRunsAgentAcceptsTheConfiguredHarnessesMarkers(t *testing.T) {
+	t.Parallel()
 	runsAgent := func(launchers map[runtime.Backend]Launcher, cmdline string) bool {
 		markers, _ := agentMarkers(launchers)
 		r := &Runtime{markers: markers, readProc: func(string) ([]byte, error) { return []byte(cmdline), nil }}
@@ -170,6 +174,7 @@ func TestRunsAgentAcceptsTheConfiguredHarnessesMarkers(t *testing.T) {
 
 // What a pane that verifies as no agent is said not to run: every configured harness, by name.
 func TestAgentMarkersNameEveryConfiguredHarness(t *testing.T) {
+	t.Parallel()
 	markers, agents := agentMarkers(ompOnly("omp"))
 	if strings.Join(markers, ",") != "omp" || agents != "OMP" {
 		t.Errorf("omp-only = %q, %q", markers, agents)
@@ -186,6 +191,7 @@ func TestAgentMarkersNameEveryConfiguredHarness(t *testing.T) {
 // was recorded for and every sessions directory searched. A launch whose prompt file cannot be
 // read is refused there too, before anything is written.
 func TestLaunchRefusesWhatItsLaunchersCannotRun(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	bin := t.TempDir()
 	if err := testexec.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
@@ -238,6 +244,7 @@ func TestLaunchRefusesWhatItsLaunchersCannotRun(t *testing.T) {
 // New refuses a runtime with no launcher, and one handed a launcher for a backend the tmux runtime
 // does not launch.
 func TestNewRefusesLaunchersItCannotRun(t *testing.T) {
+	t.Parallel()
 	opts := Options{
 		Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", StopGrace: time.Second, ProbeInterval: time.Second,

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `dispatch search` and the `dispatch_search` tool print a line under the count of an answer
+  Dispatch broadened (`query.broadened`): no item met the phrase, the `-word` or the `OR` the query
+  writes, so Dispatch dropped those conditions and read its words as plain words. Their details
+  carry `broadened: true`.
+time: 2026-12-19T10:01:58Z
+custom:
+  Issue: INFRA-8556

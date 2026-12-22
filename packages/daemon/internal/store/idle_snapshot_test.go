@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -51,7 +52,7 @@ func releaseRows(view pods.IdleView) IdleReleaseMark {
 func holdTheFactLock(t *testing.T, st *Store) func() {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := st.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := st.pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

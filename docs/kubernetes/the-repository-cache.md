@@ -56,6 +56,7 @@ It serves, on port 8418:
   files, with no loose object or configuration.
   At most 32 streams are sent at once (`maxStreams`, `internal/repocache/server.go`).
   A request past them waits, first come first served, for one to end within its own deadline.
+  Where the cache keeps the snapshot whose history it checked last ("The checked history", below), the stream is of that snapshot and names its digest in a `Legion-Verified-History` header, until the check of a newer snapshot passes; so it can be a refresh or more behind the head `/healthz` names, which the provision's delta from GitHub brings.
 
 - `GET /packs`: served only where the cache's bucket is on ("The bucket", below): the listed set's refs, each with its file's exact bytes, and each of its packs and indexes with an address signed for it at this answer, good for 15 minutes (`workspace.PackManifest`).
   It answers 503 while the cache is not ready with its clone narrowed, as `/tar` does, while no set is listed, and when an address cannot be signed.
@@ -76,6 +77,7 @@ Git's checksums
 that pack's
 — and checks every object the refs reach is there (`git fsck --connectivity-only`) before its
 clone uses it; a damaged or incomplete history fails the provision.
+Where the `/tar` answer names a checked history and the clone holds exactly that history, the cache's check stands for this one and no `git fsck` runs ("The checked history", below).
 A pack the tar streamed without its index is indexed here instead (`git index-pack`); from the
 bucket each pack comes with its index, and none is indexed in the pod ("The bucket", below).
 The clone takes the index's names on the cache's word, which trusts every writer of the cache's
@@ -87,6 +89,53 @@ nothing proves the cache to the pod.
 It then fetches the clone's narrow GitHub delta with the provisioning token.
 The daemon checks the cache's Service is the cache's own before it hands a pod the address and
 token.
+
+**The checked history.**
+After each refresh, once the cache serves, and holding the lock that keeps the next fetch and repack from starting, the cache checks that every object the refs `/tar` streams reach is in the packs `/tar` streams, once for each snapshot of the clone; a long check holds back no readiness.
+A snapshot is the clone's refs, `HEAD` and `packed-refs`, each by the SHA-256 of its bytes, and its packs and indexes, each by the checksum git wrote at its end, all as `/tar` streams them; its digest is the SHA-256 of that listing (`workspace.HistoryDigest`).
+The check runs in a repository of exactly those files: the refs copied and the packs and indexes linked, in a directory `.legion-history-check-*` at the volume's root, which a check that fails removes, and which a new cache process removes where a killed one left it.
+So a loose object of the clone, or a ref `/tar` leaves out (a name of `tmp_*` or `incoming-*`), makes no history whole that a pod would receive broken.
+Where that repository holds every pack of the snapshot checked before, by name and trailing checksum, as after a fetch, which adds a pack and moves a ref, the check is `git rev-list --objects` from the new refs, with the history of the refs checked before taken as there, which reads only what the fetch added, as git's own check of a fetch does.
+Otherwise (a fill, a narrowing that repacks, the daily repack, or no snapshot checked yet), or where that check fails, it is `git fsck --connectivity-only` of the whole history, under a bound of two hours.
+The cache logs `checked the history of <clone> whole (<how>) in <duration>: <digest>`, where `<how>` is `the whole history` or `since <digest checked before>`.
+
+A check that passes keeps its repository as the snapshot `/tar` streams, renamed to `.legion-verified-snapshot-<the digest's hex>` at the volume's root, and records the snapshot in `.legion-verified-history` beside `.legion-last-repack`, outside the clone; it then removes the snapshot kept before.
+Each `/tar` takes the kept snapshot's files under the clone's read lock, and the switch takes the write lock, so a stream is of one snapshot whole, and a stream already sending the old one goes on reading the files it opened.
+So while the cache checks a new snapshot, minutes for the whole history of a large repository, `/tar` streams the snapshot checked before with its digest, and no issue pod runs a check of its own.
+The kept packs and indexes are links to the clone's, so they take no room on the volume until a repack or a fresh fill replaces the clone's, and then until the check after it passes, or at most until the next repack or the next fetch that fails for lack of space (below).
+A cache pod made again on the volume streams the kept snapshot from its first answer once it is ready (`/tar` answers 503 until its first fetch has ended, as on any start), and checks what that fetch leaves as any check does.
+A record it cannot read, or that is not of the shape the cache writes, is logged and ignored; a kept snapshot no record names is removed; and one whose files are not the recorded snapshot's, as one changed or removed by hand, is logged, removed and kept again from the clone while the clone is still that snapshot, at the start and at each check.
+On a volume that holds the record and no kept snapshot, as one a cache of an earlier release checked, it keeps the clone's own files where the clone still holds the recorded snapshot.
+A volume that takes no hard link keeps no snapshot, and the cache logs that its packs are symbolic links: `/tar` then streams the clone itself and names the digest only while the clone is the snapshot checked last.
+A record the cache cannot write (a full volume, say) is logged, and the cache switches nothing: it removes the files it kept of the new snapshot, `/tar` goes on streaming the snapshot the record on the volume names, and the next check checks the new one again.
+So the snapshot the cache holds is always the one the volume's record names, and every rule below sees each kept snapshot on the volume.
+
+A check that fails records nothing and logs `the history of <clone> is not checked whole, so /tar keeps streaming the snapshot checked before, <digest>: …`, and `/tar` goes on streaming that snapshot.
+A cache that keeps no snapshot logs `… so /tar vouches for none: …` there instead, and at its start `the cache keeps no snapshot of <clone> checked whole, …`; until a check passes, `/tar` streams the clone itself and names no digest, so each issue pod runs its own check, and refuses the history only where that check fails.
+
+The cache drops the snapshot it keeps, with its record, by one of four rules, each named in the line it logs: `dropped the snapshot of <clone> checked whole, <digest>, by the <rule> rule, since <why>: /tar vouches for none until a check passes`.
+Each drop costs one check window: until the next check passes, `/tar` streams the clone itself with no digest, and each issue pod that starts in that window runs `git fsck --connectivity-only` itself, minutes on a large repository.
+So the count of those lines, by rule, counts the windows the drops cost.
+
+- `rewritten`: the clone's default branch no longer reaches a ref the snapshot holds, after a force-push or a default branch renamed to another history.
+  Streaming the snapshot would hand pods history the default branch dropped, as `/packs` stops answering a set made before the narrowing that follows.
+  The cache asks the clone as it stands, at each fetch, before any other step of it can fail, and at its start, so a fetch cut off after it moved the branch (a cache pod replaced mid-fetch) is found by the next process before it serves; the process that was cut off forgets the snapshot at once.
+
+- `unreadable`: git cannot answer whether the default branch reaches the snapshot, as when the clone no longer holds its history; the cache drops it rather than stream history it cannot place.
+
+- `out-of-space`: the clone was removed because its narrowing repack ran out of space; the snapshot's links would hold the room the removal freed, and the fresh fill after it needs that room.
+
+- `unheld`: the snapshot holds a pack or index the clone no longer does, as after a repack whose check failed, or with the clone removed, and either a repack is about to run, the daily one or a narrowing's, or a fetch, a fresh fill too, just failed for lack of space.
+  A repack writes its packs beside the clone's, so the kept snapshot would hold a third set on the volume through it, and a full volume needs the room back.
+  So a snapshot is held past a repack whose check failed until the next repack at most.
+
+A fresh fill is no drop, in the process that served the clone or in one made again on a volume that holds no clone: the filled history still reaches the kept snapshot, which `/tar` streams until the fill's own check passes, and the cache asks whether it does once the fill has made the clone.
+
+A `/tar` answer names the digest in `Legion-Verified-History` only where the snapshot it streams is the one checked, read from the bytes it streams: the refs' bytes the snapshot took and the checksum at the end of each pack and index it opened.
+`workspace-init` reads the clone's history the same way once `pack-check` has held every pack and index to its checksums, and takes the cache's check only where the two digests are equal and the clone holds no ref the digest leaves out: then it logs `history=<digest> checked whole by the repository cache` after its `source=` line, and the `history-check` step runs no `git fsck`.
+A clone that holds another history (a ref or a pack more, fewer or other), and an answer that names no checked history, as a cache of an earlier release sends, are checked in the pod with `git fsck --connectivity-only`; where the answer named one, the pod logs `history=<vouched> vouched for, the clone holds <its digest, or what it could not read>: git fsck checked it`.
+Taking the cache's word adds nothing to what the clone trusts: it already takes every index's names on that word, from the same answer.
+A `/packs` answer names no checked history, so a provision from the bucket checks the history in the pod.
 
 The issue pods reach the cache on port 8418 at its Service's name,
 `<cache>.<namespace>.svc`, the headless Service the Agent Sandbox controller makes for the cache's
@@ -102,8 +151,17 @@ A NetworkPolicy that isolates the namespace's pods must admit the issue pods and
 each `live[]` repository carries `cache` (`repo`, `sandbox`, `state` — `starting`, `cloning`, `ready`, `failing` with the kubelet's `reason`, or `refused` with the Service's
 — `ready`, `address`, the cache's Service, while Ready behind its own Service, and from the last health read of the pod it runs now `head`, `lastFetchAt` and `bytes`, or `healthError`) once the cache exists, and `caches` lists the caches of repositories no live record names any more, each with `retainedUntil`.
 
-An issue pod's launch makes its repository's cache when there is none yet, and the daemon makes the cache of each repository a live record names at boot and on every orphan sweep after it, once a minute:
-a missing cache is created (its Sandbox `Suspended`, then its Secret owned by that Sandbox, then its pod template and `Running`), and a cache whose pod runs another image than the daemon's, runs as a ServiceAccount other than the one a cache pod runs as now (`runtime.kubernetes.pod.service_account`, or `runtime.kubernetes.repository_cache.service_account` while the bucket is on), has ended, or was left `Suspended`, or whose Sandbox's pod template reserves other than `runtime.kubernetes.repository_cache.resources` now says, binds another bucket or account than the configuration does ("The bucket", below), or places its pod other than the daemon now would (a RuntimeClass other than `gvisor`, or a node selector or tolerations other than `runtime.kubernetes.scheduling`'s, such as the retired Legion pool's `legion.dev/pool` selector and toleration that a cache an earlier release made carries), gets a new pod while its Sandbox and volume stay, so a new release, a new account, a new reservation, a new bucket or a new placement costs a pod, not a clone.
+An issue pod's launch makes its repository's cache when there is none yet.
+The daemon runs a separate cache pass when the background orphan sweep starts, after boot has reconciled claims, and after each periodic orphan reconciliation, once a minute.
+Each pass has one sweep interval to finish.
+It visits Sandbox names in order, starting where the previous pass left off.
+If a pass reaches its deadline, the daemon logs an error.
+It names the last attempted Sandbox if there was one.
+The next pass starts after that Sandbox and wraps around.
+Boot does not wait for a cache pass.
+
+The pass creates a missing cache (its Sandbox `Suspended`, then its Secret owned by that Sandbox, then its pod template and `Running`), and gives a cache a new pod if its pod runs another image than the daemon's, runs as a ServiceAccount other than the one a cache pod runs as now (`runtime.kubernetes.pod.service_account`, or `runtime.kubernetes.repository_cache.service_account` while the bucket is on), has ended, or was left `Suspended`, or if its Sandbox's pod template reserves other than `runtime.kubernetes.repository_cache.resources` now says, binds another bucket or account than the configuration does ("The bucket", below), or places its pod other than the daemon now would (a RuntimeClass other than `gvisor`, or a node selector or tolerations other than `runtime.kubernetes.scheduling`'s, such as the retired Legion pool's `legion.dev/pool` selector and toleration that a cache an earlier release made carries).
+The Sandbox and volume stay, so a new release, a new account, a new reservation, a new bucket or a new placement costs a pod, not a clone.
 The reservation, the placement and the bucket are read from the Sandbox's pod template, never from the pod, since GKE Autopilot rewrites a pod's requirements at admission and RuntimeClass admission adds the class's own node selector and tolerations to the pod, and the template is the pod the controller makes next; the account is read from the template too, and from the pod as well, where the API server keeps a named account as written and writes `default` for a pod that names none.
 A pod still running is replaced only once it serves no stream:
 the daemon asks its `/healthz` first, whose `streams` counts the tars it is sending or holding in its queue, and while that is above 0 it logs `repository cache pod is replaced once it serves no
@@ -111,7 +169,8 @@ stream` and leaves the pod to a later sweep, because the replacement would end e
 A cache of an earlier release answers no `streams`, and one whose `/healthz` cannot be read is replaced at once, as before.
 Before it sets the cache Sandbox `Running`, the daemon waits for the controller to acknowledge the current `Suspended` generation.
 It then confirms that the Sandbox's pod is gone.
-Both checks share the boot timeout.
+Both waits share the boot timeout.
+During a cache pass, the pass deadline can end them earlier.
 A launch whose cache cannot be made fails, naming why.
 The cache of a repository no live record names, and no launch worked since the last read of the live records, is annotated `legion.dev/cache-unused-at` at the sweep that finds it so, kept for `runtime.kubernetes.repository_cache.retain_hours` (168 by default), and then deleted with its volume and Secret;
 named by a live record again before that, it loses the annotation and stays.
@@ -128,7 +187,8 @@ at the first sweep after the upgrade, one whose first mark is less than one rete
 one none of whose marks is a time is annotated with that sweep's time and loses the old annotation, so it is kept one retention, and the sweep logs a warning naming the cache and each value (`repository cache carries no mark that is a time`).
 A cache that a live record names loses the old annotation at that sweep.
 Each cache that loses the old annotation is logged once, at info, with its repository, the old value and what the sweep did.
-A cache the sweep cannot make or repair — its owner's token cannot be minted, say — is a warning naming it, tried again at the next sweep.
+An individual cache failure, such as a refused token request, logs a warning that names the cache.
+If the entire pass times out, the daemon logs the pass error instead.
 The boot census refuses a Sandbox labelled `legion.dev/cache` that is not one this runtime builds (no repository annotation, or another container or claim template), by name.
 
 **The bucket.**

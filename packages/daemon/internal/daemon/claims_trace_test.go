@@ -205,18 +205,22 @@ var claimsMethods = sync.OnceValues(func() ([]claimsMethod, error) {
 //     GrantClaim, ClaimsPage, ClaimIssue, ClaimRole, ReadClaim and ClaimByBootTokenHash;
 //   - record.holderClaims is HolderClaims' and HolderClaimsOfIssue's sender;
 //   - record.queryIssues is the sender of Issues, LiveIssues, IssuesOf, IssuesByKey, AncestorsOf,
-//     QueuedRootsUnder, UnfilledIssues and UnnamedIssues;
+//     QueuedRootsUnder, UnfilledIssues, UnnamedIssues and PublicationIssues;
 //   - store.(*PodRecords).listenerClaim is ClaimByToken's and ClaimBySession's;
 //   - store.claimInRelease is ClaimInReleaseByToken's and ClaimInReleaseBySession's.
 //
-// TransactWith, ReadOnly, Transact and runWrite appear between a shared sender's own transaction
-// closure (claimWhere, claimColumn, readClaimsOnly) and its catalog caller, so they are skipped
-// too. None of these names is a catalog function, so skipping them cannot hide a catalog read.
+// TransactWith, ReadOnly, Transact and the platform/pg runners they call (TransactRaw, runWrite)
+// appear between a shared sender's own transaction closure (claimWhere, claimColumn,
+// readClaimsOnly) and its catalog caller, so they are skipped too. The pool's and the
+// transaction's sends are platform/pg's ((*Pool).QueryText, QueryRowText, ExecText, and
+// (*storeTx).Query, QueryRow, Exec), behind store's Pool wrappers. None of these names is a
+// catalog function, so skipping them cannot hide a catalog read.
 var claimsPlumbingFrames = []string{
 	"/daemon.(*claimsTrace).TraceQueryStart",
 	"/store.(*Pool).Query", "/store.(*Pool).QueryRow", "/store.(*Pool).Exec",
-	"/store.(*storeTx).Query", "/store.(*storeTx).QueryRow", "/store.(*storeTx).Exec",
-	"/store.TransactWith", "/store.Transact", "/store.ReadOnly", "/store.runWrite",
+	"/pg.(*Pool).QueryText", "/pg.(*Pool).QueryRowText", "/pg.(*Pool).ExecText",
+	"/pg.(*storeTx).Query", "/pg.(*storeTx).QueryRow", "/pg.(*storeTx).Exec",
+	"/store.TransactWith", "/store.Transact", "/store.ReadOnly", "/pg.TransactRaw", "/pg.runWrite",
 	"/store.queryClaims", "/store.readClaims", "/store.liveRead",
 	"/store.(*Store).readClaimsOnly", "/store.(*Store).claimColumn", "/store.(*Store).claimWhere",
 	"/record.holderClaims", "/record.queryIssues",
@@ -295,7 +299,7 @@ func TestClaimsReadCallers(t *testing.T) {
 	const trace = "github.com/sjawhar/legion/daemon/internal/daemon.(*claimsTrace).TraceQueryStart"
 	read := recognizeClaimsRead(tracedStatement{Callers: []string{
 		trace,
-		"github.com/sjawhar/legion/daemon/internal/store.(*storeTx).Query",
+		"github.com/sjawhar/legion/daemon/internal/platform/pg.(*storeTx).Query",
 		"github.com/sjawhar/legion/daemon/internal/store.queryClaims",
 		"github.com/sjawhar/legion/daemon/internal/store.readClaims",
 		"github.com/sjawhar/legion/daemon/internal/store.(*Store).EveryClaimOfProjectTx.func1",
@@ -322,14 +326,14 @@ func TestClaimsReadCallers(t *testing.T) {
 			"github.com/sjawhar/legion/daemon/internal/store.(*PodRecords).ClaimInReleaseBySession", "internal/store PodRecords.ClaimInReleaseBySession 1"},
 	} {
 		recognized := recognizeClaimsRead(tracedStatement{Callers: []string{
-			trace, "github.com/sjawhar/legion/daemon/internal/store.(*storeTx).Query", tc.shared, tc.caller,
+			trace, "github.com/sjawhar/legion/daemon/internal/platform/pg.(*storeTx).Query", tc.shared, tc.caller,
 		}}, methods)
 		if !recognized.is(tc.key) {
 			t.Errorf("the shared sender %s was not seen through to %s: %v", tc.name, tc.key, recognized.Callers)
 		}
 		// An unknown sender below the shared helper is not excused by the catalog method above it.
 		foreign := recognizeClaimsRead(tracedStatement{Callers: []string{
-			trace, "github.com/sjawhar/legion/daemon/internal/store.(*storeTx).Query", tc.shared,
+			trace, "github.com/sjawhar/legion/daemon/internal/platform/pg.(*storeTx).Query", tc.shared,
 			"github.com/sjawhar/legion/daemon/internal/store.(*Store).UnknownClaimsReader", tc.caller,
 		}}, methods)
 		if len(foreign.methods) != 0 {
@@ -353,12 +357,12 @@ func TestClaimsReadCallers(t *testing.T) {
 	}
 }
 
-// projectReads identifies callers whose plan rows read a project, a page or the whole database.
+// projectReads identifies callers whose plan rows read a project or a page of it.
 // A call stack cannot establish a query's selectivity.
 func projectReads(reads []claimsRead) []claimsRead {
 	return slices.DeleteFunc(slices.Clone(reads), func(read claimsRead) bool {
 		return !slices.ContainsFunc(read.methods, func(method claimsMethod) bool {
-			return method.kind == "project" || method.kind == "project-page" || method.kind == "boot-database"
+			return method.kind == "project" || method.kind == "project-page"
 		})
 	})
 }

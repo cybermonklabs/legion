@@ -30,7 +30,7 @@ const ghrouteTestParallelism = 8
 
 // TestMain first takes out of the test process every variable that could lead a git to a
 // workspace, repository, remote or credential not the test's own (fixtureenv.MustGuard,
-// docs/testing.md, "A test that starts jj or git inherits no pod's environment"): this package's
+// docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md, "A test that starts jj or git inherits no pod's environment"): this package's
 // code reads a working directory's remotes and configuration with git (ReadGitRemotes), and its
 // tests run that git in fixtures of their own, so in a Legion issue pod an unguarded run would read
 // the pod's live workspace through the GIT_DIR its environment carries. LEGION_GH_PATH is kept: it

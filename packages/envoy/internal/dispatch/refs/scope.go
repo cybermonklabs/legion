@@ -152,34 +152,39 @@ func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id st
 	if !ok {
 		return ScopeMeta{}, nil
 	}
-	// Each statement is built before the call that sends it: the predicates append the acting
-	// credential to args as they render, and Go does not order the read of args.values among
-	// the arguments of one call against a call inside another of them.
+	// The placeholder and the predicates are rendered before the call that sends the statement:
+	// the predicates append the acting credential to args as they render, and Go does not order
+	// the read of args.values among the arguments of one call against a call inside another of
+	// them. The statement is written at the call, so the static guards read it there.
 	var args queryArgs
 	key := args.param(id)
-	var query string
+	var row pgx.Row
 	switch kind {
 	case "artifact":
 		return ScopeMeta{Document: id}, nil
 	case "ask":
-		query = `
-			select (` + askScope + `)::text,
+		askVisible := args.andVisible(who, "ask", `k.id::text`)
+		docVisible := args.andVisible(who, "artifact", `s.ref_key`)
+		row = q.QueryRow(ctx, `
+			select (`+askScope+`)::text,
 			       k.issue_key,
 			       k.artifact_id::text,
-			       ` + ownerRevisionSQL(`k.issue_key`, `k.artifact_id`) + `
-			from asks k ` + askScopeJoin + `
-			left join artifacts s on s.id = ` + askScope + `
-			where k.id = ` + key + args.andVisible(who, "ask", `k.id::text`) + args.andVisible(who, "artifact", `s.ref_key`)
+			       `+ownerRevisionSQL(`k.issue_key`, `k.artifact_id`)+`
+			from asks k `+askScopeJoin+`
+			left join artifacts s on s.id = `+askScope+`
+			where k.id = `+key+askVisible+docVisible, args.values...)
 	case "comment":
 		return commentScope(ctx, q, who, id)
 	case "message":
-		query = `
+		messageVisible := args.andVisible(who, "message", `m.id::text`)
+		docVisible := args.andVisible(who, "artifact", `s.ref_key`)
+		row = q.QueryRow(ctx, `
 			select s.id::text,
 			       m.issue_key,
 			       null::text,
-			       ` + ownerRevisionSQL(`m.issue_key`, `null::uuid`) + `
-			from messages m ` + messageScopeJoin + `
-			where m.id = ` + key + args.andVisible(who, "message", `m.id::text`) + args.andVisible(who, "artifact", `s.ref_key`)
+			       `+ownerRevisionSQL(`m.issue_key`, `null::uuid`)+`
+			from messages m `+messageScopeJoin+`
+			where m.id = `+key+messageVisible+docVisible, args.values...)
 	default:
 		return ScopeMeta{}, nil
 	}
@@ -187,7 +192,7 @@ func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id st
 		doc, ownerIssue, ownerArtifact *string
 		ownerRev                       int64
 	)
-	err := q.QueryRow(ctx, query, args.values...).Scan(&doc, &ownerIssue, &ownerArtifact, &ownerRev)
+	err := row.Scan(&doc, &ownerIssue, &ownerArtifact, &ownerRev)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ScopeMeta{}, nil
 	}
@@ -219,30 +224,37 @@ func scopeMetaOf(doc, ownerIssue, ownerArtifact *string, ownerRev int64) ScopeMe
 // The same statement reads the starting comment's owner with its revision, and whether the walk
 // read a comment or an ask of another owner (ScopeMeta.CrossedOwner).
 func commentScope(ctx context.Context, q store.Queryer, who *model.Actor, id string) (ScopeMeta, error) {
+	// The placeholder and the predicates are rendered before the call that sends the statement, as
+	// scopeOf's are.
 	var args queryArgs
 	key := args.param(id)
 	ownVisible := args.visible(who, "artifact", `own.ref_key`)
 	specVisible := args.visible(who, "artifact", `cs.ref_key`)
 	commentVisible := args.andVisible(who, "comment", `c.id::text`)
-	query := `
+	var (
+		doc, ownerIssue, ownerArtifact *string
+		ownerRev                       int64
+		crossedOwner                   bool
+	)
+	err := q.QueryRow(ctx, `
 		with recursive walk (
 			depth, id, own_doc, own_visible, reply_to, spec_doc, spec_visible,
 			issue_key, artifact_id, ask_present, ask_issue_key, ask_artifact_id, path
 		) as (
-			select 1, c.id, ` + commentOwnScope + `, ` + ownVisible + `, c.reply_to, cs.id, ` + specVisible + `,
+			select 1, c.id, `+commentOwnScope+`, `+ownVisible+`, c.reply_to, cs.id, `+specVisible+`,
 			       c.issue_key, c.artifact_id, k.id is not null, k.issue_key, k.artifact_id, array[c.id]
-			from comments c ` + commentOwnScopeJoin + ` ` + commentSpecJoin + `
-			left join artifacts own on own.id = ` + commentOwnScope + `
-			where c.id = ` + key + commentVisible + `
+			from comments c `+commentOwnScopeJoin+` `+commentSpecJoin+`
+			left join artifacts own on own.id = `+commentOwnScope+`
+			where c.id = `+key+commentVisible+`
 			union all
-			select w.depth + 1, c.id, ` + commentOwnScope + `, ` + ownVisible + `, c.reply_to, cs.id, ` + specVisible + `,
+			select w.depth + 1, c.id, `+commentOwnScope+`, `+ownVisible+`, c.reply_to, cs.id, `+specVisible+`,
 			       c.issue_key, c.artifact_id, k.id is not null, k.issue_key, k.artifact_id, w.path || c.id
 			from walk w
-			join comments c on c.id = w.reply_to ` + commentOwnScopeJoin + ` ` + commentSpecJoin + `
-			left join artifacts own on own.id = ` + commentOwnScope + `
+			join comments c on c.id = w.reply_to `+commentOwnScopeJoin+` `+commentSpecJoin+`
+			left join artifacts own on own.id = `+commentOwnScope+`
 			where w.own_doc is null
 			  and w.reply_to is not null
-			  and not (w.reply_to = any(w.path))` + commentVisible + `
+			  and not (w.reply_to = any(w.path))`+commentVisible+`
 		),
 		start_row as (
 			select issue_key, artifact_id from walk where depth = 1
@@ -264,7 +276,7 @@ func commentScope(ctx context.Context, q store.Queryer, who *model.Actor, id str
 		select r.doc_id::text,
 		       s.issue_key,
 		       s.artifact_id::text,
-		       ` + ownerRevisionSQL(`s.issue_key`, `s.artifact_id`) + `,
+		       `+ownerRevisionSQL(`s.issue_key`, `s.artifact_id`)+`,
 		       exists (
 		           select 1 from walk w
 		           where w.issue_key is distinct from s.issue_key
@@ -272,13 +284,7 @@ func commentScope(ctx context.Context, q store.Queryer, who *model.Actor, id str
 		              or (w.ask_present and (w.ask_issue_key is distinct from s.issue_key or w.ask_artifact_id is distinct from s.artifact_id))
 		       )
 		from start_row s
-		cross join resolved r`
-	var (
-		doc, ownerIssue, ownerArtifact *string
-		ownerRev                       int64
-		crossedOwner                   bool
-	)
-	err := q.QueryRow(ctx, query, args.values...).Scan(&doc, &ownerIssue, &ownerArtifact, &ownerRev, &crossedOwner)
+		cross join resolved r`, args.values...).Scan(&doc, &ownerIssue, &ownerArtifact, &ownerRev, &crossedOwner)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ScopeMeta{}, nil
 	}
@@ -476,7 +482,7 @@ var commentSeedScope = `(` + commentOwnScope + ` = $1
 //
 // The seed is one arm per way a comment reaches the document, each arm an equality one index of
 // comments serves: comments_anchor_artifact and comments_artifact_id
-// (store/migrations/0032_refs_provenance.up.sql:47-48), comments_ask_id
+// (store/migrations/0032_refs_provenance.up.sql:48-49), comments_ask_id
 // (store/migrations/0006_ask_threads.up.sql:3) and comments_issue_created
 // (store/migrations/0040_comment_query_indexes.up.sql:2). Written as one select the four are
 // `or`-ed, and the whole of them `and`-ed with commentSeedScope's coalesce over further columns,
@@ -488,7 +494,7 @@ var commentSeedScope = `(` + commentOwnScope + ` = $1
 //
 // The anchored arm, and the anchored term of scoped_asks, write their equality as the expression
 // of the index they are read through (comments_anchor_artifact, asks_anchor_artifact,
-// store/migrations/0032_refs_provenance.up.sql:44-47), which casts anchor->>'artifact_id'
+// store/migrations/0032_refs_provenance.up.sql:45-48), which casts anchor->>'artifact_id'
 // unguarded: a guarded spelling is no index's expression, and would read the whole table again.
 // That expression raises on no stored row, since the index evaluates it on every write of its
 // table. The scope each term then tests is the guarded one every read of a scope shares (askScope,

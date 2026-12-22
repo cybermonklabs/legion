@@ -40,6 +40,9 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 	// subtests alone would still print this test's PASS line with no database, and that line is
 	// what the issue's check c-off reads.
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
+		if os.Getenv("GITHUB_ACTIONS") == "true" { // CI's target starts the server: a skip there tests nothing
+			t.Fatal(storetest.DatabaseURLEnv + " must be set to run this process test")
+		}
 		t.Skip(storetest.DatabaseURLEnv + " must be set to run this process test")
 	}
 	t.Parallel()
@@ -122,11 +125,7 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 	}); err != nil {
 		t.Fatalf("record a passing build for the pull request head: %v", err)
 	}
-	publisher, err := bus.Connect([]string{natsURL})
-	if err != nil {
-		t.Fatalf("connect the webhook publisher: %v", err)
-	}
-	t.Cleanup(publisher.Close)
+	publisher := connectEventPublisher(t, natsURL)
 
 	handled := make(chan struct{})
 	github := &windowOffGitHub{t: t, handled: handled}

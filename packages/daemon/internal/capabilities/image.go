@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -341,7 +342,7 @@ func claudeCode(_ context.Context, img Image) (string, bool) {
 	} else if version, err := ReadClaudeCodePin(img.ClaudeCodePin); err != nil {
 		why = append(why, err.Error())
 	} else {
-		evidence = append(evidence, fmt.Sprintf("%s pins %s %s with the sha512 integrity of %s", img.ClaudeCodePin, claudeCodePackage, version, claudeCodePlatformPackage))
+		evidence = append(evidence, fmt.Sprintf("%s pins %s %s with the sha512 integrity of %s", img.ClaudeCodePin, claudeCodePackage, version, claudeCodePlatformPackages[runtime.GOARCH]))
 	}
 	if _, detail, ok := onPath(img, "npm", "node"); ok {
 		evidence = append(evidence, detail)
@@ -383,14 +384,19 @@ func CheckClaudePlugin(root string) error {
 	return nil
 }
 
-// claudeCodePackage is the npm package the Claude Code pin pins, and claudeCodePlatformPackage the
-// per-platform package of it whose binary a pod's install runs (claudeCodeBinary,
-// internal/runtime/sandbox/plugins.go): linux-x64, as the worker image builds for linux/amd64
-// alone, and the install runs no scripts, so the package's own `bin` stays a placeholder stub.
-const (
-	claudeCodePackage         = "@anthropic-ai/claude-code"
-	claudeCodePlatformPackage = "@anthropic-ai/claude-code-linux-x64"
-)
+// claudeCodePackage is the npm package the Claude Code pin pins.
+const claudeCodePackage = "@anthropic-ai/claude-code"
+
+// claudeCodePlatformPackages are the per-platform packages of claudeCodePackage whose binary a
+// pod's install runs, by the GOARCH of the machine it runs on: the one `npm ci` installs there,
+// which the start script picks by `uname -m` (claudeCodeBlock, internal/runtime/sandbox/plugins.go),
+// since the install runs no scripts and the package's own `bin` stays a placeholder stub. An image
+// carries the `legion` built for the machine it runs on, so `legion probe-image` holds the pin to
+// the entry of its own runtime.GOARCH, the package a pod of that image runs.
+var claudeCodePlatformPackages = map[string]string{
+	"amd64": "@anthropic-ai/claude-code-linux-x64",
+	"arm64": "@anthropic-ai/claude-code-linux-arm64",
+}
 
 // exactVersion is a version npm resolves to itself alone: no range, tag, URL or path.
 var exactVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`)
@@ -402,12 +408,22 @@ var exactVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+
 // release from it: package.json pins claudeCodePackage at an exact version, since a range would let
 // the version check refuse a release the lockfile allowed; the lockfile records that same
 // version for the root package, as `npm ci` refuses a lockfile out of step with its package.json;
-// and it locks both claudeCodePackage and claudeCodePlatformPackage at that version, each with a
-// sha512 integrity, which is what `npm ci` holds every fetched tarball to — the checksum of the
-// binary a pod runs. Reading the pin is all it does: whether the registry still serves those
-// tarballs is a pod's launch to find, never the image's build or a boot probe's (verifyClaude,
-// internal/daemon/bootgate.go, says why). The error names the file and what it lacks.
+// and it locks both claudeCodePackage and the per-platform package of this machine
+// (claudeCodePlatformPackages) at that version, each with a sha512 integrity, which is what `npm
+// ci` holds every fetched tarball to — the checksum of the binary a pod runs. Reading the pin is
+// all it does: whether the registry still serves those tarballs is a pod's launch to find, never
+// the image's build or a boot probe's (verifyClaude, internal/daemon/bootgate.go, says why). The
+// error names the file and what it lacks.
 func ReadClaudeCodePin(dir string) (string, error) {
+	return readClaudeCodePin(dir, runtime.GOARCH)
+}
+
+// readClaudeCodePin is ReadClaudeCodePin on a machine of goarch.
+func readClaudeCodePin(dir, goarch string) (string, error) {
+	platform, ok := claudeCodePlatformPackages[goarch]
+	if !ok {
+		return "", fmt.Errorf("no package of the Claude Code pin %s runs on GOARCH %s: a pod installs Claude Code only on amd64 and arm64", dir, goarch)
+	}
 	manifest, lock := filepath.Join(dir, "package.json"), filepath.Join(dir, "package-lock.json")
 	var pinned struct {
 		Dependencies map[string]string `json:"dependencies"`
@@ -433,7 +449,7 @@ func ReadClaudeCodePin(dir string) (string, error) {
 		return "", fmt.Errorf("the Claude Code lockfile %s records %s at %q where %s pins %s: npm ci refuses a lockfile out of step with its package.json",
 			lock, claudeCodePackage, recorded, manifest, version)
 	}
-	for _, name := range []string{claudeCodePackage, claudeCodePlatformPackage} {
+	for _, name := range []string{claudeCodePackage, platform} {
 		entry, ok := locked.Packages["node_modules/"+name]
 		switch {
 		case !ok:

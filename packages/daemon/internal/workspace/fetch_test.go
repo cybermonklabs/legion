@@ -478,6 +478,96 @@ func fillIssueClone(t *testing.T, run Runner, clock Clock, source remote) (strin
 	return clone, ensureRepoClone(context.Background(), run, clock, clone, GitHubURL(ghrepo.MustParse("acme/widgets")), source)
 }
 
+func TestGitHubTransfersKeepThePodRoute(t *testing.T) {
+	t.Parallel()
+	for _, transfer := range []string{"repository fetch", "issue clone"} {
+		t.Run(transfer, func(t *testing.T) {
+			t.Parallel()
+			for _, routed := range []bool{true, false} {
+				name := "empty include"
+				if routed {
+					name = "routed"
+				}
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					repo := localBareRemote(t)
+					upstream := fixturegit.NewGitHubStandIn(t, repo, false, testInstallationToken)
+					cache := fixturegit.NewHTTPOrigin(t, repo, "acme/widgets", testInstallationToken)
+					routes, ca := filepath.Join(t.TempDir(), "routes"), filepath.Join(t.TempDir(), "ca.pem")
+					upstreamCA, err := os.ReadFile(strings.TrimPrefix(upstream.Env[0], "GIT_SSL_CAINFO="))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(ca, slices.Concat(upstreamCA, cache.CA), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					if routed {
+						routes = writeGitRoute(t, cache)
+					} else if err := os.WriteFile(routes, nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+					env := merge(merge(os.Environ(), testIdentity), upstream.Env)
+					env = merge(env, []string{"no_proxy=127.0.0.1", "GIT_SSL_CAINFO=" + ca, "GIT_CONFIG_COUNT=1",
+						"GIT_CONFIG_KEY_0=include.path", "GIT_CONFIG_VALUE_0=" + routes})
+					run := NewPodRunner(procgroup.NoReaper, env, testTimeout, testTools(t))
+					token := staticToken(testInstallationToken)
+					clock, log := newTestClock(), func(line string) { t.Log(line) }
+					var gitDir string
+					if transfer == "issue clone" {
+						var clone string
+						clone, err = fillIssueClone(t, run, clock, issuePodRemote(t, token, "", clock, log))
+						gitDir = filepath.Join(clone, ".git")
+					} else {
+						req := fetchRequest(t)
+						req.Token, req.Clock, req.Log = token, clock, log
+						err = Fetch(t.Context(), run, req)
+						gitDir = filepath.Join(req.Root, "acme", "widgets.git")
+					}
+					if err != nil {
+						t.Errorf("transfer: %v", err)
+					}
+					if got := len(upstream.Presented()); (got == 0) != routed {
+						t.Errorf("upstream received %d authenticated requests, routed=%t", got, routed)
+					}
+					if got := cache.Presented(); (len(got) != 0) != routed || slices.ContainsFunc(got, func(password string) bool { return password != testInstallationToken }) {
+						t.Errorf("cache received %d credentials, not the expected provisioning credentials (routed=%t)", len(got), routed)
+					}
+					if err == nil {
+						head := strings.TrimSpace(runSetup(t, repo, "git", "rev-parse", "main"))
+						runSetup(t, gitDir, "git", "cat-file", "-e", head+"^{commit}")
+					}
+				})
+			}
+		})
+	}
+}
+
+func writeGitRoute(t *testing.T, cache *fixturegit.HTTPOrigin) string {
+	t.Helper()
+	dir := t.TempDir()
+	routes, ca, helper := filepath.Join(dir, "routes"), filepath.Join(dir, "ca.pem"), filepath.Join(dir, "credential")
+	if err := os.WriteFile(ca, cache.CA, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := execfile.Write(helper, []byte(`#!/bin/sh
+[ "$1" = get ] || exit 0
+path=
+while IFS= read -r line && [ -n "$line" ]; do
+	case "$line" in path=*) path=${line#path=} ;; esac
+done
+printf 'protocol=https\nhost=github.com\npath=%s\n\n' "$path" | GIT_TERMINAL_PROMPT=0 git credential fill
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	config := "[url \"" + cache.Base + "/\"]\n\tinsteadOf = https://github.com/\n" +
+		"[http \"" + cache.Base + "/\"]\n\tsslCAInfo = " + ca + "\n" +
+		"[credential \"" + cache.Base + "\"]\n\tuseHttpPath = true\n\thelper = " + helper + "\n"
+	if err := os.WriteFile(routes, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return routes
+}
+
 // Against a real git and curl reaching the stand-in as github.com, the failures a production
 // transfer met on the pack request — a 408, a transfer cut short, an HTTP/2 stream reset mid-pack —
 // are each told transient from what git prints, and the attempt after them fills the repository.
@@ -1926,11 +2016,13 @@ const testCacheToken = "cache-token-of-acme-widgets"
 // notReady polls, then 200 ready without defaultBranchOnly for wide more, as a cache of an earlier
 // release that serves every branch does, and then 200 ready with defaultBranchOnly, recording the
 // Authorization each carried. An answered request names the cache's repository, acme/widgets
-// unless repo or tarRepo says otherwise, in CacheRepositoryHeader. It counts each.
+// unless repo or tarRepo says otherwise, in CacheRepositoryHeader. A /tar answer names verified in
+// VerifiedHistoryHeader where it is set. It counts each.
 type fakeCache struct {
 	body           []byte
 	notReady, wide int
 	repo, tarRepo  string
+	verified       string
 
 	mu                sync.Mutex
 	healthAsked       int
@@ -1965,6 +2057,9 @@ func (c *fakeCache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set(CacheRepositoryHeader, cmp.Or(c.tarRepo, repo))
+		if c.verified != "" {
+			w.Header().Set(VerifiedHistoryHeader, c.verified)
+		}
 		w.Header().Set("Content-Type", "application/x-tar")
 		_, _ = w.Write(c.body)
 	default:

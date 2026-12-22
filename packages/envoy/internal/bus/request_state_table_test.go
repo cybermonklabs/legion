@@ -3,7 +3,6 @@ package bus
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -41,23 +40,16 @@ const (
 //
 // The cells run one after another, on the test's NATS account (testnats.URL), each on a client and
 // relays of its own: none runs beside another, and each opens the bucket the one before it left,
-// holding the same value. Each gives its request a deadline of its own (stateCell.own): an even
-// share, among the cells still to run, of what the test binary's deadline leaves less ownWaitSpare
-// (testwait.Remaining). So that deadline ends before the cell's own waits give up, and the binary's
-// deadline holds every cell, one whose request waits its deadline out among them; the share a cell
-// that answers at once leaves goes to the cells after it.
+// holding the same value. Each gives its request a deadline of its own (stateCell.own): what the
+// test binary's deadline leaves less ownWaitSpare (testwait.Remaining), read as the cell starts, so
+// that deadline ends before the cell's own waits give up. It is not a share of that time among the
+// cells still to run: a loaded runner can take a correct cell past such a share, and a cell whose
+// request waits its deadline out fails the test at that cell, naming it, whatever the cells after
+// it are left.
 func TestEachRequestFormAnswersEachConnectionEvent(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
 	forms, events := stateForms(), stateEvents()
-	left := 0
-	for _, form := range forms {
-		for _, event := range events {
-			if event.cell(form) != nil {
-				left++
-			}
-		}
-	}
 	for _, form := range forms {
 		t.Run(form.name, func(t *testing.T) {
 			for _, event := range events {
@@ -66,13 +58,11 @@ func TestEachRequestFormAnswersEachConnectionEvent(t *testing.T) {
 					continue
 				}
 				t.Run(event.name, func(t *testing.T) {
-					share := testwait.Remaining(t, ownWaitSpare) / time.Duration(left)
-					left--
 					rig := newStateRig(t, url)
 					if form.rooms {
 						rig.openRooms(t, url)
 					}
-					own, cancel := context.WithTimeout(context.Background(), share)
+					own, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t, ownWaitSpare))
 					defer cancel()
 					run(&stateCell{rig: rig, form: form, own: own}, t)
 				})

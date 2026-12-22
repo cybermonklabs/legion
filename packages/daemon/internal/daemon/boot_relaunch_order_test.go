@@ -100,7 +100,7 @@ func newBootRigEdited(t *testing.T, n int, store supervise.Store, edit func([]su
 			}
 		}
 	}
-	r.sup = newSupervisor(context.Background(), nil, "legion", t.TempDir(), quietLogger())
+	r.sup = newSupervisor(context.Background(), nil, "legion", "LEGION", t.TempDir(), quietLogger())
 	r.sup.deps = supervise.Deps{
 		Runtime: r.rt, Conns: fake.NewConns(), Store: store, Specs: outboxSpecs{}, Clock: clock, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},

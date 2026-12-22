@@ -27,6 +27,8 @@ type Env struct {
 	Temp       string
 	Cache      string
 	Deadline   time.Duration
+	// Deadlines is the deadline of each tool it names, in place of Deadline.
+	Deadlines map[string]time.Duration
 
 	// Classes is the census class of each of paths at side ("base" or "head"), read for the whole
 	// batch in one git process; a path git cannot classify has no class (""). Every reader of a
@@ -100,7 +102,9 @@ type Row struct {
 }
 
 // The statuses of a Row. PARTIAL is a tool that ran and read some of the change but not all of
-// it: its counts are what it read, Unread names the rest, and it is not clean.
+// it: its counts are what it read, Unread names the rest, and it is not clean. The report writes
+// no skipped row, since a selected tool its job limits keep from running is FAILED; a stored
+// report that package runs reads can still hold one.
 const (
 	StatusRan           = "ran"
 	StatusPartial       = "PARTIAL"
@@ -127,13 +131,14 @@ var sideAbandonAfter = CleanupAfterContext + 15*time.Second
 
 // Execute runs one tool over a change, in order. (1) Select; with no file and no trigger, the row
 // is "not applicable" and names the classes and triggers that would select the tool. (2) Each of
-// the tool's Configs through env.ConfigSource, then Plan under env.Deadline, which names the pin.
-// (3) Run on each side that holds input (files, plan units or a whole-tree plan) under
-// env.Deadline: the head in env.HeadRoot, the base in env.BaseRoot or, where that is "" and the
-// tool reads only its files, in <env.Temp>/<tool>-base holding the base's copy of each. (4) Drop
-// each finding on a path whose class at its side is not one of the tool's, and count it. (5) Fill
-// each empty anchor from the side's file. (6) Compare the sides through the change's renames.
-// Each failure is a FAILED row with its reason, and Execute stops at the first. env.Deadline of 0
+// the tool's Configs through env.ConfigSource, then Plan under the tool's deadline, which names
+// the pin. (3) Run on each side that holds input (files, plan units or a whole-tree plan) under
+// the tool's deadline: the head in env.HeadRoot, the base in env.BaseRoot or, where that is "" and
+// the tool reads only its files, in <env.Temp>/<tool>-base holding the base's copy of each. (4)
+// Drop each finding on a path whose class at its side is not one of the tool's, and count it. (5)
+// Fill each empty anchor from the side's file. (6) Compare the sides through the change's renames.
+// Each failure is a FAILED row with its reason, and Execute stops at the first. The tool's
+// deadline is env.Deadlines[t.Name()] where that names the tool, else env.Deadline, and one of 0
 // is DefaultDeadline. The Plan or a side that the deadline or ctx ends is FAILED with ctx's cause
 // once ctx has ended by the time within answers, whichever ended it (context.WithTimeoutCause
 // names the report's deadline), and FAILED "did not end within <deadline>" when only its own
@@ -178,7 +183,10 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 			row.ConfigNew = append(row.ConfigNew, name)
 		}
 	}
-	deadline := env.Deadline
+	deadline, ok := env.Deadlines[t.Name()]
+	if !ok {
+		deadline = env.Deadline
+	}
 	if deadline <= 0 {
 		deadline = DefaultDeadline
 	}

@@ -9,8 +9,9 @@ import type {
 import { compareTimestamps } from "../../../lib/timestamps";
 import { isIssueStatus, issueStatuses } from "../../project/board-model";
 
-/** The importer's ticker runs every five minutes; a source unchecked for two ticks is stale. */
-export const STALE_AFTER_MS = 10 * 60_000;
+/** The importer's pass reads a source again once an hour has passed since its last successful
+ *  sync, or sooner; a source unchecked for that hour and two five-minute passes more is stale. */
+export const STALE_AFTER_MS = 70 * 60_000;
 
 /**
  * What a component's fill bar says (spec item 4), over `done`/`total` only — nothing from CI or

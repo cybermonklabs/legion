@@ -76,7 +76,8 @@ func StartStallRelay(t testing.TB, target string) *StallRelay {
 	config := net.ListenConfig{Control: func(_, _ string, raw syscall.RawConn) error {
 		var set error
 		if err := raw.Control(func(fd uintptr) {
-			// The kernel raises 1 to its minimum, and the sockets the listener accepts take it.
+			// The kernel raises 1 to its minimum, and the sockets the listener accepts take it
+			// (serve sets it on each accepted socket again).
 			set = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, 1)
 		}); err != nil {
 			return err
@@ -228,6 +229,14 @@ func (r *StallRelay) serve() {
 		client, err := r.listener.Accept()
 		if err != nil {
 			return
+		}
+		// gVisor's netstack gives an accepted socket the listener's receive buffer size but not
+		// the lock a set size puts on it, so it grows that buffer with what the client sends
+		// before a stall, past what a row's filler fills. A size set on the accepted socket itself
+		// holds, as Linux holds the listener's.
+		if err := client.(*net.TCPConn).SetReadBuffer(1); err != nil {
+			_ = client.Close()
+			continue
 		}
 		server, err := net.Dial("tcp", r.target)
 		if err != nil {

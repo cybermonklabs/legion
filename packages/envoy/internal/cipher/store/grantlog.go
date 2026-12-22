@@ -106,6 +106,9 @@ type GrantLogEvent struct {
 	// Detail is the request's decision_detail: why it was denied, or why an approval granted
 	// nothing.
 	Detail string `json:"detail,omitzero"`
+	// PolicyRevision is this audit event's complete policy revision, an exact decimal string.
+	// It comes from the event, not the request's original decision: a release may use a newer one.
+	PolicyRevision string `json:"policy_revision,omitzero"`
 	// Raw is the audit row's own detail object, verbatim, so a kind this type says nothing about
 	// is still readable.
 	Raw json.RawMessage `json:"raw,omitzero"`
@@ -161,7 +164,7 @@ const readGrantLog = `select a.id, a.at, a.kind, a.actor,
 		coalesce(e.operator, ''), coalesce(c.service, ''), coalesce(created.detail->>'service', ''),
 		coalesce(r.state, ''), coalesce(r.allowed_approver, ''), coalesce(r.decided_by, ''),
 		coalesce(r.lifetime_seconds, 0), coalesce(r.reason, ''), coalesce(r.decision_detail, ''),
-		s.secrets, a.detail
+		s.secrets, a.detail, coalesce(a.detail->>'policy_revision','')
 	from audit a
 	left join enrollments e on e.id = a.enrollment_id
 	left join launcher_credentials c on c.id = e.launcher_credential_id
@@ -206,7 +209,7 @@ func ReadGrantLog(ctx context.Context, pool *pgxpool.Pool, q GrantLogQuery) ([]G
 			&ev.Session.Kind, &ev.Session.SessionID, &ev.Session.RuntimeID,
 			&ev.Person, &ev.ClaimedService, &ev.Service,
 			&ev.State, &ev.Approver, &ev.DecidedBy, &ev.LifetimeSeconds, &ev.Reason, &ev.Detail,
-			&secrets, &raw); err != nil {
+			&secrets, &raw, &ev.PolicyRevision); err != nil {
 			return nil, err
 		}
 		if len(secrets) > 0 {
@@ -280,6 +283,7 @@ func LogGrantEvent(log *slog.Logger, ev GrantLogEvent) {
 	}
 	text("reason", ev.Reason)
 	text("detail", ev.Detail)
+	text("policy_revision", ev.PolicyRevision)
 	text("raw", string(ev.Raw))
 	log.Info(GrantLogMessage, attrs...)
 }

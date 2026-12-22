@@ -1,12 +1,12 @@
 package bus
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // loweredStartLine is the INFO line of a caller's start that create lowered to the session's resume
@@ -24,7 +24,7 @@ const loweredStartLine = "session consumer created at its resume record's floor,
 func TestAPendingStartIsNotLoweredToAnOlderResumeRecord(t *testing.T) {
 	t.Parallel()
 	owner, consumers, logs := sessionConsumersLogging(t)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	const session = "ses_pending_above_record"
 	agent := contracts.LegacyAgentSubject(session)
 	filters := []string{agent}
@@ -91,7 +91,7 @@ func TestAPendingStartIsNotLoweredToAnOlderResumeRecord(t *testing.T) {
 func TestTheRecordRuleLogsEachStartItLoweredAndNoOther(t *testing.T) {
 	t.Parallel()
 	owner, consumers, logs := sessionConsumersLogging(t)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	const session = "ses_record_rule_lines"
 	agent := contracts.LegacyAgentSubject(session)
 	filters := []string{agent}

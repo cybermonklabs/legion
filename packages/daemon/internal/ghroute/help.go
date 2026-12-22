@@ -36,14 +36,15 @@ type ghSlot struct {
 
 // ghCommand is what gh's help of one command says: its canonical path (an alias resolved) and the
 // cobra aliases it lists for itself; for a group of subcommands, every subcommand and help topic it
-// lists, and the gh aliases and extensions among them; and, for a leaf, its options, its arguments,
-// whether its USAGE passes on the arguments after `--`, and whether what it passes on are git
-// clone's flags (`[-- <gitflags>...]`: repo clone, repo fork, gist clone), which cloneGitFlags
-// judges.
+// lists, the gh aliases and extensions among them, and whether it runs by itself where no
+// subcommand it lists follows it (runs: `gh codespace ports`), which makes it a leaf as well; and,
+// for a leaf, its options, its arguments, whether its USAGE passes on the arguments after `--`,
+// and whether what it passes on are git clone's flags (`[-- <gitflags>...]`: repo clone, repo
+// fork, gist clone), which cloneGitFlags judges.
 type ghCommand struct {
 	path                          []string
 	aliases                       map[string]bool
-	group                         bool
+	group, runs                   bool
 	listed, ghAliases, extensions map[string]bool
 	flags                         map[string]ghFlag
 	shorts                        map[byte]string
@@ -87,13 +88,24 @@ func readGhCommand(path []string, what string, help func(path []string) (string,
 // any other path is the help of the command a gh alias stands for, whose expansion may carry
 // arguments of its own: both are errors. A help with a `… COMMANDS` section, or a USAGE naming
 // `<command>`, is a group's: its COMMANDS and HELP TOPICS sections list what may follow it, and its
-// ALIAS COMMANDS and EXTENSION COMMANDS sections the gh aliases and extensions among them. A leaf's
-// help must list its options, --help among them, every one in a form this reads; anything else is
-// an error, since an option's arity decides which argument is a repository.
+// ALIAS COMMANDS and EXTENSION COMMANDS sections the gh aliases and extensions among them. A group
+// whose USAGE names no subcommand after its path, only `[flags]`, and whose FLAGS section lists an
+// option of its own runs by itself as well (runs), and its help is read as a leaf's too: `gh
+// codespace ports [flags]`, which lists forward and visibility, and which gh 2.98.0 and 2.104.0
+// run alone, reading its own -R, -c and --json. gh's help says no more of whether a command runs:
+// its USAGE is cobra's UseLine, which names `[flags]` for any command with an option, the --help
+// every command inherits among them. So `gh codespace [flags]` and `gh extension [flags]`, which
+// run nothing and print their help, are told apart by the options they list, the inherited --help
+// alone. A group that ran nothing and listed options of its own for its subcommands would be read
+// as running, which routes its call as a leaf's rather than letting it run with GH_CONFIG_DIR's
+// directory as a call gh only prints for does. A leaf's help must list its options, --help among
+// them, every one in a form this reads; anything else is an error, since an option's arity
+// decides which argument is a repository.
 func parseGhHelp(requested []string, what, text string) (ghCommand, error) {
 	spelled := strings.Join(append([]string{"gh"}, requested...), " ")
 	lines := strings.Split(text, "\n")
 	var usage, section string
+	ownOptions := false
 	cmd := ghCommand{
 		aliases: map[string]bool{}, listed: map[string]bool{}, ghAliases: map[string]bool{}, extensions: map[string]bool{},
 		flags: map[string]ghFlag{}, shorts: map[byte]string{},
@@ -112,6 +124,9 @@ func parseGhHelp(requested []string, what, text string) (ghCommand, error) {
 				}
 				if err := cmd.addFlag(line); err != nil {
 					return ghCommand{}, fmt.Errorf("cannot read the options of %s: %w; pass -R <owner>/<repo>", what, err)
+				}
+				if section == "FLAGS" {
+					ownOptions = true
 				}
 			case section == "ALIASES":
 				for _, alias := range strings.Split(entry, ",") {
@@ -166,10 +181,13 @@ func parseGhHelp(requested []string, what, text string) (ghCommand, error) {
 		return ghCommand{}, fmt.Errorf("cannot tell which repository the command targets: %s prints the help of `gh %s`, which lists no such alias, so it is a gh alias, whose expansion may name a repository of its own, and it sends no token; run the gh command it stands for, with -R <owner>/<repo>", what, strings.Join(cmd.path, " "))
 	}
 	args := strings.Join(words[n:], " ")
-	if ghUsageNamesSubcommands(args) {
+	switch {
+	case ghUsageNamesSubcommands(args):
 		cmd.group = true
+	case cmd.group && ownOptions:
+		cmd.runs = true
 	}
-	if cmd.group {
+	if cmd.group && !cmd.runs {
 		return cmd, nil
 	}
 	if _, ok := cmd.flags["help"]; !ok {
@@ -225,7 +243,8 @@ func ghUsageNamesSubcommands(args string) bool {
 // ghHelpTarget reads the words of `gh help <words>` as the path of the command whose help it asks
 // for, refusing what TargetOf refuses running it directly (ghWalk.check): gh runs `gh help
 // <extension>` as `gh <extension> --help`, which runs the extension on gh's token. gh's own help, a
-// command's and a help topic's, sends nothing, and is not named. A word past a leaf is that leaf's
+// command's and a help topic's, sends nothing, and is not named. A word past a leaf, or past a
+// group that runs by itself (ghCommand.runs) where it lists no such subcommand, is that leaf's
 // argument, which gh's help ignores; an option, which `gh help` takes none of, is an error.
 func ghHelpTarget(words []string, help func(path []string) (string, error)) error {
 	walk := ghWalk{help: help}
@@ -240,7 +259,7 @@ func ghHelpTarget(words []string, help func(path []string) (string, error)) erro
 			return nil
 		}
 		read, err := walk.read(word)
-		if err != nil || !read.group {
+		if err != nil || !read.group || (read.runs && !read.listed[words[i+1]]) {
 			return err
 		}
 	}

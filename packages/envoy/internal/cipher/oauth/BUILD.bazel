@@ -6,6 +6,7 @@ go_library(
         "approve.go",
         "clientauth.go",
         "codes.go",
+        "delegation.go",
         "exchange.go",
         "introspect.go",
         "minted.go",
@@ -23,6 +24,7 @@ go_library(
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/placeholder",
+        "//packages/envoy/internal/cipher/podperson",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/oidc",
@@ -49,7 +51,9 @@ go_test(
         "decide_carry_test.go",
         "dpop_proof_unstorable_test.go",
         "ended_request_test.go",
+        "enrolled_key_test.go",
         "exchange_test.go",
+        "grant_refusal_test.go",
         "held_deadline_test.go",
         "held_test.go",
         "identity_registry_test.go",
@@ -65,13 +69,16 @@ go_test(
         "locked_buffer_helpers_test.go",
         "minted_test.go",
         "narrowing_test.go",
+        "natsprobe_pod_test.go",
         "parallel_rule_test.go",
+        "person_pod_test.go",
         "person_signin_test.go",
         "pod_session_key_test.go",
         "project_access_failures_test.go",
         "project_scope_test.go",
         "provider_test.go",
         "refusal_corpus_test.go",
+        "refusal_hint_test.go",
         "restricted_machine_test.go",
         "result_grant_test.go",
         "second_signin_test.go",
@@ -79,7 +86,10 @@ go_test(
         "unreadable_key_set_test.go",
         "valid_for_test.go",
     ],
+    # After its tests pass, the database-skip count over this run's log.
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
+        "//packages/envoy/cmd/natsprobe",  # keep
         "//packages/envoy/internal/cipher/api:all_files",  # keep
         "//packages/envoy/internal/cipher/exchange:all_files",  # keep
         "//packages/envoy/internal/cipher/identity/github:all_files",  # keep
@@ -89,13 +99,16 @@ go_test(
         "//packages/envoy/internal/cipher/oauthstore:all_files",  # keep
     ],
     embed = [":oauth"],
-    # Its tests use the Postgres server BROKER_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = [
-        "external",
-        "native-envoy-go",
-        "requires-network",
-    ],  # keep
+    # The probe is built by Bazel rather than by the host Go tool in this test.
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "natsprobe",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/natsprobe)",
+        }],
+    })},  # keep
+    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
@@ -103,6 +116,7 @@ go_test(
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/exchange",
+        "//packages/envoy/internal/cipher/groups/groupstest",
         "//packages/envoy/internal/cipher/hold",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/github",
@@ -112,6 +126,8 @@ go_test(
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/placeholder",
+        "//packages/envoy/internal/cipher/podperson",
+        "//packages/envoy/internal/cipher/podperson/podpersontest",
         "//packages/envoy/internal/cipher/policy/policytest",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
@@ -122,9 +138,11 @@ go_test(
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/cipher/wire",
+        "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
@@ -136,6 +154,7 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
+        "//packages/envoy/testtransport",
         "@com_authelia_provider_oauth2//:oauth2",
         "@com_authelia_provider_oauth2//compose",
         "@com_authelia_provider_oauth2//handler/rfc8693",

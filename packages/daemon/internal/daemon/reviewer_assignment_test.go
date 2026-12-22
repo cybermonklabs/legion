@@ -107,7 +107,7 @@ func newAssignedReviewerRig(t *testing.T, github string) *assignedReviewerRig {
 	ctx := context.Background()
 	rig.rt = fake.NewRuntime()
 	conns := fake.NewConns()
-	sup := newSupervisor(ctx, nil, "legion", t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, nil, "legion", "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rig.rt, Conns: conns, Store: &outboxClaimStore{}, Specs: builder, Clock: rig.clock, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
@@ -120,7 +120,7 @@ func newAssignedReviewerRig(t *testing.T, github string) *assignedReviewerRig {
 	if rig.token, err = claim.NewToken("legion", "CAPTURE-1", claim.RoleReviewer); err != nil {
 		t.Fatal(err)
 	}
-	if rig.machine, _, err = sup.Create(ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: "CAPTURE-1",
+	if rig.machine, _, err = createPinnedForTest(t, sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: "CAPTURE-1",
 		Issue: "CAPTURE-1", Role: claim.RoleReviewer, State: supervise.StateQueued}, ""); err != nil {
 		t.Fatalf("create the reviewer's claim: %v", err)
 	}

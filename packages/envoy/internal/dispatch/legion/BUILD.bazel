@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags odatrace
+
 go_library(
     name = "legion",
     srcs = [
@@ -27,11 +29,13 @@ go_library(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/redact",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -58,8 +62,10 @@ go_test(
         "released_hold_test.go",
         "session_title_test.go",
         "setting_write_test.go",
+        "sqlstate_sites_test.go",
         "state_message_rank_test.go",
         "state_message_step_role_test.go",
+        "state_token_test.go",
         "tree_test.go",
         "waiting_line_test.go",
         "whole_read_test.go",
@@ -72,13 +78,8 @@ go_test(
     ],
     deadline = 3600,  # keep
     embed = [":legion"],
-    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = [
-        "external",
-        "native-envoy-go",
-        "requires-network",
-    ],  # keep
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],
     # forced-order.sh compiles this package's tests through //packages/envoy/scripts:forced_order_linked_go_srcs.
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
@@ -88,6 +89,7 @@ go_test(
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
@@ -97,7 +99,9 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/testnatsstream",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",

@@ -34,6 +34,9 @@ import (
 // could tie the call to a test (a test that starts a program with an environment of its own hides
 // its name; Bazel's own test-setup.sh runs whoami and file in every test), and the ldd this code
 // runs. A test that starts running another host program adds it there, or declares it as a tool.
+// mise is left out although that observation saw it run: stage1_skeleton_test runs it only when the
+// first tmux on PATH is a script (stage1-skeleton.sh:175-183), which the observation's own tmux shim
+// was, and CI's first tmux is a binary.
 // A program that is not on PATH is null, so a runner with it and one without it differ: a test
 // that skips where the program is missing (workspace_test without codegraph) reuses no result
 // across the two. setup-bazel's warm-up reads the same file
@@ -44,8 +47,10 @@ var runnerTools = strings.Fields(runnerToolsList)
 var runnerToolsList string
 
 // python3ImportsScript is the script the runner's python3 runs, isolated (-I: no user site and no
-// PYTHON* variable, as a test's environment holds neither), to name the files the tests' imports
-// beyond the standard library load. For `import yaml`, each module's source by its name, and as
+// PYTHON* variable), to name the files the tests' imports beyond the standard library load from
+// the runner itself. A test that names bazel/tools/defs.bzl's pyyaml tool gets PYTHONPATH from
+// with-tools.sh and imports the declared PyYAML instead; the runner's yaml is for the others. For
+// `import yaml`, each module's source by its name, and as
 // "<name> bytecode" the cached bytecode python3 runs in its place whenever its header matches the
 // source. For libpq, the file ctypes loads as scripts/e2e/lib/loopback-dsn.py loads it: the mapping
 // that holds PQconninfoParse, whatever the file behind the library's name is called. It prints

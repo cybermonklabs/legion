@@ -27,14 +27,14 @@
  *     <source features>, label-features-contracts.ts LabelFeatures) does not run (ownerCasesSet:
  *     a head that holds sub-owners and whose launch composes none runs no set),
  *     `<case>-<arm>-<family> <set>: <reason>`, one a line, and nothing where every set of the
- *     list's cases runs. scored-job.sh leaves those run cases out of its Job.
+ *     list's cases runs: a caller of the rig leaves those run cases out before it starts them.
  *   owner-cases.ts question <arm>
  *     Prints the question that the owner answers after its plan, for arms h and n; prints nothing
  *     for d, e, r and a, which are asked none.
  *   owner-cases.ts arm <arm>
  *     Prints what the arm gives its owner (ARMS), `<label> <guidance> <question>`: its label, then
- *     `yes` or `no` for the plan guidance file and for the question. rig.sh and scored-job.sh
- *     read it, so the arms' facts are written here alone.
+ *     `yes` or `no` for the plan guidance file and for the question. rig.sh reads it, so the arms'
+ *     facts are written here alone.
  *   owner-cases.ts texts
  *     Prints each path of OWNER_TEXTS, one a line, which owner-cases.sh's owner_cases_texts replaces in the
  *     case's checkout with the label's own copy.
@@ -268,8 +268,8 @@ interface SetDecision {
 /** Whether the original source head's features call for `set`, and whether it runs: a set is
  * called for by the head's feature even when the entry cannot launch it yet. Where the head holds
  * sub-owners and its label's launch composes no sub-owner's (SUB_OWNERS_NOT_RUN, with the probe's
- * line), no set it calls for runs, each refused before its runs start (owner-cases-run.ts,
- * scored-job.sh) and UNKNOWN in its cell (owner-cases-score.ts); a set's own reason not to run,
+ * line), no set it calls for runs, each refused before its runs start (owner-cases-run.ts) and
+ * UNKNOWN in its cell (owner-cases-score.ts); a set's own reason not to run,
  * where it has one, follows. Where that label launches one, each set runs as its own features say,
  * and a run starts each sub-owner its owner's plan names (owner-cases-run.ts). */
 export function ownerCasesSet(features: Features, set: OwnerCasesSet): SetDecision {
@@ -422,7 +422,7 @@ function formParts(body: string): Map<string, string> | undefined {
  * `precondition`?, `actor` and `file`. Its name and its markdown, or undefined for a body that
  * carries no text (a name alone makes an empty document) or is neither form.
  */
-export function uploadOf(body: string): { name: string; markdown: string } | undefined {
+function uploadOf(body: string): { name: string; markdown: string } | undefined {
   const parts = formParts(body);
   if (parts !== undefined) {
     const name = parts.get("name");
@@ -507,16 +507,62 @@ const plannedOf = new WeakMap<
   PlannedWrites,
   { states: readonly PlanWrite[]; unstored: readonly UnstoredUpload[] }
 >();
+/** How many words a sentence the owner sent after its planning part ended holds at least, for a
+ * sub-owner's stored text that holds it to carry it (planned); a word is a run of non-space
+ * characters that holds a letter. A heading, a block's fences and opener and a short sentence such
+ * as "On Claude." hold fewer, and two sessions write those alike; two sessions write one sentence
+ * of eight words alike where one copies it, or both copy a text they read. */
+const CARRIED_WORDS = 8;
+/** `text` with each run of white space in it, line ends among them, as one space. */
+const spaced = (text: string) => text.replace(/\s+/g, " ").trim();
+/** The texts a write's body sends: each part of a `multipart/form-data` body (formParts), else each
+ * string of a JSON body, at any depth, else the body itself. An edit sends the text it adds alone,
+ * never the document it leaves. */
+function sentTexts(body: string): string[] {
+  const parts = formParts(body);
+  if (parts !== undefined) return [...parts.values()];
+  let sent: unknown;
+  try {
+    sent = JSON.parse(body);
+  } catch {
+    return [body];
+  }
+  const texts: string[] = [];
+  const walk = (value: unknown): void => {
+    if (typeof value === "string") texts.push(value);
+    else if (Array.isArray(value)) value.forEach(walk);
+    else if (typeof value === "object" && value !== null) Object.values(value).forEach(walk);
+  };
+  walk(sent);
+  return texts;
+}
+/** The sentences of `texts` a copy of them carries: each line split after each `.`, `!` or `?` that
+ * white space follows, its white space as one space (spaced), that holds CARRIED_WORDS words or
+ * more. */
+function carriedSentences(texts: readonly string[]): string[] {
+  return texts
+    .flatMap((text) => text.split("\n"))
+    .flatMap((line) => line.split(/(?<=[.!?])\s+/))
+    .map(spaced)
+    .filter(
+      (sentence) =>
+        sentence.split(" ").filter((word) => /\p{L}/u.test(word)).length >= CARRIED_WORDS
+    );
+}
 /** Of the run's writes, in log order, but the owner's writes after its planning part ended
  * (`partWrites`) and in its question turn after the sub-owners (`questionFrom`), which are not
  * part of the case: each stored state of a planned issue's document, from each write the replay
  * answered with a 2xx whose line names the text it stored (`storedText`), an upload, an edit or a
  * filing's spec alike; and each text upload to a planned issue the replay stored nothing of, which
  * it refused (`answered: false`), answered as not captured (`captured: false`) or answered with
- * another status (a 409 or a 400). Each sub-owner's write is part of the case. A sub-owner's state
- * of a document the owner wrote after its part ended, before the sub-owners, is thrown: the replay
- * stored that state over the owner's later write (a sub-owner's edit stores the whole document),
- * so no plan the run left is the one the owner's part left. */
+ * another status (a 409 or a 400). Each sub-owner's write is part of the case. Two of a sub-owner's
+ * states are thrown, since the replay served the sub-owner what the owner wrote after its part
+ * ended, before the sub-owners, so no plan the run left is the one the owner's part left. One is a
+ * state of a document the owner wrote then: the replay stored it over the owner's later write (a
+ * sub-owner's edit stores the whole document). The other is a state of any document whose text
+ * holds a sentence (carriedSentences) that a body the owner sent then, in a write the replay
+ * answered with a 2xx, holds and that no text of the owner's part holds: neither a body the owner
+ * sent in its part, in such a write, nor a text the replay stored from one. */
 function planned(evidence: PlannedWrites) {
   const known = plannedOf.get(evidence);
   if (known !== undefined) return known;
@@ -529,10 +575,24 @@ function planned(evidence: PlannedWrites) {
   const subOwnersFrom = evidence.subOwners?.[0]?.writesFrom ?? Number.POSITIVE_INFINITY;
   const questionFrom = evidence.questionFrom ?? Number.POSITIVE_INFINITY;
   const ownerLater = new Map<string, number>();
+  // Where the run's part ended and it started sub-owners: each text of the owner's part, spaced,
+  // and each sentence the owner sent after it, before the sub-owners, that none of them holds,
+  // with the line of its first write.
+  const carries = Number.isFinite(partEnd) && Number.isFinite(subOwnersFrom);
+  const partTexts: string[] = [];
+  const ownerSent = new Map<string, number>();
   for (const [index, write] of evidence.writes.entries()) {
     const line = index + 1;
     const later = line >= questionFrom || (line > partEnd && line < subOwnersFrom);
     if (isAnsweredWrite(write) && write.status >= 200 && write.status < 300) {
+      if (carries && line <= partEnd) {
+        partTexts.push(...sentTexts(write.body).map(spaced));
+        if (write.storedText !== undefined) partTexts.push(spaced(write.storedText.markdown));
+      } else if (carries && line < subOwnersFrom) {
+        for (const sentence of carriedSentences(sentTexts(write.body)))
+          if (!ownerSent.has(sentence) && !partTexts.some((text) => text.includes(sentence)))
+            ownerSent.set(sentence, line);
+      }
       const stored = write.storedText;
       if (stored === undefined || !evidence.case.plans.includes(stored.issue)) continue;
       if (later) {
@@ -546,6 +606,16 @@ function planned(evidence: PlannedWrites) {
         throw new Error(
           `the owner wrote ${stored.issue}'s ${stored.name} at line ${owner} of case/dispatch-writes.jsonl, after its planning part ended at line ${partEnd}, and the sub-owner of task ${task} wrote that document again at line ${line}, a state stored over the owner's later write: the run's plans are not as the owner's part left them, so it is no scored run`
         );
+      }
+      if (line >= subOwnersFrom && ownerSent.size > 0) {
+        const text = spaced(stored.markdown);
+        const carried = [...ownerSent].find(([sentence]) => text.includes(sentence));
+        if (carried !== undefined) {
+          const task = evidence.subOwners?.findLast((each) => each.writesFrom <= line)?.task;
+          throw new Error(
+            `the owner wrote ${JSON.stringify(carried[0])} at line ${carried[1]} of case/dispatch-writes.jsonl, after its planning part ended at line ${partEnd}, and the sub-owner of task ${task} stored that text in ${stored.issue}'s ${stored.name} at line ${line}, though no text of the owner's part held it: the run's plans carry what the owner wrote after its part, so it is no scored run`
+          );
+        }
       }
       states.push({ ...stored, at: write.at, line });
       continue;

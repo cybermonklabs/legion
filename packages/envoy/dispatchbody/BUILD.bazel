@@ -18,5 +18,4 @@ go_test(
     name = "dispatchbody_test",
     srcs = ["dispatchbody_test.go"],
     embed = [":dispatchbody"],
-    tags = ["native-envoy-go"],
 )

@@ -121,7 +121,14 @@ describe("consumer delivery", () => {
           expect(warnings).toContain(
             "envoy: a card was not shown here; the session it names is closed"
           );
-          expect(session.replies(inbox)).toEqual(["received", "nak"]);
+          // The switch closed the relay before the claim went back: the close naks the frame,
+          // its refusal summary and its class just before.
+          expect(session.replies(inbox)).toEqual([
+            "received",
+            "refusal:closed:0:0:1:switch",
+            "refused:switch",
+            "nak",
+          ]);
         });
       } finally {
         stopSink();
@@ -190,7 +197,14 @@ describe("consumer delivery", () => {
               { ...sessionContext(moved), hasPendingMessages: () => false, isIdle: () => true }
             );
           };
-          expect(await givenUp(10, "notice-moved")).toEqual(["received", "nak"]);
+          // The switch closed the relay while the notice was in flight: the close naks the frame,
+          // and its summary counts every failure of both frames since the last frame the host took.
+          expect(await givenUp(10, "notice-moved")).toEqual([
+            "received",
+            "refusal:closed:0:0:7:busy+switch",
+            "refused:switch",
+            "nak",
+          ]);
 
           // The conversation the host moved to was shown nothing of that frame: no card of it,
           // and no notice naming it.
@@ -678,16 +692,16 @@ describe("consumer delivery", () => {
     /** Boots a session following INFRA-370's topic, relays the comment event - cut, or the
      *  stand-in when `omitted` - on the session's own consumer, the one path a frame reaches it
      *  by, and answers the comment read with `read`. Returns the card its agent was prompted
-     *  with. The read runs under a bound of its own (`WHOLE_BODY_TIMEOUT_MS` in `envoy.ts`,
-     *  10 s), the signal its client hands each request (`AbortSignal.timeout`), at whose end a
-     *  fetch that honours it ends the read and the card keeps what the event carried and the note
-     *  that says so. So the frame is relayed on the test's clock (`onPassClock`), where that bound
-     *  ends only once the clock moves, which it never does here: the card is what the route
-     *  answered, however long the host takes over the read. The read first reads the session's
-     *  envoy.json files from disk (`readEnvoyConfig`), work no count of turns measures, so the
-     *  wait for the frame's done is `wait`, with no bound of turns. What can hang is a card that
-     *  is never delivered for the relayed comment event: that wait ends at the row's deadline,
-     *  read in real time, naming it. */
+     *  with. The read runs under a bound of its own (`WHOLE_BODY_TIMEOUT_MS` in
+     *  `@legion/envoy-client/delivery`, 10 s), the signal its client hands each request
+     *  (`AbortSignal.timeout`), at whose end a fetch that honours it ends the read and the card
+     *  keeps what the event carried and the note that says so. So the frame is relayed on the
+     *  test's clock (`onPassClock`), where that bound ends only once the clock moves, which it
+     *  never does here: the card is what the route answered, however long the host takes over
+     *  the read. The read first reads the session's envoy.json files from disk
+     *  (`readEnvoyConfig`), work no count of turns measures, so the wait for the frame's done is
+     *  `wait`, with no bound of turns. What can hang is a card that is never delivered for the
+     *  relayed comment event: that wait ends at the row's deadline, read in real time, naming it. */
     async function cardForCutComment(
       name: string,
       read: (path: string) => Response | undefined,
@@ -793,9 +807,9 @@ describe("consumer delivery", () => {
     );
 
     // The comment changed after its event was written. The card re-reads it, so it prints the
-    // comment as it stands: the deleted line every read prints in place of the body a delete
-    // cleared, or the words an edit wrote with the edited mark beside them. The part the event
-    // carried is in neither, nor the note that the body was cut.
+    // comment as it stands: no body for one a delete cleared, or the words an edit wrote, and the
+    // mark every read prints for the change as the card's note. The part the event carried is in
+    // neither, nor the note that the body was cut.
     test(
       "is prompted with the deleted line for a comment deleted since",
       inRow(async () => {
@@ -815,8 +829,9 @@ describe("consumer delivery", () => {
         );
 
         expect(card).toContain(
-          `body: ${JSON.stringify("Deleted by user alice at 2026-11-03T00:00:00Z")}`
+          `body_note: ${JSON.stringify("Deleted by user alice at 2026-11-03T00:00:00Z")}`
         );
+        expect(card).not.toContain("body: ");
         expect(card).not.toContain(CARRIED);
         expect(card).not.toContain("first part only");
       })
@@ -840,8 +855,9 @@ describe("consumer delivery", () => {
         );
 
         expect(card).toContain(
-          `body: ${JSON.stringify("The paragraph as edited.\n\nAnd a second one. · edited 2026-11-03T00:00:00Z")}`
+          `body: ${JSON.stringify("The paragraph as edited.\n\nAnd a second one.")}`
         );
+        expect(card).toContain(`body_note: ${JSON.stringify("edited 2026-11-03T00:00:00Z")}`);
         expect(card).not.toContain(CARRIED);
         expect(card).not.toContain("first part only");
       })

@@ -3,12 +3,12 @@ package api
 import (
 	"context"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -98,17 +98,20 @@ func (s *server) inboxAssigneeFilter(ctx context.Context, raw string, caller mod
 	}
 }
 
-// inboxListedAsks is the filter of the asks the Inbox lists, over the ask aliased a, its issue i and
-// its own document ar (the joins of askReadFrom): an open ask, as its row and its node both say
-// (askOpenOf), on an open issue where it has one, of the project $1 names, or of any where $1 is
-// empty. listInbox reads it twice, as its own filter and as the filter of `subjects`, the issues
-// its priority walk climbs from, so the walk climbs from the issue of every ask the read can list:
-// a change of which asks the Inbox lists moves the walk with it, and no listed ask reads a
-// resolved priority of null for want of a climb. The count reads take it as the filter of their one
-// statement (inboxCountRowsStatement, api/inbox_counts.go), so they count the asks this read lists.
-var inboxListedAsks = askOpenOf("a") + `
-		  and (i.key is null or i.closed_at is null)
-		  and ($1 = '' or coalesce(i.project_key, ar.project_key) = $1)`
+var inboxOpenAsk = askOpenOf("a") + `
+		  and (i.key is null or i.closed_at is null)`
+
+// Use the same filter for the list, its priority walk, the counts, and write answers so that they
+// cannot disagree about which asks the Inbox shows. $1 narrows to a project; empty means all.
+func inboxListedAsks(viewer string) string {
+	return inboxOpenAsk + `
+		  and ($1 = '' or ` + askOwnerProject + ` = $1)
+		  and ` + askProjectVisible(viewer)
+}
+
+const inboxViewer = "(select arg from ask_visibility)"
+
+var inboxListFilter = inboxListedAsks(inboxViewer)
 
 func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
@@ -117,6 +120,11 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	project := strings.TrimSpace(r.URL.Query().Get("project"))
 	assigneeMode, assigneeLogin, err := s.inboxAssigneeFilter(r.Context(), r.URL.Query().Get("assignee"), caller)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	credential, err := s.requestCredentialArgument(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -152,31 +160,37 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	// row leaves its snooze out (inboxAtTheCut). An ask whose person rests on a project default
 	// that the records at the cut do not give has no person at the cut, which is neither the
 	// filter's person nor nobody, so it is in no ?assignee= answer.
-	//
-	// The caller's login is bound only where the snooze join that reads it is added, and the join
-	// names it by the place it is appended at, so no other argument moves it.
+	// Bind no snooze login for an as-of read, because it has no snooze join.
 	_, atCut := asof.CutFrom(r.Context())
-	args := []any{project, assigneeMode, assigneeLogin}
+	args := []any{project, assigneeMode, assigneeLogin, credential, caller.ID}
 	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
-	if !atCut {
-		args = append(args, model.CanonicalLogin(caller.ID))
+	if atCut {
+		args = args[:4]
+	} else {
 		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
-		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $`+strconv.Itoa(len(args))
+		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $5`
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `
-		with recursive subjects as (
+	ctx := r.Context()
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	rows, err := tx.Query(ctx, `
+		with recursive ask_visibility as materialized (select `+access.ResolveArgumentSQL("$4")+` as arg), subjects as (
 			select distinct i.key
 			from asks a
 			join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
-			where `+inboxListedAsks+`
+			where `+inboxListFilter+`
 		), `+refs.IssuePriorityTerms+`
 		select `+askReadColumns+`,
 		       i.key, i.title, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
 		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`
 		`+askReadFrom+`
 		`+refs.IssuePriorityJoin+snoozeJoin+`
-		where `+inboxListedAsks+`
+		where `+inboxListFilter+`
 		  and ($2 = ''
 		       or ($2 = 'unassigned' and `+askedOfPersonExpression+` is null)
 		       or ($2 = 'login' and `+askedOfPersonExpression+` = $3))
@@ -234,7 +248,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	applyAskDetails := queueAskReadDetails(r.Context(), batch, caller, askPointers)
 	gates := queueApprovalGates(r.Context(), batch, issueKeys)
 	if batch.Len() != 0 {
-		if err := s.deps.Store.Pool.SendBatch(r.Context(), batch).Close(); err != nil {
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -247,11 +261,16 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	// registers its texts with this reader, and one query answers the page.
 	trees := wantsDisplayTrees(r)
 	reader := s.readDisplayTrees(r.Context(), trees)
-	threads, err := s.loadAskThreads(r.Context(), caller, askIDs, reader)
+	threads, err := s.readAskThreads(ctx, tx, caller, askIDs, reader)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if err := tx.Commit(ctx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	resolveRoute := s.askRouteReachReader(ctx)
 	gated := 0
 	for index := range asks {
 		if issue := asks[index].Issue; issue != nil {
@@ -261,6 +280,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 			gated++
 		}
 		asks[index].Thread = threads[asks[index].ID]
+		resolveRoute(&asks[index].Thread.askReach)
 		// The row's shape is taken once the ask is final: attachAskReadFields has just written
 		// the part ids of its options and of its answer into the row these fields stand in
 		// front of.

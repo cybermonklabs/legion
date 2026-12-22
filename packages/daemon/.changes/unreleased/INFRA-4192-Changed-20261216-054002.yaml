@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+    `legion gh` no longer sends a keyed workflow dispatch again after its answer was lost, when a
+    run of the same dispatch within 15 minutes finds the journaled attempt. That run looks for the
+    run by its key, as before, and where it finds none within 3 minutes, or GitHub's run list cannot
+    be read, gh gets a 502 that says the outcome is unknown, names the key and says to look for a
+    run whose title holds it; the same dispatch made after that answer goes out as a new one. Where
+    the session's journal cannot be opened or written, or the attempt's lock cannot be taken, the
+    dispatch still goes out unkeyed with a warning on standard error, as before, and a run of it
+    again can start a second run. A journal that cannot be read or does not parse now prints such a
+    warning too, naming its file, before it starts empty. A keyed dispatch asks GitHub for the run
+    it starts (`return_run_details`, in API version 2022-11-28 or a request that names none), so gh
+    gets the run's `workflow_run_id`, `run_url` and `html_url` from GitHub's answer, and a run found
+    after a lost answer is answered the same way, never with a 204.
+time: 2026-12-16T05:40:02Z
+custom:
+    Issue: INFRA-4192

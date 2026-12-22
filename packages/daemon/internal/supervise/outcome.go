@@ -141,6 +141,18 @@ func sendOutcome(err error) runtime.Outcome {
 	return runtime.OutcomeTransportLost
 }
 
+// agentAnswered reports whether o is the agent's own answer to a prompt of the task, refusing it
+// (busy, refused with a code, or refused with none), rather than a send that failed on the
+// daemon's or the shim's side. agentRefusalOutcome keeps a send's outcome (sendOutcome) in this
+// set or out of it, so the refusal reads either one alike (refused).
+func agentAnswered(o runtime.Outcome) bool {
+	switch o {
+	case runtime.OutcomeAgentBusy, runtime.OutcomePromptRefused, runtime.OutcomeUnrecognised:
+		return true
+	}
+	return false
+}
+
 // agentRefusalOutcome is the outcome of the agent's answer to a prompt of the task that ran no
 // turn, where o is what the stream minted from the answer's frame. It is the one rule for the
 // three places the agent gives that answer — the send refused outright (refused), the

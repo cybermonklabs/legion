@@ -1,0 +1,32 @@
+kind: Added
+body: |-
+  Dispatch records the attestations of an issue's tasks and the acceptance an issue's assignee
+  gives a pull request, the records its check of a pull request reads.
+
+  - `PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}`, served at `/api/v1`
+    and `/api/v2`, takes the verdict a testing or review step of the issue's Legion daemon gave on
+    a task's work: `step`, `entry`, `attempt`, `source_head`, `read_head`, `verdict` (`pass`,
+    `fail` or `read`) and `report`. Only the issue's daemon writes it (`403 STEP_WRITER`
+    otherwise). A write whose attempt and entry are not below the ones held replaces the
+    attestation's fact; a lower one changes nothing. `GET /issues/{key}/attestations`, at both
+    versions too, lists every attestation of the issue.
+  - The step write and the commits write take the issue's assignee as a second writer, for a run
+    of role `acceptance` alone: a person's sign-in, or a personal agent token or broker token that
+    holds `person` and acts for that person. The run names that person as its maker, with the
+    session the credential acted through, and the person writes only a run it made. Its id is a
+    random (version 4) uuid, or its acceptance id: the version 5 uuid in the namespace
+    `defc261e-1c99-5eb3-8b55-0df00d117e45` of `<issue>/<repo>/<pull_request>/<end_commit>`, so a
+    retried acceptance is one record. Any other id is `400 STEP_INPUT`, so nobody can make a node
+    at a run id the daemon derives. A person's step write takes `end_commit`, so the write that
+    makes an acceptance names the head it accepts; the daemon's takes none. A person states only an acceptance's fields: its task,
+    step, kind, role, generation, `started_at`, `ended_at`, `result`, `repo`, `pull_request`,
+    `start_commit` and `end_commit`. Another person, an issue with no assignee, a run another
+    writer made, a run of another role and any other field are `403 STEP_WRITER`. The issue's
+    claim gives no right to write, and the merge bot's gate counts only a run the Legion daemon
+    made.
+  - A plan's task takes `attesters`, each `{task, place}`, the steps of the plan that attest its
+    work: `[]` where the plan requires none, and `null` where the write named none. A write at the
+    plan's version fills attesters the plan holds none of.
+time: 2026-12-20T07:37:59Z
+custom:
+  Issue: INFRA-3570

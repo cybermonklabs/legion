@@ -1,16 +1,18 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 
 # Job test-arm64: the session message-wait script's test (`bun test --timeout 200000
 # scripts/sessions` from the root). The suite creates a session-store database on the server
-# LEGION_TEST_PG_DSN names (the leg's Postgres service; the macros give it to each external target),
-# refuses without one, and spawns message-wait.ts. Both import node: builtins and bun alone, so the
+# LEGION_TEST_PG_DSN names, the target's postgres_bun service, a Postgres of its own, refuses
+# without one, and spawns message-wait.ts. It runs in the sandbox under block-network and reads no
+# server a job runs, so Bazel reuses its pass. Both import node: builtins and bun alone, so the
 # job installs nothing and this target runs with no install: a change to bun.lock or a manifest
 # does not reach it.
 #
 # --timeout is the command's one guard
 # (docs/testing/a-bun-test-waits-for-its-fact-and-its-command-sets-its-one-guard.md): a hang guard
 # sized to the runs a test waits for, not to a machine. Each run `measured` makes is killed at
-# killAfterMs, 60 s unless the row passes less; no test without a guard of its own waits for more
+# 60 s; no test without a guard of its own waits for more
 # than three of those in a row, and 20 s more is the allowance for its database's create, writes
 # and deletes, so a hung run of `measured`'s fails its test by its own kill. The two spawns with no
 # kill, the usage row's and the view row's, end at this guard and at the view row's own 60 s. With
@@ -30,7 +32,7 @@ bun_test(
     directory = "",
     install = False,
     script = None,
-    tags = ["requires-network"],
+    services = ["postgres_bun"],
 )
 
 # Job test-arm64: the session message-wait script's lint (`bunx biome check --error-on-warnings
@@ -67,19 +69,12 @@ bun_script_test(
     directory = "",
 )
 
-# The archive reader and the bucket stand-in imported by pi-legion's rebuild and its tests.
+# The archive reader imported by pi-legion's rebuild script.
 filegroup(
     name = "archive_reader",
-    srcs = [
-        "__tests__/archive-stand-in.ts",
-        "archive.ts",
-    ],
+    srcs = ["archive.ts"],
     visibility = ["//packages/pi-legion:__pkg__"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()

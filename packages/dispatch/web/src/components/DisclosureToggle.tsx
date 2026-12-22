@@ -25,22 +25,29 @@ export function ChevronIcon({ expanded }: { expanded: boolean }): ReactNode {
 /** The one fold control: a labelled chevron button that reveals rows beneath it (the Agents
  * page's `Inactive (N)` sessions and `Show N older` exchanges, a component's `Show N done`
  * issues). `textClassName` is the text tone of the surface it sits on: the canvas by default,
- * `textSecondaryOnSurface` inside a card. */
+ * `textSecondaryOnSurface` inside a card. `controls` is the id of the element it folds, where
+ * that element stays in the page while folded. */
 export function DisclosureToggle({
+  controls,
   expanded,
   label,
   onToggle,
+  testId,
   textClassName = textSecondaryOnCanvas,
 }: {
+  controls?: string;
   expanded: boolean;
   label: string;
   onToggle: () => void;
+  testId?: string;
   textClassName?: string;
 }): ReactNode {
   return (
     <button
+      aria-controls={controls}
       aria-expanded={expanded}
       className={`flex min-h-11 items-center gap-1 text-sm font-medium ${textClassName}`}
+      data-testid={testId}
       onClick={onToggle}
       type="button"
     >

@@ -1,0 +1,5 @@
+go_test(
+    name = "plain_test",
+    srcs = ["plain_test.go"],
+    services = ["postgres"],
+)

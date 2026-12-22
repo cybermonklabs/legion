@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The merge-window reconcile rotates the repository that gets the first turn of each pass, from a
+  record every replica shares, so a slow repository no longer keeps the next one from completing a
+  read. Each attempted repository logs whether its read completed, a repository the deadline left
+  unstarted is a logged failure, and a failed read names its stage and the GitHub call or pacing
+  wait that stopped it. The stale-mergeability repair takes at most one minute of a pass and gives
+  each stale head and repository its turn.
+time: 2026-12-19T23:02:47Z
+custom:
+  Issue: INFRA-7964

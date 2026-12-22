@@ -548,7 +548,9 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 		"Its newest eligible observation decides, including fail after pass. " +
 		"Keep earlier valid observations: supersession needs no retraction. Correct false evidence with a retraction. " +
 		"A new deployment or changed observation input needs a new live observation. " +
-		"A failed live result for missing deploy evidence reads not known. The look can still be pending. " +
+		"Record missing deploy evidence as a failed live result only for a production or graph check. Dispatch reads it as not known. " +
+		"For any other check, missing deploy evidence is no result: run it at the commit its line names and record what you observed. " +
+		"The look can still be pending. " +
 		"Do not invent a behaviour failure that nobody observed. " +
 		"Then report with the legion tool's handoff_complete, check_opened_at and look_id from this task and a verdict, committing nothing. " +
 		"Report pass once each check you run has a result that passes at its commit. " +
@@ -565,13 +567,13 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 		"An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.")
 	if last {
 		text.WriteString(" Report pending for a requirement still unobserved. " +
-			"Keep a failed live result for missing deploy evidence, but record no invented behaviour result. " +
+			"Keep a production or graph check's failed live result for missing deploy evidence, but record no invented behaviour result. " +
 			"This last look's pending carries no wake_at and closes the check as not run. " +
 			"Before reporting it, write on the pull request why the check did not run within the bound.")
 	} else {
 		text.WriteString(" Report pending when production does not carry the merge yet, or a requirement is still unobserved. " +
 			"Name what is missing in the summary. " +
-			"Keep a failed live result for missing deploy evidence, but record no invented behaviour result. " +
+			"Keep a production or graph check's failed live result for missing deploy evidence, but record no invented behaviour result. " +
 			"A pending report also carries wake_at, an RFC 3339 time: when you want your next look. " +
 			"Besides it, only the look at the check's bound and the retry of a look nobody reported start one. " +
 			"A time less than a minute ahead is moved out to a minute. " +
@@ -1008,6 +1010,16 @@ func (e *Engine) closeCheck(ctx context.Context, tx pgx.Tx, check *record.Produc
 // closes it owes, with the entry into verifying it was made in, so a further look that reopens
 // the check before that read leaves the judgement owed. A tree past its linger can close after its
 // last blocking check ends.
+//
+// A verifying member of a tree inside its linger also has its Sandbox suspended here, where this
+// close stops the last claim that works in its pod: no production check of it is still open, whose
+// close does it, and no retro of it is open, whose end does it (finishRetroAfterClose). The linger
+// stopped every claim of the member but the ones it spared, this check's worker among them, and
+// queued no suspension of a pod it spared a claim in (beginLinger). In a running tree the member's
+// own close takes the pod, or the idle passes do, but in a lingering tree a member that stays in
+// verifying, after a fail, a check closed as not run, or a pass beside a check that has none,
+// closes no further, and no idle pass lists a member of a lingering tree whose claims have all
+// stopped. Past the linger the tree's close, which the check's close re-arms below, takes the pod.
 func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, outcome record.CheckOutcome) error {
 	issue, root, err := e.checkIssue(ctx, tx, *check)
 	if err != nil {
@@ -1052,6 +1064,17 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 		}
 		if err := e.askCloseRead(ctx, tx, issue); err != nil {
 			return err
+		}
+		if record.Lingering(root, e.now()) && !claim.IsTreeRoot(issue.Key, issue.Tree) && len(openChecks) == 0 {
+			retro, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
+			if err != nil {
+				return err
+			}
+			if retro == nil {
+				if err := e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.TreeRun()}); err != nil {
+					return err
+				}
+			}
 		}
 	} else if len(openChecks) == 0 {
 		if err := e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.TreeRun()}); err != nil {

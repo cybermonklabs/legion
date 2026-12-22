@@ -31,6 +31,7 @@ var (
 	_ runtime.PodWorkspaceReader  = (*Runtime)(nil)
 	_ runtime.IssueVolumeReader   = (*Runtime)(nil)
 	_ runtime.ActReader           = (*Runtime)(nil)
+	_ runtime.GatewayClassWriter  = (*Runtime)(nil)
 )
 
 // Call is one method the caller called, with the arguments it called it with. A method that does
@@ -68,6 +69,10 @@ type Call struct {
 	MergedHeads []string
 	// StartAt is StartAtBranch's bookmark, base, and merged head.
 	StartAt runtime.StartAt
+	// GatewayClass is WriteGatewayClass's target.
+	GatewayClass runtime.GatewayClassTarget
+	// BootID is SetGatewayClassBoot's boot id.
+	BootID int64
 }
 
 // SpawnResult is one scripted answer to Spawn or Resume.
@@ -198,6 +203,18 @@ type Runtime struct {
 	minted     int
 	// probesOf is the answers queued for the probes of one claim's locators alone (ScriptProbeOf).
 	probesOf map[claim.Token][]ProbeResult
+	// gatewayWrites are the answers set for WriteGatewayClass, by target with its uid cleared
+	// (ScriptGatewayClassWrite). gatewayDifferences and gatewayDifferencesErr are the answer of
+	// GatewayClassDifferences (ScriptGatewayClassDifferences).
+	gatewayWrites         map[runtime.GatewayClassTarget]gatewayWrite
+	gatewayDifferences    []runtime.GatewayClassTarget
+	gatewayDifferencesErr error
+}
+
+// gatewayWrite is one scripted answer to WriteGatewayClass.
+type gatewayWrite struct {
+	write runtime.GatewayClassWrite
+	err   error
 }
 
 // NewRuntime is a fake ready to record: no script, controller launched by the daemon, real time.
@@ -220,6 +237,7 @@ func NewRuntime() *Runtime {
 		took:          map[string]bool{},
 		roundTook:     map[string]bool{},
 		sandboxGone:   map[string]bool{},
+		gatewayWrites: map[runtime.GatewayClassTarget]gatewayWrite{},
 		stopped:       map[stoppedProcess]bool{},
 	}
 	fake.pending = sync.NewCond(&fake.mu)
@@ -281,9 +299,6 @@ func (r *Runtime) FailRelease(err error) { r.fail("Release", err) }
 // FailReleaseOf makes every later Release of token's claim return err. nil clears this claim's
 // failure; a FailRelease still applies to it.
 func (r *Runtime) FailReleaseOf(token claim.Token, err error) { r.fail("Release:"+string(token), err) }
-
-// FailObserve makes every later Observe return err instead of a sweep.
-func (r *Runtime) FailObserve(err error) { r.fail("Observe", err) }
 
 // FailReconcileOrphans makes every later ReconcileOrphans return err.
 func (r *Runtime) FailReconcileOrphans(err error) { r.fail("ReconcileOrphans", err) }
@@ -492,6 +507,75 @@ func (r *Runtime) workspaceWork(issue string) (runtime.WorkspaceWork, error) {
 	work := r.work[issue]
 	work.Commits = append([]string(nil), work.Commits...)
 	return work, nil
+}
+
+// ScriptGatewayClassWrite makes every later WriteGatewayClass of target, whatever uid the call
+// names, answer write and err, until a later call sets another answer for it. A target no call set
+// is answered as a Sandbox runtime that wrote it answers (WriteGatewayClass).
+func (r *Runtime) ScriptGatewayClassWrite(target runtime.GatewayClassTarget, write runtime.GatewayClassWrite, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	target.SandboxUID = ""
+	r.gatewayWrites[target] = gatewayWrite{write: write, err: err}
+}
+
+// WriteGatewayClass records its call and answers what ScriptGatewayClassWrite set for its target.
+// Unset, it answers as the Sandbox runtime answers a write that landed: a target that names no
+// uid unpinned, with the uid UnscriptedSandboxUID gives it, and any other written, naming its own
+// uid.
+func (r *Runtime) WriteGatewayClass(_ context.Context, target runtime.GatewayClassTarget) (runtime.GatewayClassWrite, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, Call{Method: "WriteGatewayClass", GatewayClass: target})
+	unpinned := target
+	unpinned.SandboxUID = ""
+	if scripted, ok := r.gatewayWrites[unpinned]; ok {
+		return scripted.write, scripted.err
+	}
+	if target.SandboxUID == "" {
+		return runtime.GatewayClassWrite{Outcome: runtime.GatewayClassUnpinned, SandboxUID: UnscriptedSandboxUID(target)}, nil
+	}
+	return runtime.GatewayClassWrite{Outcome: runtime.GatewayClassWritten, SandboxUID: target.SandboxUID}, nil
+}
+
+// UnscriptedSandboxUID is the uid WriteGatewayClass reads for target's Sandbox where no answer is
+// set for it: one per target, so a test can name the row the daemon queues from that answer.
+func UnscriptedSandboxUID(target runtime.GatewayClassTarget) string {
+	switch {
+	case target.Controller:
+		return "uid-sandbox-controller"
+	case target.Issue != "":
+		return "uid-sandbox-issue-" + target.Issue
+	}
+	return "uid-sandbox-" + target.Sandbox
+}
+
+// ScriptGatewayClassDifferences makes every later GatewayClassDifferences answer targets and err.
+// Unset, the boot finds no difference.
+func (r *Runtime) ScriptGatewayClassDifferences(targets []runtime.GatewayClassTarget, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.gatewayDifferences, r.gatewayDifferencesErr = slices.Clone(targets), err
+}
+
+// SetGatewayClassBoot records its call, with its boot id, and refuses a boot id not above 0 as the
+// Sandbox runtime does.
+func (r *Runtime) SetGatewayClassBoot(bootID int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, Call{Method: "SetGatewayClassBoot", BootID: bootID})
+	if bootID <= 0 {
+		return fmt.Errorf("fake runtime: %d is no boot's id", bootID)
+	}
+	return nil
+}
+
+// GatewayClassDifferences records its call and answers what ScriptGatewayClassDifferences set.
+func (r *Runtime) GatewayClassDifferences(context.Context) ([]runtime.GatewayClassTarget, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, Call{Method: "GatewayClassDifferences"})
+	return slices.Clone(r.gatewayDifferences), r.gatewayDifferencesErr
 }
 
 // HoldResume makes every later Resume run hold before it answers, which is where the Sandbox
@@ -807,11 +891,7 @@ func (r *Runtime) Probe(_ context.Context, loc runtime.Locator) (runtime.Observa
 func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, error) {
 	r.mu.Lock()
 	r.calls = append(r.calls, Call{Method: "Observe"})
-	failure := r.failures["Observe"]
 	r.mu.Unlock()
-	if failure != nil {
-		return nil, failure
-	}
 
 	sweep := make(chan runtime.Observation)
 	// The pump waits on the condition; the context ending has to wake it, or a sweep with
@@ -887,8 +967,9 @@ func (r *Runtime) AdoptWorkingCopy(_ context.Context, loc runtime.Locator, id ru
 // the start to the rule the wire holds the frame the daemon would send to
 // (shimwire.StartAtBranch.Validate): a malformed start, an empty merged head or one that is no
 // commit id among them, is a bug the fake names rather than a start it records, as the wire would.
+// The frame's budget is any positive one: the fake runs nothing within it.
 func (r *Runtime) StartAtBranch(_ context.Context, loc runtime.Locator, at runtime.StartAt) (runtime.StartedAt, error) {
-	frame := shimwire.StartAtBranch{ID: "fake", Bookmark: at.Bookmark, Base: at.Base, MergedHead: at.MergedHead, TimeoutMs: int(runtime.StartAtBranchTimeout.Milliseconds())}
+	frame := shimwire.StartAtBranch{ID: "fake", Bookmark: at.Bookmark, Base: at.Base, MergedHead: at.MergedHead, TimeoutMs: 1}
 	if err := frame.Validate(); err != nil {
 		return runtime.StartedAt{}, err
 	}

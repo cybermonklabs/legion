@@ -109,7 +109,8 @@ func reply(status int, body any) *http.Response {
 // scale, so the rig's renewals land on the model's own instants.
 //
 // In a pod this row runs -run-filtered: the package's contract rows need SO_PEERPIDFD, which
-// gVisor does not answer, and fail PEER_UNIDENTIFIED. CI's envoy-go job runs the whole package.
+// gVisor does not answer, and fail PEER_UNIDENTIFIED. CI runs the whole package as
+// //packages/envoy/internal/cipher/helper:helper_test.
 func TestRenewLoopOutlivesAnOutageOnlyAboveTheLeaseBound(t *testing.T) {
 	t.Parallel()
 	model := leasetime.Production()

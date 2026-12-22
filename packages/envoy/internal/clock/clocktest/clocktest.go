@@ -62,6 +62,12 @@
 // begins, though the reading that decided the move never saw it. SetWhen leaves no such gap: a
 // timer the code arms while it runs is armed after the question, at the moment the move reached.
 //
+// MoveAtEachArm moves the fake, on a goroutine of its own until the test's cleanup, to each
+// deadline as it is armed, so every wait on it ends at its arm with the fake standing at the
+// deadline the wait named. It is for a fake that holds only waits whose spans another test holds,
+// such as the waits between a read's tries, where a test that drives the read wants each try at
+// once rather than after its wait, and has no moment of its own to move to.
+//
 // # Deadline contexts
 //
 // WithTimeout, WithTimeoutCause and WithDeadline give a context that ends once the fake reaches its
@@ -222,6 +228,56 @@ func (c *Fake) SetWhen(to func(now time.Time, armed []time.Time) (time.Time, boo
 	}
 	c.moveLocked(target, true, sharedWait)
 	return armed, true
+}
+
+// MoveAtEachArm moves the fake to each deadline as it is armed, earliest first, on a goroutine of
+// its own, until t's cleanup: under one hold of the fake's lock it reads what is armed and the
+// channel the next change closes (armedReading's), and moves to the earliest deadline pending, so
+// no arm or move of another goroutine lands between its reading and its move; with nothing armed it
+// waits for that change. Each wait on the fake therefore ends at its arm, with the fake at the
+// moment the wait named. It waits for a timer's function until the function returns or t's cleanup
+// begins, never past it, and it reads the cleanup before each move: a function that never returns,
+// or one that arms its timer again each time it runs, holds no cleanup of t's, in whatever order the
+// cleanups were registered, and fails nothing from the goroutine. The cleanup stops the goroutine
+// and returns once it has.
+func (c *Fake) MoveAtEachArm(t testing.TB) {
+	t.Helper()
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	wait := func(_ string, done <-chan struct{}) {
+		select {
+		case <-done:
+		case <-stop:
+		}
+	}
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			c.mu.Lock()
+			if c.changed == nil {
+				c.changed = make(chan struct{})
+			}
+			changed, armed := c.changed, c.armedLocked()
+			if len(armed) > 0 {
+				c.moveLocked(armed[0], true, wait)
+				continue
+			}
+			c.mu.Unlock()
+			select {
+			case <-changed:
+			case <-stop:
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		close(stop)
+		<-stopped
+	})
 }
 
 func (c *Fake) moveTo(target time.Time) {

@@ -48,11 +48,12 @@ func requireStoredTreeIn(t *testing.T, database *store.Store, mode pmdoc.Display
 	}
 }
 
-// Every write of a stored text stores that text's display tree, through the store the one request
-// that wrote it hands the server's background work (storeTreesDetached): a comment, its edit, a
-// message, an ask with its options, an ask's edit, an answer, a resolution's reason, a review's
-// reason and a document version's markdown. Each is driven through the routes a client calls, so
-// what the row is compared with is what the write stored.
+// Every non-document write of a stored text stores that text's display tree, through the store the
+// one request that wrote it hands the server's background work (storeTreesDetached): a comment,
+// its edit, a message, an ask with its options, an ask's edit, an answer, a resolution's reason
+// and a review's reason. Each is driven through the routes a client calls, so what the row is
+// compared with is what the write stored. A document version's markdown is stored by its first
+// display read instead (TestDocumentWritesLeaveTheirDisplayTreeToTheFirstRead).
 func TestEveryWriteOfAStoredTextStoresItsDisplayTree(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -71,7 +72,6 @@ func TestEveryWriteOfAStoredTextStoresItsDisplayTree(t *testing.T) {
 		resolveReason = "Rehearsed in the **last** deploy."
 		reviewReason  = "The *rollout* section needs the rollback step."
 		spec          = "# Spec\n\nThe **plan** is written here.\n"
-		namedSummary  = "the plan as it stands"
 	)
 	issue := createInteractionIssue(t, handler, "TREES", "Stored display trees", spec)
 
@@ -175,24 +175,44 @@ func TestEveryWriteOfAStoredTextStoresItsDisplayTree(t *testing.T) {
 		}
 		requireStoredTree(t, database, "a review's reason", reviewReason)
 	})
+}
 
-	t.Run("a document version write", func(t *testing.T) {
-		// The issue's own spec document, written when the issue was created, and the named
-		// version this writes over it: both are version writes of the same markdown, and the row
-		// is the markdown the document stores, not the text the request sent.
-		markdown := documentMarkdown(t, handler, issue.PrimaryArtifactID)
-		requireStoredTree(t, database, "the spec a new issue stored", markdown)
+// A document write stores no display tree: the issue's first spec, a named version written over
+// it and an upload each commit their markdown alone. The first read that asks for display trees
+// answers the tree it builds from that markdown and stores it, so later reads take the stored row.
+func TestDocumentWritesLeaveTheirDisplayTreeToTheFirstRead(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "DTREES", "Document display trees", unshownText("# Spec\n\nThe **plan** is written here.\n"))
+	target := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text"
+	// firstReadStores fails unless markdown has no stored tree before a display read of target,
+	// and has the tree that read answered after it.
+	firstReadStores := func(t *testing.T, what, target, markdown string) {
+		t.Helper()
+		if _, held := storedTreeIn(t, database, pmdoc.DisplayLatest, markdown); held {
+			t.Fatalf("%s: the write stored the display tree of %q, want no tree before the first display read", what, markdown)
+		}
+		requireDisplayTree(t, handler, target, "markdown", "markdown_tree")
+		requireStoredTree(t, database, what+", after its first display read", markdown)
+	}
+
+	t.Run("a new issue's spec and a named version over it", func(t *testing.T) {
+		// The named version holds the spec's markdown again, so neither write may have stored it.
 		named := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions",
-			map[string]string{"summary": namedSummary}, "alice")
+			map[string]string{"summary": "the plan as it stands"}, "alice")
 		if named.Code != http.StatusCreated {
 			t.Fatalf("write a named version: status=%d body=%s", named.Code, named.Body.String())
 		}
-		requireStoredTree(t, database, "a named version's markdown", documentMarkdown(t, handler, issue.PrimaryArtifactID))
+		firstReadStores(t, "the spec and its named version", target, documentMarkdown(t, handler, issue.PrimaryArtifactID))
+	})
+
+	t.Run("a document at a cut", func(t *testing.T) {
+		requireDisplayTree(t, handler, withAsOf(t, target, databaseCut(t, database)), "markdown", "markdown_tree")
 	})
 
 	t.Run("a document upload", func(t *testing.T) {
-		uploaded := uploadIssueDocument(t, handler, issue.Key, "Design notes.md", "# Design\n\nThe **notes** are here.\n")
-		requireStoredTree(t, database, "an uploaded document's markdown", documentMarkdown(t, handler, uploaded.ID))
+		uploaded := uploadIssueDocument(t, handler, issue.Key, "Design notes.md", unshownText("# Design\n\nThe **notes** are here.\n"))
+		firstReadStores(t, "an uploaded document", "/api/v1/artifacts/"+uploaded.ID+"/text", documentMarkdown(t, handler, uploaded.ID))
 	})
 }
 

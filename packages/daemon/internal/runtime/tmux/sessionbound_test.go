@@ -17,9 +17,8 @@ import (
 // that writes a line with no end, each hold the launch only to that bound. The search or the
 // carry then fails naming the op and the bound, and the helper is gone. The launch's context is
 // the background one, as a launch's start context has no deadline of its own.
-//
-// Not parallel: each row gives its op a bound of its own (paneusertest.Bound).
 func TestTheSessionSearchAndCarryEndAtTheirBound(t *testing.T) {
+	// Not parallel: each row gives its op a bound of its own (paneusertest.Bound).
 	acts := []struct {
 		name string
 		op   string

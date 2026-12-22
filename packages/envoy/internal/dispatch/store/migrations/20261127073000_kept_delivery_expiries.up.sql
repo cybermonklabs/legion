@@ -1,4 +1,5 @@
 -- 20261127073000_kept_delivery_expiries.up.sql
+-- replaces: 20261127073000_kept_delivery_expiries.up.sql sha256:8a798e59448118917ac7097809f2ddffe168572cc09d9ddef3008ef4e214768d
 --
 -- The copies of Dispatch's delivery of a post that the listener kept for a role's first holder
 -- and told Dispatch had ended with no session taking them (bus.KeptCopyExpiry, read by the outbox
@@ -31,12 +32,17 @@
 -- contracts.DeliveryDuplicateWindow. The row has one reader: Dispatch's write of queued after the
 -- listener's 202 kept answer. Dispatch can be down between the listener's notice and that write.
 -- The long bound keeps the row through such an outage. The rows are small. The outbox's expiry
--- pass deletes a row past the bound. The table holds a row only for each copy whose end was
--- recorded inside the bound, so the delete reads it whole and no index of recorded_at is kept.
+-- pass deletes a row past the bound (pruneKeptDeliveryExpiries in
+-- internal/dispatch/outbox/role_expiry.go), on its first pass and at most every 30 seconds after,
+-- on the publisher hold's holder. The table holds a row only for each copy whose end was recorded
+-- inside the bound, so the delete reads it whole and no index of recorded_at is kept.
 --
 -- A new table: nothing existing is read, locked or rewritten here, and the release before this one
 -- neither reads nor writes it, which is what a rolling update requires of a migration
--- (cmd/dispatch/README.md, "Database migrations").
+-- (`internal/dispatch/store/README.md`, "Rolling releases"). That release passes a delivery's
+-- notice over with one Error line, since its source event id is no number, so it writes no row
+-- while it serves, and nothing needs draining before a rollback past 20261127073000: a row is only
+-- the record of a notice, and the release before has no settle that would read it.
 create table kept_delivery_expiries (
     envelope_id text not null,
     role text not null,

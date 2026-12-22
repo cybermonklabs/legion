@@ -3,6 +3,7 @@ package supervise
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -10,11 +11,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// AdoptionBackgroundHold identifies a live launch holding adoption. Since is the stored
-// activity report's time, or the last turn's end when AwaitingReport is true. RetryAt is when an
-// AwaitingReport hold lapses: that turn's end plus the grace the daemon gives the turn's report.
-// Nothing need tell the waiting claim of that moment, so its machine decides the adoption again
-// then (TimerAdoptionRetry). A report of running work has no such moment, and its RetryAt is zero.
+// AdoptionBackgroundHold identifies a live launch holding adoption. Since is when the holder's
+// session first reported its background work running, in the stretch of reports that have each
+// said it runs since (ActivityReport.BackgroundSince), so a session that reports at the end of
+// every turn does not move it; it is the last turn's end when AwaitingReport is true. RetryAt is
+// when an AwaitingReport hold lapses: that turn's end plus the grace the daemon gives the turn's
+// report. Nothing need tell the waiting claim of that moment, so its machine decides the adoption
+// again then (TimerAdoptionRetry). A report of running work has no such moment, and its RetryAt
+// is zero.
 type AdoptionBackgroundHold struct {
 	Holder           claim.Token
 	HolderGeneration uint64
@@ -66,6 +70,12 @@ type AdoptionCopy struct {
 	Issue  string
 	Branch string
 	Claim  claim.Token
+	// Repository is the repository the adopting claim's process works, as its launch recorded it
+	// (Claim.WorkingRepository), "" where it recorded none. A send reads it once, under the
+	// machine's lock, and hands the same value to its take and its release (Deps.TakeAdoption,
+	// Deps.ReleaseAdoption), so a let-go during the adoption, which clears the record, cannot
+	// make the release name another clone than the take did.
+	Repository string
 }
 
 // phaseCopy is the working copy a prompt of d puts the agent to work in, by its branch
@@ -83,6 +93,14 @@ func (d Delivery) phaseCopy(issue string) (string, bool) {
 // which.
 func (v ClaimView) MayWorkIn(branch string) bool {
 	return v.AgentCopy == "" || v.AgentCopy == branch
+}
+
+// JobsMayRunIn is whether a job of the claim's agent may run in the working copy whose branch is
+// branch: any copy the agent may work in now (MayWorkIn), or one whose phase task it took earlier
+// in the launch it runs (WorkedCopies). A job goes on in the copy its turn started it in after the
+// agent moves to another copy, so that copy stays one its jobs may run in until the launch ends.
+func (v ClaimView) JobsMayRunIn(branch string) bool {
+	return v.MayWorkIn(branch) || slices.Contains(v.WorkedCopies, branch)
 }
 
 // TurnIn is whether the claim is in a turn, or a prompt of its is on its way to one, that may be
@@ -113,12 +131,19 @@ func (m *Machine) AdoptionTurn(adoption AdoptionCopy) (claim.Token, bool) {
 }
 
 // AdoptionClaim reads the published claim whose background work may hold adoption, sharing its
-// slices and maps as Published does. It takes the claim and its copy from one snapshot, copies
-// neither, and never waits for a decision. The adopting claim's own work always counts: it must
-// not move copies while its jobs or an owed report still hold the copy it last worked in.
+// slices and maps as Published does. It takes the claim and its copies from one snapshot, copies
+// neither, and never waits for a decision. Another claim of the issue holds where a job of its may
+// run in the adopted copy (JobsMayRunIn).
+//
+// The adopting claim's own work never holds its own task, whatever copy the task adopts: its jobs
+// are its own agent's, and that agent is the one the task goes to. Held behind them, the task would
+// wait with no end while the agent keeps a job of its own running, such as a watcher that starts
+// its next turn each time it reports. A task that moves the agent to another copy leaves the copy
+// it worked in among its WorkedCopies, so a job of its still running there holds other claims'
+// adoption of that copy, which is what counting the claim's own work would protect.
 func (m *Machine) AdoptionClaim(adoption AdoptionCopy) (Claim, bool) {
 	v := m.view.Load().ClaimView
-	return v.Claim, v.Issue == adoption.Issue && (v.Token == adoption.Claim || v.MayWorkIn(adoption.Branch))
+	return v.Claim, v.Issue == adoption.Issue && v.Token != adoption.Claim && v.JobsMayRunIn(adoption.Branch)
 }
 
 // adoptionHeld protects the working copy delivery adopts from other claims' sends and turns in

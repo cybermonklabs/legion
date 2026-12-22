@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -430,17 +431,22 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 // reconcileOrphans ends, every sweep interval, whatever the runtime holds that belongs to none of
 // the claims the daemon has not retired, once it has idled past the grace, releases each hold a
 // pod replacement put on a claim's process whose act the runtime reads as not made
-// (reconcilePodReplacementHolds), re-posts StalePlugin for every live claim whose contract still
-// differs — the retry a relaunch the boot pass (refreshStalePlugins) could not complete needs —
-// carries every update round a step (reconcilePodUpdates), ends the turn of every claim whose
-// agent has stopped stepping (backstopStalledTurns), and tells the workflow of every phase worker
-// that nothing will prompt (tellSilentPhaseWorkers). All five ride the sweep because it is the one
-// periodic pass that already reads the claims, rather than running a timer of their own; its
-// minute is far below the smallest backstop bound a configuration can hold, and far below the
+// (reconcilePodReplacementHolds), re-posts StalePlugin to every stale claim the lane relaunches
+// without a task (refreshStalePlugins) — the retry a relaunch the boot pass could not complete
+// needs — carries every update round a step (reconcilePodUpdates), ends the turn of every claim
+// whose agent has stopped stepping (backstopStalledTurns), and tells the workflow of every phase
+// worker that nothing will prompt (tellSilentPhaseWorkers). All five ride the sweep because it is
+// the one periodic pass that already reads the claims, rather than running a timer of their own;
+// its minute is far below the smallest backstop bound a configuration can hold, and far below the
 // floor under `worker_silence_minutes`. Every one of them takes the one list sweepClaims reads.
 func (s *supervision) reconcileOrphans(ctx context.Context) {
 	ticker := time.NewTicker(s.plan.orphanSweep)
 	defer ticker.Stop()
+	caches, hasCaches := s.runtime.(runtime.RepositoryCacheSweeper)
+	if hasCaches {
+		// Prime caches after boot reconciliation without waiting for the first tick.
+		s.sweepRepositoryCaches(ctx, caches)
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -457,11 +463,25 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 		if err := s.runtime.ReconcileOrphans(ctx, knownClaims(claims), orphanGrace); err != nil && ctx.Err() == nil {
 			s.log.Error("reconcile orphans", "error", err)
 		}
+		if hasCaches {
+			s.sweepRepositoryCaches(ctx, caches)
+		}
 		s.reconcilePodReplacementHolds(ctx, claims)
 		s.refreshStalePlugins(ctx, claims, "sweep")
 		s.reconcilePodUpdates(ctx, claims)
 		s.backstopStalledTurns(ctx, claims)
 		s.tellSilentPhaseWorkers(ctx, claims)
+	}
+}
+
+// The pass shares the orphan sweep's interval, so a cache cannot indefinitely hold up
+// the other work in that sweep. Shutdown is not a failure.
+func (s *supervision) sweepRepositoryCaches(ctx context.Context, caches runtime.RepositoryCacheSweeper) {
+	pass, cancel := context.WithTimeout(ctx, s.plan.orphanSweep)
+	defer cancel()
+	if err := caches.SweepRepositoryCaches(pass); err != nil && ctx.Err() == nil {
+		s.log.Error("reconcile orphans: the repository cache pass ran out of its bound",
+			"bound", s.plan.orphanSweep, "error", err)
 	}
 }
 

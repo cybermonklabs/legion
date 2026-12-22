@@ -43,22 +43,25 @@ func stateServer(t *testing.T, state State, claims []supervise.Claim) http.Handl
 }
 
 // stateOptions is what that daemon answers from, apart so a test that reads the daemon's own
-// log takes them and adds its logger (narrowing_test.go's stateNarrowed).
+// log takes them and adds its logger (narrowing_test.go's stateNarrowed). Its operator bearer is
+// the one asked presents.
 func stateOptions(state State, claims []supervise.Claim) Options {
 	return Options{
-		Steps: config.DesignGateRootIssues.Steps(),
+		Steps: config.DesignGateRootIssues.Steps(), OperatorToken: testOperatorToken,
 		State: fakeSource{state: state, claims: claims}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
 		CallerPod: fixturePodOf,
 	}
 }
 
-// asked is a GET of target on handler, asked from remote with no credential of any kind, and
-// stating contract in pluginContractHeader where it is positive. It is the one request these
-// tests make: stateAsked and stateStating ask the state route with it, recordAsked the record
-// route, and callerKind.askedBody either of the two as a caller of its own kind.
+// asked is a GET of target on handler, asked from remote with the operator's bearer, the
+// credential every state read must present (stateReader), and stating contract in
+// pluginContractHeader where it is positive. The bearer chooses no shape: the caller's address and
+// its stated contract do. It is the one request these tests make: stateAsked and stateStating ask
+// the state route with it, recordAsked the record route, and callerKind.askedBody either of the
+// two as a caller of its own kind.
 func asked(t *testing.T, handler http.Handler, remote, target string, contract int) *httptest.ResponseRecorder {
 	t.Helper()
-	request := httptest.NewRequest(http.MethodGet, target, nil)
+	request := operatorRead(target)
 	request.RemoteAddr = remote
 	if contract > 0 {
 		request.Header.Set(pluginContractHeader, strconv.Itoa(contract))
@@ -741,8 +744,8 @@ func servedAt(t *testing.T, body []byte, contract int) []byte {
 
 // A plugin below supervise.PodUpdateContract reads the state with a schema that knows no
 // `updateRound` or `updateHead` and refuses the whole body for either, which is every legion
-// tool call of a worker the update round is still serving (read_record, handoff_complete). The
-// route authenticates nobody, so it knows that plugin by the pod the request came from: a pod
+// tool call of a worker the update round is still serving (read_record, handoff_complete). A
+// credential shapes no answer, so it knows that plugin by the pod the request came from: a pod
 // whose claims record a contract below supervise.PodUpdateContract is served claim views with
 // only the keys contract 45 knows, and the rest of the body as it is — the trees, the wakes the
 // pacing holds, the count of claims the refresh lane has left, the gated steps, the claim
@@ -1447,8 +1450,27 @@ func servedShape(want map[string]any, contract int) {
 	if contract < fixAttemptsContract {
 		settings["max_fix_attempts"] = float64(3)
 	}
+	// A caller below the no-round-count entry is served `review_round_cap` 3 in the settings block
+	// and `rounds` 0 on every worker's phase view and every task's counts (withReviewRoundCap,
+	// withRounds), the keys that entry took off the route.
+	belowNoRoundCount := contract < entryNumber(noRoundCountContract)
+	if belowNoRoundCount {
+		settings["review_round_cap"] = float64(reviewRoundCapStandIn)
+	}
 	for _, issue := range want["issues"].(map[string]any) {
 		issue := issue.(map[string]any)
+		if belowNoRoundCount {
+			workers, _ := issue["workers"].(map[string]any)
+			for _, worker := range workers {
+				worker.(map[string]any)["rounds"] = float64(roundsStandIn)
+			}
+			tasks, _ := issue["tasks"].([]any)
+			for _, task := range tasks {
+				if counts, ok := task.(map[string]any)["counts"].(map[string]any); ok {
+					counts["rounds"] = float64(roundsStandIn)
+				}
+			}
+		}
 		if contract < entryNumber(tasksContract) {
 			delete(issue, "tasks")
 		}
@@ -1539,7 +1561,7 @@ func strandedServed(t *testing.T, body []byte) (stranded []map[string]string, ca
 	return stranded, stranded != nil
 }
 
-// The route authenticates nobody, so it knows a plugin by the pod the request came from: a pod
+// A credential shapes no answer, so it knows a plugin by the pod the request came from: a pod
 // whose claims record a contract below retiredStrandedContract is served the report of claims
 // nothing will wake without its retired entries, since that pod's plugin parses
 // `strandedClaims[].state` with a strict enum of `suspended` and `failed` and refuses the whole

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -83,6 +84,13 @@ func (Backend) OpenWriter(_ context.Context, s secretstore.Settings, opts secret
 	return w, nil
 }
 
+// NewWriter is the writer the broker writes its own memory store with (Backend.OpenStore), and a
+// test writes a store with: store's file under prefix as OpenWriter's writer writes it, or, for a
+// store New made, which follows no file, what store holds.
+func NewWriter(store *Store, prefix string) *Writer {
+	return &Writer{Store: store, prefix: prefix, lose: map[string]*atomic.Bool{}, hang: map[string]bool{}}
+}
+
 func (w *Writer) LoseNext(call string) (fired func() bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -149,6 +157,9 @@ func lostAnswer(call string) error {
 // time ran out writes nothing. written reports whether it replaced the file, which it has done
 // whatever it answers after that.
 func (w *Writer) edit(ctx context.Context, change func(secrets []Secret) ([]Secret, error)) (written bool, err error) {
+	if w.path == "" {
+		return w.editHeld(ctx, change)
+	}
 	if err := w.refuseSymlink(); err != nil {
 		return false, err
 	}
@@ -191,6 +202,39 @@ func (w *Writer) edit(ctx context.Context, change func(secrets []Secret) ([]Secr
 	w.Store.mu.Lock()
 	defer w.Store.mu.Unlock()
 	return true, w.Store.follow()
+}
+
+// editHeld is edit for a store that follows no file (New): change gets what the store holds, by
+// name, and what it answers is what the store holds from then on, each value numbered as Put
+// numbers it. It holds the store's lock throughout, as edit holds the file's.
+func (w *Writer) editHeld(ctx context.Context, change func(secrets []Secret) ([]Secret, error)) (bool, error) {
+	w.Store.mu.Lock()
+	defer w.Store.mu.Unlock()
+	held := make([]Secret, 0, len(w.Store.secrets))
+	for _, name := range slices.Sorted(maps.Keys(w.Store.secrets)) {
+		secret := w.Store.secrets[name]
+		secret.Tags = maps.Clone(secret.Tags)
+		held = append(held, secret)
+	}
+	changed, err := change(held)
+	if err != nil {
+		return false, err
+	}
+	if err := ctx.Err(); err != nil {
+		return false, fmt.Errorf("the call's time ran out before the write, so nothing was written: %w", err)
+	}
+	kept := map[string]bool{}
+	for _, secret := range changed {
+		kept[secret.Name] = true
+		w.Store.hold(secret)
+	}
+	for name := range w.Store.secrets {
+		if !kept[name] {
+			delete(w.Store.secrets, name)
+			delete(w.Store.version, name)
+		}
+	}
+	return true, nil
 }
 
 // writeWhole writes secrets as path's whole new content: a file beside it (tempPrefix), mode

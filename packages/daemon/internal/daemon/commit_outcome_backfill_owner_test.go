@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -107,7 +108,7 @@ func backfillLaterUnknown(t *testing.T) {
 		t.Errorf("the backfill whose outcome the store cannot say = nil, want its warning")
 	}
 	testdb.Met(t, fired)
-	if !strings.Contains(r.logs.String(), store.ErrCommitOutcomeUnknown.Error()) {
+	if !strings.Contains(r.logs.String(), pg.ErrCommitOutcomeUnknown.Error()) {
 		t.Errorf("the backfill's warning names no unknown outcome: %q", r.logs.String())
 	}
 	if !r.w.backfillPending.Load() {

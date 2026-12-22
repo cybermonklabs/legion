@@ -1,36 +1,20 @@
 package graphcensus_test
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
-	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/going/eval"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -39,281 +23,6 @@ import (
 // serves them by. It hands its drives to TestTheSizingCountsEveryTupleTheWritersAppend as the
 // test binary starts.
 func init() { graphcensus.ImportedDrives = importedDrives }
-
-// writersServerURL is the public origin the writers' server serves under.
-const writersServerURL = "https://dispatch.sizing.invalid"
-
-// The sessions the stand-in listener knows, each live: the mention whose send it holds until the
-// test lets it go, the mention whose send it refuses, and the message's target, whose send it
-// takes at once.
-const (
-	heldSession    = "ses_mentioned"
-	refusedSession = "ses_refused"
-	messageSession = "ses_messaged"
-)
-
-// writersRig is the Dispatch API as cmd/dispatch builds it (api.NewDeps, api.Register) over a
-// database of its own and the document service beside it (docs.New), with a stand-in Envoy
-// listener, and the rows its drives leave for the drives after them. The document service settles
-// nothing on a timer of its own (Settle is an hour): the one settlement a drive runs, it asks for
-// (docs.Service.SettleNow).
-type writersRig struct {
-	database  *store.Store
-	documents *docs.Service
-	handler   http.Handler
-	// arrived is signalled once the held mention's send reaches the listener, and release lets it
-	// answer.
-	arrived chan struct{}
-	release func()
-	// The issue and its spec, the issue's notes document and the slug an anchor names it by, the
-	// comment whose held send the settle settles, the ask the follower follows, and the targeted
-	// message the session's reply answers.
-	issue, spec, notes, notesSlug, mentioned, ask, message string
-}
-
-func newWritersRig(t *testing.T) *writersRig {
-	t.Helper()
-	ctx := context.Background()
-	rig := &writersRig{arrived: make(chan struct{}, 1)}
-	clock := clocktest.Held()
-	released := make(chan struct{})
-	var once sync.Once
-	rig.release = func() { once.Do(func() { close(released) }) }
-	record := func(session string) map[string]any {
-		return map[string]any{
-			"session_id": session, "title": session, "capabilities": []string{"btw", "steer"},
-			"state": envoy.StateLive, "last_seen": clock.Now().UnixMilli(),
-		}
-	}
-	known := []string{heldSession, refusedSession, messageSession}
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			var records []map[string]any
-			for _, session := range known {
-				records = append(records, record(session))
-			}
-			_ = json.NewEncoder(w).Encode(records)
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			session := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
-			for _, live := range known {
-				if live == session {
-					_ = json.NewEncoder(w).Encode(record(session))
-					return
-				}
-			}
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"no live session"}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var send struct {
-				TargetSession string `json:"target_session"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&send); err != nil {
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			switch send.TargetSession {
-			case refusedSession:
-				w.WriteHeader(http.StatusInternalServerError)
-				_, _ = w.Write([]byte(`{"error":"the session's pane is gone"}`))
-				return
-			case heldSession:
-				select {
-				case rig.arrived <- struct{}{}:
-				default:
-				}
-				select {
-				case <-released:
-				case <-r.Context().Done():
-					return
-				}
-			}
-			_, _ = fmt.Fprintf(w, `{"event_id":"envelope-%s","recipient":%q,"duplicate":false}`, send.TargetSession, send.TargetSession)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"no live session"}`))
-		}
-	}))
-	t.Cleanup(listener.Close)
-
-	rig.database = storetest.Open(t)
-	people := store.NewPgPeopleStore(rig.database.Pool, auth.SingleSigningKey("signing-key"), nil)
-	if err := people.Record(ctx, "alice"); err != nil {
-		t.Fatalf("record alice: %v", err)
-	}
-	// One identity for the API and the document service, so a person's browser that connects to a
-	// document's room is admitted by the same header the API reads (emptyAskQuestion).
-	caller := identity.HeaderIdentity{People: people}
-	broker := events.NewBroker()
-	rig.documents = docs.New(docs.Deps{Store: rig.database, Events: broker, Identity: caller, Origins: text.NewOrigins(writersServerURL), Settle: time.Hour})
-	t.Cleanup(func() {
-		if err := rig.documents.Shutdown(context.Background()); err != nil {
-			t.Errorf("shut down the document service: %v", err)
-		}
-	})
-	tokens, err := auth.ParseSharedAgentTokens("agent-token")
-	if err != nil {
-		t.Fatalf("parse the agent token: %v", err)
-	}
-	// Dispatch presents an identity of its own to the listener, as a deployment does: without one
-	// it refuses every send (envoy.ErrNoListenerIdentity), and the drives' mentions and message
-	// are sends. The stand-in listener checks no bearer.
-	accountToken := filepath.Join(t.TempDir(), "envoy-account-token")
-	if err := os.WriteFile(accountToken, []byte("dispatch-test-account-token\n"), 0o600); err != nil {
-		t.Fatalf("write Dispatch's test account token: %v", err)
-	}
-	deps, err := api.NewDeps(api.DepsInput{
-		Store:                 rig.database,
-		Identity:              caller,
-		AgentTokens:           tokens,
-		ServerURL:             writersServerURL,
-		EnvoyURL:              listener.URL,
-		EnvoyAccountTokenFile: accountToken,
-		// The API's timers and the listener client's window run on a held fake clock whose
-		// timers never fire on their own, so the held send waits on the test for as long as the
-		// test holds it. The refused session's stand-in answers 500, which a sender does not
-		// retry, so no take-over window runs and production's twelve-second window stays.
-		Clock:  clock,
-		Docs:   rig.documents,
-		Events: broker,
-	})
-	if err != nil {
-		t.Fatalf("build the API's dependencies: %v", err)
-	}
-	mux := http.NewServeMux()
-	// t.Context, the server's lifetime, ends before the cleanups run, so Wait returns once the
-	// deliveries and handlers it started have ended, before the database closes under them; the
-	// held send is let go first, so none of them waits on the test.
-	t.Cleanup(api.Register(mux, t.Context(), deps).Wait)
-	t.Cleanup(rig.release)
-	rig.handler = mux
-	rig.request(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "SIZE", "name": "Sizing"}, "alice", http.StatusCreated)
-	return rig
-}
-
-// request sends one request to the server: as the person login names, or, with no login, under
-// the shared agent bearer, whose body names the session it acts as. It fails the test unless the
-// answer is want, and answers the body.
-func (r *writersRig) request(t *testing.T, method, target string, body any, login string, want int) []byte {
-	t.Helper()
-	return r.requestForRun(t, "", method, target, body, login, want)
-}
-
-// requestForRun is request made for run, which it names in contracts.GoingRunHeader as a write
-// made for that run sends it (api's GoingCaller.Do); with no run it names none.
-func (r *writersRig) requestForRun(t *testing.T, run, method, target string, body any, login string, want int) []byte {
-	t.Helper()
-	encoded, err := json.Marshal(body)
-	if err != nil {
-		t.Fatalf("encode %s %s: %v", method, target, err)
-	}
-	request := httptest.NewRequest(method, target, bytes.NewReader(encoded))
-	request.Header.Set("Content-Type", "application/json")
-	if login != "" {
-		request.Header.Set("X-Dispatch-User", login)
-	} else {
-		request.Header.Set("Authorization", "Bearer agent-token")
-	}
-	if run != "" {
-		request.Header.Set(contracts.GoingRunHeader, run)
-	}
-	response := httptest.NewRecorder()
-	r.handler.ServeHTTP(response, request)
-	if response.Code != want {
-		t.Fatalf("%s %s: status=%d body=%s, want %d", method, target, response.Code, response.Body.String(), want)
-	}
-	return response.Body.Bytes()
-}
-
-// askRun asks a question of the command bar as alice under the issue's project and answers the
-// run's id once the run's one frame has landed: the rig holds no model, so the answer the POST
-// starts stores the no-model error as the run's terminal frame, after the POST has answered. The
-// run is live for contracts.GoingRunWindow from its POST, the window a write made for it has.
-func (r *writersRig) askRun(t *testing.T, words string) string {
-	t.Helper()
-	run := decoded[struct {
-		ID string `json:"id"`
-	}](t, r.request(t, http.MethodPost, "/api/v1/going/requests", map[string]any{"words": words, "project": "SIZE"},
-		"alice", http.StatusCreated)).ID
-	r.awaitTrue(t, "run "+run+"'s answer storing its frame", `
-		select exists (select 1 from going_events where request_id = $1::uuid)
-	`, run)
-	return run
-}
-
-// uploadBase is the token an upload replacing the document artifact names, the one it carries
-// now, which Dispatch checks under the write's own lock (a replacement that names none is taken
-// unchecked and counted: api/unguarded_replacements.go).
-func (r *writersRig) uploadBase(t *testing.T, artifact string) map[string]string {
-	t.Helper()
-	document := decoded[struct {
-		Token string `json:"token"`
-	}](t, r.request(t, http.MethodGet, "/api/v1/artifacts/"+artifact+"/text", nil, "alice", http.StatusOK))
-	if document.Token == "" {
-		t.Fatalf("the document %s answers no token", artifact)
-	}
-	return map[string]string{"document": document.Token}
-}
-
-// decoded decodes body into a T, failing the test where it cannot.
-func decoded[T any](t *testing.T, body []byte) T {
-	t.Helper()
-	var value T
-	if err := json.Unmarshal(body, &value); err != nil {
-		t.Fatalf("decode %s: %v", body, err)
-	}
-	return value
-}
-
-// sessionActor is a body's actor for the session id.
-func sessionActor(id string) map[string]any { return map[string]any{"kind": "session", "id": id} }
-
-// awaitTrue waits through the shared wait until query, a select of one boolean over args, answers
-// true.
-func (r *writersRig) awaitTrue(t *testing.T, what, query string, args ...any) {
-	t.Helper()
-	testwait.Until(t, what, func() (bool, bool) {
-		var done bool
-		if err := r.database.Pool.QueryRow(context.Background(), query, args...).Scan(&done); err != nil {
-			t.Fatalf("read whether %s: %v", what, err)
-		}
-		return done, done
-	})
-}
-
-// sweepUntil runs api.RunMaintenanceSweep, with a pass every 50 ms rather than a deployment's one
-// a minute, until query answers true (awaitTrue), and then stops it and waits until it has stopped.
-func (r *writersRig) sweepUntil(t *testing.T, what, query string, args ...any) {
-	t.Helper()
-	leases := storetest.Leases(t, r.database.Pool)
-	sweeping, stop := context.WithCancel(context.Background())
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		api.RunMaintenanceSweep(sweeping, r.database.Pool, 50*time.Millisecond, leases, nil)
-	}()
-	defer func() {
-		stop()
-		<-stopped
-	}()
-	r.awaitTrue(t, what, query, args...)
-}
-
-// settledAttempts waits through the shared wait until no attempt of the comment or message id is
-// pending and one of them is in state. of is "comment" or "message", which names the table its
-// attempts are in (<of>_deliveries) and the column that names id there (<of>_id). The wait's
-// reading is the attempt states, so a give-up prints the ones it read last.
-func (r *writersRig) settledAttempts(t *testing.T, of, id, state string) {
-	t.Helper()
-	query := fmt.Sprintf(`select coalesce(array_agg(state order by attempt), '{}'::text[]) from %s_deliveries where %s_id = $1::uuid`, of, of)
-	testwait.Until(t, of+" "+id+"'s attempt settling "+state, func() ([]string, bool) {
-		var states []string
-		if err := r.database.Pool.QueryRow(context.Background(), query, id).Scan(&states); err != nil {
-			t.Fatalf("read %s %s's attempt states: %v", of, id, err)
-		}
-		return states, !slices.Contains(states, model.DeliveryStatePending) && slices.Contains(states, state)
-	})
-}
 
 // importedDrives are the drives of every site the register of the store's writers lists in api,
 // docs and asks, each the real site reached as its own lock-step driver reaches it: the API's
@@ -525,6 +234,31 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: merged(sessionNodeCounted, objectNodeCounted(graphstore.KindAsk), askAuthorCounted, followCounted),
 	}, {
+		// The removal of an untouched document of the issue, made just before by typing a title,
+		// with alice's trade-off lens on it: its node stated gone, which the term artifact_removed
+		// counts, and the lens, stale once the row it recorded is deleted, stated gone in the
+		// removal's own write of the stale lenses on the document (refs.StaleLensesOn), whose state
+		// tuple the term lens counts.
+		Name: "api/artifact_removal.go#removeArtifact", Database: r.database,
+		Sites: []string{"api/artifact_removal.go#removeArtifact", "api/server.go#appendCausingEvent"},
+		Ready: func(t *testing.T) {
+			removable := decoded[struct {
+				Artifact model.Artifact `json:"artifact"`
+			}](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts",
+				map[string]any{"name": "scratch.md"}, "alice", http.StatusCreated)).Artifact
+			r.removable = removable.ID
+			r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/lenses", map[string]any{
+				"on": "dispatch://" + r.issue + "/artifact/" + removable.Slug, "kind": "trade-off",
+			}, "alice", http.StatusCreated)
+		},
+		Drive: func(t *testing.T) {
+			r.request(t, http.MethodDelete, "/api/v1/artifacts/"+r.removable, nil, "alice", http.StatusNoContent)
+		},
+		Counts: map[graphcensus.StoredKind][]string{
+			{graphstore.KindArtifact, graphstore.AttributeState}: {"artifact_removed"},
+			{graphstore.KindLens, graphstore.AttributeState}:     {graphstore.KindLens},
+		},
+	}, {
 		// The follower route's follow of that ask (asks.Follow), whose node it moves onto the
 		// event it appends after it.
 		Name: "api/server.go#appendCausingEvent", Database: r.database,
@@ -696,7 +430,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// An issue's title written for a run alice asked: the issue's node named changed by it.
 		Name: "api/issue_patch.go#patchIssue, made for a run", Database: r.database,
-		Sites: []string{"api/issue_patch.go#writeIssue"},
+		Sites: []string{"api/issue_patch.go#writeIssueAttempt"},
 		Ready: func(t *testing.T) { run = r.askRun(t, "Retitle the issue.") },
 		Drive: func(t *testing.T) {
 			r.requestForRun(t, run, http.MethodPatch, "/api/v1/issues/"+r.issue,
@@ -876,7 +610,35 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 				map[string]any{"state": graphstore.StateOvertaken}, "alice", http.StatusOK)
 		},
 		Counts: map[graphcensus.StoredKind][]string{{graphstore.KindLens, graphstore.AttributeState}: {graphstore.KindLens}},
-	}}, askDrives(t, r)...)
+	}}, append(askDrives(t, r), evalSeedDrive(t))...)
+}
+
+func evalSeedDrive(t *testing.T) graphcensus.StoreDrive {
+	t.Helper()
+	database := storetest.Open(t)
+	return graphcensus.StoreDrive{
+		Name: "command bar evaluation seed", Database: database,
+		Sites: []string{"going/eval/write.go#writeDocumentVersion", "going/eval/write.go#writeComment"},
+		Drive: func(t *testing.T) {
+			at := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+			seed := &eval.Seed{
+				Now: at, People: []eval.Person{{Login: "alice"}}, Projects: []eval.Project{{Key: "EVAL", Name: "Evaluation"}},
+				Issues:   []eval.Issue{{Key: "EVAL-1", Title: "Example issue", Status: "todo", CreatedAt: at, Spec: "A paragraph.\n"}},
+				Comments: []eval.Comment{{ID: "note", Owner: "EVAL-1", Author: "alice", Body: "A comment.", CreatedAt: at}},
+			}
+			if wrote, err := eval.WriteSeed(t.Context(), database, seed); err != nil || !wrote {
+				t.Fatalf("write evaluation seed: wrote=%t, err=%v", wrote, err)
+			}
+		},
+		Counts: merged(newBlockCounted, map[graphcensus.StoredKind][]string{
+			{graphstore.KindComment, graphstore.AttributeVisibility}: {graphstore.KindComment},
+			{graphstore.KindComment, graphstore.AttributeState}:      {graphstore.KindComment},
+			{graphstore.KindComment, graphstore.AttributeProject}:    {graphstore.KindComment},
+			{graphstore.KindComment, graphstore.TupleAuthoredBy}:     {graphstore.TupleAuthoredBy},
+			{graphstore.KindPerson, graphstore.AttributeVisibility}:  {graphstore.KindPerson},
+			{graphstore.KindPerson, graphstore.AttributeState}:       {graphstore.KindPerson},
+		}),
+	}
 }
 
 // The terms that count what several drives here append: a block a version states afresh, with its

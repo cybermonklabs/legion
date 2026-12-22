@@ -722,7 +722,7 @@ test("Agents counts a card's two numbers in their own right: the reader's own, a
     expect(within(planner).queryByText(/^Open asks/)).not.toBeInTheDocument();
 
     // Subtracting from open_asks would charge the reader's questions to the agent.
-    // Snoozed agent-turn asks still belong in the second number and under Later in its list.
+    // Snoozed agent-turn asks still belong in the second number and under Snoozed in its list.
     const builderCard = card(region, "Builder");
     expect(await within(builderCard).findByRole("link", { name: "Needs you 2" })).toHaveAttribute(
       "href",
@@ -934,6 +934,87 @@ test("filterOptions offers what the live sessions occupy, and what the filters n
   // live session carries is still offered once.
   expect(filterOptions(live, [], ["merger"]).roles).toEqual(["merger", "planner"]);
   expect(filterOptions(live, [], ["planner"]).roles).toEqual(["planner"]);
+});
+
+test("matchesFilters names a labelled session's machine by its label, and its search finds it by its pod too", () => {
+  const pod = session({
+    dir: "/workspaces/pod",
+    host: "example-pod-a",
+    machine_label: "example-devpods",
+    session_id: "pod-session",
+    title: "Pod",
+  });
+  const narrow = (machines: string[], search = "") =>
+    matchesFilters(pod, "active", { groups: [], machines, roles: [] }, searchWords(search), []);
+
+  expect(narrow(["example-devpods"])).toBe(true);
+  expect(narrow(["example-pod-a"])).toBe(false);
+  expect(narrow([], "example-pod-a")).toBe(true);
+  expect(narrow([], "devpods")).toBe(true);
+});
+
+test("filterOptions offers a machine label once for all its pods, and none of the pods", () => {
+  const live = [
+    session({ host: "example-pod-a", machine_label: "example-devpods", session_id: "one" }),
+    session({ host: "example-pod-b", machine_label: "example-devpods", session_id: "two" }),
+    session({ host: "example-box", session_id: "three" }),
+  ];
+
+  expect(filterOptions(live, [], []).machines).toEqual(["example-box", "example-devpods"]);
+});
+
+test("a row names and links the machine label of its session, and a session with none by its host", async () => {
+  const pod: Agent = { ...agents[1], host: "example-pod-a", machine_label: "example-devpods" };
+  const page = renderAgents({ listedAgents: [agents[0], pod] });
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    await within(region).findByRole("heading", { name: "Reviewer" });
+    const placeOf = (name: string) => {
+      const link = card(region, name).querySelector("[data-agent-machine]");
+      return [
+        link?.getAttribute("data-agent-machine"),
+        link?.getAttribute("href"),
+        link?.textContent,
+      ];
+    };
+
+    expect(placeOf("Reviewer")).toEqual([
+      "example-devpods",
+      "/machines/example-devpods",
+      "example-devpods",
+    ]);
+    expect(placeOf("Planner")).toEqual(["build-host", "/machines/build-host", "build-host"]);
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a row's hover names the pod a labelled session runs in, where its name differs from the label", async () => {
+  const pod: Agent = { ...agents[1], host: "example-pod-a", machine_label: "example-devpods" };
+  const box: Agent = {
+    ...agents[1],
+    host: "example-box",
+    machine_label: "example-box",
+    session_id: "box-session",
+    title: "Box",
+  };
+  const page = renderAgents({ listedAgents: [agents[0], pod, box] });
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    await within(region).findByRole("heading", { name: "Box" });
+    const hoverOf = (name: string) =>
+      card(region, name).querySelector("[data-agent-dir]")?.getAttribute("title");
+
+    expect(hoverOf("Reviewer")).toBe("example-devpods (example-pod-a) · /workspaces/reviewer");
+    expect(hoverOf("Box")).toBe("example-box · /workspaces/reviewer");
+    expect(hoverOf("Planner")).toBe("build-host · /workspaces/planner");
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
 });
 
 test("Agents lists each session in its group, orders the rows inside one, and keeps a re-poll stable", async () => {

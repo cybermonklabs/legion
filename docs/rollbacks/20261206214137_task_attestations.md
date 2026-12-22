@@ -5,7 +5,7 @@
 
 Stop every daemon that uses the database.
 Run the complete transaction in the header of `packages/daemon/internal/store/migrations/20261206214137_task_attestations.up.sql` with `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`, then pin the earlier image.
-Run it in its place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs), only where recorded and absent from the destination release.
+Run it in its place among [the ways back of the rollback](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), only where recorded and absent from the destination release.
 It clears attestation waits before the join-wait way back narrows their check.
 
 The transaction converts passed tasks to done and ends waits for attestation at their existing places.
@@ -18,8 +18,8 @@ At roll-forward, existing run rows get the old completion model again; only new 
 The migration's named rollback regression is `TestTaskAttestationsMigrationPreservesOldRunsAndRollsBack` in `internal/store`.
 
 `passed_head` keeps the implementation pass.
-At the last own-step pass, `joined_head` freezes that step's head and `joined_inputs` keeps its input snapshot.
-Read-only ancestry adds coverage at that frozen head, including `head:<task>` for a current-tip read.
+At the last own-step pass, `joined_head` freezes that step's head and `joined_inputs` carries the input snapshot to it.
+A read-only ancestry read of that frozen head replaces `joined_inputs` with the inputs it found there, `head:<task>`, and `read:<task>`, a digest of the inputs it compared; the task finishes only on that answer, while it still names the inputs the task needs, save the task that merges once its own pull request merged, which its merge finishes.
 It does not move the frozen head or count a new pass.
 A later upstream head does not restart an implementing dependent.
 Its existing agent receives informational head messages and decides when to take the head.

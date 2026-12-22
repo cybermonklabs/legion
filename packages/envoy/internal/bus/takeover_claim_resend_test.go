@@ -52,7 +52,7 @@ func TestATakeoverRecordResendThatMeetsAnotherClaimOnItsSubjectIsNoWrite(t *test
 	if _, err := other.Connection().ChanSubscribe(subject, sent); err != nil {
 		t.Fatalf("watch %s: %v", subject, err)
 	}
-	if err := other.Connection().Flush(); err != nil {
+	if err := other.Connection().FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("watch %s: %v", subject, err)
 	}
 	proxy.FreezeServerReplies()

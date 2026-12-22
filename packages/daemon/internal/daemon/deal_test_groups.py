@@ -5,22 +5,21 @@
     --run <run id>=<test.log> [--run <run id>=<test.log> ...] [--groups 3] \
     [--override <Test>=<slot seconds>[:<chain seconds>] ...]
 
-Each --run names one CI run and the test.log of one of the package's eight-slot race targets in it:
+Each --run names one CI run and the test.log of one of the package's dealt race targets in it:
 daemon_test or a daemon_group<N>_test from 3 on (the bazel-bep-test-x86_64-<leg> artifact's
-ordinary/testlogs/packages/daemon/internal/daemon/<target>/test.log). Give every eight-slot
-target's log of a run, so each of their tests has a time. A test's time is its mean over the logs
+ordinary/testlogs/packages/daemon/internal/daemon/<target>/test.log). Give every dealt target's
+log of a run, so each of their tests has a time. A test's time is its mean over the logs
 that hold it. An --override gives the time of a test a change cut after those runs, and must name a
 test the logs hold: its slot seconds, and the seconds it holds its target open where that is less
 (a test whose parallel subtests run beside each other).
 
-It rewrites GROUPS[2:] of test_groups.bzl beside this file: --groups eight-slot groups, each a
+It rewrites GROUPS[2:] of test_groups.bzl beside this file: --groups dealt groups, each a
 shared go_test_part of BUILD.bazel (daemon_group3_test, daemon_group4_test, ...), and the last list, the
 tests daemon_test keeps: every test the package declares that no other list names, those no log
-holds included. GROUPS[0] and GROUPS[1], the four-slot groups, stay as the file holds them:
-daemon_group1_test carries daemon_test's slow tag and daemon_group2_test does not, so a test moved
-between them changes which runs, pull request or merge group, run it. Every other list stays as it
-is. It prints each group's modelled time, its longest test, and the size of daemon_test's
--test.skip, which Linux refuses past 131,072 bytes.
+holds included. GROUPS[0] and GROUPS[1], the fixed groups, stay as the file holds them, and so
+does every other list. Every target runs four tests at a time (TestMain's daemonTestParallelism),
+so a parallel test weighs a quarter of its slot seconds. It prints each group's modelled time, its
+longest test, and the size of daemon_test's -test.skip, which Linux refuses past 131,072 bytes.
 """
 
 import argparse
@@ -139,14 +138,14 @@ def main():
     blocks = re.findall(
         r"    \[\n(.*?)    \],\n", text[groups_at:groups_end], re.DOTALL
     )
-    four_slot = [NAME.findall(block) for block in blocks[:2]]
+    fixed = [NAME.findall(block) for block in blocks[:2]]
     lists = {name: NAME.findall(body) for name, body in LIST.findall(text[groups_end:])}
-    apart = {name for group in four_slot for name in group}
+    apart = {name for group in fixed for name in group}
     for listed in lists.values():
         apart |= set(listed)
     declared = declared_tests()
     # STEP_MODELS_CHAIN names e2e tests, which a default build does not declare.
-    default_build = {name for group in four_slot for name in group}
+    default_build = {name for group in fixed for name in group}
     default_build |= set(lists["PLUGIN_PACK"] + lists["KEPT_PROPERTY"] + lists["NATS_GRANT_SERVERS"])
     unknown = sorted(default_build - declared)
     if unknown:
@@ -165,7 +164,7 @@ def main():
     names = sorted(name for name in seconds if name not in apart and name in declared)
     dealt, load = deal(
         names,
-        lambda n: seconds[n] / 8 if n in parallel else seconds[n],
+        lambda n: seconds[n] / 4 if n in parallel else seconds[n],
         args.groups,
         True,
     )
@@ -191,14 +190,14 @@ def main():
     text = (
         text[:groups_at]
         + "GROUPS = [\n"
-        + "".join(block(g) for g in four_slot + dealt)
+        + "".join(block(g) for g in fixed + dealt)
         + "]\n"
         + text[groups_end:]
     )
     # daemon_test's -test.skip (BUILD.bazel): every group but its own, and the parts apart. Linux
     # refuses one argument past ARG_MAX bytes, so a deal whose skip would pass it writes nothing.
     skip = (
-        [name for group in four_slot + dealt[:-1] for name in group]
+        [name for group in fixed + dealt[:-1] for name in group]
         + lists["PLUGIN_PACK"]
         + lists["KEPT_PROPERTY"]
         + lists["NATS_GRANT_SERVERS"]

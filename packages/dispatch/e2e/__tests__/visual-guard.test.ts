@@ -9,23 +9,17 @@ import {
   writeVarUint8Array,
 } from "lib0/encoding";
 
-import {
-  documentWrite,
-  followServer,
-  isSeededReadMark,
-  liveFrame,
-  routeOf,
-  unlistedShotReads,
-  unlistedShotViews,
-} from "../visual-guard";
+import { documentWrite, followServer, isSeededReadMark, liveFrame } from "../corpus-guard";
+import { isShotView, routeOf, unlistedShotReads, unlistedShotViews } from "../visual-guard";
 
-// The visual review's write guard (e2e/visual-guard.ts) decides from a request's method, path and
+// The guard on a shared corpus (e2e/corpus-guard.ts), which the visual review's write guard
+// (e2e/visual-guard.ts) installs with its shot list, decides from a request's method, path and
 // body, from a document frame's bytes read against the server's document, and from a live socket
-// frame, which writes it stops; and which route a read is, against the route table. These rows
-// hold those decisions on frames and requests built the way the page builds them, and the controls
-// that a write passes for nothing: a read mark the seed never wrote, a sync reply that changes the
-// document, an edit beside a derived attribute, an edit of text under a mark, a delete of text the
-// server never got, and a path a broader route would match.
+// frame, which writes it stops; and the visual guard decides which route a read is, against the
+// route table. These rows hold those decisions on frames and requests built the way the page
+// builds them, and the controls that a write passes for nothing: a read mark the seed never wrote,
+// a sync reply that changes the document, an edit beside a derived attribute, an edit of text
+// under a mark, a delete of text the server never got, and a path a broader route would match.
 
 /** A frame as the page's Hocuspocus provider and the server send it: the document's name, the
  *  message type, then a y-protocols sync message of `subtype` carrying `payload`. */
@@ -274,17 +268,6 @@ test("the attributes the editor derives on load are dropped as derived, not name
   });
 });
 
-test("a stamp dropped as derived goes into the shadow", () => {
-  const { page, shadow } = loaded(seeded());
-  const stamped = updateOf(page, (fragment) => {
-    (fragment.get(0) as Y.XmlElement).setAttribute("id", "plan");
-  });
-  const heading = shadow.getXmlFragment("prosemirror").get(0) as Y.XmlElement;
-  expect(heading.getAttribute("id")).toBeUndefined();
-  expect(documentWrite(frame("spec", 0, 2, stamped), shadow)).toBe("derived");
-  expect(heading.getAttribute("id")).toBe("plan");
-});
-
 test("a bare sync reply, the page's reads and the rest of the protocol pass", () => {
   // The reply a page with no change of its own sends: the server's whole state known, so no
   // struct, only the document's delete set, which every Yjs update carries whole.
@@ -362,18 +345,34 @@ test("a read is listed only where the list names the route the table serves it b
 
 test("a live frame passes as a subscribe of a listed view or an unsubscribe, and nothing else", () => {
   const subscribe = (view: object) => JSON.stringify({ type: "subscribe", sub: "s", view });
-  expect(liveFrame(subscribe({ kind: "events" }))).toEqual({ pass: true, view: "events" });
-  expect(liveFrame(subscribe({ kind: "timeline", window: { preset: 7 }, query: "" }))).toEqual({
+  expect(liveFrame(subscribe({ kind: "events" }), isShotView)).toEqual({
+    pass: true,
+    view: "events",
+  });
+  expect(
+    liveFrame(subscribe({ kind: "timeline", window: { preset: 7 }, query: "" }), isShotView)
+  ).toEqual({
     pass: true,
     view: "timeline",
   });
-  expect(liveFrame(JSON.stringify({ type: "unsubscribe", sub: "s" }))).toEqual({ pass: true });
-  expect(liveFrame(subscribe({ kind: "agent", session_id: "s-1" }))).toEqual({ unlisted: "agent" });
-  expect(liveFrame(JSON.stringify({ type: "ack", sub: "s" }))).toMatchObject({
+  expect(liveFrame(JSON.stringify({ type: "unsubscribe", sub: "s" }), isShotView)).toEqual({
+    pass: true,
+  });
+  expect(liveFrame(subscribe({ kind: "agent", session_id: "s-1" }), isShotView)).toEqual({
+    unlisted: "agent",
+  });
+  // A block seeded once lists every view kind (`guardBlockSeed`, e2e/block-seed.ts).
+  expect(liveFrame(subscribe({ kind: "agent", session_id: "s-1" }), () => true)).toEqual({
+    pass: true,
+    view: "agent",
+  });
+  expect(liveFrame(JSON.stringify({ type: "ack", sub: "s" }), () => true)).toMatchObject({
     write: expect.stringMatching(/^a live socket frame that is no subscribe or unsubscribe/u),
   });
-  expect(liveFrame("not json")).toMatchObject({ write: expect.any(String) });
-  expect(liveFrame(Buffer.from([1, 2]))).toEqual({ write: "a binary live socket frame (2 bytes)" });
+  expect(liveFrame("not json", isShotView)).toMatchObject({ write: expect.any(String) });
+  expect(liveFrame(Buffer.from([1, 2]), isShotView)).toEqual({
+    write: "a binary live socket frame (2 bytes)",
+  });
   expect(unlistedShotViews(new Set(["events", "pipeline", "agent", "legion"]))).toEqual([
     "agent",
     "legion",

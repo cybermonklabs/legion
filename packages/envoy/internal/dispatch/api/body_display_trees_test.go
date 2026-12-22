@@ -319,49 +319,81 @@ func TestBodyModeReachesReplySubjectsAndAmbiguousFirstLines(t *testing.T) {
 }
 
 // A first line after a blank line is a piece of its body, so its display tree keeps the U+FEFF
-// it starts with. The same line at the body's first byte drops that mark and reads the heading.
-// The Inbox's Reply and Agent subjects and the person page's title use the extent of the line
-// they cut, rather than treating every first line as the start of its body.
+// it starts with. The same line at the body's first byte drops that mark. Readers need the
+// same extent beside the tree, but a caller that asked for no trees keeps its old response.
 func TestFirstLineTreesRespectTheTextStart(t *testing.T) {
 	t.Parallel()
 	handler, _, _, _, _ := directConversationFrom(t, "alice")
 	issue := createInteractionIssue(t, handler, "LINEEXT", "First-line extents", "A spec.")
-	const line = "\ufeff# Heading"
-	for _, row := range []struct{ name, body, markdown string }{
-		{"after a blank line", "\n" + line, "\n" + line},
-		{"at the body's first byte", line, line},
+	for _, row := range []struct {
+		name, body, line, markdown string
+		piece                      bool
+	}{
+		{"a heading after a blank line", "\n\ufeff# Heading", "\ufeff# Heading", "\n\ufeff# Heading", true},
+		{"a heading at the body's first byte", "\ufeff# Heading", "\ufeff# Heading", "\ufeff# Heading", false},
+		{"a key after a blank line", "\n\ufeffCORE-1", "\ufeffCORE-1", "\n\ufeffCORE-1", true},
+		{"a key at the body's first byte", "\ufeffCORE-1", "\ufeffCORE-1", "\ufeffCORE-1", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			root := createThreadComment(t, handler, issue.Key, map[string]any{"body": row.body}, "alice")
 			createThreadComment(t, handler, issue.Key, map[string]any{"body": "A reply.", "reply_to": root.ID}, "bob")
 			agent, _ := agentThread(t, handler, "btw", row.body, "An agent reply.")
 
-			answer := treesRequest(t, handler, "/api/v1/me/replies?kind=reply,agent", true)
-			page := decodeBody[displaymodel.MyRepliesResponse](t, answer)
-			for _, id := range []string{root.ID, agent.ID} {
-				thread := replyRow(t, page, id)
-				if thread.Subject != line {
-					t.Errorf("thread %s has subject %q, want %q", id, thread.Subject, line)
+			for _, route := range []struct {
+				target, list, id, text string
+				ids                    []string
+			}{
+				{"/api/v1/me/replies?kind=reply,agent", "rows", "thread_id", "subject", []string{root.ID, agent.ID}},
+				{"/api/v2/me/threads?kind=reply,agent", "items", "thread_id", "subject", []string{root.ID, agent.ID}},
+				{"/api/v1/people/alice/nodes", "rows", "id", "title", []string{root.ID}},
+				{"/api/v2/nodes?person=alice", "items", "id", "title", []string{root.ID}},
+			} {
+				for _, trees := range []bool{false, true} {
+					answer := treesRequest(t, handler, route.target, trees)
+					raw, present := valueAt(t, answer, route.list)
+					if !present {
+						t.Fatalf("GET %s carries no %s: %s", route.target, route.list, answer.Body.String())
+					}
+					var rows []map[string]json.RawMessage
+					if err := json.Unmarshal(raw, &rows); err != nil {
+						t.Fatalf("decode GET %s's rows: %v", route.target, err)
+					}
+					for _, id := range route.ids {
+						found := false
+						for _, got := range rows {
+							var gotID string
+							if err := json.Unmarshal(got[route.id], &gotID); err != nil {
+								t.Fatalf("decode GET %s's row id: %v", route.target, err)
+							}
+							if gotID != id {
+								continue
+							}
+							found = true
+							what := route.target + " row " + id
+							var line string
+							if err := json.Unmarshal(got[route.text], &line); err != nil {
+								t.Fatalf("decode %s's %s: %v", what, route.text, err)
+							}
+							if line != row.line {
+								t.Errorf("%s has %s %q, want %q", what, route.text, line, row.line)
+							}
+							piece, hasPiece := got[route.text+"_piece"]
+							if want := trees && row.piece; hasPiece != want || hasPiece && string(piece) != "true" {
+								t.Errorf("%s (trees=%v) has %s_piece %s (present %v), want true present %v",
+									what, trees, route.text, piece, hasPiece, want)
+							}
+							tree, hasTree := got[route.text+"_tree"]
+							if trees {
+								requireTreeOf(t, what, tree, row.markdown, pmdoc.DisplayBody)
+							} else if hasTree {
+								t.Errorf("%s carries %s_tree without Dispatch-Trees", what, route.text)
+							}
+						}
+						if !found {
+							t.Errorf("GET %s lists no row for %s", route.target, id)
+						}
+					}
 				}
-				requireTreeOf(t, "thread "+id, json.RawMessage(thread.SubjectTree), row.markdown, pmdoc.DisplayBody)
-			}
-
-			nodes := decodeBody[struct {
-				Rows []personNode `json:"rows"`
-			}](t, treesRequest(t, handler, "/api/v1/people/alice/nodes", true))
-			found := false
-			for _, node := range nodes.Rows {
-				if node.ID != root.ID {
-					continue
-				}
-				found = true
-				if node.Title != line {
-					t.Errorf("node %s has title %q, want %q", root.ID, node.Title, line)
-				}
-				requireTreeOf(t, "node "+root.ID, json.RawMessage(node.TitleTree), row.markdown, pmdoc.DisplayBody)
-			}
-			if !found {
-				t.Fatalf("the person page lists no row for comment %s", root.ID)
 			}
 		})
 	}

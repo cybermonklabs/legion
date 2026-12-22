@@ -1,9 +1,10 @@
 import { hashKey, type MutationKey } from "@tanstack/react-query";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { Actor, Suggestion } from "../../api/types";
 import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
+import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { useSending } from "../../hooks/useSending";
 import {
@@ -49,7 +50,7 @@ import { EditedMark } from "../refs/PostMarks";
 import { buildProjectPath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
-import { issueArtifactItemPath, itemRoute } from "../refs/routes";
+import { issueArtifactItemPath, itemRoute, type PagedReferenceRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
@@ -84,11 +85,13 @@ const suggestionActionButton =
  *  into the document, and a reader has to see what they would be. */
 function SuggestionDiff({
   clamp,
+  firstText = false,
   quote,
   suggestion,
 }: {
   clamp: boolean;
-  quote: string;
+  firstText?: boolean;
+  quote: string | undefined;
   suggestion: Suggestion;
 }): ReactNode {
   // The clamp sits on the padded `<del>`/`<ins>` itself: `overflow: hidden` clips at the padding
@@ -96,22 +99,30 @@ function SuggestionDiff({
   // the line it cut - a fragment of a third line under the ellipsis. Moving the clamp onto an
   // inner span (leaving the padding on the outer element) avoids that.
   const clampClass = clamp ? "line-clamp-2" : "";
+  const { elementtiming } = useTurnFirstScreen();
+  // When the collapsed card has no prose preview, the diff supplies its first text.
+  const mark = firstText ? elementtiming : undefined;
+  const quoteMark = mark !== undefined && quote?.trim() ? mark : undefined;
   return (
     // No `source` on either side: why a suggestion's two sides are no record is the reading
     // list's `margin-suggestion-diff` (`DISPATCH_READING_SURFACES`).
     <ReferenceHostIs host="diff">
-      <del
-        className={`block rounded px-2 py-1 ${clampClass} ${suggestionRemovedBg} ${suggestionRemovedText}`}
-      >
-        <MarkdownBody
-          markdown={quote}
-          surface="margin-suggestion-diff"
-          taskComments={EMPTY_CUT}
-          variant="inline"
-        />
-      </del>
+      {quote === undefined ? null : (
+        <del
+          className={`block rounded px-2 py-1 ${clampClass} ${suggestionRemovedBg} ${suggestionRemovedText}`}
+          {...{ elementtiming: quoteMark }}
+        >
+          <MarkdownBody
+            markdown={quote}
+            surface="margin-suggestion-diff"
+            taskComments={EMPTY_CUT}
+            variant="inline"
+          />
+        </del>
+      )}
       <ins
         className={`block rounded px-2 py-1 ${clampClass} ${suggestionAddedBg} ${suggestionAddedText}`}
+        {...{ elementtiming: quoteMark === undefined ? mark : undefined }}
       >
         <MarkdownBody
           taskComments={WHOLE_TEXT}
@@ -193,12 +204,16 @@ function CollapsedRootPreview({
   className = "",
   comment,
   deleted,
+  elementTiming,
   lines,
+  onTextPaint,
 }: {
   className?: string;
   comment: ThreadComment;
   deleted: PostDeletion | null;
+  elementTiming?: string;
   lines: 1 | 2;
+  onTextPaint: (hasWords: boolean) => void;
 }): ReactNode {
   return (
     <span className={`flex min-w-0 items-baseline gap-1 ${className}`}>
@@ -206,7 +221,9 @@ function CollapsedRootPreview({
         taskComments={WHOLE_TEXT}
         className="min-w-0 flex-1"
         deleted={deleted}
+        elementTiming={elementTiming}
         lines={lines}
+        onTextPaint={onTextPaint}
         markdown={comment.body}
         source={textSourceOf("comment", comment.id, comment.issue_key)}
         surface="margin-thread-preview"
@@ -225,12 +242,14 @@ function CollapsedRootPreview({
 function CommentBody({
   artifactSlug,
   comment,
+  elementTiming,
   owner,
   showOrphan,
   showReference,
 }: {
   artifactSlug: string | undefined;
   comment: ThreadComment;
+  elementTiming?: string;
   owner: MarginOwner;
   showOrphan: boolean;
   showReference: boolean;
@@ -304,14 +323,39 @@ function CommentBody({
           )}
         </div>
       ) : null}
-      <p className={`mt-2 flex flex-wrap items-center gap-x-1 text-xs ${textMutedOnSurfaceMuted}`}>
-        <span>
-          <AgentName actor={comment.author} inline /> · <Timestamp at={comment.created_at} />
-          <EditedMark at={comment.edited_at} deleted={deleted} />
-        </span>
-        {showReference && reference !== undefined ? <CopyRefButton route={reference} /> : null}
-      </p>
+      <CommentByline
+        comment={comment}
+        deleted={deleted}
+        elementTiming={elementTiming}
+        reference={showReference ? reference : undefined}
+      />
     </>
+  );
+}
+
+function CommentByline({
+  comment,
+  deleted,
+  elementTiming,
+  reference,
+  staticActor = false,
+}: {
+  comment: ThreadComment;
+  deleted: PostDeletion | null;
+  elementTiming?: string;
+  reference?: PagedReferenceRoute;
+  staticActor?: boolean;
+}): ReactNode {
+  return (
+    <p className={`mt-2 flex flex-wrap items-center gap-x-1 text-xs ${textMutedOnSurfaceMuted}`}>
+      {/* A flex item, so the box that holds the byline's text. */}
+      <span {...{ elementtiming: elementTiming }}>
+        <AgentName actor={comment.author} inline kind={staticActor ? "static" : undefined} /> ·{" "}
+        <Timestamp at={comment.created_at} />
+        <EditedMark at={comment.edited_at} deleted={deleted} />
+      </span>
+      {reference === undefined ? null : <CopyRefButton route={reference} />}
+    </p>
   );
 }
 
@@ -446,6 +490,31 @@ export function ThreadCard({
   const root = thread.root.comment;
   const rootDeleted = postDeletion(root);
   const rootSuggestion = root.suggestion;
+  const { elementtiming } = useTurnFirstScreen();
+  const [wordlessProse, setWordlessProse] = useState<{
+    body: string;
+    tree: ThreadComment["body_tree"];
+  }>();
+  const proseIsWordless =
+    wordlessProse?.body === root.body && wordlessProse.tree === root.body_tree;
+  const onTextPaint = (hasWords: boolean) => {
+    if (hasWords) {
+      if (wordlessProse !== undefined) setWordlessProse(undefined);
+    } else if (!proseIsWordless) {
+      setWordlessProse({ body: root.body, tree: root.body_tree });
+    }
+  };
+  const showProsePreview =
+    rootSuggestion === null ||
+    rootDeleted !== null ||
+    (root.body !== "Suggested replacement." && root.body.trim() !== "");
+  const proseHasWords = showProsePreview && (rootDeleted !== null || !proseIsWordless);
+  // An unanchored suggestion can still show replacement text when it has no prose.
+  const showSuggestionDiff =
+    rootSuggestion !== null &&
+    (proseHasWords
+      ? root.anchor !== null
+      : Boolean(root.anchor?.quote.trim() || rootSuggestion.replace_with.trim()));
   const terminalSuggestion = rootSuggestion !== null && rootSuggestion.accepted !== null;
   // The server refuses accept and reject on an orphaned anchor (409 ANCHOR_ORPHANED), so the
   // card offers neither; the thread is closed with Resolve like a comment. It refuses accept on a
@@ -708,12 +777,22 @@ export function ThreadCard({
         {expanded ? (
           <>
             {editing(root) ? (
-              renderEditor(root)
+              <>
+                {elementtiming === undefined ? null : (
+                  <CommentByline
+                    comment={root}
+                    deleted={rootDeleted}
+                    elementTiming={elementtiming}
+                  />
+                )}
+                {renderEditor(root)}
+              </>
             ) : (
               <>
                 <CommentBody
                   artifactSlug={artifactSlug}
                   comment={root}
+                  elementTiming={elementtiming}
                   owner={owner}
                   showOrphan
                   showReference={showReference}
@@ -837,35 +916,47 @@ export function ThreadCard({
             {/* Below 1280 px, where a pointer of the device is coarse, `styles.css` makes this
                 button inline-flex. One block wrapper keeps the preview's rows stacked. */}
             <span className="block w-full">
-              {rootSuggestion !== null && root.anchor !== null ? (
+              {showSuggestionDiff ? (
                 <>
-                  {root.anchor.orphaned ? (
+                  {root.anchor?.orphaned ? (
                     <p className={`mb-2 text-xs font-medium ${inlineWarningText}`}>Text changed.</p>
                   ) : null}
                   <span className="block space-y-1 font-mono text-xs">
-                    <SuggestionDiff clamp quote={root.anchor.quote} suggestion={rootSuggestion} />
-                  </span>
-                  {root.body === "Suggested replacement." ? null : (
-                    <CollapsedRootPreview
-                      className={`mt-2 text-xs ${textSecondaryOnSurface}`}
-                      comment={root}
-                      deleted={rootDeleted}
-                      lines={1}
+                    <SuggestionDiff
+                      clamp
+                      firstText={!proseHasWords}
+                      quote={root.anchor?.quote}
+                      suggestion={rootSuggestion}
                     />
-                  )}
+                  </span>
                 </>
-              ) : (
-                <>
-                  {root.anchor === null ? null : (
-                    <blockquote
-                      className={`mb-2 border-l-2 pl-2 ${quoteAccentBorder} ${quoteBodyText}`}
-                    >
-                      {/* The document's own words: the reading list's `anchor-quote`. */}
-                      {root.anchor.quote}
-                    </blockquote>
-                  )}
-                  <CollapsedRootPreview comment={root} deleted={rootDeleted} lines={2} />
-                </>
+              ) : root.anchor === null ? null : (
+                <blockquote
+                  className={`mb-2 border-l-2 pl-2 ${quoteAccentBorder} ${quoteBodyText}`}
+                >
+                  {/* The document's own words: the reading list's `anchor-quote`. */}
+                  {root.anchor.quote}
+                </blockquote>
+              )}
+              {showProsePreview ? (
+                <CollapsedRootPreview
+                  className={
+                    showSuggestionDiff ? `mt-2 text-xs ${textSecondaryOnSurface}` : undefined
+                  }
+                  comment={root}
+                  deleted={rootDeleted}
+                  elementTiming={elementtiming}
+                  lines={showSuggestionDiff ? 1 : 2}
+                  onTextPaint={onTextPaint}
+                />
+              ) : null}
+              {proseHasWords || showSuggestionDiff ? null : (
+                <CommentByline
+                  comment={root}
+                  deleted={rootDeleted}
+                  elementTiming={elementtiming}
+                  staticActor
+                />
               )}
               {thread.replies.length === 0 ? null : (
                 <p className={`mt-2 text-xs ${textMutedOnSurfaceMuted}`}>

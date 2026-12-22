@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The pool refuses a second connection to a caller that already holds one of its transactions:
@@ -25,7 +26,7 @@ func TestPoolRefusesASecondConnectionInsideATransaction(t *testing.T) {
 	t.Parallel()
 	// The health probe reads the applied schema version, which openTestStore's copy carries.
 	database := openTestStore(t)
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -37,19 +38,19 @@ func TestPoolRefusesASecondConnectionInsideATransaction(t *testing.T) {
 	if err := tx.QueryRow(ctx, "select 1").Scan(&one); err != nil {
 		t.Fatalf("read through the transaction: %v", err)
 	}
-	if _, err := database.Pool.Query(ctx, "select 1"); !errors.Is(err, ErrNestedAcquire) {
+	if _, err := database.Pool.Query(ctx, "select 1"); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("pool query inside a transaction: %v, want ErrNestedAcquire", err)
 	}
-	if err := database.Pool.QueryRow(ctx, "select 1").Scan(&one); !errors.Is(err, ErrNestedAcquire) {
+	if err := database.Pool.QueryRow(ctx, "select 1").Scan(&one); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("pool row read inside a transaction: %v, want ErrNestedAcquire", err)
 	}
-	if _, err := database.Pool.Exec(ctx, "select 1"); !errors.Is(err, ErrNestedAcquire) {
+	if _, err := database.Pool.Exec(ctx, "select 1"); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("pool statement inside a transaction: %v, want ErrNestedAcquire", err)
 	}
-	if _, err := database.Pool.Begin(ctx); !errors.Is(err, ErrNestedAcquire) {
+	if _, err := database.Pool.Begin(ctx); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("second transaction: %v, want ErrNestedAcquire", err)
 	}
-	if _, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly}); !errors.Is(err, ErrNestedAcquire) {
+	if _, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly}); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("second transaction with options: %v, want ErrNestedAcquire", err)
 	}
 	// Healthy is the deliberate exception: it probes its own pool, so it cannot close the
@@ -57,12 +58,12 @@ func TestPoolRefusesASecondConnectionInsideATransaction(t *testing.T) {
 	if _, err := database.Pool.Healthy(ctx); err != nil {
 		t.Fatalf("health probe inside a transaction: %v, want success", err)
 	}
-	if _, err := database.Pool.Acquire(ctx); !errors.Is(err, ErrNestedAcquire) {
+	if _, err := database.Pool.Acquire(ctx); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("connection acquired inside a transaction: %v, want ErrNestedAcquire", err)
 	}
 	if err := database.Pool.AcquireFunc(ctx, func(*pgxpool.Conn) error {
 		return nil
-	}); !errors.Is(err, ErrNestedAcquire) {
+	}); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("connection acquired for a function inside a transaction: %v, want ErrNestedAcquire", err)
 	}
 	if conns := database.Pool.AcquireAllIdle(ctx); conns != nil {
@@ -72,12 +73,12 @@ func TestPoolRefusesASecondConnectionInsideATransaction(t *testing.T) {
 		t.Fatal("idle connections taken inside a transaction, want none")
 	}
 	if _, err := database.Pool.CopyFrom(ctx, pgx.Identifier{"schema_migrations"}, []string{"version"},
-		pgx.CopyFromRows(nil)); !errors.Is(err, ErrNestedAcquire) {
+		pgx.CopyFromRows(nil)); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("copy inside a transaction: %v, want ErrNestedAcquire", err)
 	}
 	batch := &pgx.Batch{}
 	batch.Queue("select 1")
-	if err := database.Pool.SendBatch(ctx, batch).Close(); !errors.Is(err, ErrNestedAcquire) {
+	if err := database.Pool.SendBatch(ctx, batch).Close(); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("batch inside a transaction: %v, want ErrNestedAcquire", err)
 	}
 
@@ -94,7 +95,7 @@ func TestPoolRefusesASecondConnectionInsideATransaction(t *testing.T) {
 func TestPoolRefusesASecondConnectionInsideAnOpenCursor(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 
 	rows, err := database.Pool.Query(ctx, "select generate_series(1, 3)")
 	if err != nil {
@@ -107,13 +108,13 @@ func TestPoolRefusesASecondConnectionInsideAnOpenCursor(t *testing.T) {
 		t.Fatalf("read the first row: %v", rows.Err())
 	}
 	var one int
-	if err := database.Pool.QueryRow(ctx, "select 1").Scan(&one); !errors.Is(err, ErrNestedAcquire) {
+	if err := database.Pool.QueryRow(ctx, "select 1").Scan(&one); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("pool read inside an open cursor: %v, want ErrNestedAcquire", err)
 	}
-	if _, err := database.Pool.Exec(ctx, "select 1"); !errors.Is(err, ErrNestedAcquire) {
+	if _, err := database.Pool.Exec(ctx, "select 1"); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("pool statement inside an open cursor: %v, want ErrNestedAcquire", err)
 	}
-	if _, err := database.Pool.Begin(ctx); !errors.Is(err, ErrNestedAcquire) {
+	if _, err := database.Pool.Begin(ctx); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("transaction inside an open cursor: %v, want ErrNestedAcquire", err)
 	}
 
@@ -159,7 +160,7 @@ func TestPoolRefusesASecondConnectionInsideAnOpenCursor(t *testing.T) {
 func TestClosingADrainedCursorLeavesALaterHolderMarked(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 
 	rows, err := database.Pool.Query(ctx, "select generate_series(1, 2)")
 	if err != nil {
@@ -176,11 +177,11 @@ func TestClosingADrainedCursorLeavesALaterHolderMarked(t *testing.T) {
 	defer tx.Rollback(ctx)
 
 	var one int
-	if err := database.Pool.QueryRow(ctx, "select 1").Scan(&one); !errors.Is(err, ErrNestedAcquire) {
+	if err := database.Pool.QueryRow(ctx, "select 1").Scan(&one); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("pool read inside the transaction: %v, want ErrNestedAcquire", err)
 	}
 	rows.Close()
-	if err := database.Pool.QueryRow(ctx, "select 1").Scan(&one); !errors.Is(err, ErrNestedAcquire) {
+	if err := database.Pool.QueryRow(ctx, "select 1").Scan(&one); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("pool read after the drained cursor closed: %v, want ErrNestedAcquire", err)
 	}
 }
@@ -191,10 +192,10 @@ func TestClosingADrainedCursorLeavesALaterHolderMarked(t *testing.T) {
 func TestPoolRefusesASecondConnectionWhileOneIsHeld(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	ctx, release := HoldsConnection(context.Background())
+	ctx, release := poolguard.HoldsConnection(context.Background())
 
 	var one int
-	if err := database.Pool.QueryRow(ctx, "select 1").Scan(&one); !errors.Is(err, ErrNestedAcquire) {
+	if err := database.Pool.QueryRow(ctx, "select 1").Scan(&one); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("pool read while a connection is held: %v, want ErrNestedAcquire", err)
 	}
 
@@ -210,13 +211,13 @@ func TestPoolRefusesASecondConnectionWhileOneIsHeld(t *testing.T) {
 func TestConcurrentReadsEachHoldOneConnection(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 
-	first, err := ForConcurrentRead(ctx)
+	first, err := poolguard.ForConcurrentRead(ctx)
 	if err != nil {
 		t.Fatalf("first read's context: %v", err)
 	}
-	second, err := ForConcurrentRead(ctx)
+	second, err := poolguard.ForConcurrentRead(ctx)
 	if err != nil {
 		t.Fatalf("second read's context: %v", err)
 	}
@@ -232,7 +233,7 @@ func TestConcurrentReadsEachHoldOneConnection(t *testing.T) {
 	if err := database.Pool.QueryRow(second, "select 1").Scan(&one); err != nil {
 		t.Fatalf("second read beside the first's open cursor: %v, want it served", err)
 	}
-	if err := database.Pool.QueryRow(first, "select 1").Scan(&one); !errors.Is(err, ErrNestedAcquire) {
+	if err := database.Pool.QueryRow(first, "select 1").Scan(&one); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("a second connection under the first read's cursor: %v, want ErrNestedAcquire", err)
 	}
 	if err := database.Pool.QueryRow(ctx, "select 1").Scan(&one); err != nil {
@@ -245,7 +246,7 @@ func TestConcurrentReadsEachHoldOneConnection(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := ForConcurrentRead(ctx); !errors.Is(err, ErrNestedAcquire) {
+	if _, err := poolguard.ForConcurrentRead(ctx); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("concurrent reads under an open transaction: %v, want ErrNestedAcquire", err)
 	}
 }
@@ -258,11 +259,11 @@ func TestConcurrentReadsEachHoldOneConnection(t *testing.T) {
 func TestReadSideBySideAnswersTheFirstErrorAndEndsTheOtherReads(t *testing.T) {
 	t.Parallel()
 	failed := errors.New("the first read failed")
-	ctx := WithTransactionTracking(testwait.Context(t))
+	ctx := poolguard.WithTransactionTracking(testwait.Context(t))
 	sibling := make(chan error, 1)
 	answered := make(chan error, 1)
 	go func() {
-		answered <- ReadSideBySide(ctx,
+		answered <- poolguard.ReadSideBySide(ctx,
 			func(context.Context) error { return failed },
 			func(ctx context.Context) error {
 				<-ctx.Done()
@@ -283,7 +284,7 @@ func TestReadSideBySideAnswersTheFirstErrorAndEndsTheOtherReads(t *testing.T) {
 func TestReadSideBySideRefusesACallerHoldingAConnectionBeforeAnyRead(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
@@ -291,7 +292,7 @@ func TestReadSideBySideRefusesACallerHoldingAConnectionBeforeAnyRead(t *testing.
 	defer tx.Rollback(ctx)
 	var started atomic.Int32
 	read := func(context.Context) error { started.Add(1); return nil }
-	if err := ReadSideBySide(ctx, read, read); !errors.Is(err, ErrNestedAcquire) {
+	if err := poolguard.ReadSideBySide(ctx, read, read); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("ReadSideBySide under an open transaction = %v, want ErrNestedAcquire", err)
 	}
 	if n := started.Load(); n != 0 {
@@ -304,9 +305,9 @@ func TestReadSideBySideRefusesACallerHoldingAConnectionBeforeAnyRead(t *testing.
 func TestReadSideBySideGivesEachReadAMarkOfItsOwn(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	ctx := WithTransactionTracking(testwait.Context(t))
+	ctx := poolguard.WithTransactionTracking(testwait.Context(t))
 	opened, served := make(chan struct{}), make(chan struct{})
-	err := ReadSideBySide(ctx,
+	err := poolguard.ReadSideBySide(ctx,
 		func(ctx context.Context) error {
 			rows, err := database.Pool.Query(ctx, "select generate_series(1, 2)")
 			if err != nil {
@@ -346,9 +347,9 @@ func TestReadSideBySideGivesEachReadAMarkOfItsOwn(t *testing.T) {
 func TestAConcurrentWorkerKeepsAMarkOfItsOwn(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	starter := WithTransactionTracking(context.Background())
+	starter := poolguard.WithTransactionTracking(context.Background())
 
-	worker := ForConcurrentWorker(starter)
+	worker := poolguard.ForConcurrentWorker(starter)
 	tx, err := database.Pool.Begin(starter)
 	if err != nil {
 		t.Fatalf("the starter's transaction: %v", err)
@@ -358,7 +359,7 @@ func TestAConcurrentWorkerKeepsAMarkOfItsOwn(t *testing.T) {
 	if err := database.Pool.QueryRow(worker, "select 1").Scan(&one); err != nil {
 		t.Fatalf("the worker's read beside its starter's transaction: %v, want it served", err)
 	}
-	if _, err := ForConcurrentRead(worker); err != nil {
+	if _, err := poolguard.ForConcurrentRead(worker); err != nil {
 		t.Fatalf("a read of the worker's own: %v, want it served", err)
 	}
 	workerTx, err := database.Pool.Begin(worker)
@@ -366,7 +367,7 @@ func TestAConcurrentWorkerKeepsAMarkOfItsOwn(t *testing.T) {
 		t.Fatalf("the worker's own transaction: %v", err)
 	}
 	defer workerTx.Rollback(context.Background())
-	if err := database.Pool.QueryRow(worker, "select 1").Scan(&one); !errors.Is(err, ErrNestedAcquire) {
+	if err := database.Pool.QueryRow(worker, "select 1").Scan(&one); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("a second connection under the worker's own transaction: %v, want ErrNestedAcquire", err)
 	}
 }
@@ -626,15 +627,15 @@ func TestEachBeginRefusalIsKeyedToItsCaller(t *testing.T) {
 	database := openTestStore(t)
 	// The guard logs each call site once per process, so a repeat run has nothing left to log.
 	loggedSites.Clear()
-	ctx, release := HoldsConnection(context.Background())
+	ctx, release := poolguard.HoldsConnection(context.Background())
 	defer release()
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
-	if _, err := beginFromOneSite(ctx, database.Pool); !errors.Is(err, ErrNestedAcquire) {
+	if _, err := beginFromOneSite(ctx, database.Pool); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("transaction from the first call site: %v, want ErrNestedAcquire", err)
 	}
-	if _, err := beginFromAnotherSite(ctx, database.Pool); !errors.Is(err, ErrNestedAcquire) {
+	if _, err := beginFromAnotherSite(ctx, database.Pool); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("transaction from the second call site: %v, want ErrNestedAcquire", err)
 	}
 

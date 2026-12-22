@@ -1,0 +1,11 @@
+{
+  "data": {
+    "buckets": [
+      {
+        "by": { "@view.url_path_group": "/settings" },
+        "computes": { "c0": 5, "c1": 259420, "c2": 51884 }
+      }
+    ]
+  },
+  "meta": { "status": "done" }
+}

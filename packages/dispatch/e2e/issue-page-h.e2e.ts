@@ -10,10 +10,7 @@ import {
 } from "../web/src/features/issue-page/details-names";
 import { DETAILS_ROW_REQUEST_EVENT } from "../web/src/features/issue-page/details-rows";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
-import {
-  MARGIN_SECTION_ORDER,
-  PROPERTY_LABELS,
-} from "../web/src/features/issue-page/page-structure";
+import { MARGIN_SECTION_ORDER } from "../web/src/features/issue-page/page-structure";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
@@ -21,6 +18,7 @@ import {
   PROGRESS_NOUNS,
   ROLE_STATE_WORDS,
 } from "../web/src/features/issue-page/page-words";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import {
   priorityTriggerName,
@@ -2667,9 +2665,9 @@ test("the Legion block reads nothing while Details is shut", async ({ browser })
   });
 });
 
-// WebKit and Firefox: "A focused control taken away, itself or with a parent" in e2e/README.md; see the module doc of `components/focus-place.ts`.
+// WebKit: "A focused control taken away, itself or with a parent" in e2e/README.md (Firefox fires no `focusout` either, so the row runs in WebKit alone); see the module doc of `components/focus-place.ts`.
 // SLOW(>=2s): Seeds 21 pins and waits for another device's unpin to replace the focused row with the held-back pin; see the module doc of `components/focus-place.ts`.
-test("an Unpin in Details' Pinned that another device takes away, with no press of the reader's, gives the focus to no other pin's Unpin @firefox @webkit", async ({
+test("an Unpin in Details' Pinned that another device takes away, with no press of the reader's, gives the focus to no other pin's Unpin @webkit", async ({
   browser,
 }) => {
   await phase(

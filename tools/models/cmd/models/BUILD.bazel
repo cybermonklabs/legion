@@ -40,6 +40,7 @@ go_test(
     deps = [
         "//tools/models/internal/buildjob",
         "//tools/models/internal/manifest",
+        "//tools/models/internal/runner",
         "//tools/models/internal/selection",
     ],
 )

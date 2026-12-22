@@ -1,0 +1,3 @@
+exit 1
+PASS	ci.yaml:first>called.yaml:check/gated	('true' == 'true')	-
+FAIL	ci.yaml:second>called.yaml:check/gated	(needs.plan.outputs.x == 'true')	reads needs other than a job's result

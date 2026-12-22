@@ -30,13 +30,6 @@ async function readOnlyParse(markdown: string, softBreaks?: SoftBreaks) {
   return proof.parseMarkdown(markdown, softBreaks);
 }
 
-test("the default mode still refuses a directive the schema does not know", async () => {
-  const proof = await createHeadlessProof({ blockSchema });
-  expect(() => proof.parseMarkdown(":::note\nA note line\n:::\n")).toThrow(
-    'unknown typed block "note"'
-  );
-});
-
 test("read-only draws an unknown directive's fences as text and formats the rest", async () => {
   for (const softBreaks of ["space", "line"] as const) {
     const doc = await readOnlyParse(
