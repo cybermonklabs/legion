@@ -731,8 +731,10 @@ func (st *stepping) roundAfter(ti int, by string, readEnded bool) {
 		place := rolePlace(t, Reviewer)
 		row := rowAt(st.s.Rows, t.ID, place, Reviewer)
 		if t.Wait == WaitVerifying {
-			if r := reviewRound(st.s, t, row, st.at); readEnded && r.outcome == roundStuck {
-				st.tellStuck(t, row, r, summaryOf(by))
+			if readEnded {
+				if r := reviewRound(st.s, t, row, st.at); r.outcome == roundStuck {
+					st.tellStuck(t, row, r, summaryOf(by))
+				}
 			}
 		} else {
 			word, writer := handoffOf(Reviewing)
@@ -761,7 +763,7 @@ func roundEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	readEnded := false
 	if p.Cause == CauseMergeState {
-		readEnded = st.answerTechnicalRead(t.ID, p.PullRequest)
+		readEnded = st.answerTechnicalRead(t, p.PullRequest)
 	}
 	if (p.Cause == CauseReview || RoundOnly(p.Cause)) && !roundStands(t) && !roundHeld(t) {
 		return st.s, st.effects

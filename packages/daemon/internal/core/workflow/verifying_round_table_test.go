@@ -4,6 +4,8 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
 // While m verifies, a task whose step waits for the verifying runs no review round (LEGION's rule and
@@ -102,27 +104,40 @@ func TestARoundOfATaskWaitingForTheVerifyingDecidesNothing(t *testing.T) {
 }
 
 // While r waits for the verifying, a merge-state read of its own pull request that ends the
-// technical read its reviewer's row defers (deferredFor: the read finds #45 mergeable at r1) ends
-// that wait and tells the owner why r's round stands stuck, as main's engine does on that path
-// (finishDeferredReview clears the deferred read and tells review-stuck, outside settleReview's
-// guard) and as the read's expiry does (deferredReviewExpired); it settles no round: r and x stand
-// as they were, and no step ends. The control is a merge-state read that ends no deferred read (no
-// mergeability read): the row keeps its deferred read, and nothing is told.
+// technical read its reviewer's row defers (deferredFor: the read finds #45 mergeable at r1) closes
+// that read's episode answered (answerTechnicalRead) and tells the owner why r's round stands stuck,
+// as main's engine does on that path (finishDeferredReview clears the deferred read and tells
+// review-stuck, outside settleReview's guard) and as the read's work point does
+// (technicalReadPoint); it settles no round: r and x stand as they were, and no step ends. The
+// controls: a merge-state read that ends no deferred read (no mergeability read) closes nothing and
+// tells nothing; and a decisive read that ends the deferred read of a row r keeps at a retired
+// reviewer place (place 2, which r's line no longer holds) closes that read and tells nothing, since
+// the round of r's current place did not end its wait.
 func TestAMergeStateReadEndingTheDeferredReadOfATaskWaitingForTheVerifyingTellsItStuck(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		read string
-		ends bool
+		name  string
+		read  string
+		place int64
+		tells bool
 	}{
-		{name: "the read finds the pull request mergeable", read: MergeabilityMergeable, ends: true},
-		{name: "control: the read ends no deferred read", read: ""},
+		{name: "the read finds the pull request mergeable", read: MergeabilityMergeable, place: 1, tells: true},
+		{name: "control: the read ends no deferred read", read: "", place: 1},
+		{name: "control: the read ends the deferred read of a retired reviewer place", read: MergeabilityMergeable, place: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			start := heldReviewerState(WaitVerifying)
-			deferred := DeferredStuck{Repo: "o/r", Number: 45, Head: "r1", Record: "r-review", Version: 1}
-			start.Rows[0].Record, start.Rows[0].Version, start.Rows[0].Decision.Deferred = "r-review", 1, deferred
+			deferred := DeferredStuck{Repo: "o/r", Number: 45, Head: "r1", Record: "r-review", Version: 1, Episode: 5}
+			waiting := Row{Task: "r", Place: tc.place, Role: Reviewer, Claim: "LEG-7/reviewer", Commit: "r1", Verdict: VerdictFail,
+				Completed: 300, Record: "r-review", Version: 1, Decision: ReviewDecision{Deferred: deferred}}
+			if tc.place == 1 {
+				start.Rows[0] = waiting
+			} else {
+				start.Rows = append(start.Rows, waiting)
+			}
+			ref := WorkPoint{Kind: ObligationTechnicalRead, Subject: TechnicalReadSubject("LEG-7", "r", tc.place), Episode: 5}
+			start.TechnicalReads, start.LastEffect = []WorkPoint{ref}, 5
 			pr := start.PullRequest
 			pr.Mergeability = tc.read
 			got, effects := Step(start, NewPullRequest(400, PullRequestEvent{Task: "r", PullRequest: pr, Cause: CauseMergeState}))
@@ -131,14 +146,34 @@ func TestAMergeStateReadEndingTheDeferredReadOfATaskWaitingForTheVerifyingTellsI
 				t.Errorf("the read settled r's round: tasks %+v, evidence %+v, effects %v; want r and x as they were, no evidence, no step ended",
 					got.Tasks, got.Evidence, effectKinds(effects))
 			}
-			told := slices.ContainsFunc(effects, func(e Effect) bool {
-				return e.Kind == EffectNotice && e.Notice.Kind == NoticeReviewStuck && e.Notice.Task == "r" && e.Notice.Summary == summaryOf(CauseMergeState)
-			})
-			if kept := heldRow(got).Decision.Deferred; tc.ends && (kept != (DeferredStuck{}) || !told || len(effects) != 1) {
-				t.Errorf("the mergeable read left the deferred read %+v and emitted %v; want the deferred read ended and one review-stuck "+
-					"notice of r by the merge-state read", kept, effectKinds(effects))
-			} else if !tc.ends && (kept != deferred || len(effects) != 0) {
-				t.Errorf("control: the read left the deferred read %+v and emitted %v; want it kept and nothing told", kept, effectKinds(effects))
+			var closes, notices []Effect
+			for _, e := range effects {
+				switch e.Kind {
+				case EffectClose:
+					closes = append(closes, e)
+				case EffectNotice:
+					notices = append(notices, e)
+				}
+			}
+			kept := rowAt(got.Rows, "r", tc.place, Reviewer).Decision.Deferred
+			if tc.read == "" {
+				if kept != deferred || len(effects) != 0 || !reflect.DeepEqual(got.TechnicalReads, start.TechnicalReads) {
+					t.Errorf("control: the read left the deferred read %+v, technical reads %+v and emitted %v; want all kept and nothing emitted",
+						kept, got.TechnicalReads, effectKinds(effects))
+				}
+				return
+			}
+			wantClose := core.Close{Kind: ObligationTechnicalRead, Subject: ref.Subject, Episode: 5, Outcome: core.Answered}
+			if kept != (DeferredStuck{}) || len(got.TechnicalReads) != 0 || len(closes) != 1 || closes[0].Close != wantClose {
+				t.Errorf("the decisive read left the deferred read %+v, technical reads %+v, and closed %v; want the read ended and one close %+v",
+					kept, got.TechnicalReads, closes, wantClose)
+			}
+			told := len(notices) == 1 && notices[0].Notice.Kind == NoticeReviewStuck && notices[0].Notice.Task == "r" &&
+				notices[0].Notice.Summary == summaryOf(CauseMergeState)
+			if tc.tells && (!told || len(effects) != 2) {
+				t.Errorf("the decisive read emitted %v; want the close and one review-stuck notice of r by the merge-state read", effectKinds(effects))
+			} else if !tc.tells && (len(notices) != 0 || len(effects) != 1) {
+				t.Errorf("the read of a retired place's wait emitted %v; want its close alone, no notice of r's current round", effectKinds(effects))
 			}
 		})
 	}

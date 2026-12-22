@@ -48,18 +48,20 @@ func (st *stepping) closeTechnicalRead(row Row) {
 	}
 }
 
-// answerTechnicalRead ends each deferred read of task that GitHub's decisive answer about observed
-// answers, and says whether it ended one (roundAfter's readEnded).
-func (st *stepping) answerTechnicalRead(task string, observed PullRequest) bool {
+// answerTechnicalRead ends each deferred read of t that GitHub's decisive answer about observed
+// answers, a retired place's included, and says whether it ended the one of t's current review
+// place (rolePlace): roundAfter's readEnded, which tells that round stuck.
+func (st *stepping) answerTechnicalRead(t Task, observed PullRequest) bool {
 	if observed.Mergeability != MergeabilityMergeable &&
 		!(conflictRound(observed) && observed.Mergeability == MergeabilityConflicting && observed.HeadChecks == HeadChecksConcluded) {
 		return false
 	}
+	place := rolePlace(t, Reviewer)
 	ended := false
 	for _, row := range st.s.Rows {
-		if row.Task == task && row.Role == Reviewer && row.Decision.Deferred != (DeferredStuck{}) && deferredFor(row, observed) {
+		if row.Task == t.ID && row.Role == Reviewer && row.Decision.Deferred != (DeferredStuck{}) && deferredFor(row, observed) {
 			st.closeTechnicalRead(row)
-			ended = true
+			ended = ended || row.Place == place
 		}
 	}
 	return ended
