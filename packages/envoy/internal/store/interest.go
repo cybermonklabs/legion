@@ -51,7 +51,6 @@ func (item Interest) Wire() listenerwire.Interest {
 		Dir:       item.Dir,
 		Topics:    item.Topics,
 		UpdatedAt: item.UpdatedAt,
-		Stopped:   item.Stopped,
 	}
 }
 
@@ -97,7 +96,7 @@ func Merge(item Interest, topics []string) Interest {
 		out = append(out, topic)
 	}
 	for _, topic := range topics {
-		if seen[topic] {
+		if !seen[topic] {
 			continue
 		}
 		seen[topic] = true
