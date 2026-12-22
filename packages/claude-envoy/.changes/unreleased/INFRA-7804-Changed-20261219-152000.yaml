@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A CI run proves the plugin's build once: `//packages/claude-envoy:verify_build` alone runs
+  `scripts/verify-build.sh`, the build-twice and reproducibility proof. The Bun tests and `pack`
+  read the built `dist/` and `legion/` from one build action, `//packages/claude-envoy:built`, and
+  no longer run the proof again before they start.
+time: 2026-12-19T15:20:00Z
+custom:
+  Issue: INFRA-7804

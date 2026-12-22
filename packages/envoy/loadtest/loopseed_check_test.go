@@ -220,7 +220,11 @@ func TestLoopSeedCheckLive(t *testing.T) {
 	}
 	loopStoreSeed(ctx, t, pool, planID, stub)
 
-	found, err := readLoopFound(ctx, pool, planID)
+	form, err := versionForm(ctx, pool)
+	if err != nil {
+		t.Fatalf("read the form the database stores a version in: %v", err)
+	}
+	found, err := readLoopFound(ctx, pool, form, planID)
 	if err != nil {
 		t.Fatalf("read what the database holds: %v", err)
 	}
@@ -236,7 +240,7 @@ func TestLoopSeedCheckLive(t *testing.T) {
 	// A seed of another plan in the same database counts for nothing: the check reads the rows
 	// its own id map names.
 	other := loopTestPlanOf(t, 18, loopTestRows(), map[int]int{0: 3})
-	empty, err := readLoopFound(ctx, pool, loopPlanID(other))
+	empty, err := readLoopFound(ctx, pool, form, loopPlanID(other))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +271,7 @@ func TestLoopSeedCheckLive(t *testing.T) {
 	`, issue, loopMarginCap+1, part); err != nil {
 		t.Fatal(err)
 	}
-	past, err := readLoopFound(ctx, pool, planID)
+	past, err := readLoopFound(ctx, pool, form, planID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -455,7 +459,11 @@ func TestLoopSeedReadsPublicUnderAShadowingUserSchema(t *testing.T) {
 	}
 
 	// The check reads the seed's own rows, not the empty copies.
-	found, err := readLoopFound(ctx, shadowed, planID)
+	form, err := versionForm(ctx, shadowed)
+	if err != nil {
+		t.Fatalf("read the form the database stores a version in under the shadow: %v", err)
+	}
+	found, err := readLoopFound(ctx, shadowed, form, planID)
 	if err != nil {
 		t.Fatalf("read what the database holds under the shadow: %v", err)
 	}

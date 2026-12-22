@@ -1,6 +1,7 @@
 package api
 
 import (
+	"net/http"
 	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -22,6 +23,12 @@ type serverLiveState struct {
 	// liveWriterBeforePick is each live socket's beforePick (live_socket.go): nil outside tests,
 	// and set by a test before the socket it drives opens.
 	liveWriterBeforePick func(socket *liveSocket, takesStream bool)
+	// brokerTokenHeartbeat is the one check both sockets' heartbeats ask of the broker-issued
+	// token their upgrade presented (callerStillResolves, documentSocketStillResolves), so a check
+	// added to it holds on both: brokerTokenStillLive, which register sets. It is read at each
+	// heartbeat, so a test that sets it on the server register returns, before that server takes
+	// a request, reaches both mounts; a package variable would reach the parallel tests beside it.
+	brokerTokenHeartbeat func(*http.Request) error
 	// heartbeatChecks counts the checks of a socket's caller that its heartbeats have finished
 	// (whileCallerResolves), whichever way each went. Only a test reads it: a socket arms its next
 	// heartbeat before it checks its caller, so an armed heartbeat does not show that the check of
