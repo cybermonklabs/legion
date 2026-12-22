@@ -294,6 +294,7 @@ go_test(
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testnats",
         "//packages/daemon/internal/testnkeys",
+        "//packages/daemon/internal/testoutbox",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/claimseed",
         "//packages/daemon/internal/testpg/pgplan",

@@ -1824,11 +1824,10 @@ type Store interface {
 	// lock and finds the acceptance recorded, so it writes nothing back (the outbox's
 	// overAcceptance).
 	DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, status string) error
-	// DropEndedCorePoints deletes the core_point rows (CorePoint) of project that core asked for
-	// obligation and that no lane has leased, in the transaction that ends the obligation: a point
-	// a lane is running is left to that run, which finds the obligation ended and finishes its row
-	// with nothing done.
-	DropEndedCorePoints(ctx context.Context, tx pgx.Tx, project, core string, obligation ObligationRef) error
+	// DropEndedCorePoints deletes the readable, unleased core_point rows of an ended
+	// obligation on its owner issue. The caller already holds that issue's tree.
+	// A leased point's runner finds the obligation ended and finishes its row.
+	DropEndedCorePoints(ctx context.Context, tx pgx.Tx, project, issue, core string, obligation ObligationRef) error
 	// DropOutboxRow deletes row by id, kind and issue, returning whether it removed the row.
 	// It takes the row so a caller can wake its lane after deletion. The executor restrictions
 	// of DropOutboxRows apply here too.

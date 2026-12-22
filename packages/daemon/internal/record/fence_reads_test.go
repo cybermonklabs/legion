@@ -230,7 +230,7 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			return err
 		},
 		"record Postgres.DropEndedCorePoints": func(ctx context.Context, tx pgx.Tx) error {
-			return records.DropEndedCorePoints(ctx, tx, "TEST", "workflow", ObligationRef{Kind: "step", Subject: "TEST-1/default/1/implementer/1", Episode: 1})
+			return records.DropEndedCorePoints(ctx, tx, "TEST", "TEST-1", "workflow", ObligationRef{Kind: "step", Subject: "TEST-1/default/1/implementer/1", Episode: 1})
 		},
 		"record Postgres.StartsWaitingForPodSince": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.StartsWaitingForPodSince(ctx, tx, "TEST")
@@ -573,8 +573,10 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 				"cannot see the read it guards: give it arguments that reach its SQL in argumentCalls", name, err)
 		}
 		mark = trace.Mark()
-		if _, err := readUnder(st, trace, nil, call); errors.Is(err, treelock.ErrNeedsExclusive) {
-			t.Errorf("%s with nothing taken: %v, want no refusal", name, err)
+		_, bareErr := readUnder(st, trace, nil, call)
+		wantsHeldTree := name == "record Postgres.DropEndedCorePoints"
+		if errors.Is(bareErr, treelock.ErrNeedsExclusive) != wantsHeldTree {
+			t.Errorf("%s with nothing taken: %v, want refusal = %t", name, bareErr, wantsHeldTree)
 		}
 		for _, read := range trace.Since(mark) {
 			if read.Err == nil {

@@ -205,6 +205,9 @@ type RenameCollision struct {
 	Number int
 }
 
+var renameIssueRepositoryOutboxSQL builtSQL = `update outbox set payload = jsonb_set(payload, '{repo}', to_jsonb($3::text))
+			where ` + renamedOutboxRows + ` and outbox.id = any($4) and ` + outboxReadable
+
 // RenameIssueRepository writes to over from, compared without case, on each column of issue's
 // rows that holds a repository name: its record's repository and GitHub's spelling of it, its pull
 // requests, the pull requests a new generation of it cleared, its production check, its
@@ -331,8 +334,7 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 			next_change_follows_repo = case when lower(next_change_follows_repo) = lower($2) then $3 else next_change_follows_repo end
 			where key = $1 and (lower(merge_repo) = lower($2) or lower(next_change_follows_repo) = lower($2))`, rename},
 		{RenameTablePullRequestLinks, "update pull_request_links set repo = $3 where issue = $1 and lower(repo) = lower($2)", rename},
-		{RenameTableOutbox, `update outbox set payload = jsonb_set(payload, '{repo}', to_jsonb($3::text))
-			where ` + string(renamedOutboxRows) + ` and outbox.id = any($4) and ` + string(outboxReadable), []any{issue, from, to, locked.IDs}},
+		{RenameTableOutbox, string(renameIssueRepositoryOutboxSQL), []any{issue, from, to, locked.IDs}},
 		{RenameTableReviewAssignments, "update review_assignments set repo = $3 where issue = $1 and lower(repo) = lower($2)", rename},
 	} {
 		tag, err := tx.Exec(ctx, write.sql, write.args...)

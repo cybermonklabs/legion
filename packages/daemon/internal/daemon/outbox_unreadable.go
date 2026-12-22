@@ -82,16 +82,34 @@ func (u *unreadableRows) lanes() []record.LaneKey {
 	return slices.Collect(maps.Keys(u.latest))
 }
 
-// forget drops every lane but those of lanes, the lanes the sweep found a row of.
-func (u *unreadableRows) forget(lanes []record.LaneKey) {
+// loggedBefore returns the warning counts to reconcile after a sweep's lane read.
+// Warnings marked while the read is in flight do not belong to its snapshot.
+func (u *unreadableRows) loggedBefore() map[record.LaneKey]int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if len(u.logged) == 0 {
+		return nil
+	}
+	before := make(map[record.LaneKey]int, len(u.logged))
+	for key, ids := range u.logged {
+		before[key] = len(ids)
+	}
+	return before
+}
+
+// forget drops only absent lanes whose warning history has not grown since the sweep began.
+func (u *unreadableRows) forget(lanes []record.LaneKey, before map[record.LaneKey]int) {
+	if len(before) == 0 {
+		return
+	}
 	keep := make(map[record.LaneKey]bool, len(lanes))
 	for _, key := range lanes {
 		keep[key] = true
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	for key := range u.logged {
-		if !keep[key] {
+	for key, count := range before {
+		if !keep[key] && len(u.logged[key]) == count {
 			delete(u.logged, key)
 			delete(u.latest, key)
 		}

@@ -227,7 +227,7 @@ func (c composedCore) SaveAt(ctx context.Context, tx pgx.Tx, subject string, at 
 				return fmt.Errorf("clear the ended obligation's start failure: %w", err)
 			}
 		}
-		if err := c.Core.store.DropEndedCorePoints(ctx, tx, project, Name,
+		if err := c.Core.store.DropEndedCorePoints(ctx, tx, project, endedIssue, Name,
 			record.ObligationRef{Kind: old.ID.Kind, Subject: old.ID.Subject, Episode: old.ID.Episode}); err != nil {
 			return fmt.Errorf("remove ended obligation points: %w", err)
 		}

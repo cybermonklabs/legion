@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -301,5 +303,131 @@ func TestAClaimMissAtAnUnreadableHeadStopsOnlyItsLane(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A real claim admits the row before the rewrite. Expose the rewritten payload in
+// the returned row to exercise the descriptor's independent unreadable outcome.
+type rewriteAtRunStore struct {
+	record.Store
+	first int64
+}
+
+func (s rewriteAtRunStore) ClaimRow(ctx context.Context, tx pgx.Tx, id int64, now time.Time, lease time.Duration) (record.OutboxRow, bool, error) {
+	row, claimed, err := s.Store.ClaimRow(ctx, tx, id, now, lease)
+	if err != nil || !claimed || id != s.first {
+		return row, claimed, err
+	}
+	err = tx.QueryRow(ctx, `update outbox set payload = jsonb_set(payload, '{claim}', to_jsonb($2::text))
+		where id = $1 returning payload`, id, outOfGrammarClaim).Scan(&row.Payload)
+	return row, claimed, err
+}
+
+func TestAnUnreadableClaimedRowStopsOnlyItsLane(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	for _, mode := range []string{"drain", "RunOnce"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			publisher := &holderPublisher{}
+			r := newRewriteRace(t, publisher)
+			r.runner.now, r.runner.clock = r.clock.Now, r.clock
+			enqueueOutbox(t, r.pool, r.runner.records, mustOutboxRow(t, issue, record.CapPrompt{
+				Role: claim.RoleReviewer, Claim: mustClaimToken(t, issue, claim.RoleReviewer), Body: "The next role-lane prompt.",
+			}, r.started))
+			rows, err := r.runner.listDue(ctx, issue, record.LaneRoleMessage, nil, r.started)
+			if err != nil || len(rows) != 2 || rows[0].ID != r.prompt {
+				t.Fatalf("role lane listed %+v, error %v; want both prompts with %d first", rows, err, r.prompt)
+			}
+			later := rows[1].ID
+			before, ok := keptColumnsOf(t, r.pool, later)
+			if !ok {
+				t.Fatalf("later row %d was not queued", later)
+			}
+			base := r.runner.records
+			r.runner.records = rewriteAtRunStore{Store: base, first: r.prompt}
+			pass := func() {
+				t.Helper()
+				if mode == "RunOnce" {
+					if err := r.runner.RunOnce(ctx); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					r.runner.drain(ctx, record.LaneKey{Issue: issue, Lane: record.LaneRoleMessage}, nil)
+					r.runner.drain(ctx, record.LaneKey{Issue: issue, Lane: record.LaneBoard}, nil)
+				}
+			}
+			held := func() {
+				t.Helper()
+				if got, ok := keptColumnsOf(t, r.pool, later); !ok || got != before {
+					t.Errorf("the unreadable claimed row let the lane change later row %d: present=%t, got %+v, want %+v", later, ok, got, before)
+				}
+				if publishes, _ := publisher.snapshot(); publishes != 0 {
+					t.Errorf("the unreadable claimed row or its later row was published: got %d, want none", publishes)
+				}
+			}
+			pass()
+			r.kept("after the descriptor refused the claimed row", true)
+			held()
+			if !r.boardRan() {
+				t.Error("the board lane did not run beside the held role lane")
+			}
+			r.runner.records = base
+			r.clock.advance(outboxLease + time.Microsecond)
+			pass()
+			held()
+			if counts := r.runner.UnreadableRows(); len(counts) != 1 || counts[string(record.OutboxKindCapPrompt)] != 1 || r.lines() != 1 {
+				t.Errorf("after the lease expired: unreadable rows=%v, warning lines=%d; want one prompt counted and logged once", counts, r.lines())
+			}
+		})
+	}
+}
+
+// afterUnfinishedRead runs the publication of a newly noticed lane after the
+// sweep has read its snapshot, but before it can reconcile its warning history.
+type afterUnfinishedRead struct {
+	record.Store
+	after func()
+}
+
+func (s afterUnfinishedRead) UnfinishedLanes(ctx context.Context, tx pgx.Tx, project string) ([]record.LaneKey, error) {
+	lanes, err := s.Store.UnfinishedLanes(ctx, tx, project)
+	if err == nil {
+		s.after()
+	}
+	return lanes, err
+}
+
+func TestOutboxSweepKeepsWarningsFromANewlyNoticedLane(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	ctx := t.Context()
+	logs := &syncBuffer{}
+	r := &outbox{pool: pool, dispatchProject: "LEGION", log: jsonLogger(logs)}
+	old := record.OutboxRow{ID: -1, Kind: "old-kind", Issue: "LEGION-101", Lane: record.LaneBoard}
+	r.readableHead(record.LaneKey{Issue: old.Issue, Lane: old.Lane}, []record.OutboxRow{old})
+
+	key := record.LaneKey{Issue: "LEGION-102", Lane: record.LaneBoard}
+	var row record.OutboxRow
+	r.records = afterUnfinishedRead{Store: record.NewStore(), after: func() {
+		id := plantOutboxRow(t, pool, key.Issue, probeUnknownKind, key.Lane, `{}`, time.Now())
+		row = record.OutboxRow{ID: id, Kind: probeUnknownKind, Issue: key.Issue, Lane: key.Lane, Payload: json.RawMessage(`{}`)}
+		r.readableHead(key, []record.OutboxRow{row})
+	}}
+	r.wakeUnfinished(ctx)
+
+	if counts := r.UnreadableRows(); len(counts) != 1 || counts[string(row.Kind)] != 1 {
+		t.Errorf("sweep counts = %v, want the vanished lane gone and the new lane still counted", counts)
+	}
+	r.readableHead(key, []record.OutboxRow{row})
+	n := 0
+	for _, line := range loggedLines(t, logs.String(), outboxUnreadableLine) {
+		if id, ok := line["row"].(float64); ok && int64(id) == row.ID {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("new row %d was logged %d times, want once", row.ID, n)
 	}
 }

@@ -22,6 +22,61 @@ var (
 	upsertPayload = regexp.MustCompile(`(?is)\binsert\s+into\s+(?:public\.)?outbox\b[^;]*\bdo\s+update\s+set\b[^;]*\bpayload\s*=`)
 )
 
+// statementOwners names the functions that run SQL stored in package declarations.
+// A source inventory uses the same owner whether the query is inlined or built once.
+var statementOwners = map[string]string{
+	"internal/record/store.go:claimRowSQL":                               "internal/record/store_outbox_leases.go:ClaimRow",
+	"internal/record/store.go:markPauseHeldRowsSQL":                      "internal/record/store_outbox_readers.go:MarkPauseHeldRows",
+	"internal/record/store_outbox_leases.go:expediteOutboxSQL":           "internal/record/store_outbox_leases.go:ExpediteOutbox",
+	"internal/record/store_outbox_leases.go:finishOutboxDeleteSQL":       "internal/record/store_outbox_leases.go:finishLease",
+	"internal/record/store_outbox_leases.go:finishOutboxFreeSQL":         "internal/record/store_outbox_leases.go:finishLease",
+	"internal/record/store_outbox_leases.go:finishStateRowsSQL":          "internal/record/store_outbox_leases.go:FinishStateRows",
+	"internal/record/store_outbox_leases.go:renewOutboxLeaseSQL":         "internal/record/store_outbox_leases.go:RenewOutboxLease",
+	"internal/record/store_outbox_leases.go:retryOutboxSQL":              "internal/record/store_outbox_leases.go:RetryOutbox",
+	"internal/record/store_outbox_queue.go:enqueueGatewayClassSQL":       "internal/record/store_outbox_queue.go:enqueueGatewayClass",
+	"internal/record/store_outbox_queue.go:enqueueOutboxSQL":             "internal/record/store_outbox_queue.go:EnqueueID",
+	"internal/record/store_outbox_queue.go:enqueueGatedStepsSQL":         "internal/record/store_outbox_queue.go:EnqueueGatedSteps",
+	"internal/record/store_outbox_queue.go:enqueueProjectControllerSQL":  "internal/record/store_outbox_queue.go:EnqueueProjectController",
+	"internal/record/store_outbox_queue.go:enqueueDesignGatesSQL":        "internal/record/store_outbox_queue.go:EnqueueDesignGates",
+	"internal/record/store_outbox_queue.go:supersedeTaskBranchHeadsSQL":  "internal/record/store_outbox_queue.go:supersedeTaskBranchHeads",
+	"internal/record/store_outbox_queue.go:enqueueStartSQL":              "internal/record/store_outbox_queue.go:EnqueueStart",
+	"internal/record/store_outbox_queue.go:dropStatusWritesSQL":          "internal/record/store_outbox_queue.go:DropStatusWrites",
+	"internal/record/store_outbox_queue.go:dropSetBacksOverSQL":          "internal/record/store_outbox_queue.go:DropSetBacksOver",
+	"internal/record/store_outbox_queue.go:dropEndedCorePointsSQL":       "internal/record/store_outbox_queue.go:DropEndedCorePoints",
+	"internal/record/store_outbox_queue.go:dropOutboxRowSQL":             "internal/record/store_outbox_queue.go:DropOutboxRow",
+	"internal/record/store_outbox_queue.go:dropOutboxRowsSQL":            "internal/record/store_outbox_queue.go:DropOutboxRows",
+	"internal/record/store_outbox_queue.go:dropUnfencedCheckWakesSQL":    "internal/record/store_outbox_queue.go:DropUnfencedCheckWakes",
+	"internal/record/store_outbox_queue.go:nameUndeliveredHookPromptSQL": "internal/record/store_outbox_queue.go:NameUndeliveredHookPrompt",
+	"internal/record/merge_reads.go:takeOverMergeReadSQL":                "internal/record/merge_reads.go:TakeOverMergeRead",
+	"internal/record/merge_reads.go:refreshMergeReadSQL":                 "internal/record/merge_reads.go:RefreshMergeRead",
+	"internal/record/merge_reads.go:cancelMergeReadSQL":                  "internal/record/merge_reads.go:CancelMergeRead",
+	"internal/record/merge_reads.go:markMergeUnreadToldSQL":              "internal/record/merge_reads.go:MarkMergeUnreadTold",
+	"internal/record/store_outbox_catchups.go:dropCatchUpsSQL":           "internal/record/store_outbox_catchups.go:DropCatchUps",
+	"internal/record/store_outbox_catchups.go:releaseHeldCatchUpSQL":     "internal/record/store_outbox_catchups.go:ReleaseHeldCatchUp",
+	"internal/record/intake_failures.go:countIntakeGiveUpSQL":            "internal/record/intake_failures.go:countIntakeGiveUp",
+	"internal/record/rename.go:renameIssueRepositoryOutboxSQL":           "internal/record/rename.go:RenameIssueRepository",
+	"internal/record/run_retro.go:dropRetroQueuedSQL":                    "internal/record/run_retro.go:DropRetroQueued",
+	"internal/store/release_cancel.go:dropWakesUnderReleaseSQL":          "internal/store/release_cancel.go:dropWakesUnderRelease",
+	"internal/store/role_holders.go:enqueueRoleHoldersSQL":               "internal/store/role_holders.go:EnqueueRoleHolders",
+}
+
+// StatementOwner answers "<file under packages/daemon>:<function>" for SQL at node.
+// An unknown package declaration has no owner; an inventory must not count it as covered.
+func StatementOwner(file string, declaration ast.Decl, node ast.Node) string {
+	switch decl := declaration.(type) {
+	case *ast.FuncDecl:
+		return file + ":" + decl.Name.Name
+	case *ast.GenDecl:
+		for _, spec := range decl.Specs {
+			value, ok := spec.(*ast.ValueSpec)
+			if ok && len(value.Names) == 1 && node.Pos() >= value.Pos() && node.End() <= value.End() {
+				return statementOwners[file+":"+value.Names[0].Name]
+			}
+		}
+	}
+	return ""
+}
+
 // RunRewrite runs a rewrite case and records its source site only if it ran and did not fail.
 // Rewrite cases must not call t.Parallel: RequireRewriteCases reads ran after this returns.
 func RunRewrite(t *testing.T, ran *[]string, site, name string, test func(*testing.T)) {
@@ -78,10 +133,6 @@ func RequireRewriteCases(t *testing.T, pkg string, ran, replacing []string) {
 			return err
 		}
 		for _, declaration := range file.Decls {
-			function := "<package>"
-			if fn, ok := declaration.(*ast.FuncDecl); ok {
-				function = fn.Name.Name
-			}
 			ast.Inspect(declaration, func(node ast.Node) bool {
 				literal, ok := node.(*ast.BasicLit)
 				if !ok || literal.Kind != token.STRING {
@@ -95,7 +146,11 @@ func RequireRewriteCases(t *testing.T, pkg string, ran, replacing []string) {
 				if !updatePayload.MatchString(text) && !upsertPayload.MatchString(text) {
 					return true
 				}
-				site := filepath.ToSlash(rel) + ":" + function
+				site := StatementOwner(filepath.ToSlash(rel), declaration, literal)
+				if site == "" {
+					t.Errorf("payload rewrite in %s at %s has no owning function", rel, fset.Position(literal.Pos()))
+					return true
+				}
 				found[site]++
 				if !slices.ContainsFunc(rewriteOwners, func(owner string) bool { return strings.HasPrefix(site, owner) }) {
 					t.Errorf("payload rewrite %s at %s is in no package whose tests hold rewrite cases", site, fset.Position(literal.Pos()))

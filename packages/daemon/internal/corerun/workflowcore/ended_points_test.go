@@ -77,17 +77,18 @@ func (r *rig) pointRowOf(point string) int64 {
 // reads and no lane has leased, as the save of its composed state has always done
 // (record.Store.DropEndedCorePoints). It leaves the rest as they stand: a row this build cannot
 // read, whether the predicate of readable rows refuses it (an unknown crit name) or only the decode
-// outboxread.LockReadable makes does (an id that is not an integer), since such a row may be one a
-// newer build wrote and only that build knows what it means; and a row a lane has leased, which
-// that lane's run finishes once it finds the obligation ended.
+// outboxread.LockReadable makes does (an id that is not an integer). It also keeps
+// a row a lane has leased and a readable row on another issue, even if that
+// other row's payload claims the same obligation.
 func TestAnEndedObligationDropsOnlyItsReadableUnleasedPoints(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
 	owed := r.owedByReport(report)
+	seedOtherTree(t, r)
 	readable := r.pointRowOf("work")
 	unknownCrit := r.pointRowOf("alert")
 	leased := r.pointRowOf("outage")
-	var undecodable int64
+	var undecodable, otherIssue int64
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `update outbox set payload = payload || '{"crit":["probeKey"],"probeKey":1}'::jsonb where id = $1`, unknownCrit); err != nil {
 			return err
@@ -95,14 +96,27 @@ func TestAnEndedObligationDropsOnlyItsReadableUnleasedPoints(t *testing.T) {
 		if _, err := tx.Exec(ctx, `update outbox set lease_token = 'a lane''s lease', lease_until = now() + interval '1 hour' where id = $1`, leased); err != nil {
 			return err
 		}
+		// Match the ended obligation and keep a valid payload, but put the row on
+		// another issue. Cleanup must not select it even under the exclusive barrier.
+		if err := tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lane)
+			select kind, $2, jsonb_set(payload, '{id}', '1000000'), attempts, next_at, last_error, lane from outbox where id = $1 returning id`,
+			readable, otherTreeIssue).Scan(&otherIssue); err != nil {
+			return err
+		}
 		return tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lane)
 			select kind, issue, jsonb_set(payload, '{id}', '1.5'), attempts, next_at, last_error, lane from outbox where id = $1 returning id`,
 			readable).Scan(&undecodable)
 	})
-	kept := map[string]int64{"an unknown crit name": unknownCrit, "an id that is not an integer": undecodable, "a lane's lease": leased}
+	kept := map[string]int64{
+		"an unknown crit name": unknownCrit, "an id that is not an integer": undecodable,
+		"a lane's lease": leased, "the same obligation on another issue": otherIssue,
+	}
 	before := map[int64]pointState{}
 	for _, id := range kept {
 		before[id] = r.pointState(id)
+		if !before[id].present {
+			t.Fatalf("the preserved point fixture did not insert row %d", id)
+		}
 	}
 
 	r.apply("delivered", workflow.NewDelivered(0, owed))
