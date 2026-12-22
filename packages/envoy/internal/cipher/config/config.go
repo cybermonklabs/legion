@@ -833,8 +833,8 @@ type Config struct {
 	// route with the machine subject token its own token exchange presents, and the route admits a
 	// registration only from an identity this lists, compared by the principal the exchange
 	// spells for it, and refuses every other one 403 PANE_REGISTRAR_NOT_LISTED, naming it. A
-	// registration lets a pane proving one key trade the machine identity under one session name,
-	// the role's, as a sandbox session's trade gets it. Refused at start, naming the setting and
+	// registration lets the pane proving one key trade under one session name, the role's, with
+	// no machine token, as a sandbox session's trade gets it. Refused at start, naming the setting and
 	// the entry: an account of no form this build reads and an account given twice. Unset, the
 	// broker starts and the route admits no registration. The token exchange does not read it: a
 	// registration written while its entry stood is honoured until it lapses or its machine

@@ -1,12 +1,13 @@
 -- packages/envoy/internal/cipher/store/migrations/0068_oauth_pane_sessions.up.sql
--- Which panes of a box may trade the box's machine identity under which session name: the row a
--- box's own daemon writes at POST /v1/oauth/exchange/pane-sessions for each role pane it starts
--- under the tmux runtime, which the token exchange reads before it admits a trade of that machine
--- naming a session its entry does not fix (oauthstore.Store.RegisterPaneSession,
--- oauthstore.Store.PaneSessionRegistered). machine is the principal of the machine identity whose
--- subject token authenticated the write (kubernetes's account:<subject>, google's google:<email>),
--- which is also the registrar: a box registers its own panes. jkt is the RFC 7638 thumbprint of
--- the one key the panes of the session prove, which every row names, and generation the
+-- Which pane of a box may trade under which session name: the row a box's own daemon writes at
+-- POST /v1/oauth/exchange/pane-sessions, with the box's machine token, for each role pane it
+-- starts under the tmux runtime, which the token exchange reads before it admits the pane's trade
+-- (the pane-session subject token type, which names the machine and carries no token;
+-- oauthstore.Store.RegisterPaneSession, oauthstore.Store.PaneSessionRegistered). machine is the
+-- principal of the machine identity whose subject token authenticated the write (kubernetes's
+-- account:<subject>, google's google:<email>), which is also the registrar: a box registers its
+-- own panes. jkt is the RFC 7638 thumbprint of the one key the pane of the session proves, which
+-- every row names, and generation the
 -- registrar's own order of its writes, the role's launch generation. A row is kept
 -- oauthstore.PodSessionRetention (24 hours) past its last write and then swept through the
 -- expires index, as 0021's are; released_at marks a row its registrar released, which the

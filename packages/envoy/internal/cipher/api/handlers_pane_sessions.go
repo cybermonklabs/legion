@@ -20,7 +20,7 @@ const subjectTokenTypeHeader = "X-Subject-Token-Type"
 
 // paneSessionBody is POST /v1/oauth/exchange/pane-sessions's exact shape.
 type paneSessionBody struct {
-	// The session name the pane may trade the machine identity under: the role's session.
+	// The session name the pane may trade under: the role's session.
 	Session string `json:"session"`
 	// The RFC 7638 SHA-256 thumbprint of the key the pane proves (the key agent-secrets made in
 	// the pane's own key directory): the exchange admits a trade under the session only with a
@@ -89,22 +89,24 @@ func (s *server) paneMachine(w http.ResponseWriter, r *http.Request) (exchange.C
 }
 
 // registerPaneSession is POST /v1/oauth/exchange/pane-sessions: a box's own daemon, presenting
-// the box's machine subject token (paneMachine), records that the panes proving one key may trade
-// that machine identity under one session name. Under the tmux runtime a pane has no identity of
-// its own, and the machine identity's entry fixes its session (legion-daemon:<project>), so the
-// exchange refuses every other trade of it; this row is what lets one pane trade it as its role's
-// own session, the shape a sandbox session's trade gets (oauth.Provider's paneSession).
+// the box's machine subject token (paneMachine), records that the pane proving one key may trade
+// under one session name. Under the tmux runtime a pane has no identity of its own and never holds
+// the machine token; this row is what admits the pane's trade, which names the answer's machine as
+// the subject of oauthwire.SubjectTokenTypePaneSession, the session and a DPoP proof of the key,
+// as its role's own session, the shape a sandbox session's trade gets (oauth.Provider's
+// paneDecision).
 //
 // The refusals come in this order: the caller (paneMachine); the body (400 INVALID_REQUEST); the
 // list (403 PANE_REGISTRAR_NOT_LISTED); the thumbprint (400 THUMBPRINT_INVALID); the generation
-// (400 GENERATION_INVALID); the session (400 SESSION_INVALID); and then the store's (409
-// SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR). The list is BROKER_PANE_REGISTRARS
-// (oauth.ExchangeConfig.PaneRegistrars), the registration's authority: a machine it does not list
-// is refused, naming the machine, the one 403 a registrar retries, and with the setting unset
-// every registration is. The thumbprint is required and must be a key's RFC 7638 SHA-256
-// thumbprint, 43 base64url characters. The session is held to the rule the pod-session
-// registration holds it to: a name a trade could name, and not a Legion daemon's or a person's
-// pod's.
+// (400 GENERATION_INVALID); the machine's entry (403 MACHINE_REFUSED); the session (400
+// SESSION_INVALID); and then the store's (409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR). The list
+// is BROKER_PANE_REGISTRARS (oauth.ExchangeConfig.PaneRegistrars), the registration's authority: a
+// machine it does not list is refused, naming the machine, the one 403 a registrar retries, and
+// with the setting unset every registration is. The thumbprint is required and must be a key's
+// RFC 7638 SHA-256 thumbprint, 43 base64url characters. The machine's exchange entry must name a
+// person and give no job list, since a pane's token acts for that person. The session is held to
+// the rule the pod-session registration holds it to, a name a trade could name and not a Legion
+// daemon's or a person's pod's, and must not be the session the machine's entry fixes.
 //
 // A session name belongs, for good, to the machine that first registered it
 // (oauthstore.Store.RegisterPaneSession), and another machine's write of it is 409
@@ -144,6 +146,8 @@ func (s *server) registerPaneSession(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, oauth.ErrPaneRegistrarNotListed):
 		writeError(w, http.StatusForbidden, "PANE_REGISTRAR_NOT_LISTED", err.Error())
+	case errors.Is(err, oauth.ErrMachineRefused):
+		writeError(w, http.StatusForbidden, "MACHINE_REFUSED", err.Error())
 	case errors.Is(err, exchange.ErrSessionInvalid):
 		writeError(w, http.StatusBadRequest, "SESSION_INVALID", err.Error())
 	case errors.As(err, &held):

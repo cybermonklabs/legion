@@ -8,21 +8,24 @@ import (
 	"log/slog"
 	"time"
 
+	"authelia.com/provider/oauth2"
 	"authelia.com/provider/oauth2/token/jwt"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// A tmux pane has no identity of its own to trade: the box's daemon trades the box's machine
-// identity for its own session, which that identity's entry fixes (legion-daemon:<project>), and
-// a pane holding the same machine subject token may trade it under no other session. A pane
-// session registration (POST /v1/oauth/exchange/pane-sessions, written by the box's daemon as it
-// starts the pane) is what lets one pane trade it under its role's session: the exchange admits a
-// trade of machine identity M naming session S, proved with key K, as S's own when a live,
-// unreleased registration of M names S and K's thumbprint (paneSession).
+// A tmux pane has no identity of its own to trade, and must never hold the box's machine token:
+// the box's daemon trades that token for its own session, which the machine identity's entry fixes
+// (legion-daemon:<project>). A pane session registration (POST /v1/oauth/exchange/pane-sessions,
+// written by the box's daemon with the machine token as it starts the pane) is what lets one pane
+// trade under its role's session: the pane's trade names the machine M as the subject of
+// oauthwire.SubjectTokenTypePaneSession, its session S and a DPoP proof of its key K, and the
+// exchange admits it as S's own only when a live, unreleased registration of M names S and K's
+// thumbprint (paneDecision).
 
 var (
 	// ErrMachineTokenInvalid is a machine subject token the pane routes refuse: of a type this
@@ -131,16 +134,22 @@ func (p *Provider) PaneRegistrar(principal string) bool {
 	return false
 }
 
-// RegisterPaneSession records that the panes of the machine identity machine, a principal
-// VerifyMachineToken answered, proving the key whose thumbprint is jkt may trade that identity
-// under session, as the machine's write of generation (oauthstore.Store.RegisterPaneSession). A
-// machine BROKER_PANE_REGISTRARS does not list is refused ErrPaneRegistrarNotListed, and a session
-// name no trade could name, or a Legion daemon's, or a person's pod's, exchange.ErrSessionInvalid,
-// in the words the pod-session registration refuses it in. A name bound to another machine is the
-// store's *oauthstore.PaneSessionHeldError.
+// RegisterPaneSession records that the pane of the machine identity machine, a principal
+// VerifyMachineToken answered, proving the key whose thumbprint is jkt may trade under session, as
+// the machine's write of generation (oauthstore.Store.RegisterPaneSession). A machine
+// BROKER_PANE_REGISTRARS does not list is refused ErrPaneRegistrarNotListed; one whose exchange
+// entry names no person or gives a job list, whose panes paneDecision would refuse every trade,
+// ErrMachineRefused; and a session name no trade could name, or a Legion daemon's, or a person's
+// pod's, or the one the machine's entry fixes, exchange.ErrSessionInvalid, in the words the
+// pod-session registration refuses such a name in. A name bound to another machine is the store's
+// *oauthstore.PaneSessionHeldError.
 func (p *Provider) RegisterPaneSession(ctx context.Context, machine, session, jkt string, generation int64) (oauthstore.PaneSessionRegistration, error) {
 	if !p.PaneRegistrar(machine) {
 		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: %s is not listed to register pane sessions (BROKER_PANE_REGISTRARS)", ErrPaneRegistrarNotListed, machine)
+	}
+	listing, listed := p.exchange.Registry.Policy().Listed(machine)
+	if !paneEntry(listing, listed) {
+		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: %s's exchange entry names no person or gives a job list, and a pane's token acts for its entry's person", ErrMachineRefused, machine)
 	}
 	switch {
 	case !exchange.ValidSession(session):
@@ -149,6 +158,8 @@ func (p *Provider) RegisterPaneSession(ctx context.Context, machine, session, jk
 		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: the registration of %s names a session %s", exchange.ErrSessionInvalid, machine, exchange.DaemonSessionRule)
 	case exchange.PersonPodNamed(session):
 		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: the registration of %s names a session %s", exchange.ErrSessionInvalid, machine, exchange.PersonPodSessionRule)
+	case session == listing.Session:
+		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: the registration of %s names the session its own entry fixes, which no pane trades under", exchange.ErrSessionInvalid, machine)
 	}
 	return p.store.RegisterPaneSession(ctx, machine, session, jkt, generation)
 }
@@ -162,42 +173,66 @@ func (p *Provider) ReleasePaneSession(ctx context.Context, machine, session stri
 	return p.store.ReleasePaneSession(ctx, machine, session, generation)
 }
 
-// paneSession answers the claims of a pane's trade, trade, whose decision provider refused
-// because it names a session other than the one the identity's entry fixes
-// (exchange.ErrSessionMismatch), and true when a registration admits it: the decision of the same
-// trade naming no session, the identity's own, whose principal names a live, unreleased pane
-// registration of trade's session bound to presented, the thumbprint of the key the trade's DPoP
-// proof presented (oauthstore.Store.PaneSessionRegistered). Such claims are a sandbox session's:
-// the session the trade names, held under the identity's principal, the entry's person or service,
-// scope and projects, and never LegionStatus or IssueCreate, which only the identity's own session
-// carries, nor an Instance, which only a pod's registration reads. Every other trade answers
-// false, and decide refuses it with the refusal provider answered, so a trade naming a session no
-// registration names, or proved with another key, is refused exactly as it was before pane
-// registrations existed. A trade proved with a key other than the registration's logs a WARN
-// line naming the principal, the session and both thumbprints, since that refusal is the one the
-// key exists to make. The error is the store's, a server error.
-func (p *Provider) paneSession(ctx context.Context, provider identity.Provider, trade identity.Trade, presented string) (exchange.Claims, bool, error) {
-	if presented == "" || !exchange.ValidSession(trade.Session) || exchange.DaemonNamed(trade.Session) {
-		return exchange.Claims{}, false, nil
+// paneDecision answers the claims of a pane's trade (oauthwire.SubjectTokenTypePaneSession), or
+// its refusal. Such a trade carries no token: its subject_token names the machine M of the box's
+// daemon, as the registration answered it, its session parameter the session S, and its DPoP
+// proof, which the library has already checked, the key K the pane holds, whose thumbprint is
+// presented. It is admitted only when M's live, unreleased pane registration of S is bound to K
+// (oauthstore.Store.PaneSessionRegistered), which only M's daemon, presenting M's own machine
+// token, can have written (POST /v1/oauth/exchange/pane-sessions), and only while an exchange
+// entry lists M, names a person, gives no job list and fixes a session other than S. Its claims are
+// a sandbox session's, built from that entry as the entry's own decision grants it
+// (exchange.Claims.Grant): the session S, held under M's principal, the entry's person, the named
+// scope and the entry's project, and never LegionStatus or IssueCreate, which only M's own
+// session carries, nor an Instance or a launcher credential. So a pane holds neither M's machine
+// token nor any way to mint M's own session's token.
+//
+// Every refusal but two is 400 invalid_grant, in one sentence that names S and nothing else, so a
+// caller cannot tell an unregistered session, a released one, a registration bound to another key,
+// an entry that no longer qualifies, the entry's own fixed session and a legion-daemon: name apart.
+// A trade proved with a key other than the registration's also logs a WARN line naming M, S and
+// both thumbprints, since that refusal is the one the key exists to make. A trade that carries an
+// actor token is 400 invalid_request, since a pane acts for nobody, and a request for projects the
+// entry does not give is refused as the entry's own trade refuses it. A store failure is a server
+// error.
+func (p *Provider) paneDecision(ctx context.Context, request oauth2.Requester, presented string, projects []string) (exchange.Claims, error) {
+	form := request.GetRequestForm()
+	machine, session := form.Get("subject_token"), form.Get(oauthwire.FormSession)
+	if form.Get("actor_token") != "" || form.Get("actor_token_type") != "" {
+		return exchange.Claims{}, oauth2.ErrInvalidRequest.WithHint("A pane's trade carries no actor token: a pane acts for nobody but its own session.")
 	}
-	own := trade
-	own.Session = ""
-	claims, err := provider.Decide(own)
-	if err != nil {
-		return exchange.Claims{}, false, nil
+	if oauthstore.NarrowedRequest(request) {
+		return exchange.Claims{}, oauth2.ErrInvalidRequest.WithHintf("A pane's trade is minted whole and cannot trade for '%s'.", oauthwire.ScopeRead)
 	}
-	bound, err := p.store.PaneSessionRegistered(ctx, claims.Principal, trade.Session)
+	refused := oauth2.ErrInvalidGrant.WithHint("No live pane session registration admits this trade's session for this machine and the key this trade proved: a pane trades only under the session its box's daemon registered for its key.")
+	if presented == "" || machine == "" || !exchange.ValidSession(session) || exchange.DaemonNamed(session) {
+		return exchange.Claims{}, refused
+	}
+	bound, err := p.store.PaneSessionRegistered(ctx, machine, session)
 	switch {
 	case err != nil:
-		return exchange.Claims{}, false, err
+		return exchange.Claims{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	case bound == "":
-		return exchange.Claims{}, false, nil
+		return exchange.Claims{}, refused
 	case bound != presented:
 		slog.Warn("broker: the token exchange refused a pane's trade proved with a key other than the one its registration is bound to",
-			"principal", claims.Principal, "session", trade.Session, "bound_thumbprint", bound, "presented_thumbprint", presented)
-		return exchange.Claims{}, false, nil
+			"machine", machine, "session", session, "bound_thumbprint", bound, "presented_thumbprint", presented)
+		return exchange.Claims{}, refused
 	}
-	claims.Session = trade.Session
-	claims.LegionStatus, claims.IssueCreate, claims.Instance = false, false, ""
-	return claims, true, nil
+	listing, listed := p.exchange.Registry.Policy().Listed(machine)
+	if !paneEntry(listing, listed) || listing.Session == session {
+		return exchange.Claims{}, refused
+	}
+	claims := exchange.Claims{Session: session, Principal: machine}
+	if err := claims.Grant(machine, machine, listing.Person, listing.Project, listing.Job, projects); err != nil {
+		return exchange.Claims{}, oauth2.ErrInvalidRequest.WithHintf("The pane's trade was refused: %s.", err).WithWrap(err).WithDebugError(err)
+	}
+	return claims, nil
+}
+
+// paneEntry reports whether listing, the exchange entry of a pane registrar's machine, is one whose
+// panes may trade: listed, naming a person, whom a pane's token acts for, and no job list, whose
+// token names a service a pane is not.
+func paneEntry(listing exchange.Listing, listed bool) bool {
+	return listed && listing.Person != "" && !listing.Job.Listed()
 }
