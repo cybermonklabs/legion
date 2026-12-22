@@ -102,8 +102,9 @@ func checkTextsearch(t *testing.T, explicit bool, command ...string) {
 		t.Fatalf("shared_preload_libraries = %q, missing pg_stat_statements", preload)
 	}
 	// pg_textsearch 1.5.1 cannot read a compressed posting block near a segment's end
-	// (timescale/pg_textsearch#584), so every test server runs with the compression off, as
-	// production's Cloud SQL flag sets it.
+	// (timescale/pg_textsearch#584), so every test server runs with the compression off, as the
+	// database flags of Dispatch's Cloud SQL instances set it (production's, and each one the
+	// gcp:Dispatch component creates).
 	var compression string
 	if err := db.QueryRow(ctx, "show pg_textsearch.compress_segments").Scan(&compression); err != nil {
 		t.Fatalf("read pg_textsearch.compress_segments: %v", err)

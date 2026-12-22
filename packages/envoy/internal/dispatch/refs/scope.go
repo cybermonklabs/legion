@@ -481,21 +481,20 @@ var commentSeedScope = `(` + commentOwnScope + ` = $1
 // other way; a loop of replies naming no document is reached from neither.
 //
 // The seed is one arm per way a comment reaches the document, each arm an equality one index of
-// comments serves: comments_anchor_artifact and comments_artifact_id
-// (store/migrations/0032_refs_provenance.up.sql:48-49), comments_ask_id
-// (store/migrations/0006_ask_threads.up.sql:3) and comments_issue_created
-// (store/migrations/0040_comment_query_indexes.up.sql:2). Written as one select the four are
-// `or`-ed, and the whole of them `and`-ed with commentSeedScope's coalesce over further columns,
-// so no arm is an index condition and the planner reads the whole table: on the deployment
-// measured for INFRA-988 that seed scanned 494,000 comments, 253,611 shared buffers, to answer
-// 69 rows, and this statement, run once per document the block index re-indexes
-// (docs/block_index.go:858), was 28.1% of the database's time. One arm per index answers the same
-// rows there in 1.3 ms where the one select took 1,074 ms.
+// comments serves: comments_anchor_artifact and comments_artifact_id (migration
+// 0032_refs_provenance), comments_ask_id (0006_ask_threads) and comments_issue_created
+// (0040_comment_query_indexes). Written as one select the four are `or`-ed, and the whole of them
+// `and`-ed with commentSeedScope's coalesce over further columns, so no arm is an index condition
+// and the planner reads the whole table: on the deployment measured for INFRA-988 that seed
+// scanned 494,000 comments, 253,611 shared buffers, to answer 69 rows, and this statement, run
+// once per document the block index re-indexes (docs.Service.reindexScope), was 28.1% of the
+// database's time. One arm per index answers the same rows there in 1.3 ms where the one select
+// took 1,074 ms.
 //
 // The anchored arm, and the anchored term of scoped_asks, write their equality as the expression
-// of the index they are read through (comments_anchor_artifact, asks_anchor_artifact,
-// store/migrations/0032_refs_provenance.up.sql:45-48), which casts anchor->>'artifact_id'
-// unguarded: a guarded spelling is no index's expression, and would read the whole table again.
+// of the index they are read through (comments_anchor_artifact and asks_anchor_artifact, migration
+// 0032_refs_provenance), which casts anchor->>'artifact_id' unguarded: a guarded spelling is no
+// index's expression, and would read the whole table again.
 // That expression raises on no stored row, since the index evaluates it on every write of its
 // table. The scope each term then tests is the guarded one every read of a scope shares (askScope,
 // commentOwnScope).

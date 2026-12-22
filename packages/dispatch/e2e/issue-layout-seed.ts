@@ -90,11 +90,10 @@ import { ONE_PIXEL_PNG } from "./one-pixel-png";
  *   `DECISIONS_ARE_NODES`), and the decisions read answers each decision as an entry (`entries`)
  *   of its node (`packages/envoy/internal/dispatch/api/decisions.go`). A decision's words still
  *   name the blocks it shaped and the ask it settles, as a reader would write them.
- * - **Depth below a document.** `document_blocks` holds no parent and no ordinal
- *   (`packages/envoy/internal/dispatch/store/migrations/0121_block_graph.up.sql:31-42`, read
- *   2026-11-05), and a document is no node of the tree, so a typed block sits directly under the
- *   issue unless its own `serves` places it, and the deepest path a seed reaches is a turn's
- *   replies or a requirement's check and that check's result.
+ * - **Depth below a document.** `document_blocks` holds no ordinal (its `create table` in migration
+ *   `0121_block_graph`, read 2026-11-05), and a document is no node of the tree, so a typed block
+ *   sits directly under the issue unless its own `serves` places it, and the deepest path a seed
+ *   reaches is a turn's replies or a requirement's check and that check's result.
  * - **The five result states this seed can reach, on one issue.** A before-merge result stands
  *   at another commit when its commit is not a stored pull-request head and the check's issue
  *   resolves to a repository Dispatch can read, and is not known only when it cannot read one

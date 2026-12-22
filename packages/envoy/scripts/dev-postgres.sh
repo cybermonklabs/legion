@@ -32,9 +32,10 @@ run_flags=(-d --name "$container" --cpus 2 --memory 2g -e POSTGRES_PASSWORD=disp
 # The priorities read's bound test reads statement times from pg_stat_statements
 # (prioritiesReadQueryIDs in api/priority_read_harness_test.go). Setting shared_preload_libraries
 # replaces the image's list, so name pg_textsearch too. Refuse reuse if either library is missing.
-# pg_textsearch.compress_segments is off, as production's Cloud SQL flag sets it: pg_textsearch
-# 1.5.1 cannot read a compressed posting block near a segment's end (timescale/pg_textsearch#584,
-# fixed in 1.6.0), and an index holding one refuses every read until REINDEX.
+# pg_textsearch.compress_segments is off, as the database flags of Dispatch's Cloud SQL instances
+# set it (production's, and each one the gcp:Dispatch component creates): pg_textsearch 1.5.1
+# cannot read a compressed posting block near a segment's end (timescale/pg_textsearch#584, fixed
+# in 1.6.0), and an index holding one refuses every read until REINDEX.
 server_args=(-c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off)
 database_url="postgres://postgres:dispatch@127.0.0.1:55432/dispatch?sslmode=disable"
 

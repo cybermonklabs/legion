@@ -75,10 +75,9 @@ func (startup *startupState) startGitHubLoops() {
 		slog.Info("dispatch: webhook redelivery off: it needs NATS and the GitHub App private key")
 	}
 
-	// cireconcile.Reconciler.Pass repairs the heads' CI records, then reads CI-results runs
-	// an event missed (cireconcile.readCIResultsRuns).
-	// buildAppContext builds the pass, before the app context, since whether it runs decides how
-	// the check states settler treats the record of a current head.
+	// buildAppContext builds the reconciler before the app context, since whether there is one
+	// decides whether the check states settler wakes itself when a current head's CI record
+	// expires (CheckStatesCurrentHeadExpiry).
 	if reconciler != nil {
 		slog.Info("dispatch: reconciling the CI records GitHub's webhook never delivered", "client_id", appCfg.ClientID, "interval", ciReconcileInterval)
 		if boot.VerdictAppID == "" {

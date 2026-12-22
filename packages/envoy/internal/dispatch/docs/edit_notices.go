@@ -179,12 +179,10 @@ const nextEditNoticeDue = `
 // artifact.human_edited event, which reaches the sessions the document credits and its issue's
 // route (outbox.addAuthorRoutes). The document_edit_notices trigger wakes the sweep on
 // EditNoticesChannel when a person's settled version opens or moves a quiet window, whichever
-// build wrote it. A held window names no editor, has no due time and neither wakes the loop nor
-// keeps its timer armed. The sweep takes editNoticeLease and sends up to editNoticeBatch due
-// notices before reading the earliest due time left (nextEditNoticeDue, using the
-// document_edit_notices_due index). A notice left due, whether beyond the batch or after a
-// failed send, is retried as soon as editNoticeSweepSchedule.minGap allows. The gap is not a
-// delivery deadline. A nil wake leaves the startup sweep and its own due times.
+// build wrote it. A held window names no last editor, has no due time and neither wakes the loop
+// nor keeps its timer armed. Each sweep, under editNoticeLease, sends up to editNoticeBatch due
+// notices and answers when the loop next needs to run with no wake (editNoticePass,
+// nextEditNoticeDue). A nil wake leaves the startup sweep and its own due times.
 //
 // The window is a row, not a timer, so a notice pending when a process stops can be sent by
 // another process: each startup sweep also reads the earliest due time.

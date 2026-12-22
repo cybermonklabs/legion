@@ -315,9 +315,8 @@ const (
 	// reads and repair, the choosing of its file reads, and their least time.
 	windowPassMost = windowPassTimeout + windowFileChooseTimeout + windowFileReadsLeast
 	// windowPassMargin is the part of WindowReconcileInterval a pass at its longest leaves before the
-	// next is due: 15 s, what #11175 left, where #11223's choosing left 5 s and a pass before #11175,
-	// at most windowPassTimeout, left 60 s. A pass that starts up to that late still ends before the
-	// next begins.
+	// next is due, at least 15 s (TestAFileReadsBoundIsBelowTheFileReadsLeastTime). A pass that
+	// starts up to that late still ends before the next begins.
 	windowPassMargin = WindowReconcileInterval - windowPassMost
 	// windowWakeGap is the least time from the start of one pass or refresh to the start of the
 	// next, whatever woke it: the moves of a busy queue fold into one read every two seconds.

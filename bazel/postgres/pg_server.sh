@@ -13,12 +13,12 @@
 # package's connections about 40 s of CPU. Bun 1.4.4's SQL
 # client refuses a verifier of fewer than 4,096 iterations (src/sql_jsc/postgres/PostgresSQLConnection.rs
 # at bun-v1.4.4), so the service of a target whose tests hand its URL to Bun's SQL client, such as
-# the pinned Oh My Pi, //bazel/postgres:server_bun, sets 4096. The last
-# setting above is production's Cloud SQL flag too:
-# pg_textsearch 1.5.1, the archive's, cannot read a compressed posting block near a segment's end,
-# and an index holding one refuses every read until REINDEX (timescale/pg_textsearch#584, fixed in
-# 1.6.0). The server listens on no Unix socket: a socket's path must fit in 108 bytes, and Bazel's
-# $TEST_TMPDIR is longer than that inside a sandbox.
+# the pinned Oh My Pi, //bazel/postgres:server_bun, sets 4096. pg_textsearch.compress_segments=off
+# is also the database flag of Dispatch's Cloud SQL instances (production's, and each one the
+# gcp:Dispatch component creates): pg_textsearch 1.5.1, the archive's, cannot read a compressed
+# posting block near a segment's end, and an index holding one refuses every read until REINDEX
+# (timescale/pg_textsearch#584, fixed in 1.6.0). The server listens on no Unix socket: a socket's
+# path must fit in 108 bytes, and Bazel's $TEST_TMPDIR is longer than that inside a sandbox.
 #
 # The cluster keeps its dynamic shared memory, the segments of parallel workers among them, in files
 # of its own directory (dynamic_shared_memory_type=mmap) rather than in /dev/shm (the default,

@@ -14,14 +14,14 @@ package api
 //
 //   - Nothing moves an object between projects. An issue's, an artifact's, an ask's, a comment's
 //     and a message's project is written when the row is inserted and updated by no route: no
-//     `update ... set project_key` and no `update ... set issue_key` exists outside the
-//     migrations and the tests, and the three writes that take another issue's project into
-//     account move nothing: a rank neighbour outside the issue's own project is refused, while
-//     a parent and a `blocked_by` target may each be an issue of any project. The write asks
-//     access.CredentialCovers about a parent or a target of another project itself, because
-//     this check reads the project of the object the path names and no key in the body. So the
-//     project this check reads before the handler runs is the project the handler will write,
-//     and the check needs no transaction of its own.
+//     update of issues, artifacts, asks, comments or messages sets project_key or issue_key
+//     outside the migrations and the tests, and the three writes that take another issue's
+//     project into account move nothing: a rank neighbour outside the issue's own project is
+//     refused, while a parent and a `blocked_by` target may each be an issue of any project. The
+//     write asks access.CredentialCovers about a parent or a target of another project itself,
+//     because this check reads the project of the object the path names and no key in the body.
+//     So the project this check reads before the handler runs is the project the handler will
+//     write, and the check needs no transaction of its own.
 //   - The check is a no-op for a credential that carries no project: a browser cookie, a personal
 //     agent token, a Kubernetes service-account token and the shared token name none, and so do
 //     six access tokens the broker issues, each of which reaches brokerTokenActor with no
