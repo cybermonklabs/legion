@@ -95,6 +95,10 @@ func newLookEndsRig(t *testing.T, base time.Time) *lookEndsRig {
 
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	conns := sup.deps.Conns.(*fake.Conns)
+	// The daemon's supervisor reads claims through the store its machines write (openSupervision
+	// gives newSupervisor the one store): the agent door's fresh session reads the role's claims
+	// through it (ambiguousRoleClaims).
+	sup.store = st
 	sup.deps.Store = st
 	sup.deps.StepStands = r.answers.stepStands
 	sup.deps.LookHolds = r.answers.lookHolds
@@ -261,7 +265,7 @@ func (r *lookEndsRig) checkClosedNotRun(issue string) {
 func (r *lookEndsRig) readyTester(tree, issue, session string) (claim.Token, *supervise.Machine, *fake.Conn) {
 	r.t.Helper()
 	token := mustClaimToken(r.t, issue, claim.RoleTester)
-	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{
 		Token: token, Project: "legion", Tree: tree, Issue: issue, Role: claim.RoleTester,
 		State: supervise.StateQueued,
 	}, "")

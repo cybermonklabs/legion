@@ -46,10 +46,10 @@ func TestNoSettingGivesARoleNamespacesSessionAccountARole(t *testing.T) {
 			exchange(e)
 			e["BROKER_EXCHANGE_ACCOUNTS"] = account + "=EXAMPLE=ada@example.com==" + secondIssuer.Name
 		}, []string{"BROKER_EXCHANGE_ACCOUNTS"}},
-		{"a BROKER_EXCHANGE_ACCOUNTS entry BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS marks", func(e map[string]string, account string) {
+		{"a BROKER_EXCHANGE_ACCOUNTS entry with a pod named by BROKER_EXCHANGE_ISSUE_CREATE_PODS", func(e map[string]string, account string) {
 			exchange(e)
 			e["BROKER_EXCHANGE_ACCOUNTS"] = account + "=EXAMPLE=ada@example.com==" + secondIssuer.Name
-			e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = account
+			e["BROKER_EXCHANGE_ISSUE_CREATE_PODS"] = account + "=example-project-controller"
 		}, []string{"BROKER_EXCHANGE_ACCOUNTS"}},
 		{"a BROKER_EXCHANGE_READ_ACCOUNTS entry", func(e map[string]string, account string) {
 			exchange(e)

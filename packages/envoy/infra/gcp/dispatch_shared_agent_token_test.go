@@ -35,7 +35,7 @@ func TestDispatchWithoutASharedAgentTokenGeneratesAndRendersNone(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Equal(t, dispatchGoldenWithout(t, dispatchAgentTokenPassword), dispatchRegistrations(m))
-	require.ElementsMatch(t, []string{"DATABASE_URL", "DISPATCH_SIGNING_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET"},
+	require.ElementsMatch(t, []string{"DATABASE_URL", "DISPATCH_SIGNING_KEY", "DISPATCH_PUSH_VAPID_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET"},
 		secretDataKeys(dispatchSecretData(t, m)), "the Secret example-dispatch-dispatch holds no DISPATCH_AGENT_TOKEN")
 
 	// The golden comparison above holds the three Deployments, the app, the front door and the
@@ -55,7 +55,7 @@ func TestDispatchWithoutASharedAgentTokenGeneratesAndRendersNone(t *testing.T) {
 		}
 	}
 	app := appEnv(t, m)
-	for _, key := range []string{"DATABASE_URL", "DISPATCH_SIGNING_KEY"} {
+	for _, key := range []string{"DATABASE_URL", "DISPATCH_SIGNING_KEY", "DISPATCH_PUSH_VAPID_KEY"} {
 		require.Equal(t, map[string]any{"name": "example-dispatch-dispatch", "key": key}, app[key],
 			"the app's container still reads %s from the Secret example-dispatch-dispatch", key)
 	}
@@ -72,7 +72,7 @@ func TestDispatchSharedAgentTokenTrueRendersAsUnset(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Equal(t, readGolden(t, "dispatch-registrations.golden"), dispatchRegistrations(m))
-	require.ElementsMatch(t, []string{"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET"},
+	require.ElementsMatch(t, []string{"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_PUSH_VAPID_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET"},
 		secretDataKeys(dispatchSecretData(t, m)), "the Secret example-dispatch-dispatch holds DISPATCH_AGENT_TOKEN, as with the input unset")
 	requirePodGolden(t, m, "example-dispatch", "dispatch-pod.golden")
 }

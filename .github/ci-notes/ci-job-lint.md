@@ -91,7 +91,7 @@ go vet keys a package's vet result on the package's compile, which hashes only t
 Some analyzers also read the files the build leaves out (`pass.IgnoredFiles`), so a cache that held an earlier tree's results could pass a new finding in such a file.
 The tag sets share that one cache within the run, and `code-rules` runs through `go-vet-tool.sh`, as the darwin vet does, which keeps the multichecker's `-tags` flag out of each package's vet key (that script says why), so a package that two sets build alike is compiled and vetted once.
 
-The target is tagged `exclusive`: its go vet compiles several of the module's packages at once, the dispatch API's among them, as the darwin vet does, whose compiles held 11.5 GB at once in a test-x86_64 leg (`packages/envoy/BUILD.bazel`, `go_vet_darwin`).
+The target is tagged `exclusive-if-local`: its go vet compiles several of the module's packages at once, the dispatch API's among them, as the darwin vet does, whose compiles held 11.5 GB at once in a test-x86_64 leg (`packages/envoy/BUILD.bazel`, `go_vet_darwin`).
 So Bazel runs it alone, after the leg's other tests.
 
 ## Why every buildx step skips the builder's teardown

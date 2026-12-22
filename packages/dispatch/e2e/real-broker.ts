@@ -30,8 +30,8 @@ export const aliceSecret = "ALICE_DEPLOY_KEY";
  *  run-broker.sh runs: in the directory DISPATCH_E2E_BROKER_BIN_DIR names when it is set, taken
  *  against this process's directory as run-broker.sh takes it against its own, and else in
  *  packages/envoy/out/dispatch-e2e-broker, where run-broker.sh builds it. */
-export function requestseedPath(env: NodeJS.ProcessEnv = process.env): string {
-  const given = env.DISPATCH_E2E_BROKER_BIN_DIR ?? "";
+function requestseedPath(): string {
+  const given = process.env.DISPATCH_E2E_BROKER_BIN_DIR ?? "";
   if (given !== "") return resolve(given, "requestseed");
   return join(
     fileURLToPath(new URL("../../envoy/out/dispatch-e2e-broker", import.meta.url)),

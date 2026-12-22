@@ -28,6 +28,11 @@ func seedDismissedScale(t *testing.T, name string, replies, agents int) *dismiss
 	trace := &dismissedScaleTrace{}
 	handler, database, _ := newTestServer(t, testServerOptions{tracer: trace})
 	issue := createInteractionIssue(t, handler, "SCALE", "A pile of dismissed threads", "A spec")
+	createTestProject(t, handler, countsPrivateProject)
+	tag, err := database.Pool.Exec(t.Context(), `update projects set owner = 'bob', visibility = 'private' where key = $1`, countsPrivateProject)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("seed a private project the reader cannot see: %d rows, error %v", tag.RowsAffected(), err)
+	}
 	shape := &dismissedScaleShape{
 		name: name, handler: handler, database: database, trace: trace, issue: issue.Key,
 		dismissedReplies: replies, dismissedAgents: agents,
@@ -106,9 +111,7 @@ func dismissedScaleCommentPairs(t *testing.T, shape *dismissedScaleShape, label 
 	}
 }
 
-// dismissedScaleMessagePairs writes count Agent threads: a one-off message to the session and the
-// session's reply under it, which is every row an Agent row is read from (no delivery row, since
-// the Inbox leaves out only a root an attempt was accepted on).
+// dismissedScaleMessagePairs writes count Agent threads, each with a direct message and a reply.
 func dismissedScaleMessagePairs(t *testing.T, shape *dismissedScaleShape, label string, count, olderThan int) {
 	t.Helper()
 	ctx := context.Background()

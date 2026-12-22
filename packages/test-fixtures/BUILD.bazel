@@ -1,8 +1,8 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 
 # Job test-arm64: the package's test script (`bun run test`). Its modules import only one another,
-# node: and bun:. postgres.test.ts makes its databases on the Postgres the postgres_bun service
-# starts (Bun's SQL client takes that server's verifier), and fails under GITHUB_ACTIONS without it.
+# node: and bun:.
 bun_test(
     name = "bun_test",
     srcs = glob(["src/**/*.test.ts"]),
@@ -10,13 +10,19 @@ bun_test(
         ["**"],
         exclude = ["src/**/*.test.ts"],
     ),
-    services = ["postgres_bun"],
 )
 
-# Job test-arm64: the package's typecheck (`bun run typecheck`).
+# Job test-arm64: the package's typecheck (`bun run typecheck`), with the checks of the sleep rule,
+# which tsconfig.json includes though sleep-rule/ is a Bazel package of its own.
 bun_script_test(
     name = "typecheck",
-    data = glob(["**"]),
+    size = "small",
+    data = glob(["**"]) + [
+        "//packages/test-fixtures/sleep-rule:check-package.ts",
+        "//packages/test-fixtures/sleep-rule:check-policy.ts",
+        "//packages/test-fixtures/sleep-rule:list.ts",
+        "//packages/test-fixtures/sleep-rule:listed.ts",
+    ],
 )
 
 # The sources a package that imports @legion/test-fixtures reads: its modules, its manifest, whose
@@ -43,9 +49,5 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()

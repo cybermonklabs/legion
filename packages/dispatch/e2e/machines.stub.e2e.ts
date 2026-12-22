@@ -265,16 +265,21 @@ test.describe("@machines-draw", () => {
 });
 
 test.describe("@machines-honesty", () => {
-  test("a machine whose sessions are all outside tmux draws nothing and sends the reader to its agents", async ({
+  test("a machine whose sessions are all outside tmux lists each by its title and draws no server", async ({
     page,
     scene,
   }) => {
     const host = scene.clusterHost;
     await openMachine(page, host);
 
-    await expect(page.locator('[data-testid="machine-none-in-tmux"]')).toHaveText(
-      "No session on this machine is in tmux, so there is no layout to draw."
-    );
+    const outside = page.locator('[data-testid="machine-outside-tmux"]');
+    await expect(outside.getByRole("heading", { name: "Not in tmux" })).toBeVisible();
+    const rows = outside.locator('[data-testid="machine-outside-session"]');
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(0)).toHaveAttribute("data-agent", scene.kubeOne);
+    await expect(rows.nth(0).getByRole("link", { name: "Runner one" })).toBeVisible();
+    await expect(rows.nth(1)).toHaveAttribute("data-agent", honestyIds.kubeTwo);
+    await expect(rows.nth(1).getByRole("link", { name: "Runner two" })).toBeVisible();
     await expect(page.locator('[data-testid="machine-server"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="window-drawing"]')).toHaveCount(0);
 

@@ -2,8 +2,9 @@
 
 Each of the first four groups runs in a shared go_test_part (listener_group1_test to
 listener_group4_test) with a -test.run of its names. The package's go_test, listener_test, skips
-those groups and runs every other test in its sources: the last group and any test no group names.
-The two host-Go guard files compile in a separate external target.
+those groups, and the tests its BUILD file gives other targets (EVENT_STORE, WRITER_INVENTORY), and
+runs every other test in its sources: the last group and any test no group names. The two go list
+guard files compile in listener_source_guards_test.
 
 Groups 2 to 5 were dealt from listener_test's per-test times, the mean of one CI run's test.log
 (test-arm64) and one build pod run limited to four CPUs, heaviest test first, each to the group
@@ -1174,7 +1175,6 @@ GROUPS = [
         "TestEveryFreshModeDurableCallLostWithItsConnectionRecovers",
         "TestEveryProbeAndDPoPCallLostWithItsConnectionAnswersTheLoss",
         "TestEveryReaderFindsTheCurrentName",
-        "TestEveryTestCallsParallelOrSaysWhyNot",
         "TestEveryWakeReportCrossesTheBusAsAValidEnvelope",
         "TestEveryWebhookRouteReadsAgainstTheListenersOneBodyBudget",
         "TestFanoutLeavesATopicOnlyTheDeployedStreamCapturesToTheSessionsConsumer",

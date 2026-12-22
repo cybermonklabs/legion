@@ -301,9 +301,8 @@ func (c *Cluster) URL() string { return strings.Join(c.URLs(), ",") }
 // restarts takes at least routeSettle.
 //
 // The wait ends on that state, not on a fixed time, and a cluster that never converges fails the
-// wait naming the state it waited for, before go test ends the binary. A fixed 30 s bound failed
-// TestForcedOrderALameDuckReleasesTheHoldOnItsServer on a loaded machine with the meta leader
-// counting 2 of the 3 running members online, no member mute.
+// wait naming the state it waited for, before go test ends the binary. A fixed 30 s bound fails on
+// a loaded machine, whose meta leader can count 2 of the 3 running members online, no member mute.
 //
 // On a linked nats-server that can start a mute member (startsMute), a member that no other
 // running member's meta group hears from within muteAfter is restarted, at most muteRestarts times
@@ -475,7 +474,7 @@ func (c *Cluster) awaitMeta(t testing.TB) {
 		if startsMute[natsserver.VERSION] && restarts < muteRestarts {
 			if i := c.mute(time.Since(listening)); i >= 0 {
 				t.Logf("restart cluster member %s: no other member's JetStream meta group heard from it within %s (%v)", c.Name(i), muteAfter, err)
-				c.Servers[i].stop()
+				c.Servers[i].stop(t)
 				c.Servers[i].launch(t)
 				restarts++
 				listening = time.Now()

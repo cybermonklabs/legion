@@ -5,12 +5,18 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +24,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -487,9 +495,8 @@ func (v *issueVolume) runContext(ctx context.Context, args []string, stdout, std
 	return runIn(ctx, append([]string{"legion", "workspace-init"}, args...), stdout, stderr, v.process())
 }
 
-// answered is run waited for with the test binary's deadline as its only bound (testwait.Receive):
-// a run whose stand-in never answers fails the case by name, where the call alone would hang the
-// package to its -timeout.
+// answered is run waited for with testwait.Receive: a run whose stand-in never answers fails the
+// case by name, where the call alone would hang the package to its -timeout.
 func (v *issueVolume) answered(t *testing.T, what string, args []string) (code int, stdout, stderr string) {
 	t.Helper()
 	type answer struct {
@@ -885,8 +892,7 @@ func TestWorkspaceInitProvisionsTheIssueWorkspace(t *testing.T) {
 }
 
 // A repository whose default branch is not main, and holds a slash, provisions at that branch: the
-// init log names it, the workspace's parent is the remote's head of it, and the issue's bookmark
-// is the fresh working copy's.
+// init log names it, the workspace's parent is its remote head, and no issue bookmark exists yet.
 func TestWorkspaceInitProvisionsAtADefaultBranchWithASlash(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "release/v7.1")
@@ -904,9 +910,8 @@ func TestWorkspaceInitProvisionsAtADefaultBranchWithASlash(t *testing.T) {
 	if parent := v.jj(t, "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy", "-R", workspace); parent != head {
 		t.Fatalf("the workspace's @- is %s, want release/v7.1's %s", parent, head)
 	}
-	if bookmark, at := v.jj(t, "log", "-r", "legion/LEGION-42", "--no-graph", "-T", "commit_id", "--ignore-working-copy", "-R", v.clone()),
-		v.jj(t, "log", "-r", "@", "--no-graph", "-T", "commit_id", "--ignore-working-copy", "-R", workspace); bookmark != at {
-		t.Fatalf("legion/LEGION-42 is on %s, want the workspace's working copy %s", bookmark, at)
+	if bookmark := v.jj(t, "log", "-r", `bookmarks(exact:"legion/LEGION-42")`, "--no-graph", "-T", "commit_id", "--ignore-working-copy", "-R", workspace); bookmark != "" {
+		t.Fatalf("legion/LEGION-42 is on %s, want no bookmark while origin has no issue branch", bookmark)
 	}
 }
 
@@ -918,8 +923,8 @@ func TestWorkspaceInitProvisionsAtADefaultBranchWithASlash(t *testing.T) {
 // bound each command of the provisioning was given (issueVolume.proc's runner): the checkout's is
 // CheckoutTimeout, and every other command's is the runner's budget or, for a step of the shared
 // clone's own clone, what remains of the shared clone's bound (workspace.CloneBound, read through
-// programbound). The budget is what is left of the test binary's deadline less 30 s, so no command
-// a loaded machine makes slow is stopped by it.
+// programbound). The budget is testwait.Remaining's, so no command a loaded machine makes slow is
+// stopped by it.
 func TestWorkspaceInitGivesTheCheckoutABoundOfItsOwn(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
@@ -927,9 +932,10 @@ func TestWorkspaceInitGivesTheCheckoutABoundOfItsOwn(t *testing.T) {
 	// a file for it to write there.
 	v.commitAddingAFile(t, v.env["WINIT_REMOTE"], "refs/heads/main", "refs/heads/main", "tree.txt", "tree\n")
 	v.provisionEnv()
-	budget := testwait.Bounded(t, 1<<60, 30*time.Second)
-	if budget == workspace.CheckoutTimeout {
-		// A budget equal to the checkout's bound could not tell the two apart.
+	budget := testwait.Remaining(t)
+	if budget == workspace.CheckoutTimeout || budget == workspace.CommandTimeout {
+		// A budget equal to the checkout's bound, or to the slow-command budget production gives
+		// every other command (workspace.CommandTimeout), could not tell the two apart.
 		budget--
 	}
 	// `provision` runs in this process on the volume's runner, production's wrapped to record each
@@ -1243,9 +1249,9 @@ func (v *issueVolume) start(t *testing.T, issue string) *initProcess {
 	t.Cleanup(func() {
 		_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
 		if !p.waited {
-			// The kill closes the process's stdout. The drain waits for that with the test binary's
-			// deadline as its only bound, so a stdout that never closes fails the test by name
-			// rather than hanging it to its -timeout.
+			// The kill closes the process's stdout. The drain waits for that with testwait.Receive,
+			// so a stdout that never closes fails the test by name rather than hanging it to its
+			// -timeout.
 			drained := make(chan struct{})
 			go func() {
 				for range p.lines {
@@ -1259,8 +1265,8 @@ func (v *issueVolume) start(t *testing.T, issue string) *initProcess {
 	return p
 }
 
-// wait is the process's exit status and the rest of its stdout, once it exits, waited for with the
-// test binary's deadline as its only bound (testwait.Receive).
+// wait is the process's exit status and the rest of its stdout, once it exits, waited for with
+// testwait.Receive.
 func (p *initProcess) wait(t *testing.T) (code int, rest []string) {
 	t.Helper()
 	closed := make(chan []string, 1)
@@ -1292,7 +1298,7 @@ func (v *issueVolume) holdsNoToken(t *testing.T, when string) {
 	if held, err := os.ReadFile(v.token); err != nil || strings.TrimSpace(string(held)) != provisionToken {
 		t.Fatalf("%s, the volume's token file %s holds %q (%v), not %q, the token the walk seeks", when, v.token, held, err, provisionToken)
 	}
-	walk := walkUntilComplete(testwait.Bounded(t, 1<<60, 30*time.Second), func() *tokenWalk {
+	walk := walkUntilComplete(testwait.Remaining(t), func() *tokenWalk {
 		w := &tokenWalk{dir: v.root}
 		w.err = filepath.WalkDir(v.root, w.visit)
 		return w
@@ -1343,7 +1349,7 @@ func (w *tokenWalk) failure(when string) string {
 	case w.err != nil:
 		return fmt.Sprintf("%s, walk %s: %v", when, w.dir, w.err)
 	case !w.complete:
-		return fmt.Sprintf("%s, each of %d walks of %s passed over an entry that was gone when it came to read it until the test binary's deadline less 30 s; the last passed over %q, so no walk shows the token is absent", when, w.walks, w.dir, w.gone)
+		return fmt.Sprintf("%s, each of %d walks of %s passed over an entry that was gone when it came to read it until its testwait bound expired; the last passed over %q, so no walk shows the token is absent", when, w.walks, w.dir, w.gone)
 	case w.read == 0:
 		return fmt.Sprintf("%s, the walk of %s read no file, so it shows nothing about the token", when, w.dir)
 	}
@@ -2037,4 +2043,300 @@ func TestWorkspaceInitProvisionExitsThreeForAFailureOutsideTheVolume(t *testing.
 			}
 		})
 	}
+}
+
+func TestWorkspaceInitProvisionGoesThroughTheOperatorsFrontAndNeverAroundIt(t *testing.T) {
+	t.Parallel()
+	refused := newIssueVolume(t).withRemote(t, "main")
+	remote := refused.env["WINIT_REMOTE"]
+	gitHub := fixturegit.NewGitHubStandIn(t, remote, false, provisionToken)
+	front := newGitFront(t, gitHub)
+	route, asked := front.route(t)
+	standInCA, err := os.ReadFile(envValue(gitHub.Env, "GIT_SSL_CAINFO"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := filepath.Join(t.TempDir(), "trusted.pem")
+	if err := os.WriteFile(bundle, slices.Concat(standInCA, front.CA), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	refused.routedThrough(t, gitHub, route, bundle)
+	refusedClock := refused.instantClock()
+	code, stdout, stderr := refused.answered(t, "the provisioning behind a front that does not forward", refused.args("LEGION-42"))
+	if code != workspace.InitExitOutsideVolume ||
+		!strings.Contains(stderr, "unable to access '"+front.URL+"/acme/widgets/': The requested URL returned error: 503") ||
+		!strings.Contains(stderr, "remote: "+frontBackendSays) {
+		t.Fatalf("exit %d, stderr %q, stdout %q; want %d naming the front's 503 and its serving backend's %q", code, stderr, stdout, workspace.InitExitOutsideVolume, frontBackendSays)
+	}
+	answers, failures := front.since(0)
+	if failures != "" {
+		t.Errorf("the front failed: %s", failures)
+	}
+	if len(answers) == 0 || len(answers) != len(refusedClock.waits)+1 {
+		t.Errorf("the front answered %d requests over the provision's %d retries, want one for each attempt", len(answers), len(refusedClock.waits))
+	}
+	for _, answer := range answers {
+		if answer != (frontAnswer{backend: http.StatusServiceUnavailable, status: http.StatusServiceUnavailable}) {
+			t.Errorf("with forwarding off the front answered %+v, want its serving backend's 503, unforwarded, to a request carrying no credential", answer)
+		}
+	}
+	if served := front.served.Load(); served != int64(len(answers)) {
+		t.Errorf("the serving backend answered %d requests and the front %d, want the backend asked for each", served, len(answers))
+	}
+	if attempts, presented := gitHub.AttemptCount(), gitHub.Presented(); attempts != 0 || len(presented) != 0 {
+		t.Errorf("GitHub took %d transfers and %d credentials with forwarding off, want none: the provision went around the front", attempts, len(presented))
+	}
+	if calls := logLines(t, asked); calls != nil {
+		t.Errorf("the front's credential helper was asked for %q, want nothing: no answer challenged git", calls)
+	}
+	if _, err := os.Stat(filepath.Join(refused.clone(), ".jj")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the refused provision left a clone in place (%v)", err)
+	}
+
+	front.forward.Store(true)
+	before, servedBefore := len(answers), front.served.Load()
+	filled := newIssueVolume(t).routedThrough(t, gitHub, route, bundle)
+	clock := filled.instantClock()
+	code, stdout, stderr = filled.answered(t, "the provisioning behind a front that forwards", filled.args("LEGION-42"))
+	dir := filled.workspace("LEGION-42")
+	logged := withoutStepLines(stdout)
+	if code != 0 || !strings.HasPrefix(logged, "workspace-init: no repository cache named: fetched the default branch of acme/widgets from GitHub (") ||
+		!strings.HasSuffix(logged, "workspace-init: "+dir+" on legion/LEGION-42 from main\n") {
+		t.Fatalf("exit %d, stderr %q, stdout %q; want the fill from GitHub first, then %s on legion/LEGION-42", code, stderr, stdout, dir)
+	}
+	if len(clock.waits) != 0 {
+		t.Errorf("provision waited %v, want no retry: the front answered its backend's miss itself", clock.waits)
+	}
+	head := filled.git(t, "--git-dir="+remote, "rev-parse", "refs/heads/main")
+	if parent := filled.jj(t, "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy", "-R", dir); parent != head {
+		t.Errorf("the workspace's @- is %s, want the remote's main %s", parent, head)
+	}
+	answers, failures = front.since(before)
+	if failures != "" {
+		t.Errorf("the front failed: %s", failures)
+	}
+	if len(answers) == 0 {
+		t.Fatal("the front answered no request, want every transfer of the provision")
+	}
+	credentials, challenged := 0, false
+	for _, answer := range answers {
+		if answer.backend != http.StatusServiceUnavailable || !answer.forwarded {
+			t.Errorf("with forwarding on the front answered %+v, want each request forwarded after its serving backend's 503", answer)
+		}
+		if answer.password == "" {
+			challenged = challenged || answer.status == http.StatusUnauthorized
+			continue
+		}
+		credentials++
+		if answer.password != provisionToken || answer.status != http.StatusOK {
+			t.Errorf("the front forwarded %+v, want the provisioning token, answered 200", answer)
+		}
+	}
+	if !challenged {
+		t.Errorf("GitHub challenged none of the requests the front forwarded %+v, want git asked for a credential by GitHub's 401", answers)
+	}
+	if calls := logLines(t, asked); len(calls) == 0 {
+		t.Error("the front's credential helper was never asked, want it to answer GitHub's challenge")
+	}
+	if served := front.served.Load() - servedBefore; served != int64(len(answers)) {
+		t.Errorf("the serving backend answered %d requests and the front %d, want the backend asked for each first", served, len(answers))
+	}
+	// GitHub records every credential it is sent, so one the front did not forward is a transfer
+	// that went around it.
+	if presented := gitHub.Presented(); len(presented) != credentials {
+		t.Errorf("GitHub took %d credentials and the front forwarded %d, want the same", len(presented), credentials)
+	}
+	gitHub.TokensPresented(t, provisionToken)
+}
+
+const frontBackendSays = "the serving backend holds no copy of acme/widgets"
+
+type gitFront struct {
+	// URL is the front's https base URL.
+	URL string
+	// CA is the PEM certificate the front's TLS presents.
+	CA      []byte
+	forward atomic.Bool
+	served  atomic.Int64
+
+	backend  string
+	client   *http.Client
+	gitHub   *httputil.ReverseProxy
+	failures testlog.Buffer
+	mu       sync.Mutex
+	answers  []frontAnswer
+}
+
+type frontAnswer struct {
+	backend   int
+	forwarded bool
+	password  string
+	status    int
+}
+
+type frontAnswerKey struct{}
+
+func newGitFront(t *testing.T, gitHub *fixturegit.GitHubStandIn) *gitFront {
+	t.Helper()
+	f := &gitFront{}
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		f.served.Add(1)
+		http.Error(w, frontBackendSays, http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(backend.Close)
+	f.backend = backend.URL
+	f.client = &http.Client{Transport: &http.Transport{}}
+	t.Cleanup(f.client.CloseIdleConnections)
+	proxy, err := url.Parse(envValue(gitHub.Env, "https_proxy"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := os.ReadFile(envValue(gitHub.Env, "GIT_SSL_CAINFO"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(ca) {
+		t.Fatalf("the GitHub stand-in's CA %q holds no certificate", ca)
+	}
+	toGitHub := &http.Transport{Proxy: http.ProxyURL(proxy), TLSClientConfig: &tls.Config{RootCAs: roots}}
+	t.Cleanup(toGitHub.CloseIdleConnections)
+	f.gitHub = &httputil.ReverseProxy{
+		Rewrite:   func(r *httputil.ProxyRequest) { r.SetURL(&url.URL{Scheme: "https", Host: "github.com"}) },
+		Transport: toGitHub,
+		// GitHub's status is recorded before the front writes it, so the record is whole by the
+		// time git reads the answer and the provision returns.
+		ModifyResponse: func(answer *http.Response) error {
+			f.answeredByGitHub(answer.Request, answer.StatusCode, nil)
+			return nil
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			f.answeredByGitHub(r, http.StatusBadGateway, err)
+			http.Error(w, err.Error(), http.StatusBadGateway)
+		},
+		ErrorLog: log.New(&f.failures, "", 0),
+	}
+	server := httptest.NewTLSServer(f)
+	t.Cleanup(server.Close)
+	f.URL = server.URL
+	f.CA = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	return f
+}
+
+func (f *gitFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	_, password, _ := r.BasicAuth()
+	// The front reads the whole body before it asks anyone, so it asks neither to approve the body
+	// before it is sent.
+	r.Header.Del("Expect")
+	body, err := io.ReadAll(r.Body)
+	var fromBackend *http.Response
+	if err == nil {
+		fromBackend, err = f.askBackend(r, body)
+	}
+	if err != nil {
+		f.record(frontAnswer{password: password, status: http.StatusBadGateway}, err)
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	defer fromBackend.Body.Close()
+	if fromBackend.StatusCode != http.StatusServiceUnavailable || !f.forward.Load() {
+		f.record(frontAnswer{backend: fromBackend.StatusCode, password: password, status: fromBackend.StatusCode}, nil)
+		maps.Copy(w.Header(), fromBackend.Header)
+		w.WriteHeader(fromBackend.StatusCode)
+		_, _ = io.Copy(w, fromBackend.Body)
+		return
+	}
+	index := f.record(frontAnswer{backend: fromBackend.StatusCode, forwarded: true, password: password}, nil)
+	r.Body, r.ContentLength, r.TransferEncoding = io.NopCloser(bytes.NewReader(body)), int64(len(body)), nil
+	f.gitHub.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), frontAnswerKey{}, index)))
+}
+
+func (f *gitFront) askBackend(r *http.Request, body []byte) (*http.Response, error) {
+	ask, err := http.NewRequestWithContext(r.Context(), r.Method, f.backend+r.URL.RequestURI(), bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	ask.Header = r.Header.Clone()
+	return f.client.Do(ask)
+}
+
+func (f *gitFront) record(answer frontAnswer, failure error) int {
+	if failure != nil {
+		fmt.Fprintln(&f.failures, failure)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.answers = append(f.answers, answer)
+	return len(f.answers) - 1
+}
+
+func (f *gitFront) answeredByGitHub(r *http.Request, status int, failure error) {
+	if failure != nil {
+		fmt.Fprintln(&f.failures, failure)
+	}
+	index, ok := r.Context().Value(frontAnswerKey{}).(int)
+	if !ok {
+		fmt.Fprintf(&f.failures, "GitHub answered %s %s, which the front did not record\n", r.Method, r.URL)
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.answers[index].status = status
+}
+
+func (f *gitFront) since(n int) ([]frontAnswer, string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.answers[n:]), f.failures.String()
+}
+
+func (f *gitFront) route(t *testing.T) (route, asked string) {
+	t.Helper()
+	dir := t.TempDir()
+	route, asked = filepath.Join(dir, "route"), filepath.Join(dir, "asked")
+	helper := filepath.Join(dir, "credential")
+	script := `#!/bin/sh
+[ "$1" = get ] || exit 0
+path=
+while IFS= read -r line && [ -n "$line" ]; do
+	case "$line" in path=*) path=${line#path=} ;; esac
+done
+printf '%s\n' "$path" >> '` + asked + `'
+printf 'protocol=https\nhost=github.com\npath=%s\n\n' "$path" | GIT_TERMINAL_PROMPT=0 git credential fill
+`
+	if err := execfile.Write(helper, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	config := "[url \"" + f.URL + "/\"]\n\tinsteadOf = https://github.com/\n" +
+		"[credential \"" + f.URL + "\"]\n\tuseHttpPath = true\n\thelper = " + helper + "\n"
+	if err := os.WriteFile(route, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return route, asked
+}
+
+// The GitHub stand-in stays reachable without the front, so a bypass would make the control succeed.
+func (v *issueVolume) routedThrough(t *testing.T, gitHub *fixturegit.GitHubStandIn, route, bundle string) *issueVolume {
+	t.Helper()
+	tools := filepath.Join(t.TempDir(), "bin")
+	if err := os.Mkdir(tools, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{"git": v.env["WINIT_REAL_GIT"], "jj": v.realJJ} {
+		if err := os.Symlink(target, filepath.Join(tools, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v.env["PATH"] = tools + string(filepath.ListSeparator) + os.Getenv("PATH")
+	v.env["https_proxy"] = envValue(gitHub.Env, "https_proxy")
+	// The stand-in's proxy tunnels every CONNECT to the stand-in, whatever host it names, so git
+	// reaches the front without it.
+	v.env["no_proxy"], v.env["NO_PROXY"] = "127.0.0.1", "127.0.0.1"
+	// git takes GIT_SSL_CAINFO over any http.sslCAInfo an include sets, so this one store trusts
+	// both the front and github.com.
+	v.env["GIT_SSL_CAINFO"] = bundle
+	v.env["GIT_CONFIG_COUNT"], v.env["GIT_CONFIG_KEY_0"], v.env["GIT_CONFIG_VALUE_0"] = "1", "include.path", route
+	v.provisionEnv()
+	return v
 }

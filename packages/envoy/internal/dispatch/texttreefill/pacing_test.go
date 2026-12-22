@@ -25,8 +25,9 @@ func unpaced() pacer {
 
 // workTracer stands for the database's time on the fill's statements. Each statement started on
 // the pool it traces moves the fake clock by step, as if the statement had run that long, so a
-// batch's time on the pass's clock is its statements' count times step. It records, too, the rows
-// each delete from text_trees took.
+// batch's time on the pass's clock is its statements' count times step; with no fake clock, as a
+// test that times nothing gives it, it moves none. It records, too, the rows each delete from
+// text_trees took.
 type workTracer struct {
 	fake *clocktest.Fake
 	step time.Duration
@@ -39,7 +40,9 @@ type workTracer struct {
 type tracedSQL struct{}
 
 func (w *workTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	w.fake.Advance(w.step)
+	if w.fake != nil {
+		w.fake.Advance(w.step)
+	}
 	return context.WithValue(ctx, tracedSQL{}, data.SQL)
 }
 
@@ -54,7 +57,7 @@ func (w *workTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.Tr
 }
 
 // tracedFill is the fill's pool on a database of the test's own, every statement of which moves
-// fake by step (workTracer).
+// fake by step where fake is not nil (workTracer).
 func tracedFill(t *testing.T, database *store.Store, fake *clocktest.Fake, step time.Duration) (*store.Pool, *workTracer) {
 	t.Helper()
 	tracer := &workTracer{fake: fake, step: step}

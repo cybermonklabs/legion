@@ -35,7 +35,9 @@ type agentStep struct {
 
 // agentPlan records the rig's root with a plan whose tasks wait at no act, without needing a
 // document service. It removes the seed's default task first. Each logical agent has an idle
-// named claim, holding its first step's role and session ses-<agent>, given entry 1.
+// named claim, holding its first step's role and session ses-<agent>, given entry 1. A plan of
+// several tasks ends with z, needing each of them and never started, its one task that no task
+// needs, as intake requires (record.HoldPlanSinks); z's agent has no claim.
 func (r *newsReconcileRig) agentPlan(tasks map[string][]agentStep) map[claim.Agent]claim.Token {
 	r.t.Helper()
 	r.member(reconcileRoot, "", phase.Admitted)
@@ -66,6 +68,12 @@ func (r *newsReconcileRig) agentPlan(tasks map[string][]agentStep) map[claim.Age
 					return err
 				}
 			}
+		}
+		if len(tasks) > 1 {
+			planned = append(planned, record.PlanTask{Issue: reconcileRoot, Generation: 1, Task: "z", PlanVersion: 1,
+				BlockText: "Work task z.", State: record.TaskWaiting, Needs: slices.Sorted(maps.Keys(tasks))})
+			rows = append(rows, record.PlanStep{Issue: reconcileRoot, Generation: 1, Task: "z", Position: 1, Role: string(claim.RoleReviewer),
+				Type: "review", Agent: "sink-z"})
 		}
 		return r.records.PutPlan(r.ctx, tx, v, planned, rows)
 	})
@@ -436,7 +444,7 @@ func TestARetriedAgentCarriesItsNews(t *testing.T) {
 	machines := map[claim.Agent]*supervise.Machine{}
 	for i, agent := range []claim.Agent{"p", "q"} {
 		role := map[claim.Agent]claim.Role{"p": "checker", "q": "critic"}[agent]
-		machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: tokens[agent], Project: "legion", Tree: reconcileRoot, Issue: reconcileRoot,
+		machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: tokens[agent], Project: "legion", Tree: reconcileRoot, Issue: reconcileRoot,
 			Role: role, State: supervise.StateIdle, Generation: 1, Session: "ses-" + string(agent), SessionFile: "/tmp/" + string(agent) + ".jsonl",
 			GivenEntry: 1}, "")
 		if err != nil {

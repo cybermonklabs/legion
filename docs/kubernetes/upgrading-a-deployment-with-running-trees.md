@@ -11,7 +11,7 @@ A daemon at this release refuses to boot while either layout's work is still in 
   — one whose claim template is named `tree`, not `issue` (the tree root's own Sandbox, or that layout's controller Sandbox), or a controller Sandbox of that layout owning no template at all
   — is refused by the same census (`treeVolumeLayout` in `install.go`), each named with its reason: `Sandbox <name> owns no volume;
   it is of the tree-volume layout before per-issue volumes, so drain and remove it as
-  docs/kubernetes.md's "Upgrading a deployment with running trees" says`, or `Sandbox <name> owns a
+  docs/kubernetes/upgrading-a-deployment-with-running-trees.md's "Upgrading a deployment with running trees" says`, or `Sandbox <name> owns a
   volume claim template named "tree", not "issue"; it is of the tree-volume layout …`.
   Such a Sandbox is never adopted: a root's volume holds every clone and workspace of its tree, which only this drain may take apart.
   That layout's *issue* Sandboxes own no template, which is this release's own shape, so the census passes over them by their volumes;
