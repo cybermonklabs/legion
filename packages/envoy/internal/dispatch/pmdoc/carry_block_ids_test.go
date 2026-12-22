@@ -1104,7 +1104,7 @@ func TestAnUploadedBlockStandsForALiveBlockOnlyWhereNoOtherCould(t *testing.T) {
 		{
 			name: "a quoted paragraph changed to the text of a live item the run rule pairs as changed",
 			live: "> red Q\n\n- blue Q\n\nblue Q\n", upload: "> blue Q\n\n- green\n\nblue Q\n",
-			stands: map[string]string{"0": "0", "1": "1", "1/0": "1/0"},
+			stands: map[string]string{"0": "0", "1": "1", "1/0": "1/0", "2": "2"},
 		},
 		{
 			name: "a quoted paragraph changed beside two new copies of its old words",
@@ -1169,6 +1169,178 @@ func TestAnUploadedBlockStandsForALiveBlockOnlyWhereNoOtherCould(t *testing.T) {
 			live:   "red Q\n\nUnique words.\n\nred Q\n",
 			upload: "red Q\n\nUnique words.\n\nblue Q\n",
 			stands: map[string]string{"0": "0", "1": "1", "2": "2"},
+		},
+		{
+			name:   "a paragraph and its copy deeper in its own changed item, the other item, which holds neither, deleted",
+			live:   "- Q\n\n  - Q\n\n  red\n- Z\n",
+			upload: "- Q\n\n  - Q\n\n  red!\n",
+			stands: map[string]string{"0": "0", "0/0/0": "0/0/0", "0/0/1": "0/0/1", "0/0/1/0": "0/0/1/0", "0/0/1/0/0": "0/0/1/0/0"},
+		},
+		{
+			name:   "a paragraph beside a sibling unique among the root's children whose words repeat deeper, its own copy deleted",
+			live:   "Q\n\nS\n\nQ\n\n- S\n",
+			upload: "Q\n\nS\n\n- S\n",
+			stands: map[string]string{"0": "0", "1": "1", "3": "2", "3/0": "2/0", "3/0/0": "2/0/0"},
+		},
+		{
+			name:   "a paragraph changed beside a sibling whose words repeat deeper, its old words again past that sibling",
+			live:   "red Q\n\nx\n\nred Q\n\n- x\n",
+			upload: "blue Q\n\nx\n\nred Q\n\n- x\n",
+			stands: map[string]string{"0": "0", "1": "1", "2": "2", "3": "3", "3/0": "3/0", "3/0/0": "3/0/0"},
+		},
+		{
+			name:   "a sibling unique among the root's children whose deeper copy's item changes",
+			live:   "Q\n\nS\n\nQ\n\n- S\n\n  X\n",
+			upload: "Q\n\nS\n\n- X\n",
+			stands: map[string]string{"0": "0", "1": "1", "3": "2", "3/0": "2/0", "3/0/1": "2/0/0"},
+		},
+		{
+			name:   "a paragraph whose words repeat deeper moved past two equal paragraphs, which keep their places",
+			live:   "S\n\nA\n\nA\n\n> S\n",
+			upload: "A\n\nA\n\nS\n\n> S\n",
+			stands: map[string]string{"1": "0", "2": "1", "3": "3", "3/0": "3/0"},
+		},
+		{
+			name:   "a paragraph whose words repeat deeper moved past a unique one",
+			live:   "Q\n\nU\n\n- Q\n",
+			upload: "U\n\nQ\n\n- Q\n",
+			stands: map[string]string{"1": "0", "2": "2", "2/0": "2/0", "2/0/0": "2/0/0"},
+		},
+		{
+			name:   "a paragraph swapped with a quote of its words",
+			live:   "Q\n\n> Q\n",
+			upload: "> Q\n\nQ\n",
+			stands: map[string]string{"1": "0", "1/0": "0/0"},
+		},
+		{
+			name:   "a list holding a paragraph's words moved above it",
+			live:   "Q\n\n- Q\n- Z\n",
+			upload: "- Q\n- Z\n\nQ\n",
+			stands: map[string]string{"1": "0", "1/0": "0/0", "1/0/0": "0/0/0", "1/1": "0/1", "1/1/0": "0/1/0"},
+		},
+		{
+			name:   "a paragraph swapped with a quote of its words that changes",
+			live:   "Q\n\n> Q\n>\n> x\n",
+			upload: "> Q\n>\n> y\n\nQ\n",
+			stands: map[string]string{"0": "1"},
+		},
+		{
+			name:   "an item's paragraph beside an item that holds its words below, the first item edited",
+			live:   "- TBD\n\n  a\n- x\n\n  - TBD\n",
+			upload: "- TBD\n\n  a!\n- x\n\n  - TBD\n",
+			stands: map[string]string{
+				"0": "0", "0/0": "0/0", "0/0/0": "0/0/0", "0/0/1": "0/0/1", "0/1": "0/1", "0/1/0": "0/1/0",
+				"0/1/1": "0/1/1", "0/1/1/0": "0/1/1/0", "0/1/1/0/0": "0/1/1/0/0",
+			},
+		},
+		{
+			name:   "an item's paragraph in a changed item that does not stand in, beside items that stand in and hold its words below",
+			live:   "- TBD\n\n  a\n- Z\n- x\n\n  - TBD\n- x\n\n  - TBD\n",
+			upload: "- TBD\n\n  a!\n- x\n\n  - TBD\n- x\n\n  - TBD\n",
+			stands: map[string]string{
+				"0": "0", "0/0/0": "0/0/0", "0/2": "0/1", "0/2/0": "0/1/0", "0/2/1": "0/1/1", "0/2/1/0": "0/1/1/0",
+				"0/2/1/0/0": "0/1/1/0/0", "0/3": "0/2", "0/3/0": "0/2/0", "0/3/1": "0/2/1", "0/3/1/0": "0/2/1/0",
+				"0/3/1/0/0": "0/2/1/0/0",
+			},
+		},
+		{
+			name:   "a paragraph's two unique containers of its words swapped across unique blocks that stay, each copy beside them unique in its gap",
+			live:   "Q\n\n> Q\n\nA\n\nL\n\nB\n\n- Q\n\nQ\n",
+			upload: "Q\n\n- Q\n\nA\n\nL\n\nB\n\n> Q\n\nQ\n",
+			stands: map[string]string{
+				"0": "0", "1": "5", "1/0": "5/0", "2": "2", "3": "3", "4": "4", "5": "1", "5/0": "1/0", "5/0/0": "1/0/0", "6": "6",
+			},
+		},
+		{
+			name:   "a paragraph and its equal either side of a sibling whose words repeat deeper, past a unique block outside the kept run",
+			live:   "A\n\nS\n\nQ\n\nU\n\nQ\n\nB\n\n- S\n",
+			upload: "U\n\nA\n\nQ\n\nS\n\nQ\n\nB\n\n- S\n",
+			stands: map[string]string{"0": "1", "1": "3", "3": "0", "5": "5", "6": "6", "6/0": "6/0", "6/0/0": "6/0/0"},
+		},
+		{
+			name:   "two siblings whose words repeat deeper swapped, the first taking the tie",
+			live:   "S\n\nT\n\nQ\n\n- S\n- T\n",
+			upload: "T\n\nS\n\nQ\n\n- S\n- T\n",
+			stands: map[string]string{"0": "1", "2": "2", "3": "3", "3/0": "3/0", "3/0/0": "3/0/0", "3/1": "3/1", "3/1/0": "3/1/0"},
+		},
+		{
+			name:   "a unique paragraph and the equal paragraphs either side of it reversed, which keep their order",
+			live:   "Start\n\nP\n\nP\n\nP\n\nEnd\n",
+			upload: "End\n\nP\n\nP\n\nP\n\nStart\n",
+			stands: map[string]string{"0": "4", "1": "1", "2": "2", "3": "3", "4": "0"},
+		},
+		{
+			name:   "a unique paragraph between two equal ones moved to the front, which ties the subsequence",
+			live:   "S\n\nU\n\nS\n",
+			upload: "U\n\nS\n\nS\n",
+			stands: map[string]string{"1": "0"},
+		},
+		{
+			name:   "a unique paragraph among equal ones moved one place, which ties the subsequence",
+			live:   "S\n\nS\n\nU\n\nS\n",
+			upload: "S\n\nU\n\nS\n\nS\n",
+			stands: map[string]string{"2": "1"},
+		},
+		{
+			name:   "a unique paragraph moved to the front past two of four equal ones, which a cut and paste of two can also explain",
+			live:   "S\n\nS\n\nU\n\nS\n\nS\n",
+			upload: "U\n\nS\n\nS\n\nS\n\nS\n",
+			stands: map[string]string{"2": "0"},
+		},
+		{
+			name:   "a unique paragraph between two equal ones, the second moved before it",
+			live:   "S\n\nU\n\nS\n",
+			upload: "S\n\nS\n\nU\n",
+			stands: map[string]string{"1": "2"},
+		},
+		{
+			name:   "a repeated paragraph after a unique one, its equal before it deleted",
+			live:   "X\n\nQ\n\nT\n\nQ\n",
+			upload: "T\n\nQ\n",
+			stands: map[string]string{"2": "0", "3": "1"},
+		},
+		{
+			name:    "a repeated paragraph after a paragraph whose equal holds a value no markdown writes",
+			live:    "T\n\nQ\n\nT\n\nQ\n",
+			upload:  "T\n\nQ\n",
+			outside: []string{"0"},
+			stands:  map[string]string{},
+		},
+		{
+			name:   "a repeated paragraph between two unique ones that swap, its equal after them",
+			live:   "U\n\nS\n\nV\n\nS\n",
+			upload: "V\n\nS\n\nU\n\nS\n",
+			stands: map[string]string{"0": "2", "2": "0"},
+		},
+		{
+			name:   "a unique paragraph moved past several unique ones, between equal paragraphs that straddle it",
+			live:   "S\n\nS\n\nA1\n\nA2\n\nA3\n\nU\n\nS\n\nS\n",
+			upload: "S\n\nU\n\nS\n\nA1\n\nA2\n\nA3\n\nS\n\nS\n",
+			stands: map[string]string{"2": "3", "3": "4", "4": "5", "5": "1", "6": "6", "7": "7"},
+		},
+		{
+			name:   "a paragraph between two unique ones that cross, its words on both sides of them in the upload",
+			live:   "U\n\nS\n\nV\n",
+			upload: "S\n\nV\n\nU\n\nS\n",
+			stands: map[string]string{"0": "2", "2": "1"},
+		},
+		{
+			name:   "a paragraph whose words repeat deeper between two unique ones that swap",
+			live:   "U\n\nS\n\nV\n\n> S\n",
+			upload: "V\n\nS\n\nU\n\n> S\n",
+			stands: map[string]string{"0": "2", "2": "0", "3": "3", "3/0": "3/0"},
+		},
+		{
+			name:   "two equal paragraphs before a unique one, one moved past it and a quote of their words inserted",
+			live:   "S\n\nS\n\nU\n",
+			upload: "S\n\n> S\n\nU\n\nS\n",
+			stands: map[string]string{"2": "2"},
+		},
+		{
+			name:   "a unique paragraph moved past two equal paragraphs and another unique one, an equal paragraph after them all",
+			live:   "U\n\nS\n\nS\n\nT\n\nS\n",
+			upload: "S\n\nS\n\nT\n\nU\n\nS\n",
+			stands: map[string]string{"0": "3", "3": "2", "4": "4"},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -1274,6 +1446,50 @@ func standInPaths(stands map[string]string) string {
 	return "[" + strings.Join(pairs, " ") + "]"
 }
 
+// The landmark walks of an upload are charged for every block they read, not only for the blocks
+// both runs hold: each unique paragraph of a run moved past many others is walked before and after
+// it, over runs that also hold every paragraph the upload deleted, which those walks read and
+// pair with nothing. So a budget that the walks' own cells fit, but not those reads, falls back.
+func TestAnUploadChargesEveryBlockItsLandmarkWalksRead(t *testing.T) {
+	t.Parallel()
+	const deleted, moved, kept = 5000, 200, 300
+	var liveText, nextText strings.Builder
+	for at := range deleted {
+		fmt.Fprintf(&liveText, "Deleted words %d.\n\n", at)
+	}
+	for at := range moved {
+		fmt.Fprintf(&liveText, "Moved words %d.\n\n", at)
+	}
+	for at := range kept {
+		fmt.Fprintf(&liveText, "Kept words %d.\n\n", at)
+		fmt.Fprintf(&nextText, "Kept words %d.\n\n", at)
+	}
+	for at := range moved {
+		fmt.Fprintf(&nextText, "Moved words %d.\n\n", at)
+	}
+	live, err := Parse(liveText.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := Parse(nextText.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := alignUpload(live, next, nil, alignBudget)
+	if got.fellBack {
+		t.Fatalf("the upload fell back at the code's budget, having charged %d", got.charged)
+	}
+	for _, held := range live.Children[deleted:] {
+		if pair, ok := got.pairs[held]; !ok || !pair.standsIn {
+			t.Fatalf("live %q does not stand in", held.Children[0].Text)
+		}
+	}
+	reads := moved * (len(live.Children) + len(next.Children))
+	if got := alignUpload(live, next, nil, reads); !got.fellBack {
+		t.Errorf("at a budget of %d, what the reads of the %d moved paragraphs' walks cost, the upload did not fall back, having charged %d", reads, moved, got.charged)
+	}
+}
+
 // The pairing an upload runs grows with the document and the size of its change, never with the
 // product of the two runs it pairs: an upload of many equal paragraphs whose two unique ends it
 // swaps pairs every paragraph again within memory in proportion to their count. The bytes are the
@@ -1324,6 +1540,56 @@ func TestThePairingOfAnUploadGrowsWithTheDocumentNotItsSquare(t *testing.T) {
 	}
 	if large > 3*small {
 		t.Errorf("the pairing allocates %d bytes for 6,000 paragraphs and %d for 3,000, want it to grow with their count, not its square", large, small)
+	}
+}
+
+// The stand-ins of an upload grow with the document, never with the square of a group of crossing
+// landmarks: a unique paragraph moved past many unique ones crosses every one of them, so they
+// are one group, and the pairing that settles them allocates in proportion to their count. The
+// bytes are the Go runtime's count, read while no parallel test of the package runs, since this
+// test is not one.
+func TestTheStandInsOfAnUploadGrowWithAGroupOfCrossingLandmarksNotItsSquare(t *testing.T) {
+	allocated := func(moved int) uint64 {
+		var liveText, nextText strings.Builder
+		liveText.WriteString("Same words.\n\nSame words.\n\n")
+		nextText.WriteString("Same words.\n\nMoved words.\n\nSame words.\n\n")
+		for at := range moved {
+			fmt.Fprintf(&liveText, "Unique words %d.\n\n", at)
+			fmt.Fprintf(&nextText, "Unique words %d.\n\n", at)
+		}
+		liveText.WriteString("Moved words.\n\nSame words.\n\nSame words.\n")
+		nextText.WriteString("Same words.\n\nSame words.\n")
+		live, err := Parse(liveText.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		next, err := parseUnstamped(nextText.String(), NewWriteBudget())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		got := alignUpload(live, next, nil, alignBudget)
+		runtime.ReadMemStats(&after)
+		if got.fellBack {
+			t.Fatalf("the upload of %d moved-past paragraphs fell back, having charged %d", moved, got.charged)
+		}
+		for at, held := range live.Children[2 : 3+moved] {
+			want := next.Children[3+at]
+			if at == moved {
+				want = next.Children[1]
+			}
+			if pair, ok := got.pairs[held]; !ok || pair.next != want || !pair.standsIn {
+				t.Fatalf("live %q does not stand in for its uploaded copy", held.Children[0].Text)
+			}
+		}
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	small, large := allocated(1_000), allocated(4_000)
+	t.Logf("the pairing allocates %d bytes for 1,000 crossed paragraphs and %d for 4,000", small, large)
+	if large > 8*small {
+		t.Errorf("the pairing allocates %d bytes for 4,000 crossed paragraphs and %d for 1,000, want it to grow with their count, not its square", large, small)
 	}
 }
 

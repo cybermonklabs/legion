@@ -329,11 +329,17 @@ func (g *alignGen) list(depth int, ordered bool) string {
 			lines = append(lines, fmt.Sprintf("%d. %s", item+1, g.line()))
 			continue
 		}
-		lines = append(lines, "- "+g.line())
+		line := g.line()
+		lines = append(lines, "- "+line)
 		switch roll := g.rng.IntN(5); {
 		case roll == 0 && depth < 2:
 			g.budget -= 5
-			lines = append(lines, fmt.Sprintf("  - Sub item %d\n  - TBD", g.unique()))
+			// A sub-list item of the item's own words puts one content at two depths of one item.
+			sub, serial := "TBD", g.unique()
+			if serial%2 == 0 {
+				sub = line
+			}
+			lines = append(lines, fmt.Sprintf("  - Sub item %d\n  - %s", serial, sub))
 		case roll == 1:
 			g.budget--
 			lines = append(lines, "\n  "+g.line())
@@ -1589,10 +1595,10 @@ func (c alignGenCheck) atBudget(ref *alignRef, got *blockAlignment, budget int, 
 		}
 	}
 	// The stand-ins agree both ways with the rule read over the two trees and the code's own pairs
-	// (standIns), which calls no gap or run step. Where the pairs agree, (a) already holds this, as
-	// the reference's last pass is the same rule; where they differ, it tells a fault of the code's
-	// settling from one of its pairing.
-	rule := ref.standIns(got.pairs)
+	// (standIns), within what the reference's pairing left of the budget, which calls no gap or
+	// run step. Where the pairs agree, (a) already holds this, as the reference's last pass is the
+	// same rule; where they differ, it tells a fault of the code's settling from one of its pairing.
+	rule, _, _ := ref.standIns(got.pairs, ref.pairsLeft)
 	for _, held := range ref.liveBlocks {
 		if paired, ok := got.pairs[held]; ok && paired.standsIn != rule[held] {
 			fail("stand-in rule", "live %s pairs as %s, and the rule says it stands in: %t", describe(held), describePair(paired, true), rule[held])

@@ -25,8 +25,13 @@ body: |-
   that block stands, and a comment made beside a peer's repeated id names no block until the
   settlement repairs it. An upload marks an anchor again only in the block that stands for its
   own, judged by the text an upload can write: a block of content unique in both texts wherever
-  it moved; an unchanged block where the blocks unique in both texts around it leave as many
-  blocks of its content on each side, in order; and a block changed in place where no live block
+  it moved; an unchanged block where the landmarks around it leave as many blocks of its content
+  on each side, paired in order, or paired with no block beside a container above it holding a
+  copy of it. The landmarks are read from the written text as the alignment reads its anchors: a
+  block unique in both texts, then one unique in its gap, each kept unless leaving it out lengthens
+  the common subsequence and every repeated block that subsequence pairs stays on one side of it;
+  landmarks that cross are one group, in which only a landmark stands in. A block changed in
+  place stands in where no live block
   holds its new words, no other block of its place holds its old words, and every block of the
   upload holding its old words is paired with a live block of those words. A copy pasted into
   another place takes no anchor from an unchanged block, while a copy pasted beside the anchored

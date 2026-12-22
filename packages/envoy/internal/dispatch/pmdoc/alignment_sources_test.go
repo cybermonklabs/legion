@@ -87,51 +87,53 @@ func (t alignGenTruth) survives(held *Node) bool {
 	return uploaded != nil && t.ref.sameWritten(held, uploaded)
 }
 
-// runs numbers the children of two parents by the run that holds them between landmarks: the
-// children for which landmark answers true that keep their order (alignRefIncreasing), which the
-// text tells apart. A landmark is numbered -1.
-func (t alignGenTruth) runs(liveParent, nextParent *Node, landmark func(kid *Node, liveKids, nextKids []*Node) bool) map[*Node]int {
+// runs numbers the children of two parents by the run that holds them between landmarks, a
+// landmark numbered -1, and the other children of each group of landmarks that cross numbered
+// below -1, a number of each group's own: the one definition of a place for the stand-in rule and
+// every check (landmarkSpans), read by the reference's own slow subsequence with no budget. It
+// reads the content alone, never the code's pairs.
+func (t alignGenTruth) runs(liveParent, nextParent *Node) map[*Node]int {
 	liveKids, nextKids := blockChildren(liveParent), blockChildren(nextParent)
-	var places []alignRefPlace
-	for at, kid := range liveKids {
-		if !landmark(kid, liveKids, nextKids) {
-			continue
-		}
-		for to, other := range nextKids {
-			if t.ref.sameWritten(kid, other) {
-				places = append(places, alignRefPlace{next: to, live: at})
-			}
-		}
+	walk := func(next, live []*Node) ([]alignRefPlace, bool) {
+		places, _, _ := alignRefSubsequence(next, live, t.ref.sameWritten)
+		return places, true
 	}
-	landmarks := alignRefIncreasing(places)
+	spans := t.ref.landmarkSpans(liveKids, nextKids, walk, func(int) bool { return true })
 	number := map[*Node]int{}
 	for side, kids := range [2][]*Node{liveKids, nextKids} {
-		run, mark := 0, 0
-		for at, kid := range kids {
-			if mark < len(landmarks) && (side == 0 && landmarks[mark].live == at || side == 1 && landmarks[mark].next == at) {
-				mark, run = mark+1, run+1
-				number[kid] = -1
-				continue
+		at := 0
+		for run, span := range spans {
+			from, to := span.liveFrom, span.liveTo
+			if side == 1 {
+				from, to = span.nextFrom, span.nextTo
 			}
-			number[kid] = run
+			for ; at < from; at++ {
+				number[kids[at]] = run
+			}
+			mark := -1
+			if len(span.marks) > 1 {
+				mark = -2 - run
+			}
+			for ; at <= to; at++ {
+				number[kids[at]] = mark
+			}
+			for _, landmark := range span.marks {
+				if side == 0 {
+					number[kids[landmark.live]] = -1
+				} else {
+					number[kids[landmark.next]] = -1
+				}
+			}
+		}
+		for ; at < len(kids); at++ {
+			number[kids[at]] = len(spans)
 		}
 	}
 	return number
 }
 
-// segments is the runs between the children of a content unique in both whole texts.
-func (t alignGenTruth) segments(liveParent, nextParent *Node) map[*Node]int {
-	return t.runs(liveParent, nextParent, func(kid *Node, _, _ []*Node) bool { return t.uniqueInBoth(kid) })
-}
-
-// siblingRuns is the runs between the children of a content that occurs once among each parent's
-// children: the neighbours the text pairs around a changed block, though their content may occur
-// again deeper in the texts. It reads the content alone, never the code's pairs.
-func (t alignGenTruth) siblingRuns(liveParent, nextParent *Node) map[*Node]int {
-	return t.runs(liveParent, nextParent, func(kid *Node, liveKids, nextKids []*Node) bool {
-		return t.occurs(liveKids, kid) == 1 && t.occurs(nextKids, kid) == 1
-	})
-}
+// grouped reports whether number, a run's number, is that of a group of landmarks that cross.
+func grouped(number int) bool { return number < -1 }
 
 // rank is block's place among the blocks of its content in its run, and how many those are.
 func (t alignGenTruth) rank(block *Node, number map[*Node]int) (at, of int) {
@@ -147,15 +149,15 @@ func (t alignGenTruth) rank(block *Node, number map[*Node]int) (at, of int) {
 }
 
 // editedAlone reports whether uploaded holds new text that no live block holds while held survives
-// nowhere unchanged, and, in one run of their parents' children (siblingRuns), uploaded is the only
+// nowhere unchanged, and, in one run of their parents' children (runs), uploaded is the only
 // uploaded block of new text and held the only live block that survives nowhere unchanged.
 func (t alignGenTruth) editedAlone(held, uploaded *Node) bool {
 	if t.occurs(t.ref.liveBlocks, uploaded) != 0 || t.survives(held) {
 		return false
 	}
 	liveParent, nextParent := t.ref.parent[held], t.ref.parent[uploaded]
-	number := t.siblingRuns(liveParent, nextParent)
-	if number[held] != number[uploaded] {
+	number := t.runs(liveParent, nextParent)
+	if number[held] != number[uploaded] || grouped(number[held]) {
 		return false
 	}
 	fresh, lost := 0, 0
@@ -175,17 +177,18 @@ func (t alignGenTruth) editedAlone(held, uploaded *Node) bool {
 // right reports whether uploaded may stand in for held. It may where it comes from held,
 // unchanged, moved or edited. Where the edits' history and the text part, the text decides,
 // since the upload holds only the text, and the text tells blocks apart by their content and by
-// the landmarks around them (segments): uploaded may stand in where it holds held's content,
+// the landmarks around them (runs): uploaded may stand in where it holds held's content,
 // unique in both texts, a block moved without change; where it holds held's content
 // at the same rank among as many blocks of that content in the same run, under a parent that
 // may stand in for held's parent, or both under the roots; where it comes from a live block of
 // held's content, under held's parent or the live block its own parent comes from, in held's
 // run, where held's content occurs once, so the text reads it as held edited in place; and where,
-// under a parent that may stand in for held's, it is the one new text of held's run between the
-// children whose content occurs once among each parent's (siblingRuns) and held the one live
-// block of that run that survives nowhere unchanged (editedAlone), whether it is new or comes from
-// another live block, since the text cannot tell held edited in place from a new block or from
-// two blocks swapped across a landmark and edited.
+// under a parent that may stand in for held's, it is the one new text of held's run and held the
+// one live block of that run that survives nowhere unchanged (editedAlone), whether it is new or
+// comes from another live block, since the text cannot tell held edited in place from a new block
+// or from two blocks swapped across a landmark and edited. A block of a group of landmarks that
+// cross, other than a landmark, may stand in only where it comes from held, since the text cannot
+// show either landmark stayed.
 func (t alignGenTruth) right(held, uploaded *Node) bool {
 	ref := t.ref
 	source := t.sources[uploaded]
@@ -196,7 +199,10 @@ func (t alignGenTruth) right(held, uploaded *Node) bool {
 	if liveParent == ref.liveRoot != (nextParent == ref.nextRoot) || liveParent != ref.liveRoot && !t.right(liveParent, nextParent) {
 		return false
 	}
-	number := t.segments(liveParent, nextParent)
+	number := t.runs(liveParent, nextParent)
+	if grouped(number[held]) || grouped(number[uploaded]) {
+		return false
+	}
 	sameRun := number[held] == number[uploaded]
 	liveAt, liveOf := t.rank(held, number)
 	if ref.sameWritten(held, uploaded) {
@@ -215,9 +221,10 @@ func (t alignGenTruth) right(held, uploaded *Node) bool {
 }
 
 // positioned reports whether held comes through where the edits left it: under the block held's
-// parent became, or both under the roots, in held's own run between the landmarks (segments), and
-// with each sibling that comes through on the same side of it as before, since the text cannot
-// tell which of two blocks that cross moved. Its content may differ.
+// parent became, or both under the roots, in held's own run between the landmarks (runs), which
+// is no group of landmarks that cross, and with each sibling that comes through on the same side
+// of it as before, since the text cannot tell which of two blocks that cross moved. Its content
+// may differ.
 func (t alignGenTruth) positioned(held *Node) bool {
 	ref := t.ref
 	uploaded := t.uploadedOf[held]
@@ -228,7 +235,7 @@ func (t alignGenTruth) positioned(held *Node) bool {
 	if liveParent == ref.liveRoot != (nextParent == ref.nextRoot) || liveParent != ref.liveRoot && t.sources[nextParent] != liveParent {
 		return false
 	}
-	if number := t.segments(liveParent, nextParent); number[held] != number[uploaded] {
+	if number := t.runs(liveParent, nextParent); number[held] != number[uploaded] || grouped(number[held]) {
 		return false
 	}
 	liveKids, nextKids := blockChildren(liveParent), blockChildren(nextParent)
@@ -284,13 +291,54 @@ func (c alignGenCheck) heldToTheEdits(ref *alignRef, got *blockAlignment, source
 	c.repeatedFloor(t, got, fail)
 }
 
+// place is block's place on each side, read from the edits: where block is a landmark among its
+// parent's children (runs), block alone, and else the run of its parent's children that holds
+// it, with every block below them.
+func (t alignGenTruth) place(block *Node) (live, next []*Node) {
+	ref := t.ref
+	uploaded := t.uploadedOf[block]
+	liveParent, nextParent := ref.parent[block], ref.parent[uploaded]
+	number := t.runs(liveParent, nextParent)
+	if number[block] == -1 {
+		return alignGenBelow(block), alignGenBelow(uploaded)
+	}
+	for side, parent := range [2]*Node{liveParent, nextParent} {
+		for _, kid := range blockChildren(parent) {
+			if number[kid] == number[block] {
+				if side == 0 {
+					live = append(live, alignGenBelow(kid)...)
+				} else {
+					next = append(next, alignGenBelow(kid)...)
+				}
+			}
+		}
+	}
+	return live, next
+}
+
+// alignGenBelow is block and every block below it, in document order.
+func alignGenBelow(block *Node) []*Node {
+	all := []*Node{block}
+	for _, kid := range blockChildren(block) {
+		all = append(all, alignGenBelow(kid)...)
+	}
+	return all
+}
+
 // repeatedFloor holds a block of a content that repeats to a stand-in with a partner of its
-// content where the edits left the block and each of its ancestors unchanged and positioned, and
-// every copy of the content of each of them, on both sides, unchanged and positioned with each of
-// its containers positioned, whatever their content: the text tells the block apart as well as it
-// did. The rule reads the copies and the ancestors of the block's place alone, so this asks no
-// more of it. Past the budget a repeated block may take a fresh id, so this reads only an upload
-// whose walks all fit it.
+// content where the edits left the block unchanged and in its place, kept each of its ancestors
+// in its place, whatever its content, and touched no copy of the block's content in its place or
+// in any of its ancestors' places (place): no copy was deleted, inserted, moved or edited away,
+// and each copy's containers in that place stayed in theirs. The text then tells the block apart
+// as well as it did, through each container (told): an unchanged one whose own copies in its
+// place stayed too, or a changed one where no other block of its run holds a copy of the block's
+// content below it; else the text cannot tell which of the two the container is, so this asks
+// nothing of the block. The rule stands in pairs, so
+// this reads only a block that the pairing carries, with each of its ancestors, to the block it
+// came through as: the pairing carries elsewhere a block whose copy holds a value no markdown
+// writes, and a typed block whose markdown names an id no one live block holds takes no part in
+// it. Past the budget a repeated block may take a fresh id, so this reads only an upload whose
+// walks all fit it.
 func (c alignGenCheck) repeatedFloor(t alignGenTruth, got *blockAlignment, fail func(check, format string, args ...any)) {
 	if got.fellBack {
 		return
@@ -301,44 +349,98 @@ func (c alignGenCheck) repeatedFloor(t alignGenTruth, got *blockAlignment, fail 
 		placed[held] = t.positioned(held)
 		through[held] = placed[held] && ref.sameKey(held, uploaded)
 	}
-	// left reports whether every block of block's content, on both sides, came through unchanged
-	// and positioned, and each of its containers positioned.
-	left := func(block *Node) bool {
-		for _, other := range ref.liveBlocks {
-			if !ref.sameWritten(other, block) {
+	// untouched reports whether every copy of held's content in block's place stayed: each live
+	// copy came through unchanged and positioned, with each of its containers below block's parent
+	// positioned, and each uploaded copy comes from a live copy of that place.
+	untouched := func(held, block *Node) bool {
+		live, next := t.place(block)
+		parent := ref.parent[block]
+		for _, other := range live {
+			if !ref.sameWritten(other, held) {
 				continue
 			}
 			if !through[other] {
 				return false
 			}
-			for container := ref.parent[other]; container != ref.liveRoot; container = ref.parent[container] {
+			for container := ref.parent[other]; container != parent; container = ref.parent[container] {
 				if !placed[container] {
 					return false
 				}
 			}
 		}
-		for _, other := range ref.nextBlocks {
-			if source := t.sources[other]; ref.sameWritten(other, block) && (source == nil || !through[source]) {
+		for _, other := range next {
+			if source := t.sources[other]; ref.sameWritten(other, held) && (source == nil || !through[source] || !slices.Contains(live, source)) {
 				return false
 			}
 		}
 		return true
 	}
+	// told reports whether the text tells container apart from the other blocks of its run. An
+	// unchanged one is told apart where every copy of its own content in its place stayed, since
+	// the pairs come from keys and a copy holding a value no markdown writes is changed for them.
+	// A changed one is told apart where no other block of its run holds a copy of held's content
+	// below it, and where, as the blurred condition says, no other live block holds the
+	// content of its uploaded block and every uploaded block of its live content pairs with a live
+	// block of that content: else another block could be the one the upload holds there.
+	told := func(held, container *Node) bool {
+		uploaded := t.uploadedOf[container]
+		if ref.sameKey(container, uploaded) {
+			return untouched(container, container)
+		}
+		for _, other := range ref.liveBlocks {
+			if other != container && ref.sameWritten(other, uploaded) {
+				return false
+			}
+		}
+		for _, other := range ref.nextBlocks {
+			if !ref.sameWritten(other, container) {
+				continue
+			}
+			partnered := false
+			for source, paired := range got.pairs {
+				partnered = partnered || paired.next == other && ref.sameWritten(source, other)
+			}
+			if !partnered {
+				return false
+			}
+		}
+		live, _ := t.place(container)
+		own, siblings := alignGenBelow(container), blockChildren(ref.parent[container])
+		for _, other := range live {
+			if ref.sameWritten(other, held) && !slices.Contains(own, other) && !slices.Contains(siblings, other) {
+				return false
+			}
+		}
+		return true
+	}
+	// carried reports whether the pairing carries block to the block it came through as.
+	carried := func(block *Node) bool {
+		paired, ok := got.pairs[block]
+		return ok && paired.next == t.uploadedOf[block]
+	}
 	for _, held := range ref.liveBlocks {
-		if t.uniqueInBoth(held) {
+		if t.uniqueInBoth(held) || !through[held] {
 			continue
 		}
-		kept := left(held)
-		for block := ref.parent[held]; kept && block != ref.liveRoot; block = ref.parent[block] {
-			kept = left(block)
+		stays := untouched(held, held)
+		for block := ref.parent[held]; stays && block != ref.liveRoot; block = ref.parent[block] {
+			stays = placed[block] && untouched(held, block) && told(held, block)
 		}
-		if !kept {
+		if !stays {
+			continue
+		}
+		elsewhere := !carried(held)
+		for block := ref.parent[held]; !elsewhere && block != ref.liveRoot; block = ref.parent[block] {
+			elsewhere = !carried(block)
+		}
+		if elsewhere {
+			c.tally["repeated blocks left in place that the pairing carries, or carries an ancestor of, elsewhere"]++
 			continue
 		}
 		c.tally["repeated blocks left unchanged in place with their ancestors and every copy"]++
-		if paired, ok := got.pairs[held]; !ok || !paired.standsIn || !ref.sameKey(held, paired.next) {
-			fail("stand-in liveness of repeated content", "live %s comes through unchanged in its place as %s, with its ancestors and every copy of their content, and pairs as %s",
-				alignGenDescribe(ref, held), alignGenDescribe(ref, t.uploadedOf[held]), alignGenDescribePair(ref, paired, ok))
+		if paired := got.pairs[held]; !paired.standsIn {
+			fail("stand-in liveness of repeated content", "live %s comes through unchanged in its place as %s, with its ancestors in theirs and every copy of its content in their places, and pairs as %s",
+				alignGenDescribe(ref, held), alignGenDescribe(ref, t.uploadedOf[held]), alignGenDescribePair(ref, paired, true))
 			break
 		}
 	}

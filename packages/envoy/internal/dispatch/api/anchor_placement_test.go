@@ -1166,6 +1166,88 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 			seed:   "red Q\n\nUnique words.\n\nred Q\n",
 			upload: "red Q\n\nUnique words.\n\nblue Q\n", quote: "Q", occurrence: 1, markedIn: "blue Q",
 		},
+		{
+			name:   "an item's paragraph whose copy sits deeper in its own changed item, the other item, which holds neither, deleted",
+			seed:   "- Q\n\n  - Q\n\n  red\n- Z\n",
+			upload: "- Q\n\n  - Q\n\n  red!\n", quote: "Q",
+		},
+		{
+			name:   "the copy deeper in a changed item of its paragraph, the other item, which holds neither, deleted",
+			seed:   "- Q\n\n  - Q\n\n  red\n- Z\n",
+			upload: "- Q\n\n  - Q\n\n  red!\n", quote: "Q", occurrence: 1,
+		},
+		{
+			name:   "an item's paragraph beside an item that holds its words below, the first item edited",
+			seed:   "- TBD\n\n  a\n- x\n\n  - TBD\n",
+			upload: "- TBD\n\n  a!\n- x\n\n  - TBD\n", quote: "TBD",
+		},
+		{
+			name: "a paragraph beside a sibling whose words repeat deeper, its own equal deleted",
+			seed: "Q\n\nS\n\nQ\n\n- S\n", upload: "Q\n\nS\n\n- S\n", quote: "Q",
+		},
+		{
+			name: "a paragraph beside a sibling whose deeper copy's item changes, its own equal deleted",
+			seed: "Q\n\nS\n\nQ\n\n- S\n\n  X\n", upload: "Q\n\nS\n\n- X\n", quote: "Q",
+		},
+		{
+			name:   "a paragraph changed beside a sibling whose words repeat deeper, its old words again past that sibling",
+			seed:   "red Q\n\nx\n\nred Q\n\n- x\n",
+			upload: "blue Q\n\nx\n\nred Q\n\n- x\n", quote: "Q", markedIn: "blue Q",
+		},
+		{
+			name:   "a paragraph's old words past a sibling whose words repeat deeper, the paragraph changed",
+			seed:   "red Q\n\nx\n\nred Q\n\n- x\n",
+			upload: "blue Q\n\nx\n\nred Q\n\n- x\n", quote: "Q", occurrence: 1,
+		},
+		{
+			name:   "a changed quote beside a paragraph whose content its list also holds",
+			seed:   "> Q\n>\n> - Q\n> - U\n> - red\n\nU\n\n> Other\n",
+			upload: "> Q\n>\n> - Q\n> - U\n> - blue!\n\nU\n", quote: "Q",
+		},
+		{
+			name: "a paragraph swapped with a quote of its words that changes",
+			seed: "Q\n\n> Q\n>\n> x\n", upload: "> Q\n>\n> y\n\nQ\n", quote: "Q",
+		},
+		{
+			name:   "a paragraph beside its words' two unique containers swapped across unique blocks that stay",
+			seed:   "Q\n\n> Q\n\nA\n\nL\n\nB\n\n- Q\n\nQ\n",
+			upload: "Q\n\n- Q\n\nA\n\nL\n\nB\n\n> Q\n\nQ\n", quote: "Q",
+		},
+		{
+			name:   "the first of two equal paragraphs, the second moved past a unique one and a quote of their words inserted",
+			seed:   "S\n\nS\n\nU\n",
+			upload: "S\n\n> S\n\nU\n\nS\n", quote: "S", orphaned: true,
+		},
+		{
+			name: "a repeated paragraph after a unique one, its equal before it deleted",
+			seed: "X\n\nQ\n\nT\n\nQ\n", upload: "T\n\nQ\n", quote: "Q", occurrence: 1,
+		},
+		{
+			name: "the first of two equal paragraphs a paragraph whose words repeat deeper moved past",
+			seed: "S\n\nA\n\nA\n\n> S\n", upload: "A\n\nA\n\nS\n\n> S\n", quote: "A",
+		},
+		{
+			name:   "an equal paragraph between two unique ones reversed",
+			seed:   "Start\n\nP\n\nP\n\nP\n\nEnd\n",
+			upload: "End\n\nP\n\nP\n\nP\n\nStart\n", quote: "P", occurrence: 1,
+		},
+		{
+			name: "the first of two equal paragraphs either side of a unique one moved to the front",
+			seed: "S\n\nU\n\nS\n", upload: "U\n\nS\n\nS\n", quote: "S", orphaned: true,
+		},
+		{
+			name:   "the first of four equal paragraphs, a unique one among them moved to the front",
+			seed:   "S\n\nS\n\nU\n\nS\n\nS\n",
+			upload: "U\n\nS\n\nS\n\nS\n\nS\n", quote: "S", orphaned: true,
+		},
+		{
+			name: "a paragraph between two unique ones that cross, its words on both sides of them in the upload",
+			seed: "U\n\nS\n\nV\n", upload: "S\n\nV\n\nU\n\nS\n", quote: "S", orphaned: true,
+		},
+		{
+			name: "a repeated paragraph between two unique ones that swap",
+			seed: "U\n\nS\n\nV\n\nS\n", upload: "V\n\nS\n\nU\n\nS\n", quote: "S", orphaned: true,
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig := newAnchorRig(t, testServerOptions{}, row.seed)

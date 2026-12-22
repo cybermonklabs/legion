@@ -6,7 +6,7 @@
 //
 //	go test -tags basebuild -timeout 60m ./cmd/dispatch -run '^TestAReuploadCostsAtMostTwiceTheBase$' -count=1 -v
 //
-// and the object-valued and colliding-text fixtures separately, as
+// and the additional shapes (additionalCostShapes) separately, as
 //
 //	go test -tags basebuild -timeout 60m ./cmd/dispatch -run '^TestTheAdditional(Anchored)?ReuploadShapesCostAtMostTwiceTheBase$' -count=1 -v
 
@@ -93,8 +93,11 @@ func costShapes(t *testing.T) []costShape {
 
 // additionalCostShapes are 4,000 paragraphs of one text that differ only in an object-valued
 // attribute, and 3,072 paragraphs of texts that hash alike under an unkeyed FNV-1a
-// (crafted.FNVCollidingTexts), so an unkeyed hash alone cannot separate them. Each upload inserts
-// one paragraph before them.
+// (crafted.FNVCollidingTexts), so an unkeyed hash alone cannot separate them; each of those
+// uploads inserts one paragraph before them. Two more weigh the landmarks of the stand-ins: a
+// run of 800 unique paragraphs reversed after 12,000 that the upload deletes, which the walks
+// before and after each reversed paragraph read, and one unique paragraph moved past 10,000
+// others between equal paragraphs, which crosses each of them.
 func additionalCostShapes() []costShape {
 	objects := strings.Repeat("Same paragraph.\n\n", 4_000)
 	texts := crafted.FNVCollidingTexts()
@@ -103,6 +106,10 @@ func additionalCostShapes() []costShape {
 		paragraphs = append(paragraphs, texts...)
 	}
 	collisions := joinParagraphs(paragraphs)
+	deleted := numberedParagraphs(12_000, func(index int) string { return fmt.Sprintf("Deleted-%05d.", index) })
+	kept := numberedParagraphs(801, func(index int) string { return fmt.Sprintf("Kept-%04d.", index) })
+	reversed := numberedParagraphs(800, func(index int) string { return fmt.Sprintf("Reversed-%04d.", index) })
+	crossed := numberedParagraphs(10_000, func(index int) string { return fmt.Sprintf("Crossed-%05d.", index) })
 	return []costShape{
 		{
 			// Dropping zz alone renders the same Markdown and takes the upload's no-op branch.
@@ -112,6 +119,18 @@ func additionalCostShapes() []costShape {
 		{
 			name: "colliding_texts", live: collisions, upload: "Inserted.\n\n" + collisions,
 			quotes: texts, keepParagraphIDs: true,
+		},
+		{
+			name:   "a_run_reversed_past_deleted_paragraphs",
+			live:   joinParagraphs(slices.Concat(deleted, kept, reversed)),
+			upload: joinParagraphs(slices.Concat(reversedParagraphs(reversed), kept)),
+			quotes: []string{"Deleted-", "Kept-", "Reversed-"},
+		},
+		{
+			name:   "a_paragraph_moved_past_a_run_between_equal_paragraphs",
+			live:   joinParagraphs(slices.Concat([]string{"Same-words.", "Same-words."}, crossed, []string{"Moved-words.", "Same-words.", "Same-words."})),
+			upload: joinParagraphs(slices.Concat([]string{"Same-words.", "Moved-words.", "Same-words."}, crossed, []string{"Same-words.", "Same-words."})),
+			quotes: []string{"Crossed-"},
 		},
 	}
 }

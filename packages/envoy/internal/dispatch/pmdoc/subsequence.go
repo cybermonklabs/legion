@@ -30,19 +30,27 @@ func (a *aligner) subsequence(next, live []int) ([]anchorPlace, bool) {
 			liveKept, liveAt = append(liveKept, key), append(liveAt, index)
 		}
 	}
-	if len(nextKept) == 0 || len(liveKept) == 0 {
+	pairs, walked := a.walked(nextKept, liveKept)
+	for index, place := range pairs {
+		pairs[index] = anchorPlace{next: nextAt[place.next], live: liveAt[place.live]}
+	}
+	return pairs, walked
+}
+
+// walked is one walk (frontWalk) of two runs already read without the keys the other lacks, as
+// subsequence reads them, with its pairs by their indexes in those runs and its charge against the
+// budget; one that would pass it answers false and spends the budget.
+func (a *aligner) walked(next, live []int) ([]anchorPlace, bool) {
+	if len(next) == 0 || len(live) == 0 {
 		return nil, true
 	}
-	pairs, charge, within := frontWalk(nextKept, liveKept, a.budget)
+	pairs, charge, within := frontWalk(next, live, a.budget)
 	if !within {
 		a.budget, a.fellBack = 0, true
 		return nil, false
 	}
 	a.budget -= charge
 	a.charged += charge
-	for index, place := range pairs {
-		pairs[index] = anchorPlace{next: nextAt[place.next], live: liveAt[place.live]}
-	}
 	return pairs, true
 }
 
