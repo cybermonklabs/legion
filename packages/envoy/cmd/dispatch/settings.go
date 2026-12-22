@@ -349,6 +349,15 @@ func mergeWindowCIGate(env settingValues, repos []string) ([]string, error) {
 	return gated, nil
 }
 
+// mergeWindowCIGateWithoutRepos checks the CI gate's entries without membership while the repository
+// list is refused, as mergeBotStacksWithoutRepos does for stacks.
+func mergeWindowCIGateWithoutRepos(env settingValues) error {
+	if err := mergewindow.CheckCIGate(env.get("DISPATCH_MERGE_WINDOW_CI_GATE")); err != nil {
+		return fmt.Errorf("DISPATCH_MERGE_WINDOW_CI_GATE: %w", err)
+	}
+	return nil
+}
+
 // mergeBotModesWithoutRepos checks the mode entries without membership while the repository
 // list is refused, as mergeWindowQueueCapsWithoutRepos does for caps.
 func mergeBotModesWithoutRepos(env settingValues) error {

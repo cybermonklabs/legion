@@ -12,6 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 // HeldLabel is the label the window keeps on a pull request of a repository of the CI gate while
@@ -82,6 +84,20 @@ func countedLabelWrite(alias string) string {
 // lowercased as repos, the window's repository list, names it, one of repos and named once. A
 // blank raw gates no repository. Any other entry is refused, naming it.
 func ParseCIGate(raw string, repos []string) ([]string, error) {
+	return parseCIGate(raw, repos, true)
+}
+
+// CheckCIGate checks the CI gate's setting, raw, while the window's repository list is refused:
+// each entry, trimmed and lowercased, a GitHub owner/name named once, and a blank raw taken. It
+// holds no entry to a list.
+func CheckCIGate(raw string) error {
+	_, err := parseCIGate(raw, nil, false)
+	return err
+}
+
+// parseCIGate holds each entry to repos only when listed; otherwise it checks that the entry could
+// belong to a valid list.
+func parseCIGate(raw string, repos []string, listed bool) ([]string, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil
 	}
@@ -91,7 +107,9 @@ func ParseCIGate(raw string, repos []string) ([]string, error) {
 		switch {
 		case repo == "":
 			return nil, fmt.Errorf("entry %q: it names no repository", entry)
-		case !slices.Contains(repos, repo):
+		case !listed && conflicts.CheckRepo(repo) != nil:
+			return nil, fmt.Errorf("entry %q: %s is not a GitHub owner/name", entry, repo)
+		case listed && !slices.Contains(repos, repo):
 			return nil, fmt.Errorf("entry %q: %s is not one of the merge window's repositories", entry, repo)
 		case slices.Contains(gated, repo):
 			return nil, fmt.Errorf("entry %q: %s is named twice", entry, repo)
