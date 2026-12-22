@@ -133,6 +133,55 @@ test("stepTasks reads a null list as empty, and null needs as not recorded", () 
   ).toEqual([]);
 });
 
+// A model that drops the child link or equates ready work with completed verification fails;
+// an ordinary task from an older server still has no workflow badges.
+test("stepTasks keeps workflow links and shows readiness separately from verification", () => {
+  const tasks = stepTasks(
+    answered({
+      issue: "CORE-1",
+      tasks: [
+        {
+          document: null,
+          task: "binding",
+          issue: "CORE-2",
+          work_ready: true,
+          verification_pending: true,
+          children: [
+            {
+              document: null,
+              task: "part",
+              needs: [],
+              steps: [record({ issue: "CORE-2", task: "part", id: "canonical", attempt: 2 })],
+            },
+          ],
+          steps: [],
+        },
+        {
+          document: null,
+          task: "inline",
+          view: "CORE-3",
+          work_ready: false,
+          verification_pending: false,
+          steps: [],
+        },
+        { document: null, task: "ordinary", needs: [], steps: [] },
+      ],
+    })
+  );
+  expect(tasks[0]).toMatchObject({
+    child: "CORE-2",
+    workReady: true,
+    verificationPending: true,
+    children: [{ task: "part", rows: [{ id: "canonical", attempt: 2 }] }],
+  });
+  expect(tasks[1]).toMatchObject({
+    child: "CORE-3",
+    workReady: false,
+    verificationPending: false,
+  });
+  expect(tasks[2]).toEqual({ needs: [], planned: [], rows: [], task: "ordinary" });
+});
+
 // The tasks of the plan come with what the plan says of them: the tasks each needs, and each step
 // the plan gives it, in its place, at the state the server answers for it. The fault is a planned
 // step that a person cannot see; the control is the model that keeps the runs alone, under which b

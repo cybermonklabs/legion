@@ -26,6 +26,7 @@ import { useKeymap } from "../shell/keymap";
 import { focusIsLoose, isPageMainFocus } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { claimBox, overlaps, ownScrollMark, rewatch, watchedIn } from "../shell/ViewportAnchor";
+import { LegionRunsFollower } from "../steps/LegionRunsFollower";
 import { outlineItemRoute, useAddressFallback, useAddressTarget } from "./address-target";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-error";
 import { useListPages } from "./details-leaves";
@@ -41,7 +42,7 @@ import {
 import { IssueCollaboratorList } from "./IssueCollaboratorList";
 import { IssueHistory } from "./IssueHistory";
 import { type IssueAddress, issueAddress } from "./issue-address";
-import { LegionBlock, LegionRunsFollower } from "./LegionBlock";
+import { LegionBlock } from "./LegionBlock";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { useOutlineReads } from "./outline-reads";
 import { authorText, pageChrome } from "./page-structure";

@@ -446,6 +446,45 @@ describe("dispatch steps", () => {
     ]);
   });
 
+  // The acceptance is inside the bound child's task list. A flat-only reader misses it;
+  // the run without a pull request in the same list must not borrow the acceptance's number.
+  test("steps prints the bound child's acceptance and its own pull request", async () => {
+    const acceptance = {
+      ...implementer,
+      issue: "LEG-2",
+      role: "acceptance",
+      type: "review",
+      repo: "acme/widgets",
+      pull_request: 42,
+    };
+    const answer = {
+      issue: "LEG-1",
+      tasks: [
+        {
+          task: "reference",
+          issue: "LEG-2",
+          needs: [],
+          document: null,
+          steps: [],
+          children: [
+            {
+              task: "default",
+              needs: [],
+              document: null,
+              steps: [acceptance, { ...tester, issue: "LEG-2" }],
+            },
+          ],
+        },
+      ],
+    };
+    const { result } = await readSteps(answer);
+    const lines = result.text.split("\n");
+    expect(lines.find((line) => line.includes(" step acceptance "))).toEndWith(
+      " pr acme/widgets#42"
+    );
+    expect(lines.find((line) => line.includes(" step tester "))).not.toContain(" pr ");
+  });
+
   // The five records the route's test writes and reads back. Each line's first twelve words are
   // the run's fields, and its last four name the set model, `-` for none, and the models that
   // answered, by the record.

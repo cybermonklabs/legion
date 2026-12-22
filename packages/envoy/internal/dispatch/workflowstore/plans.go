@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // stepKeyForm is the key of a plan's step after its role (`acceptance:owner`): a lowercase letter,
@@ -77,6 +78,7 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 	}
 	// A default plan states no document, so its version reads 0 (PlanWrite.Document).
 	version := write.Document.Version
+	bindingTasks := write.Tasks
 	written, appended, err := putNode(ctx, tx, nodeWrite{
 		kind: KindPlan, id: id, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,
 		replaces: func(held map[string]json.RawMessage) ([]string, error) {
@@ -91,7 +93,7 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 			}
 			raw, holdsTasks := held[AttributeTasks]
 			if version != heldVersion || !holdsTasks || !slices.ContainsFunc(write.Tasks, func(task PlanTask) bool {
-				return task.BlockID != "" || task.Attesters != nil
+				return task.BlockID != "" || task.Attesters != nil || task.View != ""
 			}) {
 				return nil, nil
 			}
@@ -110,8 +112,21 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 				return nil, err
 			}
 			stated[slices.IndexFunc(stated, func(a attribute) bool { return a.name == AttributeTasks })] = tasks
+			bindingTasks = nil
 			// IssuesPlans pairs the tasks and version tuples from the same write.
 			return []string{AttributeVersion, AttributeTasks}, nil
+		},
+		relations: func(setting map[string]string) []tuple {
+			if _, setsTasks := setting[AttributeTasks]; !setsTasks {
+				return nil
+			}
+			var bindings []tuple
+			for _, task := range bindingTasks {
+				if task.Issue != "" {
+					bindings = append(bindings, tuple{kind: relationBinds, toKind: KindIssue, toID: task.Issue})
+				}
+			}
+			return bindings
 		},
 	})
 	var other *nodeOfAnotherIssue
@@ -209,8 +224,17 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 			return "", nil, refusal(ErrPlanInput, "task %s is named twice: a task's id is unique in its plan", task.ID)
 		}
 		named[task.ID] = true
-		if len(task.Steps) == 0 {
-			return "", nil, refusal(ErrPlanInput, "steps of task %s are empty: a task has at least one step", task.ID)
+		switch {
+		case task.Owner != "" && !roleForm.MatchString(task.Owner):
+			return "", nil, refusal(ErrPlanInput, "owner of task %s is not a role: %s", task.ID, roleRule)
+		case task.Issue != "" && (!dispatchtext.IsIssueKey(task.Issue) || task.Owner == "" || task.View != ""):
+			return "", nil, refusal(ErrPlanInput, "issue of task %s must name a child workflow key, with an owner and no view", task.ID)
+		case task.View != "" && (!dispatchtext.IsIssueKey(task.View) || task.Owner == ""):
+			return "", nil, refusal(ErrPlanInput, "view of task %s must name a child issue key, with an owner", task.ID)
+		case task.Issue != "" && len(task.Steps) != 0:
+			return "", nil, refusal(ErrPlanInput, "steps of task %s must be empty: issue names a separate workflow", task.ID)
+		case task.Issue == "" && len(task.Steps) == 0:
+			return "", nil, refusal(ErrPlanInput, "steps of task %s are empty: a task has at least one step unless it names a child workflow", task.ID)
 		}
 		for _, word := range task.Steps {
 			for _, step := range JoinedSteps(word) {
@@ -225,6 +249,9 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 		}
 	}
 	for _, task := range write.Tasks {
+		if task.PartOf != "" && (task.PartOf == task.ID || !named[task.PartOf]) {
+			return "", nil, refusal(ErrPlanInput, "part_of of task %s must name another task of this plan, not %q", task.ID, task.PartOf)
+		}
 		if task.Needs != nil {
 			for _, need := range *task.Needs {
 				if !named[need] {
@@ -295,6 +322,12 @@ func fillPlanTaskMetadata(held, incoming []PlanTask) bool {
 		}
 		if task.BlockID == "" && incomingTask.BlockID != "" {
 			task.BlockID = incomingTask.BlockID
+			changed = true
+		}
+		// The reservation can arrive after the daemon publishes the selected version.
+		if task.View == "" && incomingTask.View != "" && task.Owner == incomingTask.Owner &&
+			task.Issue == "" && task.BlockID == incomingTask.BlockID {
+			task.View = incomingTask.View
 			changed = true
 		}
 		if task.Attesters == nil && incomingTask.Attesters != nil &&

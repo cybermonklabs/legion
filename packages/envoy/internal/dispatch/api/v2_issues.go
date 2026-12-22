@@ -1325,25 +1325,20 @@ func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 // /api/v2/issues/{key}/step-tasks page: the tasks GET /api/v1/issues/{key}/steps answers
 // (issueStepTasks), the caller authenticated and the issue held to exist first. ok is false once
 // it has answered the request with a refusal or an error.
-func (s *server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (tasks []model.StepTask, ok bool) {
+func (s *server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (model.IssueSteps, bool) {
 	if !s.requireAuthenticated(w, r) {
-		return nil, false
+		return model.IssueSteps{}, false
 	}
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
-		return nil, false
+		return model.IssueSteps{}, false
 	}
-	steps, err := workflowstore.IssueSteps(r.Context(), s.deps.Store.Pool, key)
+	read, err := s.readStepsOfIssue(r.Context(), key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return nil, false
+		return model.IssueSteps{}, false
 	}
-	plans, err := workflowstore.IssuesPlans(r.Context(), s.deps.Store.Pool, []string{key})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, false
-	}
-	return issueStepTasks(key, plans[key].Versions, steps).Tasks, true
+	return read, true
 }
 
 // listIssueStepsV2 answers GET /api/v2/issues/{key}/steps: one page of the runs GET
@@ -1354,30 +1349,40 @@ func (s *server) listIssueStepsV2(w http.ResponseWriter, r *http.Request) {
 	var shape readShape
 	shape.page(query.pageQuery)
 	noteReadShape(r.Context(), shape)
-	tasks, ok := s.readIssueStepTasksV2(w, r)
+	read, ok := s.readIssueStepTasksV2(w, r)
 	if !ok {
 		return
 	}
-	runs := 0
-	for _, task := range tasks {
-		runs += len(task.Steps)
-	}
-	records := make([]model.StepRecord, 0, runs)
+	WriteJSON(w, http.StatusOK, pageOf(appendIssueStepRecords([]model.StepRecord{}, read.Tasks), query.pageQuery))
+}
+
+func appendIssueStepRecords(records []model.StepRecord, tasks []model.StepTask) []model.StepRecord {
 	for _, task := range tasks {
 		records = append(records, task.Steps...)
+		records = appendIssueStepRecords(records, task.Children)
 	}
-	WriteJSON(w, http.StatusOK, pageOf(records, query.pageQuery))
+	return records
+}
+
+type issueStepTasksV2 struct {
+	page[model.StepTask]
+	WorkflowParent      string `json:"workflow_parent,omitempty"`
+	WorkReady           *bool  `json:"work_ready,omitempty"`
+	VerificationPending *bool  `json:"verification_pending,omitempty"`
 }
 
 // listIssueStepTasksV2 answers GET /api/v2/issues/{key}/step-tasks: one page of the tasks GET
 // /api/v1/issues/{key}/steps answers (readIssueStepTasksV2), each with its needs, its planned
 // steps and its runs, in its order.
 func (s *server) listIssueStepTasksV2(w http.ResponseWriter, r *http.Request) {
-	tasks, ok := s.readIssueStepTasksV2(w, r)
+	read, ok := s.readIssueStepTasksV2(w, r)
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(tasks, v2Query[issueStepTasksV2Query](r).pageQuery))
+	WriteJSON(w, http.StatusOK, issueStepTasksV2{
+		page: pageOf(read.Tasks, v2Query[issueStepTasksV2Query](r).pageQuery), WorkflowParent: read.WorkflowParent,
+		WorkReady: read.WorkReady, VerificationPending: read.VerificationPending,
+	})
 }
 
 // putIssueStepV2 answers PUT /api/v2/issues/{key}/steps/{id}: the write PUT

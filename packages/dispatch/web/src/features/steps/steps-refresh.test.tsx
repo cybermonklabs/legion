@@ -6,6 +6,7 @@ import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
+import { legionIssueQuery } from "../../api/legion-issue";
 import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import type { DispatchEvent, IssueSteps } from "../../api/types";
@@ -68,6 +69,18 @@ function renderLiveTab(read: () => IssueSteps | Promise<IssueSteps>, shown = tru
     deliver: () => refreshQueries(client, eventRefreshTargets(released)),
     /** The feed's refresh of the whole cache after a gap, which names no target. */
     deliverAll: () => refreshQueries(client),
+    setRunsRevision: (issue: string, boundStepsRevision: string) =>
+      act(() => {
+        client.setQueryData(legionIssueQuery(issue).queryKey, {
+          issue,
+          project: "CORE",
+          configured: true,
+          read: null,
+          state: null,
+          runs_revision: 0,
+          bound_steps_revision: boundStepsRevision,
+        });
+      }),
     fetchedAt,
     listSteps,
     restore: () => {
@@ -136,6 +149,41 @@ test("an event of the issue redraws the Steps tab's rows with what the records n
       await tick(1_500);
       expect(screen.getByRole("cell", { name: "passed" })).toBeDefined();
       expect(screen.queryByRole("cell", { name: "running" })).toBeNull();
+      expect(tab.listSteps).toHaveBeenCalledTimes(2);
+    } finally {
+      tab.restore();
+    }
+  });
+});
+
+// The local run count does not move when a bound issue writes a run. The old revision on the
+// open page and a revision change on an unrelated page are controls for the follow-up read.
+test("a bound issue's runs redraw the open Steps tab before its next catch-up read", async () => {
+  await onFakeClock(async () => {
+    let answer = NO_STEPS;
+    const tab = renderLiveTab(() => answer);
+    try {
+      await tick(0);
+      tab.setRunsRevision("CORE-1", "before");
+      await tick(0);
+      answer = {
+        issue: "CORE-1",
+        tasks: [
+          {
+            document: null,
+            needs: null,
+            task: "default",
+            steps: [stepRecord({ id: "bound-run", issue: "CORE-2" })],
+          },
+        ],
+      };
+      tab.setRunsRevision("CORE-3", "unrelated");
+      tab.setRunsRevision("CORE-1", "before");
+      await tick(1_000);
+      expect(tab.listSteps).toHaveBeenCalledTimes(1);
+      tab.setRunsRevision("CORE-1", "after");
+      await tick(0);
+      expect(screen.getByRole("table", { name: "Steps of task default" })).toBeDefined();
       expect(tab.listSteps).toHaveBeenCalledTimes(2);
     } finally {
       tab.restore();

@@ -507,6 +507,11 @@ var (
 	TakeInHasHolder            = Condition{"issue, old tree or open descendant has a holder"}
 	TakeInHasChildren          = Condition{"take-in omitted include_children for open descendants"}
 	LegionStatusForbidden      = Condition{"Legion status move exceeds the writer's authority"}
+
+	SubWorkflowInputInvalid     = Condition{"sub-workflow binding input invalid"}
+	SubWorkflowBindingForbidden = Condition{"sub-workflow binding lacks the parent's proven project daemon"}
+	SubWorkflowBindingConflicts = Condition{"sub-workflow binding conflicts with the current declaration or child"}
+
 	// StatusWriterNotPermitted is a status write the child-status rule refuses its writer: a move of
 	// a Legion child, or of a Legion root to backlog, or a reopen of a closed child in a listed tree.
 	StatusWriterNotPermitted = Condition{"status write by a writer the child status rule does not allow"}

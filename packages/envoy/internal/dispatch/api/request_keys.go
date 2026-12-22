@@ -1887,7 +1887,7 @@ func outlivingTheClient(r *http.Request) context.Context {
 // the point finished in the transaction that ends it, with the comment on the named issue where it
 // owes one (statusChangeRun.finish, markStatusChangeFinished).
 type recoveryPoint interface {
-	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery | issueTakeInAnswer
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery | issueTakeInAnswer | subWorkflowReceipt
 }
 
 // recoveryPointRead is a request_keys row's recovery point as every reader of it reads it: the

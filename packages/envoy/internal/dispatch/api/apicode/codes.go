@@ -484,6 +484,9 @@ var (
 	IssueChanged   = both("ISSUE_CHANGED", http.StatusConflict)
 	IssueClaimed   = both("ISSUE_CLAIMED", http.StatusConflict)
 	IssueClosed    = both("ISSUE_CLOSED", http.StatusConflict)
+
+	SubWorkflowBindingConflict = both("SUB_WORKFLOW_BINDING_CONFLICT", http.StatusConflict)
+
 	// IssueNotFound also answers a caller that cannot see an issue, as AskNotFound (NotFound under
 	// /api/v1) and ThreadNotFound answer one that cannot see an ask: the status, body and headers
 	// of a row that does not exist, with nothing written (withinSeenTarget in api's

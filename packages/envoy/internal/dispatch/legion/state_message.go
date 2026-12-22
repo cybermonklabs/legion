@@ -336,6 +336,12 @@ func changeObservation(issue string, change stateChange) (observation Observatio
 		observation.Field, observation.Value = FieldSlot, slotValue(slot)
 	case changeWaitingOn:
 		observation.Field, observation.Value = FieldWaitingOn, waitingOnValue(change.New)
+	case "subWorkflows":
+		var workflows map[string]SubWorkflowState
+		if err := decodeNew(change.New, &workflows); err != nil {
+			return Observation{}, false, err
+		}
+		observation.Field, observation.Value = FieldSubWorkflows, encodeValue(workflows)
 	case changeClaim:
 		if change.Role == "" {
 			return Observation{}, false, errors.New("a claim names no role")

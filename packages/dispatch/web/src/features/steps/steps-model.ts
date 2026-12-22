@@ -81,6 +81,11 @@ export interface StepTaskRows {
   needs: string[] | null;
   planned: PlannedStep[];
   rows: StepRow[];
+  child?: string;
+  partOf?: string;
+  children?: StepTaskRows[];
+  workReady?: boolean;
+  verificationPending?: boolean;
 }
 
 /** The label of each kind no plan names, keyed by the contract's kinds, so a kind the contract
@@ -165,12 +170,24 @@ function plannedStep(answered: AnsweredStep): PlannedStep {
  *  first. The generated shape lets either list be null, which reads as empty; a server older than
  *  the plan's tasks sends no `needs` or `planned`, which read as needs not recorded and no step. */
 export function stepTasks(steps: IssueSteps): StepTaskRows[] {
-  return (steps.tasks ?? []).map((task) => ({
+  return (steps.tasks ?? []).map(taskRows);
+}
+
+function taskRows(task: NonNullable<IssueSteps["tasks"]>[number]): StepTaskRows {
+  const child = task.issue ?? task.view;
+  return {
     needs: task.needs ?? null,
     planned: (task.planned ?? []).map(plannedStep),
     rows: (task.steps ?? []).map(stepRow),
     task: task.task,
-  }));
+    ...(child === undefined ? {} : { child }),
+    ...(task.part_of === undefined ? {} : { partOf: task.part_of }),
+    ...(task.children == null ? {} : { children: task.children.map(taskRows) }),
+    ...(task.work_ready == null ? {} : { workReady: task.work_ready }),
+    ...(task.verification_pending == null
+      ? {}
+      : { verificationPending: task.verification_pending }),
+  };
 }
 
 /** The experiment a draw put the issue in and the variant it drew there, as the records of its

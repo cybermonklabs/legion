@@ -4875,11 +4875,18 @@ type IssueAttestations struct {
 // Document is the document and version of the newest workflow plan for a task it holds, and null
 // for a task only runs name or a plan with no document.
 type StepTask struct {
-	Document *StepPlanDocument `json:"document"`
-	Task     string            `json:"task"`
-	Needs    *[]string         `json:"needs"`
-	Planned  []PlannedStep     `json:"planned,omitempty"`
-	Steps    []StepRecord      `json:"steps"`
+	Document            *StepPlanDocument `json:"document"`
+	Task                string            `json:"task"`
+	Needs               *[]string         `json:"needs"`
+	Planned             []PlannedStep     `json:"planned,omitempty"`
+	Steps               []StepRecord      `json:"steps"`
+	Owner               string            `json:"owner,omitempty"`
+	PartOf              string            `json:"part_of,omitempty"`
+	Issue               string            `json:"issue,omitempty"`
+	View                string            `json:"view,omitempty"`
+	WorkReady           *bool             `json:"work_ready,omitempty"`
+	VerificationPending *bool             `json:"verification_pending,omitempty"`
+	Children            []StepTask        `json:"children,omitempty"`
 }
 
 // PlannedStep is one step a plan gives a task, as the steps read answers it: its place in the task,
@@ -4904,8 +4911,11 @@ type PlannedStep struct {
 // plan and no run answers no task; a key no issue carries answers 404 NOT_FOUND on /api/v1, and no
 // IssueSteps.
 type IssueSteps struct {
-	Issue string     `json:"issue"`
-	Tasks []StepTask `json:"tasks"`
+	Issue               string     `json:"issue"`
+	Tasks               []StepTask `json:"tasks"`
+	WorkflowParent      string     `json:"workflow_parent,omitempty"`
+	WorkReady           *bool      `json:"work_ready,omitempty"`
+	VerificationPending *bool      `json:"verification_pending,omitempty"`
 }
 
 // PlanTask is one task of a plan: its id, a slug unique in the plan (`default` for the one task of
@@ -4921,6 +4931,10 @@ type PlanTask struct {
 	ID        string          `json:"id"`
 	BlockID   string          `json:"block_id,omitempty"`
 	Steps     []string        `json:"steps"`
+	Owner     string          `json:"owner,omitempty"`
+	PartOf    string          `json:"part_of,omitempty"`
+	Issue     string          `json:"issue,omitempty"`
+	View      string          `json:"view,omitempty"`
 	Needs     *[]string       `json:"needs"`
 	Attesters *[]PlanAttester `json:"attesters"`
 }

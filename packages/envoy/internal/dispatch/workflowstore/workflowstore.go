@@ -297,6 +297,10 @@ type PlanTask struct {
 	ID      string   `json:"id"`
 	BlockID string   `json:"block_id,omitempty"`
 	Steps   []string `json:"steps"`
+	Owner   string   `json:"owner,omitempty"`
+	PartOf  string   `json:"part_of,omitempty"`
+	Issue   string   `json:"issue,omitempty"`
+	View    string   `json:"view,omitempty"`
 	// Needs are the tasks of the plan this task needs, each by its id, as the daemon resolved
 	// them when it took the plan; [] for a task that needs none, and nil where the write carried
 	// no needs (a daemon of the release before), which stores no member and reads as not recorded.

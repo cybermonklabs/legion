@@ -1547,6 +1547,28 @@ function changesSteps(event: DispatchEvent): boolean {
   }
 }
 
+function stepsShowingWorkflowIssue(key: string): RefreshTarget {
+  function showsChild(tasks: unknown): boolean {
+    return (
+      Array.isArray(tasks) &&
+      tasks.some(
+        (task) =>
+          field(task, "issue") === key ||
+          field(task, "view") === key ||
+          showsChild(field(task, "children"))
+      )
+    );
+  }
+  return {
+    queryKey: ["issue"],
+    when: (data, query) =>
+      query.queryKey[2] === "steps" &&
+      (field(data, "workflow_parent") === key ||
+        (query.queryKey[1] === key && typeof field(data, "workflow_parent") === "string") ||
+        showsChild(field(data, "tasks"))),
+  };
+}
+
 /** What a project document's event refreshes: an ask, a comment, a version or a review on a
  *  document that belongs to no issue. */
 function documentTargets(event: DispatchEvent, viewer: string | undefined): RefreshTarget[] {
@@ -1863,6 +1885,22 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (changesSteps(event)) {
     // The Steps tab's read, named here for the same two reasons as the collaborators above.
     targets.push({ exact: true, queryKey: ["issue", key, "steps"] });
+  }
+  if (
+    event.type === "issue.closed" ||
+    event.type === "check.state_changed" ||
+    event.type === "result.recorded" ||
+    event.type === "result.retracted" ||
+    event.type === "artifact.version" ||
+    event.type === "artifact.removed"
+  ) {
+    targets.push(stepsShowingWorkflowIssue(key));
+    if (
+      (event.type === "result.recorded" || event.type === "result.retracted") &&
+      event.payload.issue !== key
+    ) {
+      targets.push(stepsShowingWorkflowIssue(event.payload.issue));
+    }
   }
   if (event.type === "decision.kept") {
     // A Keep moves one decision's row of the issue's Decisions view and nothing else: it writes

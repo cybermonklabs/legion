@@ -1,5 +1,6 @@
 import { focusManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, type ReactNode, useEffect, useSyncExternalStore } from "react";
+import { Link } from "react-router-dom";
 
 import { issueStepsQuery } from "../../api/queries";
 import { ownQuery } from "../../api/query-refresh";
@@ -26,6 +27,8 @@ import {
   textMutedOnSurface,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { buildIssuePath } from "../refs/page-routes";
+import { LegionRunsFollower } from "./LegionRunsFollower";
 import {
   type PlannedStep,
   type ShownState,
@@ -241,10 +244,12 @@ export function noRunLine(task: string): string {
  *  A task none of whose steps has run says so in place of the table. */
 function TaskSection({
   first,
-  task: { needs, planned, rows, task },
+  issueKey,
+  task: { needs, planned, rows, task, child, partOf, children, workReady, verificationPending },
 }: {
   /** The tab's first task, whose heading's paint is the tab's first screen. */
   first: boolean;
+  issueKey: string;
   task: StepTaskRows;
 }): ReactNode {
   const needsLine = taskNeedsLine({ needs, planned });
@@ -256,6 +261,18 @@ function TaskSection({
       >
         Task {task}
       </h2>
+      {child === undefined || child === issueKey ? null : (
+        <Link
+          className="dispatch-inline-link text-xs underline"
+          to={buildIssuePath({ key: child, kind: "steps" })}
+        >
+          {child}
+        </Link>
+      )}
+      {partOf === undefined ? null : (
+        <p className={`text-xs ${textSecondaryOnCanvas}`}>Part of {partOf}</p>
+      )}
+      <WorkflowProgress ready={workReady} pending={verificationPending} />
       {needsLine === null ? null : (
         <p className={`text-xs ${textSecondaryOnCanvas}`}>{needsLine}</p>
       )}
@@ -270,12 +287,35 @@ function TaskSection({
           ))}
         </ol>
       )}
-      {rows.length === 0 ? (
-        <p className={`text-xs ${textMutedOnCanvas}`}>{noRunLine(task)}</p>
-      ) : (
+      {rows.length > 0 ? (
         <RunsTable rows={rows} task={task} />
+      ) : child !== undefined && planned.length === 0 ? null : (
+        <p className={`text-xs ${textMutedOnCanvas}`}>{noRunLine(task)}</p>
+      )}
+      {children == null ? null : (
+        <div className="space-y-4 ps-4">
+          {children.map((part) => (
+            <TaskSection first={false} issueKey={issueKey} key={part.task} task={part} />
+          ))}
+        </div>
       )}
     </section>
+  );
+}
+
+function WorkflowProgress({
+  ready,
+  pending,
+}: {
+  ready: boolean | undefined;
+  pending: boolean | undefined;
+}): ReactNode {
+  if (ready === undefined && pending !== true) return null;
+  return (
+    <p className={`text-xs ${textSecondaryOnCanvas}`}>
+      {ready === undefined ? null : ready ? "Work ready" : "Work not ready"}
+      {pending === true ? <span> · Verification pending</span> : null}
+    </p>
   );
 }
 
@@ -439,25 +479,37 @@ export function StepsTab({ active, issueKey }: { active: boolean; issueKey: stri
       retrying={query.isFetching}
     />
   ) : null;
-  if (query.data === undefined) {
-    return failure ?? <p className={textMutedOnCanvas}>Loading steps…</p>;
-  }
-  const tasks = stepTasks(query.data);
-  // The experiment a draw put the issue in, with the variant it drew, once above the tasks.
-  const variant = stepVariant(query.data);
+  const data = query.data;
+  const tasks = data === undefined ? [] : stepTasks(data);
+  const variant = data === undefined ? null : stepVariant(data);
   return (
-    <div className="min-w-0 space-y-6">
-      {failure}
-      {variant === null ? null : <p className={`text-sm ${textSecondaryOnCanvas}`}>{variant}</p>}
-      {tasks.length === 0 ? (
-        <EmptyState
-          elementTiming="issue-panel-empty"
-          label="Steps empty state"
-          message="No step of this issue has run in Legion."
-        />
+    <>
+      {active ? <LegionRunsFollower issueKey={issueKey} /> : null}
+      {data === undefined ? (
+        (failure ?? <p className={textMutedOnCanvas}>Loading steps…</p>)
       ) : (
-        tasks.map((task, index) => <TaskSection first={index === 0} key={task.task} task={task} />)
+        <div className="min-w-0 space-y-6">
+          {failure}
+          {variant === null ? null : (
+            <p className={`text-sm ${textSecondaryOnCanvas}`}>{variant}</p>
+          )}
+          <WorkflowProgress
+            ready={data.work_ready ?? undefined}
+            pending={data.verification_pending ?? undefined}
+          />
+          {tasks.length === 0 ? (
+            <EmptyState
+              elementTiming="issue-panel-empty"
+              label="Steps empty state"
+              message="No step of this issue has run in Legion."
+            />
+          ) : (
+            tasks.map((task, index) => (
+              <TaskSection first={index === 0} issueKey={issueKey} key={task.task} task={task} />
+            ))
+          )}
+        </div>
       )}
-    </div>
+    </>
   );
 }

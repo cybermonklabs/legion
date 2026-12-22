@@ -1401,6 +1401,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// it holds (approve_policy.go). Every check outside this one has run before it.
 		handler = s.gateApproveOnlyAskAnswer(route, handler)
 		handler = s.gateIssueTakeIn(route, handler)
+		handler = s.gateSubWorkflowBinding(route, handler)
 	}
 	if route.RefusesClosedOwner {
 		handler = s.refuseUploadToAClosedIssue(handler)

@@ -167,9 +167,17 @@ type Issue struct {
 	// WaitingOn is what a root in awaiting_person waits on from a person, kept as the bytes the
 	// daemon sent: Dispatch records the wait, it does not model it, so a field added to it is
 	// recorded rather than dropped.
-	WaitingOn json.RawMessage   `json:"waitingOn,omitempty"`
-	Architect *Claim            `json:"architect,omitempty"`
-	Workers   map[string]Worker `json:"workers,omitempty"`
+	WaitingOn    json.RawMessage             `json:"waitingOn,omitempty"`
+	Architect    *Claim                      `json:"architect,omitempty"`
+	Workers      map[string]Worker           `json:"workers,omitempty"`
+	SubWorkflows map[string]SubWorkflowState `json:"subWorkflows,omitempty"`
+}
+
+// SubWorkflowState fences readiness to the declaration that the daemon evaluated.
+type SubWorkflowState struct {
+	Generation int64  `json:"generation"`
+	BlockID    string `json:"block_id"`
+	WorkReady  bool   `json:"work_ready"`
 }
 
 // Slot is the admission slot an issue holds.
@@ -190,9 +198,10 @@ type Worker struct {
 
 // The fields a read observes, one row of legion_observations each where the value moved.
 const (
-	FieldPhase     = "phase"
-	FieldSlot      = "slot"
-	FieldWaitingOn = "waiting_on"
+	FieldPhase        = "phase"
+	FieldSlot         = "slot"
+	FieldWaitingOn    = "waiting_on"
+	FieldSubWorkflows = "sub_workflows"
 	// FieldStepRole is the role of the step an issue at PhaseStep runs (Issue.StepRole), which
 	// metric 2 puts that step's hours on. It is observed on every issue, `null` where the issue
 	// runs no such step, so the role a step left is a change like a phase.
@@ -306,6 +315,9 @@ func (s State) Observations() []Observation {
 		}
 		add(FieldSlot, slotValue(issue.Slot))
 		add(FieldWaitingOn, waitingOnValue(issue.WaitingOn))
+		if len(issue.SubWorkflows) > 0 {
+			add(FieldSubWorkflows, encodeValue(issue.SubWorkflows))
+		}
 		if issue.Architect != nil {
 			add(ClaimFieldPrefix+"architect", claimValue(issue.Architect.State))
 		}

@@ -13,8 +13,9 @@ var _ = declareRoute(routeDecl{
 		"in the daemon's order, or [] if there are none. For a parent in awaiting_children, the daemon's open " +
 		"child issues are the blockers, not blocker links. waiting_on is null when there is no wait. It is " +
 		"also null when the stored object does not decode or has no kind. In those cases of invalid input, " +
-		"Dispatch logs the issue key. The successor is GET /api/v2/issues/{key}?include=legion. Its legion " +
-		"member is this body, with the same runs_revision as the legion_issue view. The successor returns 404 " +
+		"Dispatch logs the issue key. When present, bound_steps_revision also changes when the steps page's linked plans, runs or work readiness change. " +
+		"The successor is GET /api/v2/issues/{key}?include=legion. Its legion member is this body, " +
+		"with the same revisions as the legion_issue view. The successor returns 404 " +
 		"ISSUE_NOT_FOUND for an unknown issue.",
 	Handler:   (*server).getLegionIssue,
 	Successor: deletedFor(http.MethodGet, "/issues/{key}?include=legion"),

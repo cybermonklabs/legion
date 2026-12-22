@@ -1,11 +1,9 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Fragment, type ReactNode, useEffect, useRef } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Fragment, type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
-import { issueStepsQuery } from "../../api/queries";
-import { refreshQueries } from "../../api/query-refresh";
 import { pageFailedText } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { standsFailed } from "../refs/reference-target";
@@ -54,7 +52,6 @@ function PlacePart({ part }: { part: LegionPlacePart }): ReactNode {
           {part.members.length === 0 ? null : (
             <span className={pageQuietText} data-legion-wait="">
               {part.members.map((member, index) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: two members can hold one text, so a member's place is its identity
                 <Fragment key={index}>
                   {index === 0 ? " " : BETWEEN}
                   <span {...authorText}>{member}</span>
@@ -73,7 +70,6 @@ function PlacePart({ part }: { part: LegionPlacePart }): ReactNode {
         <span>
           <span {...pageChrome}>{LEGION.waits_for} </span>
           {part.keys.map((key, index) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: the daemon can name a key twice, so a key's place is its identity
             <Fragment key={index}>
               {index === 0 ? null : ", "}
               <span {...authorText}>{key}</span>
@@ -197,29 +193,4 @@ export function LegionBlock({ issueKey }: { issueKey: string }): ReactNode {
       ) : null}
     </section>
   );
-}
-
-/**
- * Reads the issue's runs again when the runs' revision of its Legion read moves (the plan's D16):
- * a write of a run appends no issue event (`api/steps.go`), so its live view's `runs_revision` is
- * how an open page learns of one. It observes the one query the block observes, so the two hold
- * one subscription, and is drawn only while Details is open, for a project that names no daemon
- * as well, whose answer still carries the revision. The first revision it sees starts no read:
- * Details' opening reads the runs on its own.
- */
-export function LegionRunsFollower({ issueKey }: { issueKey: string }): null {
-  const queryClient = useQueryClient();
-  const revision = useQuery({
-    ...legionIssueQuery(issueKey),
-    select: (answer) => answer.runs_revision,
-  }).data;
-  const seen = useRef<{ readonly issue: string; readonly revision: number } | undefined>(undefined);
-  useEffect(() => {
-    if (revision === undefined) return;
-    const last = seen.current;
-    seen.current = { issue: issueKey, revision };
-    if (last === undefined || last.issue !== issueKey || last.revision === revision) return;
-    refreshQueries(queryClient, [{ exact: true, queryKey: issueStepsQuery(issueKey).queryKey }]);
-  }, [issueKey, queryClient, revision]);
-  return null;
 }

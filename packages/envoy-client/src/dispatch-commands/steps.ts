@@ -1,4 +1,4 @@
-import type { PlannedStep, StepRecord } from "@legion/contracts";
+import type { IssueSteps, PlannedStep, StepRecord } from "@legion/contracts";
 import { answeredText, setModelText } from "@legion/contracts";
 import { jsonEscape } from "../runner-log";
 import type { CommandContext, DispatchToolResult } from "./context";
@@ -142,16 +142,25 @@ export async function stepsCommand(context: CommandContext): Promise<DispatchToo
   // The generated shape lets either list be null; Dispatch writes `[]`, and null reads the same.
   // A Dispatch older than the plan's tasks sends no `needs` or `planned`: no task line prints.
   const tasks = (read.tasks ?? []).map((task) => ({ ...task, steps: task.steps ?? [] }));
-  const records = tasks.flatMap((task) => task.steps);
-  const lines = tasks.flatMap((task) => {
-    const runs = task.steps.map(stepLine);
+  const records: StepRecord[] = [];
+  const lines: string[] = [];
+  let taskCount = 0;
+  function visit(task: NonNullable<IssueSteps["tasks"]>[number], indent: string) {
+    taskCount++;
     const planned = task.planned ?? [];
-    if (planned.length === 0) return runs;
-    return [taskLine(task.task, task.needs ?? null, planned), ...runs];
-  });
+    const child = task.issue ?? task.view;
+    if (child != null) lines.push(`${indent}Task ${task.task}: ${child}`);
+    if (planned.length > 0) lines.push(indent + taskLine(task.task, task.needs ?? null, planned));
+    for (const record of task.steps ?? []) {
+      records.push(record);
+      lines.push(indent + stepLine(record));
+    }
+    for (const part of task.children ?? []) visit(part, `${indent}  `);
+  }
+  for (const task of tasks) visit(task, "");
   return {
     text: [
-      `${read.issue}: ${records.length} steps in ${tasks.length} tasks`,
+      `${read.issue}: ${records.length} steps in ${taskCount} tasks`,
       ...variantLines(records),
       ...lines,
     ].join("\n"),

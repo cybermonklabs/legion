@@ -433,6 +433,7 @@ var deliveryLiveKinds = map[string]deliveryLiveClasses{
 		body: reflect.TypeFor[legionIssueResponse](),
 		whole: map[string][]string{
 			"issue": nil, "project": nil, "configured": nil, "state": nil, "read": nil, "runs_revision": nil,
+			"bound_steps_revision": nil,
 		},
 		reads: viewReadsLegion,
 		parse: parseLegionIssueLiveView,

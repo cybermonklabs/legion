@@ -65,7 +65,8 @@ type legionIssueResponse struct {
 	// something new raises it, while a write sent again, which stores nothing, leaves it, and that
 	// rise is how an open page learns of a run, since a run's write appends no event. It is in the
 	// GET body as well as the live one, so the two are one body.
-	RunsRevision               int64 `json:"runs_revision"`
+	RunsRevision               int64  `json:"runs_revision"`
+	BoundStepsRevision         string `json:"bound_steps_revision,omitempty"`
 	startWait, startHoldReason string
 }
 
@@ -216,6 +217,9 @@ func (s *server) readLegionIssue(ctx context.Context, key string, detail *model.
 		}
 	}
 	if answer.RunsRevision, err = workflowstore.IssueRunsRevision(ctx, tx, key); err != nil {
+		return legionIssueResponse{}, err
+	}
+	if answer.BoundStepsRevision, err = workflowstore.BoundStepsRevision(ctx, tx, key, legion.FieldSubWorkflows); err != nil {
 		return legionIssueResponse{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {

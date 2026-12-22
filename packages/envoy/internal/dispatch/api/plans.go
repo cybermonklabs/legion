@@ -86,14 +86,18 @@ type planRecordInput struct {
 type planTaskInput struct {
 	ID        string                `json:"id" required:"true"`
 	BlockID   string                `json:"block_id,omitempty"`
-	Steps     []string              `json:"steps" required:"true"`
+	Steps     []string              `json:"steps,omitempty"`
+	Owner     string                `json:"owner,omitempty"`
+	PartOf    string                `json:"part_of,omitempty"`
+	Issue     string                `json:"issue,omitempty"`
+	View      string                `json:"view,omitempty"`
 	Needs     *[]string             `json:"needs"`
 	Attesters *[]model.PlanAttester `json:"attesters"`
 }
 
 // putIssuePlan writes the plan of one run of an issue and answers it as it stands after the
 // write. A higher version replaces the plan fact. A write of the same version, source and
-// document can fill missing block IDs or attesters without replacing the other fields of the
+// document can fill missing block IDs, attesters or view keys without replacing the other fields of the
 // fact (workflowstore.PutPlan).
 func (s *server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 	var input planRecordInput

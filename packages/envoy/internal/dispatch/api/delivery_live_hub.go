@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/url"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -507,7 +508,7 @@ func (h *deliveryHub) startLocked() *hubGeneration {
 	listener := &pglisten.Listener{
 		Owner:       "dispatch",
 		Dial:        h.dial,
-		Channels:    []string{delivery.ChangesChannel, deliveryFreshnessChannel, legion.StateChannel, workflowstore.RunsChannel},
+		Channels:    []string{delivery.ChangesChannel, deliveryFreshnessChannel, legion.StateChannel, workflowstore.RunsChannel, workflowstore.PlansChannel},
 		ListenIdle:  h.listenIdle,
 		PingTimeout: h.pingTimeout,
 		Backoff:     h.backoff,
@@ -567,7 +568,7 @@ func (h *deliveryHub) onNotify(g *hubGeneration, channel, payload string) {
 		h.applyFreshness(g, payload)
 	case legion.StateChannel:
 		h.dirtyLegionProject(g, payload)
-	case workflowstore.RunsChannel:
+	case workflowstore.RunsChannel, workflowstore.PlansChannel:
 		h.dirtyLegionIssue(g, payload)
 	}
 	h.note(deliveryHubNote{what: "notified", channel: channel, payload: payload})
@@ -591,15 +592,18 @@ func (h *deliveryHub) dirtyLegionProject(g *hubGeneration, project string) {
 	}
 }
 
-// dirtyLegionIssue marks the legion_issue views of the issue a write of one of its runs just
-// committed for, and nothing else: no other view shows an issue's runs, and a run's write appends
-// no event the intake would hear (workflowstore.RunsChannel).
+// The page of a bound issue can show an original run from another issue in the binding tree.
 func (h *deliveryHub) dirtyLegionIssue(g *hubGeneration, issue string) {
+	keys, err := workflowstore.RelatedBindingIssues(g.readContext(), h.server.deps.Store.Pool, issue)
+	if err != nil {
+		slog.Warn("read the issues that share workflow records", "issue", issue, "error", err)
+		return
+	}
 	now := h.clock.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, view := range g.views {
-		if view.spec.issue != "" && view.spec.issue == issue {
+		if view.spec.kind == legionIssueView && slices.Contains(keys, view.spec.issue) {
 			h.markDirtyLocked(g, view, now, deliveryMarkLegionRun)
 		}
 	}

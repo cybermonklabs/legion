@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // parseIssuePriority decodes the tri-state `priority` field of an issue write. Absent →
@@ -100,6 +101,10 @@ type outageCreate struct {
 // createIssueFrom is the create both versions of POST issues make of the body each has read, with
 // outage nil, and the create of the dedicated outage route (outageJoin), with its hook.
 func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input createIssueInput, outage *outageCreate) {
+	s.createIssueWithBinding(w, r, input, outage, nil)
+}
+
+func (s *server) createIssueWithBinding(w http.ResponseWriter, r *http.Request, input createIssueInput, outage *outageCreate, binding *workflowstore.Binding) {
 	// The caller's credential rides with the actor the create records, which carries none
 	// (model.Actor.Recorded), for the p0 check below. The one project the credential names rides
 	// with the writer too (callerProject), for the project checks, as the PATCH reads it.
@@ -109,7 +114,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	input.Project = strings.TrimSpace(input.Project)
-	if outage == nil {
+	if outage == nil && binding == nil {
 		if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -279,7 +284,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	// A create that inherits P0 also permits the parent's architect. Ask first on the
 	// pool, before the near-copy gate; only the check in the transaction grants authority.
-	if parentKey != "" && priority == nil {
+	if parentKey != "" && priority == nil && binding == nil {
 		if _, err := refuseNewChildP0WithoutScope(r.Context(), s.deps.Store.Pool, caller, input.Project, parentKey); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -337,7 +342,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// row could not be confirmed (nearCopyOutcome.unrecorded): its row is written in the create's
 	// transaction, under the id the refusal used, rather than after the commit.
 	recordInTx := false
-	if outage == nil && input.External == "" {
+	if outage == nil && binding == nil && input.External == "" {
 		ancestors := []string{}
 		if parentKey != "" {
 			chain, err := refs.IssueAncestors(r.Context(), s.deps.Store.Pool, parentKey)
@@ -421,6 +426,17 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if binding != nil {
+		replay, err := prepareSubWorkflowBinding(r.Context(), tx, binding, input.Project)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if binding.Child != "" {
+			s.commitSubWorkflowBinding(w, r, tx, *binding, replay, actor)
+			return
+		}
+	}
 	if outage != nil {
 		retry, err := outage.Before(r.Context(), tx)
 		if err != nil {
@@ -448,7 +464,8 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		// The p0 check of a new issue with no priority under a P0 parent again, under the
 		// dependency lock that every write of a priority or a parent takes, so the chain above
 		// the parent is the one this create commits under: this is the check that decides.
-		if priority == nil {
+		// A reserved view follows its parent's priority but cannot start its own workflow.
+		if priority == nil && binding == nil {
 			p0Role, err = refuseNewChildP0WithoutScope(r.Context(), tx, caller, input.Project, parentKey)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
@@ -735,6 +752,17 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
+	if binding != nil {
+		binding.Child = key
+		*binding, err = workflowstore.PutBinding(r.Context(), tx, *binding, actor, s.clock().Now())
+		if err == nil {
+			err = bindRequestKeyRecovery(r.Context(), tx, receiptOf(*binding))
+		}
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	if err := ledger.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -749,6 +777,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	if outage != nil {
 		WriteJSON(w, http.StatusOK, legionOutageRecord{Project: input.Project, Item: outage.Item, Issue: key})
+		return
+	}
+	if binding != nil {
+		WriteJSON(w, http.StatusOK, receiptOf(*binding))
 		return
 	}
 	if !recordInTx {

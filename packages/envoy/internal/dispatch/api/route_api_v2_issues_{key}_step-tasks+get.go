@@ -1,10 +1,6 @@
 package api
 
-import (
-	"net/http"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-)
+import "net/http"
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
@@ -23,12 +19,15 @@ var _ = declareRow(func(s *server) routeRow {
 			"of its first run, with null document and needs and no planned. Each task's runs come in the order they ran, each " +
 			stepRecordText + "; plan_document is the plan's {artifact_id, version} in force when that run started, " +
 			"or null if no plan was in force or it has no document; without a start it is the newest plan of that generation. " +
+			"A committed inline view reads the declaring task and its parts. A reference to a separate workflow " +
+			"names its child in issue and lists that workflow's original tasks in children. Inline tasks name " +
+			"their view and parts name their part_of. Work readiness and pending verification are separate fields. " +
 			"A closed issue's read too; an issue with no plan and no run reads []. limit 1 to 200 " +
 			"(default 50) and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  s.listIssueStepTasksV2,
 		Resource: "step-tasks", Kind: kindCollection, Key: "{task}",
 		Query:    issueStepTasksV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[model.StepTask]{}},
+		Shape:    routeShape{Status: http.StatusOK, Response: issueStepTasksV2{}},
 		Refusals: listRefusals(issueMissingRefusal),
 	}
 })

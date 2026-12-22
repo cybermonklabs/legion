@@ -1,0 +1,6 @@
+kind: Added
+body: |
+    Dispatch creates one inline Steps view per plan block and reads separate workflow bindings from the published plan. Both pages show the original attempts and distinguish work readiness from pending verification.
+time: 2026-12-22T05:33:20Z
+custom:
+    Issue: INFRA-3570
