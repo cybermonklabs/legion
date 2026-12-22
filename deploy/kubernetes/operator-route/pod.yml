@@ -1,6 +1,6 @@
 # The operator's `runtime.kubernetes.pod`: the pieces an operator supplies so every Legion pod's
 # Oh My Pi reaches its model. Legion knows none of it; it delivers these pieces to every worker pod
-# and the image probe's pod (docs/kubernetes.md, "Operator configuration"; README.md beside this
+# and the image probe's pod (docs/kubernetes/operator-configuration.md, "Operator configuration"; README.md beside this
 # file lists what each piece is). The Go live harnesses run on these values, with the token audience
 # and the ServiceAccount they are given in place of the placeholders.
 #
