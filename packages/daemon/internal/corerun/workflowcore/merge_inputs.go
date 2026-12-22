@@ -28,7 +28,7 @@ import (
 // where its task stands at its merge, as the engine's scope of it does. At or before its merge,
 // the sole merge task with no implementation can select an eligible linked merge if it has no
 // own request. A handed entry already carries its selection.
-func (c Core) mergeInputs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, tasks []workflow.Task, pulls record.PlanPullRequests, handedMerge bool) error {
+func (c Core) mergeInputs(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, lines []line, tasks []workflow.Task, pulls record.PlanPullRequests, handedMerge bool) error {
 	taken, err := record.TakenMerges(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return err
@@ -55,7 +55,7 @@ func (c Core) mergeInputs(ctx context.Context, tx pgx.Tx, issue record.Issue, li
 		run, ran := pulls.Run(l.task.Task)
 		selectedByRun := ran && (run.Open || l.mergingAt(t.At))
 		if !handedMerge && (!selectedByRun || run.Named == nil) && linkedOnlyCandidate(t, l, tasks) {
-			pr, err := c.flow.LinkedOnlyMerge(ctx, tx, issue)
+			pr, err := c.flow.LinkedOnlyMerge(ctx, tx, issue, stored, t.ID)
 			if err != nil {
 				return err
 			}

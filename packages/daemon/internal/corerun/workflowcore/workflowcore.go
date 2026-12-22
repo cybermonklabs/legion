@@ -102,8 +102,8 @@ type Engine interface {
 	ReadMergeStateOnCommit(ctx context.Context, repo string, number int)
 	// LinkedPullRequests is each open linked pull request the issue's roles work beside own.
 	LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) ([]record.PullRequest, error)
-	// LinkedOnlyMerge reads a linked merge candidate after the caller excludes an own pull request.
-	LinkedOnlyMerge(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.PullRequest, error)
+	// LinkedOnlyMerge reads a linked merge candidate of the plan's only link-only merge task.
+	LinkedOnlyMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, plan *record.StoredPlan, task string) (*record.PullRequest, error)
 	// LeftBehind says whether pr is a pull request its issue left behind on another repository,
 	// which no reader of the issue's work takes as the issue's.
 	LeftBehind(issue *record.Issue, pr *record.PullRequest) bool

@@ -997,8 +997,9 @@ The daemon adds no read, wake or timer for it.
 
 The daemon records the merge when it reads it from GitHub, whether the merger's completion arrived before that or after it.
 A task with a pull request of its own must wait for that pull request to merge.
-If the plan has just one merging task and neither the task nor its merge run selects a pull request, a linked merge can satisfy that wait.
-The daemon can take that linked merge when the task enters `merging` or when the merge arrives.
+If the plan's only merging task has no implementation step, no pull request of its own, and no merge run naming a pull request, it can use an issue link even if no run named that link.
+The open link holds the move to `verifying`. If GitHub takes it out of the merge queue without merging it, the daemon tells that task's merger.
+The daemon can take the linked merge when the task enters `merging` or when the merge arrives.
 Other unfinished tasks and linked pull requests that hold the final move still keep the issue out of `verifying`.
 During startup, the daemon waits until it has read the issue's links.
 [The close](#the-close) says what it waits for.

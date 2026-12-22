@@ -708,7 +708,51 @@ func runNamesPullRequest(named []record.RunPullRequest, same func(a, b string) b
 	})
 }
 
-// A link alone does not add work to an owner's plan. The default workflow still counts its links.
+// mergeLinkSet is the linked work an issue's merge can act on. A run can name a link explicitly,
+// or the only task that merges can use an unnamed link when it has no implementation step or
+// own pull request. The default workflow counts its links without an owner plan's selection.
+type mergeLinkSet struct {
+	named        []record.RunPullRequest
+	planned      bool
+	linkOnlyTask string
+}
+
+func (links mergeLinkSet) includes(repo string, number int, task string, same func(a, b string) bool) bool {
+	return !links.planned || links.linkOnlyTask != "" && task == "" || runNamesPullRequest(links.named, same, repo, number)
+}
+
+// mergeLinksOf reads that set once. The plan, if supplied, is the issue's current plan.
+func mergeLinksOf(ctx context.Context, store record.Store, tx pgx.Tx, issue string, plan *record.StoredPlan) (mergeLinkSet, error) {
+	named, planned, err := store.PlanRunPullRequests(ctx, tx, issue)
+	links := mergeLinkSet{named: named, planned: planned}
+	if err != nil || !planned && plan == nil {
+		return links, err
+	}
+	if plan == nil {
+		plans, err := store.PlansOf(ctx, tx, []string{issue})
+		if err != nil {
+			return mergeLinkSet{}, err
+		}
+		plan = plans[issue]
+	}
+	merging := plan.MergingTasks()
+	if len(merging) != 1 || plan.Implements(merging[0]) {
+		return links, nil
+	}
+	task, _ := plan.TaskOf(merging[0])
+	// The run's selection still excludes other unnamed links even if its row is missing.
+	selected, _, err := store.LatestRunPullRequest(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceMerge})
+	if err != nil || selected != nil {
+		return links, err
+	}
+	own, err := store.MergePullRequestRow(ctx, tx, issue, task.Task)
+	if err == nil && own == nil {
+		links.linkOnlyTask = task.Task
+	}
+	return links, err
+}
+
+// setHolds reads the merge-relevant links that are open, unread, or refused.
 func setHolds(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, issue string) ([]heldLink, error) {
 	links, err := store.PullRequestLinksOf(ctx, tx, issue)
 	if err != nil {
@@ -717,13 +761,13 @@ func setHolds(ctx context.Context, store record.Store, renames ghrepo.Renames, t
 	if len(links) == 0 {
 		return nil, nil
 	}
-	named, planned, err := store.PlanRunPullRequests(ctx, tx, issue)
+	relevant, err := mergeLinksOf(ctx, store, tx, issue, nil)
 	if err != nil {
 		return nil, err
 	}
 	var holds []heldLink
 	for _, link := range links {
-		if planned && !runNamesPullRequest(named, renames.Same, link.Repo, link.Number) {
+		if !relevant.includes(link.Repo, link.Number, "", renames.Same) {
 			continue
 		}
 		switch {
@@ -736,6 +780,9 @@ func setHolds(ctx context.Context, store record.Store, renames ghrepo.Renames, t
 		row, err := linkedRow(ctx, store, renames, tx, link.Repo, link.Number)
 		if err != nil {
 			return nil, err
+		}
+		if row != nil && row.Task != "" && !relevant.includes(link.Repo, link.Number, row.Task, renames.Same) {
+			continue
 		}
 		switch {
 		case row == nil && link.ClearedRead:
