@@ -134,8 +134,10 @@ all falls back to the same `summary` field every other source gets and marks `un
 payload`. On a `notifications.dispatch.*` topic, which carries every event of its owner, the
 renderer skips the events Dispatch marks `quiet` — a delivery receipt, an anchor refresh,
 settings or per-viewer bookkeeping, a targeted message its session already had, an ask edit that
-only moved a version, or a version nobody named — before a host can steer or record them in its
-inbox, as well as events authored by the reader's own session. It does not skip on `notify`,
+only moved a version, a version nobody named, or the Legion daemon's own records of its role
+holders, its plans and its step runs — before a host can steer or record them in its inbox, as
+well as events authored by the reader's own session. A Legion controller's renderer skips none of
+them. It does not skip on `notify`,
 which answers whether to wake the owner's route and is false for every event an agent wrote: a
 session that subscribed to an issue's topic subscribed for exactly that activity. A frame with no
 `quiet` was published before Dispatch stated it and is judged by `notify`, so a frame from the 72
@@ -362,16 +364,19 @@ pass deadline less those 10 s where that is shorter, or by half a pass shorter t
 is longer than the loop's longest first wait, 15 s, so a first trade that fails at once is traded
 again inside it. `ready({ life })`, a Claude Code channel server's start, waits for ready until a
 token lands, a refusal no trade cures ends the loop, or `life` ends. `authenticator(nonce)` signs
-one snapshot of it per CONNECT and presents nothing, starting a trade, where it holds no live
-token, and `renew()` takes the token again, the next session's after a switch, failing fast
-unless asked to wait for ready, as a switch's follow (`followNatsCredential`) does. A server that
+one snapshot of it per CONNECT; where the token in hand has lapsed it first takes the session's
+token client's live token, a renewal another caller landed, and it presents nothing, starting a
+trade, where neither holds a live token. `renew()` takes the token again, the next session's
+after a switch, failing fast unless asked to wait for ready, as a switch's follow
+(`followNatsCredential`) does. A server that
 sends no nonce runs no auth service, so nothing there checks a broker token:
 the CONNECT fails, naming that and the setting to undo for that hub (`unset NATS_AUTH`, or take
 `natsAuth` out of the file that set it; `noAuthService`), rather than going out with no credential.
 `keepNatsCredential(connection, credential, warn)` renews ahead of each token's expiry and
 reconnects the connection with each new token, so no CONNECT presents a lapsed token; a renewal
-that fails is retried at 2 s doubling to a minute and warned about once, then every 30 minutes,
-never naming the token. The auth service answers a session's user with ten minutes at most,
+that fails is retried at 2 s doubling to a minute, while the token in hand is live no more than
+half of what is left of it apart, and warned about once, then every 30 minutes, never naming the
+token. The auth service answers a session's user with ten minutes at most,
 whatever the token's life, so the server also closes the connection then
 (`AUTHENTICATION_EXPIRED`), and nats.js reconnects, decided again; that close is no refusal of
 the token. The keeper reads the connection's status too: a server that refuses the live token in
@@ -480,7 +485,7 @@ answers its URL and the agent bearer token it minted for the run. Among the test
 `src/__tests__/moved-approval-advice.live.test.ts` proves the moved-approval line of a document
 write's advice the same way, `src/__tests__/comment-mention.live.test.ts` proves a comment's
 `--mention`, `src/__tests__/result-role.live.test.ts` proves that the CLI sends no role, that a
-recorded result stores the role its session holds on the issue and not a role the request names,
+recorded result stores the role its session holds on the issue,
 and what the CLI prints of it, `src/__tests__/typed-block-insert.live.test.ts` proves that
 `dispatch doc-edit`'s insert anchored on a paragraph of a requirement lands inside that
 requirement, and `src/__tests__/retired-document-read.live.test.ts` proves the reads of a retired
@@ -1491,7 +1496,7 @@ traded again. Under the lock a process reads the file again, refreshes when the 
 there has less than a minute left, or when the broker refuses it as a token it no longer honours
 ("Token is not valid or has expired", or the login ended: a revoke ends a login before its token
 lapses), keeps the rotated login, and trades. A read trade refreshes first while the access token
-has less than the client's renewal window and a second left, capped at half the life the last
+has less than five minutes and a second left (`READ_LEAST_LIFE_MS`), capped at half the life the last
 refresh gave it (`access_life_seconds`) and never under the minute: a token fresh from a refresh
 meets it wherever that life is over a minute, and the next refresh comes no sooner than half a life
 later wherever that half is over the minute. A file with no `access_life_seconds`, as an older
@@ -1684,23 +1689,32 @@ thrown as they are (`#send`, above). Dispatch's answer of no route does not repe
 command prints a refusal, the broker's refusal of the trade among them, as it came.
 
 A sign-in reaches the sessions that start after it. The broker holds a session name for one
-identity for 90 days after the name's last token. So a session that traded as the machine cannot
-trade as the person under its own name: the broker refuses that trade and says that the name
-belongs to another identity. After `agent-secrets login`, start a new session rather than resume
-one that traded at the broker as the machine. A session that used a bearer did not trade at the
-broker, so you can resume it.
+identity for 90 days after the last token minted under it expires. A session that traded as the
+machine keeps writing under its own name once it trades as the person: the broker admits the
+person's trade under a name the machine account holds at each trade where that machine's own trade
+under it would be granted, a token so admitted lives at most five minutes, and the machine account
+keeps holding the name. Any other holder refuses the trade, and the
+refusal says what holds the name (by kind, never another person's address) and what to do. A
+session that used a bearer did not trade at the broker, so you can resume it.
 
 Each person's trade costs one refresh at the issuer and one `launcher_credential.token_login`
 audit row at the broker. The broker writes that row for every person's ordinary trade, and it lets
 no such trade decline the launcher credential (`personDeclinesNothing`). A person's read trade
 declines it and writes no such row. The client also reads the issuer's discovery document once.
 A broker access token lasts `BROKER_ACCESS_TOKEN_SECONDS` (900 seconds by default), and the client
-trades again five minutes before the token lapses (`DEFAULT_RENEW_BEFORE_MS`), and never before
-half the life the token had when it landed (`renewalAt`, the Go client's rule too), so a token of
-less than ten minutes is traded again at its half life. So with the broker's default, a long-lived
-session that keeps calling trades about every ten minutes. `dispatch proxy` is such a session: it
-runs for the life of the command it starts (below). Every other `dispatch` call that calls
-Dispatch, Claude Code hook and `envoy-send` is a process of its own, so each one trades once, and a
+trades again once half the life the token had when it landed has passed (`renewalAt`), as the Go
+client does: that leaves its retry loop the other half to renew it through a machine that cannot
+get a trade out for minutes, such as one whose name lookups stall. While the token in hand is live,
+the loop's waits are at most half of what is left of it, and at least a second, unless a 503's
+`Retry-After` asks for longer, which wins: read from the moment a failed trade ends, the next trade
+lands in time where the wait the loop takes, such a `Retry-After` included, and a trade the broker
+answers both fit in what the token has left. A trade not answered
+within its 30 s is named by how far it got: still reading the identity, its request's body not yet
+read by this machine's runtime, that body read with no response headers back, or answered and still
+being read. So with the broker's default, a long-lived
+session that keeps calling trades about every seven and a half minutes. `dispatch proxy` is such
+a session: it runs for the life of the command it starts (below). Every other `dispatch` call that
+calls Dispatch, Claude Code hook and `envoy-send` is a process of its own, so each one trades once, and a
 `dispatch` call once more where Dispatch answers `401 BROKER_TOKEN_NOT_ACTIVE` and `DispatchClient`
 sends the request again. `dispatch login` trades none: it makes the login that a machine's trades
 use.
@@ -2261,30 +2275,26 @@ The one exception is a call whose whole output is one JSON object (a call with `
 prints its own lines on stderr. A `409 PARENT_STATUS_CONFLICT`, whichever command Dispatch refused,
 prints the refusal, then each issue that holds the rule as `KEY [status] title`, then what to do
 next, and exits 1, as a near copy's refusal does.
-That last part follows what the call changed, so it names no step that the rule refuses.
-A create (`dispatch issue`) is refused only under a done parent and takes no flag that moves it,
-so it prints how to reopen that parent first
-(`dispatch issue-update --issue <PARENT> --status in_progress --include-parent`, because the rule
-also refuses a plain status change of that parent where the issue above it is done or not
-started) or file the issue under an open parent or none.
-A reparent (`dispatch issue-update --parent <PARENT>`) refused for the parent it names, which no
-flag of the command moves, is told to move that parent first
-(`dispatch issue-update --issue <PARENT> --status in_progress --include-parent`), then to run the
-reparent again, with `--issue` and `--status` only where the call had them.
-A status change prints the flags of `dispatch issue-update --status` that move the issues.
-Those flags go with `--status` alone, with `--reason` for done and with `--expected-sequence` for
-another status, so a call that also changed another field is told to send that change in a call
-of its own.
-A reparent refused for a child, against the status it also wrote, is told to run the status change
-first, in a call of its own, and the reparent after it, without `--status`.
-Either way, a call that carried `--expected-sequence` is told that the first of its two calls
-keeps that sequence, and that before the second it reads the issue again, decides the second
-call's changes again from that read (a `--label` set from that read's `labels`, for example), and
-sends that read's `last_seq` in `--expected-sequence`.
-A fenced reparent after a status change is decided again the same way, so it is not told to keep
-the call's other flags.
-The sequence read again alone would let the second call write what the call decided on the old
-read, a whole `--label` set among it, over a label another session added between the calls.
+Dispatch's rule is that a closed issue has no open issue below it, in the projects where it keeps
+the rule. That last part follows what the call changed, so it names no step that the rule refuses.
+A create (`dispatch issue`) is refused only under a closed parent and takes no flag that reopens
+it, so it prints how to reopen that parent first
+(`dispatch issue-update --issue <PARENT> --status in_progress`, which also moves each closed issue
+above it to `in_progress` where Dispatch keeps the rule) or file the issue under an open parent or
+none.
+A reparent (`dispatch issue-update --parent <PARENT>`) refused for the closed parent it names,
+which no flag of the command reopens, is told to reopen that parent first in the same way, then to
+run the reparent again, with `--issue` and `--status` only where the call had them and with the
+call's other flags, or to name an open parent or none.
+A close refused for an open issue under the issue prints the flags of
+`dispatch issue-update --status` that answer it: `--unlink-children` and `--include-children` for
+an open child, and `--include-children` alone where the refusal names an open issue below a closed
+child (relation `descendant`), since `--unlink-children` removes only the open children.
+Those flags go with `--status` and `--reason` alone, so a close that also changed another field is
+told to send that change in a call of its own.
+A reparent refused for a child, against the close it also wrote, is told to run the reparent
+first, without `--status` and `--reason`, since a closed issue takes no parent, and the close after
+it, in a call of its own.
 When Dispatch took the call but the session's state (a picture, the ledger, the memory) could not
 be written, the result still prints, with one line saying so. `dispatch proxy` is the exception to
 this paragraph's output and exit statuses. It leaves standard output to its command, and it writes
@@ -2803,9 +2813,9 @@ says the day was not saved, or the due date not cleared, and exits 1; and `dispa
 day whose answer carries no `due_date` says the day was not saved and exits 1
 (`refuseUnsavedDueDate`), while a create with `--clear-due-date` stores what such a release
 stores, no due date, and says nothing of it.
-With `--include-children`, `--unlink-children` or `--include-parent`, `dispatch issue-update`
+With `--include-children` or `--unlink-children`, `dispatch issue-update`
 sends `POST /api/v1/issues/{key}/status-change` (`DispatchClient.changeIssueStatus`) in place of
-the PATCH. The three flags go with `--status` alone, with `--reason` beside `done`, and with
+the PATCH. The two flags go with `--status` alone, with `--reason` beside `done`, and with
 `--expected-sequence` beside any other status, which the status change route reads as the PATCH
 does. The schema refuses them beside any other field, and `--include-children` beside
 `--unlink-children`, before anything is sent (exit 2).
@@ -2815,14 +2825,16 @@ close the dry run refuses leaves no reason on the issue. The dry run's `409 PARE
 which Dispatch answers whatever its setting, does not stop it. A close whose dry run passed, or
 answered that conflict, and which the call itself then refuses keeps the reason it posted, and the
 command's refusal says the reason landed.
+`--include-parent` and `--no-include-parent` are refused before the command sends any request (exit 2).
+The status-change endpoint accepts `include_parent` from older HTTP clients but ignores it.
+Reopening an issue moves its closed ancestors in listed projects to `in_progress` without that field.
 `--include-children` with `--status done` closes the open issues under the issue together with
 it, from any credential that may write the project. A Dispatch from before that refuses it to a
 token (`403 BROWSER_SIGN_IN_REQUIRED`) and refuses its dry run the same way, so the command exits
 1 and posts no reason. The answer names each issue
 the call changed with its status after the call, so the command reads before it writes: the
-issue's own read names its children, with `--include-children` it reads the project's issues too,
-and with `--include-parent` alone it reads each issue above the issue, one parent at a time. It
-prints one line for each changed issue, in the order the steps ran: `KEY: status a -> b`, or
+issue's own read names its children, and with `--include-children` it reads the project's issues
+too. It prints one line for each changed issue, in the order the steps ran: `KEY: status a -> b`, or
 `KEY: unlinked from P`. The issue the call names always gets a line, which carries the posted
 reason's message where there is one: in the order of the steps where the call changed it, and last
 where the call left its status as it was. A refusal names the issues the steps before it changed.
