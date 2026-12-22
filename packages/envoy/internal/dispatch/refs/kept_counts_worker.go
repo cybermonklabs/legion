@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,7 +27,9 @@ import (
 // stay for the next unit. After each unit it waits as long as the unit took, so it holds at most
 // half of one connection, as the comment lists' warm-up does. It stores nothing while the storage
 // identity is empty or the triggers are not this build's, says so once, and then runs a unit only
-// at a wake or after keptCountRetry.
+// at a wake or after keptCountRetry. Every transaction it opens runs under keptCountBounds, so none
+// outlasts the 5 s every transaction of the server keeps: a unit one of them ends rolls back, its
+// work is left for a later unit, and the worker runs that unit after keptCountRetry.
 type KeptCounts struct {
 	Pool *store.Pool
 	// Clock is the clock its waits run on; nil is clock.Real().
@@ -58,7 +61,28 @@ const (
 	// keptCountRetry is the wait after a unit that failed for any reason but another
 	// transaction's commit, and after one that stored nothing because the storage was not trusted.
 	keptCountRetry = 5 * time.Second
+	// keptCountStatementBound is the statement_timeout of each statement of the worker's
+	// transactions, and keptCountTransactionBound their transaction_timeout, the bounds the meaning
+	// vector repair's batches keep. Measured cold at production's size, on a disk of 0.74 ms a read,
+	// an expansion of 1,000 pending rows took up to 1.04 s, and a count of ten asks with up to 59
+	// links each up to 1.59 s.
+	keptCountStatementBound   = 3500 * time.Millisecond
+	keptCountTransactionBound = 4500 * time.Millisecond
 )
+
+// keptCountBounds is the first statement of each of the worker's transactions: it ends the
+// transaction at keptCountTransactionBound ($1, in milliseconds), whatever holds it, a statement or
+// its client stalled between two, and each later statement at keptCountStatementBound ($2).
+// transaction_timeout is set to 0 first: PostgreSQL leaves running the timer a session default
+// armed at the begin when a positive value replaces it, and arms one anew only from 0.
+const keptCountBounds = `select set_config('transaction_timeout', '0', true), set_config('transaction_timeout', $1, true),
+	set_config('statement_timeout', $2, true)`
+
+// keptCountBoundArguments are keptCountBounds' arguments.
+var keptCountBoundArguments = []any{
+	strconv.FormatInt(keptCountTransactionBound.Milliseconds(), 10),
+	strconv.FormatInt(keptCountStatementBound.Milliseconds(), 10),
+}
 
 // errUnstored is a unit that found the storage identity empty, a marking trigger or a guard
 // missing or not in mode A, or the triggers and functions not this build's (keptCountManifest):
@@ -171,13 +195,14 @@ func (w *KeptCounts) clock() clock.Clock {
 	return w.Clock
 }
 
-// begin opens a unit's transaction, as the worker that may change the count's own tables.
+// begin opens one of the worker's transactions under keptCountBounds, as the worker that may change
+// the count's own tables.
 func (w *KeptCounts) begin(ctx context.Context) (pgx.Tx, error) {
 	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `set local dispatch.backlink_counts_worker = 'on'`); err != nil {
+	if _, err := tx.Exec(ctx, keptCountBounds+`, set_config('dispatch.backlink_counts_worker', 'on', true)`, keptCountBoundArguments...); err != nil {
 		_ = tx.Rollback(ctx)
 		return nil, err
 	}
@@ -268,8 +293,8 @@ func (w *KeptCounts) recount(ctx context.Context) (bool, error) {
 }
 
 // fillNext counts up to keptCountBatch asks that have no count under this build's definition and
-// the current storage, from the list one read of them gave, the newest first. With none left it
-// reads that list again after keptCountRoll.
+// the current storage, from the list one read of them gave (readFill), the newest first. With none
+// left it reads that list again after keptCountRoll.
 func (w *KeptCounts) fillNext(ctx context.Context) (bool, error) {
 	now := w.clock().Now()
 	if len(w.fill) == 0 {
@@ -277,25 +302,11 @@ func (w *KeptCounts) fillNext(ctx context.Context) (bool, error) {
 			return false, nil
 		}
 		w.fillAfter = now.Add(keptCountRoll)
-		storage, err := w.trustedStorage(ctx, w.Pool)
+		fill, err := w.readFill(ctx)
 		if err != nil {
 			return false, err
 		}
-		rows, err := w.Pool.Query(ctx, `
-			select a.id::text from asks a
-			where not exists (
-				select 1 from backlink_counts c
-				where c.target_kind = 'ask' and c.target_id = a.id::text and c.storage = $1
-					and (c.definition = $2 or c.counted_at > now() - $3::interval))
-			order by a.created_at desc, a.id
-			limit $4`, storage, keptAskCountDefinition(), keptCountRoll.String(), keptCountFillList)
-		if err != nil {
-			return false, fmt.Errorf("read the asks with no kept backlink count: %w", err)
-		}
-		if w.fill, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
-			return false, fmt.Errorf("read the asks with no kept backlink count: %w", err)
-		}
-		if len(w.fill) == 0 {
+		if w.fill = fill; len(w.fill) == 0 {
 			return false, nil
 		}
 		w.fillAfter = time.Time{}
@@ -328,6 +339,37 @@ func (w *KeptCounts) fillNext(ctx context.Context) (bool, error) {
 		}
 	}
 	return true, tx.Commit(ctx)
+}
+
+// readFill reads, in one transaction of the worker's, up to keptCountFillList asks that have no
+// count under this build's definition and the storage identity its snapshot reads, the newest
+// first.
+func (w *KeptCounts) readFill(ctx context.Context) ([]string, error) {
+	tx, err := w.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	storage, err := w.trustedStorage(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `
+		select a.id::text from asks a
+		where not exists (
+			select 1 from backlink_counts c
+			where c.target_kind = 'ask' and c.target_id = a.id::text and c.storage = $1
+				and (c.definition = $2 or c.counted_at > now() - $3::interval))
+		order by a.created_at desc, a.id
+		limit $4`, storage, keptAskCountDefinition(), keptCountRoll.String(), keptCountFillList)
+	if err != nil {
+		return nil, fmt.Errorf("read the asks with no kept backlink count: %w", err)
+	}
+	fill, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the asks with no kept backlink count: %w", err)
+	}
+	return fill, nil
 }
 
 // count counts each of asks in tx's snapshot under the storage identity that snapshot reads,
@@ -421,13 +463,22 @@ func keptAskCountAs(ctx context.Context, q store.Queryer, statement, ask string,
 // of an arm names as its source, at the ask or at a part of it, whatever else the arm asks of the
 // row. Each arm gates a row on its one source's visibility, so the count of a reader is the first
 // part plus what that reader's author key adds and what its credential key adds.
+//
+// Every arm reads its table by an index on the target, and each source is looked up in graph_nodes
+// by its key, so one ask's read costs its links, not the tables' size, and stays within the unit's
+// bounds. The graph_tuples arm says to_kind <> 'value', always true of a target, since that proves
+// the predicate of graph_tuples_as_of_in, its one index on the target: the planner proves no
+// partial index's predicate from the targets' kinds, and without it scans the whole table. The
+// lateral lookup's offset 0 keeps the sources the outer side: a planner that estimates few nodes
+// reserved for their author would otherwise read the sources once for each such node.
 var keptCountKeysSQL = func() string {
 	sources := []string{
 		`select case r.from_kind when 'lens_block' then 'block' else r.from_kind end,
 			case r.from_kind when 'artifact' then (select a.ref_key from artifacts a where a.id::text = r.from_id) else r.from_id end
 			from targets t join refs r on r.to_kind = t.to_kind and r.to_id = t.to_id`,
 		`select 'block', b.from_node from targets t join block_refs b on b.to_kind = t.to_kind and b.to_id = t.to_id`,
-		`select 'block', g.from_id from targets t join graph_tuples g on g.to_kind = t.to_kind and g.to_id = t.to_id and g.from_kind = 'block'`,
+		`select 'block', g.from_id from targets t join graph_tuples g on g.to_kind = t.to_kind and g.to_id = t.to_id and g.from_kind = 'block'
+			and g.to_kind <> 'value'`,
 	}
 	for _, kind := range itemKinds {
 		tables, _ := kind.tables()
@@ -441,11 +492,13 @@ var keptCountKeysSQL = func() string {
 		), sources (kind, id) as (
 			` + strings.Join(sources, "\n\t\t\tunion all\n\t\t\t") + `
 		)
-		select distinct keyed.key from (
+		select distinct keyed.key from sources s
+		cross join lateral (
 			select case when n.kind = any($2) then 'c' || (` + graphstore.CredentialKeySQL("n.made_by") + `)::text
 				else 'a' || (` + graphstore.AuthorKeySQL("n.made_by") + `)::text end as key
-			from sources s join graph_nodes n on n.kind = s.kind and n.id = s.id
-			where n.visibility = '` + graphstore.VisibilityAuthor + `'
+			from graph_nodes n
+			where n.kind = s.kind and n.id = s.id and n.visibility = '` + graphstore.VisibilityAuthor + `'
+			offset 0
 		) keyed
 		where keyed.key is not null
 		order by 1`
