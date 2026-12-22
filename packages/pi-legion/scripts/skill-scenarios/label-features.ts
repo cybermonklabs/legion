@@ -21,6 +21,7 @@ import path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { goOutputSync } from "@legion/test-fixtures/go-command";
 import { z } from "zod";
+import { prebuiltProgram } from "../../test/prebuilt";
 import { parsedJson } from "./json-text";
 import { LabelFeatures, stepRole } from "./label-features-contracts";
 import type { Environment } from "./rebuild";
@@ -183,6 +184,30 @@ function command(label: string, argv: string[], env: Environment) {
     throw new Error(`${argv.join(" ")} exited ${result.exitCode}: ${result.stderr.toString()}`);
   return result.stdout.toString().trimEnd();
 }
+
+/** The program readLabelFeatures runs in each label. */
+const LABEL_FEATURES_GO = path.join(import.meta.dir, "label-features.go");
+
+/** The command that runs label-features.go: the build Bazel makes of it where the run names one
+ * (SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM: //packages/pi-legion:bun_test names :label_features,
+ * read through prebuiltProgram, which refuses a path that does not exist), else `go run` of the
+ * source at each read, in the label. SKILL_SCENARIOS_LABEL_FEATURES is another variable: the
+ * label's feature record that owner-cases-run.ts reads. */
+export function labelFeaturesCommand(): string[] {
+  const built = prebuiltProgram("SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM");
+  return built === undefined ? ["go", "run", LABEL_FEATURES_GO] : [built];
+}
+
+/** What label-features.go prints for args in label, run as labelFeaturesCommand says: `go run`
+ * through goOutputSync, so go's standard error reaches this process's as go writes it, and a
+ * prebuilt program through command. */
+function runLabelFeatures(label: string, args: string[], env: Environment): string {
+  const argv = [...labelFeaturesCommand(), ...args];
+  return argv[0] === "go"
+    ? goOutputSync(argv.slice(1), { cwd: label, env })
+    : command(label, argv, env);
+}
+
 /** The key of the label's tree, as the rig checkout's own label-texts.sh prints it (`key
  * <checkout>`, its tree_key), the one implementation of the key the label's binaries are built
  * under: it checks each git step and the hash, so a failed one fails the key and no record is
@@ -279,14 +304,7 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         z.string(),
         z.array(z.strictObject({ name: z.string(), file: z.string(), line: positive }))
       )
-      .parse(
-        JSON.parse(
-          goOutputSync(["run", path.join(import.meta.dir, "label-features.go"), label], {
-            cwd: label,
-            env,
-          })
-        )
-      );
+      .parse(JSON.parse(runLabelFeatures(label, [label], env)));
     const declared = (pkg: string, name: string) => {
       const found = (declarations[pkg] ?? []).filter((fn) => fn.name === name);
       return {
@@ -389,14 +407,7 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
     const stepRoles =
       !attested && !subOwnerLaunched
         ? undefined
-        : StepRoles.parse(
-            JSON.parse(
-              goOutputSync(
-                ["run", path.join(import.meta.dir, "label-features.go"), "-step-roles", label],
-                { cwd: label, env }
-              )
-            )
-          );
+        : StepRoles.parse(JSON.parse(runLabelFeatures(label, ["-step-roles", label], env)));
     // The prompt of each sub-owner a run can start: the architect's, then that of each step role
     // whose plan, a task that names the role as its owner, the plan-check takes. A refusal of that
     // plan means no plan of the label names such a sub-owner, so none starts; a taken one that the

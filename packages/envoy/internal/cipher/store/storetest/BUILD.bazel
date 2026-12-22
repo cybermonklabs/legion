@@ -24,9 +24,7 @@ go_test(
     name = "storetest_test",
     srcs = [
         "helpers_test.go",
-        "invalid_template_test.go",
         "lockwait_test.go",
-        "login_test.go",
         "main_test.go",
         "ownserver_linux_test.go",
         "ownserver_other_test.go",
@@ -49,11 +47,9 @@ go_test(
     # Its other tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],  # keep
     deps = [
-        "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/lockwaittest",
         "//packages/envoy/testservicetiming",
         "@com_github_jackc_pgx_v5//:pgx",
     ],

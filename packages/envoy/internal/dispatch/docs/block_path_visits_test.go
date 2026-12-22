@@ -37,9 +37,7 @@ func TestBlockPathVisitsInProportionToItsPath(t *testing.T) {
 	if os.Getenv(blockPathProbeEnv) != "" {
 		t.Fatal("a counted child must not start another counted binary")
 	}
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		t.Skip(storetest.DatabaseURLEnv + " is not set")
-	}
+	storetest.SkipWithoutDatabase(t)
 
 	// Build once and subtract a child that stops just before the call. The counted child
 	// makes the weak load rendering and settlement deterministic before the two paths split.
@@ -51,10 +49,12 @@ func TestBlockPathVisitsInProportionToItsPath(t *testing.T) {
 	// The host build and the visit-site parser must read that same source tree.
 	module := testcheckout.In(t, filepath.Join("..", "..", ".."))
 	binary := filepath.Join(dir, "counted.test")
-	// Atomic is the only coverage mode that allows -race, which GOFLAGS can pass to this build.
+	// Atomic coverage keeps each block's visit count exact. With cgo off, no host C compiler or
+	// linker runs, so the build opens no C header or start file that the target does not declare.
 	build := exec.CommandContext(testwait.Context(t), "go", "test", "-c", "-o", binary,
 		"-covermode=atomic", "-coverpkg=./internal/dispatch/pmdoc,./internal/dispatch/docs", "./internal/dispatch/docs")
 	build.Dir = module
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if _, err := testgo.Output(build); err != nil {
 		t.Fatalf("build counted docs tests: %v", err)
 	}

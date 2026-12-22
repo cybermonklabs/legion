@@ -455,9 +455,8 @@ func stoppedPush(t *testing.T, ctx context.Context, onceSleeping func()) (*Setup
 	return failed, took, pids, began
 }
 
-// answered runs call and waits for it to return with the test binary's deadline as its only bound
-// (testwait.Receive): a call that never returns fails the row by name before the package's
-// timeout, and one a loaded machine makes slow passes.
+// answered runs call and waits for it to return with testwait.Receive: a call that never returns
+// fails the row by name before the package's timeout, and one a loaded machine makes slow passes.
 func answered(t *testing.T, what string, call func()) {
 	t.Helper()
 	done := make(chan struct{})
@@ -468,11 +467,10 @@ func answered(t *testing.T, what string, call func()) {
 	testwait.Receive(t, what, done)
 }
 
-// sleepEnded waits, with the test binary's deadline as its only bound (testwait.Eventually), for the
-// sleep whose pid the stand-in check wrote to pids to be gone: the kill the guard sends the
-// check's process group reaches it. A sleep the kill missed would run on for a day, past any
-// deadline, so the wait fails the row by name; it is killed when the test ends, whatever the wait
-// read.
+// sleepEnded waits with testwait.Eventually for the sleep whose pid the stand-in check wrote to
+// pids to be gone: the kill the guard sends the check's process group reaches it. A sleep the kill
+// missed would run on for a day, past any deadline, so the wait fails the row by name; it is killed
+// when the test ends, whatever the wait read.
 func sleepEnded(t *testing.T, pids string) {
 	t.Helper()
 	text, err := os.ReadFile(pids)
@@ -960,8 +958,11 @@ func TestAReadStoppedByItsBoundNamesItsProgramItsTimeAndItsBound(t *testing.T) {
 		says(t, setupFailure(t, err), "could not be read: "+stopSaid(t, ctx, err, "gh"))
 	})
 	t.Run("a git read of the push's records", func(t *testing.T) {
+		// The read of the clone's promisor remotes, before the shared check, finds none (exit 1,
+		// no key matches), so the push is read after the check, as in a clone that is not partial.
 		guard := gitFirst(t, `case " $* " in
 *" ls-remote "*) exit 0 ;;
+*" config "*) exit 1 ;;
 esac
 exec sleep 86400
 `)

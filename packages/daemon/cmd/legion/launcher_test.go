@@ -46,10 +46,11 @@ func TestTheLauncherCommandServesEveryRoleOfARolesDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	// Each wait below for what the launcher does has no span of its own: its one bound is what is
-	// left of the test binary's deadline less 30 s (testwait), so a launcher a loaded machine makes
-	// slow passes, and one that never dials, never logs its connection or never leaves fails by name.
-	if err := listener.(*net.TCPListener).SetDeadline(time.Now().Add(testwait.Bounded(t, 1<<60, 30*time.Second))); err != nil {
+	// Each wait below for what the launcher does is under testwait.DefaultSpan: the accepts share
+	// one deadline set here (testwait.Remaining), the log is waited for with testwait.Remaining and
+	// the exit with testwait.Receive. So a launcher a loaded machine makes slow passes, and one
+	// that never dials, never logs its connection or never leaves fails by name.
+	if err := listener.(*net.TCPListener).SetDeadline(time.Now().Add(testwait.Remaining(t))); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("POD_UID", "pod-7")
@@ -93,7 +94,7 @@ func TestTheLauncherCommandServesEveryRoleOfARolesDirectory(t *testing.T) {
 			t.Fatalf("role %s hello = %#v, want its own token, the sandbox and POD_UID's pod", role, hello)
 		}
 	}
-	if !testwait.Holds(testwait.Bounded(t, 1<<60, 30*time.Second), testwait.Poll, func() bool {
+	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
 		return strings.Contains(stderr.String(), "tester: launcher: connected") && strings.Contains(stderr.String(), "reviewer: launcher: connected")
 	}) {
 		t.Fatalf("the launcher logged %q, want each role's acknowledged hello behind its role's name", stderr.String())
@@ -574,6 +575,74 @@ func TestTheLaunchersCommandLineForItsPackIsOnePackRefsReads(t *testing.T) {
 	}
 }
 
+// The command line the launcher runs its watchman's init with is read by `legion launcher watchman`
+// whole (launcher.WatchmanArgv, which answers what watchmanLaunch builds): the cover, the workspace
+// and the state directory all reach the refusal of a process that is not the init of a PID
+// namespace of its own, where a flag the command did not register would end it with its usage, and
+// a microVM pod's, with --microvm, reaches the refusal naming the launcher, which it makes only once
+// it has read --microvm. Every refusal is a failure before watchman started, so each exits
+// launcher.WatchmanSetupFailedExit, a word after the flags and an omitted state directory among
+// them, never the 2 of a usage error. `legion launcher --help` does not offer it. The controls are
+// the launcher's own command lines for a workspace or a state directory given as a relative path,
+// each refused by name before that check, so every flag is read and not merely parsed past.
+func TestTheLaunchersCommandLineForItsWatchmanIsOneWatchmanReads(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	if code := run(context.Background(), []string{"legion", "launcher", "--help"}, &stdout, &stderr); code != 0 || strings.Contains(stdout.String()+stderr.String(), " "+launcher.WatchmanSubcommand+" ") {
+		t.Fatalf("launcher --help: exit %d, stdout %q, stderr %q; want its usage without the hidden %s", code, stdout.String(), stderr.String(), launcher.WatchmanSubcommand)
+	}
+	watchman := launcher.WatchmanConfig{
+		RoleCover: launcher.RoleCover{
+			RolesDir: "/var/run/legion/roles", Home: "/home/legion",
+			HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion",
+		},
+		Workspace: "/legion/workspaces/acme/widgets/legion-208", StateDir: launcher.WatchmanDir,
+	}
+	relativeWorkspace, relativeState, microVM := watchman, watchman, watchman
+	relativeWorkspace.Workspace, relativeState.StateDir, microVM.MicroVM = "legion-208", "watchman", true
+	for _, tc := range []struct {
+		name, says string
+		cfg        launcher.WatchmanConfig
+	}{
+		{"the launcher's own command line", "watchman: not the init of a PID namespace of its own", watchman},
+		{"a microVM pod's command line", "watchman: runs only under the launcher", microVM},
+		{"a relative workspace", `watchman: the workspace "legion-208" is no absolute path`, relativeWorkspace},
+		{"a relative state directory", `watchman: the state directory "watchman" is no absolute path`, relativeState},
+	} {
+		argv, err := launcher.WatchmanArgv(tc.cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(argv) < 3 || argv[1] != "launcher" || argv[2] != launcher.WatchmanSubcommand {
+			t.Fatalf("the launcher runs its watchman's init as %q, want this binary's launcher %s", argv, launcher.WatchmanSubcommand)
+		}
+		stdout.Reset()
+		stderr.Reset()
+		code := run(context.Background(), append([]string{"legion", "launcher", launcher.WatchmanSubcommand}, argv[3:]...), &stdout, &stderr)
+		if code != launcher.WatchmanSetupFailedExit || !strings.Contains(stderr.String(), tc.says) || stdout.Len() != 0 {
+			t.Errorf("%s (%q): exit %d, stdout %q, stderr %q; want exit %d, %q and nothing on stdout", tc.name, argv[3:], code, stdout.String(), stderr.String(), launcher.WatchmanSetupFailedExit, tc.says)
+		}
+	}
+	argv, err := launcher.WatchmanArgv(watchman)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, says string
+		args       []string
+	}{
+		{"a word after the flags", `legion launcher watchman: unexpected argument "stray"`, append(slices.Clone(argv[3:]), "stray")},
+		{"no state directory", `watchman: the state directory "" is no absolute path`, slices.DeleteFunc(slices.Clone(argv[3:]), func(arg string) bool { return arg == "--state-dir" || arg == launcher.WatchmanDir })},
+	} {
+		stdout.Reset()
+		stderr.Reset()
+		code := run(context.Background(), append([]string{"legion", "launcher", launcher.WatchmanSubcommand}, tc.args...), &stdout, &stderr)
+		if code != launcher.WatchmanSetupFailedExit || !strings.Contains(stderr.String(), tc.says) || stdout.Len() != 0 {
+			t.Errorf("%s (%q): exit %d, stdout %q, stderr %q; want exit %d, %q and nothing on stdout", tc.name, tc.args, code, stdout.String(), stderr.String(), launcher.WatchmanSetupFailedExit, tc.says)
+		}
+	}
+}
+
 // Every line the launcher writes passes the URL rule. A far side at --connect that is no daemon
 // answers the hello with a line that is no frame, which the launcher quotes in the line that says
 // the connection failed: in the controller pod's container on the launcher's own stderr, in an
@@ -653,11 +722,11 @@ func TestTheLauncherCommandWritesNoURLCredentials(t *testing.T) {
 			go func() {
 				exited <- run(ctx, append([]string{"legion", "launcher", "--sandbox", "s", "--pod-uid", "p", "--stop-grace", "2s"}, tc.args...), &stdout, &stderr)
 			}()
-			// The log and the exit are each waited for with no span of their own (testwait), so a
-			// launcher a loaded machine makes slow passes and one that never gets there fails by
+			// The log is waited for with testwait.Remaining and the exit with testwait.Receive, so
+			// a launcher a loaded machine makes slow passes and one that never gets there fails by
 			// name before the test binary's deadline.
 			if tc.until != "" {
-				if !testwait.Holds(testwait.Bounded(t, 1<<60, 30*time.Second), testwait.Poll, func() bool { return strings.Contains(stderr.String(), tc.until) }) {
+				if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool { return strings.Contains(stderr.String(), tc.until) }) {
 					t.Fatalf("the launcher logged %q, want %q", stderr.String(), tc.until)
 				}
 				cancel()
@@ -704,10 +773,10 @@ func TestTheLauncherCommandWritesNoPartOfAUserinfoCutBeforeItsAt(t *testing.T) {
 		exited <- run(ctx, []string{"legion", "launcher", "--sandbox", "s", "--pod-uid", "p", "--stop-grace", "2s",
 			"--connect", connect, "--token-file", token, "--role", "controller", "--private-dir", t.TempDir()}, &stdout, &stderr)
 	}()
-	// The log and the exit are each waited for with no span of their own (testwait), so a launcher
-	// a loaded machine makes slow passes and one that never gets there fails by name before the
-	// test binary's deadline.
-	if !testwait.Holds(testwait.Bounded(t, 1<<60, 30*time.Second), testwait.Poll, func() bool {
+	// The log is waited for with testwait.Remaining and the exit with testwait.Receive, so a
+	// launcher a loaded machine makes slow passes and one that never gets there fails by name
+	// before the test binary's deadline.
+	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
 		return strings.Contains(stderr.String(), "launcher: daemon connection:")
 	}) {
 		t.Fatalf("the launcher logged %q, want its failed daemon connection", stderr.String())
@@ -724,12 +793,12 @@ func TestTheLauncherCommandWritesNoPartOfAUserinfoCutBeforeItsAt(t *testing.T) {
 
 // refusalContext is the context of a launcher run that must refuse what launcher.Run refuses. The
 // command writes that refusal only while its context is live: an error once the context has ended
-// is the container's stop, which exits 0 (newLauncherCommand). So the context has no span of its
-// own, which a refusal a loaded machine makes slow would outlast; its one bound is what is left of
-// the test binary's deadline less 30 s (testwait.Bounded), so a launcher that dials the unreachable
-// daemon instead of refusing still ends, and the row fails naming the refusal it wanted.
+// is the container's stop, which exits 0 (newLauncherCommand). So the context's bound is
+// testwait.Remaining's, not a short span that a refusal a loaded machine makes slow would outlast,
+// and a launcher that dials the unreachable daemon instead of refusing still ends at it, and the
+// row fails naming the refusal it wanted.
 func refusalContext(t *testing.T) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), testwait.Bounded(t, 1<<60, 30*time.Second))
+	return context.WithTimeout(context.Background(), testwait.Remaining(t))
 }
 
 // notADaemon is a far side at a launcher's --connect that is no daemon: it answers every hello

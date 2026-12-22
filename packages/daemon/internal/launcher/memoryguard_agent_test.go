@@ -347,7 +347,8 @@ func agentRoles(t *testing.T, command uint64) (*guardPod, *guardRig, map[string]
 		served[i] = make(chan struct{})
 		go func() {
 			defer close(served[i])
-			listener.codeReturned(m.serve(ctx, listener.Addr().String()))
+			_, err := m.serve(ctx, listener.Addr().String())
+			listener.codeReturned(err)
 		}()
 	}
 	t.Cleanup(func() {
@@ -355,7 +356,7 @@ func agentRoles(t *testing.T, command uint64) (*guardPod, *guardRig, map[string]
 		for what, done := range map[string]<-chan struct{}{"the tester's connection": served[0], "the reviewer's connection": served[1], "the memory guard": guarded} {
 			select {
 			case <-done:
-			case <-time.After(cleanupBeforeDeadline(t)):
+			case <-time.After(cleanupBound(t)):
 				t.Errorf("%s did not return after its context ended; the launcher's log: %s", what, stderr.String())
 			}
 		}

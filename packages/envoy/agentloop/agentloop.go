@@ -110,11 +110,17 @@ type Model struct {
 	Endpoint Endpoint
 	// ID is the model id the provider knows the model by, and Effort the reasoning effort
 	// asked of it, in the provider's own words. An empty Effort leaves the provider's
-	// default.
+	// default. Two words are the loop's own: "off", no reasoning at all, and
+	// EffortThinkingOff.
 	ID, Effort string
 	// Price is what the model charges, and is what every Usage.CostUSD is computed from.
 	Price Price
 }
+
+// EffortThinkingOff asks a model for no thinking and leaves the rest of its reply at the
+// provider's default effort: on the Messages API thinking disabled with no output_config effort,
+// where "off" sends effort low beside it; on an OpenAI API it is "none", as "off" is.
+const EffortThinkingOff = "thinking-off"
 
 // validate is whether the model is one this package can call at all: it names a model and its
 // endpoint reads a token. Run and Decide make the same two checks, and say the same thing of a
@@ -424,6 +430,10 @@ type Usage struct {
 	// prompt_tokens + completion_tokens + reasoning_tokens counts it apart, and Output is
 	// completion_tokens + reasoning_tokens. A usage with no total_tokens is read as OpenAI's.
 	Input, Output, CacheWrite, CacheRead, Reasoning int
+	// ReasoningReported says the provider reported Reasoning, 0 included; a usage with no
+	// reasoning count of the provider's has Reasoning 0 and this false, so a caller tells a
+	// reported 0 from no report.
+	ReasoningReported bool
 	// CostUSD is those counts priced with Model.Price.
 	CostUSD float64
 	// Metered is false when the provider reported no counts at all, so that a zero Usage

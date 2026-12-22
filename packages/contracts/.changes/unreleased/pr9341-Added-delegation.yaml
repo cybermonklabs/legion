@@ -1,0 +1,6 @@
+kind: Added
+body: >-
+  Session actors retain the proven acting session in Dispatch reads, events and targeted deliveries. The shared delegation-only refusal code identifies a request outside a delegated credential's reads and text answers.
+time: 2026-12-13T04:04:32Z
+custom:
+  Issue: pr9341

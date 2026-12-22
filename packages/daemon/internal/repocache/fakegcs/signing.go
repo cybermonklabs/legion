@@ -322,8 +322,8 @@ type signBlobRequest struct {
 	Delegates []string `json:"delegates"`
 }
 
-// signBlobResponse is the IAM Credentials API's SignBlobResponse: the id of the key that signed,
-// and the signature in base64.
+// signBlobResponse is the IAM Credentials API's SignBlobResponse, as Google documents it: the id
+// of the key that signed, and the signature in base64.
 type signBlobResponse struct {
 	KeyID      string `json:"keyId"`
 	SignedBlob string `json:"signedBlob"`

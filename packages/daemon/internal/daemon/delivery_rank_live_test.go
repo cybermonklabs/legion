@@ -101,6 +101,7 @@ func TestDeliveryRankLive(t *testing.T) {
 		{"c-rank-readers-tie", false, false, (*deliveryRankProof).readersTie},
 		{"c-rank-readers-edit", false, true, (*deliveryRankProof).readersEdit},
 		{"c-rank-readers-chain", false, false, (*deliveryRankProof).readersChain},
+		{"c-rank-readers-bot", false, false, (*deliveryRankProof).readersBot},
 		// c-clients: the Codex plugin's dispatch tool and a session's own dispatch command read the rank as Dispatch answers it.
 		{"c-clients", false, false, (*deliveryRankProof).clients},
 		// c-rank-source: exact dependency explanations, private done boundaries and stored stack lending.

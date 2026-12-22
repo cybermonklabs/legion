@@ -61,17 +61,16 @@ func renderDispatch(t *testing.T, args *gcp.DispatchArgs) *pulumitest.Mocks {
 	return m
 }
 
-// withUnrelatedCSISecrets gives args the two other secrets the app mounts through the CSI driver,
-// the Azure key and the answerer's token, neither of them a seed.
+// withUnrelatedCSISecrets gives args the other secret the app mounts through the CSI driver, the
+// Azure key, which is no seed.
 func withUnrelatedCSISecrets(args *gcp.DispatchArgs) *gcp.DispatchArgs {
 	setAzureKey(args)
-	setChatEndpoint(args)
 	return args
 }
 
-// dispatchBesideCSISecrets names the Dispatch render with the app's two other CSI secrets
+// dispatchBesideCSISecrets names the Dispatch render with the app's other CSI secret
 // (withUnrelatedCSISecrets) among seededComponents and tokenComponents.
-const dispatchBesideCSISecrets = "gcp:Dispatch beside its other CSI secrets"
+const dispatchBesideCSISecrets = "gcp:Dispatch beside its other CSI secret"
 
 // componentNamed is the component of components named name.
 func componentNamed(t *testing.T, components []seedComponent, name string) seedComponent {
@@ -348,9 +347,9 @@ func requireCSISeedRoute(t *testing.T, m *pulumitest.Mocks) {
 }
 
 // requireOtherDispatchSecrets holds the app's secrets other than its NATS credential, in m, a
-// Dispatch render with the Azure key and the answerer's token (withUnrelatedCSISecrets), to what
-// they always were: the projected account token the app presents to the listener, and the two
-// CSI secrets, each with its volume, its read-only mount in envoy-dispatch and its class.
+// Dispatch render with the Azure key (withUnrelatedCSISecrets), to what they always were: the
+// projected account token the app presents to the listener, and the CSI secret, with its volume,
+// its read-only mount in envoy-dispatch and its class.
 func requireOtherDispatchSecrets(t *testing.T, m *pulumitest.Mocks) {
 	t.Helper()
 	template := deploymentPodTemplate(t, m, "example-dispatch")
@@ -363,7 +362,6 @@ func requireOtherDispatchSecrets(t *testing.T, m *pulumitest.Mocks) {
 		mountAt(t, app, "/var/run/secrets/envoy-listener"), "the app mounts its account token where it did")
 	for _, other := range []struct{ volume, file, secret, dir string }{
 		{"azure-embed-key", "key", azureEmbedKeySecret, "/var/run/secrets/azure-embed"},
-		{"chat-token", "token", chatTokenSecret, "/var/run/secrets/chat-token"},
 	} {
 		require.Equal(t, csiSecretVolume(other.volume), volumes[other.volume], "the app's %s volume keeps its fields", other.volume)
 		require.Equal(t, map[string]any{"name": other.volume, "mountPath": other.dir, "readOnly": true}, mountAt(t, app, other.dir),

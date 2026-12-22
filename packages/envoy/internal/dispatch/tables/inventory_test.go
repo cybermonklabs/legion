@@ -75,6 +75,7 @@ var sharedFiles = []string{
 	"internal/cistore/write_loss_recovery_test.go", "internal/cistore/writer_test.go",
 	"internal/contracts/ci_lane.go", "internal/contracts/ci_ok.go", "internal/contracts/dedupe.go", "internal/contracts/dispatch_frame.go",
 	"internal/contracts/dispatch_frame_generated.go", "internal/contracts/generated.go",
+	"internal/contracts/github_ci.go",
 	"internal/contracts/listenerwire.go", "internal/contracts/message_envelope.go",
 	"internal/contracts/normalize.go", "internal/contracts/plan_rating.go", "internal/contracts/step_answers.go",
 	"internal/contracts/step_place.go", "internal/contracts/subject_project.go",
@@ -82,6 +83,7 @@ var sharedFiles = []string{
 	"internal/contracts/ci_lane_test.go", "internal/contracts/ci_observations_test.go", "internal/contracts/dedupe_test.go",
 	"internal/contracts/dispatch_frame_test.go", "internal/contracts/envelope_size_test.go",
 	"internal/contracts/export_test.go", "internal/contracts/generated_test.go",
+	"internal/contracts/github_ci_test.go",
 	"internal/contracts/golden_test.go", "internal/contracts/message_envelope_test.go",
 	"internal/contracts/normalize_pushed_at_test.go",
 	"internal/contracts/normalize_test.go", "internal/contracts/parallel_rule_test.go",
@@ -90,19 +92,22 @@ var sharedFiles = []string{
 	"internal/contracts/verdict_app_test.go",
 }
 
-func TestEveryDispatchPackageBelongsToOneModule(t *testing.T) {
-	t.Run("repository", func(t *testing.T) {
-		set, problems := inventoryProblems(t, os.DirFS(repositoryRoot(t)), inventoryLists{outside: outsidePaths, shared: sharedFiles})
-		problems = append(problems, set.OrderProblems()...)
-		if len(problems) > 0 {
-			var lines []string
-			for _, p := range problems {
-				lines = append(lines, p.Message)
-			}
-			t.Errorf("%d problems:\n%s", len(problems), strings.Join(lines, "\n"))
+// TestEveryDispatchPackageOfTheRepositoryBelongsToOneModule reads the checkout's module
+// (repositoryRoot), so tables_repository_test runs it, the one target that holds the module's
+// files; TestEveryDispatchPackageBelongsToOneModule holds the same rules over fixture trees.
+func TestEveryDispatchPackageOfTheRepositoryBelongsToOneModule(t *testing.T) {
+	set, problems := inventoryProblems(t, os.DirFS(repositoryRoot(t)), inventoryLists{outside: outsidePaths, shared: sharedFiles})
+	problems = append(problems, set.OrderProblems()...)
+	if len(problems) > 0 {
+		var lines []string
+		for _, p := range problems {
+			lines = append(lines, p.Message)
 		}
-	})
+		t.Errorf("%d problems:\n%s", len(problems), strings.Join(lines, "\n"))
+	}
+}
 
+func TestEveryDispatchPackageBelongsToOneModule(t *testing.T) {
 	t.Run("the GOOS/GOARCH pairs are go tool dist list's", func(t *testing.T) {
 		out, err := testgo.Output(exec.CommandContext(t.Context(), "go", "tool", "dist", "list"))
 		if err != nil {

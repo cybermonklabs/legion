@@ -14,6 +14,7 @@ go_library(
         "github_actions.go",
         "githubactions.go",
         "lifetimebound.go",
+        "policy_retry.go",
         "pool.go",
         "remedy.go",
         "signinauthority.go",
@@ -48,6 +49,7 @@ go_library(
 go_test(
     name = "cipherclient_test",
     srcs = [
+        "accountsession_policy_retry_test.go",
         "accountsession_test.go",
         "airlock_placeholder_test.go",
         "connproof_test.go",
@@ -96,6 +98,7 @@ go_test(
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipherclient/accountsessiontest",
         "//packages/envoy/internal/cipherclient/repeatprobe",
         "//packages/envoy/internal/ciphertoken",

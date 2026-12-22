@@ -8,8 +8,9 @@
 # leg_selection.test.sh holds): a started leg it lacks, or one short of its invocation or
 # empty-part record, an artifact of a job the run did not start, another run's manifest and a call
 # without --run are refused; a pull request's run whose newest gate record
-# (ci-gate-<attempt>/gate.json) tested nothing covers nothing, and the same run without that record
-# is refused as partial; --from-graph puts
+# (ci-gate-<attempt>/gate.json) held it covers nothing, while the same run whose gate decided
+# `check`, or that holds no record, is refused as partial, and one whose record is unread is
+# refused; --from-graph puts
 # each test in its class's unit and holds what each wrapper runs (a deadline's src, a Go wrapper's
 # inner test, a service owner's inner test or harness).
 #
@@ -214,17 +215,28 @@ check "lists a timed Bun owner's test file by the owner's label" \
   "$(has "$list" "bun${tab}bunpkg/b.test.ts${tab}test-arm64/arm64${tab}//bunpkg:timed_test")"
 check "lists no Bun runner or tools runner as a harness" "$(lacks "$list" "runner.sh\|with-tools.sh")"
 
-echo "case: a pull request's run whose gate tested nothing ran no leg, and reads as covering nothing"
+echo "case: a pull request's run whose gate held it ran no leg, and reads as covering nothing"
 mkdir -p "$work/gated"
 STARTED="test-arm64 test-x86_64 test-browser" selected "$work/gated"
+check "the control: its selection names the three test jobs and it kept no leg" \
+  "$(is "$(jq -r '.started | join(" ")' "$work/gated/ci-targets/selection.json"):$(find "$work/gated" -maxdepth 1 -name 'bazel-bep-*' | wc -l)" "test-arm64 test-browser test-x86_64:0")"
 mkdir -p "$work/gated/ci-gate-1"
-jq -n '{run_id: "1", run_attempt: "1", decision: "unapproved"}' > "$work/gated/ci-gate-1/gate.json"
+jq -n '{run_id: "1", run_attempt: "1", decision: "held"}' > "$work/gated/ci-gate-1/gate.json"
 from_bep "$work/gated" 1 gated
 check "exits 0" "$(is "$status" 0)"
-check "says the gate's decision" "$(contains "$(cat "$work/err")" "gate decided unapproved, so it started no test job")"
+check "says the gate's decision" "$(contains "$(cat "$work/err")" "gate decided held, so it started no test job")"
 check "lists no test" "$(lacks "$(cat "$work/out")" "^go${tab}")"
 check "reports no missing leg" "$(lacks "$(cat "$work/err")" "UNKNOWN")"
-# The control: the same run without the gate record owes every started leg, and has none.
+# The controls: the same run whose gate decided check, or holds no record, owes every started leg,
+# and has none.
+jq -n '{run_id: "1", run_attempt: "1", decision: "check"}' > "$work/gated/ci-gate-1/gate.json"
+from_bep "$work/gated" 1 checked
+check "a check decision owes every started leg, and is refused as partial" \
+  "$(is "$status:$(contains "$(cat "$work/err")" "UNKNOWN: the run's selection says its route started this leg")" 2:true)"
+jq -n '{run_id: "2", run_attempt: "1", decision: "held"}' > "$work/gated/ci-gate-1/gate.json"
+from_bep "$work/gated" 1 unread
+check "a record of another run is unread, and refused" \
+  "$(is "$status:$(contains "$(cat "$work/err")" "UNKNOWN: $work/gated/ci-gate-1/gate.json is no gate record of run 1")" 2:true)"
 rm -r "$work/gated/ci-gate-1"
 from_bep "$work/gated" 1 ungated
 check "without the gate record it is refused as partial" "$(is "$status" 2)"
@@ -317,7 +329,8 @@ check "lists the started job's tests, exits 0 and says nothing on stderr" \
 
 echo "case: a started leg is owed its invocation, or, where it ran no test, its empty-part record"
 mkdir -p "$work/bep-owed"
-cp -r "$data/bep/bazel-bep-test-arm64-1" "$data/bep/bazel-bep-test-x86_64-1" "$work/bep-owed/"
+cp -r "$data/bep/bazel-bep-test-arm64-1" "$data/bep/bazel-bep-test-x86_64-1" "$work/bep-owed/" &&
+  chmod -R u+w "$work/bep-owed/bazel-bep-test-x86_64-1" || exit 1
 selected "$work/bep-owed"
 rm "$work/bep-owed/bazel-bep-test-x86_64-1/ordinary/bep.json"
 printf '%064d\n' 0 > "$work/bep-owed/bazel-bep-test-x86_64-1/empty-part"
@@ -337,7 +350,8 @@ check "with that leg's empty-part record, the list is complete and exits 0" "$(i
 
 echo "case: every label of a started leg has a test result in its ordinary/bep.json, or the list is refused"
 mkdir -p "$work/bep-unreported"
-cp -r "$data/bep/bazel-bep-test-arm64-1" "$data/bep/bazel-bep-test-x86_64-1" "$work/bep-unreported/"
+cp -r "$data/bep/bazel-bep-test-arm64-1" "$data/bep/bazel-bep-test-x86_64-1" "$work/bep-unreported/" &&
+  chmod -R u+w "$work/bep-unreported/bazel-bep-test-x86_64-1" || exit 1
 selected "$work/bep-unreported"
 manifest="$work/bep-unreported/ci-targets/selection.json"
 jq '.legs["test-x86_64"]["1"].labels += ["//never/reported:x_test"]' "$manifest" > "$manifest.tmp" && mv "$manifest.tmp" "$manifest"
@@ -351,7 +365,8 @@ check "exits 2 naming the leg and the label, read from ordinary/bep.json alone" 
 
 echo "case: a cut build-event file of a started leg is refused, naming it, not raised"
 mkdir -p "$work/bep-cut"
-cp -r "$data/bep/bazel-bep-test-arm64-1" "$data/bep/bazel-bep-test-x86_64-1" "$work/bep-cut/"
+cp -r "$data/bep/bazel-bep-test-arm64-1" "$data/bep/bazel-bep-test-x86_64-1" "$work/bep-cut/" &&
+  chmod -R u+w "$work/bep-cut/bazel-bep-test-x86_64-1" || exit 1
 selected "$work/bep-cut"
 printf '{"id":{"testResult":{"label":"//pac' >> "$work/bep-cut/bazel-bep-test-x86_64-1/ordinary/bep.json"
 from_bep "$work/bep-cut" 1 cut
@@ -377,7 +392,7 @@ check "--from-bep without --run exits 2" "$(is "$status:$(contains "$(cat "$work
 root="$work/root-wrap"
 mkdir -p "$root/.github/workflows" "$root/pkg"
 touch "$root/pkg/walk.test.sh" "$root/pkg/e2e.test.sh" "$root/pkg/tools.test.sh" "$root/pkg/b.test.ts" \
-  "$root/pkg/tool.test.sh" "$root/pkg/held.test.ts"
+  "$root/pkg/tool.test.sh" "$root/pkg/held.test.ts" "$root/pkg/check.sh" "$root/pkg/step.sh"
 cp "$work/root-bep/.github/workflows/ci.yaml" "$root/.github/workflows/ci.yaml"
 wrap_graph > "$work/wrap.jsonl"
 
@@ -414,11 +429,15 @@ check "a with_tools_test that wraps the Bun runner holds the Bun files its args 
   "$(has "$list" "bun${tab}pkg/held.test.ts${tab}test-arm64/arm64${tab}//pkg:docker_bun_test")"
 check "a with_tools_test given a deadline that wraps harness.sh holds its harness" \
   "$(has "$list" "harness${tab}pkg/tool.test.sh${tab}test-arm64/arm64${tab}//pkg:tool_harness_test")"
-check "no runner is held as a harness" "$(lacks "$list" "deadline.sh\|wrapper.sh\|dispatch-build-test.sh\|with-tools.sh\|runner.sh\|harness.sh")"
+check "a with_tools_test that wraps checkout.sh on a script holds that script" \
+  "$(has "$list" "harness${tab}pkg/check.sh${tab}test-arm64/arm64${tab}//pkg:tool_checkout_test")"
+check "a with_tools_test that wraps checkout.sh on a step holds the script the step runs" \
+  "$(has "$list" "harness${tab}pkg/step.sh${tab}test-arm64/arm64${tab}//pkg:tool_step_test")"
+check "no runner is held as a harness" "$(lacks "$list" "deadline.sh\|wrapper.sh\|dispatch-build-test.sh\|with-tools.sh\|runner.sh\|harness.sh\|checkout.sh")"
 check "no inner test is a target of its own, and every test is in a unit" \
   "$(lacks "$list" "_inner\|^target${tab}\|${tab}no-unit${tab}")"
-check "eleven Go and harness tests, and two Bun files, in all" \
-  "$(is "$(count "$list" "^\(go\|harness\)${tab}")/$(count "$list" "^bun${tab}")" 11/2)"
+check "thirteen Go and harness tests, and two Bun files, in all" \
+  "$(is "$(count "$list" "^\(go\|harness\)${tab}")/$(count "$list" "^bun${tab}")" 13/2)"
 
 echo "case: a leg's BEP names a Go wrapper's public test, and its inner's package is listed under it"
 # The BEP names the public test alone, an sh_test: Bazel posts no event of an inner, which no
