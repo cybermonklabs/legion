@@ -11,7 +11,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -48,7 +50,6 @@ type gateDependencies struct {
 	termination string
 	newGroups   func(config.GateInputs) *groups.Reader
 	convert     func(cedarconvert.Inputs) (policyrev.PolicyChange, error)
-	github      *secrets.GitHubApp
 }
 
 func runPolicyGate(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string, deps gateDependencies) int {
@@ -91,8 +92,13 @@ func runPolicyGate(ctx context.Context, args []string, stdout, stderr io.Writer,
 		fmt.Fprintf(stderr, "policy gate: %v\n", err)
 		return 2
 	}
+	githubBase, err := gateTestGitHubBase(cfg.Secrets.Store(), getenv)
+	if err != nil {
+		fmt.Fprintf(stderr, "policy gate: %v\n", err)
+		return 2
+	}
 	started := time.Now()
-	report, err := collectPolicyGate(ctx, cfg, *controls, getenv, deps)
+	report, err := collectPolicyGate(ctx, cfg, *controls, githubBase, getenv, deps)
 	if err != nil {
 		report.Unknown = append(report.Unknown, err.Error())
 		report.AllowUnknown = false
@@ -213,7 +219,28 @@ func writeGateTermination(file *os.File, line []byte) error {
 	return nil
 }
 
-func collectPolicyGate(ctx context.Context, cfg config.GateInputs, controls bool, getenv func(string) string, deps gateDependencies) (policygate.Report, error) {
+func gateTestGitHubBase(storeName string, getenv func(string) string) (string, error) {
+	const setting = "BROKER_AIRLOCK_TEST_GITHUB_API_BASE"
+	raw := strings.TrimSpace(getenv(setting))
+	if raw == "" {
+		return "", nil
+	}
+	backend, err := backends.Lookup(storeName)
+	if err != nil {
+		return "", err
+	}
+	if err := refuseAirlockTestSettingsInProduction(config.Config{AirlockTestGitHubAPIBase: raw}, backend); err != nil {
+		return "", err
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+		(u.Hostname() != "localhost" && !net.ParseIP(u.Hostname()).IsLoopback()) {
+		return "", fmt.Errorf("%s must name a loopback HTTP(S) URL", setting)
+	}
+	return raw, nil
+}
+
+func collectPolicyGate(ctx context.Context, cfg config.GateInputs, controls bool, githubBase string, getenv func(string) string, deps gateDependencies) (policygate.Report, error) {
 	profiles, err := readProfiles(cfg.ProfilesFile, cfg.Configuration.RegisteredServices)
 	if err != nil {
 		return policygate.Report{}, fmt.Errorf("read the profiles: %w", err)
@@ -275,10 +302,7 @@ func collectPolicyGate(ctx context.Context, cfg config.GateInputs, controls bool
 		}
 		return report, err
 	}
-	github := newGitHubApp(config.Config{KMSAppSecrets: cfg.KMSAppSecrets}, nil, newKMS())
-	if deps.github != nil {
-		github = *deps.github
-	}
+	github := newGitHubApp(config.Config{KMSAppSecrets: cfg.KMSAppSecrets, AirlockTestGitHubAPIBase: githubBase}, nil, newKMS())
 	values, served, err := preReadGateApps(ctx, sources, unserved, opened.Store, github)
 	if err != nil {
 		return report, err

@@ -65,6 +65,14 @@ type ControlResult struct {
 	Differences []Difference `json:"differences"`
 }
 
+type OwnerControlResult struct {
+	Name       string   `json:"name"`
+	Credential string   `json:"credential"`
+	Caught     bool     `json:"caught"`
+	Fixture    bool     `json:"fixture,omitempty"`
+	Unknown    []string `json:"unknown"`
+}
+
 type Owner struct {
 	Owner  string `json:"owner"`
 	Source string `json:"source"`
@@ -85,19 +93,20 @@ type Tokens struct {
 }
 
 type Report struct {
-	Revision                 string           `json:"revision,omitempty"`
-	Sources                  map[string]Count `json:"sources"`
-	Owners                   map[string]Owner `json:"owners"`
-	Differences              []Difference     `json:"differences"`
-	ExpectedDifferences      []Difference     `json:"expected_differences"`
-	Unserved                 []Case           `json:"unserved"`
-	Multiple                 []Case           `json:"multiple"`
-	Controls                 []ControlResult  `json:"controls"`
-	Tokens                   Tokens           `json:"tokens"`
-	Unknown                  []string         `json:"unknown"`
-	ConfigurationDifferences []string         `json:"configuration_differences,omitempty"`
-	Duration                 time.Duration    `json:"duration_ns"`
-	AllowUnknown             bool             `json:"allow_unknown,omitempty"`
+	Revision                 string               `json:"revision,omitempty"`
+	Sources                  map[string]Count     `json:"sources"`
+	Owners                   map[string]Owner     `json:"owners"`
+	Differences              []Difference         `json:"differences"`
+	ExpectedDifferences      []Difference         `json:"expected_differences"`
+	Unserved                 []Case               `json:"unserved"`
+	Multiple                 []Case               `json:"multiple"`
+	Controls                 []ControlResult      `json:"controls"`
+	OwnerControls            []OwnerControlResult `json:"owner_controls,omitempty"`
+	Tokens                   Tokens               `json:"tokens"`
+	Unknown                  []string             `json:"unknown"`
+	ConfigurationDifferences []string             `json:"configuration_differences,omitempty"`
+	Duration                 time.Duration        `json:"duration_ns"`
+	AllowUnknown             bool                 `json:"allow_unknown,omitempty"`
 }
 
 func (r *Report) RejectOwners(problems []policy.OwnerProblem) {
@@ -109,7 +118,8 @@ func (r *Report) RejectOwners(problems []policy.OwnerProblem) {
 
 func (r Report) ExitCode() int {
 	if len(r.Differences) != 0 || len(r.Tokens.Failures) != 0 || r.Tokens.Revoked < r.Tokens.Minted ||
-		slices.ContainsFunc(r.Controls, func(c ControlResult) bool { return !c.Caught }) {
+		slices.ContainsFunc(r.Controls, func(c ControlResult) bool { return !c.Caught }) ||
+		slices.ContainsFunc(r.OwnerControls, func(c OwnerControlResult) bool { return !c.Caught }) {
 		return 1
 	}
 	if len(r.Unknown) != 0 && !r.AllowUnknown {
@@ -130,6 +140,7 @@ func (r Report) Summary() ([]byte, error) {
 		"expected_differences": len(r.ExpectedDifferences), "unserved": len(r.Unserved),
 		"multiple": len(r.Multiple), "controls": len(r.Controls),
 		"controls_caught": caught,
+		"owner_controls":  r.OwnerControls,
 		"tokens":          r.Tokens,
 		"unknown":         r.Unknown, "configuration_differences": r.ConfigurationDifferences,
 		"duration_ms": r.Duration.Milliseconds(), "exit_code": r.ExitCode(),

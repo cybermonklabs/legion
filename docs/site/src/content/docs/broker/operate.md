@@ -3124,6 +3124,7 @@ Use `group:<email>` to read the members of a group that covers the people in the
 The gate uses the broker's existing group member reader and does not list directory users.
 Use `records` only without a directory account; the gate then compares the people named by settings, policy and records, plus outsiders.
 `--controls` injects faults into copies of the conversion and checks that each fault changes a compared answer.
+It also checks that removing an owner or replacing one with `shared` refuses conversion and names the affected credential in `owner_controls`.
 
 An evaluation prints one canonical JSON summary line and copies it to `/dev/termination-log` when the process can open that file for writing.
 The full report goes to `--report`, or to standard output when no file is named.

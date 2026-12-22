@@ -2,7 +2,10 @@ package policygate
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -10,8 +13,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/cedarconvert"
 	"github.com/sjawhar/envoy/internal/cipher/cedarpolicy"
+	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
@@ -19,6 +24,8 @@ const controlPerson = "policy-gate-control@example.invalid"
 
 var repositoryEquality = regexp.MustCompile(`context\.target\.repository == GitHubRepository::("[^"/]+/[^"/]+")`)
 var requesterPerson = regexp.MustCompile(`\bprincipal in \[Person::"(?:[^"\\]|\\.)*"`)
+
+const automaticCondition = `context.decision == "automatic"`
 
 func runControls(ctx context.Context, in Inputs, rows policyrev.Rows, principals []policy.Requester, report *Report) error {
 	type fault struct {
@@ -33,12 +40,16 @@ func runControls(ctx context.Context, in Inputs, rows policyrev.Rows, principals
 	byName := func(s string) bool {
 		return strings.Contains(s, `action == Action::"use", resource == Profile::`)
 	}
+	appOperation := func(s string) bool {
+		return strings.Contains(s, `action == Action::"app-operation", resource == Credential::`)
+	}
 	faults := []fault{
-		{"widen-repository", selection, widenRepository, compareSelection},
+		{"widen-repository", appOperation, widenRepository, compareSelection},
 		{"raise-permission", selection, raisePermission, compareSelection},
 		{"widen-principal-reach", selection, admitControlOutsider, compareReach},
 		{"change-requester", byName, changeRequester, compareDecisions},
 		{"admit-unseen-outsider", byName, admitControlOutsider, compareDecisions},
+		{"automatic-to-owner-approval", nil, nil, compareDecisions},
 	}
 	known := make(map[string]bool, len(principals))
 	for _, p := range principals {
@@ -78,15 +89,19 @@ func runControls(ctx context.Context, in Inputs, rows policyrev.Rows, principals
 		}{{in, rows, productionPrincipals, false}, {fixture, fixtureRows.Put, fixturePrincipals, true}} {
 			mutated := input.rows
 			mutated.Policies = slices.Clone(input.rows.Policies)
-			changed := false
-			for i, p := range mutated.Policies {
-				if p.Effect != "permit" || !strings.Contains(p.Text, `context.decision == "automatic"`) || !f.matches(p.Text) {
-					continue
-				}
-				if text := f.change(p.Text, outsider); text != p.Text {
-					mutated.Policies[i].Text = text
-					changed = true
-					break
+			var changed bool
+			if f.change == nil {
+				changed = narrowSharedApproval(input.in, &mutated)
+			} else {
+				for i, p := range mutated.Policies {
+					if p.Effect != "permit" || !strings.Contains(p.Text, automaticCondition) || !f.matches(p.Text) {
+						continue
+					}
+					if text := f.change(p.Text, outsider); text != p.Text {
+						mutated.Policies[i].Text = text
+						changed = true
+						break
+					}
 				}
 			}
 			if !changed {
@@ -112,7 +127,65 @@ func runControls(ctx context.Context, in Inputs, rows policyrev.Rows, principals
 		}
 		report.Controls = append(report.Controls, control)
 	}
+	report.OwnerControls = ownerTableControls(in, rows, fixture, fixtureRows.Put)
 	return nil
+}
+
+func ownerTableControls(in Inputs, rows policyrev.Rows, fixture Inputs, fixtureRows policyrev.Rows) []OwnerControlResult {
+	usingFixture := len(rows.Credentials) == 0
+	if usingFixture {
+		fixture.Convert = in.Convert
+		in, rows = fixture, fixtureRows
+	}
+	results := make([]OwnerControlResult, 0, 2)
+	for i, fault := range []struct{ name, reason string }{
+		{"missing-owner-table-entry", "missing from the owner table"},
+		{"shared-owner-table-entry", "shared is not an owner"},
+	} {
+		name := rows.Credentials[i%len(rows.Credentials)].Name
+		broken := in.Inputs
+		broken.Owners = maps.Clone(broken.Owners)
+		if i == 0 {
+			delete(broken.Owners, name)
+		} else {
+			broken.Owners[name] = policy.OwnerShared
+		}
+		change, err := in.Convert(broken)
+		control := OwnerControlResult{Name: fault.name, Credential: name, Unknown: []string{}, Fixture: usingFixture}
+		var owners *cedarconvert.InvalidOwnersError
+		if errors.As(err, &owners) {
+			var refused Report
+			refused.RejectOwners(owners.Problems)
+			control.Unknown = refused.Unknown
+			control.Caught = slices.Equal(owners.Problems, []policy.OwnerProblem{{Name: name, Reason: fault.reason}}) &&
+				reflect.DeepEqual(change, policyrev.PolicyChange{})
+		}
+		results = append(results, control)
+	}
+	return results
+}
+
+func narrowSharedApproval(in Inputs, rows *policyrev.Rows) bool {
+	for _, credential := range rows.Credentials {
+		legacy := in.Sources[credential.Name]
+		group, ok := record.GroupOf(credential.Attributes.Owner)
+		if !ok || legacy.Owner != policy.OwnerShared || legacy.Tier != policy.TierAgent {
+			continue
+		}
+		ownerTest := "principal in Group::" + strconv.Quote(group)
+		for i, p := range rows.Policies {
+			if p.Effect != "permit" || len(p.Credentials) != 1 || p.Credentials[0] != credential.Name ||
+				!strings.Contains(p.Text, `action == Action::"use", resource == Profile::`) || !strings.Contains(p.Text, automaticCondition) {
+				continue
+			}
+			rows.Policies[i].Text = strings.Replace(p.Text, automaticCondition, automaticCondition+" && "+ownerTest, 1)
+			p.ID += "/control-owner-approval"
+			p.Text = strings.Replace(p.Text, automaticCondition, `context.decision == "person" && !(`+ownerTest+")", 1)
+			rows.Policies = append(rows.Policies, p)
+			return true
+		}
+	}
+	return false
 }
 
 func sameControlDifference(a, b Difference) bool {
@@ -183,6 +256,7 @@ func changeRequester(text, outsider string) string {
 // is not served. The fallback gives each fault a distinguishing case without granting live access.
 func fixtureControlInputs(ctx context.Context, base Inputs) (Inputs, error) {
 	const prefix, name = "policy-gate/agent-secrets/", "POLICY_GATE_CONTROL_APP"
+	const account = "google:control@fixture-project.iam.gserviceaccount.com"
 	const value = `{"app_id":"321","kms_key_version":"projects/example/locations/global/keyRings/apps/cryptoKeys/github/cryptoKeyVersions/1"}`
 	profiles, err := policy.ParseProfiles([]byte(`{"profiles":[{
 		"name":"POLICY_GATE_CONTROL_READ","source":"POLICY_GATE_CONTROL_APP",
@@ -194,7 +268,7 @@ func fixtureControlInputs(ctx context.Context, base Inputs) (Inputs, error) {
 	}
 	store := memory.New(memory.Secret{
 		Name: prefix + "policy-gate-control-app", Value: value,
-		Tags: map[string]string{policy.TagType: policy.TypeGitHubAppKMS, policy.TagOwner: controlPerson,
+		Tags: map[string]string{policy.TagType: policy.TypeGitHubAppKMS, policy.TagOwner: policy.OwnerShared,
 			policy.TagTier: policy.TierAgent, policy.TagGitHubOwners: "policy-gate-example", policy.TagRequesters: controlPerson},
 	})
 	loader := policy.Loader{Configuration: policy.Configuration{Prefix: prefix}, Profiles: profiles, Store: store}
@@ -206,7 +280,12 @@ func fixtureControlInputs(ctx context.Context, base Inputs) (Inputs, error) {
 		Inputs: cedarconvert.Inputs{
 			Set: loader.ApplyProfiles(sources), Profiles: profiles,
 			Sources: sources.Secrets, Values: map[string]string{name: value},
-			Owners: map[string]string{name: controlPerson},
+			Owners:      map[string]string{name: "group:policy-gate@example.invalid"},
+			APIAccounts: map[string][]string{"dispatch": {account}},
+			Legacy: config.LegacyGitHubInputs{
+				AppOperations: map[string]config.AppOperationBinding{"dispatch": {Source: name, AppID: "321"}},
+				Repositories:  map[string][]string{account: {"policy-gate-example/widgets"}},
+			},
 		},
 		Revision: base.Revision,
 		Served:   func(credential string) bool { return credential == name },

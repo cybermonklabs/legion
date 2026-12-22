@@ -46,6 +46,19 @@ func TestPolicyGateUsage(t *testing.T) {
 		t.Errorf("gate help = %d, stdout %q, stderr %q", code, out, errs)
 	}
 }
+func TestPolicyGateRejectsNonlocalGitHubTestBases(t *testing.T) {
+	for _, tc := range []struct {
+		store, url string
+	}{
+		{"aws", "http://127.0.0.1:8888"},
+		{"memory", "https://github.example.com"},
+		{"memory", "http://user@localhost"},
+	} {
+		if _, err := gateTestGitHubBase(tc.store, func(string) string { return tc.url }); err == nil {
+			t.Errorf("gate test override %s accepted for %s", tc.url, tc.store)
+		}
+	}
+}
 
 func TestPolicyGateOwnersOnly(t *testing.T) {
 	t.Parallel()
@@ -265,13 +278,23 @@ func TestPolicyGateEquivalentControlsAndCanonicalReport(t *testing.T) {
 		t.Fatalf("termination log = %q, %v; want %q", termination, err, line)
 	}
 	full, err := os.ReadFile(report)
-	var receipt struct{ Controls []struct{ Caught bool } }
-	if err != nil || json.Unmarshal(full, &receipt) != nil || len(receipt.Controls) != 5 {
-		t.Fatalf("report = %s, %v; want all five controls", full, err)
+	var receipt policygate.Report
+	if err != nil || json.Unmarshal(full, &receipt) != nil || len(receipt.Controls) != 6 {
+		t.Fatalf("report = %s, %v; want all six controls", full, err)
+	}
+	for _, want := range []string{"WIDGETS_APP: missing from the owner table", "WIDGETS_APP: shared is not an owner"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("owner control did not name %q in the summary: %s", want, line)
+		}
 	}
 	for i, c := range receipt.Controls {
 		if !c.Caught {
 			t.Errorf("control %d was not caught", i)
+		}
+		if c.Name == "widen-repository" && (c.Fixture || !slices.ContainsFunc(c.Differences, func(d policygate.Difference) bool {
+			return d.Case.Operation != "" && d.Case.Credential == "WIDGETS_APP"
+		})) {
+			t.Errorf("fault did not widen the live App-operation binding: %+v", c)
 		}
 	}
 }
@@ -651,13 +674,27 @@ func TestPolicyGateRepositorySamplingUsesMetadataAndRevokes(t *testing.T) {
 				t.Fatal(err)
 			}
 			app, _, _ := policyGateGitHubStand(t, status)
-			f.deps.github = &app
+			f.env["BROKER_AIRLOCK_TEST_GITHUB_API_BASE"] = app.Base
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("broker tried to reach %s outside the GitHub stand", r.Host)
+				w.WriteHeader(http.StatusBadGateway)
+			}))
+			defer proxy.Close()
+			f.env["HTTPS_PROXY"] = proxy.URL
+			f.record(t)
 			wantCode, wantRevoked := 0, 1
 			if status == http.StatusInternalServerError {
 				wantCode, wantRevoked = 1, 0
 			}
 			reportFile := filepath.Join(t.TempDir(), "report.json")
-			summary := f.run(t, wantCode, "--report", reportFile)
+			env := make([]string, 0, len(f.env))
+			for key, value := range f.env {
+				env = append(env, key+"="+value)
+			}
+			code, summary, stderr := runBinary(t, buildBroker(t), env, "policy", "gate", "github-apps", "--report", reportFile)
+			if code != wantCode {
+				t.Fatalf("exit %d, want %d; stdout %s; stderr %s", code, wantCode, summary, stderr)
+			}
 			var report policygate.Report
 			raw, err := os.ReadFile(reportFile)
 			if err != nil {

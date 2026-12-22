@@ -18,6 +18,7 @@ go_library(
         "//packages/envoy/internal/cipher/appops",
         "//packages/envoy/internal/cipher/cedarconvert",
         "//packages/envoy/internal/cipher/cedarpolicy",
+        "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/ghreqtype",
         "//packages/envoy/internal/cipher/ghselect",
         "//packages/envoy/internal/cipher/githubname",
