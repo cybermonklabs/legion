@@ -51,7 +51,9 @@ import (
 // Progress.OneSink states these cases). The engine writes the hold, and the write that
 // begins it tells the architect once (Engine.HoldForSinks); the load of a completion's report, the
 // one event a caller sends, logs the refusal of that call once (Engine.RefusedForSinks), and the
-// load of any other event logs nothing.
+// load of any other event logs nothing. A read (corerun.Reading: corerun.Runner.StateIn, which the
+// reads of a round make, the state route's among them) writes nothing: it refuses the held issue
+// with the same words and leaves the hold unwritten for the load of an apply.
 //
 // The one exception: the delivered of an owe (workflow.EventDelivered) of a held issue loads, plan
 // and all, since it closes the owe its effect id names and steps no work of the issue (the core's
@@ -100,7 +102,14 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err != nil {
 		return workflow.State{}, err
 	}
-	if _, sinks := record.SinksHold(*issue, stored); sinks && e.Kind != workflow.EventDelivered {
+	if sinks, holds := record.SinksHold(*issue, stored); holds && e.Kind != workflow.EventDelivered {
+		// A read writes nothing, in a transaction that may be read-only (the state route's
+		// snapshot). The engine's write derives the hold from the same rows (derivedStanding over
+		// walksOf, whose merging task is record.StoredPlan.MergingTask), so the read refuses the
+		// issue wherever that write would hold it, with the words HoldForSinks answers.
+		if corerun.Reading(ctx) {
+			return workflow.State{}, &corerun.HeldSubject{Words: record.PlanSinksWords(issue.Key, stored, sinks)}
+		}
 		words, held, err := c.flow.HoldForSinks(ctx, tx, *issue)
 		if err != nil {
 			return workflow.State{}, err

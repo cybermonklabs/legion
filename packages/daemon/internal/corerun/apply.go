@@ -78,8 +78,9 @@ func (r *Runner[S, E, F]) ApplyIn(ctx context.Context, tx pgx.Tx, subject, key s
 // StateIn is the state of subject as an apply of e in tx would load it: the core's Load with the
 // subject's runner time, its last minted id and its kept effects, so an open obligation finds the
 // owed effect it keeps. It applies nothing, spends no key and writes nothing: a read for a caller
-// that needs the core's answer on the record as it stands. A subject no apply has recorded reads
-// at time 0, with nothing minted or kept.
+// that needs the core's answer on the record as it stands, whose Load reads as one (Reading), so a
+// subject the core holds is refused with a *HeldSubject and its hold is not written. A subject no
+// apply has recorded reads at time 0, with nothing minted or kept.
 func (r *Runner[S, E, F]) StateIn(ctx context.Context, tx pgx.Tx, subject string, e E) (S, error) {
 	var zero S
 	var h held
@@ -91,7 +92,7 @@ func (r *Runner[S, E, F]) StateIn(ctx context.Context, tx pgx.Tx, subject string
 	if err != nil {
 		return zero, fmt.Errorf("read the %s state of %s: %w", r.core.Name(), subject, err)
 	}
-	s, err := r.core.Load(ctx, tx, subject, e, Kept[F]{Now: h.now, Minted: h.minted, Effects: kept})
+	s, err := r.core.Load(context.WithValue(ctx, readingKey{}, struct{}{}), tx, subject, e, Kept[F]{Now: h.now, Minted: h.minted, Effects: kept})
 	if err != nil {
 		return zero, fmt.Errorf("read the %s state of %s: %w", r.core.Name(), subject, err)
 	}
