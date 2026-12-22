@@ -695,6 +695,49 @@ test("the taking architect can keep the parent and sees that the work is a takeo
   ]);
 });
 
+test("claim_tasks submits the subset as an architect and never submits an empty claim", async () => {
+  const operation = "f229c725-8f51-4293-815b-2174bda25122";
+  const answer = { operation, state: "pending", kind: "subset" };
+  const { calls, daemon } = recordingDaemon({ answers: { takeIn: answer } });
+  const run = (session: LegionToolSession, tasks: unknown) =>
+    createLegionTool({
+      pi,
+      daemon,
+      controllerGrant: noControllerGrant,
+      onUpdateAnswered: () => undefined,
+      handoffReport: noHandoffReport,
+      branchHead: noBranchHead,
+      dispatch: noDispatch,
+      session: () => session,
+    }).execute(
+      "",
+      { op: "claim_tasks", issue: "LEGION-210", tasks, operation },
+      undefined,
+      undefined,
+      context()
+    );
+
+  const tasks = ["server", "docs"];
+  await expect(run(claimSession("architect"), tasks)).resolves.toMatchObject({ details: answer });
+  expect(calls.at(-1)).toEqual([
+    "takeIn",
+    { grantId: "grant-208", issue: "LEGION-210", tasks, operation },
+  ]);
+
+  const beforeRefusals = calls.length;
+  await expect(run(claimSession("implementer"), tasks)).resolves.toMatchObject({
+    isError: true,
+    content: [{ text: "claim_tasks is not available to a phase-worker session" }],
+  });
+  for (const invalid of [undefined, [], [" "]]) {
+    await expect(run(claimSession("architect"), invalid)).resolves.toMatchObject({
+      isError: true,
+      content: [{ text: "claim_tasks requires at least one source task ID in tasks" }],
+    });
+  }
+  expect(calls).toHaveLength(beforeRefusals);
+});
+
 test("the managing architect acknowledges the exact takeover terms", async () => {
   const terms = {
     issue: "LEGION-210",
@@ -3993,6 +4036,7 @@ test("an architect's operation set is the tree's operations and none of the agen
       "release_children",
       "take_in",
       "acknowledge_takeover",
+      "claim_tasks",
       "request_backward_move",
       "retry_or_escalate",
       "escalate",

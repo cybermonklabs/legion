@@ -417,6 +417,9 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		if strip < entryNumber(takeoverContract) {
 			take.Kind = ""
 		}
+		if take.Kind == record.TakeInKindSubset && strip < entryNumber(subsetContract) {
+			take.Kind = ""
+		}
 		return take, took
 	case answerUnparsed:
 		// The identity too, and for a reason of its own: no plugin parses these bodies, so no

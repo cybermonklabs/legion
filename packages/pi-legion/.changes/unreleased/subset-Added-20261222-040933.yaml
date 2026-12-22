@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The `legion` tool's `claim_tasks` operation lets an architect claim a ready subset of another issue's tasks without taking over its plan or management.
+time: 2026-12-22T04:09:33Z
+custom:
+  Issue: subset

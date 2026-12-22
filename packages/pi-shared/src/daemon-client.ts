@@ -394,6 +394,7 @@ export interface LegionDaemonClient {
   readonly waveRelease: (
     input: z.input<typeof LegionWaveReleaseRequest>
   ) => Promise<z.output<typeof LegionWaveReleaseResponse>>;
+  /** For a task claim, `issue` names the source issue, not the architect's own issue. */
   readonly takeIn: (
     input: z.input<typeof LegionTakeInRequest>
   ) => Promise<z.output<typeof LegionTakeInResponse>>;

@@ -1,0 +1,31 @@
+{
+  "answers": [
+    {
+      "answer": "take-in",
+      "addValues": {
+        "kind": [
+          "subset"
+        ]
+      }
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/children/take-in",
+      "addFieldPaths": [
+        "tasks",
+        "tasks.*"
+      ]
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": [
+    {
+      "answer": "take-in",
+      "keyPath": "kind",
+      "values": [
+        "subset"
+      ]
+    }
+  ]
+}

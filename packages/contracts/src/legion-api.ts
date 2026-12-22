@@ -3218,7 +3218,7 @@ export const LegionWaveReleaseResponse = z.object({
 export const LegionTakeInResponse = z.object({
   operation: z.uuid(),
   state: z.enum(["pending", "taken", "refused"]),
-  kind: z.enum(["take_in", "takeover"]).optional(),
+  kind: z.enum(["take_in", "takeover", "subset"]).optional(),
   code: nonEmptyString.optional(),
   message: nonEmptyString.optional(),
 });
@@ -3807,14 +3807,17 @@ export const LegionWaveReleaseRequest = z.strictObject({
   issues: z.array(nonEmptyString),
 });
 
-/** `api.TakeInRequest`. Omit `parent` to keep the issue's current parent in a takeover;
- * an unplanned issue needs a named parent (`TAKE_IN_PARENT_REQUIRED`). */
+/** `api.TakeInRequest`. An unplanned issue needs a named parent (`TAKE_IN_PARENT_REQUIRED`).
+ * Omit `parent` to keep the issue's parent in a takeover. Set `tasks` to claim original tasks
+ * from the source issue without taking it over. A claim cannot name a parent, include children
+ * or select a task in the parent's plan (`INVALID_TASK_CLAIM`). */
 export const LegionTakeInRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: issueKey,
   parent: issueKey.optional(),
-  includeChildren: z.boolean(),
+  includeChildren: z.boolean().optional(),
   task: nonEmptyString.optional(),
+  tasks: z.array(nonEmptyString).min(1).optional(),
   operation: z.uuid().optional(),
 });
 

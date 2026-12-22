@@ -900,13 +900,38 @@ test("the daemon client posts a takeover without a parent and keeps its kind", a
     operation: "f229c725-8f51-4293-815b-2174bda25122",
     state: "pending",
     kind: "takeover",
-  };
+  } as const;
   const { fetch, requests } = daemon(() => Response.json(answer));
   const client = createLegionDaemonClient("http://daemon.test", {
     pluginContract: CONTRACT,
     fetch,
   });
   const body = { grantId: "grant-208", issue: "LEGION-210", includeChildren: false };
+  await expect(client.takeIn(body)).resolves.toEqual(answer);
+  expect(requests).toEqual([
+    { method: "POST", url: "http://daemon.test/legion/v1/children/take-in", body },
+  ]);
+});
+
+test("the daemon client posts a subset claim and keeps its refusal code", async () => {
+  const body = {
+    grantId: "grant-208",
+    issue: "LEGION-210",
+    tasks: ["server", "docs"],
+    operation: "f229c725-8f51-4293-815b-2174bda25122",
+  };
+  const answer = {
+    operation: body.operation,
+    state: "refused",
+    kind: "subset",
+    code: "TASK_CLAIM_NOT_READY",
+    message: "LEGION-210/docs still needs LEGION-210/build.",
+  } as const;
+  const { fetch, requests } = daemon(() => Response.json(answer));
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch,
+  });
   await expect(client.takeIn(body)).resolves.toEqual(answer);
   expect(requests).toEqual([
     { method: "POST", url: "http://daemon.test/legion/v1/children/take-in", body },
@@ -926,7 +951,7 @@ test("the daemon client posts the exact terms of a takeover acknowledgement", as
     operation: body.operation,
     state: "acknowledged",
     message: "When the takeover settles, your architect claim ends and its session is forgotten.",
-  };
+  } as const;
   const { fetch, requests } = daemon(() => Response.json(answer));
   const client = createLegionDaemonClient("http://daemon.test", {
     pluginContract: CONTRACT,

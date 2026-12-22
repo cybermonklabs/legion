@@ -116,6 +116,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "release_children",
     "take_in",
     "acknowledge_takeover",
+    "claim_tasks",
     "request_backward_move",
     "retry_or_escalate",
     "escalate",
@@ -171,6 +172,7 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   release_children: ["issues"],
   take_in: ["issue", "parent", "includeChildren", "task", "operation"],
   acknowledge_takeover: ["issue", "tree", "parent", "revision", "operation"],
+  claim_tasks: ["issue", "tasks", "operation"],
   retry_or_escalate: ["issue", "decision", "reason", "task"],
   escalate: ["reason"],
   sign_off: ["issue", "task"],
@@ -660,6 +662,7 @@ function toolSchema(pi: PiApi): unknown {
     parent: z.string().optional(),
     includeChildren: z.boolean().optional(),
     operation: z.string().optional(),
+    tasks: z.array(z.string()).describe("claim_tasks's task IDs from the source plan").optional(),
     tree: z.string().describe("acknowledge_takeover's destination tree root issue").optional(),
     revision: zodSchemaApi(z)
       .number({ int: true, min: 0 })
@@ -1175,6 +1178,21 @@ export function createLegionTool(deps: {
         "settling the takeover ends that claim and forgets its session. " +
         "Repeat the take_in request with the same operation after acknowledgement, or to read its settled result. Legion tells you if Dispatch refuses it. " +
         "Set includeChildren to bring open descendants too, and task only to a task in the named parent's current plan. " +
+        "claim_tasks (issue, tasks, operation?) claims original tasks from the source issue's selected plan. " +
+        "Your tree runs those tasks on agents of its own. The source keeps its manager, plan, and other tasks. " +
+        "The source issue stays open for its other work. The source's approval and readiness decide when the tasks can start. " +
+        "Legion claims all the requested tasks or none. Repeat the same request with the operation from the answer to check the result.\n" +
+        "claim_tasks refusals:\n" +
+        "- ISSUE_DONE or ISSUE_CLOSED: The source issue is done.\n" +
+        "- TAKE_IN_PENDING: A take-in or takeover of the source issue is pending.\n" +
+        "- TASK_CLAIM_OUTSIDE: The source issue is outside the tree's parent-child composition.\n" +
+        "- TAKE_IN_NOT_PERMITTED: Dispatch denied the claim. Its message states which condition failed.\n" +
+        "- TAKE_IN_TASK_NOT_FOUND: A requested executable task is not in the source's selected plan.\n" +
+        "- TAKE_IN_HELD: A task has a live claim, has started, or is not waiting to start. This code also applies if your tree is not live or lacks required resources.\n" +
+        "- TASK_CLAIM_NOT_READY: A requested task has an unmet prerequisite.\n" +
+        "- INVALID_TASK_CLAIM: The request names source tasks and also sets a parent, sets includeChildren to true, or selects a parent task.\n" +
+        "- OPERATION_REUSED: The operation belongs to a different request.\n" +
+        "- ARCHITECT_REQUIRED: You do not hold a live architect claim.\n" +
         "Do not detach or give away a child. " +
         "An architect cannot end, park or fold a child. Legion closes the child when its work is done and its checks pass. " +
         "To fold it into another issue, park it, restart it or drop work that is no longer needed, ask a person or the project controller with dispatch ask. " +
@@ -1759,15 +1777,36 @@ export function createLegionTool(deps: {
             const grantId = await mintClaimGrant(client, active);
             return jsonSuccess(await client.waveRelease({ grantId, issues }));
           }
-          case "take_in": {
+          case "take_in":
+          case "claim_tasks": {
             const issue = requiredString(parameters, operation, "issue");
-            const parent =
-              parameters.parent === undefined
-                ? undefined
-                : requiredString(parameters, operation, "parent");
-            const includeChildren = parameters.includeChildren ?? false;
-            if (typeof includeChildren !== "boolean") {
-              throw new Error("take_in's includeChildren must be true or false");
+            let terms:
+              | { tasks: string[] }
+              | { parent?: string; includeChildren: boolean; task?: string };
+            if (operation === "claim_tasks") {
+              const { tasks } = parameters;
+              if (
+                !Array.isArray(tasks) ||
+                tasks.length === 0 ||
+                !tasks.every((task) => typeof task === "string" && task.trim() !== "")
+              ) {
+                throw new Error("claim_tasks requires at least one source task ID in tasks");
+              }
+              terms = { tasks };
+            } else {
+              const parent =
+                parameters.parent === undefined
+                  ? undefined
+                  : requiredString(parameters, operation, "parent");
+              const includeChildren = parameters.includeChildren ?? false;
+              if (typeof includeChildren !== "boolean") {
+                throw new Error("take_in's includeChildren must be true or false");
+              }
+              terms = {
+                ...(parent === undefined ? {} : { parent }),
+                includeChildren,
+                ...namedTask(parameters, operation),
+              };
             }
             const id =
               parameters.operation === undefined
@@ -1779,10 +1818,8 @@ export function createLegionTool(deps: {
                 client.takeIn({
                   grantId: await mintClaimGrant(client, active),
                   issue,
-                  ...(parent === undefined ? {} : { parent }),
-                  includeChildren,
+                  ...terms,
                   operation: id,
-                  ...namedTask(parameters, operation),
                 }),
               restart
             );

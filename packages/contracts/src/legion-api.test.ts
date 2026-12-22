@@ -385,6 +385,7 @@ const schemas: Record<string, z.ZodType> = {
   "review-submit.json": LegionReviewSubmitResponse,
   "take-in.json": LegionTakeInResponse,
   "takeover.json": LegionTakeInResponse,
+  "subset.json": LegionTakeInResponse,
   "acknowledge-takeover.json": LegionAcknowledgeTakeoverResponse,
   "issue-status.json": LegionEmptyResponse,
   "fresh-session.json": LegionFreshSessionResponse,
@@ -2814,6 +2815,11 @@ test("every request the plugin sends parses and names its required fields", () =
       { grantId: "grant-208", issue: "LEGION-210", includeChildren: false },
     ],
     [
+      "claim source tasks",
+      LegionTakeInRequest,
+      { grantId: "grant-208", issue: "LEGION-210", tasks: ["server", "docs"] },
+    ],
+    [
       "acknowledge takeover",
       LegionAcknowledgeTakeoverRequest,
       {
@@ -2954,14 +2960,22 @@ test("every request the plugin sends parses and names its required fields", () =
   }
 });
 
-test("take-in answers distinguish takeover from joining an unplanned child", () => {
-  const legacy = fixture("take-in.json") as Record<string, unknown>;
-  expect(LegionTakeInResponse.parse(legacy)).toEqual(legacy);
-  for (const kind of ["take_in", "takeover"]) {
+test("take-in answers distinguish each transfer and still accept the legacy answer", () => {
+  const legacy = { operation: "f229c725-8f51-4293-815b-2174bda25122", state: "pending" } as const;
+  expect(LegionTakeInResponse.parse(fixture("take-in.json"))).toEqual(legacy);
+  for (const kind of ["take_in", "takeover", "subset"] as const) {
     const answer = { ...legacy, kind };
     expect(LegionTakeInResponse.parse(answer)).toEqual(answer);
   }
   expect(LegionTakeInResponse.safeParse({ ...legacy, kind: "adopt" }).success).toBeFalse();
+});
+
+test("a subset claim request carries only the requested source task IDs", () => {
+  const request = { grantId: "grant-208", issue: "LEGION-210", tasks: ["server", "docs"] };
+  expect(LegionTakeInRequest.parse(request)).toEqual(request);
+  for (const tasks of [[], "server", [1], [""]]) {
+    expect(LegionTakeInRequest.safeParse({ ...request, tasks }).success).toBeFalse();
+  }
 });
 
 test("a takeover acknowledgement requires a non-negative management revision", () => {
@@ -2981,7 +2995,7 @@ test("a takeover acknowledgement requires a non-negative management revision", (
 test("an acknowledgement answer without a claim-ending warning still parses", () => {
   const answer = {
     operation: "f229c725-8f51-4293-815b-2174bda25122",
-    state: "acknowledged",
+    state: "acknowledged" as const,
   };
   expect(LegionAcknowledgeTakeoverResponse.parse(answer)).toEqual(answer);
 });

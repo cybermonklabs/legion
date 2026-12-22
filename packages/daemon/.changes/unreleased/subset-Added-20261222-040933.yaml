@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Architects can claim ready tasks from another issue in the same parent-child composition. The original tasks run on the claiming tree's agents. The source issue keeps its plan, manager, and other tasks, and its own approval still controls when the claimed tasks can start.
+time: 2026-12-22T04:09:33Z
+custom:
+  Issue: subset
