@@ -613,19 +613,23 @@ func New(ctx *AppContext) (http.Handler, api.Background) {
 func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	r := newRouter(ctx)
 	// Every route the server itself answers writes one access-log line (accesslog.Handler); the
-	// dashboard's own files, served by staticHandler, write none.
+	// dashboard's own files, served by staticHandler, write none. Every route that resolves a
+	// caller names that caller on its answer, outside the line (api.NameCaller): the routes below
+	// whose caller login or a verified browser sign-in resolves, and the API's table and sockets,
+	// which api.Register mounts that way. The sign-in routes, the GitHub link's callback and relay
+	// and the CSP reports resolve no credential the request presents, so they name none.
 	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart)))
 	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback)))
-	authLogoutPath.HandleFunc(mux, accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout))
-	githubLinkStartRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkStartRoute.Pattern(), r.authGitHubStart))
+	authLogoutPath.HandleFunc(mux, api.NameCaller(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout)))
+	githubLinkStartRoute.HandleFunc(mux, api.NameCaller(accesslog.HandlerFunc(githubLinkStartRoute.Pattern(), r.authGitHubStart)))
 	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), r.authGitHubCallback))
 	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay))
-	githubLinkCompleteRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete))
-	authWhoamiPath.HandleFunc(mux, accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami))
+	githubLinkCompleteRoute.HandleFunc(mux, api.NameCaller(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete)))
+	authWhoamiPath.HandleFunc(mux, api.NameCaller(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami)))
 	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports))
-	rumForwardRoute.HandleFunc(mux, accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM))
+	rumForwardRoute.HandleFunc(mux, api.NameCaller(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM)))
 	// The proxy's calls to GitHub count under a kind of their own, apart from the API's rows.
-	githubRESTPath.HandleFunc(mux, accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest)))
+	githubRESTPath.HandleFunc(mux, api.NameCaller(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest))))
 	// Each single read a read of several records runs passes the gate the router holds that read
 	// to when it is sent alone (gateAPIV1Member), so a member is refused as that read is. The
 	// gate goes on a copy: the context's own dependencies stay as BuildAppContext parsed them.
@@ -871,10 +875,11 @@ type whoamiAnswer struct {
 func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 	email, principal, verified, err := r.browserPrincipal(req)
 	if err != nil {
-		identity.WriteError(w, err)
+		writeLoginError(w, err)
 		return
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, email)
+	api.HoldSignedInPerson(req.Context(), email)
 	head, err := r.eventHead(req.Context())
 	if err != nil {
 		// A read the page's own leaving cut short says nothing of the database.
@@ -904,15 +909,34 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub)
 }
 
-// login resolves the signed-in person for the browser's routes and names them in the access log.
+// login is the signed-in person the request's cookie names, the caller its access-log line names
+// and the caller its answer's Dispatch-Caller names (api.HoldSignedInPerson): POST /auth/logout,
+// the RUM forward and the GitHub proxy resolve their caller here, and whoami and the GitHub link's
+// start and completion through browserPrincipal, each answering a failure with writeLoginError.
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {
 	login, err := r.ctx.Identity.Login(req)
 	if err != nil {
-		identity.WriteError(w, err)
+		writeLoginError(w, err)
 		return "", false
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, login)
+	api.HoldSignedInPerson(req.Context(), login)
 	return login, true
+}
+
+// writeLoginError answers err, a failure to resolve the request's person, as identity.WriteError
+// answers it. The cookie's session is read on the request's context (CookieIdentity.Login), so a
+// client that leaves during that read ends it: the answer is the same, but the access-log line says
+// 499, since the client's leaving is no server fault (accesslog.ClosedByClient). Any other failure
+// that is not a refusal of the request's credential (identity.Refusal's 500 IDENTITY_ERROR: the
+// session store's, the membership's or the people store's own error) is logged with its error, so
+// a 500 says what it failed on.
+func writeLoginError(w http.ResponseWriter, err error) {
+	closed := accesslog.ClosedByClient(w, err)
+	if code, _ := identity.Refusal(err); code == apicode.IdentityError && !closed {
+		slog.Warn("dispatch: resolve the request's person failed", "error", err)
+	}
+	identity.WriteError(w, err)
 }
 
 func signInUnconfigured(w http.ResponseWriter) {

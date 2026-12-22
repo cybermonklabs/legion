@@ -64,6 +64,11 @@ var AskOpeningWriterCensus = map[string]string{
 	"openAsk":         "internal/dispatch/api/asks.go",
 	"createAskBlock":  "internal/dispatch/docs/ask_blocks.go",
 	"writeAsks":       "cmd/dispatch-seed/write_items.go",
+	// The lists' corpus fixture seeds plain asks, none an approval request, into the database of a
+	// list-page test or of the load stack's seed (loadgen seed-lists), before the reads they
+	// measure.
+	"asksStatement":       "internal/dispatch/store/storetest/listseed/listseed.go",
+	"threadAsksStatement": "internal/dispatch/store/storetest/listseed/listseed.go",
 	// Loads historical asks into owners inserted in the same offline transaction.
 	"writeEvalAsks": "going/eval/write.go",
 }

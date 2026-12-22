@@ -317,6 +317,42 @@ func TestTheV2DecoderRefusesANegativeOffset(t *testing.T) {
 	}
 }
 
+// A list whose rows move between two reads (positionField.Moves) takes only offset 0, refused
+// above it naming its position, and its document states that maximum; the same list whose rows
+// stay takes any offset, and its document states none.
+func TestAListWhoseRowsMoveTakesOnlyTheOffsetItsDocumentStates(t *testing.T) {
+	t.Parallel()
+	for _, moves := range []bool{true, false} {
+		row := madeUpRow()
+		row.Query = widgetQuery{}
+		row.Position = positionField{Field: "seen_at,id", Type: positionTimeAndID, Moves: moves}
+		route := madeUpV2Route(row)
+		parameters, err := v2QueryParameters(route)
+		if err != nil {
+			t.Fatalf("the query parameters of a list whose rows move %t: %v", moves, err)
+		}
+		var maximum any
+		for _, parameter := range parameters {
+			if parameter.Parameter != nil && parameter.Parameter.Name == "offset" {
+				maximum = parameter.Parameter.Schema["maximum"]
+			}
+		}
+		if moves {
+			assertQueryRefused(t, route, "/api/v2/widgets?offset=5", apicode.InvalidOffset, "after=<seen_at>,<id>")
+			if maximum != 0 {
+				t.Errorf("the document states offset's maximum %v on a list whose rows move, want 0", maximum)
+			}
+			continue
+		}
+		if query, err := decodeQuery(t, route, "/api/v2/widgets?offset=5"); err != nil || query.Offset != 5 {
+			t.Errorf("offset=5 on a list whose rows stay decoded %d, %v; want 5", query.Offset, err)
+		}
+		if maximum != nil {
+			t.Errorf("the document states offset's maximum %v on a list whose rows stay, want none", maximum)
+		}
+	}
+}
+
 // madeUpStateRoute is a made-up transition whose body is a union keyed by state.
 func madeUpStateRoute() apiRoute {
 	row := madeUpRow()

@@ -90,6 +90,25 @@ func TestQuestionMapsKeepTheirAnswersAcrossBothMigrationHistories(t *testing.T) 
 					triggersBefore[name] = definition
 				}
 			}
+			// 20261218171507's triggers, which keep user_agent_unread, are pending in the
+			// first-text history too: each fires the function its migration names.
+			for name, function := range map[string]string{
+				"user_agent_unread_message_inserted_owed":    "user_agent_unread_messages_owed()",
+				"user_agent_unread_message_inserted_settled": "kept_values_settle()",
+				"user_agent_unread_message_updated_owed":     "user_agent_unread_messages_owed()",
+				"user_agent_unread_message_updated_settled":  "kept_values_settle()",
+				"user_agent_unread_message_deleted_owed":     "user_agent_unread_messages_owed()",
+				"user_agent_unread_message_deleted_settled":  "kept_values_settle()",
+				"user_agent_unread_messages_truncated":       "user_agent_unread_messages_truncated()",
+			} {
+				definition, exists := triggersAfter[name]
+				if !exists || !strings.Contains(definition, "EXECUTE FUNCTION "+function) {
+					t.Errorf("boot installed unexpected user_agent_unread trigger %s: %q", name, definition)
+				}
+				if _, existed := triggersBefore[name]; !existed {
+					triggersBefore[name] = definition
+				}
+			}
 			if !maps.Equal(triggersAfter, triggersBefore) {
 				t.Errorf("boot changed enabled messages triggers: got %v, want %v", triggersAfter, triggersBefore)
 			}

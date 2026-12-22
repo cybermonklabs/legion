@@ -57,13 +57,13 @@ func TestThePollsMixDrivesBothPollsAtTenTimesTheirRates(t *testing.T) {
 		switch {
 		case strings.HasPrefix(rt.Template, "/api/v1/references/questions?"):
 			qmapRate += rt.Weight
-			if !rt.Person {
-				t.Errorf("%s uses agent identity, want person", rt.Name)
+			if rt.Identity != identityPerson {
+				t.Errorf("%s uses identity %s, want person", rt.Name, rt.Identity)
 			}
 		case strings.HasPrefix(rt.Template, "/api/v1/agents/") && strings.Contains(rt.Template, "/answers"):
 			answersRate += rt.Weight
-			if rt.Person {
-				t.Errorf("%s uses person identity, want agent", rt.Name)
+			if rt.Identity != identityAgent {
+				t.Errorf("%s uses identity %s, want agent", rt.Name, rt.Identity)
 			}
 			if !strings.Contains(rt.Template, "max_chars=8000") {
 				t.Errorf("%s does not send max_chars=8000", rt.Name)
@@ -109,7 +109,7 @@ func TestThePollsMixDrivesBothPollsAtTenTimesTheirRates(t *testing.T) {
 	rng := rand.New(rand.NewPCG(7292, 1))
 	is := seedIssue{Key: "LGA-1", ArtifactID: "00000000-0000-4000-8000-000000000001"}
 	for _, rt := range mix.Routes {
-		path := rt.renderPolls(is, "LGA", ps, rng)
+		path := rt.renderPolls(is, "LGA", ps, rng, "")
 		if strings.ContainsAny(path, "{}") {
 			t.Errorf("%s left a placeholder in %q", rt.Name, path)
 		}
