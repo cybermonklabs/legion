@@ -532,7 +532,7 @@ each unit not merged yet it:
    read makes the landing wait for the next step.
 2. Rereads readiness, with linked issue acceptance, `before_merge` results and the design gate, for
    the unit and for every member after it, so no merge lands part of a group whose rest cannot
-   follow. A person's order that cannot be read makes the landing wait for the next step.
+   follow.
 3. Reads the default branch's head. Before the group's first merge it must be the staging's base,
    or a commit that holds the same tree; before each later merge, the commit the group's last
    merge made.

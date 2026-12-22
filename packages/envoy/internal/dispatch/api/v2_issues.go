@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -301,6 +302,11 @@ type issueReadV2 struct {
 	// /api/v1/issues/{key}/legion answers and a legion_issue live view carries (readLegionIssue),
 	// so its runs_revision is the one that view moves on.
 	Legion *legionIssueResponse `json:"legion,omitempty"`
+	// StartWait names what holds a Todo child that has not been observed starting, with include=legion.
+	// It depends on this issue read's status, not only on the daemon state in the Legion live view.
+	StartWait string `json:"start_wait,omitempty" enum:"daemon_not_configured,daemon_unreachable,dependency,capacity,approval,held,awaiting_daemon"`
+	// StartHoldReason is the daemon's reason word for a held Todo child, if the daemon reported one.
+	StartHoldReason string `json:"start_hold_reason,omitempty"`
 	// ComponentsReasonTree is the tree of the reason the issue's attachment gives for touching no
 	// component (Components.Reason, of mode `none`), for a caller that sent Dispatch-Trees: 1, as
 	// GET /api/v1/issues/{key} answers it (issueDetail).
@@ -329,8 +335,10 @@ type patchIssueV2Input struct {
 	// so a false one is taken as absent.
 	IncludeChildren *bool `json:"include_children,omitempty"`
 	UnlinkChildren  *bool `json:"unlink_children,omitempty"`
-	IncludeParent   *bool `json:"include_parent,omitempty"`
 	DryRun          *bool `json:"dry_run,omitempty"`
+	// Keep the resuming route for a key an earlier server may already hold. This field
+	// selects that route but does not enter its status-change plan.
+	IncludeParent *bool `json:"include_parent,omitempty"`
 }
 
 func (body patchIssueV2Input) isStatusChange() bool {
@@ -367,7 +375,6 @@ func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
 	}
 	input.IncludeChildren = body.IncludeChildren != nil && *body.IncludeChildren
 	input.UnlinkChildren = body.UnlinkChildren != nil && *body.UnlinkChildren
-	input.IncludeParent = body.IncludeParent != nil && *body.IncludeParent
 	input.DryRun = body.DryRun != nil && *body.DryRun
 	return input, nil
 }
@@ -450,16 +457,16 @@ type referenceRowV2 struct {
 }
 
 // referenceRowsV2Statement reads the documents whose id is in $1 as rows, each with its newest
-// version's number, time and size and the count of its versions, in one statement that answers no
-// version but the newest: each document's newest version is read over the (artifact_id, number)
-// index of artifact_versions, and its count is the one it keeps (model.KeptVersionCount). A
-// document with no version is absent, as it is from GET /api/v1/issues/{key}/references
-// (loadArtifactsByRefKey).
-const referenceRowsV2Statement = `
+// version's number, time and size (versions.SizeOf) and the count of its versions, in one
+// statement that answers no version but the newest: each document's newest version is read over
+// the (artifact_id, number) index of artifact_versions, and its count is the one it keeps
+// (model.KeptVersionCount). A document with no version is absent, as it is from
+// GET /api/v1/issues/{key}/references (loadArtifactsByRefKey).
+var referenceRowsV2Statement = `
 	select ` + docs.ArtifactColumns + `, latest.number, latest.written_at, latest.size, ` + model.KeptVersionCount + `
 	from artifacts` + docs.ArtifactDeletionJoin + `
 	join lateral (
-		select v.number, v.created_at as written_at, ` + model.VersionSize + ` as size
+		select v.number, v.created_at as written_at, ` + versions.SizeOf("v") + ` as size
 		from artifact_versions v where v.artifact_id = artifacts.id order by v.number desc limit 1
 	) latest on true
 	where artifacts.id = any($1::uuid[])`
@@ -737,10 +744,13 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		return
 	}
 	if inSQL {
+		s.shapeComponentsReasons(r, issues)
 		WriteJSON(w, http.StatusOK, newPage(issues, total, filters.pageQuery))
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(issues, filters.pageQuery))
+	answer := pageOf(issues, filters.pageQuery)
+	s.shapeComponentsReasons(r, answer.Items)
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 // createIssueV2 answers POST /api/v2/issues: the create POST /api/v1/issues makes
@@ -837,12 +847,14 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		answer.Reach = &reach
 	}
 	if wants("legion") {
-		state, err := s.readLegionIssue(r.Context(), key)
+		state, err := s.readLegionIssue(r.Context(), key, &parts.issue)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 		answer.Legion = &state
+		answer.StartWait = state.startWait
+		answer.StartHoldReason = state.startHoldReason
 	}
 	if parts.issue.Components.Mode == "none" {
 		reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))

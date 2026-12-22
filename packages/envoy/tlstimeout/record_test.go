@@ -351,8 +351,9 @@ func TestARecordStartsItsCurlThroughItsStart(t *testing.T) {
 // environment. curl's environment is PATH, HOME, TMPDIR and the proxy variables that carry no
 // credential alone: no token variable, no proxy with a password, no trust store, no TLS key log
 // and no curl configuration home, whatever the process holds.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (t.Setenv).
 func TestARecordCarriesNothingOfTheCallButItsHost(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv).
 	secrets := []string{
 		"ghsEnvTokenNotASecret1", "ghsEnvTokenNotASecret2", "proxyPasswordNotASecret",
 		"tok3nInPathNotASecret", "tok3nInQueryNotASecret", "tok3nInHeaderNotASecret", "tok3nInCookieNotASecret",

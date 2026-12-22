@@ -362,6 +362,28 @@ test("preserves a coarse priority on an issue update event payload", () => {
   expect(IssueEventPayloadSchema.parse({ priority: null })).toEqual({ priority: null });
 });
 
+test("only a true status authority mark survives the issue event decoder", () => {
+  const status = { status: "todo" };
+  expect(IssueEventPayloadSchema.parse({ ...status, status_rights: true })).toEqual({
+    ...status,
+    status_rights: true,
+  });
+  expect(IssueEventPayloadSchema.parse(status)).toEqual(status);
+  expect(IssueEventPayloadSchema.parse({ ...status, status_rights: "true" }).status_rights).toBe(
+    undefined
+  );
+});
+
+test("only controller survives the status role event decoder", () => {
+  expect(IssueEventPayloadSchema.parse({ status: "todo", status_role: "controller" })).toEqual({
+    status: "todo",
+    status_role: "controller",
+  });
+  expect(
+    IssueEventPayloadSchema.parse({ status: "todo", status_role: "architect" }).status_role
+  ).toBe(undefined);
+});
+
 test("reads the proven mark of an actor and of its act's session, only as true", () => {
   const session = {
     kind: "session",
@@ -761,13 +783,8 @@ test("an issue and an issue event parse with a due date, with null, and without 
   }
 });
 
-// The issue event of a marked status write (POST /api/v2/issues/{key}/status-writes) carries the
-// UUID its caller sent, `write_id`, and every other issue event, and every event of a Dispatch
-// older than the route, carries no member. WrittenIssueEventPayloadSchema refuses a member it
-// does not declare, so it must take both, and a write_id that is no UUID it refuses. The bus's
-// reading drops the member, as it drops the due date: a frame with it reads as the same frame
-// without it.
-test("an issue event parses with a write id and without the member", () => {
+// The full payload accepts the optional status-write fields. The bus reader drops them.
+test("an issue event parses with status-write fields and without them", () => {
   const issue = {
     key: "ACME-3",
     project: "ACME",
@@ -796,6 +813,14 @@ test("an issue event parses with a write id and without the member", () => {
   };
   for (const [reading, fields] of [
     ["a marked status write's event", { write_id: "0b9c1e7a-55f4-4d2e-9a6b-3c2f1d0e8a71" }],
+    [
+      "a daemon's acceptance close",
+      { status: "done", closed_at: issue.updated_at, acceptance_previous_status: "in_progress" },
+    ],
+    [
+      "a person's close through a bearer",
+      { status: "done", closed_at: issue.updated_at, closed_by_person: true },
+    ],
     ["no member, as every other write's event and an older Dispatch's send it", {}],
   ] as const) {
     const payload = { ...issue, ...fields };
@@ -804,10 +829,10 @@ test("an issue event parses with a write id and without the member", () => {
       `WrittenIssueEventPayloadSchema, ${reading}`
     ).toEqual({ success: true, data: payload });
     const read = {
-      title: issue.title,
-      status: issue.status,
-      priority: issue.priority,
-      changed: issue.changed,
+      title: payload.title,
+      status: payload.status,
+      priority: payload.priority,
+      changed: payload.changed,
     };
     expect<unknown>(
       IssueEventPayloadSchema.parse({ ...read, ...fields }),

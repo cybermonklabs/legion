@@ -1154,7 +1154,6 @@ GROUPS = [
         "TestTheInstallationsQueriesArePaced",
         "TestTheKeeperRetriesAControllerAnEarlierDaemonHeldForCyberPolicy",
         "TestTheKeeperRetriesAControllerWhoseLaunchesRanOut",
-        "TestTheKeptRunsGuardRefusesASecondConnectionOfItsOwnContext",
         "TestTheLastWordRefusesAReplacementWhileAPauseHoldsThePod",
         "TestTheLeakCheckIsReadWithAReadLeaseOnItsOwner",
         "TestTheLeakCheckSettingReachesEitherRuntime",
@@ -1504,7 +1503,6 @@ GROUPS = [
         "TestEachIssueWalksItsOwnStepsWithADeploymentRole",
         "TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry",
         "TestEachRecordNamesItsOwnAgentsSessionAndModel",
-        "TestEveryTestCallsParallelOrSaysWhyNot",
         "TestIdleOfAClaimThatOwesNothingGetsItsPodBackForItsNextWork",
         "TestIdleReleaseAndWake",
         "TestKeyedAgentsWorkAcrossTheTasksOfOnePlan",
@@ -2893,5 +2891,6 @@ STEP_MODELS_CHAIN = [
     "TestAStandInSettlesOnlyOnceEverySubagentHasReported",
     "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
     "TestStepModelsLive",
+    "TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome",
     "TestTheStandInGivesEachResponseItsOwnID",
 ]

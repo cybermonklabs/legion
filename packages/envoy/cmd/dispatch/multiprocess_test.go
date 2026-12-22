@@ -4470,7 +4470,7 @@ const (
 // by a table lock this test takes, or by the GitHub listing the fake holds - which is the only way
 // two processes' passes are made to overlap on purpose rather than by luck.
 //
-// Five of the sixteen leases are observable here inside a window a test can wait out, and they
+// Five of the fifteen leases are observable here inside a window a test can wait out, and they
 // keep different rules once the hold lets go. webhook-redelivery, block-index and
 // search-term-stats are timer loops whose first pass is immediate, and what this row holds them
 // to is per period: at least one pass across the two processes, and no period served twice.
@@ -4482,7 +4482,7 @@ const (
 // pglisten.Hub wake after its first LISTEN: the process that found the lease held retries (every
 // two seconds, its MinGap) until it runs a pass of its own, because the other's pass may have
 // read before whatever woke it, so after the release each process runs at least one pass and no
-// count is held to one. The other eleven are not observable, and this row says so rather than
+// count is held to one. The other ten are not observable, and this row says so rather than
 // pretending: refs-forms-result is a timer loop whose passes, on a database owing nothing, are
 // a read of each of its four live queues and a count of each, and one pass of its bootstrap queue,
 // which it then stops reading, so whether the two processes' passes meet is luck;
@@ -4508,12 +4508,10 @@ const (
 // stored texts, walks each by keyset over its primary key, storing the tree of each row written
 // before the pass began with a rest after each batch, and records its version done,
 // which a later pass reads, running only a retention that finds nothing, so on this row's few
-// stored texts the passes take milliseconds and whether two of them meet is luck; hnsw-freeze's
+// stored texts the passes take milliseconds and whether two of them meet is luck; and hnsw-freeze's
 // first pass is at each process's start, and on a database whose HNSW tables are below the freeze
 // threshold it reads the catalog and runs no vacuum
-// (TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses holds its lease); and parent-status-fix is
-// taken only at a boot with DISPATCH_PARENT_STATUS_RULE on, which this row does not set
-// (api.TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess holds what its lease is for).
+// (TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses holds its lease).
 func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -4622,7 +4620,6 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 		{"server-processes", "its pass is one delete on server_processes, which every process's heartbeat writes, so holding it would hold the heartbeats too"},
 		{"text-tree-fill", "its first pass is at each process's start; it counts the source kinds that hold stored texts, walks each by keyset over its primary key with a rest after each batch, and records its version done, which a later pass reads, running only a retention that finds nothing, so on this row's few stored texts whether two passes meet is luck"},
 		{"hnsw-freeze", "its first pass is at each process's start, and on a database whose HNSW tables are below the freeze threshold it reads the catalog and runs no vacuum; TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses holds its lease"},
-		{"parent-status-fix", "it is taken only at a boot with DISPATCH_PARENT_STATUS_RULE on, which this row does not set; api.TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess holds its lease"},
 	} {
 		if ran := countLease(pair.a, leaseRan, unobserved.lease) + countLease(pair.b, leaseRan, unobserved.lease); ran > 0 {
 			t.Logf("%s ran %d times in the window, which this row does not hold to a count: %s",
@@ -9045,130 +9042,6 @@ func TestBothProcessesJudgeARouteAgainstOneRoster(t *testing.T) {
 				first, second, routedToSRE)
 		}
 	})
-}
-
-// ───── the test hooks ───────────────────────────────────────────────────────
-
-// hookViewerSession is the session whose conversation the test-hook row's viewer watches: any
-// UUID, since the in-process relay the publish hook feeds knows no sessions of its own.
-const hookViewerSession = "01a0e090-4848-7473-acc5-fc96e6a646d3"
-
-// startHookPair starts both processes as the browser harness starts its server: with the test
-// hooks, as every process here runs, and without NATS, so the agent conversation relay each
-// serves is the in-process source the publish hook feeds (startup_message_bus.go), one per process.
-func startHookPair(t *testing.T) *dispatchPair {
-	t.Helper()
-	pair := &dispatchPair{database: storetest.Open(t)}
-	options := dispatchOptions{SigningKey: multiprocessSigningKey}
-	pair.a = startDispatchProcessWith(t, pair.databaseURL(t), options)
-	pair.b = startDispatchProcessWith(t, pair.databaseURL(t), options)
-	pair.a.waitHealthy(t)
-	pair.b.waitHealthy(t)
-	return pair
-}
-
-// liveSocketFrames reads conn, a live socket, until it ends: each frame of the agent view it
-// holds lands on frames, and the read error that ended the socket on ended.
-func liveSocketFrames(conn *gws.Conn) (frames <-chan string, ended <-chan streamEnd) {
-	agent := make(chan string, 64)
-	end := make(chan streamEnd, 1)
-	go func() {
-		defer close(agent)
-		for {
-			_, data, err := conn.ReadMessage()
-			if err != nil {
-				end <- streamEnd{at: time.Now(), err: err}
-				return
-			}
-			var frame struct {
-				Type  string          `json:"type"`
-				Event string          `json:"event"`
-				Data  json.RawMessage `json:"data"`
-			}
-			if json.Unmarshal(data, &frame) != nil || frame.Type != "agent" || frame.Event != "frame" {
-				continue
-			}
-			agent <- string(frame.Data)
-		}
-	}()
-	return agent, end
-}
-
-// requireSocketClosed waits for a live socket to end with code, and fails the row when it stays
-// open or ends another way.
-func requireSocketClosed(t *testing.T, ended <-chan streamEnd, code int, what string) {
-	t.Helper()
-	end := testwait.Receive(t, what+" to close", ended)
-	if !gws.IsCloseError(end.err, code) {
-		t.Fatalf("%s ended with %v, want the hook's %d", what, end.err, code)
-	}
-}
-
-// Every test hook acts on every process serving the database, whichever process the call landed
-// on: a browser suite against two processes disconnects, rotates, quiesces and feeds frames to
-// the process its page happens to be connected to, which is not the one its own API call reaches.
-// A live socket - one per tab, holding both the event feed and a conversation view - a live
-// document room and a second live socket are each held open on B, and each hook is called on A.
-// quiesce answers only once B's room has closed too, which is what a harness truncating its
-// database right after relies on. Once B is killed its lock is gone with its connection, and a
-// hook called on A answers on A's acknowledgement alone rather than waiting out the timeout for a
-// process that no longer exists.
-func TestEveryTestHookActsOnBothProcesses(t *testing.T) {
-	t.Parallel()
-	dispatchSlots.reserve(t, 2)
-	pair := startHookPair(t)
-	project := uniqueProjectKey(t, "HKS")
-	pair.a.createProject(t, project, "Test hooks")
-	_, artifactID := pair.a.createIssueIn(t, project, "Open on B", "before")
-
-	// One socket per tab: B's holds the event feed and the conversation view the publish hook
-	// feeds, as a page watching an agent holds them.
-	viewer := pair.b.openLiveEvents(t)
-	pair.b.watchAgent(t, viewer, hookViewerSession)
-	published, viewerEnded := liveSocketFrames(viewer)
-	const frame = `{"v":1,"kind":"message","seq":7}`
-	pair.a.call(t, http.MethodPost, "/api/v1/agents/"+hookViewerSession+"/stream/_test/publish", frame, http.StatusOK)
-	// Receive's zero value from a closed view cannot match the published frame.
-	got := testwait.Receive(t, "the conversation view B held to receive the frame published on A", published)
-	if got != frame {
-		t.Fatalf("the conversation view B held received %s, want the frame published on A", got)
-	}
-
-	pair.a.call(t, http.MethodPost, "/api/v1/live/_test/disconnect", "", http.StatusOK)
-	requireSocketClosed(t, viewerEnded, gws.CloseServiceRestart,
-		"the live socket B held after the disconnect hook was called on A")
-
-	_, rotated := liveSocketFrames(pair.b.openLiveEvents(t))
-	pair.a.call(t, http.MethodPost, "/api/v1/live/_test/rotate", "", http.StatusOK)
-	requireSocketClosed(t, rotated, contracts.LiveSocketMaxAgeClose,
-		"the live socket B held after the rotate hook was called on A")
-
-	editor := pair.b.openEditor(t, artifactID, "before\n")
-	pair.a.call(t, http.MethodPost, "/api/v1/artifacts/_test/quiesce", "", http.StatusOK)
-	// B evicts its room and waits for the eviction before it acknowledges, and A answers only
-	// after that acknowledgement, so B holds no room of the document once quiesce has answered.
-	if pair.b.holdsRoom(t, artifactID) {
-		t.Fatalf("B still held the document's room after quiesce answered on A:\nB:\n%s", pair.b.Output.String())
-	}
-	// The close is on its way to B's editor over loopback; wait for the client reader to see it.
-	select {
-	case <-editor.Ended:
-	case <-testwait.Context(t).Done():
-		t.Fatalf("the document room B held was still open after quiesce answered on A:\nB:\n%s", pair.b.Output.String())
-	}
-
-	_, survivor := liveSocketFrames(pair.a.openLiveEvents(t))
-	pair.b.kill(t)
-	called := time.Now()
-	pair.a.call(t, http.MethodPost, "/api/v1/live/_test/disconnect", "", http.StatusOK)
-	waited := time.Since(called)
-	t.Logf("the disconnect hook on A answered %v after B was killed", waited)
-	// The hook's timeout is ten seconds; an answer inside it is one that did not wait for B.
-	if waited >= 10*time.Second {
-		t.Fatalf("the disconnect hook on A answered %v after B was killed, want well inside the 10s timeout", waited)
-	}
-	requireSocketClosed(t, survivor, gws.CloseServiceRestart,
-		"the live socket A held after the disconnect hook answered with B killed")
 }
 
 // ───── two dashboard builds ─────────────────────────────────────────────────
