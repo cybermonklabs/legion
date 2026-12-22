@@ -1048,7 +1048,7 @@ theorem rejoin_leaf (st : Stepping) (j : Nat) (m : Owed → Bool) (by_ : Core.Wi
 
 /-! ## The wait for a verifying (`waitVerifying`) -/
 
-/-- The wait for a verifying writes the task at `ti` alone (`Frame`). -/
+/-- Among tasks, a verifying hold changes only the wait at `ti`. -/
 theorem waitVerifying_frame (st : Stepping) (ti : Nat) : Frame ti st (waitVerifying st ti) := by
   rcases waitVerifying_cases st ti with h | ⟨-, h⟩ <;> rw [h]
   · exact Frame.refl _ _
@@ -1097,11 +1097,9 @@ theorem rejoin_frame (st : Stepping) (j : Nat) (c : Bool := false) :
       · refine Or.inr (Or.inl ⟨hv, hp, hw, rfl, ?_⟩)
         rw [he]
         exact getD_set_self hj
-      · left
-        rw [he]
-        have hs : putTask st.s.tasks j { st.s.tasks.getD j default with wait := WaitVerifying } =
-            st.s.tasks := List.set_eq_of_length_le (Nat.le_of_not_lt hj)
-        rw [hs]
+      · exfalso
+        rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_lt hj)] at hp
+        exact (by decide : holdable (default : Task) ≠ true) hp
   · rename_i hc hv
     have hi : implements (st.s.tasks.getD j default) = false := by
       revert hc
