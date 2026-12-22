@@ -33,6 +33,7 @@ import {
   LISTENER_CALL_TIMEOUT_MS,
   legacyAgentSubject,
   legacyTwin,
+  normalizeSubscriptionTopic,
   type OpenAsk,
   type OpenAsksResponse,
   parseAgentStreamHistoryRequest,
@@ -168,9 +169,12 @@ import {
 import { postSlackReply } from "@legion/envoy-client/slack-post";
 import { openAskAge, sanitizeAskQuestionHead } from "@legion/envoy-client/stale-asks";
 import {
+  namedShortRegistryRemovals,
   reachesPrivateStreamSubject,
+  registrySubscriptionTopics,
   rememberedTopics,
   replayFollowedSubjects,
+  shortKeysForRetry,
   subjectsOverlap,
   warningsForNamedTopics,
 } from "@legion/envoy-client/stream-topics";
@@ -3761,6 +3765,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     subagentTargets.clear();
     pendingSubagentRemovals.clear();
   };
+  let shortRegistry: { sessionID: string; keys: Map<string, string> } | undefined;
+  const shortRegistryKeysFor = (id: string) =>
+    shortRegistry?.sessionID === id ? shortRegistry.keys : undefined;
 
   // Follows `topic`; answers each subject it newly followed, so a caller registers only a change
   // and a role's claim knows which of its subjects the session did not follow already
@@ -3970,7 +3977,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             );
             if (removed.length === 0) return;
             await active?.client
-              .unsubscribe({ sessionID: id, topics: removed, exactTopics: true })
+              .unsubscribe({
+                sessionID: id,
+                topics: removed,
+                exactTopics: true,
+                shortRegistryKeys: shortRegistryKeysFor(id),
+              })
               .then(
                 () => (sessionOpen(id) ? ledger?.released(removed) : undefined),
                 (error: unknown) =>
@@ -4066,10 +4078,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // (`DeliveryLedger.followedChanged`).
   const ledgerOpen = (): boolean =>
     !shuttingDown && sessionID !== "" && registrationState.inboundOpenSession() === sessionID;
-  const ledgerFollowedChanged = async (unfollowed?: readonly string[]): Promise<void> => {
+  const ledgerFollowedChanged = async (
+    unfollowed?: readonly string[],
+    exactShortKeys?: readonly string[]
+  ): Promise<void> => {
     if (ledger === undefined || !ledgerOpen()) return;
     if (subagentTargets.size === 0) {
-      await ledger.followedChanged(unfollowed);
+      await ledger.followedChanged(unfollowed, exactShortKeys);
       return;
     }
     // The listener merges registrations into its row. If this process dies before a child
@@ -4082,7 +4097,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         if (!followed.has(topic)) pending.add(topic);
       }
     }
-    await ledger.followedChanged([...pending]);
+    await ledger.followedChanged([...pending], exactShortKeys);
   };
 
   // Consumer delivery (`@legion/envoy-client/consumer-delivery`). While a pass holds the
@@ -5919,6 +5934,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               sessionID: id,
               topics: removed,
               exactTopics: hasRelayedSubagentTopics && id === sessionID,
+              shortRegistryKeys: shortRegistryKeysFor(id),
             })
             .then(
               () =>
@@ -6483,9 +6499,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const registry = await handle.readInterest(sessionID);
     const slackRetired = publishedInterface?.roleClaim.slackRoleOwned === true;
     const githubRetired = publishedInterface?.roleClaim.controllerProcess === true;
-    const registered = registry.known ? (registry.row?.topics ?? []) : [];
+    const { topics: registered, shortKeys } = registrySubscriptionTopics(
+      registry.known ? registry.row?.topics : undefined
+    );
+    if (registry.known) {
+      handle.check();
+      shortRegistry = shortKeys === undefined ? undefined : { sessionID, keys: shortKeys };
+    }
     const state = newestReplayState(activeSessionContext?.sessionManager.getEntries() ?? []);
-    const remembered = rememberedTopics(state?.topics);
+    const remembered = rememberedTopics(state?.topics).map(normalizeSubscriptionTopic);
     const own = new Set(remembered);
     const agentSubject = legacyAgentSubject(sessionID);
     const fate = (topic: string): "lane" | "role" | "retired" | "follow" =>
@@ -6526,7 +6548,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               failed: "envoy: could not unregister a resumed controller's stale topics",
               busUnanswered: busUnansweredRemoval("a resumed controller's stale topics"),
             },
-            true
+            { exactTopics: true, shortRegistryKeys: shortKeys }
           );
         },
         sharedInterestTurns
@@ -6536,24 +6558,31 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // this pass too. A release that lands forgets their records; one that fails keeps them, so
     // the next resume releases them, and they are not followed here either way.
     const released = releasedOnResume(
-      registered.filter((topic) => !retired.includes(topic)),
+      [
+        ...registered.filter((topic) => !retired.includes(topic)),
+        ...(shortKeys === undefined ? [] : expandSubscriptionTopics([...shortKeys.keys()])),
+      ],
       state,
       registrationFollows()
     ).filter(
       (topic) => !parentTopicHeld(topic, own) && !parentTopicHeld(topic) && !childTopicHeld(topic)
     );
-    if (released.length > 0) {
+    const pendingShortKeys = registry.known ? state?.unreleasedShortKeys : undefined;
+    if (released.length > 0 || (pendingShortKeys?.length ?? 0) > 0) {
       const id = sessionID;
+      const exactShortKeys = shortKeysForRetry(pendingShortKeys, shortKeys);
       await inTopicTurns(
-        released,
+        [...released, ...exactShortKeys.map(normalizeSubscriptionTopic)],
         async () => {
           const removal = released.filter(
             (topic) =>
               !parentTopicHeld(topic, own) && !parentTopicHeld(topic) && !childTopicHeld(topic)
           );
-          if (removal.length === 0) return;
+          // Raw keys are not followed. Retrying an exact key leaves its canonical follow alone.
+          const needsRelease = removal.length > 0 || exactShortKeys.length > 0;
           if (
-            (await handle.unregisterTopics(
+            needsRelease &&
+            !(await handle.unregisterTopics(
               id,
               removal,
               {
@@ -6561,12 +6590,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                   "envoy: could not release the topics this session unfollowed; the next resume releases them",
                 busUnanswered: busUnansweredRemoval("the topics this session unfollowed"),
               },
-              true
-            )) &&
-            sessionOpen(id)
+              { exactTopics: true, shortRegistryKeys: shortKeys, exactShortKeys }
+            ))
           ) {
-            await ledger?.released(removal);
+            return;
           }
+          handle.check();
+          for (const topic of removal) shortKeys?.delete(topic);
+          for (const key of exactShortKeys) shortKeys?.delete(normalizeSubscriptionTopic(key));
+          if (needsRelease || (pendingShortKeys?.length ?? 0) > 0)
+            await ledger?.released(removal, pendingShortKeys);
         },
         sharedInterestTurns
       );
@@ -6652,7 +6685,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               "the role topics of a role this session does not hold"
             ),
           },
-          hasRelayedSubagentTopics && host === sessionID
+          {
+            exactTopics: hasRelayedSubagentTopics && host === sessionID,
+            shortRegistryKeys: shortRegistryKeysFor(host),
+          }
         );
         return takesFollowedBase(removed);
       },
@@ -7586,6 +7622,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         sessionID: parentID,
         topics: release,
         exactTopics: true,
+        shortRegistryKeys: shortRegistryKeysFor(parentID),
       });
       recordLatest(
         childRemovalsOnWire,
@@ -8709,55 +8746,69 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           // The session's own inbox is not a subscription the tool manages.
           // A role topic is followed through the independently-held role claim: drop the local
           // follow without unregistering that interest.
-          const inbox = legacyAgentSubject(sessionID);
+          const target = sessionID;
+          const inbox = legacyAgentSubject(target);
           // Concrete subjects, a named `X.>` already expanded to `X.>` and `X`.
-          const candidates = topicsFor(parameters, [...followed]).filter(
-            (subject) => subject !== inbox
-          );
+          const named = namedTopicsFor(parameters);
+          const candidates = (
+            named === undefined ? [...followed] : expandSubscriptionTopics(named)
+          ).filter((subject) => subject !== inbox);
           return await inTopicTurns(
             candidates,
             async () => {
               if (shuttingDown) throw new Error(STOPPING_UNSUBSCRIBES_NOTHING);
-              // A subject the role this session holds wants lasts as long as the role does: a notice
-              // subject a plugin marked for it, or one of the topics the deployment names for it
-              // (`ENVOY_ROLE_TOPICS`), which the session may have followed itself too. The tool keeps
-              // it and says so rather than leave the session deaf to it; for a role topic it drops only
-              // the session's own claim (`releaseOwn`), so the role's end closes it. Each candidate is
-              // dropped on its own: `unfollow` would expand a named `X.>` back to `X` as well, and `X`
-              // can be the role's own subject, kept here.
+              if (target !== sessionID)
+                throw new LoggableError("the session changed before unsubscribing");
+              // Role claims keep their own interests after the session gives up its claim.
               const notices = new Set(registrationState.pluginRoleSubjects());
               const keeps = (subject: string): boolean =>
                 notices.has(subject) || roleTopicFollows.has(subject);
               const kept = candidates.filter(keeps);
-              // A role topic the session also wanted itself is now only the role's, so the ledger
-              // stops recording it as the session's own.
               const released = kept.filter((subject) => roleTopicFollows.releaseOwn(subject));
               const removed = candidates.filter((subject) => !keeps(subject)).filter(dropFollow);
               const publicRemoved = removed.filter((topic) => !topic.startsWith(ROLE_TOPIC_PREFIX));
               const registryRemoved = publicRemoved.filter((topic) => !childTopicHeld(topic));
-              // Persisted at once, so the topic stays unfollowed across a restart, with the person's
-              // unfollow of each topic the listener is sent: a resume releases one whose release below
-              // failed rather than follow it again from the listener's entry (`releasedOnResume` in
-              // `@legion/envoy-client/delivery-ledger`), and a release that lands forgets the record. A
-              // role topic now only the role's (`released`) is persisted too, as no longer the
-              // session's own.
-              if (removed.length > 0 || released.length > 0)
-                await ledgerFollowedChanged(publicRemoved);
-              const registrationError =
-                registryRemoved.length === 0
+              const observed = shortRegistryKeysFor(target);
+              const registryOnly = namedShortRegistryRemovals(
+                named === undefined
                   ? undefined
-                  : await client
-                      .unsubscribe({
-                        sessionID,
-                        topics: registryRemoved,
-                        exactTopics: hasRelayedSubagentTopics,
-                      })
-                      .then(() => ledger?.released(registryRemoved))
-                      .then(() => registerSession())
-                      .then(() => undefined, messageFor);
+                  : candidates.filter((subject) => !keeps(subject) && !childTopicHeld(subject)),
+                removed,
+                observed
+              );
+              const exactShortKeys = registryOnly === undefined ? [] : [...registryOnly.values()];
+              // Record the unfollow before sending it, so a failed release survives resume.
+              if (removed.length > 0 || released.length > 0 || registryOnly !== undefined)
+                await ledgerFollowedChanged(publicRemoved, exactShortKeys);
+              let registrationError: string | undefined;
+              if (registryRemoved.length > 0 || exactShortKeys.length > 0) {
+                try {
+                  if (target !== sessionID)
+                    throw new LoggableError("the session changed before unsubscribing");
+                  await client.unsubscribe({
+                    sessionID: target,
+                    topics: registryRemoved,
+                    exactTopics: hasRelayedSubagentTopics,
+                    shortRegistryKeys: observed,
+                    exactShortKeys,
+                  });
+                  if (observed !== undefined) {
+                    for (const topic of hasRelayedSubagentTopics
+                      ? registryRemoved
+                      : expandSubscriptionTopics(registryRemoved))
+                      observed.delete(topic);
+                    for (const topic of registryOnly?.keys() ?? []) observed.delete(topic);
+                  }
+                  if (registryOnly !== undefined) removed.push(...registryOnly.keys());
+                  if (target === sessionID) {
+                    await ledger?.released(registryRemoved, exactShortKeys);
+                    if (registryRemoved.length > 0) await registerSession();
+                  }
+                } catch (error) {
+                  registrationError = messageFor(error);
+                }
+              }
               const unsubscribed = `Unsubscribed: ${removed.join(", ") || "(none)"}`;
-              // The role these last for: the one held, or, before the claim lands, the one a resumed
-              // session opened its topics for and is claiming.
               const held = registrationState.heldRole();
               const lastsFor =
                 held !== undefined
