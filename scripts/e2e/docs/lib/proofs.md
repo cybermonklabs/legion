@@ -25,6 +25,6 @@ A script that names that copy as `LEGION_E2E_REPO_ROOT` (`left-issue-reads.sh`, 
 The script still makes each of its own checks and prints its own PASS or FAIL line.
 
 `DAEMON_PROOFS` lists the entry scripts whose proof needs the daemon, its broker and its database alone, each with its size: each boots the daemon over the fake runtime, with GitHub and every agent the driver's own stand-ins.
-A proof is `medium`, under a 280-second deadline, unless its uncached run on the build cluster took over 150 seconds; then it is `large`, under 840 seconds.
+A proof is `medium`, under a 280-second deadline, unless its uncached run on the build cluster took over 120 seconds; then it is `large`, under 840 seconds.
 
 `fixture_proof_test` makes a test of an entry script that judges committed fixtures (`consumer-lag-judge-fixtures.sh`, `trees-in-flight-judge-fixtures.sh`): the judges it runs and its directory of `scripts/e2e/testdata`, with `jq`.

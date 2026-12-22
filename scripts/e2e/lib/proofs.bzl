@@ -79,9 +79,9 @@ def daemon_proof_test(script, size = "large", deadline = 840, tools = [], data =
 
 # The entry scripts whose proof needs the daemon, its broker and its database alone: each runs the
 # fake runtime, with GitHub and every agent the driver's own stand-ins. Each is medium, under a
-# 280 s deadline, but for the four whose single uncached run on the build cluster's 7-CPU pod took
-# over 150 s (parent-waits 181 s, retro-after-close 159 s, left-issue-reads 213 s,
-# production-check-look-id 257 s), which are large, under an 840 s deadline.
+# 280 s deadline, but for the four whose uncached runs on the build cluster's 7-CPU pod took over
+# 120 s (retro-after-close 124 s, parent-waits 181 to 207 s, left-issue-reads 213 s,
+# production-check-look-id 257 to 310 s), which are large, under an 840 s deadline.
 DAEMON_PROOFS = {
     "behind-entry-fence.sh": "medium",
     "child-adoption.sh": "medium",
