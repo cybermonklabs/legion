@@ -768,12 +768,6 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("useReadingViewLanding | - | form | if (want.id !== openId) return …", {
     reason: REASONS[13],
   }),
-  ...answers(
-    "useInboxOpenTiming | - | form | if (slot.current?.id !== selectedId || paneRef.current === null)",
-    {
-      reason: REASONS[22],
-    }
-  ),
   ...answers("useInboxOpenTiming | - | form | if (id === selectedId || id === drawnId) return …", {
     reason: REASONS[22],
   }),
