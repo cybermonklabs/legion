@@ -124,12 +124,15 @@ func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 		}, login)
 		issueRoots = append(issueRoots, root.ID)
 	}
-	makeMessageProjectPrivate(t, deps)
+	// The session replies with the shared agent token, which sees the public projects alone
+	// (access.Resolve), and the sight gate holds the reply to that, so it replies while VAULT is
+	// still public; what is read below is read after VAULT turned private.
 	for _, id := range issueRoots {
 		if response := replyTo(t, handler, id, "Seen."); response.Code != http.StatusCreated {
 			t.Fatalf("reply to the issue message: %d %s", response.Code, response.Body.String())
 		}
 	}
+	makeMessageProjectPrivate(t, deps)
 	t.Run("issue replies alone", func(t *testing.T) {
 		assertAgentMessagePage(t, handler, "alice", "", 2, []string{issueRoots[1], issueRoots[0]})
 		assertAgentMessagePage(t, handler, "bob", "", 0, nil)
@@ -139,6 +142,11 @@ func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 		}
 	})
 
+	// The session's replies to the people's direct messages are written as rows, as
+	// TestAgentReadsKeepTheVisibilitySnapshot writes its late replies: the shared agent token the
+	// test's listener replies with acts as no person and proves no session, so while VAULT is
+	// private the sight gate holds POST /messages/{id}/reply to a conversation of a session it
+	// cannot read as one nobody holds (access.PartyClause). What is counted below is the rows.
 	roots := map[string]string{}
 	for _, login := range []string{"alice", "bob"} {
 		response := postAgentMessage(t, handler, "s1", map[string]any{"body": "Please check the server.", "delivery": "btw"}, login)
@@ -147,9 +155,10 @@ func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 		}
 		root := decodeBody[model.Message](t, response)
 		roots[login] = root.ID
-		if response := replyTo(t, handler, root.ID, "The server is ready."); response.Code != http.StatusCreated {
-			t.Fatalf("reply to %s: %d %s", login, response.Code, response.Body.String())
-		}
+		seedExec(t, deps.Store, "the session's reply to "+login, `
+			insert into messages (issue_key, author, body, target, in_reply_to)
+			select issue_key, '{"kind":"session","id":"s1"}'::jsonb, $2::text, target, id from messages where id = $1`,
+			root.ID, "The server is ready.")
 	}
 
 	t.Run("with direct replies", func(t *testing.T) {

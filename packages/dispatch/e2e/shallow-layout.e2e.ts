@@ -61,6 +61,7 @@ import { measureLayout } from "./layout-measure";
 import {
   attachRecord,
   awaitEditor,
+  awaitSeededAsks,
   type BaseSource,
   type BlockReading,
   baseName,
@@ -451,15 +452,17 @@ async function readCorpus(
       }
       const { version } = seeded;
       const { base: basePage, head } = pages;
-      const outcome = await deadlineStep(steps, entry.name, DOCUMENT_MS, () =>
-        compareDocument(
+      const outcome = await deadlineStep(steps, entry.name, DOCUMENT_MS, async () => {
+        const stored = await version.stored();
+        await awaitSeededAsks(version, stored, DRAW_MS);
+        return compareDocument(
           head.page,
           basePage?.page,
-          version,
+          { ...version, stored: async () => stored },
           windows,
           entry.name === "empty" && entry.markdown.length === 0
-        )
-      );
+        );
+      });
       if (!outcome.ok) {
         for (const { reading } of windows) reading.problems.push(outcome.error);
         // A document that missed its deadline may still be running on these pages, so the next

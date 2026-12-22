@@ -189,6 +189,7 @@ What the two processes share, and what each keeps to itself:
   The REST transport records limits in `github_rate_limits` (migration `0160`) and checks the shared hold before it sends a request.
   Scope `app` holds the calls the App JWT signs (installation lookups, token mints, the webhook delivery endpoints) and `installation:<id>` the calls under that installation's token, each for the wait GitHub gave, by the database's clock.
   GitHub budgets each installation's GraphQL points apart from its REST calls and from every other installation's points, so a GraphQL query's primary limit is held under `graphql:installation:<id>`, the installation whose token met it, and holds that installation's queries alone; a limit met with a token that names no installation is held under `graphql`, which holds every query; a GraphQL secondary limit is held under `installation:<id>`, as GitHub shares it with that installation's REST calls (`githubapp.Client.GraphQL`).
+  When a query with an installation token meets a secondary limit, Dispatch also records the limit under `graphql` and pauses every installation's GraphQL queries for the wait GitHub gave, as a precaution.
   A call under an active hold fails without asking GitHub, except for the rate reading's `ReadPastHold`.
   The proxy can use a kept answer for a held read, or answers `503 GITHUB_RATE_LIMITED` with `Retry-After` (see `internal/dispatch/githubapi` package documentation).
   A delivery intake read fails and is acknowledged as any failure is, and the five-minute reconcile catches up once the limit ends.
@@ -197,6 +198,12 @@ What the two processes share, and what each keeps to itself:
   Installation tokens stay in each process:
   GitHub budgets the installation, not the token, and storing tokens would put live credentials in Postgres and its backups.
   A repository's installation is remembered for ten minutes, so every process finds an App moved to another installation within that.
+
+- Dispatch processes share two PostgreSQL advisory locks per GitHub App installation, one for bulk GraphQL reads and one for targeted reads.
+  A query holds its lock for one request and any work to record the response's cooldown.
+  Each process can hold up to four installations' connections in each lane.
+  A query waits for a connection or lock for up to 20 seconds, or until its caller's earlier deadline.
+  A full lane logs the waiting installation and any tracked holders, and increments `envoy_dispatch_github_graphql_pool_waits_total` for that lane.
 
 - No leased background loop runs a pass beside another process's pass of the same loop.
   Each pass takes a named session-level advisory lease for its length (`duty.Exclusive`), so a process whose attempt lands inside another's pass finds it held and logs a skip.
@@ -543,7 +550,6 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
   - This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
     This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9) and `merges` (read from 11, created from 12).
-    This build serves manifest version 19.
 
   - Task attributes.
     Block schema version 16 reads three optional `plan_task` values: `skills` and `docs`, each a list of strings, which it creates, and `size`, the task's estimate, a whole number of minutes from 1 to 10000.
@@ -557,23 +563,26 @@ So for each surface the two builds share, this is what build N+1 may change whil
     The room of a build before this raise takes a browser's Yjs update of a size unchecked: a page built at `6cece6d2` or `legion-envoy-v37.0.0` sets and changes sizes until it reloads, and such a build stores each such size in that stored form too.
     This build's room refuses a page's update that sets or changes a size to a count outside 1 to 10000, and closes the page as it closes one whose update the schema refuses.
     It takes a count outside that range on a task that held it when the room loaded, where the update writes it again on that task, as a move does, until a write changes or removes that task's count.
-    This build reads `size` from version 16 and creates it from version 19, its own, so every write uses the plain integer.
+    This build reads `size` from version 16 and creates it from version 19, so every write uses the plain integer.
     This build serves only once every Legion daemon that reads plans from this Dispatch runs a release that holds the daemon pull request's numeric attribute decode (cybermonklabs/legion#9125) or a later one: this build gives a stored `size="90m"` as the JSON number 90 on every read that lists a block's attributes, and an older daemon decodes the value as a string, so that number fails its plan read.
     An omitted `size` stays absent; an empty list records no extra skills or documents.
+    Version 20 reads a task's optional `pull_request`, a string such as `acme/widgets#41`.
+    Version 20 also reads `attests`, references to `plan_task` blocks in the same plan.
+    Versions 20 and 21 preserve both attributes on an edit and refuse to introduce them; creation is staged for version 22.
 
   - The roll from 15 to 16.
     During the roll from 15 to 16, every document editor is read-only: while one process registers 16/16 and another 15/12, no page meets the fleet's bounds (Stored documents: the document socket, below), so every page of every document is read-only on every process until the last process of 15 stops, and writable again once every process runs 16.
     A later roll between builds of 16 adds no such freeze.
     After a rollback to 15, a page loaded at 16 stays read-only until it is reloaded, and a reload does not lift the refusal of a document that holds content 15 does not read (`409 DOC_NEWER_CONTENT`).
 
-  - The elements this release activates.
-    This build, at version 19, creates the five elements the release before it staged, so a write may add each of them to a document that holds none, and this manifest stages nothing for the next version.
+  - Elements creatable from version 19.
+    A write on version 19 or later may add each of these five elements to a document that holds none.
     They are the typed block `plan_role`, read from version 13; `check`'s `ci_repo`, read from 14, and `branches`, read from 18; and `plan_task`'s `size`, read from 16, and `issue`, read from 17, one issue written as `dispatch://<KEY>`.
     A markdown write gives a task's `size` only as the count (`size="90"`), and the document holds the count (Task attributes, above).
     A build at version 18 reads all five.
     It refuses a write that first introduces `plan_role`, `ci_repo`, `branches` or `issue` into a document that does not already hold it, while it takes a write into a document that already holds it, and it sets a size as the release before does, its count followed by `m` (Task attributes, above).
-    So the first write that introduces one of those four needs a process of this build, and while the release rolls such a write is refused whenever it reaches a process of 18.
-    A write that spells a size with a unit (`90m`, `1h30m`), which a process of 18 takes, is refused whenever it reaches a process of this build.
+    The first write that introduces one of those four needs a process at version 19 or later.
+    Those processes refuse a write that spells a size with a unit (`90m`, `1h30m`), which a process of 18 takes.
     This build reads and creates `decision`, `reading` and `ask`'s `shaped`, which version 12 reads and version 15 creates.
     A build of version 12, 13 or 14 refuses a write that adds any of them to a document not already holding that element.
     It accepts a write that adds one where the document already holds that element, and states none of its typed facts; the drain of `refs_decisions_forms_owed` indexes such a version with this build's pass, which states them ([migration `20261126040100`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261126040100_refs_forms_decisions_relay_trigger.up.sql)).
@@ -583,10 +592,12 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
   - The migrations, the rollback and the roll.
     Migration `20261212000635` moved `size` from being creatable at 16 to 19, because no build before this raise writes it in the integer form: such a build writes a size as the release before does, its count followed by `m` (Task attributes, above).
-    [Migration `20261220103500`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261220103500_graph_supertags_version_19.up.sql) moves every block type from 18 to 19, so this release creates all five.
+    [Migration `20261220103500`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261220103500_graph_supertags_version_19.up.sql) moves every block type from 18 to 19, when all five become creatable.
     A rollback is the image alone: the nodes, their tuples and the migration record stay, a build of 18 reads every document this build writes, since it reads all five, refuses again a write that first introduces `plan_role`, `ci_repo`, `branches` or `issue`, and writes a size as the release before does.
     This build serves only once production serves `legion-envoy-v40.3.0` or a later release, so a rollback reaches a build of 18 that writes and reads sizes as F0 does: `legion-envoy-v37.0.0` reads a size only in its hours-and-minutes grammar, which the plain count this build writes (`size="90"`) does not match, so a task this build sized would fail its read there.
-    The roll from 18 to 19 makes no page read-only: this build registers 19/18, a process of 18 registers 18/16, and each page's R is at most every live process's V and at most the highest R among them, and each page's V at least every live process's R (Stored documents: the document socket, below).
+    The roll from 18 to 19 makes no page read-only: a process of 19 registers 19/18, a process of 18 registers 18/16, and each page's R is at most every live process's V and at most the highest R among them, and each page's V at least every live process's R (Stored documents: the document socket, below).
+    The roll from 19 to 20 leaves the creation version at 18.
+    Both builds can edit existing documents that do not carry `pull_request` or `attests`.
 
   - An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
     A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (`contracts.DocumentNewerContentCloseCode`; `DocNewerContent` in the [API error codes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/apicode/codes.go)).

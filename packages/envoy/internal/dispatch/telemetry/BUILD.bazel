@@ -57,6 +57,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_timeline_volume_test": [
         "TestTheTimelineReadsOneIssueInUnderASecond",
     ],
+    "telemetry_containers_issue_prs_test": [
+        "TestAnIssuesPullRequestsKeepEveryCreditedPullRequest",
+    ],
     "telemetry_containers_1_test": [
         "TestGithubUseViewsAnchorWindowOnVisibleHours",
         "TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits",
@@ -105,12 +108,26 @@ CONTAINER_PARTS = {
         "TestAGithubDeliveryInsertReadsOnlyItsPullRequestsCredits",
         "TestALiveDispatchEventOutranksItsHistoryCopy",
         "TestAVisibilityChangeOnlyInHistoryGuardsTheReaders",
+        "TestLegionReaderReadsNoCICopyOfAPrivateRepository",
         "TestTheHistoryCheckFindsACrossKeyPairUntilTheRepair",
     ],
     "telemetry_containers_9_test": [
         "TestEachVisitNamesItsWorkflowVersion",
         "TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFirst",
+        "TestIssueFactsKeepARepairCommentWhole",
         "TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot",
+        "TestTwoRepositoriesOfOneNameReadAsTwo",
+    ],
+    "telemetry_containers_49_test": [
+        "TestLegionReaderReadsRepositoryCIOfAPublicRepositoryAlone",
+        "TestRepositoryCIQueueReworkRunnerMinutesAndMerges",
+        "TestRepositoryCIWaitsSplitIntoTheirCriticalPaths",
+        "TestTheCIJobsTableTypesEachJobsStepsRunnerGroupAndDefaultBranch",
+    ],
+    "telemetry_containers_50_test": [
+        "TestRepositoryCIHeadsKeepTheirPushRunsAndStartWhateverTheWindow",
+        "TestRepositoryCIPricesListCountsCeilingsAndCompleteness",
+        "TestTheRequestOfARunOutlivesItsCompletedDelivery",
     ],
     "telemetry_containers_versions_blockers_test": [
         "TestLegionReaderReadsTheVersionsPromptsAndWaitsOfAPublicProjectAlone",
@@ -161,17 +178,22 @@ go_test(
         "design_gate_golden_test.go",
         "dispatch_record_golden_test.go",
         "export_test.go",
+        "github_deliveries_public_test.go",
         "github_rate_example_test.go",
         "github_rate_test.go",
+        "github_repository_ids_test.go",
         "github_use_instant_test.go",
         "github_use_test.go",
+        "issue_facts_body_test.go",
         "no_loss_test.go",
         "prerequisite_edges_test.go",
         "project_deploys_test.go",
+        "repository_ci_test.go",
         "store_schema_test.go",
         "store_test.go",
         "telemetry_test.go",
         "timeline_fixture_test.go",
+        "timeline_pull_requests_test.go",
         "timeline_stored_test.go",
         "timeline_test.go",
         "timeline_volume_test.go",
@@ -214,13 +236,15 @@ go_test(
 )
 
 # The cases' recorded events, for the tests of the routes that publish them (cmd/dispatch's boot
-# test and cmd/listener's route test).
+# test and cmd/listener's route test), and the github_rate example the event store's backup test
+# stores (infra/eventstore's clickhouselive test).
 filegroup(
     name = "testdata",
     srcs = glob(["testdata/**"]),
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/infra/eventstore:__pkg__",
     ],
 )
 

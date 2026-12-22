@@ -54,7 +54,11 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 		}
 	}
 
-	if sizes, err := ScaledPoolSizes(MinBudget() + 1); err != nil || sizes != (PoolSizes{Shared: 3, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1}) {
+	minPlusOne := PoolSizes{
+		Shared: 3, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1,
+		GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1,
+	}
+	if sizes, err := ScaledPoolSizes(MinBudget() + 1); err != nil || sizes != minPlusOne {
 		t.Errorf("budget %d, one above MinBudget: %+v, %v; want every pool at its minimum, the lease pool at 4, and the shared pool at 3", MinBudget()+1, sizes, err)
 	}
 	if _, err := ScaledPoolSizes(MinBudget() - 1); err == nil || !strings.Contains(err.Error(), "store.MinBudget") {
@@ -130,15 +134,28 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	bulk, err := pool.githubGraphQLPool(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targeted, err := pool.githubGraphQLPool(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bulk == targeted {
+		t.Fatal("bulk and targeted GraphQL reads share one connection pool")
+	}
 	for name, sized := range map[string]struct{ got, want int32 }{
-		"shared":       {pool.Config().MaxConns, want.Shared},
-		"rooms":        {rooms.Config().MaxConns, want.Rooms},
-		"room appends": {appends.Config().MaxConns, want.RoomAppends},
-		"leases":       {callers.pool.pool.Config().MaxConns, want.Leases},
-		"outbox":       {outbox.Config().MaxConns, want.Outbox},
-		"compaction":   {compaction.Config().MaxConns, want.Compaction},
-		"text trees":   {textTrees.Config().MaxConns, want.TextTrees},
-		"horizon":      {horizon.Config().MaxConns, want.Horizon},
+		"shared":                  {pool.Config().MaxConns, want.Shared},
+		"rooms":                   {rooms.Config().MaxConns, want.Rooms},
+		"room appends":            {appends.Config().MaxConns, want.RoomAppends},
+		"leases":                  {callers.pool.pool.Config().MaxConns, want.Leases},
+		"outbox":                  {outbox.Config().MaxConns, want.Outbox},
+		"compaction":              {compaction.Config().MaxConns, want.Compaction},
+		"text trees":              {textTrees.Config().MaxConns, want.TextTrees},
+		"horizon":                 {horizon.Config().MaxConns, want.Horizon},
+		"GitHub bulk GraphQL":     {bulk.Config().MaxConns, want.GitHubGraphQLBulk},
+		"GitHub targeted GraphQL": {targeted.Config().MaxConns, want.GitHubGraphQLTargeted},
 	} {
 		if sized.got != sized.want {
 			t.Errorf("the %s pool holds at most %d connections, want %d", name, sized.got, sized.want)

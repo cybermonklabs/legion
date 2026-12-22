@@ -197,7 +197,8 @@ func TestKnownSessionsCountsEachKindOfRecordOnItsOwn(t *testing.T) {
 }
 
 // The whole batch is one statement, however many ids it names: the identity is read on the
-// untraced pool, so what is counted is the route's own work.
+// untraced pool, and the sight gate's resolve of the caller's viewer is left out
+// (withoutViewerResolve), so what is counted is the route's own work.
 func TestKnownSessionsReadsTheWholeBatchInOneStatement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -217,7 +218,7 @@ func TestKnownSessionsReadsTheWholeBatchInOneStatement(t *testing.T) {
 	request.Header.Set("X-Dispatch-User", "alice")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	counted := counter.take()
+	counted := withoutViewerResolve(t, counter.take())
 	if response.Code != http.StatusOK {
 		t.Fatalf("ask about %d sessions: status=%d body=%s", len(ids), response.Code, response.Body.String())
 	}

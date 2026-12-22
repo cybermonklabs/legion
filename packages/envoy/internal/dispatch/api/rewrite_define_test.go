@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/agentloop"
 	_ "github.com/sjawhar/envoy/agentloop/protocols"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -301,7 +303,8 @@ func keptRewrite(t *testing.T) string {
 // stand-in's rules before its defaults, the model the provider says served each reply (""
 // is the deployment the request names, as the stand-in answers; else servedAs), and where the
 // server writes its lines (nil is the default logger) with the commit it says it was built from,
-// and the kind of the group's endpoint ("" is standInModel's Chat Completions).
+// the kind of the group's endpoint ("" is standInModel's Chat Completions), and the tracer the
+// server's statements are sent through (nil traces none).
 type rewriteRigOptions struct {
 	clock       clock.Clock
 	settle      time.Duration
@@ -314,6 +317,7 @@ type rewriteRigOptions struct {
 	logger      *slog.Logger
 	buildCommit string
 	kind        agentloop.Kind
+	tracer      pgx.QueryTracer
 }
 
 // newRewriteRig builds the rig: the writer session advertises capabilities, and the stand-in
@@ -350,7 +354,7 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
 		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second, clock: options.clock, settle: options.settle, relay: true,
-		defineBound: options.defineBound, logger: options.logger, buildCommit: options.buildCommit,
+		defineBound: options.defineBound, logger: options.logger, buildCommit: options.buildCommit, tracer: options.tracer,
 	})
 	rig := &rewriteRig{t: t, handler: handler, database: database, served: served, stand: stand, listener: listener}
 	rig.issue = createInteractionIssue(t, handler, "RWD", "Rewrite issue", "The store holds the held texts.\n").Key
@@ -2351,6 +2355,23 @@ func TestADefinitionKeepsTheAgentsAnswerWithNoMessageAndNoEvent(t *testing.T) {
 		select count(*) from word_questions where source = 'define' and person = 'alice' and words = '{store}'
 			and project = 'RWD' and verdict = 'asks_word_meaning' and text_key = 'define:' || $1`, defined.ID); recorded != 1 {
 		t.Fatalf("%d word_questions rows of the Define use, want 1 with source define", recorded)
+	}
+}
+
+// A Define of an ask's words holds the ask to its caller by the sight gate's one read of what that
+// caller sees (defineSubject, viewerAt) and resolves it no second time, so the request sends the
+// viewer's statement once (isViewerResolve).
+func TestADefineOfAnAsksWordsResolvesItsCallerOnce(t *testing.T) {
+	t.Parallel()
+	statements := &statementCounter{}
+	rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{tracer: statements})
+	askID := rig.ask(rewriteQuestion + " The store holds it.")
+	awaitBackgroundWrites(t, rig.served)
+	since := statements.mark()
+	rig.define("alice", map[string]any{"ask_id": askID, "words": []string{"store"}})
+	awaitBackgroundWrites(t, rig.served)
+	if resolves := statements.countResolves(since); resolves != 1 {
+		t.Errorf("a Define of an ask's words resolved what its caller sees %d times, want once (viewerAt)", resolves)
 	}
 }
 

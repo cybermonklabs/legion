@@ -741,7 +741,10 @@ text, so a log store such as Cloud Logging keeps its fields. A reading costs eac
 one REST core call, and one more when the server lists the installation's repositories again: at
 its first reading, and after GitHub no longer has the repository it read before. It holds:
 
-- `program` (`dispatch`), `process` (the server's host name) and `project` (empty).
+- `program` (`dispatch`), `process` (the server's host name), `process_started_at` (when the
+  server's process started, in RFC 3339 with nanoseconds) and `project` (empty). A restarted
+  server keeps its host name and counts its own calls from zero again, so `process` and
+  `process_started_at` together name one run; a `github_rate_conflict` line carries both too.
 - `app_id`, `app_slug`, `owner` and `installation_id`, which name the installation, and
   `installations`, how many installations the list held, suspended ones included. The App's id and
   slug come from the
@@ -779,6 +782,8 @@ its first reading, and after GitHub no longer has the repository it read before.
   The account link's calls (`githuboauth`) count in neither own count: GitHub charges none of them
   to an installation, since its `/user` read spends the person's own limit and its token requests
   and revocation the App's OAuth client's.
+  The first counted call from each code path that names no kind logs a JSON `github_call_untagged`
+  warning with the request's method, path, installation and caller stack.
 - `graphql_points_own` and `graphql_points_bound`: the GraphQL points of this server's own calls
   since the counter's last reset, by the part of Dispatch that made them. `graphql_points_own`
   holds the measured points: how far each answer raised GitHub's used count over the largest that
