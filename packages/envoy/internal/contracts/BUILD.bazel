@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "ci_lane.go",
         "ci_ok.go",
+        "ci_repair.go",
         "dedupe.go",
         "dispatch_frame.go",
         "dispatch_frame_generated.go",
@@ -37,6 +38,7 @@ go_test(
         "approval_frame_test.go",
         "ci_lane_test.go",
         "ci_observations_test.go",
+        "ci_repair_test.go",
         "ci_unattributed_test.go",
         "dedupe_test.go",
         "dispatch_frame_test.go",
