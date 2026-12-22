@@ -397,12 +397,15 @@ func TestTheSweepAfterACutReadsTheStretchesTheCutKept(t *testing.T) {
 
 // An answer below every stretch a cut listing of OK attempts still owes is read all the same: a
 // request whose next one is due starts a read-back from GitHub's newest page down to that request,
-// less listingLookback, whatever the owed stretches reach.
+// less listingLookback, whatever the owed stretches reach, once no other read-back is unfinished.
 // Such a request was not due when the cut sweep began, as the last request of a record an older
 // build wrote, which the back-fill indexes at its next request's time. Here that request's OK
-// answer lies a minute below a request the cut sweep read for under two minutes of OK traffic, and
-// it falls due after the cut; the sweep after reads both answers, closes both records, and GitHub
-// is asked for each delivery once.
+// answer lies a minute below a second request, whose next one is due at the cut sweep, which reads
+// back to it under two minutes of OK traffic until the cap cuts it. The older request falls due
+// after the cut: the sweep after ends the second request's read-back, closes that record and holds
+// the older one, which the read-back begun before it fell due does not serve (checkpoint
+// older-waits); the sweep after that reads back to the older request, closes its record
+// (checkpoint older-read), and GitHub is asked for each delivery once.
 func TestAnAnswerBelowTheOwedStretchesIsRead(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -439,9 +442,15 @@ func TestAnAnswerBelowTheOwedStretchesIsRead(t *testing.T) {
 	}
 	h.clock.Advance(redeliver.Interval)
 	h.sweep()
-	h.requireDelivered("the sweep the older request fell due at", older.GUID)
 	h.requireDelivered("the sweep the older request fell due at", second.GUID)
-	h.requireAskedFor("the sweep the older request fell due at", older, second)
+	if got := h.record("", older.GUID)["delivered"]; got == true {
+		t.Fatalf("checkpoint older-waits: the sweep the older request fell due at closed it on a read-back begun before it fell due")
+	}
+	h.requireAskedFor("checkpoint older-waits: the sweep the older request fell due at", older, second)
+	h.clock.Advance(redeliver.Interval)
+	h.sweep()
+	h.requireDelivered("checkpoint older-read: the sweep after", older.GUID)
+	h.requireAskedFor("checkpoint older-read: the sweep after", older, second)
 }
 
 // A person who asks GitHub to redeliver a failed delivery before any sweep decided it leaves an OK
