@@ -3507,3 +3507,101 @@ func TestLean_Faults_SiblingHeadsWait_control(t *testing.T) {
 func TestLean_Faults_SiblingHeadsWait_refutes(t *testing.T) {
 	faultsSiblingHeadsWait.Check(t, "Workflow.Faults.SiblingHeadsWait.refutes")
 }
+
+var handOffEndsWait = leanlink.NewTheorems("../../lean", "Cores.Workflow.HandOffEndsWait",
+	"Workflow.HandOffEndsWait.mem_set_id",
+	"Workflow.HandOffEndsWait.handOff_ends_wait",
+	"Workflow.HandOffEndsWait.handOff_backed",
+	"Workflow.HandOffEndsWait.stale_moves",
+	"Workflow.HandOffEndsWait.owed_moves")
+
+func TestLean_HandOffEndsWait_mem_set_id(t *testing.T) {
+	handOffEndsWait.Check(t, "Workflow.HandOffEndsWait.mem_set_id")
+}
+
+func TestLean_HandOffEndsWait_handOff_ends_wait(t *testing.T) {
+	handOffEndsWait.Check(t, "Workflow.HandOffEndsWait.handOff_ends_wait")
+}
+
+func TestLean_HandOffEndsWait_handOff_backed(t *testing.T) {
+	handOffEndsWait.Check(t, "Workflow.HandOffEndsWait.handOff_backed")
+}
+
+func TestLean_HandOffEndsWait_stale_moves(t *testing.T) {
+	handOffEndsWait.Check(t, "Workflow.HandOffEndsWait.stale_moves")
+}
+
+func TestLean_HandOffEndsWait_owed_moves(t *testing.T) {
+	handOffEndsWait.Check(t, "Workflow.HandOffEndsWait.owed_moves")
+}
+
+var faultsHandOffKeepsWait = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HandOffKeepsWait",
+	"Workflow.Faults.HandOffKeepsWait.keeps_differs",
+	"Workflow.Faults.HandOffKeepsWait.facts",
+	"Workflow.Faults.HandOffKeepsWait.stall",
+	"Workflow.Faults.HandOffKeepsWait.refutes",
+	"Workflow.Faults.HandOffKeepsWait.refutes_rule")
+
+func TestLean_Faults_HandOffKeepsWait_keeps_differs(t *testing.T) {
+	faultsHandOffKeepsWait.Check(t, "Workflow.Faults.HandOffKeepsWait.keeps_differs")
+}
+
+func TestLean_Faults_HandOffKeepsWait_facts(t *testing.T) {
+	faultsHandOffKeepsWait.Check(t, "Workflow.Faults.HandOffKeepsWait.facts")
+}
+
+func TestLean_Faults_HandOffKeepsWait_stall(t *testing.T) {
+	faultsHandOffKeepsWait.Check(t, "Workflow.Faults.HandOffKeepsWait.stall")
+}
+
+func TestLean_Faults_HandOffKeepsWait_refutes(t *testing.T) {
+	faultsHandOffKeepsWait.Check(t, "Workflow.Faults.HandOffKeepsWait.refutes")
+}
+
+func TestLean_Faults_HandOffKeepsWait_refutes_rule(t *testing.T) {
+	faultsHandOffKeepsWait.Check(t, "Workflow.Faults.HandOffKeepsWait.refutes_rule")
+}
+
+var faultsOwedKeepsWait = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.OwedKeepsWait",
+	"Workflow.Faults.OwedKeepsWait.owed_differs",
+	"Workflow.Faults.OwedKeepsWait.facts",
+	"Workflow.Faults.OwedKeepsWait.stall",
+	"Workflow.Faults.OwedKeepsWait.refutes",
+	"Workflow.Faults.OwedKeepsWait.refutes_rule")
+
+func TestLean_Faults_OwedKeepsWait_owed_differs(t *testing.T) {
+	faultsOwedKeepsWait.Check(t, "Workflow.Faults.OwedKeepsWait.owed_differs")
+}
+
+func TestLean_Faults_OwedKeepsWait_facts(t *testing.T) {
+	faultsOwedKeepsWait.Check(t, "Workflow.Faults.OwedKeepsWait.facts")
+}
+
+func TestLean_Faults_OwedKeepsWait_stall(t *testing.T) {
+	faultsOwedKeepsWait.Check(t, "Workflow.Faults.OwedKeepsWait.stall")
+}
+
+func TestLean_Faults_OwedKeepsWait_refutes(t *testing.T) {
+	faultsOwedKeepsWait.Check(t, "Workflow.Faults.OwedKeepsWait.refutes")
+}
+
+func TestLean_Faults_OwedKeepsWait_refutes_rule(t *testing.T) {
+	faultsOwedKeepsWait.Check(t, "Workflow.Faults.OwedKeepsWait.refutes_rule")
+}
+
+var witnessesHandOffLegacy = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.HandOffLegacy",
+	"Workflow.Witnesses.HandOffLegacy.stale_is_legacy",
+	"Workflow.Witnesses.HandOffLegacy.boot_then_handoff",
+	"Workflow.Witnesses.HandOffLegacy.handoff_then_boot")
+
+func TestLean_Witnesses_HandOffLegacy_stale_is_legacy(t *testing.T) {
+	witnessesHandOffLegacy.Check(t, "Workflow.Witnesses.HandOffLegacy.stale_is_legacy")
+}
+
+func TestLean_Witnesses_HandOffLegacy_boot_then_handoff(t *testing.T) {
+	witnessesHandOffLegacy.Check(t, "Workflow.Witnesses.HandOffLegacy.boot_then_handoff")
+}
+
+func TestLean_Witnesses_HandOffLegacy_handoff_then_boot(t *testing.T) {
+	witnessesHandOffLegacy.Check(t, "Workflow.Witnesses.HandOffLegacy.handoff_then_boot")
+}

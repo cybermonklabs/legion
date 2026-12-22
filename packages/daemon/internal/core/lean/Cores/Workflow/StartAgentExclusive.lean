@@ -367,13 +367,13 @@ theorem held_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step
   · unfold AwaitAgentRepeat.held
     rw [waitAgent_eq, hra, mootOwed_eq]
 
-/-- The free answer's state, at a step that is no merge: the tasks are the input's, the start is owed, and where the
-step reserves an agent its occupant is recorded. -/
+/-- The free answer's state, at a step that is no merge: the tasks are the input's with the task's wait ended
+(`AwaitAgentRepeat.endWait`), the start is owed, and where the step reserves an agent its occupant is recorded. -/
 theorem owes_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep)
     (hm : step.phase ≠ Merging) :
     let t := s.tasks.getD ti default
     let m := fun o : Owed => o.task == t.id && o.place == t.«at» && o.role == step.role
-    (AwaitAgentRepeat.owes s at_ start ti step).s.tasks = s.tasks ∧
+    (AwaitAgentRepeat.owes s at_ start ti step).s.tasks = (AwaitAgentRepeat.endWait s ti).tasks ∧
     (AwaitAgentRepeat.owes s at_ start ti step).s.runningAgentsKnown = s.runningAgentsKnown ∧
     (AwaitAgentRepeat.owes s at_ start ti step).s.ownArchitect = s.ownArchitect ∧
     (∃ n : Owed, n.task = t.id ∧ n.place = t.«at» ∧ n.role = step.role ∧
@@ -389,8 +389,9 @@ theorem owes_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step
     have : ((default : Notice).kind != "") = false := by decide
     simp only [this, Bool.false_eq_true, ↓reduceIte]
   unfold AwaitAgentRepeat.owes
-  rw [enterReady_agent_owe { s, effects := [], «at» := at_ } t step start.claim start.movedBack start.report
-    start.reason default start.failed (by rw [hm']; rfl) (by rw [hm']; rfl)]
+  rw [enterReady_agent_owe { s := AwaitAgentRepeat.endWait s ti, effects := [], «at» := at_ } { t with wait := "" }
+    step start.claim start.movedBack start.report start.reason default start.failed (by rw [hm']; rfl)
+    (by rw [hm']; rfl)]
   simp only [hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
   rw [hte]
   unfold rememberRunningAgent
@@ -413,15 +414,17 @@ where the hand-off takes a merge already made (row 5's rule, `takeMerge`); and e
 owed still. -/
 theorem owes_merge_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep)
     (hm : step.phase = Merging) :
-    let t := s.tasks.getD ti default
+    let t := AwaitAgentRepeat.clearedHandoffTask s ti
     (AwaitAgentRepeat.owes s at_ start ti step).s.runningAgentsKnown = s.runningAgentsKnown ∧
     (AwaitAgentRepeat.owes s at_ start ti step).s.runningAgents = s.runningAgents ∧
     (AwaitAgentRepeat.owes s at_ start ti step).s.ownArchitect = s.ownArchitect ∧
-    ((AwaitAgentRepeat.owes s at_ start ti step).s.tasks = s.tasks ∨
+    ((AwaitAgentRepeat.owes s at_ start ti step).s.tasks = (AwaitAgentRepeat.endWait s ti).tasks ∨
       (AwaitAgentRepeat.owes s at_ start ti step).s.tasks =
-        s.tasks.set (taskIndex s.tasks t.id).1 { t with state := TaskVerifying }) ∧
+        (AwaitAgentRepeat.endWait s ti).tasks.set
+          (taskIndex (AwaitAgentRepeat.endWait s ti).tasks t.id).1 { t with state := TaskVerifying }) ∧
     ∀ o ∈ (AwaitAgentRepeat.owes s at_ start ti step).s.owed, o.task ≠ t.id → o ∈ s.owed := by
   intro t
+  let st : Stepping := { s := AwaitAgentRepeat.endWait s ti, effects := [], «at» := at_ }
   have hm' : (step.phase == Merging) = true := by rw [hm]; rfl
   have hr : ∀ q : Stepping, rememberRunningAgent q t step start.claim = q := by
     intro q
@@ -437,7 +440,7 @@ theorem owes_merge_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat)
       exact absurd (congrArg Owed.task h) hne
   unfold AwaitAgentRepeat.owes
   cases htk : takesMergeAtMove s (s.tasks.getD ti default)
-  · have ht : (step.phase == Merging && takesMergeAtMove ({ s, effects := [], «at» := at_ } : Stepping).s t) =
+  · have ht : (step.phase == Merging && takesMergeAtMove st.s t) =
         false := by
       show (step.phase == Merging && takesMergeAtMove s (s.tasks.getD ti default)) = false
       rw [htk, Bool.and_false]
@@ -449,7 +452,7 @@ theorem owes_merge_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat)
         show (step.phase == Merging && (s.tasks.getD ti default).pullState == PullRequestMerged &&
           (s.tasks.getD ti default).pullMergedIntoIssueBase) = false
         rw [hm', Bool.true_and, hb]
-      rw [enterReady_agent_owe { s, effects := [], «at» := at_ } t step start.claim start.movedBack start.report
+      rw [enterReady_agent_owe st t step start.claim start.movedBack start.report
         start.reason default start.failed ht hmb, hr, tellEnded_spec]
       split
       · exact ⟨rfl, rfl, rfl, Or.inl rfl, fun o ho hne => hkept s.owed _ o ho hne⟩
@@ -460,15 +463,15 @@ theorem owes_merge_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat)
         show (step.phase == Merging && (s.tasks.getD ti default).pullState == PullRequestMerged &&
           (s.tasks.getD ti default).pullMergedIntoIssueBase) = true
         rw [hm', Bool.true_and, hb]
-      rw [enterReady_agent_mergedBase { s, effects := [], «at» := at_ } t step start.claim start.movedBack
+      rw [enterReady_agent_mergedBase st t step start.claim start.movedBack
         start.report start.reason default start.failed ht hmb, tellEnded_spec]
       exact ⟨rfl, rfl, rfl, Or.inl rfl, fun o ho _ => (List.mem_filter.1 ho).1⟩
   · -- the merge already made taken (row 5's rule)
-    have ht : (step.phase == Merging && takesMergeAtMove ({ s, effects := [], «at» := at_ } : Stepping).s t) =
+    have ht : (step.phase == Merging && takesMergeAtMove st.s t) =
         true := by
       show (step.phase == Merging && takesMergeAtMove s (s.tasks.getD ti default)) = true
       rw [htk, hm']; rfl
-    rw [enterReady_agent_take { s, effects := [], «at» := at_ } t step start.claim start.movedBack start.report
+    rw [enterReady_agent_take st t step start.claim start.movedBack start.report
       start.reason default start.failed ht, takeMerge_eq, tellEnded_spec]
     exact ⟨rfl, rfl, rfl, Or.inr rfl, fun o ho _ => (List.mem_filter.1 ho).1⟩
 
@@ -664,8 +667,13 @@ theorem owes_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
     rw [hT.1] at h
     exact h.2.2
   obtain ⟨htasks, hkk, harch, ⟨n, hnt, hnp, hnr, howed⟩, hra⟩ := owes_fields s at_ start ti step hm
-  generalize hS : (AwaitAgentRepeat.owes s at_ start ti step).s = S at htasks hkk harch howed hra
-  generalize htdef : s.tasks.getD ti default = t at hstep hclaim hfree hsame hnt hnp hnr howed hra hidT
+  have hmemS : ∀ u ∈ (AwaitAgentRepeat.owes s at_ start ti step).s.tasks,
+      u ∈ s.tasks ∨ u = { s.tasks.getD ti default with wait := "" } :=
+    fun u hu => AwaitAgentRepeat.mem_endWait (htasks ▸ hu)
+  generalize hS : (AwaitAgentRepeat.owes s at_ start ti step).s = S at htasks hkk harch howed hra hmemS
+  generalize htdef : s.tasks.getD ti default = t at hstep hclaim hfree hsame hnt hnp hnr howed hra hidT hmemS
+  have hmemNe : ∀ u ∈ S.tasks, u.id ≠ t.id → u ∈ s.tasks :=
+    fun u hu hut => (hmemS u hu).resolve_right (fun h => hut (by subst h; rfl))
   have hlive : ∀ u : Task, u.id ≠ t.id → (LiveTask S u ↔ LiveTask s u) := by
     intro u hut
     unfold LiveTask
@@ -691,9 +699,8 @@ theorem owes_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
     rw [claimOf_frame harch]
   have hliveId : ∀ x, x ≠ t.id → LiveId S x → LiveId s x := by
     rintro x hx ⟨u, hu, hux, hlu, hru⟩
-    rw [htasks] at hu
     have hut : u.id ≠ t.id := hux ▸ hx
-    exact ⟨u, hu, hux, (hlive u hut).1 hlu, (hres u).1 hru⟩
+    exact ⟨u, hmemNe u hu hut, hux, (hlive u hut).1 hlu, (hres u).1 hru⟩
   rw [hk] at hra
   by_cases hg : (t.id == "" || start.claim == "" || step.owner) = true
   · -- the step reserves no agent: no occupant is recorded
@@ -710,10 +717,11 @@ theorem owes_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
       rw [claimOf_frame harch, startIdentity_frame hkk hra]
     refine ⟨⟨by rw [hkk]; exact hk, by rw [hra]; exact hsorted, ?_⟩, ?_⟩
     · intro u hu hlu hru
-      rw [htasks] at hu
       by_cases hut : u.id = t.id
-      · exact absurd (hsame u hu hut ▸ hru) hnores
-      · obtain ⟨a, ha, hat, hac, hao⟩ := hcov u hu ((hlive u hut).1 hlu) ((hres u).1 hru)
+      · rcases hmemS u hu with hu' | rfl
+        · exact absurd (hsame u hu' hut ▸ hru) hnores
+        · exact absurd hru hnores
+      · obtain ⟨a, ha, hat, hac, hao⟩ := hcov u (hmemNe u hu hut) ((hlive u hut).1 hlu) ((hres u).1 hru)
         exact ⟨a, by rw [hra]; exact ha, hat, hac, by rw [hagent u]; exact hao⟩
     · intro a ha b hb hab hac hbc hla hlb
       rw [hra] at ha hb
@@ -722,8 +730,9 @@ theorem owes_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
         by_cases hxt : x = t.id
         · exfalso
           obtain ⟨u, hu, hux, -, hru⟩ := hx
-          rw [htasks] at hu
-          exact hnores (hsame u hu (hux.trans hxt) ▸ hru)
+          rcases hmemS u hu with hu' | rfl
+          · exact hnores (hsame u hu' (hux.trans hxt) ▸ hru)
+          · exact hnores hru
         · exact ⟨hliveId x hxt hx, hidT ▸ hxt⟩
       exact hap a ha b hb hab (back _ hla).2 (back _ hlb).2 hac hbc (back _ hla).1 (back _ hlb).1
   · -- the occupant is recorded
@@ -765,11 +774,12 @@ theorem owes_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
     have hvfree := free_apart hk hid hc hm ho' hfree
     refine ⟨⟨by rw [hkk]; exact hk, hsorted', ?_⟩, ?_⟩
     · intro u hu hlu hru
-      rw [htasks] at hu
       by_cases hut : u.id = t.id
-      · rw [hsame u hu hut]
-        exact ⟨_, hvmem, rfl, rfl, hagentT⟩
-      · obtain ⟨a, ha, hat, hac, hao⟩ := hcov u hu ((hlive u hut).1 hlu) ((hres u).1 hru)
+      · rcases hmemS u hu with hu' | rfl
+        · rw [hsame u hu' hut]
+          exact ⟨_, hvmem, rfl, rfl, hagentT⟩
+        · exact ⟨_, hvmem, rfl, rfl, hagentT⟩
+      · obtain ⟨a, ha, hat, hac, hao⟩ := hcov u (hmemNe u hu hut) ((hlive u hut).1 hlu) ((hres u).1 hru)
         refine ⟨a, ?_, hat, hac, by rw [hagent u hut]; exact hao⟩
         rw [hra]; exact mem_put_of_ne ha (by rw [hat]; exact hut)
     · intro a ha b hb hab hac hbc hla hlb
@@ -800,21 +810,27 @@ theorem owes_merge_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) 
     rw [hT.2.2.1]; exact hT.2.1
   have hsame : ∀ u ∈ s.tasks, u.id = (s.tasks.getD ti default).id → u = s.tasks.getD ti default :=
     fun u hu hut => same_task hd hti hu hut
-  have hidx : (taskIndex s.tasks (s.tasks.getD ti default).id).1 = ti := by rw [hidT, hT.1]
+  have hclear : ∀ u ∈ (AwaitAgentRepeat.endWait s ti).tasks,
+      (u.id = (s.tasks.getD ti default).id ∧ stepAt u u.«at» = (step, true)) ∨
+        (u ∈ s.tasks ∧ u.id ≠ (s.tasks.getD ti default).id) := by
+    intro u hu
+    rcases AwaitAgentRepeat.mem_endWait hu with hu' | rfl
+    · by_cases hu0 : u.id = (s.tasks.getD ti default).id
+      · exact Or.inl ⟨hu0, by rw [hsame u hu' hu0]; exact hstep⟩
+      · exact Or.inr ⟨hu', hu0⟩
+    · exact Or.inl ⟨rfl, hstep⟩
   obtain ⟨hkk, hra, harch, htasks, howed⟩ := owes_merge_fields s at_ start ti step hm
   generalize hS : (AwaitAgentRepeat.owes s at_ start ti step).s = S at hkk hra harch htasks howed
-  rw [hidx] at htasks
-  generalize htdef : s.tasks.getD ti default = t at hidT hstep hsame htasks howed
+  unfold AwaitAgentRepeat.clearedHandoffTask at htasks howed
+  generalize htdef : s.tasks.getD ti default = t at hidT hstep htasks howed hclear
   -- a task of the answer is the handed one, at its merge, or a task of the input of another id
   have hcases : ∀ u ∈ S.tasks, (u.id = t.id ∧ stepAt u u.«at» = (step, true)) ∨ (u ∈ s.tasks ∧ u.id ≠ t.id) := by
     intro u hu
     rcases htasks with h | h <;> rw [h] at hu
-    · by_cases hut : u.id = t.id
-      · exact Or.inl ⟨hut, by rw [hsame u hu hut]; exact hstep⟩
-      · exact Or.inr ⟨hu, hut⟩
-    · rcases set_cases hd hti hu with rfl | ⟨hu', hne⟩
+    · exact hclear u hu
+    · rcases List.mem_or_eq_of_mem_set hu with hu' | rfl
+      · exact hclear u hu'
       · exact Or.inl ⟨rfl, hstep⟩
-      · exact Or.inr ⟨hu', htdef ▸ hne⟩
   have hnores : ∀ u ∈ S.tasks, u.id = t.id → ¬ Reserves S u := by
     rintro u hu hut ⟨-, -, -, -, h5, -⟩
     rcases hcases u hu with ⟨-, hs⟩ | ⟨-, hne⟩
@@ -857,6 +873,71 @@ theorem owes_answer_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat)
   · exact owes_merge_keeps s at_ start ti step hd hT hm hsnap hap
   · exact owes_keeps s at_ start ti step hd hT hF hm hsnap hap
 
+/-- The task of a hand-off whose start the core owes already is live: it runs, not held by its children, and its
+start is owed at its place and role. -/
+theorem owing_live (s : State) (start : Owe) (ti : Nat) (step : LineStep)
+    (hT : AwaitAgentRepeat.Takes s start ti step) (hO : AwaitAgentRepeat.Owing s start ti step) :
+    LiveTask s (s.tasks.getD ti default) ↔
+      (s.tasks.getD ti default).state = TaskRunning ∧ (s.tasks.getD ti default).agentHeldByChildren = false := by
+  constructor
+  · exact fun h => ⟨h.1, h.2.1⟩
+  · rintro ⟨h1, h2⟩
+    refine ⟨h1, h2, Or.inr ?_⟩
+    obtain ⟨o, ho, hp⟩ := List.any_eq_true.1 hO
+    simp only [Bool.and_eq_true, beq_iff_eq] at hp
+    refine ⟨o, ho, hp.1.1.1, hp.1.1.2, ?_⟩
+    rw [hp.1.2, hT.2.2.1, hT.2.1]
+
+/-- The answer of a hand-off whose start the core owes already only ends the task's wait
+(`AwaitAgentRepeat.endWait`). Its start was live already (its owe), so the live starts are as they were, and so is
+the snapshot. -/
+theorem owing_keeps (s : State) (start : Owe) (ti : Nat) (step : LineStep) (hd : C5Frames.DistinctTasks s)
+    (hT : AwaitAgentRepeat.Takes s start ti step) (hO : AwaitAgentRepeat.Owing s start ti step) :
+    (∀ x, LiveId (AwaitAgentRepeat.endWait s ti) x ↔ LiveId s x) ∧
+      (RunningSnapshot s → RunningSnapshot (AwaitAgentRepeat.endWait s ti)) := by
+  have h := C5Frames.taskIndex_found (show (taskIndex s.tasks start.task).2 = true by rw [hT.1])
+  rw [hT.1] at h
+  obtain ⟨hti, hmemT, -⟩ := h
+  have hsame : ∀ u ∈ s.tasks, u.id = (s.tasks.getD ti default).id → u = s.tasks.getD ti default :=
+    fun u hu hut => same_task hd hti hu hut
+  have hget : s.tasks.getD ti default = s.tasks[ti] := by
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hti, Option.getD_some]
+  have hlt := owing_live s start ti step hT hO
+  have htasks : (AwaitAgentRepeat.endWait s ti).tasks =
+      s.tasks.set ti { s.tasks.getD ti default with wait := "" } := rfl
+  generalize htdef : s.tasks.getD ti default = t at hlt hmemT hsame hget htasks
+  have hmem1 : ∀ u ∈ (AwaitAgentRepeat.endWait s ti).tasks, u ∈ s.tasks ∨ u = { t with wait := "" } := fun u hu => by
+    rw [htasks] at hu
+    exact List.mem_or_eq_of_mem_set hu
+  have hmem2 : { t with wait := "" } ∈ (AwaitAgentRepeat.endWait s ti).tasks := by
+    rw [htasks]
+    exact List.mem_iff_getElem.2 ⟨ti, by simpa using hti, by simp⟩
+  have hmem3 : ∀ v ∈ s.tasks, v.id ≠ t.id → v ∈ (AwaitAgentRepeat.endWait s ti).tasks := by
+    intro v hv hvt
+    obtain ⟨j, hj, rfl⟩ := List.mem_iff_getElem.1 hv
+    have hj' : ti ≠ j := by
+      intro hij
+      subst hij
+      exact hvt (by rw [hget])
+    rw [htasks]
+    exact List.mem_iff_getElem.2 ⟨j, by simpa using hj, by simp [List.getElem_set, hj']⟩
+  have hlive : ∀ x, LiveId (AwaitAgentRepeat.endWait s ti) x ↔ LiveId s x := by
+    intro x
+    constructor
+    · rintro ⟨u, hu, hux, hlu, hru⟩
+      rcases hmem1 u hu with hu' | rfl
+      · exact ⟨u, hu', hux, hlu, hru⟩
+      · exact ⟨t, hmemT, hux, hlt.2 ⟨hlu.1, hlu.2.1⟩, hru⟩
+    · rintro ⟨v, hv, hvx, hlv, hrv⟩
+      by_cases hvt : v.id = t.id
+      · rw [hsame v hv hvt] at hlv hrv hvx
+        exact ⟨{ t with wait := "" }, hmem2, hvx, ⟨hlv.1, hlv.2.1, Or.inl rfl⟩, hrv⟩
+      · exact ⟨v, hmem3 v hv hvt, hvx, hlv, hrv⟩
+  refine ⟨hlive, fun ⟨hk, hsorted, hcov⟩ => ⟨hk, hsorted, fun u hu hlu hru => ?_⟩⟩
+  rcases hmem1 u hu with hu' | rfl
+  · exact hcov u hu' hlu hru
+  · exact hcov t hmemT (hlt.2 ⟨hlu.1, hlu.2.1⟩) hru
+
 end StartAgent
 
 open StartAgent in
@@ -872,9 +953,12 @@ theorem handoff_decides_one_live_start (s : State) (e : Event) (he : e.kind = Ev
       ((∃ f ∈ (step s e).2, f.kind = EffectOweTask ∨ f.kind = EffectAwaitAgent) →
         OccupantsApart (step s e).1 ∧ OneLiveStartPerAgent (step s e).1) := by
   rw [step_awaitAgent_eq he]
-  rcases AwaitAgentRepeat.awaitAgent_cases s e.«at» e.agentStart with h | ⟨ti, stp, hT, hF, -, h⟩ |
-      ⟨ti, stp, since, hT, -, h⟩ <;> rw [h]
+  rcases AwaitAgentRepeat.awaitAgent_cases s e.«at» e.agentStart with h | ⟨ti, stp, hT, -, hO, h⟩ |
+      ⟨ti, stp, hT, hF, -, h⟩ | ⟨ti, stp, since, hT, -, h⟩ <;> rw [h]
   · exact ⟨hsnap, hap, fun ⟨f, hf, _⟩ => by simp at hf⟩
+  · obtain ⟨hl, hr⟩ := owing_keeps s e.agentStart ti stp hd hT hO
+    exact ⟨hr hsnap, fun a ha b hb hab hax hbx hac hbc hla hlb =>
+      hap a ha b hb hab hax hbx hac hbc ((hl _).1 hla) ((hl _).1 hlb), fun ⟨f, hf, _⟩ => by simp at hf⟩
   · obtain ⟨h1, h2⟩ := owes_answer_keeps s e.«at» e.agentStart ti stp hd hT hF hsnap hap
     exact ⟨h1, apartBut_of h2 _, fun _ => ⟨h2, oneLiveStart_of h1 h2⟩⟩
   · obtain ⟨h1, h2⟩ := held_keeps s e.«at» e.agentStart ti stp since hd hT hsnap hap
@@ -887,9 +971,13 @@ theorem handoff_keeps_one_live_start (s : State) (e : Event) (he : e.kind = Even
     (hd : C5Frames.DistinctTasks s) (hsnap : RunningSnapshot s) (hap : OccupantsApart s) :
     RunningSnapshot (step s e).1 ∧ OccupantsApart (step s e).1 ∧ OneLiveStartPerAgent (step s e).1 := by
   rw [step_awaitAgent_eq he]
-  rcases AwaitAgentRepeat.awaitAgent_cases s e.«at» e.agentStart with h | ⟨ti, stp, hT, hF, -, h⟩ |
-      ⟨ti, stp, since, hT, -, h⟩ <;> rw [h]
+  rcases AwaitAgentRepeat.awaitAgent_cases s e.«at» e.agentStart with h | ⟨ti, stp, hT, -, hO, h⟩ |
+      ⟨ti, stp, hT, hF, -, h⟩ | ⟨ti, stp, since, hT, -, h⟩ <;> rw [h]
   · exact ⟨hsnap, hap, oneLiveStart_of hsnap hap⟩
+  · obtain ⟨hl, hr⟩ := StartAgent.owing_keeps s e.agentStart ti stp hd hT hO
+    have h2 : OccupantsApart (AwaitAgentRepeat.endWait s ti) := fun a ha b hb hab hac hbc hla hlb =>
+      hap a ha b hb hab hac hbc ((hl _).1 hla) ((hl _).1 hlb)
+    exact ⟨hr hsnap, h2, oneLiveStart_of (hr hsnap) h2⟩
   · obtain ⟨h1, h2⟩ := StartAgent.owes_answer_keeps s e.«at» e.agentStart ti stp hd hT hF hsnap (apartBut_of hap _)
     exact ⟨h1, h2, oneLiveStart_of h1 h2⟩
   · obtain ⟨h1, h2⟩ := StartAgent.held_keeps s e.«at» e.agentStart ti stp since hd hT hsnap (apartBut_of hap _)
