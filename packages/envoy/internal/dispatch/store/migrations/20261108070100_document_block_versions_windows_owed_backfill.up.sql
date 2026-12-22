@@ -24,8 +24,10 @@
 -- (refs.RevisionFenceStatement), and a run of rebuild-refs owes every document such a pass.
 -- Until one of those, its stale windows would outlive this upgrade.
 --
--- A migration of its own, because it is the only statement of the pair whose cost grows with
--- the deployment and each of the pair is one transaction. Run beside the column it would hold
+-- A migration of its own, because each of the pair is one transaction and this one's work grows
+-- faster with the deployment than the column migration's. Both read every row of the table, but
+-- that migration's index build writes no entry, where this one also reads the window stamps, the
+-- window rows and the blocks, and writes each row it marks. Run beside the column it would hold
 -- document_block_versions' ACCESS EXCLUSIVE - taken by that migration's ALTER and held to its
 -- commit - for its whole read and update. Every version write that carries markdown upserts
 -- into that table through 0122's trigger, so no such version could be written until that

@@ -41,8 +41,8 @@
 --   - rebuild-refs (refs.RebuildAll), which marks every item owed a block index and re-derives
 --     each one from its stored text, its windows included.
 --   - 20261107203841, which marks once every item whose windows were already stale when this
---     column arrived. That backfill is a migration of its own because it is the one statement
---     here whose cost grows with the deployment, and a migration is one transaction: run here
+--     column arrived. That backfill is a migration of its own because its work grows faster
+--     with the deployment than this migration's, and a migration is one transaction: run here
 --     it would hold the ACCESS EXCLUSIVE below for its whole read and update. See its header.
 --
 -- Nothing else removes an item's window row: writeWindows' own `dropped` is the server's only

@@ -57,7 +57,9 @@
 -- over a table of 9,881 rows on the load-test deployment and fewer in production; the index is
 -- built over a column that is null in every row, so it is built empty. The backfill is a
 -- migration of its own (20261108070100), as the items' is, so this transaction's ACCESS
--- EXCLUSIVE is not held for a read whose cost grows with the deployment.
+-- EXCLUSIVE is not held for the backfill's read and update, whose work grows faster with the
+-- deployment than the index build's read of every row.
+-- replaces: 20261108070000_document_block_versions_windows_owed.up.sql sha256:b5489cdaa929afd04d1391eba26703c860a9ccb1618c9bb87fed8e1bdddc8910
 alter table document_block_versions add column windows_owed_at timestamptz;
 
 create or replace function document_block_versions_owe() returns trigger language plpgsql as $$

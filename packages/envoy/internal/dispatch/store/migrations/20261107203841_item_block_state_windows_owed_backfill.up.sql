@@ -24,8 +24,10 @@
 -- a run of rebuild-refs (refs.RebuildAll), so until one of those its stale windows would outlive
 -- this upgrade.
 --
--- A migration of its own, because it is the only statement of the pair whose cost grows with
--- the deployment and each of the pair is one transaction. Run beside the column it would have held
+-- A migration of its own, because each of the pair is one transaction and this one's work grows
+-- faster with the deployment than the column migration's. Both read every state row, but that
+-- migration's index builds write no entry, where this one also reads the window stamps, the window
+-- rows and the blocks, and writes each row it marks. Run beside the column it would have held
 -- the three tables' ACCESS EXCLUSIVE - taken by that migration's first ALTER and held to its
 -- commit - for its whole read and update: measured at 8.5 s on 511,595 comment state rows with
 -- every row marked, which is 8.5 s in which no comment, message or ask can be added or have its
