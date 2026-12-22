@@ -99,8 +99,8 @@ harness_test(
     src = "shard-partition-check.test.sh",
     args = ["$(rootpath :shard_fixture_test)"],
     data = [
-        ":shard_fixture_test",
         "shard-partition-check.sh",
+        ":shard_fixture_test",
     ],
 )
 
