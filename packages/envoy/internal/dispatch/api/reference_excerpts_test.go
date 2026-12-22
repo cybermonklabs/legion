@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -32,6 +33,11 @@ func (d *readCountingDocs) Text(ctx context.Context, artifactID string) (string,
 func (d *readCountingDocs) TextWithToken(ctx context.Context, artifactID string) (string, string, error) {
 	d.reads.Add(1)
 	return d.API.TextWithToken(ctx, artifactID)
+}
+
+func (d *readCountingDocs) TextWithSchemaVersion(ctx context.Context, artifactID string) (versions.Stored, error) {
+	d.reads.Add(1)
+	return d.API.TextWithSchemaVersion(ctx, artifactID)
 }
 
 func (d *readCountingDocs) Blocks(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error) {

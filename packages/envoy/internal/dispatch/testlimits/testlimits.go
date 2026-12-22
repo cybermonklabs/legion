@@ -14,7 +14,7 @@ import "fmt"
 // TestDeclaredPurposePoolsSumToConnectionsPerProcess (cmd/dispatch) holds the two equal, so a pool
 // raised there fails until this is raised with it. A test process given a connection budget opens
 // at most that budget instead (store.NewBudget).
-const ConnectionsPerProcess = 128
+const ConnectionsPerProcess = 127
 
 // ConnectionsPerTestProcess is the most connections one Dispatch process a test starts opens at
 // production's pool sizes: ConnectionsPerProcess and the test hooks' listener
@@ -22,7 +22,7 @@ const ConnectionsPerProcess = 128
 // holds. For a process started without the hooks it is one more than it opens, an upper bound. It
 // is the smallest connection budget that keeps production's sizes (store.NewBudget). cmd/dispatch's
 // TestDeclaredPurposePoolsSumToConnectionsPerProcess holds it to the server's own count.
-const ConnectionsPerTestProcess = 129
+const ConnectionsPerTestProcess = 128
 
 // MinBudget is the fewest connections a test process can be given (DISPATCH_TEST_POOL_BUDGET):
 // every pool a budget scales at its floor (store.Purpose.MinSize), beside the connections no
