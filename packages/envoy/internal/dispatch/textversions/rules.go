@@ -147,6 +147,8 @@ var unchangingTypes = map[string]string{
 	"result.retracted":                          "a result is not an issue, comment, message or ask",
 	"check.state_changed":                       "a check's state is not an issue, comment, message or ask",
 	"deploy.recorded":                           "a deploy is not an issue, comment, message or ask",
+	"plan.recorded":                             "a plan record is not an issue, comment, message or ask",
+	"step.recorded":                             "a step record is not an issue, comment, message or ask",
 	"project.created":                           "a project is not an issue, comment, message or ask",
 	"project.updated":                           "a project is not an issue, comment, message or ask",
 	"project.access_changed":                    "a project's access is not an issue, comment, message or ask",

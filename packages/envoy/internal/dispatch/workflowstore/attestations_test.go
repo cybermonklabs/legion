@@ -221,7 +221,8 @@ func acceptanceOf(id string) StepWrite {
 
 func tryPutOwn(pool *store.Pool, write StepWrite, actor model.Actor, at time.Time) (Step, error) {
 	return committed(pool, func(ctx context.Context, tx pgx.Tx) (Step, error) {
-		return PutOwnAcceptance(ctx, tx, write, actor, at)
+		step, _, err := PutOwnAcceptance(ctx, tx, write, actor, at)
+		return step, err
 	})
 }
 
