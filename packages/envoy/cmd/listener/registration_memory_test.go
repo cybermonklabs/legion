@@ -45,6 +45,38 @@ func awaitRegistrationMemory(t *testing.T, rig *causeRig, want int, what string)
 	})
 }
 
+func TestASharedReservationDoesNotInvalidateItsOwnRegistration(t *testing.T) {
+	t.Parallel()
+	c := newHeartbeatCase(t, causeRigConfig{})
+	const id, machine = "ses_pending_registration_memory", "test-machine"
+	d := c.a.deps
+	d.initRegistrationMemory(machine)
+	memory := &d.consumers.registrations
+	generation := memory.begin(id)
+	t.Cleanup(func() { memory.mark(id) })
+
+	// The watcher can report the first-registration placeholder after this listener
+	// has started retaining the result of its full path.
+	revision, err := d.sessions.ReserveSharedRegistration(t.Context(), id, machine, "reservation", nil)
+	if err != nil || revision == 0 {
+		t.Fatalf("reserve %s: revision %d, error %v", id, revision, err)
+	}
+	if _, err := d.sessions.Get(id); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("placeholder appeared as a session: %v", err)
+	}
+	d.observeRegistrationEntry(machine, id)
+	memory.finish(id, generation, &keptRegistration{})
+	if kept, got := memory.get(id); kept == nil || got != generation {
+		t.Fatalf("own reservation invalidated generation %d: generation %d, kept %v", generation, got, kept != nil)
+	}
+
+	// An actual departure still invalidates the memory.
+	if err := d.sessions.ReleaseEdgeBinding(t.Context(), id, revision, nil); err != nil {
+		t.Fatal(err)
+	}
+	awaitRegistrationMemory(t, c.a, 0, "the reservation was released")
+}
+
 // errEntryWritePlanted is what a planted failure of an entry write answers.
 var errEntryWritePlanted = errors.New("an entry write the row planted to fail")
 

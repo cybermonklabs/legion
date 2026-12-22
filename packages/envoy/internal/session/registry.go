@@ -1850,6 +1850,18 @@ func (r *SessionRegistry) Get(sessionID string) (SessionEntry, error) {
 	return cs.entry, nil
 }
 
+// HoldsRegistrationOn reports whether the cache holds a current entry or
+// first-registration reservation for machineID. A reservation is not a live
+// session, but its notification must not invalidate the registering listener's
+// own in-flight registration. This is not an authoritative ownership check.
+func (r *SessionRegistry) HoldsRegistrationOn(sessionID, machineID string) bool {
+	now := r.now()
+	r.mu.RLock()
+	cs, ok := r.cache.Get(sessionID)
+	r.mu.RUnlock()
+	return ok && !cs.expired(now) && cs.entry.MachineID == machineID
+}
+
 // Lookup answers sessionID's record and the state that record puts its session in (StateOf):
 // live within the registry's live window of the last registration, unresponsive past it and
 // within the gone horizon, and gone past that or with no record here at all. An unresponsive

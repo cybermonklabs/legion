@@ -21,12 +21,15 @@ func (d *listenerDeps) initRegistrationMemory(machineID string) {
 	}
 	d.consumers.registrationWatch.Do(func() {
 		d.sessions.OnChange(func(sessionID string) {
-			entry, err := d.sessions.Get(sessionID)
-			if err != nil || entry.MachineID != machineID {
-				d.consumers.registrations.mark(sessionID)
-			}
+			d.observeRegistrationEntry(machineID, sessionID)
 		})
 	})
+}
+
+func (d *listenerDeps) observeRegistrationEntry(machineID, sessionID string) {
+	if !d.sessions.HoldsRegistrationOn(sessionID, machineID) {
+		d.consumers.registrations.mark(sessionID)
+	}
 }
 
 func (m *sessionDelivery) bindingHeld() bool {
