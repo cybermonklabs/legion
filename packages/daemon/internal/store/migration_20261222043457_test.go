@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"reflect"
 	"testing"
 	"time"
@@ -12,39 +13,48 @@ import (
 // one of two kinds. A release whose teardown committed (issue_releases.committed) or recorded the
 // release (a pod_releases row names its mark) may have taken its pod already: its mark and its
 // queued teardown row stay, and this release's teardown, which reads such a mark ReleaseActs whatever
-// rule wrote it, finishes it: it records the release once and clears the mark. Every other release
-// took no pod: its mark and its role stops go, and its workspace check and its teardown each read
-// the release as over (ReleaseOver), so the pod stands. Each claim either release stopped comes
-// out queued with no process and its session kept, the one wake the boot's start of a queued owner
-// gives it (workflow's TestTheUpgradeReleasesEverySuspendedClaimToItsStep); a cancelled release's
-// resume of its claim is deleted, so nothing wakes a claim twice. The marks and rows are seeded as
-// the release before writes them: the teardown last in its mark's rows, the committed one on its
-// retry.
-func TestTheUpgradeFinishesACommittedIdleReleaseAndDeletesAnUncommittedOne(t *testing.T) {
+// rule wrote it, finishes it: it records the release once and clears the mark. It queues no start:
+// the claims it stopped come back in the pod that replaces it, once its teardown has finished.
+// Every other release took no pod: its mark and every row it queued (role stops, workspace check,
+// teardown) go, so nothing holds the issue's starts, and each claim it stopped that still stands
+// stopped by it is given one start, which brings its role back where it stands: the role's own
+// claim with no claim named, a second claim of the role by its token, each on the issue's start
+// generation. A cancelled release's resume of its claim stays as a plain start, the one wake that
+// claim is owed. So each stopped claim is woken exactly once. The marks, rows and claims are seeded
+// as the release before writes them: the teardown last in its mark's rows, the committed one on its
+// retry, the claim tokens as claim.NewToken spells them.
+func TestTheUpgradeFinishesACommittedIdleReleaseAndWakesEachClaimOfAnUncommittedOne(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st := emptyStore(t)
 	migrateThrough(t, st, idleReleaseRemovedVersion-1)
-	execAll(t, st, `insert into claims (token, project, tree, issue, role, generation, state, suspended_by,
+	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, tree_generation)
+		select key, key, 'LEGION', key, 'implementing', generation, 'in_progress', rank, 1, generation
+		from (values ('LEGION-1', 1, 'A'), ('LEGION-2', 2, 'B'), ('LEGION-3', 1, 'C'), ('LEGION-4', 1, 'D')) seed(key, generation, rank)`,
+		`insert into claims (token, project, tree, issue, role, generation, state, suspended_by,
 		session, session_file, locator, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		select token, 'legion', issue, issue, 'implementer', 1, 'suspended', 'released', 'ses_' || token, 'ses_' || token || '.jsonl',
 			jsonb_build_object('runtime', 'tmux', 'claim', token, 'incarnation', '1:2'), 0, 0, 0, 0
-		from (values ('committed', 'LEGION-1'), ('uncommitted', 'LEGION-2'), ('recorded', 'LEGION-3'),
-			('cancelled', 'LEGION-4')) seed(token, issue)`,
+		from (values ('legion-legion-legion-1-implementer', 'LEGION-1'), ('legion-legion-legion-2-implementer', 'LEGION-2'),
+			('legion-legion-legion-2-implementer-2', 'LEGION-2'), ('legion-legion-legion-3-implementer', 'LEGION-3'),
+			('legion-legion-legion-4-implementer', 'LEGION-4')) seed(token, issue)`,
 		`insert into outbox (id, kind, issue, payload, attempts, next_at, last_error) values
 		(3, 'issue_release', 'LEGION-1', '{"tree":"LEGION-1","generation":1,"treeGeneration":1}', 1, now(), 'the runtime failed after it took the pod'),
-		(5, 'supervise', 'LEGION-2', '{"op":"release","tree":"LEGION-2","role":"tester","generation":1}', 0, now(), ''),
-		(6, 'issue_bundle', 'LEGION-2', '{"tree":"LEGION-2","generation":1,"treeGeneration":1,"role":"implementer","allHeads":true}', 0, now(), ''),
-		(7, 'issue_release', 'LEGION-2', '{"tree":"LEGION-2","generation":1,"treeGeneration":1}', 0, now(), ''),
+		(5, 'supervise', 'LEGION-2', '{"op":"release","tree":"LEGION-2","role":"tester","generation":2}', 0, now(), ''),
+		(6, 'issue_bundle', 'LEGION-2', '{"tree":"LEGION-2","generation":2,"treeGeneration":2,"role":"implementer","allHeads":true}', 0, now(), ''),
+		(7, 'issue_release', 'LEGION-2', '{"tree":"LEGION-2","generation":2,"treeGeneration":2}', 0, now(), ''),
 		(10, 'issue_release', 'LEGION-3', '{"tree":"LEGION-3","generation":1,"treeGeneration":1}', 1, now(), 'the clear of the mark failed'),
 		(11, 'supervise', 'LEGION-4', '{"op":"start","tree":"LEGION-4","role":"implementer","generation":1,"task":"Continue.","releaseResume":true}', 0, now(), '')`,
+		// The ids above are the outbox's own: a row queued later takes one above them.
+		`select setval(pg_get_serial_sequence('outbox', 'id'), (select max(id) from outbox))`,
 		`insert into issue_releases (project, issue, generation, first_row, boundary_row, last_row, started_row, role, kind,
 			committed, teardown, suspended) values
-		('legion', 'LEGION-1', 1, 1, 1, 3, 0, 'implementer', 'idle', true, 'reached', '{committed}'),
-		('legion', 'LEGION-2', 1, 4, 4, 7, 0, 'implementer', 'idle', false, '', '{uncommitted}'),
-		('legion', 'LEGION-3', 1, 8, 8, 10, 0, 'implementer', 'idle', false, 'reached', '{recorded}')`,
+		('legion', 'LEGION-1', 1, 1, 1, 3, 0, 'implementer', 'idle', true, 'reached', '{legion-legion-legion-1-implementer}'),
+		('legion', 'LEGION-2', 2, 4, 4, 7, 0, 'implementer', 'idle', false, '',
+			'{legion-legion-legion-2-implementer,legion-legion-legion-2-implementer-2}'),
+		('legion', 'LEGION-3', 1, 8, 8, 10, 0, 'implementer', 'idle', false, 'reached', '{legion-legion-legion-3-implementer}')`,
 		`insert into pod_releases (project, issue, generation, roles, at, issue_release_id, claims)
-		select 'legion', 'LEGION-3', 1, 'implementer', now(), id, 'recorded' from issue_releases where issue = 'LEGION-3'`)
+		select 'legion', 'LEGION-3', 1, 'implementer', now(), id, 'legion-legion-legion-3-implementer' from issue_releases where issue = 'LEGION-3'`)
 
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("upgrade the store: %v", err)
@@ -53,9 +63,26 @@ func TestTheUpgradeFinishesACommittedIdleReleaseAndDeletesAnUncommittedOne(t *te
 	if got, want := rowsAsText(t, st, `select issue from issue_releases order by issue`), []string{"LEGION-1", "LEGION-3"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the upgrade the release marks are those of %q, want %q: the committed and the recorded release's, and not the uncommitted one's", got, want)
 	}
-	if got, want := rowsAsText(t, st, `select id::text from outbox order by outbox.id`), []string{"3", "6", "7", "10"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("after the upgrade the outbox holds rows %q, want %q: each teardown and the uncommitted release's check, and neither its role stop nor the cancelled release's resume", got, want)
+	const rows = `select issue || ' ' || kind || coalesce(' ' || (payload->>'op'), '') || coalesce(' ' || (payload->>'claim'), '')
+		from outbox order by issue, kind, coalesce(payload->>'claim', '')`
+	if got, want := rowsAsText(t, st, rows), []string{
+		"LEGION-1 issue_release",
+		"LEGION-2 supervise start",
+		"LEGION-2 supervise start legion-legion-legion-2-implementer-2",
+		"LEGION-3 issue_release",
+		"LEGION-4 supervise start",
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("after the upgrade the outbox holds %q, want %q: the committed and the recorded release's teardowns, one start for each claim the uncommitted release stopped and none of its own rows, and the cancelled release's resume", got, want)
 	}
+	const starts = `select payload::text from outbox where kind = 'supervise' order by issue, coalesce(payload->>'claim', '')`
+	if got, want := rowsAsText(t, st, starts), []string{
+		`{"op": "start", "role": "implementer", "tree": "LEGION-2", "generation": 2}`,
+		`{"op": "start", "role": "implementer", "tree": "LEGION-2", "claim": "legion-legion-legion-2-implementer-2", "generation": 2}`,
+		`{"op": "start", "role": "implementer", "task": "Continue.", "tree": "LEGION-4", "generation": 1}`,
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("after the upgrade the starts are %q, want %q: a bare start of each stopped claim on the issue's generation, and the cancelled release's resume without its mark", got, want)
+	}
+	decodeEveryOutboxRow(t, st)
 
 	released := func(issue string, row int64) IssueReleased {
 		return IssueReleased{Issue: issue, Tree: issue, IssueGeneration: 1, TreeGeneration: 1, Row: row}
@@ -97,21 +124,47 @@ func TestTheUpgradeFinishesACommittedIdleReleaseAndDeletesAnUncommittedOne(t *te
 		t.Fatalf("the records of the finished teardowns are %q, want %q: one release each", got, want)
 	}
 
-	if decision, err := st.IssueRelease(ctx, "legion", released("LEGION-2", 7), record.OutOfWorkflow); err != nil || decision.Act != ReleaseOver {
-		t.Fatalf("the uncommitted release's teardown read %+v, %v; want its release over, so it takes no pod", decision, err)
-	}
-	if decision, err := st.IssueReleaseCheck(ctx, "legion", "LEGION-2", 6); err != nil || decision.Act != ReleaseOver {
-		t.Fatalf("the uncommitted release's workspace check read %+v, %v; want its release over", decision, err)
-	}
-
 	const claims = `select token || ' ' || state || ' ' || (locator is null)::text || ' ' || session from claims order by token`
-	if got, want := rowsAsText(t, st, claims), []string{
-		"cancelled queued true ses_cancelled", "committed queued true ses_committed",
-		"recorded queued true ses_recorded", "uncommitted queued true ses_uncommitted",
-	}; !reflect.DeepEqual(got, want) {
+	var want []string
+	for _, token := range []string{"legion-legion-legion-1-implementer", "legion-legion-legion-2-implementer",
+		"legion-legion-legion-2-implementer-2", "legion-legion-legion-3-implementer", "legion-legion-legion-4-implementer"} {
+		want = append(want, token+" queued true ses_"+token)
+	}
+	if got := rowsAsText(t, st, claims); !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the upgrade the claims the releases stopped are %q, want %q: each queued with no process and its session kept", got, want)
 	}
-	if got := rowsAsText(t, st, `select id::text from outbox where kind = 'supervise' and payload->>'op' = 'start'`); len(got) != 0 {
-		t.Fatalf("after the upgrade the outbox still holds the starts %q, which would wake a released claim a second time", got)
+	// The starts of each claim: a row naming no claim starts the role's own (claim.NewToken).
+	const startsOfClaims = `select c.token || ' ' || count(o.id) from claims c left join outbox o on o.issue = c.issue
+		and o.kind = 'supervise' and o.payload->>'op' = 'start' and o.payload->>'role' = c.role
+		and coalesce(o.payload->>'claim', 'legion-' || c.project || '-' || lower(c.issue) || '-' || c.role) = c.token
+		group by c.token order by c.token`
+	if got, want := rowsAsText(t, st, startsOfClaims), []string{
+		"legion-legion-legion-1-implementer 0", "legion-legion-legion-2-implementer 1", "legion-legion-legion-2-implementer-2 1",
+		"legion-legion-legion-3-implementer 0", "legion-legion-legion-4-implementer 1",
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("after the upgrade the queued starts of each claim are %q, want %q: one for each claim the uncommitted and the cancelled release stopped, none for a claim whose release keeps its teardown", got, want)
+	}
+}
+
+// decodeEveryOutboxRow fails t for each outbox row this release's strict decoding refuses
+// (record.DecodeOutboxPayload), which a row left by the upgrade must never be.
+func decodeEveryOutboxRow(t *testing.T, st *Store) {
+	t.Helper()
+	rows, err := st.Pool().Query(context.Background(), `select id, kind, issue, payload from outbox order by id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var row record.OutboxRow
+		if err := rows.Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := record.DecodeOutboxPayload(row); err != nil {
+			t.Errorf("row %d left by the upgrade does not decode: %v", row.ID, err)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
 	}
 }

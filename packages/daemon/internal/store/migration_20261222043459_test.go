@@ -9,7 +9,8 @@ import (
 
 // An upgraded database holds no queued row of the idle release or of its backstop, which this
 // release refuses to decode (record.DecodeOutboxPayload): 20261222043457_idle_release_removed
-// deletes a pod's role stop (op `release`) and a cancelled release's resume (`releaseResume`), and
+// deletes a pod's role stop (op `release`) and takes the mark `releaseResume` off a cancelled
+// release's resume, which stays as the plain start that is its claim's one wake, and
 // 20261222043459_backstop_wakes_removed deletes the start a due backstop queued (wake kind
 // `backstop`). Another wake's start and a phase start stay, and each decodes.
 func TestTheUpgradeLeavesNoQueuedRowOfTheIdleReleaseOrItsBackstop(t *testing.T) {
@@ -25,8 +26,13 @@ func TestTheUpgradeLeavesNoQueuedRowOfTheIdleReleaseOrItsBackstop(t *testing.T) 
 
 	migrateThrough(t, st, backstopWakesRemovedVersion)
 
-	if got, want := rowsAsText(t, st, `select id::text from outbox order by id`), []string{"2", "3"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the outbox after the upgrade holds rows %q, want %q: the other wake's start and the phase start", got, want)
+	if got, want := rowsAsText(t, st, `select id::text from outbox order by outbox.id`), []string{"2", "3", "5"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the outbox after the upgrade holds rows %q, want %q: the other wake's start, the phase start and the cancelled release's resume", got, want)
+	}
+	if got, want := rowsAsText(t, st, `select payload::text from outbox where id = 5`), []string{
+		`{"op": "start", "role": "implementer", "task": "Continue.", "tree": "LEGION-1", "generation": 1}`,
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("after the upgrade the cancelled release's resume is %q, want %q: the start without its mark", got, want)
 	}
 	rows, err := st.Pool().Query(t.Context(), `select id, kind, issue, payload from outbox order by id`)
 	if err != nil {
