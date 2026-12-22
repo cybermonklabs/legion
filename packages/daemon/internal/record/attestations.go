@@ -208,7 +208,7 @@ type Attestation struct {
 	// names as it stood when the receipt was written (PlanTask.PassGap), and whether a return was
 	// made (Receipt, "<entry>:<attempt>:returned:<gap>" or "<entry>:<attempt>:none:<gap>"). A reader
 	// takes a receipt whose identity is not the row's and the input's gap now as no record, the
-	// reading of a row that keeps none (ReturnedKnown false, a row a release before 20261221115904
+	// reading of a row that keeps none (ReturnedKnown false, a row a release before 20261222010428
 	// wrote), which is the rule of that release (core/workflow's returnedFailure). Two writers leave
 	// a receipt answering another fail: a daemon of the release before writes another entry, attempt
 	// and report over a row and keeps the receipt as it stands; and its rejection returns the input
@@ -222,7 +222,7 @@ type Attestation struct {
 
 // Receipt is what an attestation's row keeps of the return of its fail: the entry and join attempt
 // the fail was of, whether that fail returned the work it names, and the gap of that work as it
-// stood then (PlanTask.PassGap), which only a write of Pass by a release before 20261221115904
+// stood then (PlanTask.PassGap), which only a write of Pass by a release before 20261222010428
 // moves.
 func Receipt(entry int64, attempt int, returned bool, gap int) string {
 	answer := "none"
@@ -374,7 +374,7 @@ func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation)
 	// The receipt is the writer's own: whoever decides what a fail's return did says so (Receipt,
 	// Attestation.ReturnedFor), since only that writer knows the count of returns of the work the
 	// fail names. A row written with no receipt keeps none (null, ReturnedKnown false), and a reader
-	// takes it as the release before 20261221115904 did, where the fail evidence alone counts.
+	// takes it as the release before 20261222010428 did, where the fail evidence alone counts.
 	_, err := tx.Exec(ctx, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report, returned_for)
 		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,nullif($12, ''))
 		on conflict (issue, generation, task, attester, position) do update set entry = excluded.entry,

@@ -29,7 +29,7 @@ const savedStartColumns = `select count(*)::text from information_schema.columns
 // rather than inferring either. Its way back discards only selection and provenance metadata, not
 // saved work or other rows; its roll forward restores unknown/false defaults. The fixture takes
 // 20261217084907_core_agent_wait, 20261219223239_passed_head_on_base and
-// 20261221115904_failure_key_and_failed_tasks out of order before it writes a row, since record's
+// 20261222010428_failure_key_and_failed_tasks out of order before it writes a row, since record's
 // reads of the issue and its plan name plan_tasks.agent_wait_effect, plan_tasks.passed_head_on_base
 // and plan_tasks.pass_shadow; each only adds columns with defaults or none, which the rows read
 // before and after this migration hold alike.

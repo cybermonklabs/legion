@@ -21,7 +21,7 @@ import (
 // (["reviewer"] where empty), the commit the report names (headOne where empty), whether a task D
 // that needs C merges in C's place (C the merging task where not), and the failed tasks the row
 // keeps with the report (record.PhaseRow.FailedTasks): nil, no record, as a row the release before
-// 20261221115904 wrote, unless keeps, when the row keeps named, the empty list where it is nil.
+// 20261222010428 wrote, unless keeps, when the row keeps named, the empty list where it is nil.
 type attesterReport struct {
 	verdict      string
 	failed, read []string

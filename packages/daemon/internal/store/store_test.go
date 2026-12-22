@@ -872,11 +872,11 @@ const passedHeadOnBaseVersion = 20261219223239
 // them, so a fixture below it that reads phases through record applies it first (applyVersion).
 const mainFailureDefectVersion = 20261219232358
 
-// passShadowVersion is the version of 20261221115904_failure_key_and_failed_tasks, which adds
+// passShadowVersion is the version of 20261222010428_failure_key_and_failed_tasks, which adds
 // plan_tasks.pass_shadow beside its other columns: record's reads and writes of a plan's tasks name
 // it, so a fixture below it that reads or writes a plan through record applies it first
 // (applyVersion). It only adds columns, with defaults or none, and a unique index over defects'.
-const passShadowVersion = 20261221115904
+const passShadowVersion = 20261222010428
 
 // answerRecordVersions are the answer records' seven migrations, 20261202073000 through
 // 20261202073005 and 20261202073007. None carries a way back, so a rollback to a release below

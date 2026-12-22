@@ -133,10 +133,10 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 }
 
 // columnsTheSeedsWrite are 20261219223239_passed_head_on_base, 20261219232358_main_failure_defect
-// and 20261221115904_failure_key_and_failed_tasks, which add plan_tasks.passed_head_on_base, the
+// and 20261222010428_failure_key_and_failed_tasks, which add plan_tasks.passed_head_on_base, the
 // phases columns of a failure's mark and plan_tasks.pass_shadow beside the columns of a failure's
 // key and a fail's receipt.
-var columnsTheSeedsWrite = []int{20261219223239, 20261219232358, 20261221115904}
+var columnsTheSeedsWrite = []int{20261219223239, 20261219232358, 20261222010428}
 
 // A running task that waits for its agent has a held start of its own in the state the workflow
 // core's loader gives: a waiter of that task at the issue's generation and at the task's place, of

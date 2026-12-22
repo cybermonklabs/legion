@@ -13,7 +13,7 @@ const (
 	failureKey     = "LEGION-208:7:a:o/r#44:" + failureKeyHead
 )
 
-// 20261221115904 adds defects.failure_key, the key of the failure of a task's work on main a defect
+// 20261222010428 adds defects.failure_key, the key of the failure of a task's work on main a defect
 // was recorded from (record.Defect.FailureKey): one defect per failed task on main and its head
 // there, so a later fail of the same work links to that defect and writes none. A row of the
 // release before holds no key (NULL), and the unique index of a key on its issue leaves such rows
@@ -25,7 +25,7 @@ const (
 // index, and leaves the store the release before migrated; the roll forward adds them again.
 func TestDefectFailureKeyMigrationAndWayBack(t *testing.T) {
 	t.Parallel()
-	const version = 20261221115904
+	const version = 20261222010428
 	before := emptyStore(t)
 	migrateThrough(t, before, version-1)
 	if got := columnShape(t, before, "defects", "failure_key"); got != "" {
@@ -103,13 +103,13 @@ func TestDefectFailureKeyMigrationAndWayBack(t *testing.T) {
 	}
 }
 
-// A daemon of the release before 20261221115904 names no failure_key: it records a defect with its
+// A daemon of the release before 20261222010428 names no failure_key: it records a defect with its
 // insert and reads the issue's open defects with its columns, both of which stand with the column
 // present, its row taking no key.
 func TestTheReleaseBeforeReadsAndWritesDefectsBesideTheFailureKey(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
-	migrateThrough(t, st, 20261221115904)
+	migrateThrough(t, st, 20261222010428)
 	execAll(t, st, doneByChecksIssue("LEGION-208", "LEGION-208", "testing", "in_progress", 7, 7),
 		keyedDefect("LEGION-208", "a keyed failure", "tester"),
 		releaseBeforeDefect("LEGION-208", "a failure the release before recorded"))
@@ -124,7 +124,7 @@ func TestTheReleaseBeforeReadsAndWritesDefectsBesideTheFailureKey(t *testing.T) 
 	}
 }
 
-// A daemon of the release before 20261221115904 names neither failed_tasks nor its stamp: its
+// A daemon of the release before 20261222010428 names neither failed_tasks nor its stamp: its
 // insert of a phases row leaves both null, a row that keeps no record of its report's failed tasks,
 // and its upsert of a row this release wrote leaves both as they stand; its read of the rows stands
 // with the columns present. This release reads null as no record, and an empty array as a report
@@ -135,7 +135,7 @@ func TestTheReleaseBeforeReadsAndWritesDefectsBesideTheFailureKey(t *testing.T) 
 func TestTheReleaseBeforeReadsAndWritesPhasesBesideTheFailedTasks(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
-	migrateThrough(t, st, 20261221115904)
+	migrateThrough(t, st, 20261222010428)
 	const releaseBeforesUpsert = `insert into phases (issue, role, claim, handoff_commit, verdict, step_task, step_place) values `
 	const releaseBeforesTarget = ` on conflict (issue, role, step_task, step_place) do update set handoff_commit = excluded.handoff_commit, verdict = excluded.verdict`
 	execAll(t, st, doneByChecksIssue("LEGION-208", "LEGION-208", "reviewing", "in_progress", 7, 7),
@@ -155,7 +155,7 @@ func TestTheReleaseBeforeReadsAndWritesPhasesBesideTheFailedTasks(t *testing.T) 
 	}
 }
 
-// A daemon of the release before 20261221115904 names no returned_for on task_attestations and no
+// A daemon of the release before 20261222010428 names no returned_for on task_attestations and no
 // pass_shadow on plan_tasks: its insert of an attestation leaves the receipt null, a row that keeps
 // no record of a return, which this release reads by the rule of that release; its insert of a task
 // leaves the shadow 0; its upsert of an attestation row this release wrote keeps the receipt while
@@ -170,7 +170,7 @@ func TestTheReleaseBeforeReadsAndWritesPhasesBesideTheFailedTasks(t *testing.T) 
 func TestTheReleaseBeforeReadsAndWritesAttestationsBesideTheReceipt(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
-	migrateThrough(t, st, 20261221115904)
+	migrateThrough(t, st, 20261222010428)
 	const columns = `(issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report`
 	const target = ` on conflict (issue, generation, task, attester, position) do update set entry = excluded.entry,
 		attempt = excluded.attempt, source_head = excluded.source_head, read_head = excluded.read_head,
@@ -217,13 +217,13 @@ func keyedDefect(issue, text, role string) string {
 }
 
 // releaseBeforeDefect is the release before's insert of a defect (record.Postgres.PutDefect before
-// 20261221115904), naming no failure_key.
+// 20261222010428), naming no failure_key.
 func releaseBeforeDefect(issue, text string) string {
 	return `insert into defects (issue, generation, kind, text, role, head, check_block, result_id, person, reported_at, carried_by,
 		carried_task) values ('` + issue + `', 7, 'defect', '` + text + `', 'tester', '` + failureKeyHead + `', '', '', '', now(), null, '')`
 }
 
 // releaseBeforeDefectColumns is the release before's read of a defect (record's defectColumns before
-// 20261221115904), as one text per row.
+// 20261222010428), as one text per row.
 const releaseBeforeDefectColumns = `concat_ws('|', id, issue, generation, kind, text, role, head, check_block, result_id, person, reported_at,
 	coalesce(carried_by, 0), carried_task, merged_at, withdrawn_at, withdraw_reason)`

@@ -16,7 +16,7 @@ body: |-
     attester, is now one defect (the defect's new `failure_key`); a later head of the task on main is
     a new defect. A phases row now keeps the failed tasks its accepted report named (`failed_tasks`),
     so failure evidence GitHub supplied is never taken for the report's. Both columns come with
-    migration `20261221115904`. A reviewer's verdict on work not on main changes nothing yet, and a
+    migration `20261222010428`. A reviewer's verdict on work not on main changes nothing yet, and a
     reviewer's pass that names failed tasks is refused `FAILED_TASKS_NEED_FAILURE`, as a tester's is.
 time: 2026-12-20T13:44:55Z
 custom:
