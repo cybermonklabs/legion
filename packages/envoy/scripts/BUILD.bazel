@@ -109,11 +109,8 @@ harness_test(
     data = [":files"],
 )
 
-# Job test-arm64: release-install-tar.sh, the step of dispatch_release_source that writes
-# node_modules.tar, over fixture installs in Bun's isolated layout, with the pinned Bun and the
-# cyclic-bin finalizer (no install, no network): two installs that differ only in a cyclic bin link
-# Bun skipped give one tar, which holds the link, and one that differs in a workspace's
-# node_modules/.bin gives another.
+# Job test-arm64: release-install-tar.sh over fixture installs in Bun's isolated layout, with the
+# pinned Bun and the cyclic-bin finalizer (no install, no network).
 harness_test(
     name = "release_install_tar_test",
     size = "small",

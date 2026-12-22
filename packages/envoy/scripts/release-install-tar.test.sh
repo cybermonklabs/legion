@@ -1,16 +1,5 @@
 #!/usr/bin/env bash
 # packages/envoy/scripts/release-install-tar.test.sh
-#
-# Proves what release-install-tar.sh writes, the node_modules.tar of dispatch_release_source
-# (defs.bzl), over fixture installs laid out as Bun's isolated linker lays one out, with the pinned
-# Bun ($BUN) and bazel/bun/finalize-cyclic-bins.mjs ($CYCLIC_BIN_FINALIZER), and no network. Each
-# install has the root and a workspace, each with a node_modules/.bin, and a store of three
-# entries: browserslist and update-browserslist-db, each a dependency of the other, and vite. It
-# checks:
-#   - two installs that differ only in update-browserslist-db's link to the bin of browserslist in
-#     its store entry's .bin, which Bun 1.4.4 skips in some installs of one commit
-#     (oven-sh/bun#30209), give one tar, and that tar holds the link;
-#   - two installs that differ in the workspace's node_modules/.bin/vite give two tars.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
