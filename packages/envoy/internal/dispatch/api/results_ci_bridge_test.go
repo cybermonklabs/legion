@@ -71,7 +71,7 @@ func TestLegionCIRollupIsRemovedWhenBrowserChecksSettle(t *testing.T) {
 	for _, owner := range []string{"issue", "project"} {
 		t.Run(owner, func(t *testing.T) {
 			t.Parallel()
-			documents, handler, _ := browserDocumentService(t)
+			handler, database, documents, settles := newClosedSettlementHandler(t)
 			const project = "ROLLCI"
 			issue := issueInRepository(t, handler, project, "cybermonklabs/legion", "The whole-suite job proves no individual check")
 			const words = `negative_control="Make the fixture fail."`
@@ -82,11 +82,11 @@ func TestLegionCIRollupIsRemovedWhenBrowserChecksSettle(t *testing.T) {
 			} else {
 				id = createProjectDocument(t, handler, project, "Runbook", seed).ID
 			}
+			stored := storedUpdateCount(t, database, id)
 			writeBrowserDocument(t, documents, id,
 				ciCheckBlock("rollup", words+` ci_check="ci"`)+ciCheckBlock("other", words+` ci_check="lint"`))
-			if _, err := documents.SettleVersion(t.Context(), id, model.Actor{Kind: "user", ID: "alice"}); err != nil {
-				t.Fatal(err)
-			}
+			awaitStoredUpdates(t, database, id, stored+1)
+			settleNow(t, documents, database, id, settles)
 			after, err := documents.Text(t.Context(), id)
 			if err != nil || strings.Contains(after, `ci_check="ci"`) || !strings.Contains(after, `ci_check="lint"`) {
 				t.Errorf("settled %s-owned document: %q, err=%v; want only the named lint job", owner, after, err)

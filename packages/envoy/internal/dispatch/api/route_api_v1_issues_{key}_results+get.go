@@ -63,7 +63,8 @@ var _ = declareRoute(routeDecl{
 		"With no ?at=, results also carry legacy currency (current or older) where applicable, for clients older than pi-envoy " + resultsCurrencyClientVersion + ". Use commit_stands, check_words_moved and retracted instead. " +
 		"A before_merge check can name a CI job in ci_check. Where that job runs, it decides the check at that head. " +
 		"A recorded result for a verified absent job counts only at the repository and commit Dispatch verified, and is not a CI result. " +
-		"A CI run that arrives later takes precedence. The whole-suite ci job in cybermonklabs/legion proves no individual check. " +
+		"A counted CI run that arrives later permanently supersedes the agent's record at that head. " +
+		"The name ci in cybermonklabs/legion is reserved for the whole suite and cannot prove an individual check. " +
 		"Without ?at=, Dispatch reads that run at each subject in the pull request's own repository. A not-yet-due check on that read has no CI or pull-request line. " +
 		"A check that carries ci_repo is read at the heads of the issue's pull requests in that repository alone, compared without case, narrowed by branches without ?at=: the head of each open one in scope, or with none open in scope the final head of the one that merged last in scope. " +
 		"Those heads alone are what it is compared with and its subjects, and Dispatch reads no check run of another repository for it. " +

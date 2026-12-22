@@ -2972,6 +2972,7 @@ export const dispatchToolSpecs = [
       "shows no run or only skipped runs at the tested repository and commit. A counted, non-skipped job " +
       "is 409 CHECK_PROVED_BY_CI. Unreadable or unsettled evidence is 503 CHECK_CI_UNDECIDED. " +
       "Record again after the named cause is resolved. " +
+      "A deployment that does not yet accept records for absent jobs returns 404 FEATURE_OFF. " +
       "A pass that counts a failed, a skipped or an excluded case contradicts itself, and is " +
       "400 RESULT_CONTRADICTS. " +
       "Dispatch asks GitHub whether the repository of the check's issue holds the commit. If " +

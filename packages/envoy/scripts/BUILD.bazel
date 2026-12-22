@@ -29,6 +29,11 @@ filegroup(
     ),
 )
 
+exports_files(
+    ["rollback-ci-absence-results.sql"],
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+)
+
 # Job test-x86_64: the required-input and result test for airlock-check.sh (no stack or network).
 # Its two control edits copy this tree's airlock.go and anthropicfederation.go.
 harness_test(

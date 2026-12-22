@@ -19,5 +19,9 @@ LEFT JOIN check_result_retractions retraction ON retraction.result_id = result.i
 WHERE result.ci_absent;
 
 -- The existing foreign key removes the live retractions only after the archive holds them.
-DELETE FROM check_results WHERE ci_absent;
+WITH removed AS (
+    DELETE FROM check_results WHERE ci_absent RETURNING check_issue_key
+)
+SELECT check_states_owe(check_issue_key)
+FROM (SELECT DISTINCT check_issue_key FROM removed) affected;
 COMMIT;

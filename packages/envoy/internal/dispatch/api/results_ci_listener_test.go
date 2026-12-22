@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -90,13 +92,12 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 		return state
 	}
 	var (
-		waiting   = run("runme", "queued", "", contracts.GithubActionsAppID)
-		failed    = run("runme", "completed", "failure", contracts.GithubActionsAppID)
-		skipped   = run("runme", "completed", "skipped", contracts.GithubActionsAppID)
-		neutral   = run("runme", "completed", "neutral", contracts.GithubActionsAppID)
-		cancelled = run("runme", "completed", "cancelled", contracts.GithubActionsAppID)
-		foreign   = run("runme", "completed", "success", "42")
-		unknown   = run("runme", "completed", "success", "")
+		waiting = run("runme", "queued", "", contracts.GithubActionsAppID)
+		failed  = run("runme", "completed", "failure", contracts.GithubActionsAppID)
+		skipped = run("runme", "completed", "skipped", contracts.GithubActionsAppID)
+		neutral = run("runme", "completed", "neutral", contracts.GithubActionsAppID)
+		foreign = run("runme", "completed", "success", "42")
+		unknown = run("runme", "completed", "success", "")
 	)
 	for _, tc := range []struct {
 		name   string
@@ -198,17 +199,11 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 		{"unsettled success", record(new(run("runme", "completed", "success", contracts.GithubActionsAppID)), false), true, nil},
 		{"foreign app", record(&foreign, true), true, nil},
 		{"missing app", record(&unknown, true), true, nil},
-		{"failed", record(&failed, true), true, nil},
-		{"neutral", record(&neutral, true), true, nil},
-		{"cancelled", record(&cancelled, true), true, nil},
 	} {
 		f.set(tc.state, tc.held, tc.err)
 		a, b, c := read()
 		if a == "yes" || b == "yes" || c == "yes" {
 			t.Errorf("%s: results=%s settler=%s gate=%s; agent result must not count", tc.name, a, b, c)
-		}
-		if tc.name == "failed" && (a != "no" || b != "no" || c != "no") {
-			t.Errorf("counted CI failure: results=%s settler=%s gate=%s; all must show failure", a, b, c)
 		}
 	}
 	f.set(record(nil, true), true, nil)
@@ -257,8 +252,8 @@ func TestCIAbsenceWritesWaitForARollbackCompatibleDeployment(t *testing.T) {
 		ciCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
 	response := recordResult(t, handler, issue.Key, resultBody("fixture", "pass", headCommit, nil))
 	code, detail := refusalOf(t, response)
-	if response.Code != http.StatusServiceUnavailable || code != "CHECK_CI_UNDECIDED" || !strings.Contains(detail, "rollback build") {
-		t.Errorf("the rollout gate returned %d %s; want a retryable refusal naming the rollback build", response.Code, response.Body.String())
+	if response.Code != http.StatusNotFound || code != "FEATURE_OFF" || !strings.Contains(detail, "rollback build") {
+		t.Errorf("the rollout gate returned %d %s; want FEATURE_OFF naming the rollback build", response.Code, response.Body.String())
 	}
 	if count := resultEventsOn(t, database, issue.Key); count != 0 {
 		t.Errorf("the deployment with writes disabled recorded %d results", count)
@@ -306,5 +301,174 @@ func TestOrdinaryResultRetryDoesNotKeepTheAbandonedCICommitRepository(t *testing
 	var fallback bool
 	if err := database.Pool.QueryRow(t.Context(), `select commit_repo, ci_absent from check_results where id = $1::uuid`, id).Scan(&commitRepo, &fallback); err != nil || commitRepo != nil || fallback {
 		t.Errorf("the ordinary retry must discard the old CI repository and marker: repo=%v marker=%t err=%v", commitRepo, fallback, err)
+	}
+}
+
+func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ source, conclusion, live, evicted string }{
+		{"results", "failure", model.PassStandsNo, model.PassStandsNo},
+		{"settler", "failure", model.PassStandsNo, model.PassStandsNo},
+		{"gate", "failure", model.PassStandsNo, model.PassStandsNo},
+		{"write", "failure", "", model.PassStandsNo},
+		{"dry_run", "failure", "", model.PassStandsYes},
+		{"results", "success", model.PassStandsYes, model.PassStandsUnknown},
+		{"results", "neutral", model.PassStandsNo, model.PassStandsUnknown},
+		{"results", "cancelled", model.PassStandsNo, model.PassStandsUnknown},
+		{"none", "", "", model.PassStandsYes},
+	} {
+		t.Run(row.source+"_"+row.conclusion, func(t *testing.T) {
+			t.Parallel()
+			const repo = "acme/widgets"
+			f := &listenerBridgeFixture{}
+			absent := settledBridgeFixture("")
+			f.set(absent, true, nil)
+			handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{ciRecords: f, writeCIAbsenceResults: true})
+			issue := issueInRepository(t, handler, "CIEVICT", repo, "Keep CI authority after an old head leaves the bucket")
+			writeHeadOf(t, database, repo, 70, issue.Key, prEventOf("opened", headCommit, 0))
+			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+				ciCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
+			post := func() *httptest.ResponseRecorder {
+				return recordResult(t, handler, issue.Key, resultBody("fixture", "pass", headCommit, nil))
+			}
+			if response := post(); response.Code != http.StatusCreated {
+				t.Fatalf("record at an absent job: %d %s", response.Code, response.Body.String())
+			}
+			settler := checkStatesSettler{pool: database.Pool, docs: deps.Docs, heads: deps.Attributor, ciRecords: f}
+			settlerAt := func() string {
+				t.Helper()
+				computed, err := settler.compute(t.Context(), issue.Key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, head := range computed.heads {
+					if head.head == headCommit && len(head.states) == 1 {
+						return head.states[0].state
+					}
+				}
+				t.Fatal("settler did not compute the tested head")
+				return ""
+			}
+			namedAt := func(snapshot *ciSnapshotEvidence) string {
+				t.Helper()
+				body, _, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit, snapshot, nil)
+				if err != nil || len(body.Checks) != 1 {
+					t.Fatalf("named read of the tested head: %+v, err=%v", body, err)
+				}
+				return body.Checks[0].PassStands.Answer
+			}
+			if row.conclusion != "" {
+				f.set(settledBridgeFixture(row.conclusion), true, nil)
+				var got string
+				switch row.source {
+				case "results":
+					got = checkOf(t, readResults(t, handler, issue.Key), "fixture").PassStands.Answer
+				case "gate":
+					view := mergebot.SnapshotChecksOf(mergewindow.PullRequest{ChecksHead: headCommit, FailedChecks: []string{"runme"}})
+					got = namedAt(&ciSnapshotEvidence{repo: repo, checks: view})
+				case "settler":
+					got = settlerAt()
+				case "write":
+					if response := post(); response.Code != http.StatusConflict {
+						t.Fatalf("write over a live Actions failure: %d %s", response.Code, response.Body.String())
+					}
+				case "dry_run":
+					response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results/dry-run",
+						resultBody("fixture", "pass", headCommit, nil), "alice")
+					if response.Code != http.StatusConflict {
+						t.Fatalf("dry run over a live Actions failure: %d %s", response.Code, response.Body.String())
+					}
+				}
+				if got != row.live {
+					t.Fatalf("before eviction, %s showed %q, want %q", row.source, got, row.live)
+				}
+			}
+			writeHeadOf(t, database, repo, 70, issue.Key, pushOf(headCommit, newHeadCommit, 1))
+			f.set(cistore.State{}, false, nil)
+			if named, settled := namedAt(nil), settlerAt(); named != row.evicted || settled != row.evicted {
+				t.Errorf("after eviction: named=%q settled=%q, want %q", named, settled, row.evicted)
+			}
+			if row.conclusion != "" && row.source != "dry_run" {
+				f.set(absent, true, nil)
+				if response := post(); response.Code != http.StatusConflict {
+					t.Errorf("a new sparse settlement cannot replace the earlier CI failure: %d %s", response.Code, response.Body.String())
+				}
+			}
+		})
+	}
+}
+
+func TestTheGateWithholdsAnAgentPassForAnUnexplainedNonStrictPass(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	f := &listenerBridgeFixture{}
+	f.set(settledBridgeFixture("skipped"), true, nil)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{ciRecords: f, writeCIAbsenceResults: true})
+	issue := issueInRepository(t, handler, "CISNAP", repo, "Do not treat a neutral check run as absent")
+	writeHead(t, database, repo, 70, headCommit, "open", issue.Key)
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+		ciCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
+	if response := recordResult(t, handler, issue.Key, resultBody("fixture", "pass", headCommit, nil)); response.Code != http.StatusCreated {
+		t.Fatalf("record at a skipped-only job: %d %s", response.Code, response.Body.String())
+	}
+	pr := mergewindow.PullRequest{ChecksHead: headCommit, PassedChecks: []string{"runme"}}
+	body, _, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit,
+		&ciSnapshotEvidence{repo: repo, checks: mergebot.SnapshotChecksOf(pr)}, nil)
+	if err != nil || len(body.Checks) != 1 || body.Checks[0].PassStands.Answer == model.PassStandsYes {
+		t.Errorf("a positive, non-strict snapshot without a verified skip is not absence: %+v, err=%v", body, err)
+	}
+	for _, id := range []uint64{24, 23} {
+		pr.SkippedRunIDs = map[string]uint64{"runme": id}
+		body, _, _, err = served.readIssueChecks(t.Context(), issue.Key, headCommit,
+			&ciSnapshotEvidence{repo: repo, checks: mergebot.SnapshotChecksOf(pr)}, nil)
+		if err != nil || len(body.Checks) != 1 || (body.Checks[0].PassStands.Answer == model.PassStandsYes) != (id == 23) {
+			t.Errorf("only the same verified skipped run may explain the snapshot pass: id=%d, %+v, err=%v", id, body, err)
+		}
+	}
+}
+
+func settledBridgeFixture(conclusion string) cistore.State {
+	state := cistore.State{Owner: "acme", Repo: "widgets", Number: "70", SHA: headCommit}
+	if conclusion != "" {
+		state.Checks = map[string]cistore.Check{"runme": {
+			Name: "runme", AppID: contracts.GithubActionsAppID, CheckRunID: 23, Status: "completed", Conclusion: conclusion,
+			ObservedAt: ciRunCompletedAt,
+		}}
+	}
+	state.SettledHash = state.Hash()
+	return state
+}
+
+func TestSkippedCIStillReadsSkippedBeforeAnyFallbackIsRecorded(t *testing.T) {
+	t.Parallel()
+	for _, writes := range []bool{false, true} {
+		t.Run(strconv.FormatBool(writes), func(t *testing.T) {
+			t.Parallel()
+			const repo = "acme/widgets"
+			f := &listenerBridgeFixture{}
+			f.set(settledBridgeFixture("skipped"), true, nil)
+			github := newCheckRunsFake()
+			github.set(headCommit, completedRun(23, "runme", "skipped"))
+			options := resultsGitHubOptions(t, map[string]bool{repo: true}, nil, "main",
+				func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+			options.ciRecords, options.writeCIAbsenceResults = f, writes
+			handler, database, deps, _ := newRegisteredTestServer(t, options)
+			issue := issueInRepository(t, handler, "CISKIP", repo, "An ordinary check still has a skipped CI verdict")
+			writeHead(t, database, repo, 70, headCommit, "open", issue.Key)
+			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+				ciCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
+			check := checkOf(t, readResults(t, handler, issue.Key), "fixture")
+			if check.CI == nil || check.CI.Case != "skipped" {
+				t.Errorf("result reader's CI: %+v; want skipped", check.CI)
+			}
+			settler := checkStatesSettler{pool: database.Pool, docs: deps.Docs, heads: deps.Attributor, ciRecords: f}
+			computed, err := settler.compute(t.Context(), issue.Key)
+			if err != nil || len(computed.heads) != 1 || len(computed.heads[0].states) != 1 {
+				t.Fatalf("settler: %+v, err=%v", computed, err)
+			}
+			if got := computed.heads[0].states[0].ciCase; got != "skipped" {
+				t.Errorf("settler classified the job %q with fallback writes=%t; result reader says skipped", got, writes)
+			}
+		})
 	}
 }

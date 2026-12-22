@@ -322,6 +322,10 @@ func eachSubjectStands(check displaymodel.CheckBlock, compared comparison, confl
 // verdict this head's own run derived (derivedAtAnotherHead): the head names its own.
 func subjectState(check displaymodel.CheckBlock, basis model.CheckBasis, repo string, allowFallback bool, conflicted map[string]bool, ci *model.CheckCI) model.PassStandsSubject {
 	state := model.PassStandsSubject{Basis: basis, Answer: model.PassStandsNo, Reason: model.PassSubjectReasonNoResult, CI: ci}
+	if ci != nil && ci.State == model.CIStateFail && ci.Result == "" {
+		state.Reason = model.PassSubjectReasonFail
+		return state
+	}
 	atCommit := func(result *displaymodel.CheckResult) bool {
 		return result.CommitSHA == basis.Commit && (!result.CIAbsent || (allowFallback && fallbackAt(result, repo, basis.Commit)))
 	}

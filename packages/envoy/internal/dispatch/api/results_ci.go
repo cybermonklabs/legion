@@ -290,26 +290,12 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			}
 			if subject, found := bridgeSubjects[key]; found && hasCIAbsenceAt(p.check, head.Repo, head.HeadSHA) &&
 				(snapshot == nil || (snapshot.checks.Head == head.HeadSHA && strings.EqualFold(snapshot.repo, head.Repo))) {
-				bucket, held := bridgeReads[key]
-				if !held {
-					readContext, cancel := s.ciReadBound(ctx)
-					bucket = readHeadCIRecords(readContext, s.deps.CIRecords, subject)
-					cancel()
-					bridgeReads[key] = bucket
-				}
-				answer, counts := bridgeCIAnswer(bucket, *p.check, p.name, head, subject.keepExpired, words)
-				if counts && snapshot != nil {
-					// The gate can veto on a newer positive observation. Its name-only
-					// view cannot establish absence or distinguish skipped from neutral.
-					checks := snapshot.checks
-					if slices.Contains(checks.Running, p.name) || slices.Contains(checks.Failed, p.name) ||
-						slices.Contains(checks.Successful, p.name) || slices.Contains(checks.Statuses, p.name) {
-						answer = bridgeUnread(*p.check, p.name, head, "The merge window reports the named job or status, but the verified listener record does not.", words)
-						counts = false
-					}
+				answer, err := s.readBridgeCIAt(ctx, bridgeReads, subject, *p.check, p.name, head, snapshot, words)
+				if err != nil {
+					return nil, 0, err
 				}
 				atHead[key] = answer.ci
-				if !counts && answer.result != nil {
+				if answer.result != nil {
 					p.check.Results = append(p.check.Results, *answer.result)
 				}
 				continue
@@ -331,60 +317,12 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				}
 			}
 		}
-		for i := range p.check.Results {
-			result := &p.check.Results[i]
-			if !result.CIAbsent || result.CommitRepo == nil {
-				continue
-			}
-			answer, held := atHead[ciHeadKeyOf(*result.CommitRepo, result.CommitSHA)]
-			switch {
-			case !held:
-				result.NotCounted = "this read has no verified evidence for the result's repository and commit"
-			case answer != nil && answer.State == model.CIStateUnread:
-				result.NotCounted = answer.Detail
-			case answer != nil:
-				result.NotCounted = ciResultSuperseded
-			}
-		}
+		annotateBridgeCI(p.check.Results, atHead)
 		p.check.Results = newestResultsFirst(p.check.Results)
 		p.check.CI = ciAt(*p.check, p.name, reader.at, p.heads, atHead, words)
 		answers[p.check.BlockID] = atHead
 	}
 	return answers, len(heads), nil
-}
-
-// bridgeCIHeads groups all pull requests that the listener records at one head. A named read
-// can still ask about a former head of an open pull request, not an arbitrary commit.
-func (s *server) bridgeCIHeads(ctx context.Context, issue string, reader *comparisonReader) (map[ciHeadKey]checkStateHead, error) {
-	attributed, err := reader.attributedHeads(ctx, issue)
-	if err != nil {
-		return nil, err
-	}
-	subjects, err := (&checkStatesSettler{pool: s.deps.Store.Pool}).subjectsOf(ctx, attributed)
-	if err != nil {
-		return nil, err
-	}
-	heads := make(map[ciHeadKey]checkStateHead, len(subjects))
-	for _, subject := range subjects {
-		heads[ciHeadKeyOf(subject.repo, subject.head)] = checkStateHead{
-			repo: subject.repo, sha: subject.head, pullRequests: subject.pullRequests, keepExpired: !subject.current,
-		}
-	}
-	for _, head := range attributed {
-		if head.Open {
-			continue
-		}
-		key := ciHeadKeyOf(head.Repo, head.HeadSHA)
-		subject, held := heads[key]
-		if !held {
-			subject = checkStateHead{repo: head.Repo, sha: head.HeadSHA, keepExpired: true}
-		}
-		if !slices.ContainsFunc(subject.pullRequests, func(pr checkStatePullRequest) bool { return pr.number == head.Number }) {
-			subject.pullRequests = append(subject.pullRequests, checkStatePullRequest{number: head.Number, isFormer: true})
-		}
-		heads[key] = subject
-	}
-	return heads, nil
 }
 
 // ciIssueIn is how a `ci` detail names the pull requests whose heads a check is read at: the

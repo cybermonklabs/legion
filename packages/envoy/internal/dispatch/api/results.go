@@ -164,7 +164,7 @@ func (s *server) recordCheckResult(w http.ResponseWriter, r *http.Request) {
 // recordCheckResultFrom is the record both versions of POST results make of the body each has
 // read.
 func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, input checkResultInput) {
-	request, ok := s.readResultRequest(w, r, input)
+	request, ok := s.readResultRequest(w, r, input, true)
 	if !ok {
 		return
 	}
@@ -325,7 +325,7 @@ func (s *server) dryRunCheckResult(w http.ResponseWriter, r *http.Request) {
 // dryRunCheckResultFrom is the dry run both versions of POST results/dry-run make of the body each
 // has read.
 func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, input checkResultInput) {
-	request, ok := s.readResultRequest(w, r, input)
+	request, ok := s.readResultRequest(w, r, input, false)
 	if !ok {
 		return
 	}
@@ -366,7 +366,7 @@ func refuseMissingNegativeControl(blockID, when string, input checkResultInput) 
 // readResultRequest judges a result's body, as the route's version decoded it, as far as the
 // record goes before it opens its transaction, for the record and its dry run alike. A refusal is
 // written to w and answers false.
-func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input checkResultInput) (resultRequest, bool) {
+func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input checkResultInput, rememberCI bool) (resultRequest, bool) {
 	refused := func(err error) (resultRequest, bool) {
 		s.writeHandlerError(w, r, err)
 		return resultRequest{}, false
@@ -464,7 +464,7 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// read that did not answer, where no repository was shown to hold the commit, refuses the
 	// record for now rather than storing it under a repository no read showed to hold it
 	// (refuseUnknownCommit, results_linked.go).
-	check.checkResolution, err = s.resolveResultCommit(r.Context(), check, checkRepo, input.Commit)
+	check.checkResolution, err = s.resolveResultCommit(r.Context(), check, checkRepo, input.Commit, rememberCI)
 	if err != nil {
 		return refused(err)
 	}
@@ -580,7 +580,7 @@ func (s *server) recordResultWithFreshWords(
 			return s.resolveResultCommit(ctx, resolvedCheck{
 				checkBlockRef:   check.checkBlockRef,
 				checkResolution: checkResolution{indexedCheck: locked, Attributes: attributes},
-			}, checkRepo, input.Commit)
+			}, checkRepo, input.Commit, true)
 		},
 		func(ctx context.Context, resolution checkResolution) (recordedCheckResult, error) {
 			written, found, err := s.recordResultUnderOwnerLocks(
@@ -635,8 +635,8 @@ func (s *server) recordResultUnderOwnerLocks(
 	if indexed != resolved.indexedCheck {
 		return recordedCheckResult{}, indexed, errStaleResolution
 	}
-	// The locked version is the same one the GitHub absence proof was made for.
-	if err := refuseCheckProvedByCI(ctx, tx, resolvedCheck{checkBlockRef: check, checkResolution: resolved}); err != nil {
+	// The locked version is the same one the listener absence proof was made for.
+	if err := refuseCheckProvedByCI(ctx, tx, resolvedCheck{checkBlockRef: check, checkResolution: resolved}, input.Commit); err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
 	// A closed issue takes a result only for a check that runs after the merge or on the default
@@ -1051,9 +1051,9 @@ func isCIResultCheck(ctx context.Context, q queryer, check resolvedCheck) (bool,
 	return rule == "" && err == nil, err
 }
 
-func refuseCheckProvedByCI(ctx context.Context, q queryer, check resolvedCheck) error {
+func refuseCheckProvedByCI(ctx context.Context, q queryer, check resolvedCheck, sha string) error {
 	if check.ciAbsent {
-		return nil
+		return refuseSupersededCIResult(ctx, q, check, *check.commitRepo, sha)
 	}
 	if ci, err := isCIResultCheck(ctx, q, check); err != nil || !ci {
 		return err

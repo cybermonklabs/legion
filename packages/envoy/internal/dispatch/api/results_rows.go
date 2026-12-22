@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // results_rows.go holds the table of results, check_results: its column list, its one writer
@@ -18,7 +19,7 @@ import (
 // order.
 const checkResultColumns = `id::text, issue_key, check_issue_key, check_artifact_id::text, check_block_id,
 	check_version, check_sha256, role, surface, run, observed, commit_sha, negative_control,
-	failed, skipped, excluded, verdict, screenshots, session, actor, created_at, event_seq, commit_repo, ci_absent`
+	failed, skipped, excluded, verdict, screenshots, session, actor, created_at, event_seq, commit_repo, ci_absent, ci_superseded`
 
 // insertCheckResult writes one result's row and fills in the created_at the row takes, which
 // the record route answers with: the pointer is the caller's own value, not a copy of it.
@@ -80,7 +81,7 @@ func scanCheckResult(row pgx.Row) (displaymodel.CheckResult, error) {
 		&result.CheckVersion, &result.CheckSHA256, &result.Role, &result.Surface, &result.Run,
 		&result.Observed, &result.CommitSHA, &result.NegativeControl, &result.Failed, &result.Skipped,
 		&result.Excluded, &result.Verdict, &result.Screenshots, &result.Session, &actorJSON,
-		&result.CreatedAt, &result.EventSeq, &result.CommitRepo, &result.CIAbsent,
+		&result.CreatedAt, &result.EventSeq, &result.CommitRepo, &result.CIAbsent, &result.CISuperseded,
 	); err != nil {
 		return displaymodel.CheckResult{}, err
 	}
@@ -88,4 +89,41 @@ func scanCheckResult(row pgx.Row) (displaymodel.CheckResult, error) {
 		return displaymodel.CheckResult{}, fmt.Errorf("decode a result's actor: %w", err)
 	}
 	return result, nil
+}
+
+type ciSupersession int16
+
+const (
+	ciNeverSuperseded ciSupersession = iota
+	ciSupersededOther
+	ciSupersededFailure
+)
+
+// Both statements use the same words rule as checkWordsMoved. A digest-only render
+// change does not let another agent result replace CI.
+const fallbackSupersessionScope = `check_artifact_id = $1::uuid and check_block_id = $2
+	and commit_repo = $3 and commit_sha = $4 and (check_version = $5 or check_sha256 = $6)
+	and ci_absent`
+
+func readCISupersession(ctx context.Context, q queryer, artifact, block, repo, sha string, version int, digest string) (ciSupersession, error) {
+	var state int16
+	err := q.QueryRow(ctx, `select coalesce(max(ci_superseded), 0) from check_results where `+fallbackSupersessionScope,
+		artifact, block, repo, sha, version, digest).Scan(&state)
+	if err != nil {
+		return ciNeverSuperseded, fmt.Errorf("read the CI authority of check %s at %s in %s: %w", block, sha, repo, err)
+	}
+	return ciSupersession(state), nil
+}
+
+func markCISupersession(ctx context.Context, pool *store.Pool, artifact, block, repo, sha string, version int, digest string, state ciSupersession) error {
+	_, err := pool.Exec(ctx, `with marked as (
+		update check_results set ci_superseded = $7 where `+fallbackSupersessionScope+` and ci_superseded = 0
+		returning check_issue_key
+	)
+	select check_states_owe(check_issue_key) from (select distinct check_issue_key from marked) issues`,
+		artifact, block, repo, sha, version, digest, int16(state))
+	if err != nil {
+		return fmt.Errorf("keep the CI authority of check %s at %s in %s: %w", block, sha, repo, err)
+	}
+	return nil
 }

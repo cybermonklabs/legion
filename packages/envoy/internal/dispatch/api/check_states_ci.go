@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -32,6 +33,7 @@ type checkStateHead struct {
 	checks       []displaymodel.CheckBlock
 	pullRequests []checkStatePullRequest
 	keepExpired  bool
+	resultStore  *store.Pool
 }
 
 // checkStatePullRequest is one pull request at a subject's commit: its number, and isFormer, which
@@ -100,7 +102,11 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 		name := docs.CheckAttributesOfBlock(*check).CICheck
 		hasFallback := hasCIAbsenceAt(check, head.repo, head.sha)
 		if hasFallback {
-			if ci, counts := bridgeCIAnswer(bucket, *check, name, at, head.keepExpired, lineWords{}); !counts {
+			ci, err := bridgeCIAnswer(ctx, head.resultStore, bucket, *check, name, at, head.keepExpired, lineWords{})
+			if err != nil {
+				bucket.err = errors.Join(bucket.err, err)
+			}
+			if ci.ci != nil {
 				answers[check.BlockID] = ci
 			}
 			continue
@@ -116,12 +122,6 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 		var run *ciRun
 		if held, ok := folded.Checks[contracts.CheckNameKey(name)]; ok {
 			run = ciRunFromRecord(name, held)
-			if run.conclusion == "skipped" {
-				decision := bucket.job(name)
-				if decision.problem == "" && decision.run == nil {
-					run = nil
-				}
-			}
 		}
 		answers[check.BlockID] = settledCIAnswer(*check, name, at, run, lineWords{})
 	}
@@ -259,6 +259,35 @@ func (b headCIRecords) job(name string) listenerCIJob {
 	return result
 }
 
+// The window may remember a later neutral run that does not appear in the bucket. Only
+// a skipped observation of the same Actions run in the verified bucket explains its pass.
+func (b headCIRecords) verifiesSkip(name string, id uint64) bool {
+	if id == 0 || !b.settled || b.problem != "" {
+		return false
+	}
+	key := contracts.CheckNameKey(name)
+	matches := func(state *cistore.State) bool {
+		run := state.Checks[key]
+		return uint64(run.CheckRunID) == id && run.AppID == contracts.GithubActionsAppID &&
+			run.Status == ciRunCompleted && run.Conclusion == "skipped" && run.Concluded.CheckRunID == 0
+	}
+	for i := range b.states {
+		state := &b.states[i]
+		if len(state.HeadRecords) == 0 {
+			if matches(state) {
+				return true
+			}
+			continue
+		}
+		for j := range state.HeadRecords {
+			if matches(&state.HeadRecords[j]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func ciRunFromRecord(name string, check cistore.Check) *ciRun {
 	run := &ciRun{id: int64(check.CheckRunID), name: name, status: check.Status, conclusion: check.Conclusion, htmlURL: check.URL}
 	observed, _ := time.Parse(time.RFC3339, check.ObservedAt)
@@ -272,23 +301,6 @@ func ciRunFromRecord(name string, check cistore.Check) *ciRun {
 			htmlURL: before.URL, startedAt: recordedStart(before.StartedAt, completed), completedAt: completed}
 	}
 	return run
-}
-
-func bridgeCIAnswer(b headCIRecords, check displaymodel.CheckBlock, name string, at delivery.NewestHead, keepExpired bool, words lineWords) (checkStateCI, bool) {
-	if keepExpired && b.expired {
-		return checkStateCI{}, true
-	}
-	decision := b.job(name)
-	if decision.run != nil {
-		answer := settledCIAnswer(check, name, at, decision.run, words)
-		if decision.problem == "" || answer.ci.State == model.CIStateFail {
-			return answer, false
-		}
-	}
-	if decision.problem != "" {
-		return bridgeUnread(check, name, at, decision.problem, words), false
-	}
-	return checkStateCI{}, true
 }
 
 func bridgeUnread(check displaymodel.CheckBlock, name string, at delivery.NewestHead, detail string, words lineWords) checkStateCI {

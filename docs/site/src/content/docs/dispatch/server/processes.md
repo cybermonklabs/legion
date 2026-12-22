@@ -32,7 +32,7 @@ the migrations the [Dispatch store's rolling-release rules](https://github.com/c
 the release that introduced the process registry (`server.started`, below), deployed with no process of the release before it serving beside it;
 and the release that moves live updates to `/ws/live` and adds keyed writes (immediately below), which deploys with no server of the earlier release running because of its API.
 An exception still to come rather than past is named under Stored documents in [Two builds at once](#two-builds-at-once): an upgrade of ygo that changes its update encoding, which no build can roll through because the build that cannot read the new encoding is already serving when it arrives.
-`DISPATCH_CI_ABSENCE_WRITES` defaults to `off`. Set it to `on` only after the deployment's configured rollback image can read and settle results for verified absent CI jobs.
+`DISPATCH_CI_ABSENCE_WRITES` defaults to `off`. Deployment operators enable it only after the configured rollback image can read and settle fallback results and their supersession markers.
 Before rolling back to a build that does not understand an agent's result for a verified absent CI job, run the [CI result rollback procedure](https://github.com/cybermonklabs/legion/blob/main/docs/rollbacks/sections/rolling-back-dispatch-ci-absence-results.md).
 An older build would otherwise read the result as ordinary and can remove `ci_check` from its document.
 Turning `DISPATCH_PARENT_STATUS_RULE` on is a crossing of its own, which a setting makes rather than a release (below).

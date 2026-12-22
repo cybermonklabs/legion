@@ -1,6 +1,6 @@
 kind: Added
 body: |-
   Dispatch can accept an agent's test result for a named CI job when the verified listener record shows no run or only skipped runs.
-  The result applies only at its repository and commit. It cannot replace a counted run or stand on unread or unsettled CI evidence.
-  On cybermonklabs/legion, the whole-suite `ci` job proves no individual check and cannot be selected as `ci_check`.
+  The result applies only at its repository and commit. A counted CI run supersedes it even after the listener's record expires.
+  Dispatch reserves `ci` for the whole suite in cybermonklabs/legion. An individual check cannot select that name as `ci_check`.
   Set `DISPATCH_CI_ABSENCE_WRITES=on` only after the configured rollback image can read and settle these results. Before rolling back further, follow the CI result rollback procedure in `docs/rollbacks`.
