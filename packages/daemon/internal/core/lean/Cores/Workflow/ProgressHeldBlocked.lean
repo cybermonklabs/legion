@@ -41,13 +41,12 @@ structure Base (x : State) : Prop where
   nodup : (x.tasks.map (·.id)).Nodup
   known : x.runningAgentsKnown = true
   beneath : x.beneath = []
-  resting : x.resting = []
   children : x.openChildren = []
   unheld : ∀ u ∈ x.tasks, u.state ≠ TaskAwaitingChildren
 
 theorem base_of_inv {x : State} (hI : Inv x) : Base x := by
-  obtain ⟨⟨⟨hN, -, -⟩, hk, -⟩, ⟨-, hb, hr, hc, hu⟩, -, -⟩ := hI
-  exact ⟨hN, hk, hb, hr, hc, fun v hv => (hu v hv).2.2⟩
+  obtain ⟨⟨⟨hN, -, -⟩, hk, -⟩, ⟨-, hb, hc, hu⟩, -, -⟩ := hI
+  exact ⟨hN, hk, hb, hc, fun v hv => (hu v hv).2⟩
 
 /-- The held start at index `m` of `s`, where it is of the generation, the core's, valid, and its task runs, has a
 blocker. -/
@@ -235,8 +234,8 @@ theorem bInv_release (hB : Base x) (h : BInv x N k b) (hk : k < N)
   obtain ⟨-, hf, ⟨hTw, -, -⟩, -⟩ := valid_wait hv
   obtain ⟨hlt', -, -⟩ := C5Frames.taskIndex_found hf
   have hNb : (b.1.s.tasks.map (·.id)).Nodup := by rw [h.ids]; exact hB.nodup
-  obtain ⟨r', hK, hW, -, hRA, hT⟩ := releaseFree_spec (st := b.1) (i := b.2)
-    (h.kept.beneath.trans hB.beneath) (h.kept.resting.trans hB.resting) (h.kept.children.trans hB.children) hf
+  obtain ⟨hK, hW, -, hRA, hT⟩ := releaseFree_spec (st := b.1) (i := b.2)
+    (h.kept.beneath.trans hB.beneath) (h.kept.children.trans hB.children) hf
   have hZ : ∃ Z, (releaseFree b.1 b.2).s.tasks = b.1.s.tasks.set (heldIdx b.1 b.2) Z ∧ Z.wait = "" ∧
       Z.id = (heldT b.1 b.2).id := by
     rcases hT with ⟨e, -⟩ | ⟨e, -⟩ | ⟨e, -⟩ <;> exact ⟨_, e, rfl, rfl⟩
@@ -364,9 +363,7 @@ theorem bInv_step (hB : Base x) (h : BInv x N k b) (hk : k < N) :
     simp only [Bool.or_eq_true, beq_iff_eq, bne_iff_ne, ne_eq, Bool.not_eq_true', not_or, Decidable.not_not,
       Bool.not_eq_false] at hc
     obtain ⟨⟨⟨⟨-, -⟩, hv⟩, -⟩, hre⟩ := hc
-    have hf : (taskIndex b.1.s.tasks (heldW b.1 b.2).task).2 = true := (valid_wait hv).2.1
-    have hh := (heldHold_eq (h.kept.beneath.trans hB.beneath) (h.kept.resting.trans hB.resting)
-      (h.kept.children.trans hB.children) hf).1
+    have hh := (heldHold_eq (h.kept.beneath.trans hB.beneath) (h.kept.children.trans hB.children)).1
     simp only [hh, Bool.false_eq_true, ↓reduceIte]
     exact bInv_release hB h hk hv hre
 

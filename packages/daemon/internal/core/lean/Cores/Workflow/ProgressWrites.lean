@@ -919,15 +919,12 @@ theorem mem_withTask {s : State} {i : Nat} {t : Task} (hi : i < s.tasks.length) 
   unfold withTask
   exact List.mem_iff_getElem.2 ⟨i, by simpa using hi, by simp⟩
 
-/-- A state with a held task, or one held for its children or awaiting them, does not meet `NoHolds`. -/
+/-- A state with a stopped task or one waiting on children does not meet `NoHolds`. -/
 theorem not_noHolds_of_mem {s : State} {t : Task} (ht : t ∈ s.tasks)
-    (h : t.state = TaskHeld ∨ t.state = TaskHeldForChildren ∨ t.state = TaskAwaitingChildren) : ¬ NoHolds s := by
+    (h : t.state = TaskHeld ∨ t.state = TaskAwaitingChildren) : ¬ NoHolds s := by
   intro hn
-  obtain ⟨h1, h2, h3⟩ := hn.2.2.2.2 t ht
-  rcases h with h | h | h
-  · exact h1 h
-  · exact h2 h
-  · exact h3 h
+  obtain ⟨h1, h2⟩ := hn.2.2.2 t ht
+  exact h.elim h1 h2
 
 /-! ## The review handler and the settle of a review round
 
@@ -2077,7 +2074,7 @@ theorem writeKeeps : WriteKeeps := by
   | stopTask i hi _ => exact absurd hN' (Writes.not_noHolds_of_mem (Writes.mem_withTask hi) (Or.inl rfl))
   | childrenHold i cw since mf hi _ =>
     exact absurd hN' (Writes.not_noHolds_of_mem (s := childrenHeld s i cw since mf) (Writes.mem_withTask hi)
-      (Or.inr (Or.inr rfl)))
+      (Or.inr rfl))
   | wanted out => exact Writes.ledger_keeps (Writes.keeps_wanted _ out) hnil hL
   | reviewHandler «at» v hl => exact Writes.ledger_reviewHandler hC hl hL
   | roundSettle «at» task before said answered hl => exact Writes.ledger_roundSettle hC hl hL

@@ -197,14 +197,6 @@ def AwaitEntry (s : State) (o : Owe) (task : String) (place : Int64) : Prop :=
     (stepAt t place).2 = true ∧ (stepAt t place).1.role = o.role ∧ (stepAt t place).1.phase = o.phase ∧
     claimOf s t place = o.claim
 
-/-- A `Settle` can release a task held for its children where it stands: at its retro or, on a line whose retro is
-beside the merge, at its merge (`doc.go`, "A Settle at time t"). The place is one where an input task of that id
-has its retro, or its merge on a line with no retro step. It reads no hold, so it is exact only together with the
-settle statement `SettlePassesAt` (`SettlePasses.lean`), which fixes which tasks a `Settle` releases. -/
-def ReleaseEntry (s : State) (task : String) (place : Int64) : Prop :=
-  ∃ t ∈ s.tasks, t.id = task ∧ ((stepAt t place).1.phase = Retro ∨
-    (stepAt t place).1.phase = Merging ∧ (t.line.any fun step => step.phase == Retro) = false)
-
 /-- A move back enters a task of the input at an earlier place of its line: the place of the step `returnTo` names, or
 the one earlier place that runs as the phase it names. -/
 def BackwardEntry (s : State) (task : String) (place : Int64) : Prop :=
@@ -242,7 +234,7 @@ def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Pro
     e.kind = EventPullRequest ∧ PullRequestPlaceCandidate s e.pullRequest task place ∨
     (e.kind = EventAgentAvailable ∨ e.kind = EventWorkPoint ∧ e.point.kind = "start") ∧ StartEntry s task place ∨
     e.kind = EventAwaitAgent ∧ AwaitEntry s e.agentStart task place ∨
-    e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ ReleaseEntry s task place ∨
+    e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨
       InputReturnEntry s task place ∨ SignOffEntry s task place) ∨
     e.kind = EventBackward ∧ BackwardEntry s task place ∨
     e.kind = EventRetry ∧ RetryEntry s task place ∨
