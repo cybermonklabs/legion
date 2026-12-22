@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -65,8 +66,15 @@ func judgeInputFixture(t *testing.T) string {
 	}})
 
 	write(pgStatementsFileName, pgStatementsOut{
-		Statements: []rankedStatement{{QueryID: 1003, TotalExecTimeIncrease: 89950}}, StatementsPartial: true,
-		LockWaits: make([]pgLockWaitGroup, 3),
+		Statements:        []rankedStatement{{QueryID: 1003, TotalExecTimeIncrease: 89950, SharedBlksReadIncrease: 58, SharedBlkReadTimeIncrease: 29}},
+		StatementsPartial: true,
+		LockWaits:         make([]pgLockWaitGroup, 3),
+		IO: &pgIOWindow{TrackIOTiming: true, ReadBytesSource: pgIOReadBytes,
+			Rows:          []pgIODelta{{BackendType: "client backend", Object: "relation", Context: "normal", Reads: 3000, ReadTimeMs: 1500, ReadBytes: new(int64(3000 * 8192))}},
+			Totals:        pgIOTotals{Reads: 3000, ReadTimeMs: 1500, ReadBytes: new(int64(3000 * 8192))},
+			ClientBackend: pgIOTotals{Reads: 3000, ReadTimeMs: 1500, ReadBytes: new(int64(3000 * 8192))}},
+		HotSet: &pgHotSet{At: winStart, TotalBytes: 1000 << 20, Missing: []string{},
+			Relations: []pgRelationSize{{Name: "public.embeddings", Bytes: 100 << 20, TotalBytes: 1000 << 20}}},
 	})
 	listing := json.RawMessage(`{"items":[{"metadata":{"name":"dispatch-a"},"status":{"containerStatuses":[{"name":"envoy-dispatch","restartCount":2}]}}]}`)
 	write(podsWindowStartFile, listing)
@@ -157,6 +165,143 @@ func TestJudgeInputAssemblesEveryField(t *testing.T) {
 	}
 	if !j.Run.Window.From.Equal(winStart) || !j.Run.Window.To.Equal(winStart.Add(30*time.Minute)) {
 		t.Errorf("run window = %+v, want the step's window", j.Run.Window)
+	}
+}
+
+// TestJudgeInputReadsTheVoidReadings: judge-input holds the stub embedder's query delays drawn in
+// the window (its log's lines ending ", query delay <n>us", none before or after the window, and
+// no other call) beside -embed-query-delays' production times, each p50, p95 and p99 by nearest
+// rank; and each Dispatch pod's p95 minute of CPU and its limit from cgroup.jsonl, a pod with no
+// limit unmeasured. Without the delays file, or with no draw in the window, the embed reading is
+// unmeasured; a delays file that is not one number a line is refused.
+func TestJudgeInputReadsTheVoidReadings(t *testing.T) {
+	dir := judgeInputFixture(t)
+	at := func(d time.Duration) string { return winStart.Add(d).UTC().Format(logTimeLayout) }
+	var stub strings.Builder
+	fmt.Fprintf(&stub, "%s loadgen stub-embed: POST /openai/deployments/e/embeddings: query 1 texts, 9 bytes, HTTP 200, query delay 999999us\n", at(-time.Minute))
+	for i := 1; i <= 20; i++ {
+		fmt.Fprintf(&stub, "%s loadgen stub-embed: POST /openai/deployments/e/embeddings: query 1 texts, 9 bytes, HTTP 200, query delay %dus\n", at(time.Duration(i)*time.Minute), i*1000)
+	}
+	fmt.Fprintf(&stub, "%s loadgen stub-embed: POST /openai/deployments/e/embeddings: 4 texts, 90 bytes, HTTP 200\n", at(2*time.Minute))
+	fmt.Fprintf(&stub, "%s loadgen stub-embed: POST /openai/deployments/e/embeddings: query 1 texts, 9 bytes, HTTP 200, query delay 888888us\n", at(31*time.Minute))
+	if err := os.WriteFile(filepath.Join(dir, stubEmbedLogFile), []byte(stub.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Pod a uses one core of its two over the whole window; pod b states no limit (cpu.max max).
+	var samples strings.Builder
+	for s := -10; s <= 31*60+10; s += 5 {
+		for _, p := range []struct{ pod, cpuMax string }{{"dispatch-a", "200000 100000"}, {"dispatch-b", "max 100000"}} {
+			fmt.Fprintf(&samples, `{"at":%q,"role":"dispatch","pod":%q,"container":"envoy-dispatch","usage_usec":%d,"throttled_usec":0,"cpu_max":%q,"memory_current":1000,"inactive_file":0,"error":""}`+"\n",
+				winStart.Add(time.Duration(s)*time.Second).Format(time.RFC3339Nano), p.pod, int64(s+100)*1_000_000, p.cpuMax)
+		}
+		fmt.Fprintf(&samples, `{"at":%q,"role":"postgres","pod":"postgres-0","container":"postgres","usage_usec":%d,"throttled_usec":0,"cpu_max":"100000 100000","memory_current":1000,"inactive_file":0,"error":""}`+"\n",
+			winStart.Add(time.Duration(s)*time.Second).Format(time.RFC3339Nano), int64(s+100)*1_000_000)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cgroup.jsonl"), []byte(samples.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	delays := credentialFileAt(t, "query-delays", "1000\n2000\n3000\n4000\n5000\n6000\n7000\n8000\n9000\n10000\n")
+
+	if err := runJudgeInput([]string{"-step", dir, "-embed-query-delays", delays}); err != nil {
+		t.Fatalf("judge-input: %v", err)
+	}
+	j := readAssembledInputFile(t, dir)
+	if j.Void == nil {
+		t.Fatal("judge-input.json holds no void block")
+	}
+	e := j.Void.EmbedQuery
+	if e.Unmeasured != "" || e.Production == nil || e.Drawn == nil {
+		t.Fatalf("the embed reading is %+v, want both times", e)
+	}
+	// Production: 10 times, ranks 5, 10, 10. Drawn: the 20 in the window, ranks 10, 19, 20.
+	if *e.Production != (delayQuantiles{Count: 10, P50Us: 5000, P95Us: 10000, P99Us: 10000}) {
+		t.Errorf("production is %+v, want 10 times at 5000, 10000, 10000 µs", *e.Production)
+	}
+	if *e.Drawn != (delayQuantiles{Count: 20, P50Us: 10000, P95Us: 19000, P99Us: 20000}) {
+		t.Errorf("drawn is %+v, want the window's 20 draws at 10000, 19000, 20000 µs", *e.Drawn)
+	}
+	pods := j.Void.DispatchCPU
+	if len(pods) != 2 || pods[0].Pod != "dispatch-a" || pods[1].Pod != "dispatch-b" {
+		t.Fatalf("the pods are %+v, want dispatch-a and dispatch-b and no postgres", pods)
+	}
+	if a := pods[0]; a.Unmeasured != "" || a.CoresP95 == nil || math.Abs(*a.CoresP95-1) > 1e-9 || a.LimitCores == nil || *a.LimitCores != 2 || a.Minutes != 30 {
+		t.Errorf("dispatch-a is %+v (p95 %v, limit %v), want 1 core of 2 over 30 minutes", a, shown(a.CoresP95), shown(a.LimitCores))
+	}
+	if b := pods[1]; !strings.Contains(b.Unmeasured, "CPU limit") {
+		t.Errorf("dispatch-b is %+v, want unmeasured for its missing CPU limit", b)
+	}
+
+	if err := runJudgeInput([]string{"-step", dir}); err != nil {
+		t.Fatalf("judge-input without -embed-query-delays: %v", err)
+	}
+	if e := readAssembledInputFile(t, dir).Void.EmbedQuery; !strings.Contains(e.Unmeasured, "-embed-query-delays") || e.Drawn != nil {
+		t.Errorf("without a delays file the embed reading is %+v, want it unmeasured naming the flag", e)
+	}
+	if err := os.WriteFile(filepath.Join(dir, stubEmbedLogFile), []byte(strings.SplitAfter(stub.String(), "\n")[0]), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runJudgeInput([]string{"-step", dir, "-embed-query-delays", delays}); err != nil {
+		t.Fatalf("judge-input: %v", err)
+	}
+	if e := readAssembledInputFile(t, dir).Void.EmbedQuery; !strings.Contains(e.Unmeasured, "in the window") || e.Drawn != nil || e.Production == nil {
+		t.Errorf("with no draw in the window the embed reading is %+v, want it unmeasured, production's times kept", e)
+	}
+	if err := runJudgeInput([]string{"-step", dir, "-embed-query-delays", credentialFileAt(t, "bad-delays", "1000\n2ms\n")}); err == nil || !strings.Contains(err.Error(), "line 2") {
+		t.Errorf("a delays file holding 2ms was not refused by its line: %v", err)
+	}
+}
+
+// readAssembledInputFile reads the judge-input.json in dir.
+func readAssembledInputFile(t *testing.T, dir string) judgeInputJSON {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, judgeInputFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var j judgeInputJSON
+	if err := json.Unmarshal(b, &j); err != nil {
+		t.Fatal(err)
+	}
+	return j
+}
+
+// TestJudgeInputCarriesTheDatabasesReadsToTheJudge: judge-input carries pg-statements.json's io,
+// hot_set and each statement's read time into judge-input.json, and the judge in the issue pod
+// reads them back, with the Cloud SQL instance's reads from cloudsql-io.json beside it.
+func TestJudgeInputCarriesTheDatabasesReadsToTheJudge(t *testing.T) {
+	dir := judgeInputFixture(t)
+	j := readAssembledInput(t, dir)
+	if j.IO == nil || !j.IO.TrackIOTiming || j.IO.Totals.Reads != 3000 || j.IO.ClientBackend.ReadTimeMs != 1500 || len(j.IO.Rows) != 1 {
+		t.Errorf("io = %+v, want pg-statements.json's", j.IO)
+	}
+	if j.HotSet == nil || j.HotSet.TotalBytes != 1000<<20 || len(j.HotSet.Relations) != 1 || j.HotSet.Relations[0].Name != "public.embeddings" {
+		t.Errorf("hot_set = %+v, want pg-statements.json's", j.HotSet)
+	}
+	if len(j.Statements) != 1 || j.Statements[0].SharedBlkReadTimeIncrease != 29 || j.Statements[0].SharedBlksReadIncrease != 58 {
+		t.Errorf("statements = %+v, want the statement's 58 blocks read in 29 ms", j.Statements)
+	}
+
+	cio := cloudsqlIOFile{DatabaseID: "example-project:dispatch-scratch-b", ReadOps: cloudsqlRate{Samples: 2, PerSMean: new(150.0)},
+		DataCache: cloudsqlDataCache{Absent: "the instance has no data cache"}}
+	b, err := json.Marshal(cio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, cloudsqlIOFileName), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in, _, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.IO == nil || in.IO.Totals.Reads != 3000 || in.HotSet == nil || in.HotSet.TotalBytes != 1000<<20 {
+		t.Errorf("the judge read io %+v and hot_set %+v, want judge-input.json's", in.IO, in.HotSet)
+	}
+	if in.CloudSQLIO == nil || in.CloudSQLIO.DatabaseID != cio.DatabaseID || in.CloudSQLIO.DataCache.Absent == "" {
+		t.Errorf("the judge read %+v from %s, want the instance's reads", in.CloudSQLIO, cloudsqlIOFileName)
+	}
+	if m := measureByID(t, runJudgeMeasures(in), "db.statement.1003.read_ms_per_block"); m.Value == nil || *m.Value != 0.5 {
+		t.Errorf("db.statement.1003.read_ms_per_block is %+v, want 29 ms over 58 blocks", m)
 	}
 }
 
@@ -491,5 +636,61 @@ func TestReadEnvoyProcessesReadsALineOverTheScannerCap(t *testing.T) {
 	}
 	if len(procs) != 1 {
 		t.Fatalf("got %d processes, want 1", len(procs))
+	}
+}
+
+// judge-input carries pg-statements.json's meaning_graphs, graph-walkable's reading at each edge of
+// the window, into judge-input.json, and the judge holds the run to it: a large graph not walkable
+// at the end edge fails void.search.graph_not_walkable, naming it. A step whose pg-statements.json
+// holds no meaning_graphs carries none, and the line is unmeasured.
+func TestJudgeInputCarriesTheMeaningGraphsReadings(t *testing.T) {
+	dir := judgeInputFixture(t)
+	path := filepath.Join(dir, pgStatementsFileName)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stmts map[string]any
+	if err := json.Unmarshal(b, &stmts); err != nil {
+		t.Fatal(err)
+	}
+	reading := func(walkable bool) map[string]any {
+		return map[string]any{
+			"read_at": winStart, "server_started": winStart.Add(-time.Hour), "bound": 10000, "all_large_walkable": walkable, "all_valid_resident": walkable,
+			"graphs": []map[string]any{{"partition": "public.meaning_vectors_p_infra", "graph": "public.meaning_vectors_p_infra_hnsw",
+				"copies": map[string]any{"issue": 52000}, "copies_from": "statistics", "large": true, "valid": true, "ready": true, "live": true,
+				"resident": walkable, "walkable": walkable}},
+		}
+	}
+	stmts["meaning_graphs"] = map[string]any{"start": reading(true), "end": reading(false)}
+	if b, err = json.Marshal(stmts); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	j := readAssembledInput(t, dir)
+	if g := j.MeaningGraphs; g == nil || g.Start == nil || g.End == nil || !g.Start.AllLargeWalkable || g.End.AllLargeWalkable ||
+		len(g.End.Graphs) != 1 || g.End.Graphs[0] != (judgeMeaningGraph{Graph: "public.meaning_vectors_p_infra_hnsw", Large: true}) || g.End.Bound != 10000 {
+		t.Fatalf("judge-input.json's meaning_graphs is %+v, want pg-statements.json's two edges", j.MeaningGraphs)
+	}
+	in, _, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := measureByID(t, runJudgeMeasures(in), "void.search.graph_not_walkable"); m.State != measureFail || !strings.Contains(m.Reason, "public.meaning_vectors_p_infra_hnsw") {
+		t.Errorf("void.search.graph_not_walkable is %+v, want it failing, naming the graph", m)
+	}
+
+	bare := judgeInputFixture(t)
+	if j := readAssembledInput(t, bare); j.MeaningGraphs != nil {
+		t.Errorf("a step whose pg-statements.json holds no meaning_graphs carries %+v", j.MeaningGraphs)
+	}
+	in, _, err = readJudgeInput(bare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := measureByID(t, runJudgeMeasures(in), "void.search.graph_not_walkable"); m.State != measureUnmeasured || m.Reason == "" {
+		t.Errorf("void.search.graph_not_walkable with no reading is %+v, want it unmeasured with why", m)
 	}
 }

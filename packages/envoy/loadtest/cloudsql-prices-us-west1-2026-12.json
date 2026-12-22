@@ -1,0 +1,75 @@
+{
+  "region": "us-west1",
+  "currency": "USD",
+  "read_on": "2026-12-22",
+  "sources": [
+    {
+      "url": "https://cloud.google.com/sql/pricing",
+      "read": "MySQL and PostgreSQL pricing with Oregon (us-west1) chosen, Price (USD) column, no commitment: the tables Enterprise edition - General Purpose machine series, Enterprise Edition - N4 machine series, Enterprise Plus edition - N2 machine series, Storage and HA Storage, each in its Hourly and Monthly views; the HA rows and the HA Storage table are the regional figures. Hyperdisk Balanced's baseline is from the Storage and networking text: a monthly rate for the provisioned IOPS and throughput (in MBps) in excess of the baseline values of 3,000 IOPS and 140 MBps."
+    },
+    {
+      "url": "https://cloud.google.com/sql/docs/postgres/machine-series-overview",
+      "read": "N2 machine types: each db-perf-optimized-N tier's vCPUs, memory (GB) and optional data cache (GB), read here as GiB, the unit the pricing page bills memory and data cache in. General purpose dedicated core: a db-custom tier's vCPUs are 1 or an even number from 2 to 96 (up to 80 in select regions), and its memory 0.9 to 6.5 GB a vCPU, a multiple of 256 MB and at least 3.75 GB (3840 MB), so a GB here is 1024 MB."
+    },
+    {
+      "url": "https://cloud.google.com/sql/docs/postgres/region-availability-overview",
+      "read": "Cloud SQL Enterprise edition region support: us-west1 carries no footnote 1, which limits a region to 80 vCPUs, so its db-custom tiers reach 96."
+    }
+  ],
+  "hours_per_month": {
+    "value": 730,
+    "unit": "hours a month",
+    "read": "each figure's Monthly view on the pricing page is its Hourly figure times 730: vCPUs $0.0413 / 1 hour and $30.149 / 1 month"
+  },
+  "custom_tier": {
+    "series": "enterprise-general-purpose",
+    "max_vcpus": 96,
+    "memory_gb_per_vcpu_min": 0.9,
+    "memory_gb_per_vcpu_max": 6.5,
+    "memory_multiple_mb": 256,
+    "memory_min_mb": 3840,
+    "unit": "vCPUs; GB of 1024 MB, as a db-custom tier's name counts memory in MB"
+  },
+  "series": {
+    "enterprise-general-purpose": {
+      "edition": "ENTERPRISE",
+      "vcpu": {"zonal": 0.0413, "regional": 0.0826, "unit": "USD per vCPU hour"},
+      "memory": {"zonal": 0.007, "regional": 0.014, "unit": "USD per GiB hour"}
+    },
+    "enterprise-n4": {
+      "edition": "ENTERPRISE",
+      "vcpu": {"zonal": 0.0413, "regional": 0.0826, "unit": "USD per vCPU hour"},
+      "memory": {"zonal": 0.007, "regional": 0.014, "unit": "USD per GiB hour"}
+    },
+    "enterprise-plus-n2": {
+      "edition": "ENTERPRISE_PLUS",
+      "vcpu": {"zonal": 0.0537, "regional": 0.1074, "unit": "USD per vCPU hour"},
+      "memory": {"zonal": 0.0091, "regional": 0.0182, "unit": "USD per GiB hour"},
+      "data_cache": {"zonal": 0.16, "regional": 0.32, "unit": "USD per GiB month"}
+    }
+  },
+  "storage": {
+    "PD_SSD": {
+      "capacity": {"zonal": 0.17, "regional": 0.34, "unit": "USD per GiB month"}
+    },
+    "HYPERDISK_BALANCED": {
+      "capacity": {"zonal": 0.115, "regional": 0.23, "unit": "USD per GiB month"},
+      "iops": {"zonal": 0.02, "regional": 0.04, "unit": "USD per provisioned IOPS month above baseline_iops"},
+      "throughput": {"zonal": 0.08, "regional": 0.16, "unit": "USD per provisioned MBps month above baseline_throughput_mbps"},
+      "baseline_iops": 3000,
+      "baseline_throughput_mbps": 140
+    }
+  },
+  "machine_types": {
+    "db-perf-optimized-N-2": {"series": "enterprise-plus-n2", "vcpus": 2, "memory_gib": 16, "data_cache_gib": 375},
+    "db-perf-optimized-N-4": {"series": "enterprise-plus-n2", "vcpus": 4, "memory_gib": 32, "data_cache_gib": 375},
+    "db-perf-optimized-N-8": {"series": "enterprise-plus-n2", "vcpus": 8, "memory_gib": 64, "data_cache_gib": 375},
+    "db-perf-optimized-N-16": {"series": "enterprise-plus-n2", "vcpus": 16, "memory_gib": 128, "data_cache_gib": 750},
+    "db-perf-optimized-N-32": {"series": "enterprise-plus-n2", "vcpus": 32, "memory_gib": 256, "data_cache_gib": 1500},
+    "db-perf-optimized-N-48": {"series": "enterprise-plus-n2", "vcpus": 48, "memory_gib": 384, "data_cache_gib": 3000},
+    "db-perf-optimized-N-64": {"series": "enterprise-plus-n2", "vcpus": 64, "memory_gib": 512, "data_cache_gib": 6000},
+    "db-perf-optimized-N-80": {"series": "enterprise-plus-n2", "vcpus": 80, "memory_gib": 640, "data_cache_gib": 6000},
+    "db-perf-optimized-N-96": {"series": "enterprise-plus-n2", "vcpus": 96, "memory_gib": 768, "data_cache_gib": 6000},
+    "db-perf-optimized-N-128": {"series": "enterprise-plus-n2", "vcpus": 128, "memory_gib": 864, "data_cache_gib": 9000}
+  }
+}

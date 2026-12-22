@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+  The load test measures candidate Cloud SQL shapes at ten times on scratch instances. `cluster.sh
+  prepare` makes the prepared copy on a scratch Cloud SQL instance: the restore of the dump, the
+  build's migrations, the meaning-vector fill by a Dispatch server with NATS off, the meaning graphs
+  built and counted at multiple 1 on a parallel clone, the multiply, the neighbour databases and
+  `VACUUM (FREEZE, ANALYZE)`; it refuses a copy whose graphs grew by less than nine tenths of its
+  multiple (`loadgen hnsw-count`). `derive` and `shape` clone it, move the clone to a shape, wait
+  until every large meaning graph is walkable (`loadgen graph-walkable`, `loadgen prewarm-rate`),
+  and replay the mix with headroom and restart steps (`loadgen prewarm-report`); `cluster.sh
+  instance` runs one verb of the deployment's scratch-instance tool. `loadgen neighbour-profile`,
+  `neighbour-seed`, `neighbour-drive` and `neighbour-cpu` carry the other databases' CPU and block
+  accesses at ten times beside Dispatch's. The judge reports `pg_stat_io` and statement read times,
+  the hot set, read IOPS, memory, the data cache and the share of search answers marked degraded,
+  and void lines for the stub embedder's query draws, each Dispatch pod's CPU, searches answered
+  without a warm meaning graph and large graphs not walkable. `loadgen shape-price` prices a shape
+  zonal and regional, `loadgen campaign-plan` plans a dump's waves, and `loadgen shapes-report`
+  applies the late-run rules and names the shape production takes. `loadgen seed-finish -only
+  meaning_vectors` waits on the meaning-vector work alone.
+time: 2026-12-22T13:30:00Z
+custom:
+  Issue: INFRA-9502

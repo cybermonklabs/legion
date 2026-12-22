@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -534,7 +535,7 @@ func seedFinishResolve(t *testing.T, args ...string) (seedFinishFlags, error) {
 	if err := parseArgs(fs, args); err != nil {
 		return f, err
 	}
-	return f, f.resolve()
+	return f, f.resolve(fs)
 }
 
 // TestSeedFinishReadsItsCredentialsFromFiles: seed-finish runs on the pod that drives the
@@ -613,5 +614,31 @@ func TestSeedFinishReadsItsCredentialsFromFiles(t *testing.T) {
 	_, err = seedFinishResolve(t, "-pg-file", pgFile, "-url", dispatchURL)
 	if err == nil || !strings.Contains(err.Error(), "-token-file is required with -url") {
 		t.Errorf("-url with no bearer file: refusal %v, want one naming -token-file", err)
+	}
+}
+
+// -only names the boot work seed-finish waits on alone. It takes meaning_vectors; any other name,
+// a Work of the boot work among them, is refused naming the ones it takes; and -url and the
+// -embed-* flags are refused beside it, since it waits on no deployment.
+func TestSeedFinishOnlyTakesAKnownBootWorkAndNoEmbeddingFlag(t *testing.T) {
+	pgFile := credentialFileAt(t, "pg-url", "postgres://dispatch:pg-secret@10.139.0.3:5432/dispatch\n")
+	tokenFile := credentialFileAt(t, "dispatch-token", "dispatch-agent-token\n")
+	only := []string{"-pg-file", pgFile, "-only", "meaning_vectors"}
+	if f, err := seedFinishResolve(t, only...); err != nil || f.only != "meaning_vectors" {
+		t.Fatalf("-only meaning_vectors resolved to %q (%v), want meaning_vectors", f.only, err)
+	}
+	_, err := seedFinishResolve(t, "-pg-file", pgFile, "-only", "search_indexes")
+	if err == nil || !strings.Contains(err.Error(), "search_indexes") || !strings.Contains(err.Error(), "meaning_vectors") {
+		t.Errorf("-only search_indexes: refusal %v, want one naming it and meaning_vectors", err)
+	}
+	for _, extra := range [][]string{
+		{"-url", "http://10.138.0.21:8766", "-token-file", tokenFile},
+		{"-embed-timeout", "1h"},
+		{"-embed-progress", filepath.Join(t.TempDir(), "seedfinish.embed.json")},
+	} {
+		_, err := seedFinishResolve(t, append(slices.Clone(only), extra...)...)
+		if err == nil || !strings.Contains(err.Error(), extra[0]) || !strings.Contains(err.Error(), "-only") {
+			t.Errorf("-only with %s: refusal %v, want one naming %s and -only", extra[0], err, extra[0])
+		}
 	}
 }

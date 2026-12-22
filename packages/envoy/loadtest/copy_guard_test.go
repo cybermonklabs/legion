@@ -274,6 +274,124 @@ func TestTheGuardAdmitsTheRankingCopyTheCopyMakes(t *testing.T) {
 	}
 }
 
+// TestTheCloudSQLGuardAdmitsTheNeighbourDatabasesOnAScratchInstanceAlone: the guard runs again at
+// each run's start, after loadgen neighbour-seed has made its databases, so on an instance of the
+// scratch prefix it admits the databases of neighbourDatabasePrefix beside dispatch; on an
+// instance outside that prefix it refuses them, and it still refuses every other extra database,
+// production's own neighbours among them.
+func TestTheCloudSQLGuardAdmitsTheNeighbourDatabasesOnAScratchInstanceAlone(t *testing.T) {
+	ctx := context.Background()
+	const addr = "198.51.100.20"
+	scratch := cloudSQLCopyTarget{
+		DSN:      "postgres://dispatch:secret@" + addr + ":5432/dispatch?sslmode=disable",
+		Instance: "loadtest-clone-001", ProdAddress: "192.0.2.10", InstancePrefix: "loadtest-clone-",
+	}
+	clone := []string{"cloudsqladmin", "dispatch", "postgres", "template0", "template1"}
+	withNeighbours := append(slices.Clone(clone), "loadtest_neighbour_broker", "loadtest_neighbour_legion_alpha")
+	probe := func(dbs []string) fakeCopyProbe {
+		return fakeCopyProbe{addr: addr, curDB: "dispatch", dbs: dbs, version: "18.7"}
+	}
+
+	if _, err := copyDatabase(ctx, scratch, copyOptions{CheckTargetOnly: true, Probe: probe(withNeighbours)}); err != nil {
+		t.Fatalf("the guard on a scratch instance holding the neighbour databases refused it: %v", err)
+	}
+	outside := scratch
+	outside.Instance = "example-prod-instance"
+	if _, err := copyDatabase(ctx, outside, copyOptions{CheckTargetOnly: true, Probe: probe(withNeighbours)}); err == nil {
+		t.Error("the guard passed the neighbour databases on an instance outside the scratch prefix")
+	}
+	for _, other := range []string{"broker", "legion_infra", "zq7w_unlisted", "neighbour_broker"} {
+		if _, err := copyDatabase(ctx, scratch, copyOptions{CheckTargetOnly: true, Probe: probe(append(slices.Clone(withNeighbours), other))}); err == nil || !strings.Contains(err.Error(), other) {
+			t.Errorf("the guard on a scratch instance that also holds %s answered %v, want a refusal naming it", other, err)
+		}
+	}
+}
+
+// TestTheRestoreCreateStepGuardsAnEmptyScratchInstanceFromPostgres: a scratch instance Cloud SQL
+// has just made holds no dispatch, and the restore's create step runs the guard before it makes
+// one, from the instance's postgres database. So with -restore-create the guard takes postgres as
+// the current database on an instance holding no dispatch, after every other check has passed, and
+// nowhere else: not once dispatch exists, not without the flag (any other step), and not on an
+// instance outside the prefix or at production's address.
+func TestTheRestoreCreateStepGuardsAnEmptyScratchInstanceFromPostgres(t *testing.T) {
+	ctx := context.Background()
+	const addr = "198.51.100.20"
+	empty := []string{"cloudsqladmin", "postgres", "template0", "template1"}
+	scratch := func(restoreCreate bool) cloudSQLCopyTarget {
+		return cloudSQLCopyTarget{
+			DSN:      "postgres://dispatch:secret@" + addr + ":5432/postgres?sslmode=disable",
+			Instance: "loadtest-clone-001", ProdAddress: "192.0.2.10", InstancePrefix: "loadtest-clone-",
+			RestoreCreate: restoreCreate,
+		}
+	}
+	onPostgres := func(addr string, dbs []string) fakeCopyProbe {
+		return fakeCopyProbe{addr: addr, curDB: "postgres", dbs: dbs, version: "18.7"}
+	}
+
+	if _, err := copyDatabase(ctx, scratch(true), copyOptions{CheckTargetOnly: true, Probe: onPostgres(addr, empty)}); err != nil {
+		t.Fatalf("-restore-create on an empty scratch instance's postgres was refused: %v", err)
+	}
+
+	outsidePrefix := scratch(true)
+	outsidePrefix.Instance = "example-prod-instance"
+	atProduction := scratch(true)
+	atProduction.DSN = "postgres://dispatch:secret@192.0.2.10:5432/postgres?sslmode=disable"
+	for _, refused := range []struct {
+		what   string
+		target cloudSQLCopyTarget
+		probe  fakeCopyProbe
+		want   string
+	}{
+		{"-restore-create on an instance that holds dispatch", scratch(true), onPostgres(addr, append(slices.Clone(empty), "dispatch")), "current_database()"},
+		{"postgres without -restore-create", scratch(false), onPostgres(addr, empty), "current_database()"},
+		{"-restore-create on an instance outside the prefix", outsidePrefix, onPostgres(addr, empty), "prefix"},
+		{"-restore-create at production's address", atProduction, onPostgres("192.0.2.10", empty), "matches production address"},
+		{"-restore-create on another server than the DSN's", scratch(true), onPostgres("198.51.100.77", empty), "is not the DSN host"},
+		{"-restore-create on an instance that holds a foreign database", scratch(true), onPostgres(addr, append(slices.Clone(empty), "broker")), "broker"},
+	} {
+		_, err := copyDatabase(ctx, refused.target, copyOptions{CheckTargetOnly: true, Probe: refused.probe})
+		if err == nil || !strings.Contains(err.Error(), refused.want) {
+			t.Errorf("%s: the guard answered %v, want a refusal naming %q", refused.what, err, refused.want)
+			continue
+		}
+		t.Logf("%s: refused: %v", refused.what, err)
+	}
+}
+
+// TestRestoreCreateIsTheCloudSQLCheckTargetsAlone: -restore-create reaches the Cloud SQL guard
+// of -check-target alone; with -target incluster or with any mode that writes, it is refused
+// before anything connects.
+func TestRestoreCreateIsTheCloudSQLCheckTargetsAlone(t *testing.T) {
+	dsnPath := filepath.Join(t.TempDir(), "dsn")
+	if err := os.WriteFile(dsnPath, []byte("postgres://user@198.51.100.20:5432/postgres?sslmode=disable\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cloudsql := []string{"-dsn-file", dsnPath, "-target", "cloudsql", "-instance", "loadtest-clone-1", "-prod-address", "192.0.2.10", "-instance-prefix", "loadtest-clone-"}
+	target, _, err := parseCopyCLI(append(slices.Clone(cloudsql), "-check-target", "-restore-create"))
+	if err != nil {
+		t.Fatalf("-check-target -restore-create on -target cloudsql was refused: %v", err)
+	}
+	if got, ok := target.(cloudSQLCopyTarget); !ok || !got.RestoreCreate {
+		t.Fatalf("-restore-create built %#v, want a Cloud SQL target with the restore's create step", target)
+	}
+	if target, _, err := parseCopyCLI(append(slices.Clone(cloudsql), "-check-target")); err != nil || target.(cloudSQLCopyTarget).RestoreCreate {
+		t.Fatalf("-check-target alone built %#v (%v), want no restore create step", target, err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"-target incluster", []string{"-dsn-file", dsnPath, "-target", "incluster", "-namespace", "loadtest-ns", "-check-target", "-restore-create"}},
+		{"the multiply", append(slices.Clone(cloudsql), "-restore-create", "-multiple", "2", "-private-projects", "none", "-out", t.TempDir())},
+		{"-make-rank-copy", append(slices.Clone(cloudsql), "-restore-create", "-make-rank-copy")},
+		{"-drop-rank-copy", append(slices.Clone(cloudsql), "-restore-create", "-drop-rank-copy")},
+	} {
+		if _, _, err := parseCopyCLI(tc.args); err == nil || !strings.Contains(err.Error(), "-restore-create") {
+			t.Errorf("-restore-create with %s answered %v, want a refusal naming -restore-create", tc.name, err)
+		}
+	}
+}
+
 // TestNoFlagBuildsATestTarget proves that no command-line flag or -target value can construct a
 // test target or bypass the production guard, and that storeTestCopyTarget itself refuses any
 // database outside storetest's dispatch_test_* prefix.

@@ -1296,8 +1296,9 @@ func TestTheCopysHubClaimsHoldARunAtTenTimes(t *testing.T) {
 	if got := clusterShInt(t, script, "HUB_WRITE_BYTES_PER_SECOND"); got != ceilPerSecond.Int64() {
 		t.Errorf("cluster.sh's HUB_WRITE_BYTES_PER_SECOND is %d, not the topology's measured loads at multiple 1, %s B/s rounded up, %d", got, perSecond.FloatString(2), ceilPerSecond)
 	}
-	if warm := clusterShInt(t, script, "HUB_WARMUP_SECONDS"); !strings.Contains(string(script), fmt.Sprintf(`-duration "$duration" -warmup %ds -grace 20s`, warm)) {
-		t.Errorf("cluster.sh's HUB_WARMUP_SECONDS is %d, and replay-mix's loadgen run takes no -warmup %ds", warm, warm)
+	if warm := clusterShInt(t, script, "HUB_WARMUP_SECONDS"); !strings.Contains(string(script), `warmup=${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}`) ||
+		!strings.Contains(string(script), `-duration "$duration" -warmup "$warmup" -grace 20s`) {
+		t.Errorf("cluster.sh's HUB_WARMUP_SECONDS is %d, and replay-mix's loadgen run does not take it as -warmup where --warmup is not given", warm)
 	}
 	writes := new(big.Rat).Mul(perSecond, big.NewRat(copyHubRunMultiple*copyHubRunSeconds, 1))
 	needGi := ceilGi(new(big.Rat).Quo(writes, copyHubStopShare))

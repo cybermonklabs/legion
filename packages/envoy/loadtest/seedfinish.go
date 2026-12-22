@@ -3,12 +3,15 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -74,6 +77,10 @@ const (
 	// production, holding every row, does not do. A build older than 0139 has no such table.
 	sqlSearchTermTotalsTable = "select to_regclass('public.search_term_totals') is not null"
 	sqlSearchTermTotalsOwed  = "select count(*) from public.projects p where not exists (select 1 from public.search_term_totals t where t.project_key = p.key)"
+	// The boot work reads a paused meaning vector fill as settled (store.MeaningVectorWorkSettledIn),
+	// since only an operator ends a pause, and the server builds no partition's graph while it
+	// lasts.
+	sqlMeaningVectorFillPaused = "select paused from public.meaning_vectors_fill where singleton"
 )
 
 // pgSession is what seed-finish uses of a Postgres connection; *pgx.Conn is one.
@@ -115,12 +122,14 @@ func (c dispatchCoverage) readCoverage(ctx context.Context) (model.SearchCoverag
 // The embedding gate (waitEmbedded) keeps a bound of its own, embedTimeout, since it waits on
 // hours of the embed queue's work rather than on a count Postgres settles in minutes; it reads
 // coverage every embedPoll and writes one entry per poll to embedProgress. A nil coverage leaves
-// that gate out, which is what a run given no deployment URL does.
+// that gate out, which is what a run given no deployment URL does. A non-empty only waits on that
+// boot work entry alone (waitOnly) and on nothing else.
 type seedFinisher struct {
 	timeout, poll           time.Duration
 	embedTimeout, embedPoll time.Duration
 	coverage                coverageReader
 	embedProgress           string
+	only                    string
 	now                     func() time.Time
 	sleep                   func(context.Context, time.Duration) bool
 	lg                      *log.Logger
@@ -138,6 +147,7 @@ type seedFinishFlags struct {
 	tokenGiven            removedFlag
 	timeout, embedTimeout time.Duration
 	embedProgress         string
+	only                  string
 }
 
 func (f *seedFinishFlags) register(fs *flag.FlagSet) {
@@ -149,25 +159,40 @@ func (f *seedFinishFlags) register(fs *flag.FlagSet) {
 	f.tokenGiven.register(fs, "token", "-token-file")
 	fs.DurationVar(&f.embedTimeout, "embed-timeout", seedEmbedTimeout, "how long the wait for meaning search may take before it fails")
 	fs.StringVar(&f.embedProgress, "embed-progress", "", "where that wait's poll record is written (default $LOADTEST_ROOT/seedfinish.embed.json)")
+	fs.StringVar(&f.only, "only", "", "wait, bounded by -timeout, for this one boot work entry alone and do nothing else: meaning_vectors, the meaning-vector fill, partitions and graphs")
 }
 
 // resolve reads the credential files, judges every value and fills -embed-progress's default,
-// before the first connection.
-func (f *seedFinishFlags) resolve() error {
+// before the first connection; fs is the flag set f is registered on and has parsed.
+func (f *seedFinishFlags) resolve(fs *flag.FlagSet) error {
 	if err := readCredentials(
 		credentialFile{"-pg", "-pg-file", f.pgFile, &f.pg},
 		credentialFile{"-token", "-token-file", f.tokenFile, &f.token},
 	); err != nil {
 		return err
 	}
+	var besideOnly []string
+	if f.only != "" {
+		fs.Visit(func(fl *flag.Flag) {
+			if fl.Name == "url" || strings.HasPrefix(fl.Name, "embed-") {
+				besideOnly = append(besideOnly, "-"+fl.Name)
+			}
+		})
+	}
 	// pgx.Connect's own refusal of a value it cannot parse can quote it, password included, so
 	// such a value is refused here, as every other command of this package refuses it (parsePG).
 	_, pgOK := parsePG(f.pg)
+	_, onlyKnown := seedFinishOnly[f.only]
 	switch {
 	case f.pg == "":
 		return fmt.Errorf("-pg or -pg-file is required")
 	case !pgOK:
 		return fmt.Errorf("-pg %s is not a Postgres URL", redactPG(f.pg))
+	case f.only != "" && !onlyKnown:
+		return fmt.Errorf("-only %q names no boot work seed-finish waits on alone; it takes %s",
+			f.only, strings.Join(slices.Sorted(maps.Keys(seedFinishOnly)), ", "))
+	case len(besideOnly) > 0:
+		return fmt.Errorf("%s with -only: -only waits on no deployment, so it takes neither -url nor -embed-*", strings.Join(besideOnly, " and "))
 	case f.timeout <= 0:
 		return fmt.Errorf("-timeout must be more than 0, not %s", f.timeout)
 	case f.embedTimeout <= 0:
@@ -194,7 +219,7 @@ func runSeedFinish(args []string) error {
 	var f seedFinishFlags
 	f.register(fs)
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen seed-finish (-pg <postgres url> | -pg-file <path>) [-timeout <duration>] [-url <dispatch url> -token-file <path> [-embed-timeout <duration>] [-embed-progress <path>]]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen seed-finish (-pg <postgres url> | -pg-file <path>) [-timeout <duration>] [-url <dispatch url> -token-file <path> [-embed-timeout <duration>] [-embed-progress <path>] | -only meaning_vectors]")
 		_, _ = fmt.Fprintln(fs.Output(), "In order, each wait bounded by -timeout: waits for the outbox to publish every seed event; for each boot fill,")
 		_, _ = fmt.Fprintln(fs.Output(), "queue and debt the server owes on its own (its boot work: each fill of the records a migration left, the")
 		_, _ = fmt.Fprintln(fs.Output(), "display tree and keyword fills, the search and meaning-vector indexes, and the queues and block-index debts")
@@ -204,6 +229,11 @@ func runSeedFinish(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "-embed-timeout. It deletes the seed's idempotency keys (request_keys) when the build has them, vacuums the")
 		_, _ = fmt.Fprintln(fs.Output(), "seeded database and installs the commit-time trigger.")
 		_, _ = fmt.Fprintln(fs.Output(), "Use -embed-progress to write a progress record.")
+		_, _ = fmt.Fprintln(fs.Output(), "With -only meaning_vectors, it waits, bounded by -timeout, for the meaning-vector boot work alone (each")
+		_, _ = fmt.Fprintln(fs.Output(), "project's partition and graph, which a server run with NATS disabled builds while its outbox publishes")
+		_, _ = fmt.Fprintln(fs.Output(), "nothing) and does nothing else above. It refuses at once (exit 1) a meaning-vector fill that is paused, which")
+		_, _ = fmt.Fprintln(fs.Output(), "reads as settled while nothing is built, and a build without meaning_vectors_fill. -url and -embed-* are")
+		_, _ = fmt.Fprintln(fs.Output(), "refused with -only.")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -212,7 +242,7 @@ func runSeedFinish(args []string) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
-	if err := f.resolve(); err != nil {
+	if err := f.resolve(fs); err != nil {
 		return err
 	}
 	ctx := context.Background()
@@ -224,6 +254,7 @@ func runSeedFinish(args []string) error {
 	fin := seedFinisher{
 		timeout: f.timeout, poll: seedFinishPoll,
 		embedTimeout: f.embedTimeout, embedPoll: seedEmbedPoll, embedProgress: f.embedProgress,
+		only:  f.only,
 		now:   time.Now,
 		sleep: func(ctx context.Context, d time.Duration) bool { return sleepUntil(ctx, time.Now().Add(d)) },
 		lg:    newLogger("seed-finish"),
@@ -241,8 +272,12 @@ func runSeedFinish(args []string) error {
 // it waits until meaning search has embedded the seed (waitEmbedded). Then, when the build has
 // request_keys, it deletes the seed's idempotency keys and checks that none is left; then it runs
 // vacuum analyze and installs the commit-time trigger (commitTriggerSQL). The vacuum comes last so
-// it reads the table the embed queue has finished writing, not one it is still filling.
+// it reads the table the embed queue has finished writing, not one it is still filling. With
+// f.only, it waits on that one boot work entry instead (waitOnly).
 func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
+	if f.only != "" {
+		return f.waitOnly(ctx, db)
+	}
 	f.lg.Print("waiting for the outbox to publish every seed event")
 	if err := f.waitZero(ctx, db, sqlUnpublishedEvents, "the outbox still holds %d unpublished events"); err != nil {
 		return err
@@ -336,9 +371,7 @@ func (f seedFinisher) waitBootWork(ctx context.Context, db pgSession) error {
 			continue
 		}
 		f.lg.Printf("waiting for Dispatch's %s: %s", work.Name, work.What)
-		if err := f.waitOwed(ctx, func(ctx context.Context) (int64, error) { return work.Owed(ctx, db) }, func(n int64) string {
-			return fmt.Sprintf("Dispatch still owes %s, %s", bootwork.Debt{Name: work.Name, Count: n}, work.What)
-		}); err != nil {
+		if err := f.waitWork(ctx, db, work); err != nil {
 			return err
 		}
 	}
@@ -350,6 +383,71 @@ func (f seedFinisher) waitBootWork(ctx context.Context, db pgSession) error {
 	}, func(int64) string {
 		return fmt.Sprintf("Dispatch owes its boot work again after each part of it settled: %v", owed)
 	})
+}
+
+// waitWork waits until the database owes none of work, bounded by f.timeout, refusing with the Work
+// and how much of it is owed.
+func (f seedFinisher) waitWork(ctx context.Context, db pgSession, work bootwork.Work) error {
+	return f.waitOwed(ctx, func(ctx context.Context) (int64, error) { return work.Owed(ctx, db) }, func(n int64) string {
+		return fmt.Sprintf("Dispatch still owes %s, %s", bootwork.Debt{Name: work.Name, Count: n}, work.What)
+	})
+}
+
+// seedFinishOnly is each boot work entry -only takes, by its bootwork.Works name, with the
+// refusal of a database on which that entry reads settled while the server makes none of it: a
+// wait on the entry alone there would end at once with nothing made.
+var seedFinishOnly = map[string]func(context.Context, pgSession) error{
+	"meaning_vectors": refusePausedMeaningVectorFill,
+}
+
+// waitOnly waits on the boot work entry f.only names, alone. A server run only so that its loops
+// do that work, as one with NATS disabled is, never publishes its outbox, so the outbox wait would
+// never end, and the other waits and steps of finish are no part of that work. A build without the
+// entry's tables reads as owing none of it, so it is refused rather than passed, as is the state
+// the entry's own refusal names (seedFinishOnly).
+func (f seedFinisher) waitOnly(ctx context.Context, db pgSession) error {
+	work, ok := bootWorkNamed(f.only)
+	if !ok {
+		return fmt.Errorf("-only %s: no Work of the boot work has that name", f.only)
+	}
+	present, err := work.Present(ctx, db)
+	if err != nil {
+		return err
+	}
+	if !present {
+		return fmt.Errorf("-only %s: the database lacks %s (a build older than their migration), so there is none of it to wait for",
+			work.Name, strings.Join(work.Needs, " or "))
+	}
+	if err := seedFinishOnly[f.only](ctx, db); err != nil {
+		return err
+	}
+	f.lg.Printf("waiting for Dispatch's %s alone (-only): %s", work.Name, work.What)
+	if err := f.waitWork(ctx, db, work); err != nil {
+		return err
+	}
+	f.lg.Print("done")
+	return nil
+}
+
+func bootWorkNamed(name string) (bootwork.Work, bool) {
+	for _, work := range bootwork.Works {
+		if work.Name == name {
+			return work, true
+		}
+	}
+	return bootwork.Work{}, false
+}
+
+func refusePausedMeaningVectorFill(ctx context.Context, db pgSession) error {
+	var paused bool
+	if err := db.QueryRow(ctx, sqlMeaningVectorFillPaused).Scan(&paused); err != nil {
+		return fmt.Errorf("%s: %w", sqlMeaningVectorFillPaused, err)
+	}
+	if paused {
+		return errors.New("the meaning vector fill is paused (meaning_vectors_fill.paused): the boot work reads it as settled " +
+			"while the server builds no graph until an operator resumes it, so there is nothing to wait for")
+	}
+	return nil
 }
 
 // waitSearchTermTotals waits until every project holds its term statistics totals row

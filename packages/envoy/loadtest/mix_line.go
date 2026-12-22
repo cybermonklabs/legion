@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -122,22 +123,47 @@ func lineValueNeedsQuoting(s string) bool {
 
 // requestLine is one request line's facts that mix-fetch reads.
 type requestLine struct {
-	At          time.Time
-	Method      string
-	Route       string
-	Path        string
-	CallerKind  string
-	Caller      string
-	Host        string
-	Address     string
-	Peer        string
-	UserAgent   string
-	Status      int
-	ElapsedMS   int64
-	Bytes       int64
-	Credential  string
-	SearchKey   string
-	SearchShape string
+	At                   time.Time
+	Method               string
+	Route                string
+	Path                 string
+	CallerKind           string
+	Caller               string
+	Host                 string
+	Address              string
+	Peer                 string
+	UserAgent            string
+	Status               int
+	ElapsedMS            int64
+	Bytes                int64
+	Credential           string
+	SearchKey            string
+	SearchShape          string
+	SearchDegraded       string
+	SearchMeaningPartial string
+}
+
+// The request line's marks of a search answered with part of its work skipped: searchDegradedField
+// names the reason, absent from an answer not degraded, and searchMeaningPartialField, beside the
+// reason searchDegradedMeaningPartial, the cause. An answer marked meaning_partial for one of
+// searchColdGraphCauses was answered without a warm meaning graph, which voids a run and holds a
+// prewarm back.
+const (
+	searchDegradedField          = "search_degraded"
+	searchMeaningPartialField    = "search_meaning_partial"
+	searchDegradedMeaningPartial = "meaning_partial"
+)
+
+var searchColdGraphCauses = []string{"graph_missing", "graph_cold"}
+
+// searchColdGraph is whether a search answer marked reason and cause was answered without a warm
+// meaning graph.
+func searchColdGraph(reason, cause string) bool {
+	return reason == searchDegradedMeaningPartial && slices.Contains(searchColdGraphCauses, cause)
+}
+
+func (l requestLine) coldGraph() bool {
+	return searchColdGraph(l.SearchDegraded, l.SearchMeaningPartial)
 }
 
 // errNotARequestLine is an entry whose message is not the request line's (accesslog.Message).
@@ -198,6 +224,10 @@ func requestLineOf(at time.Time, fields []lineField) (requestLine, error) {
 			line.SearchKey = field.Value
 		case "search_shape":
 			line.SearchShape = field.Value
+		case searchDegradedField:
+			line.SearchDegraded = field.Value
+		case searchMeaningPartialField:
+			line.SearchMeaningPartial = field.Value
 		}
 		if err != nil {
 			return requestLine{}, fmt.Errorf("the line's %s %q: %w", field.Key, field.Value, err)

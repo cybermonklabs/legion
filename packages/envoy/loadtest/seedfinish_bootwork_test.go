@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/bootwork"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -28,15 +30,6 @@ func requireBootWorkSettled(t *testing.T, ctx context.Context, q store.Queryer, 
 			t.Errorf("the database owes %s (%d, %v), which seed-finish waits for", name, n, err)
 		}
 	}
-}
-
-func bootWorkNamed(name string) (bootwork.Work, bool) {
-	for _, work := range bootwork.Works {
-		if work.Name == name {
-			return work, true
-		}
-	}
-	return bootwork.Work{}, false
 }
 
 // oneWorkDB is a database that holds one Work's tables and none of any other's: its table check
@@ -192,5 +185,111 @@ func TestSeedFinishReadsItsBootWorkAtOnceAfterEachTurn(t *testing.T) {
 	f, _ = fakeFinisher(10*time.Second, &logtest.Buffer{})
 	if err := f.finish(context.Background(), db); err != nil {
 		t.Fatalf("a Work owed again and then settled refused: %v", err)
+	}
+}
+
+// On Postgres, seed-finish -only meaning_vectors waits on the meaning vector work alone. A server
+// run with NATS disabled builds each project's partition and graph but never publishes its outbox,
+// so without -only seed-finish refuses at the outbox wait, and with it seed-finish returns once the
+// server's loops have built the partition and its graph: the events stay unpublished and no step
+// after the boot work runs.
+func TestSeedFinishOnlyMeaningVectorsReturnsOnceTheirWorkSettlesWhileEventsStayUnpublished(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	exec(`insert into projects (key, name, default_assignee) values ('MVON', 'Meaning vectors only', 'alice')`)
+	exec(`update meaning_vectors_fill set done = false, paused = false, requires_backup = false`)
+	exec(`insert into events (seq, type, actor, payload, notify)
+		select g, 'loadtest.fixture', '{}'::jsonb, '{}'::jsonb, false from generate_series(1, 2) g`)
+	unpublished := func() int64 {
+		t.Helper()
+		var n int64
+		if err := database.Pool.QueryRow(ctx, sqlUnpublishedEvents).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	held := unpublished()
+
+	whole, _ := fakeFinisher(10*time.Second, &logtest.Buffer{})
+	if err := whole.finish(ctx, database.Pool); err == nil || !strings.Contains(err.Error(), "unpublished events") {
+		t.Fatalf("seed-finish without -only answered %v, want the outbox wait refused at its bound", err)
+	}
+
+	var logged logtest.Buffer
+	f, clock := fakeFinisher(10*time.Second, &logged)
+	f.only = "meaning_vectors"
+	start, waits := *clock, 0
+	f.sleep = func(ctx context.Context, d time.Duration) bool {
+		waits++
+		*clock = clock.Add(d)
+		if waits == 2 {
+			exec(`update meaning_vectors_fill set done = true`)
+			if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := database.BuildMeaningVectorIndexes(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return true
+	}
+	if err := f.finish(ctx, database.Pool); err != nil {
+		t.Fatal(err)
+	}
+	if waited := clock.Sub(start); waited != 2*seedFinishPoll {
+		t.Errorf("returned after %s, want the two polls before the server's loops built the graph", waited)
+	}
+	if n := unpublished(); n != held {
+		t.Errorf("%d events are unpublished after seed-finish, want the %d it found", n, held)
+	}
+	var trigger bool
+	if err := database.Pool.QueryRow(ctx, `select to_regclass('public.loadtest_event_commits') is not null`).Scan(&trigger); err != nil || trigger {
+		t.Errorf("the commit-time trigger's table is there (%t, %v), want no step after the wait run", trigger, err)
+	}
+	if !strings.Contains(logged.String(), "meaning_vectors") {
+		t.Errorf("the log does not name the work it waited for:\n%s", logged.String())
+	}
+}
+
+// On Postgres, a meaning vector fill paused for a backup reads as settled, and the server builds no
+// graph until an operator resumes it, so `loadgen seed-finish -only meaning_vectors` exits 1 at
+// once naming the paused fill, rather than end with nothing built.
+func TestSeedFinishOnlyMeaningVectorsRefusesAPausedFill(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill set done = false, paused = true, requires_backup = true`); err != nil {
+		t.Fatal(err)
+	}
+	pgFile := credentialFileAt(t, "pg-url", database.Pool.Config().ConnString()+"\n")
+	var stdout, stderr bytes.Buffer
+	started := time.Now()
+	code, _ := runLoadgen([]string{"seed-finish", "-pg-file", pgFile, "-only", "meaning_vectors", "-timeout", "1s"}, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "meaning_vectors_fill") || !strings.Contains(stderr.String(), "paused") {
+		t.Fatalf("exit %d, stderr %q, want 1 and the paused fill named", code, stderr.String())
+	}
+	if took := time.Since(started); took >= seedFinishPoll {
+		t.Errorf("refused after %s, want at once rather than after a poll", took)
+	}
+}
+
+// A build older than the meaning vector migration has no meaning_vectors_fill, which reads as
+// owing none of the work, so -only meaning_vectors refuses it at once, naming the table, having
+// read nothing but the table check.
+func TestSeedFinishOnlyMeaningVectorsRefusesABuildWithoutTheirFill(t *testing.T) {
+	f, _ := fakeFinisher(10*time.Second, &logtest.Buffer{})
+	f.only = "meaning_vectors"
+	db := &fakeSeedDB{counts: map[string][]int64{sqlUnpublishedEvents: {0}}}
+	err := f.finish(context.Background(), db)
+	if err == nil || !strings.Contains(err.Error(), "meaning_vectors_fill") {
+		t.Fatalf("error %v, want the missing meaning_vectors_fill named", err)
+	}
+	if len(db.ran) != 1 || !strings.HasPrefix(db.ran[0], "select to_regclass(") {
+		t.Errorf("seed-finish ran %q, want the table check alone", db.ran)
 	}
 }

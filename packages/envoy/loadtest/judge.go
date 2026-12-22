@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -115,6 +116,18 @@ type judgeInput struct {
 	DiskWriteOps          *float64
 	Entries               []replayEntryCounts
 	RequestLineP95        map[routeFamily]float64
+	// IO, HotSet and MeaningGraphs are pg-statements.json's pg_stat_io window, hot set and meaning
+	// graphs' readings at the window's edges, and CloudSQLIO the instance's reads, memory and data
+	// cache (cloudsql-io.json); each nil where the step holds none.
+	IO            *pgIOWindow
+	HotSet        *pgHotSet
+	MeaningGraphs *judgeMeaningGraphs
+	CloudSQLIO    *cloudsqlIOFile
+	// Void is judge-input's void block, nil for a judge input written without one.
+	Void *voidReadings
+	// BaseBuild is judge-input -base-build's: the run's build is the base's, which has none of what
+	// the search's void lines and degraded shares read (searchVoidMeasures).
+	BaseBuild bool
 	// Fleet is the run's fleet.peers (reportFleet), carried into the report ungated; not a measure.
 	Fleet *reportFleet
 	// GitHubFake is the GitHub fake's counts at the window's start and end, nil for a run that
@@ -283,6 +296,9 @@ func runJudgeMeasures(in judgeInput) []measure {
 
 	// The ungated diagnostics R3 asks for beside the gated verdicts.
 	measures = append(measures, judgeDiagnostics(in)...)
+	// The lines a run void for counts for nothing on, ungated (shapes-report reads them).
+	measures = append(measures, voidMeasures(in.Void)...)
+	measures = append(measures, searchVoidMeasures(in)...)
 
 	// Part E's probe lines, and the lines of each part the run ran whose file the step lacks.
 	measures = append(measures, in.Probe...)
@@ -344,8 +360,9 @@ func diagnostic(id string, value float64, unit string) measure {
 // judgeDiagnostics are the ungated measures R3 asks for beside the gated verdicts: the count and
 // p50 and 5xx count of each family/kind and qualifying route, the pool-acquire p99 by pool, the
 // outbox's oldest-unsent maximum, the top statements of the window, the lock waits, Cloud SQL's
-// disk operations, the replay's offered/sent/answered/dropped per entry, and series.agreement, the
-// series' p95 beside the copy's own request lines' p95 for each family.
+// disk operations, the replay's offered/sent/answered/dropped per entry, series.agreement, the
+// series' p95 beside the copy's own request lines' p95 for each family, and, but for a base build,
+// the share of the window's search answers marked degraded, by reason (searchDegradedMeasures).
 func judgeDiagnostics(in judgeInput) []measure {
 	var out []measure
 	if !in.Window.Unmeasured {
@@ -398,19 +415,21 @@ func judgeDiagnostics(in judgeInput) []measure {
 	if in.LockWaits != nil {
 		out = append(out, diagnostic(measureDBLockWaits, float64(*in.LockWaits), unitCount))
 	}
+	out = append(out, pgIOMeasures(in.IO)...)
 	if in.DiskReadOps != nil {
 		out = append(out, diagnostic("db.disk.read_ops", *in.DiskReadOps, unitCount))
 	}
 	if in.DiskWriteOps != nil {
 		out = append(out, diagnostic("db.disk.write_ops", *in.DiskWriteOps, unitCount))
 	}
-	// The window's top statements by their increase.
+	out = append(out, readingsMeasures(in.CloudSQLIO, in.HotSet)...)
+	// The window's top statements by their increase, each with its time a block read.
 	for _, s := range in.Statements {
 		m := diagnostic(fmt.Sprintf("db.statement.%d.total_exec_time_increase", s.QueryID), s.TotalExecTimeIncrease, "ms")
 		if in.StatementsPartial {
 			m.Reason = "partial: pg_stat_statements evicted a statement in the window (dealloc rose)"
 		}
-		out = append(out, m)
+		out = append(out, m, statementReadMeasure(s, in.IO))
 	}
 	// The replay's offered, sent, answered and dropped per mix entry.
 	for _, e := range in.Entries {
@@ -435,6 +454,390 @@ func judgeDiagnostics(in judgeInput) []measure {
 		m.ValueKind = valueInterpolated
 		m.Reason = fmt.Sprintf("request-line p95 %.3f s, agreement %.1f%%", in.RequestLineP95[family], 100*agreement(seriesP95, in.RequestLineP95[family]))
 		out = append(out, m)
+	}
+	if in.BaseBuild {
+		return out
+	}
+	return append(out, searchDegradedMeasures(in.Void)...)
+}
+
+// The ids and units of the database's reads, all diagnostics.
+const (
+	measureDBIOReads           = "db.io.reads"
+	measureDBIOReadTime        = "db.io.read_time_ms"
+	measureDBIOReadMean        = "db.io.read_ms_mean"
+	measureStatementReadFormat = "db.statement.%d.read_ms_per_block"
+	measureDiskReadIOPSMean    = "db.disk.read_iops.mean"
+	measureDiskReadIOPSMax     = "db.disk.read_iops.max_1m"
+	measureDiskReadBytesPerS   = "db.disk.read_bytes_per_s.mean"
+	measureMemoryTotalUsageMax = "db.memory.total_usage_max"
+	measureMemoryQuota         = "db.memory.quota"
+	measureHotSetBytes         = "db.hot_set.bytes"
+	measureDataCacheUsedMax    = "db.data_cache.bytes_used_max"
+	measureDataCacheQuota      = "db.data_cache.quota"
+	measureDataCacheHitRatio   = "db.data_cache.hit_ratio"
+
+	unitMilliseconds   = "ms"
+	unitBytes          = "bytes"
+	unitReadsPerSecond = "reads/s"
+	unitBytesPerSecond = "bytes/s"
+)
+
+// trackIOTimingOff is why a read time is unmeasured where track_io_timing was off.
+const trackIOTimingOff = "track_io_timing was off at an edge of the window, so Postgres timed no read"
+
+// unmeasuredDiagnostic is an ungated measure the run did not read, with why.
+func unmeasuredDiagnostic(id, unit, reason string) measure {
+	return measure{ID: id, Unit: unit, State: measureUnmeasured, Reason: reason}
+}
+
+// pgIOMeasures are pg_stat_io's reads over the window: every backend's reads, their time and its
+// mean, each with the client backends' in its reason; the time and the mean are unmeasured with
+// track_io_timing off, and the mean with no read. None for a step without the reading.
+func pgIOMeasures(io *pgIOWindow) []measure {
+	if io == nil {
+		return nil
+	}
+	all, client := io.Totals, io.ClientBackend
+	reads := diagnostic(measureDBIOReads, float64(all.Reads), unitCount)
+	reads.Reason = fmt.Sprintf("pg_stat_io's reads over the window of every backend; client backends %d", client.Reads)
+	if all.ReadBytes != nil && all.Reads > 0 {
+		// Postgres 18's pg_stat_io counts one read of several adjacent blocks as one read.
+		reads.Reason += fmt.Sprintf("; %d bytes, %.0f a read", *all.ReadBytes, float64(*all.ReadBytes)/float64(all.Reads))
+	}
+	if !io.TrackIOTiming {
+		return []measure{reads, unmeasuredDiagnostic(measureDBIOReadTime, unitMilliseconds, trackIOTimingOff),
+			unmeasuredDiagnostic(measureDBIOReadMean, unitMilliseconds, trackIOTimingOff)}
+	}
+	readTime := diagnostic(measureDBIOReadTime, all.ReadTimeMs, unitMilliseconds)
+	readTime.Reason = fmt.Sprintf("client backends %.3f ms", client.ReadTimeMs)
+	if all.Reads == 0 {
+		return []measure{reads, readTime, unmeasuredDiagnostic(measureDBIOReadMean, unitMilliseconds, "pg_stat_io counted no read in the window")}
+	}
+	mean := diagnostic(measureDBIOReadMean, all.ReadTimeMs/float64(all.Reads), unitMilliseconds)
+	if client.Reads > 0 {
+		mean.Reason = fmt.Sprintf("client backends %.3f ms", client.ReadTimeMs/float64(client.Reads))
+	}
+	return []measure{reads, readTime, mean}
+}
+
+// statementReadMeasure is the milliseconds statement s waited for each block it read from outside
+// shared buffers in the window.
+func statementReadMeasure(s rankedStatement, io *pgIOWindow) measure {
+	id := fmt.Sprintf(measureStatementReadFormat, s.QueryID)
+	switch {
+	case io == nil:
+		return unmeasuredDiagnostic(id, unitMilliseconds, pgStatementsFileName+" holds no io, so whether track_io_timing was on is not known")
+	case !io.TrackIOTiming:
+		return unmeasuredDiagnostic(id, unitMilliseconds, trackIOTimingOff)
+	case s.SharedBlksReadIncrease <= 0:
+		return unmeasuredDiagnostic(id, unitMilliseconds, "the statement read no block from outside shared buffers in the window")
+	}
+	m := diagnostic(id, s.SharedBlkReadTimeIncrease/float64(s.SharedBlksReadIncrease), unitMilliseconds)
+	m.Reason = fmt.Sprintf("%g ms over %d blocks read", s.SharedBlkReadTimeIncrease, s.SharedBlksReadIncrease)
+	return m
+}
+
+// readingsMeasures are the instance's disk reads a second and its memory from f, the hot set's
+// bytes beside its memory quota, and its data cache; each line of f only where the step holds f.
+func readingsMeasures(f *cloudsqlIOFile, hot *pgHotSet) []measure {
+	var out []measure
+	if f != nil {
+		out = append(out,
+			cloudsqlMeasure(measureDiskReadIOPSMean, f.ReadOps.PerSMean, unitReadsPerSecond, f.ReadOps.Metric),
+			cloudsqlMeasure(measureDiskReadIOPSMax, f.ReadOps.PerSMax1m, unitReadsPerSecond, f.ReadOps.Metric),
+			cloudsqlMeasure(measureDiskReadBytesPerS, f.ReadBytes.PerSMean, unitBytesPerSecond, f.ReadBytes.Metric),
+			diagnostic(measureMemoryTotalUsageMax, f.Memory.TotalUsageMaxBytes, unitBytes),
+			cloudsqlMeasure(measureMemoryQuota, f.Memory.QuotaBytes, unitBytes, f.Memory.QuotaMetric))
+	}
+	if hot != nil {
+		out = append(out, hotSetMeasure(*hot))
+	}
+	if f != nil {
+		out = append(out, dataCacheMeasures(f.DataCache)...)
+	}
+	return out
+}
+
+// cloudsqlMeasure is a diagnostic of value, unmeasured where Cloud Monitoring held no point of
+// metric for the window.
+func cloudsqlMeasure(id string, value *float64, unit, metric string) measure {
+	if value == nil {
+		return unmeasuredDiagnostic(id, unit, fmt.Sprintf("Cloud Monitoring holds no point of %s for the window", metric))
+	}
+	return diagnostic(id, *value, unit)
+}
+
+// dataCacheMeasures are the data cache's highest use, its quota and its hit ratio, each unmeasured
+// on an instance with no data cache, and the ratio where no read reached the cache.
+func dataCacheMeasures(c cloudsqlDataCache) []measure {
+	if c.Absent != "" {
+		return []measure{unmeasuredDiagnostic(measureDataCacheUsedMax, unitBytes, c.Absent),
+			unmeasuredDiagnostic(measureDataCacheQuota, unitBytes, c.Absent),
+			unmeasuredDiagnostic(measureDataCacheHitRatio, unitRatio, c.Absent)}
+	}
+	ratio := unmeasuredDiagnostic(measureDataCacheHitRatio, unitRatio,
+		fmt.Sprintf("Cloud Monitoring holds no point of %s or %s for the window", c.HitsMetric, c.MissesMetric))
+	switch {
+	case c.HitRatio != nil:
+		ratio = diagnostic(measureDataCacheHitRatio, *c.HitRatio, unitRatio)
+		ratio.Reason = fmt.Sprintf("%g hits, %g misses", derefFloat(c.Hits), derefFloat(c.Misses))
+	case c.Hits != nil:
+		ratio.Reason = "no read reached the data cache in the window: its hits and misses are 0"
+	}
+	return []measure{cloudsqlMeasure(measureDataCacheUsedMax, c.BytesUsedMax, unitBytes, c.BytesUsedMetric),
+		cloudsqlMeasure(measureDataCacheQuota, c.QuotaBytes, unitBytes, c.QuotaMetric), ratio}
+}
+
+// derefFloat is *p, or 0 for nil.
+func derefFloat(p *float64) float64 {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+// hotSetMeasure is the hot set's bytes at the window's start, naming each listed relation the
+// database did not hold; unmeasured where it held none of them.
+func hotSetMeasure(h pgHotSet) measure {
+	missing := ""
+	if len(h.Missing) > 0 {
+		missing = "; not in the database: " + strings.Join(h.Missing, ", ")
+	}
+	if len(h.Relations) == 0 {
+		return unmeasuredDiagnostic(measureHotSetBytes, unitBytes, "none of the listed relations is in the database"+missing)
+	}
+	m := diagnostic(measureHotSetBytes, float64(h.TotalBytes), unitBytes)
+	m.Reason = fmt.Sprintf("pg_total_relation_size of the %d listed relations at the window's start%s", len(h.Relations), missing)
+	return m
+}
+
+// The void lines' limits: the stub embedder's query answer times at most 10% from production's at
+// each quantile, each Dispatch pod's p95 minute of CPU below 90% of its limit, no search answer
+// without a warm meaning graph, and no edge of the window with a large meaning graph not walkable.
+const (
+	voidEmbedLimit       = 0.10
+	voidPodCPU           = 0.90
+	voidColdGraphAnswers = 0.0
+	voidNotWalkableEdges = 0.0
+)
+
+// measureVoidPodCPUFormat is a Dispatch pod's void line; measureVoidNoPodCPU stands for every pod
+// where the run names none.
+const (
+	measureVoidPodCPUFormat     = "void.dispatch.%s.cpu_p95"
+	measureVoidNoPodCPU         = "void.dispatch.cpu_p95"
+	measureVoidSearchColdGraph  = "void.search.cold_graph"
+	measureVoidGraphNotWalkable = "void.search.graph_not_walkable"
+)
+
+// compareBelow holds a value under its limit, the limit itself not passing.
+const compareBelow measureComparison = "<"
+
+// voidMeasures are the lines a run void for counts for nothing on, each ungated and each pass,
+// fail or unmeasured with why: void.embed.query.p50, .p95 and .p99, |drawn / production - 1| at
+// most 0.10, and void.dispatch.<pod>.cpu_p95, the pod's p95 minute of CPU over its limit below
+// 0.90. A run with no reading of either has its lines unmeasured, never passed. The search's void
+// lines are searchVoidMeasures'.
+func voidMeasures(v *voidReadings) []measure {
+	unmeasured := func(id, unit string, limit float64, comparison measureComparison, reason string) measure {
+		return measure{ID: id, Unit: unit, Limit: new(limit), Comparison: comparison, State: measureUnmeasured, Reason: reason}
+	}
+	if v == nil {
+		reason := judgeInputFile + " holds no void block, so the run's stub embedder and its Dispatch pods' CPU were not read"
+		return []measure{
+			unmeasured("void.embed.query.p50", unitRatio, voidEmbedLimit, compareAtMost, reason),
+			unmeasured("void.embed.query.p95", unitRatio, voidEmbedLimit, compareAtMost, reason),
+			unmeasured("void.embed.query.p99", unitRatio, voidEmbedLimit, compareAtMost, reason),
+			unmeasured(measureVoidNoPodCPU, unitRatio, voidPodCPU, compareBelow, reason),
+		}
+	}
+	var out []measure
+	e := v.EmbedQuery
+	for _, q := range []struct {
+		name string
+		of   func(*delayQuantiles) int64
+	}{
+		{"p50", func(d *delayQuantiles) int64 { return d.P50Us }},
+		{"p95", func(d *delayQuantiles) int64 { return d.P95Us }},
+		{"p99", func(d *delayQuantiles) int64 { return d.P99Us }},
+	} {
+		id := "void.embed.query." + q.name
+		switch {
+		case e.Unmeasured != "" || e.Production == nil || e.Drawn == nil:
+			out = append(out, unmeasured(id, unitRatio, voidEmbedLimit, compareAtMost, e.Unmeasured))
+			continue
+		case q.of(e.Production) == 0:
+			out = append(out, unmeasured(id, unitRatio, voidEmbedLimit, compareAtMost, "production's "+q.name+" is 0 µs, which no share is of"))
+			continue
+		}
+		production, drawn := q.of(e.Production), q.of(e.Drawn)
+		m := atMostMeasure(id, math.Abs(float64(drawn)/float64(production)-1), voidEmbedLimit, unitRatio)
+		m.Gated = false
+		m.Reason = fmt.Sprintf("drawn %d µs over %d query calls, production %d µs over %d answers", drawn, e.Drawn.Count, production, e.Production.Count)
+		out = append(out, m)
+	}
+	if len(v.DispatchCPU) == 0 {
+		return append(out, unmeasured(measureVoidNoPodCPU, unitRatio, voidPodCPU, compareBelow, "the run names no Dispatch pod of the window, in cgroup.jsonl or envoy-processes.jsonl"))
+	}
+	for _, p := range v.DispatchCPU {
+		id := fmt.Sprintf(measureVoidPodCPUFormat, p.Pod)
+		if p.Unmeasured != "" || p.CoresP95 == nil || p.LimitCores == nil {
+			out = append(out, unmeasured(id, unitRatio, voidPodCPU, compareBelow, p.Pod+": "+p.Unmeasured))
+			continue
+		}
+		share := *p.CoresP95 / *p.LimitCores
+		state := measurePass
+		if share >= voidPodCPU {
+			state = measureFail
+		}
+		out = append(out, measure{ID: id, Value: new(share), Unit: unitRatio, Limit: new(voidPodCPU), Comparison: compareBelow, State: state,
+			Reason: fmt.Sprintf("p95 minute %.3f cores of a %.3f-core limit over %d minutes", *p.CoresP95, *p.LimitCores, p.Minutes)})
+	}
+	return out
+}
+
+// measureRunBaseBuild is the line of a base build's run, in place of the search's void lines and
+// degraded shares, and baseBuildNote why they do not apply to it.
+const (
+	measureRunBaseBuild = "run.base_build"
+	baseBuildNote       = "the base's build has no meaning-vector reach, prewarm or degraded mark, so the void and walkable rules of the search do not apply"
+)
+
+// searchVoidMeasures are the search's void lines, void.search.cold_graph and
+// void.search.graph_not_walkable, or, for a base build, which has neither its meaning graphs' reach
+// nor their marks, run.base_build in their place.
+func searchVoidMeasures(in judgeInput) []measure {
+	if in.BaseBuild {
+		m := diagnostic(measureRunBaseBuild, 1, unitCount)
+		m.Reason = baseBuildNote
+		return []measure{m}
+	}
+	return []measure{searchColdGraphMeasure(in.Void), graphNotWalkableMeasure(in.MeaningGraphs)}
+}
+
+// searchColdGraphMeasure is void.search.cold_graph, the window's search answers marked
+// meaning_partial for a missing or cold meaning graph, at most 0; unmeasured, naming why, where the
+// run has no reading of its search answers.
+func searchColdGraphMeasure(v *voidReadings) measure {
+	s, reason := searchDegradedOf(v)
+	if s == nil {
+		return measure{ID: measureVoidSearchColdGraph, Unit: unitCount, Limit: new(voidColdGraphAnswers), Comparison: compareAtMost,
+			State: measureUnmeasured, Reason: reason}
+	}
+	cold := 0
+	for cause, n := range s.MeaningPartialByCause {
+		if searchColdGraph(searchDegradedMeaningPartial, cause) {
+			cold += n
+		}
+	}
+	m := atMostMeasure(measureVoidSearchColdGraph, float64(cold), voidColdGraphAnswers, unitCount)
+	m.Gated = false
+	m.Reason = fmt.Sprintf("%d of the window's %d search answers marked %s=%s with %s %s", cold, s.Answers,
+		searchDegradedField, searchDegradedMeaningPartial, searchMeaningPartialField, strings.Join(searchColdGraphCauses, " or "))
+	return m
+}
+
+// searchDegradedOf is v's reading of the measured window's search answers, or nil with why the run
+// has none to judge.
+func searchDegradedOf(v *voidReadings) (*searchDegradedReading, string) {
+	switch {
+	case v == nil:
+		return nil, judgeInputFile + " holds no void block, so its search answers were not read"
+	case v.SearchDegraded == nil:
+		return nil, judgeInputFile + "'s void block holds no reading of the search answers"
+	case v.SearchDegraded.Unmeasured != "":
+		return nil, v.SearchDegraded.Unmeasured
+	}
+	return v.SearchDegraded, ""
+}
+
+// graphNotWalkableMeasure is void.search.graph_not_walkable, the edges of the window at which
+// graph-walkable read a large meaning graph not walkable, at most 0: it fails naming each such graph
+// and its edge, and where no edge read one it is unmeasured, naming why, while either edge is
+// missing or unmeasured.
+func graphNotWalkableMeasure(g *judgeMeaningGraphs) measure {
+	unmeasured := func(reason string) measure {
+		return measure{ID: measureVoidGraphNotWalkable, Unit: unitCount, Limit: new(voidNotWalkableEdges), Comparison: compareAtMost,
+			State: measureUnmeasured, Reason: reason}
+	}
+	if g == nil {
+		return unmeasured(judgeInputFile + " holds no meaning_graphs: the step's " + pgStatementsFileName + " held none, as pg-statements writes without -meaning-graphs")
+	}
+	var notWalkable, unread []string
+	for _, e := range []struct {
+		name    string
+		reading *judgeMeaningGraphsReading
+	}{{"start", g.Start}, {"end", g.End}} {
+		switch {
+		case e.reading == nil:
+			unread = append(unread, "meaning_graphs holds no reading at the window's "+e.name)
+		case e.reading.Unmeasured != "":
+			unread = append(unread, "the reading at the window's "+e.name+" is unmeasured: "+e.reading.Unmeasured)
+		case !e.reading.AllLargeWalkable:
+			var names []string
+			for _, graph := range e.reading.Graphs {
+				if graph.Large && !graph.Walkable {
+					names = append(names, graph.Graph)
+				}
+			}
+			if len(names) == 0 {
+				names = []string{"none named"}
+			}
+			notWalkable = append(notWalkable, fmt.Sprintf("at the window's %s, %s", e.name, strings.Join(names, ", ")))
+		}
+	}
+	if len(notWalkable) == 0 && len(unread) > 0 {
+		return unmeasured(strings.Join(unread, "; "))
+	}
+	m := atMostMeasure(measureVoidGraphNotWalkable, float64(len(notWalkable)), voidNotWalkableEdges, unitCount)
+	m.Gated = false
+	m.Reason = "every meaning graph above the bound walkable at the window's start and end"
+	if len(notWalkable) > 0 {
+		m.Reason = "large meaning graphs not walkable " + strings.Join(append(notWalkable, unread...), "; ")
+	}
+	return m
+}
+
+// measureSearchDegraded is the share of the window's search answers marked degraded; each reason's
+// share is its id and the reason, and each meaning_partial cause's the reason's id and the cause.
+const measureSearchDegraded = "search.degraded"
+
+// searchDegradedMeasures are search.degraded, the share of the measured window's search answers
+// marked degraded, search.degraded.<reason>, each reason's share, and
+// search.degraded.meaning_partial.<cause>, each named cause's share; each ungated with its count
+// over the answers as its basis. With no answer in the window the share is unmeasured, never 0, and
+// no reason has a line.
+func searchDegradedMeasures(v *voidReadings) []measure {
+	s, reason := searchDegradedOf(v)
+	switch {
+	case s == nil:
+		return []measure{unmeasuredDiagnostic(measureSearchDegraded, unitRatio, reason)}
+	case s.Answers == 0:
+		return []measure{unmeasuredDiagnostic(measureSearchDegraded, unitRatio, "no search answer in the measured window")}
+	}
+	share := func(id string, n int) measure {
+		m := diagnostic(id, float64(n)/float64(s.Answers), unitRatio)
+		m.Basis = &measureBasis{AtOrBelow: int64(n), Total: int64(s.Answers)}
+		return m
+	}
+	degraded := 0
+	for _, n := range s.ByReason {
+		degraded += n
+	}
+	all := share(measureSearchDegraded, degraded)
+	all.Reason = fmt.Sprintf("%d of the window's %d search answers, every status, marked %s", degraded, s.Answers, searchDegradedField)
+	out := []measure{all}
+	for _, r := range sortedKeys(s.ByReason) {
+		out = append(out, share(measureSearchDegraded+"."+r, s.ByReason[r]))
+		if r != searchDegradedMeaningPartial {
+			continue
+		}
+		for _, cause := range sortedKeys(s.MeaningPartialByCause) {
+			m := share(measureSearchDegraded+"."+r+"."+cause, s.MeaningPartialByCause[cause])
+			m.Reason = "marked " + searchMeaningPartialField + "=" + cause
+			out = append(out, m)
+		}
 	}
 	return out
 }
@@ -467,12 +870,16 @@ func distinctLabel(delta map[string]float64, metric, label string) []string {
 }
 
 // requestLines is what judge-input reads of the copy's request lines: each family's elapsed times
-// (ms) and the largest answer of the artifacts listing, which the report gives on a line of its
-// own. The Dispatch pods' logs the run followed (final-metrics-<pod>.log) hold the request lines
-// as slog text, scanned across pods.
+// (ms), the largest answer of the artifacts listing, which the report gives on a line of its own,
+// and the search family's answers in window by their degraded marks, with searchLines the step's
+// search lines at any time. The Dispatch pods' logs the run followed (final-metrics-<pod>.log) hold
+// the request lines as slog text, scanned across pods.
 type requestLines struct {
 	byFamily         map[routeFamily][]int64
 	artifactsLargest *int64
+	window           reportWindow
+	search           searchDegradedReading
+	searchLines      int
 }
 
 // read adds each request line of r: a line that is not a request line is skipped, and one whose
@@ -487,6 +894,9 @@ func (rl *requestLines) read(r io.Reader) error {
 		}
 		if class := classifyRoute(line.Method, line.Route); class.Family != familyNone {
 			rl.byFamily[class.Family] = append(rl.byFamily[class.Family], line.ElapsedMS)
+			if class.Family == familySearch {
+				rl.addSearch(line)
+			}
 		}
 		if isArtifactsRoute(line.Method, line.Route) && (rl.artifactsLargest == nil || line.Bytes > *rl.artifactsLargest) {
 			largest := line.Bytes
@@ -494,6 +904,42 @@ func (rl *requestLines) read(r io.Reader) error {
 		}
 	}
 	return sc.Err()
+}
+
+// addSearch counts a search line: among the answers when it is in the window, and there under its
+// degraded reason and, for meaning_partial, its cause where it names one.
+func (rl *requestLines) addSearch(line requestLine) {
+	rl.searchLines++
+	if line.At.Before(rl.window.From) || !line.At.Before(rl.window.To) {
+		return
+	}
+	s := &rl.search
+	s.Answers++
+	if line.SearchDegraded == "" {
+		return
+	}
+	if s.ByReason == nil {
+		s.ByReason = map[string]int{}
+	}
+	s.ByReason[line.SearchDegraded]++
+	if line.SearchDegraded != searchDegradedMeaningPartial || line.SearchMeaningPartial == "" {
+		return
+	}
+	if s.MeaningPartialByCause == nil {
+		s.MeaningPartialByCause = map[string]int{}
+	}
+	s.MeaningPartialByCause[line.SearchMeaningPartial]++
+}
+
+// searchDegraded is the reading of the window's search answers, unmeasured where the step holds
+// no search line at all: a window with none of them, of a step that holds some, answered none
+// degraded.
+func (rl *requestLines) searchDegraded() *searchDegradedReading {
+	if rl.searchLines == 0 {
+		return &searchDegradedReading{Unmeasured: "the step's Dispatch pod logs (final-metrics-<pod>.log) hold no request line of the search family"}
+	}
+	s := rl.search
+	return &s
 }
 
 // requestLineP95OfFamilies is each family's nearest-rank p95, in seconds, over its request lines'
@@ -724,7 +1170,19 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		_, _ = fmt.Fprintln(fs.Output(), "from the step and writes report.json and REPORT.md; exits 0 all pass, 1 naming each fail, 2 naming each")
 		_, _ = fmt.Fprintln(fs.Output(), "unmeasured, 3 for an input it could not read or write and 4 for a flag it refused, having judged nothing.")
 		_, _ = fmt.Fprintln(fs.Output(), "With -job it first reads the Job's files from its log (Cloud Logging), and for a step with no")
-		_, _ = fmt.Fprintln(fs.Output(), podCPUFileName+" the Cloud SQL instance's CPU (Cloud Monitoring).")
+		_, _ = fmt.Fprintln(fs.Output(), podCPUFileName+" the Cloud SQL instance's CPU into "+cloudsqlCPUFileName+", and its disk reads, memory and data")
+		_, _ = fmt.Fprintln(fs.Output(), "cache into "+cloudsqlIOFileName+" (Cloud Monitoring); the report gives these and pg_stat_io's reads ungated,")
+		_, _ = fmt.Fprintln(fs.Output(), "each unmeasured with its reason where the run has no reading, such as an instance with no data cache.")
+		_, _ = fmt.Fprintln(fs.Output(), "From judge-input's reading of the search family's request lines in the measured window it reports, ungated,")
+		_, _ = fmt.Fprintln(fs.Output(), measureSearchDegraded+", the share of the answers marked "+searchDegradedField+", "+measureSearchDegraded+".<reason>, each")
+		_, _ = fmt.Fprintln(fs.Output(), "reason's share, and "+measureSearchDegraded+"."+searchDegradedMeaningPartial+".<cause>, each "+searchMeaningPartialField+" cause's,")
+		_, _ = fmt.Fprintln(fs.Output(), "unmeasured with no answer in the window; and "+measureVoidSearchColdGraph+", the answers marked "+searchDegradedMeaningPartial+" for")
+		_, _ = fmt.Fprintln(fs.Output(), "a missing or cold meaning graph ("+strings.Join(searchColdGraphCauses, ", ")+"), at most 0 or the run is void, unmeasured only")
+		_, _ = fmt.Fprintln(fs.Output(), "where the step holds no request line of the search family. "+measureVoidGraphNotWalkable+", from pg-statements.json's")
+		_, _ = fmt.Fprintln(fs.Output(), "meaning_graphs (graph-walkable's reading at each edge of the window), passes where both edges read every")
+		_, _ = fmt.Fprintln(fs.Output(), "large meaning graph walkable, fails naming each large graph not walkable and its edge, and is unmeasured,")
+		_, _ = fmt.Fprintln(fs.Output(), "naming why, where an edge is missing or unmeasured. For a judge input of judge-input -base-build it writes none")
+		_, _ = fmt.Fprintln(fs.Output(), "of these search lines and "+measureRunBaseBuild+" in their place, ungated: "+baseBuildNote+".")
 		_, _ = fmt.Fprintln(fs.Output(), "With -named-changes it asks git whether the run's Dispatch build holds each named change, names each in the")
 		_, _ = fmt.Fprintln(fs.Output(), "report's header and says on each line of a lacked change's routes and families that the build lacks it.")
 		fs.PrintDefaults()
@@ -800,11 +1258,19 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 			return err
 		}
 		in.CPU, in.CPUFile = &cpu, cloudsqlCPUFileName
-		readOps, writeOps, err := writeDiskOpsIntoJudgeInput(ctx, *monitoringAPI, tokens, *project, *instance, *step, run2.Window.From, run2.Window.To)
+		cio, err := readCloudSQLIOForWindow(ctx, *monitoringAPI, tokens, *project, *instance, run2.Window.From, run2.Window.To, cpu)
 		if err != nil {
 			return err
 		}
-		in.DiskReadOps, in.DiskWriteOps = &readOps, &writeOps
+		if err := writeIndentedJSON(filepath.Join(*step, cloudsqlIOFileName), cio); err != nil {
+			return err
+		}
+		in.CloudSQLIO = &cio
+		writeOps, err := writeDiskOpsIntoJudgeInput(ctx, *monitoringAPI, tokens, *project, *instance, *step, run2.Window.From, run2.Window.To, cio.ReadOps.Total)
+		if err != nil {
+			return err
+		}
+		in.DiskReadOps, in.DiskWriteOps = &cio.ReadOps.Total, &writeOps
 	}
 	measures := runJudgeMeasures(in)
 	rep := reportOf(in, run2, measures)
@@ -854,35 +1320,31 @@ const (
 	cloudsqlDiskWriteOpsMetric = "cloudsql.googleapis.com/database/disk/write_ops_count"
 )
 
-// writeDiskOpsIntoJudgeInput reads the instance's disk read and write operations over [ws, we)
-// from Cloud Monitoring (cloudsqlcpu.go's reader), sums each series over the window, writes the two
-// sums into judge-input.json's disk_read_ops and disk_write_ops so the file's R3 diagnostics hold
-// them, and returns them so the judge need not decode the file again. It runs before the judge judges.
-func writeDiskOpsIntoJudgeInput(ctx context.Context, api string, tokens oauth2.TokenSource, project, instance, step string, ws, we time.Time) (float64, float64, error) {
-	databaseID := cloudsqlDatabaseID(project, instance)
-	readPts, err := readCloudSQLSeries(ctx, shortClient, api, tokens, project, cloudsqlDiskReadOpsMetric, databaseID, ws, we)
+// writeDiskOpsIntoJudgeInput reads the instance's disk write operations over [ws, we) from Cloud
+// Monitoring (cloudsqlcpu.go's reader), sums them over the window, writes the sum and readOps, the
+// read operations' sum of cloudsql-io.json, into judge-input.json's disk_write_ops and
+// disk_read_ops so the file's R3 diagnostics hold them, and returns the write sum so the judge need
+// not decode the file again. It runs before the judge judges.
+func writeDiskOpsIntoJudgeInput(ctx context.Context, api string, tokens oauth2.TokenSource, project, instance, step string, ws, we time.Time, readOps float64) (float64, error) {
+	writePts, err := readCloudSQLSeries(ctx, shortClient, api, tokens, project, cloudsqlDiskWriteOpsMetric, cloudsqlAlignSum, cloudsqlDatabaseID(project, instance), ws, we)
 	if err != nil {
-		return 0, 0, err
-	}
-	writePts, err := readCloudSQLSeries(ctx, shortClient, api, tokens, project, cloudsqlDiskWriteOpsMetric, databaseID, ws, we)
-	if err != nil {
-		return 0, 0, err
+		return 0, err
 	}
 	path := filepath.Join(step, judgeInputFile)
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return 0, 0, fmt.Errorf("the run's judge input: %w", err)
+		return 0, fmt.Errorf("the run's judge input: %w", err)
 	}
 	var j judgeInputJSON
 	if err := json.Unmarshal(b, &j); err != nil {
-		return 0, 0, fmt.Errorf("%s is not %s: %w", path, judgeInputFile, err)
+		return 0, fmt.Errorf("%s is not %s: %w", path, judgeInputFile, err)
 	}
-	readOps, writeOps := sumCloudSQLPoints(readPts), sumCloudSQLPoints(writePts)
+	writeOps := sumCloudSQLPoints(writePts)
 	j.DiskReadOps, j.DiskWriteOps = &readOps, &writeOps
 	if err := writeIndentedJSON(path, j); err != nil {
-		return 0, 0, err
+		return 0, err
 	}
-	return readOps, writeOps, nil
+	return writeOps, nil
 }
 
 // sumCloudSQLPoints is the sum of the aligned points' values: each disk-ops point is a window-
@@ -926,6 +1388,16 @@ type judgeInputJSON struct {
 	DiskReadOps           *float64            `json:"disk_read_ops"`
 	DiskWriteOps          *float64            `json:"disk_write_ops"`
 	Entries               []replayEntryCounts `json:"entries"`
+	// IO, HotSet and MeaningGraphs are pg-statements.json's io, hot_set and meaning_graphs, each
+	// absent where the step holds none.
+	IO            *pgIOWindow         `json:"io,omitempty"`
+	HotSet        *pgHotSet           `json:"hot_set,omitempty"`
+	MeaningGraphs *judgeMeaningGraphs `json:"meaning_graphs,omitempty"`
+	// Void is what a run void for counts for nothing on (voidReadings), absent from a judge input
+	// written before judge-input read it.
+	Void *voidReadings `json:"void,omitempty"`
+	// BaseBuild is judge-input -base-build's, absent for any other build.
+	BaseBuild bool `json:"base_build,omitempty"`
 	// RequestLineP95 is the exact p95 of the copy's request lines per family (series.agreement),
 	// which judge-input computes from the Dispatch pods' logs (final-metrics-<pod>.log) and writes
 	// here so the Job need not ship those logs to the issue pod.
@@ -966,7 +1438,8 @@ type judgeInputJSON struct {
 }
 
 // readJudgeInput reads judge-input.json and the database's CPU from step into a judgeInput: the
-// Postgres pod's db-cpu.json where the step holds it, else cloudsql-cpu.json.
+// Postgres pod's db-cpu.json where the step holds it, else cloudsql-cpu.json; and the Cloud SQL
+// instance's reads, cloudsql-io.json, where the step holds it.
 func readJudgeInput(step string) (judgeInput, reportRun, error) {
 	b, err := os.ReadFile(filepath.Join(step, judgeInputFile))
 	if err != nil {
@@ -995,6 +1468,11 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		DiskReadOps:           j.DiskReadOps,
 		DiskWriteOps:          j.DiskWriteOps,
 		Entries:               j.Entries,
+		IO:                    j.IO,
+		HotSet:                j.HotSet,
+		MeaningGraphs:         j.MeaningGraphs,
+		Void:                  j.Void,
+		BaseBuild:             j.BaseBuild,
 		Fleet:                 j.Fleet,
 		RequestLineP95:        j.RequestLineP95,
 		GitHubFake:            j.GitHubFake,
@@ -1026,6 +1504,13 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 			in.CPU, in.CPUFile = &cpu, c.file
 			break
 		}
+	}
+	cio, found, err := readStepFile[cloudsqlIOFile](filepath.Join(step, cloudsqlIOFileName), "Cloud SQL reads", "a Cloud SQL reads file", true)
+	if err != nil {
+		return judgeInput{}, reportRun{}, err
+	}
+	if found {
+		in.CloudSQLIO = &cio
 	}
 	return in, j.Run, nil
 }

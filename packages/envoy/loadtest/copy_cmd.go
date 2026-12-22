@@ -473,6 +473,7 @@ type copyCLIConfig struct {
 	dsnFile           string
 	target            string
 	checkTarget       bool
+	restoreCreate     bool
 	checkComplete     bool
 	makeRankCopy      bool
 	dropRankCopy      bool
@@ -532,6 +533,7 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.StringVar(&cfg.dsnFile, "dsn-file", "", "file holding the target Postgres DSN (required)")
 	fs.StringVar(&cfg.target, "target", "cloudsql", "target kind: cloudsql or incluster")
 	fs.BoolVar(&cfg.checkTarget, "check-target", false, "run only the target guard and exit without writing")
+	fs.BoolVar(&cfg.restoreCreate, "restore-create", false, "the restore's create step on a new scratch instance, with -check-target and -target cloudsql alone: the guard also takes postgres as the current database, on an instance that holds no dispatch database")
 	fs.BoolVar(&cfg.checkComplete, "check-complete", false, "run only the completeness check of -copy-id's public.loadtest_copy_progress rows and exit without writing")
 	fs.BoolVar(&cfg.makeRankCopy, "make-rank-copy", false, "make the ranking copy dispatch_rank from the target, after dropping any left there")
 	fs.BoolVar(&cfg.dropRankCopy, "drop-rank-copy", false, "drop the ranking copy dispatch_rank")
@@ -631,6 +633,10 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		return nil, copyOptions{}, errors.New("pass at most one of -check-target, -check-complete, -make-rank-copy, -drop-rank-copy, -probe-projects, or -rank")
 	}
 
+	if cfg.restoreCreate && !cfg.checkTarget {
+		return nil, copyOptions{}, errors.New("-restore-create goes with -check-target alone: it is the guard of the restore's create step, which writes nothing through loadgen copy")
+	}
+
 	if cfg.checkTarget || cfg.makeRankCopy || cfg.dropRankCopy {
 		return target, opts, nil
 	}
@@ -725,6 +731,7 @@ func buildCopyTargetFromConfig(cfg copyCLIConfig, dsn string) (copyTarget, error
 			Instance:       strings.TrimSpace(cfg.instance),
 			ProdAddress:    strings.TrimSpace(cfg.prodAddress),
 			InstancePrefix: strings.TrimSpace(cfg.instancePrefix),
+			RestoreCreate:  cfg.restoreCreate,
 		}
 		// Name and host checks run here, before copyDatabase opens the DSN.
 		if _, err := target.hostAddr(); err != nil {
@@ -732,6 +739,9 @@ func buildCopyTargetFromConfig(cfg copyCLIConfig, dsn string) (copyTarget, error
 		}
 		return target, nil
 	case "incluster":
+		if cfg.restoreCreate {
+			return nil, errors.New("-restore-create is for -target cloudsql alone: a copy pod's Postgres holds its dispatch from the start")
+		}
 		if strings.TrimSpace(cfg.namespace) == "" {
 			return nil, errors.New("-namespace is required for -target incluster")
 		}

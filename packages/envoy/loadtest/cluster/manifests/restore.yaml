@@ -1,14 +1,17 @@
 # restore.yaml: the Job whose one pod restores a dump of production's dispatch database into the
-# copy's Postgres pod (cluster.sh restore). It runs as the restore identity's ServiceAccount, the one
+# run's database (cluster.sh restore). It runs as the restore identity's ServiceAccount, the one
 # account of the namespace that may read the dump's bucket, and mounts the dump's prefix alone
 # (only-dir) read-only through the GKE Cloud Storage FUSE CSI driver at /dump. The prefix's colons
 # (dumps/2026-12-19T03:00:00Z) are safe there: the driver takes an option holding "=" as a flag and
-# only one without "=" as a config-file key. The pod's role label is what the namespace's network
-# policy admits to Cloud Storage. Its container is the copy's Postgres image, which carries the
-# pg_restore and psql of production's major; cluster.sh copies the run's loadgen into its /work and
-# runs loadgen restore there, with the copy's DSN on the exec's standard input.
+# only one without "=" as a config-file key. Its container is the copy's Postgres image, which
+# carries the pg_restore and psql of production's major; cluster.sh copies the run's loadgen into
+# its /work and runs loadgen restore there. For the copy's Postgres pod the copy's DSN reaches it on
+# the exec's standard input; for a database outside the pod (# @cloudsql) the pod reads the run's
+# login Secret as secretKeyRef env and composes the DSN in its own sh, as the runner does.
+# Rendered with no dump (# @dump blocks left out, the namespace's default ServiceAccount), the same
+# pod is the SQL pod in which cluster.sh prepare and shape run psql on a database outside the pod.
 # A Job of one pod (backoffLimit 0, restartPolicy Never) that sleeps until its deadline; cluster.sh
-# deletes it once the restore ends, and down deletes it by the run label. cluster.sh fills every
+# deletes it once its work ends, and down deletes it by the run label. cluster.sh fills every
 # placeholder from validated values.
 apiVersion: batch/v1
 kind: Job
@@ -31,8 +34,10 @@ spec:
         theorem.dev/omp-session: __OMP_SESSION__
       annotations:
         cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+        # @dump
         # The Cloud Storage FUSE CSI driver injects its sidecar into a pod that asks for it.
         gke-gcsfuse/volumes: "true"
+        # @end
     spec:
       serviceAccountName: __RESTORE_SERVICE_ACCOUNT__
       enableServiceLinks: false
@@ -43,6 +48,29 @@ spec:
           image: __PG_IMAGE__
           command: [sleep, "__RESTORE_DEADLINE__"]
           workingDir: /work
+          # @cloudsql
+          # The database outside the pod by address and login: the restore's sh composes its DSN,
+          # and psql reads the login from its own environment, so no part of it is an argument.
+          env:
+            - name: DSN_HOST
+              value: "__DSN_HOST__"
+            - name: DSN_PORT
+              value: "__DSN_PORT__"
+            - name: DSN_USER
+              valueFrom:
+                secretKeyRef:
+                  name: __DSN_LOGIN_SECRET__
+                  key: user
+            - name: DSN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: __DSN_LOGIN_SECRET__
+                  key: password
+            - name: DSN_SSLMODE
+              value: __DSN_SSLMODE__
+            - name: DSN_INSTANCE
+              value: "__DSN_INSTANCE__"
+          # @end
           resources:
             requests:
               cpu: "4"
@@ -55,13 +83,16 @@ spec:
           volumeMounts:
             - name: work
               mountPath: /work
+            # @dump
             - name: dump
               mountPath: /dump
               readOnly: true
+            # @end
       volumes:
         - name: work
           emptyDir:
             sizeLimit: 1Gi
+        # @dump
         - name: dump
           csi:
             driver: gcsfuse.csi.storage.gke.io
@@ -69,3 +100,4 @@ spec:
             volumeAttributes:
               bucketName: __DUMP_BUCKET__
               mountOptions: "implicit-dirs,only-dir=__DUMP_PREFIX__"
+        # @end

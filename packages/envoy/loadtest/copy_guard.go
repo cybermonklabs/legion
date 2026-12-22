@@ -25,7 +25,9 @@ import (
 // cloudSQLAllowedDatabases are the only databases a Cloud SQL target may hold once pre-copy
 // database cleanup has removed broker and legion_*: dispatch, the system databases, and the
 // copy's own ranking copy of dispatch (copyRankDatabase), which -make-rank-copy makes on this
-// server after the guard on dispatch passes and which the guard on it then admits as well.
+// server after the guard on dispatch passes and which the guard on it then admits as well. On an
+// instance of the scratch prefix, the guard also admits the neighbour databases
+// (neighbourDatabasePrefix).
 var cloudSQLAllowedDatabases = map[string]bool{
 	"dispatch":       true,
 	copyRankDatabase: true,
@@ -34,6 +36,12 @@ var cloudSQLAllowedDatabases = map[string]bool{
 	"template1":      true,
 	"cloudsqladmin":  true,
 }
+
+// neighbourDatabasePrefix names each database loadgen neighbour-seed makes on a scratch instance
+// to carry the load of one of production's other databases. Production holds no database of the
+// prefix, so the guard that runs again at each run's start admits them there, and still refuses
+// production's own broker and legion_* databases.
+const neighbourDatabasePrefix = "loadtest_neighbour_"
 
 // inClusterAllowedDatabases are the only databases an in-cluster Postgres copy pod may hold: the
 // run's dispatch, the seed's, the system databases and the ranking copy, as on Cloud SQL.
@@ -126,11 +134,14 @@ type copyTarget interface {
 // cloudSQLCopyTarget guards a Cloud SQL clone target (-target cloudsql). It makes no Google read:
 // the instance name is -instance and the instance's private address is the DSN's host.
 // ProdAddress and InstancePrefix are REQUIRED inputs (flags), never defaults or constants in code.
+// RestoreCreate is -restore-create: the restore's create step on a new scratch instance, which
+// runs the guard from postgres because the instance holds no dispatch yet.
 type cloudSQLCopyTarget struct {
 	DSN            string
 	Instance       string
 	ProdAddress    string
 	InstancePrefix string
+	RestoreCreate  bool
 }
 
 func (t cloudSQLCopyTarget) targetKind() string          { return "cloudsql" }
@@ -199,7 +210,11 @@ func (t cloudSQLCopyTarget) guard(ctx context.Context, probe copyTargetProbe) (c
 	if err != nil {
 		return copyTargetInfo{}, err
 	}
-	if err := checkAllowedDatabases("cloudsql", dbs, cloudSQLAllowedDatabases); err != nil {
+	held := dbs
+	if strings.HasPrefix(t.Instance, t.InstancePrefix) {
+		held = slices.DeleteFunc(slices.Clone(dbs), func(db string) bool { return strings.HasPrefix(db, neighbourDatabasePrefix) })
+	}
+	if err := checkAllowedDatabases("cloudsql", held, cloudSQLAllowedDatabases); err != nil {
 		return copyTargetInfo{}, err
 	}
 
@@ -207,8 +222,9 @@ func (t cloudSQLCopyTarget) guard(ctx context.Context, probe copyTargetProbe) (c
 	if err != nil {
 		return copyTargetInfo{}, err
 	}
-	if curDB != "dispatch" && curDB != copyRankDatabase {
-		return copyTargetInfo{}, fmt.Errorf("refusing Cloud SQL target: current_database() is %q, want \"dispatch\" or its ranking copy %q", curDB, copyRankDatabase)
+	emptyScratch := t.RestoreCreate && curDB == "postgres" && !slices.Contains(dbs, "dispatch")
+	if curDB != "dispatch" && curDB != copyRankDatabase && !emptyScratch {
+		return copyTargetInfo{}, fmt.Errorf("refusing Cloud SQL target: current_database() is %q, want \"dispatch\" or its ranking copy %q, or, with -restore-create on an instance holding no dispatch, \"postgres\"", curDB, copyRankDatabase)
 	}
 
 	pgVer, err := probe.serverVersion(ctx)

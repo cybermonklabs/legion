@@ -442,6 +442,133 @@ func TestCloudSQLCPURefusesBadFlags(t *testing.T) {
 	}
 }
 
+// cloudsqlIOServer answers the IO read's series from series, by metric, each a DELTA count of
+// INT64 points or a GAUGE of bytes as Cloud Monitoring writes them, and an empty window for any
+// other; it records the aligner each read asked for.
+func cloudsqlIOServer(t *testing.T, series map[string][]cloudsqlPoint) (*httptest.Server, map[string]string) {
+	t.Helper()
+	aligners := map[string]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		metric := cloudsqlMetricOf(r)
+		aligners[metric] = r.URL.Query().Get("aggregation.perSeriesAligner")
+		points, ok := series[metric]
+		if !ok {
+			fmt.Fprint(w, `{"unit":"1"}`)
+			return
+		}
+		fmt.Fprint(w, cloudsqlSeriesAnswer(metric, true, "", points...))
+	}))
+	t.Cleanup(srv.Close)
+	return srv, aligners
+}
+
+// minutePoints are points at the window's first minutes, one value a minute.
+func minutePoints(values ...float64) []cloudsqlPoint {
+	points := make([]cloudsqlPoint, len(values))
+	for i, v := range values {
+		points[i] = cloudsqlPoint{At: cgWinStart.Add(time.Duration(i+1) * time.Minute), Value: v}
+	}
+	return points
+}
+
+// cloudsqlIOTestCPU is the CPU read of the same window, whose memory the IO file carries.
+var cloudsqlIOTestCPU = cloudsqlCPUFile{MemoryBytesMax: 24 << 30, MemoryLimitBytes: new(float64(60 << 30))}
+
+// TestCloudSQLIOReadsTheDiskAndTheDataCache: each minute's disk reads are its delta over 60 s, so
+// the file holds their mean and highest minute as reads a second and the bytes read a second, the
+// data cache's highest use and its quota, and the cache's hits over its hits and misses; the
+// counts are summed in each minute (ALIGN_SUM) and the sizes averaged (ALIGN_MEAN).
+func TestCloudSQLIOReadsTheDiskAndTheDataCache(t *testing.T) {
+	srv, aligners := cloudsqlIOServer(t, map[string][]cloudsqlPoint{
+		cloudsqlDiskReadOpsMetric:     minutePoints(6000, 12000, 3000),
+		cloudsqlDiskReadBytesMetric:   minutePoints(60e6, 120e6, 30e6),
+		cloudsqlDataCacheQuotaMetric:  minutePoints(1500<<30, 1500<<30),
+		cloudsqlDataCacheUsedMetric:   minutePoints(100<<30, 300<<30, 200<<30),
+		cloudsqlDataCacheHitsMetric:   minutePoints(900, 800),
+		cloudsqlDataCacheMissesMetric: minutePoints(100, 200),
+	})
+	tokens, _ := cloudsqlTestTokens(context.Background())
+	f, err := readCloudSQLIOForWindow(context.Background(), srv.URL, tokens, cloudsqlTestProject, cloudsqlTestInstance, cgWinStart, cgWinEnd, cloudsqlIOTestCPU)
+	if err != nil {
+		t.Fatalf("readCloudSQLIOForWindow: %v", err)
+	}
+	for metric, want := range map[string]string{
+		cloudsqlDiskReadOpsMetric: "ALIGN_SUM", cloudsqlDiskReadBytesMetric: "ALIGN_SUM",
+		cloudsqlDataCacheHitsMetric: "ALIGN_SUM", cloudsqlDataCacheMissesMetric: "ALIGN_SUM",
+		cloudsqlDataCacheUsedMetric: "ALIGN_MEAN", cloudsqlDataCacheQuotaMetric: "ALIGN_MEAN",
+	} {
+		if aligners[metric] != want {
+			t.Errorf("%s was read with %q, want %s", metric, aligners[metric], want)
+		}
+	}
+	// 6,000, 12,000 and 3,000 reads in three minutes: 100, 200 and 50 a second.
+	for _, c := range []struct {
+		what string
+		got  *float64
+		want float64
+	}{
+		{"read_ops.per_s_mean", f.ReadOps.PerSMean, 350.0 / 3},
+		{"read_ops.per_s_max_1m", f.ReadOps.PerSMax1m, 200},
+		{"read_bytes.per_s_mean", f.ReadBytes.PerSMean, 210e6 / 180},
+		{"memory.quota_bytes", f.Memory.QuotaBytes, 60 << 30},
+		{"data_cache.bytes_used_max", f.DataCache.BytesUsedMax, 300 << 30},
+		{"data_cache.quota_bytes", f.DataCache.QuotaBytes, 1500 << 30},
+		{"data_cache.hit_ratio", f.DataCache.HitRatio, 0.85},
+	} {
+		if c.got == nil || math.Abs(*c.got-c.want) > 1e-9 {
+			t.Errorf("%s is %v, want %g", c.what, shown(c.got), c.want)
+		}
+	}
+	if f.ReadOps.Total != 21000 || f.ReadOps.Samples != 3 || len(f.ReadOps.Points) != 3 || f.ReadOps.Points[1].Delta != 12000 {
+		t.Errorf("read_ops is %+v, want 21000 over three minutes with each minute's delta", f.ReadOps)
+	}
+	if f.Memory.TotalUsageMaxBytes != 24<<30 || f.DataCache.Absent != "" {
+		t.Errorf("the file holds memory %+v and data cache %+v, want the CPU read's highest memory and a data cache", f.Memory, f.DataCache)
+	}
+	if f.DatabaseID != cloudsqlDatabaseID(cloudsqlTestProject, cloudsqlTestInstance) || !f.WindowStart.Equal(cgWinStart) {
+		t.Errorf("the file names %s from %s, want the instance over the window", f.DatabaseID, f.WindowStart)
+	}
+}
+
+// TestCloudSQLIOOfAnInstanceWithNoDataCacheHoldsNoCacheReading: an instance with no data cache
+// writes no quota point of it, so the file says the cache is absent and holds null, never 0, for
+// its use, its quota and its hit ratio; and a cache no read reached in the window has no hit ratio.
+func TestCloudSQLIOOfAnInstanceWithNoDataCacheHoldsNoCacheReading(t *testing.T) {
+	tokens, _ := cloudsqlTestTokens(context.Background())
+	srv, _ := cloudsqlIOServer(t, map[string][]cloudsqlPoint{
+		cloudsqlDiskReadOpsMetric:   minutePoints(600),
+		cloudsqlDiskReadBytesMetric: minutePoints(6e6),
+	})
+	f, err := readCloudSQLIOForWindow(context.Background(), srv.URL, tokens, cloudsqlTestProject, cloudsqlTestInstance, cgWinStart, cgWinEnd, cloudsqlIOTestCPU)
+	if err != nil {
+		t.Fatalf("readCloudSQLIOForWindow: %v", err)
+	}
+	c := f.DataCache
+	if c.Absent == "" || c.BytesUsedMax != nil || c.QuotaBytes != nil || c.HitRatio != nil {
+		t.Errorf("an instance with no data cache gave %+v, want it absent with no reading", c)
+	}
+	if f.ReadOps.PerSMean == nil || *f.ReadOps.PerSMean != 10 {
+		t.Errorf("the disk reads are %v a second, want 10 with no data cache", shown(f.ReadOps.PerSMean))
+	}
+
+	srv, _ = cloudsqlIOServer(t, map[string][]cloudsqlPoint{
+		cloudsqlDataCacheQuotaMetric:  minutePoints(1500 << 30),
+		cloudsqlDataCacheUsedMetric:   minutePoints(0),
+		cloudsqlDataCacheHitsMetric:   minutePoints(0),
+		cloudsqlDataCacheMissesMetric: minutePoints(0),
+	})
+	f, err = readCloudSQLIOForWindow(context.Background(), srv.URL, tokens, cloudsqlTestProject, cloudsqlTestInstance, cgWinStart, cgWinEnd, cloudsqlIOTestCPU)
+	if err != nil {
+		t.Fatalf("readCloudSQLIOForWindow: %v", err)
+	}
+	if f.DataCache.Absent != "" || f.DataCache.HitRatio != nil || f.DataCache.QuotaBytes == nil {
+		t.Errorf("a data cache no read reached gave %+v, want its quota and no hit ratio", f.DataCache)
+	}
+	if f.ReadOps.PerSMean != nil || f.ReadOps.Samples != 0 {
+		t.Errorf("a window with no disk read sample gave %v reads a second, want none", shown(f.ReadOps.PerSMean))
+	}
+}
+
 // TestCloudSQLCPUGivesTheP95OfMinuteMeansAndTheHighestMinute: against the recorded 60 s ALIGN_MEAN
 // read of production's instance (testdata/cloudsql-cpu-60s.json, project and instance redacted),
 // the file's utilization_p95_1m is the p95 of the 60 minute means and utilization_max the highest
