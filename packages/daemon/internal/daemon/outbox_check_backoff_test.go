@@ -669,3 +669,109 @@ func TestProductionLookRejectsAnIneligibleClaimFoundDuringCreate(t *testing.T) {
 		t.Fatalf("the ineligible claim received %d prompts; want none", got)
 	}
 }
+
+func TestAHeldProductionLookRechecksBeforeItsBound(t *testing.T) {
+	t.Parallel()
+	t.Run("the tree reopens", func(t *testing.T) { heldProductionLookRechecks(t, true) })
+	t.Run("the pod is replaced", func(t *testing.T) { heldProductionLookRechecks(t, false) })
+}
+
+func heldProductionLookRechecks(t *testing.T, closedTree bool) {
+	t.Helper()
+	r := newBuilderRig(t)
+	issue := checkRoot()
+	issue.LingerUntil = nil
+	r.put(issue)
+	r.openTree(issue.Key)
+	r.sup.store = r.st
+	if closedTree {
+		if err := store.Transact(pg.InClass(r.ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			life, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", issue.Key, treelifecycle.AuthorityWorkflow)
+			if err != nil {
+				return err
+			}
+			return treelifecycle.ConfirmCleanup(ctx, tx, "legion", issue.Key, life.Epoch)
+		}); err != nil {
+			t.Fatalf("confirm tree cleanup: %v", err)
+		}
+	} else {
+		r.sup.deps.Runtime = podFacts{lacks: map[claim.Role]string{claim.RoleTester: "old-pod"}}.over(r.rt)
+	}
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	clock := func() time.Time { return now }
+	engine := workflow.New(r.records, workflow.Config{Project: builderProject, Clock: clock}, quietLogger(), workflowtest.Core)
+	r.runner.handlers, r.runner.now = []intake.Handler{engine}, clock
+	check := openCheck(issue, "a1b2c3d4")
+	check.Role, check.BoundAt, check.FailedLooks = claim.RoleTester, now.Add(8*workflow.CheckLookBound), 1
+	putProductionCheck(t, r.pool, r.records, check)
+	initial := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role,
+		Generation: issue.Generation, CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt,
+		LookID: check.CurrentLookID(), Task: "Production check of " + issue.Key}, now)
+	initial.ID = 107
+	if err := r.runner.execute(r.ctx, initial); err != nil {
+		t.Fatalf("hold the first look: %v", err)
+	}
+	wantOneHeldNotice(t, r, check)
+
+	runDue := func() int {
+		t.Helper()
+		rows, err := r.runner.listDue(r.ctx, issue.Key, []record.OutboxKind{record.OutboxKindCheckWake}, now)
+		if err != nil {
+			t.Fatalf("read due wakes: %v", err)
+		}
+		for _, row := range rows {
+			if err := r.runner.runRow(r.ctx, row); err != nil {
+				t.Fatalf("run the due wake: %v", err)
+			}
+		}
+		return len(rows)
+	}
+	checks := 0
+	for range 3 {
+		now = now.Add(workflow.CheckLookBound)
+		if ran := runDue(); ran > 0 {
+			checks += ran
+			next, found, err := r.runner.nextDue(r.ctx, issue.Key, []record.OutboxKind{record.OutboxKindCheckWake}, now)
+			if err != nil || !found || !next.Equal(now.Add(workflow.CheckLookBound)) {
+				t.Fatalf("a blocked recheck scheduled %v (found=%t, error=%v); want one ordinary retry interval", next, found, err)
+			}
+		}
+		got := readCheckOpenedAt(t, r.pool, r.records, check)
+		if !got.Open() || got.LookOpen || got.Looks != check.Looks ||
+			got.LookID != check.LookID || got.FailedLooks != check.FailedLooks {
+			t.Fatalf("the check changed its look while the hold stood: open=%t, look open=%t, look=%d, failed=%d, same id=%t",
+				got.Open(), got.LookOpen, got.Looks, got.FailedLooks, got.LookID == check.LookID)
+		}
+		wantOneHeldNotice(t, r, check)
+		if notices := outboxPodWaitHeld(t, r.runner, issue.Key); len(notices) != 0 {
+			t.Fatalf("the recheck queued %d ordinary pod-wait notices; want none", len(notices))
+		}
+	}
+	if starts := len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume")); starts != 0 {
+		t.Fatalf("the checker started %d times while the hold stood", starts)
+	}
+
+	if closedTree {
+		r.openTree(issue.Key)
+	} else {
+		r.sup.deps.Runtime = r.rt
+	}
+	now = now.Add(workflow.CheckLookBound)
+	runDue()
+	got := readCheckOpenedAt(t, r.pool, r.records, check)
+	if !got.LookOpen || got.Looks != check.Looks+1 || got.Last {
+		t.Fatalf("the hold cleared before the bound but its retry started no regular look: open=%t, look=%d, last=%t",
+			got.LookOpen, got.Looks, got.Last)
+	}
+	if checks != 3 {
+		t.Fatalf("the outbox executed %d rechecks while the hold stood; want three", checks)
+	}
+	r.run()
+	r.boot(issue.Key, claim.RoleTester)
+	held := r.claimOf(issue.Key, claim.RoleTester)
+	if held.Pending == nil || held.Pending.CheckLook.Look != got.Looks || len(r.delivered(issue.Key, claim.RoleTester)) != 1 {
+		t.Fatal("the recorded tester did not receive the look after the hold cleared")
+	}
+	wantOneHeldNotice(t, r, check)
+}

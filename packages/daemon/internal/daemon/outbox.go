@@ -7753,30 +7753,18 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 // A check on an issue that has left the workflow needs no row retry when replacing its pod
 // requires an operator: the check's bound supplies its last chance to run.
 func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, issue record.Issue, slot claim.Agent, role claim.Role, check *record.ProductionCheck) (bool, error) {
-	podRoles, ok := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)
-	if !ok {
-		return false, nil
-	}
-	judged := role
-	if runtime.OtherSlot(slot, role) {
-		_, defined, err := planRoleOnPool(r.pool).of(ctx, issue.Key, role)
-		if err != nil {
-			err = fmt.Errorf("start %s of %s: read whether its plan defines the role %s: %w", role, issue.Key, role, err)
-			if row.AwaitsPodSince == nil {
-				return false, err
-			}
-			r.log.Warn("outbox start that waits for its pod could not read whether its plan defines the role of its step; it keeps its wait, and its next try reads the plan again",
-				"row", row.ID, "issue", issue.Key, "role", role, "slot", slot, "error", err)
-			return false, wait.Errorf("%w", heldPodWait(row.LastError))
+	pod, made, err := r.missingStartPodRole(ctx, issue, slot, role)
+	if err != nil {
+		if row.AwaitsPodSince == nil {
+			return false, err
 		}
-		judged = runtime.JudgedRole(defined, slot, role)
+		r.log.Warn("outbox start that waits for its pod could not read whether its plan defines the role of its step; it keeps its wait, and its next try reads the plan again",
+			"row", row.ID, "issue", issue.Key, "role", role, "slot", slot, "error", err)
+		return false, wait.Errorf("%w", heldPodWait(row.LastError))
 	}
-	pod, lack := podRoles.PodLacks(issue.Key, slot, judged)
-	if !lack.Any() {
+	if made == "" {
 		return false, nil
 	}
-	lack = runtime.JudgedLack(lack, judged, role)
-	made := podMade(lack, slot, role)
 	told := row.AwaitsPodSince != nil && strings.HasPrefix(row.LastError, startWaitToldPrefix)
 	mayHoldCheck := check != nil && !record.InWorkflow(issue)
 	if !told || mayHoldCheck {
@@ -7800,6 +7788,27 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 		prefix = startWaitToldPrefix
 	}
 	return false, wait.Errorf("%s%s of %s, in the pod %s built %s: %w", prefix, role, issue.Key, pod, made, runtime.ErrAwaitsPodUpdate)
+}
+
+// A check's probe and a real start use the same slot and role test. This read starts nothing.
+func (r *outbox) missingStartPodRole(ctx context.Context, issue record.Issue, slot claim.Agent, role claim.Role) (pod, made string, err error) {
+	podRoles, ok := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)
+	if !ok {
+		return "", "", nil
+	}
+	judged := role
+	if runtime.OtherSlot(slot, role) {
+		_, defined, err := planRoleOnPool(r.pool).of(ctx, issue.Key, role)
+		if err != nil {
+			return "", "", fmt.Errorf("start %s of %s: read whether its plan defines the role %s: %w", role, issue.Key, role, err)
+		}
+		judged = runtime.JudgedRole(defined, slot, role)
+	}
+	pod, lack := podRoles.PodLacks(issue.Key, slot, judged)
+	if !lack.Any() {
+		return "", "", nil
+	}
+	return pod, podMade(runtime.JudgedLack(lack, judged, role), slot, role), nil
 }
 
 // heldPodWait is the wait for its pod a start's last try left (record.OutboxRow.LastError), which
@@ -8175,9 +8184,9 @@ func (r *outbox) checkLookStartError(ctx context.Context, row record.OutboxRow, 
 	return r.endUnreportedCheckLook(ctx, row, *check, cause, true)
 }
 
-func (r *outbox) endUnreportedCheckLook(ctx context.Context, row record.OutboxRow, check record.ProductionCheck, cause string, holdUntilBound bool) error {
+func (r *outbox) endUnreportedCheckLook(ctx context.Context, row record.OutboxRow, check record.ProductionCheck, cause string, startHeld bool) error {
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("check-look-hold:%s:%s:%d", row.Issue, check.ID(), check.Looks),
-		intake.CheckLookEnded{Issue: row.Issue, Look: check.Looks, Cause: cause, OpenedAt: check.OpenedAt, HoldUntilBound: holdUntilBound}, r.handlers...); err != nil {
+		intake.CheckLookEnded{Issue: row.Issue, Look: check.Looks, Cause: cause, OpenedAt: check.OpenedAt, StartHeld: startHeld}, r.handlers...); err != nil {
 		return fmt.Errorf("end look %d of %s's production check (%s): %w", check.Looks, row.Issue, cause, err)
 	}
 	return nil
@@ -8284,18 +8293,83 @@ func (r *outbox) lookBoundAfterPause(ctx context.Context, row record.OutboxRow, 
 // at is woken (intake.CheckWakeDue), which starts the next look where the check is still open at
 // the look and the instance the row names, with no look open and its issue out of the workflow,
 // and otherwise changes nothing or queues the row again, as the workflow decides
-// (workflow.checkWakeDue). The row carries the check instance it was named for, so nothing is
-// read here before the fact: the workflow reads the check in the fact's own transaction, where no
-// report can land between the read and the look it starts. The event is the issue and this row,
-// as the check's bound is (checkBound), since the workflow queues the wake again as a new row
-// while the issue runs again, and that row's apply must be fresh rather than a duplicate of this
-// one's.
+// (workflow.checkWakeDue). A held check's wake reads whether the role can start before sending
+// the fact. The workflow checks the opening and look again in the fact's transaction. The event
+// is keyed by issue and row because a deferred wake has a new row and must apply again.
 func (r *outbox) checkWake(ctx context.Context, row record.OutboxRow, payload record.CheckWakeDue) error {
+	if payload.RecheckHold {
+		start, err := r.checkHoldCleared(ctx, row.Issue, payload)
+		if err != nil || !start {
+			return err
+		}
+	}
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("check-wake:%s:%d", row.Issue, row.ID),
 		intake.CheckWakeOf(row.Issue, payload), r.handlers...); err != nil {
 		return fmt.Errorf("wake %s's production check at look %d: %w", row.Issue, payload.Look, err)
 	}
 	return nil
+}
+
+// checkHoldCleared retries the probe on the same row while a real start would still fail.
+// A probe never sends a notice, creates a claim or opens a look.
+func (r *outbox) checkHoldCleared(ctx context.Context, key string, payload record.CheckWakeDue) (bool, error) {
+	if r.supervisor == nil {
+		return false, errors.New("cannot recheck the production check without a claim supervisor")
+	}
+	now := r.now().UTC()
+	var check *record.ProductionCheck
+	var issue *record.Issue
+	var worker claim.Token
+	var blocked bool
+	_, checksPods := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		check, err = r.records.ProductionCheckAt(ctx, tx, key, payload.OpenedAt)
+		if err != nil || !check.CanRecheckHold(payload.Look, now) {
+			return err
+		}
+		issue, err = r.records.Issue(ctx, tx, key)
+		if err != nil || issue == nil {
+			return err
+		}
+		if record.RunsAgain(*issue) && !check.Reassesses(*issue) {
+			blocked = true
+			return nil
+		}
+		life, found, err := r.records.TreeLifecycle(ctx, tx, r.project, issue.Tree)
+		if err != nil {
+			return err
+		}
+		blocked = !found || life.CleanupStarted
+		if !blocked && checksPods {
+			worker, err = record.CheckWorker(ctx, r.records, tx, key, issue.Project, *check)
+		}
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("recheck the start hold of %s's production check: %w", key, err)
+	}
+	if issue == nil {
+		return false, nil
+	}
+	if !blocked && checksPods {
+		_, slot, err := claim.ResolveSlot(r.project, key, check.Role, worker)
+		if err != nil {
+			return false, err
+		}
+		_, made, err := r.missingStartPodRole(ctx, *issue, slot, check.Role)
+		if err != nil {
+			return false, err
+		}
+		blocked = made != ""
+	}
+	if !blocked {
+		return true, nil
+	}
+	next := now.Add(workflow.CheckLookBound)
+	if !next.Before(check.BoundAt) {
+		return false, nil
+	}
+	return false, wait.Until(next, "the production check's recorded role still cannot start")
 }
 
 // checkBound is the whole check's bound coming due (record.CheckBound): intake.CheckBound, under

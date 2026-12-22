@@ -988,6 +988,16 @@ func (e *Engine) nameWake(ctx context.Context, tx pgx.Tx, check *record.Producti
 	return nil
 }
 
+// nameHoldRecheck queues a probe, not a look. A bound at or before its next try takes precedence.
+func (e *Engine) nameHoldRecheck(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck) error {
+	at := e.clampWake(*check, e.lookRetry())
+	if at == nil {
+		return nil
+	}
+	return e.enqueueAt(ctx, tx, check.Issue, record.CheckWakeDue{Look: check.Looks, OpenedAt: check.OpenedAt,
+		Reason: "the production check's start hold cleared", RecheckHold: true}, *at)
+}
+
 // closeCheck closes the check with outcome (markCheckClosed) and ends the checking role's part in it
 // (checkClosed). A report closes the check in the same two steps, with a fail's reason of a next
 // change recorded between them (checkReported).
@@ -1199,7 +1209,7 @@ func (e *Engine) checkLookEnded(ctx context.Context, tx pgx.Tx, fact intake.Chec
 	if err != nil || check == nil || !check.Open() || !check.LookOpen || check.Looks != fact.Look {
 		return intake.Result{}, err
 	}
-	if fact.HoldUntilBound {
+	if fact.StartHeld {
 		first, err := e.store.MarkProcessed(ctx, tx, string(record.ProductionCheckHeldNotice), check.Issue+":"+check.ID())
 		if err != nil {
 			return intake.Result{}, err
@@ -1207,8 +1217,8 @@ func (e *Engine) checkLookEnded(ctx context.Context, tx pgx.Tx, fact intake.Chec
 		if first {
 			next := "The check closes as not run."
 			if !check.Last {
-				next = fmt.Sprintf("No look starts before the check's bound at %s, even if %s can start sooner. At the bound, Legion starts %s if it can run.",
-					check.BoundAt.UTC().Format(time.RFC3339), check.Role, check.Role)
+				next = fmt.Sprintf("Legion checks again at its ordinary retry time and starts %s if it can run. The final look is due at %s.",
+					check.Role, check.BoundAt.UTC().Format(time.RFC3339))
 			}
 			notice := record.ControllerNotice{Kind: record.ProductionCheckHeldNotice, Role: check.Role,
 				Reason: fmt.Sprintf("Production check of %s#%d on %s: %s %s",
@@ -1217,7 +1227,10 @@ func (e *Engine) checkLookEnded(ctx context.Context, tx pgx.Tx, fact intake.Chec
 				return intake.Result{}, err
 			}
 		}
-		return intake.Result{}, e.endLook(ctx, tx, check, fact.Cause, check.BoundAt)
+		if err := e.endLook(ctx, tx, check, fact.Cause, check.BoundAt); err != nil || check.Last {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.nameHoldRecheck(ctx, tx, check)
 	}
 	return intake.Result{}, e.endLook(ctx, tx, check, fact.Cause, e.lookRetry())
 }
@@ -1260,6 +1273,8 @@ func (e *Engine) checkWakeDue(ctx context.Context, tx pgx.Tx, fact intake.CheckW
 		why = fmt.Sprintf("the check is at look %d", check.Looks)
 	case check.LookOpen:
 		why = fmt.Sprintf("look %d is open", check.Looks)
+	case fact.RecheckHold && !check.CanRecheckHold(fact.Look, e.now()):
+		why = "the held look no longer waits for a recheck"
 	case !fact.WakeAt.IsZero() && (check.WakeAt == nil || !check.WakeAt.Equal(fact.WakeAt)):
 		why = fmt.Sprintf("the check no longer names the wake at %s", fact.WakeAt.UTC().Format(time.RFC3339))
 	}
@@ -1275,6 +1290,9 @@ func (e *Engine) checkWakeDue(ctx context.Context, tx pgx.Tx, fact intake.CheckW
 	if record.RunsAgain(issue) && !check.Reassesses(issue) {
 		e.logOnCommit(ctx, "workflow: production check wake deferred while its issue runs again", "issue", issue.Key,
 			"mergeCommit", check.MergeSHA, "look", check.Looks, "phase", issue.Phase, "reason", fact.Reason)
+		if fact.RecheckHold {
+			return intake.Result{}, e.nameHoldRecheck(ctx, tx, check)
+		}
 		check.WakeAt = e.clampWake(*check, e.lookRetry())
 		if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
 			return intake.Result{}, err
