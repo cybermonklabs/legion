@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -38,28 +39,14 @@ type apiClient struct {
 	tokenRenewAt time.Time
 }
 
-func (c *apiClient) request(ctx context.Context, method, path string, body any) ([]byte, http.Header, error) {
-	return c.requestRenewing(ctx, method, path, body, true)
-}
-
-// requestRenewing is request. With a token command, a token past its renewal time, or a hold for a
-// rate-limit reset, renews the token before the request is sent, and where renew holds a 401 renews
-// it and sends the request once more.
-func (c *apiClient) requestRenewing(ctx context.Context, method, path string, body any, renew bool) ([]byte, http.Header, error) {
-	held, err := c.budget.pace(ctx, path)
-	if err != nil {
-		return nil, nil, err
-	}
-	if c.tokenCommand != "" && (held || !time.Now().Before(c.tokenRenewAt)) {
-		if err := c.renewToken(ctx); err != nil {
-			return nil, nil, err
-		}
-	}
+// newRequest makes a GitHub request of method to path, a path under c.github or a whole URL, with
+// body as JSON when it is not nil.
+func (c *apiClient) newRequest(ctx context.Context, method, path string, body any) (*http.Request, error) {
 	var reader io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		reader = bytes.NewReader(b)
 	}
@@ -69,7 +56,7 @@ func (c *apiClient) requestRenewing(ctx context.Context, method, path string, bo
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u, reader)
 	if err != nil {
-		return nil, nil, fmt.Errorf("GitHub request URL is invalid")
+		return nil, fmt.Errorf("GitHub request URL is invalid")
 	}
 	if c.githubToken != "" {
 		req.Header.Set("Authorization", "Bearer "+c.githubToken)
@@ -79,38 +66,16 @@ func (c *apiClient) requestRenewing(ctx context.Context, method, path string, bo
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, nil, fmt.Errorf("GitHub %s %s: request failed", method, req.URL.Path)
+	return req, nil
+}
+
+// requestFailed is the error of a request that got no answer, named by method and path. A write
+// redirect that the client refused stays errWriteRedirect.
+func requestFailed(method, path string, err error) error {
+	if errors.Is(err, errWriteRedirect) {
+		return fmt.Errorf("GitHub %s %s: %w", method, path, errWriteRedirect)
 	}
-	defer func() { _ = resp.Body.Close() }()
-	c.budget.note(resp.Header)
-	if c.budget.refused(resp) {
-		_ = resp.Body.Close()
-		return c.requestRenewing(ctx, method, path, body, renew)
-	}
-	if resp.StatusCode == http.StatusUnauthorized && renew && c.tokenCommand != "" {
-		_ = resp.Body.Close()
-		if err := c.renewToken(ctx); err != nil {
-			return nil, nil, err
-		}
-		return c.requestRenewing(ctx, method, path, body, false)
-	}
-	if resp.StatusCode == http.StatusUnauthorized && c.tokenCommand != "" {
-		return nil, nil, fmt.Errorf("GitHub %s %s: HTTP 401 again with the new token --github-token-command gave (exit 0)", method, req.URL.Path)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		var answer struct {
-			Message string `json:"message"`
-		}
-		_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&answer)
-		return nil, nil, &statusError{method: method, path: req.URL.Path, status: resp.StatusCode, message: answer.Message}
-	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, inputLimit+1))
-	if err != nil || len(b) > inputLimit {
-		return nil, nil, fmt.Errorf("GitHub %s: response unreadable or exceeds %d bytes", req.URL.Path, inputLimit)
-	}
-	return b, resp.Header, nil
+	return fmt.Errorf("GitHub %s %s: request failed", method, path)
 }
 
 func (c *apiClient) get(ctx context.Context, path string, dst any) error {
