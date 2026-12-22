@@ -358,7 +358,11 @@ test(
           );
           if (target === undefined) throw new Error(`no layout shard ${part} in the population`);
           return list(
-            [...projectArguments(target.projects), `--shard=${part}/${layoutParts}`, ...target.specs],
+            [
+              ...projectArguments(target.projects),
+              `--shard=${part}/${layoutParts}`,
+              ...target.specs,
+            ],
             ["./e2e/shard-reporter.ts"]
           ).then(rowsOfListing);
         })
@@ -369,7 +373,8 @@ test(
     expect(layout.length).toBeGreaterThan(0);
     expect(layout.filter((row) => !inLayoutFile(row)).map(rowKey)).toEqual([]);
     const files = [...new Set(layout.map(fileOf))].sort();
-    for (const target of layoutTargets) expect([...target.specs].sort(), target.label).toEqual(files);
+    for (const target of layoutTargets)
+      expect([...target.specs].sort(), target.label).toEqual(files);
     const expected = layout.map(rowKey).sort();
     expect(new Set(expected).size).toBe(expected.length);
     expect(rows.filter(inLayoutFile).map(rowKey).sort()).toEqual(expected);

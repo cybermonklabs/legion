@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
-	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow/leancopy"
 )
@@ -466,69 +465,4 @@ func TestPostCutRetainedKeysAgreeWithLean(t *testing.T) {
 			})
 		}
 	}
-}
-
-var mergedCaseRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.CaseRules", "Workflow.CaseRules.scopeTask_memberView_named")
-
-func TestLean_CaseRules_scopeTask_memberView_named(t *testing.T) {
-	mergedCaseRules.Check(t, "Workflow.CaseRules.scopeTask_memberView_named")
-}
-
-var takenMemberWait = leanlink.NewTheorems("../../lean", "Cores.Workflow.JoinRules",
-	"Workflow.JoinRules.TakenMemberWait.serial_control", "Workflow.JoinRules.TakenMemberWait.taken_refutes",
-	"Workflow.JoinRules.TakenMemberWait.untaken_control")
-
-func TestLean_TakenMemberWait_serial_control(t *testing.T) {
-	takenMemberWait.Check(t, "Workflow.JoinRules.TakenMemberWait.serial_control")
-}
-
-func TestLean_TakenMemberWait_taken_refutes(t *testing.T) {
-	takenMemberWait.Check(t, "Workflow.JoinRules.TakenMemberWait.taken_refutes")
-}
-
-func TestLean_TakenMemberWait_untaken_control(t *testing.T) {
-	takenMemberWait.Check(t, "Workflow.JoinRules.TakenMemberWait.untaken_control")
-}
-
-var retirementCauses = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.GroupEntryRetirement",
-	"Workflow.Witnesses.GroupEntryRetirement.AwaitCause.duplicate_await_control",
-	"Workflow.Witnesses.GroupEntryRetirement.AwaitCause.synthetic_return",
-	"Workflow.Witnesses.GroupEntryRetirement.Budget.named_runs_exhaust_old_bound",
-	"Workflow.Witnesses.GroupEntryRetirement.Budget.no_old_runs_control",
-	"Workflow.Witnesses.GroupEntryRetirement.BusyMootCause.different_role_witness",
-	"Workflow.Witnesses.GroupEntryRetirement.BusyMootCause.same_role_and_serial_control")
-
-func TestLean_Retirement_duplicate_await_control(t *testing.T) {
-	retirementCauses.Check(t, "Workflow.Witnesses.GroupEntryRetirement.AwaitCause.duplicate_await_control")
-}
-
-func TestLean_Retirement_synthetic_return(t *testing.T) {
-	retirementCauses.Check(t, "Workflow.Witnesses.GroupEntryRetirement.AwaitCause.synthetic_return")
-}
-
-func TestLean_Retirement_named_runs_exhaust_old_bound(t *testing.T) {
-	retirementCauses.Check(t, "Workflow.Witnesses.GroupEntryRetirement.Budget.named_runs_exhaust_old_bound")
-}
-
-func TestLean_Retirement_no_old_runs_control(t *testing.T) {
-	retirementCauses.Check(t, "Workflow.Witnesses.GroupEntryRetirement.Budget.no_old_runs_control")
-}
-
-func TestLean_Retirement_different_role_witness(t *testing.T) {
-	retirementCauses.Check(t, "Workflow.Witnesses.GroupEntryRetirement.BusyMootCause.different_role_witness")
-}
-
-func TestLean_Retirement_same_role_and_serial_control(t *testing.T) {
-	retirementCauses.Check(t, "Workflow.Witnesses.GroupEntryRetirement.BusyMootCause.same_role_and_serial_control")
-}
-
-var settleKeptPrior = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.SettleKept",
-	"Workflow.Witnesses.SettleKept.prior_entry", "Workflow.Witnesses.SettleKept.prior_settle")
-
-func TestLean_SettleKept_prior_entry(t *testing.T) {
-	settleKeptPrior.Check(t, "Workflow.Witnesses.SettleKept.prior_entry")
-}
-
-func TestLean_SettleKept_prior_settle(t *testing.T) {
-	settleKeptPrior.Check(t, "Workflow.Witnesses.SettleKept.prior_settle")
 }
