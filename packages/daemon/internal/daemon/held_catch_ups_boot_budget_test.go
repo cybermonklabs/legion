@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -71,7 +73,7 @@ func (r *bootSweepToItsBudget) ReconcileOrphans(ctx context.Context, known []run
 func TestABootWhoseOrphanSweepSpendsItsBudgetStillRestoresItsHeldCatchUps(t *testing.T) {
 	cfg := workflowConfig(t, workflowNATS(t))
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -118,6 +120,47 @@ func TestABootWhoseOrphanSweepSpendsItsBudgetStillRestoresItsHeldCatchUps(t *tes
 	if record.CatchUpIsHeld(nextAt) {
 		t.Fatalf("the catch-up's row %d is still held at %s after the boot; want it restored, which with the pacing off makes it due", id, nextAt)
 	}
+}
+
+func TestProjectReleaseWaitsForTheInitialRepositoryCachePass(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		entered, finish, stopped := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		mark := &projectRelease{}
+		rt := &cacheSweepingRuntime{Runtime: fake.NewRuntime(), pass: func(ctx context.Context) error {
+			close(entered)
+			select {
+			case <-finish:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}}
+		s := &supervision{runtime: rt, plan: plan{orphanSweep: time.Hour, release: mark}, log: quietLogger()}
+		go func() {
+			defer close(stopped)
+			s.reconcileOrphans(ctx)
+		}()
+		<-entered
+		if !mark.mark() {
+			t.Fatal("the first release could not set its mark")
+		}
+		ready := make(chan error, 1)
+		go func() { ready <- mark.awaitSweep(ctx) }()
+		synctest.Wait()
+		select {
+		case err := <-ready:
+			t.Fatalf("release passed the sweep turn while the initial repository cache pass was in flight: %v", err)
+		default:
+		}
+		close(finish)
+		if err := <-ready; err != nil {
+			t.Fatalf("release could not take the sweep turn after the initial cache pass ended: %v", err)
+		}
+		cancel()
+		<-stopped
+	})
 }
 
 type cacheSweepingRuntime struct {

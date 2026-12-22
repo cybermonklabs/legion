@@ -31,9 +31,6 @@
 // Client hands net/http each body with only Read and Close, so that last read goes through Read,
 // whose io.EOF io.Copy takes as the end of the data. A body cut short still fails the request:
 // net/http still compares what it read with Content-Length.
-//
-// TestASmithyRequestBodyClosedFirstStillFailsWriteTo fails once the smithy-go this module builds
-// carries a fix of aws/smithy-go#719, which is when this package and its callers are to go.
 package awsbody
 
 import (

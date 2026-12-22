@@ -6,18 +6,15 @@
 // Eight of these bodies are spelled a second time in TypeScript, in packages/dispatch/e2e/heavy-bodies.ts,
 // which the browser suite draws them from; the other four are Go's alone, drawn by no browser row.
 // What reads those four is Go: internal/dispatch/api's TestHeavyDocumentWriteVerdicts writes each
-// of them through the API, and pmdoc's own tests parse them. digests_test.go beside this file
-// hashes none of the four: it digests the bodies both sides spell and no others, and holds these
-// four only to standing in the table once each, as a body Go has alone, with why. A checked-in
-// digest table holds the two spellings to each other: testdata/shared-bodies.json names every
-// body both sides spell - by the ID each Shape and NestedDirective below carries - with that
-// body's length in bytes and the SHA-256 of those bytes, and every body only one side has, with
-// why it is alone. Both sides read the table and neither may drift from it: digests_test.go here,
-// and packages/dispatch/e2e/__tests__/heavy-bodies-digests.test.ts there, each fail where a body
-// of their own no longer digests to its row, and where their side has gained, lost or renamed
-// one. So a shape changed on one side alone fails that side's test, instead of leaving the other
-// comparing different bytes against the same numbers (sjawhar/legion#2519). The table carries
-// its own contract in its schema field, JSON having nowhere to put a comment.
+// of them through the API, and pmdoc's own tests parse them. A checked-in digest table,
+// testdata/shared-bodies.json, names every body both sides spell - by the ID each Shape and
+// NestedDirective below carries - with that body's length in bytes and the SHA-256 of those bytes,
+// and every body only one side has, with why it is alone. Only the TypeScript side is held to it:
+// packages/dispatch/e2e/__tests__/heavy-bodies-digests.test.ts fails where a body of its own no
+// longer digests to its row, and where that side has gained, lost or renamed one. No Go test reads
+// the table, so a shape changed here alone leaves the TypeScript comparing other bytes against the
+// same numbers. The table carries its own contract in its schema field, JSON having nowhere to put
+// a comment.
 //
 // This package imports pmdoc nowhere, on purpose: pmdoc's tests are in-package, so an import of
 // pmdoc here would close a cycle. What it needs of pmdoc's bounds it carries itself, as MaxNesting,
@@ -106,8 +103,8 @@ func nestedRefusal(line int) string {
 //
 // Six of the eleven are bytes for bytes what e2e/heavy-bodies.ts spells for the browser suite, and
 // five are Go's alone, drawn by no browser row: which is which, and what each of the six digests
-// to, is testdata/shared-bodies.json, held over the shapes here by digests_test.go and over the
-// TypeScript by e2e/__tests__/heavy-bodies-digests.test.ts.
+// to, is testdata/shared-bodies.json, held over the TypeScript by
+// e2e/__tests__/heavy-bodies-digests.test.ts.
 func Shapes() []Shape {
 	nest49, nest100 := nestedItems(49), nestedItems(100)
 	// markers49 is the same 98 blocks written on one line.

@@ -14,6 +14,8 @@ import (
 	"os"
 	"strconv"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
 func TestComposedWorkflowsPreviousPlanDocument(t *testing.T) {
@@ -25,7 +27,7 @@ func TestComposedWorkflowsPreviousPlanDocument(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := New(base, BearerTransport(os.Getenv("LEGION_E2E_COMPOSED_READ_TOKEN"), nil))
+	client := New(base, dispatchtest.Contract, BearerTransport(os.Getenv("LEGION_E2E_COMPOSED_READ_TOKEN"), nil))
 	document, err := client.PlanDocument(t.Context(), os.Getenv("LEGION_E2E_COMPOSED_READ_ARTIFACT"), version)
 	if err != nil {
 		t.Fatal(err)

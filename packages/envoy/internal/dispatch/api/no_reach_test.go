@@ -1535,16 +1535,15 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // (docs.ArtifactDeletionJoin). The third is artifact_retirements, which the block read's read of
 // its document probes by its primary key, the retirement read of this child (migration
 // 20261117002045_artifact_retirements).
-// The block read also reads projects: the document check reads the project of the document its
-// path names and that project's visibility (withinSeenDocument, artifactProject), and what the
-// caller sees (access.Resolve), before the handler runs, so a hidden document answers as a missing one.
+// The block read reads no projects table of its own: it is sightPath on its document's row, and
+// the sight gate reads no row for a caller that sees every row, as this seed's reader does.
 var readRelations = map[string][]string{
 	// CommentScopes resolves each comment's and reply-block holder's document for the reader in
 	// the existing side-table statement. It reads artifacts, asks, comments and messages for
 	// those scopes, and graph_nodes for reader visibility.
 	"GET /api/v1/comments/{id}": {"artifact_deletions", "artifacts", "asks", "comment_deliveries", "comment_mentions",
 		"comments", "doc_updates", "graph_nodes", "messages"},
-	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifacts", "asks", "comments", "doc_updates", "embeddings", "projects"},
+	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifacts", "asks", "comments", "doc_updates", "embeddings"},
 }
 
 // readAnswerPaths are the fields each of the two reads answers for the seed readsUnchanged

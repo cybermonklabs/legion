@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Dispatch now records which person each session acts for: a broker-issued token's request, a
+  read's included, ties its session to the token's person, once per session and person in each
+  process. A token that names a service and no person ties its session to nobody, and so does a
+  results token, whose entry runs the code of every ref its pattern matches, so the person it
+  names is not the one acting.
+time: 2026-12-15T09:21:54Z
+custom:
+  Issue: session-ties
