@@ -30,7 +30,6 @@ go_library(
         "credential_wait.go",
         "default_logger.go",
         "denials.go",
-        "families.go",
         "intake.go",
         "keeper.go",
         "kept_expiry.go",

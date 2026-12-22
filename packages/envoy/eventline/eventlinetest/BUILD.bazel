@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "eventlinetest",
+    srcs = ["eventlinetest.go"],
+    importpath = "github.com/sjawhar/envoy/eventline/eventlinetest",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/eventline"],
+)
+
+go_test(
+    name = "eventlinetest_test",
+    srcs = ["eventlinetest_test.go"],
+    deps = [
+        ":eventlinetest",
+        "//packages/envoy/eventline",
+    ],
+)
