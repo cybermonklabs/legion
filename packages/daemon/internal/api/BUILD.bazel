@@ -394,6 +394,7 @@ go_test(
         "reads_by_branch_test.go",
         "recordfields_test.go",
         "recoveries_test.go",
+        "recovery_no_saved_session_test.go",
         "recovery_refusals_test.go",
         "refused_start_owed_test.go",
         "registration_test.go",

@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -137,11 +138,12 @@ func TestEachReaderLogsAMissingTreeRoot(t *testing.T) {
 		child := r.child(921)
 		c := r.failedClaim(child, claim.RoleArchitect)
 		r.seedChild(child, c)
+		var executor atomic.Pointer[outbox]
+		r.o.outboxAttached = func(out *outbox) { executor.Store(out) }
 		r.boot()
 		r.detachRoot(child)
-		r.seedStalledChildRun(c)
-
-		r.applyFact("entry-sweep", "missing-root-stall", intake.EntrySweep{})
+		r.wantWarnings("before the stall rule")
+		r.sweepStalledChild(executor.Load(), c)
 		r.wantQueuedRecovery(c, record.RecoveryClaimUnreachable, "fresh_session")
 		r.wantWarnings("stall rule before the row can execute", child.Key)
 	})
@@ -242,16 +244,58 @@ func (r *missingRootLogRig) detachRoot(children ...record.Issue) {
 	}
 }
 
-func (r *missingRootLogRig) seedStalledChildRun(c supervise.Claim) {
+func (r *missingRootLogRig) sweepStalledChild(out *outbox, c supervise.Claim) {
 	r.t.Helper()
-	// A run keeps the role it started under even when the plan changes. The
-	// plan's implementing step gets this slot holder selected; the open
-	// run's architect role gets it weighed by the stall rules. A child in
-	// accepting would not make it through the open-worker-step filter.
-	tag, err := r.pool.Exec(r.ctx, `update step_starts set role = 'architect', claim = $2
-		where issue = $1 and run = 'open' and role = 'implementer'`, c.Issue, string(c.Token))
-	if err != nil || tag.RowsAffected() != 1 {
-		r.t.Fatalf("seed the child's open architect run: wrote %d rows, error %v", tag.RowsAffected(), err)
+	if out == nil {
+		r.t.Fatal("the daemon did not attach its fact handlers")
+	}
+	var admission *admit.Admission
+	for _, handler := range out.handlers {
+		if a, ok := handler.(*admit.Admission); ok {
+			admission = a
+			break
+		}
+	}
+	if admission == nil {
+		r.t.Fatal("the daemon did not attach its admission handler")
+	}
+
+	// A normal admission pass releases the child's slot when it notices the
+	// detached root. Give the entry sweep a slot to read in the same locked
+	// transaction as the arm inspection and the real fact.
+	if err := out.settling(r.ctx, func(ctx context.Context, tx pgx.Tx) error {
+		slots, err := r.records.Slots(ctx, tx)
+		if err != nil {
+			return err
+		}
+		index := 0
+		for _, slot := range slots {
+			index = max(index, slot.Index+1)
+		}
+		if err := r.records.PutSlot(ctx, tx, record.Slot{Issue: c.Issue, Index: index, AdmittedAt: r.clock.Now()}); err != nil {
+			return err
+		}
+		// Keep the implementing place selected, but record the architect
+		// as the worker of its open run. The stall reader weighs that role.
+		tag, err := tx.Exec(ctx, `update step_starts set role = 'architect', claim = $2
+			where issue = $1 and run = 'open' and role = 'implementer'`, c.Issue, string(c.Token))
+		if err != nil || tag.RowsAffected() != 1 {
+			return fmt.Errorf("seed the child's open architect run: wrote %d rows, error %v", tag.RowsAffected(), err)
+		}
+		arms, err := admission.ArchitectStallArms(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if want := []record.ArchitectStallArm{record.ArchitectClaimUnreachable}; !slices.Equal(arms[c.Issue], want) {
+			return fmt.Errorf("%s: stall arms = %v, want %v before the entry sweep", c.Issue, arms[c.Issue], want)
+		}
+		result, err := intake.ApplyHandlers(ctx, tx, intake.EntrySweep{}, out.handlers)
+		if err == nil && result.Refusal != nil {
+			return fmt.Errorf("the entry sweep was refused: %+v", result.Refusal)
+		}
+		return err
+	}); err != nil {
+		r.t.Fatalf("apply the missing-root entry sweep: %v", err)
 	}
 }
 
