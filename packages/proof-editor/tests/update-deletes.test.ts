@@ -508,7 +508,7 @@ function answerPlan(handed: (answer: Uint8Array) => Uint8Array): {
   Y.applyUpdate(peer, seeded);
   const log = new DeliberateDeleteLog(() => Date.now());
   const pending = new PendingMoveStore(() => Date.now());
-  const record = (transaction: Y.Transaction) => log.record(transaction, [], []);
+  const record = (transaction: Y.Transaction) => log.record(transaction, [], [], transaction.local);
   page.on("afterTransaction", record);
   page.transact(() => itemOf(page).text.insert(0, typed));
   const online = Y.encodeStateAsUpdate(page, Y.encodeStateVector(server));

@@ -212,7 +212,7 @@ function replaced(text: string, copy: string, edit: (content: Y.XmlText) => void
   Y.applyUpdate(peer, seeded);
   const log = new DeliberateDeleteLog(() => Date.now());
   const pending = new PendingMoveStore(() => Date.now());
-  const record = (transaction: Y.Transaction) => log.record(transaction, [], []);
+  const record = (transaction: Y.Transaction) => log.record(transaction, [], [], transaction.local);
   page.on("afterTransaction", record);
   page.transact(() => edit(itemText(firstList(page).get(0))));
   page.off("afterTransaction", record);
@@ -459,7 +459,7 @@ function collectedRun(base: AnswerBase, typed: string, perToken: boolean): Colle
   Y.applyUpdate(peer, base.seeded);
   const log = new DeliberateDeleteLog(() => Date.now());
   const pending = new PendingMoveStore(() => Date.now());
-  const record = (transaction: Y.Transaction) => log.record(transaction, [], []);
+  const record = (transaction: Y.Transaction) => log.record(transaction, [], [], transaction.local);
   page.on("afterTransaction", record);
   page.transact(() => itemText(firstList(page).get(0)).insert(0, typed));
   const online = Y.encodeStateAsUpdate(page, Y.encodeStateVector(server));

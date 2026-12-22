@@ -176,7 +176,7 @@ function watchCarry(doc: Y.Doc, books?: Books): Watch {
   doc.on("afterTransaction", (transaction: Y.Transaction) => {
     watch.own.add(doc.clientID);
     if (!transaction.local) planned(transaction);
-    books?.log.record(transaction, [], []);
+    books?.log.record(transaction, [], [], transaction.local);
   });
   return watch;
 }

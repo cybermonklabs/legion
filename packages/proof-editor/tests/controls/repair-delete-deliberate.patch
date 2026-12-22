@@ -1,11 +1,11 @@
 --- a/packages/proof-editor/src/structural-carry-plugin.ts
 +++ b/packages/proof-editor/src/structural-carry-plugin.ts
-@@ -413,7 +413,7 @@
-    * record as they come.
+@@ -459,7 +459,7 @@
+    * document, which no host opens, would read the first one's origin-free writes as the page's.
     */
-   private record(transaction: Y.Transaction, reading: AnswerReading): void {
--    const local = transaction.local && !this.redrawWrites.has(transaction);
-+    const local = transaction.local;
-     const excluded = local ? excludedItems(transaction) : [];
-     if (!reading.inSeries || this.seriesRecorded) {
-       this.log.record(transaction, excluded, this.unwrittenDeletes(), local);
+   private pageChose(transaction: Y.Transaction): boolean {
+-    return transaction.local && !isEditorRepair(transaction) && !this.redrawWrites.has(transaction);
++    return transaction.local;
+   }
+ 
+   /**

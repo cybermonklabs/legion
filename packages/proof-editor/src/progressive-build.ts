@@ -628,7 +628,9 @@ export async function buildTheDocumentInBatches({
    *  changed - replaces the stale entries with its own. */
   const convert = (blocks: readonly Block[]): Fragment =>
     ydoc.transact(() => {
-      // Match native repairs: ySyncPluginKey origin without addToHistory metadata.
+      // y-prosemirror's origin and no `addToHistory` meta, as its own repairs: a block refused
+      // here, which `createNodeFromYElement` deletes in this transaction, reads as the editor's
+      // repair (`isEditorRepair`, ./editor-repair.ts) and never as the reader's edit.
       const made = initProseMirrorDoc(windowOnto(fragment, blocks), schema);
       for (const [type, node] of made.mapping) meta.mapping.set(type, node);
       return made.doc.content;

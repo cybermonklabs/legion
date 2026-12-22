@@ -156,3 +156,5 @@ Each patch here changes the package's `src`; run its rows with `bun test --timeo
 | Control | Rows it names (the `-t` pattern) |
 |---|---|
 | repair-delete-deliberate | `is no deliberate delete` |
+| build-repair-deliberate | `the item the build deletes as it draws them` |
+| redraw-merge-deliberate | `moves out of Alice.s own text` |

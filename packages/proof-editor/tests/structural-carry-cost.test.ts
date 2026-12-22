@@ -556,7 +556,7 @@ function listPair(write: (paragraph: Y.XmlElement) => void) {
   page.on("afterTransaction", (transaction: Y.Transaction) => {
     if (!transaction.local) pair.planned?.(transaction);
     const started = process.cpuUsage();
-    log.record(transaction, [], []);
+    log.record(transaction, [], [], transaction.local);
     const used = process.cpuUsage(started);
     pair.recordMs = (used.user + used.system) / 1000;
   });

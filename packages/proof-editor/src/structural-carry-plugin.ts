@@ -40,6 +40,7 @@ import * as Y from "yjs";
 import { earlierCopiesFallbacks, readAloneFallback } from "./answer-fallback-reports";
 import type { AnswerFallback, AnswerSeriesReader, EarlierCopies } from "./answer-series";
 import { blockIdOf } from "./editor/schema/block-ids";
+import { isEditorRepair } from "./editor-repair";
 import { cleanFormatsAround, deleteItemRanges, type ItemRange } from "./item-ranges";
 import { type Parked, parkedOf, parksMore } from "./parked-updates";
 import { addPromotionRange, PROMOTION_YIELD_META, PromotionYield } from "./promotion-yield";
@@ -183,9 +184,9 @@ export class StructuralCarry {
   private redrawMissed = false;
   /**
    * The transaction whose observers run while the binding's mutex is free, so y-prosemirror
-   * redraws it, until its `afterTransaction`; and the transactions that began inside the mutex
-   * meanwhile. Only the redraw takes the mutex then, so those are the deletes and moves it writes
-   * as it reads, as where it deletes an element the schema refuses: the page chose none of them.
+   * redraws it, until its `afterTransaction` or, where a listener before the carry's throws, its
+   * cleanup; and the transactions that began inside the mutex meanwhile. Only the redraw takes the
+   * mutex then, so those are the writes it makes as it reads (`pageChose`).
    */
   private redrawing: Y.Transaction | undefined;
   private readonly redrawWrites = new WeakSet<Y.Transaction>();
@@ -222,6 +223,7 @@ export class StructuralCarry {
     doc.on("beforeTransaction", this.beforeTransaction);
     doc.on("beforeObserverCalls", this.beforeObserverCalls);
     doc.on("afterTransaction", this.afterTransaction);
+    doc.on("afterTransactionCleanup", this.afterTransactionCleanup);
     this.series = series;
     this.endsListening = this.series?.onEnd(this.seriesEnded);
   }
@@ -280,6 +282,7 @@ export class StructuralCarry {
     this.doc.off("beforeTransaction", this.beforeTransaction);
     this.doc.off("beforeObserverCalls", this.beforeObserverCalls);
     this.doc.off("afterTransaction", this.afterTransaction);
+    this.doc.off("afterTransactionCleanup", this.afterTransactionCleanup);
     const shared = markers.get(this.doc);
     if (shared !== undefined && --shared.owners === 0) {
       shared.marker.detach();
@@ -355,6 +358,14 @@ export class StructuralCarry {
   };
 
   /**
+   * Ends the redraw of `transaction` where `afterTransaction` did not reach the carry, as where a
+   * listener before it threw: Yjs emits the cleanup from a `finally`.
+   */
+  private readonly afterTransactionCleanup = (transaction: Y.Transaction): void => {
+    if (this.redrawing === transaction) this.redrawing = undefined;
+  };
+
+  /**
    * Plans the carry of a remote transaction, then reads every transaction into the log: the plan
    * places each logged character by the neighbours it had before the transaction, and the log
    * then hands over those the transaction deleted, past the deletes the plan queued.
@@ -376,20 +387,24 @@ export class StructuralCarry {
 
   /**
    * Notes whether the view redrew `transaction` where it changed the fragment the adopted binding
-   * draws and began outside the binding's mutex (`beforeTransaction`). y-prosemirror skips a
-   * change only inside that mutex: remote changes, the compensating deletes, the promotion yield
-   * and an Undo begin outside it, while the binding's own writes and the deletes `_typeChanged`
-   * makes as it reads begin inside it. Yjs's `transact` is synchronous, so a transaction begun
-   * outside the mutex has its observers run outside it too, and the probe as it begins gives the
-   * redraw's own decision. y-prosemirror's redraw (`_typeChanged`) always dispatches a replace of
-   * the whole document, so a redraw that landed always leaves a new state; a redraw that threw, as
-   * where the selection it restores cannot be made, a change of that set skipped anyway, and a
-   * view already destroyed leave the state the transaction began with, and count as missed, which
-   * only drops writes: every flush drops its writes until a later redraw lands, since until then
-   * each dispatch would write that stale view. A redraw that lands ends an earlier miss: it
-   * rebuilds every block from the binding's mapping, which the redraw that threw had already
-   * rewritten. A view that leads its binding has redrawn, as where a plugin view gives a heading
-   * its derived id inside the redraw, and a write takes that along.
+   * draws and began outside the binding's mutex (`beforeTransaction`). y-prosemirror redraws a
+   * change whose observers run outside that mutex. Remote changes, the compensating deletes, the
+   * promotion yield and an Undo begin outside it, and Yjs's `transact` is synchronous, so their
+   * observers run outside it too and the probe as each begins gives the redraw's own decision;
+   * the binding's own writes begin inside it and run their observers there, so it skips them. A
+   * write the redraw makes as it reads (`redrawWrites`) begins inside the mutex, but its
+   * observers run after the redraw has let the mutex go, so y-prosemirror redraws it too; this
+   * probe leaves it out, which costs nothing: that redraw draws what the view already holds, and
+   * a miss in it would last only until a later noted redraw lands. y-prosemirror's redraw
+   * (`_typeChanged`) always dispatches a replace of the whole document, so a redraw that landed
+   * always leaves a new state; a redraw that threw, as where the selection it restores cannot be
+   * made, a change of that set skipped anyway, and a view already destroyed leave the state the
+   * transaction began with, and count as missed, which only drops writes: every flush drops its
+   * writes until a later redraw lands, since until then each dispatch would write that stale
+   * view. A redraw that lands ends an earlier miss: it rebuilds every block from the binding's
+   * mapping, which the redraw that threw had already rewritten. A view that leads its binding has
+   * redrawn, as where a plugin view gives a heading its derived id inside the redraw, and a write
+   * takes that along.
    */
   private noteRedraw(transaction: Y.Transaction): void {
     const before = this.statesBefore.get(transaction);
@@ -413,10 +428,9 @@ export class StructuralCarry {
    * record as they come.
    */
   private record(transaction: Y.Transaction, reading: AnswerReading): void {
-    const local = transaction.local && !this.redrawWrites.has(transaction);
-    const excluded = local ? excludedItems(transaction) : [];
+    const excluded = transaction.local ? excludedItems(transaction) : [];
     if (!reading.inSeries || this.seriesRecorded) {
-      this.log.record(transaction, excluded, this.unwrittenDeletes(), local);
+      this.log.record(transaction, excluded, this.unwrittenDeletes(), this.pageChose(transaction));
       return;
     }
     if (!reading.whole && this.series?.holdsRecord(transaction) === true) {
@@ -429,8 +443,23 @@ export class StructuralCarry {
     this.log.record(
       held === undefined ? transaction : reading.view,
       excluded,
-      this.unwrittenDeletes()
+      this.unwrittenDeletes(),
+      false
     );
+  }
+
+  /**
+   * Whether the page chose `transaction`, which the log reads as the page's own edit: a local
+   * transaction that is none of the writes the editor makes as it draws a change. Those are the
+   * editor's repairs (`isEditorRepair`), as where y-prosemirror deletes an element the schema
+   * refuses, which the progressive build's drawing makes before the adoption and the binding's
+   * redraw after it; and the other writes the binding's redraw makes as it reads, which begin
+   * inside its mutex while it redraws (`redrawWrites`), as where it merges two texts of the
+   * page's with no origin. That mutex is this editor surface's own: a second surface on one
+   * document, which no host opens, would read the first one's origin-free writes as the page's.
+   */
+  private pageChose(transaction: Y.Transaction): boolean {
+    return transaction.local && !isEditorRepair(transaction) && !this.redrawWrites.has(transaction);
   }
 
   /**
@@ -443,7 +472,9 @@ export class StructuralCarry {
     this.held = undefined;
     this.seriesRecorded = false;
     if (held === undefined || this.destroyed) return;
-    dropOnFailure("the deletion log", () => this.log.record(held, [], this.unwrittenDeletes()));
+    dropOnFailure("the deletion log", () =>
+      this.log.record(held, [], this.unwrittenDeletes(), false)
+    );
   };
 
   /**

@@ -1,10 +1,10 @@
 import { MessageType } from "@hocuspocus/provider";
 import { readVarUint } from "lib0/decoding";
 import { createEncoder, toUint8Array, writeUint8Array, writeVarUint8Array } from "lib0/encoding";
-import { ySyncPluginKey } from "y-prosemirror";
 import { messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
 import * as Y from "yjs";
 
+import { isEditorRepair } from "./editor-repair";
 import { addsPendingDeletes, missingClientsOf, parkedOf } from "./parked-updates";
 import {
   keepInMemory,
@@ -237,18 +237,6 @@ function addsParking(scratch: Y.Doc, update: Uint8Array): boolean {
     (client) => !beforeMissing.has(client)
   );
   return addsMissingClient || addsPendingDeletes(beforeDeletes, parkedOf(scratch).deletes);
-}
-
-/**
- * Whether a local transaction is the editor's repair of the document, not an edit. y-prosemirror
- * (1.3.7, `sync-plugin.js`) deletes an element or text it cannot build with the editor's schema
- * (`createNodeFromYElement`, `createTextNodesFromYText`): an element a newer build wrote, for one.
- * It makes that deletion in a transaction of its own whose origin is its sync plugin key. An edit
- * typed in the editor has the same origin, but its transaction always carries the `addToHistory`
- * meta, which the sync plugin's view update sets.
- */
-function isEditorRepair(origin: unknown, transaction: Y.Transaction): boolean {
-  return origin === ySyncPluginKey && !transaction.meta.has("addToHistory");
 }
 
 /**
@@ -729,7 +717,7 @@ export function startPendingSync({
     if (destroyed || origin === remoteOrigin || origin === RECOVERY) {
       return "ignored";
     }
-    if (isEditorRepair(origin, transaction)) {
+    if (isEditorRepair(transaction)) {
       return refusing || holdsUnanswered() ? "repair" : "ignored";
     }
     if (refusing) {

@@ -120,8 +120,8 @@ export class DeliberateDeleteLog implements DeletionLog {
   >();
   private readonly formats = new Map<string, Map<string, RemovedFormat>>();
   /**
-   * The look each character a local transaction inserted into a textblock that holds a logged
-   * character was written with, as `marksKey` writes it, by item, with when, oldest first:
+   * The look each character a transaction the page chose inserted into a textblock that holds a
+   * logged character was written with, as `marksKey` writes it, by item, with when, oldest first:
    * `writtenLook` answers it within 60 s, at most `DELETION_LOG_BOUND` of them.
    */
   private readonly writtenLooks = new Map<
@@ -207,12 +207,12 @@ export class DeliberateDeleteLog implements DeletionLog {
   /**
    * Reads `transaction` inside `afterTransaction`, before Yjs collects what it deleted, and after
    * the carry planned it. `queued` names the compensating deletes the page planned and has not
-   * written yet. `local` says whether the page wrote the transaction: a local transaction, but
-   * not one y-prosemirror writes as it redraws another, as where it deletes an element the schema
-   * refuses, which the page did not choose and which reads here as another writer's.
+   * written yet. `pageChose` says whether the page chose the transaction: a local one, but none
+   * the editor writes as it draws a change, as where it deletes an element the schema refuses,
+   * which reads here as another writer's.
    *
-   * Of a local transaction, it logs the list items and rows the transaction deleted whose block
-   * id it wrote onto no other element (so the page's own Tab, Shift-Tab and promotion log
+   * Of a transaction the page chose, it logs the list items and rows the transaction deleted whose
+   * block id it wrote onto no other element (so the page's own Tab, Shift-Tab and promotion log
    * nothing), and each character it deleted inside a textblock it kept, whose block id it did not
    * rewrite, under a list item or row. It never logs an item `excluded` names: the deletes of the
    * carry and of the promotion yield, which their write's marker names, while every other delete
@@ -229,28 +229,28 @@ export class DeliberateDeleteLog implements DeletionLog {
    * Of every transaction, the page's or another writer's, it reads each textblock it kept whose
    * block id holds a logged character and where it deleted a character or an inline node, and
    * hands each entry there whose neighbour it deleted a visible one in its place (`handOver`).
-   * A textblock where the transaction only inserted is read only where a local transaction may
-   * restore a logged character in it, so typing costs no read of its paragraph, and a remote
-   * transaction costs nothing while the log holds no character.
+   * A textblock where the transaction only inserted is read only where a transaction the page
+   * chose may restore a logged character in it, so typing costs no read of its paragraph, and any
+   * other transaction costs nothing while the log holds no character.
    *
-   * Of a local transaction, it also keeps, in each textblock it read that holds a logged character
-   * then, the format items the transaction deleted, which Yjs removes beside a deleted character
-   * where they set nothing any more (`removedFormats`): a planner that finds them collected
-   * reads them as format items rather than as characters it cannot name; and the look it wrote
-   * each character it inserted there with (`writtenLook`), which a Yjs format cleanup the page
-   * runs after another writer's edit can change since.
+   * Of a transaction the page chose, it also keeps, in each textblock it read that holds a logged
+   * character then, the format items the transaction deleted, which Yjs removes beside a deleted
+   * character where they set nothing any more (`removedFormats`): a planner that finds them
+   * collected reads them as format items rather than as characters it cannot name; and the look
+   * it wrote each character it inserted there with (`writtenLook`), which a Yjs format cleanup the
+   * page runs after another writer's edit can change since.
    */
   record(
     transaction: Y.Transaction,
     excluded: readonly ItemRange[],
     queued: Iterable<ItemRange>,
-    local = transaction.local
+    pageChose: boolean
   ): void {
     this.prune();
-    if (!local && this.characterEntries.size === 0) return;
+    if (!pageChose && this.characterEntries.size === 0) return;
     const { written, elements, units } = readTransaction(
       transaction,
-      local,
+      pageChose,
       new ItemRangeSet(excluded),
       new ItemRangeSet(queued),
       (blockId) => this.characterEntries.has(blockId)
@@ -274,14 +274,14 @@ export class DeliberateDeleteLog implements DeletionLog {
       const pairings = sameRewrites(first.rewrites, last.rewrites)
         ? [new Rewrites(reading, first.rewrites)]
         : [new Rewrites(reading, first.rewrites), new Rewrites(reading, last.rewrites)];
-      if (local) {
+      if (pageChose) {
         this.retireCharacters(
           blockId,
           restored.filter((each) => first.unpaired.has(each) || last.unpaired.has(each))
         );
       }
       this.handOver(reading, pairings);
-      if (!local) continue;
+      if (!pageChose) continue;
       const windows = windowsByLook(restored);
       for (const character of deleted) {
         if (mayWriteAgain(windows, character)) continue;
@@ -550,17 +550,17 @@ export class DeliberateDeleteLog implements DeletionLog {
 }
 
 /**
- * What a transaction wrote and deleted. Of a local transaction (`local`, as `record` says): the
+ * What a transaction wrote and deleted. Of one the page chose (`pageChose`, as `record` says): the
  * block ids it wrote onto live elements, and the block ids of the list items and rows it deleted,
  * or kept but took the block id off, that no live element holds after it. Of every transaction:
- * each textblock it kept under a list item or row, read where it deleted a character there and is
- * local, or where `holdsCharacters` says the log holds a character of its block id and it deleted
- * a character or an inline node there, or is local and inserted a character there, which may
- * restore one.
+ * each textblock it kept under a list item or row, read where the page chose it and it deleted a
+ * character there, or where `holdsCharacters` says the log holds a character of its block id and
+ * it deleted a character or an inline node there, or the page chose it and it inserted a character
+ * there, which may restore one.
  */
 function readTransaction(
   transaction: Y.Transaction,
-  local: boolean,
+  pageChose: boolean,
   excluded: ItemRangeSet,
   queued: ItemRangeSet,
   holdsCharacters: (blockId: string) => boolean
@@ -592,7 +592,7 @@ function readTransaction(
     }
   };
   const textOwner = (text: unknown) => (text instanceof Y.XmlText ? text._item?.parent : undefined);
-  if (local) {
+  if (pageChose) {
     forEachNewStruct(transaction, (struct) => {
       const blockId = writtenBlockId(struct);
       if (blockId !== undefined) written.add(blockId);
@@ -650,11 +650,11 @@ function readTransaction(
     });
   }
   const units = [...textblocks].flatMap(([textblock, { blockId, deleted, unit }]) =>
-    (local && deleted) || holdsCharacters(blockId)
+    (pageChose && deleted) || holdsCharacters(blockId)
       ? [readTextblock(transaction, textblock, blockId, unit, excluded, queued)]
       : []
   );
-  if (!local) return { elements: [], units, written };
+  if (!pageChose) return { elements: [], units, written };
   for (const { blockId, owner } of relabeled) {
     const now: unknown = owner.getAttribute(BLOCK_ID_ATTR);
     if (typeof now === "string" && handed.has(now)) continue;
