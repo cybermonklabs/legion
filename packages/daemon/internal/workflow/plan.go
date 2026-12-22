@@ -83,7 +83,7 @@ func (e *Engine) groupOf(ctx context.Context, tx pgx.Tx, issue string) (record.A
 
 // planFirstStep settles the chosen plan before the gate starts its workers.
 func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	var work issueWork
+	var work record.IssueWork
 	choice, err := e.selectFirstPlan(ctx, tx, &issue, false, &work)
 	if err != nil {
 		return err

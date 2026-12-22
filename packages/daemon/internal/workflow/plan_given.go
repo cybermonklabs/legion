@@ -354,7 +354,7 @@ func (e *Engine) nameClaims(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // of attestation follow its other reasons in one refusal.
 func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given *givenVersion) (*intake.Refusal, error) {
 	var err error
-	var work issueWork
+	var work record.IssueWork
 	if given.stored, err = e.store.Plan(ctx, tx, fact.Issue, fact.Generation); err != nil {
 		return nil, err
 	}
@@ -650,7 +650,7 @@ type writtenVersion struct {
 // writeVersion stores fact's version as the version in force, the rows versionRefusal built and
 // named (given, givenRows): each unchanged task and each running task whose text alone changes
 // keeps its steps and standing. Each other changed task takes its new steps. Removed tasks, none of
-// which has implementation work (compareVersion, issueWork.of), lose their rows. A version that
+// which has implementation work (compareVersion, record.IssueWork.Of), lose their rows. A version that
 // moves the merge away from its current task ends the open retro beside that merge before
 // writing the new plan (endRetroBesideMerge, record.RetroEndMergeMoved). If the issue is out of
 // the workflow, afterVersion's startReady starts its work again in the same fact.
