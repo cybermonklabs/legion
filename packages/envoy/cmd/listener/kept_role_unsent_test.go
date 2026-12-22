@@ -35,12 +35,13 @@ import (
 // and once the connection is back takes the guard again and lists the lanes. The hold cuts the main
 // connection and refuses every reconnect before the discovery starts. The row takes the guard while
 // the discovery has not returned and the connection is still down, gives it back, and lets the
-// connection back. The take of the guard is bounded by lockLetGoBound, every other wait by the
+// connection back. Every wait of the row, the take of the guard among them, is bounded by the
 // test's deadline alone, and the discovery's window runs on a fake clock nothing moves.
 //
 // The control is stored.go with KeptRoleForLaneSubjects' own wait for the connection before its
 // request (ensureConnWithContext), which the mark does not shorten: the discovery waits for the
-// connection with the guard held, and the row fails at its take of the guard.
+// connection with the guard held, and the row fails at its take of the guard, at the test's
+// give-up.
 func TestAKeptLaneDiscoveryUnderTheGuardLetsItGoWhileTheConnectionIsDown(t *testing.T) {
 	t.Parallel()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
@@ -82,8 +83,8 @@ func TestAKeptLaneDiscoveryUnderTheGuardLetsItGoWhileTheConnectionIsDown(t *test
 // handover's bounds run on (heldResolutionClock) holds the pass at its resolution's bound until the
 // hold has cut the main connection and refuses every reconnect, so the resolution is made with the
 // connection down; the row takes the guard while the connection is down, gives it back, and lets
-// the connection back. The take of the guard is bounded by lockLetGoBound and the row's other
-// waits by the test's deadline alone; the handover keeps its own bounds on the real clock.
+// the connection back. Every wait of the row, the take of the guard among them, is bounded by the
+// test's deadline alone; the handover keeps its own bounds on the real clock.
 //
 // The control is role_keep_lanes.go's pass going on from that loss as from a resolution that did
 // not answer: its walk with no holder stops at the copy, no claim record names a holder, so the
@@ -703,11 +704,12 @@ func (r *unsentWriteRig) cursor(t *testing.T) bus.KeptRoleCursor {
 	return stored.Cursor
 }
 
-// requireGuardLetGoWhileDown takes role's guard from guards, waiting lockLetGoBound for whatever
-// holds it to let it go, as TestARoleKeepGuardIsReleasedBeforeWaitingForReconnect waits, and gives
-// it back. It fails the test where the guard is still held at that bound, where what holds it
-// returned first, on returned, or where client's connection reads up again while the hold still
-// refuses every reconnect, so a guard the row took is one let go while the connection was down.
+// requireGuardLetGoWhileDown takes role's guard from guards, waiting for whatever holds it to let
+// it go with no bound but the test's give-up, and gives it back. It fails the test where the guard
+// is still held at the give-up, or let go only once the give-up had come (tookAtTheGiveUp), where
+// what holds it returned first, on returned, or where client's connection reads up again while
+// the hold still refuses every reconnect, so a guard the row took is one let go while the
+// connection was down.
 func requireGuardLetGoWhileDown[T any](t *testing.T, guards *roleKeepGuards, client *bus.Client, role string, returned <-chan T) {
 	t.Helper()
 	takeGuardLetGoWhileDown(t, guards, client, role, returned)()
@@ -717,11 +719,14 @@ func requireGuardLetGoWhileDown[T any](t *testing.T, guards *roleKeepGuards, cli
 // it returns the release of the guard it took.
 func takeGuardLetGoWhileDown[T any](t *testing.T, guards *roleKeepGuards, client *bus.Client, role string, returned <-chan T) func() {
 	t.Helper()
-	guardCtx, cancel := context.WithTimeout(testwait.Context(t), lockLetGoBound)
-	release, taken := guards.hold(guardCtx, role)
-	cancel()
+	ctx := testwait.Context(t)
+	release, taken := guards.hold(ctx, role)
+	if taken && tookAtTheGiveUp(t, ctx) {
+		release()
+		taken = false
+	}
 	if !taken {
-		t.Fatalf("role %s's guard was not let go within %s while the connection was down: the call under it waits for the connection with the guard held", role, lockLetGoBound)
+		t.Fatalf("role %s's guard was not let go while the connection was down, before the test's give-up: the call under it waits for the connection with the guard held", role)
 	}
 	select {
 	case got := <-returned:

@@ -23,10 +23,11 @@ import (
 // guard again, reads the records again, runs the record's pass, which copies the previous holder's
 // message onto the role's kept lane, and hands that copy and the copy kept before it to the role's
 // holder. The hold withholds the read's reply, which the guard holds (the control), then cuts the
-// connection and refuses every reconnect.
+// connection and refuses every reconnect. The handover's bounds, its window among them, run on a
+// clock nothing moves (newHeldBounds), so nothing but the handover lets the guard go.
 //
 // The negative control waits for the connection (bus.Reconnected) in keptRoleGuard.awaitReconnect
-// before it lets the guard go: the row fails at its take of the guard.
+// before it lets the guard go: the row fails at its take of the guard, at the test's give-up.
 func TestATakenRoleDrainWhoseTakeoverRecordsReadTheDropLostLetsTheGuardGo(t *testing.T) {
 	t.Parallel()
 	const (
@@ -55,6 +56,7 @@ func TestATakenRoleDrainWhoseTakeoverRecordsReadTheDropLostLetsTheGuardGo(t *tes
 	}
 
 	cfg := harness.config
+	cfg.clock = newHeldBounds()
 	var (
 		mu     sync.Mutex
 		handed []string

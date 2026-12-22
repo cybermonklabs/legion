@@ -22,10 +22,13 @@ import (
 // again (legionagents.Store.PutAll, prepare, write). The row loses, in turn, the claim's create of
 // a session the bucket holds no key for, the claim's update of a recorded session, and the first
 // index key's put after a claim that landed. The registry's clock is the row's, moved before the
-// lost write and again before the batch sent again, so the recorded_at that batch is answered with
-// tells the landed claim read back, whose recorded_at it keeps, from a claim made anew, which
-// would carry the later time. The hold withholds the reply to the lost request, then cuts the
-// connection and refuses every reconnect until the route has answered.
+// lost write and again before the batch sent again. In the claim create's row, the recorded_at that
+// batch is answered with tells the landed claim read back, whose recorded_at it keeps, from a claim
+// made anew, which would carry the later time. In the claim update's row, the session's first batch
+// already stored that recorded_at, so the read-back shows only in the 200 the batch sent again is
+// answered with, which UpdateWithin's revision check gives only to a claim at the revision the lost
+// update landed. The hold withholds the reply to the lost request, then cuts the connection and
+// refuses every reconnect until the route has answered.
 //
 // The controls are writeLegionAgentError with no Retry-After, at which the row fails at its check
 // of the 503's header, and prepare reading no stored session key, at which the batch sent again
