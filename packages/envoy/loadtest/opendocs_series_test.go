@@ -803,7 +803,7 @@ func TestOpenDocsSeriesNamesADriveSocketWithNoLine(t *testing.T) {
 	if d := series.Drive; d == nil || d.Sockets != 7 || d.LinesMissing != 4 {
 		t.Errorf("drive %+v, want sockets 7 and lines_missing 4", series.Drive)
 	}
-		_, all, drive := openDocsSeriesTestCounts(t, series)
+	_, all, drive := openDocsSeriesTestCounts(t, series)
 	wantAll, wantDrive := []int{5, 4, 3, 0, 0}, []int{4, 3, 2, 0, 0}
 	if !slices.Equal(all, wantAll) || !slices.Equal(drive, wantDrive) {
 		t.Errorf("all %v, drive %v; want %v and %v", all, drive, wantAll, wantDrive)
