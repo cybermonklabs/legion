@@ -18,7 +18,7 @@ import (
 const (
 	treeFenceVersion    = 20261222035058
 	treeFenceLockBudget = 15 * time.Second
-	treeFenceTriggers   = 2 * 84 // one row and one statement trigger per fenced table
+	treeFenceTriggers   = 2 * 85 // one row and one statement trigger per fenced table
 )
 
 // fenceWriterStore opens a database at the migration immediately before the tree fence. It
