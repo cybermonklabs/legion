@@ -92,10 +92,12 @@ type AuthorityConfig struct {
 	// error it answers discards the pass.
 	AfterValidation func(ctx context.Context, subject string, validation uint64) error
 	// Discarded counts each pass the writer discards before its copy is stored in ENVOY_CONTROL,
-	// its owner running: the replica's envoy_fanout_passes_discarded_total. A run of discards
+	// its owner running, as the series envoy_fanout_passes_discarded_total. A run of discards
 	// longer than ENVOY_NOTIFICATIONS' age past ENVOY_CONTROL's, followed by a fill and a takeover,
-	// leaves a copy beside an empty pass subject, which stops that takeover at damage; the count
-	// warns of such a run long before. nil counts nothing.
+	// leaves a copy beside an empty pass subject, which stops that takeover at damage; the count is
+	// there to warn of such a run long before, and feeds nothing: no decision of the writer's reads
+	// it, no alert reads it or the error line Pass logs beside it, and the fan-out prototype
+	// (cmd/fanoutproto) sets none, so no replica exports it. nil counts nothing.
 	Discarded *metrics.Counter
 }
 

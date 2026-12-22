@@ -3,7 +3,9 @@
 package store_test
 
 import (
+	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -209,5 +211,76 @@ func TestAPassInFlightThroughARestoreUnderAHoldDoesNotLandWithItsStaleTips(t *te
 				t.Fatalf("the owner stopped: %v; want it going on", err)
 			}
 		})
+	}
+}
+
+// A write of a pass that meets a writer hold delays partition 0's passes and stops none. The owner
+// runs its passes on a fake clock (store.AuthorityWriter.Run), on a storage connection that
+// reconnects with no reconnect buffer, as a deployment's does. Pass 1 is stored at once. Pass 2's
+// reads of Cipher are held at its tick, one pass interval in; the proxy cuts the connection, as the
+// hold does, and the reads are let go. Pass 2's copy, its first write, reads the stores' identities
+// again first, and that read, made while the connection is down, decides nothing, so pass 2 is
+// discarded with nothing written and the owner running, and the next tick is armed one pass interval
+// after pass 2's. The connection comes back, and at that tick pass 3 is stored in both streams.
+func TestAPassDiscardedUnderAHoldIsFollowedByAStoredPassOneIntervalLater(t *testing.T) {
+	w := startWorld(t)
+	cipher := startCipher(t, "P01")
+	cipher.dispatch.answer("P01", "acme/pub")
+	start := time.Now()
+	fake := clocktest.New(start)
+	cfg := config(0, holderA)
+	cfg.Clock = fake
+	// A deployment's storage connection keeps no reconnect buffer (bus.Connect), so nats.go refuses
+	// a send made while it reconnects rather than sending it once it is back.
+	conn, proxy := w.rig.ConnectFanout(t, 0, append(reconnecting(), natsgo.ReconnectBufSize(-1))...)
+	owner, err := store.Acquire(testnats.Context(t), conn, cfg)
+	if err != nil {
+		t.Fatalf("acquire partition 0 as %s: %v", holderA, err)
+	}
+	a := authorityWriter(t, owner, cipher, store.AuthorityConfig{}, "P01")
+	// Run's context, as a replica's, names no deadline, so each request bounds itself.
+	ctx, cancel := context.WithCancel(context.Background())
+	ran, ended := make(chan error, 1), make(chan struct{})
+	go func() {
+		ran <- a.Run(ctx)
+		close(ended)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-ended
+	})
+	awaitPasses(t, w, 1)
+
+	due := start.Add(store.AuthorityPassEvery)
+	fake.AwaitArmedAt(t, "pass 2's tick", due)
+	held, release := cipher.dispatch.hold("P01")
+	fake.Set(due)
+	requireHeldBefore(t, "pass 2's read of Cipher", held, ran)
+	reconnects := conn.Stats().Reconnects
+	proxy.Cut()
+	testwait.Until(t, "the storage connection to drop", func() (natsgo.Status, bool) {
+		status := conn.Status()
+		return status, status != natsgo.CONNECTED
+	})
+	release()
+	next := due.Add(store.AuthorityPassEvery)
+	testwait.UntilBeforeAnswer(t, "the tick after pass 2 armed for "+next.Format(time.RFC3339Nano), "the authority writer's Run", ran, func() ([]time.Time, bool) {
+		armed := fake.Armed()
+		return armed, slices.ContainsFunc(armed, next.Equal)
+	})
+	lead := fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{})
+	if copies, passes := len(lead.Control.Passes()), len(lead.Notifications.Passes()); copies != 1 || passes != 1 || owner.Err() != nil {
+		t.Fatalf("after pass 2 under the hold %s holds %d copies and %s %d passes, the owner's stop %v; want pass 1 alone in each and the owner running", topology.ControlStream, copies, bus.Stream, passes, owner.Err())
+	}
+
+	proxy.Restore()
+	testwait.Until(t, "the storage connection to come back after the hold", func() (uint64, bool) {
+		return conn.Stats().Reconnects, conn.Stats().Reconnects > reconnects && conn.IsConnected()
+	})
+	fake.Set(next)
+	awaitPasses(t, w, 2)
+	lead = fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{})
+	if lead.Ahead != 0 || len(lead.Control.Passes()) != 2 || owner.Err() != nil {
+		t.Fatalf("at the tick after pass 2 %s holds the copies %+v, leading by %d, and the owner's stop is %v; want pass 3 stored in both and the owner running", topology.ControlStream, lead.Control.Passes(), lead.Ahead, owner.Err())
 	}
 }
