@@ -335,7 +335,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		phase, view.At = step.Phase, place
 	}
 	ended, worked := endingOf(s, view, phase, row, entry)
-	pr := s.PullRequest
 	// A step that runs again in place at the merge records its pass and moves nothing, at every
 	// phase (LEGION 2026-12-17 23:31Z, point 2: "a pass records and moves nothing, a fail returns the
 	// task as R24 says"): its pass is rerunPassed, never moveOn, so the task does not leave its merge
