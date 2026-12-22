@@ -42,7 +42,11 @@ test.each([
 ])("multiprocess provider: image=$image binaries=$binaries tool=$tool missing=$missing", (row) => {
   const { root, bin, env } = fixture();
   if (row.missing) unlinkSync(join(env.PGBIN, row.missing));
-  writeFileSync(join(bin, "bunx"), '#!/bin/bash\nprintf "%s\\n" "$DISPATCH_E2E_PG_IMAGE" "$DISPATCH_E2E_PG_BIN"\n', { mode: 0o755 });
+  writeFileSync(
+    join(bin, "bunx"),
+    '#!/bin/bash\nprintf "%s\\n" "$DISPATCH_E2E_PG_IMAGE" "$DISPATCH_E2E_PG_BIN"\n',
+    { mode: 0o755 }
+  );
   const result = Bun.spawnSync(
     ["bash", "e2e/multiprocess-run.sh", "sign-in", "--project=chromium"],
     {
@@ -53,7 +57,7 @@ test.each([
         DISPATCH_E2E_PG_BIN: row.binaries,
         PGBIN: row.tool ? env.PGBIN : "",
       },
-    },
+    }
   );
   expect(result.exitCode).toBe(row.code);
   if (row.code === 0) {
