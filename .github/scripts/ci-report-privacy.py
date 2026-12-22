@@ -27,19 +27,29 @@ def settings():
         name, _, digest = image.partition('@sha256:')
         values.update((name, digest))
     for line in os.environ.get('BAZEL_REMOTE_CA_CERTIFICATE', '').splitlines():
-        if not line.startswith('-----'):
+        line = line.strip()
+        if line and not line.startswith('-----'):
             values.add(line)
     return values - {''}
 
 
-def report_pattern(values):
-    forms = set(values)
-    for value in values:
-        forms.add(html.escape(value))
+def report_redactor(values):
+    replacements = dict.fromkeys(values, '***')
+    endpoint = os.environ.get('BAZEL_REMOTE_EXECUTOR', '')
+    if endpoint:
+        # The merge bot reads the cache option as a URL. It never connects to that URL.
+        url = urlsplit(endpoint)
+        if url.scheme == 'grpcs' and url.hostname:
+            replacements[endpoint] = 'grpcs://redacted.invalid'
+            replacements[url.netloc] = replacements[url.hostname] = 'redacted.invalid'
+    forms = {}
+    for value, replacement in replacements.items():
         escaped = json.dumps(value)[1:-1]
-        forms.add(escaped)
-        forms.add(escaped.translate({ord(c): f'\\u{ord(c):04x}' for c in "=&<>'"}))
-    return re.compile(b'|'.join(re.escape(value.encode()) for value in sorted(forms, key=len, reverse=True)))
+        for form in (value, html.escape(value), escaped,
+                     escaped.translate({ord(c): f'\\u{ord(c):04x}' for c in "=&<>'"})):
+            forms[form.encode()] = replacement.encode()
+    pattern = re.compile(b'|'.join(map(re.escape, sorted(forms, key=len, reverse=True))))
+    return lambda data: pattern.sub(lambda match: forms[match[0]], data)
 
 
 def clean_event(line, redact):
@@ -75,10 +85,7 @@ def main():
             escaped = value.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
             print(f'::add-mask::{escaped}')
     elif values:
-        pattern = report_pattern(values)
-
-        def redact(data):
-            return pattern.sub(b'***', data)
+        redact = report_redactor(values)
 
         for path in Path(sys.argv[1]).rglob('*'):
             if not path.is_file():

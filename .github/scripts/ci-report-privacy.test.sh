@@ -32,6 +32,7 @@ with tempfile.TemporaryDirectory() as directory:
     }}
     event = {'buildToolLogs': {'log': [{'name': 'tool output', 'contents': base64.b64encode(image.encode()).decode()}]}}
     bep.write_text(''.join(json.dumps(item) + '\n' for item in (
+        {'started': {'uuid': '33dc153c-7ed7-42cd-b9f8-92a637b4c23c'}},
         {'structuredCommandLine': {'endpoint': endpoint, 'instance': settings['BAZEL_REMOTE_INSTANCE']}}, result, event,
     )))
     with bep.open('a') as partial:
@@ -39,12 +40,15 @@ with tempfile.TemporaryDirectory() as directory:
     text.write_text(f'<testsuite><system-err>{host} {repository} {ca_line}</system-err></testsuite>\n')
 
     def exposed():
-        return {s for s in (host, repository, ca_line) if s in bep.read_text() or s in text.read_text()}
+        published = bep.read_text() + text.read_text()
+        return {s for s in (host, repository, ca_line) if s in published}
 
     assert exposed() == {host, repository, ca_line}, 'negative control contains no private values'
     subprocess.run(['python3', helper, str(root)], env={**os.environ, **settings}, check=True)
     assert not exposed(), 'publication contains a private value'
-    command_line, test, tool_log = map(json.loads, bep.read_text().splitlines())
+    start, command_line, test, tool_log = map(json.loads, bep.read_text().splitlines())
+    assert start['started']['uuid'] == '33dc153c-7ed7-42cd-b9f8-92a637b4c23c'
+    assert command_line['structuredCommandLine']['endpoint'] == 'grpcs://redacted.invalid'
     assert command_line['structuredCommandLine']['instance'] == 'hermetic-test'
     assert test['id']['testResult']['label'] == '//example:proof'
     assert test['testResult']['status'] == 'PASSED' and test['testResult']['cachedLocally'] is False
