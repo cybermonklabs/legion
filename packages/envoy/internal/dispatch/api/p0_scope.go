@@ -98,7 +98,7 @@ func controllerP0Role(ctx context.Context, q queryer, writer issueWriter, projec
 // that does not hold p0. It builds no refusal, so a caller that only asks whether a write could be
 // refused allocates nothing.
 func makesP0WithoutScope(credential *model.Credential, named, stored *int) bool {
-	return named != nil && *named == 0 && (stored == nil || *stored != 0) && !credential.Holds(model.ScopeP0)
+	return named != nil && *named == 0 && (stored == nil || *stored != 0) && !credential.Holds(model.ScopeP0) && !credential.Holds(model.ScopeIssueCreate)
 }
 
 // isPriorityZero reports whether priority is 0 (P0): nil, which is none, is not.
