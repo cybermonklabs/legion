@@ -171,10 +171,16 @@ export type CatchupPassOutcome = (typeof CATCHUP_PASS_OUTCOMES)[number];
  * most 16 repositories, every spelling of a name with four such places. Its repositories name at
  * most 256 projects in all, ten times the 25 projects Dispatch listed on 2026-12-20. The index
  * lists at most 400 keys, the count fan-out's authority writer is bounded at. The largest legal
- * record, 16 repositories with owner and name at their longest and 256 projects of ten characters
- * among them, encodes in 6,159 bytes, and the largest legal index, 400 keys of 140 bytes with
- * sequences of 16 digits, in 69,623: each below ENVOY_NOTIFICATIONS' floor of 87,762 bytes
- * (`NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES`), which the tests of both codecs assert.
+ * record, a predecessor_seq of 16 digits and 16 repositories with owner and name at their longest
+ * and 256 projects of ten characters among them, encodes in 6,194 bytes, and the largest legal
+ * index, 400 keys of 140 bytes with sequences of 16 digits, in 69,623: each below
+ * ENVOY_NOTIFICATIONS' floor of 87,762 bytes (`NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES`), which the
+ * tests of both codecs assert. A pass's fixed framing, predecessor_seq and authority_index_seq at
+ * JSON_SEQUENCE_MAX, is 102 bytes. Its longest project line is 104 bytes: a ten-character key, a
+ * failed outcome, last_succeeded_seq at JSON_SEQUENCE_MAX and private visibility. A pass with N
+ * lines therefore encodes in at most 102 + 104N + max(N - 1, 0) bytes, and a pass lists at most
+ * CATCHUP_AUTHORITY_PROJECTS_MAX projects, the bound of an authority record's projects, so the
+ * largest legal pass, 256 such lines, encodes in 26,981 bytes, below the same floor.
  */
 export const CATCHUP_AUTHORITY_REPOSITORIES_MAX = 16;
 export const CATCHUP_AUTHORITY_PROJECTS_MAX = 256;
@@ -465,6 +471,41 @@ export const CATCHUP_SESSION_EXPORTS: readonly CatchupExport[] = [
 /** The header each replay frame carries beside the frame headers: its value is the operator
  *  identity the replay subject names. */
 export const CATCHUP_REPLAY_HEADER = "Envoy-Replay" as const;
+
+/**
+ * The header of a validation record: a message with an empty body on a repository key's authority
+ * subject, `notifications.envoy.authority.repository.<owner>.<repo>`, or on the pass subject,
+ * `notifications.envoy.authority.pass`, which fan-out's owner of partition 0 stores in each owner
+ * term before its first record on that subject, expecting the subject's last sequence Q that it
+ * read. The header's one value is Q as `formatSequence` writes it, with no sign and no leading
+ * zero, and 0 where the subject held no message. A validation record holds no set and no
+ * visibility and decides nothing: its store carries the subject's own condition, not the copy
+ * fence. The next record on the subject names it as its `predecessor_seq`. A validation record at
+ * X that expects Q claims that the subject's last message before X is the one at Q, none where Q is
+ * 0. One that expects a Q above 0 stands as stored only where a STREAM.INFO reading shows the stream
+ * denying deletes and per-message TTLs: NATS then stores a write that expects a last sequence above
+ * 0 only where the subject's last message is the one at Q, and refuses it where that message cannot
+ * be read. On any other stream, where NATS can take an older sequence as a subject's last one once
+ * the subject's last message leaves while others stay, it is checked as one that expects 0 is. A
+ * write that expects 0 can pass through a read fault, so the claim of a record checked this way
+ * holds only where one scan of the subject at the stream's leader finds no message of the subject
+ * between Q and X and is complete. After the scan, a STREAM.INFO reading gives the subject's count
+ * and the stream's last sequence L; the scan goes on through L, and it is complete where the
+ * subject's count equals the scanned messages at or below L that are still stored. A reader counts
+ * those in one of two ways: from the oldest scanned message that a read by sequence at the leader
+ * still finds, only where that reading shows the stream denying deletes and per-message TTLs, so
+ * that a message leaves the subject only from its front; or by a second read by sequence of each
+ * scanned message. Any shortfall reads again, whatever L does, since a message stored between the
+ * reading's sample of L and its count of the subject counts without lying at or below L; three
+ * shortfalls in a row, and a read that cannot be made, answer unavailable. A claim's result stands
+ * for the stream's identity and X. A reader or a walk that reaches a validation record whose claim
+ * holds reads the message at Q in its place, none where Q is 0 (`decodeCatchupChained`); one whose
+ * complete scan finds a message between Q and X is a race write, which proves nothing, and the
+ * reader or walk goes on from the subject's last message before X that the complete scan read, so
+ * that branch too reads again on a shortfall and answers unavailable after three in a row.
+ * At the largest Q, one below the largest sequence, its header line is 50 bytes.
+ */
+export const CATCHUP_AUTHORITY_VALIDATION_HEADER = "Envoy-Authority-Validation" as const;
 
 /** The source of a dead letter's notice to its sender, and the prefix of its envelope's dedupe
  *  key. */

@@ -338,6 +338,14 @@ const (
 // value is the operator identity the replay subject names. Generated from CATCHUP_REPLAY_HEADER.
 const CatchupReplayHeader = "Envoy-Replay"
 
+// CatchupAuthorityValidationHeader is the header of a validation record, a message with an empty
+// body on a repository key's authority subject or on the pass subject that fan-out's owner of
+// partition 0 stores in each owner term before its first record there: its one value is the
+// subject's last sequence the owner read and expected, as native.FormatSequence writes it, 0 where
+// the subject held no message. DecodeCatchupChained reads it. Generated from
+// CATCHUP_AUTHORITY_VALIDATION_HEADER, whose comment gives the record whole.
+const CatchupAuthorityValidationHeader = "Envoy-Authority-Validation"
+
 // CatchupDeadLetterNoticeSource is the envelope source of a dead letter's notice to its sender,
 // and CatchupDeadLetterDedupePrefix the prefix of its dedupe key (CatchupDeadLetterDedupeKey).
 // Generated from CATCHUP_DEAD_LETTER_NOTICE_SOURCE and CATCHUP_DEAD_LETTER_DEDUPE_PREFIX.
@@ -1282,12 +1290,17 @@ type CatchupAuthorityRepository struct {
 // notifications.envoy.authority.repository.<owner>.<repo>, which fan-out's owner of partition 0
 // writes: each repository whose owner and name the key's tokens write, a dot as _, with the
 // projects of its set. No repository is no set. Protocol 2 replaced protocol 1's one owner, repo
-// and projects with repositories, since two repositories can share one key. Compatibility: it
-// carries protocol, CatchupRecordProtocol or the protocol its shape names, and a decoder refuses
-// another protocol and a field it does not know, as native's presence, position and transfer
-// decoders do; a record that gains a field takes a new protocol version, which may require that
-// field, since a decoder of an earlier protocol refuses the record.
+// and projects with repositories, since two repositories can share one key. Protocol 3 added
+// predecessor_seq. Compatibility: it carries protocol, CatchupRecordProtocol or the protocol its
+// shape names, and a decoder refuses another protocol and a field it does not know, as native's
+// presence, position and transfer decoders do; a record that gains a field takes a new protocol
+// version, which may require that field, since a decoder of an earlier protocol refuses the record.
 type CatchupRepositoryAuthorityRecord struct {
+	// The sequence in ENVOY_NOTIFICATIONS of the message stored just before this record on its
+	// subject, an authority record or a validation record (CatchupAuthorityValidationHeader), as the
+	// writer's acknowledgement of that message named it; 0 where the subject held none. A reader
+	// refuses one that is not below the record's own sequence (DecodeCatchupChained).
+	PredecessorSeq uint64 `json:"predecessor_seq"`
 	// The repositories of the key, each once and in ascending order of name.
 	Repositories []CatchupAuthorityRepository `json:"repositories"`
 }
@@ -1308,15 +1321,22 @@ type CatchupPassProject struct {
 }
 
 // CatchupPassRecord is an authority pass record on notifications.envoy.authority.pass, which
-// fan-out's owner of partition 0 stores after each pass. Protocol 2 added authority_index_seq.
-// Compatibility: it carries protocol, CatchupRecordProtocol or the protocol its shape names, and a
-// decoder refuses another protocol and a field it does not know, as native's presence, position and
-// transfer decoders do; a record that gains a field takes a new protocol version, which may require
-// that field, since a decoder of an earlier protocol refuses the record.
+// fan-out's owner of partition 0 stores after each pass. Protocol 2 added authority_index_seq;
+// protocol 3 added predecessor_seq. Compatibility: it carries protocol, CatchupRecordProtocol or
+// the protocol its shape names, and a decoder refuses another protocol and a field it does not
+// know, as native's presence, position and transfer decoders do; a record that gains a field takes
+// a new protocol version, which may require that field, since a decoder of an earlier protocol
+// refuses the record.
 type CatchupPassRecord struct {
+	// The sequence in ENVOY_NOTIFICATIONS of the message stored just before this record on the pass
+	// subject, a pass record or a validation record (CatchupAuthorityValidationHeader), as the
+	// writer's acknowledgement of that message named it; 0 where the subject held none. A reader
+	// refuses one that is not below the record's own sequence (DecodeCatchupChained).
+	PredecessorSeq uint64 `json:"predecessor_seq"`
 	// The sequence in ENVOY_NOTIFICATIONS of the authority index the pass stored before this record.
 	AuthorityIndexSeq uint64 `json:"authority_index_seq"`
-	// Each project of the pass once, in ascending order of project.
+	// Each project of the pass once, in ascending order of project: at most
+	// CatchupAuthorityProjectsMax, the bound of an authority record's projects.
 	Projects []CatchupPassProject `json:"projects"`
 }
 
@@ -1924,7 +1944,8 @@ var catchupShapes = map[string]catchupShape{
 		{json: "repo", goName: "Repo", kind: catchupRepositoryName},
 		{json: "projects", goName: "Projects", kind: catchupList, item: &catchupField{kind: catchupProject}, minItems: 1, maxItems: 256, unique: true, sorted: true},
 	}},
-	"CatchupRepositoryAuthorityRecord": {kind: catchupRecord, protocol: 2, fields: []catchupField{
+	"CatchupRepositoryAuthorityRecord": {kind: catchupRecord, protocol: 3, fields: []catchupField{
+		{json: "predecessor_seq", goName: "PredecessorSeq", kind: catchupCount, min: 0, max: 9007199254740991},
 		{json: "repositories", goName: "Repositories", kind: catchupList, item: &catchupField{kind: catchupObject, shape: "CatchupAuthorityRepository"}, minItems: 0, maxItems: 16, unique: true, sorted: true, by: "repo"},
 	}},
 	"CatchupPassProject": {kind: catchupRecordPart, fields: []catchupField{
@@ -1933,9 +1954,10 @@ var catchupShapes = map[string]catchupShape{
 		{json: "last_succeeded_seq", goName: "LastSucceededSeq", kind: catchupCount, min: 1, max: 9007199254740991, optional: true},
 		{json: "visibility", goName: "Visibility", kind: catchupEnum, list: "project_visibility", optional: true},
 	}},
-	"CatchupPassRecord": {kind: catchupRecord, protocol: 2, fields: []catchupField{
+	"CatchupPassRecord": {kind: catchupRecord, protocol: 3, fields: []catchupField{
+		{json: "predecessor_seq", goName: "PredecessorSeq", kind: catchupCount, min: 0, max: 9007199254740991},
 		{json: "authority_index_seq", goName: "AuthorityIndexSeq", kind: catchupCount, min: 1, max: 9007199254740991},
-		{json: "projects", goName: "Projects", kind: catchupList, item: &catchupField{kind: catchupObject, shape: "CatchupPassProject"}, minItems: 0, unique: true, sorted: true, by: "project"},
+		{json: "projects", goName: "Projects", kind: catchupList, item: &catchupField{kind: catchupObject, shape: "CatchupPassProject"}, minItems: 0, maxItems: 256, unique: true, sorted: true, by: "project"},
 	}},
 	"CatchupAuthorityIndexKey": {kind: catchupRecordPart, fields: []catchupField{
 		{json: "key", goName: "Key", kind: catchupSubject},

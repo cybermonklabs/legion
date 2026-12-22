@@ -1481,9 +1481,15 @@ export const CATCHUP_SHAPES = {
   },
   CatchupRepositoryAuthorityRecord: {
     kind: "record",
-    protocol: 2,
-    doc: "A change record of a repository key's authority on notifications.envoy.authority.repository.<owner>.<repo>, which fan-out's owner of partition 0 writes: each repository whose owner and name the key's tokens write, a dot as _, with the projects of its set. No repository is no set. Protocol 2 replaced protocol 1's one owner, repo and projects with repositories, since two repositories can share one key.",
+    protocol: 3,
+    doc: "A change record of a repository key's authority on notifications.envoy.authority.repository.<owner>.<repo>, which fan-out's owner of partition 0 writes: each repository whose owner and name the key's tokens write, a dot as _, with the projects of its set. No repository is no set. Protocol 2 replaced protocol 1's one owner, repo and projects with repositories, since two repositories can share one key. Protocol 3 added predecessor_seq.",
     fields: [
+      {
+        name: "predecessor_seq",
+        go: "PredecessorSeq",
+        type: seq(0),
+        doc: "The sequence in ENVOY_NOTIFICATIONS of the message stored just before this record on its subject, an authority record or a validation record (CatchupAuthorityValidationHeader), as the writer's acknowledgement of that message named it; 0 where the subject held none. A reader refuses one that is not below the record's own sequence (DecodeCatchupChained).",
+      },
       {
         name: "repositories",
         go: "Repositories",
@@ -1529,9 +1535,15 @@ export const CATCHUP_SHAPES = {
   },
   CatchupPassRecord: {
     kind: "record",
-    protocol: 2,
-    doc: "An authority pass record on notifications.envoy.authority.pass, which fan-out's owner of partition 0 stores after each pass. Protocol 2 added authority_index_seq.",
+    protocol: 3,
+    doc: "An authority pass record on notifications.envoy.authority.pass, which fan-out's owner of partition 0 stores after each pass. Protocol 2 added authority_index_seq; protocol 3 added predecessor_seq.",
     fields: [
+      {
+        name: "predecessor_seq",
+        go: "PredecessorSeq",
+        type: seq(0),
+        doc: "The sequence in ENVOY_NOTIFICATIONS of the message stored just before this record on the pass subject, a pass record or a validation record (CatchupAuthorityValidationHeader), as the writer's acknowledgement of that message named it; 0 where the subject held none. A reader refuses one that is not below the record's own sequence (DecodeCatchupChained).",
+      },
       {
         name: "authority_index_seq",
         go: "AuthorityIndexSeq",
@@ -1545,11 +1557,12 @@ export const CATCHUP_SHAPES = {
           of: "list",
           item: { of: "object", shape: "CatchupPassProject" },
           minItems: 0,
+          maxItems: CATCHUP_AUTHORITY_PROJECTS_MAX,
           unique: true,
           sorted: true,
           by: "project",
         },
-        doc: "Each project of the pass once, in ascending order of project.",
+        doc: "Each project of the pass once, in ascending order of project: at most CatchupAuthorityProjectsMax, the bound of an authority record's projects.",
       },
     ],
   },
