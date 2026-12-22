@@ -450,6 +450,16 @@ func TestAHeldIssueFinalTakeKeepsItsWitness(t *testing.T) {
 	}
 }
 
+// A task whose work is on main never returns (R7), on an attesting plan too. Task a's passed head h0
+// is on main (PassedHeadOnMain, a person merged it outside its own pull request #42), and its held
+// implementation at h2 moves to its merge on #42 open at h2, its own-head read valid. On an
+// attesting plan the pass records h2 as a's passed head (passAttested), so the fact of h0 falls, and
+// a keeps #42 as its witness: the merger's return of a is refused and a stays at its merge with its
+// count of returns kept. The control is the plan that does not attest, where no pass records a head
+// and the fact stays.
+//
+// The fault it catches: passAttested dropping the fact with no witness, so the return moves a's
+// work on main back to its implementation step, Pass+1.
 func TestAnOnMainTaskCannotReturnAfterAnAttestedOpenPullPass(t *testing.T) {
 	t.Parallel()
 	open := heldPullRequest("h2")

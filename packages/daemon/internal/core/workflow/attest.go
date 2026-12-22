@@ -919,7 +919,9 @@ func passHead(rows []Row, t Task, step LineStep, row Row) string {
 // last implementation step or its last step (passHead), and holds a task of a line that merges at
 // its last step, waiting for attestation, until mergeAttested lets it on; true where it holds the
 // task. A task that moves leaves its step's wait behind. The on-main fact is of the passed head the
-// loader read it at, so a pass at another head drops it (the copy's passAttested).
+// loader read it at, so a pass at another head drops it (the copy's passAttested); the work it read
+// on main stays there, so the task keeps its own pull request as its witness (keepsWitness), and
+// never returns (R7).
 func (st *stepping) passAttested(ti int) bool {
 	t := st.s.Tasks[ti]
 	lastStep := isStepPlace(t, t.At) && !isStepPlace(t, t.At+1)
@@ -929,6 +931,10 @@ func (st *stepping) passAttested(ti int) bool {
 		step := t.Line[t.At-1]
 		head := passHead(st.s.Rows, t, step, rowAt(st.s.Rows, t.ID, t.At, step.Role))
 		if implemented || !implements(t) {
+			own := PullRequestKey{Repo: t.PullRepo, Number: t.PullNumber}
+			if t.PassedHeadOnMain && head != t.PassedHead && keepsWitness(t, own) {
+				t.TakenMerge = own
+			}
 			t.PassedHeadOnMain = t.PassedHeadOnMain && head == t.PassedHead
 			t.PassedHead = head
 		}

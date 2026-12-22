@@ -95,7 +95,8 @@
 //     where Known, else the branch-ranked fields. TakenMerge is the task's witness that its work is
 //     on main, not a record that its merge step ran: the pull request whose merge the task took, or
 //     its own pull request whose merge to main was observed before its merge place, ended its held
-//     completion as work on main, or was selected for a take CloseHeld holds; the first one stays.
+//     completion as work on main, or was selected for a take CloseHeld holds, or whose task passed
+//     at another head than the passed head PassedHeadOnMain was read at; the first one stays.
 //     MergeNoticePhase is the phase the event's
 //     task stood at before the implementing gate (the engine's TaskScope.at()), which only the early
 //     merge notice's words read. Its work is on main (onMain) by each of three ways: its own
