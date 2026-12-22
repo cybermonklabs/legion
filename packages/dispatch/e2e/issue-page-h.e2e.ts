@@ -222,6 +222,26 @@ async function drawnFonts(
   selectors: readonly string[],
   describe: (this: Element) => Omit<GlyphFonts, "fonts"> | null = describeGlyph
 ): Promise<GlyphFonts[]> {
+  try {
+    return await sampleDrawnFonts(page, selectors, describe);
+  } catch (error) {
+    if (
+      !(error instanceof Error) ||
+      !error.message.includes("Protocol error (DOM.resolveNode): No node with given id found")
+    ) {
+      throw error;
+    }
+  }
+  // Chromium discarded a node between listing and resolving it. Read the whole sample
+  // from the new tree, rather than mixing two snapshots or leaving out the detached glyph.
+  return sampleDrawnFonts(page, selectors, describe);
+}
+
+async function sampleDrawnFonts(
+  page: Page,
+  selectors: readonly string[],
+  describe: (this: Element) => Omit<GlyphFonts, "fonts"> | null
+): Promise<GlyphFonts[]> {
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   const cdp = await page.context().newCDPSession(page);
   try {
