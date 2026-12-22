@@ -315,6 +315,7 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsgrant",
         "//packages/envoy/poolguard",
+        "//packages/envoy/pullrequestissue",
         "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",
         "//packages/envoy/steprecord",

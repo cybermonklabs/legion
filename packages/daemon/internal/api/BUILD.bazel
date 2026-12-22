@@ -376,6 +376,7 @@ go_test(
         "plan_give_test.go",
         "plan_owner_change_test.go",
         "plan_parked_at_done_test.go",
+        "plan_pull_request_test.go",
         "plan_route_codes_test.go",
         "plan_test.go",
         "plan_version_nobody_gave_test.go",

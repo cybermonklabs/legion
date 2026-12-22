@@ -288,6 +288,7 @@ go_test(
         "plan_givers_test.go",
         "plan_held_test.go",
         "plan_held_verifying_test.go",
+        "plan_pull_request_test.go",
         "plan_rules_test.go",
         "plan_test.go",
         "plan_together_test.go",
