@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
@@ -891,9 +892,10 @@ func (l *lanes) statement(fn func() error) error {
 	return fn()
 }
 
-// nextRetry is how long until the earliest back-off of an unpublished event, or of a fallback
-// copy the outbox held back for a mention (publishFallbackCopies), falls due, read from the
-// database's clock, and false when neither waits on one. Both are read, because the one timer
+// nextRetry is how long until the earliest back-off of an unpublished event, of a held record
+// (model.HeldRecordEventTypes, read through events_outbox_held as readBatchSQL reads it), or of a
+// fallback copy the outbox held back for a mention (publishFallbackCopies), falls due, read from
+// the database's clock, and false when none waits on one. All are read, because the one timer
 // arms the one wake the holder's scan and its fallback pass run on. A scan that failed, or a read
 // of it that does, is retried retry.BaseDelay later.
 func (o *Outbox) nextRetry(ctx context.Context, failed bool) (time.Duration, bool) {
@@ -907,10 +909,14 @@ func (o *Outbox) nextRetry(ctx context.Context, failed bool) (time.Duration, boo
 			 where published_at is null
 			   and next_attempt_at is not null
 			   and (payload ->> 'pending') is distinct from 'true'),
+			(select min(next_attempt_at) from events
+			 where published_at is null and (payload ->> 'pending') = 'true'
+			   and issue_key is null and artifact_id is null and project_key is null
+			   and type = any($1::text[]) and next_attempt_at is not null),
 			(select min(next_attempt_at) from comment_fallback_copies
 			 where settled_at is null and next_attempt_at is not null)
 		) - now()) * 1000000)::bigint
-	`).Scan(&micros); err != nil {
+	`, model.HeldRecordEventTypes).Scan(&micros); err != nil {
 		if ctx.Err() == nil {
 			slog.Error("dispatch outbox: read the next retry", "instance", o.instance, "error", err)
 		}

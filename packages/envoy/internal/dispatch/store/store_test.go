@@ -373,6 +373,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_outbox_fresh",
 		"events_outbox_retry",
 		"events_outbox_owner",
+		"events_outbox_held",
 		"issues_search",
 		"comments_search",
 		"asks_search",
