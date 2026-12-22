@@ -196,7 +196,7 @@ function declarationLine(target: ProbeTarget): number {
 function insertionFor(target: ProbeTarget, code: string, from: number, chunk: string): Insertion {
   const header =
     target.form === "arrow"
-      ? /\(([A-Za-z_$][\w$]*(?:,[A-Za-z_$][\w$]*)*)\)=>\{/g
+      ? /\(((?:[A-Za-z_$][\w$]*|\{[\w$,:]+\})(?:,(?:[A-Za-z_$][\w$]*|\{[\w$,:]+\}))*)\)=>\{/g
       : /function\*?\s*[A-Za-z_$][\w$]*\s*\(([A-Za-z_$][\w$]*(?:,[A-Za-z_$][\w$]*)*)\)\{/g;
   header.lastIndex = from;
   const match = header.exec(code);
@@ -206,22 +206,31 @@ function insertionFor(target: ProbeTarget, code: string, from: number, chunk: st
         `position its source map gives, ${from}: ${JSON.stringify(code.slice(from, from + 200))}`
     );
   }
-  const parameters = match[1].split(",");
+  // The paint functions can destructure the engine (e.g. `{serializer:r}`), which is one
+  // parameter even if it binds several properties. The probe reads only the document and scope.
+  const parameters = match[1].match(/\{[^{}]*\}|[^,]+/g) ?? [];
+  const documentArg = parameters[target.document];
+  const scopeArg = parameters[target.scope];
+  const identifier = /^[A-Za-z_$][\w$]*$/;
   const at = match.index + match[0].length;
   if (
     parameters.length !== target.parameters ||
+    documentArg === undefined ||
+    scopeArg === undefined ||
+    !identifier.test(documentArg) ||
+    !identifier.test(scopeArg) ||
     !code.slice(at, at + 4_000).includes(target.body)
   ) {
     throw new Error(
-      `${chunk}: the header at ${match.index} for ${target.name} takes ${parameters.length} ` +
-        `parameters, or its body holds no ${target.body}: ${JSON.stringify(match[0])}`
+      `${chunk}: the header at ${match.index} for ${target.name} has the wrong parameters ` +
+        `or its body holds no ${target.body}: ${JSON.stringify(match[0])}`
     );
   }
   const name = JSON.stringify(target.name);
   return {
     at,
     name: target.name,
-    text: `globalThis.__taskDrawingProbe&&globalThis.__taskDrawingProbe(${name},${parameters[target.document]},${parameters[target.scope]});`,
+    text: `globalThis.__taskDrawingProbe&&globalThis.__taskDrawingProbe(${name},${documentArg},${scopeArg});`,
   };
 }
 
