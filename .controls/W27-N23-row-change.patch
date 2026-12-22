@@ -1,0 +1,29 @@
+--- a/packages/dispatch/e2e/inbox-document-place.e2e.ts
++++ b/packages/dispatch/e2e/inbox-document-place.e2e.ts
+@@ -590,6 +590,15 @@
+   try {
+     const page = await alice.newPage();
+     const rooms = watchRooms(page);
++    // Each document whose own read the page sends: the column reads a document only once the
++    // selection has stood still on it.
++    const documentReads: string[] = [];
++    page.on("request", (request: Request) => {
++      const read = /^\/api\/v1\/artifacts\/([^/]+)$/.exec(new URL(request.url()).pathname);
++      if (request.method() === "GET" && read !== null) {
++        documentReads.push(decodeURIComponent(read[1]));
++      }
++    });
+     await page.clock.install();
+     await holdReadMarks(page);
+     await page.goto("/");
+@@ -626,6 +635,10 @@
+         })
+         .toContain("A reply in document");
+     }
++    expect(
++      documentReads.filter((id) => id !== byThread.get(first)),
++      "a document read for a row the walk passed over"
++    ).toEqual([]);
+     expect(walked()).toEqual([]);
+     await page.clock.resume();
+     const last = order.at(-1) ?? "";

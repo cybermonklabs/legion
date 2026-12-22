@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+index 66c8bc10e8..e12966e73c 100644
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1460,7 +1460,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
+         inBody={false}
+         onAnswered={decisionAnswered}
+         owner={decision.owner}
+-        sourceRetired={earlyForm?.kind === "ready" && earlyForm.retired}
++        sourceRetired={false}
+       />
+     );
+   // Every decision footer the pane draws: those the blocks received, and the selected decision's

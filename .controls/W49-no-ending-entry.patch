@@ -1,0 +1,11 @@
+--- a/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
+@@ -518,7 +518,7 @@
+       (atMark.turns.every((turn) => thread.includes(turn)) &&
+         atMark.turns.length + atMark.folded === thread.length));
+   if (!complete) return "mark before the complete result";
+-  if (endedOn === null) return "no kept ending entry";
++  if (endedOn === null) return "ready";
+   if (endedOn.holder !== null) return "ready";
+   return endedOn.header ? "mark ended on a header" : "mark ended on an untimed element";
+ }

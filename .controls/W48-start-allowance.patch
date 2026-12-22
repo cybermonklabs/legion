@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/scripts/inbox-open-causes.ts b/packages/dispatch/scripts/inbox-open-causes.ts
+index 8b8951a26e..ebe58dd1ee 100755
+--- a/packages/dispatch/scripts/inbox-open-causes.ts
++++ b/packages/dispatch/scripts/inbox-open-causes.ts
+@@ -181,7 +181,7 @@ const usage = "usage: bun scripts/inbox-open-causes.ts <press directory>...";
+  *  press's own read starts up to this much after it (a few milliseconds in the gate records) and
+  *  never more than `START_TOLERANCE_MS` before it. */
+ const START_WINDOW_MS = 5;
+-const START_TOLERANCE_MS = 1;
++const START_TOLERANCE_MS = 0;
+ 
+ function readJson<T>(path: string): T {
+   return JSON.parse(readFileSync(path, "utf8")) as T;

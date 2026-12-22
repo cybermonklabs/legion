@@ -1,0 +1,15 @@
+--- a/packages/dispatch/e2e/inbox-document-place.e2e.ts
++++ b/packages/dispatch/e2e/inbox-document-place.e2e.ts
+@@ -3254,6 +3254,12 @@
+     const opened = await openRetiredEarly(page, fixture);
+     const { early, pane } = opened;
+     await expect(early.locator("[data-ask-record]")).toContainText("Ledger first");
++    // The block's header holds the state the ask stores, not the open state the retired block's
++    // own attributes still record.
++    await expect(early.locator("[data-ask-header]:has([data-dispatch-ask-pill])")).toHaveAttribute(
++      "data-ask-state",
++      "answered"
++    );
+     await expectNoSourceAction(page, early);
+     await early.getByRole("button", { name: "Change answer" }).click();
+     const options = [...(stored.options ?? []).map((option) => option.label), "Other"];

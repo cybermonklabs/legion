@@ -1,0 +1,36 @@
+--- a/packages/proof-editor/src/transport.ts
++++ b/packages/proof-editor/src/transport.ts
+@@ -231,6 +231,9 @@
+       } else if (event.code === DOCUMENT_DELETED_CLOSE_CODE) {
+         provider.disconnect();
+         callbacks.onDeletedSinceOpened();
++      } else {
++        // A built control: every other close is reported to the host as the connection lost.
++        callbacks.onStatus("offline");
+       }
+     },
+     onMessage: ({ event }) => {
+--- a/packages/dispatch/web/src/features/doc/ProofDocument.tsx
++++ b/packages/dispatch/web/src/features/doc/ProofDocument.tsx
+@@ -1224,6 +1224,10 @@
+               if (mounted && currentSync === sync && status === "offline" && !sync.synced) {
+                 setSyncGivenUp(true);
+               }
++              // A built control: a lost connection is reported to the pane as its document's failure.
++              if (mounted && currentSync === sync && status === "offline") {
++                onUnavailableRef.current?.("The room closed.");
++              }
+             },
+             onPending: (state) => {
+               if (mounted) {
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1293,7 +1293,7 @@
+   // A retired document whose disposition is known opens no live room: its question completes
+   // from its readiness, and its current text is drawn without one (`RetiredContext`). One whose
+   // facts could not be read opens none either, and shows its fall-back as a failed open.
+-  const retired = earlyForm?.kind === "ready" && earlyForm.retired;
++  const retired = (earlyForm?.kind === "ready" && earlyForm.retired) || failed;
+   const unreadable = earlyForm?.kind === "unreadable";
+   // A decision whose block holds the footer it received is neither: that footer stays its block's
+   // whatever its readiness reads now.

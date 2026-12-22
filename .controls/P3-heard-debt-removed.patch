@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/web/src/api/event-feed.ts b/packages/dispatch/web/src/api/event-feed.ts
+index f0d52be6d4..396c80a58b 100644
+--- a/packages/dispatch/web/src/api/event-feed.ts
++++ b/packages/dispatch/web/src/api/event-feed.ts
+@@ -221,7 +221,6 @@ export function useEventFeed({
+     const queueRefresh = (targets: readonly RefreshTarget[]) => {
+       // The batch's debt holds from the event's arrival, so an answer composed before the event
+       // and landing inside the window reads as owed its refresh (`owesRefresh`).
+-      hearRefresh(queryClient, targets);
+       // A latched whole-cache refresh subsumes every target, so there is nothing to record.
+       if (!pendingAll) {
+         pending.push(...targets);

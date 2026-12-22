@@ -1,0 +1,16 @@
+--- a/packages/dispatch/web/src/api/event-refresh.ts
++++ b/packages/dispatch/web/src/api/event-refresh.ts
+@@ -2629,12 +2629,8 @@
+  */
+ export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {
+   const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
+   targets.push(...pageReadRefreshTargets(event, signedInLogin));
+-  targets.push(
+-    ...referenceNameTargets(event),
+-    ...questionMapTargets(event),
+-    ...blockReadinessTargets(event)
+-  );
++  targets.push(...referenceNameTargets(event), ...questionMapTargets(event));
+   const threadsIssue = askThreadsIssue(event);
+   if (threadsIssue !== null) {
+     targets.push(askThreadsOn(threadsIssue));

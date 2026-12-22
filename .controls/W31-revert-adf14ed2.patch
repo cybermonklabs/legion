@@ -1,0 +1,25 @@
+diff --git a/packages/dispatch/web/src/features/inbox/Inbox.tsx b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+index cc8575dacc..82b6adcc05 100644
+--- a/packages/dispatch/web/src/features/inbox/Inbox.tsx
++++ b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+@@ -187,7 +187,7 @@ import { GROUP_PAGE, groupItems } from "./InboxGroups";
+ import { useInboxOpenTiming } from "./inbox-open-timing";
+ import { buildInboxPath, type InboxRoute, useInboxRoute } from "./inbox-route";
+ import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
+-import { cancelGatheredRowRead, dropStaleRowRead, startInboxRowRead } from "./inbox-row-reads";
++import { dropStaleRowRead, startInboxRowRead } from "./inbox-row-reads";
+ import { matchesInboxSearch } from "./inbox-search";
+ import {
+   type AnsweredAsk,
+@@ -2316,10 +2316,7 @@ function InboxBody({
+   );
+   const startOpen = (id: string, event: Event | undefined) => {
+     const shown = id === paneSelection.id || id === paneSelection.paneId;
+-    if (!shown) {
+-      dropStaleRowRead(queryClient, byId.get(id));
+-      cancelGatheredRowRead(queryClient, byId.get(id));
+-    }
++    if (!shown) dropStaleRowRead(queryClient, byId.get(id));
+     const timing = startOpenTiming(id, event);
+     if (shown) return;
+     const row = byId.get(id);

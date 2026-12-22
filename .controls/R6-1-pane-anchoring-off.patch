@@ -1,0 +1,14 @@
+diff --git a/packages/dispatch/e2e/inbox-open-completion.e2e.ts b/packages/dispatch/e2e/inbox-open-completion.e2e.ts
+index 82ec0e2..8234784 100644
+--- a/packages/dispatch/e2e/inbox-open-completion.e2e.ts
++++ b/packages/dispatch/e2e/inbox-open-completion.e2e.ts
+@@ -1497,6 +1497,9 @@ test("a lazy picture that loads above a read reply standing above the column's v
+     loading.inView,
+     "cannot decide: the picture stood in the column's view, where the opening hold keeps the turn"
+   ).toBe(false);
++  await page.addStyleTag({
++    content: "[data-inbox-pane-scroller] { overflow-anchor: none !important; }",
++  });
+   const { first, stop } = await watchOpeningLine(page, turnOf(unread), words, image);
+   expect(
+     first.reply,

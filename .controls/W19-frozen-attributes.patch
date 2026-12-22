@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/features/inbox/early-decision.tsx b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+index d7b1830033..b7382284c8 100644
+--- a/packages/dispatch/web/src/features/inbox/early-decision.tsx
++++ b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+@@ -103,7 +103,7 @@ function earlyDecisionOf(
+     blockId
+   );
+   return {
+-    facts: askBlockFacts(node, served),
++    facts: askBlockFacts(node),
+     kind: "ready",
+     readOnly: isClosed || (retirement ?? readiness.admission.state) === "read_only",
+     retired: retirement !== undefined,

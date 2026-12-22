@@ -1,0 +1,18 @@
+diff --git a/packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx b/packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx
+index 949b14c5e3..0d38b7fe2d 100644
+--- a/packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx
++++ b/packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx
+@@ -363,7 +363,12 @@ export function AgentConversationPage({
+   // them with a `dispatch message` command, which the stream shows only as a `bash` tool call whose
+   // arguments hold that command. Without these the thread would show replies to messages the human
+   // cannot see, and no replies at all.
+-  const stored = useQuery(agentMessagesQuery(sessionId));
++  const cached = useQuery({ ...agentMessagesQuery(sessionId), refetchOnMount: "always" });
++  const stored = {
++    ...cached,
++    data: cached.isFetchedAfterMount ? cached.data : undefined,
++    isPending: cached.isPending || !cached.isFetchedAfterMount,
++  };
+   // Seeing them is reading them, so only the view the person is looking at marks them read, as
+   // the Agents page's collapsed row does.
+   useMarkRepliesRead(sessionId, front ? stored.data : undefined);
