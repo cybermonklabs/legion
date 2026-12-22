@@ -138,8 +138,12 @@ func reportMember(s State, r Report) (int, int64) {
 // to (returnPlace), the same for every member of the group. A reviewer's round is read again when
 // the group settles (readMember), so its failure keeps no step here.
 func (st *stepping) afterMemberReport(ti int, first int64, inputWaiters []AgentWaiter) {
-	g := st.group
+	g := *st.group
 	st.group = nil
+	st.finishMemberReport(ti, first, inputWaiters, g)
+}
+
+func (st *stepping) finishMemberReport(ti int, first int64, inputWaiters []AgentWaiter, g groupTake) {
 	t := st.s.Tasks[ti]
 	t.At = first
 	if g.reported {
@@ -226,6 +230,7 @@ func (st *stepping) enterMember(t Task, p int64, movedBack bool, carried Handoff
 			st.tellEnded(told)
 			return
 		}
+		st.clearSignOff(view, step.Role)
 		st.s.Runs = putRun(st.s.Runs, run)
 		st.tellEnded(told)
 		st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeOwnerStepStart,
@@ -530,8 +535,12 @@ func (st *stepping) readMember(t Task, p int64) memberReport {
 	view := memberView(t, p)
 	row := rowAt(st.s.Rows, t.ID, p, step.Role)
 	entry, _ := entryRun(st.s.Runs, t.ID, p, step.Role)
-	m := memberReport{place: p, step: step, row: row, entry: entry,
-		head: cmp.Or(row.Commit, entry.StartHead, workFromHandoff(st.s, t).Head)}
+	m := memberReport{place: p, step: step, row: row, entry: entry}
+	if step.Phase == Accepting {
+		m.head, m.passed = row.Commit, rowPasses(row)
+		return m
+	}
+	m.head = cmp.Or(row.Commit, entry.StartHead, workFromHandoff(st.s, t).Head)
 	if step.Phase != Reviewing {
 		m.passed = rowPasses(row)
 		if step.Phase == Implementing && t.PassedHead != "" && (onMain(t) || mergedToMain(st.s.PullRequest)) {
@@ -623,7 +632,7 @@ func approvalWaits(s State, view Task, row Row) (waiting, onItsWay bool) {
 //     carrying every member's report.
 func (st *stepping) settleGroup(ti int, inputWaiters []AgentWaiter) {
 	t := st.s.Tasks[ti]
-	if t.State != TaskRunning || t.Wait != "" || !grouped(t) {
+	if t.State != TaskRunning || t.Wait != "" || !grouped(t) || st.s.Lingers {
 		return
 	}
 	members := groupOf(t)
@@ -1022,6 +1031,10 @@ func (st *stepping) passGroup(ti int, reports []memberReport) {
 	t.At = reports[len(reports)-1].place
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.carry = groupReportsOf(reports)
+	owed := len(st.effects)
 	st.moveOn(ti, handoff, ended, worked)
+	if slices.ContainsFunc(reports, func(m memberReport) bool { return m.step.Phase == Accepting }) {
+		st.markAccepted(t.ID, carried.place, owed)
+	}
 	st.carry = nil
 }

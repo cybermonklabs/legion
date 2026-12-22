@@ -327,6 +327,70 @@ func joinedBranchCases() []stepCase {
 			},
 		})
 	}
+	for _, tc := range []struct {
+		name                            string
+		ownerLeads, testerFirst, pushes bool
+	}{
+		{name: "joined_owner_signs_before_the_tester"},
+		{name: "joined_owner_signs_after_the_tester", ownerLeads: true, testerFirst: true},
+		{name: "joined_owner_signs_again_on_the_new_head", pushes: true},
+	} {
+		tester := step(workflow.Tester, workflow.Testing, tc.ownerLeads)
+		owner := step(workflow.Architect, workflow.Accepting, !tc.ownerLeads)
+		owner.Owner = true
+		members := []workflow.LineStep{tester, owner}
+		testerPlace, ownerPlace := int64(2), int64(3)
+		if tc.ownerLeads {
+			members[0], members[1] = members[1], members[0]
+			testerPlace, ownerPlace = ownerPlace, testerPlace
+		}
+		s := start(2, impl, members[0], members[1], step(workflow.Merger, workflow.Merging, false))
+		s.Runs = []workflow.Run{caseRun("a", testerPlace, tester.Role, 1), caseRun("a", ownerPlace, owner.Role, 0)}
+		report := caseReport("same-head-test", tester.Role, 1, workflow.VerdictPass, "passed", "")
+		events := []workflow.Event{workflow.NewSignOff(200, "a"), workflow.NewReport(300, report)}
+		first := ownerPlace
+		if tc.testerFirst {
+			first = testerPlace
+			events = []workflow.Event{workflow.NewReport(200, report), workflow.NewSignOff(300, "a")}
+		}
+		if tc.pushes {
+			pull := s.PullRequest
+			pull.Head, report.Commit = "h3", "h3"
+			events = []workflow.Event{events[0],
+				workflow.NewPullRequest(250, workflow.PullRequestEvent{Task: "a", Own: true, PullRequest: pull}),
+				workflow.NewReport(300, report), workflow.NewSignOff(400, "a")}
+		}
+		cases = append(cases, stepCase{
+			name: tc.name, start: s, events: events,
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if got := states[0].Tasks[0]; got.At != 2 || !slices.Equal(got.GroupTaken, []int64{first}) {
+					t.Fatalf("first report moved the group or took the wrong place: %+v, effects %+v", got, effects[0])
+				}
+				if tc.pushes {
+					if got := states[2].Tasks[0]; got.At != 2 || !slices.Equal(got.GroupTaken, []int64{testerPlace}) {
+						t.Fatalf("the old sign-off stood on the new head: %+v, effects %+v", got, effects[2])
+					}
+					if !slices.ContainsFunc(effects[2], func(e workflow.Effect) bool {
+						return e.Kind == workflow.EffectNotice && e.Notice.Kind == workflow.NoticeOwnerStepStart && e.Notice.Place == ownerPlace
+					}) {
+						t.Fatalf("the new head did not request another sign-off: %+v", effects[2])
+					}
+				}
+				last := len(states) - 1
+				if got := states[last].Tasks[0]; got.At != 4 || len(got.GroupTaken) != 0 {
+					t.Fatalf("matching reports did not move the group as one: %+v, effects %+v", got, effects[last])
+				}
+				if !slices.ContainsFunc(effects[last], func(e workflow.Effect) bool {
+					o := e.Owe
+					return e.Kind == workflow.EffectOweTask && o.Place == 4 && o.Accepted == 2 &&
+						len(o.GroupReports) == 2 && o.GroupReports[0].Place == 2 && o.GroupReports[1].Place == 3 &&
+						o.GroupReports[0].Head == report.Commit && o.GroupReports[1].Head == report.Commit
+				}) {
+					t.Fatalf("the merger's start did not name the carried member and both reports: %+v", effects[last])
+				}
+			},
+		})
+	}
 	return cases
 }
 

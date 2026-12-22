@@ -908,6 +908,9 @@
 // row completes at t, keeping a completion it holds, and the attestation settle
 // runs on that state, each of its rounds beginning with the Settle's sign-off pass, so the sign-off
 // and the Settle move a task by one rule, an acceptance that is the task's first step included.
+// A joined acceptance completes the row at its active member's place and records the head it
+// signed. The group takes it as that member's report. It moves only after every active member
+// reports on one head; a stale acceptance starts a new visit that needs a new sign-off.
 //
 // A task stands done when passed or done, verifying, held when held for any cause,
 // awaiting_children, else at the phase of its place (admitted at none), and an admitted task in

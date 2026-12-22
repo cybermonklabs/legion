@@ -14,6 +14,8 @@ body: |-
     phase-finished notice, on an attesting plan too. The sign-off refusals keep their codes and order
     (WAITING_ON_CHILDREN, TASK_NOT_AT_PHASE, SIGNOFF_OUTSIDE_ACCEPTING, TASK_REQUIRED,
     SIGNOFF_JOIN_WAITING, then the first hold on the acceptance).
+    A joined acceptance records the owner's sign-off at its own place. The group moves only once
+    all its active members report on one head. A new head needs a new sign-off.
 time: 2026-12-20T01:28:20Z
 custom:
     Issue: INFRA-3570

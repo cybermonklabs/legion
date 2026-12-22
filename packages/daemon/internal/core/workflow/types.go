@@ -688,9 +688,9 @@ type Owe struct {
 	// GroupReports is every report the group has taken, carried with the move the group makes, so
 	// one move back gives the next task every member's report.
 	GroupReports []GroupReport
-	// Accepted is the place before the owner's acceptance, carried by the owe_task or await_agent
-	// the sign-off's move emits. Zero if no sign-off emitted the start or the acceptance had no
-	// preceding step. The carrier reads it instead of inferring a sign-off from the state.
+	// Accepted names the report carried on a sign-off's start. For a serial acceptance it is the
+	// preceding step; for a group it is the member whose report the move carries. Zero means the
+	// start is not from a sign-off or a serial acceptance had no preceding step.
 	Accepted int64
 	// Fresh says the start this owe makes retries its claim in a fresh session, as a retry asks: a
 	// start held for a busy agent keeps it, its release owes it so, and the sessions core reads it

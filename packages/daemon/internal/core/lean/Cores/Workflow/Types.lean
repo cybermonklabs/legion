@@ -380,8 +380,8 @@ structure Owe where
   resent : Bool
   fromAgentWait : Bool := false
   groupReports : List GroupReport := []
-  /-- The place before the owner's acceptance, carried by the start the sign-off's move emits.
-  Zero if no sign-off emitted the start or the acceptance had no preceding step. -/
+  /-- The report carried on a sign-off's start: the preceding step for a serial acceptance, or the exact
+  member whose report the group carries. Zero if no sign-off starts it or a serial acceptance is first. -/
   accepted : Int64 := 0
   /-- Go's `Fresh`: the start this owe makes retries its claim in a fresh session, as a retry a person or the
   controller asks for says. A start held for a busy agent keeps it, its release owes it so,

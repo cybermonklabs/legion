@@ -1208,9 +1208,13 @@ func (st *stepping) acceptedMove(p Phase, t Task, owed int) {
 	if p != Accepting {
 		return
 	}
+	st.markAccepted(t.ID, t.At-1, owed)
+}
+
+func (st *stepping) markAccepted(task string, place int64, owed int) {
 	for i := owed; i < len(st.effects); i++ {
-		if e := &st.effects[i]; (e.Kind == EffectOweTask || e.Kind == EffectAwaitAgent) && e.Owe.Task == t.ID {
-			e.Owe.Accepted = t.At - 1
+		if e := &st.effects[i]; (e.Kind == EffectOweTask || e.Kind == EffectAwaitAgent) && e.Owe.Task == task {
+			e.Owe.Accepted = place
 		}
 	}
 }

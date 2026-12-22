@@ -371,6 +371,20 @@ def memberBusy (s : State) (view : Task) (step : LineStep) (claim : String) : Bo
     let identity := startIdentity s view step claim
     agentBusyUnder s view step claim identity || groupAgentRunning s view view.«at» identity
 
+/-- A sign-off is of one visit (INFRA-6532 S4, the visit guard): the entry of `t` into its owner's acceptance clears
+the completion of each row of that place and the step's role, a sign-off of an earlier visit, so no settle reads it as
+this visit's (`signedOff`), and the store deletes the place's sign-off on the save (Go's `enter`,
+`core/workflow/step.go`; `saveRows`, `corerun/workflowcore/save.go`). The loader gives one row per task, place and
+role (`rows` skips the architect phase's rows, `load.go:520-522`, and every core write goes through `putRow`;
+`corerun/workflowcore`'s TestTheLoaderGivesOneRowPerAcceptanceKey), so there is one such row; clearing every row of
+the key, as Go does, reads neither that invariant nor the rows' order, and no proof takes it as a premise. Any other
+entry is left. -/
+def clearSignOff (st : Stepping) (t : Task) : Stepping :=
+  let step := (stepAt t t.«at»).1
+  if step.phase != Accepting then st
+  else { st with s.rows := st.s.rows.map fun row =>
+    if row.task == t.id && row.place == t.«at» && row.role == step.role then { row with completed := 0 } else row }
+
 /-- Go's `enterMember` (`group.go`): `t`'s member at `p` starts, or holds its start in the agent queue where its agent
 is busy (`waitMember`): its row's last completion cleared and any start still owed for it withdrawn either way, so the
 held start answers for the owed start its entry withdraws. A handed-off start keeps the input it returned for and
@@ -387,6 +401,7 @@ def enterMember (st : Stepping) (t : Task) (p : Int64) (movedBack : Bool) (carri
     let run : Run := { (default : Run) with task := t.id, place := p, role := step.role, claim }
     if fromAgent && decide (run ∈ st.s.runs) then
       return tellEnded st told
+    st := clearSignOff st view
     st := { st with s.runs := putRun st.s.runs run }
     st := tellEnded st told
     let notice : Notice := { (default : Notice) with
@@ -633,20 +648,6 @@ def startWaitingMembers (st : Stepping) (ti : Nat) (inputWaiters : List AgentWai
     if invalidAgentWait st.s w != "" || !agentWaitReady st.s i then continue
     st := startMemberWait st ti i
   return st
-
-/-- A sign-off is of one visit (INFRA-6532 S4, the visit guard): the entry of `t` into its owner's acceptance clears
-the completion of each row of that place and the step's role, a sign-off of an earlier visit, so no settle reads it as
-this visit's (`signedOff`), and the store deletes the place's sign-off on the save (Go's `enter`,
-`core/workflow/step.go`; `saveRows`, `corerun/workflowcore/save.go`). The loader gives one row per task, place and
-role (`rows` skips the architect phase's rows, `load.go:520-522`, and every core write goes through `putRow`;
-`corerun/workflowcore`'s TestTheLoaderGivesOneRowPerAcceptanceKey), so there is one such row; clearing every row of
-the key, as Go does, reads neither that invariant nor the rows' order, and no proof takes it as a premise. Any other
-entry is left. -/
-def clearSignOff (st : Stepping) (t : Task) : Stepping :=
-  let step := (stepAt t t.«at»).1
-  if step.phase != Accepting then st
-  else { st with s.rows := st.s.rows.map fun row =>
-    if row.task == t.id && row.place == t.«at» && row.role == step.role then { row with completed := 0 } else row }
 
 /-! The proofs of `enter` read its first step through these: `clearSignOff` writes the rows alone. -/
 
@@ -1077,7 +1078,8 @@ def readMember (st : Stepping) (t : Task) (p : Int64) : MemberReport :=
   let head := if row.commit != "" then row.commit else if entry.startHead != "" then entry.startHead
     else (workFromHandoff st.s t).head
   let m : MemberReport := { place := p, step, row, entry, head }
-  if step.phase != Reviewing then
+  if step.phase == Accepting then { m with head := row.commit, passed := rowPasses row }
+  else if step.phase != Reviewing then
     let head := if step.phase == Implementing && t.passedHead != "" &&
         (onMain t || st.s.pullRequest.state == PullRequestMerged && !st.s.pullRequest.mergedIntoIssueBase)
       then t.passedHead else head
@@ -1388,7 +1390,10 @@ def passGroup (st : Stepping) (ti : Nat) (reports : List MemberReport) : Steppin
   let ended := endGroupRuns st t reports carried 0
   let t := { t with groupTaken := [], groupReturnTo := 0, «at» := (reports.getLastD default).place }
   let st := { ended.1 with s.tasks := putTask ended.1.s.tasks ti t }
+  let owed := st.effects.length
   let st := moveOn { st with carry := groupReportsOf reports } ti handoff ended.2.1 ended.2.2
+  let st := if reports.any (fun m => m.step.phase == Accepting) then
+    { st with effects := markAccepted st.effects owed t.id carried.place } else st
   { st with carry := [] }
 
 /-- Go's `settleGroup`: the task at `ti`, which stands at a group, moves once every active member has reported
@@ -1396,7 +1401,7 @@ def passGroup (st : Stepping) (ti : Nat) (reports : List MemberReport) : Steppin
 holds it, so no member starts and nothing moves again). -/
 def settleGroup (st : Stepping) (ti : Nat) (inputWaiters : List AgentWaiter) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
-  if t.state != TaskRunning || t.wait != "" || !grouped t then return st
+  if t.state != TaskRunning || t.wait != "" || !grouped t || st.s.lingers then return st
   let members := groupOf t
   if members.any (fun p => !tookReport t p) then return startWaitingMembers st ti inputWaiters
   let reports := members.map (readMember st t)
@@ -1552,7 +1557,7 @@ completed (the owner's sign-off, which the loader presents as that row: `corerun
 `SignedOff` (`core/workflow/settle.go`); an acceptance that is the task's first step is signed off too. -/
 def signedOff (s : State) (t : Task) : Bool :=
   let (step, ok) := stepAt t t.«at»
-  ok && t.state == TaskRunning && t.wait == "" && step.phase == Accepting &&
+  ok && t.state == TaskRunning && t.wait == "" && step.phase == Accepting && !grouped t &&
     (rowAt s.rows t.id t.«at» step.role).completed != 0
 
 /-- The report the sign-off of `t`'s acceptance hands on: the report of the step before it, the step the owner
@@ -2766,9 +2771,17 @@ def settleStart (s : State) (at_ : Core.Time) (starting : StartPlace) : State ×
   let st := endOverRuns { s, effects := [], «at» := at_ } (some starting)
   (st.s, st.effects)
 
-/-- The indices of the tasks that stand at their owner's acceptance (`taskStandingOf`), in task order. -/
+/-- The active owner member of a joined task, zero if none is eligible. -/
+def joinedAcceptance (t : Task) : Int64 :=
+  if t.state != TaskRunning || (t.wait != "" && t.wait != WaitJoin) then 0
+  else ((groupOf t).find? fun p => (stepAt t p).1.phase == Accepting).getD 0
+
+def acceptingTask (s : State) (t : Task) : Bool :=
+  if grouped t then joinedAcceptance t != 0 else taskStandingOf s t == Accepting
+
+/-- The indices of the tasks at an acceptance, including active members of a group, in task order. -/
 def acceptingTasks (s : State) : List Nat :=
-  (List.range s.tasks.length).filter fun i => taskStandingOf s (s.tasks.getD i default) == Accepting
+  (List.range s.tasks.length).filter fun i => acceptingTask s (s.tasks.getD i default)
 
 /-- The task a sign-off of `task` acts on, "" where the call names none, as the engine's `actScope` finds it
 (`workflow/scope.go:752-798`): its index, or the refusal's code and words. A named task of a run with no plan rows (the
@@ -2781,7 +2794,7 @@ def signOffTaskOf (s : State) (task : String) : Except (String × String) Nat :=
       .error ("TASK_NOT_AT_PHASE", taskOfNoPlanWords s.issue task)
     else if !(taskIndex s.tasks task).2 then
       .error ("TASK_NOT_AT_PHASE", taskNotAtPhaseWords s.issue task "" Accepting)
-    else if taskStandingOf s (s.tasks.getD (taskIndex s.tasks task).1 default) != Accepting then
+    else if !acceptingTask s (s.tasks.getD (taskIndex s.tasks task).1 default) then
       .error ("TASK_NOT_AT_PHASE",
         taskNotAtPhaseWords s.issue task (taskStandingOf s (s.tasks.getD (taskIndex s.tasks task).1 default)) Accepting)
     else .ok (taskIndex s.tasks task).1
@@ -2838,9 +2851,20 @@ def signOff (s : State) (at_ : Core.Time) (task : String) : State × List Effect
   if j.1 != "" then refuse { s, effects := [], «at» := at_ } 409 j.1 j.2.1
   else
     let t := s.tasks.getD j.2.2 default
-    let st := settleAttestations
-      { s := { s with rows := putRow s.rows (signedOffRow s t at_) }, effects := [], «at» := at_ }
-    (st.s, st.effects)
+    if grouped t then
+      let place := joinedAcceptance t
+      let head := groupHead s t
+      let row := rowAt s.rows t.id place (stepAt t place).1.role
+      let row := if row.completed == 0 || row.commit != head then { row with completed := at_, commit := head } else row
+      let st := afterMemberReport
+        { s := { s with rows := putRow s.rows row }, effects := [], «at» := at_,
+          group := some { place, reported := true, settle := true } }
+        j.2.2 t.«at» s.agentWaiters
+      (st.s, st.effects)
+    else
+      let st := settleAttestations
+        { s := { s with rows := putRow s.rows (signedOffRow s t at_) }, effects := [], «at» := at_ }
+      (st.s, st.effects)
 
 /-- Go's `Step`. -/
 def step (s : State) (e : Event) : State × List Effect :=

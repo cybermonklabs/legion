@@ -27,6 +27,18 @@ func signOff(s State, at core.Time, task string) (State, []Effect) {
 		return st.refuse(409, code, words)
 	}
 	t := s.Tasks[ti]
+	if grouped(t) {
+		place := joinedAcceptance(t)
+		head := groupHead(s, t)
+		step := t.Line[place-1]
+		row := rowAt(s.Rows, t.ID, place, step.Role)
+		if row.Completed == 0 || row.Commit != head {
+			row.Completed, row.Commit = at, head
+		}
+		st.s.Rows = putRow(s.Rows, row)
+		st.finishMemberReport(ti, t.At, s.AgentWaiters, groupTake{place: place, reported: true, settle: true})
+		return st.s, st.effects
+	}
 	st.s.Rows = putRow(st.s.Rows, signedOffRow(s, t, at))
 	st.settleAttestations()
 	return st.s, st.effects
@@ -94,8 +106,8 @@ func signOffTaskOf(s State, task string) (ti int, code, words string) {
 		if !ok {
 			return 0, taskNotAtPhase, taskNotAtPhaseWords(s.Issue, task, "", Accepting)
 		}
-		if stands := taskStandingOf(s, s.Tasks[i]); stands != Accepting {
-			return 0, taskNotAtPhase, taskNotAtPhaseWords(s.Issue, task, stands, Accepting)
+		if !acceptingTask(s, s.Tasks[i]) {
+			return 0, taskNotAtPhase, taskNotAtPhaseWords(s.Issue, task, taskStandingOf(s, s.Tasks[i]), Accepting)
 		}
 		return i, "", ""
 	}
@@ -113,16 +125,35 @@ func signOffTaskOf(s State, task string) (ti int, code, words string) {
 	return 0, taskRequired, taskRequiredWords(s.Issue, ids, Accepting)
 }
 
-// acceptingTasks is the index of each task that stands at its owner's acceptance (taskStandingOf),
-// in task order.
+// acceptingTasks lists tasks at an acceptance, including active members of a group, in task order.
 func acceptingTasks(s State) []int {
 	var accepting []int
 	for i, t := range s.Tasks {
-		if taskStandingOf(s, t) == Accepting {
+		if acceptingTask(s, t) {
 			accepting = append(accepting, i)
 		}
 	}
 	return accepting
+}
+
+func acceptingTask(s State, t Task) bool {
+	if grouped(t) {
+		return joinedAcceptance(t) != 0
+	}
+	return taskStandingOf(s, t) == Accepting
+}
+
+// The task can stand at a different member. Read the active places, not earlier passes.
+func joinedAcceptance(t Task) int64 {
+	if t.State != TaskRunning || t.Wait != "" && t.Wait != WaitJoin {
+		return 0
+	}
+	for p := t.At; isStepPlace(t, p) && (p == t.At || t.Line[p-1].Together); p++ {
+		if t.Line[p-1].Phase == Accepting {
+			return p
+		}
+	}
+	return 0
 }
 
 // waitOwner is the task whose start the issue's wait on its open children holds: the first task

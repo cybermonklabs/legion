@@ -353,9 +353,10 @@ func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe, 
 			return record.PhaseRow{Issue: on.issue.Key}, on.line.phases[o.Place-1], nil
 		}
 	}
-	if o.Accepted == 0 && o.Report.Role == workflow.Architect {
+	if o.Report.Role == workflow.Architect {
 		for _, row := range reports {
-			if row.Role == claim.RoleArchitect && row.HandoffCommit == o.Report.Head {
+			if row.Role == claim.RoleArchitect && row.HandoffCommit == o.Report.Head &&
+				(o.Accepted == 0 || row.StepPlace == on.line.taskPlace(o.Accepted).Position) {
 				return row, phase.Accepting, nil
 			}
 		}
