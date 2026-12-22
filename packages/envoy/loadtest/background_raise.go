@@ -358,14 +358,11 @@ func summarizeCheckStatesOwed(ctx context.Context, conn *pgx.Conn, js nats.JetSt
 	const bucket = "the copy's NATS CI-record bucket (cistore settler lookup)"
 	lines = append(lines, "the settler reads CI from "+bucket+", and Dispatch's database keeps no error class of a failed read: only Dispatch's log names one")
 	var kv nats.KeyValue
-	switch {
-	case js == nil:
+	if js == nil {
 		lines = append(lines, "no -nats was given, so "+bucket+" was not read")
-	default:
-		if kv, err = js.KeyValue(bus.CIStateBucket); err != nil {
-			lines = append(lines, bucket+" could not be opened: "+err.Error())
-			break
-		}
+	} else if kv, err = js.KeyValue(bus.CIStateBucket); err != nil {
+		lines = append(lines, bucket+" could not be opened: "+err.Error())
+	} else {
 		read, cancel := context.WithTimeout(ctx, backgroundNATSWait)
 		limits, err := streamLimits(read, js, "KV_"+bus.CIStateBucket)
 		cancel()
