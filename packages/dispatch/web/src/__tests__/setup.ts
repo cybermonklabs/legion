@@ -4,6 +4,7 @@
 import { afterAll, afterEach, beforeEach, expect, jest } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { themeTokenDeclarations } from "@legion/design/checks/built-css-tokens";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { configure, getConfig } from "@testing-library/react";
 // happy-dom has no IndexedDB; the store of a document's unsent edits (`@legion/proof-editor`'s
@@ -28,7 +29,6 @@ import { resetWriteStorage } from "../features/writes/write-storage";
 import { type Writes, watchWriteStores } from "../features/writes/write-store";
 import { resetFirstLoads } from "../lib/first-load";
 import { resetReadObservation } from "../lib/read-observation";
-import { themeTokenDeclarations } from "../theme/built-css-tokens";
 import {
   failOnActMessages,
   installActMessageRecorder,

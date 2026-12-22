@@ -1,15 +1,7 @@
 import { ruleDeclarations, topLevelBlocks, withoutComments } from "./css-source";
 
-/**
- * What `bun run build:web` wrote, as `check:classes` (`classes-in-build-css.ts`) reads it: the
- * stylesheets `web/dist/index.html` links, and the `--color-*` tokens of the minified sheet
- * (`web/dist/assets/index-*.css`). Tailwind writes each `@theme` token it keeps as a custom
- * property of `:root,:host` inside `@layer theme`, and Vite keeps `styles.css`'s dark-scheme
- * `:root` as a top-level `@media (prefers-color-scheme:dark){:root{…}}`. The fixtures under
- * `fixtures/` are excerpts of one such build, which `built-css-tokens.test.ts` reads. Beside
- * them, the `--color-*` declarations of `styles.css` itself (`themeTokenDeclarations`), which the
- * build's tokens are held to and the tests read the source's values from.
- */
+// Tailwind emits light theme variables into @layer theme. Dark overrides are separate:
+// a declaration there alone cannot make a variable available in the light scheme.
 
 /** A `<link …>` tag, and each attribute of one: its name and its value, double-quoted,
  *  single-quoted or bare. */
@@ -39,8 +31,10 @@ function withoutHtmlComments(html: string): string {
 export function linkedStylesheets(html: string): string[] {
   const hrefs: string[] = [];
   for (const [, attributes] of withoutHtmlComments(html).matchAll(LINK_TAG)) {
+    if (attributes === undefined) throw new Error("LINK_TAG must capture the attributes");
     const values = new Map<string, string>();
     for (const [, name, double, single, bare] of attributes.matchAll(ATTRIBUTE)) {
+      if (name === undefined) throw new Error("ATTRIBUTE must capture the attribute name");
       values.set(name.toLowerCase(), double ?? single ?? bare ?? "");
     }
     const rel = (values.get("rel") ?? "").toLowerCase().split(/\s+/);
@@ -54,17 +48,18 @@ export function linkedStylesheets(html: string): string[] {
  *  minifier writes `@media (prefers-color-scheme:dark)`. */
 const DARK_SCHEME_PRELUDE = /^@media ?\( ?prefers-color-scheme ?: ?dark ?\)$/;
 
-/** The selectors a token's rule has, less their white space: `:root` (`styles.css`'s dark
- *  scheme) and `:root,:host` (Tailwind's theme layer). */
+/** Root selectors used for the built theme and the app's dark overrides. */
 const ROOT_SELECTOR = /^:root(?:,:host)?$/;
 
-/** Adds to `tokens` each `--color-*` property declared directly inside a `:root` rule of `css`,
- *  a block's body. */
-function addRootColorTokens(css: string, tokens: Set<string>): void {
+function visitRootColorTokens(
+  css: string,
+  scheme: "light" | "dark",
+  visit: (scheme: "light" | "dark", property: string, value: string) => void
+): void {
   for (const rule of topLevelBlocks(css)) {
     if (!ROOT_SELECTOR.test(rule.prelude.replace(/\s+/g, ""))) continue;
-    for (const { property } of ruleDeclarations(rule.body)) {
-      if (property.startsWith("--color-")) tokens.add(property);
+    for (const { property, value } of ruleDeclarations(rule.body)) {
+      if (property.startsWith("--color-")) visit(scheme, property, value);
     }
   }
 }
@@ -75,27 +70,36 @@ export interface SchemeTokenNames {
   readonly dark: ReadonlySet<string>;
 }
 
-/**
- * The `--color-*` tokens the built stylesheet `css` declares. `light`: each declared in a `:root`
- * or `:root,:host` rule directly inside `@layer theme`, where Tailwind writes every `@theme` token
- * it keeps. `dark`: each declared in the `:root` of a top-level `@media (prefers-color-scheme:
- * dark)`. The build's top-level `:root` rules declare no colour token (they read two), so neither
- * set reads them, and a token the dark block alone declares is no light token.
- */
-export function rootTokenNames(css: string): SchemeTokenNames {
-  const light = new Set<string>();
-  const dark = new Set<string>();
+function visitBuiltColorTokens(
+  css: string,
+  visit: (scheme: "light" | "dark", property: string, value: string) => void
+): void {
   for (const block of topLevelBlocks(withoutComments(css))) {
     const prelude = block.prelude.replace(/\s+/g, " ");
-    if (prelude === "@layer theme") addRootColorTokens(block.body, light);
-    else if (DARK_SCHEME_PRELUDE.test(prelude)) addRootColorTokens(block.body, dark);
+    if (prelude === "@layer theme") visitRootColorTokens(block.body, "light", visit);
+    else if (DARK_SCHEME_PRELUDE.test(prelude)) visitRootColorTokens(block.body, "dark", visit);
   }
-  return { dark, light };
 }
 
-/** A `--color-*` declaration of `styles.css`: the block it is in (a top-level `@theme` or
- *  `@theme static` block, or the `:root` of a top-level dark-scheme block), its property, and its
- *  value as `ruleDeclarations` reads it. */
+export function rootTokenNames(css: string): SchemeTokenNames {
+  const names = { dark: new Set<string>(), light: new Set<string>() };
+  visitBuiltColorTokens(css, (scheme, property) => names[scheme].add(property));
+  return names;
+}
+
+export interface BuiltColorValues {
+  readonly light: ReadonlyMap<string, string>;
+  readonly dark: ReadonlyMap<string, string>;
+}
+
+/** Built declarations in stylesheet order; dark values are overrides, not an inherited palette. */
+export function builtColorValues(css: string): BuiltColorValues {
+  const values = { dark: new Map<string, string>(), light: new Map<string, string>() };
+  visitBuiltColorTokens(css, (scheme, property, value) => values[scheme].set(property, value));
+  return values;
+}
+
+/** A source color declaration with its scheme and Tailwind block kind. */
 export interface ThemeTokenDeclaration {
   readonly block: "@theme" | "@theme static" | "dark :root";
   readonly property: string;
@@ -103,7 +107,7 @@ export interface ThemeTokenDeclaration {
 }
 
 /**
- * Each `--color-*` declaration of the source style sheet `css` (`styles.css`, not the build), in
+ * Each `--color-*` declaration of the source style sheet `css` (not the build), in
  * the order written: of each top-level `@theme` or `@theme static` block, and of the `:root` of
  * each top-level `@media (prefers-color-scheme: dark)`. A value keeps its inner white space
  * (`ruleDeclarations` trims only its ends), for a reader that compares it exactly.

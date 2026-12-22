@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ruleDeclarations, topLevelBlocks, withoutComments } from "../../theme/css-source";
+import { fontSha256, ruleDeclarations, topLevelBlocks, withoutComments } from "@legion/design/checks";
+
 import { subsetScriptValue } from "./subset-script";
 
 /**
@@ -26,8 +26,7 @@ function fontFaces(css: string): Map<string, string>[] {
 
 test("the shipped font file is the one subset.sh holds it to", () => {
   const expected = subsetScriptValue("SUBSET_SHA256");
-  const font = readFileSync(join(import.meta.dir, "InterVariable-subset.woff2"));
-  expect(createHash("sha256").update(font).digest("hex")).toBe(expected);
+  expect(fontSha256(join(import.meta.dir, "InterVariable-subset.woff2"))).toBe(expected);
 });
 
 test("subset.sh cuts the characters the face's unicode-range names", () => {

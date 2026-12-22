@@ -1,14 +1,21 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+  classStringsOf,
+  COLOR_FAMILIES,
+  type CssBlock,
+  ruleDeclarations,
+  type ThemeTokenDeclaration,
+  themeTokenDeclarations,
+  topLevelBlocks,
+  withoutComments,
+} from "@legion/design/checks";
 import * as ts from "typescript";
 
 import { stripComments } from "../__tests__/strip-comments";
-import { type ThemeTokenDeclaration, themeTokenDeclarations } from "./built-css-tokens";
 import * as classes from "./classes";
-import { classStringsOf, SHELL_CLASS_FUNCTION_BRANCHES } from "./classes-in-build-css";
-import { type CssBlock, ruleDeclarations, topLevelBlocks, withoutComments } from "./css-source";
-import { COLOR_FAMILIES } from "./raw-color-pattern";
+import { SHELL_CLASS_FUNCTION_BRANCHES } from "./classes-in-build-css";
 import * as shellClasses from "./shell-classes";
 
 /**

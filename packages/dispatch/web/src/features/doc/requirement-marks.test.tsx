@@ -1,6 +1,13 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+  collectClassTokens,
+  isRawColorUtility,
+  ruleDeclarations,
+  topLevelBlocks,
+  withoutComments,
+} from "@legion/design/checks";
 import type { EditorView, NodeView, ProseMirrorNode } from "@legion/proof-editor/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, within } from "@testing-library/react";
@@ -10,9 +17,7 @@ import { MemoryRouter } from "react-router-dom";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { requirementSchema } from "../../__tests__/requirement-blocks";
 import { api } from "../../api/client";
-import { collectClassTokens } from "../../theme/classes-in-build-css";
-import { ruleDeclarations, topLevelBlocks, withoutComments } from "../../theme/css-source";
-import { isRawColorUtility } from "../../theme/raw-color-pattern";
+import { DISPATCH_CLASS_MODULES } from "../../theme/classes-in-build-css";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { installTypedBlocks, type RequirementBlockHost } from "./ask-block";
 import { RequirementMarks } from "./requirement-marks";
@@ -56,7 +61,7 @@ function themeColorTokens(): Set<string> {
   );
 }
 
-/** The utilities a colour is named in, as `theme/raw-color-pattern.ts` lists them. */
+/** Match colour utility properties, not class names that only contain a token's name. */
 const COLOR_UTILITIES = [
   "text",
   "bg",
@@ -168,7 +173,7 @@ test("every colour the coverage marks draw is an exported constant's or a theme 
     await within(host.references).findByText("Nothing references this yet.");
     const open = slotClasses(host);
 
-    const exported = collectClassTokens();
+    const exported = collectClassTokens(...DISPATCH_CLASS_MODULES);
     const tokens = themeColorTokens();
     const colours = [...new Set([...closed, ...open])].filter(
       (name) => isRawColorUtility(name) || namesThemeColor(name, tokens)
