@@ -390,11 +390,15 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err := e.gateOpened(ctx, tx, issue); err != nil {
 		return err
 	}
+	return e.tellFirstPhase(ctx, tx, issue, waited)
+}
+
+func (e *Engine) tellFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, waited []string) error {
 	first, err := e.phaseNow(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
-	if first == phase.Held {
+	if first == phase.Held || first == phase.Admitted {
 		return nil
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
@@ -411,36 +415,22 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 	return e.notice(ctx, tx, issue.Key, ChildStartedNotice(issue.Key, issue.Tree, first, waited))
 }
 
-// gateOpened moves an admitted member of a tree whose gate is open into the first step of its
-// plan, behind a row creating its branch (record.IssueBranch): its first worker's start waits for
-// that row, so no worker's push is the one that creates the branch. A member whose earlier row a
-// linger dropped, or one admitted before the daemon queued such rows, gets its row here. The plan
-// is settled first (planFirstStep). issue stands at admitted: it is a member the waiting line
-// offers its first step (record.LineFirstPhase). Whatever the plan's count of tasks, each task
-// whose needs are done starts at its first step (startReady), which writes the plan node after the
-// first task's status and tells the architect the gate's opening once, after that task's start
-// (noticeFor). The gate's opening is the move out of admitted (Table's one row of
-// TriggerGateOpened): an issue that has left admitted starts nothing and tells nothing at a second
-// opening, and a tree that lingers starts nothing, as no move runs in it. A run with no plan rows,
-// which the first step settles for no issue Legion records, moves out of admitted on today's line
-// (transition on noPlanScope). A plan the first step settled whose two or more tasks record no
-// needs, its generation's own or one carried from an earlier
-// generation (CarryPlan), starts no task: it holds the issue (HoldForSinks), and the version its
-// architect registers ends the hold.
+// gateOpened settles the plan before deciding whether a branch write is needed.
+// A run whose tasks all use existing pull requests must not create an issue branch.
 //
-// A child's own architect starts between the branch row and the first worker's start
-// (StartFirstPhase says why here): the start childArchitectStart writes, with no phase, entry or
-// slot mark and a task only while the open next change carries a request (requestedTask), so it
-// waits for the branch row as every start of the issue does and for no slot. It is queued before
-// the first worker's start because the outbox runs an issue's starts one at a time, oldest first,
-// so the architect's claim exists by that worker's launch. That is the order the outbox tries, not
-// one it holds to: a start that fails and backs off holds back none of the rows behind it.
+// A child's architect is queued before its worker so the worker already has an owner.
 func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if err := e.planFirstStep(ctx, tx, issue); err != nil {
 		return err
 	}
-	if err := e.enqueue(ctx, tx, issue.Key, record.IssueBranchOf(issue)); err != nil {
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
 		return err
+	}
+	if stored.NeedsIssueBranch() {
+		if err := e.enqueue(ctx, tx, issue.Key, record.IssueBranchOf(issue)); err != nil {
+			return err
+		}
 	}
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		start, err := e.childArchitectStart(ctx, tx, issue)
@@ -450,10 +440,6 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 		if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
 			return err
 		}
-	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return err
 	}
 	if stored == nil {
 		return e.transition(ctx, tx, noPlanScope(issue), TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{}, nil, "")

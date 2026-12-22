@@ -10,44 +10,128 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// startTaskCopy gives s's task its branch at a start of the task at its first step, in the
-// transaction that starts it (record.Store.AssignTaskBranch: once, the issue's own branch for the
-// first task of the generation to start, else the first give of the task's slug the generation gave
-// no task, nor, from the issue's newest next change on, a generation before that change, and the
-// issue's own branch again for the one task a later version of a plan of one gives in place of its
-// stopped task). A task whose
-// branch is not the issue's own, or that needs other tasks, then waits for the join of its needs
-// (joinsNeeds): the move that starts it writes the wait (Engine.moveTask), and the start queues the
-// task's task_branch row (Engine.start). The task that holds the issue's own branch and needs none
-// waits for nothing: the issue_branch row its first step queues makes that branch (gateOpened). So
-// the one task of a plan of one takes legion/<KEY> and queues no row. Its callers are the two
-// starts of a task at its first step: the start of each ready task (startReady) and the start again
-// of a stopped one (startAtFirstStep). A task the plan does not hold is refused, naming it
-// (AssignTaskBranch).
-//
-// The plan it reads after the give is s's plan from then on, and s's walk takes the branch the
-// plan's row of the task names (record.PlanTask.BranchOf), so the start's text names the task's
-// working copy (standingPart) with no read of its own, and the move that follows reads the branch
-// the wait for a join is judged by.
-func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) error {
+func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) (bool, error) {
 	issue, task := s.issue, s.walk.Task
-	if _, err := e.store.AssignTaskBranch(ctx, tx, s.taskID); err != nil {
+	row, ok := s.plan.TaskOf(task)
+	if !ok {
+		return false, fmt.Errorf("start the copy of task %s of %s: its plan holds no such task", task, issue.Key)
+	}
+	if !row.PullRequest.IsZero() {
+		if row.Branch == "" {
+			return false, e.queueTaskPullRequest(ctx, tx, issue, row)
+		}
+		pr, err := e.store.PullRequestRowOfTask(ctx, tx, s.taskID)
+		return pr != nil && pr.State == record.PullRequestOpen, err
+	}
+	branch, err := e.store.AssignTaskBranch(ctx, tx, s.taskID)
+	if err != nil {
+		return false, err
+	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return false, err
+	}
+	s.plan, s.walk.Branch = stored, branch
+	return true, nil
+}
+
+func (e *Engine) queueTaskPullRequest(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.PlanTask) error {
+	read := record.TaskPullRequestRead{Repo: task.PullRequest.Repo.String(), Number: int(task.PullRequest.Number),
+		Generation: issue.Generation, Task: task.Task, PlanVersion: task.PlanVersion}
+	queued, err := record.TaskPullRequestReadQueued(ctx, tx, issue.Key, read)
+	if err != nil || queued {
+		return err
+	}
+	return e.enqueue(ctx, tx, issue.Key, read)
+}
+
+func (e *Engine) taskPullRequestRead(ctx context.Context, tx pgx.Tx, fact intake.TaskPullRequestReadDone) error {
+	issue, err := e.store.Issue(ctx, tx, fact.Issue)
+	if err != nil || issue == nil || issue.Generation != fact.Generation || issue.Phase == phase.Done {
+		return err
+	}
+	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return err
 	}
-	// AssignTaskBranch refused a task the plan does not hold, in this transaction, so a plan read
-	// after it that holds no such task is an error.
-	row, ok := stored.TaskOf(task)
-	if !ok {
-		return fmt.Errorf("start the copy of task %s of %s: its plan holds no such task", task, issue.Key)
+	task, ok := stored.TaskOf(fact.Task)
+	if !ok || task.State != record.TaskWaiting || task.Branch != "" || task.PlanVersion != fact.PlanVersion ||
+		task.PullRequest.IsZero() || task.PullRequest.Number != int64(fact.Number) || !e.sameRepository(task.PullRequest.Repo.String(), fact.Repo) {
+		return nil
 	}
-	s.plan, s.walk.Branch = stored, row.BranchOf(issue.Key)
+	if fact.NotFound {
+		return fmt.Errorf("GitHub did not find %s", task.PullRequest)
+	}
+	if !e.sameRepository(issue.GitHubRepo, fact.BaseRepo) || fact.HeadSHA == "" || fact.Branch == "" {
+		return fmt.Errorf("GitHub did not name a base in %s and a head for %s", issue.GitHubRepo, task.PullRequest)
+	}
+	pr, err := e.replacedPullRequest(ctx, tx, fact.Repo, fact.Number)
+	if err != nil {
+		return err
+	}
+	if pr != nil && pr.Issue != issue.Key {
+		return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect,
+			Reason: fmt.Sprintf("Task %s is waiting: %s is recorded for %s.", task.Task, task.PullRequest, pr.Issue)})
+	}
+	if pr == nil {
+		pr = &record.PullRequest{Issue: issue.Key, Repo: fact.BaseRepo, Number: fact.Number, Failing: []string{}}
+	}
+	if pr.State != record.PullRequestMerged && !pr.HeadUpdatedAt.After(fact.UpdatedAt) {
+		pr.Branch, pr.Base, pr.HeadSHA, pr.HeadUpdatedAt, pr.State = fact.Branch, fact.Base, fact.HeadSHA, fact.UpdatedAt, fact.State
+		pr.MergeSHA, pr.MergedAt = fact.MergeSHA, fact.MergedAt
+		if pr.State == record.PullRequestMerged {
+			base, err := e.OtherIssueBase(ctx, tx, issue.DefaultBranch, pr)
+			if err != nil {
+				return err
+			}
+			pr.MergedIntoIssueBase, pr.MergedAsOwn = base != nil, base == nil
+		}
+	}
+	if err := record.BindTaskPullRequest(ctx, tx, task, pr.Branch, pr.HeadSHA); err != nil {
+		return err
+	}
+	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
+		return err
+	}
+	if _, err := e.recordDraft(ctx, tx, pr.Repo, pr.Number, fact.Draft, fact.UpdatedAt, nil); err != nil {
+		return err
+	}
+	if bound := e.cfg.BoundPullRequest; bound != nil {
+		bound(ctx, pr.Repo, pr.Number, pr.Branch)
+	}
+	if pr.State != record.PullRequestOpen {
+		kind := record.NoticeKind("pr-closed-unmerged")
+		if pr.State == record.PullRequestMerged {
+			kind = "pr-merged"
+		}
+		return e.notice(ctx, tx, issue.Key, record.Notice{Kind: kind, Role: claim.RoleArchitect,
+			Reason: fmt.Sprintf("GitHub shows %s %s before task %s started.", task.PullRequest, pr.State, task.Task)})
+	}
+	return e.startBoundTask(ctx, tx, *issue)
+}
+
+func (e *Engine) startBoundTask(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return err
+	}
+	trigger := TriggerKind("")
+	if issue.Phase == phase.Admitted {
+		trigger = TriggerGateOpened
+	}
+	if err := e.startReady(ctx, tx, issue, stored, trigger, "GitHub confirmed its pull request"); err != nil {
+		return err
+	}
+	if trigger == TriggerGateOpened {
+		return e.tellFirstPhase(ctx, tx, issue, nil)
+	}
 	return nil
 }
 
@@ -148,7 +232,7 @@ func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key str
 		}
 	}
 	own := claim.IssueBranch(key)
-	if !slices.ContainsFunc(stored.Tasks, func(task record.PlanTask) bool { return task.BranchOf(key) != own }) {
+	if !slices.ContainsFunc(stored.Tasks, func(task record.PlanTask) bool { return !task.PullRequest.IsZero() || task.BranchOf(key) != own }) {
 		return nil
 	}
 	id := start.PlanTask
@@ -179,6 +263,13 @@ func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key str
 		}
 		return fmt.Errorf("the start of the %s of %s in %s: claim %s runs no step of the plan (task %q); its branch is unknown",
 			start.Role, key, start.Phase, token, id)
+	}
+	if !task.PullRequest.IsZero() {
+		if task.Branch == "" {
+			return fmt.Errorf("the start of task %s of %s has no bound pull request branch", task.Task, key)
+		}
+		start.Branch, start.Ref = record.PullRequestCopyBranch(key, task.Task), task.Branch
+		return nil
 	}
 	if branch := task.BranchOf(key); branch != own {
 		start.Branch = branch

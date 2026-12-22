@@ -136,7 +136,8 @@ type Config struct {
 	// the issue's spelling: the daemon replaces the issue's entries in the intake decoder's index
 	// (intake.Consumers.ReplaceLinks) and hears each linked repository once the transaction has
 	// committed (pg.OnCommit, daemon's linksTaken). Nil tells none.
-	LinksTaken func(ctx context.Context, issue string, links []record.PullRequestLink)
+	LinksTaken       func(ctx context.Context, issue string, links []record.PullRequestLink)
+	BoundPullRequest func(ctx context.Context, repo string, number int, branch string)
 	// FollowIssue is asked, on the commit of a fact whose correction ApplyRepositoryChange did not
 	// write, for a follow of that issue where nothing else asked one: the record's repository
 	// moved after the fact was prepared (intake.DispatchIssue.PreparedAgainst), or the fact was
@@ -442,6 +443,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.merged(ctx, tx, fact)
 	case intake.PullRequestLinkReadDone:
 		return e.pullRequestLinkRead(ctx, tx, fact)
+	case intake.TaskPullRequestReadDone:
+		return intake.Result{}, e.taskPullRequestRead(ctx, tx, fact)
 	case intake.PullRequestClosed:
 		return e.closed(ctx, tx, fact)
 	case intake.PullRequestBranchReadDone:

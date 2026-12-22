@@ -1,11 +1,15 @@
 package workflow
 
 import (
+	"context"
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -28,6 +32,201 @@ func engineRunningByDefault(t *testing.T, words ...string) *Engine {
 	engine := returnEngine()
 	engine.cfg.DefaultSteps = steps
 	return engine
+}
+
+func TestDefaultRowsRunTheOpenedPullRequestWithoutImplementation(t *testing.T) {
+	t.Parallel()
+	pr, err := plan.ParsePullRequest("acme/widgets#41")
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := engineRunningByDefault(t, "planner", "implementer", "reviewer", "acceptance:owner")
+	for _, tc := range []struct {
+		name   string
+		opened plan.PullRequest
+		roles  []string
+	}{
+		{"opened for a pull request", pr, []string{"planner", "reviewer", "acceptance"}},
+		{"ordinary issue", plan.PullRequest{}, []string{"planner", "implementer", "reviewer", "acceptance"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, tasks, steps := engine.defaultRows(record.Issue{Key: "LEGION-208", Generation: 1, OpenedFor: tc.opened}, nil, nil, record.NameClaims{})
+			var roles []string
+			for _, step := range steps {
+				roles = append(roles, step.Role)
+			}
+			if len(tasks) != 1 || tasks[0].PullRequest != tc.opened || !reflect.DeepEqual(roles, tc.roles) {
+				t.Fatalf("default tasks = %+v, roles = %v; want pull request %s and roles %v", tasks, roles, tc.opened, tc.roles)
+			}
+		})
+	}
+}
+
+func TestAnOwnerCanRunOrdinaryWorkOnAnOpenedForIssue(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	var err error
+	root.OpenedFor, err = plan.ParsePullRequest(root.GitHubRepo + "#41")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedIssue(t, pool, root)
+	task := givenTask(t, "Implement another change.", "implementer", "reviewer", "acceptance:owner")
+	mustTake(t, "the owner's plan", applyFactsRaw(t, pool, engine)("ordinary-plan", ownersPlan(t, root.Key, root.Generation, 1, task)))
+	firstStepRaw(t, pool, engine, root.Key)
+	if rows := issueOutboxOf(t, pool, root.Key, string(record.OutboxKindIssueBranch)); len(rows) != 1 {
+		t.Fatalf("ordinary work queued %d issue branch writes, want one", len(rows))
+	}
+	if rows := issueOutboxOf(t, pool, root.Key, string(record.OutboxKindTaskPullRequestRead)); len(rows) != 0 {
+		t.Fatalf("ordinary work queued bindings: %+v", rows)
+	}
+	if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 1 {
+		t.Fatalf("ordinary work started %d implementers, want one", len(starts))
+	}
+}
+
+func TestAnExistingPullRequestIsReadBeforeItsFirstStep(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"open", "closed", "merged"} {
+		t.Run(name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := returnEngine()
+			engine.cfg.WorkspaceDir = func(name string, _ ghrepo.Repository) string { return "/copies/" + name }
+			root := stepRoot(t, pool, phase.Admitted)
+			opened, err := plan.ParsePullRequest(root.GitHubRepo + "#41")
+			if err != nil {
+				t.Fatal(err)
+			}
+			task := givenTask(t, "Review the dependency bump.", "reviewer", "acceptance:owner")
+			task.PullRequest = opened
+			planGiven := ownersPlan(t, root.Key, root.Generation, 1, task)
+			apply := applyFactsRaw(t, pool, engine)
+			mustTake(t, "the owner's plan", apply("owner-plan", planGiven))
+			firstStepRaw(t, pool, engine, root.Key)
+			rows := issueOutboxOf(t, pool, root.Key, string(record.OutboxKindTaskPullRequestRead))
+			if len(rows) != 1 {
+				t.Fatalf("binding reads = %+v, want one", rows)
+			}
+			var payload record.TaskPullRequestRead
+			if err := json.Unmarshal(rows[0].payload, &payload); err != nil {
+				t.Fatal(err)
+			}
+			if payload.Repo != root.GitHubRepo || payload.Number != 41 || payload.Task != task.ID {
+				t.Fatalf("binding read = %+v, want %s for %s", payload, opened, task.ID)
+			}
+			noBranchWrites := func() {
+				t.Helper()
+				for _, kind := range []record.OutboxKind{record.OutboxKindIssueBranch, record.OutboxKindTaskBranch, record.OutboxKindTaskPullRequestsClose} {
+					if got := issueOutboxOf(t, pool, root.Key, string(kind)); len(got) != 0 {
+						t.Fatalf("unexpected %s rows: %+v", kind, got)
+					}
+				}
+			}
+			noBranchWrites()
+			if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 0 {
+				t.Fatalf("reviewer started before GitHub answered: %+v", starts)
+			}
+			read := linkRead(root.Key, payload.Repo, 41, record.PullRequestState(name), "deps/widgets")
+			apply("binding-answer", intake.TaskPullRequestReadDone{PullRequestLinkReadDone: read, Generation: payload.Generation,
+				Task: payload.Task, PlanVersion: payload.PlanVersion})
+			noBranchWrites()
+			stored := planStandingOf(t, pool, engine, root.Key, root.Generation).task(t)
+			starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer)
+			if name != "open" {
+				if len(starts) != 0 || stored.State != record.TaskWaiting || stored.Branch != "deps/widgets" {
+					t.Fatalf("%s answer: task = %+v, starts = %+v; want bound waiting task", name, stored, starts)
+				}
+				applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+					pr, err := engine.store.PullRequestRowOfTask(ctx, tx, stored.ID)
+					if err == nil && (pr == nil || pr.State != read.State) {
+						t.Fatalf("bound pull request = %+v; want state %s", pr, read.State)
+					}
+					return err
+				})
+				var told bool
+				for _, row := range issueOutboxOf(t, pool, root.Key, string(record.OutboxKindNotice)) {
+					var notice record.Notice
+					if err := json.Unmarshal(row.payload, &notice); err != nil {
+						t.Fatal(err)
+					}
+					told = told || notice.Role == claim.RoleArchitect && strings.Contains(notice.Reason, opened.String()) && strings.Contains(notice.Reason, name)
+				}
+				if !told {
+					t.Fatalf("%s answer did not tell the owner why %s could not start", name, opened)
+				}
+				return
+			}
+			if stored.Branch != "deps/widgets" || stored.PassedHead != "head-41" || len(starts) != 1 {
+				t.Fatalf("bound task = %+v, starts = %+v", stored, starts)
+			}
+			if !planStandingOf(t, pool, engine, root.Key, root.Generation).plan.TaskAttestations {
+				t.Fatal("the imported pull request started without its attestation gate")
+			}
+			if got := planStandingOf(t, pool, engine, root.Key, root.Generation).plan.PlanAttesters()[task.ID]; !reflect.DeepEqual(got, []record.PlanAttester{{Task: task.ID, Place: 1}}) {
+				t.Fatalf("required attesters = %+v, want the task's first step", got)
+			}
+			start := starts[0]
+			if start.Branch != "legion/LEGION-208.a" || start.Ref != "deps/widgets" ||
+				!strings.Contains(start.Task, "Working copy: branch deps/widgets, directory /copies/LEGION-208.a.") ||
+				!strings.Contains(start.Task, "Existing pull request work.") || !strings.Contains(start.Task, "Pull request: "+opened.String()) {
+				t.Fatalf("reviewer's start does not name the imported pull request and its copy: %+v", start)
+			}
+			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				pr, err := engine.store.PullRequestRowOfTask(ctx, tx, stored.ID)
+				if err != nil {
+					return err
+				}
+				if pr == nil || pr.Number != 41 || pr.Task != task.ID || pr.HeadSHA != "head-41" {
+					t.Fatalf("the task's pull request = %+v", pr)
+				}
+				var repo string
+				var number int
+				if err := tx.QueryRow(ctx, `select pr_repo, pr_number from step_starts
+					where issue = $1 and generation = $2 and task = $3 and kind = 'step' and place = 1`,
+					root.Key, int64(root.Generation), task.ID).Scan(&repo, &number); err != nil {
+					return err
+				}
+				if number != 41 || repo != root.GitHubRepo {
+					t.Fatalf("the run's pull request = %s#%d; want %s", repo, number, opened)
+				}
+				if err := engine.closeRemovedPullRequests(ctx, tx, planGiven, []string{task.ID}); err != nil {
+					return err
+				}
+				return engine.removeTaskCopies(ctx, tx, planGiven, &record.StoredPlan{Tasks: []record.PlanTask{stored}}, []string{task.ID})
+			})
+			noBranchWrites()
+			if got := issueOutboxOf(t, pool, root.Key, string(record.OutboxKindTaskCopyRemove)); len(got) != 0 {
+				t.Fatalf("removal queued a copy remove: %+v", got)
+			}
+		})
+	}
+}
+
+func TestAnExistingPullRequestCanRunOnlyOwnerAcceptanceAndMerge(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	pr, err := plan.ParsePullRequest(root.GitHubRepo + "#41")
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := givenTask(t, "Accept the existing pull request.", "acceptance:owner")
+	task.PullRequest = pr
+	apply := applyFactsRaw(t, pool, engine)
+	mustTake(t, "the owner's plan", apply("owner-plan", ownersPlan(t, root.Key, root.Generation, 1, task)))
+	firstStepRaw(t, pool, engine, root.Key)
+	read := linkRead(root.Key, pr.Repo.String(), int(pr.Number), record.PullRequestOpen, "deps/widgets")
+	apply("binding-answer", intake.TaskPullRequestReadDone{PullRequestLinkReadDone: read, Generation: root.Generation, Task: task.ID, PlanVersion: 1})
+	stillOpen(t, pool, root.Key, phase.Accepting, "the binding")
+	mustSpend(t, "owner acceptance", apply("owner-acceptance", rootsSignOff(t, pool, engine, root.Key)))
+	stillOpen(t, pool, root.Key, phase.Merging, "the owner's sign-off")
+	starts := roleStartsOf(t, pool, root.Key, claim.RoleMerger)
+	if len(starts) != 1 || !strings.Contains(starts[0].Task, "Pull request: "+pr.String()) {
+		t.Fatalf("merger starts = %+v, want one naming %s", starts, pr)
+	}
 }
 
 // assertDefaultPlan fails unless key's run at generation holds the plan of the default steps

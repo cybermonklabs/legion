@@ -683,6 +683,9 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 			return false, err
 		}
 		hold.Task, hold.Cause = task(issue, at, report, ""), "the head the step before accepting passed waited in accepting for the architect's sign-off"
+		if w.PullRequestWork && report.Role == "" {
+			hold.Cause = "the pull request waited in accepting for the architect's sign-off"
+		}
 		hold.TaskPull = pull.snapshot()
 	} else {
 		if hold.Task, hold.TaskPull, err = e.entryWork(ctx, tx, s, entry); err != nil {

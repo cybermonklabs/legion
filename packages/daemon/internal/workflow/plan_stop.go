@@ -498,7 +498,13 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 			"act", "task_released", "needs", s.walk.Needs, "reason", reason)
 		return nil
 	}
-	if err := e.startTaskCopy(ctx, tx, &s); err != nil {
+	if !row.PullRequest.IsZero() && row.Branch == "" {
+		if _, err := e.waitAtNoAct(ctx, tx, &s, reason); err != nil {
+			return err
+		}
+	}
+	copied, err := e.startTaskCopy(ctx, tx, &s)
+	if err != nil || !copied {
 		return err
 	}
 	first := steps[0]

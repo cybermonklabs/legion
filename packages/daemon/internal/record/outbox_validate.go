@@ -729,6 +729,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a linked pull request's read names the repository and the number of the pull request it reads; it names %q#%d",
 				value.Repo, value.Number)
 		}
+	case TaskPullRequestRead:
+		if value.Generation == 0 || value.Task == "" || value.Repo == "" || value.Number < 1 || value.PlanVersion < 0 {
+			return fmt.Errorf("a task pull request read must name its task, generation, plan version, repository and pull request number")
+		}
 	case PullRequestBranchRead:
 		if value.Generation == 0 || value.Repo == "" || value.Number < 1 || len(value.Branches) == 0 || slices.Contains(value.Branches, "") {
 			return fmt.Errorf("a branch read names the generation, the pull request that closed and each branch it reads; it names generation %d, %q#%d and %q",

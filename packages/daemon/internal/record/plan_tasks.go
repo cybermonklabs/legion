@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -52,7 +53,7 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	if task.zero() {
 		return "", fmt.Errorf("%s: %w", describe, errNoTask)
 	}
-	rows, err := tx.Query(ctx, `select task, branch, state from plan_tasks where issue = $1 and generation = $2
+	rows, err := tx.Query(ctx, `select task, branch, state, work_number from plan_tasks where issue = $1 and generation = $2
 		order by task for update`, task.issue, int64(task.generation))
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", describe, err)
@@ -60,10 +61,11 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	type taskRow struct {
 		task, branch string
 		state        TaskState
+		work         int64
 	}
 	tasks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (taskRow, error) {
 		var r taskRow
-		return r, row.Scan(&r.task, &r.branch, &r.state)
+		return r, row.Scan(&r.task, &r.branch, &r.state, &r.work)
 	})
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", describe, err)
@@ -72,6 +74,13 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	held := false
 	for _, r := range tasks {
 		switch {
+		case r.task == task.id && r.work != 0:
+			if r.branch == "" {
+				return "", fmt.Errorf("%s: its pull request is not bound", describe)
+			}
+			return r.branch, nil
+		case r.work != 0 && r.branch == "":
+			continue
 		case r.task == task.id && r.branch != "":
 			return r.branch, nil
 		case r.task == task.id:
@@ -131,6 +140,65 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	}
 	noteRecordWrite(ctx)
 	return branch, nil
+}
+
+func BindTaskPullRequest(ctx context.Context, tx pgx.Tx, task PlanTask, branch, head string) error {
+	tag, err := tx.Exec(ctx, `update plan_tasks set branch = $4, passed_head = $5
+		where issue = $1 and generation = $2 and task = $3 and branch = '' and work_number <> 0`,
+		task.Issue, int64(task.Generation), task.Task, branch, head)
+	if err != nil {
+		return fmt.Errorf("bind the pull request of task %s of %s: %w", task.Task, task.Issue, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("bind the pull request of task %s of %s: no unbound task", task.Task, task.Issue)
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
+func ClearTaskBranch(ctx context.Context, tx pgx.Tx, task PlanTask) error {
+	_, err := tx.Exec(ctx, `update plan_tasks set branch = '', passed_head = '', joined_head = '', joined_inputs = '{}'
+		where issue = $1 and generation = $2 and task = $3`, task.Issue, int64(task.Generation), task.Task)
+	if err != nil {
+		return fmt.Errorf("clear the branch of task %s of %s: %w", task.Task, task.Issue, err)
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
+func (p *StoredPlan) NeedsIssueBranch() bool {
+	return p == nil || slices.ContainsFunc(p.Tasks, func(t PlanTask) bool { return t.PullRequest.IsZero() })
+}
+
+func PullRequestCopyBranch(key, task string) string {
+	return claim.TaskBranch(key, plan.TaskSlug(task))
+}
+
+func (p *StoredPlan) NamesPullRequest(repo string, number int) bool {
+	return p != nil && slices.ContainsFunc(p.Tasks, func(t PlanTask) bool {
+		return t.PullRequest.Number == int64(number) && number > 0 && strings.EqualFold(t.PullRequest.Repo.String(), repo)
+	})
+}
+
+func (p *StoredPlan) TaskOfPullRequest(issue Issue, repo string, number int, branch string) (string, bool) {
+	if p == nil {
+		return "", false
+	}
+	for _, task := range p.Tasks {
+		if task.Branch != "" && task.PullRequest.Number == int64(number) && number > 0 &&
+			strings.EqualFold(task.PullRequest.Repo.String(), repo) {
+			return task.Task, true
+		}
+	}
+	id, ok := p.TaskOfBranch(issue, repo, branch)
+	if !ok {
+		return "", false
+	}
+	task, _ := p.TaskOf(id)
+	if !task.PullRequest.IsZero() {
+		return "", false
+	}
+	return id, true
 }
 
 // GaveBranchesToOneTask says whether each branch name the generation of issue gave went to the task

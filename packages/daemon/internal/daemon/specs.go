@@ -1129,6 +1129,9 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 	}
 	if c.AgentResumeGeneration != 0 && c.AgentResumeGeneration == c.Generation {
 		branch := c.Pending.BranchOf(c.Issue)
+		if c.Pending.Ref != "" {
+			branch = c.Pending.Ref
+		}
 		fragment += fmt.Sprintf(" This launch has Oh My Pi resume the session %q by its id itself. The pod's launcher is older than this release and did not read "+
 			"when that session was last written, so its word that your workspace was not recreated was not checked: your workspace may have been recreated "+
 			"since the session last ran. If it was, it holds what was pushed to %s (the repository's default branch if nothing was), and anything you had not "+

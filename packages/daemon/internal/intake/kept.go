@@ -337,6 +337,8 @@ func recordedPullRequests(fact Fact) []recordable {
 		return []recordable{{link: PullRequestLink{Repo: f.Repo, Number: f.Number}, at: f.StreamAt}}
 	case PullRequestLinkReadDone:
 		return []recordable{{link: PullRequestLink{Repo: f.Repo, Number: f.Number}, at: f.StreamAt}}
+	case TaskPullRequestReadDone:
+		return []recordable{{link: PullRequestLink{Repo: f.Repo, Number: f.Number}, at: f.StreamAt}}
 	case PullRequestBranchReadDone:
 		prs := make([]recordable, 0, len(f.Open))
 		for _, opened := range f.Open {

@@ -100,7 +100,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 			attesting = true
 		}
 	}
-	if w.TaskAttestations && returnsWork(trigger) && !s.plan.Implements(w.Task) && attesting {
+	if w.TaskAttestations && !w.PullRequestWork && returnsWork(trigger) && !s.plan.Implements(w.Task) && attesting {
 		return e.returnAttested(ctx, tx, s, trigger, handoff, reports)
 	}
 	row, stops, err := w.returnOf(issue.Key, at, trigger, target, row, snapshot)
@@ -132,7 +132,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// with no commit and no pull request yet (api/handoff.go asks a commit of the implementer and
 	// the merger alone), so it records no head. Only a step's pass records one: a merge or a close
 	// into done, whose place is no step, rewrites neither head.
-	if w.TaskAttestations && w.Place.Kind == record.PlaceStep && w.Wait != record.StepWaitAttestation && !returnsWork(trigger) && trigger != TriggerBackward {
+	if w.TaskAttestations && !w.PullRequestWork && w.Place.Kind == record.PlaceStep && w.Wait != record.StepWaitAttestation && !returnsWork(trigger) && trigger != TriggerBackward {
 		last, implements := record.StepOfPlace(w.Steps, record.TaskPlace{Kind: record.PlaceRetro})
 		implemented := implements && last.Position == w.Place.Position
 		lastPassed := row.To == phase.Done || w.Merges && row.To == w.afterSteps()
@@ -161,6 +161,9 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		}
 	}
 	if w.TaskAttestations && w.Merges && row.To == w.afterSteps() && !movedBack {
+		if w.PullRequestWork {
+			return e.waitAttestation(ctx, tx, s, trigger, handoff)
+		}
 		ready, err := e.mergeAttested(ctx, tx, &s)
 		if err != nil {
 			return err

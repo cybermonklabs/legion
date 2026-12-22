@@ -103,6 +103,9 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 			"task", payload.Task, "generation", payload.Generation)
 		return nil
 	}
+	if !task.PullRequest.IsZero() {
+		return nil
+	}
 	if payload.ReadAttestations {
 		return r.readTaskAttestations(ctx, payload, issue, stored, task)
 	}

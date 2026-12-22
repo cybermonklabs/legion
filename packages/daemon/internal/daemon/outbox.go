@@ -198,6 +198,7 @@ type outbox struct {
 	// (pullRequestLinkRead). Set by attach after newOutbox; a test that builds the outbox by hand
 	// leaves them nil, and the row then fails with an error that names the missing read.
 	readLinkedPullRequest func(ctx context.Context, issue, repo string, number int) (linkRead, error)
+	readTaskPullRequest   func(ctx context.Context, issue, repo string, number int) (linkRead, error)
 	linkHead              func(repo string, number int, answered, branch string)
 	// openPullRequestsOn is the list of the open pull requests of a repository on a branch, with
 	// the implement App (workflowRuntime.openPullRequestsOn), and heardSpelling the spelling GitHub
@@ -1650,6 +1651,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.mergeForwardMessage(ctx, row, value)
 	case record.PullRequestLinkRead:
 		return r.pullRequestLinkRead(ctx, row, value)
+	case record.TaskPullRequestRead:
+		return r.taskPullRequestRead(ctx, row, value)
 	case record.PullRequestBranchRead:
 		return r.pullRequestBranchRead(ctx, row, value)
 	case record.CloseRead:
@@ -5180,7 +5183,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				Entry: payload.Entry, Role: payload.Role, ResendEntry: payload.ResendEntry, RoundNamed: news.roundNamed,
 				LookID:   payload.LookID,
 				RetroRun: supervise.RetroRun(payload.RetroRun), Agent: agent,
-				ID: id, Row: row.ID, Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News, PlanTask: payload.PlanTask, Branch: payload.Branch, WaitID: payload.WaitID,
+				ID: id, Row: row.ID, Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News, PlanTask: payload.PlanTask, Branch: payload.Branch, Ref: payload.Ref, WaitID: payload.WaitID,
 				StartAt: startAt}
 			if payload.CheckLook > 0 {
 				task.CheckLook = supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}
@@ -8431,6 +8434,19 @@ func (r *outbox) issueBranch(ctx context.Context, row record.OutboxRow, payload 
 		r.log.Info("outbox issue branch serves an earlier generation; finished without acting", "row", row.ID, "issue", issue.Key,
 			"generation", payload.Generation, "current", issue.Generation)
 		return nil
+	}
+	if !issue.OpenedFor.IsZero() {
+		var plan *record.StoredPlan
+		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			plan, err = r.records.Plan(ctx, tx, issue.Key, issue.Generation)
+			return err
+		}); err != nil {
+			return err
+		}
+		if plan == nil || !plan.NeedsIssueBranch() {
+			return nil
+		}
 	}
 	root, err := r.root(ctx, issue)
 	if err != nil {

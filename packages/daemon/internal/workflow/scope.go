@@ -454,7 +454,7 @@ func pullRequestScopeIn(issue record.Issue, stored *record.StoredPlan, pr record
 // record.PullRequest.Task). False where no one task of stored holds the branch, and for a pull
 // request of another repository (scopeOn).
 func pullRequestScopeOn(issue record.Issue, stored *record.StoredPlan, pr record.PullRequest) (TaskScope, bool) {
-	task, ok := stored.TaskOfBranch(issue, pr.Repo, pr.Branch)
+	task, ok := stored.TaskOfPullRequest(issue, pr.Repo, pr.Number, pr.Branch)
 	if !ok {
 		return TaskScope{}, false
 	}

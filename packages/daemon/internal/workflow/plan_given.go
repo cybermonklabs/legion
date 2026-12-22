@@ -660,6 +660,20 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 			return writtenVersion{}, err
 		}
 	}
+	if given.recorded {
+		for _, task := range tasks {
+			before, ok := given.stored.TaskOf(task.Task)
+			if !ok || before.Branch == "" || before.PullRequest.Same(task.PullRequest) {
+				continue
+			}
+			if bound := e.cfg.BoundPullRequest; bound != nil && !before.PullRequest.IsZero() {
+				bound(ctx, before.PullRequest.Repo.String(), int(before.PullRequest.Number), "")
+			}
+			if err := record.ClearTaskBranch(ctx, tx, before); err != nil {
+				return writtenVersion{}, err
+			}
+		}
+	}
 	if err := e.store.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 		return writtenVersion{}, err
 	}
@@ -697,8 +711,18 @@ func (e *Engine) closeRemovedPullRequests(ctx context.Context, tx pgx.Tx, fact i
 	if err != nil {
 		return err
 	}
+	stored, err := e.store.Plan(ctx, tx, fact.Issue, fact.Generation)
+	if err != nil {
+		return err
+	}
 	for _, pr := range prs {
 		if !slices.Contains(removed, pr.Task) {
+			continue
+		}
+		if stored.NamesPullRequest(pr.Repo, pr.Number) {
+			if bound := e.cfg.BoundPullRequest; bound != nil {
+				bound(ctx, pr.Repo, pr.Number, "")
+			}
 			continue
 		}
 		if pr.Branch == claim.IssueBranch(fact.Issue) && len(fact.Plan.Tasks) == 1 {
@@ -742,7 +766,7 @@ func (e *Engine) closeRemovedPullRequests(ctx context.Context, tx pgx.Tx, fact i
 func (e *Engine) removeTaskCopies(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, stored *record.StoredPlan, removed []string) error {
 	for _, task := range stored.Tasks {
 		branch := task.BranchOf(fact.Issue)
-		if !slices.Contains(removed, task.Task) || branch == claim.IssueBranch(fact.Issue) {
+		if !task.PullRequest.IsZero() || !slices.Contains(removed, task.Task) || branch == claim.IssueBranch(fact.Issue) {
 			continue
 		}
 		if err := e.enqueue(ctx, tx, fact.Issue, record.TaskCopyRemove{Task: task.Task, Branch: branch}); err != nil {
@@ -787,6 +811,11 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		var err error
 		if stored, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
 			return err
+		}
+		if !given.stored.NeedsIssueBranch() && stored.NeedsIssueBranch() {
+			if err := e.enqueue(ctx, tx, issue.Key, record.IssueBranchOf(issue)); err != nil {
+				return err
+			}
 		}
 		if recordsSteps(issue) {
 			if err := e.writePlanOn(ctx, tx, issue, stored); err != nil {
@@ -994,13 +1023,17 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 	var steps []record.PlanStep
 	for _, task := range fact.Plan.Tasks {
 		tasks = append(tasks, record.PlanTask{Issue: fact.Issue, Generation: fact.Generation, Task: task.ID, PlanVersion: fact.Plan.Version,
-			BlockText: task.Text, Needs: task.Needs, Merges: task.Merges,
+			BlockText: task.Text, Needs: task.Needs, Merges: task.Merges, PullRequest: task.PullRequest,
 			StepsByDefault: !task.NamesSteps() && task.Owner == "", State: record.TaskWaiting})
 		if !given.writesAnew(task.ID) {
 			steps = append(steps, given.stored.Steps[task.ID]...)
 			continue
 		}
-		steps = append(steps, planSteps(roles, fact.Issue, fact.Generation, task.ID, plan.StepsOf(task, defaults))...)
+		effective := plan.StepsOf(task, defaults)
+		if !task.PullRequest.IsZero() && !task.NamesSteps() {
+			effective = plan.LessImplementation(effective, roles)
+		}
+		steps = append(steps, planSteps(roles, fact.Issue, fact.Generation, task.ID, effective)...)
 	}
 	return version, tasks, steps
 }

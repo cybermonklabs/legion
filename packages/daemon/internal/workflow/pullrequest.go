@@ -119,7 +119,7 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 				// else the task that merges, as every read of a pull request's task reads it
 				// (pullRequestScopeIn). A run with no plan rows has no sibling task.
 				if stored != nil {
-					task, held := stored.TaskOfBranch(*issue, pr.Repo, pr.Branch)
+					task, held := stored.TaskOfPullRequest(*issue, pr.Repo, pr.Number, pr.Branch)
 					if !held {
 						task, _ = stored.MergingTask()
 					}
@@ -360,7 +360,11 @@ func pullRequestNews(before, after record.PullRequest) bool {
 // The reopen of a row its issue left on another repository whose close was written on the row
 // alone is written so too (reopenLeftRow): open again, at the reopen's clock, and nothing more.
 func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.PullRequestOpened) (intake.Result, error) {
-	issue, err := e.issueForBranch(ctx, tx, fact.Repo, fact.Branch)
+	recorded, err := e.replacedPullRequest(ctx, tx, fact.Repo, fact.Number)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	issue, err := e.issueForBranch(ctx, tx, fact.Repo, fact.Number, fact.Branch, recorded)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -376,10 +380,6 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 			return intake.Result{}, e.reopenLeftRow(ctx, tx, fact)
 		}
 		linked = true
-	}
-	recorded, err := e.replacedPullRequest(ctx, tx, fact.Repo, fact.Number)
-	if err != nil {
-		return intake.Result{}, err
 	}
 	if recorded != nil && recorded.Issue != issue.Key {
 		e.logOnCommit(ctx, "workflow: a pull request the record holds for another issue stays with it, and its open records nothing",
@@ -443,7 +443,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 	}
 	if s.plan != nil {
 		// Queued reads need the same branch-derived task that the store's scanner assigns.
-		pr.Task, _ = s.plan.TaskOfBranch(*issue, pr.Repo, pr.Branch)
+		pr.Task, _ = s.plan.TaskOfPullRequest(*issue, pr.Repo, pr.Number, pr.Branch)
 	}
 	if recorded != nil {
 		e.holdPrior(ctx, *recorded)
@@ -490,6 +490,12 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 	kind := "opened"
 	if reopened {
 		kind = "reopened"
+		if s.walk.PullRequestWork && s.walk.State == record.TaskWaiting && pr.Task == s.walk.Task {
+			if err := record.UpdateBoundTaskHead(ctx, tx, pr); err != nil {
+				return intake.Result{}, err
+			}
+			return intake.Result{}, e.startBoundTask(ctx, tx, *issue)
+		}
 	}
 	return intake.Result{}, e.raisePullRequest(ctx, tx, s, kind, pr, !fact.ForCompletion, fact.UpdatedAt)
 }
@@ -526,6 +532,11 @@ func (e *Engine) logOpenedBeside(ctx context.Context, tx pgx.Tx, pr record.PullR
 // one its State holds, at that completion's commit, and tells the architect of another head where
 // tells. Another pull request on the branch, and a linked pull request, move nothing.
 func (e *Engine) raisePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope, kind string, pr record.PullRequest, tells bool, at time.Time) error {
+	if s.walk.PullRequestWork && pr.Task == s.walk.Task && pr.HeadSHA != "" {
+		if err := record.UpdateBoundTaskHead(ctx, tx, pr); err != nil {
+			return err
+		}
+	}
 	return pastTheSinksHold(e.coreEvents.PullRequest(ctx, tx, s.issue.Key, pullRequestEventKey(kind, pr, at), s.taskID.String(), pr, tells, at))
 }
 
@@ -1261,9 +1272,14 @@ func (e *Engine) queueOtherTaskCloses(ctx context.Context, tx pgx.Tx, merged rec
 	if err != nil {
 		return fmt.Errorf("read the pull requests of the tasks of %s: %w", merged.Issue, err)
 	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return err
+	}
 	var open []int
 	for _, pr := range prs {
-		if pr.State == record.PullRequestOpen && pr.Task != "" && (pr.Number != merged.Number || !e.sameRepository(pr.Repo, merged.Repo)) {
+		if pr.State == record.PullRequestOpen && pr.Task != "" && !stored.NamesPullRequest(pr.Repo, pr.Number) &&
+			(pr.Number != merged.Number || !e.sameRepository(pr.Repo, merged.Repo)) {
 			open = append(open, pr.Number)
 		}
 	}

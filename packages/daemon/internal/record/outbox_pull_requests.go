@@ -1,11 +1,14 @@
 package record
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -610,6 +613,27 @@ type PullRequestLinkRead struct {
 }
 
 func (PullRequestLinkRead) OutboxKind() OutboxKind { return OutboxKindPullRequestLinkRead }
+
+type TaskPullRequestRead struct {
+	Repo        string `json:"repo"`
+	Number      int    `json:"number"`
+	Task        string `json:"task"`
+	Generation  uint64 `json:"generation"`
+	PlanVersion int    `json:"plan_version"`
+}
+
+func (TaskPullRequestRead) OutboxKind() OutboxKind { return OutboxKindTaskPullRequestRead }
+
+func TaskPullRequestReadQueued(ctx context.Context, tx pgx.Tx, issue string, read TaskPullRequestRead) (bool, error) {
+	var queued bool
+	err := tx.QueryRow(ctx, `select exists(select 1 from outbox where issue = $1 and kind = $2
+		and payload->>'generation' = $3 and payload->>'task' = $4 and payload->>'plan_version' = $5)`,
+		issue, string(OutboxKindTaskPullRequestRead), strconv.FormatUint(read.Generation, 10), read.Task, strconv.Itoa(read.PlanVersion)).Scan(&queued)
+	if err != nil {
+		return false, fmt.Errorf("read the queued task pull request reads of %s: %w", issue, err)
+	}
+	return queued, nil
+}
 
 // PullRequestBranchRead is the daemon's read from GitHub, in the row's issue's repository and with
 // the implement App, of the open pull requests on each branch a task of the issue holds there

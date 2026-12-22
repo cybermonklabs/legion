@@ -239,8 +239,13 @@ func (e *Engine) passOverOwners(ctx context.Context, tx pgx.Tx, issue record.Iss
 func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held []record.KeyName, claims record.NameClaims) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Source: record.PlanSourceDefault, GivenAt: e.now()}
 	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: defaultTask, BlockText: "The project's default steps.",
-		StepsByDefault: true, State: record.TaskWaiting}
-	steps := record.NameAgents(earlier, held, claims, planSteps(e.cfg.Deployment.Roles, issue.Key, issue.Generation, defaultTask, e.cfg.DefaultSteps))
+		StepsByDefault: true, State: record.TaskWaiting, PullRequest: issue.OpenedFor}
+	roles := e.cfg.Deployment.Roles
+	defaults := e.cfg.DefaultSteps
+	if !task.PullRequest.IsZero() {
+		defaults = plan.LessImplementation(defaults, roles)
+	}
+	steps := record.NameAgents(earlier, held, claims, planSteps(roles, issue.Key, issue.Generation, defaultTask, defaults))
 	return version, []record.PlanTask{task}, steps
 }
 

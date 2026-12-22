@@ -341,7 +341,7 @@ func readmissionIn(ctx context.Context, issue string) *record.Readmission {
 // (record.Store.FillNextChangeStartHead) are the issue's working copy's alone.
 func startAtOf(s TaskScope) *record.StartAt {
 	issue := s.issue
-	if issue.BranchStartedGeneration >= issue.Generation || s.walk.Branch != "" && s.walk.Branch != claim.IssueBranch(issue.Key) {
+	if s.walk.PullRequestWork || issue.BranchStartedGeneration >= issue.Generation || s.walk.Branch != "" && s.walk.Branch != claim.IssueBranch(issue.Key) {
 		return nil
 	}
 	return nextChangeStartAt(issue)

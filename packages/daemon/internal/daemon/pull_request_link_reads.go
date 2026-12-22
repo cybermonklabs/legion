@@ -242,6 +242,61 @@ func (r *outbox) pullRequestLinkRead(ctx context.Context, row record.OutboxRow, 
 	return nil
 }
 
+func (w *workflowRuntime) readTaskPullRequest(ctx context.Context, issue, repo string, number int) (linkRead, error) {
+	parsed, err := ghrepo.Parse("the task's pull request repository", repo)
+	if err != nil {
+		return linkRead{}, err
+	}
+	client, _, _, err := w.reviewAppClient(ctx, parsed)
+	if err != nil {
+		return linkRead{}, err
+	}
+	at, err := w.streamAt(ctx)
+	if err != nil {
+		return linkRead{}, err
+	}
+	bounded, cancel := context.WithTimeout(ctx, issueRead)
+	defer cancel()
+	var pull githubrest.PullRequest
+	err = client.Get(bounded, fmt.Sprintf("/pulls/%d", number), &pull)
+	if githubAnswered(err, http.StatusNotFound) {
+		fact, id := intake.LinkNotFound(w.dispatchProject, issue, repo, number)
+		return linkRead{fact: fact, eventID: id}, nil
+	}
+	if err != nil {
+		return linkRead{}, fmt.Errorf("read task pull request %s#%d: %w", repo, number, err)
+	}
+	if pull.Number != number {
+		return linkRead{}, fmt.Errorf("read task pull request %s#%d: GitHub answered #%d", repo, number, pull.Number)
+	}
+	fact, id := intake.LinkRead(w.dispatchProject, issue, repo, pull)
+	fact.StreamAt = at
+	return linkRead{fact: fact, eventID: id}, nil
+}
+
+func (r *outbox) taskPullRequestRead(ctx context.Context, row record.OutboxRow, payload record.TaskPullRequestRead) error {
+	if r.readTaskPullRequest == nil {
+		return errors.New("task pull request read executor has no GitHub reader")
+	}
+	read, err := r.readTaskPullRequest(ctx, row.Issue, payload.Repo, payload.Number)
+	if err != nil {
+		return err
+	}
+	fact := intake.TaskPullRequestReadDone{PullRequestLinkReadDone: read.fact, Generation: payload.Generation,
+		Task: payload.Task, PlanVersion: payload.PlanVersion}
+	eventID := fmt.Sprintf("task:%s:row-%d", read.eventID, row.ID)
+	_, err = intake.ApplyFact(ctx, r.pool, "outbox", eventID, fact, r.handlers...)
+	return err
+}
+
+func (w *workflowRuntime) boundPullRequest(ctx context.Context, repo string, number int, branch string) {
+	pg.OnCommit(ctx, func() {
+		if w.consumers != nil {
+			w.consumers.SetBoundPullRequest(repo, number, branch)
+		}
+	})
+}
+
 // loadLinksAtBoot loads the decoder's index of the pull requests the issues link
 // (intake.Consumers.LoadLinks) from the record: each row of pull_request_links with the head branch
 // of the pull request the record holds for it, "" where it holds none yet, in one statement
@@ -252,6 +307,7 @@ func (r *outbox) pullRequestLinkRead(ctx context.Context, row record.OutboxRow, 
 // the heard repositories come from does (heardAtBoot).
 func (w *workflowRuntime) loadLinksAtBoot(ctx context.Context) error {
 	var linked []intake.LinkedPullRequest
+	var bound []record.PullRequest
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		links, err := w.records.PullRequestLinksWithRows(ctx, tx)
 		if err != nil {
@@ -262,11 +318,15 @@ func (w *workflowRuntime) loadLinksAtBoot(ctx context.Context) error {
 				linked = append(linked, intake.LinkedPullRequest{Issue: link.Issue, Repo: link.Repo, Number: link.Number, Branch: link.RowBranch})
 			}
 		}
-		return nil
+		bound, err = record.BoundPullRequests(ctx, tx, w.dispatchProject)
+		return err
 	}); err != nil {
 		return fmt.Errorf("read the links of the issues to pull requests: %w", err)
 	}
 	w.consumers.LoadLinks(linked)
+	for _, pr := range bound {
+		w.consumers.SetBoundPullRequest(pr.Repo, pr.Number, pr.Branch)
+	}
 	return nil
 }
 

@@ -162,10 +162,15 @@ func workingCopyWhere(name string, repo ghrepo.Repository, dir WorkspaceDir) str
 // when where is empty: the one writer of the line, for a composing (workingCopyOf, under
 // WorkingCopy and taskWorkingCopy) and for a send (workingCopyAt).
 func workingCopyLineOf(name, where string) string {
+	return workingCopyLineOfRef(claim.IssueBranch(name), where)
+}
+
+func workingCopyLineOfRef(ref, where string) string {
+	line := workingCopyBranch + ref
 	if where == "" {
-		return workingCopyOpening(name) + "."
+		return line + "."
 	}
-	return workingCopyOpening(name) + workingCopyDirectory + where + "."
+	return line + workingCopyDirectory + where + "."
 }
 
 // workingCopyOpening is how the working copy line of the working copy name begins, up to its
@@ -205,6 +210,25 @@ func (e *Engine) WorkingCopyAtSend(task, key string, repo ghrepo.Repository) str
 		return task
 	}
 	return task[:start] + line + task[end:]
+}
+
+func (e *Engine) WorkingCopyAtSendOnRef(task, key string, repo ghrepo.Repository, copyBranch, ref string) string {
+	if ref == "" {
+		return e.WorkingCopyAtSend(task, key, repo)
+	}
+	name, ok := workingCopyName(key, copyBranch)
+	if !ok {
+		return task
+	}
+	line, rest, ok := strings.Cut(task, workingCopyEnd)
+	if !ok || line != workingCopyBranch+ref+"." && !strings.HasPrefix(line, workingCopyBranch+ref+workingCopyDirectory) {
+		return task
+	}
+	sent := workingCopyLineOfRef(ref, workingCopyWhere(name, repo, e.cfg.WorkspaceDir))
+	if sent == line {
+		return task
+	}
+	return sent + workingCopyEnd + rest
 }
 
 // keptWorkingCopy is the name of the working copy (workingCopyName) whose line task, a task kept
@@ -478,9 +502,8 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 	if pull, err = e.readTaskPull(ctx, tx, s, pull); err != nil {
 		return Standing{}, err
 	}
-	// A task's first start names no pull request in its text, whatever row its start resolved.
 	pr := pull.row
-	if pull.first {
+	if pull.first && !w.PullRequestWork {
 		pr = nil
 	}
 	at, err := standingText(issue, e.cfg.WorkspaceDir, w, rows, told, pr)
@@ -587,7 +610,7 @@ func (e *Engine) resolvedFirst(ctx context.Context, tx pgx.Tx, s TaskScope, pull
 		return taskPull{}, err
 	}
 	resolved := decidedPull(pr)
-	resolved.first = true
+	resolved.first = !s.walk.PullRequestWork
 	return resolved, nil
 }
 
@@ -717,7 +740,15 @@ func (e *Engine) acceptancePart(ctx context.Context, tx pgx.Tx, issue record.Iss
 // (pullRequestText); here the line of the task's pull requests names its own alone (Standing.pull).
 func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.PhaseRow, told planTold, pr *record.PullRequest) (Standing, error) {
 	works := w.workPhase(issue)
-	at, err := taskWorkingCopy(issue, works, w.Branch, dir)
+	var at Standing
+	var err error
+	if w.PullRequestWork {
+		copy := record.PullRequestCopyBranch(issue.Key, w.Task)
+		at, err = taskWorkingCopy(issue, works, copy, dir)
+		at.workingCopy = workingCopyLineOfRef(w.Branch, at.where)
+	} else {
+		at, err = taskWorkingCopy(issue, works, w.Branch, dir)
+	}
 	if err != nil {
 		return Standing{}, fmt.Errorf("the task of a start of %s in %s: task %s: %w", issue.Key, works, w.Task, err)
 	}
@@ -734,6 +765,9 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 		return Standing{}, fmt.Errorf("the task of a start of %s in %s: its task %s has no step, retro or merge in %s", issue.Key, works, w.Task, works)
 	}
 	lines := taskSentence(w)
+	if w.PullRequestWork {
+		lines += " Existing pull request work."
+	}
 	words := plan.Words(record.NamedSteps(w.Steps))
 	switch place.Kind {
 	case record.PlaceMerge:

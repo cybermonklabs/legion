@@ -45,7 +45,8 @@ type Walk struct {
 	// Branch is the GitHub branch the task works on (record.PlanTask.BranchOf), whose working copy
 	// each start of the task names (taskWorkingCopy); "" where the run has no plan rows, which
 	// works on the issue's own branch.
-	Branch string
+	Branch          string
+	PullRequestWork bool
 	// Text is the text of the task's block (record.PlanTask.BlockText), which a step's worker is
 	// told (standingPart); "" where the run has no plan rows.
 	Text string
@@ -169,7 +170,8 @@ func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, mer
 	w := Walk{Stored: true, Task: task.Task, ID: task.ID, Branch: task.BranchOf(key), Text: task.BlockText, Steps: stored.Steps[task.Task], Needs: task.Needs,
 		Merges: task.Task == merging, State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
 		HoldReason: task.HoldReason, HoldOriginUnknown: task.HoldOriginUnknown, Wait: task.StepWait, WaitSince: task.StepWaitSince,
-		JoinAttempt: task.JoinAttempt, Version: stored.Version, TaskAttestations: stored.TaskAttestations, Roles: stored.Roles}
+		JoinAttempt: task.JoinAttempt, Version: stored.Version, TaskAttestations: stored.TaskAttestations, Roles: stored.Roles,
+		PullRequestWork: !task.PullRequest.IsZero()}
 	w.walkLine(stored.RetroBesideMerge)
 	return w
 }
@@ -643,7 +645,7 @@ func (e *Engine) runningAt(ctx context.Context, tx pgx.Tx, issue record.Issue, a
 
 // joinsNeeds includes a task's new branch and every task with prerequisites.
 func joinsNeeds(w Walk, key string) bool {
-	return w.Branch != claim.IssueBranch(key) || len(w.Needs) > 0
+	return !w.PullRequestWork && (w.Branch != claim.IssueBranch(key) || len(w.Needs) > 0)
 }
 
 // readRunning refreshes the steps at the task's canonical standing.

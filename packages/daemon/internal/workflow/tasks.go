@@ -151,8 +151,12 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			}
 			continue
 		}
-		if err := e.startTaskCopy(ctx, tx, &s); err != nil {
+		copied, err := e.startTaskCopy(ctx, tx, &s)
+		if err != nil {
 			return err
+		}
+		if !copied {
+			continue
 		}
 		steps := s.walk.steps()
 		if len(steps) == 0 {
@@ -199,9 +203,6 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 				return err
 			}
 		}
-		// The first start of a task names no pull request, as the move out of admitted never named
-		// one, and no report (firstStartPull), though its step's record still starts at the task's
-		// head. Its reason names the change and the defects carried for this task.
 		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from, StartReason: startReason, Readmission: readmission}, firstStartPull); err != nil {
 			return err
 		}
