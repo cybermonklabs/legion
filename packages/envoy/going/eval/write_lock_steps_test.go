@@ -47,14 +47,16 @@ const (
 // is held as a row another transaction inserted and has not committed; the row is held the same
 // way, by its id.
 //
-// The document write inserts the version, whose trigger writes the document's revision fence row
+// The document write inserts the version with its form row in one statement (versions.Insert,
+// which opens with the version row's insert as the query inserted_version), whose trigger writes
+// the document's revision fence row
 // (document_block_versions_owe, migration 0122), and then indexes it (refs.IndexBlocks): the fence
 // row again, the blocks' nodes, their document_blocks rows, which name those nodes, and what the
 // index stated, under the sentinel (graphstore.Caused). The document is new, so no transaction can
 // hold its fence row, its nodes, its rows or its tuples before the write makes them, and each step
 // is held as the table it writes: share mode, which conflicts with an insert's lock and with no
 // read. It is a document of the issue, as writeArtifacts writes one; a spec's version adds the
-// issue's task progress after every step here (docs.RecordTaskProgressMarkdown), which takes the
+// issue's task progress after every step here (docs.RecordTaskProgress), which takes the
 // issue's row and so is no step of the store.
 func TestTheSeedsStoreWritesTakeTheStoreLockOrder(t *testing.T) {
 	ctx := context.Background()
@@ -120,7 +122,7 @@ func TestTheSeedsStoreWritesTakeTheStoreLockOrder(t *testing.T) {
 		document := artifactID(lockSeedIssue, lockSeedSlug)
 		fence := holdTable(t, database, &lockstep.Hold{
 			Name: "the document's document_block_versions row", Step: lockstep.StepFence, Taken: true, ID: document,
-			Statement: "insert into artifact_versions (", Unlocked: []string{"graph_nodes", "document_blocks", "graph_tuples"},
+			Statement: "with inserted_version as (", Unlocked: []string{"graph_nodes", "document_blocks", "graph_tuples"},
 		}, "document_block_versions")
 		nodes := holdTable(t, database, &lockstep.Hold{
 			Name: "the blocks' node rows", Step: lockstep.StepNode, Taken: true, Statement: "insert into graph_nodes (",

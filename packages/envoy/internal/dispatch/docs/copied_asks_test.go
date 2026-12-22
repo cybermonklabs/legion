@@ -375,8 +375,9 @@ func TestTheCopiesOfAnAskAreFoundByItsBlockIDAsWritten(t *testing.T) {
 // Under a manifest where ask and poll both wait on a person, ask first, the copies of an ask are
 // found by its block's opener whichever of the two types the block is: copyOpenerArgs takes the
 // openers of each waiting type (pmdoc.WaitingOpeners), not only the first's or the last's.
+//
+//nolint:paralleltest // installs pmdoc's process-wide block schema.
 func TestTheCopiesOfABlockOfEachWaitingTypeAreFound(t *testing.T) {
-	// Not parallel: installs pmdoc's process-wide block schema.
 	pmdoctest.UseBlockSchema(t, pmdoctest.BothWaitingSchema("poll"))
 	if types := pmdoc.WaitingTypes(); !slices.Equal(types, []string{"ask", "poll"}) {
 		t.Fatalf("the waiting types are %q, want ask then poll", types)
