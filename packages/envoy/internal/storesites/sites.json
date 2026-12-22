@@ -4422,6 +4422,30 @@
       ]
     },
     {
+      "package": "github.com/sjawhar/envoy/internal/dispatch/mergebot",
+      "function": "(*RunnerConsumer).Bind",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/dispatch/mergebot",
+      "function": "(*RunnerConsumer).ReadOne",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
       "package": "github.com/sjawhar/envoy/internal/dispatch/redeliver",
       "function": "OpenState",
       "call": "github.com/sjawhar/envoy/internal/bus.EnsureKeyValue",
