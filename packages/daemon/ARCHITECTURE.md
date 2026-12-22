@@ -108,8 +108,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A failure of its own attesting step returns nothing: the task goes on with the report, and the step runs again at the pull request's current head once the task's last step has passed.
   Its needs gate its start, and their work is not joined into the pull request, since that would write someone else's branch.
   One live task reserves a pull request in the daemon, whether the task opens it or names it as its work.
+  A live issue without a plan also holds pull requests on its own branch.
   Registration refuses a competing plan and identifies the holder, even on the same issue.
   A default or resumed plan with a competing assignment starts no task, and Legion tells the architect who holds it.
+  If a pull request becomes held before the binding read applies, Legion tells the architect and leaves the task unbound.
   A later plan version cannot give a bound pull request to another task by dropping the task that holds it.
   Legion refuses a plan that names a pull request in another repository.
   If the read cannot find the pull request's head in the issue's repository, as with a fork, the task stays unbound and Legion tells the architect.

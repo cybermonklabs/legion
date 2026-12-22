@@ -263,8 +263,9 @@ Legion writes nothing to that pull request's branch, and opens, closes or resets
 The task's own `tester` and `reviewer` steps attest the pull request; a plan that names no such step for it runs as written.
 Where such a step fails, the task goes on to its next step with the report, and the step runs again at the pull request's current head once the task's last step has passed.
 The task's `needs` gate its start, but their work is not joined into the pull request.
-Legion refuses a plan when another task already holds its pull request and identifies the holder, even on the same issue.
-If the default plan or an earlier plan would take a pull request that another task holds, Legion tells the architect and starts no work on that plan.
+Legion refuses a plan when another task or a live issue without a plan already owns the pull request, and identifies the holder.
+If the default plan or an earlier plan would take a pull request that is already owned, Legion tells the architect and starts no work on that plan.
+If the pull request becomes owned before the task can take it, Legion tells the architect and leaves the task unbound.
 A later version cannot give a bound pull request to another task.
 Legion refuses a plan that names a pull request in another repository.
 If GitHub cannot supply a head branch in the issue's repository, such as when the branch is in a fork, Legion tells the architect and does not assign the pull request.

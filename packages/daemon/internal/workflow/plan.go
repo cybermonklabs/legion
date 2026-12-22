@@ -171,12 +171,16 @@ func (e *Engine) planPullRequestConflict(ctx context.Context, tx pgx.Tx, issue s
 		return nil, err
 	}
 	task := tasks[conflict.TaskIndex]
-	if conflict.Holder == "" {
+	if conflict.HolderIssue == "" {
 		return &plan.Refusal{Task: task.Task, Reason: fmt.Sprintf("Task %s cannot use %s: %s.",
 			task.Task, plan.Quoted(task.PullRequest.String()), pullRequestRecordedInAnotherProject)}, nil
 	}
-	return &plan.Refusal{Task: task.Task, Reason: fmt.Sprintf("Task %s names %s, which already belongs to task %s.",
-		task.Task, plan.Quoted(task.PullRequest.String()), plan.Quoted(conflict.Holder))}, nil
+	kind, name := "issue", conflict.HolderIssue
+	if conflict.HolderTask != "" {
+		kind, name = "task", name+"/"+conflict.HolderTask
+	}
+	return &plan.Refusal{Task: task.Task, Reason: fmt.Sprintf("Task %s names %s, which already belongs to %s %s.",
+		task.Task, plan.Quoted(task.PullRequest.String()), kind, plan.Quoted(name))}, nil
 }
 
 // ownersPlanForFirstStep reads the owner's fallback plan when issue's current generation holds

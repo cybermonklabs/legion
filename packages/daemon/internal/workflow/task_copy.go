@@ -156,16 +156,11 @@ func (e *Engine) taskPullRequestRead(ctx context.Context, tx pgx.Tx, fact intake
 		return err
 	}
 	if newRow {
-		if err := e.endSlotBindingForNewPullRequest(ctx, tx, *pr); err != nil {
-			return err
-		}
-		if err := e.noteRecorded(ctx, tx, *pr); err != nil {
-			return err
-		}
-		if err := e.store.MarkIssueMoved(ctx, tx, pr.Issue, e.now()); err != nil {
-			return err
-		}
-	} else if err := e.putPullRequest(ctx, tx, *pr); err != nil {
+		err = e.pullRequestWritten(ctx, tx, *pr, nil, true)
+	} else {
+		err = e.putPullRequest(ctx, tx, *pr)
+	}
+	if err != nil {
 		return err
 	}
 	if _, err := e.recordDraft(ctx, tx, pr.Repo, pr.Number, read.Draft, read.UpdatedAt, nil); err != nil {

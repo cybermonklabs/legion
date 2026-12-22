@@ -274,6 +274,61 @@ func assertOnePullRequestHolderNotice(t *testing.T, pool *pgxpool.Pool, key, pul
 	}
 }
 
+func TestALiveLegacyIssueKeepsItsOwnPullRequest(t *testing.T) {
+	t.Parallel()
+	const legacy = "LEGION-209"
+	for _, at := range []string{"registration", "binding"} {
+		t.Run(at, func(t *testing.T) {
+			pool, engine := migratedPool(t), returnEngine()
+			root := stepRoot(t, pool, phase.Admitted)
+			task := givenTask(t, "Review the dependency update.", "reviewer")
+			task.ID, task.PullRequest = "incoming", plan.MustParsePullRequest(root.GitHubRepo+"#41")
+			apply := applyFactsRaw(t, pool, engine)
+			give := func() intake.Result {
+				return apply("incoming-plan", ownersPlan(t, root.Key, root.Generation, 1, task))
+			}
+			if at == "binding" {
+				mustTake(t, "registration before the legacy pull request is recorded", give())
+				firstStepRaw(t, pool, engine, root.Key)
+			}
+			recordedAt(t, pool, legacy, root.Key)
+			branch := claim.IssueBranch(legacy)
+			seedPR(t, pool, record.PullRequest{Issue: legacy, Repo: root.GitHubRepo, Number: 41,
+				Branch: branch, Base: "main", HeadSHA: "legacy-head", State: record.PullRequestOpen, Failing: []string{}})
+			wantHolder := "belongs to issue " + plan.Quoted(legacy)
+			if at == "registration" {
+				assertPullRequestHolderRefusal(t, give(), task.ID, task.PullRequest, wantHolder)
+				if got := planStandingOf(t, pool, engine, root.Key, root.Generation).plan; got != nil {
+					t.Errorf("refused registration stored a plan: %+v", got)
+				}
+			} else {
+				mustTake(t, "the binding read", apply("binding-answer", intake.TaskPullRequestReadDone{
+					Issue: root.Key, PullRequestObservation: pullRequestObservation(root.GitHubRepo, 41, record.PullRequestOpen, branch),
+					Generation: root.Generation, Task: task.ID, PlanVersion: 1,
+				}))
+				got := planStandingOf(t, pool, engine, root.Key, root.Generation).task(t)
+				if got.Branch != "" || got.PassedHead != "" {
+					t.Errorf("the task took the legacy pull request: %+v", got)
+				}
+				if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 0 {
+					t.Errorf("reviewer starts = %+v, want none", starts)
+				}
+				notices := noticesOfKind(t, pool, root.Key, "pull-request-missing")
+				if len(notices) != 1 || notices[0].Role != claim.RoleArchitect || !strings.Contains(notices[0].Reason, wantHolder) {
+					t.Errorf("notices = %+v, want one architect notice naming the legacy issue", notices)
+				}
+			}
+			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				pr, err := engine.store.PullRequestByNumber(ctx, tx, root.GitHubRepo, 41)
+				if err == nil && (pr == nil || pr.Issue != legacy || pr.Task != "" || pr.HeadSHA != "legacy-head") {
+					t.Errorf("pull request = %+v, want the legacy issue's unchanged row", pr)
+				}
+				return err
+			})
+		})
+	}
+}
+
 func TestExistingPullRequestCanBindAfterItsEarlierIssueReleasesIt(t *testing.T) {
 	t.Parallel()
 	const earlier, incoming = "LEGION-209", "LEGION-210"
@@ -475,6 +530,37 @@ func (s *pullRequestAfterMiss) PullRequestByNumber(ctx context.Context, tx pgx.T
 	return pr, err
 }
 
+func seedEarlierPullRequestSlot(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue record.Issue, task string) time.Time {
+	t.Helper()
+	before := issueRecord(t, pool, issue.Key).MovedAt
+	engine.cfg.Clock = func() time.Time { return before.Add(time.Minute) }
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().BindSlot(t.Context(), tx, issue.Key, record.SlotBinding{
+			Tree: issue.Tree, Generation: issue.Generation, Task: task, PullRequest: 42,
+			ReviewEntry: 1, Head: "head", ApprovedAt: stepClock,
+		})
+	})
+	return before
+}
+
+func TestTheUsualPullRequestWriterClearsTheSlotForADifferentRepository(t *testing.T) {
+	t.Parallel()
+	pool, engine := migratedPool(t), returnEngine()
+	root := stepRoot(t, pool, phase.Admitted) // #42 in the issue's repository holds the slot.
+	seedEarlierPullRequestSlot(t, pool, engine, root, "default")
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		// The new linked pull request has the same number, but not the same repository.
+		return engine.putPullRequest(ctx, tx, record.PullRequest{Issue: root.Key, Repo: "acme/deps",
+			Number: 42, Branch: "deps/widgets", Base: "main", HeadSHA: "linked-head",
+			State: record.PullRequestOpen, Failing: []string{}})
+	})
+	issue := issueRecord(t, pool, root.Key)
+	if issue.SlotBinding != nil || !issue.MovedAt.Equal(engine.now()) {
+		t.Fatalf("new pull request left slot %+v and movement at %s; want no slot binding and movement at %s",
+			issue.SlotBinding, issue.MovedAt, engine.now())
+	}
+}
+
 func TestTaskPullRequestBindingDoesNotOverwriteAnotherProjectsConcurrentRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -488,6 +574,7 @@ func TestTaskPullRequestBindingDoesNotOverwriteAnotherProjectsConcurrentRecord(t
 	apply := applyFactsRaw(t, pool, engine)
 	mustTake(t, "the local plan", apply("local-plan", ownersPlan(t, root.Key, root.Generation, 1, task)))
 	firstStepRaw(t, pool, engine, root.Key)
+	before := seedEarlierPullRequestSlot(t, pool, engine, root, task.ID)
 	seeded := false
 	engine.store = &pullRequestAfterMiss{Store: engine.store, after: func() {
 		seedPR(t, pool, record.PullRequest{Issue: foreignPullIssue, Repo: root.GitHubRepo,
@@ -503,6 +590,9 @@ func TestTaskPullRequestBindingDoesNotOverwriteAnotherProjectsConcurrentRecord(t
 	}
 	if got := planStandingOf(t, pool, engine, root.Key, root.Generation).task(t); got.Branch != "" || got.PassedHead != "" {
 		t.Errorf("local task took another project's pull request: %+v", got)
+	}
+	if issue := issueRecord(t, pool, root.Key); issue.SlotBinding == nil || issue.SlotBinding.PullRequest != 42 || !issue.MovedAt.Equal(before) {
+		t.Errorf("rejected insert changed the issue: slot = %+v, moved at %s (was %s)", issue.SlotBinding, issue.MovedAt, before)
 	}
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		pr, err := record.NewStore().PullRequestByNumber(ctx, tx, root.GitHubRepo, 41)
@@ -556,6 +646,11 @@ func TestAnExistingPullRequestIsReadBeforeItsFirstStep(t *testing.T) {
 			if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 0 {
 				t.Fatalf("reviewer started before GitHub answered: %+v", starts)
 			}
+			if name == "closed" {
+				// No step starts on this observation, so movement and slot invalidation
+				// must come from publishing the new row.
+				seedEarlierPullRequestSlot(t, pool, engine, root, task.ID)
+			}
 			read := pullRequestObservation(payload.Repo, 41, record.PullRequestState(name), "deps/widgets")
 			apply("binding-answer", intake.TaskPullRequestReadDone{Issue: root.Key, PullRequestObservation: read,
 				Generation: payload.Generation, Task: payload.Task, PlanVersion: payload.PlanVersion})
@@ -563,6 +658,13 @@ func TestAnExistingPullRequestIsReadBeforeItsFirstStep(t *testing.T) {
 			stored := planStandingOf(t, pool, engine, root.Key, root.Generation).task(t)
 			starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer)
 			if name != "open" {
+				if name == "closed" {
+					issue := issueRecord(t, pool, root.Key)
+					if issue.SlotBinding != nil || !issue.MovedAt.Equal(engine.now()) {
+						t.Errorf("new pull request left slot %+v and movement at %s; want no slot binding and movement at %s",
+							issue.SlotBinding, issue.MovedAt, engine.now())
+					}
+				}
 				if len(starts) != 0 || stored.State != record.TaskWaiting || stored.Branch != "deps/widgets" {
 					t.Fatalf("%s answer: task = %+v, starts = %+v; want bound waiting task", name, stored, starts)
 				}

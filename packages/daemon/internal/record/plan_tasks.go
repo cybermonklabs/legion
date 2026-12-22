@@ -15,16 +15,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// PullRequestConflict names a proposed task by index. Holder is empty for a repository-and-number
-// row owned by another project, whose issue and task are not part of this project's decision.
+// PullRequestConflict names a proposed task by index. An empty HolderIssue means another project
+// owns the row. A nonempty issue without a HolderTask owns it without a plan.
 type PullRequestConflict struct {
-	TaskIndex int
-	Holder    string
+	TaskIndex   int
+	HolderIssue string
+	HolderTask  string
 }
 
-// PullRequestHolder checks the project's reservations and live task-owned rows under its fact
-// lock. The proposed plan replaces this issue's authored reservations, but not another task's
-// native pull request. A link alone holds no task. An uncarried generation-zero plan reserves a
+// PullRequestHolder checks the project's reservations and live owned rows under its fact lock.
+// The proposed plan replaces this issue's authored reservations, but not an existing owner
+// of the pull request. A link alone does not own it. An uncarried generation-zero plan reserves a
 // pull request until its issue finishes. A physical row owned by another project is not a
 // reservation: it prevents using the same repository-and-number key without touching that row.
 func PullRequestHolder(ctx context.Context, tx pgx.Tx, project, issue string, tasks []PlanTask, renames ghrepo.Renames) (*PullRequestConflict, error) {
@@ -100,12 +101,16 @@ func PullRequestHolder(ctx context.Context, tx pgx.Tx, project, issue string, ta
 			if err != nil {
 				return nil, err
 			}
-			holderTask, _ = stored.TaskOfPullRequest(owner, repo, number, branch)
-			if holderTask == "" || holderIssue == issue && holderTask == tasks[position].Task {
+			task, held := stored.TaskOfPullRequest(owner, repo, number, branch)
+			if !held {
 				continue
 			}
+			holderTask = task
 		}
-		return &PullRequestConflict{TaskIndex: position, Holder: holderIssue + "/" + holderTask}, nil
+		if holderTask != "" && holderIssue == issue && holderTask == tasks[position].Task {
+			continue
+		}
+		return &PullRequestConflict{TaskIndex: position, HolderIssue: holderIssue, HolderTask: holderTask}, nil
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read pull request holders for %s: %w", issue, err)

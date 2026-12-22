@@ -8,11 +8,11 @@ body: |-
     the branch or the pull request. An issue that Dispatch opens for an unowned pull request
     can run the default steps without implementation.
 
-    Legion refuses plans that name another repository's pull request or one that another task
-    already holds. If the pull request is missing or its head is in a fork, Legion tells the
-    architect and does not assign it. At the merge gate, merges of main keep prior passes,
-    including owner acceptance. A merger that returns a conflict or failed required check
-    wakes the task's named tester or reviewer, or notifies the owner if the plan names none.
+    Legion refuses plans that name another repository's pull request or one that another task or
+    a live issue without a plan already holds. If the pull request is missing or its head is in a
+    fork, Legion tells the architect and does not assign it. At the merge gate, merges of main
+    keep prior passes, including owner acceptance. A merger that returns a conflict or failed
+    required check wakes the task's named tester or reviewer, or notifies the owner if the plan names none.
 time: 2026-12-22T05:16:45Z
 custom:
     Issue: INFRA-3570

@@ -25,9 +25,11 @@ import (
 
 // putPullRequest records pr and marks its issue moved where the write is news of the pull
 // request rather than the daemon reconciling what it already knew (pullRequestNews, and the rule
-// in engine_dispatch.go's dispatchIssue). Every write of a pull request row in this package goes
-// through it but five, named below. It is written where a pull request is opened, reopened,
-// synchronized, pushed to, closed or merged, a CI settlement, a mergeability read and the end of
+// in engine_dispatch.go's dispatchIssue). An insert-only task binding uses the same effects
+// through pullRequestWritten as soon as the bound task is visible in the transaction. Other
+// writes in this package go through putPullRequest but five, named below.
+// A pull request is written here when it is opened, reopened, synchronized, pushed to, closed
+// or merged, on a CI settlement, a mergeability read and the end of
 // its second read (conflictConfirmDone), a review, a merge forward's ask (mergeForward), its
 // withdrawal (withdrawUnowed), its landing (mergeForwardLanded), its clearing
 // (clearMergeForward), and a forward-merge read's record and answer (PullRequest.ForwardRead,
@@ -89,11 +91,8 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	if notice := pr.ConflictNotice; notice != nil && (notice.Head != pr.HeadSHA || (recorded != nil && recorded.HeadSHA != pr.HeadSHA)) {
 		pr.ConflictNotice = nil
 	}
-	// A pull request new to the record is a new pull request of its issue, and it ends the slot
-	// binding of an approval of another pull request (endsSlotBinding). A row found is this pull
-	// request's own, since the row is read by its repository and number, and it ends nothing.
-	// A row found under neither name of its pair is a recording: the facts intake kept for the pull
-	// request apply after this fact's handlers (intake.NoteRecorded).
+	// If neither spelling has a row, intake can replay the facts it kept for the pull request
+	// after this fact's handlers.
 	recording := false
 	if recorded == nil {
 		other, err := linkedRow(ctx, e.store, e.cfg.RepositoryRenames, tx, pr.Repo, pr.Number)
@@ -101,15 +100,23 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 			return err
 		}
 		recording = other == nil
-		if err := e.endSlotBindingForNewPullRequest(ctx, tx, pr); err != nil {
-			return err
-		}
 	}
 	if err := e.store.PutPullRequest(ctx, tx, pr); err != nil {
 		return err
 	}
+	return e.pullRequestWritten(ctx, tx, pr, recorded, recording)
+}
+
+// pullRequestWritten publishes the write after the row and any task binding are visible.
+// A new row can replace the pull request whose approval kept an admission slot.
+func (e *Engine) pullRequestWritten(ctx context.Context, tx pgx.Tx, pr record.PullRequest, recorded *record.PullRequest, recording bool) error {
+	if recorded == nil {
+		if err := e.endSlotBindingForNewPullRequest(ctx, tx, pr); err != nil {
+			return err
+		}
+	}
 	if recording {
-		if err := e.noteRecorded(ctx, tx, pr); err != nil {
+		if err := intake.NoteRecorded(ctx, tx, e.PullRequestNames(pr.Repo), pr.Number); err != nil {
 			return err
 		}
 	}
@@ -143,12 +150,6 @@ func (e *Engine) endSlotBindingForNewPullRequest(ctx context.Context, tx pgx.Tx,
 		}
 	}
 	return e.endSlotBinding(ctx, tx, issue)
-}
-
-// noteRecorded tells intake that this fact recorded pr as a new row, under both names of its pair
-// (intake.NoteRecorded), so the facts kept for it apply after this fact's handlers.
-func (e *Engine) noteRecorded(ctx context.Context, tx pgx.Tx, pr record.PullRequest) error {
-	return intake.NoteRecorded(ctx, tx, e.PullRequestNames(pr.Repo), pr.Number)
 }
 
 // PullRequestNames is intake's ReviewResolver's: repo and the other name of its configured rename
