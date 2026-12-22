@@ -129,6 +129,7 @@ func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 		api(60, "the route reader cannot read the TestHook of a route of package api"),
 		api(63, "the route reader cannot read the Versions of a route of package api"),
 		api(67, "the route reader cannot read the OfINFRA979 of a route of package api"),
+		api(8, "the rule finds no function api.Latch.writeTurnOffRecord, which a census of keyedwrite names"),
 		api(8, "the rule finds no function api.mentionSender.serve, which a census of keyedwrite names"),
 		api(8, "the rule finds no function api.server.persistSuggestions, which a census of keyedwrite names"),
 		api(8, "the rule finds no function api.server.recordUnprovenRemoval, which a census of keyedwrite names"),

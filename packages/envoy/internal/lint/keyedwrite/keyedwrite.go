@@ -176,6 +176,11 @@ var Allowed = []Exception{
 	// one tick now. It sets heartbeat_at to the database's now() and moves span_started_at only
 	// after a 10-minute gap, so a repeat after a takeover writes nothing a reader tells apart.
 	{Function: Function{"internal/dispatch/api/unproven_removals.go", "writeUnprovenRemovalsHeartbeat"}, Reason: "the latch tick's heartbeat, reached by a keyed request only through the tick's test hook"},
+	// The turn-off record's write by a latch whose setting is off, at its start and in each tick; a
+	// keyed request reaches it only through the test hook that runs one tick now. It inserts the
+	// one row only where it is absent and the turn-on record exists, so a repeat after a takeover
+	// writes nothing a reader tells apart.
+	{Function: Function{"internal/dispatch/api/native_removal_turn_off.go", "Latch.writeTurnOffRecord"}, Reason: "the latch tick's turn-off record, reached by a keyed request only through the tick's test hook"},
 	// A follow removal's legacy part (api's runLegacyPart): it reads the record's events and appends
 	// subscription.remove_legacy_done in a transaction begun on the connection that holds the
 	// record's legacy lock, a session advisory lock, after the listener call that no transaction may
