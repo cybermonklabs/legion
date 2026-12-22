@@ -660,6 +660,12 @@ func TestKeyedIssueGETsHidePrivateIssueLikeMissing(t *testing.T) {
 	public := createInteractionIssue(t, handler, "OPEN", "Visible issue census control", "Public notes")
 	world.as(t, "alice", http.MethodPatch, "/api/v1/issues/"+private, map[string]any{"parent": public.Key}, http.StatusOK)
 	createReferenceAPIComment(t, handler, public.Key, "Related issue: dispatch://"+private)
+	related := createInteractionIssue(t, handler, "OPEN", "Visible child and dependent", "Public child notes")
+	world.as(t, "alice", http.MethodPatch, "/api/v1/issues/"+related.Key,
+		map[string]any{"parent": private, "blocked_by": []string{private}}, http.StatusOK)
+	dependent := createInteractionIssue(t, handler, "OPEN", "Visible child of the public parent", "Public sibling notes")
+	world.as(t, "alice", http.MethodPatch, "/api/v1/issues/"+dependent.Key,
+		map[string]any{"parent": public.Key, "blocked_by": []string{private}}, http.StatusOK)
 	// Resolve the actor's access against the project's present policy, even for historical rows.
 	seedExec(t, world.raw, "hide census project from nonmembers", `update projects set owner='alice', visibility='private' where key=$1`, driveProject)
 	cut := databaseCut(t, world.raw)
@@ -675,8 +681,15 @@ func TestKeyedIssueGETsHidePrivateIssueLikeMissing(t *testing.T) {
 			return world.rig.serve(broker.request(t, path))
 		}},
 	}
+	markers := []string{
+		privateTitle, report, "A remark on the drive.", "P's reply to the remark.", "A comment on the cut.",
+		"A remark its author corrected.", "The first version.", "The second version.", "Read every row",
+		"The issue page lists every open", "The server records a result against a check.",
+		"Which way does the drive go?", "Shall the session go on?", "Is the cut in the right place?",
+		"P's message to the session.", "The session's reply.", "A message its author corrected.", "handed on",
+	}
 	containsPrivateContent := func(body string) bool {
-		return strings.Contains(body, privateTitle) || strings.Contains(body, report)
+		return slices.ContainsFunc(markers, func(marker string) bool { return strings.Contains(body, marker) })
 	}
 	normalize := func(body, key string) string { return strings.ReplaceAll(body, key, "<issue>") }
 	keyed := 0
@@ -697,6 +710,9 @@ func TestKeyedIssueGETsHidePrivateIssueLikeMissing(t *testing.T) {
 				t.Fatalf("no populated drive for %s", name)
 			}
 			target := world.fill(t, drive.target)
+			if route.Pattern == "/api/v2/issues/{key}" {
+				target += ",children"
+			}
 			absent := strings.Replace(target, "/issues/"+private, "/issues/"+missing, 1)
 			if absent == target || !sendsItsRow(route.Pattern, target) || !sendsItsRow(route.Pattern, absent) {
 				t.Fatalf("incorrect route targets: %s and %s", target, absent)
@@ -720,6 +736,17 @@ func TestKeyedIssueGETsHidePrivateIssueLikeMissing(t *testing.T) {
 						t.Errorf("%s GET %s: hidden %d %.200s; missing %d %.200s",
 							caller.name, pair[0], hidden.Code, hidden.Body.String(), absentAnswer.Code, absentAnswer.Body.String())
 					}
+					for _, key := range []string{public.Key, related.Key} {
+						relatedPath := strings.Replace(pair[0], "/issues/"+private, "/issues/"+key, 1)
+						if !sendsItsRow(route.Pattern, relatedPath) {
+							t.Errorf("related target %s does not match %s", relatedPath, route.Pattern)
+							continue
+						}
+						answer := caller.read(relatedPath)
+						if answer.Code >= http.StatusInternalServerError || containsPrivateContent(answer.Body.String()) {
+							t.Errorf("%s related GET %s: %d %.200s", caller.name, relatedPath, answer.Code, answer.Body.String())
+						}
+					}
 				}
 			}
 		})
@@ -728,11 +755,31 @@ func TestKeyedIssueGETsHidePrivateIssueLikeMissing(t *testing.T) {
 		t.Fatal("the route table contained no keyed issue reads")
 	}
 	t.Logf("drove %d keyed issue read rows", keyed)
+	for _, prefix := range []string{"/api/v1/issues/resolve?ref=", "/api/v2/issues?ref="} {
+		probes := [][2]string{{prefix + private, prefix + missing}}
+		if strings.HasPrefix(prefix, "/api/v1/") {
+			probes = append(probes, [2]string{withAsOf(t, prefix+private, cut), withAsOf(t, prefix+missing, cut)})
+		}
+		for _, pair := range probes {
+			owner := dispatchRequest(t, handler, http.MethodGet, pair[0], nil, "alice")
+			if owner.Code != http.StatusOK || !strings.Contains(owner.Body.String(), private) {
+				t.Errorf("owner control for %s: %d %.200s", pair[0], owner.Code, owner.Body.String())
+			}
+			for _, caller := range callers {
+				hidden, absent := caller.read(pair[0]), caller.read(pair[1])
+				if hidden.Code != absent.Code || normalize(hidden.Body.String(), private) != normalize(absent.Body.String(), missing) ||
+					containsPrivateContent(hidden.Body.String()) || (hidden.Code == http.StatusOK && strings.Contains(hidden.Body.String(), private)) {
+					t.Errorf("%s %s: hidden %d %.200s; missing %d %.200s",
+						caller.name, pair[0], hidden.Code, hidden.Body.String(), absent.Code, absent.Body.String())
+				}
+			}
+		}
+	}
 	for _, path := range []string{
 		"/api/v1/issues?parent=" + public.Key,
 		"/api/v2/issues?parent=" + public.Key,
-		"/api/v2/issues/" + public.Key + "?include=children",
-		"/api/v2/issues/" + public.Key + "/references?relation=links",
+		"/api/v1/issues",
+		"/api/v2/issues",
 	} {
 		for _, caller := range callers {
 			got := caller.read(path)
