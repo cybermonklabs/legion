@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -404,7 +405,7 @@ func TestTheStartLinesPlainJJHoldsToTheStartsRule(t *testing.T) {
 		bin := t.TempDir()
 		mover := "#!/bin/sh\nfor a; do if [ \"$a\" = new ]; then '" + l.JJ + "' bookmark set " + branch + " -r " + elsewhere +
 			" --allow-backwards --ignore-working-copy -R \"$LEGION_WORKSPACE\" >/dev/null 2>&1; fi; done\nexec '" + l.JJ + "' \"$@\"\n"
-		if err := os.WriteFile(filepath.Join(bin, "jj"), []byte(mover), 0o755); err != nil {
+		if err := execfile.Write(filepath.Join(bin, "jj"), []byte(mover), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		out, err := l.Shell("PATH='" + bin + "':\"$PATH\"; " + startFallbackOf(t, StartAt{Bookmark: branch, Base: "main", MergedHead: target}))

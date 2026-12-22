@@ -269,6 +269,7 @@ go_test(
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudebridge",
+        "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghrepo",
