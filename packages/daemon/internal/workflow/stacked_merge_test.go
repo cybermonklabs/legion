@@ -564,6 +564,33 @@ func TestAStackedMergeNoticeSaysHowTheChangeReachesTheDefaultBranch(t *testing.T
 	}
 }
 
+func TestStackedMergeAdviceUsesTheUnjoinedFormerRootsLifecycle(t *testing.T) {
+	t.Parallel()
+	const base = "legion/ACME-1"
+	for _, tc := range []struct {
+		name      string
+		moved     bool
+		want, not string
+	}{
+		{"a new parent", true, record.EndChildRule, endRootWords},
+		{"the same parent", false, endRootWords, record.EndChildRule},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issue := record.Issue{
+				Key: "ACME-0", Tree: "ACME-0", Managing: "ACME-1", ManagedAway: tc.moved, DefaultBranch: "main", Phase: phase.Merging,
+			}
+			pr := record.PullRequest{Issue: issue.Key, Number: 42, Branch: "legion/ACME-0", Base: base}
+			notice := otherIssueBaseReason(issue, &pr, stackedCheckPath{}, false)
+			retro := retroStackedMergeTask(issue, Standing{phase: phase.Merging}, "legion/ACME-1/architect", base)
+			for surface, text := range map[string]string{"notice": notice, "retro": retro} {
+				if !strings.Contains(text, tc.want) || strings.Contains(text, tc.not) {
+					t.Errorf("%s ending = %q, want %q without %q", surface, text, tc.want, tc.not)
+				}
+			}
+		})
+	}
+}
+
 // On the line of the retro beside the merge, a pull request merged into another Legion issue's
 // branch (record.PullRequest.MergedIntoIssueBase) closes nothing at the move into merging, as it
 // closes nothing at the merge itself, whichever move it is (startMove, mergeClosesAtMove): the

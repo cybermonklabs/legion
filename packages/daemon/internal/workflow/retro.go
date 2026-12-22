@@ -589,10 +589,13 @@ func retroMergedTask(stood record.Issue, at Standing, linked bool) string {
 // or changing its phase. The close advice uses the same lifecycle rule as the merge notice.
 // A merge into a join branch puts the change on no base and must not prompt a close.
 func retroStackedMergeTask(stood record.Issue, at Standing, topic, base string) string {
-	ending := mergeEndingOf(base, claim.IsTreeRoot(stood.Key, stood.LifecycleTree()))
-	if ending == noEndJoin {
+	if claim.JoinedBranch(base) != base {
 		return retroTask(stood, at, findingsClause(topic), " This issue is not closed: its pull request merged into the join branch `"+base+"`. "+
-			ending.words()+" The retro moves the issue nowhere.")
+			joinMergeWords+" The retro moves the issue nowhere.")
+	}
+	ending := endChild
+	if claim.IsTreeRoot(stood.Key, stood.LifecycleTree()) {
+		ending = endRoot
 	}
 	return retroTask(stood, at, findingsClause(topic), " This issue is not closed: its pull request merged into another issue's branch. "+
 		"The issue stays in merging. "+ending.words()+" The retro moves the issue nowhere.")
