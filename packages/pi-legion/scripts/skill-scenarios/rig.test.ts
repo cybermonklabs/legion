@@ -17,6 +17,7 @@ import {
 import { homedir } from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { linkOmpNatives } from "@legion/pi-shared/test/omp-natives";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
@@ -2896,12 +2897,14 @@ export default function routeProbe(pi) {
     const out = path.join(dir, "route-rows.json");
     writeFileSync(probe, routeProbe);
     rmSync(out, { force: true });
+    const home = path.join(profile, "home");
+    await linkOmpNatives(bin, home);
     const listing = Bun.spawn(
       [bin, "models", provider, "--json", "--kind", "all", "--no-extensions", "-e", probe],
       {
         cwd: dir,
         env: {
-          HOME: path.join(profile, "home"),
+          HOME: home,
           OMP_PROFILE: "skills-test",
           PATH: "/usr/local/bin:/usr/bin:/bin",
           PI_NOTIFICATIONS: "off",
@@ -4026,9 +4029,13 @@ controller_session "$3" "$R/fixed"
 
   test.skipIf(skipProfileOmp)(
     "T47: reads the bin directories of a real controller profile before and after disabling Envoy",
-    () => {
+    async () => {
       if (profileOmp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
       const rigWork = controllerProfileWork();
+      // make_omp_home links each label's .omp/natives to the operator home's, unless
+      // $XDG_CACHE_HOME/omp exists (hence env's XDG_CACHE_HOME: undefined), so links there to the
+      // binary's one cached copy leave Oh My Pi nothing to extract under the memory root.
+      await linkOmpNatives(profileOmp, operatorHome);
       // rig.sh holds SKILL_SCENARIOS_OMP to bin/omp of the release archive whose sha256 is the
       // worker image's ARG OMP_SHA256; under bazel test it reads that from the declared omp's
       // release row (LEGION_TEST_OMP_ROW, which env passes on) rather than fetching the archive
@@ -4052,14 +4059,21 @@ controller_session "$3" "$R/fixed"
         XDG_DATA_HOME: undefined,
         XDG_STATE_HOME: undefined,
         XDG_CONFIG_HOME: undefined,
+        XDG_CACHE_HOME: undefined,
         SKILL_SCENARIOS_WORK: rigWork,
         SKILL_SCENARIOS_OMP: profileOmp,
         SKILL_SCENARIOS_MODEL: "standin",
         SKILL_SCENARIOS_SUPERPOWERS: undefined,
       };
+      // rig.sh names install.log only by path, and the row's afterEach removes rigWork.
+      const installLog = path.join(rigWork, "maps/profiles", label, "install.log");
       const profileStep = (wait: Wait, argv: string[], cwd: string) => {
-        const { exitCode } = spawnWithin(wait, argv, { cwd, env });
-        if (exitCode !== 0) throw new Error(`${wait.part} failed (exit ${exitCode})`);
+        const { exitCode, stdout, stderr } = spawnWithin(wait, argv, { cwd, env });
+        if (exitCode === 0) return;
+        const log = existsSync(installLog) ? readFileSync(installLog, "utf8") : "(none)";
+        throw new Error(
+          `${wait.part} failed (exit ${exitCode})\nstdout:\n${stdout}\nstderr:\n${stderr}\ninstall.log:\n${log}`
+        );
       };
       profileStep(
         { ...RIG_STEP, part: "rig.sh profile" },
