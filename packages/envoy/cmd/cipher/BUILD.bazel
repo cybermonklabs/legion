@@ -37,6 +37,22 @@ MODULES = [
     "TestTheBrokerBinaryLinksItsListedModules",
 ]
 
+# The rows that start the github-session relay. Its --runtime-dir check refuses a directory one of
+# whose ancestors belongs to a user other than root and the relay's own (openGitHubSessionDir).
+# CI runs each sandboxed test under linux-sandbox (.github/actions/setup-bazel/sandbox.bazelrc),
+# in a user namespace that maps the runner's uid alone, where every directory of root's, / among
+# them, reads as owned by the overflow uid 65534; so the relay refuses every directory there, and
+# cipher_github_session_test runs these rows outside the sandbox.
+# keep
+GITHUB_SESSION = [
+    "TestGitHubSessionDoesNotStartWithoutAnAirlockGrant",
+    "TestGitHubSessionFixtureRejectsUnsafeTempBase",
+    "TestGitHubSessionRenewsOrStopsAtExpiry",
+    "TestGitHubSessionReportsUnreleasedGrantDecisions",
+    "TestGitHubSessionRequiresAPrivateRuntimeDirectory",
+    "TestGitHubSessionStockCLI",
+]
+
 # The release tag version_test.go stamps into agent-secrets, which cipher_test_stamped carries.
 _STAMPED_TAG = "legion-envoy-v9.9.9"
 
@@ -463,11 +479,11 @@ go_test(
         "waits_test.go",
         "writer_options_test.go",
     ],
-    # The alone, backend-count and modules rows are cipher_alone_test's, cipher_backend_count_test's
-    # and cipher_modules_test's.
+    # The alone, backend-count, modules and github-session rows are cipher_alone_test's,
+    # cipher_backend_count_test's, cipher_modules_test's and cipher_github_session_test's.
     args = [
         "-test.skip",
-        anchored(ALONE + BACKEND_COUNT + MODULES),
+        anchored(ALONE + BACKEND_COUNT + MODULES + GITHUB_SESSION),
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":cipher",  # keep
@@ -694,6 +710,21 @@ go_test_part(
         "go",
         "source_tree",
     ],
+)
+
+# GITHUB_SESSION, run outside the sandbox, where the relay reads the owners of its runtime
+# directory's ancestors as the host has them. Its rig rows read cipher_test's Postgres server, which
+# a service owner tagged no-sandbox starts on the host's loopback; such an owner stays external
+# (bazel/go/services.bzl's service_test_tags), so Bazel never takes its result from the cache.
+# keep
+go_test_part(
+    name = "cipher_github_session_test",
+    of = "cipher_test",
+    args = [
+        "-test.run",
+        anchored(GITHUB_SESSION),
+    ],
+    tags = ["no-sandbox"],
 )
 
 # The commands cipher_modules_test lists and builds with the declared go (this package and
