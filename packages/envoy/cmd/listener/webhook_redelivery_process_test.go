@@ -93,6 +93,12 @@ func TestTheListenerSweepRedeliversAFailedWebhookDeliveryOnceAndWritesItsCursor(
 	if got := github.Requests(); len(got) != 0 || github.Listings() != 0 {
 		t.Fatalf("with the gate closed the listener sent GitHub %d listings and the redelivery requests %v; want none", github.Listings(), got)
 	}
+	// At start the sweep warns which key it waits on, so a hook set on one program and not the other
+	// shows in both programs' logs.
+	const gateKeyWarning = `"level":"WARN","msg":"webhook redelivery gate: this sweep sends only while a Dispatch of this release keeps this key open, so that Dispatch's DISPATCH_REDELIVERY_HOOK must equal ENVOY_WEBHOOK_REDELIVERY_HOOK"`
+	if output := listener.Output.String(); !strings.Contains(output, gateKeyWarning) || !strings.Contains(output, `"key":"gate"`) {
+		t.Fatalf("the listener did not warn which key its sweep waits on, want %s with \"key\":\"gate\":\n%s", gateKeyWarning, output)
+	}
 	state, err := js.KeyValue(bus.WebhookRedeliveryBucket)
 	if err != nil {
 		t.Fatalf("look up the redelivery bucket the listener made: %v", err)

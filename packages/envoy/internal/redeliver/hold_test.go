@@ -1,15 +1,108 @@
 package redeliver_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/redeliver"
 )
+
+// copyBehind is a bucket of several copies whose direct gets are answered by a copy a write behind
+// for the keys in behind (a nil entry being a key that copy does not hold yet), while its stream's
+// leader, which a stream message get reaches (bus.KeyValue.NewestFromLeader through
+// bus.LeaderReads), answers every write.
+type copyBehind struct {
+	nats.KeyValue
+	leader bus.KeyValue
+	behind map[string]nats.KeyValueEntry
+}
+
+func (c *copyBehind) Get(key string) (nats.KeyValueEntry, error) {
+	if entry, ok := c.behind[key]; ok {
+		if entry == nil {
+			return nil, nats.ErrKeyNotFound
+		}
+		return entry, nil
+	}
+	return c.KeyValue.Get(key)
+}
+
+func (c *copyBehind) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	return c.leader.NewestFromLeader(ctx, key)
+}
+
+// A sweep that waits for the gate reads the gate and the hold from the bucket stream's leader
+// before each request, not with a direct get, which a copy a write behind may answer on a bucket of
+// several copies: a gate Dispatch closed, or a hold another sweep struck, must stop the request
+// even where such a copy still answers the gate open or no hold. Here one copy answers the gate
+// before Dispatch closed it, and then answers no hold where another sweep has struck one for an
+// hour; in neither case does the sweep send GitHub anything. With the leader's gate open and no
+// hold anywhere it lists, the control that shows the copy is read for the rest.
+func TestAGatedSweepReadsTheGateAndTheHoldFromTheStreamsLeader(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.fail("guid-leader", http.StatusServiceUnavailable, time.Minute)
+	open := h.clock.Now().Add(time.Hour)
+	revision, err := redeliver.WriteGate(h.state, "", redeliver.GateState{Until: open, Holder: "dispatch-test", Epoch: 7}, 0)
+	if err != nil {
+		t.Fatalf("open the gate: %v", err)
+	}
+	opened, err := h.state.Get("gate")
+	if err != nil {
+		t.Fatalf("read the open gate: %v", err)
+	}
+	behind := &copyBehind{KeyValue: h.state.Legacy(), leader: h.state, behind: map[string]nats.KeyValueEntry{}}
+	sweeper := func() *redeliver.Sweeper {
+		s := h.sweeper()
+		s.Gate = true
+		s.Open = func(context.Context) (bus.KeyValue, error) {
+			return bus.NewKeyValue(behind, h.state.WatchHandle(), h.state.Streams()), nil
+		}
+		return s
+	}
+	sweepSends := func(what string) int {
+		t.Helper()
+		listings := h.webhook.Listings()
+		if _, err := sweeper().Sweep(t.Context()); err != nil {
+			t.Fatalf("%s: sweep: %v", what, err)
+		}
+		return h.webhook.Listings() - listings + len(h.webhook.Requests())
+	}
+	if _, err := redeliver.WriteGate(h.state, "", redeliver.GateState{Holder: "dispatch-test", Epoch: 7}, revision); err != nil {
+		t.Fatalf("close the gate: %v", err)
+	}
+	behind.behind["gate"] = opened
+	if sent := sweepSends("a copy answers the gate before its close"); sent != 0 {
+		t.Fatalf("with the leader's gate closed and a copy still answering it open, the sweep sent GitHub %d requests; want none", sent)
+	}
+	reopened, err := h.state.Get("gate")
+	if err != nil {
+		t.Fatalf("read the closed gate: %v", err)
+	}
+	if _, err := redeliver.WriteGate(h.state, "", redeliver.GateState{Until: open, Holder: "dispatch-test", Epoch: 7}, reopened.Revision()); err != nil {
+		t.Fatalf("open the gate again: %v", err)
+	}
+	delete(behind.behind, "gate")
+	if _, _, err := redeliver.CarryHold(h.state, "", redeliver.Hold{Until: h.clock.Now().Add(time.Hour), Strikes: 1, StruckAt: h.clock.Now()}); err != nil {
+		t.Fatalf("strike the hold: %v", err)
+	}
+	behind.behind["hold"] = nil
+	if sent := sweepSends("a copy answers no hold"); sent != 0 {
+		t.Fatalf("with the leader's hold in force for an hour and a copy answering none, the sweep sent GitHub %d requests; want none", sent)
+	}
+	if err := h.state.Delete("hold"); err != nil {
+		t.Fatalf("delete the hold: %v", err)
+	}
+	if sent := sweepSends("the leader's gate open and no hold"); sent == 0 {
+		t.Fatal("with the gate open and no hold the sweep sent GitHub nothing: this row shows nothing of a read from the leader")
+	}
+}
 
 // GitHub asks a client that keeps meeting a secondary rate limit to wait longer each time, so each
 // limit the sweep meets within an hour of the one before doubles its hold (hold.struck): one
