@@ -105,13 +105,16 @@ const (
 	// it is in no ListenerBuckets list: no listener copies, watches or keeps it, and its grant is
 	// narrower than KVWrite (natsgrant.ConsumerRepairs).
 	ConsumerRepairsBucket = "envoy_consumer_repairs"
-	// PrivateProjectsBucket holds one key per private project, its value the repositories
-	// Dispatch names for it, and a key exists exactly while its project is private: Dispatch writes
-	// it and the listeners read it to hold each session to its token's projects. It is deliberately
-	// in no list of the buckets a static grant reaches (ListenerBuckets): only the auth service
-	// grants its calls, so a hub that runs none refuses both its write and its read, which both
-	// sides read as no project being private.
-	PrivateProjectsBucket = "envoy_private_projects"
+	// PrivateProjectsBucket holds one key for each private Dispatch project, the project's key,
+	// present exactly while Dispatch's database holds the project private and deleted once it is
+	// public or gone, beside the writer's completion marker (PrivateProjectsSyncedKey). Each
+	// project key's value is the bytes "private", which no reader reads: a listener reads the keys
+	// alone, to hold each session to the projects its token names. The topology provisioner creates
+	// the bucket and Dispatch alone writes its keys. It is not a copied bucket (CopiedBuckets) and
+	// no static listener grant reaches it (ListenerBuckets). The auth service grants its calls to
+	// Dispatch and the listeners. Before a listener first sees a synced listing, a missing or
+	// unsynced bucket is absent; thereafter either is a failed read.
+	PrivateProjectsBucket = topology.PrivateProjectsBucket
 )
 
 // ListenerBuckets reports the KV buckets envoy-listener opens, in the order its NATS grant lists
