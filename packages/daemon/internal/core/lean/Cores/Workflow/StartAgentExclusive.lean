@@ -45,16 +45,19 @@ set_option linter.unusedSimpArgs false
 
 /-! ## The words -/
 
+/-- An ordinary start owed at the task's standing step. Auxiliary owes are not snapshot occupants. -/
+def OwedAt (s : State) (t : Task) : Prop :=
+  ∃ o ∈ s.owed, o.task = t.id ∧ o.place = t.«at» ∧ o.role = (stepAt t t.«at»).1.role ∧ o.auxiliary = false
+
 /-- A task's start is live: the task runs, its agent is not held by its children, and it waits for nothing, or the
-core owes it a start at its place and role. "Waits for nothing" is the record's own reading of a running step:
+core owes it an ordinary start at its place and role. "Waits for nothing" is the record's own reading of a running step:
 `pods.RunningColumn` (`pods/pods.go:385`) lists a task in the state running or held only where its `step_wait` is
 empty, so a task that waits for its agent, for a join or for an attestation is no running step, and the loader gives
 it no occupant. -/
 def LiveTask (s : State) (t : Task) : Prop :=
-  t.state = TaskRunning ∧ t.agentHeldByChildren = false ∧
-    (t.wait = "" ∨ ∃ o ∈ s.owed, o.task = t.id ∧ o.place = t.«at» ∧ o.role = (stepAt t t.«at»).1.role)
+  t.state = TaskRunning ∧ t.agentHeldByChildren = false ∧ (t.wait = "" ∨ OwedAt s t)
 
-instance (s : State) (t : Task) : Decidable (LiveTask s t) := by unfold LiveTask; infer_instance
+instance (s : State) (t : Task) : Decidable (LiveTask s t) := by unfold LiveTask OwedAt; infer_instance
 
 /-- A step whose live start must have an entry in the running-agent snapshot: the task has an id and a claim,
 the step stands, and it is neither the owner's, a merge, nor an acceptance. Merges use `mergerHeld` instead.
@@ -587,7 +590,7 @@ theorem held_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
         exact absurd hne (by decide)
       · rw [howed, List.mem_filter] at ho
         have hor' : o.role = step.role := by
-          rw [hor]
+          rw [hor.1]
           show (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.role = step.role
           rw [hstep]
         have hot' : o.task = (s.tasks.getD ti default).id := hot
@@ -604,8 +607,8 @@ theorem held_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
   have hlive : ∀ u : Task, u.id ≠ (s.tasks.getD ti default).id → (LiveTask S u ↔ LiveTask s u) := by
     intro u hut
     unfold LiveTask
-    have : (∃ o ∈ S.owed, o.task = u.id ∧ o.place = u.«at» ∧ o.role = (stepAt u u.«at»).1.role) ↔
-        (∃ o ∈ s.owed, o.task = u.id ∧ o.place = u.«at» ∧ o.role = (stepAt u u.«at»).1.role) := by
+    have : OwedAt S u ↔ OwedAt s u := by
+      unfold OwedAt
       rw [howed]
       constructor
       · rintro ⟨o, ho, h1, h2, h3⟩
@@ -672,8 +675,8 @@ theorem owes_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
   have hlive : ∀ u : Task, u.id ≠ t.id → (LiveTask S u ↔ LiveTask s u) := by
     intro u hut
     unfold LiveTask
-    have : (∃ o ∈ S.owed, o.task = u.id ∧ o.place = u.«at» ∧ o.role = (stepAt u u.«at»).1.role) ↔
-        (∃ o ∈ s.owed, o.task = u.id ∧ o.place = u.«at» ∧ o.role = (stepAt u u.«at»).1.role) := by
+    have : OwedAt S u ↔ OwedAt s u := by
+      unfold OwedAt
       rw [howed]
       constructor
       · rintro ⟨o, ho, h1, h2, h3⟩
