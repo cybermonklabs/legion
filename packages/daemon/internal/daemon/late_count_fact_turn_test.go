@@ -148,7 +148,6 @@ func TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection(t *t
 	}
 }
 
-// factGateFrame is the frame a goroutine dump writes for a call of store.Pool.FactGate.
 var factGateFrame = frameOf((*store.Pool).FactGate)
 
 // waitingForTheFactGate is how many of the goroutines whose dumps start with one of headers
