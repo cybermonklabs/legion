@@ -807,17 +807,15 @@ func (e *Engine) EndOpenRetro(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return e.finishRetroAfterClose(ctx, tx, issue, ended)
 }
 
-// endRetroBesideMerge ends issue's open retro beside the merge of its current run as stopped by
-// cause, with no rating, as a todo ends an open retro (EndOpenRetro, through stopRetro): every move
-// of the task that merges out of its merge ends that retro then, each naming itself — the merger's
-// move back into its steps (transition, record.RetroEndReturn), the restart of that task stopped
-// there, whether it starts or waits for a need (startAtFirstStep, record.RetroEndRestart), and a
-// later version that moves the merge away from it, by removing it or by making another task need
-// it (writeVersion, record.RetroEndMergeMoved) — so an open retro run's task is the plan's task
-// that merges, and in the workflow it stands at its merge. A retro that has not reported ends there
-// with no rating, and the run gets no other (giveRetroBesideMerge). Its step row ends stopped at
-// the fact's settle, and any queued retro_bound or retro start row of that run is dropped from the
-// outbox. A run with no open retro on this generation changes nothing.
+// endRetroBesideMerge stops the open retro beside the merge of the issue's current run,
+// with no rating. Restarting the stopped merge task ends the retro whether the task starts
+// or waits for a need. A new plan version also ends the retro if it removes the task or
+// moves the merge to a new task that needs it. The engine's own move out of merging into the
+// task's steps (transition), including one that stops the task at a step of a lost role, ends
+// the retro as a return (record.RetroEndReturn). A merger's move back through the core
+// (request_backward_move) keeps the retro open for its report. When this function stops a
+// retro, its step ends at the fact's settle and its queued retro start and bound rows are
+// dropped. A run with no open retro changes nothing.
 func (e *Engine) endRetroBesideMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, cause record.RetroEndCause) error {
 	open, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
 	if err != nil || open == nil || open.Generation != issue.Generation {
