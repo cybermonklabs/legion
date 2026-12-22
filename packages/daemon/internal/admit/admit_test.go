@@ -315,10 +315,10 @@ func TestReadmissionStartsTheTreesMidPhaseChildren(t *testing.T) {
 		{kind: record.OutboxKindIssueBranch, issue: "LEGION-211", payload: record.IssueBranch{Generation: 1}},
 		{kind: record.OutboxKindIssueBranch, issue: "LEGION-212", payload: record.IssueBranch{Generation: 1}},
 		{kind: record.OutboxKindSupervise, issue: "LEGION-209", payload: record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleTester, Generation: 1, Phase: phase.Testing,
-			Task: "Working copy: branch legion/LEGION-209.\nContinue mid-phase child. Issue: LEGION-209. Phase: testing. Resume the existing phase work.", PlanTask: "default", Agent: "step:3:default", Entry: 1, ResumeTask: true, NeedsSlot: true,
+			Task: withOpenRunRequest(t, pool, "LEGION-209", "Working copy: branch legion/LEGION-209.\nContinue mid-phase child. Issue: LEGION-209. Phase: testing. Resume the existing phase work."), PlanTask: "default", Agent: "step:3:default", Entry: 1, ResumeTask: true, NeedsSlot: true,
 			Readmission: &record.Readmission{Issue: root.Key, Seq: 2}}},
 		{kind: record.OutboxKindSupervise, issue: "LEGION-211", payload: record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Retro,
-			Task: "Working copy: branch legion/LEGION-211.\nContinue retro child. Issue: LEGION-211. Phase: retro. Resume the existing phase work.", PlanTask: "default", Agent: "step:2:default", Entry: 1, ResumeTask: true,
+			Task: withOpenRunRequest(t, pool, "LEGION-211", "Working copy: branch legion/LEGION-211.\nContinue retro child. Issue: LEGION-211. Phase: retro. Resume the existing phase work."), PlanTask: "default", Agent: "step:2:default", Entry: 1, ResumeTask: true,
 			Readmission: &record.Readmission{Issue: root.Key, Seq: 2}}},
 	})
 }
@@ -358,7 +358,7 @@ func TestAResumedMergerIsToldNoApprovedHeadAcrossGenerations(t *testing.T) {
 			Task: architectStart(t, pool, admission, root.Key, ""), Entry: 1, Readmission: &record.Readmission{Issue: root.Key, Seq: 2}}},
 		{kind: record.OutboxKindIssueBranch, issue: "LEGION-209", payload: record.IssueBranch{Generation: 1}},
 		{kind: record.OutboxKindSupervise, issue: "LEGION-209", payload: record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleMerger, Generation: 1, Phase: phase.Merging,
-			Task: "Working copy: branch legion/LEGION-209.\nContinue merging child. Issue: LEGION-209. Phase: merging. Resume the existing phase work.", PlanTask: "default", Entry: 1, ResumeTask: true,
+			Task: withOpenRunRequest(t, pool, "LEGION-209", "Working copy: branch legion/LEGION-209.\nContinue merging child. Issue: LEGION-209. Phase: merging. Resume the existing phase work."), PlanTask: "default", Entry: 1, ResumeTask: true,
 			Readmission: &record.Readmission{Issue: root.Key, Seq: 2}}},
 	})
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -413,7 +413,7 @@ func TestReadmissionSendsAnAwaitingChildWithNoREADYBackToMerging(t *testing.T) {
 			Task: architectStart(t, pool, admission, root.Key, ""), Entry: 1, Readmission: &record.Readmission{Issue: root.Key, Seq: 2}}},
 		{kind: record.OutboxKindIssueBranch, issue: "LEGION-209", payload: record.IssueBranch{Generation: 1}},
 		{kind: record.OutboxKindSupervise, issue: "LEGION-209", payload: record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleMerger, Generation: 1, Phase: phase.Merging,
-			Task: "Working copy: branch legion/LEGION-209.\nContinue awaiting child. Issue: LEGION-209. Phase: merging. Resume the existing phase work.", PlanTask: "default", Entry: 1, ResumeTask: true,
+			Task: withOpenRunRequest(t, pool, "LEGION-209", "Working copy: branch legion/LEGION-209.\nContinue awaiting child. Issue: LEGION-209. Phase: merging. Resume the existing phase work."), PlanTask: "default", Entry: 1, ResumeTask: true,
 			Readmission: &record.Readmission{Issue: root.Key, Seq: 2}}},
 	})
 	inTx(t, pool, func(tx pgx.Tx) {

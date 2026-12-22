@@ -629,13 +629,14 @@ func TestAReturnFromChildrenKeepsThePullRequestOfItsSavedStart(t *testing.T) {
 	if run.Mark != record.RunOpen || run.Ref.Starts() != ended.Ref.Starts()+1 {
 		t.Fatalf("the return's run = %+v, want the next run open", run)
 	}
-	t.Run("the run sends the kept bytes", func(t *testing.T) {
-		if run.Entry.Task != kept || run.Entry.Given != kept {
-			t.Fatalf("the return's task = %q, given = %q, want the kept bytes %q", run.Entry.Task, run.Entry.Given, kept)
+	t.Run("the run sends the kept bytes, naming its own request", func(t *testing.T) {
+		sent := WithRequest(kept, runRequest(run.Ref))
+		if run.Entry.Task != sent || run.Entry.Given != kept {
+			t.Fatalf("the return's task = %q, given = %q, want the kept bytes %q, the task naming the request of its run", run.Entry.Task, run.Entry.Given, kept)
 		}
 		starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
-		if len(starts) == 0 || starts[len(starts)-1].Entry != run.Entry.Entry || starts[len(starts)-1].Task != kept {
-			t.Fatalf("the implementer's starts = %+v, want the return's entry %d with the kept task %q", starts, run.Entry.Entry, kept)
+		if len(starts) == 0 || starts[len(starts)-1].Entry != run.Entry.Entry || starts[len(starts)-1].Task != sent {
+			t.Fatalf("the implementer's starts = %+v, want the return's entry %d with the kept task naming its run's request, %q", starts, run.Entry.Entry, sent)
 		}
 	})
 	t.Run("the run starts at X's head", func(t *testing.T) {
@@ -765,11 +766,12 @@ func TestAFirstStartsGivenWorkKeepsItsResolvedPullRequestThroughChildren(t *test
 		run.StartCommit != headX || !run.PullRequest.Names(repo, x) || run.Entry.GivenPull != want {
 		t.Fatalf("the return's run = %+v, want the next open run naming X at %s with selection %+v", run, headX, want)
 	}
-	if run.Entry.Given != first.Entry.Given || run.Entry.Task != first.Entry.Given {
-		t.Fatalf("the return's given/task = %q / %q, want the first given bytes %q", run.Entry.Given, run.Entry.Task, first.Entry.Given)
+	sent := WithRequest(first.Entry.Given, runRequest(run.Ref))
+	if run.Entry.Given != first.Entry.Given || run.Entry.Task != sent {
+		t.Fatalf("the return's given/task = %q / %q, want the first given bytes %q, the task naming the request of its run", run.Entry.Given, run.Entry.Task, first.Entry.Given)
 	}
-	if start := newestStart(t, pool, root.Key, claim.RoleImplementer); start.Entry != run.Entry.Entry || start.Task != first.Entry.Given {
-		t.Fatalf("the return's queued start = %+v, want its entry %d with the first given bytes %q", start, run.Entry.Entry, first.Entry.Given)
+	if start := newestStart(t, pool, root.Key, claim.RoleImplementer); start.Entry != run.Entry.Entry || start.Task != sent {
+		t.Fatalf("the return's queued start = %+v, want its entry %d with the first given bytes naming its run's request, %q", start, run.Entry.Entry, sent)
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		ended, found, err := record.NewStore().Run(t.Context(), tx, first.Ref)
@@ -864,8 +866,8 @@ func TestADeferredFirstStartKeepsItsProvenanceWithoutReinterpretingLegacyWork(t 
 						if run.Entry.Given == "" || strings.Contains(run.Entry.Given, repo+"#") {
 							t.Fatalf("the delayed first start's given work = %q, want composed work naming no own pull request", run.Entry.Given)
 						}
-					} else if run.Entry.Given != legacyTask || run.Entry.Task != legacyTask {
-						t.Fatalf("the legacy given/task = %q / %q, want unchanged %q", run.Entry.Given, run.Entry.Task, legacyTask)
+					} else if run.Entry.Given != legacyTask || run.Entry.Task != WithRequest(legacyTask, runRequest(run.Ref)) {
+						t.Fatalf("the legacy given/task = %q / %q, want %q unchanged, the task naming the request of its run", run.Entry.Given, run.Entry.Task, legacyTask)
 					}
 					if run.Entry.GivenPull != wantPull {
 						t.Fatalf("the released run's saved selection = %+v, want %+v", run.Entry.GivenPull, wantPull)
@@ -1009,11 +1011,12 @@ func TestAFirstStepHeldOnChildrenKeepsThePullRequestItResolved(t *testing.T) {
 		run.Entry.GivenPull != wait.TaskPull {
 		t.Fatalf("the return's run = %+v, want task a's first run open, naming X at %s with selection %+v", run, headX, wait.TaskPull)
 	}
-	if run.Entry.Given != wait.Task || run.Entry.Task != wait.Task {
-		t.Fatalf("the return's given/task = %q / %q, want the kept bytes %q", run.Entry.Given, run.Entry.Task, wait.Task)
+	sent := WithRequest(wait.Task, runRequest(run.Ref))
+	if run.Entry.Given != wait.Task || run.Entry.Task != sent {
+		t.Fatalf("the return's given/task = %q / %q, want the kept bytes %q, the task naming the request of its run", run.Entry.Given, run.Entry.Task, wait.Task)
 	}
-	if start := newestStart(t, pool, root.Key, claim.RoleImplementer); start.Entry != run.Entry.Entry || start.Task != wait.Task {
-		t.Fatalf("the return's queued start = %+v, want its entry %d with the kept bytes %q", start, run.Entry.Entry, wait.Task)
+	if start := newestStart(t, pool, root.Key, claim.RoleImplementer); start.Entry != run.Entry.Entry || start.Task != sent {
+		t.Fatalf("the return's queued start = %+v, want its entry %d with the kept bytes naming its run's request, %q", start, run.Entry.Entry, sent)
 	}
 	startRecordsHead(t, pool, root, run, writes, headX)
 }

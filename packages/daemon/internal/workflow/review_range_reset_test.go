@@ -250,9 +250,10 @@ func TestAReviewWithNoSubmissionTimeMovesTheCommitWhenItNamesItsEntry(t *testing
 // submitted at the entry before the promotion moves no commit, whatever time GitHub gives it: the
 // commit stays where the round before left it, and the next round reads more, which is the safe
 // side. A review submitted at the promotion's entry records its head, though GitHub times it
-// before the daemon raised that entry. Two promotions in a row write the same task text, and a
-// review of the first, applied after the second, moves nothing: only the recorded entry tells the
-// two entries apart. Round 2 here stands at headTwo, and the commit round 1 read is headOne.
+// before the daemon raised that entry. Two promotions in a row write the same task text but for
+// the request each names, its own run's, and a review of the first, applied after the second,
+// moves nothing: only the recorded entry tells the two entries apart. Round 2 here stands at
+// headTwo, and the commit round 1 read is headOne.
 func TestACarriedReviewersReviewMovesTheCommitOnlyWhenItNamesThePromotionsEntry(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -265,7 +266,7 @@ func TestACarriedReviewersReviewMovesTheCommitOnlyWhenItNamesThePromotionsEntry(
 	}{
 		{name: "a review of the entry before the promotion, timed after it", names: "before", submitted: 4 * time.Hour, want: headOne},
 		{name: "a review of the promotion's entry, timed before it", names: "promoted", submitted: 2 * time.Hour, want: headTwo},
-		{name: "a review of the first of two promotions whose task text is the same", names: "first", submitted: 5 * time.Hour, want: headOne},
+		{name: "a review of the first of two promotions whose task text is the same but for its request", names: "first", submitted: 5 * time.Hour, want: headOne},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool, engine, apply := reviewRoundOne(t)
@@ -293,8 +294,8 @@ func TestACarriedReviewersReviewMovesTheCommitOnlyWhenItNamesThePromotionsEntry(
 				deliveredToCore(t, pool, engine, "LEGION-208")
 				promotesTheReviewer(t, pool, engine, entered.Add(4*time.Hour))
 				second := reviewerEntry(t, pool)
-				if first.Entry.Task != second.Entry.Task || second.Entry.Entry != first.Entry.Entry+1 {
-					t.Fatalf("the two promotions wrote the tasks %q at entry %d and %q at entry %d, want one text at consecutive entries",
+				if first.Entry.Task != strings.Replace(second.Entry.Task, runRequest(second.Ref), runRequest(first.Ref), 1) || second.Entry.Entry != first.Entry.Entry+1 {
+					t.Fatalf("the two promotions wrote the tasks %q at entry %d and %q at entry %d, want one text but for the request of each run, at consecutive entries",
 						first.Entry.Task, first.Entry.Entry, second.Entry.Task, second.Entry.Entry)
 				}
 			}

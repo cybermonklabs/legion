@@ -419,7 +419,7 @@ func TestAHandOverCarriesAStepOpenOnABasisWithItsBasisAndItsRest(t *testing.T) {
 			}
 			// The carried pull request #42 is the merger's own task's, which a resume names, and the
 			// carry writes no view sentence, so the task names no ancestor.
-			want := "Working copy: branch legion/" + carryChild + ".\nContinue " + carryChild + ". Issue: " + carryChild + ". Phase: merging. Pull request: acme/widgets#42. Resume the existing phase work."
+			want := withOpenRunRequest(t, pool, carryChild, "Working copy: branch legion/"+carryChild+".\nContinue "+carryChild+". Issue: "+carryChild+". Phase: merging. Pull request: acme/widgets#42. Resume the existing phase work.")
 			if len(mergerTasks) != 1 || mergerTasks[0] != want || strings.Contains(mergerTasks[0], carryAncestor) {
 				t.Fatalf("the carried merger's tasks = %q, want one resuming merging that names no %s: %q", mergerTasks, carryAncestor, want)
 			}

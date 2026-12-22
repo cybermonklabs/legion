@@ -1432,12 +1432,12 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 				}
 				putWorkerClaim(t, pool, spParent, spParent, claim.RoleReviewer, 1, supervise.StateWorking, "")
 				pwDeliver(t, pool, spParent, pwRoleToken(t, spParent, claim.RoleReviewer), reviewing)
-				return strings.TrimSuffix(reviewing.Task, named)
+				return withoutRequest(t, strings.TrimSuffix(reviewing.Task, named))
 			}},
 			{name: "on an entry the release before raised", stop: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) string {
 				pwMidPhaseOn(t, pool, spParent, phase.Reviewing, supervise.StateWorking, "",
 					record.RunEntry{Entry: 3, Task: pwTask(spParent, phase.Reviewing) + reviewround.RoundSentence("")})
-				return resumeTaskOf(t, pool, admission.engine, spParent)
+				return withoutRequest(t, resumeTaskOf(t, pool, admission.engine, spParent))
 			}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {

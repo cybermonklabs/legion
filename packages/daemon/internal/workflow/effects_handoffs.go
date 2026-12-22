@@ -242,6 +242,12 @@ func (h phaseHandoff) onto(row record.PhaseRow) record.PhaseRow {
 // read it (taskPull), which supplies both the run's pull request and its start commit (startStep).
 // A raise whose caller made no decision leaves that choice to startStep; the architect's raise
 // reads none.
+//
+// The task a phase worker's raise sends, and its run keeps, names the run its start opens as the
+// request of each check result the worker records (WithRequest, nextStepRequest): that run's record
+// id, which the start's record is written under (stepWrite). The count is read before the start
+// inserts the run, in the same transaction, and a start that opened another run than the one the
+// task names is refused, so no task names a run whose record is not its own.
 func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.Role, work string, from phase.Phase,
 	movedBack bool, awaiting *record.Awaiting, pull taskPull,
 ) (int64, string, error) {
@@ -295,6 +301,11 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	if err != nil {
 		return 0, "", err
 	}
+	request, err := e.nextStepRequest(ctx, tx, issue, step.place)
+	if err != nil {
+		return 0, "", err
+	}
+	sent = WithRequest(sent, request)
 	raised := row
 	raised.Entry, raised.EntryTask, raised.Claim = entry, sent, token
 	if recordsSteps(issue) && !e.keepsOneCommit(w, role) {
@@ -325,6 +336,10 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	// entry this start raised (record.RunEntry), the one record of it.
 	if err := e.startStep(ctx, tx, s, step, token, record.RunEntry{Entry: entry, Task: sent, Given: work, GivenPull: pull.snapshot(), From: from, MovedBack: movedBack}, pull); err != nil {
 		return 0, "", err
+	}
+	// The record of the run the start opened is stepWrite's, of the issue's generation.
+	if opened := stepRequest(issue.Key, issue.Generation, step.place, s.run.Starts()); opened != request {
+		return 0, "", fmt.Errorf("raise the %s's entry on %s: its task names the request %s, but its start opened the run of %s", role, issue.Key, request, opened)
 	}
 	if token != before && e.cfg.PublishRoleHolders != nil {
 		if err := e.cfg.PublishRoleHolders(ctx, tx, issue.Key, e.now()); err != nil {

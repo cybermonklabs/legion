@@ -868,8 +868,8 @@ func (r *pauseDaemonRig) takeTurn(sh *shim, want string) {
 func (r *pauseDaemonRig) startTurn(sh *shim, want string) shimwire.Prompt {
 	r.t.Helper()
 	prompt := sh.prompt()
-	if !strings.HasSuffix(prompt.Message, want) {
-		r.t.Fatalf("the agent was prompted %q, want a prompt ending %q", prompt.Message, want)
+	if !strings.HasSuffix(withoutRequestSentence(prompt.Message), want) {
+		r.t.Fatalf("the agent was prompted %q, want a prompt ending %q, but for its request", prompt.Message, want)
 	}
 	sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
 	sh.send(shimwire.AgentStart{})

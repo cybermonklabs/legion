@@ -340,6 +340,11 @@ func TestTheWorkAnEntryNamesIsSentOnce(t *testing.T) {
 			}
 			seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleMerger, Claim: "merge-claim"})
 			merger := seedEntry(t, pool, entryIssue, claim.RoleMerger, record.RunEntry{Entry: seededEntry, Task: held}, seededRaisedAt)
+			if !tc.holds {
+				// The resume task names the request of the merger's open run, the one seedEntry
+				// opened, as the send composes it.
+				want = phaseResumeTask(t, pool, engine, entryIssue)
+			}
 
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				s, err := engine.PromotedScope(t.Context(), tx, issue, claim.RoleMerger)

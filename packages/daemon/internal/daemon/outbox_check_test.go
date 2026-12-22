@@ -249,6 +249,31 @@ func TestACheckStartResumesTheSuspendedImplementerUnderALingeringRoot(t *testing
 	}
 }
 
+// A look runs on no step, so the check results its role records name the look's delivery as their
+// request: its task names `delivery/` and the delivery's id, the one id every send of the task
+// keeps (outbox:57, row 57's), once, whenever the row runs.
+func TestALooksTaskNamesItsDeliveryAsItsRequest(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	ctx := context.Background()
+	root := checkRoot()
+	putOutboxIssue(t, pool, records, root)
+	putProductionCheck(t, pool, records, openCheck(root, "a1b2c3d4"))
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	for run := 1; run <= 2; run++ {
+		if err := runner.execute(ctx, checkStart(t, root, 1)); err != nil {
+			t.Fatalf("run %d of the check start = %v, want the look's task delivered", run, err)
+		}
+		got := machine.Claim().Pending
+		if got == nil || got.ID != "outbox:57" || strings.Count(got.Task, "request id is") != 1 || !strings.Contains(got.Task, "Your request id is `delivery/outbox:57`") {
+			t.Fatalf("after run %d the implementer's pending delivery = %+v, want the look's task naming once its request, delivery/outbox:57", run, got)
+		}
+	}
+}
+
 // noLookIDReason is the outbox's log reason for a check start row that gives no look id, which an
 // older daemon queued (record.WhyLookDoesNotHold).
 const noLookIDReason = "the row gives no look id: an older daemon queued it"

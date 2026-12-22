@@ -5185,7 +5185,14 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if payload.RetroWake {
 				generation, id = 0, supervise.RetroWakeTaskID(id)
 			}
-			task = &supervise.RequestDeliver{Claim: token, Task: news.task, Phase: payload.Phase, Generation: generation,
+			// A look runs on no step, so its task names its delivery as the request of each check
+			// result its role records: the delivery's id, minted here from the row's and kept by
+			// every send of the task, so a run of the row again names the same one.
+			text := news.task
+			if payload.CheckLook > 0 {
+				text = workflow.WithRequest(text, workflow.DeliveryRequest(id))
+			}
+			task = &supervise.RequestDeliver{Claim: token, Task: text, Phase: payload.Phase, Generation: generation,
 				Entry: payload.Entry, Role: payload.Role, ResendEntry: payload.ResendEntry, RoundNamed: news.roundNamed,
 				LookID:   payload.LookID,
 				RetroRun: supervise.RetroRun(payload.RetroRun), Agent: agent,

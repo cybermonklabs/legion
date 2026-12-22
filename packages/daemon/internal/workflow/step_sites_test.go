@@ -1067,3 +1067,45 @@ func TestAnIssueAtAdmittedRunsNoStep(t *testing.T) {
 		t.Fatalf("the move out of admitted wrote %+v, want the start of step 1 alone", writes)
 	}
 }
+
+// A started step's task names the run it opens as the request of each check result its worker
+// records (`dispatch result --request-id`): `step/` and the id the step's Dispatch record is
+// written under (stepWrite), once. A second start of the same step names its own run, not the
+// first, and a resume of the step's work names the run that stands open (resumeTaskFrom).
+func TestAStartedStepsTaskNamesItsRecordAsItsRequest(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedAt(t, pool, stepRoot(t, pool, phase.Planning), phase.Planning)
+	engine := stepEngine(nil)
+	const key = "LEGION-208"
+	names := func(task, id string) bool {
+		return strings.Count(task, "request id is") == 1 && strings.Contains(task, "Your request id is `step/"+id+"`")
+	}
+	move(t, pool, engine, key, TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	tested, _ := runOf(stepWrites(t, pool, key), "step", 3)
+	if task := newestStart(t, pool, key, claim.RoleTester).Task; tested.ID == "" || !names(task, tested.ID) {
+		t.Fatalf("the tester's task = %q, want it to name once the request of its step's record, step/%s", task, tested.ID)
+	}
+	move(t, pool, engine, key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, key, TriggerReviewRejected, record.TaskPlace{}, record.PhaseRow{})
+	again, _ := runOf(stepWrites(t, pool, key), "step", 2)
+	if want := StepID(key, 1, placeOf("step", 2), 2); again.ID != want {
+		t.Fatalf("the implementer's second start of step 2 has the record %s, want %s", again.ID, want)
+	}
+	if task := newestStart(t, pool, key, claim.RoleImplementer).Task; !names(task, again.ID) {
+		t.Fatalf("the implementer's second task = %q, want it to name once the request of its second run, step/%s", task, again.ID)
+	}
+	var resume string
+	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		s, err := firstScope(ctx, tx, engine, issue)
+		if err != nil {
+			return err
+		}
+		resume, err = engine.ResumeTask(ctx, tx, s)
+		return err
+	})
+	if !names(resume, again.ID) {
+		t.Fatalf("the implementer's resume task = %q, want it to name once the request of its open run, step/%s", resume, again.ID)
+	}
+}

@@ -296,6 +296,54 @@ func StepID(issue string, generation uint64, place record.StepPlace, starts int6
 	return uuid.NewSHA1(stepRecordNamespace, []byte(name)).String()
 }
 
+// stepRequest is the request a check result names for the run of place on issue's run generation
+// at the count of starts starts (Dispatch's request_id, `dispatch result --request-id`): `step/`
+// and that run's record id (StepID), the id its step's Dispatch record is written under
+// (stepWrite), so the result joins the visit of the run whose task asked for it.
+func stepRequest(issue string, generation uint64, place record.StepPlace, starts int64) string {
+	return "step/" + StepID(issue, generation, place, starts)
+}
+
+// runRequest is the request (stepRequest) of the run ref names, by the issue, generation, place
+// and count of starts the run's row holds.
+func runRequest(ref record.StepRef) string {
+	return stepRequest(ref.Issue(), ref.Generation(), ref.Place(), ref.Starts())
+}
+
+// DeliveryRequest is the request a check result names for a task the daemon delivers on no step,
+// a production check's look: `delivery/` and id, the delivery's id, which every send of the task
+// keeps (the daemon's outbox).
+func DeliveryRequest(id string) string { return "delivery/" + id }
+
+// nextStepRequest is the request (stepRequest) of the run a start of place on issue's run opens:
+// the run at the place's next count of starts, one above the highest count a run of the place
+// holds in any generation (the count record.Store.StartRun inserts at, which the place's latest
+// run holds: LatestRun), and 1 where no run of the place stands. enter reads it in the start's
+// transaction, before the start inserts the run, so the task the run keeps
+// (record.RunEntry.Task) names it.
+func (e *Engine) nextStepRequest(ctx context.Context, tx pgx.Tx, issue record.Issue, place record.StepPlace) (string, error) {
+	latest, ran, err := e.store.LatestRun(ctx, tx, issue.Key, place)
+	if err != nil {
+		return "", err
+	}
+	starts := int64(1)
+	if ran {
+		starts = latest.Ref.Starts() + 1
+	}
+	return stepRequest(issue.Key, issue.Generation, place, starts), nil
+}
+
+// openRunRequest is the request (stepRequest) of the open run of s's step, at its task and place
+// (scopeWithRun), read in tx: the run whose work a resume task or a retry's task sends again
+// (resumeTaskFrom, restart). It is "" where no run is open there.
+func (e *Engine) openRunRequest(ctx context.Context, tx pgx.Tx, s TaskScope) (string, error) {
+	s, err := scopeWithRun(ctx, e.store, tx, s)
+	if err != nil || s.run == (record.StepRef{}) {
+		return "", err
+	}
+	return runRequest(s.run), nil
+}
+
 // StepEnd is how a step ends: its result, the step the work returns to (nil where it returns
 // nowhere; a retro's or a merge's place is 0), the handoff record the ending role's completion
 // named ("" for none) and the commit the end read: the head a review decision names, else the

@@ -762,7 +762,7 @@ func TestAnAcceptanceTheReleaseBeforeNamedForTheArchitectAboveIsTheOwnersAfterTh
 	}
 	engine := ownerEngine(t, r.st, r.records, r.at)
 	if told := r.ownerSteps(); len(told) != 1 || told[0].OwnerStep == nil || told[0].OwnerStep.Starts != 2 ||
-		told[0].Reason != resumeTaskOf(t, r.pool, engine, upgradeChild) {
+		told[0].Reason != withoutRequestSentence(resumeTaskOf(t, r.pool, engine, upgradeChild)) {
 		t.Fatalf("the boot told the owner-steps %+v, want one of run 2 with the task of the acceptance", told)
 	}
 	r.boot(r.at.Add(time.Minute))
@@ -825,7 +825,7 @@ func TestAnOwnerTheReleaseBeforeLeftFailedIsStartedAgainAtTheUpgrade(t *testing.
 				t.Fatalf("the boot queued %d starts and the owner-steps %+v, want one start and %d owner-steps", starts, told, tc.told)
 			}
 			if tc.told == 1 && (told[0].OwnerStep == nil || told[0].OwnerStep.Starts != 1 ||
-				told[0].Reason != resumeTaskOf(t, r.pool, ownerEngine(t, r.st, r.records, r.at), upgradeChild)) {
+				told[0].Reason != withoutRequestSentence(resumeTaskOf(t, r.pool, ownerEngine(t, r.st, r.records, r.at), upgradeChild))) {
 				t.Fatalf("the boot told the owner-step %+v, want one of run 1 with the task of the acceptance", told[0])
 			}
 			r.boot(r.at.Add(time.Minute))

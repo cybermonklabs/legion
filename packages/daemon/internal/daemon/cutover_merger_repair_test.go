@@ -1063,9 +1063,10 @@ func (r *cutoverRig) settled(t *testing.T, issue cutoverIssue) {
 // engine composes it from the issue as the record holds it now (resumeTaskOf).
 func (r *cutoverRig) toldOnce(t *testing.T, issue cutoverIssue) {
 	t.Helper()
-	want := resumeTaskOf(t, r.pool, r.engine, issue.key)
-	if told := r.tasks(issue.merger); len(told) != 1 || told[0] != want {
-		t.Fatalf("%s's merger was given the tasks %q, want once with its merging task %q", issue.key, told, want)
+	// The request the task names is its run's, which can have ended since: the rest is compared.
+	want := withoutRequestSentence(resumeTaskOf(t, r.pool, r.engine, issue.key))
+	if told := r.tasks(issue.merger); len(told) != 1 || withoutRequestSentence(told[0]) != want {
+		t.Fatalf("%s's merger was given the tasks %q, want once with its merging task %q, but for its request", issue.key, told, want)
 	}
 }
 
@@ -1080,13 +1081,14 @@ func (r *cutoverRig) toldOnce(t *testing.T, issue cutoverIssue) {
 // sentence in front of the news, and is counted as the news.
 func (r *cutoverRig) toldOnceWithNews(t *testing.T, issue cutoverIssue, version int) {
 	t.Helper()
-	task := resumeTaskOf(t, r.pool, r.engine, issue.key)
+	// The request the merging task names is its run's, which can have ended since: the rest is compared.
+	task := withoutRequestSentence(resumeTaskOf(t, r.pool, r.engine, issue.key))
 	read := fmt.Sprintf("dispatch doc-read --issue %s --artifact spec-%s --version %d", issue.key, issue.key, version)
 	told := r.tasks(issue.merger)
 	merging, news := 0, 0
 	for _, given := range told {
 		switch {
-		case given == task:
+		case withoutRequestSentence(given) == task:
 			merging++
 		case strings.Contains(given, read):
 			news++

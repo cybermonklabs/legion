@@ -400,9 +400,9 @@ const ownersOpening = " " + taskTextLabel + ": the text of the task's block, whi
 // fence is a line of backticks one longer than the longest run of backticks the text holds, and
 // three at the least, so no line of the text closes it and stands after it as a line of the
 // daemon's. The line end puts what a task adds after the owner's part on a line of its own: the
-// children that merged during a wait (returnTask), the base-merge sentence (withBaseMergeRun)
-// and the reviewer's round (namingTheReviewRound), since a line that holds more than backticks
-// closes no fence.
+// children that merged during a wait (returnTask), the base-merge sentence (withBaseMergeRun), the
+// request sentence (WithRequest) and the reviewer's round (namingTheReviewRound), since a line
+// that holds more than backticks closes no fence.
 func ownersText(text string) string {
 	fence := strings.Repeat("`", fenceLength(text))
 	return ownersSentence + fence + "\n" + text + "\n" + fence + "\n"
@@ -463,6 +463,27 @@ func WithTaskText(task, text string) string {
 func HoldsTaskText(task string) bool {
 	_, _, _, ok := ownersPart(task)
 	return ok
+}
+
+// requestSentence is the sentence that names a worker's request (WithRequest), with the request in
+// place of %s: what each check result the worker records gives as its request_id.
+const requestSentence = " Your request id is `%s`: give it as `--request-id` to each `dispatch result` you record."
+
+// WithRequest is task with the sentence that names request (requestSentence) at its end, task as
+// it is where request is "". It is a decoration of a send, as the base-merge sentence is, written
+// after it and before the reviewer's round sentences (namingTheReviewRound), so a task with an
+// owners part holds it on the daemon's line after the owner's fenced text (ownersPart), which
+// WithTaskText keeps. Its writers are the start of a phase worker's step (enter), which names the
+// run the start opens (nextStepRequest), the send of a resume task and of a retry's task, which
+// name the run that stands open (openRunRequest), and the daemon's outbox, which names a
+// production check look's delivery (DeliveryRequest). The task a role was given
+// (record.RunEntry.Given) and the task a held start keeps carry none, and the start after the hold
+// names the run it opens.
+func WithRequest(task, request string) string {
+	if request == "" {
+		return task
+	}
+	return task + fmt.Sprintf(requestSentence, request)
 }
 
 // ownersPart reads the owners part of task (ownersText): what stands before it, the owner's text

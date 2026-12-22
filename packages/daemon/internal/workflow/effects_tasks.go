@@ -186,11 +186,12 @@ const (
 // is a composition error, propagated by standingPart before the task is sent.
 //
 // The task is the work as it was composed, with none of the daemon's decorations of a send: the
-// start that sends it ends a testing task of a parent with the base-merge sentence
-// (withBaseMergeRun), and a reviewer's with the sentences of its round (namingTheReviewRound).
-// So the task a start of a phase keeps as the task its role was given (enter, restart) and the
-// task a held start keeps, this task built for the held phase (holdForChildren, retryPhase), carry
-// none of them.
+// start that sends it adds to a testing task of a parent the base-merge sentence
+// (withBaseMergeRun), then to every task the sentence naming the run it opens as its request
+// (WithRequest), and ends a reviewer's with the sentences of its round (namingTheReviewRound). So
+// the task a start of a phase keeps as the task its role was given (enter, restart) and the task a
+// held start keeps, this task built for the held phase (holdForChildren, retryPhase), carry none
+// of them.
 func task(issue record.Issue, at Standing, handoff record.PhaseRow, reason string) string {
 	return taskReported(issue, at, startReport(issue, handoff, at.reports), reason)
 }
@@ -404,12 +405,14 @@ func resumeText(issue record.Issue, at Standing) string {
 // It answers the task as a start sends it, with the base-merge sentence where issue is a parent in
 // testing (withBaseMergeRun): every testing task of a parent asks for the round on the head merged
 // with its base's tip, and the resume task is no exception, since each of those starts hands it to
-// a session that may have read none of the task that first asked. It reads the phase s's task's
-// worker works (TaskScope.workPhase) and not the role that works it: the architect's phases,
-// admitted and accepting, are not testing, so their resume task takes no sentence. A re-admitted
-// tree's promotion (StartPromotedWorker) composes the resume task alone (resumeTaskOn) and its
-// start decorates it (enter), and the admission pass's hold of a phase whose row holds no task it
-// can keep (entryWork) composes it alone too (resumeTaskOn), which the return decorates once.
+// a session that may have read none of the task that first asked. For the same reason it names the
+// request of the step's open run (openRunRequest, WithRequest), the run whose work it resumes. It
+// reads the phase s's task's worker works (TaskScope.workPhase) and not the role that works it:
+// the architect's phases, admitted and accepting, are not testing, so their resume task takes no
+// sentence. A re-admitted tree's promotion (StartPromotedWorker) composes the resume task alone
+// (resumeTaskOn) and its start decorates it (enter), and the admission pass's hold of a phase
+// whose row holds no task it can keep (entryWork) composes it alone too (resumeTaskOn), which the
+// return decorates once.
 //
 // It is exported for the tests of other packages that hold a start's task to the resume task
 // (internal/admit's re-admission cases, internal/daemon's resume, silence and upgrade cases), as
@@ -429,7 +432,14 @@ func (e *Engine) resumeTaskFrom(ctx context.Context, tx pgx.Tx, s TaskScope, row
 	if err != nil {
 		return "", err
 	}
-	return e.withBaseMergeRun(ctx, tx, s.issue, s.workPhase(), work)
+	if work, err = e.withBaseMergeRun(ctx, tx, s.issue, s.workPhase(), work); err != nil {
+		return "", err
+	}
+	request, err := e.openRunRequest(ctx, tx, s)
+	if err != nil {
+		return "", err
+	}
+	return WithRequest(work, request), nil
 }
 
 // resumeTaskOn is the resume task of the step of s's task, as it is composed: ResumeTask with none
@@ -493,15 +503,15 @@ const baseMergeRun = "Test the head merged with the tip of the pull request's ba
 // at is testing, so a start of another phase, the admission pass's send of each owed entry among
 // them, reads nothing more.
 //
-// work carries no copy of the sentence: the sentence is a decoration of a send, the one of the
-// daemon's two made here, once, by the raise of a phase worker's entry (enter), the retry of one
-// (restart) and the send of the phase's resume task (ResumeTask); the reviewer's round
-// sentences are the other, written after it (namingTheReviewRound). It is never part of the task
-// the record keeps as the one a role was given (record.RunEntry.Given) or the task a held start
-// keeps (record.ChildrenWait.Task), so a release that changes the sentence finds no copy of an
-// earlier one in either. An architect's task takes no sentence: enter calls this for a phase
-// worker alone, restart starts no architect, and the phases an architect works, admitted and
-// accepting, are not testing.
+// work carries no copy of the sentence: the sentence is a decoration of a send, made here, once,
+// by the raise of a phase worker's entry (enter), the retry of one (restart) and the send of the
+// phase's resume task (ResumeTask); the request sentence, written after it (WithRequest), is
+// another, and the reviewer's round sentences, written after both (namingTheReviewRound), the
+// third. It is never part of the task the record keeps as the one a role was given
+// (record.RunEntry.Given) or the task a held start keeps (record.ChildrenWait.Task), so a release
+// that changes the sentence finds no copy of an earlier one in either. An architect's task takes
+// no sentence: enter calls this for a phase worker alone, restart starts no architect, and the
+// phases an architect works, admitted and accepting, are not testing.
 func (e *Engine) withBaseMergeRun(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, work string) (string, error) {
 	if at != phase.Testing {
 		return work, nil

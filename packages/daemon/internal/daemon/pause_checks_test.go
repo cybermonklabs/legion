@@ -172,7 +172,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	dDelivery, _, _ := strings.Cut(dPrompt.ID, ".")
 	r.handle(D, supervise.StreamPromptResult{Claim: D, DeliveryID: dDelivery, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529})
 	d := r.awaitState(D, supervise.StateSuspended, "D stops when its turn ends")
-	if !d.Released() || d.Pending == nil || !strings.HasSuffix(d.Pending.Task, "Resume the existing phase work.") {
+	if !d.Released() || d.Pending == nil || !strings.HasSuffix(withoutRequestSentence(d.Pending.Task), "Resume the existing phase work.") {
 		t.Fatalf("D after its turn = %s by %s holding %+v; want released and holding its task", d.State, d.SuspendedBy, d.Pending)
 	}
 

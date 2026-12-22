@@ -95,6 +95,7 @@ func lacks(t *testing.T, who, task string, words ...string) {
 // the daemon's own lines.
 func daemonsLines(t *testing.T, who, task, text string) string {
 	t.Helper()
+	task = withoutRequestSentence(task)
 	at := strings.LastIndex(task, " "+taskTextLabel+": ")
 	fenced := "\n```\n" + text + "\n```\n"
 	if at < 0 || !strings.HasSuffix(task, fenced) {
@@ -104,6 +105,22 @@ func daemonsLines(t *testing.T, who, task, text string) string {
 		t.Fatalf("the %s's task introduces the owner's text with %q, want one sentence that names its owner", who, sentence)
 	}
 	return task[:at]
+}
+
+// withoutRequestSentence is task with the sentence that names its request (WithRequest), which a
+// start adds to the daemon's line after the owner's text, taken out; task as it is where it holds
+// none, as a task composed before that decoration does.
+func withoutRequestSentence(task string) string {
+	opening, closing, _ := strings.Cut(WithRequest("", "\x00"), "\x00")
+	at := strings.Index(task, opening)
+	if at < 0 {
+		return task
+	}
+	end := strings.Index(task[at:], closing)
+	if end < 0 {
+		return task
+	}
+	return task[:at] + task[at+end+len(closing):]
 }
 
 // withoutRoundsSentences is the reviewer's task without the two sentences of the review round that
@@ -1128,7 +1145,7 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 			if tc.compose != nil {
 				start = tc.compose(t, pool, engine, key, start)
 			}
-			_, after, found := strings.Cut(start, oldText+"```\n")
+			_, after, found := strings.Cut(withoutRequestSentence(start), oldText+"```\n")
 			if !found {
 				t.Fatalf("start task %q has no fenced %q", start, oldText)
 			}
@@ -1174,7 +1191,8 @@ func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 		ownersPlan(t, key, gen, 1, givenTask(t, one, "implementer", "tester", "reviewer"))))
 	mirrorChild(t, pool, cwChild, key, "done", 1)
 	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	start := lastStart(t, pool, key, claim.RoleImplementer)
+	// The task a hold keeps is the start's without the request sentence, a decoration of its send.
+	start := withoutRequestSentence(lastStart(t, pool, key, claim.RoleImplementer))
 	if !strings.HasSuffix(start, "\n"+one+"\n```\n") {
 		t.Fatalf("the implementer's start = %q, want it to end with its owner's part holding %q", start, one)
 	}

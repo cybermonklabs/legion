@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+    A phase worker's task names its request id, `step/<id>`: the id of the Dispatch record of the
+    step run that its start opens. A resume or a retry of that work names the run that stands open,
+    and the task of a production check's look names `delivery/<id>`, the id that its delivery keeps
+    across every send. The tester's, the implementer's and the reviewer's prompts pass it to
+    `dispatch result --request-id`, so each check result that they record names the request that
+    asked for it (INFRA-979 plan row 75).
+time: 2026-12-22T09:19:59Z
+custom:
+    Issue: INFRA-979

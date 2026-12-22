@@ -386,6 +386,39 @@ func resumeTaskOf(t testing.TB, pool *pgxpool.Pool, engine *workflow.Engine, key
 	return task
 }
 
+// withOpenRunRequest is task, a start's task as a test spells it, naming the request of key's
+// open run as the start names it (workflow.WithRequest): `step/` and that run's record id
+// (workflow.StepID). key holds one open run; the read is a transaction it rolls back.
+func withOpenRunRequest(t testing.TB, pool *pgxpool.Pool, key, task string) string {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the read of the open run of %s: %v", key, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	runs, err := record.NewStore().OpenRuns(ctx, tx, []string{key})
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("the open runs of %s = %+v, %v; want one", key, runs, err)
+	}
+	ref := runs[0].Ref
+	return workflow.WithRequest(task, "step/"+workflow.StepID(key, ref.Generation(), ref.Place(), ref.Starts()))
+}
+
+// withoutRequest is task, a task a start sent, with the one sentence that names its request
+// (workflow.WithRequest) taken out: the task as it was composed before that decoration of its
+// send, which is what a hold keeps. A task that names no request, or more than one, fails the test.
+func withoutRequest(t testing.TB, task string) string {
+	t.Helper()
+	opening, closing, _ := strings.Cut(workflow.WithRequest("", "\x00"), "\x00")
+	at := strings.Index(task, opening)
+	if at < 0 || strings.Count(task, opening) != 1 || !strings.Contains(task[at:], closing) {
+		t.Fatalf("the task %q names no request or more than one, want one", task)
+	}
+	end := at + strings.Index(task[at:], closing) + len(closing)
+	return task[:at] + task[end:]
+}
+
 // putIssue seeds issue standing at its Phase (seedPut): a seed again of an issue the test seeded
 // before moves it there.
 func putIssue(t *testing.T, pool *pgxpool.Pool, issue record.Issue) {

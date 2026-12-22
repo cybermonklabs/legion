@@ -39,8 +39,9 @@ import (
 // parent whose start has not reached its worker, or whose worker is in the middle of its phase,
 // holds it, after the turn that took it has ended too (entryWork, StopForChildren). The start
 // sends it decorated: with the base-merge sentence where the issue is a parent in testing
-// (withBaseMergeRun) and, for the reviewer, the round's sentences the queue adds (queuedRow). So a
-// held start keeps neither, and the return decorates it once. The entry is the one the run of the
+// (withBaseMergeRun), with the request of the step's open run (openRunRequest, WithRequest) and,
+// for the reviewer, the round's sentences the queue adds (queuedRow). So a held start keeps none of
+// them, and the return decorates it once. The entry is the one the run of the
 // role's step where the task stands raised (entryRunIn); a role whose runs raised none there hands
 // no entry, and no run keeps the retry's task.
 //
@@ -75,7 +76,11 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	if err != nil {
 		return err
 	}
-	return e.started(ctx, tx, s, role, sent, entry.Entry.Entry, startMarks{resend: true, freshSession: freshSession})
+	request, err := e.openRunRequest(ctx, tx, s)
+	if err != nil {
+		return err
+	}
+	return e.started(ctx, tx, s, role, WithRequest(sent, request), entry.Entry.Entry, startMarks{resend: true, freshSession: freshSession})
 }
 
 // SendOwedEntry sends role the work of the entry its run stands on, at that entry, for a claim

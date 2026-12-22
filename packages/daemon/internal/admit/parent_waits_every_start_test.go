@@ -1403,7 +1403,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		spPass(t, pool, admission)
 
 		wait := pwHeld(t, pool, spParent, phase.Implementing, "the admission pass stopped the implementer's implementing phase", spChild+" (todo)")
-		if wait.Task != retry.Task {
+		if wait.Task != withoutRequest(t, retry.Task) {
 			t.Fatalf("the held task = %q, want the retry's task the implementer was given, %q, not its entry's", wait.Task, retry.Task)
 		}
 		want := []record.SuperviseRequest{{Op: "retire_task", Tree: spParent, Role: claim.RoleImplementer, Generation: 1,
@@ -1418,7 +1418,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		if back := issue(t, pool, spParent); back.Phase != phase.Implementing || back.ChildrenWait != nil {
 			t.Fatalf("the parent after its child is done = phase %s, held start %+v; want implementing, the start it held", back.Phase, back.ChildrenWait)
 		}
-		work := retry.Task + " " + pnMergedChildren(spParent, pnMerged(spChild, 51)) + "."
+		work := withOpenRunRequest(t, pool, spParent, withoutRequest(t, retry.Task)+" "+pnMergedChildren(spParent, pnMerged(spChild, 51))+".")
 		if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || starts[0].role != claim.RoleImplementer || starts[0].task != work {
 			t.Fatalf("starts of %s = %+v, want one implementer start on the retry's task %q", spParent, starts, work)
 		}
@@ -1457,7 +1457,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		spPass(t, pool, admission)
 
 		wait := pwHeld(t, pool, spParent, phase.Implementing, "the admission pass stopped the implementer's implementing phase", spChild+" (todo)")
-		if wait.Task != retry.Task {
+		if wait.Task != withoutRequest(t, retry.Task) {
 			t.Fatalf("the held task = %q, want the retry's task the implementer was given, %q, not its entry's, though the turn that took it has ended",
 				wait.Task, retry.Task)
 		}
@@ -1468,7 +1468,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		if back := issue(t, pool, spParent); back.Phase != phase.Implementing || back.ChildrenWait != nil {
 			t.Fatalf("the parent after its child is done = phase %s, held start %+v; want implementing, the start it held", back.Phase, back.ChildrenWait)
 		}
-		work := retry.Task + " " + pnMergedChildren(spParent, pnMerged(spChild, 51)) + "."
+		work := withOpenRunRequest(t, pool, spParent, withoutRequest(t, retry.Task)+" "+pnMergedChildren(spParent, pnMerged(spChild, 51))+".")
 		if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || starts[0].role != claim.RoleImplementer || starts[0].task != work {
 			t.Fatalf("starts of %s = %+v, want one implementer start on the retry's task %q", spParent, starts, work)
 		}
@@ -1505,14 +1505,14 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		spPass(t, pool, admission)
 
 		wait := pwHeld(t, pool, spParent, phase.Implementing, "the admission pass stopped the implementer's implementing phase", spChild+" (todo)")
-		if wait.Task != retry.Task {
+		if wait.Task != withoutRequest(t, retry.Task) {
 			t.Fatalf("the held task = %q, want the retry's task the implementer was given, %q, not the phase's resume task", wait.Task, retry.Task)
 		}
 
 		pnChildMerged(t, pool, spChild, spParent, 51)
 		spPass(t, pool, admission)
 
-		work := retry.Task + " " + pnMergedChildren(spParent, pnMerged(spChild, 51)) + "."
+		work := withOpenRunRequest(t, pool, spParent, withoutRequest(t, retry.Task)+" "+pnMergedChildren(spParent, pnMerged(spChild, 51))+".")
 		if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || starts[0].role != claim.RoleImplementer || starts[0].task != work {
 			t.Fatalf("starts of %s = %+v, want one implementer start on the retry's task %q", spParent, starts, work)
 		}
@@ -1557,7 +1557,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		pnChildMerged(t, pool, spChild, spParent, 51)
 		spPass(t, pool, admission)
 
-		work := pwTask(spParent, phase.Implementing) + " " + pnMergedChildren(spParent, pnMerged(spChild, 51)) + "."
+		work := withOpenRunRequest(t, pool, spParent, pwTask(spParent, phase.Implementing)+" "+pnMergedChildren(spParent, pnMerged(spChild, 51))+".")
 		if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || starts[0].role != claim.RoleImplementer || starts[0].task != work {
 			t.Fatalf("starts of %s = %+v, want one implementer start on the entry's work %q", spParent, starts, work)
 		}
@@ -1636,7 +1636,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			pnChildMerged(t, pool, spChild, spParent, 51)
 			spPass(t, pool, admission)
 
-			work := pwTask(spParent, phase.Implementing) + " " + pnMergedChildren(spParent, pnMerged(spChild, 51)) + "."
+			work := withOpenRunRequest(t, pool, spParent, pwTask(spParent, phase.Implementing)+" "+pnMergedChildren(spParent, pnMerged(spChild, 51))+".")
 			if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || starts[0].role != claim.RoleImplementer || starts[0].task != work {
 				t.Fatalf("starts of %s = %+v, want one implementer start on the entry's work %q", spParent, starts, work)
 			}
@@ -1668,7 +1668,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		pnChildMerged(t, pool, spChild, spParent, 51)
 		spPass(t, pool, admission)
 
-		work := pwTask(spParent, phase.Testing) + " " + pnMergedChildren(spParent, pnMerged(spChild, 51)) + ". " + pnBaseMerge
+		work := withOpenRunRequest(t, pool, spParent, pwTask(spParent, phase.Testing)+" "+pnMergedChildren(spParent, pnMerged(spChild, 51))+". "+pnBaseMerge)
 		if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || starts[0].role != claim.RoleTester || starts[0].task != work {
 			t.Fatalf("starts of %s = %+v, want one tester start on the held task, the merged child and the base-merge sentence once: %q", spParent, starts, work)
 		}

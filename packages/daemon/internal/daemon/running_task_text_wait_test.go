@@ -27,7 +27,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
+
+// withoutRequestSentence is task with the sentence that names its request (workflow.WithRequest),
+// a decoration of a start's send, taken out; task as it is where it holds none.
+func withoutRequestSentence(task string) string {
+	opening, closing, _ := strings.Cut(workflow.WithRequest("", "\x00"), "\x00")
+	at := strings.Index(task, opening)
+	if at < 0 {
+		return task
+	}
+	end := strings.Index(task[at:], closing)
+	if end < 0 {
+		return task
+	}
+	return task[:at] + task[at+end+len(closing):]
+}
 
 // mergedOpening is how the sentence that names the children of parent that merged during a wait
 // opens, as its one writer spells it (workflow's mergedChildren): a task holds these words
@@ -50,6 +66,7 @@ func mergedDuringTheWait(parent, child string, number int) string {
 // then the line then after the closing fence and nothing more, and holds no was.
 func holdsTextThen(t *testing.T, who, task, want, then, was string) {
 	t.Helper()
+	task = withoutRequestSentence(task)
 	if !strings.HasSuffix(task, "\n```\n"+want+"\n```\n"+then) || strings.Contains(task, was) {
 		t.Fatalf("the %s's task = %q,\nwant it to end with %q in the owner's fence, then %q, and hold no %q", who, task, want, then, was)
 	}

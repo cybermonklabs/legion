@@ -472,7 +472,7 @@ func TestTheReturnStartsTheHeldPhaseOrTesting(t *testing.T) {
 			}
 			work := starts[0].task
 			pnAsksNoForwardMerge(t, "the "+string(role)+"'s task", work)
-			if tc.to != phase.Testing && work != heldTask {
+			if tc.to != phase.Testing && work != withOpenRunRequest(t, pool, spParent, heldTask) {
 				t.Fatalf("the %s's task = %q, want the held task %q", role, work, heldTask)
 			}
 			if tc.to == phase.Testing {
@@ -557,7 +557,7 @@ func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) 
 			got.Phase, got.ChildrenWait, got.Status, got.ChildrenWaitedAt)
 	}
 	if got := startsOf(t, pool, spParent); len(got) != 1 || got[0].role != claim.RoleImplementer ||
-		got[0].task != heldTask || !got[0].needsSlot {
+		got[0].task != withOpenRunRequest(t, pool, spParent, heldTask) || !got[0].needsSlot {
 		t.Fatalf("the parent's starts after its child's recorded close = %+v, want implementing's held task waiting for a slot", got)
 	}
 
@@ -570,7 +570,7 @@ func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) 
 			got.Phase, got.ChildrenWait)
 	}
 	if got := startsOf(t, pool, spParent); len(got) != 1 || got[0].role != claim.RoleImplementer ||
-		got[0].task != heldTask || !got[0].needsSlot {
+		got[0].task != withOpenRunRequest(t, pool, spParent, heldTask) || !got[0].needsSlot {
 		t.Fatalf("the parent's starts after a newer mirror reading of the same status = %+v, want implementing's one held task waiting for a slot", got)
 	}
 
@@ -627,9 +627,9 @@ func TestAParentWhosePullRequestMergedGoesBackToTheStartItHeld(t *testing.T) {
 			t.Fatalf("the parent = phase %s, held start %+v, status %s; want testing as it was held", got.Phase, got.ChildrenWait, got.Status)
 		}
 		starts := startsOf(t, pool, spParent)
-		if len(starts) != 1 || starts[0].role != claim.RoleTester || starts[0].task != heldTask+" "+pnBaseMerge {
-			t.Fatalf("starts of %s = %+v, want one tester start on the held task ending with the base-merge sentence once: %q", spParent,
-				starts, heldTask+" "+pnBaseMerge)
+		if want := withOpenRunRequest(t, pool, spParent, heldTask+" "+pnBaseMerge); len(starts) != 1 || starts[0].role != claim.RoleTester || starts[0].task != want {
+			t.Fatalf("starts of %s = %+v, want one tester start on the held task ending with the base-merge sentence once, naming its run's request: %q", spParent,
+				starts, want)
 		}
 		if told := spNotices(t, pool, spParent); len(told) != 0 {
 			t.Fatalf("awaiting-children notices = %+v, want none: the tester's start is what the return gives", told)
