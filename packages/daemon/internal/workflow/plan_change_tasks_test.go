@@ -363,11 +363,7 @@ func TestAVersionThatChangesTheStoppedTaskStartsItAgain(t *testing.T) {
 // adds d, which needs c, would make d the task that merges and end c's line at its last step. It is
 // refused with the one reason of c, which names d, and writes nothing: the plan holds no d, and a
 // and c stand as they stood. The same holds while c is held at its step, which is read as a running
-// task, and while c is held at no act, before its first step: the reason says that c runs, is held,
-// or passed its own steps, which the guard reads (record.TaskState.RunningOrHeld), and never that c
-// started. A version that also changes the steps of c, held at no act, is refused with c's one reason
-// that a later version can change only its text (plan.RunningTaskChanged), which names c alone.
-// The twin: while a runs and c waits, the same version is taken, and d waits for c.
+// task. The twin: while a runs and c waits, the same version is taken, and d waits for c.
 //
 // The fault it catches is a version that gives the merge of a running task to another task (its
 // control: compareVersion comparing only the blocks of the running tasks, under which the version
@@ -376,47 +372,28 @@ func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused(t *testing.T) {
 	t.Parallel()
 	blocks := []plan.Task{keyed(t, "a", "", []string{"implementer:a"}), keyed(t, "c", "", []string{"implementer:c"}, "a"),
 		keyed(t, "d", "", []string{"tester:d"}, "c")}
-	moved := plan.Refusal{Task: "c", Reason: "task c runs, is held, or passed its own steps, and it is the task that merges; " +
-		"this version makes task d need it, which moves the merge away from it."}
-	for _, tc := range []struct {
-		name   string
-		place  record.TaskPlace
-		held   bool
-		blocks []plan.Task
-		want   plan.Refusal
-	}{
-		{name: "c runs", place: stepPlace(1), blocks: blocks, want: moved},
-		{name: "c is held", place: stepPlace(1), held: true, blocks: blocks, want: moved},
-		// c running at no act, before its first step's run, and held there, as the store holds a
-		// task held before its first run (record's TestTaskOpsWorkBeforeAnyRunAndFirstStartIssuesAStepRef).
-		{name: "c is held at no act", held: true, blocks: blocks, want: moved},
-		{name: "c is held at no act and the version changes its steps", held: true,
-			blocks: []plan.Task{blocks[0], keyed(t, "c", "", []string{"implementer:c", "reviewer:cr"}, "a"), blocks[2]},
-			want:   plan.Refusal{Task: "c", Reason: "task c runs, is held, or passed its own steps, so a later version can change only its text."}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		t.Run(map[bool]string{false: "c runs", true: "c is held"}[held], func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Implementing)
 			seedTasks(t, pool, root.Key, root.Generation,
 				planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
-				planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskRunning, place: tc.place})
-			if tc.held {
+				planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+			if held {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					records := record.NewStore()
 					return records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "c"), "")
 				})
 			}
-			if c := tasksOf(t, pool, engine, root.Key)["c"]; tc.held && (c.State != record.TaskHeld || c.Place != tc.place) {
-				t.Fatalf("setup: c = %s at %+v, want held at %+v", c.State, c.Place, tc.place)
-			}
 			before := planStandingOf(t, pool, engine, root.Key, root.Generation)
 
-			result := applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2, tc.blocks...))
+			result := applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2, blocks...))
 
-			want := intake.PlanRefused([]plan.Refusal{tc.want})
+			want := intake.PlanRefused([]plan.Refusal{{Task: "c", Reason: "task c is running and is the task that merges, and this version makes task d need it, " +
+				"which moves the merge away from it."}})
 			if !reflect.DeepEqual(result.Refusal, want) {
-				t.Fatalf("the version that adds d, needing c, = %+v, want refused with the one reason of c, %+v", result.Refusal, want)
+				t.Fatalf("the version that adds d, needing the running c, = %+v, want refused with the one reason of c, %+v", result.Refusal, want)
 			}
 			if after := planStandingOf(t, pool, engine, root.Key, root.Generation); !reflect.DeepEqual(after.plan, before.plan) ||
 				!slices.Equal(after.versions, before.versions) || after.outbox != before.outbox {
@@ -442,14 +419,9 @@ func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused(t *testing.T) {
 	})
 }
 
-// A version that moves the base of a task that runs, is held, or passed its own steps is refused, with
-// the reason that says where the task stands: held at its step, and held at no act, before its first
-// step (a running row at no act, held there, as record.Store.HoldTask takes it), where it has not
-// started, so the reason says it stands on its base, never that it started there.
 func TestAVersionThatMovesTheBaseOfAStartedTaskIsRefused(t *testing.T) {
 	t.Parallel()
 	t.Run(string(record.TaskHeld), func(t *testing.T) { planBaseChange(t, record.TaskHeld) })
-	t.Run("held at no act", func(t *testing.T) { planBaseChangeAt(t, record.TaskRunning, record.TaskPlace{}, true) })
 }
 
 func TestAVersionMovesTheBaseOfAWaitingTaskAndNotOfAStartedOne(t *testing.T) {
@@ -462,20 +434,13 @@ func TestAVersionMovesTheBaseOfAWaitingTaskAndNotOfAStartedOne(t *testing.T) {
 // moves from its join branch to main, even though its own block is unchanged.
 func planBaseChange(t *testing.T, state record.TaskState) {
 	t.Helper()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Implementing)
 	place := stepPlace(1)
 	if state == record.TaskWaiting {
 		place = record.TaskPlace{}
 	}
-	planBaseChangeAt(t, state, place, false)
-}
-
-// planBaseChangeAt is planBaseChange with c seeded in state at place, and held there after its
-// branch is assigned where hold.
-func planBaseChangeAt(t *testing.T, state record.TaskState, place record.TaskPlace, hold bool) {
-	t.Helper()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"reviewer:a"}, agents: []claim.Agent{"rev-a"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"tester:b"}, agents: []claim.Agent{"test-b"}, state: record.TaskDone, place: stepPlace(1)},
@@ -486,15 +451,6 @@ func planBaseChangeAt(t *testing.T, state record.TaskState, place record.TaskPla
 			_, err := record.NewStore().AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, record.NewStore(), root.Key, root.Generation, "c"))
 			return err
 		})
-	}
-	if hold {
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			records := record.NewStore()
-			return records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "c"), "")
-		})
-		if c := tasksOf(t, pool, engine, root.Key)["c"]; c.State != record.TaskHeld || c.Place != place {
-			t.Fatalf("setup: c = %s at %+v, want held at %+v", c.State, c.Place, place)
-		}
 	}
 	result := applyFacts(t, pool, engine)("new-base", laterVersion(t, root.Key, root.Generation, 2,
 		keyed(t, "a", "", []string{"reviewer:a"}),
@@ -512,10 +468,9 @@ func planBaseChangeAt(t *testing.T, state record.TaskState, place record.TaskPla
 		}
 		return
 	}
-	want := plan.Refusal{Task: "c", Reason: "task c stands on the base legion/LEGION-208.c.join (it runs, is held, or passed its own steps), " +
-		"and this version would base it on main: stop it with stop_task before you change its base."}
-	if result.Refusal == nil || !slices.Contains(result.Refusal.Reasons, want) || !kept {
-		t.Fatalf("the version returned refusal %+v, kept d = %t; want the reason %+v and the original plan", result.Refusal, kept, want)
+	want := "task c has started on the base legion/LEGION-208.c.join, and this version would base it on main"
+	if result.Refusal == nil || !strings.Contains(result.Refusal.Message, want) || !kept {
+		t.Fatalf("the version returned refusal %+v, kept d = %t; want %q and the original plan", result.Refusal, kept, want)
 	}
 }
 

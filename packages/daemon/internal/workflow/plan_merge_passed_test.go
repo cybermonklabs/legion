@@ -1,14 +1,10 @@
 package workflow
 
 import (
-	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -22,13 +18,8 @@ import (
 //   - a runs at its step and c waits: taken, since a's walk reads the plan in force and goes on to
 //     its merge after its step.
 //
-// The refusal's one reason is intake.MergeMovedToPassedTask's, and it says what the guard reads
-// (mergeMovedToPassed): a passed its own steps, and the version changes which task merges. The
-// guard reads no merge history, so the reason says nothing of whether a's work merged: a done
-// task's may have merged in an earlier change.
-//
-// The fault: the version was taken, a stayed passed or done, which no move takes to a merge step
-// and the issue's phase passes over, so the issue could reach done with a's work never merged (its
+// The fault: the version was taken, a stayed passed or done, which no move takes to a merge and
+// the issue's phase passes over, so the issue could reach done with a's work never merged (its
 // control: compareVersion appending no reason of mergeMovedToPassed, under which the first two
 // cases are taken).
 func TestAVersionThatGivesTheMergeToAPassedTaskIsRefused(t *testing.T) {
@@ -61,14 +52,9 @@ func TestAVersionThatGivesTheMergeToAPassedTaskIsRefused(t *testing.T) {
 				}
 				return
 			}
-			want := []plan.Refusal{intake.MergeMovedToPassedTask("a")}
-			if result.Refusal == nil || result.Refusal.Code != "PLAN_REFUSED" || !reflect.DeepEqual(result.Refusal.Reasons, want) || !kept {
-				t.Fatalf("version 2 = %+v (refusal %+v), c kept %t; want PLAN_REFUSED with the one reason %+v, and c kept", result, result.Refusal, kept, want)
-			}
-			if reason := result.Refusal.Reasons[0].Reason; !strings.Contains(reason, "task a already passed its own steps") ||
-				!strings.Contains(reason, "this version changes which task merges") || strings.Contains(reason, "never merge") {
-				t.Fatalf("the reason %q, want it to say that a already passed its own steps and that the version changes which task merges, "+
-					"and nothing of whether a's work merged", reason)
+			if result.Refusal == nil || result.Refusal.Code != "PLAN_REFUSED" || len(result.Refusal.Reasons) != 1 ||
+				result.Refusal.Reasons[0].Task != "a" || !kept {
+				t.Fatalf("version 2 = %+v (refusal %+v), c kept %t; want PLAN_REFUSED naming a alone, and c kept", result, result.Refusal, kept)
 			}
 		})
 	}

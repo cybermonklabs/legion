@@ -3371,27 +3371,25 @@ func PlanRefused(reasons []plan.Refusal) *Refusal {
 }
 
 // MergeMovedFromRunningTask is the reason a later version of the plan is refused when it moves the
-// merge away from task, the task that merges (the one task no task needs), while task runs, is
-// held, or passed its own steps (a held task may stand at no act, before its first step): needers,
-// in id order, are the tasks the version makes need it, so it would merge no more. Its line, as the
-// task that merges, ends at its retro and its merge.
+// merge away from task, the task that merges (the one task no task needs), while task runs or is
+// held: needers, in id order, are the tasks the version makes need it, so it would merge no more.
+// It started as the task that merges, and its line ends at its retro and its merge.
 func MergeMovedFromRunningTask(task string, needers []string) plan.Refusal {
 	named := "task " + needers[0]
 	if len(needers) > 1 {
 		named = "tasks " + strings.Join(needers, ", ")
 	}
-	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s runs, is held, or passed its own steps, and it is the task that merges; "+
-		"this version makes %s need it, which moves the merge away from it.", task, named)}
+	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s is running and is the task that merges, and this version makes %s need it, "+
+		"which moves the merge away from it.", task, named)}
 }
 
 // MergeMovedToPassedTask is the reason a later version of the plan is refused when it makes task,
-// whose own steps passed and which is not the task that merges in the plan in force, the task that
-// merges: no task of the version needs it. Its line ended at its last step, which it passed, so no
-// move takes it to a merge; a task of the version that needs it keeps the merge where it is. It
-// reads the plan in force and the task's state alone, not what merged before.
+// a task that does not merge and whose own steps passed, the task that merges: no task of the
+// version needs it. Its line ended at its last step, which it passed, so nothing would take its
+// work to a merge; a task of the version that needs it keeps the merge where it is.
 func MergeMovedToPassedTask(task string) plan.Refusal {
-	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s already passed its own steps, and this version changes which task merges: no task needs it, "+
-		"so it would be the task that merges, after its steps ended. Keep a task that needs it.", task)}
+	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s passed its own steps as a task that does not merge, and this version makes it the task that merges, "+
+		"since no task needs it, so its work would never merge. Keep a task that needs it.", task)}
 }
 
 // PlanVersionOld is the 409 PLAN_VERSION_OLD refusal of version given of issue's plan document,
