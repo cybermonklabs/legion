@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -352,7 +353,7 @@ func newRankReadBackOn(t *testing.T, daemon string, raw *pgxpool.Pool) *rankRead
 		_, _ = w.Write(answer)
 	}))
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, server.Client().Transport)
+	client := dispatch.New(server.URL, dispatchtest.Contract, server.Client().Transport)
 	r.run.spec.ReadDispatchProjectEvent = func(ctx context.Context, project string, id int64) (json.RawMessage, bool, error) {
 		r.mu.Lock()
 		r.projectReads = append(r.projectReads, feedRead{project, id})

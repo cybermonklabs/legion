@@ -2113,12 +2113,18 @@ type HandoffComplete struct {
 	Issue string
 	Role  claim.Role
 	Claim claim.Token
-	// Task is the task of the issue's plan the completion is of: the task of the run of the issue
-	// the claim runs (record.Store.RunOfClaim: its open run at the issue's generation, else its
-	// latest run there), else the task that merges (api's completingTask); "" for an issue with no
-	// plan rows, whose completion is of the issue itself. The workflow reads the completion on the
-	// scope of that task (workflow's completionScope).
+	// Task is the task of the issue's plan the completion is of: the task of the run whose start
+	// raised the entry the claim serves (record.Store.RunOfEntry), where that run is of another task
+	// or step than the run the claim runs, else the task of the run of the issue the claim runs
+	// (record.Store.RunOfClaim: its open run at the issue's generation, else its latest run there),
+	// else the task that merges (api's completionStanding); "" for an issue with no plan rows, whose
+	// completion is of the issue itself. The workflow reads the completion on the scope of that task
+	// (workflow's completionScope).
 	Task string
+	// Place is the step of Task whose run the completion reports, the run Task was read from; 0
+	// where that run is no step of Task or the claim runs none. The workflow core holds an ancestry
+	// read behind its step's run to that step.
+	Place int
 	// Generation is the run whose task the worker took, which the daemon reads from the claim —
 	// the delivery whose turn is running, or the run the claim is left serving once that turn
 	// ends. A child taken back to todo can leave the prior run's worker live: its completion names

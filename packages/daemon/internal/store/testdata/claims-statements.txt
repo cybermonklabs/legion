@@ -27,6 +27,7 @@ internal/record Postgres.ArchitectServed 1 issue
 internal/record Postgres.ClaimKeptDecisions 1 token
 internal/record Postgres.ClaimKeptDecisions 2 token
 internal/record Postgres.ClaimSession 1 token
+internal/record Postgres.EnqueueStart 1 issue
 internal/record Postgres.HandedOffWithoutOpenOrMergedPullRequest 1 token
 internal/record Postgres.HolderClaims 1 issues
 internal/record Postgres.HolderClaimsOfIssue 1 issues
@@ -52,6 +53,7 @@ internal/record Postgres.SessionOfTree 1 session
 internal/record Postgres.SlottedIssues 1 token
 internal/record Postgres.StepAgentClaims 1 issue-architects
 internal/record Postgres.StoppedStep 1 token
+internal/record Postgres.SuspendedClaims 1 live
 internal/record Postgres.TaskActsOf 1 token
 internal/record Postgres.TreeIssues 1 token
 internal/record Postgres.UnclaimedKept 1 token
@@ -123,6 +125,7 @@ internal/store advancePhaseWork 2 token
 internal/store confirmationHolds 1 issue
 internal/store endTreePausePodHoldsTx 1 tree
 internal/store foldDesignNews 1 token
+internal/store heldPausePods 1 issues
 internal/store holdKeptDecisions 1 token
 internal/store holdKeptDecisions 2 token
 internal/store issueStopFences 1 issue
@@ -133,6 +136,7 @@ internal/store lockedClaim 2 issue
 internal/store markClaimSignOffTx 1 token
 internal/store markClaimSignOffTx 2 token
 internal/store pendingTreeClaims 1 tree-live
+internal/store projectReleaseStopSet 1 live
 internal/store putBackARetakenConfirmation 1 token
 internal/store readIdleView 1 issue
 internal/store readIdleView 2 issue
@@ -146,6 +150,7 @@ internal/store recordDecline 4 issue
 internal/store recordedNames 1 shown
 internal/store releaseOvertaken 1 issue
 internal/store stillReleasedClaims 1 issue
+internal/store takeOverIdleReleases 1 token
 internal/store tellKeptDecisions 1 token
 internal/store upsertClaim 1 upsert
 internal/store writePhaseCompletion 1 token
