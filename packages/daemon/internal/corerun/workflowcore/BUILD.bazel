@@ -89,6 +89,7 @@ go_test(
         "stop_test.go",
         "sweep_error_test.go",
         "take_keeps_move_test.go",
+        "tested_test.go",
         "verdict_way_back_test.go",
         "wait_bounds_test.go",
         "wait_end_test.go",
