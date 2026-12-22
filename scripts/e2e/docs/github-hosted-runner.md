@@ -203,6 +203,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `PLAN_ROLES_EVIDENCE_DIR`
 
+- `PLAN_TASK_PULL_REQUEST_EVIDENCE_DIR`
+
 - `POD_AIRLOCK_EVIDENCE`
 
 - `PREPUSH_STRACE_EVIDENCE_DIR`

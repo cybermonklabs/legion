@@ -673,6 +673,17 @@
       "jj": true
     },
     {
+      "script": "plan-task-pull-request.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": ["jq"],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "PLAN_TASK_PULL_REQUEST_EVIDENCE_DIR",
+      "timeout_minutes": 30,
+      "why_hosted": "The proof builds Dispatch, Envoy and Legion locally, uses the runner's PostgreSQL with pgvector and exercises the real Dispatch CLI with a local GitHub stand-in. It needs Go, Bun, Git, jj, jq, awk, Python 3 and libpq, but no deployed services or credentials.",
+      "jj": true
+    },
+    {
       "script": "sub-architect.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
