@@ -1,4 +1,5 @@
-import Cores.Workflow.Step
+import Cores.Workflow.Fact
+import Cores.Workflow.ProofsBase
 
 namespace Workflow.Faults.StaleAgentReservations
 
@@ -151,4 +152,70 @@ theorem member_wait_control :
 /-- info: 'Workflow.Faults.StaleAgentReservations.member_wait_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms member_wait_control
 
+private theorem retired_task_absent (q : Stepping) (id : String) (hk : q.s.runningAgentsKnown = true) :
+    ∀ o ∈ (forgetRunningAgent q id).s.runningAgents, o.task ≠ id := by
+  unfold forgetRunningAgent
+  simp only [hk, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  split
+  · intro o ho
+    exact bne_iff_ne.mp (List.mem_filter.mp ho).2
+  · rename_i hn
+    intro o ho he
+    exact hn (List.any_eq_true.mpr ⟨o, ho, beq_iff_eq.mpr he⟩)
+
+/-- A rejoin into `WaitJoin` leaves no occupant for that task, including its joined members. -/
+theorem actual_rejoin_removes_occupants (x : Stepping) (i : Nat) (hk : x.s.runningAgentsKnown = true)
+    (hi : implements (x.s.tasks.getD i default) = false)
+    (hs : (stepAt (x.s.tasks.getD i default) (firstAttesting (x.s.tasks.getD i default))).2 = true) :
+    ∀ o ∈ (rejoinAttester x i).s.runningAgents, o.task ≠ (x.s.tasks.getD i default).id := by
+  unfold rejoinAttester
+  dsimp only [Id.run, pure, bind]
+  generalize hT : x.s.tasks.getD i default = T at hi hs ⊢
+  generalize hS : stepAt T (firstAttesting T) = p at hs ⊢
+  obtain ⟨step, ok⟩ := p
+  dsimp only at hs
+  subst ok
+  simp only [hi, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte, emit, clearRejoinedRound_eq]
+  exact retired_task_absent _ _ (by rw [mootOwed_eq]; exact hk)
+
+/-- Dropping the occupant removal from the actual rejoin leaves an occupant on a task waiting for its join. -/
+theorem transition_and_plant :
+    let b := rejoinBefore true
+    let good := step b (NewSettle 300)
+    let bad := (rejoinWithoutForget (atEvent b) 0).out
+    b.runningAgents = [attester] ∧
+      (good.1.tasks.getD 0 default).wait = WaitJoin ∧ good.1.runningAgents = [] ∧
+      bad.1.tasks = good.1.tasks ∧ bad.1.runningAgents = [attester] := by
+  decide +kernel
+
+/-- info: 'Workflow.Faults.StaleAgentReservations.actual_rejoin_removes_occupants' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in #print axioms actual_rejoin_removes_occupants
+/-- info: 'Workflow.Faults.StaleAgentReservations.transition_and_plant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms transition_and_plant
+
 end Workflow.Faults.StaleAgentReservations
+
+namespace Workflow.Progress
+
+/-- The engine starts a join from place zero, where the task has no running occupant. -/
+theorem readyJoin_has_no_occupant (s : State) (i : Nat) (hu : Unstarted (s.tasks.getD i default))
+    (hunique : ∀ t ∈ s.tasks, t.id = (s.tasks.getD i default).id → t = s.tasks.getD i default)
+    (hocc : ∀ o ∈ s.runningAgents, ∃ t ∈ s.tasks, t.id = o.task ∧
+      (Idle t ∧ (stepAt t t.«at»).2 = true ∨ t.state = TaskRunning ∧ t.wait = WaitJoin)) :
+    ∀ o ∈ (withTask s i (joinWaiting (s.tasks.getD i default))).runningAgents,
+      o.task ≠ (s.tasks.getD i default).id := by
+  intro o hmem he
+  obtain ⟨t, ht, hid, hs⟩ := hocc o hmem
+  rw [hunique t ht (hid.trans he)] at hs
+  rcases hs with ⟨_, hst⟩ | ⟨_, hw⟩
+  · rw [hu.2.2] at hst
+    simp [stepAt, show (0 : Int64) < 1 by decide] at hst
+  · rw [hu.2.1] at hw
+    exact (show "" ≠ WaitJoin by decide) hw
+
+/-- info: 'Workflow.Progress.readyJoin_has_no_occupant' depends on axioms: [propext] -/
+#guard_msgs in #print axioms readyJoin_has_no_occupant
+
+end Workflow.Progress
