@@ -50,15 +50,16 @@ type restCall struct {
 
 type restAnswer struct {
 	bytes.Reader
-	body    []byte
-	status  int
-	header  http.Header
-	limited *RateLimitError
+	body     []byte
+	status   int
+	header   http.Header
+	limited  *RateLimitError
+	complete bool
 }
 
-// Bytes gives the rate counter the bounded body without copying or consuming it.
-func (a *restAnswer) Bytes() []byte { return a.body }
-func (*restAnswer) Close() error    { return nil }
+// QuotaBodySnapshot reports whether the buffered bytes ended at a real EOF.
+func (a *restAnswer) QuotaBodySnapshot() ([]byte, bool) { return a.body, a.complete }
+func (*restAnswer) Close() error                        { return nil }
 
 // ResponseReadError preserves GitHub's non-2xx status when its body could not be read.
 // The cause can be a ResponseTooLargeError or a read error such as io.ErrUnexpectedEOF.
@@ -76,6 +77,23 @@ func (e *ResponseReadError) Unwrap() error { return e.err }
 // errRESTStatusHandled stops go-github's own status handling. The REST transport has already
 // read the answer and classified it, and raw readers need the complete body even on errors.
 var errRESTStatusHandled = errors.New("dispatch handled the GitHub REST status")
+
+type restPermitRefusal struct{ error }
+
+func (e *restPermitRefusal) Unwrap() error { return e.error }
+
+type restRequestPermitKey struct{}
+
+// WithRESTRequestPermit asks for a permit before each REST transport attempt on ctx,
+// including retries, redirects and token requests. A refused permit sends nothing.
+func WithRESTRequestPermit(ctx context.Context, permit func(context.Context) error) context.Context {
+	return context.WithValue(ctx, restRequestPermitKey{}, permit)
+}
+
+func restRequestPermit(ctx context.Context) func(context.Context) error {
+	permit, _ := ctx.Value(restRequestPermitKey{}).(func(context.Context) error)
+	return permit
+}
 
 type restTransport func(*http.Request) (*http.Response, error)
 
@@ -95,7 +113,7 @@ func (c *Client) buildREST() error {
 	// request the client hands to the network; the request observer and the native receipts, which
 	// each record an answer when its headers arrive, before any body read; the limit classifier and
 	// the body bound (readRESTAnswer); the rate counter, which reads the bounded answer they leave
-	// (restAnswer.Bytes); then, in shared, the attempt record, the shared hold and the App's mark
+	// (restAnswer.QuotaBodySnapshot); then, in shared, the attempt record, the shared hold and the App's mark
 	// (githubrate.WithApp). Requests without a REST call (GraphQL and artifact storage) share the
 	// access line's count, the observer, the receipts and the counter, and read their own answers.
 	var network http.RoundTripper = requestObserverTransport{client: c, base: base, prefix: strings.TrimSuffix(origin.EscapedPath(), "/")}
@@ -114,18 +132,31 @@ func (c *Client) buildREST() error {
 	}
 	shared := restTransport(func(req *http.Request) (*http.Response, error) {
 		call, _ := req.Context().Value(restCallKey{}).(*restCall)
+		if call != nil && call.bounded == nil && !call.pastHold {
+			if held := c.heldLimit(call.caller, call.scope); held != nil {
+				if req.Body != nil {
+					_ = req.Body.Close()
+				}
+				return nil, held
+			}
+		}
+		permitCtx := req.Context()
+		if call != nil && call.bounded != nil {
+			permitCtx = call.bounded
+		}
+		// A local refusal has no transport timing or GitHub attempt to record.
+		if permit := restRequestPermit(permitCtx); permit != nil {
+			if err := permit(permitCtx); err != nil {
+				if req.Body != nil {
+					_ = req.Body.Close()
+				}
+				return nil, &restPermitRefusal{err}
+			}
+		}
 		if call == nil {
 			return counted.RoundTrip(req)
 		}
 		if call.bounded == nil {
-			if !call.pastHold {
-				if held := c.heldLimit(call.caller, call.scope); held != nil {
-					if req.Body != nil {
-						_ = req.Body.Close()
-					}
-					return nil, held
-				}
-			}
 			call.bounded, call.cancel = c.requestDeadline.WithTimeout(clock.Real(), req.Context(), c.callTimeout())
 			githubreads.NoteSent(call.caller)
 		}
@@ -232,7 +263,7 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 	}
 	data, err := io.ReadAll(response.Body)
 	_ = response.Body.Close()
-	answer := &restAnswer{body: data, status: status, header: response.Header}
+	answer := &restAnswer{body: data, status: status, header: response.Header, complete: err == nil}
 	answer.Reset(data)
 	response.Body = answer
 	if err != nil {
@@ -408,6 +439,10 @@ func (c *Client) readRESTResponse(ctx context.Context, method, target, token str
 }
 
 func (call *restCall) result(response *http.Response, body []byte, err error) ([]byte, int, http.Header, error) {
+	var refused *restPermitRefusal
+	if errors.As(err, &refused) {
+		return nil, 0, nil, refused
+	}
 	if answer := call.answer; answer != nil && (response != nil || call.terminal) {
 		if answer.limited != nil && !call.raw {
 			return answer.body, answer.status, answer.header, answer.limited

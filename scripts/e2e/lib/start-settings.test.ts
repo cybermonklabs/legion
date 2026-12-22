@@ -2384,9 +2384,8 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "The fail/note words name a build input and its path or digest (DISPATCH_BIN, BASE_BIN, ISSUER_BIN), not a credential setting. dispatch-openapi-document.sh:60-63 and dispatch-served-addresses.sh:142-145 split each of those three overrides, written NAME:path, at its first colon into the input's name and its path. Both fail naming the input and path when the path is not executable. dispatch-openapi-document.sh also requires it to be a regular file.",
+        why: "These messages name a build input and its executable path or digest, not a credential. dispatch-served-addresses.sh splits each NAME:path override at its first colon and reports paths that are not executable.",
         refused: [
-          'scripts/e2e/dispatch-openapi-document.sh:63: fail "${input%%:*}=$value is not an executable file": a setting whose name is a variable, known only at run time',
           'scripts/e2e/dispatch-served-addresses.sh:145: fail "${input%%:*}=$value is not an executable file": a setting whose name is a variable, known only at run time',
           'scripts/e2e/envoy-session-delivery.sh:965: note "$1 is the caller\'s build, not built here: $2=$3, sha256 $4": a setting whose name is a variable, known only at run time',
         ],
@@ -2493,9 +2492,9 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "leftovers.sh:84-85 and :123-124 capture a numeric process owner from a run directory; the reader carries it into owner, stat and start. repository-cache-burst-probe.sh:1028-1029 captures the numeric streams count, used as streams_now and streams_max (:1209).",
+        why: "leftovers.sh:85-86 and :124-125 capture a numeric process owner from a run directory; the reader carries it into owner, stat and start. repository-cache-burst-probe.sh:1028-1029 captures the numeric streams count, used as streams_now and streams_max (:1209).",
         refused: [
-          ...[130, 67].map(
+          ...[131, 68].map(
             (line) =>
               "scripts/e2e/lib/leftovers.sh:" +
               line +

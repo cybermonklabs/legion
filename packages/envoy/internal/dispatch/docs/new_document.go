@@ -282,8 +282,7 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 	// The version credits the writer alone, and holds the write to the document, which clears the
 	// credit of every edit that write read when it changed the document.
 	ledger.WroteVersion(artifactID, version)
-	// The count is taken from the tree the write rendered its markdown from (Stored), so this
-	// stage reads no markdown of its own, whatever the write took out of what its caller wrote.
+	// Count the tree the writer rendered, not the markdown read back for the response.
 	if err := RecordTaskProgress(ctx, tx, artifactID, stored.Tree); err != nil {
 		return WrittenText{}, err
 	}

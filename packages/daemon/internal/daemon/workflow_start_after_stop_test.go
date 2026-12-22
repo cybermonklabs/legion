@@ -14,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -36,14 +35,20 @@ import (
 // repositoriesGitHub answers for and testRepositories serves at main.
 const startedAgainRepo = "acme/widgets"
 
+// startedAgainSeq is the Dispatch sequence startedAgainIssue records each issue at. Admission
+// passes over an event of a recorded issue at or below its record's sequence
+// (admit's applyObservation), so an event a subtest sends carries a later one.
+const startedAgainSeq = 5
+
 // productionLookWait bounds each wait of the production check's subtest: the check's opening at
 // the first read, the look's launch and the look's task. A look that never starts fails that
 // subtest in this bound, and spends none of the test binary's own.
 const productionLookWait = 30 * time.Second
 
 // startedAgainDispatch is the Dispatch board the daemon of each subtest reads: the calls every
-// boot makes (servedBootCall), no issues listed, and every
-// other call unavailable, as a Dispatch whose dependencies are down answers.
+// boot makes (servedBootCall), no issues listed, the read-back by its id of each Dispatch event the
+// subtest stores on events (liveDispatch.readEvent), and every other call unavailable, as a
+// Dispatch whose dependencies are down answers.
 //
 // It stands in for workflowConfig's board, which fails the test on a call it does not model.
 // Each start here moves its issue into a phase whose Dispatch status is another, and a status
@@ -52,9 +57,9 @@ const productionLookWait = 30 * time.Second
 // An unavailable answer leaves the row retrying in the board's own lane, which holds back none of
 // the supervise rows these subtests read (record's outboxInOrder), and the status repair queues no
 // second row while one stands (workflow's correctStatuses).
-func startedAgainDispatch(t *testing.T, project string) string {
+func startedAgainDispatch(t *testing.T, project string, events *liveDispatch) string {
 	t.Helper()
-	return startedAgainDispatchShowing(t, project, &shownApprovals{})
+	return startedAgainBoard(t, project, &shownApprovals{}, events)
 }
 
 // startedAgainDispatchShowing is startedAgainDispatch that answers the approval of each document
@@ -62,7 +67,16 @@ func startedAgainDispatch(t *testing.T, project string) string {
 // reads.
 func startedAgainDispatchShowing(t *testing.T, project string, shown *shownApprovals) string {
 	t.Helper()
+	return startedAgainBoard(t, project, shown, nil)
+}
+
+// startedAgainBoard is the server of startedAgainDispatch's board, closed with the test: it
+// answers the approval of each document in shown ahead of the boot's calls. When events is
+// non-nil, it also reads back stored Dispatch events by id; otherwise those reads stay unavailable.
+func startedAgainBoard(t *testing.T, project string, shown *shownApprovals, events *liveDispatch) string {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := issueOfDispatchPath(r.URL.Path)
 		switch {
 		case shown.serve(w, r):
 		case servedBootCall(t, w, r, project):
@@ -71,6 +85,11 @@ func startedAgainDispatchShowing(t *testing.T, project string, shown *shownAppro
 			if err := json.NewEncoder(w).Encode([]any{}); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
 			}
+		// The read-back of one stored event by its id, its path exactly: any other read of an
+		// issue's events, an ?after= page among them, stays unavailable.
+		case events != nil && r.Method == http.MethodGet && key != "" && r.URL.Path == "/api/v1/issues/"+key+"/events" && r.URL.Query().Has("ids"):
+			w.Header().Set("Content-Type", "application/json")
+			events.readEvent(key, r, w)
 		default:
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		}
@@ -127,8 +146,18 @@ func startedAgainGitHub(t *testing.T) string {
 // which skips each root as it did, and holds none.
 func startedAgainDaemon(t *testing.T) (*store.Pool, config.Config, overrides, *fake.Runtime) {
 	t.Helper()
+	pool, cfg, o, rt, _ := startedAgainDaemonWithEvents(t)
+	return pool, cfg, o, rt
+}
+
+// startedAgainDaemonWithEvents is startedAgainDaemon that also returns the liveDispatch holding
+// its board's stored Dispatch events. A subtest stores each event there before sending it
+// (liveDispatch.storeNext).
+func startedAgainDaemonWithEvents(t *testing.T) (*store.Pool, config.Config, overrides, *fake.Runtime, *liveDispatch) {
+	t.Helper()
 	pool, cfg, o, rt := stoppedWorkerDaemon(t)
-	cfg.DispatchURL = startedAgainDispatch(t, cfg.Project)
+	events := &liveDispatch{t: t}
+	cfg.DispatchURL = startedAgainDispatch(t, cfg.Project, events)
 	cfg.Linger = time.Hour
 	cfg.ProductionCheckBound = 336 * time.Hour
 	o.githubAPI = startedAgainGitHub(t)
@@ -136,7 +165,7 @@ func startedAgainDaemon(t *testing.T) (*store.Pool, config.Config, overrides, *f
 	// A start row that waited for a slot, or for its issue's branch row, runs at the outbox's next
 	// sweep once that slot or row frees, which at outboxLease is up to 30 s of the wall clock.
 	o.outboxSweep = time.Second
-	return pool, cfg, o, rt
+	return pool, cfg, o, rt, events
 }
 
 // startedAgainEngine is the workflow engine the daemon of cfg runs, built from cfg as the daemon
@@ -162,7 +191,7 @@ func startedAgainIssue(cfg config.Config, key, tree string, stands phase.Phase) 
 	issue := record.Issue{Key: key, Repo: startedAgainRepo, DefaultBranch: "main", GitHubRepo: startedAgainRepo,
 		Project: cfg.Project, Tree: tree, Title: key, Phase: stands, Generation: 1,
 		Status: status, DispatchStatus: status,
-		HandedOver: true, Rank: key, LastDispatchSeq: 5}
+		HandedOver: true, Rank: key, LastDispatchSeq: startedAgainSeq}
 	if key != tree {
 		parent := tree
 		issue.Parent = &parent
@@ -295,12 +324,12 @@ func startedAgain(t *testing.T, cfg config.Config, rt *fake.Runtime, kept superv
 	}
 }
 
-// A start of the workflow's own starts a worker the operator stopped. The repair that used to
-// undo an operator's `legion claims stop` passes over a retired claim now, and the repair of a
-// start that can no longer act ends the row that would have started it (admit's
-// resumeSlottedWorkers and finishFencedStarts), so what holds the stop could hold the issue's
-// role shut for good. It does not: every start the workflow makes of its own reaches the stopped
-// worker, in the session the claim kept, its workspace provisioned again and its budgets fresh.
+// A start of the workflow's own starts a worker the operator stopped. The repair of a slotted
+// worker passes over a retired claim, and the repair of a start that can no longer act ends the
+// row that would have started it (admit's resumeSlottedWorkers and finishFencedStarts), so what
+// holds the stop could hold the issue's role shut for good. It does not: every start the workflow
+// makes of its own reaches the stopped worker, in the session the claim kept, its workspace
+// provisioned again and its budgets fresh.
 //
 // There are four such starts, and each is a subtest with a daemon and a fixture of its own, since
 // the four need the issue in four different states. Each stops its worker over the operator's own
@@ -308,13 +337,13 @@ func startedAgain(t *testing.T, cfg config.Config, rt *fake.Runtime, kept superv
 // reads the way back (startedAgain): the relaunch is a resume of the recorded session, the
 // recorded session is unchanged, and the budgets the earlier run spent are zero again.
 //
-// The third is the one the change could break. Admission's promotion of a re-admitted root
-// writes the member's start as one row, which carries the task and waits for the issue's slot
-// (workflow.StartOrOwe), and the claim it writes it for is still retired. The passes that
-// subtest makes after the promotion therefore meet the repair of a fenced start with that row
-// owed and its claim retired, which is the state the repair must leave alone: the workflow is
-// starting this worker again, and the row is the whole of that start. That subtest makes those
-// passes and reads the row still there, and then reads it delivered.
+// In the third, admission's promotion of a re-admitted root writes the member's start as one
+// row, which carries the task and waits for the issue's slot (workflow.StartOrOwe), and the claim
+// it writes it for is still retired. The passes that subtest makes after the promotion therefore
+// meet the repair of a fenced start with that row owed and its claim retired, which is the state
+// the repair must leave alone: the workflow is starting this worker again, and the row is the
+// whole of that start. That subtest makes those passes and reads the row still there, and then
+// reads it delivered.
 func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("a backward move into the worker's phase", func(t *testing.T) {
@@ -346,7 +375,7 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 		startedAgain(t, cfg, rt, kept, before, "the backward move into the worker's phase")
 	})
 
-	t.Run("the held phase's retry", func(t *testing.T) {
+	t.Run("the operator's retry of the phase's worker", func(t *testing.T) {
 		pool, cfg, o, rt := startedAgainDaemon(t)
 		project, err := claim.ProjectToken(cfg.Project)
 		if err != nil {
@@ -364,15 +393,15 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 
 		before := stopTheWorker(t, pool, rt, d, root, implementer)
 
-		heldAndRetried(t, pool, d, startedAgainEngine(cfg), root, claim.RoleImplementer)
+		retriedByTheOperator(t, pool, d, startedAgainEngine(cfg), root, claim.RoleImplementer)
 		if stands := d.state().Issues[root].Phase; stands != phase.Implementing {
-			t.Fatalf("%s stands at %s after the retry, want %s: the retry puts the issue back in the phase its worker was stopped in", root, stands, phase.Implementing)
+			t.Fatalf("%s stands at %s after the retry, want %s: the retry starts the worker of the phase it was stopped in", root, stands, phase.Implementing)
 		}
-		startedAgain(t, cfg, rt, kept, before, "the architect's retry of the held phase")
+		startedAgain(t, cfg, rt, kept, before, "the operator's retry of the phase's worker")
 	})
 
 	t.Run("the promotion of a re-admitted root", func(t *testing.T) {
-		pool, cfg, o, rt := startedAgainDaemon(t)
+		pool, cfg, o, rt, events := startedAgainDaemonWithEvents(t)
 		// Two slots, and a root of another tree holds one of them from here to the end of the
 		// subtest: the re-admitted root takes the other at its promotion, so the member's start row
 		// waits for a slot rather than running the moment the outbox wakes. That wait is what
@@ -415,19 +444,31 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 		// pass promotes the root into the free slot and writes the member's start as the one
 		// row every start of a phase worker is: it carries the phase's task and waits for the
 		// member's own slot (admit's startMidPhaseMembers through workflow.StartOrOwe).
-		engine := startedAgainEngine(cfg)
-		handlers := []intake.Handler{engine, admit.New(record.NewStore(), engine, cfg.AdmissionCap, cfg.Project, quietLogger())}
-		if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "todo-again:"+root, intake.DispatchIssue{Key: root, ResolvedRepo: startedAgainRepo,
-			Seq: 6, Type: "issue.updated", Status: "todo", Title: root, Rank: root, HandedOver: true}, handlers...); err != nil {
-			t.Fatalf("apply the root's re-admission: %v", err)
-		}
+		//
+		// Deliver through the live daemon's intake so its admission alone re-admits the root.
+		// The root is already recorded on this repository, so preparation needs no Dispatch
+		// issue read. Intake still reads the event itself back by its id before it prepares
+		// anything (readDispatchFact), so the board stores the event first and the envelope names
+		// the id it was stored under (liveDispatch.storeNext).
+		stored, eventID := events.storeNext(map[string]any{
+			"issue_key": root, "seq": startedAgainSeq + 1, "type": "issue.updated", "notify": true,
+			"payload": map[string]any{"key": root, "status": "todo", "title": root, "rank": root,
+				"parent": nil, "labels": []string{dispatch.LegionLabel}, "resolved_repo": startedAgainRepo},
+		})
+		js := workflowJetStream(t, cfg.NatsURLs[0])
+		publishDaemonGrantEnvelope(t, js, "notifications.dispatch.issue."+cfg.Project+"."+root+".issue.updated",
+			"dispatch", eventID, string(stored))
 		// The row the promotion wrote, spelled as startRowsOf spells a start row: the
 		// implementer's, in the phase the member stands in, waiting for the member's own
 		// admission slot.
 		const owed = "implementer implementing needsSlot=true"
-		testwait.Eventually(t, "the live daemon's promotion to queue the member's start", func() bool {
-			return slices.Contains(startRowsOf(t, pool, member), owed)
+		testwait.Eventually(t, "the live daemon to promote "+root+" and owe "+member+"'s start", func() bool {
+			return slices.Contains(slotHolders(t, pool), root) && slices.Contains(startRowsOf(t, pool, member), owed)
 		})
+		if rows := startRowsOf(t, pool, member); !slices.Contains(rows, owed) {
+			t.Fatalf("after the re-admission %s owes the start rows %v, want %q among them: the promotion writes the member's start as the row that carries its task",
+				member, rows, owed)
+		}
 
 		// Three passes over what the re-admission left, with the member's claim still retired and
 		// its row still waiting for a slot: that is the state the stop rule weighs, and the row
@@ -454,9 +495,10 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 	t.Run("a production check's look after the issue's merge", func(t *testing.T) {
 		// Both rows of a stopped worker's stored confirmation:
 		//
-		//   - stored confirmation without a recorded result (Ran: false, the upgrade-restart row
-		//     every claim holds at the first restart onto this release): RequestStop takes the
-		//     doubtful confirmation back and keeps the testing task unconfirmed on the retired
+		//   - stored confirmation without a recorded result (Ran: false, when a claim holds a
+		//     confirmed delivery whose prompt has no clean result recorded via MarkDeliveryRan yet;
+		//     rebuilding from the store puts that confirmation in restoredDoubt): RequestStop takes
+		//     the doubtful confirmation back and keeps the testing task unconfirmed on the retired
 		//     claim, and once the merge leaves testing the look's start drops that left-phase task
 		//     in queue and delivers the look's task.
 		//   - stored confirmation with a recorded result (Ran: true): the stored result backs the
