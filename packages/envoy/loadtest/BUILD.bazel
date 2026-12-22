@@ -224,11 +224,11 @@ tool_harness_test(
         ":common_scripts",
         "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
-    deadline = 900,
+    deadline = 300,
     deadline_variable = "LEGION_PROOF_DEADLINE_MS",
     parts = "--parts",
     shard_count = 4,
-    size = "large",
+    size = "medium",
     tags = ["x86_64"],
     tools = ["helm"],
 )
@@ -244,10 +244,10 @@ harness_test(
         ["vm/**"],
         exclude = ["vm/*.test.sh"],
     ) + glob(["routes-*.txt"]) + [":common_scripts"],
-    deadline = 900,
+    deadline = 300,
     parts = "--parts",
     shard_count = 4,
-    size = "large",
+    size = "medium",
     tags = ["x86_64"],
 )
 
