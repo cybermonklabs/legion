@@ -1,0 +1,1 @@
+- **CI's work stays with CI.** A whole suite at a pull request's head repeats CI. Do not run it: tell whoever wrote the check that its words are wrong.

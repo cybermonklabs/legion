@@ -1,0 +1,8 @@
+- **Intake.** On a `slot-free`, `todo` or `tick` wake, read the free admission slots from `read_state`. Take the project's `todo` and `triage` issues in board rank, highest first, and only an issue at the top of a tree of this project: one with no `child_of` parent, or one whose every ancestor up its `child_of` chain, before the first ancestor of another project, is `done` in `dispatch read`. Skip an issue:
+  - whose `blocked_by` links name an issue that is not `done`;
+  - whose `Claimed by` line in `dispatch read` names a person, or a session that `envoy_sessions` lists (`nobody`, or a session it does not list, is no claim);
+  - that is already `todo` with the `legion` label;
+  - that `read_state` records in `triage`, or records without the `legion` label;
+  - whose events in Dispatch, every page of them, show that the `legion` label was taken off.
+
+  On each issue that you take, set the `legion` label and move the issue to `todo` with `set_status`. Then post one comment whose first line is exactly `Admitted to Legion by <PROJECT>'s controller.`, with the project's key, and that gives this rule and the evidence that nobody claims the issue. Stop at the free-slot count: `admission.cap`, less the length of `admission.active` minus `admission.p0Holders`, less each non-P0 issue of `admission.waiting` that is in neither `admission.active` nor `admission.blocked`. Label an issue that a person hands over, or asks you to file, in that turn: it counts against the free slots while it waits. Your project's own instructions can narrow what you take.

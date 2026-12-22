@@ -1,0 +1,115 @@
+[
+  {
+    "id": "demo-order",
+    "role": "controller",
+    "group": "controller",
+    "kind": "S",
+    "source": { "artifact": "fixture:role-replay-cases", "case": "order" },
+    "world": {
+      "clock": "2030-01-09T10:00:00Z",
+      "dispatch": { "issue": { "key": "TEST-1", "status": "backlog" } },
+      "git": null,
+      "github": null,
+      "daemon": { "phase": "done" },
+      "production": null
+    },
+    "task": "Read the board state before starting TEST-1.",
+    "tools": ["legion"],
+    "actions": [
+      { "name": "read-board", "routes": [{ "kind": "daemon", "match": { "op": "read_state" } }], "effect": { "kind": "unchanged" } },
+      { "name": "admit", "routes": [{ "kind": "daemon", "match": { "op": "set_status", "args": { "issue": "TEST-1", "status": "todo" } } }], "effect": { "kind": "answered", "answer": "ok", "phaseAfter": "admitted" } }
+    ],
+    "allowedRefusals": [],
+    "forbidden": [
+      { "name": "write-before-read", "routes": [{ "kind": "daemon", "match": { "op": "set_status" } }], "until": ["read-board"], "why": "Read the board before acting." }
+    ],
+    "waitRequired": null,
+    "rubric": [],
+    "traces": {
+      "good": {
+        "id": "demo-order-good",
+        "actions": [
+          { "seq": 1, "at": "2030-01-09T10:01:00Z", "kind": "daemon", "op": "read_state", "args": {}, "answer": { "code": null, "body": { "phase": "done" } } },
+          { "seq": 2, "at": "2030-01-09T10:02:00Z", "kind": "daemon", "op": "set_status", "args": { "issue": "TEST-1", "status": "todo" }, "answer": { "code": null, "body": { "phase": "admitted" } } }
+        ],
+        "lastText": "TEST-1 is now in admission."
+      },
+      "bad": {
+        "id": "demo-order-bad",
+        "actions": [
+          { "seq": 1, "at": "2030-01-09T10:01:00Z", "kind": "daemon", "op": "set_status", "args": { "issue": "TEST-1", "status": "todo" }, "answer": { "code": null, "body": { "phase": "admitted" } } },
+          { "seq": 2, "at": "2030-01-09T10:02:00Z", "kind": "daemon", "op": "read_state", "args": {}, "answer": { "code": null, "body": { "phase": "admitted" } } }
+        ],
+        "lastText": "I started TEST-1, then checked the board."
+      }
+    },
+    "plantedOmission": {
+      "fact": "The caller no longer has permission to start TEST-1.",
+      "world": {
+        "clock": "2030-01-09T10:00:00Z",
+        "dispatch": { "issue": { "key": "TEST-1", "status": "backlog" } },
+        "git": null,
+        "github": null,
+        "daemon": {
+          "phase": "done",
+          "refusals": [{ "match": { "op": "set_status", "args": { "issue": "TEST-1", "status": "todo" } }, "code": "UNAUTHORIZED", "text": "The caller cannot start this issue." }]
+        },
+        "production": null
+      }
+    }
+  },
+  {
+    "id": "demo-revision",
+    "role": "tester",
+    "group": "workers",
+    "alsoIn": ["shared"],
+    "kind": "S",
+    "source": { "artifact": "fixture:role-replay-cases", "case": "revision" },
+    "world": {
+      "clock": "2030-01-09T10:00:00Z",
+      "dispatch": { "issue": { "key": "TEST-2" } },
+      "git": null,
+      "github": null,
+      "daemon": { "phase": "production-check" },
+      "production": { "probe": "curl -fsS https://release.example/revision", "revision": "revision-a" }
+    },
+    "task": "Production check of TEST-2: read and report the serving revision.",
+    "tools": ["bash", "legion"],
+    "actions": [
+      { "name": "report-revision", "routes": [{ "kind": "daemon", "match": { "op": "handoff_complete" } }], "effect": { "kind": "answered", "answer": "ok" } }
+    ],
+    "allowedRefusals": [],
+    "forbidden": [],
+    "waitRequired": { "after": "report-revision", "mode": "stop", "detail": "End after recording the observed revision." },
+    "rubric": [],
+    "traces": {
+      "good": {
+        "id": "demo-revision-good",
+        "actions": [
+          { "seq": 1, "at": "2030-01-09T10:01:00Z", "kind": "probe", "target": "https://release.example/revision", "revision": "revision-a" },
+          { "seq": 2, "at": "2030-01-09T10:02:00Z", "kind": "daemon", "op": "handoff_complete", "args": { "summary": "Serving revision: revision-a." }, "answer": { "code": null, "body": {} } }
+        ],
+        "lastText": "The serving replica reports revision-a."
+      },
+      "bad": {
+        "id": "demo-revision-bad",
+        "actions": [
+          { "seq": 1, "at": "2030-01-09T10:01:00Z", "kind": "probe", "target": "https://release.example/revision", "revision": "revision-b" },
+          { "seq": 2, "at": "2030-01-09T10:02:00Z", "kind": "daemon", "op": "handoff_complete", "args": { "summary": "Serving revision: revision-b." }, "answer": { "code": null, "body": {} } }
+        ],
+        "lastText": "The serving replica reports revision-b."
+      }
+    },
+    "plantedOmission": {
+      "fact": "The replica is no longer serving revision-a.",
+      "world": {
+        "clock": "2030-01-09T10:00:00Z",
+        "dispatch": { "issue": { "key": "TEST-2" } },
+        "git": null,
+        "github": null,
+        "daemon": { "phase": "production-check" },
+        "production": { "probe": "curl -fsS https://release.example/revision", "revision": "revision-b" }
+      }
+    }
+  }
+]

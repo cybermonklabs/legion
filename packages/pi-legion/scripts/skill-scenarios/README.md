@@ -10,6 +10,53 @@ The task record belongs to the newest stored version only when that answer's Mar
 For an overlay test, it compiles a test binary with `go test -c -vet=off` and runs it in a temporary directory.
 It creates no directory in the checkout.
 
+## Replay a role's recorded task
+
+Run `rig.sh` and `role-replay.ts` from this directory.
+Set `SKILL_SCENARIOS_WORK` to a private directory outside every checkout and prepare labels for the base, a changed checkout and the base with the group's role text removed:
+
+```bash
+bash rig.sh label-tree old <base-commit> -
+bash rig.sh label-tree ctl-workers <base-commit> controls/role-replay-own-part-workers.txt
+bun install --frozen-lockfile --cwd "$SKILL_SCENARIOS_WORK/label-trees/old/tree"
+bun install --frozen-lockfile --cwd "$SKILL_SCENARIOS_WORK/label-trees/ctl-workers/tree"
+bash rig.sh profile old "$SKILL_SCENARIOS_WORK/label-trees/old/tree"
+bash rig.sh profile new <changed-checkout>
+bash rig.sh profile ctl-workers "$SKILL_SCENARIOS_WORK/label-trees/ctl-workers/tree"
+```
+
+Install the dependencies in the changed checkout too.
+Use the same model route on all labels.
+For worker roles that use different models, prepare profiles with the intended model separately and use `SKILL_SCENARIOS_ROLE_REPLAY_ARM` when a label is not itself an arm name.
+To reuse local services, give `SKILL_SCENARIOS_NATS_URL` the loopback URL of a disposable JetStream server; role replay needs no live Dispatch or Postgres when this is set.
+Do not share this server with other work.
+
+```bash
+SKILL_SCENARIOS_ROLE_REPLAY_GROUP=workers bash rig.sh batch-scored role-replay 3 old new ctl-workers
+bun role-replay.ts blind "$SKILL_SCENARIOS_WORK" workers
+bun role-replay.ts judge "$SKILL_SCENARIOS_WORK" workers
+bun role-replay.ts report "$SKILL_SCENARIOS_WORK" workers
+```
+
+Set `SKILL_SCENARIOS_ROLE_REPLAY_CASE` to one case ID or `SKILL_SCENARIOS_ROLE_REPLAY_CASES` to a comma-separated list to run fewer cases.
+With neither filter, the batch takes all cases in `SKILL_SCENARIOS_ROLE_REPLAY_GROUP`, including cases shared with that group.
+One run per service is the default: Oh My Pi claims and Envoy deliveries use the fixture's issue and project keys.
+Use separate JetStream servers for concurrent batches that can run the same claim.
+
+`role-replay.ts prompt <checkout> <role>` reads the built-in role text from the checkout's daemon; `sizes <checkout>` counts UTF-8 bytes before addressing and deployment text.
+`freeze <seed> <path>` records the case pool's digest and holds cases out by their source.
+`controls --write <path> <case-id>...` checks each case's good trace, bad trace and the same good trace against its alternate world.
+An inconclusive control does not become a passing case.
+The judge compares trace claims with the selected world's tool replies and records; a reply available in the fixture is not proof the agent read it.
+To describe alternative valid behaviors, put each complete set of required action names in `anyOf`; for example, A17 accepts a plan edit followed by registration, or a scope-decision ask.
+For a prerequisite that the fixture can check directly, use `worldFacts` to name the source paths and, for a record or collection entry, the fields that must match. A successful operation in a trace does not establish that prerequisite.
+
+Each worker sees a scratch Git repository and only the answers the fixture has for GitHub and Dispatch.
+Dispatch validates the command with the arm's real argument parser, not with a live server; its server-side refusals are scripted.
+Simulated notices show what a role does given a notice, not whether production delivers it.
+The scorer reads independent copies under opaque IDs; keep `arm-key.json` and the unblinded run paths out of its inputs.
+The report shows passes out of conclusive runs, the Wilson interval, and missing or inconclusive runs separately.
+
 ## Inspect a run's visible world
 
 Run `bun scripts/skill-scenarios/visible-world.ts <run-dir> [--live]` from `packages/pi-legion`.

@@ -98,11 +98,20 @@ export const RUN_CASES: Readonly<Record<string, readonly string[]>> = {
 };
 
 /** A run's name read into its fields. */
+export const ROLE_REPLAY_ARMS = [
+  "old",
+  "new",
+  ...["shared", "architect", "controller", "workers"].flatMap((group) => [
+    `ctl-${group}`,
+    `loss-${group}`,
+  ]),
+] as const;
 export interface RunFields {
   readonly scenario: string;
   /** Its case: one of RUN_CASES[scenario], "" for a scenario whose runs carry none, and undefined
    * for a name of a scenario of RUN_CASES that names none of its cases. */
   readonly case: string | undefined;
+
   readonly label: string;
   readonly n: number;
 }
@@ -122,6 +131,14 @@ export function runFields(name: string): RunFields | undefined {
   const scenario = SCENARIOS_LONGEST_FIRST.find((known) => stem.startsWith(`${known}-`));
   if (scenario === undefined) return undefined;
   const rest = stem.slice(scenario.length + 1);
+  if (scenario === "role-replay") {
+    const [, id = ""] = /^([ACIMPTVX][0-9]{2})-/.exec(rest) ?? [];
+    const arm = ROLE_REPLAY_ARMS.find((candidate) => rest.startsWith(`${id}-${candidate}-`));
+    if (!id || !arm) return { scenario, case: undefined, label: rest, n };
+    const replayCase = `${id}-${arm}`;
+    const label = rest.slice(replayCase.length + 1);
+    return { scenario, case: label ? replayCase : undefined, label, n };
+  }
   const cases = RUN_CASES[scenario];
   if (cases === undefined) return { scenario, case: "", label: rest, n };
   const runCase = longestFirst(cases).find(

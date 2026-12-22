@@ -155,6 +155,21 @@ export const SCORED = {
     timedCalls: false,
     labelSkill: null,
   },
+  "role-replay": {
+    caseVariable: "SKILL_SCENARIOS_ROLE_REPLAY_CASE",
+    caseReader: "role_replay_case",
+    run: "run_role_replay",
+    cell: "role_replay_cell",
+    quota: "scored",
+    group: "arm",
+    arms: true,
+    gateway429: true,
+    labelFeatures: false,
+    panels: false,
+    replay: false,
+    timedCalls: false,
+    labelSkill: null,
+  },
 } as const satisfies Record<string, ScoredFacts>;
 export type ScoredScenario = keyof typeof SCORED;
 /** The scored scenarios, in SCORED's order. */

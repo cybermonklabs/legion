@@ -1,0 +1,3 @@
+drop packages/daemon/internal/prompts/roles/implementer.md controls/drops/role-replay-loss-workers-1.txt
+drop packages/daemon/internal/prompts/roles/implementer.md controls/drops/role-replay-loss-workers-2.txt
+drop packages/daemon/internal/prompts/roles/implementer.md controls/drops/role-replay-loss-workers-3.txt
