@@ -8,6 +8,7 @@
         "Accept": "application/json",
         "Accept-Encoding": "gzip",
         "Authorization": "Bearer dispatch-test-token",
+        "Legion-Daemon-Contract": "1",
         "User-Agent": "legion-daemon/(devel)"
       },
       "body_bytes": 0
@@ -53,6 +54,7 @@
         "Accept": "application/json",
         "Accept-Encoding": "gzip",
         "Authorization": "Bearer dispatch-test-token",
+        "Legion-Daemon-Contract": "1",
         "User-Agent": "legion-daemon/(devel)"
       },
       "body_bytes": 0
@@ -98,6 +100,7 @@
         "Accept": "application/json",
         "Accept-Encoding": "gzip",
         "Authorization": "Bearer dispatch-test-token",
+        "Legion-Daemon-Contract": "1",
         "User-Agent": "legion-daemon/(devel)"
       },
       "body_bytes": 0
@@ -143,6 +146,7 @@
         "Accept": "application/json",
         "Accept-Encoding": "gzip",
         "Authorization": "Bearer dispatch-test-token",
+        "Legion-Daemon-Contract": "1",
         "User-Agent": "legion-daemon/(devel)"
       },
       "body_bytes": 0
@@ -188,6 +192,7 @@
         "Accept": "application/json",
         "Accept-Encoding": "gzip",
         "Authorization": "Bearer dispatch-test-token",
+        "Legion-Daemon-Contract": "1",
         "User-Agent": "legion-daemon/(devel)"
       },
       "body_bytes": 0
@@ -233,6 +238,7 @@
         "Accept": "application/json",
         "Accept-Encoding": "gzip",
         "Authorization": "Bearer dispatch-test-token",
+        "Legion-Daemon-Contract": "1",
         "User-Agent": "legion-daemon/(devel)"
       },
       "body_bytes": 0
@@ -278,6 +284,7 @@
         "Accept": "application/json",
         "Accept-Encoding": "gzip",
         "Authorization": "Bearer dispatch-test-token",
+        "Legion-Daemon-Contract": "1",
         "User-Agent": "legion-daemon/(devel)"
       },
       "body_bytes": 0
