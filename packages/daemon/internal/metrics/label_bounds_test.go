@@ -42,7 +42,7 @@ func TestRequestCodesHaveClosedBounds(t *testing.T) {
 	}
 }
 
-func TestInstallationLabelsHaveClosedBound(t *testing.T) {
+func testInstallationLabelsHaveClosedBound(t *testing.T) {
 	r := New("TEST", BuildInfo{}, testSets())
 	for i := 1; i <= 20; i++ {
 		r.GitHubAnswered(GitHubAnswer{Installation: Installation(fmt.Sprint(i)), App: "implement", Caller: "outbox", Bucket: "core", Status: 200})

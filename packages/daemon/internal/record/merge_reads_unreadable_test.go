@@ -98,3 +98,24 @@ func TestPendingMergeReadAnswersARowThisBuildCannotReadAsStanding(t *testing.T) 
 		}
 	})
 }
+
+func TestMergeReadsReturnsHistoryErrorBesideUnreadablePendingRead(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := migratedStore(t)
+	records := NewStore()
+	const issue = "LEGION-302"
+	const payload = `{"issue":"LEGION-302","generation":3,"requester":"probe-unknown-word","request":"new work"}`
+	inTx(t, st, func(tx pgx.Tx) {
+		// An outbox row can exist without a corresponding issue record.
+		id := plantMergeRead(t, tx, issue, payload)
+		pending, _, err := MergeReadsOf(ctx, records, tx, issue)
+		if pending == nil || pending.ID != id || pending.Unreadable == nil || pending.Unreadable.Why != UnreadableValue {
+			t.Fatalf("pending merge read = %+v, want unreadable row %d", pending, id)
+		}
+		const want = "read the merge history of " + issue + ": the issue has no record"
+		if err == nil || err.Error() != want {
+			t.Fatalf("merge history error = %v, want %q", err, want)
+		}
+	})
+}

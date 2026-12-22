@@ -3,12 +3,16 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -26,10 +30,24 @@ func TestProfilerListensOnLoopbackOnly(t *testing.T) {
 	}
 	defer stop()
 
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !t.Run("listener_addresses", func(t *testing.T) {
+		if runtime.GOOS != "linux" {
+			t.Skip("checking the test process's TCP listeners requires Linux procfs")
+		}
+		assertProfilerLoopbackListeners(t, port)
+	}) {
+		return
+	}
+	loopbackAddr := net.JoinHostPort("127.0.0.1", port)
+
 	transport := &http.Transport{DisableKeepAlives: true}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
-	response, err := client.Get("http://" + addr + "/debug/pprof/")
+	response, err := client.Get("http://" + loopbackAddr + "/debug/pprof/")
 	if err != nil {
 		t.Fatalf("GET profiler index: %v", err)
 	}
@@ -39,7 +57,7 @@ func TestProfilerListensOnLoopbackOnly(t *testing.T) {
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("GET profiler index: status %d, want 200", response.StatusCode)
 	}
-	response, err = client.Get("http://" + addr + "/")
+	response, err = client.Get("http://" + loopbackAddr + "/")
 	if err != nil {
 		t.Fatalf("GET root: %v", err)
 	}
@@ -50,38 +68,8 @@ func TestProfilerListensOnLoopbackOnly(t *testing.T) {
 		t.Fatalf("GET root: status %d, want 404", response.StatusCode)
 	}
 
-	_, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	addresses, err := net.InterfaceAddrs()
-	if err != nil {
-		t.Fatalf("interface addresses: %v", err)
-	}
-	var ip net.IP
-	for _, address := range addresses {
-		candidate, _, err := net.ParseCIDR(address.String())
-		if err == nil && candidate.To4() != nil && !candidate.IsLoopback() && !candidate.IsUnspecified() {
-			ip = candidate
-			break
-		}
-	}
-	if ip == nil {
-		t.Fatal("host has no non-loopback IPv4 address to test profiler isolation")
-	}
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(ip.String(), port), 5*time.Second)
-	if err == nil {
-		if err := conn.Close(); err != nil {
-			t.Errorf("close non-loopback connection: %v", err)
-		}
-		t.Fatalf("profiler accepted a connection to non-loopback address %s", ip)
-	}
-	if !errors.Is(err, syscall.ECONNREFUSED) {
-		t.Fatalf("dial non-loopback %s: %v; want connection refused", ip, err)
-	}
-
 	stop()
-	conn, err = net.DialTimeout("tcp", addr, 5*time.Second)
+	conn, err := net.DialTimeout("tcp", loopbackAddr, 5*time.Second)
 	if err == nil {
 		if err := conn.Close(); err != nil {
 			t.Errorf("close connection after stop: %v", err)
@@ -90,6 +78,83 @@ func TestProfilerListensOnLoopbackOnly(t *testing.T) {
 	}
 	if !errors.Is(err, syscall.ECONNREFUSED) {
 		t.Fatalf("dial after stop: %v; want connection refused", err)
+	}
+}
+
+func assertProfilerLoopbackListeners(t *testing.T, port string) {
+	t.Helper()
+	wantPort, err := strconv.ParseUint(port, 10, 16)
+	if err != nil {
+		t.Fatalf("parse profiler port %q: %v", port, err)
+	}
+
+	// The TCP tables cover the whole network namespace. Join on socket inode
+	// to check only listeners held open by this test process.
+	const fdDir = "/proc/self/fd"
+	entries, err := os.ReadDir(fdDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owned := make(map[string]bool)
+	for _, entry := range entries {
+		link, err := os.Readlink(fdDir + "/" + entry.Name())
+		if errors.Is(err, os.ErrNotExist) {
+			continue // The directory read or another test closed this descriptor.
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if inode, ok := strings.CutPrefix(link, "socket:["); ok && strings.HasSuffix(inode, "]") {
+			owned[strings.TrimSuffix(inode, "]")] = true
+		}
+	}
+
+	found := false
+	for _, path := range []string{"/proc/self/net/tcp", "/proc/self/net/tcp6"} {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		header, rows, _ := strings.Cut(string(data), "\n")
+		if fields := strings.Fields(header); len(fields) == 0 || fields[0] != "sl" {
+			t.Fatalf("%s: missing TCP table header", path)
+		}
+		for line := range strings.Lines(rows) {
+			fields := strings.Fields(line)
+			if len(fields) == 0 {
+				continue
+			}
+			if len(fields) < 10 {
+				t.Fatalf("%s: malformed TCP row %q", path, strings.TrimSpace(line))
+			}
+			if fields[3] != "0A" || !owned[fields[9]] { // TCP_LISTEN and socket inode
+				continue
+			}
+			ipHex, portHex, _ := strings.Cut(fields[1], ":")
+			localPort, err := strconv.ParseUint(portHex, 16, 16)
+			if err != nil {
+				t.Fatalf("%s: parse local port in %q: %v", path, fields[1], err)
+			}
+			if localPort != wantPort {
+				continue
+			}
+			raw, err := hex.DecodeString(ipHex)
+			if err != nil || (len(raw) != net.IPv4len && len(raw) != net.IPv6len) {
+				t.Fatalf("%s: invalid local address %q", path, fields[1])
+			}
+			// Procfs prints each 32-bit address word in host byte order.
+			for i := 0; i < len(raw); i += 4 {
+				word := raw[i : i+4]
+				binary.NativeEndian.PutUint32(word, binary.BigEndian.Uint32(word))
+			}
+			found = true
+			if ip := net.IP(raw).String(); ip != "127.0.0.1" {
+				t.Fatalf("profiler listener %s is not bound to 127.0.0.1", net.JoinHostPort(ip, port))
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no TCP listeners owned by the test process on profiler port %s", port)
 	}
 }
 
@@ -175,7 +240,7 @@ func TestProfilerDoesNotUseDefaultMux(t *testing.T) {
 	}
 }
 
-func TestDefaultProfilerConflictLogsOnce(t *testing.T) {
+func TestInvalidProfilerPortLogsOnce(t *testing.T) {
 	t.Parallel()
 	available, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -197,7 +262,7 @@ func TestDefaultProfilerConflictLogsOnce(t *testing.T) {
 			addr, stop := startConfiguredProfiler(context.Background(), tc.port, tc.worker, slog.New(slog.NewTextHandler(&logs, nil)), nil)
 			defer stop()
 			if addr != "" {
-				t.Fatalf("profiler bound %q for invalid default", addr)
+				t.Fatalf("profiler bound %q for an invalid port", addr)
 			}
 			if got := strings.Count(logs.String(), "level=ERROR"); got != 1 {
 				t.Fatalf("got %d error logs, want one: %s", got, logs.String())

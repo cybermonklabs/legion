@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -21,13 +22,53 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+type factCommitProbe func(*pgx.Conn)
+
+func (probe factCommitProbe) TraceQueryStart(ctx context.Context, conn *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	if strings.EqualFold(query.SQL, "commit") {
+		probe(conn)
+	}
+	return ctx
+}
+
+func (factCommitProbe) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 func TestApplyFactRecordsApplyLatency(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	js, stream := metricJetStream(t)
 	raw := migratedPool(t)
-	pool := store.NewPool(raw)
+	config := raw.Config()
 	reg := metrics.New("TEST", metrics.BuildInfo{}, metrics.Sets{})
+	scrape := func() string {
+		w := httptest.NewRecorder()
+		reg.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+		return w.Body.String()
+	}
+	checkCounts := func(when, body, count string) {
+		for _, series := range []string{`legion_facts_applied_total{project="TEST"}`, `legion_fact_apply_seconds_count{project="TEST"}`} {
+			expected := series + " " + count
+			if !strings.Contains(body, "\n"+expected+"\n") {
+				t.Errorf("%s: missing %q", when, expected)
+			}
+		}
+	}
+
+	// Scrape synchronously before pgx sends this fact's COMMIT, not the holder's
+	// COMMIT or a commit on another consumer connection.
+	var factConn atomic.Pointer[pgx.Conn]
+	beforeCommit := make(chan string, 1)
+	config.ConnConfig.Tracer = factCommitProbe(func(conn *pgx.Conn) {
+		if factConn.CompareAndSwap(conn, nil) {
+			beforeCommit <- scrape()
+		}
+	})
+	traced, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open the pool that traces the fact's COMMIT: %v", err)
+	}
+	t.Cleanup(traced.Close)
+	pool := store.NewPool(traced)
 	ctx = metrics.With(ctx, reg)
 	spec := consumerSpec(&lockedBuffer{})
 	pool.UseProject(spec.Project)
@@ -62,10 +103,13 @@ func TestApplyFactRecordsApplyLatency(t *testing.T) {
 	running, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	entered := make(chan struct{})
-	noteEntered := sync.OnceFunc(func() { close(entered) })
+	var enteredOnce sync.Once
 	go func() {
-		done <- consumers.Run(running, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
-			noteEntered()
+		done <- consumers.Run(running, handlerFunc(func(_ context.Context, tx pgx.Tx, _ Fact) (Result, error) {
+			enteredOnce.Do(func() {
+				factConn.Store(tx.Conn())
+				close(entered)
+			})
 			return Result{}, nil
 		}))
 	}()
@@ -119,16 +163,16 @@ func TestApplyFactRecordsApplyLatency(t *testing.T) {
 	default:
 		t.Fatal("the delivery was acknowledged without running the fact's handler")
 	}
+	select {
+	case body := <-beforeCommit:
+		checkCounts("before the fact's COMMIT", body, "0")
+	default:
+		t.Fatal("the fact was acknowledged without observing its COMMIT")
+	}
 	duplicate := publish(t, js, subject, payload)
 	waitAckFloor(t, stream, consumer, duplicate.Sequence)
-	w := httptest.NewRecorder()
-	reg.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
-	body := w.Body.String()
-	for _, expected := range []string{`legion_facts_applied_total{project="TEST"} 1`, `legion_fact_apply_seconds_count{project="TEST"} 1`} {
-		if !strings.Contains(body, "\n"+expected+"\n") {
-			t.Errorf("missing %q", expected)
-		}
-	}
+	body := scrape()
+	checkCounts("after the fact and its duplicate were acknowledged", body, "1")
 	for line := range strings.SplitSeq(body, "\n") {
 		if strings.HasPrefix(line, `legion_fact_apply_seconds_sum{project="TEST"} `) {
 			var sum float64

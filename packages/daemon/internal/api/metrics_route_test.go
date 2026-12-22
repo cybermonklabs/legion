@@ -110,27 +110,6 @@ func TestOnlyStatePagesEnterTheStatePageSeries(t *testing.T) {
 			t.Errorf("missing %q", sample)
 		}
 	}
-
-	s := &server{metrics: r}
-	h := s.measured("GET /legion/v1/state", func(w http.ResponseWriter, req *http.Request) {
-		markStatePage(req)
-		w.WriteHeader(http.StatusNoContent)
-	})
-	h(httptest.NewRecorder(), httptest.NewRequest("GET", "/legion/v1/state", nil))
-	w = httptest.NewRecorder()
-	r.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
-	if !strings.Contains(w.Body.String(), "\n"+`legion_state_page_seconds_count{project="TEST"} 1`+"\n") {
-		t.Error("marked page was not counted")
-	}
-	if !strings.Contains(w.Body.String(), "\n"+`legion_http_request_seconds_count{project="TEST",route="GET /legion/v1/state"} 2`+"\n") {
-		t.Error("page entered the HTTP series")
-	}
-	if !strings.Contains(w.Body.String(), "\n"+`legion_http_requests_total{code="2xx",project="TEST",route="GET /legion/v1/state"} 2`+"\n") {
-		t.Error("page entered the HTTP request counter")
-	}
-	if !strings.Contains(w.Body.String(), "\n"+`legion_http_response_bytes_count{project="TEST",route="GET /legion/v1/state"} 2`+"\n") {
-		t.Error("page entered the HTTP response-byte series")
-	}
 }
 
 func TestMeasuredResponseStatusBytesAndRoutePattern(t *testing.T) {

@@ -171,6 +171,8 @@ func TestLabelsAreClosedSets(t *testing.T) {
 			}
 		}
 	}
+
+	t.Run("InstallationLabelsHaveClosedBound", testInstallationLabelsHaveClosedBound)
 }
 
 func TestUnsafeProjectIsRefused(t *testing.T) {

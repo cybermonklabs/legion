@@ -108,8 +108,7 @@ func populateInventory(r *Registry, s Sets) {
 			r.HTTPRequest(RoutePattern(route), code, time.Second, 100)
 		}
 	}
-	// The tenfold envelope budgets both trigger values and every status
-	// label for each operation tuple.
+	// The tenfold envelope budgets every trigger and status label for each operation tuple.
 	operations := [][3]string{
 		{"launch", "get", "sandboxes"}, {"launch", "create", "sandboxes"}, {"launch", "update", "sandboxes"}, {"launch", "patch", "sandboxes"}, {"launch", "get", "pods"},
 		{"release", "get", "sandboxes"}, {"release", "delete", "sandboxes"}, {"release", "patch", "sandboxes"}, {"release", "get", "pods"},
@@ -118,7 +117,7 @@ func populateInventory(r *Registry, s Sets) {
 		{"hello", "get", "pods"}, {"hello", "get", "sandboxes"}, {"probe", "get", "pods"}, {"probe", "list", "pods"}, {"probe", "get", "sandboxes"},
 	}
 	for _, op := range operations {
-		for _, trigger := range []KubeTrigger{KubeTriggerLaunch, KubeTriggerClock} {
+		for _, trigger := range []KubeTrigger{KubeTriggerLaunch, KubeTriggerPodChange, KubeTriggerClock} {
 			for _, status := range []int{200, 201, 204, 409, 500, 0, 418} {
 				r.KubeRequest(KubePurpose(op[0]), trigger, KubeVerb(op[1]), KubeResource(op[2]), status, time.Second)
 			}
@@ -183,14 +182,21 @@ func TestSeriesCountAtTenTimes(t *testing.T) {
 		t.Fatalf("scrape returned %d", w.Code)
 	}
 	count := 0
+	podChanges := false
 	scan := bufio.NewScanner(strings.NewReader(w.Body.String()))
 	for scan.Scan() {
 		if text := scan.Text(); text != "" && !strings.HasPrefix(text, "#") {
 			count++
+			if strings.HasPrefix(text, "legion_kube_requests_total{") && strings.Contains(text, `trigger="pod_change"`) {
+				podChanges = true
+			}
 		}
 	}
 	if err := scan.Err(); err != nil {
 		t.Fatal(err)
+	}
+	if !podChanges {
+		t.Error("tenfold exposition has no Kubernetes request with trigger pod_change")
 	}
 	if count == 0 || count > 5000 {
 		t.Fatalf("tenfold exposition contains %d series, want 1..5000", count)

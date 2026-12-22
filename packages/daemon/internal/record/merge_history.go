@@ -152,9 +152,6 @@ func MergeReadsOf(ctx context.Context, store Store, tx pgx.Tx, issue string) (*P
 	if err != nil {
 		return nil, MergeHistoryRow{}, err
 	}
-	if pending != nil && pending.Unreadable != nil {
-		return pending, MergeHistoryRow{}, nil
-	}
 	history, err := store.MergeHistoryOf(ctx, tx, issue)
 	return pending, history, err
 }
