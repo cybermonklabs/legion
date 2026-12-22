@@ -405,7 +405,7 @@ func TestADaemonCanUndoAnAgentsCloseThatLandedBeforeItsObservation(t *testing.T)
 	patch := childStatusRoutes[0]
 	for _, row := range []struct {
 		name, observation, wantStatus string
-		requester                     string
+		requester, wantCloseOwner     string
 		closer, undoer                legionCredential
 		withoutFence, staleFence      bool
 		unknownPerson                 bool
@@ -428,7 +428,9 @@ func TestADaemonCanUndoAnAgentsCloseThatLandedBeforeItsObservation(t *testing.T)
 		{name: "restore the prior status", observation: "true", closer: controller, undoer: daemon, want: http.StatusOK},
 		{name: "the close's prior status overrides older history", observation: "true", closer: controller, undoer: daemon, staleHistory: true, want: http.StatusOK},
 		{name: "a legacy close still restores its prior status", observation: "true", closer: controller, undoer: daemon, legacy: true, want: http.StatusOK},
+		{name: "a legacy close cannot restore an older status", observation: "true", closer: controller, undoer: daemon, legacy: true, wantStatus: "todo", want: http.StatusForbidden},
 		{name: "a different known person closed before publication", observation: "true", requester: "other-person", closer: browser, undoer: daemon, want: http.StatusOK},
+		{name: "a different known person closed through a personal bearer", observation: "true", requester: "other-person", closer: person, undoer: daemon, wantCloseOwner: brokerTestPerson, want: http.StatusOK},
 		{name: "the requester closed before publication", observation: "true", requester: brokerTestPerson, closer: browser, undoer: daemon, want: http.StatusForbidden},
 		{name: "unprovable author of a person's close", observation: "true", requester: "other-person", closer: person, undoer: daemon, unknownPerson: true, want: http.StatusForbidden},
 	} {
@@ -438,6 +440,14 @@ func TestADaemonCanUndoAnAgentsCloseThatLandedBeforeItsObservation(t *testing.T)
 			setChildStatusAsPerson(t, rig, child, "testing")
 			beforeClose := issueLastSeq(t, rig.database, child)
 			requireTaken(t, "close before Dispatch observes the wait", patch.write(t, rig, row.closer, child, "done", false), http.StatusOK)
+			if row.wantCloseOwner != "" {
+				var kind, owner, stamp string
+				err := rig.database.Pool.QueryRow(t.Context(), `select actor->>'kind', actor->>'owner', payload->>'closed_by_person'
+					from events where issue_key = $1 and type = 'issue.closed'`, child).Scan(&kind, &owner, &stamp)
+				if err != nil || kind != "session" || owner != row.wantCloseOwner || stamp != "true" {
+					t.Fatalf("close actor %s owned by %q, closed_by_person %q (%v); want a stamped session owned by %q", kind, owner, stamp, err, row.wantCloseOwner)
+				}
+			}
 			if row.staleHistory {
 				var prior string
 				if err := rig.database.Pool.QueryRow(t.Context(), `select coalesce(payload->>'previous_status', '')
@@ -451,9 +461,12 @@ func TestADaemonCanUndoAnAgentsCloseThatLandedBeforeItsObservation(t *testing.T)
 				}
 			}
 			if row.legacy {
-				if _, err := rig.database.Pool.Exec(t.Context(), `update events set payload = payload - 'previous_status'
-					where issue_key = $1 and type = 'issue.closed'`, child); err != nil {
-					t.Fatal(err)
+				var hasPreviousStatus bool
+				err := rig.database.Pool.QueryRow(t.Context(), `update events set payload = payload - 'previous_status'
+					where issue_key = $1 and type = 'issue.closed' and payload ? 'previous_status'
+					returning payload ? 'previous_status'`, child).Scan(&hasPreviousStatus)
+				if err != nil || hasPreviousStatus {
+					t.Fatalf("remove previous_status from the close: field remains %t, error %v", hasPreviousStatus, err)
 				}
 			}
 			if row.unknownPerson {
@@ -505,7 +518,7 @@ func TestADaemonCanUndoAnAgentsCloseThatLandedBeforeItsObservation(t *testing.T)
 				}
 				requireChildStatusUnchanged(t, rig, before, child, parent)
 			default:
-				requireTaken(t, "restore the status before the agent's close", answer, http.StatusOK)
+				requireTaken(t, "restore the status before the close", answer, http.StatusOK)
 				issues.requireIssue(t, child, "testing", parent)
 				issues.requireIssue(t, parent, "in_progress", "")
 			}

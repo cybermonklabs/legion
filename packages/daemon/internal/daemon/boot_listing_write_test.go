@@ -761,21 +761,26 @@ func TestABootListingTakesAPersonsBearerCloseOfAVerifyingChild(t *testing.T) {
 func TestABootListingJudgesTheNamedRequestersBearerClose(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, requester string
-		taken           bool
+		name, requester, bearer, legacy string
+		taken                           bool
 	}{
-		{"same requester", "a-person", true},
-		{"same requester with ASCII capitals and surrounding space", " A-PERSON\t", true},
-		{"another person", "b-person", false},
-		{"a different login with a Unicode long s", "a-perſon", false},
+		{name: "same requester", requester: "a-person", bearer: "a-person", taken: true},
+		{name: "bearer with capitals and surrounding space", requester: "a-person", bearer: " A-PERSON\t", taken: true},
+		{name: "request stored by an older release", requester: "a-person", bearer: "a-person", legacy: " A-PERSON\t", taken: true},
+		{name: "another person", requester: "b-person", bearer: "a-person"},
+		{name: "a different login with a Unicode long s", requester: "a-perſon", bearer: "a-person"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w, client, _ := writeBoard(t, noIdentity, "", record.DoneStatus, 2,
-				[]json.RawMessage{writeEvent(2, "person-bearer", record.DoneStatus, "")}, nil)
+			close := json.RawMessage(fmt.Sprintf(`{"id":2,"issue_key":%q,"seq":2,"type":"issue.closed","notify":true,
+				"actor":{"kind":"session","id":"person-cli","owner":%q},
+				"payload":{"key":%q,"status":"done","title":%q,"external_links":[],"status_by_person":true}}`,
+				writeChild, tc.bearer, writeChild, writeChild))
+			w, client, _ := writeBoard(t, noIdentity, "", record.DoneStatus, 2, []json.RawMessage{close}, nil)
 			child := readIssue(t, w.pool, writeChild)
 			if child == nil {
 				t.Fatalf("%s has no record before the listing", writeChild)
 			}
+			var requestID int64
 			seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 				id, err := records.PutDefect(ctx, tx, record.Defect{
 					Issue: writeChild, Generation: child.Generation, CarriedBy: child.Generation,
@@ -784,6 +789,12 @@ func TestABootListingJudgesTheNamedRequestersBearerClose(t *testing.T) {
 				})
 				if err != nil {
 					return err
+				}
+				requestID = id
+				if tc.legacy != "" {
+					if _, err := tx.Exec(ctx, `update defects set person = $2 where id = $1`, id, tc.legacy); err != nil {
+						return err
+					}
 				}
 				_, err = tx.Exec(ctx, `update issues set next_change_request_id = $2 where key = $1`, writeChild, id)
 				return err
@@ -799,11 +810,24 @@ func TestABootListingJudgesTheNamedRequestersBearerClose(t *testing.T) {
 				t.Fatalf("%s has no record after the listing", writeChild)
 			}
 			if done := got.Phase == phase.Done && got.Status == record.DoneStatus; done != tc.taken {
-				t.Fatalf("after a-person's done with requester %q the child is %s at %s; want close taken: %t",
-					tc.requester, got.Phase, got.Status, tc.taken)
+				t.Fatalf("after %q's done the child is %s at %s; want close taken: %t", tc.bearer, got.Phase, got.Status, tc.taken)
 			}
 			if reasserts := writeReasserts(t, w.pool); (len(reasserts) == 0) != tc.taken {
-				t.Fatalf("after a-person's done with requester %q set-backs = %+v; want close taken: %t", tc.requester, reasserts, tc.taken)
+				t.Fatalf("after %q's done set-backs = %+v; want close taken: %t", tc.bearer, reasserts, tc.taken)
+			}
+			wantWithdrawal := ""
+			if tc.taken {
+				wantWithdrawal = record.DefectClosedByPerson
+			}
+			var reason string
+			var withdrawn, merged bool
+			if err := w.pool.QueryRow(t.Context(), `select withdraw_reason, withdrawn_at is not null, merged_at is not null
+				from defects where id = $1`, requestID).Scan(&reason, &withdrawn, &merged); err != nil {
+				t.Fatalf("read request %d after the listing: %v", requestID, err)
+			}
+			if reason != wantWithdrawal || withdrawn != tc.taken || merged {
+				t.Fatalf("request %d = (reason %q, withdrawn %t, merged %t), want (%q, %t, false)",
+					requestID, reason, withdrawn, merged, wantWithdrawal, tc.taken)
 			}
 		})
 	}

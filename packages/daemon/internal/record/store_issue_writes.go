@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 // PutStanding records issue with stands, where the workflow's one function puts it, as the copy of
@@ -45,7 +46,7 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 		return "", fmt.Errorf("put issue %s: next change %d, tree generation %d or re-admitted generation %d does not fit a bigint",
 			issue.Key, issue.NextChange, issue.TreeGeneration, issue.ReadmittedGeneration)
 	}
-	noteIssueChanges(ctx, issue.Key, settleAndRefresh)
+	noteIssueWrite(ctx, issue.Key)
 	// A hold whose origin the record does not know (Hold.From "") writes held_from as null, as the
 	// release before it left the hold, and never the empty text, which names no phase the table
 	// takes; the trigger issues_hold_reason_follows_hold keeps its reason while the issue stands in
@@ -149,6 +150,7 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 	if err != nil {
 		return "", fmt.Errorf("put issue %s: %w", issue.Key, err)
 	}
+	pg.TouchIssue(ctx, issue.Key)
 	var gatewayKey string
 	if (!before.existed && writtenHigh) || raiseGatewaySeq {
 		target := GatewayClass{Issue: issue.Key}
@@ -392,6 +394,7 @@ func (s *Postgres) FillIssueRepository(ctx context.Context, tx pgx.Tx, key, repo
 	if tag.RowsAffected() != 1 {
 		return fmt.Errorf("fill the repository of %s: it has no unfilled record", key)
 	}
+	pg.TouchIssue(ctx, key)
 	return nil
 }
 
@@ -406,6 +409,7 @@ func (s *Postgres) NameIssueRepository(ctx context.Context, tx pgx.Tx, key, repo
 	if tag.RowsAffected() != 1 {
 		return fmt.Errorf("name the repository of %s: it has no record on %s without GitHub's spelling", key, repo)
 	}
+	pg.TouchIssue(ctx, key)
 	return nil
 }
 
@@ -431,7 +435,7 @@ func (s *Postgres) CorrectIssueRepository(ctx context.Context, tx pgx.Tx, key, r
 	}
 	noteRowsWritten(ctx, tag)
 	if tag.RowsAffected() != 0 {
-		noteCloseWaitsInput(ctx, key)
+		pg.TouchIssue(ctx, key)
 	}
 	return tag.RowsAffected() == 1, nil
 }

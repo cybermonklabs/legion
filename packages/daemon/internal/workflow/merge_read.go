@@ -344,7 +344,8 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 	if hasKept {
 		place.requestID = open[kept].ID
 	} else if request.Recorded {
-		place.requestID, hasKept = keptRequestForStart(open)
+		place.requestID = keptRequestForStart(open)
+		hasKept = slices.ContainsFunc(open, keptRequest)
 	}
 	if hasKept {
 		now := e.now()
@@ -404,18 +405,13 @@ func keptRequest(d record.Defect) bool {
 	return d.Kind == record.DefectKindRequest && d.CarriedBy == 0
 }
 
-// keptRequestForStart identifies a single kept todo without choosing between several.
-func keptRequestForStart(reasons []record.Defect) (id int64, found bool) {
-	for _, reason := range reasons {
-		if !keptRequest(reason) {
-			continue
-		}
-		if found {
-			return 0, true
-		}
-		id, found = reason.ID, true
+// keptRequestForStart returns the ID of the only kept request, or zero if there are none or several.
+func keptRequestForStart(reasons []record.Defect) int64 {
+	first := slices.IndexFunc(reasons, keptRequest)
+	if first < 0 || slices.ContainsFunc(reasons[first+1:], keptRequest) {
+		return 0
 	}
-	return id, found
+	return reasons[first].ID
 }
 
 // requestCarriedOn says whether d is an open request (record.DefectKindRequest) that a run of its

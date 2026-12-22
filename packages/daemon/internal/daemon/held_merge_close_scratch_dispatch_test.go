@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"testing"
@@ -34,15 +35,31 @@ func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOver
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	const root, repo, number = "LEGION-9000", "acme/widgets", 43
+	const merge = "5555555555555555555555555555555555555555"
 	seedHeldMergedChildRecord(t, pool, records, root, child, repo, number)
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 		Linger: time.Hour, ProductionCheckBound: 48 * time.Hour}, quietLogger(), workflowtest.Core)
 	if _, err := intake.ApplyFact(ctx, pool, "github", "merged-43", intake.PullRequestMerged{Repo: repo, Number: number,
-		MergeSHA: "5555555555555555555555555555555555555555", HeadSHA: "head-43", MergedAt: time.Now()}, engine); err != nil {
+		MergeSHA: merge, HeadSHA: "head-43", MergedAt: time.Now()}, engine); err != nil {
 		t.Fatalf("apply the merge: %v", err)
 	}
+	if got := recordOf(t, pool, records, child); got.Phase != phase.Verifying || got.Hold != nil {
+		t.Fatalf("after its merge %s stands in %s with hold %+v, want verifying without a status move", child, got.Phase, got.Hold)
+	}
+	answer := record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: child, VerificationArtifactID: "verification",
+		Checks: []dispatch.CheckBlock{{BlockID: "c-child", When: dispatch.CheckAfterMerge,
+			ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: merge}},
+			PassStands:   dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult}}}}}
+	if _, err := intake.ApplyFact(ctx, pool, "close-read", "checks-43", intake.CloseChecksRead{
+		Issue: child, Generation: 1, ReadAt: time.Now(), Answer: &answer,
+	}, engine); err != nil {
+		t.Fatalf("apply the counted check read: %v", err)
+	}
+	if got := recordOf(t, pool, records, child); got.Status != "testing" || got.Phase != phase.Verifying {
+		t.Fatalf("after the counted check read %s stands in %s at %s, want verifying at testing", child, got.Phase, got.Status)
+	}
 
-	// The owning architect writes done on the child in Dispatch, and the daemon applies its event.
+	// The owning architect attempts to close the child that is already verifying.
 	setDispatchStatus(t, baseURL, child, "done")
 	shown, err := dispatch.New(baseURL, dispatch.BearerTransport(token, nil)).IssueRow(ctx, child)
 	if err != nil {
@@ -58,7 +75,7 @@ func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOver
 			child, got.Phase, got.Status, got.DispatchStatus)
 	}
 
-	// A comment lands on the child while the first status row is between its read and its request.
+	// A comment lands while the set-back is between its read and its request.
 	client := &interleaving{Client: dispatch.New(baseURL, dispatch.BearerTransport(token, nil)), act: func() {
 		dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+child+"/messages", map[string]any{"body": "close-wait.md, version 1"}, nil)
 	}}
@@ -68,7 +85,7 @@ func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOver
 	// first among those due (record's outboxInOrder holds a status row behind an older unfinished
 	// one and behind an older unfinished upload), each finished before the next is read; a row that
 	// answers an error is due again, as its backoff makes it.
-	ran := 0
+	sawSetBack := false
 	for range 8 {
 		var due []record.OutboxRow
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -83,8 +100,16 @@ func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOver
 			break
 		}
 		row := due[0]
+		runner.dispatch = client.Client
 		if row.Kind == record.OutboxKindDispatchStatus {
-			ran++
+			var write record.StatusWrite
+			if err := json.Unmarshal(row.Payload, &write); err != nil {
+				t.Fatalf("decode status row %d: %v", row.ID, err)
+			}
+			if write.Kind == record.ReassertStatusRow && write.ObservedStatus == "done" && write.Status == "testing" {
+				sawSetBack = true
+				runner.dispatch = client
+			}
 		}
 		t.Logf("%s row %d: %s", row.Kind, row.ID, row.Payload)
 		row.LeaseToken = leaseOutboxRow(t, pool, row.ID)
@@ -101,7 +126,7 @@ func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOver
 			t.Fatalf("finish row %d: %v", row.ID, err)
 		}
 	}
-	if ran == 0 {
+	if !sawSetBack {
 		t.Fatalf("the architect's done queued no set-back of %s", child)
 	}
 	if !client.done {

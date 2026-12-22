@@ -4,8 +4,10 @@ body: |-
   issue.closed event. Dispatch uses it to restore the previous status if the daemon undoes that
   acceptance close. It accepts the optional closed_by_person too, on a close whose writer held the
   person scope and was no person's pod's token: the daemon's undo keeps such a close of an
-  ancestor. An actual status change made with a person's own credential carries the optional
-  status_by_person. A session actor's owner then names the person who moved the status. The
+  ancestor. On any `issue.closed` event, it also accepts the optional `previous_status`, the status
+  the close replaced.
+  An actual status change made with a person's own credential carries the optional
+  `status_by_person`. A session actor's owner then names the person who moved the status. The
   TypeScript bus reader ignores these fields.
 time: 2026-12-21T10:42:30Z
 custom:

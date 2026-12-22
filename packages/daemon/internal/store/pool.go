@@ -19,6 +19,8 @@ type Pool struct {
 	project atomic.Pointer[string]
 	// inFlight counts this daemon's own status writes while their writers' calls are active.
 	inFlight InFlight
+	// issueWriteObserver is installed at boot before scoped project writes begin.
+	issueWriteObserver atomic.Pointer[pg.IssueWriteObserver]
 }
 
 func wrapPool(p *pg.Pool) *Pool { return &Pool{pg: p} }
@@ -60,6 +62,16 @@ func (p *Pool) Project() string {
 		return *project
 	}
 	return ""
+}
+
+// ObserveIssueWrites sets the observer for scoped writes on this guarded project pool.
+// The daemon installs it before serving the project; other pools run no observer.
+func (p *Pool) ObserveIssueWrites(observe pg.IssueWriteObserver) {
+	if observe == nil {
+		p.issueWriteObserver.Store(nil)
+		return
+	}
+	p.issueWriteObserver.Store(&observe)
 }
 
 func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {

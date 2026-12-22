@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 // PutPullRequest writes pr whole, what it remembers of its settled heads with it, as the row of
@@ -147,7 +148,8 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
-	noteIssueChanges(ctx, issue, settleAndRefresh)
+	noteIssueWrite(ctx, issue)
+	pg.TouchIssue(ctx, issue)
 	if err := putSettledHeads(ctx, tx, pr); err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
@@ -226,7 +228,7 @@ func (s *Postgres) ClearStackedCheckWaits(ctx context.Context, tx pgx.Tx, issue 
 // a row matched (fact_writes.go): a pull request the record holds no row of writes nothing, and
 // keeps no mark.
 func (s *Postgres) SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo string, number int, after string) error {
-	return writePullRequestOf(ctx, tx, settleIssueWrite, fmt.Sprintf("record that the base of pull request %s#%d moved to %s", repo, number, after),
+	return writePullRequestOf(ctx, tx, fmt.Sprintf("record that the base of pull request %s#%d moved to %s", repo, number, after),
 		`update pull_requests set base_moved = $3 where lower(repo) = lower($1) and number = $2 returning issue`, repo, number, after)
 }
 
@@ -236,7 +238,7 @@ func (s *Postgres) SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo 
 // request's issue among the writes of ctx only where a row matched (fact_writes.go): a pull request
 // the record holds no row of moves nothing, and keeps no mark.
 func (s *Postgres) MovePullRequest(ctx context.Context, tx pgx.Tx, repo string, number int, to string) error {
-	return writePullRequestOf(ctx, tx, settleAndRefresh, fmt.Sprintf("move pull request %s#%d to %s", repo, number, to),
+	return writePullRequestOf(ctx, tx, fmt.Sprintf("move pull request %s#%d to %s", repo, number, to),
 		`with moved as (update pull_requests set repo = $3 where lower(repo) = lower($1) and number = $2 returning issue),
 		named as (update step_starts s set pr_repo = $3 from moved
 			where s.issue = moved.issue and lower(s.pr_repo) = lower($1) and s.pr_number = $2)
@@ -247,13 +249,13 @@ func (s *Postgres) MovePullRequest(ctx context.Context, tx pgx.Tx, repo string, 
 // the pull request's issue among the writes of ctx only where it deleted a row (fact_writes.go): a
 // pull request the record holds no row of deletes nothing, and keeps no mark.
 func (s *Postgres) DeletePullRequest(ctx context.Context, tx pgx.Tx, repo string, number int) error {
-	return writePullRequestOf(ctx, tx, settleAndRefresh, fmt.Sprintf("delete pull request %s#%d", repo, number),
+	return writePullRequestOf(ctx, tx, fmt.Sprintf("delete pull request %s#%d", repo, number),
 		`delete from pull_requests where lower(repo) = lower($1) and number = $2 returning issue`, repo, number)
 }
 
 // writePullRequestOf runs statement, a write of one pull request's row that returns its issue,
-// and keeps its change flags where it matched a row (noteIssueChanges).
-func writePullRequestOf(ctx context.Context, tx pgx.Tx, change issueWriteFlags, describe, statement string, args ...any) error {
+// and notes a write of the issue where it matched a row.
+func writePullRequestOf(ctx context.Context, tx pgx.Tx, describe, statement string, args ...any) error {
 	var issue string
 	err := tx.QueryRow(ctx, statement, args...).Scan(&issue)
 	switch {
@@ -262,7 +264,8 @@ func writePullRequestOf(ctx context.Context, tx pgx.Tx, change issueWriteFlags, 
 	case err != nil:
 		return fmt.Errorf("%s: %w", describe, err)
 	}
-	noteIssueChanges(ctx, issue, change)
+	noteIssueWrite(ctx, issue)
+	pg.TouchIssue(ctx, issue)
 	return nil
 }
 
@@ -309,7 +312,7 @@ func (s *Postgres) ReopenPullRequestsEndedWhileLeft(ctx context.Context, tx pgx.
 	}
 	noteRowsWritten(ctx, rows.CommandTag())
 	if len(reopened) != 0 {
-		noteCloseWaitsInput(ctx, issue)
+		pg.TouchIssue(ctx, issue)
 	}
 	slices.Sort(reopened)
 	rows, err = tx.Query(ctx, `select number from pull_requests
@@ -343,6 +346,6 @@ func (s *Postgres) ReopenPullRequestEndedWhileLeft(ctx context.Context, tx pgx.T
 		return false, fmt.Errorf("set open again pull request %s#%d, which ended while its issue worked on another repository: %w", repo, number, err)
 	}
 	noteRecordWrite(ctx)
-	noteCloseWaitsInput(ctx, issue)
+	pg.TouchIssue(ctx, issue)
 	return true, nil
 }

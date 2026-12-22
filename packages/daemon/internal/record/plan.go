@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
@@ -1041,7 +1042,7 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 		}
 	}
 	noteRecordWrite(ctx)
-	noteCloseWaitsInput(ctx, v.Issue)
+	pg.TouchIssue(ctx, v.Issue)
 	return nil
 }
 
@@ -1746,6 +1747,7 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		}
 	}
 	noteRecordWrite(ctx)
+	pg.TouchIssue(ctx, issue)
 	return nil
 }
 
@@ -1757,6 +1759,9 @@ func (s *Postgres) DeletePlan(ctx context.Context, tx pgx.Tx, issue string, gene
 		return fmt.Errorf("delete the plan of %s at generation %d: %w", issue, generation, err)
 	}
 	noteRowsWritten(ctx, tag)
+	if tag.RowsAffected() != 0 {
+		pg.TouchIssue(ctx, issue)
+	}
 	return nil
 }
 
@@ -1804,7 +1809,7 @@ func (s *Postgres) DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, gen
 		return fmt.Errorf("%s: give back the carries of the removed tasks: %w", describe, err)
 	}
 	noteRecordWrite(ctx)
-	noteCloseWaitsInput(ctx, issue)
+	pg.TouchIssue(ctx, issue)
 	return nil
 }
 
@@ -1850,6 +1855,7 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place T
 		return fmt.Errorf("%s: the plan holds no such task that is in the workflow, or the task no such step", describe)
 	}
 	noteRecordWrite(ctx)
+	pg.TouchIssue(ctx, task.issue)
 	return nil
 }
 

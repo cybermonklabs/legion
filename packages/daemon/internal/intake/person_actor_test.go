@@ -61,10 +61,8 @@ func TestAnOwnWriteSaysWhoAsked(t *testing.T) {
 	}
 }
 
-// A decoded Dispatch issue event names the person who wrote it (PersonActor) only where its actor
-// is a user with an id: a session, Dispatch's own system actor, a user with no id and an event
-// with no actor name none. Each shape is a captured event (testdata/dispatch) with its actor
-// replaced, and each kind of issue event is read: an update, a creation and a close.
+// Without a personal bearer stamp, a decoded Dispatch issue event names a person only for a user
+// actor with an ID. Each case replaces the actor of a captured update, creation or close.
 func TestADecodedIssuePreservesItsPersonActor(t *testing.T) {
 	t.Parallel()
 	const captured = `"actor":{"kind":"user","id":"smoke"}`
@@ -86,6 +84,7 @@ func TestADecodedIssuePreservesItsPersonActor(t *testing.T) {
 		}{
 			{"a user", captured, "smoke"},
 			{"another user", `"actor":{"kind":"user","id":"alice"}`, "alice"},
+			{"mixed-case user", `"actor":{"kind":"user","id":" ALIce\t"}`, "alice"},
 			{"a session", `"actor":{"kind":"session","id":"ses-impl"}`, ""},
 			{"the daemon's own session", `"actor":{"kind":"session","id":"legion-daemon:CAPTURE"}`, ""},
 			{"Dispatch's system actor", `"actor":{"kind":"system","id":"dispatch"}`, ""},
@@ -97,7 +96,8 @@ func TestADecodedIssuePreservesItsPersonActor(t *testing.T) {
 				for key, value := range envelope {
 					shaped[key] = value
 				}
-				shaped["payload"] = strings.Replace(payload, captured, tc.actor, 1)
+				shapedPayload := strings.Replace(payload, captured, tc.actor, 1)
+				shaped["payload"] = shapedPayload
 				body, err := json.Marshal(shaped)
 				if err != nil {
 					t.Fatal(err)
@@ -113,6 +113,13 @@ func TestADecodedIssuePreservesItsPersonActor(t *testing.T) {
 				if issue.PersonActor != tc.want {
 					t.Fatalf("PersonActor = %q for %s, want %q", issue.PersonActor, tc.actor, tc.want)
 				}
+				change, err := StatusChangeOf(json.RawMessage(shapedPayload))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := change.Person(); got != tc.want {
+					t.Errorf("history person = %q for %s, want %q", got, tc.actor, tc.want)
+				}
 			})
 		}
 	}
@@ -121,19 +128,20 @@ func TestADecodedIssuePreservesItsPersonActor(t *testing.T) {
 func TestAStatusEventAndItsHistoryAgreeOnThePersonBehindABearer(t *testing.T) {
 	t.Parallel()
 	const key = "ACME-1"
-	const session = `"kind":"session","id":"person-cli","owner":"a-person"`
+	const session = `"kind":"session","id":"person-cli","owner":" A-PeRSON\t"`
 	for _, tc := range []struct {
 		name, typ, actor, fields, person, actorSession string
 	}{
 		{"personal todo", "issue.updated", session, `,"changed":["status"],"status_by_person":true`, "a-person", ""},
 		{"personal done", "issue.closed", session, `,"status_by_person":true`, "a-person", ""},
 		{"legacy personal done", "issue.closed", session, `,"closed_by_person":true`, "a-person", ""},
+		{"Unicode long s remains distinct", "issue.closed", `"kind":"session","id":"person-cli","owner":" A-PERſON\t"`, `,"status_by_person":true`, "a-perſon", ""},
 		{"unproved owner", "issue.updated", session, `,"changed":["status"]`, "", "person-cli"},
 		{"unproved close", "issue.closed", session, "", "", "person-cli"},
 		{"not a status change", "issue.updated", session, `,"changed":["title"],"status_by_person":true`, "", "person-cli"},
 		{"legacy stamp on an update", "issue.updated", session, `,"changed":["status"],"closed_by_person":true`, "", "person-cli"},
 		{"no owner", "issue.updated", `"kind":"session","id":"person-cli"`, `,"changed":["status"],"status_by_person":true`, "", "person-cli"},
-		{"own daemon", "issue.updated", `"kind":"session","id":"legion-daemon:ACME","owner":"a-person"`, `,"changed":["status"],"status_by_person":true`, "", ""},
+		{"own daemon", "issue.updated", `"kind":"session","id":"legion-daemon:ACME","owner":" A-PeRSON\t"`, `,"changed":["status"],"status_by_person":true`, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			status := "todo"
@@ -150,8 +158,8 @@ func TestAStatusEventAndItsHistoryAgreeOnThePersonBehindABearer(t *testing.T) {
 			if !ok {
 				t.Fatalf("decoded %T, want DispatchIssue", fact)
 			}
-			if issue.DispatchUser() != tc.person || issue.ActorSession != tc.actorSession {
-				t.Errorf("live person/session = %q/%q, want %q/%q", issue.DispatchUser(), issue.ActorSession, tc.person, tc.actorSession)
+			if issue.PersonActor != tc.person || issue.ActorSession != tc.actorSession {
+				t.Errorf("live person/session = %q/%q, want %q/%q", issue.PersonActor, issue.ActorSession, tc.person, tc.actorSession)
 			}
 			change, err := StatusChangeOf(raw)
 			if err != nil {
@@ -159,6 +167,9 @@ func TestAStatusEventAndItsHistoryAgreeOnThePersonBehindABearer(t *testing.T) {
 			}
 			if got := change.Person(); got != tc.person {
 				t.Errorf("history person = %q, want %q", got, tc.person)
+			}
+			if got, want := change.ByPerson(), tc.person != ""; got != want {
+				t.Errorf("history is by a person = %t, want %t", got, want)
 			}
 		})
 	}

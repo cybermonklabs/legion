@@ -1,12 +1,12 @@
 kind: Fixed
 body: >-
-  The owning architect's done on a child held with its task stopped, whose own
-  pull request merged in this generation, now stands the child in verifying at
-  that merge, so its checks close it. Before, the daemon set the done back
-  saying the child's checks or a person close it, while the merge had moved the
-  held child nowhere and nothing read its checks. A merge alone still moves no
-  such child, and where the move cannot be made the set-back says why the child
-  stays held.
+  A child held because its task stopped moves into verifying when its own pull
+  request merges in the current generation, without a done from its architect.
+  The move waits for other tasks to finish, for any pull request that holds the
+  close, and for the daemon to load the running issues' links. At startup, the
+  daemon applies the same rule to already-recorded merges. The child's checks
+  decide whether Legion closes it. A child parked on the board keeps its status
+  when its pull request merges.
 time: 2026-12-11T23:52:57Z
 custom:
     Issue: held-merge-close

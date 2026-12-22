@@ -788,6 +788,9 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 			return nil, fmt.Errorf("queue the controller publication at boot: %w", err)
 		}
 	}
+	// Install the observer after the boot's repository fill, so the close backfill
+	// publishes its first observations after the state events are turned on.
+	w.pool.ObserveIssueWrites(w.engine.RefreshCloseWaits)
 	return w, nil
 }
 

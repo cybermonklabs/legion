@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 // AssignTaskBranch gives task of the plan of issue at generation its GitHub branch and answers it:
@@ -131,7 +132,7 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 		return "", fmt.Errorf("%s: %w", describe, err)
 	}
 	noteRecordWrite(ctx)
-	noteCloseWaitsInput(ctx, task.issue)
+	pg.TouchIssue(ctx, task.issue)
 	return branch, nil
 }
 

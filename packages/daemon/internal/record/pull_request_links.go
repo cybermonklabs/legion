@@ -3,10 +3,12 @@ package record
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 // The links of each issue to pull requests (PullRequestLink) are the table pull_request_links
@@ -41,9 +43,14 @@ func (s *Postgres) ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue
 		return fmt.Errorf("%s: %w", describe, err)
 	}
 	var changed int
+	var previousOwners []string
 	if err := tx.QueryRow(ctx, `with given as (
 			select distinct on (lower(repo), number) repo, number
 			from jsonb_to_recordset($2::jsonb) as link(repo text, number integer) order by lower(repo), number, repo),
+		moved_from as (
+			select distinct stored.issue from pull_request_links stored
+			join given on lower(given.repo) = lower(stored.repo) and given.number = stored.number
+			where stored.issue <> $1),
 		gone as (
 			delete from pull_request_links stored where stored.issue = $1
 				and not exists (select 1 from given where lower(given.repo) = lower(stored.repo) and given.number = stored.number)
@@ -54,11 +61,16 @@ func (s *Postgres) ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue
 				cleared_read = false
 			where pull_request_links.issue <> excluded.issue
 			returning 1)
-		select (select count(*) from gone) + (select count(*) from written)`, issue, encoded).Scan(&changed); err != nil {
+		select (select count(*) from gone) + (select count(*) from written),
+			array(select issue from moved_from)`, issue, encoded).Scan(&changed, &previousOwners); err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
 	if changed > 0 {
 		noteRecordWrite(ctx)
+		pg.TouchIssue(ctx, issue)
+		for _, previous := range previousOwners {
+			pg.TouchIssue(ctx, previous)
+		}
 	}
 	return nil
 }
@@ -126,11 +138,17 @@ func (s *Postgres) SetPullRequestLinkTold(ctx context.Context, tx pgx.Tx, repo s
 }
 
 func (s *Postgres) SetPullRequestLinkRefused(ctx context.Context, tx pgx.Tx, repo string, number int, refused LinkRefusal) error {
-	tag, err := tx.Exec(ctx, `update pull_request_links set refused = $3 where lower(repo) = lower($1) and number = $2`, repo, number, string(refused))
+	var issue string
+	err := tx.QueryRow(ctx, `update pull_request_links set refused = $3 where lower(repo) = lower($1) and number = $2 returning issue`,
+		repo, number, string(refused)).Scan(&issue)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("write the refusal %q of the link of %s#%d: %w", refused, repo, number, err)
 	}
-	noteRowsWritten(ctx, tag)
+	noteRecordWrite(ctx)
+	pg.TouchIssue(ctx, issue)
 	return nil
 }
 

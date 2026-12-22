@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 // PutMergeSnapshot writes merge on issue's row where no snapshot stands or merge is the later one,
@@ -39,7 +40,7 @@ import (
 // record: false is a snapshot the stored one refuses, which leaves the snapshot as it stands. The
 // snapshot is a field of the
 // issue's record (Issue.Merge), so a written one keeps the issue among those its transaction wrote
-// (noteIssueChanges), as a write of the record does (PutStanding), and a refused one names no issue.
+// (noteIssueWrite), as a write of the record does (PutStanding), and a refused one names no issue.
 // Taking a standing never-merged confirmation is a write too, made whether or not the snapshot
 // changes, so either sets the mark that runs the admission pass (RecordsWritten).
 func (s *Postgres) PutMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (bool, error) {
@@ -80,7 +81,8 @@ func (s *Postgres) putMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string
 		return false, fmt.Errorf("record the merge of %s: %w", issue, err)
 	}
 	if tag.RowsAffected() == 1 {
-		noteIssueChanges(ctx, issue, settleAndRefresh)
+		noteIssueWrite(ctx, issue)
+		pg.TouchIssue(ctx, issue)
 		return true, nil
 	}
 	var recorded bool
@@ -166,7 +168,7 @@ func (s *Postgres) FillNextChangeStartHead(ctx context.Context, tx pgx.Tx, issue
 // below 1 names no pull request, and is refused before anything is written. A write is positive
 // evidence of a merge, as PutMergeSnapshot's is, so it takes a standing never-merged confirmation
 // (ConsumeNeverMergedConfirmation) and keeps the issue among those its transaction wrote
-// (noteIssueChanges); false, which an issue with no record answers as well, answers the zero Merge,
+// (noteIssueWrite); false, which an issue with no record answers as well, answers the zero Merge,
 // names no issue and takes nothing.
 func (s *Postgres) CompleteMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (Merge, bool, error) {
 	if merge.Number < 1 {
@@ -202,7 +204,8 @@ func (s *Postgres) CompleteMergeSnapshot(ctx context.Context, tx pgx.Tx, issue s
 	if _, err := s.ConsumeNeverMergedConfirmation(ctx, tx, issue); err != nil {
 		return Merge{}, false, fmt.Errorf("complete the merge snapshot of %s from pull request #%d: %w", issue, merge.Number, err)
 	}
-	noteIssueChanges(ctx, issue, settleAndRefresh)
+	noteIssueWrite(ctx, issue)
+	pg.TouchIssue(ctx, issue)
 	return stored, true, nil
 }
 

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
@@ -638,6 +639,7 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, pla
 	if err != nil {
 		return Run{}, fmt.Errorf("%s: %w", describe, err)
 	}
+	pg.TouchIssue(ctx, task.issue)
 	return run, nil
 }
 

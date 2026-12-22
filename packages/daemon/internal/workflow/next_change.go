@@ -516,9 +516,9 @@ func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue
 // the change's own pull request carries too. The change's start deletes that merge's row with every
 // row that is not open (record.Store.ClearChangeGeneration) but a row whose end was written while
 // its issue worked elsewhere (record's notOpen), and its opened and its merge delivered again write
-// it back, so such a row is no pull request of the change. It is the one rule of an open
-// change's end with no pull request (changeOpenedNoPullRequest) and of a held child's move on its
-// owning architect's done (stoppedMergeVerifies).
+// it back, so such a row is no pull request of the change. Both verification after the change's
+// own merge (ownMergeTakes) and the change's end without a pull request (changeOpenedNoPullRequest)
+// exclude that earlier merge.
 func (e *Engine) followedMerge(pr *record.PullRequest, repo string, number int) bool {
 	return pr.State == record.PullRequestMerged && pr.Number == number && e.sameRepository(pr.Repo, repo)
 }
@@ -825,7 +825,7 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 		return false, err
 	}
 	place := ChangeInPlace(*issue)
-	place.requestID, _ = keptRequestForStart(reasons)
+	place.requestID = keptRequestForStart(reasons)
 	started, err := e.StartNextChange(ctx, tx, *issue, reasons, place)
 	return started != nil, err
 }

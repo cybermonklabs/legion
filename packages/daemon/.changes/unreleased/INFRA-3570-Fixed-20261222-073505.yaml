@@ -8,3 +8,5 @@ body: |-
   and survives restart. Dispatch uses the same decision to refuse an unauthorized close before it
   changes the issue. If Dispatch already accepted the close and refuses the daemon's attempt to
   restore the issue's status, the daemon stops retrying and tells the architect the close stayed.
+  The daemon credits a status change made with a person's own bearer credential to that person
+  when Dispatch stamps the event with `status_by_person`. A person's pod does not get that credit.

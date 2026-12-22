@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -151,6 +152,7 @@ func TestAForbiddenCloseSetBackRetriesOnlyWhileItCanLand(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION"}, nil, workflowtest.Core)
+	pool.ObserveIssueWrites(engine.RefreshCloseWaits)
 	for _, tc := range []struct {
 		name, key, code                 string
 		lastErrorAfterFirst             string
@@ -184,7 +186,7 @@ func TestAForbiddenCloseSetBackRetriesOnlyWhileItCanLand(t *testing.T) {
 				} else if tc.daemonClosed {
 					issue.Phase, issue.Status = phase.Done, record.DoneStatus
 				}
-				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				if err := store.TransactScoped(ctx, pool, "write the issue's standing", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 					return engine.WriteIssue(ctx, tx, issue)
 				}); err != nil {
 					t.Fatal(err)

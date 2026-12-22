@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/fold"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 // DefectKind is what a reason of a next change is: a check of the issue's Verification document
@@ -138,9 +139,7 @@ func (s *Postgres) PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int
 		defect.Result, fold.Login(defect.Person), defect.ReportedAt, int64(defect.CarriedBy), defect.CarriedTask, defect.UnmergedTask).Scan(&id); err != nil {
 		return 0, fmt.Errorf("record a %s defect of %s: %w", defect.Kind, defect.Issue, err)
 	}
-	if defect.Kind == DefectKindRequest && defect.Role == RequesterPerson {
-		noteCloseWaitsInput(ctx, defect.Issue)
-	}
+	pg.TouchIssue(ctx, defect.Issue)
 	return id, nil
 }
 
@@ -312,7 +311,7 @@ func (s *Postgres) WithdrawDefect(ctx context.Context, tx pgx.Tx, issue string, 
 		return false, fmt.Errorf("withdraw defect %d of %s: %w", id, issue, err)
 	}
 	if tag.RowsAffected() != 0 {
-		noteCloseWaitsInput(ctx, issue)
+		pg.TouchIssue(ctx, issue)
 	}
 	return tag.RowsAffected() == 1, nil
 }
@@ -324,11 +323,14 @@ func (s *Postgres) CarryDefects(ctx context.Context, tx pgx.Tx, issue string, ge
 	if len(ids) == 0 {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, `update defects set carried_by = $2, carried_task = $3
-		where issue = $1 and id = any($4) and `+openDefect, issue, int64(generation), task, ids); err != nil {
+	tag, err := tx.Exec(ctx, `update defects set carried_by = $2, carried_task = $3
+		where issue = $1 and id = any($4) and `+openDefect, issue, int64(generation), task, ids)
+	if err != nil {
 		return fmt.Errorf("carry the defects %v of %s by generation %d for task %q: %w", ids, issue, generation, task, err)
 	}
-	noteCloseWaitsInput(ctx, issue)
+	if tag.RowsAffected() != 0 {
+		pg.TouchIssue(ctx, issue)
+	}
 	return nil
 }
 
@@ -338,23 +340,29 @@ func (s *Postgres) CarryNextChangeDefects(ctx context.Context, tx pgx.Tx, issue 
 	if generation == 0 || generation > maxInt64 {
 		return nil, fmt.Errorf("carry the next change's defects of %s: generation %d does not fit a bigint", issue, generation)
 	}
-	noteCloseWaitsInput(ctx, issue)
-	return queryDefects(ctx, tx, fmt.Sprintf("carry the next change's defects of %s", issue), `with carried as (
+	carried, err := queryDefects(ctx, tx, fmt.Sprintf("carry the next change's defects of %s", issue), `with carried as (
 		update defects set carried_by = $2, carried_task = '', merged_at = null
 		where issue = $1 and ((id = any($3) and `+openDefect+`) or `+liveUnmergedHead+`)
 		returning *
 	) select `+defectColumns+` from carried order by id`, issue, int64(generation), ids)
+	if err == nil && len(carried) != 0 {
+		pg.TouchIssue(ctx, issue)
+	}
+	return carried, err
 }
 
 func (s *Postgres) MergeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, at time.Time) error {
 	if generation > maxInt64 {
 		return fmt.Errorf("mark the defects of %s merged: generation %d does not fit a bigint", issue, generation)
 	}
-	if _, err := tx.Exec(ctx, `update defects set merged_at = $3
-		where issue = $1 and carried_by = $2 and `+openDefect, issue, int64(generation), at); err != nil {
+	tag, err := tx.Exec(ctx, `update defects set merged_at = $3
+		where issue = $1 and carried_by = $2 and `+openDefect, issue, int64(generation), at)
+	if err != nil {
 		return fmt.Errorf("mark the defects generation %d of %s carried merged: %w", generation, issue, err)
 	}
-	noteCloseWaitsInput(ctx, issue)
+	if tag.RowsAffected() != 0 {
+		pg.TouchIssue(ctx, issue)
+	}
 	return nil
 }
 
@@ -377,7 +385,7 @@ func (s *Postgres) CloseDefectsByPerson(ctx context.Context, tx pgx.Tx, issue, p
 		return nil, nil, fmt.Errorf("mark the open defects of %s closed by a person: %w", issue, err)
 	}
 	if len(ended) != 0 {
-		noteCloseWaitsInput(ctx, issue)
+		pg.TouchIssue(ctx, issue)
 	}
 	slices.Sort(ended)
 	left, err := s.OpenDefects(ctx, tx, issue)

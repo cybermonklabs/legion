@@ -145,19 +145,36 @@ func TestOnlyTheInitiatorClosesTheNextChangeAfterRestart(t *testing.T) {
 func TestTheInitiatorsCloseSettlesTheirRequestAcrossLoginSpellings(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, todoLogin string
-		legacy          bool
+		name, todoLogin, doneLogin string
+		legacy                     bool
 	}{
-		{name: "new request", todoLogin: " REQUESTER\t"},
-		{name: "request stored by an older release", todoLogin: "requester", legacy: true},
+		{name: "new request", todoLogin: " REQUESTER\t", doneLogin: "requester"},
+		{name: "request stored by an older release", todoLogin: "requester", doneLogin: " ReQuEsTeR\t", legacy: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newWaitRig(t, "")
 			closedChild(t, rig, true)
-			todo := todoBy("person", rig.issue(waitChild).LastDispatchSeq+1)
-			todo.PersonActor = tc.todoLogin
-			rig.fact(todo)
+			applyStatus := func(rig *waitRig, issue record.Issue, typ, status, login string) {
+				t.Helper()
+				seq := issue.LastDispatchSeq + 1
+				raw, err := json.Marshal(map[string]any{
+					"id": seq, "issue_key": issue.Key, "seq": seq, "type": typ, "notify": true,
+					"actor": map[string]string{"kind": "user", "id": login},
+					"payload": map[string]any{"key": issue.Key, "status": status, "title": issue.Title,
+						"parent": issue.Parent, "rank": issue.Rank, "resolved_repo": issue.Repo,
+						"claim": nil, "changed": []string{"status"}},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				fact, _, err := intake.DecodeDispatchEvent(issue.Project, issue.Key, raw)
+				if err != nil || fact == nil {
+					t.Fatalf("decode %s by %q: got %T, error %v", typ, login, fact, err)
+				}
+				rig.fact(fact)
+			}
+			applyStatus(rig, rig.issue(waitChild), "issue.updated", "todo", tc.todoLogin)
 			started := rig.started(waitChild, changeGeneration, 1)
 			requests := rig.requests(waitChild)
 			if len(requests) != 1 || requests[0].id != started.NextChangeRequestID {
@@ -172,15 +189,12 @@ func TestTheInitiatorsCloseSettlesTheirRequestAcrossLoginSpellings(t *testing.T)
 			}
 			restarted := newWaitRigOn(t, rig.pool, "")
 			restarted.now, restarted.facts = rig.now, rig.facts
-			done := todoBy("person", started.LastDispatchSeq+1)
-			done.Status, done.Type, done.PersonActor = "done", "issue.closed", "requeſter"
-			restarted.fact(done)
+			applyStatus(restarted, started, "issue.closed", "done", "requeſter")
 			held := restarted.issue(waitChild)
 			if got := restarted.requests(waitChild); held.NextChange != changeGeneration || len(got) != 1 || got[0].withdrawn != "" {
 				t.Fatalf("different person's close left change %d, requests %+v; want the change and its request open", held.NextChange, got)
 			}
-			done.Seq, done.StatusMoveSeq, done.PersonActor = held.LastDispatchSeq+1, held.LastDispatchSeq+1, "requester"
-			restarted.fact(done)
+			applyStatus(restarted, held, "issue.closed", "done", tc.doneLogin)
 			if got := restarted.issue(waitChild); got.Phase != phase.Done || got.NextChange != 0 {
 				t.Fatalf("the initiator's close left phase %s, change %d; want done and no open change", got.Phase, got.NextChange)
 			}
@@ -188,6 +202,38 @@ func TestTheInitiatorsCloseSettlesTheirRequestAcrossLoginSpellings(t *testing.T)
 				t.Fatalf("the initiator closed the issue but left requests %+v; want request %d withdrawn as %s", got, id, record.DefectClosedByPerson)
 			}
 		})
+	}
+}
+
+func TestARecordedTodoCarriesBothKeptRequestsWithoutNamingAnInitiator(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	closedChild(t, rig, true)
+	issue := rig.issue(waitChild)
+	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue.Status, issue.DispatchStatus, issue.LastDispatchSeq = "todo", "todo", issue.LastDispatchSeq+1
+		if err := rig.engine.WriteIssue(ctx, tx, issue); err != nil {
+			return err
+		}
+		for _, person := range []string{"alice", "bob"} {
+			if err := rig.engine.KeepRequest(ctx, tx, issue, Request{
+				Requester: record.RequesterPerson, Person: person, Text: "More work.",
+			}); err != nil {
+				return err
+			}
+		}
+		_, err := rig.engine.StartRequestedChange(ctx, tx, issue.Key, RecordedRequest(issue), ChangeInPlace(issue))
+		return err
+	})
+	started := rig.started(waitChild, changeGeneration, 1)
+	if started.NextChangeRequestID != 0 || started.CloseWaitSince == nil {
+		t.Fatalf("started with request ID %d and wait since %v; want no initiator and an anchored wait",
+			started.NextChangeRequestID, started.CloseWaitSince)
+	}
+	requests := rig.requests(waitChild)
+	if len(requests) != 2 || requests[0].person != "alice" || requests[1].person != "bob" ||
+		requests[0].carriedBy != changeGeneration || requests[1].carriedBy != changeGeneration {
+		t.Fatalf("requests after the recorded todo = %+v, want only the two kept requests carried into the change", requests)
 	}
 }
 

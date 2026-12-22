@@ -17,11 +17,14 @@ import (
 // nextChangeRule judges the todo that starts an issue's next change (record.NextChangeStatusRow).
 // What sets the kind apart is how its write is sent (nextChangeWrite), not whether the write is
 // owed: it is a move inside the workflow, so each of its three decisions is the ordinary rule's.
-// nextChangeWrite.first asks stillWanted too where an earlier run's request can no longer land
+// Its first patch asks stillWanted too where an earlier run's request can no longer land
 // (writeDead), since the issue changed after that request's read. refused leaves the identity the
 // row kept in place: the outbox never deletes one, so a request of the row that can still commit
 // keeps its attribution.
-type nextChangeRule struct{ ordinaryRule }
+type nextChangeRule struct {
+	ordinaryRule
+	write nextChangeWrite
+}
 
 // writeOutcome is what the events after a request's sequence say of that request of a next
 // change's todo (nextChangeWrite.recover). Where Dispatch refused the request's UUID as taken,
@@ -45,9 +48,9 @@ const (
 // which Dispatch stores on the write's own event, so the consumer tells that event from every other
 // todo by it, however far the record has moved on by the time the event comes back.
 //
-// writeStatus calls send for each request after its "already at its status" return, so no identity
-// is kept for a row that sends nothing, and it reads the issue again and judges the row by its
-// rule where send says the issue changed under the request, as it does for every kind. The rules
+// writeStatus calls the rule's patch only when Dispatch does not already show the target, so no
+// identity is kept for a row that sends nothing. If the issue changed under the request, writeStatus
+// reads the issue again and judges the row by its rule, as it does for every kind. The rules
 // that make at most one of the row's requests land, and take no other writer's event for the row's:
 //
 //   - The UUID is made at the row's first request and kept for every later one, with the sequence
@@ -60,7 +63,7 @@ const (
 //     reading it is sent at (outbox.ownWrite), the sequence an open earlier request moved it to
 //     included: a row that names no asker is recorded at that reading before the request goes, so
 //     the write's event takes no asker a route recorded below it. Where another write that has not
-//     settled holds that reading, ownWrite posts that write's fence and sends nothing, and send
+//     settled holds that reading, ownWrite posts that write's fence and sends nothing, and patch
 //     says the issue changed. The identity committed for that stopped request stays, for a later run
 //     to settle as it settles any request (recover). Only an answer that settles the marked request
 //     as one that never lands (markedUnlanded) drops its row.
@@ -79,10 +82,9 @@ const (
 //     whole log for the second, since Dispatch stores the UUID on at most one event and judged the
 //     request's fence before it found the UUID taken.
 type nextChangeWrite struct {
-	r    *outbox
-	rule statusRowRule
+	r *outbox
 	// id is the identity the row keeps, as the run's newest request left it: nil until the run's
-	// first request reads it (first).
+	// first request reads it (nextChangeRule.first).
 	id *record.StatusWriteID
 	// patch is whether the rest of the run writes on PATCH (outbox.patchStatus), with no UUID, as
 	// every other kind writes: Dispatch's router answered the marked write 404, so the Dispatch
@@ -92,14 +94,16 @@ type nextChangeWrite struct {
 	patch bool
 }
 
-// send makes the row's next request at read, the issue as the row read it last, and says whether
+// patch makes the row's next request at read, the issue as the row read it last, and says whether
 // the issue changed under it, for writeStatus to read the issue again and judge the row by its
 // rule: Dispatch refused the request at that sequence, ownWrite fenced another write that held
 // that reading and sent nothing, or the events after it settled the request as one that cannot
 // land, and the row's write is not known to have landed.
-func (w *nextChangeWrite) send(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
+func (n *nextChangeRule) patch(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
+	w := &n.write
+	w.r = r
 	if w.id == nil {
-		proceed, err := w.first(ctx, row, payload, &read)
+		proceed, err := n.first(ctx, row, payload, &read)
 		if err != nil || !proceed {
 			return false, err
 		}
@@ -146,7 +150,8 @@ func (w *nextChangeWrite) send(ctx context.Context, row record.OutboxRow, payloa
 // and writes nothing more, whatever the issue shows now; open, the request goes again at that
 // request's sequence and under its key; dead, the issue changed after that request's read, so the
 // row writes, at read's sequence, only where its rule still wants the write.
-func (w *nextChangeWrite) first(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read *dispatch.Issue) (bool, error) {
+func (n *nextChangeRule) first(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read *dispatch.Issue) (bool, error) {
+	w := &n.write
 	var id *record.StatusWriteID
 	if err := store.TransactWith(ctx, w.r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -171,7 +176,7 @@ func (w *nextChangeWrite) first(ctx context.Context, row record.OutboxRow, paylo
 		read.LastSeq = id.ReadSeq
 		return true, nil
 	default:
-		return w.rule.stillWanted(ctx, w.r, row, payload, *read)
+		return n.stillWanted(ctx, w.r, row, payload, *read)
 	}
 }
 

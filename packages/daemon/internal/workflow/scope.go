@@ -1193,9 +1193,6 @@ func (e *Engine) putStanding(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	}
 	prior := issue
 	issue.Phase, issue.Hold = at, hold
-	if err := e.refreshCloseWaitsOutsideFact(ctx, tx, &issue); err != nil {
-		return record.Issue{}, err
-	}
 	if record.HeldFor(issue, record.HoldPlanSinks) && !record.HeldFor(prior, record.HoldPlanSinks) {
 		if err := e.sinksHoldBegan(ctx, tx, prior, issue); err != nil {
 			return record.Issue{}, err

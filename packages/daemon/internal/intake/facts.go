@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/fold"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -345,7 +344,7 @@ func (i DispatchIssue) DispatchUser() string {
 	if i.DaemonActor {
 		return ""
 	}
-	return fold.Login(i.PersonActor)
+	return i.PersonActor
 }
 
 // ObservedIssue is issue as Dispatch's row of it shows it now (dispatch.Client.IssueRow), as an

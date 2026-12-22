@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"reflect"
 	"runtime/debug"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -218,6 +219,9 @@ type commitScope struct {
 	options           pgx.TxOptions
 	writing           atomic.Bool
 	savepointNotEnded error
+	observeIssue      IssueWriteObserver
+	touched           map[string]struct{}
+	issueKeys         []string
 }
 
 // scopeOf is ctx's commit scope, or nil for a context no TransactRaw scopes or one an outcome
@@ -324,6 +328,33 @@ func writingScope(ctx context.Context, caller string) *commitScope {
 func CommitScoped(ctx context.Context) bool {
 	scope := scopeOf(ctx)
 	return scope != nil && scope.writing.Load()
+}
+
+// IssueWriteObserver reads the final inputs of one touched issue and writes its derived state
+// in the same transaction. It must not change inputs that would require another observation.
+type IssueWriteObserver func(context.Context, pgx.Tx, string) error
+
+// ObserveIssueWrites installs the observer for this transaction. The project write runner calls
+// it once after taking the barrier, before any record writes.
+func ObserveIssueWrites(ctx context.Context, observe IssueWriteObserver) {
+	writingScope(ctx, "pg.ObserveIssueWrites").observeIssue = observe
+}
+
+// TouchIssue names an issue whose stored inputs a write changed. It does nothing without a scoped
+// observer. A failed savepoint drops its new keys, not keys an earlier write already named.
+func TouchIssue(ctx context.Context, key string) {
+	scope := scopeOf(ctx)
+	if scope == nil || scope.observeIssue == nil || !scope.writing.Load() {
+		return
+	}
+	if _, seen := scope.touched[key]; seen {
+		return
+	}
+	if scope.touched == nil {
+		scope.touched = make(map[string]struct{})
+	}
+	scope.touched[key] = struct{}{}
+	scope.issueKeys = append(scope.issueKeys, key)
 }
 
 // LoggerOf returns the logger of the transaction scoped to ctx, or the default logger.
@@ -447,13 +478,27 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 	}
 }
 
-// runWrite runs write on the scoped context with the scope marked open, and closes the scope once
-// write returns, a panic included: a TransactRaw on the scoped context after that opens a
-// transaction of its own.
+// runWrite keeps the scope open through the body and its issue observations, including each
+// observation's commit hooks. Only the outer transaction runs the observer, before commit.
 func runWrite(scoped context.Context, scope *commitScope, write func(ctx context.Context, tx pgx.Tx) error) error {
 	scope.writing.Store(true)
 	defer scope.writing.Store(false)
-	return write(scoped, scope.tx)
+	if err := write(scoped, scope.tx); err != nil {
+		return err
+	}
+	if len(scope.issueKeys) == 0 || scope.savepointNotEnded != nil {
+		return nil
+	}
+	if err := scoped.Err(); err != nil {
+		return err
+	}
+	slices.Sort(scope.issueKeys)
+	for _, key := range scope.issueKeys {
+		if err := scope.observeIssue(scoped, scope.tx, key); err != nil {
+			return fmt.Errorf("observe the writes of %s: %w", key, err)
+		}
+	}
+	return nil
 }
 
 // join runs write inside the scope's open transaction, on ctx, the scope's own context, under a
@@ -504,9 +549,10 @@ func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write f
 	if err != nil {
 		return err
 	}
-	registered, uncertain, before := 0, 0, 0
+	registered, uncertain, before, touched := 0, 0, 0, 0
 	if scope != nil {
 		registered, uncertain, before = len(scope.hooks), len(scope.unknown), len(scope.beforeRelease)
+		touched = len(scope.issueKeys)
 	}
 	// PostgreSQL releases the advisory locks a rolled-back savepoint took, so the held record forgets
 	// them too.
@@ -523,6 +569,10 @@ func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write f
 		if scope != nil {
 			scope.hooks, scope.unknown = scope.hooks[:registered], scope.unknown[:uncertain]
 			scope.beforeRelease = scope.beforeRelease[:before]
+			for _, key := range scope.issueKeys[touched:] {
+				delete(scope.touched, key)
+			}
+			scope.issueKeys = scope.issueKeys[:touched]
 		}
 		if held != nil {
 			held.Rewind(mark)

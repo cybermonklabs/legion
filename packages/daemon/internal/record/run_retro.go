@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
@@ -185,7 +186,7 @@ func (s *Postgres) MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, 
 		return fmt.Errorf("mark run %d of %s started: %w", generation, issue, err)
 	}
 	if tag.RowsAffected() != 0 {
-		noteCloseWaitsInput(ctx, issue)
+		pg.TouchIssue(ctx, issue)
 	}
 	return nil
 }
@@ -382,7 +383,7 @@ func (s *Postgres) RetrosOfTreeEndedSince(ctx context.Context, tx pgx.Tx, tree s
 // keeps the earlier start and the first retro start of the two, and the line of the one that
 // started first.
 func (s *Postgres) CarryRunRetro(ctx context.Context, tx pgx.Tx, issue string, fromGen, toGen uint64, toTree string) error {
-	if _, err := tx.Exec(ctx, `insert into run_retros (issue, generation, tree, started_at, retro_started_at, retro_beside_merge, task_attestations)
+	tag, err := tx.Exec(ctx, `insert into run_retros (issue, generation, tree, started_at, retro_started_at, retro_beside_merge, task_attestations)
 		select issue, $3, $4, started_at, retro_started_at, retro_beside_merge, task_attestations from run_retros where issue = $1 and generation = $2
 		on conflict (issue, generation) do update set tree = excluded.tree,
 		started_at = least(run_retros.started_at, excluded.started_at),
@@ -391,10 +392,13 @@ func (s *Postgres) CarryRunRetro(ctx context.Context, tx pgx.Tx, issue string, f
 			then excluded.retro_beside_merge else run_retros.retro_beside_merge end,
 		task_attestations = case when excluded.started_at < run_retros.started_at
 			then excluded.task_attestations else run_retros.task_attestations end`,
-		issue, int64(fromGen), int64(toGen), toTree); err != nil {
+		issue, int64(fromGen), int64(toGen), toTree)
+	if err != nil {
 		return fmt.Errorf("carry run %d of %s to run %d in %s: %w", fromGen, issue, toGen, toTree, err)
 	}
-	noteCloseWaitsInput(ctx, issue)
+	if tag.RowsAffected() != 0 {
+		pg.TouchIssue(ctx, issue)
+	}
 	return nil
 }
 

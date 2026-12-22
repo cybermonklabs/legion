@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -584,7 +585,7 @@ func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, de
 			rows.Close()
 			return fmt.Errorf("%s: read the pull requests to delete: %w", describe, err)
 		}
-		noteCloseWaitsInput(ctx, pr.Issue)
+		pg.TouchIssue(ctx, pr.Issue)
 		if pr.State != PullRequestMerged || pr.MergedIntoIssueBase {
 			continue
 		}

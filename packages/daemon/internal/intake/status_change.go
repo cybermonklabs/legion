@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 
+	"github.com/sjawhar/envoy/fold"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
@@ -38,8 +39,8 @@ type StatusChange struct {
 	personBearer   string
 }
 
-// Person is the person who wrote the event, named directly by a user actor or proved by
-// Dispatch's status stamp on a bearer write. It is empty when the event names no person.
+// Person is the canonical login of the person who wrote the event, named directly by a user actor
+// or proved by Dispatch's status stamp on a bearer write. It is empty when the event names no person.
 func (c StatusChange) Person() string {
 	if c.personBearer != "" {
 		return c.personBearer
@@ -52,10 +53,10 @@ func (c StatusChange) ByPerson() bool {
 	return c.Actor.Person() || c.personBearer != ""
 }
 
-// personOf is the person actor names as an event's author: only a user actor with an id is one.
+// personOf gives a user actor's canonical login, and an empty string for any other actor.
 func personOf(actor dispatch.Actor) string {
 	if actor.Person() && actor.ID != "" {
-		return actor.ID
+		return fold.Login(actor.ID)
 	}
 	return ""
 }
@@ -69,12 +70,13 @@ type statusEventPayload struct {
 	ClosedByPerson bool     `json:"closed_by_person"`
 }
 
-// bearerPerson is the owner Dispatch proved made this status change with their own credential.
+// bearerPerson gives the canonical login of the owner whose personal credential Dispatch proved
+// made the status change.
 // A session's owner alone is not proof. Older personal closes carry only closed_by_person.
 func (p statusEventPayload) bearerPerson(event dispatchEvent, changed, daemonActor bool) string {
 	if changed && !daemonActor && event.Actor.Kind == "session" &&
 		(p.StatusByPerson || event.Type == "issue.closed" && p.ClosedByPerson) {
-		return event.Actor.Owner
+		return fold.Login(event.Actor.Owner)
 	}
 	return ""
 }

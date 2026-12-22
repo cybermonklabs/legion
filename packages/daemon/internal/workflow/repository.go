@@ -308,11 +308,7 @@ func (e *Engine) ApplyRepositoryChange(ctx context.Context, tx pgx.Tx, issue rec
 	e.HearRepository(ctx, resolution.GitHubRepo)
 	e.logOnCommit(ctx, "workflow: an issue's repository follows the one Dispatch resolves it to", "issue", issue.Key,
 		"from", issue.Repo, "to", resolution.Repo, "at", at)
-	if err := e.reopenEndsWhileLeft(ctx, tx, issue.Key, resolution.GitHubRepo); err != nil {
-		return err
-	}
-	// Correction changes repository and pull request rows, not the issue fields in the close input.
-	return e.refreshCloseWaitsOutsideFact(ctx, tx, &issue)
+	return e.reopenEndsWhileLeft(ctx, tx, issue.Key, resolution.GitHubRepo)
 }
 
 // reopenEndsWhileLeft is the return of issue to repo, a repository it worked on before, under

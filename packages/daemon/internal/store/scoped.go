@@ -36,9 +36,12 @@ type factGated interface {
 // whose transaction is open, write joins it under a savepoint, in that transaction's connection
 // class, and takes the barrier there with no gate and no retry of its own: the open transaction's
 // runner retries it.
+//
+// An opted-in pool observes each touched issue once after the outer write, under the same
+// barrier and before commit (Pool.ObserveIssueWrites).
 func TransactScoped(ctx context.Context, pool TxPool, what string, scope treelock.Scope, write func(context.Context, pgx.Tx) error) error {
 	if pg.CommitScoped(ctx) {
-		return pg.TransactRaw(ctx, pool, pgx.TxOptions{}, scopedWrite(what, scope, write, nil))
+		return pg.TransactRaw(ctx, pool, pgx.TxOptions{}, scopedWrite(what, scope, write, nil, nil))
 	}
 	ctx = pg.InClass(ctx, pg.ClassFacts)
 	for attempt := 1; ; attempt++ {
@@ -68,14 +71,18 @@ func scopedAttempt(ctx context.Context, pool TxPool, what string, scope treelock
 		}
 	}
 	defer release()
-	return pg.TransactRaw(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, scopedWrite(what, scope, write, release))
+	var observe *pg.IssueWriteObserver
+	if guarded, ok := pool.(*Pool); ok {
+		observe = guarded.issueWriteObserver.Load()
+	}
+	return pg.TransactRaw(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, scopedWrite(what, scope, write, release, observe))
 }
 
 // scopedWrite is the body of a transaction under the runner: the take of scope, then write. In an
 // attempt's own transaction, release is the attempt's gate release, which becomes the first commit
 // hook, and the held record is marked the runner's; a join (release nil) takes under the record of
 // the transaction it joins.
-func scopedWrite(what string, scope treelock.Scope, write func(context.Context, pgx.Tx) error, release func()) func(context.Context, pgx.Tx) error {
+func scopedWrite(what string, scope treelock.Scope, write func(context.Context, pgx.Tx) error, release func(), observe *pg.IssueWriteObserver) func(context.Context, pgx.Tx) error {
 	return func(ctx context.Context, tx pgx.Tx) error {
 		if release != nil {
 			pg.OnCommitReleasing(ctx, release)
@@ -83,6 +90,9 @@ func scopedWrite(what string, scope treelock.Scope, write func(context.Context, 
 		}
 		if err := treelock.Take(ctx, tx, scope); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
+		}
+		if observe != nil {
+			pg.ObserveIssueWrites(ctx, *observe)
 		}
 		return write(ctx, tx)
 	}

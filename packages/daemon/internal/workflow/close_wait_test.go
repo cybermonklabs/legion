@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The tree the tests of a merged issue's close drive: the root LEGION-208, its child LEGION-209,
@@ -61,6 +63,7 @@ func newWaitRigOn(t *testing.T, pool *pgxpool.Pool, role claim.Role) *waitRig {
 	rig := &waitRig{t: t, pool: pool, now: waitMergedAt.Add(time.Minute)}
 	rig.engine = New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
 		ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: role, Clock: func() time.Time { return rig.now }}, nil, testCore)
+	testpg.ForProject(pool).(*store.Pool).ObserveIssueWrites(rig.engine.RefreshCloseWaits)
 	rig.apply = applyFacts(t, rig.pool, rig.engine)
 	return rig
 }

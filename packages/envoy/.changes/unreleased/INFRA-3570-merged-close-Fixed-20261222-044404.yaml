@@ -11,6 +11,9 @@ body: |-
   the daemon can restore that status with a status-only PATCH and the current event sequence.
   For a person's close, the report must name the requester and Dispatch must prove a different
   person closed it. A person's later close of an ancestor keeps the issue closed.
+  Dispatch stamps actual status changes made with a person's own credential with `status_by_person`.
+  For a personal bearer write, the event's session actor names that person as its owner. A
+  person's pod token does not get the stamp.
 time: 2026-12-22T04:44:04Z
 custom:
   Issue: INFRA-3570

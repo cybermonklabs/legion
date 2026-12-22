@@ -959,13 +959,9 @@ func (e *Engine) closeCheckOfARunThatLeft(ctx context.Context, tx pgx.Tx, issue 
 	return nil
 }
 
-// judgedMerge is what a judge of the wait of an issue's merge found (judgeMergeWait): whether the
-// merge in hand moved the issue on, out of merging (closeMerged), or out of verifying for an issue
-// that waited there (judgeVerifyingSet), and the links of its set that hold it (setHolds). Both
-// are empty where no merge in hand was judged: an issue that awaits no merge, or whose task's
-// merge is not met. waits marks a merge in hand held only by this process's boot, in merging or
-// verifying, until the boot has taken the links of the running issues (AwaitBoot). The boot's
-// sweep moves it on as this judge would have.
+// judgedMerge says whether a recorded merge moved its issue, which links still hold it,
+// or whether it waits for boot to take the running issues' links. A zero result means
+// no move or link hold was found, such as a stopped child with another unfinished task.
 type judgedMerge struct {
 	moved bool
 	holds []heldLink
@@ -980,6 +976,9 @@ func (e *Engine) judgeMergeWait(ctx context.Context, tx pgx.Tx, key string, appl
 	}
 	if issue.Phase == phase.Verifying {
 		return e.judgeVerifyingSet(ctx, tx, *issue, applied, why)
+	}
+	if stoppedChild(*issue) {
+		return e.stoppedMergeVerifies(ctx, tx, *issue, applied)
 	}
 	if !awaitsMerge(*issue) {
 		return judgedMerge{}, nil
@@ -1073,28 +1072,19 @@ func (e *Engine) reenterVerifying(ctx context.Context, tx pgx.Tx, issue record.I
 // closeAwaitingMerge takes the merge of merged, which waited on a pull request of its set.
 func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged record.Issue, applied *record.PullRequest, why string) (judgedMerge, error) {
 	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, merged.Key)
-	if err != nil || pr == nil || pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase {
+	if err != nil || !e.ownMergeTakes(merged, pr) {
 		return judgedMerge{}, err
 	}
 	s, err := pullRequestScope(ctx, e.store, tx, merged, *pr)
 	if err != nil {
 		return judgedMerge{}, err
 	}
-	holds, err := e.closeMerged(ctx, tx, s, pr, applied)
-	if err != nil || len(holds) > 0 {
-		return judgedMerge{holds: holds}, err
-	}
-	now, err := e.store.Issue(ctx, tx, merged.Key)
-	if err != nil {
-		return judgedMerge{}, err
-	}
-	if now == nil || !awaitsMerge(*now) {
+	outcome, err := e.closeMerged(ctx, tx, s, pr, applied)
+	if err == nil && outcome.moved {
 		e.logOnCommit(ctx, "workflow: a merge in hand moves its issue on where the wait of its merge is judged again",
 			"issue", merged.Key, "pullRequest", prName(pr.Repo, pr.Number), "why", why)
-		return judgedMerge{moved: true}, nil
 	}
-	waits, err := e.awaitsBoot(ctx, tx)
-	return judgedMerge{waits: waits}, err
+	return judgedMerge{moved: outcome.moved, holds: outcome.holds, waits: outcome.stays == stoppedMergeWaitsForBoot}, err
 }
 
 // awaitsMerge says whether issue awaits its merge: it stands in merging (record.StandsIn), held

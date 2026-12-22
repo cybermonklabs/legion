@@ -11,7 +11,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The end rule of a step's run reads three inputs the store writes - the issue's record, its pull
@@ -58,40 +60,76 @@ func TestEachWriterOfAnEndInputKeepsItsIssue(t *testing.T) {
 	})
 }
 
-func TestCloseWaitWritesAreCoalescedWithoutSettlingCloseOnlyIssues(t *testing.T) {
+func TestIssueWriteObserverCoalescesDirectWritesWithoutRequiringSettlement(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
-	const requestIssue, handoverIssue, standingIssue = "LEGION-311", "LEGION-312", "LEGION-313"
+	const standingIssue, handoverIssue, requestIssue, rolledBackIssue = "LEGION-311", "LEGION-312", "LEGION-313", "LEGION-314"
 	inTx(t, st, func(tx pgx.Tx) {
-		for _, key := range []string{requestIssue, handoverIssue, standingIssue} {
+		for _, key := range []string{standingIssue, handoverIssue, requestIssue, rolledBackIssue} {
 			must(t, writeIssue(t.Context(), tx, records, issueFixture(key)))
 		}
 	})
-	inTx(t, st, func(tx pgx.Tx) {
-		ctx := WithIssueWrites(t.Context())
-		request := Defect{Issue: requestIssue, Generation: 1, Kind: DefectKindRequest, Role: RequesterPerson,
-			Text: "Please revise the change.", Person: "the-asker", ReportedAt: time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC), CarriedBy: 1}
+	var observed []string
+	st.Pool().ObserveIssueWrites(func(_ context.Context, _ pgx.Tx, key string) error {
+		observed = append(observed, key)
+		return nil
+	})
+	putRequest := func(ctx context.Context, tx pgx.Tx, key string) error {
+		_, err := records.PutDefect(ctx, tx, Defect{Issue: key, Generation: 1, Kind: DefectKindRequest, Role: RequesterPerson,
+			Text: "Please revise the change.", Person: "the-asker", ReportedAt: time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC), CarriedBy: 1})
+		return err
+	}
+	must(t, store.Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return putRequest(ctx, tx, rolledBackIssue)
+	}))
+	if len(observed) != 0 {
+		t.Fatalf("observer ran without the project barrier: %v", observed)
+	}
+	scoped := func(write func(context.Context, pgx.Tx) error) error {
+		return store.TransactScoped(t.Context(), st.Pool(), "write the records", treelock.Exclusive(), write)
+	}
+	must(t, scoped(func(ctx context.Context, tx pgx.Tx) error {
+		ctx = WithIssueWrites(ctx)
 		for range 2 {
-			_, err := records.PutDefect(ctx, tx, request)
-			must(t, err)
-		}
-		if keys := CloseWaitsInputsWritten(ctx); !slices.Equal(keys, []string{requestIssue}) {
-			t.Errorf("close inputs after two requests: %v, want [%s]", keys, requestIssue)
+			must(t, putRequest(ctx, tx, requestIssue))
 		}
 		if keys := IssuesWritten(ctx); len(keys) != 0 || RecordsWritten(ctx) {
 			t.Errorf("requests alone must not trigger settlement or admission, got %v and %t", keys, RecordsWritten(ctx))
 		}
+		err := pg.Savepoint(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
+			must(t, putRequest(ctx, tx, requestIssue))
+			must(t, putRequest(ctx, tx, rolledBackIssue))
+			return errRolledBack
+		})
+		if !errors.Is(err, errRolledBack) {
+			t.Fatalf("savepoint returned %v; want the rollback error", err)
+		}
 		must(t, records.PutHandover(ctx, tx, Handover{Issue: handoverIssue, Tree: handoverIssue, Generation: 1}))
-		for _, key := range []string{standingIssue, requestIssue} {
-			must(t, writeIssue(ctx, tx, records, issueFixture(key)))
-		}
-		if keys := CloseWaitsInputsWritten(ctx); !slices.Equal(keys, []string{requestIssue, standingIssue}) {
-			t.Errorf("close inputs after the standing writes: %v, want [%s %s]", keys, requestIssue, standingIssue)
-		}
+		must(t, store.TransactScoped(ctx, st.Pool(), "write the standing rows", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			for _, key := range []string{standingIssue, requestIssue} {
+				must(t, writeIssue(ctx, tx, records, issueFixture(key)))
+			}
+			return nil
+		}))
 		if keys := IssuesWritten(ctx); !slices.Equal(keys, []string{handoverIssue, standingIssue, requestIssue}) || !RecordsWritten(ctx) {
 			t.Errorf("settlement after the standing writes: %v, want [%s %s %s] and admission", keys, handoverIssue, standingIssue, requestIssue)
 		}
+		if len(observed) != 0 {
+			t.Errorf("observer ran before the transaction body finished: %v", observed)
+		}
+		return nil
+	}))
+	if !slices.Equal(observed, []string{standingIssue, requestIssue}) {
+		t.Fatalf("observer ran for %v; want the committed issues once each in key order", observed)
+	}
+	observed = nil
+	err := scoped(func(ctx context.Context, tx pgx.Tx) error {
+		must(t, putRequest(ctx, tx, rolledBackIssue))
+		return errRolledBack
 	})
+	if !errors.Is(err, errRolledBack) || len(observed) != 0 {
+		t.Fatalf("rolled-back transaction returned %v, observed %v; want the rollback error and no observation", err, observed)
+	}
 }
 
 // A fact runs the admission pass only where its transaction wrote a record of the project that

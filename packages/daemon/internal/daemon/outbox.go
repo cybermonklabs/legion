@@ -1961,11 +1961,10 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 // writes, which the row's own backoff waits out rather than this loop spinning on.
 const statusWriteReads = 3
 
-// writeStatus writes payload's status on the sequence of the read this row has just made
-// (dispatch.Client.SetStatusAt), so a change Dispatch recorded after that read is refused rather
-// than written over (dispatch://INFRA-714/spec R4). The sequence is the read's, never the one the
-// phase decision saw: every event moves it, the daemon's own posts included, so a row carrying
-// that older number would be refused almost every time.
+// writeStatus writes payload's status at the sequence of the row's latest read. Dispatch refuses
+// the write if the issue changed after that read (dispatch://INFRA-714/spec R4). Every event,
+// including the daemon's own posts, moves the sequence, so using the phase decision's earlier
+// sequence would almost always cause a refusal.
 //
 // ISSUE_CHANGED is no failure of the write and no permanent refusal (dispatch.PermanentRefusal),
 // so nothing is dropped over it. The row reads the issue again and writes again only while that
@@ -1987,15 +1986,10 @@ const statusWriteReads = 3
 // for it, so a kind nobody gave a rule fails its row before the first write and reaches Dispatch
 // with nothing, whichever path brought the row here.
 //
-// The rule sends a fenced patch; a next change's todo instead sends its row's UUID (nextChangeWrite).
-// The loop sends neither if Dispatch already shows the target. A fenced write does not take the
-// asker another route recorded below its reading. ISSUE_CHANGED and errOwnWriteFenced both ask
-// the loop to read again and apply the same rule to the new reading.
+// The loop asks the rule to write only if Dispatch does not already show the target. A fenced
+// write does not take the asker another route recorded below its reading. ISSUE_CHANGED and
+// errOwnWriteFenced both ask the loop to read again and apply the same rule to the new reading.
 func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, rule statusRowRule, read dispatch.Issue) error {
-	var nextChange *nextChangeWrite
-	if payload.Kind == record.NextChangeStatusRow {
-		nextChange = &nextChangeWrite{r: r, rule: rule}
-	}
 	for range statusWriteReads {
 		// A status Dispatch already shows is this row's work, done: the write is not made again,
 		// and the row counts as written. The repair queues a row on every turn while the record's
@@ -2006,13 +2000,7 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 				"row", row.ID, "issue", row.Issue, "status", payload.Status)
 			return nil
 		}
-		var changed bool
-		var err error
-		if nextChange != nil {
-			changed, err = nextChange.send(ctx, row, payload, read)
-		} else {
-			changed, err = rule.patch(ctx, r, row, payload, read)
-		}
+		changed, err := rule.patch(ctx, r, row, payload, read)
 		if err != nil || !changed {
 			return err
 		}
@@ -2237,7 +2225,7 @@ func ruleFor(kind record.StatusRowKind) (statusRowRule, error) {
 	case record.CloseStatusRow:
 		return closeRule{}, nil
 	case record.NextChangeStatusRow:
-		return nextChangeRule{}, nil
+		return &nextChangeRule{}, nil
 	default:
 		return nil, fmt.Errorf("status row kind %q has no rule", kind)
 	}

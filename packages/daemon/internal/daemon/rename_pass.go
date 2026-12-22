@@ -78,9 +78,8 @@ type renamePass struct {
 	// (pg.OnCommit): the refresher's read of the live records (wakeLive), so the cache set and
 	// the heard set name the new names. A write whose reply is lost and that the store says
 	// committed still wakes it, and its retry, which finds no row on the `from`, wakes nothing.
-	written           func()
-	refreshCloseWaits func(context.Context, pgx.Tx, string) error
-	log               *slog.Logger
+	written func()
+	log     *slog.Logger
 }
 
 // renameKeep is a rename pass's live-pod rule (renamePass.keep).
@@ -325,11 +324,6 @@ func (p renamePass) write(ctx context.Context, issue, from, to string) (record.R
 		if !wrote {
 			return nil
 		}
-		if p.refreshCloseWaits != nil {
-			if err := p.refreshCloseWaits(ctx, tx, issue); err != nil {
-				return err
-			}
-		}
 		deleted := written.Deleted
 		pg.OnCommit(ctx, func() {
 			for _, deleted := range deleted {
@@ -362,11 +356,7 @@ func (w *workflowRuntime) renamePass(keep renameKeep) renamePass {
 	if log == nil {
 		log = slog.Default()
 	}
-	pass := renamePass{pool: w.pool, project: w.dispatchProject, renames: w.renames(), transferred: w.renameTransfer, keep: keep, written: w.wakeLive, log: log}
-	if w.engine != nil {
-		pass.refreshCloseWaits = w.engine.RefreshCloseWaits
-	}
-	return pass
+	return renamePass{pool: w.pool, project: w.dispatchProject, renames: w.renames(), transferred: w.renameTransfer, keep: keep, written: w.wakeLive, log: log}
 }
 
 // renameTransfer is whether GitHub shows that pair's transfer has happened, the rename pass's

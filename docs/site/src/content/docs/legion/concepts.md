@@ -977,14 +977,15 @@ the issue's status. If a session or the controller writes a status the workflow 
 the daemon sets it back to the status the workflow chooses.
 The daemon reports `closeWaits` when the issue is verifying, its own pull request merged in this
 generation, its next change has an open or merged pull request, or it is running a person's
-request for a next change with no pull request yet. In a project the parent-status rule covers
-or below one, Dispatch refuses a close that waits unless it comes from the daemon or a person.
-If the daemon names the person whose Todo started the change, Dispatch takes only that
-person's close or the daemon's. It refuses another person's close before saving it and names the
-requester. An older daemon that gives no name leaves the permission for people unchanged.
-The daemon can restore a close that reached Dispatch before it knew. It restores the previous
-status that Dispatch recorded on the close event. A later phase-status write uses the event
-sequence of the restoration.
+request for a next change with no pull request yet. In a listed project or below an issue in a
+listed project, Dispatch refuses a close that waits unless it comes from the daemon or a person.
+In that same scope, if the daemon names the person whose Todo started the change, Dispatch takes
+only that person's close or the daemon's. It refuses another person's close before saving it and
+names the requester. An older daemon that gives no name leaves the permission for people unchanged.
+The daemon can undo a close that reached Dispatch before the report. It restores the status
+recorded as `previous_status` on the close event. For older close events without that field, the
+daemon reads the previous status from the issue's event history. A later phase-status write uses
+the event sequence of the restoration.
 The issue holds no admission slot, no worker starts for the phase, and the move suspends no role.
 It stays there until all of these hold:
 
@@ -1229,12 +1230,12 @@ When merged work awaits verification, Legion sets back an agent session's `done`
 verification with `backlog` or `icebox`. The pause keeps the agreed checks, and `todo` resumes
 verification. A controller cannot mark merged work done. The owning architect's `done` on a merged
 child is also set back.
-A child whose stopped task does not await its merge stays held when the pull request merges.
-Its owning architect's `done` moves it into `verifying` and Legion sets its status back to `testing`.
-The child's checks still decide its close.
-Where that cannot be done (a next change of it has merged no pull request of its own, another task
-of its plan is not done, a pull request of its set holds the close, or the daemon's boot has still
-to take the running issues' links), the child stays held and the set-back says why.
+A child held because its task stopped moves into `verifying` when its own pull request merges
+in the current generation, without a `done` from its architect. The move waits until no other
+task still owes work, no pull request in the issue's set holds the close, and the daemon has
+loaded the running issues' links. At startup, the daemon applies the same rule to already-recorded
+merges. The child's checks still decide whether Legion closes it. A child parked on the board
+keeps its status when its pull request merges.
 `close_root` is refused for a root whose own pull request merged, which closes by its checks.
 Where its architect judges the rest moot, it withdraws each defect with its reason and asks a
 person, whose `done` closes the root.
@@ -1260,8 +1261,9 @@ that run after the merge.
 It reads that work in the comment that begins `Reopened after an early close:`, or else in the
 reason of whoever asked.
 A request of a person ends with no pull request only on that person's `done`.
-If the daemon names the person whose Todo started a change that has no pull request, Dispatch
-refuses another person's `done` and names the requester.
+In a listed project or below an issue in a listed project, if the daemon names the person whose
+Todo started a change that has no pull request, Dispatch refuses another person's `done` and
+names the requester.
 The initiating person's close can leave an older request from a different person open.
 Legion's message names each request left open and who can end it: that person sets the issue to
 `icebox`, then to `done`, which does not start another change.

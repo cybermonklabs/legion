@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 // The writer of this release's one-time rename pass: the daemon writes
@@ -330,5 +331,9 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 		return RenameWrite{}, err
 	}
 	written.Rows[RenameTableCloseComments] = moved
+	if len(written.Deleted) != 0 || written.Rows[RenameTableIssues] != 0 || written.Rows[RenameTableMergeSnapshot] != 0 ||
+		written.Rows[RenameTablePullRequests] != 0 || written.Rows[RenameTablePullRequestLinks] != 0 {
+		pg.TouchIssue(ctx, issue)
+	}
 	return written, nil
 }
