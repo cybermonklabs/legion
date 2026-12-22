@@ -162,15 +162,6 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 		machine = "isolation-" + string(kind)
 	case config.NATSTopology:
 		inbox = natsgrant.TopologyInbox
-	case config.NATSConsumerAge:
-		inbox = natsgrant.ConsumerAgeInbox
-	case config.NATSCaptureRead:
-		inbox = natsgrant.CaptureReadInbox
-	case config.NATSOperator:
-		inbox = natsgrant.OperatorInbox
-	case config.NATSProbe:
-		inbox = natsgrant.HoldProbe().Subscribe[0]
-		reply = inbox
 	default:
 		t.Fatalf("no service entry and reply inbox for kind %q", kind)
 	}
