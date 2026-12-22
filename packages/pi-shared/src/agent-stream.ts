@@ -53,7 +53,7 @@ import {
   type UncountedRows,
 } from "./agent-stream-history";
 import { contentText } from "./card-content";
-import { storedFacts } from "./read-once";
+import { storedFacts, storedTag } from "./read-once";
 
 export type { AgentStreamHistoryRead, AgentStreamHistorySource } from "./agent-stream-history";
 export { conversationPlace } from "./agent-stream-history";
@@ -410,12 +410,11 @@ function readMessage(raw: unknown, untimed?: number): ReadableMessage | null {
   };
 }
 
-/** A message's tag: a user or custom message's through `storedFacts`, since an older entry's tag
+/** A message's tag: a user or custom message's through `storedTag`, since an older entry's tag
  *  sits behind an accessor that reads its record again, and on walks of the whole branch. */
 function readTag(message: HostMessage): string | undefined {
-  const tag =
-    message.role === "user" || message.role === "custom" ? storedFacts(message).tag : message.tag;
-  return typeof tag === "string" ? tag : undefined;
+  if (message.role === "user" || message.role === "custom") return storedTag(message);
+  return typeof message.tag === "string" ? message.tag : undefined;
 }
 
 /** A string field of an object the host handed over, if it is one. */
@@ -437,12 +436,13 @@ function streamedCard(host: HostMessage): boolean {
 
 /** The ring slot a message occupies, or null for a message this build does not carry. A tagged
  *  user message's slot names its tag too: two Sends can be stamped in the same millisecond. So
- *  does a card's: the wake's id for it, else the event it shows, else a digest of what it says.
- *  A card that names neither (one of the plugin's own notices) has nothing else that holds across
- *  its records: the pinned Oh My Pi hands `message_end` a copy of the message `message_start`
- *  was handed (`cloneMessageNotification`, `extensibility/extensions/lifecycle-mirror.ts`), and a
- *  process that takes up the session reads it from the transcript (`restore`). Two such notices
- *  stamped in the same millisecond say different things. */
+ *  does a card's (`StoredFacts.cardKey`): the wake's id for it, else the event it shows, else the
+ *  Dispatch message it reports, else a digest of what it says. A card that names none of those
+ *  (one of the plugin's own notices) has nothing else that holds across its records: the pinned
+ *  Oh My Pi hands `message_end` a copy of the message `message_start` was handed
+ *  (`cloneMessageNotification`, `extensibility/extensions/lifecycle-mirror.ts`), and a process
+ *  that takes up the session reads it from the transcript (`restore`). Two such notices stamped
+ *  in the same millisecond say different things. */
 function keyFor(message: ReadableMessage): string | null {
   if (message.role === "toolResult") {
     return message.toolCallId === undefined ? null : `t:${message.toolCallId}`;
@@ -462,14 +462,8 @@ function keyFor(message: ReadableMessage): string | null {
   }
   if (message.role === "custom") {
     if (!streamedCard(message.host)) return null;
-    const { cardDigest, details } = storedFacts(message.host);
-    const card =
-      stringField(details, "envoyCard") ??
-      stringField(details, "event_id") ??
-      stringField(details, "dispatchMessageId") ??
-      cardDigest ??
-      "";
-    return `m:${agentStreamPiCardId(message.timestamp, card)}`;
+    const { cardKey } = storedFacts(message.host);
+    return cardKey === undefined ? null : `m:${agentStreamPiCardId(message.timestamp, cardKey)}`;
   }
   if (message.role !== "user") return null;
   return message.tag === undefined
@@ -938,8 +932,9 @@ export class AgentStreamPublisher {
   /** The newest `seq` a viewer can have read: every entry the ring held while one watched. Only
    *  entries above it are placed again when the whole transcript is read. */
   #observedThrough = 0;
-  /** The transcript's rows a history page reads (`#indexed`), for the attached history, kept only
-   *  while a viewer watches: it holds the source's whole array of messages. */
+  /** The transcript's rows a history page reads (`#indexed`), for the attached history. It holds
+   *  the source's whole array of messages, so it goes at the first record, arm or page read after
+   *  the watch lapses; a session that records nothing and is not watched keeps it until then. */
   #pageIndex: PageIndex | undefined;
   #conversation: AgentStreamConversationFrame | undefined;
   /** Keys the host has settled. A settled message is final; see the class note. */
@@ -1425,6 +1420,7 @@ export class AgentStreamPublisher {
     source?: "journal" | "update" | AgentStreamPosition,
     written = true
   ): boolean {
+    if (this.#pageIndex !== undefined && !this.watched) this.#pageIndex = undefined;
     const { entry, moved } = this.#keep(
       raw,
       streaming,
@@ -2164,16 +2160,14 @@ export class AgentStreamPublisher {
     return index;
   }
 
-  /** The page of `boundary` from the ring and the transcript, the ring's copy of a row winning: a
-   *  source whose messages are no array is read into one, which gets an index of its own. A row of
-   *  the transcript is drawn from the record its array holds now. */
+  /** The page of `boundary` from the ring and the transcript, the ring's copy of a row winning. A
+   *  row of the transcript is drawn from the record its array holds now. */
   async #transcriptPage<M, Body>(
     history: AttachedHistory,
     boundary: HistoryBoundary,
     transcript: AgentStreamHistoryRead<M, Body>
   ): Promise<AgentStreamHistoryPage | undefined> {
-    const read = transcript.messages;
-    const messages: readonly M[] = Array.isArray(read) ? read : [...read];
+    const messages = transcript.messages;
     const index = await this.#indexed(history, messages, transcript.positionOf);
     if (index === undefined) return undefined;
     const selection = selectHistoryPage(

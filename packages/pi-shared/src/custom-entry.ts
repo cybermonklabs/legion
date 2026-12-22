@@ -14,13 +14,18 @@
 export function customEntries(entries: readonly unknown[], customType: string): unknown[] {
   const found: unknown[] = [];
   for (const entry of entries) {
-    if (typeof entry !== "object" || entry === null) continue;
-    if (!("type" in entry) || entry.type !== "custom") continue;
-    if (!("customType" in entry) || entry.customType !== customType) continue;
-    if (!("data" in entry)) continue;
-    found.push(entry.data);
+    const data = customData(entry, customType);
+    if (data !== undefined) found.push(data);
   }
   return found;
+}
+
+/** The data of `entry` when it is a `customType` entry that holds data, else undefined. */
+export function customData(entry: unknown, customType: string): unknown {
+  if (typeof entry !== "object" || entry === null) return undefined;
+  if (!("type" in entry) || entry.type !== "custom") return undefined;
+  if (!("customType" in entry) || entry.customType !== customType) return undefined;
+  return "data" in entry ? entry.data : undefined;
 }
 
 /**
@@ -56,71 +61,4 @@ export function lastCustomEntry<T>(
     }
   }
   return undefined;
-}
-
-/** What a `grownFold` has walked of one array: how far, the entry it ended at, and its state. */
-interface GrownState<S> {
-  length: number;
-  tip: unknown;
-  readonly state: S;
-}
-
-/** How many arrays of one session a `grownFold` keeps a walk of: a reader is handed one kind. */
-const GROWN_WALKS_KEPT = 4;
-
-/**
- * A walk of a session's entries (`sessionManager.getBranch` or `getEntries`) that folds each into
- * a state made by `start` (`step`, in order) and, handed an array again as it grows at its end,
- * folds only the entries it gained. A request reads every entry of a long session this way once,
- * not on each request: the host builds a new array on each call, and an older entry's fields sit
- * behind accessors. An array is known by its first entry and by the entry at the end of what was
- * walked: of two branches from one root, or a branch and the entries in the order written, one
- * that holds that entry at that place holds the same entries before it. The longest walk an array
- * holds is taken up, and any other array is walked from its start. The state it answers goes on
- * growing with later calls, so a caller reads it before the next call and keeps none of it.
- */
-export function grownFold<S>(
-  start: () => S,
-  step: (state: S, entry: unknown) => void
-): (entries: readonly unknown[]) => S {
-  const walks = new WeakMap<object, GrownState<S>[]>();
-  return (entries) => {
-    const root = entries[0];
-    if (typeof root !== "object" || root === null) {
-      const state = start();
-      for (const entry of entries) step(state, entry);
-      return state;
-    }
-    const walked = walks.get(root) ?? [];
-    let walk: GrownState<S> | undefined;
-    for (const known of walked) {
-      if (known.length > entries.length || entries[known.length - 1] !== known.tip) continue;
-      if (walk === undefined || known.length > walk.length) walk = known;
-    }
-    if (walk === undefined) {
-      walk = { length: 0, state: start(), tip: undefined };
-      walked.unshift(walk);
-      if (walked.length > GROWN_WALKS_KEPT) walked.pop();
-      walks.set(root, walked);
-    }
-    for (let index = walk.length; index < entries.length; index += 1) {
-      step(walk.state, entries[index]);
-    }
-    walk.length = entries.length;
-    walk.tip = entries.at(-1);
-    return walk.state;
-  };
-}
-
-/** A `grownFold` that keeps, in order, what `pick` finds in each entry. */
-export function grownWalk<T>(
-  pick: (entry: unknown) => T | undefined
-): (entries: readonly unknown[]) => readonly T[] {
-  return grownFold<T[]>(
-    () => [],
-    (found, entry) => {
-      const kept = pick(entry);
-      if (kept !== undefined) found.push(kept);
-    }
-  );
 }

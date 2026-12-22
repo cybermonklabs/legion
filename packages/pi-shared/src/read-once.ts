@@ -51,30 +51,36 @@ const IDENTITY_DETAILS = [
 
 /** What a message the host wrote says of itself, as `storedFacts` read it. */
 export interface StoredFacts {
-  /** A user or custom message's `tag`. */
-  readonly tag?: unknown;
+  /** A user or custom message's `tag`, when it is a string. */
+  readonly tag?: string;
   /** A custom message's `details`, kept to its identity fields (`IDENTITY_DETAILS`); undefined
    *  where it has no details object. */
   readonly details?: Readonly<Record<string, unknown>>;
-  /** What keys an Envoy card whose details name no event: the digest of what it says
-   *  (`cardContentDigest`), and the event its rendered text names (`cardEventID`). Each reader
-   *  takes the key its own rule falls back to; the content itself is not kept. */
-  readonly cardDigest?: string;
+  /** The slot an Envoy card takes in the agent stream: its wake's id, else the event it shows,
+   *  else the Dispatch message it reports, else the digest of what it says (`cardContentDigest`).
+   *  The content itself is not kept. */
+  readonly cardKey?: string;
+  /** The event an Envoy card's rendered text names (`cardEventID`), for a card whose details
+   *  name no event. */
   readonly cardEvent?: string;
 }
 
 const NO_FACTS: StoredFacts = {};
 
-function named(details: Readonly<Record<string, unknown>> | undefined, field: string): boolean {
+function named(
+  details: Readonly<Record<string, unknown>> | undefined,
+  field: string
+): string | undefined {
   const value = details?.[field];
-  return typeof value === "string" && value !== "";
+  return typeof value === "string" && value !== "" ? value : undefined;
 }
 
 function readFacts(value: object): StoredFacts | undefined {
   const role = "role" in value ? value.role : undefined;
   const custom = role === "custom" || ("type" in value && value.type === "custom_message");
   if (!custom && role !== "user") return undefined;
-  const tag = "tag" in value ? value.tag : undefined;
+  const rawTag: unknown = "tag" in value ? value.tag : undefined;
+  const tag = typeof rawTag === "string" ? rawTag : undefined;
   if (!custom) return tag === undefined ? undefined : { tag };
   const raw: unknown = "details" in value ? value.details : undefined;
   let details: Record<string, unknown> | undefined;
@@ -84,16 +90,19 @@ function readFacts(value: object): StoredFacts | undefined {
       if (field in raw) details[field] = Reflect.get(raw, field);
     }
   }
-  const card = "customType" in value && value.customType === "envoy-message";
-  if (!card || named(details, "event_id")) {
-    return { tag, ...(details === undefined ? {} : { details }) };
-  }
+  const facts = {
+    ...(tag === undefined ? {} : { tag }),
+    ...(details === undefined ? {} : { details }),
+  };
+  if (!("customType" in value) || value.customType !== "envoy-message") return facts;
+  const card = named(details, "envoyCard");
+  const event = named(details, "event_id");
+  if (event !== undefined) return { ...facts, cardKey: card ?? event };
   const content: unknown = "content" in value ? value.content : undefined;
   const cardEvent = cardEventID(cardText(content));
   return {
-    tag,
-    ...(details === undefined ? {} : { details }),
-    cardDigest: cardContentDigest(content),
+    ...facts,
+    cardKey: card ?? named(details, "dispatchMessageId") ?? cardContentDigest(content),
     ...(cardEvent === undefined ? {} : { cardEvent }),
   };
 }
@@ -110,4 +119,9 @@ const readFactsOnce = readOnce(readFacts);
 export function storedFacts(value: object): StoredFacts {
   const source: unknown = Reflect.get(value, STORED_SOURCE);
   return readFactsOnce(typeof source === "object" && source !== null ? source : value) ?? NO_FACTS;
+}
+
+/** A user or custom message's tag, read once per process (`storedFacts`). */
+export function storedTag(value: unknown): string | undefined {
+  return typeof value === "object" && value !== null ? storedFacts(value).tag : undefined;
 }

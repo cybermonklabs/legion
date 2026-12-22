@@ -1,7 +1,8 @@
 import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts";
 import type { AgentStreamEvent } from "@legion/pi-shared/agent-stream";
+import { grownFold } from "@legion/pi-shared/grown-fold";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
-import { readOnce, STORED_SOURCE, storedFacts } from "@legion/pi-shared/read-once";
+import { readOnce, STORED_SOURCE, storedFacts, storedTag } from "@legion/pi-shared/read-once";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import {
   ANSWERS_SENT_ENTRY,
@@ -299,15 +300,8 @@ export function nativeUserTurn(message: unknown): message is NativeUserTurn {
   );
 }
 
-/** A user turn's tag, read once per process (`storedFacts`): an older message's tag sits behind an
- *  accessor that reads its stored record again. */
-function turnTag(turn: NativeUserTurn): string | undefined {
-  const { tag } = storedFacts(turn);
-  return typeof tag === "string" ? tag : undefined;
-}
-
 export function isControllerStartTurn(turn: NativeUserTurn): boolean {
-  return turn.role === "user" && turnTag(turn) === CONTROLLER_START_TAG;
+  return turn.role === "user" && storedTag(turn) === CONTROLLER_START_TAG;
 }
 
 /** A typed `/skill:` invocation's turn, one object per entry, which names the entry
@@ -324,7 +318,7 @@ const typedSkillTurn = readOnce((value: object): NativeUserTurn | undefined => {
     get content(): unknown {
       return entry.content;
     },
-    ...(typeof tag === "string" && { tag }),
+    ...(tag !== undefined && { tag }),
   };
   Object.defineProperty(turn, STORED_SOURCE, { value: entry });
   return turn;
@@ -338,7 +332,7 @@ export function journalUserTurn(raw: unknown): NativeUserTurn | undefined {
 }
 
 function userTurnKey(message: NativeUserTurn): string {
-  return `${message.role}:${String(message.timestamp)}:${turnTag(message) ?? ""}`;
+  return `${message.role}:${String(message.timestamp)}:${storedTag(message) ?? ""}`;
 }
 
 /** Join notifications to committed records by the host's message timestamp and optional tag.
@@ -617,7 +611,7 @@ function typedSkillMessage(entry: Record<string, unknown>, message: Record<strin
     role: "user" as const,
     streamId: `u:omp:${id}`,
     timestamp,
-    ...(typeof tag === "string" && { tag }),
+    ...(tag !== undefined && { tag }),
     get content(): ConversationContent {
       const content = message.content;
       if (!Array.isArray(content)) return command;
@@ -900,8 +894,18 @@ export const AGENT_STREAM_BRANCH_ENTRY = "envoy-stream-branch";
 
 /** A `/clear` cuts the current branch even when a later compaction points farther back. */
 export function transcriptHistoryStart(branch: readonly unknown[]): number {
-  return branch.findLastIndex((entry) => fields(entry)?.type === "reset_boundary") + 1;
+  return historyStarts(branch).start;
 }
+
+/** How many entries of a branch the walk read, and the place after its last reset, walked once as
+ *  the branch grows: a page read and a branch decision read it on a branch of a long session. */
+const historyStarts = grownFold(
+  () => ({ read: 0, start: 0 }),
+  (walked, entry) => {
+    walked.read += 1;
+    if (fields(entry)?.type === "reset_boundary") walked.start = walked.read;
+  }
+);
 
 function transcriptResetId(branch: readonly unknown[], start: number): string | undefined {
   const id = transcriptEntryId(branch[start - 1]);

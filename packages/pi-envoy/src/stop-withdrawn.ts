@@ -1,4 +1,5 @@
-import { grownWalk } from "@legion/pi-shared/custom-entry";
+import { customData } from "@legion/pi-shared/custom-entry";
+import { grownWalk } from "@legion/pi-shared/grown-fold";
 import { userMessageTag } from "./untaken-messages";
 
 /** A private transcript entry for Dispatch inputs removed by a successful Stop abort call. */
@@ -15,23 +16,15 @@ export interface StopWithdrawn {
 type WithdrawalEvent = { readonly withdrew: readonly string[] } | { readonly took: string };
 
 const withdrawalEvents = grownWalk((entry): WithdrawalEvent | undefined => {
-  if (typeof entry !== "object" || entry === null || !("type" in entry)) return undefined;
+  const data = customData(entry, STOP_WITHDRAWN_ENTRY);
   if (
-    entry.type === "custom" &&
-    "customType" in entry &&
-    entry.customType === STOP_WITHDRAWN_ENTRY &&
-    "data" in entry
+    typeof data === "object" &&
+    data !== null &&
+    "messageIds" in data &&
+    Array.isArray(data.messageIds) &&
+    data.messageIds.every((id) => typeof id === "string")
   ) {
-    const data = entry.data;
-    if (
-      typeof data === "object" &&
-      data !== null &&
-      "messageIds" in data &&
-      Array.isArray(data.messageIds) &&
-      data.messageIds.every((id) => typeof id === "string")
-    ) {
-      return { withdrew: data.messageIds };
-    }
+    return { withdrew: data.messageIds };
   }
   const tag = userMessageTag(entry);
   return tag === undefined ? undefined : { took: tag };

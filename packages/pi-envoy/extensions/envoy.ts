@@ -247,7 +247,7 @@ import type {
   SideTurn,
   ToolResult,
 } from "@legion/pi-shared/pi-types";
-import { storedFacts } from "@legion/pi-shared/read-once";
+import { storedTag } from "@legion/pi-shared/read-once";
 import {
   type LegionNoticeSubscription,
   type LegionRoleClaim,
@@ -383,7 +383,7 @@ import {
   MESSAGE_TAKEN_ENTRY,
   messageTaken,
   NO_TAKES,
-  readWrittenMessages,
+  readTakesAhead,
   type SessionTakes,
   sessionTakes,
 } from "../src/untaken-messages";
@@ -4314,13 +4314,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       : legionRoleClaimBridge().managedSessions.has(session) ||
         readBranch().some(isLegionManagedEntry);
 
-  /** A user or custom message's tag, read once per process (`storedFacts`). */
-  const storedTag = (message: unknown): string | undefined => {
-    if (typeof message !== "object" || message === null) return undefined;
-    const { tag } = storedFacts(message);
-    return typeof tag === "string" ? tag : undefined;
-  };
-
   // Neither an untagged daemon RPC prompt nor a tagged controller start may use the legacy
   // text matcher, even if a pending Send contains the same words.
   const matchStreamTurn = (session: string, message: unknown, daemonRpc: boolean) => {
@@ -7730,8 +7723,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return NO_TAKES;
   };
 
-  // Reads that record a slice at a time before `answersTakes` reads it (`readWrittenMessages`).
-  // An unreadable record is `answersTakes`'s to report.
+  // Reads that record a slice at a time before `answersTakes` reads it (`readTakesAhead`). An
+  // unreadable record is `answersTakes`'s to report.
   const readAnswersTakes = async (
     session: string,
     own: SessionContext["sessionManager"]
@@ -7739,7 +7732,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (session === "") return;
     try {
       const entries = answersRecord(session, own);
-      if (entries !== undefined) await readWrittenMessages(entries);
+      if (entries !== undefined) await readTakesAhead(entries);
     } catch {}
   };
 
@@ -7775,7 +7768,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         const result = clean ?? withSkill ?? aged;
         return result === undefined ? undefined : { messages: result };
       }
-      let takesRead: Promise<void> | undefined;
       const messages = await withSessionAnswers(withSkill ?? aged ?? event.messages, {
         // The session's branch, read before the read and again after it: undefined once the host
         // is on another session than `id`, whose branch is not this request's, and the request
@@ -7793,10 +7785,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         compacting: () => liveSessionCompacting(id),
         read: async () => sessionAnswersText(id),
         takes: () => answersTakes(id, context.sessionManager),
-        readTakes: () => {
-          takesRead ??= readAnswersTakes(id, context.sessionManager);
-          return takesRead;
-        },
+        readTakes: () => readAnswersTakes(id, context.sessionManager),
         legacySnapshot: async (text, reason) => {
           const url = await sessionDispatchUrl(CONFIG_FILE, process.env, { cwd: process.cwd() });
           if (url === undefined || id === "") return undefined;

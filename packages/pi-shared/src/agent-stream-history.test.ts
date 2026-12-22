@@ -37,7 +37,7 @@ const assistant = (timestamp: number, text: string): AssistantMessage => ({
   timestamp,
 });
 
-function materializedHistory<M>(messages: Iterable<M>): AgentStreamHistoryRead<M> {
+function materializedHistory<M>(messages: readonly M[]): AgentStreamHistoryRead<M> {
   return { messages, withMessageBodies: (use) => use(async (message) => message) };
 }
 

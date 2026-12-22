@@ -1,5 +1,7 @@
 import { MOVED_SESSION_REASON } from "@legion/contracts/agent-stream";
 import type { UserInputResult } from "@legion/pi-shared/pi-types";
+import { customData } from "./custom-entry";
+import { grownFold, grownWalk } from "./grown-fold";
 
 /**
  * A person's direct message from Dispatch's Agents page, delivered as the session's own user turn
@@ -47,24 +49,20 @@ export function handledAttemptKey(messageId: string, attempt: number): string {
   return `${messageId}#${attempt}`;
 }
 
-/** The `{ message_id, attempt }` record each `HANDLED_ATTEMPT_ENTRY` among a session's entries
- *  holds, in the order written. */
-function handledRecords(
-  entries: readonly unknown[]
-): { readonly messageId: string; readonly attempt: number }[] {
-  const records: { readonly messageId: string; readonly attempt: number }[] = [];
-  for (const entry of entries) {
-    if (typeof entry !== "object" || entry === null) continue;
-    if (!("type" in entry) || entry.type !== "custom") continue;
-    if (!("customType" in entry) || entry.customType !== HANDLED_ATTEMPT_ENTRY) continue;
-    if (!("data" in entry) || typeof entry.data !== "object" || entry.data === null) continue;
-    const { data } = entry;
-    if (!("message_id" in data) || typeof data.message_id !== "string") continue;
-    if (!("attempt" in data) || typeof data.attempt !== "number") continue;
-    records.push({ attempt: data.attempt, messageId: data.message_id });
-  }
-  return records;
+/** The `{ message_id, attempt }` record `entry` holds when it is a `HANDLED_ATTEMPT_ENTRY`. */
+function handledRecord(
+  entry: unknown
+): { readonly messageId: string; readonly attempt: number } | undefined {
+  const data = customData(entry, HANDLED_ATTEMPT_ENTRY);
+  if (typeof data !== "object" || data === null) return undefined;
+  if (!("message_id" in data) || typeof data.message_id !== "string") return undefined;
+  if (!("attempt" in data) || typeof data.attempt !== "number") return undefined;
+  return { attempt: data.attempt, messageId: data.message_id };
 }
+
+/** The records of a session's entries (`handledRecord`), in the order written, walked once as
+ *  they grow. */
+const handledRecords = grownWalk(handledRecord);
 
 /** The attempts a session's entries record it handled (`HANDLED_ATTEMPT_ENTRY`), by key. */
 export function handledAttempts(entries: readonly unknown[]): Set<string> {
@@ -74,10 +72,20 @@ export function handledAttempts(entries: readonly unknown[]): Set<string> {
 }
 
 /** The Dispatch messages a session's entries record it handled an attempt of: among them, every
- *  message the session took as its typed turn, which the host tags with that message's id. */
-export function handledMessages(entries: readonly unknown[]): Set<string> {
-  return new Set(handledRecords(entries).map(({ messageId }) => messageId));
+ *  message the session took as its typed turn, which the host tags with that message's id. It is
+ *  folded once as the entries grow (`grownFold`), so a later call can add to the set it answered;
+ *  each message a later entry adds was handled too. */
+export function handledMessages(entries: readonly unknown[]): ReadonlySet<string> {
+  return handledMessageIds(entries);
 }
+
+const handledMessageIds = grownFold<Set<string>>(
+  () => new Set(),
+  (ids, entry) => {
+    const record = handledRecord(entry);
+    if (record !== undefined) ids.add(record.messageId);
+  }
+);
 
 /** What became of a person's text sent to `pi.sendUserInput`: the host's answer, the error it
  *  failed with, or, on a host without the method, that host's version. A line the host is never

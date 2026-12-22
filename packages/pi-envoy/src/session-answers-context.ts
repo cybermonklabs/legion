@@ -30,7 +30,7 @@ import {
   sideTurnStart,
   userTextMessage,
 } from "@legion/pi-shared/context-request";
-import { grownWalk } from "@legion/pi-shared/custom-entry";
+import { grownWalk } from "@legion/pi-shared/grown-fold";
 import { readOnce } from "@legion/pi-shared/read-once";
 import { answersDelta, emptyAnswersUpdate, wasReadCut } from "./session-answers-delta";
 import { withdrawnMessages } from "./stop-withdrawn";
@@ -1307,8 +1307,8 @@ export interface SessionAnswersRequest {
    *  the request (`placedLegacy`). A record that cannot be read proves no take. */
   readonly takes: () => SessionTakes;
   /** Reads that record ahead of `takes`, a slice at a time, so that `takes` reads nothing back
-   *  from the session store while the request decides (`readWrittenMessages`). A request can ask
-   *  for it on more than one path, so it reads once per request and answers each ask with that
+   *  from the session store while the request decides (`readTakesAhead`). A request asks for it
+   *  on more than one path; `withSessionAnswers` calls it once and answers each ask with that
    *  read. */
   readonly readTakes?: () => Promise<void>;
   /** Records in the session the answers message this request appends after its last message
@@ -1433,7 +1433,14 @@ export function withSessionAnswers(
   messages: readonly unknown[],
   request: SessionAnswersRequest
 ): Promise<unknown[] | undefined> {
-  return withAnswersContext(messages, request, ALONE);
+  const { readTakes } = request;
+  if (readTakes === undefined) return withAnswersContext(messages, request, ALONE);
+  let takesRead: Promise<void> | undefined;
+  const once = () => {
+    takesRead ??= readTakes();
+    return takesRead;
+  };
+  return withAnswersContext(messages, { ...request, readTakes: once }, ALONE);
 }
 
 /** Whether `entries` record an answers message an older copy sent (no `taken_rule`) right after a

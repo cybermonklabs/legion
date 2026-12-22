@@ -1,8 +1,9 @@
 import { messageKey } from "@legion/pi-shared/context-request";
-import { grownWalk } from "@legion/pi-shared/custom-entry";
+import { customData } from "@legion/pi-shared/custom-entry";
+import { grownWalk } from "@legion/pi-shared/grown-fold";
 import { messageTag } from "@legion/pi-shared/injected-user-turns";
 import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
-import { storedFacts } from "@legion/pi-shared/read-once";
+import { storedFacts, storedTag } from "@legion/pi-shared/read-once";
 
 /**
  * Which of the people's targeted Dispatch messages (a Send, an Aside, a BTW, a direct message,
@@ -122,7 +123,7 @@ function writtenCandidate(entry: unknown): object | undefined {
  *  entry. Its tag and details come from `storedFacts`, which reads each once per process. */
 function writtenMessageOf(message: object): string | undefined {
   const { details, tag } = storedFacts(message);
-  if (typeof tag === "string") return tag;
+  if (tag !== undefined) return tag;
   if (details?.localNotice === LOCAL_ENVOY_NOTICE.localNotice) return undefined;
   return cardMessage(details);
 }
@@ -137,42 +138,30 @@ function writtenMessage(entry: unknown): string | undefined {
 export function userMessageTag(entry: unknown): string | undefined {
   const message = writtenCandidate(entry);
   if (message === undefined || !("role" in message) || message.role !== "user") return undefined;
-  const { tag } = storedFacts(message);
-  return typeof tag === "string" ? tag : undefined;
+  return storedTag(message);
 }
 
-/** How long `readWrittenMessages` reads before it lets the event loop run. */
-const READ_SLICE_MS = 10;
-
-/** Reads, a slice at a time, what each of `entries` names that this process has not read yet
- *  (`writtenMessage`), so that the `sessionTakes` and Stop withdrawals a request then reads take
- *  nothing back from the session store: the first request of a process that resumed a long session
- *  would otherwise read every card's details and every user turn's tag in one block. */
-export async function readWrittenMessages(entries: readonly unknown[]): Promise<void> {
-  let sliceStart = performance.now();
-  for (const entry of entries) {
-    writtenMessage(entry);
-    if (performance.now() - sliceStart < READ_SLICE_MS) continue;
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    sliceStart = performance.now();
-  }
-}
-
-/** What `entries`, a session's every entry, prove `session` took: each Dispatch message a message
- *  the host wrote names, and each take entry (`MESSAGE_TAKEN_ENTRY`) recorded for `session`. */
 /** The Dispatch messages the host wrote, of each entry that names one (`writtenMessage`), walked
  *  once as the session's entries grow. */
 const writtenMessages = grownWalk(writtenMessage);
 
 /** The take records the session's entries hold, walked once as they grow. */
 const takeRecords = grownWalk((entry) => {
-  if (typeof entry !== "object" || entry === null) return undefined;
-  if (!("type" in entry) || entry.type !== "custom") return undefined;
-  if (!("customType" in entry) || entry.customType !== MESSAGE_TAKEN_ENTRY) return undefined;
-  const data: unknown = "data" in entry ? entry.data : undefined;
+  const data = customData(entry, MESSAGE_TAKEN_ENTRY);
   return isMessageTaken(data) ? data : undefined;
 });
 
+/** Walks what the session's entries gained into the walks `sessionTakes` reads, a slice of the
+ *  event loop at a time (`GrownFold.advance`), so that a request's `sessionTakes` reads nothing back
+ *  from the session store in one block: the first request of a process that resumed a long session
+ *  would otherwise read every card's details and every user turn's tag at once. */
+export async function readTakesAhead(entries: readonly unknown[]): Promise<void> {
+  await writtenMessages.advance(entries);
+  await takeRecords.advance(entries);
+}
+
+/** What `entries`, a session's every entry, prove `session` took: each Dispatch message a message
+ *  the host wrote names, and each take entry (`MESSAGE_TAKEN_ENTRY`) recorded for `session`. */
 export function sessionTakes(entries: readonly unknown[], session: string): SessionTakes {
   const taken = new Set<string>(writtenMessages(entries));
   const byMessage = new Map<string, Set<string>>();

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { grownWalk } from "./custom-entry";
+import { grownWalk } from "./grown-fold";
 
 /** `count` entries from one root, each its own object, as the host keeps a session's entries. */
 const entriesOf = (count: number, prefix: string) =>
@@ -43,4 +43,25 @@ test("a grown walk walks again from the start an array that does not hold what i
   const grown = [...left, ...entriesOf(2, "g")];
   expect(walk(grown)).toEqual(grown.map(({ id }) => id));
   expect(read).toEqual(["g0", "g1"]);
+});
+
+test("an advance folds what an array gained so the next call folds none of it, and a call that takes the walk further while it yields folds no entry twice", async () => {
+  const read: string[] = [];
+  const walk = grownWalk((entry) => {
+    const { id } = entry as { id: string };
+    read.push(id);
+    // Each entry takes long enough that the advance yields between entries.
+    const end = performance.now() + 11;
+    while (performance.now() < end) {}
+    return id;
+  });
+  const branch = entriesOf(6, "a");
+  const advanced = walk.advance(branch.slice(0, 4));
+  // The advance yielded after its first slice; this call folds the rest of a longer array.
+  expect(walk(branch.slice())).toEqual(branch.map(({ id }) => id));
+  await advanced;
+  expect(read).toEqual(branch.map(({ id }) => id));
+  read.length = 0;
+  expect(walk(branch.slice())).toEqual(branch.map(({ id }) => id));
+  expect(read).toEqual([]);
 });

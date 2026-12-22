@@ -13,6 +13,10 @@
       "types": "./src/custom-entry.ts",
       "bun": "./src/custom-entry.ts"
     },
+    "./grown-fold": {
+      "types": "./src/grown-fold.ts",
+      "bun": "./src/grown-fold.ts"
+    },
     "./context-request": {
       "types": "./src/context-request.ts",
       "bun": "./src/context-request.ts"

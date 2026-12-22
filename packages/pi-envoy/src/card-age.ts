@@ -1,5 +1,6 @@
 import { inboundTimestamp } from "@legion/envoy-client/delivery";
-import { grownFold } from "@legion/pi-shared/custom-entry";
+import { customData } from "@legion/pi-shared/custom-entry";
+import { grownFold } from "@legion/pi-shared/grown-fold";
 import type { HostModel } from "@legion/pi-shared/pi-types";
 import { encode } from "@toon-format/toon";
 import { REPLAY_DELIVERED_ENTRY, writtenCardIdentity } from "./missed-messages";
@@ -333,10 +334,7 @@ function sessionReads(branch: () => readonly unknown[]): SessionReads {
 const recordedDeliveries = grownFold<Map<string, Delivery>>(
   () => new Map(),
   (recorded, entry) => {
-    if (typeof entry !== "object" || entry === null) return;
-    if (!("type" in entry) || entry.type !== "custom") return;
-    if (!("customType" in entry) || entry.customType !== CARD_DELIVERED_ENTRY) return;
-    const data: unknown = "data" in entry ? entry.data : undefined;
+    const data = customData(entry, CARD_DELIVERED_ENTRY);
     if (!isCardDelivered(data)) return;
     const previous = recorded.get(data.event_id);
     const lateOffset =
@@ -389,9 +387,7 @@ const foldBranchTimes = grownFold<BranchTimes>(
       }
       return;
     }
-    if (entry.type !== "custom") return;
-    if (!("customType" in entry) || entry.customType !== REPLAY_DELIVERED_ENTRY) return;
-    const data: unknown = "data" in entry ? entry.data : undefined;
+    const data = customData(entry, REPLAY_DELIVERED_ENTRY);
     if (typeof data !== "object" || data === null) return;
     const eventID = "event_id" in data ? data.event_id : undefined;
     const at = "at" in data ? data.at : undefined;

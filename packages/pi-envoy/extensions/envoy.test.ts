@@ -22856,6 +22856,21 @@ describe("envoy OMP extension", () => {
       const armed = [...readsSince(beforeArm, reads).keys()];
       expect(armed.filter((key) => !named(key) || beforeArm.has(key))).toEqual([]);
       await twoPages(replay.earlier);
+      // A model request of the taken-up session, through the extension's own context hook: its
+      // answers records, failed replies and Stop withdrawals, and the age of a card it carries.
+      const request = async () => {
+        const card = {
+          role: "custom",
+          customType: "envoy-message",
+          content: "envoy:\n  event_id: aged-card",
+          details: { event_id: "aged-card" },
+          display: true,
+          timestamp: 1,
+        };
+        const ask = { role: "user", content: [{ type: "text", text: "Go on." }], timestamp: 2 };
+        await fixture.handlers.get("context")?.({ messages: [card, ask] }, context);
+      };
+      await request();
 
       // A branch move (`/tree`): the older entries are the same objects, the newest few are new.
       const moved = [...branch.slice(0, -6), ...storedSession(2, reads, "n", session).slice(-4)];
@@ -22865,8 +22880,59 @@ describe("envoy OMP extension", () => {
         context
       );
       await twoPages((await armedReplay()).earlier);
+      await request();
 
       expect([...reads].filter(([key, count]) => named(key) && count > 1)).toEqual([]);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
+    test("a history page after the first walks only what the session gained, not its whole branch and entries", async () => {
+      const session = "ses_delivery";
+      // Every walk of an entry reads its type, which Oh My Pi keeps in memory: count those reads.
+      let typeReads = 0;
+      const branch = storedSession(400, new Map(), "w", session).map(
+        (entry) =>
+          new Proxy(entry, {
+            get(target, key, receiver) {
+              if (key === "type") typeReads += 1;
+              return Reflect.get(target, key, receiver);
+            },
+          })
+      );
+      const { context, fixture } = await bootDirectSession("page-walks", {
+        branch,
+        entries: [...branch],
+      });
+      const control = natsState.controls.get("agentstream.ses_delivery.control");
+      if (control === undefined) throw new Error("the agent stream's control was not subscribed");
+      let asks = 0;
+      const answer = async (request: unknown) => {
+        const inbox = `inbox-walks-${asks++}`;
+        const answered = Promise.withResolvers<void>();
+        natsState.onPublish = (subject) => {
+          if (subject === inbox) answered.resolve();
+        };
+        control.push(JSON.stringify(request), inbox);
+        await answered.promise;
+        const published = natsState.published.findLast((each) => each.subject === inbox);
+        return JSON.parse(new TextDecoder().decode(published?.data)) as {
+          readonly frames: readonly AgentStreamFrame[];
+          readonly earlier?: string;
+        };
+      };
+      await attachViewer();
+      let replay = await answer({ type: "replay", v: 1 });
+      await until("the watch arms the ring", async () => {
+        replay = await answer({ type: "replay", v: 1 });
+        return replay.frames.length > 0;
+      });
+      const first = await answer({ type: "history", v: 1, before: replay.earlier });
+      expect(first.earlier).toBeDefined();
+
+      const before = typeReads;
+      const second = await answer({ type: "history", v: 1, before: first.earlier });
+      expect(second.frames.length).toBeGreaterThan(0);
+      expect(typeReads - before).toBeLessThan(branch.length / 20);
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 

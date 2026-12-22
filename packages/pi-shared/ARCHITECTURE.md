@@ -48,9 +48,9 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 - A module claude-envoy bundles imports Oh My Pi as types only: that host has none.
 
 - No path that runs per model request, per watch or per history page reads a field Oh My Pi keeps behind an accessor, such as an older message's tag or content, a card's details or a custom entry's data, more than once per entry per process (`src/read-once.ts`); a projection that wraps an entry names the entry it wraps, so its readers share the entry's read.
-  Oh My Pi parses an entry's stored record again on each such access, so a walk of a long session's branch that read them each time would block the loop for seconds; pi-envoy's extension test drives each such path over a stored session whose entries count those reads.
+  Oh My Pi parses an entry's stored record again on each such access, so a walk of a long session's branch that read them each time would block the loop for seconds; pi-envoy's extension test drives the first watch, history pages, a branch move and model requests through the extension, and calls the takes' and a card identity's readers itself, over a stored session whose entries count those reads.
 
-- A reader that walks a session's entries on every model request walks only the entries the session gained since its last walk of that array (`src/custom-entry.ts`): it keeps its walks of the last few arrays it was handed, each known by the array's first entry and the entry the walk ended at, which in a tree of entries fixes every entry before it.
+- A reader that walks a session's entries on every model request or history page walks only the entries the session gained since it last walked that array (`src/grown-fold.ts`): in a tree of entries, an array that holds the entry a walk ended at, at the place it ended, holds every entry before it.
   A model request of a long session otherwise walks hundreds of thousands of entries for each such reader, and together they block the loop for most of a second.
 
 - A history page does work in proportion to its page, not to the history: the agent stream places the transcript's rows once, keeps them in place order while the source hands the same array of messages, and walks only the rows that array gains (`AgentStreamPublisher`'s page index).

@@ -14,7 +14,7 @@ type MaterializeHistoryMessage<M, Body> = (message: M) => Promise<Body>;
 
 export interface AgentStreamHistoryRead<M, Body = M> {
   /** Host messages or index entries supplying just the metadata needed to select a page. */
-  readonly messages: Iterable<M>;
+  readonly messages: readonly M[];
   readonly dispatchMessageIdOf?: (message: Body) => string | undefined;
   /** The place a host that places its rows itself gave a message (`AgentStreamPosition`), as it
    *  gives a live one: the walk counts the message there rather than placing it again, and

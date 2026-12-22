@@ -6,7 +6,7 @@
  * read it this one way.
  */
 
-import { grownWalk } from "./custom-entry";
+import { grownWalk } from "./grown-fold";
 import { readOnce } from "./read-once";
 
 /** The first line of Oh My Pi's side-turn notice (`side-channel-no-tools.md`): the `developer`
@@ -217,6 +217,14 @@ const replyCallsOnce = readOnce((message: object) => {
   );
 });
 
+/** The tool calls of each failed reply a session's branch holds, walked once as it grows. */
+const failedCallsOf = grownWalk((entry) => {
+  const message = entryMessage(entry);
+  if (message === undefined) return undefined;
+  const calls = failedCalls(message);
+  return calls.length === 0 ? undefined : calls;
+});
+
 /**
  * Where the request's last message sits on the session's branch, matched by role and timestamp.
  * Oh My Pi's Anthropic remote compaction (`buildLiveProviderContext`) converts the conversation up
@@ -226,14 +234,6 @@ const replyCallsOnce = readOnce((message: object) => {
  * aborted reply, and the results the host wrote for its tool calls, which a retry drops from the
  * context but not from the branch (`turn-recovery`), do not count as later.
  */
-/** The tool calls of each failed reply a session's branch holds, walked once as it grows. */
-const failedCallsOf = grownWalk((entry) => {
-  const message = entryMessage(entry);
-  if (message === undefined) return undefined;
-  const calls = failedCalls(message);
-  return calls.length === 0 ? undefined : calls;
-});
-
 export function branchPosition(
   messages: readonly unknown[],
   entries: readonly unknown[]
