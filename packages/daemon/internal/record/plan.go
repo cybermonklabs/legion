@@ -301,9 +301,8 @@ type PlanTask struct {
 	JoinConflicts  []string
 	JoinUnmerged   bool
 	JoinAttempt    int
-	// Reruns lists the task's steps whose pass went stale with the approval of its pull request,
-	// in line order. The workflow core sets them and starts the first in place at the merge.
-	// A stop or a move out of the running merge clears them. Nil for none.
+	// Reruns lists stale step positions in line order. It also holds a pending acceptance until
+	// the owner can act. A stop or a move out of the running merge clears the list.
 	Reruns []int64
 	// RerunWhy is why Reruns are owed, which the start of each tells its worker (the workflow core's
 	// Task.RerunWhy): written with them (SetTaskReruns) and cleared with them; "" where Reruns is

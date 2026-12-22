@@ -287,9 +287,8 @@ func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, gen
 	return nil
 }
 
-// SetTaskReruns writes reruns, the places of task's steps that run again in place at its merge, in
-// line order, and why they are owed (PlanTask.Reruns, RerunWhy; INFRA-3570 S3): '{}' and null for
-// none. A task the plan has no row of at generation is refused, naming it.
+// SetTaskReruns records stale step positions in line order and why they are owed.
+// An empty list has no reason. A missing task is an error.
 func (s *Postgres) SetTaskReruns(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reruns []int64, why string) error {
 	if reruns == nil {
 		reruns = []int64{}

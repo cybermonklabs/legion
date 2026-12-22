@@ -225,6 +225,9 @@ A red-check message names each check and its conclusion to the owning architect 
 Before `merging`, it also tells the task's implementation-step agent, the implementer in the default steps.
 GitHub enforces the base branch's required checks at the merge.
 
+A merge of the default branch keeps the owner's acceptance, even if the merge resolves a conflict.
+If the pull request takes new work instead, the stale tests and reviews must pass again before the owner can accept the new head.
+
 ### The plan of an issue
 
 The table is the line of the **default steps**.

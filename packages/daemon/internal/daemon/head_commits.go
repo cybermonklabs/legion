@@ -31,9 +31,9 @@ type compareCommit struct {
 // errCompareUnread means the comparison did not describe one complete commit set.
 var errCompareUnread = errors.New("the comparison is not read whole")
 
-// compareCommits hands each validated page to take. For a move from the recorded head,
-// anything but "ahead" settles the direction on the first page.
-func compareCommits(ctx context.Context, github githubrest.Client, base, head string, fromRecordedHead bool, take func([]compareCommit)) (string, error) {
+// compareCommits hands validated pages to take. It returns the status and resolved base commit.
+// For a move from the recorded head, anything but "ahead" settles the direction on the first page.
+func compareCommits(ctx context.Context, github githubrest.Client, base, head string, fromRecordedHead bool, take func([]compareCommit)) (string, string, error) {
 	var status, baseSHA string
 	var total, read int
 	for page := 1; ; page++ {
@@ -49,34 +49,34 @@ func compareCommits(ctx context.Context, github githubrest.Client, base, head st
 		if err := github.Get(ctx, path, &answer); err != nil {
 			var refused *githubrest.Answer
 			if errors.As(err, &refused) && refused.Status == http.StatusNotFound {
-				return "", fmt.Errorf("compare %s with %s: GitHub holds no such side: %w", head, base, errCompareUnread)
+				return "", "", fmt.Errorf("compare %s with %s: GitHub holds no such side: %w", head, base, errCompareUnread)
 			}
-			return "", fmt.Errorf("compare %s with %s: %w", head, base, err)
+			return "", "", fmt.Errorf("compare %s with %s: %w", head, base, err)
 		}
 		if page == 1 {
 			status, baseSHA, total = answer.Status, answer.BaseCommit.SHA, answer.TotalCommits
 			switch status {
 			case "ahead", "behind", "diverged", "identical":
 			default:
-				return "", fmt.Errorf("compare %s with %s: unknown status %q: %w", head, base, status, errCompareUnread)
+				return "", "", fmt.Errorf("compare %s with %s: unknown status %q: %w", head, base, status, errCompareUnread)
 			}
 			if (status == "ahead" || status == "diverged") != (total > 0) {
-				return "", fmt.Errorf("compare %s with %s: status %q does not match its %d commits: %w", head, base, status, total, errCompareUnread)
+				return "", "", fmt.Errorf("compare %s with %s: status %q does not match its %d commits: %w", head, base, status, total, errCompareUnread)
 			}
 			if fromRecordedHead && status != "ahead" {
-				return status, nil
+				return status, baseSHA, nil
 			}
 		} else if answer.Status != status || answer.BaseCommit.SHA != baseSHA || answer.TotalCommits != total {
 			// The default branch can move between pages. Those pages no longer describe one set.
-			return "", fmt.Errorf("compare %s with %s: the comparison changed between pages: %w", head, base, errCompareUnread)
+			return "", "", fmt.Errorf("compare %s with %s: the comparison changed between pages: %w", head, base, errCompareUnread)
 		}
 		read += len(answer.Commits)
 		if read > total || len(answer.Commits) == 0 && read < total {
-			return "", fmt.Errorf("compare %s with %s: the pages list %d of its %d commits: %w", head, base, read, total, errCompareUnread)
+			return "", "", fmt.Errorf("compare %s with %s: the pages list %d of its %d commits: %w", head, base, read, total, errCompareUnread)
 		}
 		take(answer.Commits)
 		if read == total {
-			return status, nil
+			return status, baseSHA, nil
 		}
 	}
 }
@@ -137,8 +137,7 @@ func headCommitsOf(from, to string, since []compareCommit, defaultLacks mergePar
 	return read
 }
 
-// readHeadCommits uses GitHub's current default branch, not the pull request target or a branch
-// cached on the issue. A comparison GitHub cannot list whole leaves the move unread.
+// readHeadCommits reads the evidence for a replacement head before the daemon applies the move.
 func (w *workflowRuntime) readHeadCommits(ctx context.Context, repo, from, to string) (*intake.HeadCommits, error) {
 	ctx = githubrate.WithCaller(ctx, callerHeadCommits)
 	recorded, err := ghrepo.Parse("the pull request's repository", repo)
@@ -150,50 +149,50 @@ func (w *workflowRuntime) readHeadCommits(ctx context.Context, repo, from, to st
 		return nil, &intake.HeadComparisonError{Err: err}
 	}
 
-	var since []compareCommit
-	status, err := compareCommits(ctx, github, from, to, true, func(page []compareCommit) {
-		since = append(since, page...)
-	})
-	if errors.Is(err, errCompareUnread) {
+	read, _, err := readForwardGraph(ctx, github, served, from, to)
+	if errors.Is(err, errCompareUnread) || githubAnswered(err, http.StatusNotFound) {
 		w.log.Info("workflow: the commits of a moved head are not read whole; the move counts as new work", "repo", repo, "from", from, "to", to, "error", err)
 		return nil, nil
 	}
 	if err != nil {
 		return nil, &intake.HeadComparisonError{Err: err}
 	}
+	return &read, nil
+}
+
+// readForwardGraph reads the parents between two heads and checks their default-branch ancestry.
+// compareCommits refuses pages if the default branch moves partway through the read.
+func readForwardGraph(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, from, to string) (intake.HeadCommits, string, error) {
+	var since []compareCommit
+	status, _, err := compareCommits(ctx, github, from, to, true, func(page []compareCommit) {
+		since = append(since, page...)
+	})
+	if err != nil {
+		return intake.HeadCommits{}, "", err
+	}
 	if status != "ahead" {
-		return &intake.HeadCommits{From: from, To: to, NewWork: from != to}, nil
+		return intake.HeadCommits{From: from, To: to, NewWork: from != to}, "", nil
 	}
 	terminal := len(since) - 1
 	for terminal >= 0 && since[terminal].SHA != to {
 		terminal--
 	}
 	if terminal < 0 {
-		w.log.Info("workflow: the comparison did not list the moved head; the move counts as new work", "repo", repo, "from", from, "to", to)
-		return nil, nil
+		return intake.HeadCommits{}, "", fmt.Errorf("compare %s with %s omitted its head: %w", to, from, errCompareUnread)
 	}
 	if len(since[terminal].Parents) != 2 {
-		return &intake.HeadCommits{From: from, To: to, NewWork: true}, nil
+		return intake.HeadCommits{From: from, To: to, NewWork: true}, "", nil
 	}
-	defaultBranch, err := ghbranch.DefaultBranch(ctx, github, served)
+	defaultBranch, err := ghbranch.DefaultBranch(ctx, github, repo)
 	if err != nil {
-		var refused *githubrest.Answer
-		if errors.As(err, &refused) && refused.Status == http.StatusNotFound {
-			return nil, nil
-		}
-		return nil, &intake.HeadComparisonError{Err: err}
+		return intake.HeadCommits{}, "", err
 	}
 	defaultLacks := mergeParentsOf(since)
-	_, err = compareCommits(ctx, github, defaultBranch, to, false, defaultLacks.markLacking)
-	if errors.Is(err, errCompareUnread) {
-		w.log.Info("workflow: the commits of a moved head are not read whole; the move counts as new work", "repo", repo, "defaultBranch", defaultBranch, "to", to, "error", err)
-		return nil, nil
+	if _, base, err := compareCommits(ctx, github, defaultBranch, to, false, defaultLacks.markLacking); err != nil {
+		return intake.HeadCommits{}, "", err
+	} else {
+		return headCommitsOf(from, to, since, defaultLacks), base, nil
 	}
-	if err != nil {
-		return nil, &intake.HeadComparisonError{Err: err}
-	}
-	read := headCommitsOf(from, to, since, defaultLacks)
-	return &read, nil
 }
 
 // recordedHeadCommits runs before a head change is applied, whether a webhook or a daemon read

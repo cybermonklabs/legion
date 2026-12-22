@@ -44,12 +44,14 @@ func beforeMerge(t Task, places []int64) []int64 {
 	return kept
 }
 
-// typedStalePlaces is the steps of t's line before its merge, selected by type: the steps of the
-// type review, the owner's acceptance aside, and with testing the steps of the type testing too.
+// A decision on the same code can stale review without invalidating the owner's acceptance.
 func typedStalePlaces(t Task, testing bool) []int64 {
 	return beforeMerge(t, placesFrom(func(step LineStep) bool {
-		return !step.Owner && step.Phase != Accepting &&
-			(step.Phase == Reviewing || step.Type == TypeReview || testing && (step.Phase == Testing || step.Type == TypeTesting))
+		if step.Phase == Accepting {
+			return testing
+		}
+		return !step.Owner && (step.Phase == Reviewing || step.Type == TypeReview ||
+			testing && (step.Phase == Testing || step.Type == TypeTesting))
 	}, t.Line))
 }
 
@@ -61,15 +63,21 @@ func gateStalePlaces(s State, t Task, testing bool) []int64 {
 	for i := range t.Line {
 		p := int64(i + 1)
 		step, _ := stepAt(t, p)
-		if p < merge && isStepPlace(t, p) &&
-			(p == rolePlace(t, Reviewer) || len(attestedInputs(s, t, p)) > 0 && (testing || step.Type == TypeReview)) {
+		if p >= merge || !isStepPlace(t, p) {
+			continue
+		}
+		if step.Phase == Accepting {
+			if testing {
+				places = append(places, p)
+			}
+		} else if p == rolePlace(t, Reviewer) || len(attestedInputs(s, t, p)) > 0 && (testing || step.Type == TypeReview) {
 			places = append(places, p)
 		}
 	}
 	return places
 }
 
-// A non-forward head move also makes testing passes stale; a dismissal leaves the code unchanged.
+// New work also invalidates testing and the owner's acceptance.
 func stalePlaces(s State, t Task, testing bool) []int64 {
 	if s.Attests {
 		return gateStalePlaces(s, t, testing)
@@ -106,10 +114,8 @@ func (st *stepping) rerunStart(view Task, step LineStep, claim, reason string) {
 	st.enterReady(view, step, claim, false, Handoff{}, reason, Notice{}, false, FailedInput{})
 }
 
-// Only the rerun's start uses the stale step's place. The task stays at the merge
-// and no longer reserves the agent of the previous rerun. The start is told why the reruns are
-// owed as the task holds it (Task.RerunWhy), never the reason of whichever pull request the state
-// loaded, which can be another task's or a replacement's that never reset.
+// Worker reruns keep the task at its merge. Acceptance needs a new visit so the
+// owner can use the ordinary sign-off route.
 func (st *stepping) oweRerun(ti int) {
 	t := st.s.Tasks[ti]
 	if len(t.Reruns) == 0 {
@@ -120,12 +126,38 @@ func (st *stepping) oweRerun(ti int) {
 	if !ok || standing(t) != Merging {
 		return
 	}
+	if step.Phase == Accepting {
+		st.reopenAcceptance(ti, t, place, step)
+		return
+	}
 	st.forgetRunningAgent(t.ID)
 	tasks := slices.Clone(st.s.Tasks)
 	view := t
 	view.At = place
 	st.rerunStart(view, step, claimOf(st.s, t, place), rerunWords(t, t.RerunWhy))
 	st.s.Tasks = tasks
+}
+
+func (st *stepping) reopenAcceptance(ti int, t Task, place int64, step LineStep) {
+	if onMainByOwnPullRequest(t) {
+		t = withoutReruns(t)
+		st.s.Tasks = putTask(st.s.Tasks, ti, t)
+		if takesMergeNow(st.s, t) {
+			merge, _ := stepAt(t, t.At)
+			st.takeMerge(t, merge, claimOf(st.s, t, t.At), Notice{})
+		}
+		return
+	}
+	st.tellMerger(ti)
+	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At }, core.NoLongerWanted)
+	why := t.RerunWhy
+	t = withoutReruns(t)
+	t.At, t.Wait = place, ""
+	if row, kept := enteredRow(st.s, t, step); kept {
+		st.s.Rows = putRow(st.s.Rows, row)
+	}
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.enter(t, true, Handoff{}, why, Notice{})
 }
 
 // An approval can be missing without ever having been reset, so the reason is optional.
@@ -182,14 +214,18 @@ func (st *stepping) tellMerger(ti int) {
 	st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: merger, Role: Merger, Body: words}})
 }
 
-// A pass can go stale before a task enters its merge.
+// A new merge visit can release the hold left by the previous visit.
 func (st *stepping) afterEntry(t Task, step LineStep) {
-	if step.Phase != Merging || len(t.Reruns) == 0 {
+	if step.Phase != Merging {
 		return
 	}
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
-	st.oweRerun(ti)
-	st.tellMerger(ti)
+	if len(t.Reruns) != 0 {
+		st.oweRerun(ti)
+		st.tellMerger(ti)
+	} else if pr := st.s.PullRequest; pr.Head != "" && pr.MergerTold == "hold@"+pr.Head {
+		st.tellMerger(ti)
+	}
 }
 
 // Returning from the merge runs the steps again in line, so their in-place starts no longer apply.

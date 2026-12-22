@@ -187,10 +187,8 @@ type Task struct {
 	// base branch: a person merged its work to main outside Legion's merge. The loader reads it
 	// with each task, and onMain is it or the task's own pull request's merge.
 	PassedHeadOnMain bool
-	// Reruns is S3's: the places of the task's steps whose pass went stale with its approval, in line
-	// order, each to run again in place while the task stands at its merge (INFRA-3570 R13; R24: "in
-	// order, so that no step starts before the steps before it passed again"; LEGION's Q2, Q3, Q9 and
-	// points 1-4 of 2026-12-17 23:31Z). The first runs.
+	// Reruns lists stale step positions in line order. Worker steps run again at the merge.
+	// When acceptance is due, the task leaves the merge and opens the ordinary owner step.
 	Reruns []int64
 	// RerunWhy is why Reruns are owed, which the start of each stale step is told (rerunWords): the
 	// reason the approval of the task's own pull request last reset, or that a replacement pull

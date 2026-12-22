@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    When a pull request changes outside a merge of the default branch, Legion asks the owner to accept it again after the stale checks pass.
+    A merge of the default branch keeps the owner's acceptance, even if the merge resolves conflicts or includes edits.
+    The merger leaves an unchanged queue entry in place. The controller checks for entries that have not moved.
+time: 2026-12-22T04:13:10Z
+custom:
+    Issue: INFRA-3570
