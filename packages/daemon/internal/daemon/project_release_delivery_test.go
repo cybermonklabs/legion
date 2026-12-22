@@ -402,7 +402,7 @@ func TestAMergeForwardMessageHeldThroughAProjectReleaseWaitsForTheBootsStart(t *
 		CheckRuns: []record.AttemptRun{}, Base: "main", MergeForward: &record.MergeForward{Head: "sha-1", Base: "main",
 			Phase: phase.Implementing, Why: record.ConflictCheckNotGreen, AskedAt: rig.clock.Now()}}
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return rig.records.PutPullRequest(ctx, tx, pull)
+		return rig.records.PutPullRequest(ctx, tx, pull, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("seed the pull request and the merge forward it holds: %v", err)
 	}
@@ -837,7 +837,7 @@ func TestARowTheProjectReleaseHoldsSpendsNoAttempt(t *testing.T) {
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: "acme/widgets",
 			Number: 86, Branch: "legion/LEGION-208", HeadSHA: "sha-1", HeadUpdatedAt: time.Now(), Failing: []string{},
-			CheckRuns: []record.AttemptRun{}, Base: "main"})
+			CheckRuns: []record.AttemptRun{}, Base: "main"}, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("record the pull request: %v", err)
 	}

@@ -156,7 +156,7 @@ func TestTheReleaseReadsAnIssuesMergeFromTheTaskThatMerges(t *testing.T) {
 				if number == tc.merged {
 					pr.State, pr.MergeSHA = record.PullRequestMerged, fmt.Sprintf("merge-%d", number)
 				}
-				if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+				if err := records.PutPullRequest(ctx, tx, pr, record.PullRequestWritePut); err != nil {
 					return err
 				}
 			}
