@@ -89,10 +89,11 @@ func (s *Postgres) RunOfWait(ctx context.Context, tx pgx.Tx, issue, id string) (
 
 // RunOfClaimWait resolves a news report to the stored run of issue whose claim is token and whose
 // wait id is id, the whole id: the run of another claim is never the one it reads, whatever either
-// id holds. A timer names its wait by the id alone (RunOfWait).
+// id holds; a report that names no claim reads no run. A timer names its wait by the id alone
+// (RunOfWait).
 func (s *Postgres) RunOfClaimWait(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, id string) (Run, bool, error) {
-	if issue == "" || token == "" || id == "" {
-		return Run{}, false, errors.New("read a claim's wait: its issue, claim and id are required")
+	if issue == "" || id == "" {
+		return Run{}, false, errors.New("read a reported wait: its issue and id are required")
 	}
 	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+`
 		from step_starts where issue = $1 and claim = $2 and declared_wait->>'id' = $3`, issue, string(token), id))
