@@ -18,10 +18,12 @@
 # Contents: pinned Bun; the static Go `legion` and `legiond` built from this checkout at go.work's
 # Go version, at /opt/legion/bin/legion and /opt/legion/bin/legiond. `legion` is the first PATH
 # entry and the ENTRYPOINT name; it runs the worker-shim, launcher, workspace-init, gh,
-# git-credential and probe-image, and forwards daemon commands to `legiond`. The
-# `agent-secrets` client, `legion-carry` (tools/moves) and the `gh` that runs `legion gh` are beside it;
-# the pinned OMP fork build, the linux-x64 archive of the release .omp-pin names, at /opt/omp, laid out
-# as mise's github backend lays out a tmux host's install of that pin (bin/omp; the tools stage);
+# git-credential and probe-image, and forwards daemon commands to `legiond`. The `agent-secrets`
+# client, `legion-carry` (tools/moves), pinned buildozer and buildifier, and the `gh` that runs
+# `legion gh` are beside it. The image includes Bazelisk as `bazel` and `bazelisk` in /usr/local/bin
+# and holds the warm Bazel cache.
+# The tools stage installs the pinned OMP fork's linux-x64 release archive from .omp-pin at
+# /opt/omp, with bin/omp in the same place as mise's GitHub backend on a tmux host.
 # @sjawhar/pi-envoy and @sjawhar/pi-legion packed from this checkout's packages/pi-envoy and
 # packages/pi-legion at /opt/legion/pi-envoy and /opt/legion/pi-legion, the two roots a pod names as
 # Oh My Pi's explicit extensions with discovery on, linked into no profile (a plugin both linked and
@@ -878,6 +880,15 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     && rm -rf /gomodcache/cache/download/sumdb
 
 # ------------------------------------------------------------------------------------------------
+# go-tools: buildozer and buildifier, which tools/go.mod's tool directives require, under the
+# image's go.work, named by package: in workspace mode `tool` builds every module's tools, the
+# nats-server too. Only module inputs reach this stage, so a source or revision change reuses its
+# tools.
+FROM go-modules AS go-tools
+RUN CGO_ENABLED=0 GOPROXY=off GOSUMDB=off go -C /src/tools build -o /out/ \
+    github.com/bazelbuild/buildtools/buildozer github.com/bazelbuild/buildtools/buildifier
+
+# ------------------------------------------------------------------------------------------------
 # go-source: this checkout's daemon and Envoy modules and the carry command's tools source on
 # go-modules, which the go and go-notices stages build from, beside each other. No tools registry,
 # documentation or other tools command enters the build.
@@ -889,10 +900,10 @@ COPY tools/moves/internal tools/moves/internal
 WORKDIR /src/packages/daemon
 
 # ------------------------------------------------------------------------------------------------
-# go-notices: the licenses of the Go modules `legion`, `legiond`, `agent-secrets` and `legion-carry`
-# compile in, with the build's CGO_ENABLED and GOARCH. `legion` and `legiond` share one union
-# notice read in packages/daemon; the other notices are read in packages/envoy and tools. All three
-# builds read the root go.work this image copies,
+# go-notices reads the licenses of the Go modules compiled into the image, with the build's
+# CGO_ENABLED and GOARCH. It fails if a license is unknown. `legion` and `legiond` share one
+# notice in packages/daemon. The `agent-secrets` notice is read in packages/envoy. `legion-carry`,
+# buildozer and buildifier share a notice read in tools. All use the same go.work,
 # so each list names the module versions its binary links (github.com/gorilla/websocket among them
 # at the version that go.work's replace holds, the one the pinned ygo fork requires).
 # go-licenses comes built from the go-licenses stage, at the path go-third-party-notices.sh
@@ -907,7 +918,8 @@ RUN mkdir -p /out \
     && (cd /src/packages/envoy \
       && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-agent-secrets ./cmd/cipher) \
     && (cd /src/tools \
-      && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion-carry ./moves/cmd/legion-carry)
+      && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion-carry ./moves/cmd/legion-carry \
+        github.com/bazelbuild/buildtools/buildozer github.com/bazelbuild/buildtools/buildifier)
 
 # ------------------------------------------------------------------------------------------------
 # go: the Go operator's `legion` and the daemon's `legiond`, built under go.work, static, so they
@@ -1936,7 +1948,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "pg_textsearch for PostgreSQL 18: upstream LICENSE from the source built in textsearch-build" /in/pg_textsearch-LICENSE \
       "Go modules compiled into /opt/legion/bin/legion and /opt/legion/bin/legiond" /in/go-notices-legion \
       "Go modules compiled into /opt/legion/bin/agent-secrets" /in/go-notices-agent-secrets \
-      "Go modules compiled into /opt/legion/bin/legion-carry" /in/go-notices-legion-carry \
+      "Go modules compiled into /opt/legion/bin/legion-carry, buildozer and buildifier" /in/go-notices-legion-carry \
       "npm packages inlined into the pi-envoy plugin, /opt/legion/pi-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/pi-envoy-notices \
       "npm packages inlined into the pi-legion plugin, /opt/legion/pi-legion (also its dist/THIRD_PARTY_NOTICES)" /in/pi-legion-notices \
       "npm packages inlined into the claude-envoy plugin, /opt/legion/claude-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/claude-envoy-notices \
@@ -2551,6 +2563,7 @@ COPY --from=go /out/agent-secrets /opt/legion/bin/agent-secrets
 # legion-carry (tools/moves): carries a branch across structural moves with the transforms of
 # this image's own commit, so every worker can follow a repository's move maps from PATH.
 COPY --from=go /out/legion-carry /opt/legion/bin/legion-carry
+COPY --from=go-tools /out/buildozer /out/buildifier /opt/legion/bin/
 # A narrow kubectl fallback for timeout calls with no explicit config or connection flags. The
 # wrapper selects the read-only in-cluster config only for those calls; /usr/local/bin/kubectl
 # remains the original binary and explicit targets and credentials pass through unchanged.
