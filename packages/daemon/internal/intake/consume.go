@@ -987,8 +987,8 @@ type consumerProgress struct {
 	name   string
 	opened time.Time
 
-	mu      sync.Mutex
-	handled time.Time
+	mu         sync.Mutex
+	handled    time.Time
 	unfinished unfinished
 }
 
@@ -1735,7 +1735,7 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 		decoded.Fact = fact
 	}
 
-	result, err := ApplyFact(withStreamPosition(work, position), pool, decoded.Source, decoded.EventID, decoded.Fact, handlers...)
+	result, marked, err := applyFact(withStreamPosition(work, position), pool, decoded.Source, decoded.EventID, decoded.Fact, handlers...)
 	if err != nil {
 		return nakOutcome("retryable intake processing failure", "nak intake processing failure", err)
 	}
@@ -1759,7 +1759,7 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 			"error", result.Refusal.Message,
 		)
 	}
-	return appliedOutcome(result.marked)
+	return appliedOutcome(marked)
 }
 
 // readDispatchFact reads a decoded Dispatch fact back from Dispatch before any other read and
