@@ -164,6 +164,22 @@ func TestAReplacementAtAnotherHeadSupersedesADeliveredRerun(t *testing.T) {
 	}
 }
 
+func TestASameHeadReplacementStartsAReviewRerunOnTheNewPullRequest(t *testing.T) {
+	t.Parallel()
+	start := rpAtMerge("h3", func(s *State) {
+		s.Tasks[0].Reruns = []int64{4}
+		r := run(4, Reviewer, cReviewer, 2)
+		r.PullRequest = 7
+		s.Runs = append(s.Runs, r)
+	})
+	got, effects := rrStep(t, start, abChange(start.PullRequest, "a push", false))
+	owe, owed := rpStart(effects, Reviewer, 4)
+	if !owed || owe.Entry != 3 || got.Tasks[0].MergePull != 8 || !slices.Equal(got.Tasks[0].Reruns, []int64{4}) {
+		t.Fatalf("the same-head replacement bound #%d and owed %+v (%v), reruns %v; want #8 and a new reviewer entry 3",
+			got.Tasks[0].MergePull, owe, owed, got.Tasks[0].Reruns)
+	}
+}
+
 // After a re-admission the settle finds task a at its merge with the tester's step stale (Reruns
 // [3], owed because the head changed), its merge bound to o/r#7 and its own pull request now o/r#8
 // (quality review of #11469, finding 1), and no run of the new generation: #8 inherits neither #7's

@@ -321,7 +321,7 @@ func (st *stepping) rerunAgain(ti int, why string, stale []int64, newCommit bool
 // (Task.RerunWhy). Keep a delivered start only if it can report on the head that still stands. Read
 // whether it was delivered before withdrawing any owed or held start; otherwise the earlier run could
 // be mistaken for the replacement.
-func (st *stepping) bindReruns(ti int, why string, stale []int64, newCommit bool) {
+func (st *stepping) bindReruns(ti int, why string, stale []int64, restart bool) {
 	before := st.s.Tasks[ti]
 	joined := joinReruns(before, stale)
 	delivered := len(joined) > 0 && slices.Contains(before.Reruns, joined[0]) && rerunDelivered(st.s, before, joined[0])
@@ -331,7 +331,7 @@ func (st *stepping) bindReruns(ti int, why string, stale []int64, newCommit bool
 		t.Reruns, t.RerunWhy = joined, why
 	}
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
-	if newCommit || !delivered {
+	if restart || !delivered {
 		st.oweRerun(ti)
 	}
 }
@@ -367,27 +367,8 @@ func ReplacedAtMerge(t Task) bool {
 		(t.PullState == PullRequestOpen || onMainByOwnPullRequest(t))
 }
 
-// resetForReplacement is the one rule for a replacement pull request at the task's merge
-// (ReplacedAtMerge), which the settle (oweCarriedReruns) and each pull request event of the task
-// (pullRequestStep) apply: the replacement is a reset of its own. It inherits neither the approval
-// nor the reruns of the pull request it replaced, and holds no approval of its own, so its approval
-// reads no, told why (replacedWhy), the merger is told to hold while it stands open, and the task is
-// bound to it. What it owes in place is joined with the stale steps the replaced one still owed
-// (bindReruns):
-//
-//   - at the head the replaced pull request last stood at (MergePullHead), the same code, its own
-//     review round alone (stalePlaces without testing, as a dismissal leaves the code unchanged), and
-//     a delivered start of the first stays, since it reads that head;
-//   - at any other head, or where the record holds no row of the replaced one, nothing proves its head
-//     was tested, so it owes what a new commit owes (stalePlaces with testing), and the first starts
-//     again even where an earlier start of it was delivered.
-//
-// A replacement GitHub merged before any event of the task loaded it open is reset the same way:
-// its merge is taken only once the steps it owes passed (rerunPassed, takesMergeNow), as the merge
-// of a bound pull request that merges while its reruns run is. The bind, the reset and the merger's
-// word happen together, and only where the state's pull request is the task's own, the
-// replacement's row (the loader selects it, workflowcore's pullRequestRow): with another one loaded
-// nothing changes, and the rule applies again at the next settle or event.
+// A replacement may reuse a test run at the old pull request's last head, but a review
+// completion must name the replacement even if the head did not change.
 func (st *stepping) resetForReplacement(ti int) {
 	t := st.s.Tasks[ti]
 	pr := st.s.PullRequest
@@ -396,9 +377,14 @@ func (st *stepping) resetForReplacement(ti int) {
 	}
 	why := replacedWhy(t)
 	newCode := t.MergePullHead == "" || t.MergePullHead != pr.Head
+	restart := newCode
+	if !restart && len(t.Reruns) > 0 {
+		step, _ := stepAt(t, t.Reruns[0])
+		restart = step.Phase == Reviewing || step.Type == TypeReview
+	}
 	st.s.Tasks = putTask(st.s.Tasks, ti, boundToOwn(t))
 	st.s.PullRequest.Approval, st.s.PullRequest.ResetWhy = Approval{}, why
-	st.bindReruns(ti, why, stalePlaces(st.s, t, newCode), newCode)
+	st.bindReruns(ti, why, stalePlaces(st.s, t, newCode), restart)
 	st.tellMerger(ti)
 }
 

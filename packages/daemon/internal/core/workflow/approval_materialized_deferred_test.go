@@ -55,6 +55,13 @@ func TestALegacyCarryQueuesAReviewerOnlyAtMergeEntry(t *testing.T) {
 			}
 			review := reviewedAt("h3")
 			review.Entry = entries[0]
+			// The adapter records the pull request selected when it delivers the reviewer start.
+			merge.Runs = slices.Clone(merge.Runs)
+			for i := range merge.Runs {
+				if r := &merge.Runs[i]; r.Task == "a" && r.Place == 1 && r.Role == Reviewer && r.Entry == review.Entry {
+					r.PullRequest = 7
+				}
+			}
 			finished, effects := Step(merge, NewReport(500, review))
 			if task := finished.Tasks[0]; len(task.Reruns) != 0 || !rrEndsAt(effects, 1) {
 				t.Errorf("the reviewer did not complete its rerun: task=%+v effects=%v", task, effectKinds(effects))

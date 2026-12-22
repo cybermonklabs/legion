@@ -149,7 +149,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		if !ran || !entry.Given || r.Claim == "" || r.Claim != entry.Claim {
 			return st.refuse(403, "VERDICT_CALLER_FORBIDDEN", "only the claim of the running review step can report its verdict")
 		}
-		if entry.Entry == 0 || r.Entry != entry.Entry {
+		if entry.Entry == 0 || r.Entry != entry.Entry || rerun && !rerunEntryRaised(s, t, place, entry) {
 			return st.refuse(409, "HANDOFF_STALE_ENTRY", "this verdict is not of the review step's current run")
 		}
 		if r.Commit == "" {
@@ -183,7 +183,8 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	}
 	if decides {
 		pr := s.PullRequest
-		if entry.PullRequest != 0 && entry.PullRequest != pr.Number {
+		if rerun && t.MergePull != 0 && (entry.PullRequest != t.MergePull || !taskOwnsApproval(t, pr)) ||
+			entry.PullRequest != 0 && entry.PullRequest != pr.Number {
 			return st.refuse(409, "REVIEW_PULL_REQUEST_MOVED", "the review run names a different pull request; nothing was recorded")
 		}
 		if pr.State != "" && pr.Head != "" && (r.Commit != pr.Head || pr.State == PullRequestOpen && codeOnItsWay(pr)) {

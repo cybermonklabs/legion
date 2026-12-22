@@ -319,33 +319,70 @@ func TestReturningToTheApprovedHeadKeepsApproval(t *testing.T) {
 	}
 }
 
-func TestAnAppReviewCannotDecideAHeldOrLaterOwedRerun(t *testing.T) {
+func TestAReviewCompletionOfAHeldOrLaterOwedRerunNamesTheRerunsOwnEntry(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		entry int64
-		held  bool
-		owed  bool
+	withoutRunTwo := func(s *State) {
+		s.Runs = slices.DeleteFunc(slices.Clone(s.Runs), func(r Run) bool { return r.Place == 4 && r.Role == Reviewer && r.Entry == 2 })
+	}
+	held := func(s *State) {
+		s.AgentWaiters = []AgentWaiter{{Generation: s.Generation, Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, Since: 280, Episode: 9,
+			Start: Owe{Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Phase: Reviewing}}}
+	}
+	owesEntryTwo := func(s *State) {
+		s.Owed = append(slices.Clone(s.Owed), Owed{Effect: 9, Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Entry: 2})
+	}
+	for _, c := range []struct {
+		name    string
+		changes []func(*State)
+		entry   int64
+		decides bool
 	}{
-		{name: "older run while the rerun waits for its agent", entry: 1, held: true},
-		{name: "older run while the rerun is owed but not raised", entry: 1, owed: true},
-		{name: "current delivered run", entry: 2},
-		{name: "current run before delivery is acknowledged", entry: 2, owed: true},
+		{name: "the rerun's start held for its agent, the review names entry 1", changes: []func(*State){withoutRunTwo, held}, entry: 1},
+		{name: "entry 2 owed and not raised, the review names entry 1", changes: []func(*State){withoutRunTwo, owesEntryTwo}, entry: 1},
+		{name: "control: entry 2 raised and delivered, the review names it", entry: 2, decides: true},
+		{name: "control: entry 2 raised and its start not yet told delivered, the review names it", changes: []func(*State){owesEntryTwo},
+			entry: 2, decides: true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			start := with(abRerunOwed(), func(s *State) {
-				if tc.entry == 1 {
-					s.Runs = slices.DeleteFunc(s.Runs, func(r Run) bool { return r.Role == Reviewer && r.Entry == 2 })
-				}
-				if tc.held {
-					s.AgentWaiters = []AgentWaiter{{Task: "a", Place: 4, Role: Reviewer}}
-				}
-				if tc.owed {
-					s.Owed = append(s.Owed, Owed{Task: "a", Place: 4, Role: Reviewer, Entry: 2})
-				}
-			})
-			assertReviewChangesNothing(t, start, abAppApproves(23, "h2", tc.entry))
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			start := abRerunOwed()
+			for _, change := range c.changes {
+				start = with(start, change)
+			}
+			vote := abAppApproves(23, "h2", c.entry)
+			vote.Submitted = 400
+			assertReviewChangesNothing(t, start, vote)
+			report := reviewerCompletion(VerdictPass)
+			report.Entry = c.entry
+			got, effects := Step(start, NewReport(400, report))
+			if approved := got.PullRequest.Approval.Yes; approved != c.decides || !c.decides && !slices.Equal(got.Tasks[0].Reruns, []int64{4}) {
+				t.Errorf("completion of entry %d left approval %+v, reruns %v, effects %v; want approval yes=%v and rerun [4] when held",
+					c.entry, got.PullRequest.Approval, got.Tasks[0].Reruns, effectKinds(effects), c.decides)
+			}
 		})
+	}
+}
+
+func TestAReviewRerunCannotApproveAnUnboundReplacement(t *testing.T) {
+	t.Parallel()
+	for _, number := range []int64{8, 7} {
+		start := with(abRerunOwed(), func(s *State) {
+			a := &s.Tasks[0]
+			a.PullRepo, a.PullNumber, a.MergePull = "o/r", number, 7
+			s.PullRequest.Number, s.Runs[len(s.Runs)-1].PullRequest = number, number
+		})
+		report := reviewerCompletion(VerdictPass)
+		report.Entry = 2
+		got, effects := Step(start, NewReport(400, report))
+		if number == 7 {
+			if refusalOf(effects) != "" || got.PullRequest.Approval != (Approval{Yes: true, Head: "h2"}) || len(got.Tasks[0].Reruns) != 0 {
+				t.Errorf("completion on bound pull request #7: approval %+v, reruns %v, effects %v", got.PullRequest.Approval, got.Tasks[0].Reruns, effectKinds(effects))
+			}
+		} else if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != "REVIEW_PULL_REQUEST_MOVED" ||
+			got.PullRequest.Approval.Yes || !slices.Equal(got.Tasks[0].Reruns, []int64{4}) || rrSpent(got, report.Key) {
+			t.Errorf("completion on unbound pull request #8: approval %+v, reruns %v, effects %+v; want unspent refusal and rerun kept",
+				got.PullRequest.Approval, got.Tasks[0].Reruns, effects)
+		}
 	}
 }
 
