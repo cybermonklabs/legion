@@ -249,6 +249,8 @@ export const issueEventChangesFields = {
   write_id: z.uuid().optional(),
   /** The status that a project's proven Legion daemon can restore when it undoes this close. */
   acceptance_previous_status: issueFields.status.optional(),
+  /** On an `issue.closed`, the status the close replaced. */
+  previous_status: issueFields.status.optional(),
   /** Present only on a close whose writer's credential held the person scope and was no person's
    *  pod's token: a person's close that the proven daemon's undo keeps, though a bearer records
    *  its actor as a session. */

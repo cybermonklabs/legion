@@ -2014,7 +2014,10 @@ func (e *Engine) CloseWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	if pr != nil && !e.followedMerge(issue, pr) {
 		return pr.State == record.PullRequestOpen || pr.State == record.PullRequestMerged, "", nil
 	}
-	request, err := e.personsOpenRequest(ctx, tx, issue)
+	if !runsNextChange(issue) {
+		return false, "", nil
+	}
+	request, err := e.store.OpenCarriedPersonRequest(ctx, tx, issue.Key, issue.NextChange, issue.NextChangeRequestID)
 	if request == nil || err != nil {
 		return false, "", err
 	}
@@ -2024,18 +2027,6 @@ func (e *Engine) CloseWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 		return true, "", nil
 	}
 	return true, request.Person, nil
-}
-
-// The pull request of the earlier merge does not answer the person's request for a new change.
-func (e *Engine) personsOpenRequest(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.Defect, error) {
-	if !runsNextChange(issue) {
-		return nil, nil
-	}
-	noPullRequest, err := e.changeOpenedNoPullRequest(ctx, tx, issue)
-	if err != nil || !noPullRequest {
-		return nil, err
-	}
-	return e.store.OpenCarriedPersonRequest(ctx, tx, issue.Key, issue.NextChange, issue.NextChangeRequestID)
 }
 
 func (e *Engine) refreshWrittenCloseWaits(ctx context.Context, tx pgx.Tx) error {
@@ -2120,6 +2111,10 @@ func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fac
 		told, set = writer, fmt.Sprintf("You set %s to %s. The daemon will try to restore its status.", issue.Key, fact.Status)
 	}
 	setBack, closes := issue.Status, " Its close waits for its checks or a person's decision. Read close-wait.md for the wait."
+	write := record.ReassertStatusWrite(setBack, fact.Status, fact.Seq)
+	if fact.Status == record.DoneStatus {
+		write.PreviousStatus = fact.PreviousStatus
+	}
 	if person := fact.DispatchUser(); person != "" {
 		set = fmt.Sprintf("%s set %s to done. The daemon will try to restore its status.", person, issue.Key)
 		closes = fmt.Sprintf(" Only %s's own close or a merged pull request ends the change.", requester)
@@ -2139,7 +2134,8 @@ func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fac
 				return err
 			}
 			if moved != nil {
-				if err := e.enqueue(ctx, tx, moved.Key, record.ReassertStatusWrite(moved.Status, fact.Status, fact.Seq)); err != nil {
+				write.Status = moved.Status
+				if err := e.enqueue(ctx, tx, moved.Key, write); err != nil {
 					return err
 				}
 				return e.notice(ctx, tx, told, record.Notice{Kind: "close-waits", Role: claim.RoleArchitect,
@@ -2160,7 +2156,8 @@ func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fac
 			}
 		}
 	}
-	if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(setBack, fact.Status, fact.Seq)); err != nil {
+	write.Status = setBack
+	if err := e.enqueue(ctx, tx, issue.Key, write); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: the daemon re-asserts its status over a status out of the workflow on an issue whose close waits", "issue", issue.Key,

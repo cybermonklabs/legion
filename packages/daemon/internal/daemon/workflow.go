@@ -999,6 +999,9 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 				if change != nil {
 					fact.DaemonActor = change.DaemonActor
 					fact.ParentReopened = change.Actor.ParentStatusReopen()
+					if fact.Status == record.DoneStatus {
+						fact.PreviousStatus = change.PreviousStatus
+					}
 					if change.Actor.Person() {
 						fact.StatusMoveSeq, fact.PersonActor = change.Seq, change.Person()
 					}

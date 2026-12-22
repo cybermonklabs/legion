@@ -7,10 +7,10 @@ body: |-
   current workflow generation, or while a person's next change is open without a pull request.
   In that last case, if the daemon names the person whose Todo started the change, Dispatch
   refuses anyone else and names the requester. The project's daemon can still close the issue.
-  If a close was accepted before the report, the daemon can restore the previous status with a
-  status-only PATCH and the current event sequence. For a person's close, the report must name
-  the requester and Dispatch must prove that a different person closed it. A person's later
-  close of an ancestor keeps the issue closed.
+  Dispatch records the status each close replaced. If a close was accepted before the report,
+  the daemon can restore that status with a status-only PATCH and the current event sequence.
+  For a person's close, the report must name the requester and Dispatch must prove a different
+  person closed it. A person's later close of an ancestor keeps the issue closed.
 time: 2026-12-22T04:44:04Z
 custom:
   Issue: INFRA-3570

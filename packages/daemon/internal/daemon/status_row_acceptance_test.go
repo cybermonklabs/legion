@@ -153,6 +153,7 @@ func TestAForbiddenCloseSetBackRetriesOnlyWhileItCanLand(t *testing.T) {
 	engine := workflow.New(records, workflow.Config{Project: "LEGION"}, nil, workflowtest.Core)
 	for _, tc := range []struct {
 		name, key, code                 string
+		lastErrorAfterFirst             string
 		waits, acceptsOnRetry, waitEnds bool
 		writes                          int
 		finished, notice                bool
@@ -162,6 +163,10 @@ func TestAForbiddenCloseSetBackRetriesOnlyWhileItCanLand(t *testing.T) {
 		{name: "close no longer waits", key: "LEGION-813", code: "STATUS_WRITE_NOT_PERMITTED", waits: true, waitEnds: true, writes: 1, finished: true, notice: true},
 		{name: "outside the close wait", key: "LEGION-814", code: "STATUS_WRITE_NOT_PERMITTED", writes: 1, finished: true, notice: true},
 		{name: "credential refusal", key: "LEGION-815", code: "FORBIDDEN", writes: 3},
+		{name: "undo retry survives changed diagnostic text", key: "LEGION-817", code: "STATUS_WRITE_NOT_PERMITTED", waits: true,
+			waitEnds: true, writes: 1, finished: true, notice: true, lastErrorAfterFirst: "the saved diagnostic was replaced"},
+		{name: "credential failure does not acquire an undo retry", key: "LEGION-818", code: "FORBIDDEN", writes: 3,
+			lastErrorAfterFirst: "STATUS_WRITE_NOT_PERMITTED: this diagnostic is not a policy"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -207,6 +212,11 @@ func TestAForbiddenCloseSetBackRetriesOnlyWhileItCanLand(t *testing.T) {
 				if tc.acceptsOnRetry {
 					client.statusErr, client.statusApplied = nil, true
 				}
+				if run == 0 && tc.lastErrorAfterFirst != "" {
+					if _, err := pool.Exec(ctx, "update outbox set last_error = $1 where id = $2", tc.lastErrorAfterFirst, row.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
 				if tc.waitEnds {
 					write(false)
 				}
@@ -233,6 +243,18 @@ func TestAForbiddenCloseSetBackRetriesOnlyWhileItCanLand(t *testing.T) {
 // the daemon undo that close to the status it replaced.
 func TestASetBackToTestingRestoresTheStatusAWaitingCloseReplaced(t *testing.T) {
 	t.Parallel()
+	t.Run("legacy close", func(t *testing.T) {
+		t.Parallel()
+		testSetBackRestoresPriorStatus(t, false)
+	})
+	t.Run("close carries its prior status", func(t *testing.T) {
+		t.Parallel()
+		testSetBackRestoresPriorStatus(t, true)
+	})
+}
+
+func testSetBackRestoresPriorStatus(t *testing.T, priorFromEvent bool) {
+	t.Helper()
 	ctx := t.Context()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -248,6 +270,16 @@ func TestASetBackToTestingRestoresTheStatusAWaitingCloseReplaced(t *testing.T) {
 	}
 	now := time.Now()
 	row := mustOutboxRow(t, key, record.ReassertStatusWrite("testing", "done", 9), now)
+	if priorFromEvent {
+		var err error
+		row.Payload, err = json.Marshal(struct {
+			record.StatusWrite
+			PreviousStatus string `json:"previousStatus"`
+		}{record.ReassertStatusWrite("testing", "done", 9), "in_progress"})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	enqueueOutbox(t, pool, records, row)
 	if err := pool.QueryRow(ctx, "select id from outbox where issue = $1 and kind = $2", key, row.Kind).Scan(&row.ID); err != nil {
 		t.Fatal(err)
@@ -268,6 +300,9 @@ func TestASetBackToTestingRestoresTheStatusAWaitingCloseReplaced(t *testing.T) {
 		!slices.Equal(client.statusSeqs, []int64{9, 9, 10}) {
 		t.Fatalf("Dispatch shows %q after writes %v at %v; want the undo to in_progress at 9, then testing at 10",
 			client.issue.Status, client.statuses, client.statusSeqs)
+	}
+	if priorFromEvent && slices.Contains(client.afters, int64(0)) {
+		t.Fatalf("a close carrying its prior status read history from sequence 0: %v", client.afters)
 	}
 }
 

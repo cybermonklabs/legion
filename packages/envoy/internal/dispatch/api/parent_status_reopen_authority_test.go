@@ -409,6 +409,7 @@ func TestADaemonCanUndoAnAgentsCloseThatLandedBeforeItsObservation(t *testing.T)
 		closer, undoer                legionCredential
 		withoutFence, staleFence      bool
 		unknownPerson                 bool
+		legacy, staleHistory          bool
 		withSidecar, personReclose    bool
 		personAncestor                bool
 		want                          int
@@ -425,6 +426,8 @@ func TestADaemonCanUndoAnAgentsCloseThatLandedBeforeItsObservation(t *testing.T)
 		{name: "not the daemon", observation: "true", closer: controller, undoer: rig.provenSession(t, "ses-not-the-daemon"), want: http.StatusForbidden},
 		{name: "person later closes the ancestor", observation: "true", closer: controller, undoer: daemon, personAncestor: true, want: http.StatusOK},
 		{name: "restore the prior status", observation: "true", closer: controller, undoer: daemon, want: http.StatusOK},
+		{name: "the close's prior status overrides older history", observation: "true", closer: controller, undoer: daemon, staleHistory: true, want: http.StatusOK},
+		{name: "a legacy close still restores its prior status", observation: "true", closer: controller, undoer: daemon, legacy: true, want: http.StatusOK},
 		{name: "a different known person closed before publication", observation: "true", requester: "other-person", closer: browser, undoer: daemon, want: http.StatusOK},
 		{name: "the requester closed before publication", observation: "true", requester: brokerTestPerson, closer: browser, undoer: daemon, want: http.StatusForbidden},
 		{name: "unprovable author of a person's close", observation: "true", requester: "other-person", closer: person, undoer: daemon, unknownPerson: true, want: http.StatusForbidden},
@@ -435,6 +438,24 @@ func TestADaemonCanUndoAnAgentsCloseThatLandedBeforeItsObservation(t *testing.T)
 			setChildStatusAsPerson(t, rig, child, "testing")
 			beforeClose := issueLastSeq(t, rig.database, child)
 			requireTaken(t, "close before Dispatch observes the wait", patch.write(t, rig, row.closer, child, "done", false), http.StatusOK)
+			if row.staleHistory {
+				var prior string
+				if err := rig.database.Pool.QueryRow(t.Context(), `select coalesce(payload->>'previous_status', '')
+					from events where issue_key = $1 and type = 'issue.closed'`, child).Scan(&prior); err != nil || prior != "testing" {
+					t.Errorf("the close carries prior status %q (%v), want testing", prior, err)
+				}
+				if _, err := rig.database.Pool.Exec(t.Context(), `update events
+					set payload = jsonb_set(payload, '{status}', '"todo"')
+					where issue_key = $1 and seq = $2`, child, beforeClose); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row.legacy {
+				if _, err := rig.database.Pool.Exec(t.Context(), `update events set payload = payload - 'previous_status'
+					where issue_key = $1 and type = 'issue.closed'`, child); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if row.unknownPerson {
 				if _, err := rig.database.Pool.Exec(t.Context(), `update events set actor = actor - 'owner'
 					where issue_key = $1 and type = 'issue.closed'`, child); err != nil {

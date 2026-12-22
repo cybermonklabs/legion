@@ -110,6 +110,8 @@ type StatusWrite struct {
 	// release decodes a payload strictly, so a rollback removes the key first (the way back of
 	// migration 20261120012547).
 	ObservedSeq int64 `json:"observedSeq,omitempty"`
+	// PreviousStatus is the board status the close this reassertion undoes replaced.
+	PreviousStatus string `json:"previousStatus,omitempty"`
 }
 
 func (StatusWrite) OutboxKind() OutboxKind { return OutboxKindDispatchStatus }

@@ -1299,14 +1299,16 @@ func retryDelay(kind record.OutboxKind, attempts int) time.Duration {
 // (runtime.ErrAwaitsPodUpdate, roleWaitsForItsPod) hands the store now by the outbox's clock,
 // which the row keeps as the moment its wait began; any other cause hands none, and the store
 // clears the wait (record.Store.RetryOutbox).
+// A refused close undo gives the set-back's next attempt a reason to check whether the close still waits.
 func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.Time, cause error) error {
-	var awaitsPodAt *time.Time
+	var closeUndo *closeUndoRetry
+	retry := record.OutboxRetry{CloseUndoRefused: errors.As(cause, &closeUndo)}
 	if errors.Is(cause, runtime.ErrAwaitsPodUpdate) {
 		now := r.now().UTC()
-		awaitsPodAt = &now
+		retry.AwaitsPodAt = &now
 	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), awaitsPodAt)
+		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), retry)
 	}); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", row.ID, err)
 	}
@@ -1890,18 +1892,6 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 	if over, err := r.overAcceptance(ctx, row, payload, issue); err != nil || over {
 		return err
 	}
-	// LastError survives a restart. Only a refused undo marked by this executor takes this
-	// check, not an acceptance's undo or a retry after a credential failure.
-	if payload.Kind == record.ReassertStatusRow && issue.Status == record.DoneStatus &&
-		strings.HasPrefix(row.LastError, dispatch.StatusWriteNotPermitted+": ") {
-		waits, err := r.closeSetBackStillWaits(ctx, row)
-		if err != nil {
-			return err
-		}
-		if !waits {
-			return &closeSetBackRefusal{cause: errors.New("the close no longer waits in the daemon")}
-		}
-	}
 	// A write's reason goes on the issue first, so it is there before the status moves the issue:
 	// a done write's before the close, and a workflow move's before the move it explains.
 	// It is posted as this row's message, so a retry after a failed write finds it and posts none.
@@ -1973,16 +1963,14 @@ const statusWriteReads = 3
 // for it, so a kind nobody gave a rule fails its row before the first write and reaches Dispatch
 // with nothing, whichever path brought the row here.
 //
-// Every kind's request is the PATCH (patchStatus) but the todo that starts a next change
-// (record.NextChangeStatusRow), whose requests go marked with the row's UUID (nextChangeWrite), each
-// after the "already at its status" return below, so no identity is kept for a row that sends
-// nothing. Each request, PATCH or marked, is one of the daemon's fenced status writes at the reading
-// it is sent at (ownWrite), so its event takes no asker a route recorded below it. Every request
-// answers the same question to this loop: whether the issue changed under it, which Dispatch's
-// ISSUE_CHANGED and ownWrite's fence of another write at that reading (errOwnWriteFenced) both say,
-// and which this loop then reads and judges by the row's rule as for every kind.
+// The rule sends a fenced patch; a next change's todo instead sends its row's UUID (nextChangeWrite).
+// The loop sends neither if Dispatch already shows the target. A fenced write does not take the
+// asker another route recorded below its reading. ISSUE_CHANGED and errOwnWriteFenced both ask
+// the loop to read again and apply the same rule to the new reading.
 func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, rule statusRowRule, read dispatch.Issue) error {
-	send := r.patchStatus
+	send := func(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
+		return rule.patch(ctx, r, row, payload, read)
+	}
 	if payload.Kind == record.NextChangeStatusRow {
 		send = (&nextChangeWrite{r: r, rule: rule}).send
 	}
@@ -2083,40 +2071,6 @@ func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload 
 	if err == nil {
 		return false, nil
 	}
-	if payload.Kind == record.ReassertStatusRow && dispatch.Kept(err) {
-		r.log.Info("outbox set-back finished without writing: Dispatch kept the issue as it stands, since a person later closed an ancestor", "row", row.ID, "issue", row.Issue)
-		return false, r.finishUnwrittenReading(ctx, row, payload)
-	}
-	if payload.Kind == record.ReassertStatusRow && read.Status == record.DoneStatus && dispatch.StatusWriteForbidden(err) {
-		owed, events, readErr := r.setBackOwed(ctx, row, payload)
-		if readErr != nil {
-			return false, readErr
-		}
-		if !owed {
-			return false, r.finishUnwritten(ctx, row, events)
-		}
-		waits, readErr := r.closeSetBackStillWaits(ctx, row)
-		if readErr != nil {
-			return false, readErr
-		}
-		if waits && payload.ObservedSeq > 0 {
-			restored, undoErr := r.restoreStatusBeforeClose(ctx, row, payload, read)
-			switch {
-			case restored:
-				return false, undoErr
-			case dispatch.Kept(undoErr):
-				return false, r.finishUnwrittenReading(ctx, row, payload)
-			case undoErr != nil && !dispatch.StatusWriteForbidden(undoErr):
-				return statusPatchResult(row, payload.Status, undoErr)
-			}
-		}
-		// The state event can arrive after the first undo. Use the status writer's existing
-		// attempt bound to give publication time without holding every later board write.
-		if waits && row.Attempts+1 < statusWriteReads {
-			return false, fmt.Errorf("%s: %w", dispatch.StatusWriteNotPermitted, err)
-		}
-		return false, &closeSetBackRefusal{cause: err}
-	}
 	return statusPatchResult(row, payload.Status, err)
 }
 
@@ -2141,10 +2095,14 @@ func (r *outbox) sendFencedStatus(ctx context.Context, row record.OutboxRow, rea
 // A close undo can restore only the replaced board status, not the status the workflow now wants.
 // Attempt the workflow write only after a confirmed undo, on the sequence the undo returned.
 func (r *outbox) restoreStatusBeforeClose(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
-	prior, err := intake.StatusBeforeClose(ctx, r.dispatch, row.Issue, payload.ObservedSeq)
-	if err != nil {
-		r.log.Warn("outbox could not read the status before the issue closed", "row", row.ID, "issue", row.Issue, "error", err)
-		return false, nil
+	prior := payload.PreviousStatus
+	if prior == "" {
+		var err error
+		prior, err = intake.StatusBeforeClose(ctx, r.dispatch, row.Issue, payload.ObservedSeq)
+		if err != nil {
+			r.log.Warn("outbox could not read the status before the issue closed", "row", row.ID, "issue", row.Issue, "error", err)
+			return false, nil
+		}
 	}
 	if prior == "" || prior == record.DoneStatus || prior == payload.Status {
 		return false, nil
@@ -2180,6 +2138,11 @@ type closeSetBackRefusal struct{ cause error }
 func (e *closeSetBackRefusal) Error() string { return "Dispatch kept the close: " + e.cause.Error() }
 func (e *closeSetBackRefusal) Unwrap() error { return e.cause }
 
+type closeUndoRetry struct{ cause error }
+
+func (e *closeUndoRetry) Error() string { return "retry the refused close undo: " + e.cause.Error() }
+func (e *closeUndoRetry) Unwrap() error { return e.cause }
+
 func (r *outbox) closeSetBackStillWaits(ctx context.Context, row record.OutboxRow) (bool, error) {
 	issue, err := r.recordedIssue(ctx, row.Issue)
 	return issue != nil && issue.ObservedCloseWaits, err
@@ -2198,6 +2161,7 @@ type statusRowRule interface {
 	// that has finished the row itself — the write is not wanted, or this kind makes its own —
 	// answers proceed false, and the row ends with the error it returns.
 	firstAttempt(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (proceed bool, err error)
+	patch(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (changed bool, err error)
 	// stillWanted says whether a row whose write Dispatch refused may write again. The caller
 	// has already taken the two answers every kind shares — the status is the row's own, so
 	// someone else did this work, or it is neither the row's nor the one it observed, so
@@ -2297,9 +2261,15 @@ func (r *outbox) overAcceptance(ctx context.Context, row record.OutboxRow, paylo
 	return true, nil
 }
 
-// ordinaryRule judges the workflow moving an issue along inside the workflow
-// (record.OrdinaryStatusRow).
-type ordinaryRule struct{}
+// plainStatusPatch is the fenced patch for rules with no special handling of its response.
+type plainStatusPatch struct{}
+
+func (plainStatusPatch) patch(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (bool, error) {
+	return r.patchStatus(ctx, row, payload, issue)
+}
+
+// ordinaryRule judges a workflow move that stays inside the workflow (record.OrdinaryStatusRow).
+type ordinaryRule struct{ plainStatusPatch }
 
 func (ordinaryRule) firstAttempt(context.Context, *outbox, record.OutboxRow, record.StatusWrite, dispatch.Issue) (bool, error) {
 	return true, nil
@@ -2316,7 +2286,7 @@ func (ordinaryRule) refused(r *outbox, row record.OutboxRow, payload record.Stat
 
 // personHandoverRule judges a person's handover (record.PersonHandoverStatusRow), which stands
 // only while the issue still carries the label that person put on it.
-type personHandoverRule struct{}
+type personHandoverRule struct{ plainStatusPatch }
 
 func (personHandoverRule) firstAttempt(_ context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (bool, error) {
 	// A row whose issue has moved since is superseded, which the caller settles for every kind
@@ -2353,10 +2323,21 @@ type reassertRule struct{}
 // ISSUE_CHANGED by the write, which is fenced on the read's sequence (writeStatus), and stillWanted
 // asks setBackOwed then.
 func (reassertRule) firstAttempt(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (bool, error) {
-	if issue.LastSeq <= payload.ObservedSeq {
-		return true, nil
+	if issue.LastSeq > payload.ObservedSeq {
+		if stands, err := r.setBackStands(ctx, row, payload); err != nil || !stands {
+			return stands, err
+		}
 	}
-	return r.setBackStands(ctx, row, payload)
+	if row.CloseUndoRefused && issue.Status == record.DoneStatus && payload.ObservedStatus == issue.Status {
+		waits, err := r.closeSetBackStillWaits(ctx, row)
+		if err != nil {
+			return false, err
+		}
+		if !waits {
+			return false, &closeSetBackRefusal{cause: errors.New("the close no longer waits in the daemon")}
+		}
+	}
+	return true, nil
 }
 
 func (reassertRule) stillWanted(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, _ dispatch.Issue) (bool, error) {
@@ -2366,6 +2347,47 @@ func (reassertRule) stillWanted(ctx context.Context, r *outbox, row record.Outbo
 	// is the very thing being undone. What is left is the question of the first attempt, asked
 	// again of the events that came since.
 	return r.setBackStands(ctx, row, payload)
+}
+
+func (reassertRule) patch(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
+	_, err := r.sendFencedStatus(ctx, row, read, payload.Status)
+	switch {
+	case err == nil:
+		return false, nil
+	case dispatch.Kept(err):
+		r.log.Info("outbox set-back finished without writing: Dispatch kept the issue as it stands, since a person later closed an ancestor", "row", row.ID, "issue", row.Issue)
+		return false, r.finishUnwrittenReading(ctx, row, payload)
+	case read.Status != record.DoneStatus || !dispatch.StatusWriteForbidden(err):
+		return statusPatchResult(row, payload.Status, err)
+	}
+	owed, events, readErr := r.setBackOwed(ctx, row, payload)
+	if readErr != nil {
+		return false, readErr
+	}
+	if !owed {
+		return false, r.finishUnwritten(ctx, row, events)
+	}
+	waits, readErr := r.closeSetBackStillWaits(ctx, row)
+	if readErr != nil {
+		return false, readErr
+	}
+	if waits && payload.ObservedSeq > 0 {
+		restored, undoErr := r.restoreStatusBeforeClose(ctx, row, payload, read)
+		switch {
+		case restored:
+			return false, undoErr
+		case dispatch.Kept(undoErr):
+			return false, r.finishUnwrittenReading(ctx, row, payload)
+		case undoErr != nil && !dispatch.StatusWriteForbidden(undoErr):
+			return statusPatchResult(row, payload.Status, undoErr)
+		}
+	}
+	// A refused undo can land after Dispatch receives the state event, but later board writes
+	// must not wait on this row after the bound.
+	if waits && row.Attempts+1 < statusWriteReads {
+		return false, &closeUndoRetry{cause: err}
+	}
+	return false, &closeSetBackRefusal{cause: err}
 }
 
 // setBackStands answers setBackOwed for payload, the set-back row carries. Where that set-back has
@@ -2532,7 +2554,7 @@ func (reassertRule) refused(r *outbox, row record.OutboxRow, payload record.Stat
 // handOverRule judges a child of a closed tree handed to Legion (record.HandOverStatusRow): the
 // one kind whose first attempt makes the Dispatch write itself, since the status and the label
 // go over together.
-type handOverRule struct{}
+type handOverRule struct{ plainStatusPatch }
 
 // firstAttempt hands the child over, so the write its caller would make is never reached: every
 // path of it finishes the row.
@@ -2614,7 +2636,7 @@ func (r *outbox) fenceUnlanded(ctx context.Context, row record.OutboxRow, payloa
 // closeRule judges the daemon's own close of an issue (record.CloseStatusRow): the done a merge
 // or an architect's close_root writes, queued in the transaction that took the record out of the
 // workflow.
-type closeRule struct{}
+type closeRule struct{ plainStatusPatch }
 
 // firstAttempt asks the one question a close has of its own (closeStands): whether the close this
 // row carries is still the record's. A row's first attempt is not its first chance to be stale —

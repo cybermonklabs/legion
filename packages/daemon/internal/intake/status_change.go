@@ -33,6 +33,8 @@ type StatusChange struct {
 	// issue.closed, empty on every other event and on the event of every other write. The outbox's
 	// recovery read of a next change's todo looks for its own write's UUID among them.
 	WriteID string
+	// PreviousStatus is the status an issue.closed event replaced, where Dispatch recorded it.
+	PreviousStatus string
 }
 
 // Person is the Dispatch user who made the change, by the rule the decoder names its event's
@@ -65,8 +67,9 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 		return change, nil
 	}
 	var issue struct {
-		Changed []string `json:"changed"`
-		WriteID string   `json:"write_id"`
+		Changed        []string `json:"changed"`
+		WriteID        string   `json:"write_id"`
+		PreviousStatus string   `json:"previous_status"`
 	}
 	if len(event.Payload) > 0 {
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
@@ -75,6 +78,9 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 	}
 	change.WriteID = issue.WriteID
 	change.Changed = statusChanged(event.Type, issue.Changed)
+	if event.Type == "issue.closed" {
+		change.PreviousStatus = issue.PreviousStatus
+	}
 	return change, nil
 }
 

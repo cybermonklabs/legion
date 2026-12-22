@@ -244,6 +244,8 @@ type DispatchIssue struct {
 	// ClosedBy names the owner of a bearer credential Dispatch recorded as a person's own close.
 	// It is empty if Dispatch did not prove the closer's identity.
 	ClosedBy string
+	// PreviousStatus is the board status the exact close event replaced, empty for an old event.
+	PreviousStatus string
 	// LabelSetter is the kind of the Dispatch actor (`user`, `session` or `system`) that added
 	// dispatch.LegionLabel to the issue, by the rule the function LabelSetter states: the actor of
 	// the newest issue.created or issue.updated event in the issue's Dispatch event log whose

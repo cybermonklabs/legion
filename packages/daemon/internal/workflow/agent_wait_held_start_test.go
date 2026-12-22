@@ -92,8 +92,9 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	}
 	widened := false
 	for _, migration := range all {
-		// Seeding uses the current issue writer, which returns its close-waits column.
-		if migration.Version >= legacyWaitConversionStamp && migration.Version != migrations.ObservedCloseWaits {
+		// Seeding uses the current issue writer, including the close-wait and next-change columns.
+		if migration.Version >= legacyWaitConversionStamp &&
+			migration.Version != migrations.ObservedCloseWaits && migration.Version != migrations.NextChangeRequest {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

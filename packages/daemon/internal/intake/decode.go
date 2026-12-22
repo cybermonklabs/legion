@@ -710,6 +710,7 @@ func decodeDispatchEvent(event dispatchEvent, project string, unread *[]string) 
 			// (DispatchIssue.WriteID), and absent from every other event.
 			WriteID        string `json:"write_id"`
 			ClosedByPerson bool   `json:"closed_by_person"`
+			PreviousStatus string `json:"previous_status"`
 		}
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return nil, fmt.Errorf("decode Dispatch issue payload: %w", err)
@@ -745,6 +746,10 @@ func decodeDispatchEvent(event dispatchEvent, project string, unread *[]string) 
 		if event.Type == "issue.closed" && !daemonActor && event.Actor.Kind == "session" && issue.ClosedByPerson {
 			closedBy = event.Actor.Owner
 		}
+		previousStatus := ""
+		if event.Type == "issue.closed" && issue.Status == "done" {
+			previousStatus = issue.PreviousStatus
+		}
 		claimedBy, claimKnown := issueEventClaim(issue.Claim, unread)
 		links, linksKnown := issueEventLinks(issue.ExternalLinks, unread)
 		// The event that carries a write id is that write's status event, so its own sequence is
@@ -757,6 +762,7 @@ func decodeDispatchEvent(event dispatchEvent, project string, unread *[]string) 
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ClosedBy: closedBy, ResolvedRepo: deref(resolved),
+			PreviousStatus:      previousStatus,
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
 			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed),
 			CloseAncestors: issue.Ancestors, ParentChanged: slices.Contains(issue.Changed, "parent"),

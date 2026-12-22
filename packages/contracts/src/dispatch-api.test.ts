@@ -836,6 +836,10 @@ test("an issue event parses with status-write fields and without them", () => {
       "a person's close through a bearer",
       { status: "done", closed_at: issue.updated_at, closed_by_person: true },
     ],
+    [
+      "a close records the status it replaced",
+      { status: "done", closed_at: issue.updated_at, previous_status: "testing" },
+    ],
     ["no member, as every other write's event and an older Dispatch's send it", {}],
   ] as const) {
     const payload = { ...issue, ...fields };

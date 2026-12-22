@@ -136,13 +136,13 @@ func (call issueWriteCall) canUndoClose(ctx context.Context, q queryer, before m
 		), undoable as (
 			select id,
 				payload->>'acceptance_previous_status' = $2 and actor->>'id' = $3 as acceptance,
-				$2 = (
+				$2 = coalesce(payload->>'previous_status', (
 					select earlier.payload->>'status'
 					from events earlier where earlier.issue_key = $1 and earlier.seq < child_close.seq
 						and earlier.type in ('issue.created', 'issue.updated', 'issue.closed')
 						and earlier.payload ? 'status'
 					order by earlier.seq desc limit 1
-				) as restores,
+				)) as restores,
 				actor->>'kind' <> 'user' and actor->>'id' <> $3
 					and payload->'closed_by_person' is distinct from 'true'::jsonb as agent_close,
 				case

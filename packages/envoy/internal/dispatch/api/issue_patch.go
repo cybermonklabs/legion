@@ -1145,6 +1145,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// event below carries: every other event the write appends builds a payload of its own.
 	payload.WriteID = call.writeID
 	payload.AcceptancePreviousStatus = call.acceptancePreviousStatus(before, after, closing)
+	if eventType == "issue.closed" {
+		payload.PreviousStatus = before.Status
+	}
 	// A person's pod's token holds the person scope, but its close is no person's close
 	// (model.Credential.IsPerson).
 	payload.ClosedByPerson = closing && call.writer.credential.IsPerson()

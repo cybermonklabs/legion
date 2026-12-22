@@ -156,7 +156,8 @@ func finishLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (b
 	if tag.RowsAffected() == 1 {
 		return true, nil
 	}
-	tag, err = tx.Exec(ctx, `update outbox set lease_token = '', lease_until = null, attempts = 0, last_error = '', awaits_pod_since = null
+	tag, err = tx.Exec(ctx, `update outbox set lease_token = '', lease_until = null, attempts = 0, last_error = '',
+		awaits_pod_since = null, close_undo_refused = false
 		where id = $1 and lease_token = $2::text || '`+queuedAgainMark+`'`, id, leaseToken)
 	if err != nil {
 		return false, fmt.Errorf("free outbox row %d, queued again while it ran: %w", id, err)
@@ -204,21 +205,25 @@ func (s *Postgres) FinishStateRows(ctx context.Context, tx pgx.Tx, head OutboxRo
 	return nil
 }
 
+// OutboxRetry holds retry decisions that must survive a restart without reading last_error.
+type OutboxRetry struct {
+	AwaitsPodAt      *time.Time
+	CloseUndoRefused bool
+}
+
 // RetryOutbox returns row id to the outbox, due again at nextAt, while leaseToken holds it, a lease
 // an enqueue marked queued again (queuedAgainMark) included: one more attempt, its lease cleared,
 // and lastErr as its last error. The run failed whatever it carried, so a row queued again waits
 // its backoff as any other. lastErr is a far side's error text, so the row holds
 // storetext.FarSideError of it, and the caller logs the whole text (storetext.LogWhole).
 //
-// awaitsPodAt is the moment, by the daemon's clock, of a try that ended in a wait for the issue's
-// pod (runtime.ErrAwaitsPodUpdate), nil for a try that ended any other way. The same statement
-// writes the row's awaits_pod_since from it: a first wait sets the column to awaitsPodAt, a later
-// one keeps the moment the first set, and any other end clears it. That column, and never the
-// text of lastErr, is what every reader of such a wait tests (pods.StartWaitsForPodSQL).
-func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error {
+// A first pod wait records its time, a later wait keeps that time, and any other end clears it.
+// A refusal of a close undo is recorded only for that attempt; every other end clears it.
+func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, retry OutboxRetry) error {
 	if _, err := tx.Exec(ctx, `update outbox set attempts = attempts + 1, next_at = $3, last_error = $4,
 		awaits_pod_since = case when $5::timestamptz is null then null else coalesce(awaits_pod_since, $5::timestamptz) end,
-		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, storetext.FarSideError(lastErr), awaitsPodAt); err != nil {
+		close_undo_refused = $6, lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"),
+		id, leaseToken, nextAt, storetext.FarSideError(lastErr), retry.AwaitsPodAt, retry.CloseUndoRefused); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", id, err)
 	}
 	return nil

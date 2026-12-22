@@ -147,6 +147,37 @@ func TestStatusChangeOfReadsTheEventsDispatchWrites(t *testing.T) {
 			t.Fatalf("the event reads %+v, want %+v: it changed no status", got, want)
 		}
 	})
+
+	t.Run("the exact close supplies the prior status for the stream and listing", func(t *testing.T) {
+		var event map[string]any
+		if err := json.Unmarshal(readDispatchEvents(t, "acme-3021-after-11.json")[1], &event); err != nil {
+			t.Fatal(err)
+		}
+		event["payload"].(map[string]any)["previous_status"] = "testing"
+		for _, kind := range []string{"issue.closed", "issue.updated"} {
+			event["type"] = kind
+			raw, err := json.Marshal(event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reading, err := StatusChangeOf(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fact, _, err := DecodeDispatchEvent("ACME", "ACME-3021", raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := ""
+			if kind == "issue.closed" {
+				want = "testing"
+			}
+			issue, ok := fact.(DispatchIssue)
+			if !ok || issue.PreviousStatus != want || reading.PreviousStatus != want {
+				t.Fatalf("%s: stream = %v, listing prior = %q; want prior %q on both", kind, fact, reading.PreviousStatus, want)
+			}
+		}
+	})
 }
 
 // An event the reader cannot decode is an error, so the set-back's check never takes a log it

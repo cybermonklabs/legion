@@ -3036,6 +3036,8 @@ type IssueEventPayload struct {
 	// AcceptancePreviousStatus is set only on the close a project's proven Legion daemon makes
 	// with the acceptance guard. Its own fenced undo can restore that status, and no other.
 	AcceptancePreviousStatus string `json:"acceptance_previous_status,omitempty"`
+	// PreviousStatus is the status replaced by this issue.closed event.
+	PreviousStatus string `json:"previous_status,omitempty"`
 	// ClosedByPerson is set only on a close whose writer's credential holds the person scope and is
 	// no person's pod's token, whose agent acts for its person and is not that person (PersonPod). A
 	// bearer records its actor as a session even when a person writes with it, so the actor's kind

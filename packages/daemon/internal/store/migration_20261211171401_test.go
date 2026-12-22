@@ -32,13 +32,14 @@ const savedStartColumns = `select count(*)::text from information_schema.columns
 // 20261217084907_core_agent_wait out of order before it writes a row, since record's reads of the
 // issue and its plan name plan_tasks.agent_wait_effect; that migration only adds a column with a
 // default, which the rows read before and after this migration hold alike.
-// The close-waits column is also required by the current issue reader.
+// The current issue reader also needs the close-wait and next-change request columns.
 func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
 	migrateThrough(t, st, savedStartPullVersion-1)
 	applyVersion(t, st, coreAgentWaitVersion)
 	applyVersion(t, st, migrations.ObservedCloseWaits)
+	applyVersion(t, st, migrations.NextChangeRequest)
 	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
 		repo, github_repo, default_branch, children_wait_start, children_wait_task, children_wait_reason,
 		children_wait_since, children_wait_owner, children_wait_children)

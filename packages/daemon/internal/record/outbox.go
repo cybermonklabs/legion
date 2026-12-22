@@ -816,6 +816,8 @@ type OutboxRow struct {
 	// the issue's pod, the moment the first try of that wait ended, and nil otherwise
 	// (Postgres.RetryOutbox writes it, pods.StartWaitsForPodSQL reads it).
 	AwaitsPodSince *time.Time
+	// CloseUndoRefused reports that Dispatch refused the last attempt to undo this status close.
+	CloseUndoRefused bool
 	// StateSeq, StateAt and StateTx are a state row's sequence, time and transaction (LaneState),
 	// which the row takes when the transaction that inserted it commits (the commit trigger of
 	// migration 20261126163320_state_events): the project's next sequence, the time every state
