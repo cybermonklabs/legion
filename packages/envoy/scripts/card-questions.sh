@@ -9,8 +9,11 @@
 #               production must find with meaning search and not by keywords alone. A degraded read
 #               is read again; one that stays degraded, or a failed control, is UNKNOWN.
 #   load        loads that slice into DATABASE_URL, a local database it migrates first, with
-#               production's keys, ids, block ids and read times, then reads it back through a
-#               local server and holds what the card reads to production's reads.
+#               production's keys, ids, block ids and read times, in one transaction: through the
+#               binary's `load-card-corpus`, which writes each document version through the
+#               server's version accessor, where the migrated database has that accessor, and as SQL
+#               with each version a whole row where it has none (an older build's); then reads it
+#               back through a local server and holds what the card reads to production's reads.
 #   ask         asks each question --tries times, one run after another, of a server whose card is
 #               seeded with production's frozen search answers (DISPATCH_TEST_GOING_FROZEN_SEARCH),
 #               and writes one JSON line per run to runs.jsonl: the question, the try, the build, the
@@ -184,11 +187,36 @@ case "$command" in
     # corpus is written into; the second reads the corpus back.
     start_server "${corpus}/load-migrate.log"
     stop_server
-    python3 "$measure" load-sql --corpus "$corpus" >"${workdir}/corpus.sql"
+    python3 "$measure" load-plan --corpus "$corpus" >"${workdir}/load-plan.jsonl"
     # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
     . "$(dirname "$0")/lib/pg-url.sh"
-    pg_url_run "$DATABASE_URL" psql -X -q -v ON_ERROR_STOP=1 -f "${workdir}/corpus.sql" >"${corpus}/load.log" 2>&1 ||
-      { tail -n 20 "${corpus}/load.log" >&2; unknown "the corpus could not be loaded; the end of its log is above"; }
+    # A database the binary migrated with the version accessor (artifact_version_text) gets each
+    # version through the accessor's writer, in load-card-corpus. One an older build migrated has no
+    # accessor, and stores every version whole.
+    accessor="$(pg_url_run "$DATABASE_URL" psql -X -At -v ON_ERROR_STOP=1 -c \
+      "select (to_regprocedure('public.artifact_version_text(uuid, integer)') is not null)::text" 2>"${workdir}/accessor.err")" ||
+      { cat "${workdir}/accessor.err" >&2; unknown "the read of whether the database has the version accessor failed"; }
+    case "$accessor" in
+      true)
+        # The load gets DATABASE_URL and PATH alone, as the server gets only its settings and
+        # PATH, so no variable of the caller's, such as a PG* one, changes what it opens. python3
+        # sets that environment: env -i would put the URL, which can hold a password, on a command
+        # line that any local user can read.
+        if ! python3 -c 'import os, sys; os.execvpe(sys.argv[1], sys.argv[1:], {name: os.environ[name] for name in ("PATH", "DATABASE_URL")})' \
+          "$binary" load-card-corpus "${workdir}/load-plan.jsonl" >"${corpus}/load.log" 2>&1; then
+          tail -n 20 "${corpus}/load.log" >&2
+          grep -q '^envoy-dispatch: unknown subcommand "load-card-corpus"; ' "${corpus}/load.log" &&
+            unknown "the database has the version accessor, and the binary has no load-card-corpus to write through it"
+          unknown "the corpus could not be loaded; the end of its log is above"
+        fi
+        ;;
+      false)
+        python3 "$measure" plan-sql --plan "${workdir}/load-plan.jsonl" >"${workdir}/corpus.sql"
+        pg_url_run "$DATABASE_URL" psql -X -q -v ON_ERROR_STOP=1 -f "${workdir}/corpus.sql" >"${corpus}/load.log" 2>&1 ||
+          { tail -n 20 "${corpus}/load.log" >&2; unknown "the corpus could not be loaded; the end of its log is above"; }
+        ;;
+      *) unknown "the read of whether the database has the version accessor answered neither true nor false" ;;
+    esac
     start_server "${corpus}/load-verify.log"
     python3 "$measure" verify --corpus "$corpus" --base "$server"
     # The card reads a hit's passage from each block's stored text, which no route serves: it is

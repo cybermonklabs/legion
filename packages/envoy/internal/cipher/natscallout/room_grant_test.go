@@ -179,6 +179,7 @@ func TestOnlyTheDispatchServiceGetsTheRoomSubjects(t *testing.T) {
 		config.NATSOSSVFindConsumers: false,
 		config.NATSTopology:          false,
 		config.NATSConsumerAge:       false,
+		config.NATSConsumerDrill:     false,
 		config.NATSCaptureRead:       false,
 		config.NATSOperator:          false,
 		config.NATSProbe:             false,
