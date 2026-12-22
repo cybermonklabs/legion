@@ -79,6 +79,7 @@ go_library(
         "plan_given.go",
         "plan_sinks.go",
         "plan_stop.go",
+        "plan_task_work.go",
         "plan_unattested.go",
         "pullrequest.go",
         "repository.go",
@@ -393,7 +394,6 @@ go_test(
         "next_change_withdrawn_test.go",
         "next_change_write_test.go",
         "no_count_gates_test.go",
-        "notice_writers_doc_test.go",
         "nul_test.go",
         "open_change_todo_test.go",
         "owe_leaves_place_test.go",
@@ -419,6 +419,7 @@ go_test(
         "plan_change_test.go",
         "plan_experiment_test.go",
         "plan_give_test.go",
+        "plan_intake_property_test.go",
         "plan_key_names_test.go",
         "plan_merge_passed_test.go",
         "plan_node_join_test.go",
@@ -433,6 +434,7 @@ go_test(
         "plan_sinks_test.go",
         "plan_slots_test.go",
         "plan_step_names_test.go",
+        "plan_waiting_work_test.go",
         "production_close_read_test.go",
         "production_wait_test.go",
         "publish_wait_test.go",
@@ -452,11 +454,8 @@ go_test(
         "relaunch_sentence_test.go",
         "release_plan_test.go",
         "released_for_wait_cleared_test.go",
-        "removed_task_copy_test.go",
-        "removed_task_pull_request_test.go",
         "removed_task_ready_test.go",
         "reparent_test.go",
-        "replacement_task_relaunch_test.go",
         "repository_test.go",
         "restart_claim_test.go",
         "restart_phase_test.go",
@@ -572,6 +571,7 @@ go_test(
         "task_text_tasks_test.go",
         "task_text_test.go",
         "task_view_test.go",
+        "task_work_test.go",
         "tasks_start_test.go",
         "two_checks_test.go",
         "two_role_tasks_test.go",
@@ -591,7 +591,6 @@ go_test(
         "view_task_test.go",
         "volume_test.go",
         "waiting_attester_on_main_test.go",
-        "waiting_line_band_test.go",
         "wake_backstop_test.go",
         "wake_integration_task_test.go",
         "wake_release_teardown_test.go",
@@ -616,15 +615,7 @@ go_test(
     check = ":held_merge_close_check",  # keep
     data = [
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
-        "//packages/daemon/cmd/legion:main.go",  # keep
-        "//packages/daemon/internal/admit:admit.go",  # keep
-        "//packages/daemon/internal/admit:awaiting_person_test.go",  # keep
-        "//packages/daemon/internal/admit:hold_test.go",  # keep
-        "//packages/daemon/internal/api:state.go",  # keep
-        "//packages/daemon/internal/daemon:awaiting_catchup.go",  # keep
         "//packages/daemon/internal/intake:all_files",  # keep
-        "//packages/daemon/internal/phase:phase.go",  # keep
-        "//packages/daemon/internal/record:all_files",  # keep
     ],
     deadline = 900,  # keep
     embed = [":workflow"],
@@ -692,7 +683,6 @@ go_test(
         "//packages/daemon/internal/wait",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/lockwaittest",
-        "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

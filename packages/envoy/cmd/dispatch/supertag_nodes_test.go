@@ -122,8 +122,9 @@ var closedSupertags = []string{
 // store, fails here. A content_versions entry holds its creatable_since as an explicit null, and
 // one without it is refused. A pointer is listed by its target's type as that type stands at each
 // read, and a pointer whose rows name its node by the targets its attribute node holds at that read.
+//
+//nolint:paralleltest // it installs pmdoc's process-wide block schema.
 func TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt(t *testing.T) {
-	// Not parallel: it installs pmdoc's process-wide block schema.
 	database := storetest.Open(t)
 	ctx := context.Background()
 	pool := database.Pool
