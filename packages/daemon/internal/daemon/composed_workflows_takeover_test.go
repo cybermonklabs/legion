@@ -494,7 +494,7 @@ func (r *composedTakeover) selectPlan(tree, key string) {
 	r.t.Helper()
 	writer := cliShell{t: r.t, dir: r.t.TempDir(), base: r.baseURL, session: r.architects[tree].session, token: r.scratch.token}
 	r.cli(writer, "artifact", "--issue", key, "--name", "plan.md", "--content",
-		":::plan_task{#"+takeoverTask+" steps=\"implementer\"}\nImplement the selected serialization path.\n:::\n")
+		":::plan_task{#"+takeoverTask+" steps=\"implementer,tester\"}\nImplement the selected serialization path.\n:::\n")
 	var summary struct {
 		Documents []struct{ ID, Slug string } `json:"documents"`
 	}
@@ -513,7 +513,7 @@ func (r *composedTakeover) selectPlan(tree, key string) {
 	}, false)
 	var answer api.PlanRegisterResponse
 	if status != http.StatusOK || json.Unmarshal(result, &answer) != nil || len(answer.Plan.Tasks) != 1 ||
-		answer.Plan.Tasks[0].ID != takeoverTask || !slices.Equal(answer.Plan.Tasks[0].Steps, []string{"implementer"}) {
+		answer.Plan.Tasks[0].ID != takeoverTask || !slices.Equal(answer.Plan.Tasks[0].Steps, []string{"implementer", "tester"}) {
 		r.t.Fatalf("register_plan did not select the named step on %s: %d %s", key, status, result)
 	}
 	composedCapture(r.t, "takeover-selected-plan.json", answer)

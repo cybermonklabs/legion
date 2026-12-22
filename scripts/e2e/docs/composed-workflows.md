@@ -47,7 +47,7 @@ It verifies the actor on each status event and seeds no workflow, claim or plan 
 - The queued root waits at a full admission cap.
   A take-in reserves it before a slot frees up, so the admission pass cannot open a root for it.
   It waits for the new owner's plan without a slot.
-  Once the owner registers `selected`, its first worker is the selected implementer on the original issue key.
+  Once the owner registers `selected` (an implementer, then the tester that attests its work), its first worker is the selected implementer on the original issue key.
   The ordinary child architect belongs to the taking tree, not to a revived root.
 
 - The released root had an architect but no plan.
