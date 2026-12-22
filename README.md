@@ -166,7 +166,7 @@ go -C packages/envoy test ./...                              # Envoy, Dispatch's
 go -C packages/daemon test ./internal/api -run '^TestName$'  # one test
 go -C packages/daemon vet -tags e2e ./...                    # the live proofs' drivers, which build only with this tag
 gofmt -l packages/daemon packages/envoy
-go -C packages/envoy run ./cmd/dispatch-modules lint        # the Dispatch boundary lint: check, then golangci-lint (the pinned release, built on each run) with .golangci-boundaries.yml's module rules filled from the notes; CI adds --exact where .github/scripts/dispatch-modules-mode.sh chooses it, and also runs `prove` (.github/scripts/dispatch-boundary.sh)
+go -C packages/envoy run ./cmd/dispatch-modules lint        # check the Dispatch module boundaries
 (cd packages/daemon && go build ./cmd/legion)                # then ./legion <command> --help
 bazel test //packages/daemon/internal/api:api_test           # one Go, Bun, or harness target through Bazel (CI runs `--config=ci` plus any tag/race config)
 bazel run //:gazelle                                         # refresh Go BUILD.bazel files after adding or changing Go files or imports
@@ -186,22 +186,10 @@ vet the packages it touched, such as
 vet and build, such as `go -C packages/daemon test ./...`, `go -C packages/envoy test ./...`,
 `go -C packages/daemon vet -tags e2e ./...` and `go -C packages/daemon build ./...`, and a whole
 Postgres-backed package, such as `bun run test` in `packages/dispatch` with `LEGION_TEST_PG_DSN`
-set, to CI. It names no other whole-package
-`(cd packages/<package> && bun run typecheck && bun run test)`, whose test run is a whole-package
-suite, and no `.github/scripts/check-biome-tree.sh`, which checks the whole tree. It sends those
-heavy runs to the deployment repository's `legion/remote-test/legion-remote-test.sh`, at a pushed
-commit (its guide is beside it). These whole runs leave the
-pod, and CI runs each of them in the merge group or train, before the change merges, and also on
-a pull request whose change reaches it, where its timeout is short or moderate and it is not
-tagged `external`; `pr-title` runs the whole-tree Biome check on each pull request that is not a draft. CI runs the harness lane of
-`packages/dispatch`'s `test` script as `//packages/dispatch:bun_test_harness_cached`, which starts
-its own Postgres (its `postgres_bun` service), so its cases that need a server run there and fail
-without one, as the comment above that target in its `BUILD.bazel` says. A
-role whose change touches those cases runs the affected files by name in `packages/dispatch`, such
-as `bun test e2e/__tests__/psql-session.test.ts e2e/__tests__/harness-stacks.test.ts` with
-`LEGION_TEST_PG_DSN` set. Where the project's deployment instructions
-name another place for a heavy run, or send a compile out of the pod, which takes the typecheck
-and the vet out too, those instructions win.
+set, to a build Job. Run one Bazel target locally or use the deployment's remote test launcher for a whole suite.
+Pull requests build affected targets and run affected small tests. The train and `main` run the complete Bazel suite.
+The Dispatch harness tests run as `//packages/dispatch:bun_test_harness_cached`.
+For a focused local run, invoke the changed test files from `packages/dispatch`, with `LEGION_TEST_PG_DSN` set when they need a database.
 
 In a Legion issue pod, give `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` the value
 of `$LEGION_TEST_PG_DSN`, the pod's own server.

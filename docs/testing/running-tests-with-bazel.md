@@ -50,19 +50,13 @@ In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx15
 
 ## How many tests an edit reruns
 
-A change to a package's Go code reruns every non-manual test that depends on the package's library.
-Two commands count those tests and their measured seconds, with `L` the package's label pattern, such as `//packages/envoy/internal/dispatch/api:*`:
+Use `bazel query` to list the test targets that depend on a package's Go library. For example:
 
 ```sh
-bazel query --keep_going --output=label 'let t = kind(".*_test rule", rdeps(//..., kind(go_library, L))) in $t except attr(tags, "\bmanual\b", $t)' > labels.txt
-(cd tools && go run ./bazelci/cmd/test-times reach --labels ../labels.txt --times ../.github/ci/test-times.json)
+bazel query 'tests(rdeps(//..., kind(go_library, //packages/envoy/internal/dispatch/api:*)))'
 ```
 
-`reach` prints `targets=<n> measured=<m> seconds=<s>`, where `s` sums the `uncached_seconds` of `.github/ci/test-times.json` over the targets it holds a row for, then one `UNMEASURED <label>` line for each target it holds none for.
-A labels file with no label prints `UNKNOWN` and exits 2: a query that loaded too little reaches no target, and a count of 0 is no measurement.
-The query loads every package of the tree, the browser tests' Playwright repository among them.
-Where that repository cannot load, as on a host without Chrome's libraries, Bazel prints the errors, warns that the results may be inaccurate, and exits 3.
-So run the query where the repository loads, as in CI's browser image, and count its labels only after it exits 0.
+Count the labels only after the query succeeds. An empty result is not a timing measurement. For observed duration, read the [Bazel build events](which-tests-a-ci-job-ran.md) for the targets that actually executed.
 
 ## Optional servers for a target
 
@@ -112,8 +106,8 @@ Without either opt-in, `tests3` keeps its container route.
 
 ## Tests that start containers
 
-A test that starts containers is tagged `requires-docker` and names each image it starts in `images`: an `oci_load` target of `//bazel/images`, which loads the image `MODULE.bazel` pulls by digest (rules_oci's `oci.pull` of the copy `.github/ci-images.yaml` holds) under the tag `bazel/images/tags.bzl` gives it, that row's tag.
-A loader and its pull are added with the first test that starts the image; `.github/scripts/check-ci-images.sh` holds each pull's digest and each loader's tag to their row.
+A Bazel test that starts containers names each image in `images`. The corresponding `oci_load` target in `//bazel/images` reads the digest-pinned image from `MODULE.bazel` and loads it under the tag in `bazel/images/tags.bzl`.
+Update the pull and its loader together when the image changes.
 `go_test`, `go_test_part`, `go_tagged_test`, `bun_test`, `with_tools_test` and `tool_harness_test` take `images`; a part starts its base's images unless it names its own, and `images = []` starts none.
 A `go_test_part` with `deadline = 0` or `shared = True` loads none, so it is refused images, its base's included.
 The target runs `bazel/tools/with-tools.sh`, which runs each loader (a `docker load`) before the test, so the image's bytes are inputs of the test's key: the test runs in the sandbox with `requires-network` and no `external`, and Bazel reuses its result until a digest or another input changes.
@@ -231,8 +225,7 @@ A gate is a check in a Dispatch issue's Verification document that reads a bench
 A package with such a benchmark has a `go_test_part` of its go_test whose `args` are `BENCH_ONCE` (`bazel/go/defs.bzl`), as `docs_bench_test` and `pmdoc_bench_test` are.
 The part runs every benchmark of the package once and no test, in the plain build, so a benchmark that fails or does not finish fails that part, and Bazel reuses the part's result until one of the part's inputs changes.
 A benchmark that needs an outside input skips without it, so the part does not show that it runs; the part's BUILD comment names each such benchmark.
-`.github/scripts/go_name_lists.py` reads a `-test.run` of `^$` as naming no test, and fails such a part that gives no `-test.bench`.
-It also fails a target whose `-test.bench`, read up to a sub-benchmark's `/`, names a name that no benchmark of its package matches (`.` matches each), since go test then runs no benchmark and passes.
+Use a `-test.bench` expression that matches a benchmark in the package. Go's test binary succeeds with no benchmark if the expression matches nothing.
 
 ## Compiled types for a test that type-checks Go source
 
