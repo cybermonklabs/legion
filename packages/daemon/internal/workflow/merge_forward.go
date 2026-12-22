@@ -1401,10 +1401,13 @@ func withdrawnAtOf(issue record.Issue, stored *record.StoredPlan, pr record.Pull
 // mergedForwardHead says whether pr stands at the head a landed merge forward left
 // (mergeForwardLanded): the record's ask landed, and the head is still the one the merge left. The
 // merger's task reads it (task), so a merger started at that head is told to merge it once the
-// checks the repository requires pass, with no new review.
+// checks the repository requires pass, with no new review. It holds for an open pull request
+// alone: a merged or closed one merges nothing while it is merged or closed, as
+// record.OpenMergeForward holds for the ask, though a merge outside merging keeps the landed ask
+// on the record.
 func mergedForwardHead(pr record.PullRequest) bool {
 	asked := pr.MergeForward
-	return asked != nil && asked.Landed != "" && asked.Landed == pr.HeadSHA
+	return pr.State == record.PullRequestOpen && asked != nil && asked.Landed != "" && asked.Landed == pr.HeadSHA
 }
 
 // conflictConfirmDone releases a first conflicting read that no second read confirmed or
