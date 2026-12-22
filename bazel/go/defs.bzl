@@ -17,7 +17,10 @@ Gazelle reads as false. A step that reads every non-test Go file of a module hol
 the module's directory, which holds the `go_files` of every package under it outside a Go module
 of its own below it, and what those packages' Go targets read besides (`go_tree_srcs`).
 
-all_files() declares the three aggregates of every package, and every package calls it: through
+The checksum check uses `go_import_tree`: Go sources including tests, and every `go.mod`.
+Unlike `go_tree`, it includes nested modules so their `go.mod` files still mark module boundaries.
+
+all_files() declares the aggregates of every package, and every package calls it: through
 these rules, or by hand where no rule of this file declares its targets (a package without Go).
 Each aggregate holds its package's own files and the aggregate of each subpackage directly below
 it, so no file lists the packages of a directory: a package added below one is in its aggregates
@@ -214,9 +217,10 @@ CONTEXT_EXCLUDED = ["**/*_test.go", "**/testdata/**"]
 TEST_EXCLUDED = ["BUILD", "BUILD.bazel", "*.md"]
 
 def all_files():
-    """The package's `all_files`, `context_files`, `test_files` and `go_files`, each unless an
-    earlier rule of the package declared it, its aggregates `tree`, `context_tree` and `go_tree`,
-    and its sleep_rule test where it holds a TypeScript test file in the rule's scope, once."""
+    """The package's filegroups and their recursive aggregates, once.
+
+    Also declares the sleep_rule test where it holds a TypeScript test file in the rule's scope.
+    """
     if not native.existing_rule("all_files"):
         native.filegroup(
             name = "all_files",
@@ -243,6 +247,12 @@ def all_files():
             srcs = native.glob(["**/*.go"], exclude = ["**/*_test.go"], allow_empty = True),
             visibility = ["//visibility:public"],
         )
+    if not native.existing_rule("go_import_files"):
+        native.filegroup(
+            name = "go_import_files",
+            srcs = native.glob(["**/*.go", "**/go.mod"], allow_empty = True),
+            visibility = ["//visibility:public"],
+        )
     if not native.existing_rule("tree"):
         _aggregates()
     if not native.existing_rule("sleep_rule"):
@@ -263,6 +273,11 @@ def _aggregates():
     native.filegroup(
         name = "context_tree",
         srcs = [":context_files"] + [prefix + sub + ":context_tree" for sub in below],
+        visibility = ["//visibility:public"],
+    )
+    native.filegroup(
+        name = "go_import_tree",
+        srcs = [":go_import_files"] + [prefix + sub + ":go_import_tree" for sub in below],
         visibility = ["//visibility:public"],
     )
 

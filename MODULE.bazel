@@ -700,6 +700,17 @@ go_module_proxy_repository(
     srcs = ["@@//tools:pinned_go_licenses"],
 )
 
+# The module lists of the root workspace, the worker image's workspace and each module alone,
+# plus the go.mod files sync and tidy read over the workspace's import skeleton.
+# //bazel/go:check_go_work_sum uses this tree instead of the network.
+go_module_proxy_repository(
+    name = "go_module_proxy_graph",
+    srcs = ["@@//:go_work"],
+    graph = True,
+    skeleton = "@@//bazel/go:workspace_import_skeleton",
+    worker_drops = "@@//bazel/go:worker_workspace_drops",
+)
+
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")
 
