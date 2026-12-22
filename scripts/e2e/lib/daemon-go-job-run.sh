@@ -30,8 +30,11 @@ daemon_go_results() {
   ' "$log"
 }
 
-# daemon_go_nats_server <dir>: puts at <dir>/nats-server the nats-server release CI pins for this
-# machine's architecture, with the .github/scripts/fetch-ci-tool.sh beside this file: it reads the
+# daemon_go_nats_server <dir> [<config>]: puts at <dir>/nats-server the nats-server release CI pins.
+# Where <config> names a `nats_server` copy and this machine is x86_64, it is that copy: the binary
+# the client took out of the pinned release tarball and keeps in the build bucket, held to the
+# SHA-256 the client read, so the Job fetches nothing through the cluster's NAT.
+# Otherwise it runs the .github/scripts/fetch-ci-tool.sh beside this file: it reads the
 # nats-server row of .github/ci-tools.yaml (nats-server-aarch64 on arm64; CI_TOOLS_MANIFEST where
 # set), fetches the release tarball from its primary under the row's max_time, falls back to its
 # second source, refuses a tarball of another digest, and takes the binary out of it.
@@ -41,7 +44,18 @@ daemon_go_results() {
 # source scan of lib/start-settings.test.ts cannot read in a file a script of scripts/e2e sources.
 # What it says goes to standard output where it succeeds and to standard error where it fails.
 daemon_go_nats_server() {
-  local dir=$1 said fetch
+  local dir=$1 config=${2:-} said fetch copy=''
+  [ -z "$config" ] || copy=$(jq -c '.nats_server // empty' "$config")
+  if [ -n "$copy" ] && [ "$(uname -m)" = x86_64 ]; then
+    if ! bash "$(dirname "${BASH_SOURCE[0]}")/daemon-go-job-shared.sh" "$(jq -r '.object' <<<"$copy")" "$(jq -r '.generation' <<<"$copy")" "$(jq -r '.sha256' <<<"$copy")" "$dir/nats-server.part"; then
+      echo "the nats-server copy is not the binary of sha256 $(jq -r '.sha256' <<<"$copy") that the client read" >&2
+      return 1
+    fi
+    chmod 0555 "$dir/nats-server.part"
+    mv -f "$dir/nats-server.part" "$dir/nats-server"
+    echo "nats-server: the copy at $(jq -r '.object' <<<"$copy")"
+    return 0
+  fi
   fetch=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/.github/scripts/fetch-ci-tool.sh
   if ! said=$("$fetch" nats-server "$dir/nats-server" 2>&1); then
     printf '%s\n' "$said" >&2
@@ -83,12 +97,22 @@ daemon_go_postgres() {
   printf 'PostgreSQL at %s: rolsuper=%s %s datcollate=%s datctype=%s datlocprovider=%s\n' "${dsn##*@}" "$rolsuper" "${settings[*]}" "$datcollate" "$datctype" "$datlocprovider"
 }
 
+daemon_go_module_downloads() {
+  [ -d "$1" ] || return 0
+  # Go writes lock files and checksums even when it uses only the tar's files.
+  find "$1" -type f -path '*/@v/*' \( -name '*.info' -o -name '*.mod' -o -name '*.zip' \) -printf '%P\n' |
+    LC_ALL=C sort
+}
+
 daemon_go_main() {
   local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages tests status name result where row port nats_pid='' server postgresql
   local -a verdict_rows=() step_codes=()
   # shellcheck disable=SC1091
   source "$(dirname "$0")/report-port.sh"
   mkdir -p "$out/artifacts" "$scratch/bin" "$scratch/nats"
+  local download_cache=${GOMODCACHE:-$scratch/gomod}/cache/download
+  local cache_baseline=$scratch/module-downloads-before
+  daemon_go_module_downloads "$download_cache" > "$cache_baseline" || cache_baseline=''
   # The databases are CI's: its Postgres service, at the URL ci.yaml's jobs export, and its pg_stat
   # server, at the variable //bazel/postgres:server_pg_stat's targets read, both run beside this
   # container (daemon-go-job.yaml's postgres and postgres-pg-stat containers).
@@ -123,7 +147,7 @@ daemon_go_main() {
   local -a package_parallel=()
   if [ "$(jq -r '.nats' "$config")" = true ]; then
     package_parallel=(-p 1)
-    daemon_go_nats_server "$scratch/bin" || return 3
+    daemon_go_nats_server "$scratch/bin" "$config" || return 3
     # The log exists before the start: the server's own redirect opens it in the background child,
     # which can run after the first grep below, and grep then says on stderr that it has no file.
     : >"$out/nats.log"
@@ -180,8 +204,21 @@ daemon_go_main() {
   [ -z "$nats_pid" ] || kill "$nats_pid" 2>/dev/null || true
   local status_json
   status_json=$(printf '%s\n' "${step_codes[@]}" | jq -s '.')
-  jq --arg job "${JOB_NAME:-}" --argjson postgresql "$postgresql" --argjson statuses "$status_json" \
-    '.job = $job | .step_exit_codes = $statuses | .postgresql = $postgresql' "$config" > "$out/run.json"
+  jq --arg job "${JOB_NAME:-}" --argjson postgresql "$postgresql" --argjson statuses "$status_json" '
+      del(.go_module_cache_misses, .go_module_cache_miss_count) |
+      .job = $job | .step_exit_codes = $statuses | .postgresql = $postgresql
+    ' "$config" > "$out/run.json"
+  if ! { [ -n "$cache_baseline" ] &&
+    daemon_go_module_downloads "$download_cache" > "$scratch/module-downloads-after" &&
+    LC_ALL=C comm -13 "$cache_baseline" "$scratch/module-downloads-after" > "$scratch/module-downloads-added" &&
+    jq --rawfile downloads "$scratch/module-downloads-added" '
+      ([$downloads | splits("\n") | capture("^(?<path>.+)/@v/(?<version>[^/]+)\\.(info|mod|zip)$")
+        | "\(.path)@\(.version)" | gsub("!(?<letter>[a-z])"; .letter | ascii_upcase)] | unique) as $misses |
+      .go_module_cache_misses = $misses | .go_module_cache_miss_count = ($misses | length)
+    ' "$out/run.json" > "$out/run-with-cache.json" &&
+    mv -f "$out/run-with-cache.json" "$out/run.json"; }; then
+    echo 'warning: Go module cache misses not reported' >&2
+  fi
   gcloud storage cp "$out/run.json" "$destination/run.json"
   if [ -n "$(find "$out/artifacts" -type f -print -quit)" ]; then
     gcloud storage cp --recursive "$out/artifacts" "$destination/"

@@ -10,7 +10,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { appCredentialSources } from "./app-logins";
 import { plainPathDirectories, shellQuote } from "./script-functions";
 import {
@@ -129,8 +129,10 @@ function spawnGithubApps(inputs: Record<string, string | undefined>, then: strin
   // deployment's own credential variables, and one of those left in would be swept up by the
   // lib's own `compgen -e` strip list and hide whether the lib's default entries are swept: the
   // child starts with no App secret of any kind, and only a case's inputs put one back.
+  // check_github_apps starts `bun` by name under that home, where a version manager's shim of bun
+  // exits 1, so the running bun's directory goes on PATH right behind the stand-in.
   const env: Record<string, string | undefined> = {
-    PATH: `${fakeBin}:${process.env.PATH}`,
+    PATH: `${fakeBin}:${dirname(process.execPath)}:${process.env.PATH}`,
     HOME: home,
     LIB: join(import.meta.dir, "github-apps.sh"),
     work,
