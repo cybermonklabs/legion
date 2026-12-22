@@ -2028,6 +2028,28 @@ private theorem settleAt_frame_upto (st : Stepping) (hN : (st.s.tasks.map (·.id
         have hxy := ForInStep.yield.inj (hy'.symm.trans he)
         rw [hxy]; exact hJ n hj
       · exact ((hf.2 j e).of_ne (by rw [hJ j hj]; exact settleInert_not_passed hj)).trans (hJ j hj)
+    -- Each outcome the body can yield, closed once at default transparency; the branches below pick, at reducible
+    -- transparency, the one whose stepping their equation names.
+    have hskip (h : x = y) : Inv st F.tasks (n + 1) y ∧ ∀ j, SettleInert (st.s.tasks.getD j default) →
+        y.s.tasks.getD j default = st.s.tasks.getD j default := by
+      subst h
+      exact ⟨hI.skip, hJ⟩
+    have hrej (c : Bool) (h : rejoinAttester x n c = y) : Inv st F.tasks (n + 1) y ∧
+        ∀ j, SettleInert (st.s.tasks.getD j default) → y.s.tasks.getD j default = st.s.tasks.getD j default := by
+      subst h
+      exact ⟨rejoin_step hI (fun _ _ _ _ => hW.2 n), preserve (rejoin_frame x n c).1⟩
+    have hqueue (h : (queueAttestationReadAtRun x F T).1 = y) : Inv st F.tasks (n + 1) y ∧
+        ∀ j, SettleInert (st.s.tasks.getD j default) → y.s.tasks.getD j default = st.s.tasks.getD j default := by
+      subst h
+      exact ⟨hI.same_step (same_atRun x F T), preserve ((same_atRun x F T).whole.frame n)⟩
+    have hgate (h : tellGateStalled x T = y) : Inv st F.tasks (n + 1) y ∧
+        ∀ j, SettleInert (st.s.tasks.getD j default) → y.s.tasks.getD j default = st.s.tasks.getD j default := by
+      subst h
+      exact ⟨hI.same_step (same_tellGate x T), preserve ((same_tellGate x T).whole.frame n)⟩
+    have hwork (h : tellGateWorkStalled x T = y) : Inv st F.tasks (n + 1) y ∧
+        ∀ j, SettleInert (st.s.tasks.getD j default) → y.s.tasks.getD j default = st.s.tasks.getD j default := by
+      subst h
+      exact ⟨hI.same_step (same_tellWork x T), preserve ((same_tellWork x T).whole.frame n)⟩
     unfold settleBody at hy'
     dsimp only [Id.run, pure, bind] at hy'
     rw [hti] at hy'
@@ -2041,15 +2063,16 @@ private theorem settleAt_frame_upto (st : Stepping) (hN : (st.s.tasks.map (·.id
     rename_i hB
     obtain ⟨hr, hw⟩ := guard_bools hB
     repeat' split at hy'
-    all_goals (injection hy' with h; subst h)
+    all_goals injection hy' with h
     all_goals first
-      | with_reducible exact ⟨hI.skip, hJ⟩
-      | with_reducible exact ⟨rejoin_step hI (fun _ _ _ _ => hW.2 n), preserve (rejoin_frame x n _).1⟩
-      | with_reducible exact ⟨hI.same_step (same_atRun _ _ _), preserve (same_atRun _ _ _).whole.frame n⟩
-      | with_reducible exact ⟨hI.same_step (same_tellGate _ _), preserve (same_tellGate _ _).whole.frame n⟩
-      | with_reducible exact ⟨hI.same_step (same_tellWork _ _), preserve (same_tellWork _ _).whole.frame n⟩
-      | exact ⟨move_step hI hW.2 hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _),
-          preserve (moveOn_frame x n _ _ _ hxl hxN).1⟩
+      | with_reducible exact hskip h
+      | with_reducible exact hrej _ h
+      | with_reducible exact hqueue h
+      | with_reducible exact hgate h
+      | with_reducible exact hwork h
+      | (subst h
+         exact ⟨move_step hI hW.2 hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _),
+           preserve (moveOn_frame x n _ _ _ hxl hxN).1⟩)
 
 private theorem settleAt_clamp (st : Stepping) (k : Nat) :
     settleAt st k = settleAt st (min k (finishAttested st).s.tasks.length) := by
@@ -3155,7 +3178,7 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
                 fun hok => (congrArg (fun y : Stepping => y.s.tasks.getD n default) (noop hok)).trans hxU⟩⟩
               rcases why with hv' | hRW
               · rw [← hXat, hv'] at hv
-                exact (Bool.true_ne_false hv).elim
+                exact (Bool.false_ne_true hv.symm).elim
               · exact (hno hRW).elim
             have gateStep : ∀ normal, (RejoinsWaiting st.s T → False) →
                 rejoinAttester x n false = GateStepResult T n x normal := by
