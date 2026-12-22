@@ -62,14 +62,16 @@ const (
 )
 
 // backlinkIssueLinksSQL is the number of rows in refs and block_refs that point at each issue that
-// has any (links), the order the fill and the sweep take the issues in, most first.
+// has any (links), the order the fill and the sweep take the issues in, most first. Each table's
+// rows are counted apart and the two counts added on their key, which is the count of the two
+// tables' rows together, so each count can read its table's index of targets (refs_to,
+// block_refs_to_source) in key order and count each key as its rows go by (backlinkFillSortedSQL).
 const backlinkIssueLinksSQL = `
 	with links (key, n) as (
-		select l.to_id, pg_catalog.count(*) from (
-			select r.to_id from public.refs r where r.to_kind = 'issue'
-			union all
-			select b.to_id from public.block_refs b where b.to_kind = 'issue'
-		) l (to_id) group by l.to_id
+		select coalesce(r.key, b.key), coalesce(r.n, 0) + coalesce(b.n, 0)
+		from (select to_id, pg_catalog.count(*) from public.refs where to_kind = 'issue' group by to_id) r (key, n)
+		full join (select to_id, pg_catalog.count(*) from public.block_refs where to_kind = 'issue' group by to_id) b (key, n)
+		on b.key = r.key
 	)`
 
 // backlinkFillRankSQL is the issues definition $1 holds no stored count of, the issues with the
@@ -271,9 +273,18 @@ type backlinkFillIssue struct {
 	alone bool
 }
 
+// backlinkFillSortedSQL keeps the fill's rank from hashing the rows it counts: each table's count
+// of backlinkIssueLinksSQL then reads its index of targets in key order and counts each key as its
+// rows go by, and the two counts are merged on the key. Over the 3,364,761 links into the 26,130
+// issues of a production-sized copy, the rank takes about 470 ms, against 920 ms where the
+// planner hashes block_refs' rows and 1,180 ms where it hashes both tables' rows at once (EXPLAIN
+// ANALYZE with jit off, as on production's database).
+const backlinkFillSortedSQL = `set local enable_hashagg = off`
+
 // fillRank reads the issues the definition holds no stored count of, in the fill's order
-// (backlinkFillRankSQL), with a serial plan (backlinkSerialSQL), and reaches backlinkFillRanked
-// in that transaction once it has read them.
+// (backlinkFillRankSQL), with a serial plan (backlinkSerialSQL) of sorted counts
+// (backlinkFillSortedSQL), and reaches backlinkFillRanked in that transaction once it has read
+// them.
 func (w *BacklinkWorker) fillRank(ctx context.Context) ([]backlinkFillIssue, error) {
 	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -282,6 +293,9 @@ func (w *BacklinkWorker) fillRank(ctx context.Context) ([]backlinkFillIssue, err
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	if _, err := tx.Exec(ctx, backlinkSerialSQL); err != nil {
 		return nil, fmt.Errorf("keep the rank of backlink count definition %s serial: %w", w.Definition, err)
+	}
+	if _, err := tx.Exec(ctx, backlinkFillSortedSQL); err != nil {
+		return nil, fmt.Errorf("keep the rank of backlink count definition %s to sorted counts: %w", w.Definition, err)
 	}
 	rows, err := tx.Query(ctx, backlinkFillRankSQL, w.Definition)
 	if err != nil {

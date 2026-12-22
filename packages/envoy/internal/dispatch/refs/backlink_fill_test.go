@@ -2,10 +2,12 @@ package refs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -568,6 +570,101 @@ func TestTheFillMakesItsClaimRowsAsItsPassesReachThem(t *testing.T) {
 	if !slices.Equal(slices.Sorted(slices.Values(rows)), slices.Sorted(slices.Values(order))) {
 		t.Errorf("after the fill %d issues have claim rows, want each of the %d issues", len(rows), len(order))
 	}
+}
+
+// TestTheFillsRankCountsEachLinkTableThroughItsIndexOfTargets holds the plan of the fill's rank
+// (backlinkFillRankSQL), explained in fillRank's own transaction at backlinkFillRanked, so under
+// the settings fillRank takes, over the fill's seed with ACME-7 to ACME-1006 and about 24,000 rows
+// of refs and as many of block_refs pointing at them, to what the rank's form guarantees: each
+// link table is read through its index of targets (refs_to, block_refs_to_source), no hashed
+// aggregate has a scan of a link table under it, and no sort takes the link rows before they are
+// counted. It holds no node type or parent the planner may choose between, such as an index scan
+// or an index-only scan, or the join that adds the two tables' counts.
+func TestTheFillsRankCountsEachLinkTableThroughItsIndexOfTargets(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := newFillSeed(t)
+	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+		document, _ := createReferenceArtifact(t, tx, "", "ACME", "rank")
+		execFixture(t, tx, "create ACME-7 to ACME-1006", `
+			insert into issues (key, project_key, number, title, created_by, rank)
+			select 'ACME-' || n, 'ACME', n, 'Filled', '{"kind":"user","id":"alice"}', 'U' from pg_catalog.generate_series(7, 1006) n
+		`)
+		execFixture(t, tx, "cite them from comments", `
+			insert into refs (from_kind, from_id, to_kind, to_id, kind)
+			select 'comment', 'rank-' || n || '-' || g, 'issue', 'ACME-' || n, 'mentions'
+			from pg_catalog.generate_series(7, 1006) n cross join lateral pg_catalog.generate_series(1, n % 50) g
+		`)
+		execFixture(t, tx, "cite them from blocks", `
+			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
+			select $1::uuid, 'rank-' || n || '-' || g, 'rank-node-' || n || '-' || g, 'issue', 'ACME-' || n, 'mentions', 1
+			from pg_catalog.generate_series(7, 1006) n cross join lateral pg_catalog.generate_series(1, (n * 7) % 50) g
+		`, document)
+	})
+	if _, err := database.Pool.Exec(ctx, `vacuum (analyze) refs, block_refs, issues`); err != nil {
+		t.Fatalf("vacuum and analyze the link tables: %v", err)
+	}
+	worker := newBacklinkWorker(t, database, "definition")
+	var plan []byte
+	worker.at = func(ctx context.Context, point backlinkPoint, tx pgx.Tx, _ string) error {
+		if point != backlinkFillRanked {
+			return nil
+		}
+		return tx.QueryRow(ctx, "explain (format json) "+backlinkFillRankSQL, worker.Definition).Scan(&plan)
+	}
+	if _, err := worker.fillRank(ctx); err != nil {
+		t.Fatalf("rank the fill's issues: %v", err)
+	}
+	type node struct {
+		Type     string `json:"Node Type"`
+		Strategy string `json:"Strategy"`
+		Relation string `json:"Relation Name"`
+		Index    string `json:"Index Name"`
+		Plans    []node `json:"Plans"`
+	}
+	var plans []struct {
+		Plan node `json:"Plan"`
+	}
+	if err := json.Unmarshal(plan, &plans); err != nil || len(plans) != 1 {
+		t.Fatalf("decode the rank's plan (%v):\n%s", err, plan)
+	}
+	indexes := map[string]string{"refs": "refs_to", "block_refs": "block_refs_to_source"}
+	read := map[string]bool{}
+	var outline strings.Builder
+	// walk answers whether a scan of a link table is under at, and whether link rows leave at
+	// before any aggregate has counted them.
+	var walk func(at node, depth int) (links, uncounted bool)
+	walk = func(at node, depth int) (links, uncounted bool) {
+		fmt.Fprintf(&outline, "%s%s %s %s %s\n", strings.Repeat("  ", depth), at.Type, at.Strategy, at.Relation, at.Index)
+		if index, ok := indexes[at.Relation]; ok {
+			links, uncounted = true, true
+			read[at.Relation] = true
+			if at.Index != index {
+				t.Errorf("the rank reads %s by a %s of index %q, not through its index of targets %s", at.Relation, at.Type, at.Index, index)
+			}
+		}
+		for _, child := range at.Plans {
+			childLinks, childUncounted := walk(child, depth+1)
+			links, uncounted = links || childLinks, uncounted || childUncounted
+		}
+		if at.Type == "Aggregate" && at.Strategy == "Hashed" && links {
+			t.Errorf("the rank hashes in an aggregate over a scan of a link table, where it should count each key from its index in order")
+		}
+		if at.Type == "Sort" && uncounted {
+			t.Errorf("the rank sorts the link rows before it counts them, where it should read them in key order from their index")
+		}
+		if at.Type == "Aggregate" {
+			uncounted = false
+		}
+		return links, uncounted
+	}
+	walk(plans[0].Plan, 0)
+	for relation := range indexes {
+		if !read[relation] {
+			t.Errorf("the rank's plan reads no %s", relation)
+		}
+	}
+	t.Logf("the rank's plan:\n%s", outline.String())
 }
 
 // TestHotWriteDuringFill holds a write into the issue the fill counts at that moment: the fill
