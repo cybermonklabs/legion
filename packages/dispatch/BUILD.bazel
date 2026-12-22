@@ -1160,7 +1160,6 @@ filegroup(
         "e2e/run-browser-shard.sh",
         "e2e/tools/module-timing-preload.cjs",
         ":e2e_data",
-        "//:dispatch_browser_runtime_inputs",
         "//packages/dispatch:e2e/tools/dispatch-browser-samples.sh",
         "//packages/dispatch:e2e/tools/dispatch-browser-shard-by-name.sh",
         "//packages/dispatch:e2e/tools/dispatch-browser-shard-record.sh",
@@ -1190,12 +1189,11 @@ _REAL_BROWSER_DATA = [
 _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
 
 # The group targets, e2e_full_shard_<n>, one a group. Each runs its group with four Playwright
-# workers, alone in its leg (exclusive-if-local, with cpu:16). browser: the browser image's
-# container class. e2e-lane and e2e-shard: the identity ci-ok's browser row reader expects its
-# records under, `full-shard-<n>`. They key the job-supplied browser runtime, so Bazel may reuse
-# their results and reports. A group's data is its import closure with what the closure's modules
-# open by path (its :e2e_<id>_closure directory), its stub specs' recordings and its stack's built
-# app and programs.
+# workers, alone if it runs locally (exclusive-if-local, with cpu:16). The browser row reader
+# identifies its reports through the e2e-lane and e2e-shard tags. A group's data is its import
+# closure, including the files its modules open by path, its stub recordings, and its stack's
+# built app and programs. Stub groups declare Chromium; real groups declare all three engines
+# and the PostgreSQL server tree.
 # Real-stack groups start their file store with the declared SeaweedFS and query its master with
 # the declared wget. Both tools come from Bazel, not the browser image or host.
 # The browser population index reads these generated targets. The script
@@ -1248,7 +1246,6 @@ _browser_group_test = bun_script_test
             "DISPATCH_E2E_PG_CONNECTIONS",
             "LANG",
             "LC_ALL",
-            "PLAYWRIGHT_BROWSERS_PATH",
         ],
         overlay = ":e2e_%s_closure" % group["id"],
         tags = [
@@ -1257,8 +1254,9 @@ _browser_group_test = bun_script_test
             "e2e-lane:full",
             "e2e-shard:%d" % group["number"],
             "exclusive-if-local",
+            "x86_64",
         ],
-        tools = ["postgresql", "weed", "wget"] if group["mode"] == "real" else [],
+        tools = ["playwright_all", "postgresql_server", "weed", "wget"] if group["mode"] == "real" else ["playwright_chromium"],
     )
     for group in _BROWSER_GROUPS_RUN
 ]
@@ -1285,8 +1283,8 @@ test_suite(
     )
 ]
 
-# These profiles run through the declared Bun install, app and PostgreSQL tree. Chromium also
-# comes from its Bazel runtime. The Firefox and WebKit profiles still use the browser image.
+# These profiles use declared browser and PostgreSQL inputs. Their name-file bindings need
+# unprivileged user namespaces, so the test job runs them locally.
 _SEALED_BROWSER_DATA = _BUILT_DATA + [
     ":e2e_harness_data",
     "e2e/name-files.hosts",
@@ -1323,6 +1321,7 @@ bun_script_test(
         "cpu:16",
         "e2e-project:chromium-alone",
         "exclusive-if-local",
+        "requires-userns",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,
@@ -1350,6 +1349,7 @@ bun_script_test(
         "cpu:16",
         "e2e-project:chromium-bus",
         "exclusive-if-local",
+        "requires-userns",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,
@@ -1369,17 +1369,19 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "firefox-alone",
     ],
-    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS + ["//:dispatch_browser_runtime_inputs"],
+    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
     directory = "packages/dispatch",
-    env_inherit = _SEALED_BROWSER_ENV + ["PLAYWRIGHT_BROWSERS_PATH"],
+    env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
         "browser",
         "cpu:16",
         "e2e-project:firefox-alone",
         "exclusive-if-local",
+        "requires-userns",
+        "x86_64",
     ],
-    tools = ["postgresql_server"],
+    tools = ["playwright_firefox", "postgresql_server"],
 )
 
 bun_script_test(
@@ -1396,17 +1398,19 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "webkit-alone",
     ],
-    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS + ["//:dispatch_browser_runtime_inputs"],
+    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
     directory = "packages/dispatch",
-    env_inherit = _SEALED_BROWSER_ENV + ["PLAYWRIGHT_BROWSERS_PATH"],
+    env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
         "browser",
         "cpu:16",
         "e2e-project:webkit-alone",
         "exclusive-if-local",
+        "requires-userns",
+        "x86_64",
     ],
-    tools = ["postgresql_server"],
+    tools = ["playwright_webkit", "postgresql_server"],
 )
 
 # The multiprocess job (the full lane) keeps its image provider. When no provider is named,
@@ -1652,6 +1656,7 @@ bun_script_test(
     tags = [
         "cpu:16",
         "exclusive-if-local",
+        "requires-userns",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,

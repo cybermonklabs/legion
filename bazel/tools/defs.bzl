@@ -132,6 +132,21 @@ TOOLS = {
         data = ["@playwright_webkit_linux_amd64//:browsers"],
         env = {"PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS": "1"},
     ),
+    # A real browser shard runs all three engines. Its launcher links their revision directories
+    # into one Playwright cache directory while each browser keeps its own libraries and fonts.
+    "playwright_all": struct(
+        dirs = {
+            "PLAYWRIGHT_CHROMIUM_DIR": "@playwright_chromium_linux_amd64//:fonts.conf",
+            "PLAYWRIGHT_FIREFOX_DIR": "@playwright_firefox_linux_amd64//:fonts.conf",
+            "PLAYWRIGHT_WEBKIT_DIR": "@playwright_webkit_linux_amd64//:fonts.conf",
+        },
+        data = [
+            "@playwright_chromium_linux_amd64//:browsers",
+            "@playwright_firefox_linux_amd64//:browsers",
+            "@playwright_webkit_linux_amd64//:browsers",
+        ],
+        env = {"PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS": "1"},
+    ),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
     # The PostgreSQL 18 tree of //bazel/postgres (checksum-pinned, with pgvector and pg_textsearch
     # merged in): its bin/ first on PATH (postgres, initdb, pg_ctl, psql, pg_isready, pg_config) and

@@ -723,9 +723,9 @@ The sign-in spec stays in `//packages/dispatch:e2e_multiprocess`, whose sign-in 
 
 ### The alone and embedder targets
 
-The Chromium alone, Chromium bus and counting embedder targets use Bazel's Chromium and PostgreSQL.
-The Firefox and WebKit alone targets also use Bazel's PostgreSQL. Their browsers still come from the browser image.
-For these five targets, `e2e/name-files.sh` binds declared files over `/etc/hosts` and `/etc/resolv.conf` inside the test. It fails before launching Playwright if the bind does not take effect.
+All five targets use Bazel's PostgreSQL and the browser each profile launches: Chromium, Firefox or WebKit.
+`e2e/name-files.sh` uses unprivileged user namespaces to bind declared files over `/etc/hosts` and `/etc/resolv.conf`.
+Bazel runs these targets on the job runner rather than a remote executor. If a bind fails, the script stops before launching Playwright.
 Bazel stores the Playwright report and traces in the target's `test.outputs`, not in the checkout or the workflow's temporary directory.
 The four alone and bus targets also write the blob report and row count the browser row reader reads (`blob-report/report-alone-<project>.zip`, `rows/alone-<project>.txt`, `e2e/sealed-browser-run.sh`).
 Their `dispatch-e2e-record/workers/worker-0/dispatch.log` holds the Dispatch server and Playwright output, and `dispatch-e2e-record/workers/worker-0/postgres.log` holds the stack's PostgreSQL log.
