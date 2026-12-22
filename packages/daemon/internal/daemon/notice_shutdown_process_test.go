@@ -49,6 +49,7 @@ type shutdownChildConfig struct {
 // Only the subprocess runs this named test. It mirrors the CLI's signal-to-context bridge,
 // then calls the daemon's run, not startDaemonLoggingFor with its independent context.
 func TestNoticeShutdownDaemonProcess(t *testing.T) {
+	// Not parallel: only the notice shutdown proof's child process runs it, and the daemon it runs takes the whole process's signals.
 	if os.Getenv(shutdownChildMarker) != "1" {
 		t.Skip("started only by the notice shutdown proof")
 	}
