@@ -6,10 +6,14 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait";
 import type { WorkerReply, WorkerRequest, WorkerTask } from "../test/envoy-session-worker";
 import {
+  createWorkerDirectReplyLink,
   type HostAgentRef,
+  reattachWorkerDirectReplyTarget,
   recordEnvoySession,
   resetEnvoySessionsForTests,
   resolveEnvoySession,
+  type SubagentTopicRelay,
+  type SubagentTopicTarget,
 } from "./envoy-session";
 
 // Oh My Pi can run a `task` subagent on a worker thread, and a worker thread has a `globalThis` of
@@ -520,4 +524,132 @@ test("on both threads, an error reading the host's roster fails the resolution",
     "the host's roster could not be read"
   );
   await expect(onWorkerThread(request)).rejects.toThrow("the host's roster could not be read");
+});
+
+test("a worker claims its own reply address and waits for its own transcript write", async () => {
+  resetEnvoySessionsForTests();
+  const owner = {};
+  let attached = Promise.withResolvers<SubagentTopicTarget>();
+  let directTarget: SubagentTopicTarget | undefined;
+  let registrationRefused = false;
+  const relay: SubagentTopicRelay = {
+    subscribe: () => Promise.reject(new Error("unexpected topic subscription")),
+    unsubscribe: () => Promise.reject(new Error("unexpected topic unsubscription")),
+    attachDirect(target, childID) {
+      expect(childID).toBe(scout.id);
+      directTarget = target;
+      attached.resolve(target);
+    },
+    async directAddress(target, childID) {
+      expect(target === directTarget).toBe(true);
+      expect(childID).toBe(scout.id);
+      if (registrationRefused) throw new Error("broker refused the alias");
+      return "private-scout-address";
+    },
+    async detachDirect(target, childID) {
+      expect(target === directTarget).toBe(true);
+      expect(childID).toBe(scout.id);
+      directTarget = undefined;
+    },
+  };
+  recordEnvoySession({
+    previousKey: undefined,
+    sessionFile: A.file,
+    sessionID: A.id,
+    topicRelay: relay,
+    hostRoster: () => [],
+    owner,
+  });
+  try {
+    expect(
+      createWorkerDirectReplyLink(scout.file, scout.id, {
+        topics: new Map(),
+        open: () => true,
+        deliver: () => {
+          throw new Error("unexpected main-thread delivery");
+        },
+      })
+    ).toBeUndefined();
+    await onWorkerThread({ kind: "direct-start", transcript: scout.file, sessionID: scout.id });
+    const target = await settled("worker attachment before address request", attached.promise);
+    expect(await onWorkerThread({ kind: "direct-address" })).toBe("private-scout-address");
+    let complete = false;
+    const data = '{"source":"agent","payload":"private reply"}';
+    const delivery = Promise.resolve(
+      target.deliver(
+        {
+          data,
+          subject: "notifications.agent.private-scout-address",
+          streamID: "epoch",
+          streamSeq: 7,
+        },
+        { skip: false, content: "validated reply card", envelope: { source: "agent" } }
+      )
+    ).then(() => {
+      complete = true;
+    });
+    const report = await onWorkerThread({ kind: "direct-received" });
+    expect(JSON.parse(report)).toEqual([
+      data,
+      "notifications.agent.private-scout-address",
+      "epoch",
+      7,
+      "validated reply card",
+    ]);
+    expect(complete).toBe(false);
+    await onWorkerThread({ kind: "direct-written" });
+    await settled("the parent learns that the worker wrote the reply", delivery);
+
+    await onWorkerThread({ kind: "direct-close" });
+    expect(directTarget).toBeUndefined();
+    expect(target.open()).toBe(false);
+    reattachWorkerDirectReplyTarget(scout.id, owner);
+    expect(directTarget).toBeUndefined();
+
+    attached = Promise.withResolvers<SubagentTopicTarget>();
+    await onWorkerThread({ kind: "direct-start", transcript: scout.file, sessionID: scout.id });
+    const revived = await settled("a fresh attachment for the returning worker", attached.promise);
+    expect(revived).not.toBe(target);
+    directTarget = undefined;
+    reattachWorkerDirectReplyTarget(scout.id, {});
+    expect(directTarget).toBeUndefined();
+    reattachWorkerDirectReplyTarget(scout.id, owner);
+    expect(directTarget === revived).toBe(true);
+    registrationRefused = true;
+    await expect(onWorkerThread({ kind: "direct-address" })).rejects.toThrow(
+      "broker refused the alias"
+    );
+    recordEnvoySession({
+      previousKey: A.file,
+      sessionFile: undefined,
+      sessionID: "",
+      hostRoster: () => [],
+      owner,
+    });
+    let replacementCalls = 0;
+    recordEnvoySession({
+      previousKey: undefined,
+      sessionFile: A.file,
+      sessionID: B.id,
+      hostRoster: () => [],
+      owner: {},
+      topicRelay: {
+        ...relay,
+        attachDirect() {
+          replacementCalls++;
+        },
+        async directAddress() {
+          replacementCalls++;
+          return "wrong-root-address";
+        },
+        async detachDirect() {},
+      },
+    });
+    expect(await onWorkerThread({ kind: "direct-address" })).toBe("");
+    expect(replacementCalls).toBe(0);
+    directTarget = undefined;
+  } finally {
+    await onWorkerThread({ kind: "direct-close" }).finally(resetEnvoySessionsForTests);
+  }
+  expect(directTarget).toBeUndefined();
 });

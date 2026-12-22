@@ -37,11 +37,13 @@ declare module "@oh-my-pi/pi-coding-agent" {
       getAvailableEffortSelectors?(): readonly string[];
     } | null;
     readonly sessionFile: string | null;
+    readonly status?: string;
   }
 
   export class AgentRegistry {
     static global(): AgentRegistry;
     list(): AgentRef[];
+    onChange?(listener: (event: { type: string; ref: AgentRef }) => void): () => void;
   }
 
   export interface ExtensionAgent {

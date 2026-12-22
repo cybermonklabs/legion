@@ -15,14 +15,20 @@
 // lapses (`keepNatsCredential`), and nats.js reconnects at the user's expiry, which the auth
 // service decides again.
 
-import type { BrokerEnvironment } from "@legion/cipher-client/environment";
+import {
+  type BrokerEnvironment,
+  TOKEN_FILE_VAR,
+  type TokenFileClient,
+  tokenFileClient,
+  usesTokenFile,
+} from "@legion/cipher-client/environment";
 import { SettingsFileError } from "@legion/cipher-client/settings-file";
 import {
   NoSignInClientError,
   SIGNIN_COMMAND,
   SignInClientError,
 } from "@legion/cipher-client/signins";
-import { renewalAt } from "@legion/cipher-client/token-client";
+import { renewalAt, sleep } from "@legion/cipher-client/token-client";
 import {
   BrokerRefusedError,
   BrokerTradeFailedError,
@@ -48,7 +54,7 @@ import {
   type TradedToken,
 } from "./broker-credential";
 import type { NatsSeed } from "./envoy-settings";
-import { LoggableError, natsFailureReason } from "./errors";
+import { LoggableError, messageFor, natsFailureReason } from "./errors";
 
 /** The variable that names which credential a session's NATS connection presents: `broker` or
  *  `none`. `envoy.natsAuth` names it in the file, and the variable overrides that field. */
@@ -57,7 +63,7 @@ export const NATS_AUTH_VAR = "NATS_AUTH";
 /** The credential a session's NATS connection presents. */
 export type NatsCredential =
   | { readonly kind: "seed"; readonly seed: NatsSeed }
-  | { readonly kind: "broker"; readonly broker: BrokerNatsCredential }
+  | { readonly kind: "broker"; readonly broker: SessionNatsCredential }
   | { readonly kind: "none" };
 
 /**
@@ -67,6 +73,7 @@ export type NatsCredential =
  * calls are given instead (`ENVOY_TOKEN`, a file's `token`) is theirs alone.
  */
 export interface BrokerNatsCredential {
+  readonly file?: never;
   /**
    * Takes the token to present, trading for one where the token in hand is not live: a connection
    * is dialled only once this has answered, since the CONNECT is signed at once. It is one wait on
@@ -129,6 +136,13 @@ export interface BrokerNatsCredential {
    *  where its maker knew. */
   admissions(): NatsAdmissions;
 }
+
+export type FileNatsCredential = Pick<
+  BrokerNatsCredential,
+  "ready" | "authenticator" | "admitted" | "admissions"
+> & { readonly file: true };
+
+export type SessionNatsCredential = BrokerNatsCredential | FileNatsCredential;
 
 /** A broker credential's connections' admissions (`BrokerNatsCredential.admissions`). */
 export interface NatsAdmissions {
@@ -283,6 +297,9 @@ export function brokerNatsCredential(
   source: string = NATS_AUTH_VAR,
   tradeDeadlineMs: number = TRADE_DEADLINE_MS
 ): BrokerNatsCredential {
+  if (usesTokenFile(env)) {
+    throw new LoggableError("token-file NATS credentials require sessionNatsCredential");
+  }
   const traded = brokerTokenFor(env, session);
   let held: TradedToken | undefined;
   let generation = 0;
@@ -410,16 +427,15 @@ export function brokerNatsCredential(
         return undefined;
       }
       const accessToken = snapshot.token.accessToken;
-      let sig: string;
+      let auth: Auth;
       try {
-        // base64url, as nats.go sends a signature and the auth service reads one.
         const proof = snapshot.key.connectionProof({ accessToken, nonce });
-        sig = Buffer.from(proof, "utf8").toString("base64url");
+        auth = natsConnectAuth(accessToken, proof);
       } catch {
         return undefined;
       }
       presented = accessToken;
-      return { auth_token: accessToken, sig };
+      return auth;
     },
     expiresAt,
     renewsAt,
@@ -430,6 +446,106 @@ export function brokerNatsCredential(
     admitted: (dialedAt?: number) => {
       admissions = { count: admissions.count + 1, dialedAt };
       refusals.reset();
+    },
+    admissions: () => admissions,
+  };
+}
+
+function natsConnectAuth(accessToken: string, proof: string): Auth {
+  // The auth service reads base64url signatures, as nats.go sends them.
+  return { auth_token: accessToken, sig: Buffer.from(proof, "utf8").toString("base64url") };
+}
+
+export function sessionNatsCredential(
+  env: BrokerEnvironment,
+  session: BrokerSessionName | undefined,
+  source: string = NATS_AUTH_VAR
+): SessionNatsCredential {
+  return usesTokenFile(env)
+    ? tokenFileNatsCredential(env, session, source)
+    : brokerNatsCredential(env, session, source);
+}
+
+const TOKEN_FILE_UNAVAILABLE = "NATS_TOKEN_FILE_UNAVAILABLE";
+
+const TOKEN_FILE_READY_RETRY_MS = 250;
+
+class NatsTokenFileError extends LoggableError {
+  readonly code = TOKEN_FILE_UNAVAILABLE;
+}
+
+function tokenFileNatsCredential(
+  env: BrokerEnvironment,
+  session: BrokerSessionName | undefined,
+  source: string
+): FileNatsCredential {
+  let client: TokenFileClient | undefined;
+  let admissions: NatsAdmissions = { count: 0, dialedAt: undefined };
+  const ready = async ({ life, boundMs, waitForReady }: ReadyOptions = {}) => {
+    const wait = life !== undefined || waitForReady === true;
+    const signal =
+      life ??
+      (wait || boundMs !== undefined
+        ? AbortSignal.timeout(
+            Math.max(0, Math.min(TRADE_DEADLINE_MS, boundMs ?? TRADE_DEADLINE_MS))
+          )
+        : undefined);
+    signal?.throwIfAborted();
+    const own = sessionName(session);
+    if (own === "") throw new NoSessionNamedError(source);
+    if (client !== undefined && client.session !== own)
+      throw new LoggableError("the NATS token file cannot serve a different session");
+    const next =
+      client ??
+      (await tokenFileClient(env, own).catch((error: unknown) => {
+        signal?.throwIfAborted();
+        throw new LoggableError(messageFor(error));
+      }));
+    if (sessionName(session) !== own)
+      throw new LoggableError("the NATS session changed while loading its token-file key");
+    client = next;
+    let lastFileError: LoggableError | undefined;
+    const checkDeadline = () => {
+      if (signal?.aborted && life === undefined && lastFileError !== undefined) {
+        throw lastFileError;
+      }
+      signal?.throwIfAborted();
+    };
+    for (;;) {
+      checkDeadline();
+      if (sessionName(session) !== own)
+        throw new LoggableError("the NATS session changed while reading its token file");
+      try {
+        await next.token(signal);
+        break;
+      } catch (error) {
+        checkDeadline();
+        lastFileError = new LoggableError(messageFor(error));
+        if (!wait) throw lastFileError;
+        await sleep(TOKEN_FILE_READY_RETRY_MS, signal, true);
+      }
+    }
+    if (sessionName(session) !== own)
+      throw new LoggableError("the NATS session changed while reading its token file");
+  };
+  return {
+    file: true,
+    ready,
+    authenticator(nonce?: string): Auth {
+      if (nonce === undefined || nonce === "") throw new LoggableError(noAuthService(source));
+      if (client === undefined || client.session !== sessionName(session)) {
+        throw new NatsTokenFileError(`token file ${TOKEN_FILE_VAR} is not ready for this session`);
+      }
+      try {
+        const token = client.tokenSync();
+        const proof = client.key.connectionProof({ accessToken: token.accessToken, nonce });
+        return natsConnectAuth(token.accessToken, proof);
+      } catch (error) {
+        throw new NatsTokenFileError(messageFor(error));
+      }
+    },
+    admitted: (dialedAt) => {
+      admissions = { count: admissions.count + 1, dialedAt };
     },
     admissions: () => admissions,
   };
@@ -615,9 +731,10 @@ function renewDelay(expiry: number, landed: number, now: number): number {
  */
 export function keepNatsCredential(
   connection: Pick<NatsConnection, "reconnect" | "isClosed" | "closed" | "status">,
-  credential: BrokerNatsCredential,
+  credential: SessionNatsCredential,
   warn: (text: string) => void
 ): () => void {
+  if (credential.file) return watchFileCredential(connection, credential, warn);
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let retries = 0;
@@ -767,6 +884,36 @@ export function keepNatsCredential(
   return stop;
 }
 
+function watchFileCredential(
+  connection: Pick<NatsConnection, "closed" | "status">,
+  credential: FileNatsCredential,
+  warn: (text: string) => void
+): () => void {
+  const statuses: AsyncIterable<Status> & { stop?: () => void } = connection.status();
+  const stop = () => statuses.stop?.();
+  let warned = false;
+  void (async () => {
+    for await (const status of statuses) {
+      if (status.type === RECONNECTED) {
+        credential.admitted();
+        warned = false;
+      } else if (
+        status.type === ERRORED &&
+        typeof status.data === "string" &&
+        status.data.startsWith(`${TOKEN_FILE_UNAVAILABLE}: `) &&
+        !warned
+      ) {
+        warned = true;
+        warn(status.data.slice(TOKEN_FILE_UNAVAILABLE.length + 2));
+      }
+    }
+  })().catch((error: unknown) => {
+    warn(`the NATS connection's status reader failed: ${natsFailureReason(error)}`);
+  });
+  connection.closed().then(stop, stop);
+  return stop;
+}
+
 /** How long a session switch waits for its connection to come back as the new session, once its
  *  token is in hand, at most. */
 const FOLLOW_RECONNECT_MS = 8_000;
@@ -805,9 +952,13 @@ function seconds(ms: number): number {
  */
 export async function followNatsCredential(
   connection: Pick<NatsConnection, "reconnect" | "status" | "closed">,
-  credential: BrokerNatsCredential,
+  credential: SessionNatsCredential,
   boundMs: number = FOLLOW_DEADLINE_MS
 ): Promise<void> {
+  if (credential.file) {
+    await credential.ready({ boundMs });
+    return;
+  }
   const started = Date.now();
   const bound = Math.max(0, Math.min(FOLLOW_DEADLINE_MS, boundMs));
   const tradeMs = bound - Math.min(FOLLOW_RECONNECT_MS, bound / 2);

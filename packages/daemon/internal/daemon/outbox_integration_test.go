@@ -51,12 +51,12 @@ func TestOutboxLeaseLetsOnlyOneRunnerExecuteDueRow(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() { done <- first.RunOnce(context.Background()) }()
-	<-entered
+	testwait.Receive(t, "the first runner's status write", entered)
 	if err := second.RunOnce(context.Background()); err != nil {
 		t.Fatalf("second runner: %v", err)
 	}
 	close(release)
-	if err := <-done; err != nil {
+	if err := testwait.Receive(t, "the first runner's run", done); err != nil {
 		t.Fatalf("first runner: %v", err)
 	}
 	if got := client.count(); got != 1 {
@@ -1430,7 +1430,7 @@ func TestAWorkflowTaskIsDroppedAfterItsRetryRewritesTheDelivery(t *testing.T) {
 	}
 	// A send runs on its own goroutine, so counting the prompts as Handle returns can only ever
 	// see none. The machine's own wait is what says every goroutine this event started is done.
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if got := len(conn.Prompts()) - prompts; got != 0 {
 		t.Fatalf("the finished worker was handed its own finished task %d more times, want none", got)
 	}

@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodDelete, Pattern: "/me/signins/{id}", Auth: authAny, Versions: onlyV2,
+		Sight: sightOwn,
 		Description: "End one of the caller's own sign-ins: that machine trades no token for them again and the " +
 			"access tokens already minted under it end, while their sign-ins on other machines keep working. " +
 			"Answers 200 tokens_ended, how many of the caller's live access tokens ended with it, 0 for a sign-in " +
