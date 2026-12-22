@@ -116,7 +116,7 @@ func (r *liveAgentProof) claim(token claim.Token) api.OperatorClaim {
 			return held
 		}
 	}
-	r.t.Fatalf("the daemon holds no claim %s; it holds %d", token, len(list.Claims))
+	r.t.Fatalf("the operator's inventory does not list claim %s (%d shown)", token, len(list.Claims))
 	return api.OperatorClaim{}
 }
 
