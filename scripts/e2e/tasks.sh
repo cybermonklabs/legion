@@ -242,12 +242,11 @@ control_edit() {
       edit_new=$'\t\tif row, ok := stored.TaskOf(need); !ok || row.State != record.TaskDone {'
       ;;
     joined-return-both)
-      # workflow's returnAttested, the return of the inputs a failed step of a task that attests
-      # them names (failedInputs): once one input failed, every input the step attests returns,
-      # so b returns beside a.
-      edit_file=packages/daemon/internal/workflow/attestation.go edit_function=returnAttested
-      edit_old=$'\tif len(failed) == 0 {'
-      edit_new=$'\tif len(failed) > 0 {\n\t\tfailed = s.plan.AttestedInputs(task.Task, task.Place.Position)\n\t} else {'
+      # The core's returnAttestedAt returns only the inputs named by a failed attester.
+      # Replace that return list with all of its inputs once at least one failed.
+      edit_file=packages/daemon/internal/core/workflow/attest.go edit_function=returnAttestedAt
+      edit_old=$'\tfailed, row, held := st.holdAttestedAt(ti, place)\n\tfor _, id := range failed {'
+      edit_new=$'\tfailed, row, held := st.holdAttestedAt(ti, place)\n\tif held {\n\t\tfailed = attestedInputs(st.s, st.s.Tasks[ti], place)\n\t}\n\tfor _, id := range failed {'
       ;;
     joined-tester-new-session)
       # workflow's started, which writes every start of a phase worker (startRequest builds it): a
