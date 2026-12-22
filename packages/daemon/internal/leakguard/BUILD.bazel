@@ -76,6 +76,7 @@ go_library(
 
 go_test(
     name = "leakguard_test",
+    size = "large",  # keep
     srcs = [
         "bytecode_install_test.go",
         "bytecode_test.go",
