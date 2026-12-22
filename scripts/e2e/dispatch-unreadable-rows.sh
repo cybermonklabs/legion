@@ -53,8 +53,12 @@ issuer_bin=${ISSUER_BIN:-}
 
 tester=TestUnreadableRowsLiveTester
 # The base commit's and the merge base's trees hold no copy of the tester's test, so its runs
-# there take this checkout's.
-tester_file=packages/envoy/cmd/dispatch/unreadable_rows_tester_e2e_test.go
+# there take this checkout's: every file of it, since it spans several.
+tester_files=()
+for file in "$root"/packages/envoy/cmd/dispatch/unreadable_rows_tester*_e2e_test.go; do
+  if [ -f "$file" ]; then tester_files+=("${file#"$root"/}"); fi
+done
+[ "${#tester_files[@]}" -gt 0 ] || fail "found no unreadable_rows_tester*_e2e_test.go in $root/packages/envoy/cmd/dispatch"
 # The tester's subtests that write a reader's answers. Run alone they send no request for a row
 # its caller may not read, so the base commit's build must answer them as the head's does.
 readers=(reader result-readers kept-readers approve-readers)
@@ -114,7 +118,10 @@ printf 'Merge base with main: %s\n' "$merge_base"
 take_tree() {
   mkdir -p "$1"
   (set -o pipefail; git -C "$root" archive "$2" | tar -x -C "$1") || fail "could not take the tree of $2"
-  cp -- "$root/$tester_file" "$1/$tester_file" || fail "could not copy $tester_file into the tree of $2"
+  local file
+  for file in "${tester_files[@]}"; do
+    cp -- "$root/$file" "$1/$file" || fail "could not copy $file into the tree of $2"
+  done
 }
 
 stage=build

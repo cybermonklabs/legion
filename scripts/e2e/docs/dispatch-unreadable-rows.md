@@ -51,7 +51,7 @@ Each pair must answer one status, code and body, and the id that no row holds mu
 `reader`, `result-readers`, `kept-readers`, `short-readers` and `approve-readers` write each answer to a caller who may read the row to the file `UNREADABLE_ROWS_READER_OUT` names, and `index` writes `GET /api/v1`'s body to the file `UNREADABLE_ROWS_INDEX_OUT` names.
 
 The script runs `TestUnreadableRowsLive` and the whole of `TestUnreadableRowsLiveTester` against the head's build in one `go test`, so a build that fails one test still runs the other.
-It then runs `TestUnreadableRowsLiveTester`'s `reader`, `result-readers`, `kept-readers` and `approve-readers` alone, which send no request for a row its caller may not read, twice: against the head's build in the checkout, and against the base build in the base commit's tree, into which it copies the checkout's `unreadable_rows_tester_e2e_test.go`.
+It then runs `TestUnreadableRowsLiveTester`'s `reader`, `result-readers`, `kept-readers` and `approve-readers` alone, which send no request for a row its caller may not read, twice: against the head's build in the checkout, and against the base build in the base commit's tree, into which it copies the checkout's `unreadable_rows_tester*_e2e_test.go` files.
 The two reader files must be equal line for line.
 It runs `short-readers` and `index` alone the same way, against the head's build and against the merge base's build in the merge base's tree.
 The two reader files must be equal line for line, and the two index files byte for byte: the index is held to the merge base, as `v1-index` holds it, since `main` changes its words after the base commit.
