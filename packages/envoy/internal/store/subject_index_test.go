@@ -1,11 +1,15 @@
 package store
 
 import (
+	"encoding/json"
+	"fmt"
 	"math/rand/v2"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/routing"
 )
 
@@ -180,7 +184,7 @@ func TestSubjectIndexFollowsTheInterestBucket(t *testing.T) {
 		t.Fatalf("machine m2 matched %v, another machine's interest", got)
 	}
 
-	if _, err := other.Remove(t.Context(), "ses_idx", []string{"notifications.dispatch.issue.IDX-1.>"}, releasedByItsProcess); err != nil {
+	if _, err := other.Remove(t.Context(), "ses_idx", []string{"notifications.dispatch.issue.IDX-1.>"}, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("unsubscribe the topic: %v", err)
 	}
 	waitForMatches(t, r, "the watcher to deliver the other registry's removal of ses_idx's issue topic", "m1", topic, 0)
@@ -194,9 +198,133 @@ func TestSubjectIndexFollowsTheInterestBucket(t *testing.T) {
 	if got := r.Match("m1", topic); len(got) != 1 {
 		t.Fatalf("a registry's own write matched %v at once, want the session", got)
 	}
-	if err := other.deleteInterest(t.Context(), "ses_idx"); err != nil {
+	if err := other.deleteInterest(t.Context(), "ses_idx", nil); err != nil {
 		t.Fatalf("delete the interest: %v", err)
 	}
 	waitForMatches(t, r, "the watcher to deliver the other registry's delete of ses_idx", "m1", topic, 0)
 	waitForMatches(t, r, "the watcher to deliver the other registry's delete of ses_idx", "m1", "notifications.agent.ses_idx", 0)
+}
+
+// A subject of a kind a subscriber gets only by naming it, a CI delivery's copy (ci) or an Event
+// Streams event (stream), is matched only by a topic that names its kind: of each machine's live
+// rows and of the stopped rows, by every read the listener decides on (Match, MatchAllMachines,
+// MatchStopped, AnyStopped). A topic with a wildcard at or in the kind's place matches the subject
+// as routing.Match reads it, and is no match here, while it still matches the lane's other
+// subjects, a pull request's among them.
+func TestANamedOnlySubjectMatchesOnlyATopicThatNamesItsKind(t *testing.T) {
+	t.Parallel()
+	copied := contracts.GithubCICopySubject("acme", "widgets", contracts.GithubWorkflowJob, "completed")
+	stream := contracts.GithubSubject("acme", "widgets", "stream.7.merge_conflict")
+	for _, row := range []struct {
+		kind, subject string
+		wildcards     []string
+		named         []string
+	}{
+		{"ci", copied, []string{
+			"notifications.github.acme.widgets.>", "notifications.github.acme.>", "notifications.github.>", "notifications.>", ">",
+			"notifications.github.acme.widgets.*.>", "notifications.github.*.*.*.workflow_job.completed", "notifications.*.acme.widgets.>",
+		}, []string{
+			"notifications.github.acme.widgets.ci.>", "notifications.github.*.*.ci.>", copied, "notifications.github.acme.*.ci.*.completed",
+		}},
+		{"stream", stream, []string{
+			"notifications.github.acme.widgets.>", "notifications.github.acme.>", "notifications.github.>", "notifications.>", ">",
+			"notifications.github.acme.widgets.*.>", "notifications.github.*.*.*.7.merge_conflict", "notifications.*.acme.widgets.>",
+		}, []string{
+			"notifications.github.acme.widgets.stream.>", "notifications.github.*.*.stream.>", stream, "notifications.github.acme.*.stream.*.merge_conflict",
+		}},
+	} {
+		t.Run(row.kind, func(t *testing.T) {
+			t.Parallel()
+			requireOnlyNamingTopicsMatch(t, row.kind, row.subject, row.wildcards, row.named)
+		})
+	}
+}
+
+// requireOnlyNamingTopicsMatch holds subject, of a named-only kind, to the rows whose topic is one
+// of named, and every row of wildcards to the lane's pull request subject where it matches it.
+func requireOnlyNamingTopicsMatch(t *testing.T, kind, subject string, wildcards, named []string) {
+	t.Helper()
+	pr := contracts.GithubSubject("acme", "widgets", "pr.7")
+	interests := map[string]Interest{}
+	for index, topic := range slices.Concat(wildcards, named) {
+		interests[fmt.Sprintf("live-%02d", index)] = Interest{SessionID: fmt.Sprintf("live-%02d", index), MachineID: "m1", Topics: []string{topic}}
+		interests[fmt.Sprintf("stopped-%02d", index)] = Interest{SessionID: fmt.Sprintf("stopped-%02d", index), Stopped: true, Topics: []string{topic}}
+	}
+	r := holding(t, interests)
+	var wantLive, wantStopped, wantPR []string
+	for index, topic := range slices.Concat(wildcards, named) {
+		if !routing.Match(topic, subject) {
+			t.Fatalf("routing.Match does not match %s with %s, so this proves nothing", topic, subject)
+		}
+		if index >= len(wildcards) {
+			wantLive = append(wantLive, fmt.Sprintf("live-%02d", index))
+			wantStopped = append(wantStopped, fmt.Sprintf("stopped-%02d", index))
+		} else if routing.Match(topic, pr) {
+			wantPR = append(wantPR, fmt.Sprintf("live-%02d", index))
+		}
+	}
+	if got := interestIDs(r.Match("m1", subject)); !slices.Equal(got, wantLive) {
+		t.Errorf("Match of %s = %v, want the live rows that name %s, %v", subject, got, kind, wantLive)
+	}
+	if got := interestIDs(r.MatchStopped(subject)); !slices.Equal(got, wantStopped) {
+		t.Errorf("MatchStopped of %s = %v, want the stopped rows that name %s, %v", subject, got, kind, wantStopped)
+	}
+	if got := interestIDs(r.MatchAllMachines(subject)); !slices.Equal(got, slices.Sorted(slices.Values(slices.Concat(wantLive, wantStopped)))) {
+		t.Errorf("MatchAllMachines of %s = %v, want every row that names %s", subject, got, kind)
+	}
+	var stopped []string
+	r.AnyStopped(subject, func(sessionID string) bool {
+		stopped = append(stopped, sessionID)
+		return false
+	})
+	slices.Sort(stopped)
+	if !slices.Equal(stopped, wantStopped) {
+		t.Errorf("AnyStopped weighs the stopped rows %v for %s, want those that name %s, %v", stopped, subject, kind, wantStopped)
+	}
+	live := interestIDs(r.Match("m1", pr))
+	for _, id := range wantPR {
+		if !slices.Contains(live, id) {
+			t.Errorf("Match of %s = %v, which leaves out %s: a wildcard of the lane still follows its other subjects", pr, live, id)
+		}
+	}
+}
+
+// namedOnlyFollowFixture is packages/contracts/fixtures/github-named-only-follow.json, which the
+// client's follow filter runs too (packages/envoy-client/src/__tests__/consumer-delivery.test.ts):
+// one table, so the listener never hands a session a frame the client then drops, or drops one the
+// client would take.
+type namedOnlyFollowFixture struct {
+	Cases []struct {
+		Topic   string `json:"topic"`
+		Subject string `json:"subject"`
+		Follows bool   `json:"follows"`
+	} `json:"cases"`
+}
+
+// Each row of the shared table of the kinds a session follows only by naming them, ci and stream:
+// a live row and a stopped row of its topic are matched by its subject exactly when the row says
+// the topic follows it.
+func TestTheIndexFollowsTheSharedNamedOnlyFollowTable(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("../../../contracts/fixtures/github-named-only-follow.json")
+	if err != nil {
+		t.Fatalf("read the shared cases: %v", err)
+	}
+	var fixture namedOnlyFollowFixture
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatalf("decode the shared cases: %v", err)
+	}
+	if len(fixture.Cases) == 0 {
+		t.Fatal("the shared named-only follow table holds no case, so this proves nothing")
+	}
+	for _, row := range fixture.Cases {
+		r := holding(t, map[string]Interest{
+			"live":    {SessionID: "live", MachineID: "m1", Topics: []string{row.Topic}},
+			"stopped": {SessionID: "stopped", Stopped: true, Topics: []string{row.Topic}},
+		})
+		live, stopped := len(r.Match("m1", row.Subject)) == 1, len(r.MatchStopped(row.Subject)) == 1
+		if live != row.Follows || stopped != row.Follows {
+			t.Errorf("%s on %s: live row matched %t, stopped row matched %t, want %t", row.Topic, row.Subject, live, stopped, row.Follows)
+		}
+	}
 }

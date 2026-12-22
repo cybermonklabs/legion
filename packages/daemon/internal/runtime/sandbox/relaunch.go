@@ -484,6 +484,21 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			took = unbound
 		}
 	}
+	// A controller pod whose Secret records a default owner its bundle no longer holds is replaced
+	// by this launch rather than kept for a start its credential write would refuse
+	// (controllerDefaultUnserved). Its kept volume stays with the Sandbox, as at any replacement of
+	// a live pod, and the new pod's Secret records the bundle's default now (writeLauncherSecrets).
+	if !replace {
+		unserved, err := r.controllerDefaultUnserved(bounded, pod, l)
+		if err != nil {
+			return fail("read its controller's github credential", err)
+		}
+		if unserved {
+			r.log.Warn("sandbox runtime: replacing the controller pod whose recorded github default its bundle no longer holds",
+				"pod", pod.Name, "uid", pod.UID, "owner", l.gitHubDefault, "claim", spec.Claim)
+			replace = true
+		}
+	}
 	// A live pod a round covers that this launch would keep may be the pod of an update round
 	// that is over: no role process runs in it, and nothing holds it, so the round is about to
 	// replace it. A role started in it now would have its first turn ended by that replacement
@@ -495,9 +510,14 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// disk shape is replaced below, as for any other replacement. The image rule of a launch
 	// installing a stale-plugin pair (podImageDrift) reads only a pod no round covers, so it never
 	// meets this one: an installing launch into a covered pod asks the daemon as any launch does,
-	// and where the round is over it installs nothing into the new pod (below).
+	// and where the round is over it installs nothing into the new pod (below). A launch the
+	// project release holds is refused before RoundPodEnds is asked, so the daemon does not read
+	// the workspace or record a replacement for a launch that will be refused anyway.
 	kind := launchReplacement
 	if !replace && covered && r.roundPodEnds != nil {
+		if err := r.releaseHolds("launch " + string(spec.Claim)); err != nil {
+			return runtime.Locator{}, err
+		}
 		ends, err := r.roundPodEnds(bounded, spec.Claim, string(pod.UID))
 		if err != nil {
 			return fail("read the update round over its pod", err)
@@ -606,8 +626,20 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		// the configured image, whose plugins are already current, so nothing is installed into it.
 		l.spec.Plugins = nil
 	}
-	taken := r.launchTaken(bounded, l, s, pod, kind, replacement, took, live)
 	if replace {
+		// A pod this launch would replace or make is refused while the project release holds
+		// every pod, before a launcher of the pod reads its workspace for a launch's own
+		// replacement (launchTaken), before the daemon records what that launch takes, and before
+		// the live pod is suspended under it: the release reads and deletes that pod itself, and a
+		// launch that ended its processes would leave it with nothing to read. A round's own
+		// replacement was recorded in RoundPodEnds, which forgets that record where the mark was
+		// set while it read the workspace. A mark set after RoundPodEnds read it clear is refused
+		// here, and the record stands: the release settles it under the pod's launch turn before
+		// it deletes the pod (SuspendIssue's settle, internal/daemon's settleReplacements).
+		if err := r.releaseHolds("launch " + string(spec.Claim)); err != nil {
+			return runtime.Locator{}, err
+		}
+		taken := r.launchTaken(bounded, l, s, pod, kind, replacement, took, live)
 		// The daemon records what the replacement is about to take before anything takes it
 		// (Options.LaunchTakes), so a launch, or a daemon, that stops once the disk is taken
 		// still leaves the daemon its word of it (GPT-6.1 Sol's points 1 and 2 on #5285). A
@@ -704,6 +736,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("settle its gateway-class mark", err)
 		}
 		r.holdLaunch(bounded, r.launchBeforeRunning, l, s)
+		if err := r.releaseHolds("launch " + string(spec.Claim) + ": set its sandbox running"); err != nil {
+			return runtime.Locator{}, err
+		}
 		running, err := r.setLaunchRunning(bounded, l, last, want)
 		if err != nil {
 			r.suspendFailedLaunch(ctx, spec.Claim, s)
@@ -768,6 +803,16 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	carried := l.secrets[dispatchTokenKey] != ""
 	if err := r.recordAddresses(starting, s, launcherOf(l.slot()), spec.Generation, l.enrolls(r), carried, spec.RoleProfile()); err != nil {
 		return fail("record the addresses its generation is handed", err)
+	}
+	// The release's hold is read once more before the role starts, whether the pod was kept or
+	// replaced: the claim's launching write came before this launch reached the runtime, so either
+	// the release's mark is set before its stop set is read, which then holds this claim and stops
+	// it, or this read sees the mark and the launch waits (runtime.ErrProjectReleased, uncharged).
+	// Without it a launch into a kept pod that passed the launch gate just before the mark would
+	// start its role after the release read its stop set, and the release would delete the pod
+	// under it.
+	if err := r.releaseHolds("launch " + string(spec.Claim) + ": start its role"); err != nil {
+		return runtime.Locator{}, err
 	}
 	// The check's digest is decided against the exact launcher's served tarball. For a kept pod
 	// whose template records none, record that digest only after the launcher that will receive
@@ -1683,8 +1728,16 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 					return nil, fmt.Errorf("sandbox %s, made for tree %s: %w", l.name, s.Labels[labelTree], err)
 				}
 				if running != "" {
-					return nil, fmt.Errorf("sandbox %s, made for tree %s, does not fit this launch of tree %s and still runs roles (%s); it is relabelled once they stop",
+					home, err := r.store.IssueSandboxHome(ctx, r.project, l.spec.Issue)
+					if err != nil {
+						return nil, fmt.Errorf("read the home of sandbox %s: %w", l.name, err)
+					}
+					conflict := fmt.Errorf("sandbox %s, made for tree %s, does not fit this launch of tree %s and still runs roles (%s); it is relabelled once they stop",
 						l.name, s.Labels[labelTree], tree, running)
+					if home != "" && home == l.spec.Tree {
+						return nil, fmt.Errorf("%w: %w", runtime.ErrPreviousTreeInUse, conflict)
+					}
+					return nil, conflict
 				}
 				// The patch ends the old tree's pod, so its end is recorded as the daemon's first,
 				// under the relabel's own act, and the patch sends the mode's operation, the one
@@ -1974,6 +2027,9 @@ func (r *Runtime) replaceSupersededSandbox(ctx context.Context, l launch, s *san
 // fields, saying that a fresh write follows. Its error is that answer, as a createAnswer, which its
 // caller follows (followCreate), or a read of the target that failed before anything was sent.
 func (r *Runtime) createSandbox(ctx context.Context, l launch) (*sandbox, error) {
+	if err := r.releaseHolds("create sandbox " + l.name); err != nil {
+		return nil, err
+	}
 	want, err := r.readGatewayMark(ctx, &l)
 	if err != nil {
 		return nil, err
@@ -2609,8 +2665,11 @@ func (r *Runtime) waitedOut(ctx context.Context, s *sandbox) string {
 // of such a pod authenticate with tokens no pod of an earlier launch held. A pod Agent Sandbox
 // makes again outside a launch, after an eviction or a node loss, projects the same Secrets, so
 // its launchers hold the tokens of the pod it replaced, which is gone; it is bound to them at its
-// launchers' first hello (bindAtHello). A role's launch credentials travel in its launcher's start
-// command instead (launcherCommand). The Secret also carries the role's GitHub
+// launchers' first hello (bindAtHello), and keeps the default owner they record. A controller's
+// launch replaces such a pod where its bundle no longer holds that owner
+// (controllerDefaultUnserved), since nothing but this function writes the default. A role's launch
+// credentials travel in its launcher's start command instead (launcherCommand). The Secret also
+// carries the role's GitHub
 // credential, its gh bundle (gitHubBundles): each directory of that role's own bundle as its
 // hosts.yml and config.yml (GitHubHostsKey, GitHubConfigKey), the bundle's configured renames
 // (GitHubPairsKey, empty where the project has none that resolve), the deployment's trusted list
@@ -3181,7 +3240,7 @@ func (r *Runtime) mergePatch(ctx context.Context, s *sandbox, mode string, annot
 // patch: `add` replaces the pod template whole, where a merge patch would keep every key of the
 // previous template the new one leaves out.
 func (r *Runtime) patch(ctx context.Context, s *sandbox, ops ...jsonPatchOp) (*sandbox, error) {
-	body, err := json.Marshal(append([]jsonPatchOp{{Op: "test", Path: "/metadata/uid", Value: string(s.UID)}}, ops...))
+	body, err := sandboxPatchBody(s.UID, ops)
 	if err != nil {
 		return nil, err
 	}
@@ -3190,4 +3249,8 @@ func (r *Runtime) patch(ctx context.Context, s *sandbox, ops ...jsonPatchOp) (*s
 		return nil, err
 	}
 	return decodeSandbox(u)
+}
+
+func sandboxPatchBody(uid types.UID, ops []jsonPatchOp) ([]byte, error) {
+	return json.Marshal(append([]jsonPatchOp{{Op: "test", Path: "/metadata/uid", Value: string(uid)}}, ops...))
 }

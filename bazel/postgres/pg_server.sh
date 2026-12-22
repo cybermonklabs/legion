@@ -5,12 +5,12 @@
 # Its settings match CI's job services (.github/scripts/postgres-service-settings.sh) and their
 # image's defaults, except that the locale data comes from pinned runfiles: superuser postgres with
 # the password ci, scram-sha-256 over TCP, UTF8 with en_US.utf8, no fsync, full-page writes or
-# synchronous commit, 1055 connections, 10 prepared transactions, pg_textsearch preloaded and
+# synchronous commit, 1255 connections, 10 prepared transactions, pg_textsearch preloaded and
 # pg_textsearch.compress_segments=off. One more differs: initdb stores the password's SCRAM
 # verifier at SCRAM_ITERATIONS iterations, one unless the service sets it (the default is 4096), so
 # every connection still authenticates by SCRAM, and a wrong password is still refused, but a
 # client's key derivation is one HMAC rather than 4096: under the race detector those cost a test
-# package's connections about 40 s of CPU (server-auth.test.sh holds all three). Bun 1.4.4's SQL
+# package's connections about 40 s of CPU. Bun 1.4.4's SQL
 # client refuses a verifier of fewer than 4,096 iterations (src/sql_jsc/postgres/PostgresSQLConnection.rs
 # at bun-v1.4.4), so the service of a target whose tests hand its URL to Bun's SQL client, such as
 # the pinned Oh My Pi, //bazel/postgres:server_bun, sets 4096. The last
@@ -28,7 +28,7 @@
 # for one segment of 61 MiB, which fits beside an idle server's own segments (1.2 MiB) with 1.5 MiB
 # to spare, and fails with "could not resize shared memory segment" (SQLSTATE 53100) once the
 # server holds more there. CI's services keep posix, with a 1 GiB /dev/shm
-# (postgres-service-settings.sh). server-dsm.test.sh holds the setting and such a build.
+# (postgres-service-settings.sh).
 #
 # Usage: PORT=<port> POSTGRES=<runfiles path of bin/postgres> LOCALE_CTYPE=<runfiles path> [SCRAM_ITERATIONS=<n>] pg_server.sh [option...]
 #   Each option goes on postgres' command line after the settings above, and a later -c wins
@@ -142,6 +142,6 @@ printf '%s %s\n' "$server" "$started" >"$data.started"
 exec "$bin/postgres" -D "$data" -p "$PORT" \
   -c listen_addresses=127.0.0.1 -c unix_socket_directories= \
   -c fsync=off -c full_page_writes=off -c synchronous_commit=off \
-  -c max_connections=1055 -c max_prepared_transactions=10 -c shared_preload_libraries=pg_textsearch \
+  -c max_connections=1255 -c max_prepared_transactions=10 -c shared_preload_libraries=pg_textsearch \
   -c pg_textsearch.compress_segments=off \
   "$@" >>"$log" 2>&1

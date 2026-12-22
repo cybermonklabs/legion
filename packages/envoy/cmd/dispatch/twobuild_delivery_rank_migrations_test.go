@@ -12,6 +12,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -125,6 +127,30 @@ func runDeliveryRankMigrationsHoldingProjects(t *testing.T, database *store.Stor
 	t.Logf("the store migration runner returned while session %d still held projects EXCLUSIVE: %v", pid, err)
 	release(t, holder)
 	return err
+}
+
+// holdInTransaction runs statement in a transaction of the test's own, which holds what the
+// statement locks until release ends it, or the test ends.
+func holdInTransaction(t *testing.T, database *store.Store, statement string) pgx.Tx {
+	t.Helper()
+	ctx := context.Background()
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction for %q: %v", statement, err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(ctx) })
+	if _, err := holder.Exec(ctx, statement); err != nil {
+		t.Fatalf("%s: %v", statement, err)
+	}
+	return holder
+}
+
+// release ends holder's transaction, and with it every lock that it holds.
+func release(t *testing.T, holder pgx.Tx) {
+	t.Helper()
+	if err := holder.Rollback(context.Background()); err != nil {
+		t.Fatalf("end the transaction that holds the lock: %v", err)
+	}
 }
 
 // projectsLockCatalog is what deliveryRankProjectsLockRisks reads of the catalog: the OID of

@@ -37,17 +37,8 @@ func init() {
 
 const provisioningTokenFileEnv = "LEGION_PROVISIONING_TOKEN_FILE"
 
-// provisioningHelper is the one-shot credential: a git credential helper that answers `get` with
-// the token. git asks it for https://github.com alone (the helper is
-// credential.https://github.com.helper, set after a reset of every helper configured before it),
-// so a remote rewritten to another scheme, host, or port gets nothing, and no askpass is asked in
-// its place. A credentialed fetch of an issue's clone reads that clone's own configuration, which
-// the issue's agents write: the tmux runtime's shared clone, and a Kubernetes issue pod's clone,
-// which workspace-init fills on the issue's volume. So there the scope is defence, not a boundary
-// (config.go). One example of what it leaves open: an http.proxy the tree wrote with
-// http.sslVerify off still sees the token on its way to github.com. It is an example, not the whole
-// list. The repository cache's Fetch reads a configuration that holds only keys it writes itself
-// (cacheConfigKeys).
+// The helper stays scoped to GitHub even when an operator's route asks Git to send the
+// credential elsewhere. The scope does not fence the clone's other settings, such as a proxy.
 const provisioningHelper = `#!/bin/sh
 [ "$1" = get ] || exit 0
 printf 'username=x-access-token\npassword=%s\n' "$(cat "$LEGION_PROVISIONING_TOKEN_FILE")"
@@ -83,16 +74,8 @@ func (r remote) scrub(text string) string {
 	return strings.ReplaceAll(text, r.token, "***")
 }
 
-// newProvisioningCredential ports workspace.ts's createProvisioningCredential, the one-shot
-// credential. The Go daemon keeps the token in a 0600 file under parent, so the processes it is
-// handed to receive only a file pointer and never a secret environment value. GIT_ASKPASS is set
-// empty, which git reads as no askpass at all — neither core.askPass nor SSH_ASKPASS — and terminal
-// prompts are off. parent is the operator's root, not a role's: the tmux daemon's state directory
-// (FromGitHub), or a pod's TMPDIR (ForIssuePod in workspace-init's provision, Fetch in the
-// repository cache), either of which may be reached through a symlink. It is resolved once here, so
-// the credential directory is made, and removed (rolefile.RemoveTree, which refuses a parent that is
-// a link), under the directory the operator's link names, and no link below it is followed. The
-// helper is a program git runs by its path, so programfile.Write writes it.
+// The token stays out of the environment; parent is an operator-owned directory, possibly
+// reached through a symlink that must be resolved before cleanup can safely remove its child.
 func newProvisioningCredential(parent, token string) (remote, error) {
 	if token == "" {
 		return remote{}, errors.New("workspace provisioning token is required")
@@ -125,16 +108,16 @@ func newProvisioningCredential(parent, token string) (remote, error) {
 	return remote{
 		dir:   directory,
 		token: token,
-		env: []string{
+		env: appendGitConfig([]string{
 			"GIT_ASKPASS=",
 			"GIT_TERMINAL_PROMPT=0",
 			provisioningTokenFileEnv + "=" + tokenFile,
-			"GIT_CONFIG_COUNT=2",
-			"GIT_CONFIG_KEY_0=credential.helper",
-			"GIT_CONFIG_VALUE_0=",
-			"GIT_CONFIG_KEY_1=credential.https://github.com.helper",
-			"GIT_CONFIG_VALUE_1=!" + shellprefix.Literal(helper),
-		},
+		}, 0, [][2]string{
+			{"credential.helper", ""},
+			// A pod role's GitHub helper must not substitute a different lease.
+			{"credential.https://github.com.helper", ""},
+			{"credential.https://github.com.helper", "!" + shellprefix.Literal(helper)},
+		}),
 	}, nil
 }
 

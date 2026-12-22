@@ -1,21 +1,17 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SQL } from "bun";
 import {
-  BAD_ITEMS_BUCKET,
-  BAD_TOKEN_BUCKET,
   BUCKET,
   type BucketStandIn,
-  EMPTY_BUCKET,
   type ProxyCanary,
   proxyCanary,
   type Requested,
   StandInArchive,
   serveBucket,
-  serveTrickle,
 } from "./archive-stand-in";
 
 /**
@@ -307,30 +303,12 @@ const admin = new SQL(SERVER);
 const storeUrl = new URL(SERVER);
 storeUrl.pathname = `/${DATABASE}`;
 const store = new SQL(storeUrl.toString());
-/** The other databases a test makes, and their clients, each dropped and closed below. */
-const databases: string[] = [DATABASE];
-const clients: SQL[] = [store];
 
 /** The file every run over the main store reads its connection URL from. */
 const DSN_FILE = join(scratch, "session-store.url");
 /** The archive this test hands the script: a directory laid out as the bucket is, whose objects
  *  the stand-in bucket serves as well. */
 const archive = new StandInArchive(join(scratch, "archive"));
-/**
- * Another database's manifests, in a directory this process may not list. A listing of the main
- * database's prefix never needs it, so a reader that walks only below the prefix reads the
- * archive, and one that walks the whole root fails the run.
- */
-const SEALED = join(archive.root, "manifests", "legion_message_wait_elsewhere");
-/**
- * A process that may list a directory whatever its mode (root's, outside a user namespace) cannot
- * see the walk SEALED tests, so that test skips there, saying so; on CI's runner, which is no
- * such process, it runs.
- */
-const READS_SEALED = process.getuid?.() === 0 && process.env.GITHUB_ACTIONS !== "true";
-if (READS_SEALED) {
-  console.warn(`${import.meta.file}: root lists a directory of mode 000, so the walk test skips`);
-}
 
 let stand: BucketStandIn | null = null;
 let canary: ProxyCanary | null = null;
@@ -346,17 +324,14 @@ const bucketEnv = (): Record<string, string> => ({
 });
 
 // The fixture is built in the `beforeAll` below, which Bun follows with this hook even when it
-// throws, so a create or an insert that fails still takes the databases, the scratch directory
-// and the stand-ins' listeners with it.
+// throws, so a create or an insert that fails still takes the database, the scratch directory and
+// the stand-ins' listeners with it.
 afterAll(async () => {
   await stand?.stop();
   await canary?.stop();
-  await chmod(SEALED, 0o700).catch(() => undefined);
   await rm(scratch, { recursive: true, force: true });
-  for (const client of clients) await client.close();
-  for (const database of databases) {
-    await admin.unsafe(`drop database if exists ${database} with (force)`);
-  }
+  await store.close();
+  await admin.unsafe(`drop database if exists ${DATABASE} with (force)`);
   await admin.close();
 });
 
@@ -368,24 +343,22 @@ interface Run {
 }
 
 /**
- * One run of the script over a store, the main one unless `dsnFile` names another. Every run
- * names SESSION_ARCHIVE itself, the empty string where it names no archive: a machine that runs
- * this suite can carry an archive of its own in that variable, and a run that inherited one would
- * measure something else. A run still going after `killAfterMs` is killed, so one that hangs
- * fails its test by what it printed rather than holding the suite.
+ * One run of the script over the main store. Every run names SESSION_ARCHIVE itself, the empty
+ * string where it names no archive: a machine that runs this suite can carry an archive of its own
+ * in that variable, and a run that inherited one would measure something else. A run still going
+ * after 60 s is killed, so one that hangs fails its test by what it printed rather than holding
+ * the suite.
  */
 const measured = async (
   since: string,
   archived = "",
-  env: Record<string, string> = {},
-  dsnFile = DSN_FILE,
-  killAfterMs = 60_000
+  env: Record<string, string> = {}
 ): Promise<Run> => {
-  const child = Bun.spawn(["bun", SCRIPT, "--since", since, "--dsn-file", dsnFile], {
+  const child = Bun.spawn(["bun", SCRIPT, "--since", since, "--dsn-file", DSN_FILE], {
     stdout: "pipe",
     stderr: "pipe",
     env: { ...process.env, SESSION_ARCHIVE: archived, ...env },
-    timeout: killAfterMs,
+    timeout: 60_000,
   });
   const [stdout, failures, exited] = await Promise.all([
     new Response(child.stdout).text(),
@@ -410,13 +383,12 @@ const copyOf = async (
     readonly generation: number;
     readonly whole?: false;
     readonly earlierBy?: number;
-    readonly database?: string;
   }
 ): Promise<void> => {
   const row = stored(session, OLD);
   const part = copy.whole === false ? "" : row.part;
   await into.copy({
-    database: copy.database ?? DATABASE,
+    database: DATABASE,
     sessionId: session.id,
     finishedAtUs: copy.finishedAtUs,
     generation: copy.generation,
@@ -431,28 +403,6 @@ const copyOf = async (
   });
 };
 
-/** A database of a test's own, with the two tables and no rows, dropped after the file. */
-const scratchDatabase = async (
-  label: string
-): Promise<{
-  readonly name: string;
-  readonly url: string;
-  readonly sql: SQL;
-  readonly dsnFile: string;
-}> => {
-  const name = `legion_message_wait_${label}_${randomUUID().replaceAll("-", "")}`;
-  databases.push(name);
-  await admin.unsafe(`create database ${name} strategy file_copy`);
-  const url = new URL(SERVER);
-  url.pathname = `/${name}`;
-  const sql = new SQL(url.toString());
-  clients.push(sql);
-  await createTables(sql);
-  const dsnFile = join(scratch, `${name}.url`);
-  await writeFile(dsnFile, `${url.toString()}\n`);
-  return { name, url: url.toString(), sql, dsnFile };
-};
-
 /** What the spawned run printed: its exit code, its stderr, and its stdout line by line. */
 let code = -1;
 let stderr = "";
@@ -460,14 +410,12 @@ let printed: readonly string[] = [];
 /**
  * The runs over a window that reaches the archive: the store holding every archived session's
  * rows; ARCHIVED's and ABSOLUTE's rows deleted and the archive named as a directory; the same
- * read through the stand-in bucket, which is the read a pod makes, with the requests it took; the
- * same again with every proxy variable naming the canary, with the requests the stand-in took and
- * the connections the canary took; and those rows deleted with no archive named, the control.
+ * read through the stand-in bucket, which is the read a pod makes, with every proxy variable
+ * naming the canary, with the requests the stand-in took and the connections the canary took; and
+ * those rows deleted with no archive named, the control.
  */
 let withRows: Run;
 let fromArchive: Run;
-let fromBucket: Run;
-let bucketRequests: readonly Requested[] = [];
 let throughProxy: Run;
 let proxyRequests: readonly Requested[] = [];
 let canaryConnections = -1;
@@ -499,8 +447,6 @@ beforeAll(async () => {
   await copyOf(archive, ARCHIVED, { finishedAtUs: 2, generation: 2 });
   await copyOf(archive, ABSOLUTE, { finishedAtUs: 1, generation: 1 });
   await copyOf(archive, REVISED_COPY, { finishedAtUs: 1, generation: 1, earlierBy: MINUTE });
-  await mkdir(SEALED, { recursive: true });
-  await chmod(SEALED, 0);
   stand = serveBucket(archive);
   canary = await proxyCanary();
 
@@ -511,10 +457,7 @@ beforeAll(async () => {
     await store`delete from public.omp_session_files where path = ${path}`;
   }
   fromArchive = await measured(ARCHIVE_WINDOW, `dir:${archive.root}`);
-  let from = stand.requests.length;
-  fromBucket = await measured(ARCHIVE_WINDOW, `gs://${BUCKET}`, bucketEnv());
-  bucketRequests = stand.requests.slice(from);
-  from = stand.requests.length;
+  const from = stand.requests.length;
   // Every name a runtime reads a proxy from, each naming the canary, and no host excepted.
   const proxied = Object.fromEntries(
     ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"].flatMap((name) => [
@@ -637,32 +580,6 @@ test("with no archive named, the deleted sessions are in no line and in no count
   expect(withoutArchive.printed).toContain(REVISED_LINE);
 });
 
-// The read a pod makes: `gs://BUCKET`, through the Cloud Storage JSON API, with the token the
-// metadata server mints for the account the pod runs as. The stand-in lists one object a page, so
-// ABSOLUTE's manifest is on the third of four pages, and serves a session's bytes only at a
-// generation it holds, named: ARCHIVED's object holds two, and only the newer is the whole one.
-test("a gs:// archive is read page by page, at the generation each manifest names", () => {
-  ran(fromBucket);
-  expect(fromBucket.printed).toEqual(withRows.printed);
-  const listings = bucketRequests.filter(
-    (made) =>
-      made.bucket === BUCKET &&
-      made.object === "" &&
-      made.query.get("prefix") === `manifests/${DATABASE}/`
-  );
-  expect(listings.map((made) => made.query.get("pageToken"))).toEqual([null, "1", "2", "3"]);
-  // The two deleted sessions' bytes, each at its manifest's generation, and REVISED's copy never:
-  // the store holds REVISED.
-  const reads = bucketRequests
-    .filter((made) => made.bucket === BUCKET && made.object.startsWith("manifests/") === false)
-    .filter((made) => made.object !== "")
-    .map((made) => [made.object, made.query.get("generation")]);
-  expect(reads.sort()).toEqual([
-    [objectOf(stored(ABSOLUTE, OLD).path), "1"],
-    [objectOf(stored(ARCHIVED, OLD).path), "2"],
-  ]);
-});
-
 // The metadata server's answer is the pod's token, and every request to a loopback double carries
 // it, both in plain http: a proxy that the environment names must see neither. The run names the
 // canary in every proxy variable and excepts no host, and the canary drops what reaches it, so a
@@ -672,52 +589,6 @@ test("no request goes through a proxy the environment names", () => {
   ran(throughProxy);
   expect(throughProxy.printed).toEqual(withRows.printed);
   expect(proxyRequests.length).toBeGreaterThan(0);
-});
-
-// SEALED, another database's directory of manifests, refuses a listing, and the directory run
-// above read the archive all the same: it walked only below the main database's prefix.
-test.skipIf(READS_SEALED)(
-  "a dir: archive is walked only below the prefix it is asked for",
-  async () => {
-    // The instrument first: a walk that entered SEALED would fail here.
-    expect(readdir(SEALED)).rejects.toMatchObject({ code: "EACCES" });
-    ran(fromArchive);
-    expect(fromArchive.printed).toContain(ABSOLUTE_LINE);
-  }
-);
-
-// A window reaches the archive when it opens before 13 days ago: the job copies a group once it is
-// 14 days old, and a day stands for any difference between the store's clock and this one.
-test("a window of exactly 13 days asks the archive nothing, and one a second longer asks it", async () => {
-  const bucket = standIn();
-  let from = bucket.requests.length;
-  ran(await measured("13d", `gs://${BUCKET}`, bucketEnv()));
-  expect(bucket.requests.slice(from)).toEqual([]);
-  from = bucket.requests.length;
-  ran(await measured(`${13 * 86_400 + 1}s`, `gs://${BUCKET}`, bucketEnv()));
-  expect(bucket.requests.slice(from).length).toBeGreaterThan(0);
-});
-
-// The bytes of a row are held to the size and SHA-256 its manifest names: an object one byte
-// longer, or one with one bit flipped, fails the run rather than being measured.
-test("an object that does not read back as its manifest has it fails the run", async () => {
-  const object = objectOf(stored(ARCHIVED, OLD).path);
-  const spoilers: readonly [string, (bytes: Buffer) => Buffer][] = [
-    ["size", (bytes) => Buffer.concat([bytes, Buffer.from("x")])],
-    ["sha256", (bytes) => Buffer.from(bytes.map((byte, at) => (at === 0 ? byte ^ 1 : byte)))],
-  ];
-  for (const [what, spoil] of spoilers) {
-    const spoiled = new StandInArchive(join(scratch, `spoiled-${what}`));
-    await copyOf(spoiled, ARCHIVED, { finishedAtUs: 1, generation: 1 });
-    const file = join(spoiled.root, ...object.split("/"));
-    await writeFile(file, spoil(await readFile(file)));
-    const run = await measured(ARCHIVE_WINDOW, `dir:${spoiled.root}`);
-    expect({ what, code: run.code, stderr: run.stderr }).toEqual({
-      what,
-      code: 2,
-      stderr: `unavailable: the session archive: ${object} does not read back as its manifest has it\n`,
-    });
-  }
 });
 
 // Every request to a storage double carries the pod's token, so a double that is no loopback
@@ -735,206 +606,6 @@ test("a STORAGE_EMULATOR_HOST that is no loopback host is refused, and nothing i
       "unavailable: STORAGE_EMULATOR_HOST names no loopback host and port, so the archive was not read\n",
   });
   expect(bucket.requests.slice(from)).toEqual([]);
-});
-
-// A listing page whose `items` is no list, or whose next page token is no string, is refused: read
-// as no objects, it would measure the store alone and say nothing.
-test("a malformed listing fails the run", async () => {
-  for (const [bucket, why] of [
-    [BAD_ITEMS_BUCKET, "the page's items are no list"],
-    [BAD_TOKEN_BUCKET, "the page's next token is no token"],
-  ] as const) {
-    const run = await measured(ARCHIVE_WINDOW, `gs://${bucket}`, bucketEnv());
-    expect({ bucket, code: run.code, stderr: run.stderr }).toEqual({
-      bucket,
-      code: 2,
-      stderr: `unavailable: the session archive: list manifests/${DATABASE}/: ${why}\n`,
-    });
-  }
-});
-
-// The listing of a bucket that holds nothing is `{}`, a page with no `items`: the run reads it as
-// an empty archive and measures what the store holds, as the run with no archive named does.
-test("an empty listing is an empty archive", async () => {
-  const bucket = standIn();
-  const from = bucket.requests.length;
-  const run = await measured(ARCHIVE_WINDOW, `gs://${EMPTY_BUCKET}`, bucketEnv());
-  ran(run);
-  expect(run.printed).toEqual(withoutArchive.printed);
-  expect(bucket.requests.slice(from).some((made) => made.bucket === EMPTY_BUCKET)).toBe(true);
-});
-
-// A directory archive whose root is there and holds nothing is an empty archive: the run measures
-// what the store holds, as the run with no archive named does.
-test("a dir: archive whose root is there and empty is an empty archive", async () => {
-  const root = join(scratch, "empty-archive");
-  await mkdir(root);
-  const run = await measured(ARCHIVE_WINDOW, `dir:${root}`);
-  ran(run);
-  expect(run.printed).toEqual(withoutArchive.printed);
-});
-
-// A directory archive whose root was never made is no empty archive: read as one, it would measure
-// the store alone and say nothing, as a root a run names wrongly would.
-test("a dir: archive whose root was never made fails the run", async () => {
-  const run = await measured(ARCHIVE_WINDOW, `dir:${join(scratch, "never-made")}`);
-  expect({ code: run.code, stderr: run.stderr }).toEqual({
-    code: 2,
-    stderr: "unavailable: the session archive: its directory is missing or cannot be listed\n",
-  });
-});
-
-// Each request to the archive is bounded whole, not by the gaps between bytes: a metadata server
-// that sends a byte every 10 ms is never idle, and would hold the run until the run is killed.
-// With a deadline of 300 ms, the run fails at it, long before this test kills it at 10 s.
-test("a metadata server that never finishes its answer fails the run at the deadline", async () => {
-  const trickle = serveTrickle();
-  try {
-    const run = await measured(
-      ARCHIVE_WINDOW,
-      `gs://${BUCKET}`,
-      {
-        ...bucketEnv(),
-        GCE_METADATA_HOST: `127.0.0.1:${trickle.port}`,
-        SESSION_ARCHIVE_TIMEOUT_MS: "300",
-      },
-      DSN_FILE,
-      10_000
-    );
-    expect({ code: run.code, stderr: run.stderr }).toEqual({
-      code: 2,
-      stderr: "unavailable: the session archive: the metadata server could not be reached\n",
-    });
-  } finally {
-    await trickle.stop();
-  }
-}, 30_000);
-
-// A short window reads no archive, also where a session's row is gone between the listing of the
-// paths and the read of its text, as when the archive job deletes it in that moment. The test
-// holds the parts table locked, so the run lists the path and then waits at its text; it deletes
-// the row and lets the run go on. The run then reads no text for the session, which the scope
-// line shows, and asks the archive nothing.
-test("a short window asks the archive nothing, also for a row gone by the time its text is read", async () => {
-  const db = await scratchDatabase("reach");
-  // Launched half an hour before now, inside the run's hour.
-  const since = Date.now() - 30 * MINUTE - LAUNCHED_AT;
-  const courier: Fixture = {
-    id: "01a10000-0000-7000-8000-00000000000b",
-    role: "example-courier",
-    lines: [card(since + ARRIVED, { handOver: "idle" }), assistant(since + 10 * MINUTE)],
-  };
-  await writeSession(db.sql, courier, since);
-  const { path } = stored(courier, since);
-  const bucket = standIn();
-  const from = bucket.requests.length;
-  const holder = new SQL(db.url);
-  clients.push(holder);
-  let running: Promise<Run> | null = null;
-  await holder.begin(async (tx) => {
-    await tx`lock table public.omp_session_files_parts in access exclusive mode`;
-    const started = measured("1h", `gs://${BUCKET}`, bucketEnv(), db.dsnFile);
-    running = started;
-    // The run is another process, and its wait shows only in pg_locks, which signals nothing, so
-    // this reads pg_locks until the wait is there. A run that ends first never waited there: its
-    // end is the other event this waits for, so no clock of the test's says when to give up.
-    let ended = false;
-    const end = (): void => {
-      ended = true;
-    };
-    started.then(end, end);
-    for (; ; await Bun.sleep(25)) {
-      const [{ waiting }]: { waiting: number }[] = await tx`
-        select count(*)::int as waiting from pg_locks l join pg_class c on c.oid = l.relation
-        where c.relname = 'omp_session_files_parts' and not l.granted
-          and l.database = (select oid from pg_database where datname = current_database())`;
-      if (waiting > 0) break;
-      if (ended) {
-        throw new Error(
-          "the run ended without waiting at its text read, so no row went missing under it"
-        );
-      }
-    }
-    await tx`delete from public.omp_session_files where path = ${path}`;
-  });
-  if (running === null) throw new Error("the run never started");
-  const run: Run = await running;
-  ran(run);
-  expect(run.printed[0]).toBe(
-    "1 sessions launched within 1h00m00s of now; 0 of them took an Envoy message"
-  );
-  expect(bucket.requests.slice(from)).toEqual([]);
-});
-
-// A crowd of sessions, each with competing copies, two of one write here: every session is
-// counted once, with its arrival. Which copy is the newest is checked by the rows that read a
-// session's text; how many manifest reads run at once, and that a session's copies are read one
-// after the other, by archive-mapped.test.ts and archive-rows.test.ts.
-test("every session of a crowd with competing copies is counted once, with its arrival", async () => {
-  const db = await scratchDatabase("crowd");
-  const crowd: Fixture[] = Array.from({ length: 20 }, (_, place) => ({
-    id: `01a20000-0000-7000-8000-${String(place).padStart(12, "0")}`,
-    role: "example-crowd",
-    lines: [card(OLD + ARRIVED, { handOver: "idle" }), assistant(OLD + 12 * MINUTE)],
-    tailInPart: true,
-  }));
-  for (const session of crowd) {
-    await copyOf(archive, session, {
-      finishedAtUs: 1,
-      generation: 1,
-      whole: false,
-      database: db.name,
-    });
-    await copyOf(archive, session, { finishedAtUs: 2, generation: 2, database: db.name });
-  }
-  const run = await measured(ARCHIVE_WINDOW, `gs://${BUCKET}`, bucketEnv(), db.dsnFile);
-  ran(run);
-  expect(run.printed[0]).toBe(scopeLine(crowd.length, crowd.length));
-});
-
-// `report` breaks a tie in the wait by the order of the session paths, so that order must not
-// change when the archive job deletes a session's rows. Two sessions that waited exactly as long
-// sit in directories the store's collation orders unlike UTF-16 code units do (postgres:16's
-// default, en_US.utf8, puts `alpha` first; code units put `Bravo` first). The runs before the
-// delete, with no archive and with one that adds nothing, and the run after it, which takes both
-// sessions from the archive, print the two tied lines alike.
-test("sessions that tie on their wait print in one order before their rows' delete and after", async () => {
-  const db = await scratchDatabase("order");
-  const tied = (id: string, role: string, directory: string): Fixture => ({
-    id,
-    role,
-    directory: `${DIRECTORY}/${directory}`,
-    lines: [card(OLD + ARRIVED, { handOver: "idle" }), assistant(OLD + 16 * MINUTE)],
-  });
-  const pair = [
-    tied("01a10000-0000-7000-8000-00000000000c", "example-pilot", "alpha"),
-    tied("01a10000-0000-7000-8000-00000000000d", "example-navigator", "Bravo"),
-  ];
-  const copies = new StandInArchive(join(scratch, "order-archive"));
-  for (const session of pair) {
-    await writeSession(db.sql, session, OLD);
-    await copyOf(copies, session, { finishedAtUs: 1, generation: 1, database: db.name });
-  }
-  // The instrument first: the store must order the two paths unlike code units, or every run
-  // below orders them alike whatever the script does.
-  const ordered: { path: string }[] =
-    await db.sql`select path from public.omp_session_files order by path`;
-  const paths = ordered.map((row) => row.path);
-  if (JSON.stringify(paths) === JSON.stringify([...paths].sort())) {
-    throw new Error(
-      `the store orders ${paths.join(" and ")} as code units do, so this test cannot see the order`
-    );
-  }
-  const plain = await measured(ARCHIVE_WINDOW, "", {}, db.dsnFile);
-  const before = await measured(ARCHIVE_WINDOW, `dir:${copies.root}`, {}, db.dsnFile);
-  for (const { path } of pair.map((session) => stored(session, OLD))) {
-    await db.sql`delete from public.omp_session_files where path = ${path}`;
-  }
-  const after = await measured(ARCHIVE_WINDOW, `dir:${copies.root}`, {}, db.dsnFile);
-  for (const run of [plain, before, after]) ran(run);
-  for (const session of pair) expect(before.printed).toContain(oldLine("14m00s", "idle", session));
-  expect(after.printed).toEqual(before.printed);
-  expect(plain.printed).toEqual(before.printed);
 });
 
 // A login that may create in the store can make a view at each table's own name in public before

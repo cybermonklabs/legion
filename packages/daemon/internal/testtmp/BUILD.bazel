@@ -9,10 +9,6 @@ go_library(
 
 go_test(
     name = "testtmp_test",
-    srcs = ["placement_test.go"],
-    # The check reads every test file of the module.
-    data = ["//packages/daemon:tree"],  # keep
-    deadline = 900,  # keep
+    srcs = ["place_test.go"],
     embed = [":testtmp"],
-    tags = ["x86_64"],
 )

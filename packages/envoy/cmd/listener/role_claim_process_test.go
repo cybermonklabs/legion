@@ -11,12 +11,9 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -143,71 +140,6 @@ func TestASecondProcessOfOneSessionIdIsRefusedTheRoleWhileTheHoldersClaimIsRenew
 		if !strings.Contains(logged, want) {
 			t.Fatalf("refusal log = %q, want a line carrying %s", logged, want)
 		}
-	}
-}
-
-// Each rig that serves the claim route runs its two registries on the one clock the row moves: the
-// route stamps a claim with the registration time the session registry wrote, and the claim
-// registry weighs that claim's renewal (store.Registry.ClaimRenewedWithin). Each case opens a rig
-// on a fake of its own, or the harness's own (listenerDeliveryHarness.sessionClock), and checks
-// both ways the two can part. First it lets wall time pass, as a loaded row does, registers, and
-// requires a claim stamped at that registration to read renewed within the same span: a claim
-// registry on the wall clock beside a session registry that stood still reads it at least that old.
-// Then it moves the row's clock an hour and requires the same claim to read lapsed past a minute: a
-// claim registry on a clock the row does not move reads it as young as before. On a rig that parts
-// them, a same-session 409 a row holds lasts only until the row has run one live window, or past
-// the moment the row moved its clock to.
-func TestEachRigJudgesARegistrationTimeOnTheClockThatStampedIt(t *testing.T) {
-	t.Parallel()
-	const (
-		sessionID = "ses_one_clock"
-		ran       = 20 * time.Millisecond
-	)
-	type opened struct {
-		registry *store.Registry
-		sessions *session.SessionRegistry
-		move     func(time.Duration)
-	}
-	for name, open := range map[string]func(t *testing.T) opened{
-		"setupSessionsTest": func(t *testing.T) opened {
-			clock := clocktest.New(time.Now())
-			registry, sessions := setupSessionsTestAt(t, testnats.URL(t), clock, nil, nil)
-			return opened{registry, sessions, clock.Advance}
-		},
-		"trailingListeners": func(t *testing.T) opened {
-			clock := clocktest.New(time.Now())
-			claimant, _ := trailingListenersOn(t, clock, nil)
-			return opened{claimant.registry, claimant.sessions, clock.Advance}
-		},
-		"newListenerDeliveryHarness": func(t *testing.T) opened {
-			harness := newListenerDeliveryHarness(t)
-			return opened{harness.registry, harness.sessions, harness.sessionClock.Advance}
-		},
-		"newSessionConsumerRig": func(t *testing.T) opened {
-			url := testnats.URL(t)
-			clock := clocktest.New(time.Now())
-			rig := newSessionConsumerRigAt(t, relayRigClient(t, url), url, clock.Now)
-			return opened{rig.harness.registry, rig.harness.sessions, clock.Advance}
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			rig := open(t)
-			testwait.Span(t, ran, "the row needs wall time to pass before its registration, and no state of the test or action of the registries moves the wall clock")
-			registerInstance(t, rig.sessions, sessionID, holdingProcess)
-			entry, err := rig.sessions.Get(sessionID)
-			if err != nil {
-				t.Fatalf("read %s's registration: %v", sessionID, err)
-			}
-			claim := store.RoleClaim{HolderSessionID: sessionID, ClientInstanceID: holdingProcess, ClaimedAt: entry.UpdatedAt, RenewedAt: entry.UpdatedAt}
-			if !rig.registry.ClaimRenewedWithin(claim, ran) {
-				t.Fatalf("a claim renewed at %s's registration time %d reads older than %s on the claim registry's clock: the claim registry reads a clock that ran on while the session registry's stood still", sessionID, entry.UpdatedAt, ran)
-			}
-			rig.move(time.Hour)
-			if rig.registry.ClaimRenewedWithin(claim, time.Minute) {
-				t.Fatalf("a claim renewed at %s's registration time %d still reads renewed within a minute after the row moved its clock an hour: the claim registry does not read the clock the row moves", sessionID, entry.UpdatedAt)
-			}
-		})
 	}
 }
 

@@ -15,9 +15,7 @@
 # published release and never over an asset it holds; for
 # `release-push.sh release-section`, which writes one section into
 # a release's body, replacing the one that heading already holds and editing
-# nothing when the body already holds it; for `release-push.sh restart`, which
-# leaves a lost version's commit to a later unfinished run or starts a run for
-# it, bounded, against a stub gh;
+# nothing when the body already holds it;
 # for `release-push.sh push-tag`, which pushes a tag with the deploy
 # key;
 # for `release-push.sh check-built`, which refuses a build no release may
@@ -33,10 +31,12 @@
 # legion archive check (`release-push.sh legion-assets`) and
 # go-release-notices.sh run over what it prints and refuses; for `release-push.sh
 # no-credential`, the build job's tripwire; for `release-push.sh fold-notes`,
-# `fold-check` and `fold-orphans`, the changelog fragments; and for
+# `fold-check` and `fold-orphans`, the changelog fragments; for
 # release.yaml's worker_image_release step, which needs the checkout this
 # change gives its job, and its gate: it names a version only once the image's
-# attestation verifies.
+# attestation verifies; and for the steps that write an image and read it
+# back (the two version tag steps and release-envoy-listener.yaml's index
+# step), which read again while the registry does not show it yet.
 #
 # The `tagged`, `version` and `tag` cases each build a bare origin holding one
 # seed commit (packages/pkg at 1.0.0, a bun.lock whose workspace entries hold
@@ -84,7 +84,7 @@
 # script under test guards with this repository's own private-name rules, so
 # every case here fills the seam that guard leaves, $RELEASE_PUSH_LEAK_ENGINE,
 # with a stand-in engine of its own and none reaches the network. One case
-# drives each of the seven guarded writes twice, with a stand-in that finds the
+# drives each of the eight guarded writes twice, with a stand-in that finds the
 # invented private internal host the case plants in what that write publishes and with
 # one that finds nothing: refused, the write never happens and the stub gh logs
 # no call for it; passing, it happens as it always did. One more case reads a
@@ -272,10 +272,15 @@ change() {
 # TMPDIR; each case gives it a fresh one and checks it is left empty.
 ssh-keygen -q -t ed25519 -N '' -C release-push-test -f "$work/deploy"
 
+# The origin's pre-receive hook lists what lies under TMPDIR while the push runs. With
+# PUSH_NEED_KEY, which deploy_run sets, it exits 1 when no owner-only key file is there, as GitHub
+# refuses ssh -i on a missing key; a push to this local path reads no key otherwise. With
+# PUSH_REJECT it refuses every push.
 record_hook() {
   cat > "$1/hooks/pre-receive" <<'HOOK'
 #!/usr/bin/env bash
 find "$TMPDIR" -type f -printf '%m %f\n' | sort > "$PUSH_SEEN"
+[ -z "${PUSH_NEED_KEY:-}" ] || grep -qx '600 key' "$PUSH_SEEN" || exit 1
 [ -z "${PUSH_REJECT:-}" ]
 HOOK
   chmod +x "$1/hooks/pre-receive"
@@ -293,7 +298,7 @@ deploy_run() {
   rm -rf "$dir/tmp" && mkdir "$dir/tmp"
   : > "$dir/seen"
   set +e
-  out=$(cd "$clone" && env TMPDIR="$dir/tmp" PUSH_SEEN="$dir/seen" \
+  out=$(cd "$clone" && env TMPDIR="$dir/tmp" PUSH_SEEN="$dir/seen" PUSH_NEED_KEY=1 \
     GITHUB_REPOSITORY=example/repo DEPLOY_KEY="$(<"$work/deploy")" GIT_CONFIG_COUNT=1 \
     GIT_CONFIG_KEY_0="url.$dir/origin.git.insteadOf" GIT_CONFIG_VALUE_0="git@github.com:example/repo.git" \
     "${vars[@]}" "$release_push" "$@" 2>&1)
@@ -747,6 +752,12 @@ check "the tag on another commit: the tag still names the commit it named" \
   "$(is "$(git -C "$clone" rev-list -n 1 pkg-v1.0.1)" "$run")"
 check "the tag on another commit: nothing else is tagged and nothing is committed" \
   "$(is "$(git -C "$clone" tag -l)|$(state "$clone")" "pkg-v1.0.1|$before")"
+set +e
+out=$(cd "$clone" && env RELEASE_SHA="$run" GITHUB_SHA="$later" "$release_push" tag 1.0.2 pkg-v1.0.2 2>&1)
+rc=$?
+set -e
+check "a checked pin different from the source claim cannot create a tag" \
+  "$(is "$rc|$(contains "$out" 'RELEASE_SHA does not match GITHUB_SHA')|$(git -C "$clone" tag -l)" '1|true|pkg-v1.0.1')"
 for v in 1.0 1.0.1-rc.1 01.0.0; do
   tag_run "$clone" "$v" "pkg-v$v"
   check "a version that is not X.Y.Z ($v): exits 1" "$(is "$rc" 1)"
@@ -951,7 +962,11 @@ echo "Case 11: release creates a missing release, publishes a draft, and reuses 
 # published (true or false), or odd (a value the lookup never prints), and is
 # refused as GitHub refuses a GraphQL call where $GH_TEST_GRAPHQL_SPENT is set;
 # `gh release view --json body -q .body` prints $GH_TEST_DIR/body.md, the
-# release's body as the case left it, for the release-section cases below, and
+# release's body as the case left it, for the release-section cases below, or,
+# where the case wrote $GH_TEST_DIR/views, answers its n-th read with the n-th
+# line of that file (the last line again once they run out): `404` refuses the
+# read as gh refuses a release GitHub does not show, and any other line names
+# the file under $GH_TEST_DIR that read prints; and
 # `--json name,body` prints $GH_TEST_DIR/name.md and that same body, the draft
 # the lane reads back before it publishes it. An upload, edit or create fails
 # when $GH_TEST_FAIL names it, and an upload fails with GitHub's refusal of an
@@ -1013,7 +1028,18 @@ case "$1 $2" in
     if [[ " $* " == *" --json name,body "* ]]; then
       cat "$GH_TEST_DIR/name.md" "$GH_TEST_DIR/body.md"
     elif [[ " $* " == *" --json body -q .body "* ]]; then
-      cat "$GH_TEST_DIR/body.md"
+      if [ -s "$GH_TEST_DIR/views" ]; then
+        reads=$(grep -c '^\[release\]\[view\].*\[--json\]\[body\]' "$GH_TEST_DIR/calls")
+        answers=$(wc -l < "$GH_TEST_DIR/views")
+        answer=$(sed -n "$((reads < answers ? reads : answers))p" "$GH_TEST_DIR/views")
+        if [ "$answer" = 404 ]; then
+          echo "release not found" >&2
+          exit 1
+        fi
+        cat "$GH_TEST_DIR/$answer"
+      else
+        cat "$GH_TEST_DIR/body.md"
+      fi
     else
       echo "view without --json name,body or --json body: $*" >&2
       exit 3
@@ -1200,18 +1226,37 @@ echo "Case 11a: release-section writes one section into the release's body, repl
 entries="$work/section-entries.md"
 printf '### Added\n\n- an entry\n- another entry\n\n### Fixed\n\n- a bug\n' > "$entries"
 : > "$work/section-stdin.md"
+# The sleep release-section's re-reads wait with, first on PATH: it waits for nothing and logs each
+# wait to $work/sleeps, so a case reads the waits without taking them.
+mkdir -p "$work/section-bin"
+cat > "$work/section-bin/sleep" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >> "$GH_TEST_DIR/sleeps"
+SH
+chmod +x "$work/section-bin/sleep"
+# section_run <argument>...: release-section of pkg-v1.0.1 with those arguments, after
+# `--after $section_after` where that is set, the body reads answering $section_views (the stub's
+# views file, one line each) where that is set; leaves rc, out, calls, edited and sleeps.
 section_run() {
-  rm -f "$work/edited.md"
+  local args=(release-section)
+  [ -z "${section_after:-}" ] || args+=(--after "$section_after" "${section_after_sha:-}")
+  args+=(pkg-v1.0.1 "$@")
+  rm -f "$work/edited.md" "$work/views"
+  # shellcheck disable=SC2086 # $section_views is a list of file names, split on purpose
+  [ -z "${section_views:-}" ] || printf '%s\n' $section_views > "$work/views"
   : > "$work/calls"
+  : > "$work/sleeps"
   set +e
   out=$(cd "$work" && GITHUB_REPOSITORY=example/repo GH_TEST_DIR="$work" GH_TEST_RELEASE=published \
-    GH_TEST_FAIL='' LEAK_REFUSE="$leak_refuse" PATH="$work/bin:$PATH" "$release_push" release-section pkg-v1.0.1 "$@" \
+    GH_TEST_FAIL='' LEAK_REFUSE="$leak_refuse" PATH="$work/section-bin:$work/bin:$PATH" "$release_push" "${args[@]}" \
     < "$work/section-stdin.md" 2>&1)
   rc=$?
   set -e
   calls=$(<"$work/calls")
   edited=''
   [ ! -e "$work/edited.md" ] || edited=$(<"$work/edited.md")
+  sleeps=$(tr '\n' ' ' < "$work/sleeps")
+  rm -f "$work/views"
 }
 edited_is() {
   { [ -z "$1" ] || printf '%s\n\n' "$1"; printf '%s\n\n' "$2"; cat "$3"; } > "$work/expected-body.md"
@@ -1275,8 +1320,10 @@ section_run '## Worker image' -
 check "empty standard input: exits 1, calling no gh, naming it" \
   "$(is "$rc|$calls|$([[ $out == *"release pkg-v1.0.1: standard input holds no content"* ]] && echo true || echo false)" '1||true')"
 # A heading that is no level-two heading line: refused, since the awk that finds the section again
-# would find nothing and a re-run would add a second copy.
-for heading in '### Changelog' '# Changelog' 'Changelog' '## ' '## Changelog ' '##Changelog'; do
+# would find nothing and a re-run would add a second copy. A newline or a carriage return inside it
+# would make it two lines, neither of which the awk finds.
+for heading in '### Changelog' '# Changelog' 'Changelog' '## ' '## Changelog ' '##Changelog' \
+  $'## Changelog\nextra' $'## Change\rlog'; do
   printf -v shown '%q' "$heading"
   section_run "$heading" "$entries"
   check "a heading that is no level-two heading line ($shown): exits 2, calling no gh" "$(is "$rc|$calls|$edited" '2||')"
@@ -1285,7 +1332,121 @@ for heading in '### Changelog' '# Changelog' 'Changelog' '## ' '## Changelog ' '
 done
 section_run '## Changelog'
 check "a missing argument: exits 2, calling no gh, naming what is needed" \
-  "$(is "$rc|$calls|$(contains "$out" 'a tag, a heading and a content file are needed; usage: release-push\.sh release-section <tag> <heading> <content-file>$')" '2||true')"
+  "$(is "$rc|$calls|$(contains "$out" 'a tag, a heading and a content file are needed; usage: release-push\.sh release-section \[--after <heading> <sha256>\] <tag> <heading> <content-file>$')" '2||true')"
+
+echo
+echo "Case 11a2: release-section reads the body again while GitHub does not show the release, or the --after section's content, yet"
+# GitHub can answer a read of a release it has just created as no release, and a read of a body it
+# has just edited with the body before the edit. A write over that older body would drop, or roll
+# back, the section the edit wrote: worker_image_release writes "## Worker image" after the publish
+# job wrote "## Changelog", and names that heading and its content's section-sha256 with --after.
+# The stub's body reads answer the case's list in order (`404`, or the file a read prints); the
+# stand-in sleep logs each wait.
+printf 'Pkg v1.0.1, built from the tag.\n' > "$work/body-lead.md"
+printf -- '- an entry\n' > "$work/changelog-entry.md"
+printf 'Pkg v1.0.1, built from the tag.\n\n## Changelog\n\n- an entry\n' > "$work/body-changelog.md"
+printf 'Pkg v1.0.1, built from the tag.\r\n\r\n## Changelog\r\n\r\n- an entry\r\n' > "$work/body-changelog-crlf.md"
+printf 'Pkg v1.0.1, built from the tag.\n\n## Changelog\n\n- an older entry\n' > "$work/body-older-changelog.md"
+# shellcheck disable=SC2016 # literal Markdown backticks, no expansion wanted
+printf '`%s`\n' 'ghcr.io/example/worker@sha256:c3' > "$work/section-worker.md"
+entry_sha=$("$release_push" section-sha256 "$work/changelog-entry.md")
+check "section-sha256: the digest of the content's text" \
+  "$(is "$entry_sha" "$(printf -- '- an entry\n' | sha256sum | cut -d' ' -f1)")"
+printf '\r\n\n- an entry\r\n\n\n' > "$work/changelog-entry-padded.md"
+check "section-sha256: blank lines around the text and carriage returns do not change it" \
+  "$(is "$("$release_push" section-sha256 "$work/changelog-entry-padded.md")" "$entry_sha")"
+printf '\n \r\n\t\n' > "$work/changelog-blank.md"
+for none in section-empty.md changelog-blank.md; do
+  set +e
+  out=$("$release_push" section-sha256 "$work/$none" 2>&1)
+  rc=$?
+  set -e
+  check "section-sha256 of a file without text ($none): exits 1, naming the usage" \
+    "$(is "$rc|$(contains "$out" 'usage: release-push\.sh section-sha256 <content-file>, a file that holds a line of text$')" '1|true')"
+done
+# A line starting a heading of level one or two ends the section in the body, so the section a read
+# gives would never be the whole content. A level-three heading and an indented one do not.
+printf '### Fixed\n\n- an entry\n  ## indented\n' > "$work/changelog-deeper.md"
+check "section-sha256: a level-three heading and an indented '## ' are content" \
+  "$(is "$("$release_push" section-sha256 "$work/changelog-deeper.md")" "$(sha256sum < "$work/changelog-deeper.md" | cut -d' ' -f1)")"
+for breaking in '# Title' '## Title'; do
+  printf -- '- an entry\n%s\n- another\n' "$breaking" > "$work/changelog-breaking.md"
+  set +e
+  out=$("$release_push" section-sha256 "$work/changelog-breaking.md" 2>&1)
+  rc=$?
+  set -e
+  check "section-sha256 of content with a line '$breaking': exits 1, naming why" \
+    "$(is "$rc|$(contains "$out" "holds a line starting '# ' or '## ', which would end its section in a release body before its content ends; refusing it$")" '1|true')"
+done
+view_calls() { grep -c '^\[release\]\[view\]' <<<"$calls" || true; }
+edit_calls() { grep -c '^\[release\]\[edit\]' <<<"$calls" || true; }
+section_views='404 body-lead.md'
+section_run '## Changelog' "$entries"
+check "a release the first read does not show: read again after a second, then written once" \
+  "$(is "$rc|$(view_calls)|$(edit_calls)|$sleeps|$(edited_is 'Pkg v1.0.1, built from the tag.' '## Changelog' "$entries")" \
+    '0|2|1|1 |true')"
+check "  saying why it reads again" \
+  "$(contains "$out" "^Release pkg-v1\.0\.1: GitHub's read of the release failed, as gh says above; reading it again in 1s$")"
+section_views='404'
+section_run '## Changelog' "$entries"
+check "a release no read shows: exits 1 after six reads and waits of 1, 2, 4, 8 and 16 seconds, writing nothing" \
+  "$(is "$rc|$(view_calls)|$(edit_calls)|$sleeps|$edited" '1|6|0|1 2 4 8 16 |')"
+check "  naming why and what it did not write" \
+  "$(contains "$out" "^::error::release-push\.sh release-section: GitHub's read of the release failed, as gh says above, in six reads with waits of 1, 2, 4, 8 and 16 seconds between them, so nothing was written into the ## Changelog section of release pkg-v1\.0\.1$")"
+section_after='## Changelog'
+section_after_sha=$entry_sha
+section_views='body-lead.md body-changelog.md'
+section_run '## Worker image' "$work/section-worker.md"
+check "--after, a first read that gives the body before that section: read again, then written over the newer body" \
+  "$(is "$rc|$(view_calls)|$(edit_calls)|$sleeps|$(edited_is "$(<"$work/body-changelog.md")" '## Worker image' "$work/section-worker.md")" \
+    '0|2|1|1 |true')"
+check "  saying why it reads again" \
+  "$(contains "$out" "^Release pkg-v1\.0\.1: the ## Changelog section of the body GitHub gives is not the one an earlier step wrote (sha256 $entry_sha); reading it again in 1s$")"
+section_views='body-older-changelog.md body-changelog.md'
+section_run '## Worker image' "$work/section-worker.md"
+check "--after, a first read whose section holds older content under that heading: read again, the newer content kept" \
+  "$(is "$rc|$(view_calls)|$(edit_calls)|$sleeps|$(edited_is "$(<"$work/body-changelog.md")" '## Worker image' "$work/section-worker.md")" \
+    '0|2|1|1 |true')"
+section_views='body-changelog.md'
+section_run '## Worker image' "$work/section-worker.md"
+check "--after, a body that holds that content at once: one read, no wait, written once" \
+  "$(is "$rc|$(view_calls)|$(edit_calls)|$sleeps" '0|1|1|')"
+section_views='body-changelog-crlf.md'
+section_run '## Worker image' "$work/section-worker.md"
+check "--after, that content with carriage returns: the same content, one read, written once" \
+  "$(is "$rc|$(view_calls)|$(edit_calls)|$sleeps" '0|1|1|')"
+for stale in body-lead.md body-older-changelog.md; do
+  section_views=$stale
+  section_run '## Worker image' "$work/section-worker.md"
+  check "--after, a body that never holds that content ($stale): exits 1 after six reads, writing nothing" \
+    "$(is "$rc|$(view_calls)|$(edit_calls)|$sleeps|$edited" '1|6|0|1 2 4 8 16 |')"
+  check "  naming the section and the content it waited for" \
+    "$(contains "$out" "^::error::release-push\.sh release-section: the ## Changelog section of the body GitHub gives is not the one an earlier step wrote (sha256 $entry_sha), in six reads")"
+done
+section_views=''
+for bad in '### Changelog' $'## Changelog\nextra' $'## Changelog\r'; do
+  section_after=$bad
+  printf -v shown '%q' "$bad"
+  section_run '## Worker image' "$work/section-worker.md"
+  check "--after a heading that is no level-two heading line ($shown): exits 2, calling no gh, naming it" \
+    "$(is "$rc|$calls|$([[ $out == *"the heading $shown is not a level-two heading line"* ]] && echo true || echo false)" '2||true')"
+done
+section_after='## Changelog'
+for bad in '' 'ABC' "${entry_sha}0"; do
+  section_after_sha=$bad
+  section_run '## Worker image' "$work/section-worker.md"
+  check "--after with a digest that is not 64 lower-case hex ($(printf '%q' "$bad")): exits 2, calling no gh" \
+    "$(is "$rc|$calls|$(contains "$out" 'not 64 lower-case hex; refusing it$')" '2||true')"
+done
+# The digest of no text is what a body without the section gives: it would let any body through.
+section_after_sha=$(sha256sum < /dev/null | cut -d' ' -f1)
+section_views='body-lead.md'
+section_run '## Worker image' "$work/section-worker.md"
+check "--after with the digest of no text: exits 2, calling no gh, naming why" \
+  "$(is "$rc|$calls|$(printf -v shown '%q' "$section_after"; [[ $out == *"::error::release-push.sh release-section: --after $shown names the digest of no text, which a body without that section matches too; refusing it"* ]] && echo true || echo false)" '2||true')"
+section_views=''
+section_after=''
+section_after_sha=''
 
 echo
 echo "Case: release.yaml's worker_image_release names the image on the release from a checkout"
@@ -1330,33 +1491,37 @@ check "  so a step of that next job is no step of this one" \
   "$(is "$(workflow="$work/two-jobs.yaml" workflow_step_run first "Later step")" "")"
 name_step=$(workflow_step_run worker_image_release "Name the worker image on the legion release")
 check "that job's last step runs the checkout's release-push.sh release-section over the worker image reference" \
-  "$(contains "$name_step" '"\$GITHUB_WORKSPACE/\.github/scripts/release-push\.sh" release-section "\$RELEASE_TAG" .## Worker image. -')"
+  "$(contains "$name_step" '"\$GITHUB_WORKSPACE/\.github/scripts/release-push\.sh" release-section "\${after\[@\]}" "\$RELEASE_TAG" .## Worker image. -')"
 ref='ghcr.io/example/repo/worker@sha256:1111111111111111111111111111111111111111111111111111111111111111'
 printf 'Generated notes\n' > "$work/body.md"
-# run_name_step <dir>: that step's body in <dir>, under `bash -e`, the shell GitHub runs a `run:`
-# with where neither the step nor the workflow's or the job's `defaults.run.shell` names one, and
-# with the environment worker_image_release gives it, GITHUB_WORKSPACE being <dir> whatever the
-# environment this test runs in holds (a CI job sets its own); leaves rc, out (combined) and the
-# stub's call log in calls.
+# run_name_step <dir> [<changelog digest> [<notes>]]: that step's body in <dir>, under `bash -e`,
+# the shell GitHub runs a `run:` with where neither the step nor the workflow's or the job's
+# `defaults.run.shell` names one, and with the environment worker_image_release gives it,
+# GITHUB_WORKSPACE being <dir> whatever the environment this test runs in holds (a CI job sets its
+# own), CHANGELOG the publish job's legion_changelog output and NOTES legion_build's notes output;
+# leaves rc, out (combined), the stub's call log in calls and the waits in sleeps.
 run_name_step() {
   : > "$work/calls"
+  : > "$work/sleeps"
   rm -f "$work/edited.md"
   set +e
   out=$(cd "$1" && env GITHUB_WORKSPACE="$1" GITHUB_REPOSITORY=example/repo GH_TEST_DIR="$work" \
     GH_TEST_RELEASE=published GH_TEST_FAIL='' GH_TOKEN=token REF="$ref" RELEASE_TAG=legion-v1.2.3 \
-    PATH="$work/bin:$PATH" bash -e -c "$name_step" 2>&1)
+    CHANGELOG="${2-}" NOTES="${3-}" PATH="$work/section-bin:$work/bin:$PATH" bash -e -c "$name_step" 2>&1)
   rc=$?
   set -e
   calls=$(<"$work/calls")
+  sleeps=$(tr '\n' ' ' < "$work/sleeps")
 }
 mkdir -p "$work/wir-bare" "$work/wir-checkout/.github/scripts"
 cp "$release_push" "$work/wir-checkout/.github/scripts/release-push.sh"
 cp "$script_dir/gh-read.sh" "$work/wir-checkout/.github/scripts/gh-read.sh"
 leak_rules_into "$work/wir-checkout"
-run_name_step "$work/wir-bare"
+# Both runs are a release with no changelog rendered: no digest, and legion_build's notes false.
+run_name_step "$work/wir-bare" '' false
 check "with no checkout: the step exits 127, having called no gh, as every legion release did" \
   "$(is "$rc|$calls|$(contains "$out" 'release-push\.sh: No such file or directory')" "127||true")"
-run_name_step "$work/wir-checkout"
+run_name_step "$work/wir-checkout" '' false
 # The notes file release-section hands gh is its own temporary one, so the last argument of the
 # edit call is cut away before the two calls are compared.
 check "with the checkout: the step exits 0, viewing the body and editing it once" \
@@ -1364,12 +1529,106 @@ check "with the checkout: the step exits 0, viewing the body and editing it once
     "0|2|$(argv release view legion-v1.2.3 --repo example/repo --json body -q .body)|$(argv release edit legion-v1.2.3 --repo example/repo --notes-file)")"
 check "with the checkout: the body keeps its notes and gets the digest under ## Worker image" \
   "$(is "$(<"$work/edited.md")" "$(printf 'Generated notes\n\n## Worker image\n\n`%s`' "$ref")")"
+# The chain that keeps legion's changelog in the body: the publish job's changelog step (id
+# legion_changelog) writes its content's section-sha256 to its outputs before the write, the job
+# exports it as legion_changelog, and this step reads that output as CHANGELOG and names it with
+# --after; where that is empty, it reads legion_build's notes output as NOTES and writes nothing
+# when notes were rendered. The workflow is read as YAML and each link is read from the one job,
+# step or env that holds it; then the changelog step's own body runs, and the digest it leaves is
+# the one this step runs with.
+# workflow_value <key>...: the value under those keys in $workflow as YAML reads it, a key in a
+# list of steps naming the one step of that name; a list prints one item a line; empty where the
+# keys lead to nothing.
+workflow_value() {
+  PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import sys, yaml
+node = yaml.safe_load(open(sys.argv[1]))
+for key in sys.argv[2:]:
+    if isinstance(node, list):
+        named = [step for step in node if isinstance(step, dict) and step.get("name") == key]
+        node = named[0] if len(named) == 1 else None
+    elif isinstance(node, dict):
+        node = node.get(key)
+    else:
+        node = None
+print("\n".join(map(str, node)) if isinstance(node, list) else "" if node is None else node)
+' "$workflow" "$@"
+}
+changelog_name='"legion: Write the changelog into the release body"'
+name_name='Name the worker image on the legion release'
+# shellcheck disable=SC2016 # the workflow's own ${{ }} expressions, compared as text
+{
+  check "the publish job exports its changelog step's digest as legion_changelog" \
+    "$(is "$(workflow_value jobs publish outputs legion_changelog)" '${{ steps.legion_changelog.outputs.sha256 }}')"
+  check "  that step's id is legion_changelog" \
+    "$(is "$(workflow_value jobs publish steps "${changelog_name//\"/}" id)" legion_changelog)"
+  check "  and the worker step reads that output as CHANGELOG, in its own env" \
+    "$(is "$(workflow_value jobs worker_image_release steps "$name_name" env CHANGELOG)" '${{ needs.publish.outputs.legion_changelog }}')"
+  check "  and legion_build's notes output as NOTES, in its own env" \
+    "$(is "$(workflow_value jobs worker_image_release steps "$name_name" env NOTES)" '${{ needs.legion_build.outputs.notes }}')"
+  check "  an output legion_build sets" \
+    "$(is "$(workflow_value jobs legion_build outputs notes)" '${{ steps.notes.outputs.notes }}')"
+  check "  from jobs worker_image_release needs" \
+    "$(is "$(workflow_value jobs worker_image_release needs | grep -cxE 'publish|legion_build')" 2)"
+}
+changelog_step=$(workflow_step_run publish "$changelog_name")
+mkdir -p "$work/changelog-temp/legion-notes"
+# run_changelog_step <gh failure>: the publish job's changelog step under `bash -e`, with the notes
+# file under $work/changelog-temp and GH_TEST_FAIL as given; leaves rc, out, the digest it wrote to
+# its outputs in changelog_sha and the stub's call log in calls.
+run_changelog_step() {
+  printf 'Pkg v1.0.1, built from the tag.\n' > "$work/body.md"
+  : > "$work/changelog-output"
+  : > "$work/calls"
+  set +e
+  out=$(cd "$work/wir-checkout" && env GITHUB_WORKSPACE="$work/wir-checkout" GITHUB_REPOSITORY=example/repo \
+    GITHUB_OUTPUT="$work/changelog-output" RUNNER_TEMP="$work/changelog-temp" GH_TEST_DIR="$work" \
+    GH_TEST_RELEASE=published GH_TEST_FAIL="$1" GH_TOKEN=token TAG=legion-v1.2.3 \
+    PATH="$work/section-bin:$work/bin:$PATH" bash -e -c "$changelog_step" 2>&1)
+  rc=$?
+  set -e
+  changelog_sha=$(sed -n 's/^sha256=//p' "$work/changelog-output")
+  calls=$(<"$work/calls")
+}
+cp "$work/changelog-entry.md" "$work/changelog-temp/legion-notes/release-notes.md"
+run_changelog_step edit
+check "the changelog step leaves its content's digest even when GitHub refuses its write" \
+  "$(is "$rc|$changelog_sha|$(grep -c '^\[release\]\[edit\]' <<<"$calls")" "1|$entry_sha|1")"
+printf '%s\n' body-lead.md body-changelog.md > "$work/views"
+run_name_step "$work/wir-checkout" "$changelog_sha"
+rm -f "$work/views"
+check "with that digest: a first read without the changelog is read again after a second, and the body written keeps it" \
+  "$(is "$rc|$(grep -c '^\[release\]\[view\]' <<<"$calls")|$sleeps|$(<"$work/edited.md")" \
+    "0|2|1 |$(printf 'Pkg v1.0.1, built from the tag.\n\n## Changelog\n\n- an entry\n\n## Worker image\n\n`%s`' "$ref")")"
+printf '%s\n' body-older-changelog.md > "$work/views"
+run_name_step "$work/wir-checkout" "$changelog_sha"
+rm -f "$work/views"
+check "with that digest: a body whose changelog is never that content is left alone, and the step fails" \
+  "$(is "$rc|$(grep -c '^\[release\]\[edit\]' <<<"$calls")|$sleeps" "1|0|1 2 4 8 16 ")"
+# legion_build rendered notes, and the publish job's changelog step failed before it wrote a digest
+# (here its notes file never arrived), so this step cannot tell a body that holds the changelog an
+# earlier attempt wrote from an older one: it writes nothing, though the first read lacks it. A notes
+# output that is not there at all is as unknown, and only false lets the step write unguarded.
+rm "$work/changelog-temp/legion-notes/release-notes.md"
+run_changelog_step ''
+check "the changelog step with no notes file: fails before any GitHub call, leaving no digest" \
+  "$(is "$rc|$changelog_sha|$calls" '1||')"
+for notes in true ''; do
+  printf '%s\n' body-lead.md > "$work/views"
+  run_name_step "$work/wir-checkout" "$changelog_sha" "$notes"
+  rm -f "$work/views"
+  check "  then, no digest and the notes output '$notes': the worker step exits 1, calling no gh, naming why" \
+    "$(is "$rc|$calls|$(contains "$out" "^::error::The publish job left no digest of legion's changelog, and legion_build's notes output is '$notes', not false: release legion-v1\.2\.3's body may hold a changelog")" '1||true')"
+done
+run_name_step "$work/wir-checkout" '' false
+check "no notes rendered (false): the step writes its section with nothing to wait for, one read and one edit" \
+  "$(is "$rc|$(grep -c '^\[release\]\[view\]' <<<"$calls")|$(grep -c '^\[release\]\[edit\]' <<<"$calls")|$sleeps" '0|1|1|')"
 
 echo
 echo "Case: release.yaml's worker_image_release names a version only once the image's attestation verifies"
 # worker_image_release names the worker image's version reference only once the digest
 # worker_image reported has an attestation that verifies. Its verify step runs the consumers'
-# `gh attestation verify` (docs/kubernetes.md, "Pin by digest, never by tag") over that digest and
+# `gh attestation verify` (docs/kubernetes/pin-by-digest-never-by-tag.md, "Pin by digest, never by tag") over that digest and
 # refuses a digest with no attestation whatever result worker_image_attest reports, as when that
 # call's own attest job skipped. No step after it may carry an if: or a continue-on-error:, else
 # that step could run past a failed verify.
@@ -1526,7 +1785,7 @@ run_verify_step() {
   : > "$work/calls"
   set +e
   out=$(cd "$work" && env GITHUB_REPOSITORY=example/repo GITHUB_SERVER_URL=https://github.com \
-    GITHUB_SHA="$verify_sha" GH_TEST_DIR="$work" GH_TEST_VERIFY="$1" IMAGE="$verify_image" \
+    RELEASE_SHA="$verify_sha" GH_TEST_DIR="$work" GH_TEST_VERIFY="$1" IMAGE="$verify_image" \
     DIGEST="$verify_digest" PATH="$work/verify-bin:$PATH" bash -e -c "$verify_step" 2>&1)
   rc=$?
   set -e
@@ -1543,141 +1802,6 @@ done
 run_verify_step refused
 check "no attestation that verifies: the step fails, so the steps after it name no version" \
   "$(is "$rc|$(contains "$out" 'no attestations found')" "1|true")"
-
-echo
-echo "Case 11b: restart leaves the release to a later unfinished run that holds this commit, else starts one"
-# The stub gh, first on PATH in a directory of its own. It logs each call to $GH_TEST_DIR/calls
-# as one line, each argument in brackets. `gh run list` prints $GH_TEST_RUNS, as `gh run list
-# --json databaseId,number,headSha,status` does; with $GH_TEST_LAND naming a clone, it first
-# lands a merge on origin's main from that clone, as a merge landing while the runs are listed
-# does, and lists that merge's queued run, number 101. `gh workflow run` prints a run URL, as gh
-# 2.102.0 does (nothing when $GH_TEST_QUIET is set). Either fails when $GH_TEST_FAIL names it
-# (list or run). Any other call fails as unexpected; gh-read.sh's read of the rate_limit route
-# after a call that exits 1 is answered apart, as in the stub above.
-mkdir -p "$work/restart-bin"
-cat > "$work/restart-bin/gh" <<'GH'
-#!/usr/bin/env bash
-[ "$1 $2" != "api rate_limit" ] || { echo 0; exit 0; }
-{ printf '[%s]' "$@"; printf '\n'; } >> "$GH_TEST_DIR/calls"
-case "$1 $2" in
-  "run list")
-    [ "$GH_TEST_FAIL" != list ] || { echo "HTTP 502: the test failed this list" >&2; exit 1; }
-    if [ -n "$GH_TEST_LAND" ]; then
-      git -C "$GH_TEST_LAND" commit -q --allow-empty -m "fix: a merge landing while the runs are listed"
-      git -C "$GH_TEST_LAND" push -q origin HEAD:main
-      printf '[{"databaseId":9101,"number":101,"headSha":"%s","status":"queued"}]\n' "$(git -C "$GH_TEST_LAND" rev-parse HEAD)"
-    else
-      printf '%s\n' "$GH_TEST_RUNS"
-    fi ;;
-  "workflow run")
-    [ "$GH_TEST_FAIL" != run ] || { echo "HTTP 403: Resource not accessible by integration" >&2; exit 1; }
-    [ -n "$GH_TEST_QUIET" ] || echo "https://github.com/example/repo/actions/runs/7" ;;
-  *) echo "unexpected gh call: $*" >&2; exit 3 ;;
-esac
-GH
-chmod +x "$work/restart-bin/gh"
-# The commits: x1, the run's own checkout, and x2 on main from clone a, both pushed; then x3 on
-# main from clone b, pushed after clone a last fetched, so clone a holds it only once restart's
-# fetch has run. Clone a stands at x1, detached, as a publish job's checkout does.
-setup "$work/rs"
-ra="$work/rs/a"
-rseed=$(git -C "$ra" rev-parse HEAD)
-change "$ra" packages/pkg/index.js "fix: the first bug"
-x1=$(git -C "$ra" rev-parse HEAD)
-change "$ra" packages/pkg/index.js "fix: the second bug"
-x2=$(git -C "$ra" rev-parse HEAD)
-git -C "$ra" push -q origin HEAD:main
-git -C "$work/rs/b" pull -q --ff-only origin main
-change "$work/rs/b" packages/pkg/index.js "fix: the third bug"
-x3=$(git -C "$work/rs/b" rev-parse HEAD)
-git -C "$work/rs/b" push -q origin HEAD:main
-git -C "$ra" checkout -q --detach "$x1"
-# runs <number> <status> <commit>...: what `gh run list --json databaseId,number,headSha,status`
-# prints for those runs, the run numbered N having the id 9000+N.
-runs() {
-  local json='' sep=''
-  while [ $# -gt 0 ]; do
-    json+="$sep{\"databaseId\":$((9000 + $1)),\"number\":$1,\"headSha\":\"$3\",\"status\":\"$2\"}"
-    sep=,
-    shift 3
-  done
-  printf '[%s]' "$json"
-}
-restart_run() {
-  local lost=$1
-  shift
-  : > "$work/calls"
-  set +e
-  out=$(cd "$ra" && env GITHUB_REPOSITORY=example/repo GITHUB_REF_NAME=main GITHUB_RUN_NUMBER=100 \
-    GITHUB_SERVER_URL=https://github.com GH_TEST_DIR="$work" GH_TEST_RUNS='[]' GH_TEST_FAIL='' \
-    GH_TEST_QUIET='' GH_TEST_LAND='' PATH="$work/restart-bin:$PATH" "$@" "$release_push" restart release.yaml "$lost" 2>&1)
-  rc=$?
-  set -e
-  calls=$(<"$work/calls")
-}
-list=$(argv run list --repo example/repo --workflow release.yaml --branch main --limit 50 --json databaseId,number,headSha,status)
-dispatch() { argv workflow run release.yaml --repo example/repo --ref main -f "lost_races=$1"; }
-by_hand='gh workflow run release\.yaml --repo example/repo --ref main'
-check "clone a does not hold the third fix yet" "$(git -C "$ra" cat-file -e "$x3^{commit}" 2>/dev/null && echo false || echo true)"
-restart_run 0 GH_TEST_RUNS="$(runs 100 in_progress "$x1" 101 in_progress "$x3")"
-check "a later unfinished run on a commit only origin holds: exits 0, starting nothing" "$(is "$rc|$calls" "0|$list")"
-check "a later unfinished run on a commit only origin holds: the notice names the run and its commit" \
-  "$(contains "$out" "^::notice title=No release run started::another run took this run.s version first; run https://github\.com/example/repo/actions/runs/9101, started later and not finished, is on main at $x3, which holds this commit: it releases this commit, or fails where a person sees it$")"
-check "a later unfinished run on a commit only origin holds: restart fetched it" "$(git -C "$ra" cat-file -e "$x3^{commit}" 2>/dev/null && echo true || echo false)"
-restart_run 0 GH_TEST_RUNS="$(runs 100 in_progress "$x1" 99 in_progress "$x2")"
-check "only this run and an older one unfinished: starts a run with lost_races 1" "$(is "$rc|$calls" "0|$list"$'\n'"$(dispatch 1)")"
-check "only this run and an older one unfinished: the notice names the run gh printed" \
-  "$(contains "$out" '^::notice title=Release run started::another run took this run.s version first, so a new run on main, https://github\.com/example/repo/actions/runs/7, releases this commit (lost_races 1)$')"
-restart_run 2
-check "lost_races 2, no other run: starts a run with lost_races 3" "$(is "$rc|$calls" "0|$list"$'\n'"$(dispatch 3)")"
-restart_run 3
-check "lost_races 3, no other run: exits 1, starting nothing" "$(is "$rc|$calls" "1|$list")"
-check "lost_races 3, no other run: the error names the command a person runs" \
-  "$(contains "$out" "^::error title=No release run started::release-push\.sh restart: this run and the 3 before it each lost their version to another run; start a run by hand once releases stop landing: $by_hand$")"
-for status in queued in_progress; do
-  restart_run 0 GH_TEST_RUNS="$(runs 101 "$status" "$x2")"
-  check "a later $status run on a descendant: exits 0, starting nothing" "$(is "$rc|$calls" "0|$list")"
-done
-restart_run 3 GH_TEST_RUNS="$(runs 101 queued "$x2")"
-check "the same at lost_races 3: left to that run, exit 0" "$(is "$rc|$calls" "0|$list")"
-restart_run 0 GH_TEST_RUNS="$(runs 102 in_progress "$x1")"
-check "a later unfinished run on this very commit: exits 0, starting nothing, naming it" \
-  "$(is "$rc|$calls|$(contains "$out" 'actions/runs/9102, started later')" "0|$list|true")"
-restart_run 0 GH_TEST_RUNS="$(runs 101 completed "$x2" 99 in_progress "$x2")"
-check "a later finished run and an older unfinished one on a descendant: starts a run" "$(is "$rc|$calls" "0|$list"$'\n'"$(dispatch 1)")"
-restart_run 0 GH_TEST_RUNS="$(runs 101 in_progress "$rseed")"
-check "a later unfinished run on an ancestor: starts a run" "$(is "$rc|$calls" "0|$list"$'\n'"$(dispatch 1)")"
-restart_run 0 GH_TEST_RUNS="$(runs 101 in_progress 0123456789abcdef0123456789abcdef01234567)"
-check "a later unfinished run on a commit neither side holds: starts a run" "$(is "$rc|$calls" "0|$list"$'\n'"$(dispatch 1)")"
-restart_run 0 GH_TEST_RUNS="$(runs 101 in_progress HEAD)"
-check "a later run whose commit is a ref name, not a sha: not read as git would read it, a run is started" \
-  "$(is "$rc|$calls" "0|$list"$'\n'"$(dispatch 1)")"
-restart_run 0 GH_TEST_QUIET=1
-check "gh prints no URL: the notice says where to look" "$(contains "$out" 'so a new run on main, the newest run of release\.yaml, releases this commit (lost_races 1)$')"
-restart_run 0 GH_TEST_FAIL=list
-check "gh run list fails: exits non-zero, starting nothing" "$([ "$rc" != 0 ] && [ "$calls" = "$list" ] && echo true || echo false)"
-restart_run 0 GH_TEST_FAIL=run
-check "gh workflow run fails: exits non-zero, gh's own error shown" \
-  "$(is "$([ "$rc" != 0 ] && echo failed || echo passed)|$(contains "$out" '^HTTP 403: Resource not accessible by integration$')" 'failed|true')"
-# shellcheck disable=SC2016 # literal $(…), the forged count under test
-for lost in 'a[$(touch pwned)]' 1e3 100 01 ''; do
-  restart_run "$lost"
-  printf -v shown '%q' "$lost"
-  check "lost_races $shown: exits 2, calling no gh" "$(is "$rc|$calls" "2|")"
-done
-check "a forged lost_races: nothing in it ran" "$([ ! -e "$ra/pwned" ] && echo true || echo false)"
-check "a forged lost_races: the error names it and the command a person runs" \
-  "$(contains "$out" "^::error title=No release run started::release-push\.sh restart: lost_races '' is not a count from 0 to 99; start a run by hand: $by_hand$")"
-for name in GITHUB_REPOSITORY GITHUB_REF_NAME GITHUB_RUN_NUMBER; do
-  restart_run 0 "$name="
-  check "no $name: exits 2, calling no gh" "$(is "$rc|$calls" "2|")"
-done
-restart_run 0 GITHUB_RUN_NUMBER=abc
-check "a GITHUB_RUN_NUMBER that is not a number: exits 2, calling no gh" "$(is "$rc|$calls" "2|")"
-restart_run 0 GH_TEST_LAND="$work/rs/b"
-landed=$(git -C "$work/rs/b" rev-parse HEAD)
-check "a merge that lands while the runs are listed: fetched after the list, so its run is waited for, not doubled" \
-  "$(is "$rc|$calls|$(contains "$out" "is on main at $landed, which holds this commit")" "0|$list|true")"
 
 echo
 echo "Case: push-tag pushes a tag with the deploy key and leaves no key behind"
@@ -1721,12 +1845,186 @@ check "no GITHUB_REPOSITORY: exits non-zero, with an ::error:: naming it, making
   "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-tag: GITHUB_REPOSITORY')|$left" 'true|0' || echo false)"
 
 echo
-echo "Case: the leak guard refuses each of the seven writes to GitHub, and lets a clean one through"
-# Each of the seven writes runs this repository's own private-name rules over what it is about to
+echo "Case: push-pin pushes release-pin, which moves the two-build tests' previous release to the tag's commit"
+# The run's commit R carries the pins file; the tag names R. The branch's one commit, on R, moves
+# PREVIOUS_RELEASE_COMMIT to R and changes nothing else, and the clone's HEAD, index and work tree
+# stay as they were. The push goes with the deploy key, as the tag push does: the origin's
+# pre-receive hook lists what lies under TMPDIR while it runs, so the case reads that the key was
+# there owner-only and is gone after.
+pp="$work/pp"
+mkdir -p "$pp/tmp" "$pp/a/packages/envoy/scripts"
+git init -q --bare "$pp/origin.git"
+git init -q -b main "$pp/a"
+# Not identity's "release test": a user named like the branch reads as a person's branch to a
+# git wrapper that guards branch names.
+git -C "$pp/a" config user.name "pin fixture"
+git -C "$pp/a" config user.email "pin-fixture@example.com"
+old_pin=4e54d8a5079f3d14d0cf0dcbce176686c1516e2f
+printf '# the pins\nPREVIOUS_RELEASE_COMMIT=%s\nFIRST_ROLLOUT_COMMIT=edb69e0d7588ec037847182e74a04a343a0664c9\n' "$old_pin" \
+  > "$pp/a/packages/envoy/scripts/dispatch-build-pins.txt"
+git -C "$pp/a" add -A
+git -C "$pp/a" commit -q -m "the release"
+release=$(git -C "$pp/a" rev-parse HEAD)
+git -C "$pp/a" tag legion-envoy-v9.9.9
+record_hook "$pp/origin.git"
+push_pin() {
+  local tag=$1
+  shift
+  deploy_run "$pp/a" GITHUB_SHA="$release" "$@" -- push-pin "$tag"
+}
+# The origin's hook refuses a push under deploy_run's PUSH_NEED_KEY with no key file in TMPDIR,
+# and takes one with the key there.
+hook_push() {
+  rm -rf "$pp/hook-tmp" && mkdir "$pp/hook-tmp"
+  [ "$1" = keyless ] || (umask 077 && : > "$pp/hook-tmp/key")
+  set +e
+  TMPDIR="$pp/hook-tmp" PUSH_SEEN="$pp/hook-seen" PUSH_NEED_KEY=1 \
+    git -C "$pp/a" push -q "$pp/origin.git" "$release:refs/heads/hook-probe" 2> /dev/null
+  rc=$?
+  set -e
+  probe=$(git -C "$pp/origin.git" rev-parse -q --verify refs/heads/hook-probe || echo none)
+  git -C "$pp/origin.git" update-ref -d refs/heads/hook-probe 2> /dev/null || true
+}
+hook_push keyless
+check "the origin's hook: a push with no key file is refused" \
+  "$([ "$rc" != 0 ] && is "$probe" none || echo false)"
+hook_push key
+check "the origin's hook: the same push with the key file is taken" "$(is "$rc|$probe" "0|$release")"
+push_pin legion-envoy-v9.9.9
+pinned=$(git -C "$pp/origin.git" rev-parse -q --verify refs/heads/release-pin) || pinned=
+[ "$rc" = 0 ] || printf '%s\n' "$out" | sed 's/^/    push-pin: /'
+check "pushes: exits 0, and origin holds release-pin" "$([ "$rc" = 0 ] && [ -n "$pinned" ] && echo true || echo false)"
+check "pushes: the branch's commit is on the release commit" \
+  "$(is "$(git -C "$pp/origin.git" rev-parse "$pinned^")" "$release")"
+check "pushes: it changes the PREVIOUS_RELEASE_COMMIT line alone, to the release commit" \
+  "$(is "$(git -C "$pp/origin.git" diff "$release" "$pinned" | grep -E '^[-+][^-+]')" "-PREVIOUS_RELEASE_COMMIT=$old_pin"$'\n'"+PREVIOUS_RELEASE_COMMIT=$release")"
+check "pushes: github-actions[bot] wrote it, and its message names the release" \
+  "$(is "$(git -C "$pp/origin.git" log -1 --format='%an|%s' "$pinned")" "github-actions[bot]|ci(dispatch): the two-build tests' previous release is legion-envoy-v9.9.9")"
+check "pushes: the clone's HEAD, index and work tree are as they were" \
+  "$(is "$(git -C "$pp/a" rev-parse HEAD)|$(git -C "$pp/a" status --porcelain)" "$release|")"
+check "pushes: the key and the pinned host keys were owner-only while the push ran" \
+  "$(contains "$seen" '^600 key$')"
+check "pushes: nothing is left in TMPDIR, so the key is gone" "$(is "$left" 0)"
+push_pin legion-envoy-v9.9.9
+check "a re-run writes the same commit, so its push exits 0 and leaves the branch where it was" \
+  "$(is "$rc|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "0|$pinned")"
+pin_head=$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)
+# pin-commit prints the commit push-pin writes for a release, with no key and no GITHUB_SHA, so a
+# reader can compare the branch's head with it.
+pin_commit() {
+  rm -rf "$pp/tmp" && mkdir "$pp/tmp"
+  set +e
+  out=$(cd "$pp/a" && env -u DEPLOY_KEY -u GITHUB_SHA TMPDIR="$pp/tmp" "$release_push" pin-commit "$@" 2>&1)
+  rc=$?
+  set -e
+  left=$(find "$pp/tmp" -mindepth 1 | wc -l)
+}
+pin_commit legion-envoy-v9.9.9
+check "pin-commit: exits 0 printing the commit push-pin pushed for the release, leaving nothing in TMPDIR" \
+  "$(is "$rc|$out|$left" "0|$pinned|0")"
+pin_commit legion-envoy-v0.0.0
+check "pin-commit: a tag the clone lacks: exits non-zero with an ::error:: naming it" \
+  "$([ "$rc" != 0 ] && contains "$out" '^::error::release-push.sh pin-commit: this clone has no tag legion-envoy-v0.0.0' || echo false)"
+pin_commit legion-envoy-v9.9.9 extra
+check "pin-commit: a second argument: exits non-zero with its usage" \
+  "$([ "$rc" != 0 ] && contains "$out" '^::error::release-push.sh pin-commit: usage: release-push.sh pin-commit <tag>$' || echo false)"
+push_pin legion-envoy-v0.0.0
+check "a tag the clone lacks: exits non-zero with an ::error:: naming it, pushing nothing and writing no key" \
+  "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: this clone has no tag legion-envoy-v0.0.0')|$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true||0|$pin_head" || echo false)"
+git -C "$pp/a" commit -q --allow-empty -m "after the release"
+git -C "$pp/a" tag legion-envoy-v9.9.10
+push_pin legion-envoy-v9.9.10
+check "a tag on another commit than the run's: exits non-zero with an ::error::, pushing nothing" \
+  "$([ "$rc" != 0 ] && is "$(contains "$out" "^::error::release-push.sh push-pin: the tag legion-envoy-v9.9.10 names ")|$seen|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true||$pin_head" || echo false)"
+printf 'PREVIOUS_RELEASE_COMMIT=%s\n' "$old_pin" >> "$pp/a/packages/envoy/scripts/dispatch-build-pins.txt"
+git -C "$pp/a" commit -q -am "two pins"
+twice=$(git -C "$pp/a" rev-parse HEAD)
+git -C "$pp/a" tag legion-envoy-v9.9.11
+deploy_run "$pp/a" GITHUB_SHA="$twice" -- push-pin legion-envoy-v9.9.11
+check "a pins file giving PREVIOUS_RELEASE_COMMIT twice: exits non-zero with an ::error::, pushing nothing" \
+  "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: .*gives PREVIOUS_RELEASE_COMMIT no single commit')|$seen" 'true|' || echo false)"
+pin_commit legion-envoy-v9.9.11
+check "pin-commit, a pins file giving PREVIOUS_RELEASE_COMMIT twice: exits non-zero with an ::error::" \
+  "$([ "$rc" != 0 ] && contains "$out" '^::error::release-push.sh pin-commit: .*gives PREVIOUS_RELEASE_COMMIT no single commit' || echo false)"
+push_pin legion-envoy-v9.9.9 DEPLOY_KEY=
+check "no DEPLOY_KEY: exits non-zero, with an ::error:: naming the command and the variable, pushing nothing" \
+  "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: DEPLOY_KEY')|$seen" 'true|' || echo false)"
+# A refusal reaches the push only where the branch holds another commit: git sends nothing for a
+# branch already at the commit, so the origin's hook never runs and the push exits 0 (the re-run
+# case above).
+git -C "$pp/origin.git" update-ref refs/heads/release-pin "$release"
+PUSH_REJECT=1 push_pin legion-envoy-v9.9.9
+check "a refused push: exits non-zero with an ::error:: naming the head the branch still holds" \
+  "$([ "$rc" != 0 ] && is "$(contains "$out" "^::error::release-push.sh push-pin: pushing release-pin was refused; its head is $release,")|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true|$release" || echo false)"
+git -C "$pp/origin.git" update-ref refs/heads/release-pin "$pin_head"
+# The branch pins the release; v9.9.10's commit, after it, is a later release. That later release
+# moves the branch, and a re-run of the earlier release's job then leaves the branch where the
+# later one put it, pushing nothing.
+after=$(git -C "$pp/a" rev-parse "legion-envoy-v9.9.10^{commit}")
+pin_commit legion-envoy-v9.9.10
+after_pin=$out
+deploy_run "$pp/a" GITHUB_SHA="$after" -- push-pin legion-envoy-v9.9.10
+check "a later release: moves the branch, which pins the release before it, to the later release's pin-commit" \
+  "$(is "$rc|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)|$(git -C "$pp/origin.git" rev-parse "$after_pin^")" "0|$after_pin|$after")"
+push_pin legion-envoy-v9.9.9
+check "a re-run of the earlier release after it: exits 0 with a ::notice::, pushes nothing, and leaves the branch at the later release's commit" \
+  "$(is "$rc|$(contains "$out" "^::notice::release-pin already pins $after, ")|$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "0|true||0|$after_pin")"
+git -C "$pp/origin.git" update-ref refs/heads/release-pin "$pin_head"
+# A head someone else wrote that pins a later commit is not a later release's pin: the earlier
+# release's job replaces it. Here the head holds the later release's tree but is not its pin-commit.
+forged=$(GIT_AUTHOR_NAME=forger GIT_AUTHOR_EMAIL=forger@example.invalid GIT_COMMITTER_NAME=forger \
+  GIT_COMMITTER_EMAIL=forger@example.invalid git -C "$pp/origin.git" commit-tree "$after_pin^{tree}" -p "$after" -m "a pin no release wrote")
+git -C "$pp/origin.git" update-ref refs/heads/release-pin "$forged"
+push_pin legion-envoy-v9.9.9
+check "a forged head pinning a later commit: replaced by the release's pin-commit, exit 0, the key there while the push ran" \
+  "$(is "$rc|$(contains "$out" '::notice::')|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)|$(contains "$seen" '^600 key$')" "0|false|$pin_head|true")"
+# After the pin pull request merged, its branch is deleted and main pins the later release: a re-run
+# of the earlier release's job recreates no branch.
+git -C "$pp/origin.git" update-ref refs/heads/main "$after_pin"
+git -C "$pp/origin.git" update-ref -d refs/heads/release-pin
+push_pin legion-envoy-v9.9.9
+check "main pins a later release and the branch is gone: exits 0 with a ::notice::, recreating no branch" \
+  "$(is "$rc|$(contains "$out" "^::notice::main already pins $after, ")|$(git -C "$pp/origin.git" rev-parse -q --verify refs/heads/release-pin || echo none)" "0|true|none")"
+git -C "$pp/origin.git" update-ref -d refs/heads/main
+git -C "$pp/origin.git" update-ref refs/heads/release-pin "$pin_head"
+# An agent's pane sets its own git identity and may set a commit encoding; pin-commit there still
+# prints the commit push-pin pushed.
+set +e
+out=$(cd "$pp/a" && env -u DEPLOY_KEY -u GITHUB_SHA GIT_AUTHOR_NAME=pane GIT_AUTHOR_EMAIL=pane@example.invalid \
+  GIT_COMMITTER_NAME=pane GIT_COMMITTER_EMAIL=pane@example.invalid GIT_CONFIG_COUNT=1 \
+  GIT_CONFIG_KEY_0=i18n.commitEncoding GIT_CONFIG_VALUE_0=ISO-8859-1 "$release_push" pin-commit legion-envoy-v9.9.9 2>&1)
+rc=$?
+set -e
+check "pin-commit under another git identity and encoding: prints the commit push-pin pushed" "$(is "$rc|$out" "0|$pinned")"
+# A config that shows signatures (log.showSignature) puts a signed release's verification lines in
+# git log's output; pin-commit still prints the commit it prints without it. The release commit
+# here carries a signature header, and a stand-in gpg reports it good.
+signed=$(printf 'tree %s\nparent %s\nauthor a <a@example.invalid> 1700000000 +0000\ncommitter a <a@example.invalid> 1700000000 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n iQ\n -----END PGP SIGNATURE-----\n\na signed release\n' \
+  "$(git -C "$pp/a" rev-parse "$release^{tree}")" "$release" | git -C "$pp/a" hash-object -t commit -w --stdin)
+git -C "$pp/a" tag legion-envoy-v9.9.12 "$signed"
+printf '#!/bin/sh\necho "gpg: Good signature from a stand-in" >&2\necho "[GNUPG:] GOODSIG 0 stand-in"\n' > "$work/gpg-stand-in"
+chmod +x "$work/gpg-stand-in"
+pin_commit legion-envoy-v9.9.12
+plain_rc=$rc plain=$out
+set +e
+out=$(cd "$pp/a" && env -u DEPLOY_KEY -u GITHUB_SHA GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=log.showSignature GIT_CONFIG_VALUE_0=true \
+  GIT_CONFIG_KEY_1=gpg.program GIT_CONFIG_VALUE_1="$work/gpg-stand-in" "$release_push" pin-commit legion-envoy-v9.9.12 2>&1)
+rc=$?
+set -e
+check "pin-commit with log.showSignature on a signed release: prints the commit it prints without" \
+  "$(is "$plain_rc|$rc|$out" "0|0|$plain")"
+git -C "$pp/a" tag other-v1.0.0 "$release"
+push_pin other-v1.0.0
+check "a tag outside legion-envoy-v*: exits non-zero with an ::error::, pushing nothing" \
+  "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: the tag other-v1.0.0 is no legion-envoy-v\* release')|$seen|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true||$pin_head" || echo false)"
+
+echo
+echo "Case: the leak guard refuses each of the eight writes to GitHub, and lets a clean one through"
+# Each of the eight writes runs this repository's own private-name rules over what it is about to
 # publish, through the engine $RELEASE_PUSH_LEAK_ENGINE names. Each write is driven twice over
 # the same material: once with a stand-in that finds $leak_host in it, as the rule file's
 # host rule finds it, and once with the same stand-in finding nothing. Refused, the write
-# never reaches gh (or, for the tag push, origin), and nothing of the material is published.
+# never reaches gh (or, for the tag and pin pushes, origin), and nothing of the material is published.
 # An asset carrying it in a member name, one carrying it in its own file name and one that is no
 # archive at all, whose bytes are read, each stand for a release's assets: the four archives and
 # the SHA256SUMS a legion or envoy-infra release ships.
@@ -1866,6 +2164,16 @@ check "the tag push, refused: nothing is left in TMPDIR, so no deploy key was ev
 push_tag "$leak_tag"
 check "the tag push, a passing engine: exits 0 and origin holds the tag" \
   "$(is "$rc|$(git -C "$pt/origin.git" rev-parse -q --verify "refs/tags/$leak_tag")" "0|$(git -C "$pt/a" rev-parse "$leak_tag")")"
+# The pin push puts the branch's name and the commit's message on GitHub, both of which name the tag.
+leak_pin_tag="legion-envoy-v9.9.12-$leak_host"
+git -C "$pp/a" tag "$leak_pin_tag" "$release"
+pin_head_before=$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" || echo none)
+push_pin "$leak_pin_tag" LEAK_REFUSE="$leak_host"
+check "the pin push, refused over the branch name and message: exits 1, no push ran, and release-pin is where it was" \
+  "$(is "$rc|$seen|$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" || echo none)" "1||$pin_head_before")"
+push_pin "$leak_pin_tag"
+check "the pin push, a passing engine: exits 0 and origin holds release-pin" \
+  "$(is "$rc|$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" >/dev/null && echo held)" "0|held")"
 
 echo
 echo "Case: a refusal names the write it refused and carries neither what matched nor the class"
@@ -3494,4 +3802,135 @@ latest_read "err:ERROR: ghcr.io/example/repo/envoy:sha-1: not found"
 check "the missing-tag line of another reference is no answer about this one" \
   "$(is "$rc|$(contains "$out" '^no latest image$')" "1|false")"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, the leak guard over all seven of their writes to GitHub, check-built, extract-built, handed, hand-over, plugin-pair, legion-targets, legion-assets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's hand-over, plugin pair, legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read, its checks of the built release binaries and its notices writes, and the image read of release-envoy-listener.yaml's Determine latest step"
+echo
+echo "Case: the version tag steps and the index step read what they wrote again until the registry shows it"
+# release-envoy-listener.yaml's 'Tag the Envoy image with the release version' and release.yaml's
+# 'Tag the worker image with the legion version' write the version tag with `docker buildx
+# imagetools create` and read it back, failing unless it names the digest they tagged; the index
+# step the three index jobs of release-envoy-listener.yaml share writes the index and reads it
+# back by its digest. A registry can answer "not found", or the digest a tag named before, for a
+# moment after it writes a reference, so each step reads up to six times, with waits of 1, 2, 4,
+# 8 and 16 seconds between the reads, fails unless one of them shows what it wrote, and writes
+# once. Each step's `run:` is read out of its workflow by name and run under `bash -e`, as GitHub
+# runs it, with a stand-in docker whose reads answer the case's list in order and refuse a read of
+# any reference but the one the step wrote, a stand-in gh for the Envoy step's attestation check,
+# and a stand-in sleep that waits for nothing and logs each wait. buildx's words for a reference
+# the registry does not hold are the ones the 'Determine latest' case above records.
+mkdir -p "$work/readback-bin"
+cat > "$work/readback-bin/docker" <<'SH'
+#!/usr/bin/env bash
+# `docker buildx imagetools create …` writes, putting READBACK_INDEX in its --metadata-file where
+# one is given. `docker buildx imagetools inspect …` refuses any arguments but READBACK_READ, and
+# answers the next line of $READBACK_DIR/answers, the last one again once they run out:
+# `digest:<digest>` prints the digest; `err:<text>` prints the text on stderr and exits 1, as
+# buildx refuses; any other line is refused.
+printf '%s\n' "$*" >> "$READBACK_DIR/calls"
+[ "$1 $2" = "buildx imagetools" ] || { echo "unexpected docker call: $*" >&2; exit 3; }
+case $3 in
+  create)
+    shift 3
+    while [ $# -gt 1 ]; do
+      [ "$1" != --metadata-file ] || printf '{"containerimage.descriptor":{"digest":"%s"}}\n' "$READBACK_INDEX" > "$2"
+      shift
+    done
+    ;;
+  inspect)
+    [ "${*:4}" = "$READBACK_READ" ] || { echo "unexpected read: ${*:4}" >&2; exit 3; }
+    reads=$(grep -c '^buildx imagetools inspect' "$READBACK_DIR/calls")
+    answers=$(wc -l < "$READBACK_DIR/answers")
+    answer=$(sed -n "$((reads < answers ? reads : answers))p" "$READBACK_DIR/answers")
+    case $answer in
+      digest:*) echo "${answer#digest:}" ;;
+      err:*) printf '%s\n' "${answer#err:}" >&2; exit 1 ;;
+      *) echo "unknown answer: $answer" >&2; exit 3 ;;
+    esac
+    ;;
+  *) echo "unexpected docker call: $*" >&2; exit 3 ;;
+esac
+SH
+cat > "$work/readback-bin/gh" <<'SH'
+#!/usr/bin/env bash
+[ "$1 $2" = "attestation verify" ] || { echo "unexpected gh call: $*" >&2; exit 3; }
+SH
+cat > "$work/readback-bin/sleep" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >> "$READBACK_DIR/sleeps"
+SH
+chmod +x "$work/readback-bin/docker" "$work/readback-bin/gh" "$work/readback-bin/sleep"
+readback_image=ghcr.io/example/repo/envoy
+readback_digest=sha256:$(printf '4%.0s' $(seq 64))
+readback_other=sha256:$(printf '5%.0s' $(seq 64))
+# readback_run <step body> <read> <answer>...: that body under `bash -e` with the environment its
+# job gives it, the stand-ins first on PATH and the stand-in docker's reads, of <read> alone,
+# answering the <answer>s in order; leaves rc, out (combined), writes (how many `imagetools create`
+# it ran) and sleeps (each wait, a space after each).
+readback_run() {
+  local body=$1 read=$2 dir="$work/readback"
+  shift 2
+  rm -rf "$dir"
+  mkdir -p "$dir/temp/digests"
+  touch "$dir/temp/digests/$(printf '6%.0s' $(seq 64))" "$dir/temp/digests/$(printf '7%.0s' $(seq 64))"
+  printf '%s\n' "$@" > "$dir/answers"
+  : > "$dir/calls"
+  : > "$dir/sleeps"
+  set +e
+  out=$(cd "$dir" && env GITHUB_REPOSITORY=example/repo GITHUB_SERVER_URL=https://github.com \
+    GITHUB_SHA=8888888888888888888888888888888888888888 SHA=8888888888888888888888888888888888888888 \
+    GITHUB_OUTPUT="$dir/output" RUNNER_TEMP="$dir/temp" IMAGE="$readback_image" \
+    DIGEST="$readback_digest" VERSION=1.2.3 READBACK_DIR="$dir" READBACK_INDEX="$readback_digest" \
+    READBACK_READ="$read" \
+    PATH="$work/readback-bin:$PATH" bash -e -c "$body" 2>&1)
+  rc=$?
+  set -e
+  writes=$(grep -c '^buildx imagetools create' "$dir/calls" || true)
+  sleeps=$(tr '\n' ' ' < "$dir/sleeps")
+}
+tag_read="--format {{.Manifest.Digest}} $readback_image:1.2.3"
+tag_missing="err:ERROR: $readback_image:1.2.3: not found"
+for tag_step in \
+  "release-envoy-listener.yaml|release_publish|Tag the Envoy image with the release version" \
+  "release.yaml|worker_image_release|Tag the worker image with the legion version"; do
+  IFS='|' read -r file job name <<<"$tag_step"
+  body=$(workflow="$script_dir/../workflows/$file" workflow_step_run "$job" "$name")
+  check "$file's '$name' step writes the version tag" \
+    "$(contains "$body" 'docker buildx imagetools create --prefer-index=false --tag "\$IMAGE:\$VERSION" "\$IMAGE@\$DIGEST"')"
+  readback_run "$body" "$tag_read" "digest:$readback_digest"
+  check "  a tag the first read finds: exit 0 after one write and no wait" \
+    "$(is "$rc|$writes|$sleeps|$(contains "$out" "^$readback_image:1\.2\.3 names $readback_digest$")" "0|1||true")"
+  readback_run "$body" "$tag_read" "$tag_missing" "digest:$readback_digest"
+  check "  a tag the first read does not find: read again after a second and not written again, exit 0" \
+    "$(is "$rc|$writes|$sleeps|$(contains "$out" "^$readback_image:1\.2\.3 names $readback_digest$")" "0|1|1 |true")"
+  readback_run "$body" "$tag_read" "digest:$readback_other" "digest:$readback_digest"
+  check "  a tag the first read finds at the digest it named before: read again after a second, exit 0" \
+    "$(is "$rc|$writes|$sleeps|$(contains "$out" "^$readback_image:1\.2\.3 names $readback_other yet; reading it again in 1s$")" \
+      "0|1|1 |true")"
+  readback_run "$body" "$tag_read" "$tag_missing" "$tag_missing" "$tag_missing" "$tag_missing" \
+    "$tag_missing" "digest:$readback_digest"
+  check "  a tag the sixth read finds: exit 0 after waits of 1, 2, 4, 8 and 16 seconds" \
+    "$(is "$rc|$writes|$sleeps" "0|1|1 2 4 8 16 ")"
+  readback_run "$body" "$tag_read" "$tag_missing"
+  check "  a tag no read finds: exit 1 after those waits, naming the tag beside buildx's words" \
+    "$(is "$rc|$sleeps|$(contains "$out" "^::error::$readback_image:1\.2\.3 names nothing buildx could read (its words are above), not $readback_digest, ")|$(contains "$out" "^ERROR: $readback_image:1\.2\.3: not found$")" \
+      "1|1 2 4 8 16 |true|true")"
+  readback_run "$body" "$tag_read" "digest:$readback_other"
+  check "  a tag that names another digest at every read: exit 1 after those waits, naming that digest" \
+    "$(is "$rc|$sleeps|$(contains "$out" "^::error::$readback_image:1\.2\.3 names $readback_other, not $readback_digest, ")" \
+      "1|1 2 4 8 16 |true")"
+done
+index_body=$(workflow="$listener_workflow" workflow_step_run image_index "Create the image index")
+index_read="$readback_image@$readback_digest"
+index_missing="err:ERROR: $readback_image@$readback_digest: not found"
+check "release-envoy-listener.yaml's index step writes the index" \
+  "$(contains "$index_body" 'docker buildx imagetools create --metadata-file')"
+readback_run "$index_body" "$index_read" "digest:$readback_digest"
+check "  an index the first read finds: exit 0 after one write and no wait, its digest the step's output" \
+  "$(is "$rc|$writes|$sleeps|$(<"$work/readback/output")" "0|1||digest=$readback_digest")"
+readback_run "$index_body" "$index_read" "$index_missing" "digest:$readback_digest"
+check "  an index the first read does not find: read again after a second and not written again, exit 0" \
+  "$(is "$rc|$writes|$sleeps" "0|1|1 ")"
+readback_run "$index_body" "$index_read" "$index_missing"
+check "  an index no read finds: exit 1 after waits of 1, 2, 4, 8 and 16 seconds, naming it" \
+  "$(is "$rc|$sleeps|$(contains "$out" "^::error::buildx could not read $readback_image@$readback_digest, the index this step pushed")" \
+    "1|1 2 4 8 16 |true")"
+
+summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, push-pin, pin-commit, the leak guard over all eight of their writes to GitHub, check-built, extract-built, handed, hand-over, plugin-pair, legion-targets, legion-assets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's hand-over, plugin pair, legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read, its checks of the built release binaries and its notices writes, the image read of release-envoy-listener.yaml's Determine latest step, and the read-back of the two version tag steps and the index step"

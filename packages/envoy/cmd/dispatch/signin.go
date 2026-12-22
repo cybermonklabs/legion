@@ -304,21 +304,24 @@ func signInRule(boot bootConfig) identity.SignInRule {
 // identity, dev sign-in, or a cookie server with no DISPATCH_SIGNIN_* setting, which signs nobody
 // in). It reads nothing: the issuer's discovery document is read when first needed
 // (oidc.CodeFlow.Run, which main starts at boot, or the first request), so a sign-in issuer that
-// is down at boot delays sign-ins and nothing else.
-func signInFlow(boot bootConfig) *oidc.CodeFlow {
-	return signInFlowOn(boot, clock.Real())
+// is down at boot delays sign-ins and nothing else. A test of its own pool's answers passes its
+// wait arm (oidc.WithWaitArm) in options; main passes none.
+func signInFlow(boot bootConfig, options ...oidc.LazyOption) *oidc.CodeFlow {
+	return signInFlowOn(boot, clock.Real(), options...)
 }
 
 // signInFlowOn is signInFlow with each refresh request's and revocation's bound, oidc.TokenTimeout,
 // armed on c (oidc.NewCodeFlowOn). signInFlow uses clock.Real. A test that passes a clocktest.Fake
-// must move it to time out a request the pool holds.
-func signInFlowOn(boot bootConfig, c clock.Clock) *oidc.CodeFlow {
+// must move it to time out a request the pool holds. A wait arm in options (oidc.WithWaitArm)
+// replaces every IO bound of the flow with the test's give-up: the discovery read, the key read,
+// the code exchange, and each refresh and revocation in c's place.
+func signInFlowOn(boot bootConfig, c clock.Clock, options ...oidc.LazyOption) *oidc.CodeFlow {
 	if boot.SignInIssuer == "" {
 		return nil
 	}
 	// A zero OIDCDiscoveryRetry, every deployment's, leaves discovery's waits as they are.
 	return oidc.NewCodeFlowOn(boot.SignInIssuer, boot.SignInClientID, boot.SignInClientSecret, boot.SignInDomain, c,
-		oidcDiscoveryRetry(boot)...)
+		append(oidcDiscoveryRetry(boot), options...)...)
 }
 
 // openPeople is the people store main serves boot with over pool, and the keys session cookies are
@@ -363,27 +366,31 @@ func retirePlainRefreshTokens(ctx context.Context, people *peoplestore.PgPeopleS
 // cookie: it mints that cookie itself. That case is read from boot, which says what the
 // deployment configured, and not from signIn. The cookie identity reads browser principals from
 // people where it keeps them (auth.PrincipalStore: peoplestore.PgPeopleStore does), so a verified
-// sign-in's principal cookie names its principal (identity.CookieIdentity.Principal).
-func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people auth.PeopleStore, sessions auth.SessionStore, signIn *oidc.CodeFlow) identity.Identity {
+// sign-in's principal cookie names its principal (identity.CookieIdentity.Principal). Each
+// identity, and the cookie identity's membership, keeps and drops its entries in cache, the
+// process's one identity cache, which main gives the router too, so the API's personal tokens,
+// its sign-out and its sign-in callback share it.
+func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people auth.PeopleStore, sessions auth.SessionStore, signIn *oidc.CodeFlow, cache *identity.Cache) identity.Identity {
 	if boot.IdentityHeader != "" {
-		return identity.HeaderIdentity{People: people}
+		return identity.HeaderIdentity{People: people, Cache: cache}
 	}
 	if boot.IAPAudience != "" {
 		return identity.IAPIdentity{
 			Verifier: oidc.NewIAPVerifier(boot.IAPAudience, oidc.NewKeysAt(boot.IAPKeySetURL)),
 			Rule:     signInRule(boot),
 			People:   people,
+			Cache:    cache,
 		}
 	}
 	if boot.SignInIssuer == "" && !boot.DevSignIn {
 		return identity.NoBrowserIdentity{}
 	}
-	cookieIdentity := identity.CookieIdentity{SigningKey: signingKey, Sessions: sessions}
+	cookieIdentity := identity.CookieIdentity{SigningKey: signingKey, Sessions: sessions, Cache: cache}
 	if principals, ok := people.(auth.PrincipalStore); ok {
 		cookieIdentity.Principals = principals
 	}
 	if signIn != nil {
-		cookieIdentity.Membership = &identity.Membership{People: people, Sessions: sessions, SignIn: signIn, Rule: signInRule(boot)}
+		cookieIdentity.Membership = &identity.Membership{People: people, Sessions: sessions, SignIn: signIn, Rule: signInRule(boot), Cache: cache}
 	}
 	return cookieIdentity
 }

@@ -531,7 +531,7 @@ func TestAHandoverResolvesTheHolderOfAWalkAfterThePauseBeforeIt(t *testing.T) {
 	// its holder before the pause could not see it. Its claim names no process, so the release
 	// is the forced one DELETE /v1/interests/<session_id> makes
 	// (store.RoleReleaseAuthority.Force).
-	if _, err := harness.registry.Remove(ctx, holder, []string{contracts.RoleTopicPrefix + role}, store.RoleReleaseAuthority{Force: true}); err != nil {
+	if _, err := harness.registry.Remove(ctx, holder, []string{contracts.RoleTopicPrefix + role}, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
 		t.Fatalf("release %s's claim of %s: %v", holder, role, err)
 	}
 	clk.Advance(roleKeepDrainRetryPause)

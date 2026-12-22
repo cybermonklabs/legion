@@ -30,6 +30,8 @@
 # race parts both run, passes once the second part runs another test, and reads a part of another
 # build (gc_goopts, gotags, x_defs, plain) or run shape (-test.count) as a run of its own, which
 # fails again without its gc_goopts; and a race build of the !race file's test runs nothing twice.
+# The telemetry cases also check that every container part reserves 1,500 MB on its public target,
+# that an absent or smaller reservation fails, and that an empty set of parts is not accepted.
 # go_build_tags.py lists the package's test files with the go on PATH, as it does in CI.
 #
 # Run from anywhere: .github/scripts/go-name-lists.test.sh
@@ -599,5 +601,46 @@ out=$(cd "$root" && BAZEL="$work/bazel" STUB_LOG="$work/failed.log" STUB_QUERY="
   PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/go_name_lists.py 2>&1) || status=$?
 check "exits 1" "$(is "$status" 1)"
 check "names the query and Bazel's error" "$(contains "$out" "^go_name_lists.py: bazel query //... failed: ERROR: no such package")"
+
+echo "case: each telemetry container part reserves 1,500 MB or more on its public target"
+telemetry_dir=packages/envoy/internal/dispatch/telemetry
+telemetry_pkg="//$telemetry_dir"
+mkdir -p "$root/$telemetry_dir"
+printf 'module example.com/envoy\n\ngo 1.21\n' > "$root/packages/envoy/go.mod"
+printf 'package telemetry\n\nimport "testing"\n\nfunc TestOneRecord(t *testing.T) {}\n\nfunc TestAnother(t *testing.T) {}\n\nfunc TestNoLoss(t *testing.T) {}\n' \
+  > "$root/$telemetry_dir/telemetry_test.go"
+telemetry_part() {
+  local name=$1 tags=$2 run=$3 inner_tags=${4:-ci-inner,manual}
+  RULE_ENV="TELEMETRY_STORE_IMAGE_HELPER=helper" rule "$telemetry_pkg:$name" sh_test - "$tags" \
+    "$telemetry_pkg:${name}_inner" 900 "\$(rootpath :${name}_inner)" -test.run "$run"
+  RULE_ENV="TELEMETRY_STORE_IMAGE_HELPER=helper" rule "$telemetry_pkg:${name}_inner" go_test auto "$inner_tags" \
+    "$telemetry_pkg:all_files" -test.run "$run"
+}
+defaults
+extra="$(rule "$telemetry_pkg:telemetry_test" go_test auto - "$telemetry_pkg:all_files")"$'\n'
+run_check telemetry_no_parts
+check "an empty set of telemetry container parts exits 1" "$(is "$status" 1)"
+check "the error names the missing parts" "$(contains "$out" "$telemetry_pkg: no container parts were found")"
+extra="$(telemetry_part telemetry_containers_one_record_test 'requires-docker,resources:memory:1500' '^(TestOneRecord)$$')
+$(telemetry_part telemetry_containers_1_test 'requires-docker' '^(TestAnother)$$' 'ci-inner,manual,resources:memory:1500')"$'\n'
+run_check telemetry_missing_memory
+check "a reservation on the inner, but not the public part, exits 1" "$(is "$status" 1)"
+check "the error names the unreserved public part" \
+  "$(contains "$out" "$telemetry_pkg:telemetry_containers_1_test: its public target lacks resources:memory:1500")"
+check "the reserved part is not named" "$(is "$(grep -c . <<<"$out")" 1)"
+extra="$(telemetry_part telemetry_containers_one_record_test 'requires-docker,resources:memory:1500' '^(TestOneRecord)$$')
+$(telemetry_part telemetry_containers_1_test 'requires-docker,resources:memory:1499' '^(TestAnother)$$')"$'\n'
+run_check telemetry_small_memory
+check "a smaller reservation exits 1" "$(is "$status" 1)"
+check "the error names the part with the smaller reservation" \
+  "$(contains "$out" "$telemetry_pkg:telemetry_containers_1_test: its public target lacks resources:memory:1500")"
+extra="$(telemetry_part telemetry_containers_one_record_test 'requires-docker,resources:memory:1500' '^(TestOneRecord)$$')
+$(telemetry_part telemetry_containers_1_test 'requires-docker,resources:memory:1500' '^(TestAnother)$$')
+$(telemetry_part telemetry_containers_no_loss_test 'requires-docker,resources:memory:3000' '^(TestNoLoss)$$')
+$(rule "$telemetry_pkg:telemetry_test" go_test auto - "$telemetry_pkg:all_files")"$'\n'
+run_check telemetry_reserved
+check "the control: every part reserves 1,500 MB or more, a two-replica part's more, and the ordinary test needs no reservation" "$(is "$status" 0)"
+check "the control says nothing" "$(is "$out" "")"
+extra=
 
 summary "go_name_lists.py reads each wrapper as its inner and holds the name lists through it"

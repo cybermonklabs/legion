@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -26,23 +27,23 @@ import (
 
 // Each kind of status row makes its write through one client call, and only the todo that starts a
 // next change goes on the marked route (dispatch.Client.SetStatusMarked), which stores the row's
-// UUID on the write's own event: every other kind writes on PATCH (SetStatusAt), and the hand-over
-// through its own write (HandOver). The kinds are read from record.StatusRowKinds, so a kind added
-// there is asked too, and is held to PATCH until this test says otherwise.
+// UUID on the write's own event: every other tested kind writes on PATCH (SetStatusAt).
+// The kinds are read from record.StatusRowKinds, so a kind added there is asked too. The hand-over
+// writes through HandOver, which TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite holds.
 func TestOnlyANextChangesTodoGoesOnTheMarkedRoute(t *testing.T) {
 	t.Parallel()
 	for _, kind := range record.StatusRowKinds {
+		if kind == record.HandOverStatusRow {
+			continue
+		}
 		t.Run(string(kind), func(t *testing.T) {
 			t.Parallel()
 			client, _ := runStatusRowOfKind(t, kind)
 
 			type calls struct{ marked, patched, handedOver int }
 			want := calls{patched: 1}
-			switch kind {
-			case record.NextChangeStatusRow:
+			if kind == record.NextChangeStatusRow {
 				want = calls{marked: 1}
-			case record.HandOverStatusRow:
-				want = calls{handedOver: 1}
 			}
 			if got := (calls{len(client.markedWrites), len(client.statuses), len(client.handOvers)}); got != want {
 				t.Fatalf("the write of a %q row made %d marked writes, %d PATCH writes and %d hand-overs, want %d, %d and %d",
@@ -679,7 +680,7 @@ func routerNotFound(t *testing.T) error {
 		_, _ = w.Write(body)
 	}))
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, dispatch.BearerTransport("dispatch-test-token", server.Client().Transport))
+	client := dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", server.Client().Transport))
 	_, err := client.SetStatusMarked(context.Background(), dispatch.Issue{Key: nextChangeKey, Status: "testing", LastSeq: nextChangeSeq},
 		"todo", uuid.NewString(), 0)
 	if !dispatch.NoRouteAtV2(err) {

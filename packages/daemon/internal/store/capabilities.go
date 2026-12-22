@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // capabilityReportDocument is the claim_capabilities.report column: what a session measured beyond
@@ -77,12 +78,15 @@ func putCapabilityReport(ctx context.Context, tx pgx.Tx, report capabilities.Rep
 // CapabilityReports reads every claim's latest report, in claim token order, each row built by
 // capabilities.NewRow, so a detail an earlier daemon kept before it cleaned something is cleaned as
 // it is read. A stored locator that names a process and does not validate refuses the whole read,
-// naming the claim, as EveryClaimOfProject does: a daemon that loaded it would fence live sessions
+// naming the claim: a daemon that loaded it would fence live sessions
 // against a process it has no way to recognise. A locator naming the claim alone — what a ready
 // records for a claim whose machine holds no process — names none, and is read as it is.
 func (s *Store) CapabilityReports(ctx context.Context) ([]capabilities.Report, error) {
 	var reports []capabilities.Report
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `select claim_token, generation, locator, measured_at, reported_at, report
 			from claim_capabilities order by claim_token`)
 		if err != nil {

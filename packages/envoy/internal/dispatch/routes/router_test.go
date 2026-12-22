@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -513,19 +514,33 @@ func TestSignInNamesThePersonByTheirUsernameNotTheEmailClaim(t *testing.T) {
 
 // Someone the pool vouches for but who is not in the group is told so in the browser and named in
 // the log; they get neither a session nor a recorded sign-in.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestSignInRefusesSomeoneOutsideTheGroupWithPageAndLog(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
 	rig := newSignInRig(t, "")
-	response := rig.signIn(t, personClaims("other-group"))
+	const next = "/issues/CORE-1/asks/00000000-0000-4000-8000-000000000001?source=push%26email"
+	rig.issuer.SignInAs(personClaims("other-group"))
+	authURL, stateCookie := rig.start(t, "http://dispatch.test/auth/start?next="+url.QueryEscape(next))
+	code, state := rig.issuer.Authorize(t, authURL.String())
+	response := callbackOn(rig.handler, code, state, stateCookie)
 	if response.Code != http.StatusForbidden || !strings.HasPrefix(response.Header().Get("Content-Type"), "text/html") {
 		t.Fatalf("callback: status %d Content-Type %q, want 403 text/html", response.Code, response.Header().Get("Content-Type"))
 	}
 	body := response.Body.String()
-	if !strings.Contains(body, rigEmail+" is not in the group that may use Dispatch") || !strings.Contains(body, `href="/auth/start"`) {
-		t.Errorf("refusal page does not name the person and offer another sign-in: %s", body)
+	if !strings.Contains(body, rigEmail+" is not in the group that may use Dispatch") {
+		t.Errorf("refusal page does not name the person: %s", body)
+	}
+	_, afterAnchor, foundAnchor := strings.Cut(body, `<a href="`)
+	href, _, foundLabel := strings.Cut(afterAnchor, `">Sign in with a different account</a>`)
+	if !foundAnchor || !foundLabel {
+		t.Fatalf("refusal page has no retry link: %s", body)
+	}
+	retry, err := url.Parse(href)
+	if err != nil || retry.Path != "/auth/start" || retry.Query().Get("next") != next {
+		t.Fatalf("retry link = %q, want /auth/start with next=%q; parse error %v", href, next, err)
 	}
 	if sessionCookie(response) != nil {
 		t.Error("someone outside the group received a session cookie")
@@ -535,6 +550,14 @@ func TestSignInRefusesSomeoneOutsideTheGroupWithPageAndLog(t *testing.T) {
 	}
 	if logged := logs.String(); !strings.Contains(logged, "sign-in refused") || !strings.Contains(logged, rigEmail) {
 		t.Errorf("refusal was not logged with the person: %q", logged)
+	}
+
+	rig.issuer.SignInAs(personClaims(rigGroup))
+	authURL, stateCookie = rig.start(t, "http://dispatch.test"+href)
+	code, state = rig.issuer.Authorize(t, authURL.String())
+	allowed := callbackOn(rig.handler, code, state, stateCookie)
+	if allowed.Code != http.StatusFound || allowed.Header().Get("Location") != next {
+		t.Errorf("retry callback: status %d Location %q, want 302 to %q", allowed.Code, allowed.Header().Get("Location"), next)
 	}
 }
 
@@ -749,9 +772,9 @@ func TestDomainSignInAdmitsAVerifiedAccountOfTheDomain(t *testing.T) {
 // An account outside the domain, one whose email Google has not verified, and one with no email
 // each reach Dispatch's refusal page with their reason; none gets a session or a recorded sign-in,
 // and each refusal is logged with the email and hd.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureRouterLogs).
 func TestDomainSignInRefusesWithItsReasonOnThePageAndInTheLog(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
-	// captureRouterLogs).
 	for _, tc := range []struct {
 		name   string
 		change func(claims map[string]any)
@@ -776,7 +799,7 @@ func TestDomainSignInRefusesWithItsReasonOnThePageAndInTheLog(t *testing.T) {
 			if response.Code != http.StatusForbidden || !strings.HasPrefix(response.Header().Get("Content-Type"), "text/html") {
 				t.Fatalf("callback: status %d Content-Type %q, want 403 text/html", response.Code, response.Header().Get("Content-Type"))
 			}
-			if body := response.Body.String(); !strings.Contains(body, tc.page) || !strings.Contains(body, `href="/auth/start"`) {
+			if body := response.Body.String(); !strings.Contains(body, tc.page) || !strings.Contains(body, `href="/auth/start?next=%2Fissues%2FCORE-1"`) {
 				t.Errorf("refusal page does not say %q and offer another sign-in: %s", tc.page, body)
 			}
 			if sessionCookie(response) != nil {
@@ -1067,6 +1090,35 @@ func TestGitHubProxyServesPeopleOnlyAndOnlyReads(t *testing.T) {
 	}
 	if response := serve(http.MethodPost, "/api/github/graphql", "sami@d.example"); response.Code != http.StatusNotFound {
 		t.Errorf("POST /api/github/graphql: status %d, want 404 (the GraphQL proxy is gone)", response.Code)
+	}
+}
+
+// TestTheGitHubProxyRefusesARestrictedMember: the GitHub proxy answers a restricted member 403
+// RESTRICTED_MEMBER before it asks GitHub anything, and a full member on the same router is
+// served as before: with no App configured, 503.
+func TestTheGitHubProxyRefusesARestrictedMember(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	handler := storeRouter(t, database)
+	if _, err := database.Pool.Exec(t.Context(), `insert into people (email, member_kind) values ('outside@example.com', 'restricted'), ('inside@example.com', 'full')`); err != nil {
+		t.Fatalf("seed a restricted and a full member: %v", err)
+	}
+	read := func(person string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/github/rest/repos/acme/web/pulls/1", nil)
+		request.Header.Set("X-Dispatch-User", person)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	var refusal struct {
+		Code string `json:"code"`
+	}
+	restricted := read("outside@example.com")
+	if err := json.Unmarshal(restricted.Body.Bytes(), &refusal); err != nil || restricted.Code != http.StatusForbidden || refusal.Code != "RESTRICTED_MEMBER" {
+		t.Errorf("a restricted member's GitHub read: status %d body %s, want 403 RESTRICTED_MEMBER", restricted.Code, restricted.Body.String())
+	}
+	if full := read("inside@example.com"); full.Code != http.StatusServiceUnavailable {
+		t.Errorf("a full member's GitHub read with no App: status %d body %s, want 503", full.Code, full.Body.String())
 	}
 }
 
@@ -1618,6 +1670,7 @@ func TestStaticHandlerCacheControl(t *testing.T) {
 	for name, body := range map[string]string{
 		"index.html":              "<!doctype html>",
 		"favicon.svg":             "<svg/>",
+		"manifest.webmanifest":    `{"name":"Dispatch"}`,
 		"THIRD_PARTY_NOTICES.txt": "notices",
 		"assets/index-abc123.js":  "console.log(1)",
 		"assets/index-abc123.css": "body{}",
@@ -1645,6 +1698,7 @@ func TestStaticHandlerCacheControl(t *testing.T) {
 		{path: "/assets/index-abc123.css", status: http.StatusOK, cacheControl: assetCacheControl},
 		{path: "/assets/index-missing.js", status: http.StatusNotFound, cacheControl: ""},
 		{path: "/favicon.svg", status: http.StatusOK, cacheControl: ""},
+		{path: "/manifest.webmanifest", status: http.StatusOK, contentType: "application/manifest+json"},
 		{path: "/THIRD_PARTY_NOTICES.txt", status: http.StatusOK, cacheControl: "", contentType: "text/plain; charset=utf-8"},
 		{path: "/assets/agent-abc123.png", status: http.StatusOK, cacheControl: assetCacheControl, contentType: "image/png"},
 		{path: "/assets/inter-abc.woff2", status: http.StatusOK, cacheControl: assetCacheControl, contentType: "font/woff2"},

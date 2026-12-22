@@ -84,7 +84,8 @@ type GitHubAuthorityEvent struct {
 // of the repository that githubPayload read.
 //
 // The fields are kind and action, and installation_id where the delivery names an installation.
-// A repository event also has repo and repository_id. An installation event also has account, the
+// A repository event also has repo and repository_id, and githubPayload adds repository_node_id
+// where GitHub sends it. An installation event also has account, the
 // login of the installation's account, and repository_ids, the decimal ids separated by commas,
 // where it lists a repository. Where the list is longer than the text bound of one field
 // (maxEnvelopeTextRunes), the payload has repositories_truncated "true" in place of the list, and

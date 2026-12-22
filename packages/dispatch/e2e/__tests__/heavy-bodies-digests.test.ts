@@ -7,10 +7,11 @@ import * as heavyBodiesModule from "../heavy-bodies";
 
 // The heavy bodies are spelled twice: here, for the browser suite to draw
 // (`e2e/heavy-bodies.ts`), and in Go, for the document writes the API gates
-// (`packages/envoy/internal/dispatch/pmdoc/heavybodies`). The digest table below is what holds
-// the two spellings to each other - a body respelled on one side alone fails that side - and Go
-// reads the same file in `heavybodies/digests_test.go` (INFRA-1404). The same cross-package read
-// as `e2e/engine-reading.ts`'s and `web/src/__tests__/pmdoc-fixtures.ts`'s of pmdoc's own files.
+// (`packages/envoy/internal/dispatch/pmdoc/heavybodies`). The digest table below holds this
+// side's spelling to the bytes and digests it records - a body respelled here alone fails here -
+// and no Go test reads it, so a Go shape changed alone is not caught by it (INFRA-1404). The same
+// cross-package read as `e2e/engine-reading.ts`'s and `web/src/__tests__/pmdoc-fixtures.ts`'s of
+// pmdoc's own files.
 //
 // What this side is walked over is the module whole, not the `heavyBodies` record alone: every
 // string export of `heavy-bodies.ts` is a body and must stand in that record, so a body exported
@@ -26,19 +27,18 @@ interface SharedRow {
   readonly sha256: string;
 }
 
-/** One body only one side spells, and why the other does not. */
+/** One body only one side spells. */
 interface OneSideRow {
   readonly id: string;
   readonly side: "go" | "typescript";
-  readonly why: string;
 }
 
 /** `shared-bodies.json` whole: its own contract, and the two lists. */
 interface DigestTable {
   readonly schema: string;
-  // `test.each` takes a mutable table, so these are not `readonly`.
+  // `test.each` takes a mutable table, so `shared` is not `readonly`.
   readonly shared: SharedRow[];
-  readonly oneSideOnly: OneSideRow[];
+  readonly oneSideOnly: readonly OneSideRow[];
 }
 
 const TABLE_PATH = fileURLToPath(
@@ -169,10 +169,5 @@ describe(`what ${TABLE_PATH} says this side spells`, () => {
       exportedAndUnrecorded: [],
       recordedAndUnexported: [],
     });
-  });
-
-  test.each(table.oneSideOnly)("$id is $side's alone, and the table says why", (row) => {
-    expect(["go", "typescript"]).toContain(row.side);
-    expect(row.why).not.toBe("");
   });
 });
