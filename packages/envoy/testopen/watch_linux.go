@@ -13,8 +13,8 @@ import (
 type Watcher struct {
 	fd    int
 	paths map[int32]string
-	// lost is why the watch can no longer see an open, once an event said so; every later answer
-	// of Opened carries it.
+	// lost is why Opened can no longer answer for a watched path, once an event said so; every
+	// later answer of Opened carries it.
 	lost error
 }
 
@@ -40,11 +40,12 @@ func Watch(t testing.TB, paths ...string) *Watcher {
 
 // Opened answers whether any watched file was opened since the watch began or since Opened last
 // answered true. A watch follows the file each path named when it began, not the path, so an open
-// of that file through another of its names counts. Its error says the watch can no longer see the
-// file's opens, where false would otherwise read as no open: the file was moved (IN_MOVE_SELF), its
-// last name went with nothing holding it open (IN_IGNORED), its file system was unmounted
-// (IN_UNMOUNT), or the kernel's event queue overflowed and dropped events (IN_Q_OVERFLOW). Once
-// blind, the watch stays so, and every later answer carries the error.
+// of that file through another of its names counts. Its error says Opened can no longer answer for
+// the path, where false would otherwise read as no open there: the file was moved (IN_MOVE_SELF),
+// so the watch still sees that file's opens but no longer the path's; its last name went with
+// nothing holding it open (IN_IGNORED) or its file system was unmounted (IN_UNMOUNT), so the watch
+// ended; or the kernel's event queue overflowed and dropped events (IN_Q_OVERFLOW). Once it has
+// said so, every later answer carries the error.
 //
 // A path that comes to name another file with none of those events goes unseen with no error: the
 // path unlinked while another name or an open descriptor still holds the file, a parent directory
