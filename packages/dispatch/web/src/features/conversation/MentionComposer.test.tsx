@@ -14,6 +14,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ComponentProps, createRef, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { disarm } from "../../__tests__/armed-press";
 import { displayTree } from "../../__tests__/display-trees";
 import {
   endAsAReload,
@@ -4194,6 +4195,65 @@ test("offline, the box a send went from keeps the focus while the send is out pa
     createComment.mockRestore();
   }
 });
+
+// Stop trying reads Stopping… while the attempt already out is still out, and that attempt can
+// end past the write deadline after the press. The late line then goes as the answer to the
+// reader's press, so the focus goes to the composer's Send, which stays, as it does when the
+// attempt ends sooner, and not to the page's body. Offline or online, refused or landed.
+test.each([
+  ["offline", "is refused"],
+  ["offline", "lands"],
+  ["online", "is refused"],
+  ["online", "lands"],
+] as const)(
+  "%s, Stop trying pressed from the keyboard hands the focus on once its last attempt %s past the write deadline after the press",
+  async (network, end) => {
+    const online = onlineManager.isOnline();
+    const answer = Promise.withResolvers<Comment>();
+    const createComment = spyOn(api, "createComment").mockReturnValueOnce(answer.promise);
+    const restoreFocus = emulateChromiumFocusFixup();
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const { queryClient, view } = renderComposer({ inMain: true });
+
+    try {
+      if (network === "offline") act(() => onlineManager.setOnline(false));
+      const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+      await user.click(field);
+      await user.paste("Sent on a slow line");
+      await user.keyboard("{Control>}{Enter}{/Control}");
+      await tick(SEND_DEADLINE_MS + 5_000);
+      const stop = screen.getByRole("button", { name: "Stop trying" });
+      act(() => stop.focus());
+      await user.keyboard("{Enter}");
+      await tick(20);
+      expect(stop).toHaveTextContent("Stopping…");
+      expect(stop).toHaveFocus();
+
+      await tick(SEND_DEADLINE_MS + 5_000);
+      expect(stop).toHaveFocus();
+      if (end === "is refused") {
+        await act(async () => {
+          answer.reject(new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }));
+          await answer.promise.catch(() => {});
+        });
+      } else {
+        await act(async () => answer.resolve(createdComment));
+      }
+      await tick(20);
+      expect(stop).not.toBeInTheDocument();
+      expect(focusedName()).toBe("Send");
+    } finally {
+      disarm();
+      view.unmount();
+      queryClient.clear();
+      onlineManager.setOnline(online);
+      realClock();
+      restoreFocus();
+      createComment.mockRestore();
+    }
+  }
+);
 
 // A file pasted or dropped into the box while a send is out goes into no draft: the send holds the
 // box, and its paste and its drop upload nothing until the send answers.
