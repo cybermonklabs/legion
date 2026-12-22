@@ -497,10 +497,10 @@ check "fails" "$(is "$status" 1)"
 check "names the file, the ARG it lacks and the row that answers to it" \
   "$(contains "$out" "^packages/daemon/docker/worker.Dockerfile:1: this file declares no ARG WATCHMAN_TOOL=<value>, and the watchman row of .github/ci-tools.yaml carries what it pins$")"
 
-# arm64_row <root> <name> <version>: appends the arm64 build of a tool at that version, in the
-# shape the manifest's -aarch64 rows take, with URLs that hold the version so rule 1 reads nothing
-# else in them.
-arm64_row() {
+# platform_row <root> <name> <version> [<asset-platform>]: appends a platform build.
+# Both URLs hold the version so rule 1 accepts them independently of the base row.
+platform_row() {
+  local platform=${4:-linux_arm64}
   cat >> "$1/.github/ci-tools.yaml" <<YAML
 
   - name: $2
@@ -508,20 +508,20 @@ arm64_row() {
     digest: $SOLO
     digest_of: the release tarball, whole
     primary_source: github-release
-    primary: https://github.com/example/tool/releases/download/v$3/tool_$3_linux_arm64.tar.gz
+    primary: https://github.com/example/tool/releases/download/v$3/tool_$3_$platform.tar.gz
     primary_digest: ""
     primary_digest_of: ""
     primary_member: ""
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://github.com/example/tool/releases/download/v$3/tool_$3_linux_arm64.tar.gz
+    mirror_from: https://github.com/example/tool/releases/download/v$3/tool_$3_$platform.tar.gz
     mirror_member: ""
 YAML
 }
 
 echo "case: rule 2 — gotestsum is its own pin and its arm64 row agrees"
 root=$(fixture pin-arm64-agrees gotestsum)
-arm64_row "$root" gotestsum-aarch64 1.0.0
+platform_row "$root" gotestsum-aarch64 1.0.0
 run_gate "$root"
 check "exits 0" "$(is "$status" 0)"
 check "and counts the arm64 row with the rest" \
@@ -529,7 +529,7 @@ check "and counts the arm64 row with the rest" \
 
 echo "case: rule 2 — the gotestsum-aarch64 row is at another version than its base row"
 root=$(fixture pin-arm64-version gotestsum)
-arm64_row "$root" gotestsum-aarch64 2.0.0
+platform_row "$root" gotestsum-aarch64 2.0.0
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names both rows and both versions" \
@@ -538,15 +538,39 @@ check "and says the two move together" "$(contains "$out" 'move the two rows tog
 
 echo "case: rule 2 — an -aarch64 row whose base row the manifest does not hold"
 root=$(fixture pin-arm64-orphan)
-arm64_row "$root" orphan-aarch64 1.0.0
+platform_row "$root" orphan-aarch64 1.0.0
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the row and the base row it lacks" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the orphan-aarch64 row is the arm64 build of a orphan row this file does not hold")"
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the orphan-aarch64 row is a platform variant of the orphan row, which this file does not hold.")"
+
+for arch in amd64 arm64; do
+  echo "case: rule 2 — a macOS $arch row at the base version"
+  root=$(fixture "pin-darwin-$arch-agrees" gotestsum)
+  platform_row "$root" "gotestsum-darwin-$arch" 1.0.0 "darwin_$arch"
+  run_gate "$root"
+  check "exits 0" "$(is "$status" 0)"
+
+  echo "case: rule 2 — a macOS $arch row at a different version"
+  root=$(fixture "pin-darwin-$arch-version" gotestsum)
+  platform_row "$root" "gotestsum-darwin-$arch" 2.0.0 "darwin_$arch"
+  run_gate "$root"
+  check "fails" "$(is "$status" 1)"
+  check "names both rows and both versions" \
+    "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the gotestsum-darwin-$arch row's version is 2.0.0 and the gotestsum row's is 1.0.0.")"
+
+  echo "case: rule 2 — a macOS $arch row without a base row"
+  root=$(fixture "pin-darwin-$arch-orphan")
+  platform_row "$root" "orphan-darwin-$arch" 1.0.0 "darwin_$arch"
+  run_gate "$root"
+  check "fails" "$(is "$status" 1)"
+  check "names the row and the base row it lacks" \
+    "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the orphan-darwin-$arch row is a platform variant of the orphan row, which this file does not hold.")"
+done
 
 echo "case: rule 2 — the bazel rows at the version .bazelversion pins"
 root=$(fixture pin-bazel-agrees bazel)
-arm64_row "$root" bazel-aarch64 1.0.0
+platform_row "$root" bazel-aarch64 1.0.0
 printf '1.0.0\n' > "$root/.bazelversion"
 run_gate "$root"
 check "exits 0" "$(is "$status" 0)"
@@ -555,7 +579,7 @@ check "and counts both bazel rows with the rest" \
 
 echo "case: rule 2 — the bazel row and .bazelversion disagree"
 root=$(fixture pin-bazel-version bazel)
-arm64_row "$root" bazel-aarch64 1.0.0
+platform_row "$root" bazel-aarch64 1.0.0
 printf '2.0.0\n' > "$root/.bazelversion"
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
@@ -608,7 +632,7 @@ check "and says one admits what the other refuses" \
 
 echo "case: rule 2 — the bazel row and ARG BAZEL_VERSION disagree"
 root=$(fixture pin-bazel-arg-version bazel)
-arm64_row "$root" bazel-aarch64 1.0.0
+platform_row "$root" bazel-aarch64 1.0.0
 printf '1.0.0\n' > "$root/.bazelversion"
 pins "$root" 9.9.9 github:example/jj@5.5.5 6.6.6 "$UV_ARCHIVE" 4.4.4 1.0.0 "$TOOL" 2.0.0
 run_gate "$root"
@@ -618,7 +642,7 @@ check "names both values and both files" \
 
 echo "case: rule 2 — the bazel row's digest and ARG BAZEL_SHA256 disagree"
 root=$(fixture pin-bazel-arg-digest bazel)
-arm64_row "$root" bazel-aarch64 1.0.0
+platform_row "$root" bazel-aarch64 1.0.0
 printf '1.0.0\n' > "$root/.bazelversion"
 pins "$root" 9.9.9 github:example/jj@5.5.5 6.6.6 "$UV_ARCHIVE" 4.4.4 1.0.0 "$TOOL" 1.0.0 "$SOLO"
 run_gate "$root"
@@ -681,6 +705,85 @@ check "names both digests and both files" \
   "$(contains "$out" "the uv row's primary_digest is $UV_ARCHIVE and packages/daemon/docker/worker.Dockerfile pins ARG UV_SHA256=$BUN")"
 check "and says one admits what the other refuses" \
   "$(contains "$out" 'one of the two admits bytes the other refuses')"
+
+GH=8293a4b5c6d7e8f90718293a4b5c6d7e8f90718293a4b5c6d7e8f90718293a4b
+GH_ARCHIVE=93a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f607182
+
+# gh_row <root> <version>: appends a gh row at that version in the shape of the manifest's own,
+# its binary taken out of the release tarball, whose digest is $GH_ARCHIVE.
+gh_row() {
+  cat >> "$1/.github/ci-tools.yaml" <<YAML
+
+  - name: gh
+    version: $2
+    digest: $GH
+    digest_of: the binary inside the release tarball
+    primary_source: github-release
+    primary: https://github.com/example/gh/releases/download/v$2/gh_$2_linux_amd64.tar.gz
+    primary_digest: $GH_ARCHIVE
+    primary_digest_of: the release tarball, whole
+    primary_member: gh_$2_linux_amd64/bin/gh
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/example/gh/releases/download/v$2/gh_$2_linux_amd64.tar.gz
+    mirror_member: gh_$2_linux_amd64/bin/gh
+YAML
+}
+
+# gh_pins <root> <ARG GH_TOOL> <ARG GH_SHA256>: adds the two gh ARGs to the fixture's Dockerfile,
+# an empty one written as a bare `ARG <name>`, which declares the argument with no value.
+gh_pins() {
+  local tool=${2:+=$2} sha=${3:+=$3}
+  printf 'ARG GH_TOOL%s\nARG GH_SHA256%s\n' "$tool" "$sha" >> "$1/packages/daemon/docker/worker.Dockerfile"
+}
+
+echo "case: rule 2 — the gh row agrees with ARG GH_TOOL and ARG GH_SHA256"
+root=$(fixture pin-gh-agrees)
+gh_row "$root" 7.7.7
+gh_pins "$root" gh@7.7.7 "$GH_ARCHIVE"
+run_gate "$root"
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: rule 2 — the gh row and ARG GH_TOOL disagree"
+root=$(fixture pin-gh-version)
+gh_row "$root" 7.7.7
+gh_pins "$root" gh@7.7.8 "$GH_ARCHIVE"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names both values and both files" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the gh row's version is 7.7.7 and packages/daemon/docker/worker.Dockerfile pins ARG GH_TOOL=gh@7.7.8, whose version is 7.7.8.")"
+check "and says which of the two to move" \
+  "$(contains "$out" 'move this row to the ARG.s version, or the ARG to the row.s.')"
+
+echo "case: rule 2 — the gh row's primary_digest and ARG GH_SHA256 disagree"
+# The row's own `digest` is of the binary inside the tarball, so the literal that answers to the
+# ARG is `primary_digest`: both are the digest of the release tarball the binary comes out of.
+root=$(fixture pin-gh-digest)
+gh_row "$root" 7.7.7
+gh_pins "$root" gh@7.7.7 "$GH"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names both digests and both files" \
+  "$(contains "$out" "the gh row's primary_digest is $GH_ARCHIVE and packages/daemon/docker/worker.Dockerfile pins ARG GH_SHA256=$GH")"
+check "and says one admits what the other refuses" \
+  "$(contains "$out" 'one of the two admits bytes the other refuses')"
+
+echo "case: rule 2 — a gh row, and a Dockerfile that gives ARG GH_TOOL and ARG GH_SHA256 no value"
+root=$(fixture pin-gh-missing)
+gh_row "$root" 7.7.7
+gh_pins "$root" "" ""
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the ARG GH_TOOL it lacks" \
+  "$(contains "$out" "^packages/daemon/docker/worker.Dockerfile:1: this file declares no ARG GH_TOOL=<value>, and the gh row of .github/ci-tools.yaml carries what it pins")"
+check "and the ARG GH_SHA256" \
+  "$(contains "$out" "this file declares no ARG GH_SHA256=<value>")"
+
+echo "case: rule 2 — no gh row, and a Dockerfile with no gh ARG"
+# Every other fixture: the gh ARGs are read only where a gh row exists.
+root=$(fixture pin-gh-absent)
+run_gate "$root"
+check "exits 0" "$(is "$status" 0)"
 
 echo "case: rule 2 — the pulumi-docker row and const DockerPluginVersion disagree"
 root=$(fixture pin-docker-plugin)

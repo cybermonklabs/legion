@@ -32,7 +32,7 @@ import (
 )
 
 // relatedOwnerKeys is the issue each related item stands for, in order.
-func relatedOwnerKeys(related []model.WriteSuggestion) []string {
+func relatedOwnerKeys(related []displaymodel.WriteSuggestion) []string {
 	keys := make([]string, len(related))
 	for index, item := range related {
 		keys[index] = item.Owner.Key
@@ -483,7 +483,7 @@ func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *te
 	// Start the check's meaning allowance before the fake's present so it ends before
 	// embedQuery's own timeout, which starts when the embedder is called.
 	started := fakeClockEpoch.Add(-time.Second)
-	answered := make(chan *model.Suggestions, 1)
+	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
 		answer, _ := srv.runRelatedCheck(request, relatedInput{project: "MSLOW", text: "Nightly snapshots finish late", viewer: fixedRelatedViewer(everyProjectViewer)}, started)
 		answered <- answer
@@ -536,13 +536,13 @@ func moveToRelatedAllowance(t *testing.T, clk *clocktest.Fake, allowance time.Du
 	return end
 }
 
-func checkOnTheSide(srv *server, ctx context.Context, input relatedInput) <-chan *model.Suggestions {
-	answered := make(chan *model.Suggestions, 1)
+func checkOnTheSide(srv *server, ctx context.Context, input relatedInput) <-chan *displaymodel.Suggestions {
+	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() { answered <- srv.relatedCheck(ctx, input) }()
 	return answered
 }
 
-func awaitRelatedCheck(t *testing.T, srv *server, input relatedInput) *model.Suggestions {
+func awaitRelatedCheck(t *testing.T, srv *server, input relatedInput) *displaymodel.Suggestions {
 	t.Helper()
 	return testwait.Receive(t, "the related check to answer", checkOnTheSide(srv, t.Context(), input))
 }
@@ -926,7 +926,7 @@ func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t 
 
 // expireRelatedRecord drives the check and its first record attempt to their separate deadlines
 // on one clock. The caller holds ACCESS EXCLUSIVE on asks until this observes the retry blocked.
-func expireRelatedRecord(t *testing.T, srv *server, clk *clocktest.Fake, lockTx pgx.Tx, input relatedInput) *model.Suggestions {
+func expireRelatedRecord(t *testing.T, srv *server, clk *clocktest.Fake, lockTx pgx.Tx, input relatedInput) *displaymodel.Suggestions {
 	t.Helper()
 	database := srv.deps.Store
 	answered := checkOnTheSide(srv, t.Context(), input)
@@ -1270,7 +1270,7 @@ func TestRelatedCheckDoesNotNeedAnswerHistoryForAskState(t *testing.T) {
 		t.Fatalf("lock events: %v", err)
 	}
 	ctx := testwait.Context(t)
-	suggestions := model.Suggestions{}
+	suggestions := displaymodel.Suggestions{}
 	fixture.srv.fillRelatedItems(ctx, relatedInput{project: "PARTIAL"}, results, &suggestions)
 	states := make(map[string]string, 2)
 	for _, item := range suggestions.Related {
@@ -1724,7 +1724,7 @@ func TestRelatedCheckKeepsOneRowPerOwnerInEveryArrivalOrder(t *testing.T) {
 					Href:  fmt.Sprintf("/issues/SWEEP-1#%d", index+1),
 				}
 			}
-			var suggestions model.Suggestions
+			var suggestions displaymodel.Suggestions
 			srv.fillRelatedItems(context.Background(), relatedInput{project: "SWEEP"}, results, &suggestions)
 			if len(suggestions.Related) != 1 || suggestions.Related[0].ID != results[test.want].ID {
 				t.Fatalf("rows %v kept %+v, want the %s row at %d (%s) alone: %s",

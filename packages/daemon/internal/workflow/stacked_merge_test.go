@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -133,7 +134,7 @@ func childInMergingOn(t *testing.T, base string) (*pgxpool.Pool, *Engine) {
 
 	retro := intake.HandoffComplete{Issue: child, Generation: 1, Role: claim.RoleImplementer,
 		Claim: implementer, Summary: "retro done", Commit: "head"}
-	if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", "retro", retro, completion(pool, engine, "retro"), engine, admissionStub{}); err != nil || result.Refusal != nil {
+	if result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", "retro", retro, completion(pool, engine, "retro"), engine, admissionStub{}); err != nil || result.Refusal != nil {
 		t.Fatalf("ApplyFact retro = %+v, %v", result.Refusal, err)
 	}
 	if got := storedIssue(t, pool, child).Phase; got != phase.Merging {
@@ -142,12 +143,12 @@ func childInMergingOn(t *testing.T, base string) (*pgxpool.Pool, *Engine) {
 	return pool, engine
 }
 
-// A merge into a base that is not another issue's branch is the issue's merge, whatever that base
-// is: a long-lived base of the project, a per-issue base, or a branch of the issue's own, among them
-// a Legion branch of its own key, a task's branch (legion/ACME-1.b) or a join branch
-// (legion/ACME-1.join), which OtherIssueBase reads as no other issue's (key == pr.Issue). It moves
-// the issue from merging to verifying, where its close waits for the checks of its goal, and tells
-// nobody pr-merged-into-base.
+// A merge into a base that is not another issue's branch nor a join branch is the issue's merge,
+// whatever that base is: the issue's own base main, a long-lived base of the project, a per-issue
+// base, or a branch of the issue's own, among them a Legion branch of its own key, a task's branch
+// (legion/ACME-1.b), which OtherIssueBase reads as no other issue's (key == pr.Issue). It records
+// the merge as the issue's, moves the issue from merging to verifying, where its close waits for
+// the checks of its goal, and tells nobody pr-merged-into-base.
 func TestAMergeIntoAProjectBaseIsTheIssuesMerge(t *testing.T) {
 	t.Parallel()
 	const root, child, repo = "ACME-0", "ACME-1", "acme/widgets"
@@ -155,11 +156,11 @@ func TestAMergeIntoAProjectBaseIsTheIssuesMerge(t *testing.T) {
 		name string
 		base string
 	}{
+		{"own_base", "main"},
 		{"long_lived_base", "release/2026-12"},
 		{"per_issue_base", "acme-7/base"},
 		{"own_branch", "acme-1/task-base"},
 		{"own_task_legion_branch", "legion/ACME-1.b"},
-		{"own_join_branch", "legion/ACME-1.join"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -181,8 +182,11 @@ func TestAMergeIntoAProjectBaseIsTheIssuesMerge(t *testing.T) {
 			}
 			merge := intake.PullRequestMerged{Repo: repo, Number: 43, HeadSHA: "head", MergeSHA: "merge-43", Base: tc.base,
 				MergedAt: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)}
-			if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "github", "merged", merge, engine, admissionStub{}); err != nil || result.Refusal != nil {
+			if result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "github", "merged", merge, engine, admissionStub{}); err != nil || result.Refusal != nil {
 				t.Fatalf("ApplyFact merged = %+v, %v", result.Refusal, err)
+			}
+			if pr := storedPullRequest(t, pool, repo, 43); pr == nil || pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase {
+				t.Fatalf("#43 after its merge into %s = %+v, want it merged as the issue's merge", tc.base, pr)
 			}
 			if got := storedIssue(t, pool, child).Phase; got != phase.Verifying {
 				t.Fatalf("%s phase after the merge into %s = %s, want %s", child, tc.base, got, phase.Verifying)
@@ -197,18 +201,23 @@ func TestAMergeIntoAProjectBaseIsTheIssuesMerge(t *testing.T) {
 	}
 }
 
-// A merge into a branch whose name is another Legion issue's branch is no merge of the issue,
-// though the record holds no pull request of that issue on it: the branch of its parent ACME-0,
-// which has opened no pull request yet, of a task of ACME-0, or the join branch Legion makes for
-// ACME-0's task (claim.JoinBranchSuffix), and the branch of ACME-9, an issue the record does not
-// hold. It records the merge as one into another issue's
-// branch (record.PullRequest.MergedIntoIssueBase), leaves the issue in merging with no merge
-// snapshot, and tells the architect once in pr-merged-into-base. The controls are the merges of
-// TestAMergeIntoAProjectBaseIsTheIssuesMerge, into branches of no Legion name.
+// A merge into a branch whose name is another Legion issue's branch, or into any join branch, is no
+// merge of the issue, though the record holds no pull request on it: the branch of its parent
+// ACME-0, which has opened no pull request yet, of a task of ACME-0, or the join branch Legion makes
+// for ACME-0's task (claim.JoinBranchSuffix), the branch of ACME-9, an issue the record does not
+// hold, and the issue's own join branch and the join branch of a task of its own. A change merged
+// into a join branch is not on the issue's base: nothing Legion records merges a join branch into
+// the branch it was made of again unless that task's join row runs again (daemon's
+// TestAMergeIntoAJoinBranchAfterItsFoldStaysOnTheJoin). It records the merge as one into another
+// issue's branch (record.PullRequest.MergedIntoIssueBase), not as the task's own merge, leaves the
+// issue in merging with no merge snapshot, and tells the architect once in pr-merged-into-base,
+// naming the pull request and the base. The controls are the merges of
+// TestAMergeIntoAProjectBaseIsTheIssuesMerge, main among them.
 //
 // The fault it catches is a judge of another issue's branch that asks whether that issue has a
-// pull request, under which such a merge moved the issue on as its merge.
-func TestAMergeIntoAnotherIssuesBranchWithNoPullRequestIsNoMergeOfTheIssue(t *testing.T) {
+// pull request, or that reads a join branch of the issue's own key as the issue's base, under which
+// such a merge moved the issue on as its merge.
+func TestAMergeIntoAnotherIssuesBranchOrAJoinBranchIsNoMergeOfTheIssue(t *testing.T) {
 	t.Parallel()
 	const child, repo = "ACME-1", "acme/widgets"
 	for _, tc := range []struct {
@@ -220,17 +229,19 @@ func TestAMergeIntoAnotherIssuesBranchWithNoPullRequestIsNoMergeOfTheIssue(t *te
 		{"unrecorded_legion_branch", "legion/ACME-9"},
 		{"join_branch_of_the_parent", "legion/ACME-0.join"},
 		{"join_branch_of_a_task_of_the_parent", "legion/ACME-0.b.join"},
+		{"own_join_branch", "legion/ACME-1.join"},
+		{"join_branch_of_an_own_task", "legion/ACME-1.b.join"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool, engine := childInMergingOn(t, tc.base)
 			merge := intake.PullRequestMerged{Repo: repo, Number: 43, HeadSHA: "head", MergeSHA: "merge-43", Base: tc.base,
 				MergedAt: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)}
-			if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "github", "merged", merge, engine, admissionStub{}); err != nil || result.Refusal != nil {
+			if result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "github", "merged", merge, engine, admissionStub{}); err != nil || result.Refusal != nil {
 				t.Fatalf("ApplyFact merged = %+v, %v", result.Refusal, err)
 			}
-			if pr := storedPullRequest(t, pool, repo, 43); pr == nil || pr.State != record.PullRequestMerged || !pr.MergedIntoIssueBase {
-				t.Errorf("#43 after its merge into %s = %+v, want it merged into another issue's branch (MergedIntoIssueBase)", tc.base, pr)
+			if pr := storedPullRequest(t, pool, repo, 43); pr == nil || pr.State != record.PullRequestMerged || !pr.MergedIntoIssueBase || pr.MergedAsOwn {
+				t.Errorf("#43 after its merge into %s = %+v, want it merged into another issue's branch (MergedIntoIssueBase), not as the task's own merge", tc.base, pr)
 			}
 			if got := storedIssue(t, pool, child).Phase; got != phase.Merging {
 				t.Errorf("%s phase after the merge into %s = %s, want %s: the merge is no merge of the issue", child, tc.base, got, phase.Merging)
@@ -238,9 +249,11 @@ func TestAMergeIntoAnotherIssuesBranchWithNoPullRequestIsNoMergeOfTheIssue(t *te
 			if got := storedIssue(t, pool, child).Merge; got.Merged() {
 				t.Errorf("%s merge snapshot after the merge into %s = %+v, want none", child, tc.base, got)
 			}
-			if got := noticesOf(t, pool, child, record.PRMergedIntoBaseNotice); len(got) != 1 || !strings.Contains(got[0].Reason, "#43 merged into `"+tc.base+"`") {
-				t.Errorf("%s merge notices = %+v, want one %s notice of #43 merged into %s", child, got, record.PRMergedIntoBaseNotice, tc.base)
+			got := noticesOf(t, pool, child, record.PRMergedIntoBaseNotice)
+			if len(got) != 1 {
+				t.Fatalf("%s merge notices = %+v, want one %s notice", child, got, record.PRMergedIntoBaseNotice)
 			}
+			assertStackedNoticeNames(t, got[0], merge)
 		})
 	}
 }
@@ -288,7 +301,7 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 			engine := New(record.NewStore(), cfg, nil, testCore)
 			apply := func(source, id string, fact intake.Fact) {
 				t.Helper()
-				if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), source, id, fact, completion(pool, engine, id), engine, admissionStub{}); err != nil || result.Refusal != nil {
+				if result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), source, id, fact, completion(pool, engine, id), engine, admissionStub{}); err != nil || result.Refusal != nil {
 					t.Fatalf("ApplyFact %s = %+v, %v", id, result.Refusal, err)
 				}
 			}
@@ -677,7 +690,7 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 			engine := New(record.NewStore(), cfg, nil, testCore)
 			apply := func(id string, fact intake.Fact) {
 				t.Helper()
-				if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "stacked-check", id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
+				if result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "stacked-check", id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
 					t.Fatalf("ApplyFact %s = %+v, %v", id, result.Refusal, err)
 				}
 			}
@@ -962,7 +975,7 @@ func mergedIntoTheRootsBranch(t *testing.T) (*pgxpool.Pool, func(id string, fact
 	engine := New(record.NewStore(), Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps()}, nil, testCore)
 	apply := func(id string, fact intake.Fact) intake.Result {
 		t.Helper()
-		result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "stacked", id, fact, engine, admissionStub{})
+		result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "stacked", id, fact, engine, admissionStub{})
 		if err != nil {
 			t.Fatalf("ApplyFact %s: %v", id, err)
 		}
@@ -1023,7 +1036,7 @@ func TestAStackedChildRunAgainIsNotReadAsMerged(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = record.NewStore().OpenTreeLifecycle(t.Context(), tx, project, root, treelifecycle.AuthorityWorkflow)
+		_, err = record.NewStore().OpenTreeLifecycle(testpg.Held(t, t.Context()), tx, project, root, treelifecycle.AuthorityWorkflow)
 		return err
 	})
 	seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: "artifact-0", LatestVersion: 1, ApprovedVersion: &approved})
@@ -1078,7 +1091,7 @@ func TestCloseRootReadsAStackedMergeAsNoMerge(t *testing.T) {
 	engine := New(record.NewStore(), Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps()}, nil, testCore)
 	apply := func(id string, fact intake.Fact) intake.Result {
 		t.Helper()
-		result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", id, fact, engine, admissionStub{})
+		result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", id, fact, engine, admissionStub{})
 		if err != nil {
 			t.Fatalf("ApplyFact %s: %v", id, err)
 		}
@@ -1145,7 +1158,7 @@ func TestTheCheckOfARunThatLeftIsNotReadAsItsStackedMerge(t *testing.T) {
 				ProductionCheckRole: claim.RoleTester, ProductionCheckBound: checkBound}, slog.New(slog.NewTextHandler(&logged, nil)), testCore)
 			apply := func(id string, fact intake.Fact) {
 				t.Helper()
-				if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "run-left", id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
+				if result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "run-left", id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
 					t.Fatalf("ApplyFact %s = %+v, %v", id, result.Refusal, err)
 				}
 			}
