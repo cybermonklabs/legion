@@ -578,7 +578,7 @@ instance : Wire LostWorker where
 instance : Wire State where
   put x rest := Wire.put x.issue <| Wire.put x.tree <| Wire.put x.generation <| Wire.put x.owner <|
     Wire.put x.lingers <| Wire.put x.receipts <| Wire.put x.attests <|
-    Wire.put x.evidence <| Wire.put x.told <| Wire.put x.pullRequest <| Wire.put x.implementer <|
+    Wire.put x.evidence <| Wire.put x.told <| Wire.put x.pullRequest <| Wire.put x.reviewAssigned <| Wire.put x.implementer <|
     Wire.put x.movedAt <| Wire.put x.tasks <| Wire.put x.runs <| Wire.put x.rows <|
     Wire.put x.applied <| Wire.put x.owed <| Wire.put x.lastEffect <|
     Wire.put x.outOfWorkflow <| Wire.put x.ownArchitect <| Wire.put x.childrenWait <|
@@ -599,6 +599,7 @@ instance : Wire State where
     let (evidence, bs) ← Wire.get (α := List Attestation) bs
     let (told, bs) ← Wire.get (α := List Told) bs
     let (pullRequest, bs) ← Wire.get (α := PullRequest) bs
+    let (reviewAssigned, bs) ← Wire.get (α := Bool) bs
     let (implementer, bs) ← Wire.get (α := String) bs
     let (movedAt, bs) ← Wire.get (α := Core.Time) bs
     let (tasks, bs) ← Wire.get (α := List Task) bs
@@ -629,7 +630,7 @@ instance : Wire State where
     let (openStep, bs) ← Wire.get (α := StepEntry) bs
     let (lostWorkers, bs) ← Wire.get (α := List LostWorker) bs
     pure (⟨issue, tree, generation, owner, lingers, receipts, attests, evidence, told,
-      pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect,
+      pullRequest, reviewAssigned, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect,
       outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting,
       linked, closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits,
       mergeCannotLand, mergerOwed, awaitingPerson, ownState, openStep, lostWorkers⟩, bs)
@@ -1220,7 +1221,8 @@ instance : Mark State where
   mark p x := ⟨Mark.mark (p + 1) x.issue, Mark.mark (p + 2) x.tree, Mark.mark (p + 3) x.generation,
     Mark.mark (p + 4) x.owner, Mark.mark (p + 5) x.lingers, Mark.mark (p + 6) x.receipts,
     Mark.mark (p + 7) x.attests, Mark.mark (p + 8) x.evidence, Mark.mark (p + 9) x.told,
-    Mark.mark (p + 10) x.pullRequest, Mark.mark (p + 11) x.implementer, Mark.mark (p + 12) x.movedAt,
+    Mark.mark (p + 10) x.pullRequest, Mark.mark (p + 40) x.reviewAssigned,
+    Mark.mark (p + 11) x.implementer, Mark.mark (p + 12) x.movedAt,
     Mark.mark (p + 13) x.tasks, Mark.mark (p + 14) x.runs, Mark.mark (p + 15) x.rows,
     Mark.mark (p + 16) x.applied, Mark.mark (p + 17) x.owed, Mark.mark (p + 18) x.lastEffect,
     Mark.mark (p + 19) x.outOfWorkflow, Mark.mark (p + 20) x.ownArchitect,

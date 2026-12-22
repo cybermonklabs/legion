@@ -167,17 +167,13 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
     if r.verdict == VerdictPass then
       st := moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
-      if failedWorklessTestMovesOn s t stands r then
-        st := moveOn st ti carried ended { worked with result := ResultFailed }
-      else
-        st := returnWork st ti r.returnTo carried "" ended worked
+      st := returnWork st ti r.returnTo carried "" ended worked
   else if stands == Reviewing && reportDecidesReview s t && row.record != "" &&
       (row.verdict == VerdictPass || row.verdict == VerdictFail) then
-    if row.verdict == VerdictFail && !noWork s.tasks t then
+    if row.verdict == VerdictFail then
       st := returnWork st ti r.returnTo carried "" ended worked
     else
-      let outcome := if row.verdict == VerdictFail then { worked with result := ResultFailed } else worked
-      st := moveOn st ti carried ended outcome
+      st := moveOn st ti carried ended worked
   else if stands == Reviewing then
     st := settleRound st ti row before «at» carried ended worked
   if stands == Retro && r.rating != 0 then
@@ -640,17 +636,13 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
     if r.verdict == VerdictPass then
       st := moveOnMovedBack st ti carried ended worked
     else if r.verdict == VerdictFail then
-      if failedWorklessTestMovesOn s t stands r then
-        st := moveOnMovedBack st ti carried ended { worked with result := ResultFailed }
-      else
-        st := returnWorkMovedBack st ti r.returnTo carried "" ended worked
+      st := returnWorkMovedBack st ti r.returnTo carried "" ended worked
   else if stands == Reviewing && reportDecidesReview s t && row.record != "" &&
       (row.verdict == VerdictPass || row.verdict == VerdictFail) then
-    if row.verdict == VerdictFail && !noWork s.tasks t then
+    if row.verdict == VerdictFail then
       st := returnWorkMovedBack st ti r.returnTo carried "" ended worked
     else
-      let outcome := if row.verdict == VerdictFail then { worked with result := ResultFailed } else worked
-      st := moveOnMovedBack st ti carried ended outcome
+      st := moveOnMovedBack st ti carried ended worked
   else if stands == Reviewing then
     st := settleRoundMovedBack st ti row before «at» carried ended worked
   if stands == Retro && r.rating != 0 then

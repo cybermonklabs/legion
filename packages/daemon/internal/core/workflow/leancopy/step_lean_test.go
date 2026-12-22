@@ -3799,6 +3799,8 @@ func stepCases() []stepCase {
 	workingWithoutSkip.Tasks[0].SkipsMerge = false
 	reviewWithPR := branchReview
 	reviewWithPR.PullRequest = workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: "o/r", Number: 7}
+	reviewAssigned := branchReview
+	reviewAssigned.ReviewAssigned = true
 	returnReview := branchReview
 	returnReview.Attests = false
 	noWorkReview := workflow.State{Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner, Attests: true,
@@ -3842,19 +3844,16 @@ func stepCases() []stepCase {
 
 	cases := []stepCase{
 		{
-			name: "workless_failed_test_hands_report_to_the_next_step", start: worklessTest,
+			name: "workless_failed_test_runs_its_own_step_again", start: worklessTest,
 			events: []workflow.Event{workflow.NewReport(200, testerFail)},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				if a := states[0].Tasks[0]; a.At != 3 || a.Pass != 0 {
-					t.Fatalf("failed workless test should move to review without a return: %+v", a)
+				if a := states[0].Tasks[0]; a.At != 2 || a.Pass != 1 || a.State != workflow.TaskRunning {
+					t.Fatalf("failed workless test should return to its current step: %+v", a)
 				}
 				if !slices.ContainsFunc(effects[0], func(f workflow.Effect) bool {
-					return f.Kind == workflow.EffectEndStep && f.Step.Result == workflow.ResultFailed && f.Step.ReturnedTo == 0
-				}) || !slices.ContainsFunc(effects[0], func(f workflow.Effect) bool {
-					return f.Kind == workflow.EffectOweTask && f.Owe.Report.Body == testerFail.Body &&
-						f.Owe.Report.Record == testerFail.Record
+					return f.Kind == workflow.EffectEndStep && f.Step.Result == workflow.ResultFailed && f.Step.ReturnedTo == 2
 				}) {
-					t.Fatalf("want failed end and report carried to review, got %+v", effects[0])
+					t.Fatalf("want failed end at the same step, got %+v", effects[0])
 				}
 			},
 		},
@@ -3904,13 +3903,41 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			name: "workless_failed_review_moves_on_without_attesting", start: noWorkReview,
+			name: "workless_failed_offline_review_runs_again_without_attesting", start: noWorkReview,
 			events: []workflow.Event{workflow.NewReport(200, reviewFail)},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				s := states[0]
-				if s.Tasks[0].State != workflow.TaskDone || len(s.Evidence) != 0 ||
-					!slices.Contains(kinds(effects[0]), workflow.EffectVerifyUnmerged) {
-					t.Fatalf("workless review did not finish without attestations: state=%+v effects=%v", s, kinds(effects[0]))
+				if a := s.Tasks[0]; a.State != workflow.TaskRunning || a.At != 1 || a.Pass != 1 ||
+					len(s.Evidence) != 0 || slices.Contains(kinds(effects[0]), workflow.EffectVerifyUnmerged) {
+					t.Fatalf("workless review should remain open without attestations: state=%+v effects=%v", s, kinds(effects[0]))
+				}
+			},
+		},
+		{
+			name:  "invalid_workless_branch_review_return_is_spent",
+			start: noWorkReview,
+			events: []workflow.Event{workflow.NewReport(200, func() workflow.Report {
+				r := reviewFail
+				r.ReturnTo = 1
+				return r
+			}())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "invalid explicit workless review return", effects[0], workflow.EffectRefuse)
+				if effects[0][0].Refuse.Code != "RETURN_REFUSED" || len(states[0].Applied) != 1 ||
+					states[0].Applied[0].Key != reviewFail.Key || states[0].Applied[0].Report != reviewFail.Body {
+					t.Fatalf("want a spent RETURN_REFUSED, got applied=%+v effects=%+v", states[0].Applied, effects[0])
+				}
+			},
+		},
+		{
+			name: "review_assignment_keeps_a_report_in_the_normal_round", start: reviewAssigned,
+			events: []workflow.Event{workflow.NewReport(200, reviewPass)},
+			check: func(t *testing.T, states []workflow.State, _ [][]workflow.Effect) {
+				s := states[0]
+				if s.Tasks[0].State != workflow.TaskRunning || !slices.ContainsFunc(s.Evidence, func(a workflow.Attestation) bool {
+					return a.Task == "a" && a.Verdict == workflow.VerdictRead
+				}) {
+					t.Fatalf("assigned review must stay in its ordinary round and record a read: %+v", s)
 				}
 			},
 		},

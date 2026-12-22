@@ -76,7 +76,7 @@ func (g *codecGen) state() workflow.State {
 	return workflow.State{Issue: g.text(), Tree: g.text(), Generation: g.num(), Owner: g.text(), Lingers: g.flag(),
 		MergerOwed: codecList(g, (*codecGen).mergerDebt), Receipts: codecList(g, (*codecGen).mergerReceipt), Attests: g.flag(),
 		Evidence: codecList(g, (*codecGen).attestation), Told: codecList(g, (*codecGen).told),
-		PullRequest: g.pullRequest(), Implementer: g.text(), MovedAt: core.Time(g.num()),
+		PullRequest: g.pullRequest(), ReviewAssigned: g.flag(), Implementer: g.text(), MovedAt: core.Time(g.num()),
 		Tasks: codecList(g, (*codecGen).task), Runs: codecList(g, (*codecGen).run),
 		Rows: codecList(g, (*codecGen).row), Applied: codecList(g, (*codecGen).applied),
 		Owed: codecList(g, (*codecGen).owed), LastEffect: core.EffectID(g.num()),
@@ -389,6 +389,13 @@ func TestCodecAgreesWithLean(t *testing.T) {
 	}{
 		{"State", codecRoundTrip(leancopy.KindState, (*codecGen).state, leancopy.PutState, leancopy.GetState,
 			leancopy.MarkState)},
+		{"StateReviewAssigned", func() error {
+			plain := workflow.State{PullRequest: workflow.PullRequest{Head: "h2"}, Implementer: "impl"}
+			assigned := plain
+			assigned.ReviewAssigned = true
+			return leancodec.RoundTrip(leancopy.Copy, leancopy.KindState, []workflow.State{plain, assigned},
+				leancopy.PutState, leancopy.GetState, leancopy.MarkState)
+		}},
 		{"PullRequest", codecRoundTrip(leancopy.KindPullRequest, (*codecGen).pullRequest, leancopy.PutPullRequest,
 			leancopy.GetPullRequest, leancopy.MarkPullRequest)},
 		{"Task", codecRoundTrip(leancopy.KindTask, (*codecGen).task, leancopy.PutTask, leancopy.GetTask,
