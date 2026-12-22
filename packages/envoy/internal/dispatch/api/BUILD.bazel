@@ -947,3 +947,11 @@ go_control_test(
     library = ":api",
     patch = "//scripts:e2e/testdata/issue-create-receiver-v1-only.patch",
 )
+
+# keep
+go_control_test(
+    name = "control_composed_workflows_apply_caller_create_scope",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":api",
+    patch = "//scripts:e2e/controls/composed-workflows/apply-caller-create-scope.patch",
+)

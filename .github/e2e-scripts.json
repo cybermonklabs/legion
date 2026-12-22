@@ -281,14 +281,14 @@
     {
       "script": "composed-workflows.sh",
       "go_version_file": "packages/daemon/go.mod",
-      "apt": [],
+      "apt": ["postgresql-client"],
       "bun": true,
       "omp": false,
       "jj": true,
       "dispatch_only": true,
       "evidence_variable": "COMPOSED_WORKFLOWS_EVIDENCE_DIR",
       "timeout_minutes": 25,
-      "why_hosted": "The reader proof builds real Dispatch and daemon code, drives the real CLI and uses local Git, NATS and isolated PostgreSQL databases with pgvector. It needs Go, Bun after bun install, git, jj, jq, tar, awk, python3 and the runner's libpq. The default runs readers only and needs no pg_dump. Later unavailable cases fail. The previous producer is fetched into scratch if this checkout lacks it. Manual writer captures also need pg_dump. Its dispatch_only route runs it by workflow_dispatch on the exact branch head, and the nightly passes over it. No model, OMP process, live session database, cluster or external GitHub service is used."
+      "why_hosted": "The composed workflow proof uses real Dispatch, Legion, the CLI, local Git, NATS and isolated PostgreSQL databases with pgvector. The default runs readers; the driver also accepts unplanned-takeover, handover, identity, nested, mixed, scoped-view, upgrade and views. Upgrade takes the earlier writer's paired dumps and needs pg_restore. Views builds the web app and starts the workspace's pinned Chromium. The dispatch_only route runs the default on the exact branch head; the nightly excludes it. No model or production service is used."
     },
     {
       "script": "owner-steps-client.sh",

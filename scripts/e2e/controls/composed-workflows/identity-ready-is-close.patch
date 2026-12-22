@@ -1,0 +1,9 @@
+diff --git a/packages/daemon/internal/daemon/sub_workflow_test.go b/packages/daemon/internal/daemon/sub_workflow_test.go
+--- a/packages/daemon/internal/daemon/sub_workflow_test.go
++++ b/packages/daemon/internal/daemon/sub_workflow_test.go
+@@ -479,4 +479,5 @@
+ 	childHead := r.lasts["work"]
+ 	w.takeReport(childHead)
++	r.person(http.MethodPatch, "/api/v1/issues/"+w.child, map[string]string{"status": "done"}, http.StatusOK, nil)
+ 	w.requireOpenBeforePass()
+ 	r.key = w.parent

@@ -9,6 +9,8 @@ Run this proof in CI or a build Job, not in an issue pod:
 bash scripts/e2e/composed-workflows.sh --cases readers --evidence-dir DIR
 bash scripts/e2e/composed-workflows.sh --cases unplanned-takeover --evidence-dir DIR
 bash scripts/e2e/composed-workflows.sh --cases handover --evidence-dir DIR
+bash scripts/e2e/composed-workflows.sh --cases nested,identity,mixed,scoped-view,views --evidence-dir DIR
+bash scripts/e2e/composed-workflows.sh --cases upgrade --upgrade-input CAPTURE_DIR --evidence-dir DIR
 bash scripts/e2e/composed-workflows.sh --control remove-issue --evidence-dir DIR
 bash scripts/e2e/composed-workflows.sh --control drop-client-issue --evidence-dir DIR
 bash scripts/e2e/composed-workflows.sh \
@@ -27,16 +29,50 @@ The proof starts no database.
 The shared [live-daemon harness](lib/live-daemon-proof.md#liblive-daemon-proofsh) starts NATS, using `LEGION_E2E_NATS_BIN` when supplied.
 Only agents/runtime, the external listener and GitHub's external API have substitutes.
 Repository operations use `githubtest.GitRepository` and real Git.
-The public-admission fixture boots the full daemon without seeded issue, claim or progress rows.
+Readers and unplanned takeover start through public admission without seeded issue, claim or progress rows.
 
-The stable case names are `readers,index,identity,needs,unplanned-takeover,handover,subset,upgrade,views,child-wait-defaults,disposition`.
-`readers`, `unplanned-takeover` and `handover` are available.
+The stable case names are `readers,index,identity,needs,unplanned-takeover,handover,subset,upgrade,views,child-wait-defaults,disposition,nested,mixed,scoped-view`.
+Available cases are `readers`, `unplanned-takeover`, `handover`, `identity`, `nested`, `mixed`, `scoped-view`, `upgrade` and `views`.
 A requested unknown, unavailable, duplicate, skipped, unmatched or incomplete case fails rather than reporting a partial pass.
 Each available case is one `TestComposedWorkflowsLive` subtest.
 When the command selects several cases, each gets its own broker and evidence subdirectory.
 The shared run reads the top-level test's line with [lib/go-tests-passed.sh](lib/go-tests-passed.md), and the script makes it in a subshell, as the subshell's last command.
 The script then reads each named case's line the same way, and its completion record, in its own `cases` check.
 Its last line is `composed workflows cases: PASS …`, or `FAIL at <check>` (for a writer capture, `composed workflow writer capture cases`).
+
+## Sub-workflows
+
+`nested` drives both inline workflows on Git: a conflicting join repaired before a dependent starts, and a sub-owner's explicit acceptance of its pull request.
+The driver reads the actual Dispatch merge gate at that head and captures the acceptance line from `dispatch steps`.
+The controls `nested-top-level`, `nested-ignore-part-cycle` and `nested-no-acceptance` change the ownership of one part, omit parts from wait-cycle checking, and withhold acceptance, respectively.
+
+`identity` selects a bound child, records its failed and replacement attempts, repeats the plan selection and start event, and proves that the same records appear in the parent and child.
+It closes the child and parent only after a verification pass on the actual containing squash merge.
+`identity-proxy-start` starts duplicate parent work, and `identity-ready-is-close` closes the child before verification.
+
+`mixed` runs the listed steps of a bound reference and an independent inline task before the child reports.
+The inline task with the declared dependency starts only after the report.
+Use `mixed-wrong-identity`, `mixed-unneeded-wait` and `mixed-missing-wait` to change one of those boundaries at a time.
+
+`scoped-view` verifies the architect cannot create an ordinary issue without issue-create scope and that the daemon still creates exactly one non-executable inline view from its plan.
+`apply-caller-create-scope` applies the ordinary issue-create check to the keyed view creation.
+
+`views` needs Playwright Chromium and its host libraries.
+The driver resolves the browser from the workspace's Playwright package, installs that version if absent, and builds the current web app.
+It opens the existing parent Steps tab, follows the child link, and captures both mounted pages while the daemon drives the failed attempt, its replacement, and pending production verification.
+`views-independent-progress` leaves the child on its earlier independent progress while the parent continues to update.
+
+`upgrade` requires `planned-child-operations.json`, `planned-child-daemon.dump` and `planned-child-dispatch.dump` in `--upgrade-input`.
+The two-release harness writes those files under `--capture-early`; the current release does not seed the saved wait, step or owed start.
+The driver restores the pair into blank isolated databases, applies both server migrations, reads the old and new client forms, and releases the earlier writer's pending delivery.
+It runs identity and unplanned takeover against the same upgraded databases and records the supplied files' hashes.
+Use `--upgrade-input CAPTURE_DIR` with `upgrade-independent-view`, `upgrade-regenerate-step` or `upgrade-unsupported-write` to test loss of the canonical binding, a rewritten step identity or a partial write on refusal.
+
+Run a control alone, for example:
+
+```sh
+bash scripts/e2e/composed-workflows.sh --control identity-proxy-start --evidence-dir DIR
+```
 
 ## Taking in unplanned work
 
@@ -140,7 +176,7 @@ It changes no production source or generated code.
 It accepts only the two forms that producer can write, never owner/part or multi-task states.
 The reader case adds only `packages/daemon/internal/dispatch/composed_previous_reader_test.go` to the previous archive, after building its Dispatch.
 This overlay compiles that release's `PlanDocument` as a test binary.
-The controls archive one `HEAD` commit and apply the patch from that archive.
+Controls archive one `HEAD` commit and either apply its patch or select a single altered fixture input.
 The control run's `producer-manifest.json` records that same revision.
 Commit source and patch changes before measuring a control: it does not copy working-tree edits or untracked files.
 `remove-issue` and `drop-client-issue` require the named reader assertion to fail.
@@ -148,4 +184,4 @@ Commit source and patch changes before measuring a control: it does not copy wor
 `fresh-adoption`, `management-fence`, `skip-acknowledgement` and `forget-skipped` select `handover` and require their named [assertions](control-patches.md#handover-assertions) to fail.
 Neither a build failure nor a fixture failure satisfies a control.
 The control installs the copy's dependencies with `bun install --frozen-lockfile`.
-A pull request that changes a patch, this driver or the code a patch applies to applies and builds that patch in the build graph, with no run ([control patches](control-patches.md)).
+The [control inventory](control-patches.md) lists the patch builds and controls that require their off-box runtime.

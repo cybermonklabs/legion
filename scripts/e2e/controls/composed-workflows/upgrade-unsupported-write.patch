@@ -1,0 +1,11 @@
+diff --git a/packages/daemon/internal/daemon/composed_workflows_upgrade_test.go b/packages/daemon/internal/daemon/composed_workflows_upgrade_test.go
+--- a/packages/daemon/internal/daemon/composed_workflows_upgrade_test.go
++++ b/packages/daemon/internal/daemon/composed_workflows_upgrade_test.go
+@@ -216,4 +216,7 @@
+ 	owner.endTurn()
+ 	wantWorkflowRefusal(t, status, body, "unavailable-role", "unrunnable")
++	if tag, err := r.st.Pool().Exec(t.Context(), `update issues set tree=key where key=$1 and tree<>key`, fixture.Child); err != nil || tag.RowsAffected() != 1 {
++		t.Fatalf("control could not partially change ownership on refusal: %v", err)
++	}
+ 	if after := selectedAndOwner(); after != before {
+ 		t.Fatalf("unsupported write changed ownership or selected plan: %s -> %s", before, after)

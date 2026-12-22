@@ -105,7 +105,9 @@ type tasksRig struct {
 	git fixturegit.Runner
 	pod *tasksPod
 	// conflicting has tasks a and c each change the one line of x.txt main holds.
-	conflicting bool
+	conflicting   bool
+	conflictTasks [2]string
+	repairTask    string
 	// omits, where a test sets it before the boot, is a need the fake GitHub leaves out of a join
 	// while it answers as though the need were in it (joinOmission): the stand-in of a GitHub that
 	// lies, which no positive walk sets.
@@ -121,6 +123,8 @@ type tasksRig struct {
 	// attestationCompareControl is the one false ancestry answer of the old-test-pass control.
 	// It is guarded by githubMu and is empty in every positive walk.
 	attestationCompareControl string
+
+	githubBefore func(*http.Request)
 
 	// What the walk saw.
 	// queue holds the prompts nextPrompt took while waiting for others (takeStarts, stepWhere).
@@ -198,10 +202,14 @@ type takenPrompt struct {
 // task's id in the order the document lists them, the ids of the tasks each needs, and its steps
 // attribute.
 type tasksPlan struct {
-	order  []string
-	needs  map[string][]string
-	steps  map[string]string
-	merges []string
+	order   []string
+	needs   map[string][]string
+	steps   map[string]string
+	owners  map[string]string
+	parents map[string]string
+	issues  map[string]string
+	merges  []string
+	attests map[string][]string
 }
 
 // examplePlan is the spec's example plan: a and b run `implementer
@@ -227,7 +235,12 @@ func newTasksRig(t *testing.T, conflicting bool, models ...string) *tasksRig {
 // default_steps.
 func newTasksRigWith(t *testing.T, conflicting bool, project config.Project, models ...string) *tasksRig {
 	t.Helper()
-	proof := newLiveProofOn(t, workflowNATS(t))
+	return newTasksRigOn(t, workflowNATS(t), conflicting, project, models...)
+}
+
+func newTasksRigOn(t *testing.T, broker string, conflicting bool, project config.Project, models ...string) *tasksRig {
+	t.Helper()
+	proof := newLiveProofOn(t, broker)
 	if len(models) != 0 {
 		proof.cfg.Models = models
 	}
@@ -264,11 +277,21 @@ func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig 
 	root := t.TempDir()
 	r := &tasksRig{repo: githubtest.GitRepository(t, "acme", "widgets", "main"), root: root,
 		git: fixturegit.Isolated(t, filepath.Join(root, "home")), conflicting: conflicting,
+		conflictTasks: [2]string{"a", "c"}, repairTask: "d",
 		merged: map[int]string{}, told: map[string]toldCopy{}, firstRunning: map[string]map[string]record.TaskState{},
 		conflictsAtStart: map[string][]string{}, lasts: map[string]string{}, tested: map[string]string{},
 		changesAsked: map[string]int{}, ended: map[claim.Token]bool{}}
 	r.repo.Commit(t, "main", map[string]string{"x.txt": tasksMainLine}, "x.txt holds one line")
-	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: r.serveGitHub})
+	// App access must use GitHub's installation and token routes, but commits and refs
+	// must still come from the real repository rather than the installation fixture's graph.
+	app := rigGitHubCore{t: t, repository: liveRepo}
+	routes := http.NewServeMux()
+	routes.HandleFunc("GET /app/installations", app.installations)
+	routes.HandleFunc("GET /repos/"+liveRepo+"/installation", app.installation)
+	routes.HandleFunc("POST /app/installations/{id}/access_tokens", app.accessToken)
+	routes.HandleFunc("GET /installation/repositories", app.repositories)
+	routes.HandleFunc("/", r.serveGitHub)
+	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: routes.ServeHTTP})
 	// Registered before the boot, so it runs after the daemon's stop and reads all it did.
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -322,26 +345,44 @@ const tasksRigLoadSettle = time.Millisecond
 func (r *tasksRig) planText(p tasksPlan) string {
 	var text strings.Builder
 	roles := planmodel.BuiltinRoles()
+	refs := func(tasks []string) string {
+		named := make([]string, len(tasks))
+		for i, task := range tasks {
+			named[i] = "dispatch://" + r.key + "/artifact/plan-md#b-" + task
+		}
+		return strings.Join(named, " ")
+	}
 	for _, task := range p.order {
-		attributes := ""
-		if refs := p.needs[task]; len(refs) > 0 {
-			named := make([]string, len(refs))
-			for i, need := range refs {
-				named[i] = "dispatch://" + r.key + "/artifact/plan-md#b-" + need
-			}
-			list := strings.Join(named, " ")
-			attributes = ` needs="` + list + `"`
-			if !slices.ContainsFunc(strings.Fields(p.steps[task]), func(word string) bool {
-				role, _, _ := strings.Cut(strings.TrimPrefix(word, planmodel.JoinMark), ":")
-				return roles[role].Type == planmodel.TypeImplementation
-			}) {
-				attributes += ` attests="` + list + `"`
-			}
+		fmt.Fprintf(&text, ":::plan_task{#%s", task)
+		if needs := p.needs[task]; len(needs) > 0 {
+			fmt.Fprintf(&text, " needs=%q", refs(needs))
+		}
+		attests := p.attests[task]
+		if p.attests == nil && len(p.owners) == 0 && len(p.issues) == 0 && !slices.ContainsFunc(strings.Fields(p.steps[task]), func(word string) bool {
+			role, _, _ := strings.Cut(strings.TrimPrefix(word, planmodel.JoinMark), ":")
+			return roles[role].Type == planmodel.TypeImplementation
+		}) {
+			attests = p.needs[task]
+		}
+		if len(attests) > 0 {
+			fmt.Fprintf(&text, " attests=%q", refs(attests))
 		}
 		if slices.Contains(p.merges, task) {
-			attributes += ` merges="true"`
+			text.WriteString(` merges="true"`)
 		}
-		fmt.Fprintf(&text, ":::plan_task{#%s%s steps=%q}\nWrite %s.txt, the work of task %s.\n:::\n\n", task, attributes, p.steps[task], task, task)
+		if owner := p.owners[task]; owner != "" {
+			fmt.Fprintf(&text, " owner=%q", owner)
+		}
+		if steps, named := p.steps[task]; named || (p.owners[task] == "" && p.issues[task] == "") {
+			fmt.Fprintf(&text, " steps=%q", steps)
+		}
+		if parent := p.parents[task]; parent != "" {
+			fmt.Fprintf(&text, " parent=%q", refs([]string{parent}))
+		}
+		if issue := p.issues[task]; issue != "" {
+			fmt.Fprintf(&text, " issue=%q", "dispatch://"+issue)
+		}
+		fmt.Fprintf(&text, "}\nWrite %s.txt, the work of task %s.\n:::\n\n", task, task)
 	}
 	return text.String()
 }
@@ -623,6 +664,9 @@ func (r *tasksRig) podLaunches() ([]tasksPodLaunch, []string) {
 // (omits), whose merge is answered 204 with nothing merged (mergeDropped) and whose compare with
 // any head is answered ahead (compareFaked). Every other request is a 404, noted for diagnose.
 func (r *tasksRig) serveGitHub(w http.ResponseWriter, req *http.Request) {
+	if r.githubBefore != nil {
+		r.githubBefore(req)
+	}
 	r.githubMu.Lock()
 	oldPassControl := r.attestationCompareControl != "" && req.URL.Path == r.attestationCompareControl
 	r.githubMu.Unlock()
@@ -1333,6 +1377,13 @@ func (r *tasksRig) stepWhere(what string, want func(taskStep) bool) (*stepClaima
 	}
 }
 
+func (r *tasksRig) signOffAs(c *stepClaimant, issue, task string) (int, string) {
+	r.t.Helper()
+	status, body := r.d.request(http.MethodPost, "/legion/v1/signoff",
+		api.SignOffRequest{GrantID: c.grant(), Issue: issue, Task: task}, false)
+	return status, string(body)
+}
+
 // workStep is c's agent working step, a step of a task it took, as the step's phase does: a review
 // requests changes while the walk is to ask for some of its task (changesAsked), and approves
 // otherwise. afterStep then runs, where a test set it.
@@ -1372,7 +1423,7 @@ func (r *tasksRig) workOf(task string) map[string]string {
 		work += fmt.Sprintf("revision %d\n", attempt-1)
 	}
 	files := map[string]string{task + ".txt": work}
-	if r.conflicting && (task == "a" || task == "c") {
+	if r.conflicting && slices.Contains(r.conflictTasks[:], task) {
 		files["x.txt"] = "the line task " + task + " wrote\n"
 	}
 	return files
@@ -1395,7 +1446,7 @@ func (r *tasksRig) implement(c *stepClaimant, step taskStep) api.HandoffComplete
 	if _, err := r.git.Try(at, "git", "merge-base", "--is-ancestor", "HEAD", "origin/"+step.branch); err == nil {
 		r.inPod(step.dir, "merge", "--quiet", "--ff-only", "origin/"+step.branch)
 	}
-	if step.task == "d" && step.place == 1 {
+	if step.task == r.repairTask && step.place == 1 {
 		r.repairJoin(step)
 	}
 	for path, content := range r.workOf(step.task) {
@@ -1411,7 +1462,7 @@ func (r *tasksRig) implement(c *stepClaimant, step taskStep) api.HandoffComplete
 		t.Fatalf("GitHub holds %s at %s after the implementer of task %s pushed %s from %s", step.branch, head, step.task, last, step.dir)
 	}
 	r.lasts[step.task] = last
-	if step.task == "d" && r.conflicting {
+	if step.task == r.repairTask && r.conflicting {
 		r.joinRepaired = r.repo.Head(t, step.branch+claim.JoinBranchSuffix)
 	}
 	if r.openPullOf(step.branch) == 0 {
@@ -1454,7 +1505,7 @@ func (r *tasksRig) repairJoin(step taskStep) {
 	_, _ = r.pod.gitLocked(r.local(r.key, step.dir), merge...)
 	r.pod.mu.Unlock()
 	lines := ""
-	for _, task := range []string{"a", "c"} {
+	for _, task := range r.conflictTasks {
 		lines += "the line task " + task + " wrote\n"
 	}
 	if err := os.WriteFile(filepath.Join(r.local(r.key, step.dir), "x.txt"), []byte(lines), 0o644); err != nil {
@@ -1585,18 +1636,22 @@ func (r *tasksRig) landPull(step taskStep) (head, sha, event string, landed time
 	}
 	r.hub(step.task, http.MethodPost, "/repos/"+liveRepo+"/merges", map[string]string{"base": "main", "head": step.branch,
 		"commit_message": fmt.Sprintf("Merge pull request #%d from %s", number, step.branch)}, http.StatusCreated, &merge)
-	landed = time.Now()
-	r.hub(step.task, http.MethodPatch, fmt.Sprintf("/repos/%s/pulls/%d", liveRepo, number), map[string]string{"state": "closed"}, http.StatusOK, nil)
-	r.githubMu.Lock()
-	r.merged[number] = merge.SHA
-	r.githubMu.Unlock()
-	landed = landed.UTC()
-	event = publishRigPull(&r.liveProof, rigGitHubPull{
-		number: number, repository: liveRepo, branch: step.branch, head: head, base: "main",
-		merged: true, merge: merge.SHA, mergedAt: landed, updatedAt: landed,
-	}, r.key+": "+step.task, "Dispatch: "+r.key, "closed", fmt.Sprintf("pr-%d-merged", number))
+	landed = time.Now().UTC()
+	event = r.announceTaskMerge(step, number, head, merge.SHA, landed)
 	r.waitProcessed(event)
 	return head, merge.SHA, event, landed, number
+}
+
+func (r *tasksRig) announceTaskMerge(step taskStep, number int, head, merge string, landed time.Time) string {
+	r.t.Helper()
+	r.hub(step.task, http.MethodPatch, fmt.Sprintf("/repos/%s/pulls/%d", liveRepo, number), map[string]string{"state": "closed"}, http.StatusOK, nil)
+	r.githubMu.Lock()
+	r.merged[number] = merge
+	r.githubMu.Unlock()
+	return publishRigPull(&r.liveProof, rigGitHubPull{
+		number: number, repository: liveRepo, branch: step.branch, head: head, base: "main",
+		merged: true, merge: merge, mergedAt: landed, updatedAt: landed,
+	}, r.key+": "+step.task, "Dispatch: "+r.key, "closed", fmt.Sprintf("pr-%d-merged", number))
 }
 
 // diagnose is what the rig saw, for a failure: the tasks as the store holds them, the order the

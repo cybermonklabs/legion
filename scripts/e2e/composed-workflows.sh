@@ -12,9 +12,10 @@ cases_given=
 writer=
 forms=
 control=
+upgrade_input=
 evidence=${COMPOSED_WORKFLOWS_EVIDENCE_DIR:-}
 usage() {
-  echo "usage: $0 [--cases readers,unplanned-takeover,handover] [--control NAME] [--evidence-dir DIR]" >&2
+  echo "usage: $0 [--cases NAME[,NAME...]] [--control NAME] [--upgrade-input DIR] [--evidence-dir DIR]" >&2
   echo "       $0 --capture-writer HASH --forms ordinary-child,held-parent --evidence-dir DIR" >&2
   exit 2
 }
@@ -25,6 +26,7 @@ while (($#)); do
     --capture-writer) (($# >= 2)) || usage; writer=$2; shift 2 ;;
     --forms) (($# >= 2)) || usage; forms=$2; shift 2 ;;
     --control) (($# >= 2)) || usage; control=$2; shift 2 ;;
+    --upgrade-input) (($# >= 2)) || usage; upgrade_input=$2; shift 2 ;;
     --evidence-dir) (($# >= 2)) || usage; evidence=$2; shift 2 ;;
     --help|-h) usage ;;
     *) usage ;;
@@ -48,8 +50,8 @@ else
   IFS=, read -r -a selected_cases <<<"$cases"
   for item in "${selected_cases[@]}"; do
     case "$item" in
-      readers|unplanned-takeover|handover) ;;
-      index|identity|needs|subset|upgrade|views|child-wait-defaults|disposition)
+      readers|unplanned-takeover|handover|identity|mixed|nested|scoped-view|upgrade|views) ;;
+      index|needs|subset|child-wait-defaults|disposition)
         refuse_input "case $item is not available" ;;
       *) refuse_input "unknown case $item" ;;
     esac
@@ -59,6 +61,17 @@ else
 fi
 for tool in go bun git jj jq tar awk python3; do command -v "$tool" >/dev/null || refuse_input "$tool is required"; done
 if [[ -n "$writer" ]]; then command -v pg_dump >/dev/null || refuse_input 'pg_dump is required for writer captures'; fi
+if [[ "$declared_cases" == *,upgrade,* || "$control" == upgrade-* ]]; then
+  [[ -n "$upgrade_input" && -d "$upgrade_input" ]] ||
+    refuse_input 'UNKNOWN upgrade input: --upgrade-input must name the two-release harness capture directory'
+  upgrade_input=$(cd "$upgrade_input" && pwd -P)
+  for file in planned-child-operations.json planned-child-daemon.dump planned-child-dispatch.dump; do
+    [[ -s "$upgrade_input/$file" ]] || refuse_input "UNKNOWN upgrade input: missing $file"
+  done
+  command -v pg_restore >/dev/null || refuse_input 'pg_restore is required for upgrade'
+elif [[ -n "$upgrade_input" ]]; then
+  refuse_input '--upgrade-input is only for upgrade'
+fi
 [[ -d "$root/node_modules" ]] || refuse_input 'run bun install at the checkout root first'
 [[ -n "${LEGION_TEST_PG_DSN:-}" ]] || refuse_input 'LEGION_TEST_PG_DSN must name an isolated loopback test server'
 # These are never read, copied or handed to a child, even if the caller is a live agent pane.
@@ -109,6 +122,40 @@ if [[ -n "$control" ]]; then
     forget-skipped)
       control_case=handover; assertion="handover fresh architect: the taken issue's next architect start resumed the old session"
       sources=(packages/daemon/internal/workflow/take_over.go) ;;
+    identity-proxy-start)
+      control_case=identity; assertion='the reference started parent executions of the child'
+      sources=(packages/daemon/internal/daemon/sub_workflow_test.go) ;;
+    identity-ready-is-close)
+      control_case=identity; assertion='workflow closed before its production check passed'
+      sources=(packages/daemon/internal/daemon/sub_workflow_test.go) ;;
+    mixed-wrong-identity)
+      control_case=mixed; assertion='the independent inline task ran under the wrong issue identity'; patch_names=() ;;
+    mixed-unneeded-wait)
+      control_case=mixed; assertion='the independent inline task waited on a child without a declared prerequisite'; patch_names=() ;;
+    mixed-missing-wait)
+      control_case=mixed; assertion='the dependent inline task ran before the child reported readiness'; patch_names=() ;;
+    nested-top-level)
+      control_case=nested; assertion='h started before f2 was done'; patch_names=() ;;
+    nested-no-acceptance)
+      control_case=nested; assertion='no sub-owner acceptance at'; patch_names=() ;;
+    nested-ignore-part-cycle)
+      control_case=nested; assertion='the plan took the four-part wait cycle'
+      sources=(packages/daemon/internal/plan/validate_waits.go) ;;
+    apply-caller-create-scope)
+      control_case=scoped-view; assertion='selecting an inline workflow made no child view'
+      sources=(packages/envoy/internal/dispatch/api/sub_workflow.go) ;;
+    upgrade-independent-view)
+      control_case=upgrade; assertion='parent steps omit f'\''s child link'
+      sources=(packages/envoy/internal/dispatch/workflowstore/plans.go) ;;
+    upgrade-regenerate-step)
+      control_case=upgrade; assertion='migration lost the retained step identity or completion'
+      sources=(packages/daemon/internal/daemon/composed_workflows_upgrade_test.go) ;;
+    upgrade-unsupported-write)
+      control_case=upgrade; assertion='unsupported write changed ownership or selected plan'
+      sources=(packages/daemon/internal/daemon/composed_workflows_upgrade_test.go) ;;
+    views-independent-progress)
+      control_case=views; assertion='child page disagrees with canonical workflow at retry'
+      sources=(packages/dispatch/e2e/canonical-workflow.e2e.ts) ;;
     *) refuse_input "unknown control $control" ;;
   esac
   [[ -z "$cases_given" || "$cases" == "$control_case" ]] ||
@@ -118,26 +165,89 @@ if [[ -n "$control" ]]; then
   git -C "$root" archive "$LEGION_E2E_COMPOSED_HARNESS_REVISION" | tar -x -C "$scratch/control"
   (cd "$scratch/control" && bun install --frozen-lockfile) >"$evidence/control-bun-install.log" 2>&1 ||
     refuse_input "bun install in the control's copy failed; see $evidence/control-bun-install.log"
-  patches=()
-  for name in "${patch_names[@]}"; do
-    patches+=("$scratch/control/scripts/e2e/controls/composed-workflows/$name.patch")
-  done
-  cat "${patches[@]}" >"$evidence/control.patch"
-  git -C "$scratch/control" apply "${patches[@]}"
+  control_args=(--cases "$control_case" --evidence-dir "$evidence/run")
+  if [[ "$control_case" == upgrade ]]; then control_args+=(--upgrade-input "$upgrade_input"); fi
+  if ((${#patch_names[@]})); then
+    patches=()
+    for name in "${patch_names[@]}"; do
+      patches+=("$scratch/control/scripts/e2e/controls/composed-workflows/$name.patch")
+    done
+    cat "${patches[@]}" >"$evidence/control.patch"
+    git -C "$scratch/control" apply "${patches[@]}"
+    sha256sum "${patches[@]}" >"$evidence/control-source.sha256"
+    for source in "${sources[@]}"; do
+      sha256sum "$scratch/control/$source" >>"$evidence/control-source.sha256"
+    done
+  else
+    export COMPOSED_WORKFLOWS_CONTROL="$control"
+  fi
   export LEGION_E2E_COMPOSED_HARNESS_REVISION
   status=0
-  bash "$scratch/control/scripts/e2e/composed-workflows.sh" --cases "$control_case" --evidence-dir "$evidence/run" >"$evidence/control.log" 2>&1 || status=$?
+  bash "$scratch/control/scripts/e2e/composed-workflows.sh" "${control_args[@]}" >"$evidence/control.log" 2>&1 || status=$?
   [[ "$status" -ne 0 ]] || refuse_input "control $control passed; its behavioral assertion did not fail"
   awk -v expected="$assertion" 'index($0, expected) { found=1 } END { exit !found }' "$evidence/control.log" ||
     refuse_input "control failed before its required behavioral assertion; see $evidence/control.log"
-  sha256sum "${patches[@]}" >"$evidence/control-source.sha256"
-  for source in "${sources[@]}"; do
-    sha256sum "$scratch/control/$source" >>"$evidence/control-source.sha256"
-  done
   jq -n --arg control "$control" --arg assertion "$assertion" --argjson status "$status" \
     '{control:$control, assertion:$assertion, failing_status:$status, complete:true}' >"$evidence/control.json"
   echo "CONTROL $control: observed required behavioral failure (exit $status); evidence: $evidence"
   exit 0
+fi
+
+if [[ "$declared_cases" == *,views,* ]]; then
+  chromium=$(cd "$root/packages/dispatch" && bun -e 'const { chromium } = await import("@playwright/test"); console.log(chromium.executablePath())')
+  if [[ ! -x "$chromium" ]]; then
+    (cd "$root/packages/dispatch" && bunx playwright install chromium)
+  fi
+  [[ -x "$chromium" ]] || refuse_input "pinned Chromium not executable: $chromium"
+  (cd "$root/packages/dispatch" && bun run build:contracts && bun run build:web) >"$evidence/browser-web-build.log" 2>&1
+  export LEGION_E2E_COMPOSED_CHROMIUM="$chromium"
+fi
+if [[ -n "$upgrade_input" ]]; then
+  export LEGION_E2E_COMPOSED_UPGRADE_INPUT="$upgrade_input"
+  (cd "$upgrade_input" && sha256sum planned-child-operations.json planned-child-daemon.dump planned-child-dispatch.dump) >"$evidence/upgrade-input.sha256"
+fi
+if [[ "$declared_cases" == *,nested,* ]]; then
+  gate_source="$scratch/composition-gate.go"
+  cat >"$gate_source" <<'GO'
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"log"
+	"os"
+	"strconv"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+func main() {
+	ctx := context.Background()
+	db, err := store.Open(ctx, os.Getenv("COMPOSED_GATE_DSN"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Pool.Close()
+	number, err := strconv.Atoi(os.Args[4])
+	if err != nil {
+		log.Fatal(err)
+	}
+	gate := api.NewGateReader(api.Deps{Store: db}, nil)
+	result, err := gate.ResultsAt(ctx, os.Args[1], os.Args[2], os.Args[3], "", number, mergebot.SnapshotChecks{})
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(result); err != nil {
+		log.Fatal(err)
+	}
+}
+GO
+  jq -n --arg path "$root/packages/envoy/cmd/composition-gate/main.go" --arg file "$gate_source" \
+    '{Replace:{($path):$file}}' >"$scratch/gate-overlay.json"
+  go -C "$root/packages/envoy" build -overlay "$scratch/gate-overlay.json" -o "$scratch/composition-gate" ./cmd/composition-gate
+  export LEGION_E2E_COMPOSED_GATE="$scratch/composition-gate"
 fi
 
 # Archive production bytes by hash. If a shallow checkout lacks them, fetch into a scratch Git

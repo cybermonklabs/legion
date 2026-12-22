@@ -223,8 +223,13 @@ func (r *ownerStepsRig) registerPlan(artifact string, version int) (int, string)
 // status and body.
 func (r *ownerStepsRig) registerPlanOf(issue, artifact string, version int) (int, string) {
 	r.t.Helper()
+	return r.registerPlanAs(r.worker(claim.RoleArchitect), issue, artifact, version)
+}
+
+func (r *ownerStepsRig) registerPlanAs(c *stepClaimant, issue, artifact string, version int) (int, string) {
+	r.t.Helper()
 	status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
-		GrantID: r.worker(claim.RoleArchitect).grant(), Issue: issue, ArtifactID: artifact, Version: version}, false)
+		GrantID: c.grant(), Issue: issue, ArtifactID: artifact, Version: version}, false)
 	return status, string(body)
 }
 
@@ -253,6 +258,17 @@ func (r *ownerStepsRig) openGate(first phase.Phase) {
 // in once it has left admitted.
 func (r *ownerStepsRig) firstStep() phase.Phase {
 	r.t.Helper()
+	r.approveDesignGate()
+	var stands string
+	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave admitted once its gate opened", func() bool {
+		stands = string(r.d.state().Issues[r.key].Phase)
+		return stands != "" && stands != string(phase.Admitted)
+	})
+	return phase.Phase(stands)
+}
+
+func (r *ownerStepsRig) approveDesignGate() {
+	r.t.Helper()
 	spec := r.specs[r.key]
 	r.person(http.MethodPost, "/api/v1/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
@@ -260,12 +276,6 @@ func (r *ownerStepsRig) firstStep() phase.Phase {
 	if status != http.StatusOK {
 		r.t.Fatalf("register_gate of %s = %d %s, want 200", r.key, status, body)
 	}
-	var stands string
-	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave admitted once its gate opened", func() bool {
-		stands = string(r.d.state().Issues[r.key].Phase)
-		return stands != "" && stands != string(phase.Admitted)
-	})
-	return phase.Phase(stands)
 }
 
 // stepPhase is the phase a step of a plan runs as, which a step word names by its role.

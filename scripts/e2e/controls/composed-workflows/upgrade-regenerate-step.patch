@@ -1,0 +1,21 @@
+diff --git a/packages/daemon/internal/daemon/composed_workflows_upgrade_test.go b/packages/daemon/internal/daemon/composed_workflows_upgrade_test.go
+--- a/packages/daemon/internal/daemon/composed_workflows_upgrade_test.go
++++ b/packages/daemon/internal/daemon/composed_workflows_upgrade_test.go
+@@ -95,4 +95,17 @@
+ 	board.start()
+ 	newDispatch := versions(boardDB, "schema_migrations")
++	const replacement = "3d2fb2a7-0713-4085-a6c0-10b41baaec32"
++	if tag, err := boardDB.Pool().Exec(t.Context(),
++		`update workflow_nodes set id=$1 where kind='step' and id=$2`, replacement, fixture.StepID); err != nil || tag.RowsAffected() != 1 {
++		t.Fatalf("control could not regenerate the exact saved step id: %v", err)
++	}
++	if _, err := boardDB.Pool().Exec(t.Context(),
++		`update workflow_tuples set from_id=$1 where from_kind='step' and from_id=$2`, replacement, fixture.StepID); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := boardDB.Pool().Exec(t.Context(),
++		`update workflow_tuples set to_id=$1 where to_kind='step' and to_id=$2`, replacement, fixture.StepID); err != nil {
++		t.Fatal(err)
++	}
+ 	composedRetainedChild(t, board, dsn, fixture)
+ 	newDaemon := versions(daemonDB, "schema_version")

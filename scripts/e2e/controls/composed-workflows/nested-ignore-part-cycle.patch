@@ -1,0 +1,9 @@
+diff --git a/packages/daemon/internal/plan/validate_waits.go b/packages/daemon/internal/plan/validate_waits.go
+--- a/packages/daemon/internal/plan/validate_waits.go
++++ b/packages/daemon/internal/plan/validate_waits.go
+@@ -182,4 +182,5 @@
+ func partWaitReasons(tasks []Task, stepsOf func(Task) []WaitStep, partsOnly bool, found *reasons) {
++	tasks = slices.DeleteFunc(slices.Clone(tasks), func(task Task) bool { return task.PartOf != "" })
+ 	g := newPartWaitGraph(tasks, stepsOf, partsOnly)
+ 	component, count := components(g.edges)
+ 	members := make([]int, count)
