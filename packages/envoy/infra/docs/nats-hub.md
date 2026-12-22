@@ -243,6 +243,11 @@ moves the role lanes off a stream an older listener created with them lists the 
 `DispatchPermissions` holds it for the listener beside `envoy-dispatch`, which connects as
 Dispatch's user; `envoy-dispatch` itself owns no stream.
 A `machineId` or `sessionUser` user holds none of it, and an edge listener's grant takes it out.
+Render the hubs' users with that read first, and, where listeners connect through the auth
+callout, move the auth service to a release that grants it
+(`packages/envoy/internal/cipher/natscallout/decide.go`), and only then deploy a listener that
+lists the consumers this way: on a hub whose grant lacks the read, such a listener's start fails at
+its first page while the stream still carries the role lanes.
 
 The listener's send route asks whether a session's plugin still holds a NATS connection with one
 core request on the session's relay subject, `notifications.envoy.deliver.<session id>`, answered

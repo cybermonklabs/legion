@@ -6686,7 +6686,7 @@ After the session consumers' calls, in `ListenerPermissions`, `ListenerHostPermi
 `WebhookListenerHostPermissions`, and at the end of `DispatchPermissions`' publish list, comes the
 read of a page of the stream's consumer names, `$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`
 (`bus.StreamConsumerNamesSubject`), the one stream's alone.
-A listener's start that moves the role lanes off a stream an older listener created with them lists the stream's consumers with it, page by page, before it reads and updates each one; a grant without it refuses that start at its first page.
+A listener's start that moves the role lanes off a stream an older listener created with them lists the stream's consumers with it, page by page, before it reads each listed consumer and updates each whose one filter is `notifications.>`; a grant without it refuses that start at its first page.
 It reads names alone, no consumer's configuration.
 `HostPermissions`, `SessionPermissions` and the auth service's session grant hold none of it, and `EdgePermissions` takes it out, since an edge listener owns no stream.
 
@@ -7757,7 +7757,8 @@ a later release.
 The listener's set covers a stream it creates, or one a listener of the same names created. A
 stream an older listener created with the role lanes on it is migrated by the listener's start-up
 (`packages/envoy/internal/bus/stream.go`, `migrateRoleLanesOffStream`), which lists the stream's
-consumers, reads and updates every one, and purges the role lanes.
+consumers, reads each one it listed, updates each whose one filter is `notifications.>`, and
+purges the role lanes.
 The set grants the list (`$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`) and, through the session consumers' calls, the read and update of every consumer, but not the purge of `ENVOY_NOTIFICATIONS`.
 On such a stream, as on a hub given a backup of one, the server refuses the migration at its purge.
 The listener beside `envoy-dispatch`, which shares Dispatch's user and owns the stream (`bus.ConnectOwningStream`), attempts the same migration: its grant holds the list but reads no consumer but Dispatch's own durables and its listener's, so the server refuses it the read of the first other consumer the list names, and the start returns that refusal, naming the consumer.

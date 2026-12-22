@@ -23,12 +23,15 @@ import (
 )
 
 // captureFixtures is the -capture flag: with it, TestCaptureConsumerNamesPages writes what the
-// module's nats-server answers under testdata/, where TestTheConsumerNamesPagesAreReadAsTheServerAnswersThem
-// reads it, and without it it writes nothing.
+// server it takes (testnats.URL) answers under testdata/, where
+// TestTheConsumerNamesPagesAreReadAsTheServerAnswersThem reads it, and without it it writes nothing.
 var captureFixtures = flag.Bool("capture", false, "write the nats-server answers this package's fixtures hold under testdata/")
 
 // capturedServerVersion is the nats-server consumerNamesFile was captured from, which the file's
-// name carries, and capturedServer how the file names it.
+// name carries, and capturedServer how the file names it. The file's capture command needs
+// LEGION_TEST_NATS_URL to name a nats-server of this version, which writeFixture checks: the
+// servers the test services run, and the one go.mod pins, are v2.15.4, so a capture against them is
+// refused until this version and the file's name move to theirs.
 const (
 	capturedServerVersion = "2.15.1"
 	capturedServer        = "nats-server v" + capturedServerVersion
@@ -54,7 +57,7 @@ func writeFixture(t *testing.T, conn *nats.Conn, name string, fixture any) {
 	t.Logf("wrote testdata/%s", name)
 }
 
-// consumerNamesFile holds the answers of the module's nats-server to the page requests of the
+// consumerNamesFile holds the answers of nats-server v2.15.1 to the page requests of the
 // stream's consumer names that consumerNamesOn sends: TestCaptureConsumerNamesPages writes it, and
 // TestTheConsumerNamesPagesAreReadAsTheServerAnswersThem reads it as a start reads each page.
 const consumerNamesFile = "consumer-names-v" + capturedServerVersion + ".json"

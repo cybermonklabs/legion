@@ -73,9 +73,9 @@ func (js *streamInfoJetStream) PurgeStream(_ string, opts ...nats.JSOpt) error {
 	return nil
 }
 
-// heldNoConsumer is the page sender of the stream's consumer names that a start over a fake context
-// lists through, whose stream holds no consumer: one page with none, as the server answers a stream
-// with none (TestCaptureConsumerNamesPages' empty page), which ends the list.
+// heldNoConsumer is the page sender of the stream's consumer names for a start whose stream holds
+// no consumer, or that moves no role lane and so lists none: one page with none, as the server
+// answers a stream with none (TestCaptureConsumerNamesPages' empty page), which ends the list.
 func heldNoConsumer(context.Context, int) (consumerNamesPage, error) {
 	return consumerNamesPage{Limit: namesPage}, nil
 }

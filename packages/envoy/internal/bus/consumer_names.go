@@ -18,13 +18,8 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// StreamConsumerNamesSubject is the subject of a page of the notification stream's consumer names,
-// $JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS: the one read of a start that moves the role lanes off
-// a stream that still carries them lists the stream's consumers with (consumerNamesOn). Only a
-// listener's start owns the stream, and the listener beside envoy-dispatch connects as Dispatch's
-// user, so of the programs' grants only the listener's and Dispatch's hold it for that read
-// (natsgrant.Listener, natsgrant.Dispatch); the read-only grants hold it too (natsgrant.Measure,
-// natsgrant.JSRead, and the operator hold's release).
+// StreamConsumerNamesSubject is the subject of a request for one page of the notification stream's
+// consumer names (consumerNamesOn).
 const StreamConsumerNamesSubject = "$JS.API.CONSUMER.NAMES." + Stream
 
 // consumerNamesPage is one page of the stream's consumer names as the server answers it (nats-server

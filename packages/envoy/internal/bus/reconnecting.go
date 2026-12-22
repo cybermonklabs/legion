@@ -83,10 +83,7 @@ func Reconnecting(err error) error {
 }
 
 // namedRequests names a legacy JetStream request's reconnect error and ends an in-flight request
-// at the loss of its connection. Subscribe alone keeps the durable bind's own bound. No path of
-// this package calls a listing method, whose list answers no error: a start's migration lists the
-// stream's consumers with a page request of its own, which returns each page's error
-// (consumerNamesOn).
+// at the loss of its connection. Subscribe alone keeps the durable bind's own bound.
 type namedRequests struct {
 	nats.JetStreamContext
 	conn             *nats.Conn

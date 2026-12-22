@@ -212,7 +212,10 @@ func ConsumerRepairs() []string {
 // (listenerGrant), then the merge-state bucket's purge, which retires a record's earlier
 // generations without leaving a tombstone in that unexpiring bucket (internal/mergestate), and which
 // no Host, Dispatch or session set holds, then the session consumers' calls (sessionConsumerCalls)
-// and the read of the stream's consumer names (migrationNames), which Dispatch holds too.
+// and the read of the stream's consumer names (migrationNames), with which a start that owns the
+// stream lists its consumers before it moves the role lanes off a stream an older listener made
+// with them. Only a listener's start owns the stream, and the listener beside envoy-dispatch
+// connects as Dispatch's user, so Dispatch holds that read too.
 // Then come the session consumers' selection bucket's leader read and key writes (KVRecordStore of
 // consumernames.SessionBucket), which the fresh consumer naming mode keeps and the operator alone
 // creates, and last the repair claims' calls (ConsumerRepairs). ListenerHost, WebhookListener and
@@ -235,18 +238,8 @@ func Listener(machineID string) Permissions {
 	return grant
 }
 
-// migrationNames is the read of a page of the notification stream's consumer names
-// (bus.StreamConsumerNamesSubject), the one stream's alone, with which a start that owns the stream
-// lists its consumers when it moves the role lanes off a stream an older listener made with them
-// (internal/bus migrateRoleLanesOffStream), page by page, before it reads and updates each one. Only
-// a listener's start owns the stream (bus.ConnectOwningStream); envoy-dispatch's owns none, but the
-// envoy-listener beside it connects as Dispatch's user, so Listener and Dispatch hold it, each beside
-// its other grants rather than in listenerGrant, which Host is built on too: a host's sessions share
-// Host's user and list no consumer, and neither the session's sets nor Host hold it. Edge, built on
-// Listener, takes it out, since an edge listener owns no stream. It reads names alone, no consumer's
-// configuration; the read and the update of each consumer the migration then makes keep their own
-// grants' reach, so the start of the listener under Dispatch's user is refused the read of a
-// consumer that is not its own (Dispatch) and returns that refusal.
+// migrationNames is added by Listener and Dispatch rather than by listenerGrant, which Host is built
+// on: a host's sessions share Host's user and list no consumer.
 const migrationNames = bus.StreamConsumerNamesSubject
 
 // ListenerHost is the grant of a listener's own NATS user, one no session shares, as machine
@@ -1574,7 +1567,7 @@ func operatorReleased() []string {
 	}
 	return append(publish,
 		jsAPI+"STREAM.MSG.GET."+kvStream+consumernames.SessionBucket,
-		jsAPI+"CONSUMER.NAMES."+bus.Stream,
+		bus.StreamConsumerNamesSubject,
 		jsAPI+"CONSUMER.INFO."+bus.Stream+".*",
 		jsAPI+"STREAM.INFO."+measureStream,
 	)

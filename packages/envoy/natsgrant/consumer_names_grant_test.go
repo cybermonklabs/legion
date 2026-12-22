@@ -1,3 +1,5 @@
+//go:build unix
+
 package natsgrant_test
 
 import (
@@ -17,110 +19,45 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// migrationNamesRead is the read of a page of the notification stream's consumer names
-// (bus.StreamConsumerNamesSubject) that a start's migration of the role lanes off a stream that
-// still carries them lists the stream's consumers with, written out literally. Listener lists it
-// after the session consumers' calls, Dispatch at the end of its publish list.
-const migrationNamesRead = "$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS"
-
-// grantedUser is a NATS user of a test server: the name a test gives it, its grant, and its seed.
-type grantedUser struct {
-	name  string
-	grant natsgrant.Permissions
-	seed  string
-}
-
-// startGrantedServer starts a server with JetStream that holds each of users to its grant, as a
-// hub renders a static user, beside an admin user that may do anything, gives each user its seed,
-// and returns the server, its URL and the admin's connection.
-func startGrantedServer(t *testing.T, users ...[]grantedUser) (*testnats.Server, string, *natsgo.Conn) {
-	t.Helper()
-	adminSeed, adminPublic := testnats.User(t)
-	static := []testnats.StaticUser{{NKey: adminPublic, Publish: []string{">"}, Subscribe: []string{">"}}}
-	for _, list := range users {
-		for i := range list {
-			seed, public := testnats.User(t)
-			list[i].seed = seed
-			static = append(static, testnats.StaticUser{NKey: public, Publish: list[i].grant.Publish, Subscribe: list[i].grant.Subscribe})
-		}
-	}
-	server, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(static...), []string{"-js"}, false)
-	admin, _ := namesGrantedConnection(t, uri, adminSeed)
-	return server, uri, admin
-}
-
-// namesGrantedConnection connects to uri as the nkey user whose seed is seed, and returns the
-// connection and the asynchronous errors the server sends it, a permissions violation among them.
-func namesGrantedConnection(t *testing.T, uri, seed string) (*natsgo.Conn, <-chan error) {
-	t.Helper()
-	errs := make(chan error, 256)
-	conn, err := testnats.ConnectSeed(t, uri, seed, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
-		select {
-		case errs <- err:
-		default:
-		}
-	}))
-	require.NoError(t, err)
-	t.Cleanup(conn.Close)
-	return conn, errs
-}
-
-// requirePublishRefused waits for the server's permissions violation of a publish to subject among
-// errs, the refusal itself and not a timeout.
-func requirePublishRefused(t *testing.T, errs <-chan error, subject string) {
-	t.Helper()
-	want := `Publish to "` + subject + `"`
-	for {
-		err := testwait.Receive(t, "the server's permissions violation naming "+want, errs)
-		if errors.Is(err, natsgo.ErrPermissionViolation) && strings.Contains(err.Error(), want) {
-			return
-		}
-		t.Logf("another asynchronous error: %v", err)
-	}
-}
-
-// requireNoViolation fails the test on a permissions violation the server reported to the
-// connection whose errors errs carries, once a flush has crossed every call it made.
-func requireNoViolation(t *testing.T, conn *natsgo.Conn, errs <-chan error, who string) {
-	t.Helper()
-	require.NoError(t, conn.Flush())
-	for {
-		select {
-		case err := <-errs:
-			require.False(t, errors.Is(err, natsgo.ErrPermissionViolation), "the server refused %s a call its grant should hold: %v", who, err)
-		default:
-			return
-		}
-	}
-}
-
-// The exact read of a page of the notification stream's consumer names is in Listener's and
-// Dispatch's grants, the users of the listeners whose starts own the stream and migrate it (the
-// listener beside envoy-dispatch connects as Dispatch's user), and so in ListenerHost and
-// WebhookListener, which are built on Listener, and in no other set: Host, which a host's sessions
-// share, a session's set and Edge, which takes it out of Listener's. On one server enforcing each
-// grant as this package builds it, a user holding Listener, ListenerHost, WebhookListener or
-// Dispatch reads a page of the stream's names, which names the stream's consumer, with no
-// permissions violation, and is refused the names of another stream, so its read is the one
-// stream's; a user holding Host, a session's set or Edge is refused the read of the stream's names,
-// each refusal the server's own permissions violation naming the subject.
+// The read of a page of the notification stream's consumer names is in Listener's and Dispatch's
+// grants, and so in ListenerHost and WebhookListener, which are built on Listener, and in no other
+// set: not Host, a session's set or Edge. On one server that holds each user to its grant as
+// natsgrant builds it, deny lists included (testnats.StartGranted), a user holding Listener,
+// ListenerHost, WebhookListener or Dispatch reads a page of the stream's names, which names the
+// stream's consumer, with no permissions violation, and is refused the names of another stream, so
+// its read is the one stream's; a user holding Host, a session's set or Edge is refused the read of
+// the stream's names.
 func TestTheMigrationNamesGrantIsLimitedToItsOwningServices(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, migrationNamesRead, bus.StreamConsumerNamesSubject)
 	session, err := natsgrant.Session("ses_names")
 	require.NoError(t, err)
-	allowed := []grantedUser{
+	type user struct {
+		name  string
+		grant natsgrant.Permissions
+		seed  string
+	}
+	allowed := []user{
 		{name: "Listener", grant: natsgrant.Listener("example-host-a")},
 		{name: "ListenerHost", grant: natsgrant.ListenerHost("example-host-b")},
 		{name: "WebhookListener", grant: natsgrant.WebhookListener("example-host-c")},
 		{name: "Dispatch", grant: natsgrant.Dispatch("example-dispatch")},
 	}
-	refused := []grantedUser{
+	refused := []user{
 		{name: "Host", grant: natsgrant.Host("example-host-d")},
 		{name: "Session", grant: session},
 		{name: "Edge", grant: edge(t, "example-edge", "PRIV")},
 	}
-	_, uri, admin := startGrantedServer(t, allowed, refused)
+	var granted []testnats.GrantedUser
+	for _, list := range [][]user{allowed, refused} {
+		for i := range list {
+			seed, public := testnats.User(t)
+			list[i].seed = seed
+			granted = append(granted, testnats.GrantedUser{Public: public, Grant: streamNamesServerGrant(list[i].grant)})
+		}
+	}
+	server := testnats.StartGranted(t, granted...)
+	admin := testnats.Connect(t, server.AdminURL)
 	js, err := jetstream.New(admin)
 	require.NoError(t, err)
 	ctx := testwait.Context(t)
@@ -131,20 +68,24 @@ func TestTheMigrationNamesGrantIsLimitedToItsOwningServices(t *testing.T) {
 	const otherNames = "$JS.API.CONSUMER.NAMES.OTHER_STREAM"
 
 	for _, u := range allowed {
-		conn, errs := namesGrantedConnection(t, uri, u.seed)
+		conn, errs := streamNamesConnection(t, server.URL(), u.seed, u.name)
 		answer := requestUnrefused(t, ctx, conn, errs, migrationNamesRead, []byte(`{"offset":0}`), u.name)
 		require.JSONEq(t, `{"type":"io.nats.jetstream.api.v1.consumer_names_response","total":1,"offset":0,"limit":1024,"consumers":["svc-listed"]}`, string(answer.Data),
 			"%s's page of the stream's consumer names", u.name)
 		requireNoViolation(t, conn, errs, u.name)
 		require.NoError(t, conn.Publish(otherNames, nil))
 		require.NoError(t, conn.Flush())
-		requirePublishRefused(t, errs, otherNames)
+		refusal := testwait.Receive(t, "the server's refusal of "+u.name+"'s "+otherNames, errs)
+		require.True(t, errors.Is(refusal, natsgo.ErrPermissionViolation) && strings.Contains(refusal.Error(), `Publish to "`+otherNames+`"`),
+			"%s's publish to %s: got %v, want the permissions violation naming it", u.name, otherNames, refusal)
 	}
 	for _, u := range refused {
-		conn, errs := namesGrantedConnection(t, uri, u.seed)
+		conn, errs := streamNamesConnection(t, server.URL(), u.seed, u.name)
 		require.NoError(t, conn.Publish(migrationNamesRead, nil))
 		require.NoError(t, conn.Flush())
-		requirePublishRefused(t, errs, migrationNamesRead)
+		refusal := testwait.Receive(t, "the server's refusal of "+u.name+"'s "+migrationNamesRead, errs)
+		require.True(t, errors.Is(refusal, natsgo.ErrPermissionViolation) && strings.Contains(refusal.Error(), `Publish to "`+migrationNamesRead+`"`),
+			"%s's publish to %s: got %v, want the permissions violation naming it", u.name, migrationNamesRead, refusal)
 	}
 }
 
@@ -173,17 +114,34 @@ func requestUnrefused(t *testing.T, ctx context.Context, conn *natsgo.Conn, errs
 	}
 }
 
+// requireNoViolation fails the test on a permissions violation the server reported to the
+// connection whose errors errs carries, once a flush has crossed every call it made.
+func requireNoViolation(t *testing.T, conn *natsgo.Conn, errs <-chan error, who string) {
+	t.Helper()
+	require.NoError(t, conn.Flush())
+	for {
+		select {
+		case err := <-errs:
+			require.False(t, errors.Is(err, natsgo.ErrPermissionViolation), "the server refused %s a call its grant should hold: %v", who, err)
+		default:
+			return
+		}
+	}
+}
+
 // Under the Dispatch grant, which reads the stream's consumer names and still reads no consumer but
 // Dispatch's durables and its listener's, the owning start of the listener beside envoy-dispatch
 // against a stream an older listener made, whose one subject still takes the role lanes, lists the
 // stream's consumers and returns the refusal of the info of another service's consumer it listed to
 // its caller, naming that consumer, rather than reading a list it may not take as one with no
 // consumer. The server refused that read alone, the read of the names among the ones it allowed,
-// and the start rewrote no filter and moved no lane.
+// and the start rewrote no filter and moved no lane. nats-server sends a client its refusal before
+// it logs it, so the test waits for the log line before it counts them.
 func TestAStartUnderTheDispatchGrantListsTheNamesAndReturnsTheRefusalOfAnotherServicesConsumer(t *testing.T) {
 	t.Parallel()
-	dispatch := []grantedUser{{name: "Dispatch", grant: natsgrant.Dispatch("example-dispatch")}}
-	server, uri, admin := startGrantedServer(t, dispatch)
+	seed, public := testnats.User(t)
+	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: streamNamesServerGrant(natsgrant.Dispatch("example-dispatch"))})
+	admin := testnats.Connect(t, server.AdminURL)
 	js, err := jetstream.New(admin)
 	require.NoError(t, err)
 	ctx := testwait.Context(t)
@@ -193,15 +151,34 @@ func TestAStartUnderTheDispatchGrantListsTheNamesAndReturnsTheRefusalOfAnotherSe
 	consumer, err := js.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Durable: foreign, FilterSubject: "notifications.>", AckPolicy: jetstream.AckExplicitPolicy})
 	require.NoError(t, err)
 
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithName(t.Name()), bus.WithEnvironment(testnats.SeedOnly(dispatch[0].seed)))
+	client, err := bus.ConnectOwningStream([]string{server.URL()}, bus.WithName(t.Name()), bus.WithEnvironment(testnats.SeedOnly(seed)))
 	if client != nil {
 		t.Cleanup(client.Close)
 	}
 	refusedInfo := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + foreign
 	require.ErrorIs(t, err, bus.ErrPublishDenied, "the Dispatch-user listener's start against a stream that carries the role lanes")
 	require.ErrorContains(t, err, refusedInfo)
-	require.Equal(t, []testnats.PermissionViolation{{Subject: refusedInfo, Class: testnats.APIViolation}}, server.PermissionViolations(),
-		"the server refused the Dispatch-user listener's start the read of %s alone", foreign)
+	violations := func() []string {
+		var lines []string
+		for line := range strings.SplitSeq(server.Log(), "\n") {
+			if strings.Contains(line, "Publish Violation") {
+				lines = append(lines, line)
+			}
+		}
+		return lines
+	}
+	testwait.Until(t, "the server's log line of its refusal of "+refusedInfo, func() ([]string, bool) {
+		lines := violations()
+		for _, line := range lines {
+			if strings.Contains(line, `"`+refusedInfo+`"`) {
+				return lines, true
+			}
+		}
+		return lines, false
+	})
+	logged := violations()
+	require.Len(t, logged, 1, "the server refused the Dispatch-user listener's start the read of %s alone", foreign)
+	require.Contains(t, logged[0], `"`+refusedInfo+`"`)
 
 	info, err := consumer.Info(ctx)
 	require.NoError(t, err)

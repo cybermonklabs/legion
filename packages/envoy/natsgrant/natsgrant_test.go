@@ -145,6 +145,10 @@ func withRoomSubjects(dispatch set) set {
 	}
 }
 
+// migrationNamesRead is bus.StreamConsumerNamesSubject written out, as these rows write out every
+// subject they expect, so a change to the constant fails them rather than moves them along.
+const migrationNamesRead = "$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS"
+
 // withMigrationNames is s with the read of the stream's consumer names (migrationNamesRead)
 // appended to its publish list, as Listener appends it after the session consumers' calls and
 // Dispatch after the document-room subjects.
