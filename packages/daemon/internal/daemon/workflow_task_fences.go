@@ -79,9 +79,9 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 // (record.Store.TasksOfClaim). It is "" and false where neither binds it: the claim ran the steps
 // of several tasks, or of none. The run the claim works now is no proof: a keyed agent's claim runs
 // another task once the first has ended, and that task's open run would take the old task's work.
-// The supervisor's check of a delivery or start (stepStands) and the outbox's start fence
-// (outbox.supervise) bind such a task by this one rule, and admission's read of an owed start holds
-// one of no entry to the same one-task rule (record's queuedStartStandsSQL).
+// The supervisor's check of a delivery or start (stepStands), the outbox's start fence
+// (outbox.supervise) and admission's read of an owed start (record's queuedStartStandsSQL) bind
+// such a task by this one rule.
 func boundUnnamedTask(ctx context.Context, tx pgx.Tx, records record.Store, issue string, generation uint64, token claim.Token,
 	role claim.Role, entry int64) (string, bool, error) {
 	if entry > 0 {

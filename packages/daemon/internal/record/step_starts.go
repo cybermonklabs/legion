@@ -442,26 +442,31 @@ func queuedStartClaimSQL(row string) string {
 }
 
 // queuedStartStandsSQL reads the run fence of the queued row's task, claim and issue generation.
-// Admission projects this answer beside each owed row instead of comparing aggregate phases. A row
-// of a phase that gives a task and names neither a plan task nor an entry, as a release before
-// starts named them queued it, stands only where its claim ran the steps of exactly one task at the
-// row's generation (TasksOfClaim), the task the outbox binds it to (the daemon's boundUnnamedTask):
-// the claim's one open run is no proof that the row is that run's work, since a keyed agent's claim
-// runs another task once the row's own has ended.
+// Admission projects this answer beside each owed row instead of comparing aggregate phases. It
+// serves only the start rows held for a slot (owedStartsSQL), each of which carries a task and a
+// phase (SuperviseRequest's validation). A row that names no plan task, as a release before starts
+// named one queued it, is fenced at the task the outbox binds it to, by the daemon's rule
+// (boundUnnamedTask): the task of the run of its claim whose start raised its entry for its role,
+// as RunOfEntry reads it, where it keeps an entry and that run is stored, else the one task whose
+// steps its claim ran at the row's generation (TasksOfClaim). A row that binds to no task stands
+// for none: neither the claim's one open run nor the entry such a run carries on from another claim
+// proves whose work it is, since a keyed agent's claim runs another task once the row's own ended.
 func queuedStartStandsSQL(row string) string {
 	generation := `coalesce((` + row + `.payload->>'generation')::bigint, 0)`
 	claimSQL := queuedStartClaimSQL(row)
+	entry := `coalesce((` + row + `.payload->>'entry')::bigint, 0)`
+	task := `coalesce(nullif(` + row + `.payload->>'planTask', ''),
+		(select raised.task from step_starts raised where ` + entry + ` > 0 and raised.issue = ` + row + `.issue
+			and raised.generation = ` + generation + ` and raised.claim = ` + claimSQL + `
+			and raised.role = coalesce(` + row + `.payload->>'role', '') and raised.entry = ` + entry + `
+			order by raised.started_at desc nulls last, raised.starts desc, raised.task, raised.kind, raised.place limit 1),
+		(select min(ran.task) from step_starts ran where ran.issue = ` + row + `.issue and ran.generation = ` + generation + `
+			and ran.claim = ` + claimSQL + ` having count(distinct ran.task) = 1))`
 	stands := runfence.StandsSQL(runfence.SQLScope{Issue: row + ".issue", Generation: generation,
-		Claim: claimSQL, Phase: row + ".payload->>'phase'", PlanTask: row + ".payload->>'planTask'",
+		Claim: claimSQL, Phase: row + ".payload->>'phase'", PlanTask: task,
 		Role: row + ".payload->>'role'", Entry: row + ".payload->>'entry'"})
-	unnamedWork := `coalesce(` + row + `.payload->>'phase', '') <> '' and coalesce(` + row + `.payload->>'planTask', '') = ''
-		and coalesce((` + row + `.payload->>'entry')::bigint, 0) = 0
-		and (coalesce(` + row + `.payload->>'task', '') <> '' or coalesce(jsonb_typeof(` + row + `.payload->'awaiting') = 'object', false)
-			or coalesce((` + row + `.payload->>'news')::boolean, false))`
 	return `exists (select 1 from issues current_issue where current_issue.key = ` + row + `.issue
-		and current_issue.generation = ` + generation + ` and ` + stands + `
-		and (not (` + unnamedWork + `) or (select count(distinct ran.task) from step_starts ran
-			where ran.issue = ` + row + `.issue and ran.generation = ` + generation + ` and ran.claim = ` + claimSQL + `) = 1))`
+		and current_issue.generation = ` + generation + ` and (` + task + `) is not null and ` + stands + `)`
 }
 
 // runColumns is every column of step_starts in the order scanRun reads them, and the role that

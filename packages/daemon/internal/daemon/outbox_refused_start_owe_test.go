@@ -148,9 +148,9 @@ func (r *refusedStartRig) setTaskState(ctx context.Context, state record.TaskSta
 // startAgain has the engine start the same task's step at the same place again, in a fact of its
 // own, as a move's start does (workflow.Engine.StartStep, with no owed obligation): the engine holds
 // the start for the fact's settle, which hands it to the workflow core with the start whole on its
-// carrier (giveStarts, CoreEvents.Start). A core that still owes the refused start makes nothing of
-// it ("already owed"), and nothing is queued; one whose owe was closed owes the start again, and its
-// carrier queues the start's row.
+// carrier (giveStarts, CoreEvents.Start), and the start's carrier queues its row. The step passes
+// with the refused returns put back to nil too (the red run of that plant): it shows that the task
+// can start again after the refusal, and the owe assertion after the row is the control.
 func (r *refusedStartRig) startAgain(t *testing.T) {
 	t.Helper()
 	records := record.NewStore()
@@ -200,12 +200,11 @@ func (r *refusedStartRig) newerStart(t *testing.T) (record.OutboxRow, core.Effec
 // at its boundary, or StartedBy finds the start already ended by a stop. The outbox finishes the row
 // unrun, and so it must tell the core it is done with the start (owedRowDropped), as every other
 // unrun finish does: the core's owe leaves only by that report, and a task_stopped is no withdrawal.
-// An owe left open answers a later start of the same task at that place, role and claim "already
-// owed", which loses it; closed, that start is decided again and launches.
+// It is reported once, and the task can then start again and launch.
 //
 // The negative control is the three refused returns put back to `return nil`: the core keeps
-// owing the start, the reports stay at zero and the start made again queues nothing (the core's
-// record.StartNothing).
+// owing the start and the reports stay at zero (the assertion after the row). The start made again
+// launches either way.
 // The positive control is the live start, which launches once and is reported once, as before.
 func TestAStartRefusedAtItsLaunchBoundarySettlesTheCoresOwe(t *testing.T) {
 	t.Parallel()
@@ -297,7 +296,7 @@ func TestAStartRefusedAtItsLaunchBoundarySettlesTheCoresOwe(t *testing.T) {
 			r.startAgain(t)
 			again, owed, found := r.newerStart(t)
 			if !found {
-				t.Fatalf("the start of task %s made again queued no start the core owes: the core made nothing of it, so it still holds the refused start's owe",
+				t.Fatalf("the start of task %s made again queued no start the core owes: the core made nothing of it",
 					r.task)
 			}
 			r.run(t, again)

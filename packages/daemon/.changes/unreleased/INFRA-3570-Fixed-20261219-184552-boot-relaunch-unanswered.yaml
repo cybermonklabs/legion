@@ -21,7 +21,7 @@ body: |-
     runtime starts its process, so an end or an issue status written after the launch began also
     launches nothing; a status written after that read is met by the move's own end, which stops
     the process. A workflow start that a stop or that read refuses before its role gets its task
-    no longer leaves the start owed, so a later start of the same task launches. A person's retry
+    no longer leaves the workflow core owing that start. A person's retry
     or fresh session, or an operator's spawn, still starts a role a
     stop ended or whose issue left the workflow. A boot whose orphan reconciliation failed now
     tries it again at each orphan sweep until it succeeds, and then relaunches each launch of this

@@ -153,3 +153,74 @@ func TestOwedStartsStandsAnUnnamedRowOfTheClaimsOneTask(t *testing.T) {
 		}
 	})
 }
+
+// An old row with no task that keeps entry e is the work of the run of its claim whose start raised
+// e for its role (RunOfEntry, the daemon's boundUnnamedTask), and of no other: where another claim
+// of the role raised e at task b, the open run of b that the row's claim carries on from that entry
+// (runfence's inherited entry) is no proof the row is b's, and since the claim also ran task a, the
+// row stands for no task. The control is the same row where the claim's own run of b raised e: it
+// stands for b, though the claim ran a too.
+func TestOwedStartsBindsAnUnnamedRowWithAnEntryToTheRunThatRaisedIt(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		ownRaised bool
+	}{
+		{name: "entry_raised_by_another_claim"},
+		{name: "entry_raised_by_the_claims_own_run", ownRaised: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, st, records := t.Context(), migratedStore(t), NewStore()
+			inTx(t, st, func(tx pgx.Tx) {
+				issue := issueFixture(planIssue)
+				must(t, records.PutStanding(ctx, tx, issue, PhaseCopy{Phase: phase.Testing}))
+				const tester claim.Token = "legion-legion-legion-208-tester"
+				const entry = 1
+				raisedEntry := RunEntry{Entry: entry, Task: "Test the change.", Given: "Test the change."}
+				place := TaskPlace{Kind: PlaceStep, Position: 1}
+				v, _, _ := ownersPlan(issue.Key, issue.Generation, 1, planOwner, planGivenAt)
+				tasks, steps := make([]PlanTask, 2), make([]PlanStep, 2)
+				for i, task := range [2]string{"a", "b"} {
+					tasks[i] = PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: task,
+						PlanVersion: 1, BlockText: task, State: TaskRunning, Place: place}
+					steps[i] = PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: task,
+						Position: place.Position, Role: string(claim.RoleTester), Type: "testing"}
+				}
+				putPlan(t, tx, v, tasks, steps)
+				endRun := func(run Run) {
+					t.Helper()
+					if ended, err := endTestRun(ctx, tx, run.Ref); err != nil || !ended {
+						t.Fatalf("end the run of %s: ended = %t, err = %v", run.Ref.Task(), ended, err)
+					}
+				}
+				ranA, err := startTestRun(ctx, tx, tasks[0].ID, place, tester, string(claim.RoleTester), RunEntry{}, planGivenAt)
+				must(t, err)
+				endRun(ranA)
+				own := RunEntry{}
+				if tc.ownRaised {
+					own = raisedEntry
+				} else {
+					other, err := startTestRun(ctx, tx, tasks[1].ID, place, tester+"-2", string(claim.RoleTester), raisedEntry, planGivenAt.Add(time.Second))
+					must(t, err)
+					endRun(other)
+				}
+				_, err = startTestRun(ctx, tx, tasks[1].ID, place, tester, string(claim.RoleTester), own, planGivenAt.Add(2*time.Second))
+				must(t, err)
+
+				row, err := NewOutboxRow(issue.Key, SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester,
+					Task: "Test the change.", Entry: entry, Generation: issue.Generation, Phase: phase.Testing, NeedsSlot: true}, planGivenAt)
+				must(t, err)
+				id, err := records.EnqueueID(ctx, tx, row)
+				must(t, err)
+				owed, err := records.OwedStarts(ctx, tx, issue.Project)
+				must(t, err)
+				if len(owed) != 1 || owed[0].ID != id || owed[0].Claim != tester {
+					t.Fatalf("OwedStarts = %+v, want the one queued row %d of %s", owed, id, tester)
+				}
+				if owed[0].Stands != tc.ownRaised {
+					t.Errorf("the unnamed row of entry %d stands: %t, want %t (its claim's own run raised the entry: %t)",
+						entry, owed[0].Stands, tc.ownRaised, tc.ownRaised)
+				}
+			})
+		})
+	}
+}
