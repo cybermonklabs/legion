@@ -2,7 +2,9 @@ package githubrest
 
 import (
 	"context"
+	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -23,6 +25,46 @@ func (c Client) Compare(ctx context.Context, base, head string) (Comparison, err
 	var comparison Comparison
 	err := c.Get(ctx, "/compare/"+RefPath(base)+"..."+RefPath(head)+"?per_page=1", &comparison)
 	return comparison, err
+}
+
+// AnyComparedCommit reads the commits in base..head, stopping at the first
+// message match. Callers pin both revisions before reading pages.
+func (c Client) AnyComparedCommit(ctx context.Context, base, head string, match func(sha, message string) bool) (bool, error) {
+	const perPage = 100
+	path := "/compare/" + RefPath(base) + "..." + RefPath(head) + "?per_page=100&page="
+	read, total := 0, 0
+	for page := 1; ; page++ {
+		var result struct {
+			Total   *int `json:"total_commits"`
+			Commits []struct {
+				SHA    string `json:"sha"`
+				Commit struct {
+					Message *string `json:"message"`
+				} `json:"commit"`
+			} `json:"commits"`
+		}
+		if err := c.Get(ctx, path+strconv.Itoa(page), &result); err != nil {
+			return false, err
+		}
+		if page == 1 && result.Total != nil {
+			total = *result.Total
+		}
+		if result.Total == nil || *result.Total != total || total < read || len(result.Commits) != min(perPage, total-read) {
+			return false, fmt.Errorf("incomplete comparison of %s and %s on page %d", base, head, page)
+		}
+		for _, commit := range result.Commits {
+			if commit.SHA == "" || commit.Commit.Message == nil {
+				return false, fmt.Errorf("comparison of %s and %s has a commit without its SHA or message", base, head)
+			}
+			if match(commit.SHA, *commit.Commit.Message) {
+				return true, nil
+			}
+		}
+		read += len(result.Commits)
+		if read == total {
+			return false, nil
+		}
+	}
 }
 
 // RefPath is branch as a path under any route of GitHub's REST API that takes a branch name with

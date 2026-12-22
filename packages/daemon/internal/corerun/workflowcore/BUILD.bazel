@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "workflowcore",
     srcs = [
+        "attester_starts.go",
         "carry.go",
         "completion.go",
         "composed.go",

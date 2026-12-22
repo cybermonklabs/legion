@@ -151,6 +151,10 @@ func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject strin
 		keepReport(ctx, event.Issue, event.Workflow.At, event.Workflow.Report, site, sited)
 	}
 	next, effects := c.step(state, event)
+	next, effects, err := c.prepareAttesterStarts(ctx, tx, subject, state, next, event, effects)
+	if err != nil {
+		return composed.WorkflowState{}, nil, err
+	}
 	if err := c.bindOwedIdentities(ctx, tx, subject, state, next, effects); err != nil {
 		return composed.WorkflowState{}, nil, err
 	}

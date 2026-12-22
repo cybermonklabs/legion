@@ -366,8 +366,16 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 	}
 	var write record.StepRecord
 	place := step.place.TaskPlace()
+	var ownerBases []string
+	if planned, ok := s.walk.stepAt(place); ok && planned.PlanAgent().Owner() && planned.Type == plan.TypeImplementation &&
+		s.plan != nil && s.plan.TaskAttestations {
+		ownerBases, err = e.ownerImplementationBases(ctx, *s, head)
+		if err != nil {
+			return err
+		}
+	}
 	run, err := e.store.StartRun(ctx, tx, s.taskID, place, record.RunStart{Claim: agent, StartedAt: now,
-		PullRequestRead: !pull.legacy, PullRequest: pull.row, Entry: entry, Record: func(ref record.StepRef) record.StepRecord {
+		OwnerImplementationBases: ownerBases, PullRequestRead: !pull.legacy, PullRequest: pull.row, Entry: entry, Record: func(ref record.StepRef) record.StepRecord {
 			write = stepWrite(issue, drawn, step.place, step.role, step.typ, string(agent), ref.Starts())
 			write.StartedAt = new(now)
 			if head != "" {
@@ -458,6 +466,17 @@ func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end Step
 	read := e.readAgent(ctx, tx, ended.Claim)
 	if read.Session != "" {
 		write.Session = new(read.Session)
+	}
+	if ended.Role == claim.RoleArchitect && plan.Type(ended.Kept.Type) == plan.TypeImplementation && end.Commit != "" && end.Report != "" {
+		session := ended.OwnerTold.Session
+		if session == "" {
+			session = read.Session
+		}
+		if session != "" {
+			if err := e.store.KeepOwnerImplementationSession(ctx, tx, ended.Ref, session); err != nil {
+				return false, err
+			}
+		}
 	}
 	if read.Model != "" {
 		write.Model = new(read.Model)

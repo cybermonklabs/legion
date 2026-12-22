@@ -140,6 +140,18 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 	if err := e.reviveArchitect(ctx, tx, s.issue, s.workPhase()); err != nil {
 		return err
 	}
+	if role == claim.RoleArchitect && marks.owedEffect == 0 {
+		head, err := e.resolvedFirst(ctx, tx, s, pull)
+		if err != nil {
+			return err
+		}
+		if err := e.assignIndependentAttester(ctx, tx, &s, head, record.OwnerImplementationReport{}); err != nil {
+			return err
+		}
+		if step, ok := s.walk.stepAt(s.walk.Place); ok && step.IndependentAgent != "" {
+			role = claim.Role(step.Role)
+		}
+	}
 	if role == claim.RoleArchitect {
 		if err := e.startStandingStep(ctx, tx, s, pull); err != nil {
 			return err

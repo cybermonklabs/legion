@@ -16,7 +16,17 @@ import (
 
 // AttestingStep excludes the owner's acceptance: sign-off must not depend on itself.
 func AttestingStep(step PlanStep) bool {
-	return step.Role != "acceptance" && !step.PlanAgent().Owner() && (step.Type == plan.TypeTesting || step.Type == plan.TypeReview)
+	return !step.PlanAgent().Owner() && attestingRole(step)
+}
+
+// MayReplaceAttester includes owner-authored test and review work before it is
+// delegated. The owner's acceptance is never delegated.
+func MayReplaceAttester(step PlanStep) bool {
+	return step.AgentKey != "" && step.IndependentAgent == "" && attestingRole(step)
+}
+
+func attestingRole(step PlanStep) bool {
+	return step.Role != "acceptance" && (step.Type == plan.TypeTesting || step.Type == plan.TypeReview)
 }
 
 // ImplementationInputs resolves needs through tasks that do not implement. Each implementation

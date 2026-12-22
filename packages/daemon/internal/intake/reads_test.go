@@ -148,3 +148,33 @@ func TestApplyFactReadsBeforeItsTransaction(t *testing.T) {
 		}
 	})
 }
+
+func TestAnAttesterHistoryRequestReplaysOutsideTheFactLock(t *testing.T) {
+	t.Parallel()
+	raw := migratedPool(t)
+	pool := store.NewPool(raw)
+	var attempts, reads int
+	handler := handlerFunc(func(ctx context.Context, _ pgx.Tx, _ Fact) (Result, error) {
+		attempts++
+		if got, err := tryFactLock(ctx, raw); err != nil || got {
+			t.Fatalf("control: the applying transaction did not hold the fact lock: acquired=%t, err=%v", got, err)
+		}
+		matched, err := CompareBeforeFact(ctx, "acme/widget", "main", "head", "session", "implementer", func(ctx context.Context) (bool, error) {
+			reads++
+			if got, err := tryFactLock(ctx, raw); err != nil || !got {
+				t.Fatalf("the comparison ran while the fact held the lock: acquired=%t, err=%v", got, err)
+			}
+			return false, nil
+		})
+		if matched {
+			t.Fatal("a complete comparison with no matching commit reported an author")
+		}
+		return Result{}, err
+	})
+	if _, err := ApplyFact(t.Context(), pool, "test", "attester-history-read", DispatchConsumerPosition{AckFloorStream: 1}, handler); err != nil {
+		t.Fatalf("ApplyFact: %v", err)
+	}
+	if attempts != 2 || reads != 1 {
+		t.Fatalf("applied %d times, read %d times; want one rolled-back attempt, one comparison, one committed attempt", attempts, reads)
+	}
+}

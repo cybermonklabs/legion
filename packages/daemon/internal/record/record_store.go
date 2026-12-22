@@ -759,6 +759,10 @@ type Store interface {
 	// another agent's than the step's, the record it writes names no session (workflow's
 	// baselineTold).
 	ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Token) (string, plan.AgentID, error)
+	ImplementationRolesOf(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) ([]string, error)
+	OwnerImplementationRanges(context.Context, pgx.Tx, string, claim.Token, string, OwnerImplementationReport) ([]OwnerImplementationRange, error)
+	KeepOwnerImplementationSession(context.Context, pgx.Tx, StepRef, string) error
+	ReserveIndependentAttester(ctx context.Context, tx pgx.Tx, step PlanStep) (claim.Agent, error)
 	// StartSubmittedReview, PutSubmittedReview, SubmittedReviewOf and SubmittedReviewsOf are the
 	// reviews the daemon submits for a role as the review App (SubmittedReview, submitted_reviews):
 	// the route records a submission before it asks GitHub and answers a retry from that row, the

@@ -456,7 +456,9 @@ func stepsColumn(key, generation, which, order string) string {
 			a.role, a.agent_key, a.agent, a.position as at,
 			case when t.running_kind = 'step' then coalesce((select l.role from plan_steps l
 			where l.issue = t.issue and l.generation = t.generation and l.task = t.task and l.position = t.position), '') else '' end as lead
-			from plan_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position from plan_steps s
+			from plan_tasks t left join lateral (select s.role,
+				case when s.independent_agent <> '' then '' else s.agent_key end as agent_key,
+				coalesce(nullif(s.independent_agent, ''), s.agent) as agent, s.position from plan_steps s
 			where s.issue = t.issue and s.generation = t.generation and s.task = t.task
 			and (t.running_kind = 'step' and ` + joinedToPlaceSQL + ` and not s.position = any(t.join_reported)
 			or t.running_kind in ('retro', 'merge') and s.type = 'implementation' `) +
@@ -529,8 +531,9 @@ func AgentRoleSQL(step string) string {
 		`where agent_issue.key = ` + step + `.issue) || '-' || lower(` + step + `.issue) || '-' || `) + step + `.agent`
 	return (`coalesce((select nullif(agent_claim.role, '') from claims agent_claim where agent_claim.token = ` + token + `), `) +
 		(`(select agent_step.role from plan_steps agent_step where agent_step.issue = ` + step + `.issue ` +
-			`and agent_step.generation = ` + step + `.generation and agent_step.agent = ` + step + `.agent ` +
-			`and agent_step.agent_key <> 'owner' order by agent_step.task collate "C", agent_step.position limit 1))`)
+			`and agent_step.generation = ` + step + `.generation and (agent_step.independent_agent = ` + step + `.agent ` +
+			`or (agent_step.agent = ` + step + `.agent and agent_step.agent_key <> 'owner')) ` +
+			`order by agent_step.task collate "C", agent_step.position limit 1))`)
 }
 
 // AgentRolesSQL reads one own role for each distinct named agent of the bounded steps relation.

@@ -684,6 +684,8 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	engineCfg.ReadBaseMergeStates, engineCfg.BasePushed = w.queueBaseMergeStates, w.roleFiles.pushed
 	w.keptFactsConfig(&engineCfg)
 	engineCfg.StepAgent = w.stepAgent
+	engineCfg.CompareAttesterHistory = w.compareAttesterHistory
+	engineCfg.ReadOwnerImplementationBase = w.readOwnerImplementationBase
 	engineCfg.ReadTotals = w.readTotals
 	// The one wake the engine causes is the catch-up a start writes in place of a launch
 	// (workflow's claimReady), and it is paced with the launches it stands among, in the one

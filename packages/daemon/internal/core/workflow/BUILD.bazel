@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "agent_wait.go",
         "attest.go",
+        "attest_author.go",
         "doc.go",
         "held.go",
         "merger.go",
@@ -31,6 +32,7 @@ go_test(
         "agent_available_bound_test.go",
         "approval_after_rejoin_table_test.go",
         "approval_fail_input_test.go",
+        "attest_author_test.go",
         "attest_wait_owed_test.go",
         "attester_done_inputs_test.go",
         "await_agent_handoff_test.go",

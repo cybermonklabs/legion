@@ -44,6 +44,11 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - Every start of a step an agent holds (any step but a merge or a step the owner does), a re-admitted tree's promoted worker included, waits until the step's logical agent and its actual claim are free, so a phase worker's agent does one step at a time.
 
+- A testing or review step does not take the named agent's session if the change it reads contains an implementation commit by that session.
+  Legion reads the session and role trailers at the recorded head, or at the recorded input heads before their branches are joined, without holding the fact lock.
+  A commit marked `architect` counts only inside an implementation run recorded for that session.
+  The replacement belongs to that step on later runs, not to the shared key.
+
 - `internal/claim` imports no Legion package but `fault`, and `internal/paneuser` only small helpers: many packages name claims and the pane user, and declaring either in one of them would make it the root of the rest.
 
 - `internal/stateevent` holds the state event shape, since `record`'s tests import `store`, so `store` cannot import `record`.

@@ -225,7 +225,9 @@ type Config struct {
 	// the agent's record needs is made in it, never on another connection and never a write. Nil
 	// reads nothing, so a record names no session and no model, which is the API-only daemon and
 	// every test that reads no agent.
-	StepAgent func(ctx context.Context, tx pgx.Tx, agent claim.Token) StepAgent
+	StepAgent                   func(ctx context.Context, tx pgx.Tx, agent claim.Token) StepAgent
+	CompareAttesterHistory      func(context.Context, ghrepo.Repository, string, string, string, []string, []record.OwnerImplementationRange) (bool, error)
+	ReadOwnerImplementationBase func(context.Context, ghrepo.Repository, string, string) (string, error)
 	// SlotRule is the slot rule this engine's transitions read (record.SlotRule): the slot mark
 	// each start of a phase worker carries (StartOrOwe). The zero value is the daemon's own rule
 	// (record.SlotRule.OrMain), which every engine a caller builds without one runs.

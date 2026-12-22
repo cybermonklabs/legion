@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A keyed testing or review step gets a fresh agent when the named session made an implementation commit in the work it reads, including inherited work. Later runs reuse the replacement without taking over the original key.
+time: 2026-12-22T04:02:55Z
+custom:
+  Issue: INFRA-3570

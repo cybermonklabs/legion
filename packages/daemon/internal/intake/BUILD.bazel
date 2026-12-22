@@ -20,6 +20,7 @@ go_library(
         "durable_names.go",
         "event_log.go",
         "fact_issue.go",
+        "fact_read.go",
         "facts.go",
         "fixed_names.go",
         "giveup.go",

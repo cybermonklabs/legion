@@ -3883,8 +3883,10 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		}
 	}
 	joins := pg.CommitScoped(ctx)
+	var comparisons factReads
 	if !joins {
 		ctx = readFact(ctx, pool, fact, handlers)
+		ctx = context.WithValue(ctx, factReadsKey{}, &comparisons)
 	}
 	// A recorder whose transaction finds a review kept after its reads rolls back and runs again,
 	// each attempt reading the kept reviews afresh, up to keptReviewAttempts; past them it fails
@@ -3899,6 +3901,13 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	var unnamed []PullRequestLink
 	for attempt := 1; ; {
 		result, err := applyFactAttempt(ctx, pool, source, eventID, fact, unnamed, handlers, hooks, joins, resolver, attempt)
+		if !joins {
+			var again bool
+			again, err = comparisons.resolve(ctx, err)
+			if again {
+				continue
+			}
+		}
 		var refused *pullRequestKeyNotHeld
 		if errors.As(err, &refused) && !joins && len(unnamed) < unnamedKeysBound &&
 			!slices.ContainsFunc(unnamed, func(pr PullRequestLink) bool { return pr.Number == refused.number }) {

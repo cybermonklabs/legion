@@ -358,8 +358,10 @@ func (w *workflowRuntime) deliverCorePoint(ctx context.Context, issue string, p 
 	if err != nil {
 		return err
 	}
-	_, err = w.runner.DeliverPoint(ctx, point)
-	return err
+	return intake.WithCommitComparisons(ctx, func(ctx context.Context) error {
+		_, err := w.runner.DeliverPoint(ctx, point)
+		return err
+	})
 }
 
 // workflowCore is the workflow core as the daemon runs it over engine, which workflow.New builds it

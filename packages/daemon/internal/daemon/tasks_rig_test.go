@@ -1295,7 +1295,8 @@ func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
 		}
 	}
 	r.inPod(step.dir, "add", "--all")
-	r.inPod(step.dir, "commit", "--quiet", "-m", r.key+": the work of task "+step.task)
+	r.inPod(step.dir, "commit", "--quiet", "-m", r.key+": the work of task "+step.task,
+		"--trailer=Omp-Session: "+c.session, "--trailer=Legion-Role: "+string(c.role))
 	r.inPod(step.dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+step.branch)
 	last := r.inPod(step.dir, "rev-parse", "HEAD")
 	if head := r.repo.Head(t, step.branch); head != last {

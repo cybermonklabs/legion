@@ -231,7 +231,7 @@ func (g *GitRepo) Handler(w http.ResponseWriter, r *http.Request) bool {
 	case r.Method == http.MethodPost && path == prefix+"/merges":
 		g.merge(w, r)
 	case r.Method == http.MethodGet && strings.HasPrefix(path, prefix+"/compare/"):
-		g.compare(w, strings.TrimPrefix(path, prefix+"/compare/"))
+		g.compare(w, r, strings.TrimPrefix(path, prefix+"/compare/"))
 	case r.Method == http.MethodPost && path == prefix+"/pulls":
 		g.openPull(w, r)
 	case r.Method == http.MethodGet && path == prefix+"/pulls":
@@ -447,7 +447,7 @@ func (g *GitRepo) merge(w http.ResponseWriter, r *http.Request) {
 }
 
 // compare answers the compare of the two commits basehead names, base...head.
-func (g *GitRepo) compare(w http.ResponseWriter, basehead string) {
+func (g *GitRepo) compare(w http.ResponseWriter, r *http.Request, basehead string) {
 	baseName, headName, ok := strings.Cut(basehead, "...")
 	// A base or head that is no name the fake takes, a branch's or a commit id's (whose 40 hex
 	// digits are a branch name too), is one the repository lacks.
@@ -490,10 +490,35 @@ func (g *GitRepo) compare(w http.ResponseWriter, basehead string) {
 	case ahead == 0:
 		status = "behind"
 	}
+	var commits []map[string]any
+	if page, err := strconv.Atoi(r.URL.Query().Get("page")); err == nil && page > 0 {
+		perPage, err := strconv.Atoi(r.URL.Query().Get("per_page"))
+		if err != nil || perPage < 1 || perPage > 100 {
+			g.refuse(w, http.StatusUnprocessableEntity, "invalid page size")
+			return
+		}
+		if page > 1+ahead/perPage {
+			g.refuse(w, http.StatusUnprocessableEntity, "page is past the comparison")
+			return
+		}
+		log, err := g.git("log", "--format=%H%n%B", "-z", "--reverse", "--end-of-options", base+".."+head)
+		if err != nil {
+			g.failed(w, "list the comparison's commits", err)
+			return
+		}
+		messages := strings.Split(strings.TrimSuffix(log, "\x00"), "\x00")
+		if ahead == 0 {
+			messages = nil
+		}
+		for _, message := range messages[min(len(messages), (page-1)*perPage):min(len(messages), page*perPage)] {
+			sha, body, _ := strings.Cut(message, "\n")
+			commits = append(commits, map[string]any{"sha": sha, "commit": map[string]string{"message": body}})
+		}
+	}
 	g.answer(w, http.StatusOK, map[string]any{
 		"status": status, "ahead_by": ahead, "behind_by": behind, "total_commits": ahead,
 		"base_commit": map[string]string{"sha": base}, "merge_base_commit": map[string]string{"sha": mergeBase},
-		"files": files,
+		"files": files, "commits": commits,
 	})
 }
 

@@ -163,14 +163,18 @@ func NameAgents(earlier []PlanStep, held []KeyName, claims NameClaims, steps []P
 	}
 	// A row of the key owner holds no name (PlanStep.AgentName), so a row that names a key here
 	// names one of the other keys.
+	taken := map[claim.Agent]bool{}
 	for _, row := range earlier {
-		name := row.AgentName()
+		if row.IndependentAgent != "" {
+			taken[row.IndependentAgent] = true
+		}
+		name := plan.StoredAgentName(row.AgentKey, row.Agent)
 		if name == "" {
 			continue
 		}
-		if agent := row.PlanAgent(); agent.Key != "" {
-			keyNames[agent.Key] = name
-			lastHolder[name] = agent.Key
+		if row.AgentKey != "" {
+			keyNames[row.AgentKey] = name
+			lastHolder[name] = row.AgentKey
 		}
 		holdOn(name, row.Role)
 	}
@@ -197,7 +201,6 @@ func NameAgents(earlier []PlanStep, held []KeyName, claims NameClaims, steps []P
 		keepFor(held.Key, name)
 	}
 	names := map[plan.Agent]claim.Agent{}
-	taken := map[claim.Agent]bool{}
 	give := func(agent plan.Agent, name claim.Agent) {
 		names[agent] = name
 		if name != "" {

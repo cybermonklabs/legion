@@ -241,6 +241,181 @@ func testKeyedRoleChange(t *testing.T, from, to runtime.Backend, resumes bool) {
 	r.test(tester, test)
 }
 
+func TestAttesterGetsItsOwnSessionWhenItsKeyAuthoredTheInput(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		needs []string
+		fresh bool
+	}{
+		{"direct input", []string{"a"}, true},
+		{"indirect input", []string{"b"}, true},
+		{"no authored input", []string{"b"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newTasksRig(t, false)
+			p := tasksPlan{order: []string{"a", "b", "d", "e"},
+				needs: map[string][]string{"b": {"a"}, "d": tc.needs, "e": {"b", "d"}},
+				steps: map[string]string{"a": "implementer:k reviewer", "b": "implementer reviewer",
+					"d": "implementer reviewer:k", "e": "implementer:k reviewer acceptance:owner"}}
+			if !tc.fresh {
+				delete(p.needs, "b")
+				p.needs["e"] = []string{"a", "b", "d"}
+			}
+			r.giveTasksPlan(p)
+			r.openGate(phase.Implementing)
+			if !tc.fresh {
+				starts := r.takeStarts("a", "b")
+				for _, id := range []string{"a", "b"} {
+					start := starts[id]
+					step, _ := taskStepOf(start.prompt)
+					r.workStep(start.agent, step)
+				}
+			}
+			r.changesAsked["d"] = 1
+			r.walkOn(func() bool { return r.took("d", phase.Reviewing) == 1 })
+			author := r.stepOf("a", phase.Implementing, 1)
+			if got := r.ancestor(r.lasts["a"], r.lasts["d"]); got != tc.fresh {
+				t.Fatalf("D contains A's implementation commit: %t, want %t", got, tc.fresh)
+			}
+			first := r.stepOf("d", phase.Reviewing, 1)
+			if got := first.session != author.session; got != tc.fresh {
+				t.Fatalf("D first review session %s and A author session %s: different = %t, want %t",
+					first.session, author.session, got, tc.fresh)
+			}
+			r.walkOn(func() bool { return r.took("d", phase.Reviewing) == 2 })
+			second := r.stepOf("d", phase.Reviewing, 2)
+			if second.session != first.session || second.token != first.token {
+				t.Fatalf("D reread on %s in %s; want the original reviewer %s in %s", second.token, second.session, first.token, first.session)
+			}
+			if tc.fresh && first.token == author.token {
+				t.Fatalf("D used A's keyed claim %s rather than a separate reviewer", author.token)
+			}
+			if got := lastLaunch(t, r.rt, first.token).Role; got != claim.RoleReviewer {
+				t.Fatalf("D's assigned agent launched as %s, want reviewer", got)
+			}
+			r.walkOn(func() bool { return r.took("e", phase.Implementing) == 1 })
+			if later := r.stepOf("e", phase.Implementing, 1); later.session != author.session || later.token != author.token {
+				t.Fatalf("E's implementation used %s in %s, want unmodified key %s in %s", later.token, later.session, author.token, author.session)
+			}
+			r.waitSteps("the recorded review by the assigned agent", func(read stepRecordsRead) error {
+				for _, task := range read.Tasks {
+					for _, step := range task.Steps {
+						if task.Task == "d" && step.Role == string(claim.RoleReviewer) && step.Result == "passed" &&
+							step.Agent == string(second.token) && step.Session == second.session {
+							return nil
+						}
+					}
+				}
+				return fmt.Errorf("no passed review of D recorded for %s in %s", second.token, second.session)
+			})
+		})
+	}
+}
+
+func TestIndependentAttesterStartsWhileTheOriginalAgentIsBusy(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false)
+	r.giveTasksPlan(tasksPlan{order: []string{"a", "d", "x", "e"},
+		needs: map[string][]string{"d": {"a"}, "x": {"a"}, "e": {"d", "x"}},
+		steps: map[string]string{"a": "implementer:k reviewer", "d": "implementer reviewer:k",
+			"x": "implementer:k reviewer", "e": "implementer reviewer acceptance:owner"}})
+	r.openGate(phase.Implementing)
+	r.walkOn(func() bool { return r.took("a", phase.Reviewing) == 1 })
+	starts := r.takeStarts("x", "d")
+	author := r.stepOf("a", phase.Implementing, 1)
+	if x := starts["x"].agent; x.session != author.session || x.token != author.token {
+		t.Fatalf("X did not occupy A's original keyed agent: %s in %s", x.token, x.session)
+	}
+	d := starts["d"]
+	step, _ := taskStepOf(d.prompt)
+	r.implement(d.agent, step)
+	reviewer, read := r.nextStep("D's independent review while the author implements X")
+	if read.task != "d" || read.phase != string(phase.Reviewing) || reviewer.session == author.session {
+		t.Fatalf("D's independent reviewer did not start while X was open: %+v in %s", read, reviewer.session)
+	}
+	if rows := r.taskRows(); !rows["x"].open || rows["d"].wait != record.StepWaitNone {
+		t.Fatalf("D did not start alongside X: %v", rows)
+	}
+}
+
+func TestOwnerAuthoredInputGetsAnIndependentReviewer(t *testing.T) {
+	t.Parallel()
+	t.Run("architect trailer from the implementation run", func(t *testing.T) {
+		testOwnerAuthoredInput(t, "architect", true)
+	})
+	t.Run("work-role trailer from the implementation run", func(t *testing.T) {
+		testOwnerAuthoredInput(t, "implementer", true)
+	})
+	t.Run("architect trailer from another turn", func(t *testing.T) {
+		testOwnerAuthoredInput(t, "architect", false)
+	})
+}
+
+func testOwnerAuthoredInput(t *testing.T, gitRole string, authored bool) {
+	t.Helper()
+	r := newTasksRig(t, false)
+	r.giveTasksPlan(tasksPlan{order: []string{"a", "b"}, needs: map[string][]string{"b": {"a"}},
+		steps: map[string]string{"a": "implementer:owner tester", "b": "implementer tester reviewer:owner acceptance:owner"}})
+	r.openGate(phase.Implementing)
+	owner := r.worker(claim.RoleArchitect)
+	run := r.ownerRunAt(phase.Implementing, 1).Run
+	branch := r.branchesOfTasks()["a"]
+	author := owner.session
+	if !authored {
+		author = "an-independent-contributor"
+	}
+	head := r.repo.Commit(t, branch, map[string]string{"a.txt": "implementation A\n"},
+		"Implement A\n\nOmp-Session: "+author+"\nLegion-Role: "+gitRole)
+	r.hub("a", http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{
+		"title": r.key + ": a", "head": branch, "base": "main", "body": "Dispatch: " + r.key,
+	}, http.StatusCreated, nil)
+	owner.ownTurn()
+	r.completeOwnerOK(run, api.HandoffCompleteRequest{Summary: "implemented A", Commit: head, Report: r.report(owner.session, "implement")})
+	owner.endTurn()
+	tester, tested := r.nextStep("A's independent test")
+	r.test(tester, tested)
+	worker, work := r.nextStep("B's implementation")
+	var unrelated string
+	if !authored {
+		unrelated = r.repo.Commit(t, work.branch, map[string]string{"notes.txt": "wording by the architect\n"},
+			"Edit unrelated wording\n\nOmp-Session: "+owner.session+"\nLegion-Role: architect")
+	}
+	r.implement(worker, work)
+	if !r.ancestor(head, r.lasts["b"]) {
+		t.Fatal("B's change did not include the owner's commit")
+	}
+	if !authored && !r.ancestor(unrelated, r.lasts["b"]) {
+		t.Fatal("B's change did not include the unrelated architect commit")
+	}
+	tester, tested = r.nextStep("B's independent test")
+	r.test(tester, tested)
+	var assigned claim.Token
+	var role claim.Role
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the review run of B", func() bool {
+		err := r.st.Pool().QueryRow(t.Context(), `select claim, role from step_starts
+			where issue = $1 and task = 'b' and kind = 'step' and place = 3 and run = 'open'`, r.key).Scan(&assigned, &role)
+		return err == nil
+	})
+	if !authored {
+		if assigned != owner.token || role != claim.RoleArchitect {
+			t.Fatalf("an unrelated architect commit displaced the named owner: got %s as %s", assigned, role)
+		}
+		return
+	}
+	if assigned == owner.token || role != claim.RoleReviewer {
+		t.Fatalf("the review of the owner's commit was assigned to %s as %s; want an independent reviewer", assigned, role)
+	}
+	reviewer, read := r.nextStep("B's independent reviewer")
+	if reviewer.token != assigned || reviewer.session == owner.session || read.task != "b" || read.phase != string(phase.Reviewing) {
+		t.Fatalf("the review went to %s in %s as %+v; want B's review on %s, not the owner's session", reviewer.token, reviewer.session, read, assigned)
+	}
+	r.review(reviewer, read)
+	if acceptance := r.ownerRunAt(phase.Accepting, 1); acceptance.Run.Task != "b" {
+		t.Fatalf("the owner got acceptance for %+v, want B", acceptance.Run)
+	}
+}
+
 func TestOwnerReviewAndMovesRecordTheReportedCommit(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
