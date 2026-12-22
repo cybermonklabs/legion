@@ -46,23 +46,24 @@ func (p *Pool) beginOn(ctx context.Context, conn *pgxpool.Conn, options pgx.TxOp
 	read := readOpening(results, project != "", len(first))
 	ended := results.Close()
 	tx := results.Tx()
-	if err := errors.Join(read.err, ended); err != nil {
-		rollback(ctx, tx)
-		return nil, err
-	}
-	if project != "" {
+	// A later statement can fail after the gate has already shown that this pool lost leadership.
+	if read.epochRead {
 		if epoch := p.epoch.Load(); !read.found || read.epoch != epoch {
 			rollback(ctx, tx)
 			return nil, p.depose(&DeposedError{Project: project, Epoch: epoch, StoredEpoch: read.epoch, StoredBoot: read.boot})
 		}
 	}
+	if err := errors.Join(read.err, ended); err != nil {
+		rollback(ctx, tx)
+		return nil, err
+	}
 	return &storeTx{Tx: tx, xid: read.xid, opened: read.opened}, nil
 }
 
-// opening is what a write's opening batch read: the project's epoch and boot where the pool is
-// gated (found false where the project has no row), the tag of each declared first statement, and
-// the transaction's id.
+// opening is what a write's opening batch read. epochRead distinguishes a completed gate read
+// (including a missing project row) from a failure before the gate answered.
 type opening struct {
+	epochRead   bool
 	found       bool
 	epoch, boot int64
 	opened      []CommandTag
@@ -87,6 +88,7 @@ func readOpening(results pgx.BatchResults, gated bool, declared int) (read openi
 			read.err = fmt.Errorf("read the leader epoch: %w", err)
 			return read
 		}
+		read.epochRead = true
 	}
 	if declared > 0 {
 		read.opened = make([]CommandTag, declared)
