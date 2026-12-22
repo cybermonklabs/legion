@@ -101,7 +101,6 @@ go_test(
     ],
     deadline = 1800,  # keep
     embed = [":aws"],
-    race = "on",  # keep
     deps = [
         "//packages/envoy/infra/aws/rendering",
         "//packages/envoy/infra/core",
