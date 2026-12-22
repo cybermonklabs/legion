@@ -293,14 +293,23 @@ const genSeedBase, genSeedCount = 6532, 20000
 
 type genSeedPlan struct {
 	base     uint64
+	count    int
 	duration time.Duration
 	fixed    bool
+	plant    bool
 }
 
-// seedPlan is the fixed seeds, or the ones LEANCOPY_SEED and LEANCOPY_DURATION name: the deep run
-// sets the base from its clock and runs for as long as it was given.
+// seedPlan is the fixed seeds, or the ones LEANCOPY_SEED, LEANCOPY_COUNT and LEANCOPY_DURATION name:
+// cores.bzl's fixed-seed test sets a base and a count, and its fresh-seed run target a base from its
+// run's clock and a time to run for (a count, where one is given, reproduces such a run). A run
+// compares a count of seeds or runs for a time, so LEANCOPY_COUNT and LEANCOPY_DURATION together are
+// an error, as is a duration of zero or less: zero would read as no duration, and a negative one
+// would never end the run.
+// LEANCOMPARE_PLANT=1 compares the first seed against plantedCloseWaitOf, so a run that plants it
+// must report that seed.
 func seedPlan() (genSeedPlan, error) {
-	plan := genSeedPlan{base: genSeedBase, fixed: true}
+	plant := os.Getenv("LEANCOMPARE_PLANT") == "1"
+	plan := genSeedPlan{base: genSeedBase, count: genSeedCount, fixed: !plant, plant: plant}
 	if v := os.Getenv("LEANCOPY_SEED"); v != "" {
 		base, err := strconv.ParseUint(v, 10, 64)
 		if err != nil {
@@ -308,14 +317,37 @@ func seedPlan() (genSeedPlan, error) {
 		}
 		plan.base, plan.fixed = base, false
 	}
+	if v := os.Getenv("LEANCOPY_COUNT"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return plan, fmt.Errorf("LEANCOPY_COUNT: %q is no count of seeds", v)
+		}
+		plan.count, plan.fixed = n, false
+	}
 	if v := os.Getenv("LEANCOPY_DURATION"); v != "" {
+		if os.Getenv("LEANCOPY_COUNT") != "" {
+			return plan, fmt.Errorf("LEANCOPY_COUNT and LEANCOPY_DURATION are both set: give a count of seeds or a time to run for")
+		}
 		d, err := time.ParseDuration(v)
 		if err != nil {
 			return plan, fmt.Errorf("LEANCOPY_DURATION: %w", err)
 		}
+		if d <= 0 {
+			return plan, fmt.Errorf("LEANCOPY_DURATION: %q is no time to run for", v)
+		}
 		plan.duration, plan.fixed = d, false
 	}
 	return plan, nil
+}
+
+// plantedCloseWaitOf is record.CloseWaitOf with one difference planted: its read marked the other
+// way, which the copy never answers for the same facts. It is the control of a run that sets
+// LEANCOMPARE_PLANT=1: that run must report the seed it planted it at, or the comparison could not
+// see a difference.
+func plantedCloseWaitOf(f record.CloseFacts) record.CloseWait {
+	w := record.CloseWaitOf(f)
+	w.Unread = !w.Unread
+	return w
 }
 
 func recordFailure(path string, seed uint64) error {
@@ -417,11 +449,15 @@ func TestCloseWaitAgreesWithLean(t *testing.T) {
 		seeds, done := 0, 0
 		began := time.Now()
 		for seed := plan.base; ; seed++ {
-			if plan.duration > 0 && time.Since(began) >= plan.duration || plan.duration == 0 && seeds == genSeedCount {
+			if plan.duration > 0 && time.Since(began) >= plan.duration || plan.duration == 0 && seeds == plan.count {
 				break
 			}
+			judge := closeWaitOf(record.CloseWaitOf)
+			if plan.plant && seeds == 0 {
+				judge = plantedCloseWaitOf
+			}
 			f := newFactsGen(seed).facts()
-			want, err := compareWithLean(record.CloseWaitOf, f)
+			want, err := compareWithLean(judge, f)
 			if err != nil {
 				t.Errorf("seed %d: %v", seed, err)
 				if err := recordFailure(failures, seed); err != nil {
@@ -435,6 +471,9 @@ func TestCloseWaitAgreesWithLean(t *testing.T) {
 			seeds++
 		}
 		t.Logf("compared %d generated facts from seed %d, %d of them done, in %s", seeds, plan.base, done, time.Since(began))
+		// The line entry-test.sh reads the run's seed range from (cores.bzl's run targets and its
+		// fixed-seed test).
+		t.Logf("leancopy seeds: first=%d count=%d", plan.base, seeds)
 		if seeds == 0 {
 			t.Fatal("UNKNOWN: no generated fact was compared")
 		}
