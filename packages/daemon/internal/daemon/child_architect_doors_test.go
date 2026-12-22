@@ -172,16 +172,17 @@ func (r *childArchitectRig) written(id string, issue dispatch.Issue) {
 	r.apply(id, fact)
 }
 
-// drain runs the outbox as the lanes would until no row is due: each pass runs every row due when
-// it starts, as outbox.RunOnce does, so a start held behind its issue's branch row runs on the pass
-// after that row's. A row that waits or fails is retried on its backoff, which is due after the
-// drain: a row runs at most once in one drain, since a pass of a loaded test binary can start after
-// the backoff of a row an earlier pass ran, and a second attempt inside the drain would then do
-// what that attempt does on its backoff in production, a notice's publish to an architect its first
-// attempt woke among them.
+// drain runs the outbox until no row it may run is due: each pass runs the rows due when it starts,
+// as outbox.RunOnce does, so a start held behind its issue's branch row runs on the pass after that
+// row's. Unlike a lane, it runs a row with an attempt behind it only if that row was due when the
+// drain began, so the drain's outcome does not depend on how long a loaded test binary takes over
+// its passes: a retry or a wait that comes due during the drain waits for a later drain, and so
+// does a backed-off row that a write during the drain makes due (ExpediteOutbox, an upsert's
+// least(next_at)). A row the store frees after an enqueue queued it again while it ran keeps no
+// attempt and runs at once.
 func (r *childArchitectRig) drain() {
 	r.t.Helper()
-	ran := map[int64]bool{}
+	began := time.Now().UTC()
 	for range 8 {
 		settleOwedPasses(r.t, r.pool, r.handlers...)
 		testrank.Drain(r.t, r.pool, r.handlers...)
@@ -190,15 +191,18 @@ func (r *childArchitectRig) drain() {
 			r.t.Fatalf("list the due outbox rows: %v", err)
 		}
 		due = slices.DeleteFunc(due, func(row record.OutboxRow) bool {
-			// RunOnce leaves a controller publication queued for a runner with no broker publisher.
-			return ran[row.ID] || row.Kind == record.OutboxKindProjectControllerPublish && r.runner.putProjectController == nil
+			if row.Attempts > 0 && row.NextAt.After(began) {
+				return true
+			}
+			// The rows RunOnce leaves.
+			return (row.Kind == record.OutboxKindProjectControllerPublish && r.runner.putProjectController == nil) ||
+				!r.runner.runsLane(record.LaneOf(row.Kind))
 		})
 		if len(due) == 0 {
 			break
 		}
 		for _, row := range due {
-			ran[row.ID] = true
-			// A row whose claim fails is logged by runRow and left for the next drain, as RunOnce leaves it.
+			// A row whose claim fails is logged by runRow and left for the next pass, as RunOnce leaves it.
 			_ = r.runner.runRow(r.ctx, row)
 		}
 		for _, m := range r.sup.supervised() {
