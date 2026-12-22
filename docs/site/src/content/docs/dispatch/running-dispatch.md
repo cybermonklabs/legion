@@ -487,7 +487,7 @@ These reads recheck visibility without refreshing the saved rows or approving ch
 
 Plan rows look up the items they name using the person's access.
 Translation builds a request for a declared route without sending it, and refuses an unresolved reference to a new issue.
-For a row that depends on a new issue, the caller supplies the returned issue key only after the approved creation succeeds.
+For a row that depends on a new issue, the caller must supply the returned issue key only after the approved creation succeeds.
 Observation reads the current value for the plan and takes the value written by a route from that route's response, not from a later read.
 
 ## The command bar's card
