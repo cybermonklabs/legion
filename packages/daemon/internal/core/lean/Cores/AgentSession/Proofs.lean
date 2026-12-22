@@ -76,6 +76,14 @@ private theorem maybeRewind_benign (s : State) : ∀ x ∈ (maybeRewind s).2, x.
   obtain ⟨_, _, rfl, _⟩ := maybeRewind_mem s x hx
   rfl
 
+private theorem rewindStarting_mem (s : State) (x : Effect) (hx : x ∈ (rewindStarting s).2) :
+    (∃ id, x = .killTool id) ∨ ∃ r t c, x = .rewind r t c := by
+  simp only [rewindStarting, List.mem_append, List.mem_map] at hx
+  rcases hx with ⟨id, _, rfl⟩ | hr
+  · exact Or.inl ⟨id, rfl⟩
+  · obtain ⟨r, t, h, _⟩ := maybeRewind_mem _ _ hr
+    exact Or.inr ⟨r, t, _, h⟩
+
 private theorem rewound_benign (s : State) (r k : Int64) (c a : List Int64) :
     ∀ x ∈ (rewound s r k c a).2, x.benign = true := maybeRewind_benign _
 
@@ -171,7 +179,7 @@ private theorem cancelApplied_benign (s : State) (q t : Int64) (c : TurnCode) :
 
 private theorem endSessionClosed_benign (s : State) :
     ∀ x ∈ (endSessionClosed s).2, x.benign = true := by
-  simp [endSessionClosed, Effect.benign]
+  simp [endSessionClosed, endSessionEffect, Effect.benign]
 
 private theorem turnEnded_benign (s : State) (q t : Int64) (c : TurnCode) :
     ∀ x ∈ (turnEnded s q t c).2, x.benign = true := by
@@ -257,8 +265,13 @@ private theorem rewindRequested_mem (s : State) (q t : Int64) :
   split
   · simp
   · split
-    · exact stopTurn_mem _ _
-    · exact fun x h => Or.inl (maybeRewind_benign _ x h)
+    · intro x hx
+      rcases rewindStarting_mem _ _ hx with h | ⟨_, _, _, rfl⟩
+      · exact Or.inr h
+      · exact Or.inl rfl
+    · split
+      · exact stopTurn_mem _ _
+      · exact fun x h => Or.inl (maybeRewind_benign _ x h)
 
 private theorem contextFull_mem (s : State) (m : String) :
     ∀ x ∈ (contextFull s m).2, x.benign = true ∨
@@ -1094,6 +1107,7 @@ theorem cancelKillsRunning : CancelKillsRunning step := by
         all_goals first
           | exact Or.inl hc
           | exact Or.inl (stopTurn_cancel_ne _ _ hc)
+          | exact Or.inl (by simp [rewindStarting, maybeRewind, withdrawStarting])
       | rewound q r k c a =>
         dsimp only [seqOfFresh, rewound, checkpoint]
         split
@@ -1400,8 +1414,10 @@ private theorem pending_rewindRequested (s : State) (q t : Int64) :
   split
   · rfl
   · split
-    · rw [pending_stopTurn]; rfl
     · rfl
+    · split
+      · rw [pending_stopTurn]; rfl
+      · rfl
 
 /-- An input of an open session adds its seq to the inputs the session holds. -/
 private theorem pending_input (s : State) (q : Int64) (w : Bool) :
@@ -1553,6 +1569,7 @@ private theorem step_lists (s : State) (e : Event) :
       all_goals try simp only [*] at h ⊢
       all_goals first
         | exact (maybeRewind_no_end _ _ _ _ h).elim
+        | (rcases rewindStarting_mem _ _ h with ⟨_, he⟩ | ⟨_, _, _, he⟩ <;> cases he)
         | exact (rewound_no_end _ _ _ _ _ _ _ _ h).elim
         | exact (callModel_no_end _ _ _ _ h).elim
         | exact endTurn_lists _ _ _ c ins y h
@@ -1654,6 +1671,11 @@ theorem oneTurnEnds : OneTurnEnds step := by
   intro s q code hl hq hp hs parent one
   simp [step, hl, seqOfFresh, hq, turnEnded, hp, hs, parent, one]
 
+theorem endedHasNoPendingRewind : EndedHasNoPendingRewind step := by
+  intro s q code hl hq hs
+  by_cases hp : s.parent = "" <;>
+    simp [step, hl, seqOfFresh, hq, sessionEnded, endedSessionState, hs, hp]
+
 private def RewindSound (p : State × List Effect) : Prop :=
   ∀ r t c, .rewind r t c ∈ p.2 → p.1.phase = .idle ∧ p.1.compacting = false ∧
     (∀ call ∈ p.1.calls, call.status = .done) ∧ p.1.reappending = [] ∧
@@ -1711,6 +1733,13 @@ private theorem recovered_rewind_sound (s : State) (l e : List String) :
   · split at h <;> simp at h
   · exact emitRewind_sound _ r t c h
 
+private theorem rewindStarting_sound (s : State) : RewindSound (rewindStarting s) := by
+  intro r t c hx
+  simp only [rewindStarting, List.mem_append, List.mem_map] at hx
+  rcases hx with ⟨_, _, impossible⟩ | h
+  · cases impossible
+  · exact maybeRewind_sound _ r t c h
+
 set_option maxHeartbeats 1000000 in
 set_option linter.unusedSimpArgs false in
 private theorem step_rewind_sound (s : State) (e : Event) : RewindSound (step s e) := by
@@ -1731,6 +1760,7 @@ private theorem step_rewind_sound (s : State) (e : Event) : RewindSound (step s 
       all_goals try simp only [*] at hx ⊢
       all_goals first
         | exact maybeRewind_sound _ r t c hx
+        | exact rewindStarting_sound _ r t c hx
         | exact (show RewindSound (rewound _ _ _ _ _) from maybeRewind_sound _) r t c hx
         | (obtain ⟨id, pl, he⟩ := addCalls_mem hx; cases he)
         | (simp_all [stopTurn_no_rewind, endTurn, startTurn, endSessionClosed, List.mem_map]; done)
@@ -1823,21 +1853,42 @@ private theorem limitReached_quiet (s : State) (t : Int64) (x : Effect)
     rcases h with rfl | ⟨_, _, rfl⟩ <;> rfl
   · simp at h
 
+theorem rewindWithdrawsStarting : RewindWithdrawsStarting step := by
+  intro s q t hl hq ha hp ho hs
+  have applies : step s (.rewindRequested q t) =
+      rewindStarting { s with seq := q, rewinds := s.rewinds ++ [⟨q, t⟩] } := by
+    simp [step, hl, seqOfFresh, hq, rewindRequested, ha, hp, ho, hs]
+  rw [applies]
+  refine ⟨rfl, rfl, by simp [maybeRewind, withdrawStarting],
+    rfl, rfl, rfl, rfl, rfl, ?_⟩
+  intro x hx
+  exact rewindStarting_mem _ _ hx
+
 set_option maxHeartbeats 1000000 in
 set_option linter.unusedSimpArgs false in
 theorem rewindStopsTurn : RewindStopsTurn step := by
   refine ⟨?_, ?_⟩
   · intro s q t hl hq hs hp ho phase hcan
-    have branch : (s.phase == .starting || s.phase == .running) = true := by
-      rcases phase with h | h <;> simp [h]
-    dsimp only [step, seqOfFresh, rewindRequested]
-    simp only [hl, Bool.false_eq_true, ite_false, hq, ite_true]
-    have eligible : (s.session != .active || s.parent != "" || s.oneTurn) = false := by
-      simp [hs, hp, ho]
-    simp only [eligible, Bool.false_eq_true, ite_false, branch, ite_true]
-    obtain ⟨_, hk, hn, hc, _, _⟩ := stopTurn_spec
-      { s with seq := q, lost := false, rewinds := s.rewinds ++ [⟨q, t⟩] } .cancelled phase hcan
-    exact ⟨hk, hn, hc⟩
+    rcases phase with starting | running
+    · have applies : step s (.rewindRequested q t) =
+          rewindStarting { s with seq := q, rewinds := s.rewinds ++ [⟨q, t⟩] } := by
+        simp [step, hl, seqOfFresh, hq, rewindRequested, hs, hp, ho, starting]
+      rw [applies]
+      refine ⟨fun c hc hm => ?_, fun id h => ?_,
+        by simp [rewindStarting, maybeRewind, withdrawStarting]⟩
+      · have hkill : c.id ∈ killList s.calls := by
+          unfold killList
+          exact List.mem_map.mpr ⟨c, List.mem_filter.mpr ⟨hc, hm⟩, rfl⟩
+        simp only [rewindStarting, List.mem_append, List.mem_map]
+        exact Or.inl ⟨c.id, hkill, rfl⟩
+      · rcases rewindStarting_mem _ _ h with ⟨_, he⟩ | ⟨_, _, _, he⟩ <;> cases he
+    · have applies : step s (.rewindRequested q t) =
+          stopTurn { s with seq := q, rewinds := s.rewinds ++ [⟨q, t⟩] } .cancelled := by
+        simp [step, hl, seqOfFresh, hq, rewindRequested, hs, hp, ho, running]
+      rw [applies]
+      obtain ⟨_, hk, hn, hc, _, _⟩ := stopTurn_spec
+        { s with seq := q, rewinds := s.rewinds ++ [⟨q, t⟩] } .cancelled (Or.inr running) hcan
+      exact ⟨hk, hn, hc⟩
   · intro s e hs x hx
     have hq : s.rewinds.isEmpty = false := by
       cases h : s.rewinds <;> simp_all
@@ -1860,6 +1911,7 @@ theorem rewindStopsTurn : RewindStopsTurn step := by
         all_goals first
           | exact maybeRewind_quiet _ _ x hx
           | exact stopTurn_quiet _ _ _ x hx
+          | (rcases rewindStarting_mem _ _ hx with ⟨_, rfl⟩ | ⟨_, _, _, rfl⟩ <;> rfl)
           | (obtain ⟨id, pl, he⟩ := addCalls_mem hx; subst x; rfl)
           | (simp_all [callModel, replied, endTurn, List.mem_map, Effect.continuesTurn]; done)
 
@@ -1891,5 +1943,9 @@ theorem rewindStopsTurn : RewindStopsTurn step := by
 #guard_msgs in #print axioms rewoundDropsAbandoned
 /-- info: 'AgentSession.oneTurnEnds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms oneTurnEnds
+/-- info: 'AgentSession.endedHasNoPendingRewind' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms endedHasNoPendingRewind
+/-- info: 'AgentSession.rewindWithdrawsStarting' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms rewindWithdrawsStarting
 
 end AgentSession

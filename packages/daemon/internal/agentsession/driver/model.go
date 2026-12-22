@@ -258,13 +258,8 @@ func (s *session) compact(e core.Compact) error {
 		if err != nil {
 			return err
 		}
-		cp.Attempts, cp.Usage, cp.Totals = attempts, usage, f.totals
-		if cp.Totals.ChangedFiles == nil {
-			cp.Totals.ChangedFiles = []string{}
-		}
-		if f.turn.Turn > 0 {
-			cp.Turn = &f.turn
-		}
+		cp.Attempts, cp.Usage = attempts, usage
+		f.stamp(&cp)
 		if ev, err = event.New(event.KindCheckpoint, event.AuthorDriver, cp); err != nil {
 			return err
 		}

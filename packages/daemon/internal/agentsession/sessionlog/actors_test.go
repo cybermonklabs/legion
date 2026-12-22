@@ -134,14 +134,19 @@ func TestActorTable(t *testing.T) {
 		})
 	}
 
+	rewindRoot := createAs(t, l, owner, SessionSpec{})
+	if _, _, err := l.AppendInput(ctx, rewindRoot, owner, input(t, "rewind-base", false, "base"), AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+
 	for _, row := range []struct {
 		name  string
 		sid   uuid.UUID
 		actor event.Actor
 		want  error
 	}{
-		{"owner rewind", r, owner, nil},
-		{"operator rewind", r, op, nil},
+		{"owner rewind", rewindRoot, owner, nil},
+		{"operator rewind", rewindRoot, op, nil},
 		{"ancestor rewind", g, event.SessionActor(r), ErrForbidden},
 	} {
 		t.Run(row.name, func(t *testing.T) {

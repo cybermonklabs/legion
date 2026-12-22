@@ -238,6 +238,9 @@ MODULES = {
     "Cores.AgentSession.Faults.CompactSplits": [
         "Cores.AgentSession.Props",
     ],
+    "Cores.AgentSession.Faults.EndedKeepsRewind": [
+        "Cores.AgentSession.Props",
+    ],
     "Cores.AgentSession.Faults.EndsTurnIgnored": [
         "Cores.AgentSession.Props",
     ],
@@ -260,6 +263,9 @@ MODULES = {
         "Cores.AgentSession.Props",
     ],
     "Cores.AgentSession.Faults.RewindKeepsRunning": [
+        "Cores.AgentSession.Props",
+    ],
+    "Cores.AgentSession.Faults.RewindLeavesStarting": [
         "Cores.AgentSession.Props",
     ],
     "Cores.AgentSession.Faults.RewindWhileOpen": [
@@ -1717,6 +1723,7 @@ ENTRIES = {
             "Cores.AgentSession.Faults.CancelKillsNothing",
             "Cores.AgentSession.Faults.CompactFailedEndsAtOnce",
             "Cores.AgentSession.Faults.CompactSplits",
+            "Cores.AgentSession.Faults.EndedKeepsRewind",
             "Cores.AgentSession.Faults.EndsTurnIgnored",
             "Cores.AgentSession.Faults.LimitKillsNothing",
             "Cores.AgentSession.Faults.ListsUnseenInput",
@@ -1725,6 +1732,7 @@ ENTRIES = {
             "Cores.AgentSession.Faults.RewindBeforeReappend",
             "Cores.AgentSession.Faults.RewindClearsUnlisted",
             "Cores.AgentSession.Faults.RewindKeepsRunning",
+            "Cores.AgentSession.Faults.RewindLeavesStarting",
             "Cores.AgentSession.Faults.RewindWhileOpen",
             "Cores.AgentSession.Faults.RewoundKeepsWaiting",
             "Cores.AgentSession.Faults.RunInDoubt",

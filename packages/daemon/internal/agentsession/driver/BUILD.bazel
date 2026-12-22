@@ -12,6 +12,7 @@ go_library(
         "incarnation.go",
         "lease.go",
         "model.go",
+        "rewind.go",
         "session.go",
         "size.go",
         "translate.go",

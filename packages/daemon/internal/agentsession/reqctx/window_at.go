@@ -139,7 +139,7 @@ func ForkCheckpoint(at At, fork event.ForkRef, parent string, oneTurn bool, keep
 func RewindCheckpoint(at At, rw event.RewindRef, coversTo int64, coreState []byte, base []string) (event.Event, error) {
 	cp := at.checkpoint(event.MethodRewind, coversTo, coreState)
 	cp.Rewind = &rw
-	if prior, ok := newestToolList(at.AfterItems, at.WindowItems); ok {
+	if prior, ok := NewestToolList(at.AfterItems, at.WindowItems); ok {
 		before := toolIntersection(at.Head.Tools, prior)
 		allowed := toolIntersection(at.Head.Tools, prior, base)
 		if len(allowed) < len(before) {
@@ -165,7 +165,8 @@ func checkpointEvent(cp event.Checkpoint, raw []byte) (event.Event, error) {
 	return ev, err
 }
 
-func newestToolList(groups ...[]event.Item) ([]string, bool) {
+// NewestToolList searches groups from newest to oldest and each group from its last item.
+func NewestToolList(groups ...[]event.Item) ([]string, bool) {
 	for _, items := range groups {
 		for i := len(items) - 1; i >= 0; i-- {
 			if names, ok := items[i].AllowedTools(); ok {

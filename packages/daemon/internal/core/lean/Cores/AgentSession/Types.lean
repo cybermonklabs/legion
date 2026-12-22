@@ -134,7 +134,7 @@ inductive Effect where
   | attach (call : String)
   | endTurn (code : TurnCode) (inputs : List Int64) (endedBy : String)
   | compact (method : String) (coversTo : Int64)
-  | endSession (code : TurnCode)
+  | endSession (code : TurnCode) (refusedRewinds : List Int64 := [])
   | publishChildEnd (parent : String)
   | compactSkipped (reason : String)
   | rewind (request to : Int64) (cleared : List Int64)
