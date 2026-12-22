@@ -48,6 +48,7 @@ func completionRetroPhaseRun(t *testing.T, h *harness, worker liveClaim) {
 // An after-close retro has no workflow phase or stored step run. Its descriptor routes the rated
 // call to RetroReport independently of the omitted completionPhase.
 func TestTheClaimedRecordDescribesAnAfterCloseRetroWithoutChangingItsCompletionPhase(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	worker, run := newRetroAfterCloseClaim(t, h)
 	handler := completionMetadataHandler(h, worker.issue)
@@ -90,6 +91,7 @@ func TestTheClaimedRecordDescribesAnAfterCloseRetroWithoutChangingItsCompletionP
 }
 
 func TestTheClaimedRecordKeepsARatedRetroReplayMarkedAfterItsReport(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	worker, run := newRetroAfterCloseClaim(t, h)
 	completion(t, h.complete(retroReportBy(worker.grant(t))))
@@ -129,6 +131,7 @@ func TestTheClaimedRecordKeepsARatedRetroReplayMarkedAfterItsReport(t *testing.T
 }
 
 func TestAnUnratedReportWithCompletionRetroMetadataTakesThePhaseRefusalRoute(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	worker, run := newRetroAfterCloseClaim(t, h)
 	completion(t, h.complete(retroReportBy(worker.grant(t))))
@@ -158,6 +161,7 @@ func TestAnUnratedReportWithCompletionRetroMetadataTakesThePhaseRefusalRoute(t *
 // is persisted: no completion on the implementer's row, the issue still in implementing, no rated
 // step record, and no processed key of the completion (completionKeys).
 func TestARatingWithoutAServedRetroHasFalseCompletionMetadata(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	const key = "LEGION-208"
 	seedIssueAt(t, h, key, phase.Implementing)
@@ -234,6 +238,7 @@ func TestARatingWithoutAServedRetroHasFalseCompletionMetadata(t *testing.T) {
 }
 
 func TestTheRetroDescriptorSurvivesAClaimWithNoTaskOfItsPlan(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	worker, run := newRetroBesideMergeClaim(t, h)
 	// The claim worked task a, which a later plan version removed while its retro stayed open.
@@ -291,6 +296,7 @@ func TestTheRetroDescriptorSurvivesAClaimWithNoTaskOfItsPlan(t *testing.T) {
 }
 
 func TestTheClaimedRecordDescribesARetroBesideTheMergeAndItsLaterReports(t *testing.T) {
+	t.Parallel()
 	for _, held := range []bool{false, true} {
 		name := "merging"
 		if held {
@@ -388,6 +394,7 @@ func TestTheClaimedRecordDescribesARetroBesideTheMergeAndItsLaterReports(t *test
 }
 
 func TestTheRetroEntryFallbackEndsWithItsReport(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	// Unlike a newly opened no-phase retro, this retained phase worked a task before the close.
 	seedTaskPlan(t, h, "LEGION-208", taskStanding{task: "a"})
@@ -448,6 +455,7 @@ func TestTheRetroEntryFallbackEndsWithItsReport(t *testing.T) {
 }
 
 func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
+	t.Parallel()
 	t.Run("an expired retro retains its marker", func(t *testing.T) {
 		h, _, _ := newEntryHarness(t)
 		worker, run := newRetroAfterCloseClaim(t, h)

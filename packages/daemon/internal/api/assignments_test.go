@@ -42,6 +42,7 @@ func assignmentsOf(t *testing.T, body []byte, key string) []map[string]any {
 // instant, which is how a reader tells a unit settled at no arm from a unit never drawn, which
 // carries no row — and no key at all, since the wire never writes an empty list.
 func TestTheStateShowsEveryIssueTheExperimentsItRunsUnder(t *testing.T) {
+	t.Parallel()
 	body := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(DaemonAPIVersion()))
 
 	drawn := drawnAt(t, "memory")
@@ -73,6 +74,7 @@ func TestTheStateShowsEveryIssueTheExperimentsItRunsUnder(t *testing.T) {
 // a pod below 49 reads neither.
 // The gates are two, so one does not answer for the other.
 func TestTheStateServedBelowTheAssignmentsContractKeepsTheMemoryFields(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name            string
 		contract        int
@@ -108,6 +110,7 @@ func TestTheStateServedBelowTheAssignmentsContractKeepsTheMemoryFields(t *testin
 // assignmentsContract is the contract whose entry in version.go added the field, and this
 // daemon's own contract is never below it: a caller at this contract is served the assignments.
 func TestTheAssignmentsContractIsTheContractThatAddedTheField(t *testing.T) {
+	t.Parallel()
 	const addedAssignments = 141
 	if assignmentsContract != addedAssignments {
 		t.Fatalf("assignmentsContract = %d, want %d, the contract whose entry in version.go added each issue's experiment assignments",
@@ -126,6 +129,7 @@ func TestTheAssignmentsContractIsTheContractThatAddedTheField(t *testing.T) {
 // is what places it (no pod's claims place a caller there, callerKind.reaches), and a pod's claims
 // place a caller at the assignments contract.
 func TestTheStateServedBelowTheGroupContractCarriesNoPlan(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		claims []supervise.Claim
@@ -158,6 +162,7 @@ func TestTheStateServedBelowTheGroupContractCarriesNoPlan(t *testing.T) {
 // assignmentPlanContract is the contract whose entry in version.go added the key, and this
 // daemon's own contract is never below it: a caller at this contract is served the group.
 func TestTheAssignmentPlanContractIsTheContractThatAddedTheKey(t *testing.T) {
+	t.Parallel()
 	const addedPlan = 220
 	if assignmentPlanContract != addedPlan {
 		t.Fatalf("assignmentPlanContract = %d, want %d, the contract whose entry in version.go added each assignment's plan",

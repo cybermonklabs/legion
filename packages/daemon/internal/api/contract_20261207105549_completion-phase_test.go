@@ -279,6 +279,7 @@ func completionMetadataHandler(h *harness, key string) http.Handler {
 // its task stands in, the one standing fallback. Unknown, foreign, controller, no-issue and
 // invalid-role claims, and a claim of an issue the store does not hold, add neither field.
 func TestTheClaimedRecordAcceptsOnlyAStoredClaimOfItsIssue(t *testing.T) {
+	t.Parallel()
 	base := supervise.Claim{Token: "legion-legion-legion-208-implementer", Project: "legion", Issue: "LEGION-208", Tree: "LEGION-208", Role: claim.RoleTester}
 	for _, row := range []struct {
 		name          string
@@ -344,6 +345,7 @@ func TestTheClaimedRecordAcceptsOnlyAStoredClaimOfItsIssue(t *testing.T) {
 // record and the global state carry neither, and an old read changes neither the next current
 // answer nor the source's state.
 func TestTheCompletionMetadataIsNarrowedWholeForEveryStoredPhase(t *testing.T) {
+	t.Parallel()
 	before := entryNumber(completionPhaseContract) - 1
 	for _, at := range storedCompletionPhases {
 		t.Run(string(at), func(t *testing.T) {
@@ -390,6 +392,7 @@ func TestTheCompletionMetadataIsNarrowedWholeForEveryStoredPhase(t *testing.T) {
 // It never moves completionPhase either: the architect, which runs no run, keeps the phase its
 // issue stands in, retro served or not, and a claim of no task of the plan reads none.
 func TestTheRetroDescriptorIsServedRetroRunAloneAndNeedsNoPhase(t *testing.T) {
+	t.Parallel()
 	const token claim.Token = "legion-legion-legion-208-implementer"
 	opened := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	ended := opened.Add(time.Hour)
@@ -457,6 +460,7 @@ func TestTheRetroDescriptorIsServedRetroRunAloneAndNeedsNoPhase(t *testing.T) {
 // claim, the issue, its phases rows, its plan, the claim's run or the retro, and a commit that
 // fails, answer 500 with no metadata and leave no transaction open.
 func TestTheClaimedRecordRefusesAnIncompleteSnapshot(t *testing.T) {
+	t.Parallel()
 	for _, failed := range []string{"source", "claim", "issue", "rows", "plan", "run", "retro", "commit"} {
 		t.Run(failed, func(t *testing.T) {
 			c := supervise.Claim{Token: "legion-legion-legion-208-tester", Project: "legion", Issue: "LEGION-208", Role: claim.RoleTester}
@@ -489,6 +493,7 @@ func TestTheClaimedRecordRefusesAnIncompleteSnapshot(t *testing.T) {
 
 // A stored claim and issue the state does not record make no record: the route answers its 404.
 func TestTheClaimedRecordCannotCreateAnIssueMissingFromTheState(t *testing.T) {
+	t.Parallel()
 	c := supervise.Claim{Token: "legion-legion-legion-209-tester", Project: "legion", Issue: "LEGION-209", Role: claim.RoleTester}
 	records := &completionRecords{issues: map[string]record.Issue{"LEGION-209": {Key: "LEGION-209", Phase: phase.Testing}}}
 	handler := NewServer("127.0.0.1", 0, completionRecordOptions(phase.Testing, c, records)).Handler
@@ -510,6 +515,7 @@ func TestTheClaimedRecordCannotCreateAnIssueMissingFromTheState(t *testing.T) {
 // at implementing, reads implementing. Each run is read back first, so the case stands on the
 // runs the store holds and on no phase the test assumes.
 func TestTheClaimedRecordNamesThePhaseOfTheRunItsStoredClaimRan(t *testing.T) {
+	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	ranStep(t, h, "LEGION-208", plan.DefaultTask, 4, freshSessionToken(t, "LEGION-208", claim.RoleReviewer), false)
@@ -545,6 +551,7 @@ func TestTheClaimedRecordNamesThePhaseOfTheRunItsStoredClaimRan(t *testing.T) {
 // `claim = $2 and (run = 'open' or generation = $3)`, under which the tester's record names
 // testing, the phase of its run of generation 1.
 func TestTheClaimedRecordNamesNoPhaseFromAnOpenRunOfAnEarlierGeneration(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, key, phase.Testing)
@@ -589,6 +596,7 @@ func TestTheClaimedRecordNamesNoPhaseFromAnOpenRunOfAnEarlierGeneration(t *testi
 // the report is recorded, so the descriptor stays true and the rated replay is answered as already
 // recorded; the completion route decides each call again from its own snapshot.
 func TestTheClaimedRecordDescribesTheRetroAfterACloseAndItsRatedReplay(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	worker, _ := newRetroAfterCloseClaim(t, h)
 	if of, ran := runPhaseOf(t, h, worker.issue, worker.token); ran {

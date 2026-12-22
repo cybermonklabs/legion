@@ -133,6 +133,7 @@ func newClosedInRetroClaim(t *testing.T, h *harness, served, kept int64) (liveCl
 // and one that carries what no retro's report carries: a verdict, a commit, or the wake of a
 // production check's pending report. Each refusal names the field.
 func TestACompletionOfADoneIssuesRetroAfterItsCloseIsTakenWithItsRating(t *testing.T) {
+	t.Parallel()
 	t.Run("a rating and its reason, and no verdict", func(t *testing.T) {
 		github := newHandoffGitHub(t)
 		h, facts := newHandoffHarness(t, github, nil, nil)
@@ -211,6 +212,7 @@ func TestACompletionOfADoneIssuesRetroAfterItsCloseIsTakenWithItsRating(t *testi
 // no report of that retro, and the done issue refuses it, CHECK_LOOK_NOT_SERVED, with nothing
 // recorded.
 func TestTheRetrosOwnTurnRunningAtTheCloseReportsTheRetroTheCloseKept(t *testing.T) {
+	t.Parallel()
 	const kept = 3
 	for _, tc := range []struct {
 		name   string
@@ -252,6 +254,7 @@ func TestTheRetrosOwnTurnRunningAtTheCloseReportsTheRetroTheCloseKept(t *testing
 // nothing. Once the record ends the retro, here at its bound, the claim owes nothing, though it
 // still serves the retro's run.
 func TestClaimOwedIsTheRetroAfterTheCloseItsAgentWorks(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	implementer, run := newRetroAfterCloseClaim(t, h)
 	implementer.owes(t, "the retro after the close of LEGION-208")
@@ -291,6 +294,7 @@ func TestClaimOwedIsTheRetroAfterTheCloseItsAgentWorks(t *testing.T) {
 //  5. Its rated report, carrying a commit, is taken as one RetroReport, and no phase completion is
 //     recorded.
 func TestAnUnratedCompletionAfterItsRetrosReportIsAPhaseCompletion(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	t.Run("a retro already reported, with the next run's task queued", func(t *testing.T) {
 		h, _, facts := newEntryHarness(t)
@@ -387,6 +391,7 @@ func TestAnUnratedCompletionAfterItsRetrosReportIsAPhaseCompletion(t *testing.T)
 // must reach the entry fence, not ask for another retro rating. Its refusal records nothing, the
 // rated retro report remains idempotent, and the same completion applies in the returned task's turn.
 func TestAnUnratedCompletionAfterARetroReportWaitsForTheSameRunsReturnedPhaseTask(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	h, engine, facts := newEntryHarness(t)
 	implementer, run := seedRetroBesideMergeClaim(t, h)
@@ -489,6 +494,7 @@ func TestAnUnratedCompletionAfterARetroReportWaitsForTheSameRunsReturnedPhaseTas
 // report only of a retro its own report ended (retroReportRecorded), so a retro that ended any
 // other way still answers its agent's late report, rated or not, with the stop.
 func TestAnUnratedLateReportOfARetroTheMergersReturnStoppedIsRefusedNotOpen(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	h, _, facts := newEntryHarness(t)
 	implementer, run := newRetroBesideMergeClaim(t, h)

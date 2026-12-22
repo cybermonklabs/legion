@@ -35,6 +35,7 @@ func (h *harness) evict(token claim.Token) {
 }
 
 func TestRetiredClaimOwesNothingToItsSession(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	registered := h.registered(boot, "ses_implementer")
@@ -86,6 +87,7 @@ func TestRetiredClaimOwesNothingToItsSession(t *testing.T) {
 // TestBootOutcomeOfAnInMemoryRetiredClaimNamesTheRetirement; this is the claim after its machine
 // has left memory.
 func TestRetiredBootOutcomeNamesRetirementAfterItsMachineLeavesMemory(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	h.registered(boot, "ses_implementer")
@@ -127,6 +129,7 @@ func TestRetiredBootOutcomeNamesRetirementAfterItsMachineLeavesMemory(t *testing
 // live claim whose machine the daemon no longer holds keeps its refusals: the owed read from its
 // recorded session with a wrong secret, and its current boot token for its own generation.
 func TestALiveClaimWithNoMachineKeepsItsRefusals(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	registered := h.registered(boot, "ses_implementer")
@@ -144,6 +147,7 @@ func TestALiveClaimWithNoMachineKeepsItsRefusals(t *testing.T) {
 
 // A boot token can be replaced after it resolves but before the retired row is read.
 func TestRetiredBootOutcomeDoesNotAcceptAReplacedLaunch(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	h.registered(boot, "ses_implementer")
@@ -164,6 +168,7 @@ func TestRetiredBootOutcomeDoesNotAcceptAReplacedLaunch(t *testing.T) {
 // A failed claim the daemon no longer holds is not answered from the store: the failed-claim
 // answer stays a claim in memory's, as the owed route's doc says.
 func TestAFailedClaimWithNoMachineIsRefusedItsOwedRead(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, _ := h.launch("LEGION-208", claim.RoleImplementer)
 	if _, err := h.store.Pool().Exec(h.ctx, `update claims set state = 'failed' where token = $1`, string(token)); err != nil {
@@ -179,6 +184,7 @@ func TestAFailedClaimWithNoMachineIsRefusedItsOwedRead(t *testing.T) {
 // A failed claim in memory answers its own session that it owes nothing, and refuses another
 // session.
 func TestAFailedClaimInMemoryRefusesAnotherSessionItsOwedRead(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	registered := h.registered(boot, "ses_implementer")
@@ -202,6 +208,7 @@ func TestAFailedClaimInMemoryRefusesAnotherSessionItsOwedRead(t *testing.T) {
 // lookup, after the boot token resolved, so the store read of claimWithoutSecret is the read that
 // fails.
 func TestAFailedStoreReadAnswersEachSecretlessRoute500Once(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, path, logged, answered string
 		body                         func(token claim.Token, boot string) any

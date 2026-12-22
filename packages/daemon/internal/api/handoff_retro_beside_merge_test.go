@@ -89,6 +89,7 @@ func seedRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 // done, is still refused RETRO_COMMIT_UNEXPECTED for a commit, with nothing applied and the retro
 // left open.
 func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	const handoffID = "00000000-0000-0000-0000-000000000001"
 	for _, tc := range []struct {
@@ -218,6 +219,7 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 }
 
 func TestTheRefusalOfAnOlderRetroNamesItsTaskAfterTheNextGenerationRuns(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	h, _, facts := newEntryHarness(t)
 	implementer, run := newRetroBesideMergeClaim(t, h)

@@ -47,6 +47,8 @@ func withRouteCensus(code int) int {
 // TestTheGuardKeepsTheGatedProofsInputs checks that guardKeep preserves the owed timing input
 // but drops a pod's Git and GitHub settings. Guard changes the package state read by
 // RequireGuarded, so cleanup runs the package's own Guard again.
+//
+//nolint:paralleltest // Rewrites the process environment and fixture guard state.
 func TestTheGuardKeepsTheGatedProofsInputs(t *testing.T) {
 	t.Cleanup(func() {
 		if err := fixtureenv.Guard(guardKeep...); err != nil {
