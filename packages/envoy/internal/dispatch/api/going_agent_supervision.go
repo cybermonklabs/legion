@@ -53,7 +53,7 @@ func (a *AgentListener) renew(ctx context.Context, req agentwire.RenewRequest) (
 		}
 		if a.private != nil {
 			_, refusal := a.authorizeCall(ctx, agentwire.CallRequest{Run: named.Run, LeaseToken: named.LeaseToken})
-			if refusal != nil && refusal.Code != agentwire.CodeStaleLease {
+			if refusal != nil {
 				answer.Lost = append(answer.Lost, named.Run)
 				continue
 			}
@@ -65,6 +65,11 @@ func (a *AgentListener) renew(ctx context.Context, req agentwire.RenewRequest) (
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return answer, goingAgentFailed(agentwire.CallRenew, err)
+		}
+		if a.private != nil {
+			// Only an already renewed lease may observe Stop. Stop can race the update.
+			answer.Lost = append(answer.Lost, named.Run)
+			continue
 		}
 		stopped, err := a.goingRunStopped(ctx, named.Run)
 		if err != nil {

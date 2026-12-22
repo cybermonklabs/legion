@@ -55,7 +55,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: workerTLSName, Required: "when running `envoy-dispatch agent`", Description: "DNS name the worker must verify in Dispatch's server certificate. This does not change the address it dials."},
 		{Name: workerTLSCAFile, Required: "no", Description: "PEM trust roots for the private Dispatch worker endpoint. If unset, the worker uses the system trust store."},
 		{Name: workerTokenFile, Required: "when running `envoy-dispatch agent`", Description: "File that holds the worker's projected service-account token, reread for every Dispatch call."},
-		{Name: workerChatEndpoint, Required: "when running `envoy-dispatch agent`", Description: "Chat gateway base URL (Anthropic Messages API). The request and TLS verification use this name, but dialing uses DISPATCH_AGENT_CHAT_ADDRESS."},
+		{Name: workerChatEndpoint, Required: "when running `envoy-dispatch agent`", Description: "HTTPS chat gateway base URL (Anthropic Messages API). The request and TLS verification use this name, but dialing uses DISPATCH_AGENT_CHAT_ADDRESS."},
 		{Name: workerChatAddr, Required: "when running `envoy-dispatch agent`", Description: "Chat gateway's allocated Service IP and port. The worker does not resolve it through DNS."},
 		{Name: workerChatModel, Required: "when running `envoy-dispatch agent`", Description: "The chat model alias the worker can call with the scoped gateway key."},
 		{Name: workerChatQuota, Required: "when running `envoy-dispatch agent`", Description: "The chat deployment's tokens-per-minute quota, of which the worker uses three quarters."},
@@ -164,6 +164,9 @@ func resolvePrivateWorker(env settingValues) (agentwire.Client, agent.Config, er
 	base, err := httpURLSetting(workerChatEndpoint, "the chat gateway URL", value(workerChatEndpoint))
 	if err != nil {
 		return agentwire.Client{}, agent.Config{}, err
+	}
+	if scheme, _, _ := strings.Cut(base, ":"); !strings.EqualFold(scheme, "https") {
+		return agentwire.Client{}, agent.Config{}, fmt.Errorf("%s needs an HTTPS chat gateway URL", workerChatEndpoint)
 	}
 	target, err := netip.ParseAddrPort(value(workerChatAddr))
 	if err != nil || target.Port() == 0 || target.Addr().Zone() != "" || target.Addr().IsUnspecified() {
