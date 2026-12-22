@@ -1175,14 +1175,14 @@ func tasksStandingOf(issue record.Issue, tasks []Walk) (phase.Phase, *record.Hol
 	return at, hold
 }
 
-// sinksHeld says whether tasks, the walk of each task of an issue's run, are of a plan of two or
-// more tasks with no needs among them and no one task that takes the issue's merge, the hold of its
-// plan's unrecorded needs (record.SinksHold): two or more walks, none with needs
-// (record.NeedsUnrecorded), and no one of them at its merge with every other done
-// (record.HeldPlanTakesMerge). Never for a run with no plan rows, nor for a plan whose needs are
-// recorded, whatever number of its tasks no task needs.
+// sinksHeld says whether tasks, the walk of each task of an issue's run, are of a plan version stored
+// before intake recorded the needs of a plan's tasks (record.PlanVersion.NeedsUnrecorded, on each
+// stored walk's Version) with no one task that takes the issue's merge, the hold of its plan's
+// unrecorded needs (record.SinksHold): no one of them at its merge with every other done
+// (record.HeldPlanTakesMerge). Never for a run with no plan rows, nor for a plan intake took,
+// whatever number of its tasks merge.
 func sinksHeld(tasks []Walk) bool {
-	if len(tasks) == 0 || !tasks[0].Stored || !record.NeedsUnrecorded(tasks, func(w Walk) []string { return w.Needs }) {
+	if len(tasks) == 0 || !tasks[0].Stored || !tasks[0].Version.NeedsUnrecorded {
 		return false
 	}
 	return !record.HeldPlanTakesMerge(tasks, func(w Walk) (record.TaskPlace, record.TaskState) { return w.Place, w.State })

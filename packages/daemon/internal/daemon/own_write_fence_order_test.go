@@ -327,9 +327,8 @@ func standAtAcceptance(t *testing.T, r *causalRig, sequence int64) {
 				mnwChild, issue.Generation, issue.Phase, stored)
 		}
 		task := stored.Tasks[0]
-		merging, _ := stored.MergingTask()
 		steps := stored.Steps[task.Task]
-		place, placed := record.PlaceOn(record.Line(steps, task.Task == merging), phase.Accepting)
+		place, placed := record.PlaceOn(record.Line(steps, stored.MergesTask(task.Task)), phase.Accepting)
 		step, stepped := record.StepAt(steps, place)
 		if !placed || !stepped {
 			return fmt.Errorf("task %s of %s walks the steps %+v, with no acceptance step", task.Task, mnwChild, steps)
@@ -371,9 +370,8 @@ func standAtAcceptance(t *testing.T, r *causalRig, sequence int64) {
 		if err != nil || stored == nil || len(stored.Tasks) != 1 {
 			return fmt.Errorf("read the plan of %s after its move to its acceptance: %+v, %v", mnwChild, stored, err)
 		}
-		merging, _ := stored.MergingTask()
 		task := stored.Tasks[0]
-		standing, _ = record.StandingOfTask(*issue, task, record.Line(stored.Steps[task.Task], task.Task == merging))
+		standing, _ = record.StandingOfTask(*issue, task, record.Line(stored.Steps[task.Task], stored.MergesTask(task.Task)))
 		var found bool
 		open, found, err = r.records.RunOfClaim(ctx, tx, mnwChild, issue.Generation, r.owner)
 		if err == nil && (!found || open.Mark != record.RunOpen) {

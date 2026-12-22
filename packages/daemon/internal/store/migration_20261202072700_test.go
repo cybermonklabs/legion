@@ -161,7 +161,7 @@ func TestMigrationPullRequestsByTaskKeysEachRowByItsBranch(t *testing.T) {
 		generation  uint64
 	}{{"LEGION-208", "x", 1}, {"LEGION-209", "default", 1}, {"LEGION-210", "default", 2}} {
 		merge := read("the merge pull request of "+want.issue, func(tx pgx.Tx) (*record.PullRequest, error) {
-			return records.MergePullRequest(ctx, tx, want.issue)
+			return records.MergePullRequest(ctx, tx, want.issue, "")
 		})
 		if merge == nil || merge.Issue != want.issue || merge.Task != want.task || merge.HeadSHA != "head-"+want.issue {
 			t.Fatalf("the merge pull request of %s after the roll-forward = %+v, want its one row, of task %q", want.issue, merge, want.task)
@@ -347,7 +347,7 @@ func TestThePullRequestsByTaskWayBackKeepsTheRowOfEachIssuesMerge(t *testing.T) 
 	var merge *record.PullRequest
 	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		merge, err = record.NewStore().MergePullRequest(ctx, tx, "LEGION-208")
+		merge, err = record.NewStore().MergePullRequest(ctx, tx, "LEGION-208", "")
 		return err
 	}); err != nil {
 		t.Fatalf("read the merge pull request of LEGION-208 after the roll-forward: %v", err)

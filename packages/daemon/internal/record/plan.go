@@ -151,6 +151,12 @@ type PlanVersion struct {
 	GivenAt       time.Time
 	EarlierGivers []claim.Token
 	Added         []string
+	// NeedsUnrecorded marks a version stored before intake recorded the needs of a plan's tasks
+	// (issue_plans.needs_unrecorded, store migration 20261222060122_plan_needs_recorded): the
+	// version in force of its generation at the upgrade with two or more task rows and every needs
+	// array empty. No later writer marks a version (PutPlan writes false), and a carry copies the
+	// mark (CarryPlan), so the hold of such a plan (HoldPlanSinks) holds it alone.
+	NeedsUnrecorded bool
 }
 
 // Givers is every owner that gave v, the giver the store added last (GivenBy) first, and none for a
@@ -1145,7 +1151,7 @@ func (s *Postgres) PlanRoleDefinitions(ctx context.Context, tx pgx.Tx, issue str
 	return roles, nil
 }
 
-const planVersionColumns = `issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers`
+const planVersionColumns = `issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers, needs_unrecorded`
 
 // planRetroBesideMerge is the run's line, which Plan and PlansOf both read, so they cannot drift.
 const planRetroBesideMerge = `coalesce((select run_retros.retro_beside_merge from run_retros
@@ -1696,8 +1702,9 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 			where issue = $1 and generation = $3 and generation <> $2 and step_wait = '`+string(StepWaitAgent)+`'`)
 	}
 	for _, statement := range append([]string{
-		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers, added)
-			select issue, $3, version, source, artifact_id, given_by, given_at, earlier_givers, added from issue_plans where issue = $1 and generation = $2`,
+		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers, added, needs_unrecorded)
+			select issue, $3, version, source, artifact_id, given_by, given_at, earlier_givers, added, needs_unrecorded
+			from issue_plans where issue = $1 and generation = $2`,
 		tasks,
 		`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent, together)
 			select issue, $3, task, position, role, type, agent_key, agent, together
@@ -2083,7 +2090,8 @@ type planVersionScan struct {
 }
 
 func (s *planVersionScan) targets() []any {
-	return []any{&s.read.Issue, &s.generation, &s.read.Version, &s.read.Source, &s.read.ArtifactID, &s.givenBy, &s.read.GivenAt, &s.earlier}
+	return []any{&s.read.Issue, &s.generation, &s.read.Version, &s.read.Source, &s.read.ArtifactID, &s.givenBy, &s.read.GivenAt, &s.earlier,
+		&s.read.NeedsUnrecorded}
 }
 
 func (s *planVersionScan) version() PlanVersion {
