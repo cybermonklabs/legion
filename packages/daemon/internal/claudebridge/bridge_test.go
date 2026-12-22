@@ -1428,11 +1428,16 @@ func TestTheBridgeNamesClaudesModel(t *testing.T) {
 	failed := newRig(t, "-p", "--resume", sessionID)
 	failed.task("t1", "replay api-error-429.jsonl")
 	failed.open()
+	var ends []map[string]any
 	for _, frame := range framesUntilEnd(failed) {
-		message, _ := frame["message"].(map[string]any)
-		if frame["type"] == "message_end" && message["model"] != nil {
-			t.Fatalf("the turn no model answered wrote %v, want no message_end naming a model", frame)
+		if frame["type"] == "message_end" {
+			message, _ := frame["message"].(map[string]any)
+			ends = append(ends, message)
 		}
+	}
+	if len(ends) != 1 || ends[0]["stopReason"] != "error" ||
+		ends[0]["provider"] != "anthropic" || ends[0]["model"] != "claude-sonnet-4-5" {
+		t.Fatalf("the first refusal wrote ends %v, want only the error naming anthropic's claude-sonnet-4-5 from init", ends)
 	}
 }
 

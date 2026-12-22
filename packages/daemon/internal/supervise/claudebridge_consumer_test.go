@@ -477,6 +477,63 @@ func TestClaudeBridgeQueuedSendDoesNotCompleteAnUntakenTask(t *testing.T) {
 	}
 }
 
+func TestClaudeBridgeSettlesTheFirstTaskWithoutAnAnswer(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process.
+	for _, outcome := range []string{"stop", "provider-error"} {
+		t.Run(outcome, func(t *testing.T) {
+			r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE=own-end-at-init", "LEGION_BRIDGE_CONSUMER_OWN="+outcome)
+			h := r.h
+			h.silentTurns = true // Only answers from the bridge count here.
+			h.must(RequestDeliver{Claim: h.token, Task: "consumer task", Phase: "testing", Generation: 7,
+				Entry: 4, PhaseAssignment: true, PhaseAssignmentEntry: 4})
+			id := h.pending().ID
+			event, taskReader := r.deliverTask(t)
+			start := consumeBridgeConsumerUntil(t, h, r.listener, "consumer-boundary-init")
+			if !slices.Equal(start.cards, []string{event}) || len(start.stops) != 0 {
+				t.Fatalf("at init: cards %q, answers %q; want the task's card %q and no answers", start.cards, start.stops, event)
+			}
+			if answer := readInboxAnswer(t, taskReader); answer.ID != event || !answer.OK {
+				t.Fatalf("task answer: %+v, want the task taken", answer)
+			}
+
+			var stopReader *bufio.Reader
+			if outcome == "stop" {
+				turn := watchedTurn(t, r.inbox)
+				var conn net.Conn
+				conn, stopReader = dialBridgeInbox(t, r.inbox)
+				writeInboxJSON(t, conn, map[string]string{"id": "stop", "kind": "stop", "turn": turn})
+			} else {
+				r.release(t)
+			}
+			seen := consumeBridgeConsumerUntil(t, h, r.listener, "consumer-boundary-1")
+			testwait.ReceiveWithin(t, helperWait(t), "the first turn's report", "no report for the first turn", r.reports)
+			c, stored := h.claim(), h.store.load(h.token)
+			if c.CompletedPhase != (PhaseCompletion{}) || stored.CompletedPhase != (PhaseCompletion{}) {
+				t.Fatalf("the first turn recorded completion: live=%+v stored=%+v", c.CompletedPhase, stored.CompletedPhase)
+			}
+			_, retryArmed := h.m.timers[TimerPromptRetry]
+			if outcome == "stop" {
+				if answer := readInboxAnswer(t, stopReader); answer.ID != "stop" || !answer.OK || answer.Outcome != "stopped" {
+					t.Fatalf("stop answer: %+v, want stopped", answer)
+				}
+				if c.Pending != nil || stored.Pending != nil || c.ServingGeneration != 7 || retryArmed {
+					t.Fatalf("after Stop at init: pending=%+v stored=%+v serving=%d ladder wait=%t stop reason=%q; want the task retired with no ladder wait",
+						c.Pending, stored.Pending, c.ServingGeneration, retryArmed, seen.lastStop())
+				}
+				wantRun(t, h, "after Stop at init", 0)
+			} else {
+				if p := c.Pending; p == nil || p.ID != id || p.ProviderErrorRetries != 1 || !retryArmed {
+					t.Fatalf("after error at init: pending=%+v ladder wait=%t; want the task kept with one retry and its ladder wait armed", p, retryArmed)
+				}
+				h.advance(29 * time.Second)
+				h.wantPrompts(1)
+				h.advance(time.Second)
+				h.wantPrompts(2)
+			}
+		})
+	}
+}
+
 // Through the real bridge, stream and Machine: when a Stop is pending for the turn of a task's
 // delivery and an interrupted foreign result arrives before the task's own final row, the
 // background abort never becomes a provider error or a take: the task's step writes no card, its
@@ -964,7 +1021,10 @@ type bridgeConsumerInput struct {
 	UUID      string          `json:"uuid"`
 	RequestID string          `json:"request_id"`
 	Message   json.RawMessage `json:"message"`
-	Inbox     string          `json:"inbox,omitempty"`
+	Request   struct {
+		Subtype string `json:"subtype"`
+	} `json:"request"`
+	Inbox string `json:"inbox,omitempty"`
 }
 
 func TestClaudeBridgeConsumerNative(t *testing.T) {
@@ -1058,6 +1118,51 @@ func runBridgeConsumerNative() error {
 			return boundary(bname)
 		}
 		switch {
+		case mode == "own-end-at-init":
+			for _, line := range []map[string]any{
+				{"type": "command_lifecycle", "command_uuid": input.UUID, "state": "started"},
+				{"type": "system", "subtype": "init", "session_id": "consumer", "model": "claude-haiku-4-5", "user_message_uuids": []string{input.UUID}},
+				{"type": "user", "isReplay": true, "uuid": input.UUID, "message": input.Message},
+			} {
+				if err := out.Encode(line); err != nil {
+					return err
+				}
+			}
+			if err := boundary("consumer-boundary-init"); err != nil {
+				return err
+			}
+			result := map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true,
+				"user_message_uuids": []string{input.UUID}}
+			if own == "stop" {
+				if !rows.Scan() {
+					return rows.Err()
+				}
+				var interrupt bridgeConsumerInput
+				if err := json.Unmarshal(rows.Bytes(), &interrupt); err != nil || interrupt.Type != "control_request" ||
+					interrupt.Request.Subtype != "interrupt" || interrupt.RequestID == "" {
+					return fmt.Errorf("expected interrupt control_request, got %s", rows.Text())
+				}
+				if err := out.Encode(map[string]any{"type": "control_response", "response": map[string]any{"request_id": interrupt.RequestID, "subtype": "success"}}); err != nil {
+					return err
+				}
+				result["terminal_reason"] = "aborted_streaming"
+			} else {
+				if !waitGate() {
+					return nil
+				}
+				result["terminal_reason"] = "api_error"
+				result["api_error_status"] = 529
+				result["errors"] = []string{"own-provider-failure"}
+			}
+			if err := out.Encode(result); err != nil {
+				return err
+			}
+			if err := lifecycle("completed"); err != nil {
+				return err
+			}
+			if err := boundary("consumer-boundary-1"); err != nil {
+				return err
+			}
 		case mode == "send-before-failure" || mode == "send-after-failure":
 			switch turn {
 			case 1:

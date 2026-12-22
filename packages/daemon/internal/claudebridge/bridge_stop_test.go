@@ -405,6 +405,24 @@ func TestAStopIsAnsweredStoppedOnlyAtTheAbortedResult(t *testing.T) {
 	}
 }
 
+func TestAnOwnStopAtTheFirstTurnsInitNamesTheInitModel(t *testing.T) {
+	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
+	turn := r.beginStopTurn("stoppable interrupt-at-init.jsonl")
+	c := r.requestStop("proof", turn)
+	r.waitInterrupts(1)
+	r.logged("interrupt control response")
+	c.noAnswer()
+	r.release("stop-result")
+	c.stopAnswer("proof", "stopped")
+	end := r.expect("message_end", nil)
+	message, _ := end["message"].(map[string]any)
+	if message["stopReason"] != "aborted" || message["errorMessage"] != nil ||
+		message["provider"] != "anthropic" || message["model"] != "claude-haiku-4-5" {
+		t.Fatalf("the stopped first turn's end = %v, want stopReason aborted naming anthropic's claude-haiku-4-5 and no failure", end)
+	}
+	r.expect("agent_end", nil)
+}
+
 // A stop that ends a turn of the bridge's own writes the turn's end aborted, naming the model
 // that last answered the worker's conversation, here in an earlier turn: the daemon reads that end
 // as the turn's last answer, aborted, so it retires the task the turn took and reads no completion

@@ -3,6 +3,7 @@ package claudebridge
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -95,6 +96,7 @@ type delivery struct {
 // result then names other inputs.
 type nativeStep struct {
 	uuid                               string
+	initModel                          string
 	started, initialized, ended, taken bool
 	deferred                           resultLine
 	hasDeferred                        bool
@@ -169,11 +171,8 @@ type bridge struct {
 	// lastResponse is the message id of the newest assistant line of the main conversation. A line
 	// with the same id is a later block of that response, which ends no response (assistant).
 	lastResponse string
-	// answeredModel is the model of the last answer of the worker's own conversation, a subagent's
-	// excluded (assistant), kept across turns, so a turn that ends before any answer of its own
-	// names the model the conversation was last served by. The end the bridge writes for a step
-	// of its own that failed or was stopped names it (ownEnd), which is how the daemon reads that
-	// the step's provider failed: an end that names no model is no answer of a model's.
+	// answeredModel outlasts turns so a step that ends without an answer prefers the model
+	// that actually served the conversation to the one it started with.
 	answeredModel string
 	// setModelNamed is the launch's set model having been named to the shim (systemInit).
 	setModelNamed bool
@@ -781,7 +780,8 @@ func (b *bridge) commandLifecycle(command, state string) {
 // names one, other than `<synthetic>`, tells the shim the launch's set model, once. A command's
 // init counts too, since it names the launch's model.
 func (b *bridge) systemInit(model string, users []string) {
-	if !b.setModelNamed && model != "" && model != shimwire.SyntheticModel {
+	namesModel := model != "" && model != shimwire.SyntheticModel
+	if !b.setModelNamed && namesModel {
 		b.setModelNamed = true
 		b.emit(shimwire.LegionSetModel{Provider: "anthropic", ID: model})
 	}
@@ -794,6 +794,9 @@ func (b *bridge) systemInit(model string, users []string) {
 		if slices.Contains(users, b.native.uuid) || b.native.started && len(users) == 0 {
 			b.native.initialized = true
 			b.native.started = true
+			if namesModel {
+				b.native.initModel = model
+			}
 			if p := b.pendingStop; p != nil && p.retry {
 				p.retry = false
 				b.interrupt()
@@ -871,14 +874,13 @@ func (b *bridge) assistant(message json.RawMessage, subagent bool) {
 	}
 }
 
-// ownEnd is the assistant message that ends a step of the turn's own with stopReason: it names
-// the model that last answered the worker's conversation (answeredModel), where one has. Another
+// ownEnd names a model so the daemon can read the stop reason even if none answered. Another
 // turn's end names none (anotherTurnsResult): its failure is that turn's, which its own report
 // carries.
-func (b *bridge) ownEnd(stopReason string) map[string]any {
+func (b *bridge) ownEnd(stopReason, initModel string) map[string]any {
 	message := map[string]any{"role": "assistant", "stopReason": stopReason}
-	if b.answeredModel != "" {
-		message["provider"], message["model"] = "anthropic", b.answeredModel
+	if model := cmp.Or(b.answeredModel, initModel); model != "" {
+		message["provider"], message["model"] = "anthropic", model
 	}
 	return message
 }
@@ -1029,7 +1031,7 @@ func (b *bridge) showFailure(res resultLine, message map[string]any) (failure, r
 // finishStep ends the step with res. A reported result belongs to another turn and must not
 // replace turnOwn or repeat that turn's report.
 func (b *bridge) finishStep(res resultLine, reported bool) {
-	stepped := b.stepping()
+	stepped, initModel := b.stepping(), b.native.initModel
 	b.native = nativeStep{}
 	b.foreignTurn = false
 	pending := b.pendingStop != nil
@@ -1050,12 +1052,12 @@ func (b *bridge) finishStep(res resultLine, reported bool) {
 	// The foreign abort names no model. If Stop also ended a turn with an own result, the daemon
 	// needs the own abort to settle its task without recording completion.
 	if aborted && (!reported || b.hasTurnOwn && b.answeredModel != "") {
-		b.emitRaw(map[string]any{"type": "message_end", "message": b.ownEnd("aborted")})
+		b.emitRaw(map[string]any{"type": "message_end", "message": b.ownEnd("aborted", initModel)})
 	}
 	if !reported {
 		own := ownResult{res: res}
 		if !aborted && res.isError {
-			_, own.refusal = b.showFailure(res, b.ownEnd("error"))
+			_, own.refusal = b.showFailure(res, b.ownEnd("error", initModel))
 		}
 		b.turnOwn, b.hasTurnOwn = own, true
 	}
