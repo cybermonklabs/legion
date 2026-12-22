@@ -169,8 +169,8 @@ const builders: Record<string, (args: Args) => string> = {
 // Each section held at least this many rows when this was written: a read that finds a handful,
 // or none, passes while covering nothing.
 test("the shared vectors hold every section", () => {
-  expect(subjects.builders.length).toBeGreaterThanOrEqual(31);
-  expect(subjects.refused.length).toBeGreaterThanOrEqual(30);
+  expect(subjects.builders.length).toBeGreaterThanOrEqual(51);
+  expect(subjects.refused.length).toBeGreaterThanOrEqual(58);
   expect(subjects.sessionIds.length).toBeGreaterThanOrEqual(29);
   expect(subjects.session_id_bound.native.length).toBeGreaterThanOrEqual(14);
   expect(subjects.wakes.length).toBeGreaterThanOrEqual(7);
@@ -652,7 +652,7 @@ describe("TestRoleChainSubjectVectors", () => {
   });
 
   test("parseRoleChainSubject reads each request subject back and refuses whatever the builders refuse", () => {
-    expect(chain.parse.length).toBeGreaterThanOrEqual(12);
+    expect(chain.parse.length).toBeGreaterThanOrEqual(16);
     for (const row of chain.parse) {
       expect<unknown>({ subject: row.subject, got: parseRoleChainSubject(row.subject) }).toEqual({
         subject: row.subject,

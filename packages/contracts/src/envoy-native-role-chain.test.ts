@@ -138,12 +138,12 @@ function expectBytes(vector: { encoded: string; bytes?: number }): void {
 
 test("the shared chain fixture holds its rows", () => {
   expect(vectors.requests.length).toBeGreaterThanOrEqual(10);
-  expect(vectors.request_refusals.length).toBeGreaterThanOrEqual(41);
+  expect(vectors.request_refusals.length).toBeGreaterThanOrEqual(48);
   expect(vectors.answers.length).toBeGreaterThanOrEqual(32);
   expect(vectors.decode_only.length).toBeGreaterThanOrEqual(1);
   expect(vectors.answer_refusals.length).toBeGreaterThanOrEqual(57);
   expect(vectors.encoder_refusals.length).toBeGreaterThanOrEqual(18);
-  expect(vectors.page_take.length).toBeGreaterThanOrEqual(4);
+  expect(vectors.page_take.length).toBeGreaterThanOrEqual(15);
 });
 
 describe("TestRoleChainRequestVectors", () => {

@@ -231,8 +231,8 @@ func TestNativeSubjectVectors(t *testing.T) {
 		Bound sessionIDBound `json:"session_id_bound"`
 	}
 	readVectors(t, "subjects", &vectors)
-	atLeast(t, "builders", len(vectors.Builders), 31)
-	atLeast(t, "refusals", len(vectors.Refused), 30)
+	atLeast(t, "builders", len(vectors.Builders), 51)
+	atLeast(t, "refusals", len(vectors.Refused), 58)
 	atLeast(t, "session ids", len(vectors.SessionIDs), 29)
 	atLeast(t, "session-id bound cases", len(vectors.Bound.Native), 14)
 	if got := native.Families(); !slices.Equal(got, vectors.Families) {
@@ -656,7 +656,7 @@ func TestRoleChainSubjectVectors(t *testing.T) {
 	}
 	readVectors(t, "subjects", &vectors)
 	chain := vectors.RoleChain
-	atLeast(t, "role chain parse cases", len(chain.Parse), 12)
+	atLeast(t, "role chain parse cases", len(chain.Parse), 16)
 	exported := []int{native.RoleChainIdentityMaxBytes, native.SubjectMaxBytes, native.NatsMaxControlLineBytes, native.NativeReplySuffixMaxBytes, native.NatsSizeFieldMaxDigits}
 	if shared := []int{chain.IdentityMaxBytes, chain.SubjectMaxBytes, chain.ControlLineMaxBytes, chain.ReplySuffixMaxBytes, chain.SizeFieldMaxDigits}; !slices.Equal(exported, shared) {
 		t.Errorf("RoleChainIdentityMaxBytes, SubjectMaxBytes, NatsMaxControlLineBytes, NativeReplySuffixMaxBytes, NatsSizeFieldMaxDigits = %v; want the shared %v", exported, shared)

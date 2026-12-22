@@ -175,9 +175,10 @@ func checkRoleChainBytes(t *testing.T, encoded string, want *int) {
 }
 
 func TestRoleChainRequestVectors(t *testing.T) {
+	t.Parallel()
 	v := readRoleChainVectors(t)
 	atLeast(t, "requests", len(v.Requests), 10)
-	atLeast(t, "request_refusals", len(v.RequestRefusals), 41)
+	atLeast(t, "request_refusals", len(v.RequestRefusals), 48)
 	for _, vector := range v.Requests {
 		t.Run(vector.Name, func(t *testing.T) {
 			checkRoleChainBytes(t, vector.Encoded, vector.Bytes)
@@ -223,6 +224,7 @@ func TestRoleChainRequestVectors(t *testing.T) {
 }
 
 func TestRoleChainAnswerVectors(t *testing.T) {
+	t.Parallel()
 	v := readRoleChainVectors(t)
 	atLeast(t, "answers", len(v.Answers), 32)
 	atLeast(t, "decode_only", len(v.DecodeOnly), 1)
@@ -315,8 +317,9 @@ func TestRoleChainAnswerVectors(t *testing.T) {
 }
 
 func TestRoleChainPageTakeVectors(t *testing.T) {
+	t.Parallel()
 	v := readRoleChainVectors(t)
-	atLeast(t, "page_take", len(v.PageTake), 4)
+	atLeast(t, "page_take", len(v.PageTake), 15)
 	for _, vector := range v.PageTake {
 		t.Run(vector.Name, func(t *testing.T) {
 			end, err := time.Parse(time.RFC3339Nano, vector.EffectiveEnd)
