@@ -46,10 +46,13 @@ func TestPlanTaskAttestsMigrationKeepsTheOldImplementationInputs(t *testing.T) {
 	if got := migrateThrough(t, st, planTaskAttestsVersion); got != 1 {
 		t.Fatalf("the upgrade applied %d migrations, want one", got)
 	}
-	want := []string{"0/c={}", "0/unrelated=NULL", "1/a=NULL", "1/b=NULL", "1/base=NULL", "1/c={a,b,d}", "1/d=NULL", "1/n={b,d}"}
+	want := []string{
+		"0/c={}:true", "0/unrelated=NULL:false",
+		"1/a=NULL:false", "1/b=NULL:false", "1/base=NULL:false", "1/c={a,b,d}:true", "1/d=NULL:false", "1/n={b,d}:true",
+	}
 	if got := rowsAsText(t, st, `select generation || '/' || task || '=' || coalesce(attests::text, 'NULL')
-		from plan_tasks order by generation, task`); !slices.Equal(got, want) {
-		t.Fatalf("legacy selections = %q, want %q", got, want)
+		|| ':' || coalesce(to_jsonb(t)->>'attests_from_needs', 'NULL') from plan_tasks t order by generation, task`); !slices.Equal(got, want) {
+		t.Fatalf("legacy selections and backfill flags = %q, want %q", got, want)
 	}
 	// The backfill above runs on the old schema. The current reader also needs these later
 	// columns to read the migrated plan.
@@ -58,6 +61,7 @@ func TestPlanTaskAttestsMigrationKeepsTheOldImplementationInputs(t *testing.T) {
 	applyVersion(t, st, taskMergerDebtsVersion)
 	applyVersion(t, st, planNeedsRecordedVersion)
 	applyVersion(t, st, taskStartedBaseVersion)
+	applyVersion(t, st, taskWasOnMainVersion)
 	if err := Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		planned, err := record.NewStore().Plan(ctx, tx, "LEGION-208", 1)
 		if err != nil {
@@ -100,6 +104,7 @@ func TestThePlanTaskAttestsWayBackComparesEffectiveTargets(t *testing.T) {
 		`insert into plan_steps (issue, generation, task, position, role, type) values
 			('LEGION-208', 1, 'a', 1, 'implementer', 'implementation'),
 			('LEGION-208', 1, 'b', 1, 'implementer', 'implementation'),
+			('LEGION-208', 1, 'b', 2, 'tester', 'testing'),
 			('LEGION-208', 1, 'c', 1, 'tester', 'testing')`)
 	if got := rowsAsText(t, st, `select coalesce(attests::text, 'NULL') from plan_tasks where task = 'c'`); !slices.Equal(got, []string{"NULL"}) {
 		t.Fatalf("new plan's selection = %q, want NULL", got)
@@ -115,11 +120,40 @@ func TestThePlanTaskAttestsWayBackComparesEffectiveTargets(t *testing.T) {
 	refuse("a null list")
 	execAll(t, st, `update plan_tasks set attests = '{a}' where task = 'c'`)
 	refuse("an explicit subset")
-	execAll(t, st, `update plan_tasks set attests = '{b,a}' where task = 'c'`)
-	refuse("the old targets in a different order")
-	execAll(t, st, `update plan_tasks set attests = '{missing,a,c,b}' where task = 'c'`)
+	execAll(t, st, `update plan_tasks set attests = '{b,missing,c,a}' where task = 'c'`)
+	execAll(t, st, `update plan_tasks set attests = '{b,missing,c}' where task = 'b'`)
 	if err := runWayBack(t, st, back); err != nil {
-		t.Fatalf("the way back refused the old targets with unknown and non-implementing entries mixed in: %v", err)
+		t.Fatalf("the way back refused equal effective targets listed in a different order: %v", err)
+	}
+}
+
+func TestThePlanTaskAttestsWayBackWaitsForAnImplementingAttester(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, planTaskAttestsVersion)
+	execAll(t, st,
+		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+			values ('LEGION-208', 'LEGION-208', 'LEGION', 'Test the integration', 'testing', 1, 'in_progress', 'A', 1)`,
+		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+			values ('LEGION-208', 1, 1, 'owner', 'integration-plan', 'owner', now())`,
+		`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, attests, state, running_kind, position) values
+			('LEGION-208', 1, 'a', 1, 'Build A.', '{}', null, 'done', '', 0),
+			('LEGION-208', 1, 'b', 1, 'Build B and test it with A.', '{a}', '{a}', 'running', 'step', 2)`,
+		`insert into plan_steps (issue, generation, task, position, role, type) values
+			('LEGION-208', 1, 'a', 1, 'implementer', 'implementation'),
+			('LEGION-208', 1, 'b', 1, 'implementer', 'implementation'),
+			('LEGION-208', 1, 'b', 2, 'tester', 'testing')`)
+	back := wayBackOf(t, planTaskAttestsVersion, "explicit attests")
+	var pgErr *pgconn.PgError
+	if err := runWayBack(t, st, back); !errors.As(err, &pgErr) || pgErr.Code != "P0001" {
+		t.Fatalf("the way back returned %v while B can still attest A, want a refusal", err)
+	}
+	if got := rowsAsText(t, st, `select attests_from_needs::text from plan_tasks where task = 'b'`); !slices.Equal(got, []string{"false"}) {
+		t.Fatalf("new task's backfill flag = %q, want false", got)
+	}
+	execAll(t, st, `update plan_tasks set state = 'done' where task = 'b'`)
+	if err := runWayBack(t, st, back); err != nil {
+		t.Fatalf("the way back refused the finished plan: %v", err)
 	}
 }
 
@@ -250,7 +284,7 @@ func TestThePlanTaskAttestsWayBackWaitsForThePlanToDrain(t *testing.T) {
 					issue, tc.generation, "legion-legion-legion-208-sub-owner", givenAt.Add(time.Second))
 			}
 			const cols = `select column_name from information_schema.columns where table_schema = current_schema()
-				and table_name = 'plan_tasks' and column_name = 'attests'`
+				and table_name = 'plan_tasks' and column_name in ('attests', 'attests_from_needs') order by column_name`
 			const selection = `select coalesce(attests::text, 'NULL') from plan_tasks where task = 'integration' order by generation`
 			if got := rowsAsText(t, st, selection); !slices.Equal(got, wantSelection) {
 				t.Fatalf("the integration tasks before rollback select %q, want %q", got, wantSelection)

@@ -790,6 +790,41 @@ func (s *Postgres) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run,
 	return runs, nil
 }
 
+// PlanRunPullRequests is the pull requests the runs of issue's current generation name, and whether
+// an owner's plan stands there (PlanSourceOwner). Superseded attempts count: a later attempt naming
+// different work does not release a pull request of its plan. A default plan, an owner's later
+// version of it included, is the planless one-task workflow, which keeps counting the issue's links.
+func (s *Postgres) PlanRunPullRequests(ctx context.Context, tx pgx.Tx, issue string) ([]RunPullRequest, bool, error) {
+	rows, err := tx.Query(ctx, `select distinct r.pr_repo, r.pr_number
+		from issues i
+		left join step_starts r on r.issue = i.key and r.generation = i.generation
+			and r.pr_repo is not null and r.pr_number is not null
+		where i.key = $1 and exists (
+			select 1 from issue_plans p where p.issue = i.key and p.generation = i.generation and p.source = 'owner'
+		)`, issue)
+	if err != nil {
+		return nil, false, fmt.Errorf("read the pull requests named by %s's plan runs: %w", issue, err)
+	}
+	defer rows.Close()
+	var pulls []RunPullRequest
+	var planned bool
+	for rows.Next() {
+		planned = true
+		var repo *string
+		var number *int
+		if err := rows.Scan(&repo, &number); err != nil {
+			return nil, false, fmt.Errorf("read a pull request named by %s's plan runs: %w", issue, err)
+		}
+		if repo != nil && number != nil {
+			pulls = append(pulls, RunPullRequest{Repo: *repo, Number: *number})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, fmt.Errorf("read the pull requests named by %s's plan runs: %w", issue, err)
+	}
+	return pulls, planned, nil
+}
+
 // LastRunOfRole is the ordinary run role works now or worked last on task of issue at generation: an open
 // run first, of open runs the one whose start came last, else the ended run whose start came
 // last. The generation is selected before the run, so a later generation at the same place cannot

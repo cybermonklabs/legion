@@ -47,11 +47,13 @@
 //   - Tasks: plan_tasks and plan_steps of the issue's generation. A task's line is its steps, then
 //     the retro and the merge for the task that merges, each with its role, the claim its start runs
 //     under, its type, whether it implements, attests (record.AttestingStep) or is the owner's; its
-//     place, its state (held for its children, awaiting them), counts, needs, heads, joins, wait and
-//     own pull request (record.PlanPullRequests.Ranked), and the retro holds told for its retro's
+//     place, its state (held for its children, awaiting them), counts, needs, heads, joins, wait,
+//     own pull request (record.PlanPullRequests.Ranked), whether its work was once on main by a fact
+//     that has fallen (WasOnMain, plan_tasks.was_on_main), and the retro holds told for its retro's
 //     latest run. One read of the issue's pull request rows and of what its tasks' runs name serves
 //     every task (record.ReadPlanPullRequests). Save writes a move, a stop or a hold for children,
-//     the counts, the heads, the wait (a join at the core's attempt), and the retro marks. A move
+//     the counts, the heads, the wait (a join at the core's attempt), a rise of WasOnMain
+//     (record.Store.MarkWasOnMain, which no write clears), and the retro marks. A move
 //     past a task's last step starts, at the apply's settle, each task
 //     of the plan that waits and whose needs it made done (Engine.StartReady), as the engine's move
 //     past a task's last step does. An issue with no plan rows is its one task "" on today's line at
@@ -59,8 +61,9 @@
 //     core's take of its merge reads (S5): DepartingPull, the pull request the latest ordinary run of
 //     its present place at the generation selected (record.PlanPullRequests.Run, the rule every
 //     reader of a task's run reads; its recorded absence where that run names none; not known where
-//     the place has no run; for a run with no plan rows, the issue's merge pull request at its
-//     merge); TakenMerge, its witness on the generation that its work is on main (the
+//     the place has no run, or, before the task's merge, no open run, as the engine's merger start
+//     ranks the task's branch then; for a run with no plan rows, the issue's merge pull request at
+//     its merge); TakenMerge, its witness on the generation that its work is on main (the
 //     workflow-taken-merge mark, record.TakenMergeSource): the merge it took, or the earlier merge of
 //     its own pull request to main, which Save marks in the apply whose step keeps it; and
 //     MergeNoticePhase, its standing phase as the record holds it (record.StandingOfTask).

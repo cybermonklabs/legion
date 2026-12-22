@@ -5,12 +5,15 @@ While draining plans, register only replacements whose testing and review steps 
 Keep the current daemons running on the database while you drain the plans that block rollback.
 
 The migration saves the older release's targets for plans already in the database so that an upgrade does not change what their steps attest.
-For a task with no implementation step, a null list on the current release attests no other task.
-The current release keeps only stored entries that name tasks with an implementation step in the same plan, in list order.
-The earlier release walks `needs` through tasks with no implementation step and takes the first implementing tasks it reaches, in plan task order.
+A task with an implementation step attests its own work on both releases.
+A null list on the current release attests no other task.
+The current release keeps only stored entries that name tasks with an implementation step in the same plan.
+The earlier release gives an implementing task no other targets.
+For other tasks, it walks `needs` through tasks with no implementation step and takes the first implementing tasks it reaches.
 
 Use [the daemon's database connection](../kubernetes/reaching-the-daemons-database-by-hand.md) to list plans with different targets on the two releases.
 The rows marked `blocks_rollback` are the plans a run is still using or can take on its first step.
+The query compares the same targets as the rollback check, regardless of their order in `attests`.
 
 ```sql
 select distinct selected.issue, selected.generation,
@@ -36,21 +39,20 @@ select distinct selected.issue, selected.generation,
     )
   ) as blocks_rollback
 from plan_tasks selected
-where not exists (
-    select 1 from plan_steps s
-    where s.issue = selected.issue and s.generation = selected.generation
-      and s.task = selected.task and s.type = 'implementation'
-  )
-  and array(
+where array(
     select named.task
-    from unnest(coalesce(selected.attests, '{}')) with ordinality named(task, position)
-    where exists (
+    from unnest(coalesce(selected.attests, '{}')) named(task)
+    where named.task <> selected.task and exists (
       select 1 from plan_steps s
       where s.issue = selected.issue and s.generation = selected.generation
         and s.task = named.task and s.type = 'implementation'
     )
-    order by named.position
-  ) <> array(
+    order by named.task
+  ) <> case when exists (
+    select 1 from plan_steps s
+    where s.issue = selected.issue and s.generation = selected.generation
+      and s.task = selected.task and s.type = 'implementation'
+  ) then '{}'::text[] else array(
     with recursive reachable(task) as (
       select unnest(selected.needs)
       union
@@ -71,7 +73,7 @@ where not exists (
         and s.task = r.task and s.type = 'implementation'
     )
     order by r.task
-  )
+  ) end
 order by selected.issue, selected.generation;
 ```
 
@@ -80,7 +82,11 @@ order by selected.issue, selected.generation;
 
 2. For a blocking generation-zero plan, have its owner register a later version that attests the same tasks on both releases.
    If Dispatch shows an unrecorded issue as done or canceled, move it to `backlog` before registering the new version.
-   List the earlier release's targets in `attests`, in plan task order, or omit `attests` if that release reaches no implementation tasks.
+   Use an explicit `attests` attribute in the new version to replace a list copied from `needs`.
+   List the earlier release's targets other than the task itself in `attests`.
+   Add any listed targets that are not already in `needs`.
+   Use `attests=""` if the task must attest no other task.
+   Legion refuses the version for a running task if the version changes that task's attesters.
    A new plan at the current generation can supersede the generation-zero plan without deleting it.
    If the issue still waits for its first step and the generation-zero plan still blocks rollback, follow step 3.
 

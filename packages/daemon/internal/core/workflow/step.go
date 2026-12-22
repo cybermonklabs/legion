@@ -183,6 +183,11 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	lateReview := current && lateReviewReport(s, t, row, entry, r)
 	kept, code, words := attestationOf(s, t, row, entry, r, current, lateReview)
 	if code != "" {
+		if (code == "ATTESTATION_STALE_READ" || code == "ATTESTATION_OLD_HEAD") && staleListedJoin(s, t) {
+			if _, ready := joinInputs(s.Tasks, t); ready {
+				st.rejoinAttester(ti, false)
+			}
+		}
 		return st.refuse(409, code, words)
 	}
 	word, writer := handoffOf(reported)
@@ -249,8 +254,11 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		st.moveOn(ti, carried, ended, worked)
 	case implementationCompletion(t, stands, r.Verdict):
 		switch {
-		case r.GitHubUnread && pr.State == PullRequestOpen && pr.Head != r.Commit:
-			st.tellPullRequestAtAnotherHead(t, stands, row, pr)
+		case pr.State == PullRequestOpen && pr.Head != r.Commit:
+			// The record may be behind GitHub or ahead of the route's read of it; when it is ahead,
+			// the read after the completion finds nothing new and raises no event, so the owner is
+			// told either way.
+			st.tellPullRequestAtAnotherHead(t, stands, row, pr, r.GitHubUnread)
 		case appliesImplementation(pr):
 			st.moveOn(ti, carried, ended, worked)
 		}
@@ -862,10 +870,9 @@ func ImplementationBefore(n int, attests bool, implements func(place int) bool) 
 }
 
 // returnRefusal is why a fail that names step n to return to from site is refused, "" where it may.
-// The one task of an issue with no plan rows (ID "") has no step to name, as the engine's
-// returnStep reads an unstored walk. Each step is named as returnStep named it: by its plan's word
-// (stepWord) in "step N (word)", and in the list of the task's steps as its plan writes it, with its
-// key (stepListWord, plan.Words).
+// The one task of an issue with no plan rows (ID "") has no step to name. Each step is named by its
+// plan's word (stepWord) in "step N (word)", and in the list of the task's steps as its plan writes
+// it, with its key (stepListWord, plan.Words).
 func returnRefusal(issue string, t Task, site int64, reported Phase, n int64) string {
 	if t.ID == "" {
 		return returnNoPlanWords(n, issue)

@@ -111,7 +111,7 @@ func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 			}
 			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 
-			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+			stepReportsAt(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1", stepRootHead)
 			assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
 			if got := workerAt(t, pool, engine, root.Key, phase.Step); got != tc.role {
 				t.Fatalf("the running role = %q, want %s", got, tc.role)
@@ -138,7 +138,7 @@ func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 				t.Fatalf("the end of step 2 = %+v, want failed, returned to 1", end)
 			}
 
-			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "fixed", "impl-2")
+			stepReportsAt(t, pool, engine, root.Key, claim.RoleImplementer, "fixed", "impl-2", stepRootHead)
 			assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
 			mark := lastOutboxID(t, pool)
 			stepVerdict(t, pool, engine, root.Key, tc.role, "pass", "All clear.")
@@ -164,7 +164,7 @@ func TestEveryEarlierDeploymentStepReportReachesALaterStep(t *testing.T) {
 	seedStepsAt(t, pool, root.Key, root.Generation, 1, map[string]string{"checker": "testing", "linter": "testing"},
 		"implementer", "checker", "linter", "reviewer")
 
-	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "Built the widget.", "impl-1")
+	stepReportsAt(t, pool, engine, root.Key, claim.RoleImplementer, "Built the widget.", "impl-1", stepRootHead)
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
 	stepVerdict(t, pool, engine, root.Key, "checker", "pass", "Checker verified the rollback path.")
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
@@ -236,7 +236,7 @@ func TestADeploymentStepReportIsReplacedAfterAReturn(t *testing.T) {
 		t.Fatalf("the returned implementer's task lost the failed checker's report: %q", told)
 	}
 
-	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "Added rollback.", "impl-2")
+	stepReportsAt(t, pool, engine, root.Key, claim.RoleImplementer, "Added rollback.", "impl-2", stepRootHead)
 	stepVerdict(t, pool, engine, root.Key, "checker", "pass", "The second attempt includes rollback.")
 	stepVerdict(t, pool, engine, root.Key, "linter", "pass", "The fixed files pass lint.")
 	assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, stepPlace(4))
@@ -456,7 +456,7 @@ func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 	t.Parallel()
 	const refusal = "task a of LEGION-208 has more than one earlier step that runs as step; the two nearest are %s and %s, so a move back to " +
 		"step does not say which one the task returns to; this move changed nothing. A move back from accepting names the place with " +
-		"request_backward_move and returnTo, sent by %s."
+		"request_backward_move and return_to, sent by %s."
 	const noRow = "a backward move reaches an earlier step of the task, at an earlier phase or at step, and no backward row of held serves step; " +
 		"the architect's move of LEGION-208 changed nothing"
 	const reason = "the check missed a case"
@@ -555,7 +555,7 @@ func TestTheSecondStepOfStepWritesItsOwnAgentsRecord(t *testing.T) {
 		return found, held
 	}
 
-	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+	stepReportsAt(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1", stepRootHead)
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
 	checkerBefore, checkerHeld := holderRow("checker")
 	if !checkerHeld || checkerBefore.Session != "ses-checker" || !reflect.DeepEqual(checkerBefore.Versions, took3) {
@@ -584,13 +584,12 @@ func TestTheSecondStepOfStepWritesItsOwnAgentsRecord(t *testing.T) {
 // its retro, moved back by the implementer, and at its merge, by the merger, the move with no
 // returnTo is refused naming steps 2 (checker) and 3 (linter) and the role that sends returnTo,
 // the one running the issue's phase, and moves nothing; the same move with returnTo 2 moves the
-// task to step 2 and starts the checker. Its control is backwardReturn's refusal of a task that
-// stands at its retro or its merge put back: the move with returnTo is refused, and this fails.
+// task to step 2 and starts the checker.
 func TestAMoveBackFromTheRetroOrTheMergeNamesItsStepWithReturnTo(t *testing.T) {
 	t.Parallel()
 	const refusal = "task a of LEGION-208 has more than one earlier step that runs as step; the two nearest are 2 (checker) and 3 (linter), " +
 		"so a move back to step does not say which one the task returns to; this move changed nothing. A move back from %s names the " +
-		"place with request_backward_move and returnTo, sent by the %s."
+		"place with request_backward_move and return_to, sent by the %s."
 	for _, tc := range []struct {
 		at    phase.Phase
 		place record.TaskPlace
@@ -667,7 +666,7 @@ func TestAStepWhoseModelTheDeploymentLostStartsNothingAndTellsTheController(t *t
 			planProbedOnModel(t, pool, before, root, "m-b", plan.TypeTesting, "implementer", "prober")
 			move(t, pool, before, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			engine := listingModels(tc.models...)
-			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+			stepReportsAt(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1", stepRootHead)
 			if !tc.starts {
 				assertStartRefused(t, pool, engine, root.Key, "prober", 2, 0,
 					"step 2 names the role prober, whose model m-b the deployment no longer lists; it lists m-a; no agent starts for it "+
@@ -746,7 +745,7 @@ func refusedCheckerOn(t *testing.T, pool *pgxpool.Pool, root record.Issue, hando
 	seedStepsAt(t, pool, root.Key, root.Generation, 1, map[string]string{"checker": "testing"}, "implementer", "checker")
 	loseCheckersModel(t, pool, root.Key)
 	engine := lostChecker()
-	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", handoffRecord)
+	stepReportsAt(t, pool, engine, root.Key, claim.RoleImplementer, "built", handoffRecord, stepRootHead)
 	assertStartRefused(t, pool, engine, root.Key, "checker", 2, 0, checkerRefused(2))
 	seedTreeLifecycle(t, pool, root.Key)
 	return root, *coreObligationControllerNotices(t, pool, root.Key)[0].Obligation
@@ -926,7 +925,7 @@ func TestARefusedStartOfALostModelStartsOnceAVersionChangesTheModel(t *testing.T
 	first.Plan.Roles = []plan.PlanRole{{Name: "checker", Type: plan.TypeTesting, Model: "m-b", Prompt: "# Checker\n\nCheck the change."}}
 	mustTake(t, "version 1", applyFacts(t, pool, listingModels("m-a", "m-b"))(planID(root.Key, root.Generation, 1), first))
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+	stepReportsAt(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1", stepRootHead)
 	assertStartRefused(t, pool, engine, root.Key, "checker", 2, 0, checkerRefused(2))
 	refused := *coreObligationControllerNotices(t, pool, root.Key)[0].Obligation
 	apply := applyFacts(t, pool, engine)
@@ -1376,7 +1375,7 @@ func TestAConfigWithoutADeploymentStartsLegionsRoles(t *testing.T) {
 			t.Fatalf("the stored default steps = %v, want Legion's own roles with theirs, %v", got, todaysStoredSteps)
 		}
 		stepReports(t, pool, engine, root.Key, claim.RolePlanner, "planned", "plan-1")
-		stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+		stepReportsAt(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1", stepRootHead)
 		testerRuns(t, pool, engine, root.Key)
 	})
 
@@ -1394,7 +1393,9 @@ func TestAConfigWithoutADeploymentStartsLegionsRoles(t *testing.T) {
 		if got := stepsOfTask(planStandingOf(t, pool, engine, root.Key, root.Generation).plan, "a"); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the stored steps of the owner's task = %v, want Legion's own roles with theirs, %v", got, want)
 		}
-		stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+		// Task a works its own pull request (seedTaskPRs), at head-a: an implementation passes only at
+		// its task's own pull request's head (#11578).
+		stepReportsAt(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1", "head-a")
 		testerRuns(t, pool, engine, root.Key)
 	})
 }
@@ -1543,7 +1544,7 @@ func TestAHeldStepOfTheDeploymentNamesItsRole(t *testing.T) {
 }
 
 // A move back that names returnTo goes to the place it names, judged by the one judge
-// of a named place the fail path uses (returnStep): in `implementer checker linter
+// of a named place the fail path uses: in `implementer checker linter
 // acceptance:owner` at accepting, the owner's move to step with returnTo 2 starts the checker, and
 // with returnTo 3 the linter; a to that is not the phase the named step runs as is refused, and so
 // is returnTo 4, the step that moves back, with the judge's own sentence; a refused move moves
@@ -1647,7 +1648,7 @@ func TestABackwardMoveOfOneTaskReadsTheRoleOfItsOwnStep(t *testing.T) {
 		{name: "the two-step refusal names b's role", at: phase.Step, a: aCritic, b: bAudit, by: "audit", to: phase.Step, place: stepPlace(4),
 			refused: "task b of LEGION-208 has more than one earlier step that runs as step; the two nearest are 2 (checker) and 3 (linter), " +
 				"so a move back to step does not say which one the task returns to; this move changed nothing. A move back from step names " +
-				"the place with request_backward_move and returnTo, sent by the audit."},
+				"the place with request_backward_move and return_to, sent by the audit."},
 		{name: "a's role does not move b", at: phase.Step, a: aCritic, b: bAudit, by: "critic", to: phase.Implementing, place: stepPlace(4),
 			refused: "a backward move is the role running the issue's phase: step of LEGION-208 is the audit's, so the critic's move to implementing changed nothing"},
 		{name: "b's checker moves b while a stands in implementing", at: phase.Implementing, a: aImplementing, b: bChecker, by: "checker",

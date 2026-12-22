@@ -1,10 +1,10 @@
--- An integration task's testing and review steps attest the work selected by this list.
--- A null list attests no other task. Existing plans keep the implementation inputs reached
--- through their needs, so upgrading does not change which passes their steps require.
+-- Testing and review steps can attest other implementing tasks named in attests.
+-- Existing tasks with no implementation step keep the targets reached through needs.
+-- attests_from_needs marks those lists so that a plan version which omits attests keeps them.
 --
 -- The release before this one names each plan_tasks column it reads and writes, so it boots
--- with this column in place but reads the targets from needs. The way back compares those
--- targets with the effective stored list for each task with no implementation step.
+-- with both columns in place but reads targets from needs for tasks with no implementation step.
+-- The way back compares only other tasks because an implementing task attests itself on both releases.
 -- Pause routine plan registration and clear the blockers with the current daemons running,
 -- as docs/rollbacks/20261221101726_plan_task_attests.md describes. After an issue leaves the
 -- workflow, a newer plan from an earlier owner can hide a generation-zero plan that a fresh
@@ -17,21 +17,20 @@
 --       and table_name = 'plan_tasks' and column_name = 'attests') then
 --     if exists (
 --       select 1 from plan_tasks selected
---       where not exists (
---           select 1 from plan_steps s
---           where s.issue = selected.issue and s.generation = selected.generation
---             and s.task = selected.task and s.type = 'implementation'
---         )
---         and array(
+--       where array(
 --           select named.task
---           from unnest(coalesce(selected.attests, '{}')) with ordinality named(task, position)
---           where exists (
+--           from unnest(coalesce(selected.attests, '{}')) named(task)
+--           where named.task <> selected.task and exists (
 --             select 1 from plan_steps s
 --             where s.issue = selected.issue and s.generation = selected.generation
 --               and s.task = named.task and s.type = 'implementation'
 --           )
---           order by named.position
---         ) <> array(
+--           order by named.task
+--         ) <> case when exists (
+--           select 1 from plan_steps s
+--           where s.issue = selected.issue and s.generation = selected.generation
+--             and s.task = selected.task and s.type = 'implementation'
+--         ) then '{}'::text[] else array(
 --           with recursive reachable(task) as (
 --             select unnest(selected.needs)
 --             union
@@ -52,7 +51,7 @@
 --               and s.task = r.task and s.type = 'implementation'
 --           )
 --           order by r.task
---         )
+--         ) end
 --         and (
 --           (
 --             exists (select 1 from issues i where i.key = selected.issue and i.generation = selected.generation)
@@ -79,10 +78,14 @@
 --     end if;
 --   end if;
 -- end $$;
--- alter table plan_tasks drop column if exists attests;
+-- alter table plan_tasks
+--   drop column if exists attests,
+--   drop column if exists attests_from_needs;
 -- delete from schema_version where version = 20261221101726;
 -- commit;
-alter table plan_tasks add column attests text[];
+alter table plan_tasks
+  add column attests text[],
+  add column attests_from_needs boolean not null default false;
 
 -- UNION visits each input once, even where paths meet or a stored needs graph has a cycle.
 update plan_tasks selected
@@ -107,7 +110,7 @@ set attests = array(
       and s.task = r.task and s.type = 'implementation'
   )
   order by r.task
-)
+), attests_from_needs = true
 where not exists (
   select 1 from plan_steps s
   where s.issue = selected.issue and s.generation = selected.generation

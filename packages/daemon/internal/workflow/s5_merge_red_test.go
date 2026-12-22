@@ -22,13 +22,24 @@ import (
 
 const s5Issue = "LEGION-208"
 
+// s5AtLastTest is LEGION-208 on `implementer tester`, its task a at work at the tester's step on
+// the issue's own branch (s5OnIssueBranch).
 func s5AtLastTest(t *testing.T) *retroRig {
 	t.Helper()
 	r := newRetroRig(t)
 	r.root(t, phase.Admitted)
 	seedStepsPlan(t, r.pool, s5Issue, 1, "implementer", "tester")
+	s5OnIssueBranch(t, r)
 	r.runTo(t, s5Issue, phase.Testing)
 	return r
+}
+
+// s5OnIssueBranch gives task a the issue's own branch, where the rig records #42: only an assigned
+// branch makes a pull request a task's, and a task of a stored plan is otherwise given the branch of
+// its id (claim.TaskBranch), on which #42 would be no task's.
+func s5OnIssueBranch(t *testing.T, r *retroRig) {
+	t.Helper()
+	seedTaskBranch(t, r.pool, s5Issue, "a", claim.IssueBranch(s5Issue))
 }
 
 func s5TesterReport(t *testing.T, r *retroRig, head, report string) intake.HandoffComplete {
@@ -212,6 +223,7 @@ func TestAnEngineWrittenMergeEntryWithTheSamePullRequestCanStartAgain(t *testing
 	r := newRetroRig(t)
 	r.root(t, phase.Admitted)
 	seedStepsPlan(t, r.pool, s5Issue, 1, "implementer", "tester", "acceptance:owner")
+	s5OnIssueBranch(t, r)
 	r.runTo(t, s5Issue, phase.Accepting)
 	firstFact := rootsSignOff(t, r.pool, r.engine, s5Issue)
 	mustTake(t, "the first sign-off", r.apply("s5-first-sign-off", firstFact))
@@ -653,7 +665,7 @@ func TestLastClosedDoesNotCallAnOwnMergeUnmergedWhileItWaits(t *testing.T) {
 				t.Parallel()
 				r := s5AtLastTest(t)
 				r.seq++
-				linkDeploy(t, r.pool, r.apply, s5Issue, "", r.seq, "fix/deploy")
+				s5LinkDeploy(t, r.pool, r.apply, s5Issue, r.seq)
 				s5PassLastTest(t, r, headOne)
 				issueStandsIn(t, r.pool, s5Issue, phase.Merging)
 				at := r.engine.Now().Add(time.Minute)

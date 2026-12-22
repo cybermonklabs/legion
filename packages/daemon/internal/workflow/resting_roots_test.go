@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	coreflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -562,4 +563,48 @@ func TestEveryAcceptanceHoldRefusesTheClose(t *testing.T) {
 	if result, refuses := (acceptanceHold{}).refusal("LEGION-8"); refuses || result.Refusal != nil {
 		t.Errorf("the close under no hold = %t, %+v; want it not refused", refuses, result.Refusal)
 	}
+}
+
+// A sign-off's refusal over children names the step to which the held acceptance returns.
+func TestASignOffRefusalNamesTheStepAHeldAcceptanceGoesBackTo(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		w    Walk
+		says string
+	}{
+		{name: "today's line", w: todaysWalk(), says: "goes back by itself to the start it held, a held acceptance as testing; otherwise sign off again."},
+		{name: "implementer reviewer acceptance", w: heldOn(3, "implementer", "reviewer", "acceptance:owner"),
+			says: "goes back by itself to the start it held, a held acceptance as reviewing; otherwise sign off again."},
+		{name: "implementer acceptance", w: heldOn(2, "implementer", "acceptance:owner"),
+			says: "goes back by itself to the start it held; otherwise sign off again."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			refusal := signOffChildHoldOn(tc.w)
+			if refusal == nil || refusal.Code != signOffChildOpen || !strings.Contains(refusal.Words, tc.says) {
+				t.Fatalf("the sign-off's refusal = %+v; want %s saying %q", refusal, signOffChildOpen, tc.says)
+			}
+		})
+	}
+	t.Run("the same acceptance without an open child", func(t *testing.T) {
+		if refusal := signOffOnWalk(todaysWalk(), nil); refusal != nil {
+			t.Fatalf("the sign-off under no hold = %+v; want it not refused", refusal)
+		}
+	})
+}
+
+func signOffChildHoldOn(w Walk) *coreflow.Refusal {
+	return signOffOnWalk(w, []coreflow.OpenChild{{Key: "LEGION-209", Status: "todo"}})
+}
+
+func signOffOnWalk(w Walk, children []coreflow.OpenChild) *coreflow.Refusal {
+	at, _ := w.placeIn(phase.Accepting)
+	line := make([]coreflow.LineStep, len(w.Line))
+	for i, p := range w.Line {
+		line[i] = coreflow.LineStep{Phase: coreflow.Phase(p), Implements: p == phase.Implementing}
+	}
+	state := coreflow.State{Issue: "LEGION-208", OpenChildren: children,
+		Tasks: []coreflow.Task{{ID: "a", At: int64(at.Position), State: coreflow.TaskRunning, Line: line}}}
+	refusal, _ := coreflow.SignOffJudgement(state, "")
+	return refusal
 }

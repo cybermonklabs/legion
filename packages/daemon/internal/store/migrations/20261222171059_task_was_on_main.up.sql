@@ -1,0 +1,24 @@
+-- 20261222171059_task_was_on_main.up.sql — a task whose work was on main keeps that observation.
+--
+-- The workflow core reads a task's work as on main (its onMain) from facts, and one of them can
+-- fall: the fact that its passed head is on main holds only at that head, so a write of the task's
+-- passed head at another head drops it. plan_tasks.was_on_main says that the task's work was on
+-- main by such a fact before it fell (the core's Task.WasOnMain): the core sets it where it drops
+-- the fact, Save marks a rise of it (record.Store.MarkWasOnMain), and no write clears it, since main
+-- only grows. A carried run keeps it (record.Postgres.CarryPlan). Only the return rule reads it: no
+-- move back and no failure returns work that was on main. No release before this one kept a fall of
+-- the fact, so the column starts false on every row.
+--
+-- The release before names no was_on_main in any read or write of plan_tasks, so it reads every row
+-- as it read it before this migration, and an insert of it leaves the column at its default.
+--
+-- Way back, with every daemon sharing this database stopped: the release before reads a task as on
+-- main only by the facts that stand at each step, so a task whose observation outlived its facts can
+-- be returned again. The way back drops the column and deletes this migration's row; each statement
+-- runs again with no error where the column or the table is gone.
+--
+-- begin;
+-- alter table if exists plan_tasks drop column if exists was_on_main;
+-- delete from schema_version where version = 20261222171059;
+-- commit;
+alter table plan_tasks add column was_on_main boolean not null default false;

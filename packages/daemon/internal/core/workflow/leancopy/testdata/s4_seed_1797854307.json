@@ -150,7 +150,8 @@
         "Forward": { "From": "", "To": "", "Carries": false },
         "DepartingPull": { "Known": false, "Key": { "Repo": "", "Number": 0 }, "State": "", "MergedIntoIssueBase": false },
         "TakenMerge": { "Repo": "", "Number": 0 },
-        "MergeNoticePhase": ""
+        "MergeNoticePhase": "",
+        "WasOnMain": false
       }
     ],
     "Runs": [

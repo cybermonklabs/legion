@@ -143,11 +143,12 @@ func retrosEndedRowsSince(t *testing.T, pool *pgxpool.Pool, key string, mark int
 	return got
 }
 
-// retroEnd is how the retro after the close of key's run generation ended, as run_retros holds it:
+// retroEnd is how the retro after the close of key's run generation ended, as its task's row of
+// task_retros holds it (the issue's one task; several merges keeps one retro per task and run):
 // when (nil while it is open), with what outcome, by what, and in which tree the retro ran.
 func retroEnd(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) (ended *time.Time, outcome record.RetroOutcome, endedBy record.RetroEndCause, tree string) {
 	t.Helper()
-	if err := pool.QueryRow(context.Background(), `select ended_at, outcome, ended_by, tree from run_retros
+	if err := pool.QueryRow(context.Background(), `select ended_at, outcome, ended_by, tree from task_retros
 		where issue = $1 and generation = $2 and opened_at is not null`, key, int64(generation)).Scan(&ended, &outcome, &endedBy, &tree); err != nil {
 		t.Fatalf("read the retro after the close of %s run %d: %v", key, generation, err)
 	}

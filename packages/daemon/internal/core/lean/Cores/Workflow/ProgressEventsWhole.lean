@@ -127,7 +127,7 @@ theorem eventKeeps_pullRequest : EventKeeps step EventPullRequest := by
   refine eventKeeps_pullRequest_of fun P st ti c n w hK hlt hst => ?_
   rcases hK with hb | hi
   · exact Or.inl (hb.grows (ProgressEntry.grows_moveOn st ti c n w))
-  · obtain ⟨hs, hok⟩ := standing_implementing hst
+  · obtain ⟨hs, hok⟩ := standing_step hst
     refine moveOn_keeps (ProgressEntry.Keeps.start hi) hlt ?_ (fun x hx _ => hx) c n w
     rcases hs with hs | hs
     · exact Or.inl ⟨hs, hok⟩

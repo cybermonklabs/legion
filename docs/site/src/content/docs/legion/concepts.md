@@ -223,6 +223,7 @@ A failure report that names an earlier step of the same task with `return_to` us
 The change then runs the issue's steps after that step again, with testing before review in the default steps.
 
 If a pull request moves during acceptance and the merge waits for attestations, its architect can use `request_backward_move` to return the task to its earlier `testing` step.
+If more than one earlier step runs in the requested phase, set `return_to` to the number of the step you want.
 The tester reads the new head on the same branch and plan.
 The merge still needs evidence for that head.
 
@@ -244,11 +245,15 @@ Each architect of a tree, the root's or a sub-architect's, owns each issue that 
 The owner can give an issue a **plan** that picks its steps and their order.
 Its task can repeat a role, and each occurrence is a separate step.
 Two steps of the same role with the same key use the same agent and session.
-If a task implements work, its first `implementer` step opens the task's pull request.
-The task can also name other roles of the type `implementation`, before or after `implementer`.
-Steps of the types `testing` and `review` must follow the last implementation step.
-The architect does `acceptance:owner` in the `accepting` phase; a task may name it before its implementation and again later.
-Each sign-off completes the acceptance its task stands at, and `sign_off`'s `place` names that acceptance's step, so a sign-off of an earlier acceptance sent again later is refused `SIGNOFF_STALE_ENTRY`.
+If a task implements work, its first step of the type `implementation` opens the task's pull request.
+Later implementation steps work on the same pull request.
+Steps of the types `testing` and `review` must follow the last implementation step, except for the owner's acceptance.
+The architect does `acceptance:owner` in the `accepting` phase; a task may name it before implementation and again later.
+A task with more than one acceptance requires the positive step number in `sign_off`'s `place` field, or Legion refuses `PLACE_REQUIRED`.
+With just one acceptance, the owner can omit `place`.
+Legion refuses a number below 1 with `INVALID_PLACE`.
+Legion refuses a different acceptance place with `SIGNOFF_STALE_ENTRY`.
+None of these refusals records a sign-off.
 The plan defines each of its roles in a `plan_role` block such as `:::plan_role{#prober type="testing" model="<a listed model>"}`, whose text is the role's prompt.
 Dispatch writes such a block from the block schema version that its manifest names as `plan_role`'s `creatable_since` and refuses one before that; Legion reads and runs each role a stored plan's blocks define.
 A step may also name a role the issue's repository defines with a role file, `.legion/roles/<role>.md`, which Legion adds to the roles the plan defines when it takes the plan (below).
@@ -283,8 +288,10 @@ A testing or review step attests its own task once the task's last implementatio
 Before that implementation step, it attests only the listed tasks.
 Legion refuses an `attests` reference that names no task in the plan, a task of another issue, or a task the listing task does not need, naming both the listing task and the invalid reference, since an attester reads the work its needs supply.
 A listed task with no implementation step adds nothing to attest, since a failure returns work to an implementation step.
-Reordering an `attests` list does not count as changing the task.
-A later plan version cannot add or remove an attester of a running, held, or passed task.
+The order of an `attests` list changes nothing, so a later version that reorders it leaves the task as it was.
+When a listed task fails after the attesting task's steps passed, or its head moves after the attesting task joined, the attesting task joins again at its first testing or review step, so each of its steps reads the new head.
+A plan registered before this release keeps what it attested: the upgrade fills the list of each task with no implementation step with the implementation tasks its needs reached.
+A later version whose block leaves out `attests` keeps a filled list; an explicit `attests`, `attests=""` included, replaces it.
 The owner's acceptance attests no task.
 A run that started before task attestations keeps its original completion rules and does not use `attests`; Legion takes a version that adds or changes a list in such a run and tells the architect once that the list selects nothing there.
 
@@ -764,10 +771,10 @@ Legion uses GitHub's own review mechanisms rather than labels:
   When no merge is needed, the task goes on at that head. Approval ends the review round.
   If no merge request is open, the daemon tells the phase's worker or owning architect about
   the conflict once per credited launch. It can retry a first delivery with no named holder.
-  Where every step of the task has run, in `accepting` with no step of its task after the
-  acceptance, or in `retro` on a run from before the retro moved beside the merge, the merge comes
-  next, so the conflict waits there whatever the base requires, and the daemon acts once the issue
-  enters `merging`.
+  If the task stands at its last step in `accepting`, or in `retro` on a run from before
+  the retro moved beside the merge, the merge comes next.
+  The conflict waits for `merging`, whatever the base requires.
+  At an earlier acceptance, the daemon checks whether the conflict needs a merge forward before the next step.
   When it acts, the issue keeps its phase and takes no admission slot for the merge. Before
   `merging` the agent of the task's implementation step (the implementer on the default steps) is
   asked on its role topic to merge the base forward in the issue workspace and push, with no

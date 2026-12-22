@@ -151,11 +151,11 @@ func keptAdmittedNow(t *testing.T, pool *pgxpool.Pool, key string) {
 //     planner start is marked for its slot, and the lane's listing and claim refuse it while its
 //     branch row stands, then list it and claim it.
 //   - A root ranked above the parent's tree joins the line and holds no slot while the cap is full.
-//   - The child's done returns the parent to testing (workflow's Walk.returnPlace for a held acceptance) on a
-//     new tester entry raised as a move back out of awaiting_children. The decision read before
-//     that return ranks the two roots that never started and not the parent, so the root ranked
-//     above the parent's tree takes the freed slot, and the read the pass asks for puts the
-//     returned parent first in the line.
+//   - The child's done returns the parent to testing (workflow's Walk.returnPlace of a held
+//     acceptance) on a new tester entry marked MovedBack, with awaiting_children as its source. The
+//     decision read before that return ranks the two roots that never started and not the parent,
+//     so the root ranked above the parent's tree takes the freed slot, and the read the pass asks
+//     for puts the returned parent first in the line.
 //   - That root's done frees its slot, and the parent takes it as a new grant: its tester's start
 //     is marked, listed and claimed, and the line holds the root that never started.
 func TestAMirroredChildTakesItsParentsOnlySlotAndTheParentComesBackInLine(t *testing.T) {
@@ -245,7 +245,7 @@ func TestAMirroredChildTakesItsParentsOnlySlotAndTheParentComesBackInLine(t *tes
 		t.Fatalf("%s after its child is done = phase %s, wait %+v; want testing, the return of a held acceptance, with no wait", parent, back.Phase, back.ChildrenWait)
 	}
 	if run := entryRun(t, pool, parent, claim.RoleTester); run.Entry.Entry != 1 || !run.Entry.MovedBack || run.Entry.From != phase.AwaitingChildren {
-		t.Fatalf("the tester's run of %s = %+v, want entry 1 raised as a move back out of awaiting_children", parent, run.Entry)
+		t.Fatalf("the tester's run of %s = %+v, want entry 1 with MovedBack set and From awaiting_children", parent, run.Entry)
 	}
 	if got := pnSlotted(t, pool); !slices.Equal(got, []string{above}) {
 		t.Fatalf("slots = %v, want %s's alone: the decision read before the return ranks it and not %s", got, above, parent)

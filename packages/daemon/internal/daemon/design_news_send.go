@@ -696,11 +696,7 @@ func readTreeMembers(ctx context.Context, tx pgx.Tx, records record.Store, steps
 // moveBackOf reads the task whose acceptance the owner holds, not the issue's phase.
 // In a plan with several tasks, the issue phase names the least finished task.
 func moveBackOf(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, task string) ([]phase.Phase, error) {
-	line, err := workflow.LineOf(ctx, records, tx, issue, task)
-	if err != nil {
-		return nil, err
-	}
-	back, err := workflow.MoveBackTargets(line)
+	back, err := workflow.MoveBackTargets(ctx, records, tx, issue, task)
 	if err != nil {
 		return nil, fmt.Errorf("the answer to the news of %s in accepting: %w", issue.Key, err)
 	}

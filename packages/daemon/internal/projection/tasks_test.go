@@ -151,6 +151,123 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 	}
 }
 
+// Before either task merges, one issue summary picks the newest open pull request. Its review
+// must not stand for the other task's; the task views control which pull request each review is of.
+// After both tasks merge, the shared merger's claim must follow its latest run, not plan order.
+func TestTheStateKeepsReviewsAndMergerClaimsWithTheirOwnTasks(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-408"
+	ctx := t.Context()
+	st := testpg.CloneStore(t, "legion_projection_test")
+	records := record.NewStore()
+	issue := taskIssue(key, key, 1)
+	now := projectedAt
+	mergePlace := record.TaskPlace{Kind: record.PlaceMerge}
+	merger := realToken(key, claim.RoleMerger)
+	claims := []claim.Token{realToken(key, claim.RoleReviewer), claim.Token("legion-legion-legion-408-reviewer-2")}
+	var prs [2]record.PullRequest
+	var reviews [2]record.Run
+	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
+		mustTaskWrite(t, recordtest.WriteIssue(ctx, tx, records, issue))
+		putTaskPlan(t, tx, records, issue, now, []claim.Role{claim.RoleImplementer, claim.RoleReviewer},
+			record.PlanTask{Task: "a", State: record.TaskRunning, Place: stepAt(2), Merges: true},
+			record.PlanTask{Task: "b", State: record.TaskRunning, Place: stepAt(2), Merges: true})
+		for i, task := range []string{"a", "b"} {
+			branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, task))
+			mustTaskWrite(t, err)
+			pr := openTaskPullRequest(key, branch, "main", 41+i, "head-"+task, record.MergeStateClean)
+			pr.HeadUpdatedAt = now.Add(-time.Duration(i) * time.Minute)
+			prs[i] = pr
+			mustTaskWrite(t, records.PutPullRequest(ctx, tx, pr))
+			reviews[i] = startStepRun(t, tx, records, key, 1, task, 2, claims[i], int64(i+1), now)
+			mustTaskWrite(t, records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer,
+				Claim: claims[i], StepTask: task, StepPlace: 2, Decision: &record.ReviewDecision{
+					State: []string{"approved", "changes_requested"}[i], Head: pr.HeadSHA,
+				}}))
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	project := func() api.Issue {
+		t.Helper()
+		var state api.State
+		if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
+			var err error
+			state, err = Project(ctx, Inputs{Tx: tx, Store: records, Project: "LEGION", Now: now.Add(time.Hour)})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return state.Issues[key]
+	}
+	check := func(view api.Issue, summary int, decisions ...string) {
+		t.Helper()
+		if pr := view.PullRequest; pr == nil || pr.Number != summary || pr.ReviewDecision != decisions[summary-41] {
+			t.Errorf("issue pullRequest = %+v, want #%d with %s", pr, summary, decisions[summary-41])
+		}
+		if len(view.Tasks) != 2 || len(view.PullRequests) != 2 {
+			t.Fatalf("got %d tasks and %d pull requests, want two of each", len(view.Tasks), len(view.PullRequests))
+		}
+		for i, decision := range decisions {
+			task, pr := view.Tasks[i], view.PullRequests[i]
+			if task.PullRequest == nil || task.PullRequest.Number != 41+i || task.PullRequest.ReviewDecision != decision {
+				t.Fatalf("task %s pullRequest = %+v, want #%d with %s", task.ID, task.PullRequest, 41+i, decision)
+			}
+			if pr.Task != task.ID || pr.Number != 41+i || pr.ReviewDecision != decision {
+				t.Errorf("pullRequests[%d] = %+v, want task %s's #%d with %s", i, pr, task.ID, 41+i, decision)
+			}
+		}
+	}
+	check(project(), 41, "approved", "changes_requested")
+
+	for i, task := range []string{"a", "b"} {
+		if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
+			id := storedTaskID(t, tx, records, key, 1, task)
+			_, _, err := records.EndRun(ctx, tx, reviews[i].Ref, "")
+			mustTaskWrite(t, err)
+			pr := prs[i]
+			if task == "b" {
+				mustTaskWrite(t, records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer,
+					Claim: claims[i], StepTask: task, StepPlace: 2,
+					Decision: &record.ReviewDecision{State: "approved", Head: pr.HeadSHA}}))
+			}
+			mustTaskWrite(t, records.MoveTask(ctx, tx, id, mergePlace, record.TaskRunning))
+			at := now.Add(time.Duration(i+1) * time.Minute)
+			run, err := records.StartRun(ctx, tx, id, mergePlace, record.RunStart{
+				Claim: merger, StartedAt: at, Entry: record.RunEntry{Entry: int64(i + 1)},
+				Record: func(record.StepRef) record.StepRecord {
+					return record.StepRecord{Task: task, Kind: record.PlaceMerge, Role: "merger",
+						Agent: string(merger), Generation: 1, StartedAt: &at}
+				},
+			})
+			mustTaskWrite(t, err)
+			pr.State, pr.MergedAsOwn, pr.MergedAt, pr.MergeSHA = record.PullRequestMerged, true, at, "merge-"+task
+			mustTaskWrite(t, records.PutPullRequest(ctx, tx, pr))
+			_, _, err = records.EndRun(ctx, tx, run.Ref, "")
+			mustTaskWrite(t, err)
+			return records.MoveTask(ctx, tx, id, mergePlace, record.TaskDone)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if task == "a" {
+			first := project()
+			check(first, 41, "approved", "changes_requested")
+			if got := first.Tasks[0].Claim; got != merger {
+				t.Errorf("task a's claim after its merge = %q, want %q while the merger has not run task b", got, merger)
+			}
+		}
+	}
+	done := project()
+	check(done, 42, "approved", "approved")
+	if done.PullRequest != nil && done.PullRequest.State != "merged" {
+		t.Errorf("issue pullRequest = %+v, want the latest merge", done.PullRequest)
+	}
+	if a, b := done.Tasks[0], done.Tasks[1]; a.Claim != "" || b.Claim != merger {
+		t.Errorf("done tasks' claims = %q, %q, want only task b to name %q", a.Claim, b.Claim, merger)
+	}
+}
+
 // A passed task whose rejoin the verifying of the merging task holds is served with that reason:
 // its wait is the verifying and waitsFor names the merging task m, so a read of the state shows what
 // holds it. The fault it catches is a view that serves a passed task's wait as none.

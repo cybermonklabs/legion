@@ -45,8 +45,9 @@ func TestLinkOrBootClearsAnIssueWithNoMergeCandidate(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// link: a link holds the close from before a's merge. bootHolds: this process's boot is
-		// still to apply until clear (or after it, where boot alone clears it).
-		link, bootHolds bool
+		// still to apply until clear (or after it, where boot alone clears it). namesOther: a run of
+		// the plan names other, the link the boot finds open, so it holds the close (s5NamesLink).
+		link, bootHolds, namesOther bool
 		// cancel: b is stopped and version 2 drops it.
 		cancel bool
 		clear  func(apply func(string, intake.Fact) intake.Result) intake.Result
@@ -75,7 +76,7 @@ func TestLinkOrBootClearsAnIssueWithNoMergeCandidate(t *testing.T) {
 				merged.MergedAt = mergedAt
 				return apply("s5-no-candidate-link-merged", merged)
 			}},
-		{name: "boot/finds-another-open-link", bootHolds: true, cancel: true, clear: bootFact(&intake.BootLinks{
+		{name: "boot/finds-another-open-link", bootHolds: true, namesOther: true, cancel: true, clear: bootFact(&intake.BootLinks{
 			Issues: map[string]intake.IssueLinks{"LEGION-208": {Seq: 2, Links: []intake.PullRequestLink{other}}},
 			Reads:  []intake.PullRequestLinkReadDone{linkRead("LEGION-208", other.Repo, other.Number, record.PullRequestOpen, "fix/other")}})},
 	} {
@@ -93,7 +94,10 @@ func TestLinkOrBootClearsAnIssueWithNoMergeCandidate(t *testing.T) {
 			}
 			apply := applyFacts(t, pool, engine)
 			if tc.link {
-				linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
+				s5LinkDeploy(t, pool, apply, root.Key, 2)
+			}
+			if tc.namesOther {
+				s5NamesLink(t, pool, root.Key, other)
 			}
 			if tc.bootHolds {
 				engine.AwaitBoot("api", boot)

@@ -434,7 +434,9 @@ var unnamedIssuesSQL builtSQL = "select " + issueColumns + " from issues where p
 // completion cannot inherit an earlier attempt's dated report. completed_at is non-null: $2 is
 // Go's zero time, its existing unknown-time value. An unknown completion or start keeps its
 // existing meaning; starts and generation clears empty old handoffs.
-// The run's stored role decides which worker the read concerns; its stored pull request repository
+// The run's stored role decides which worker the read concerns: the implementer, or the role of
+// a step of the type implementation, whose pass waits for the task's own pull request as the
+// implementer's does; its stored pull request repository
 // and number identify the row the method reads in one batch (issueRows, pullRequestOfRunSQL).
 // No later pull request on the same branch replaces an ended run's own. StandingOfTask applies
 // the issue's own waits after decoding; plan.Line needs only the ordered step roles and keys,
@@ -442,7 +444,7 @@ var unnamedIssuesSQL builtSQL = "select " + issueColumns + " from issues where p
 // Group the select, joins and conditions separately so the claims-inventory walk can read the
 // composed statement without an unnecessarily deep concatenation chain.
 var handedOffSQL = builtSQL(("select issue.*, " + planTaskColumns +
-	", run.kind, run.place, run.starts, run.pr_repo, run.pr_number, f.handoff_commit, steps.roles, steps.keys" +
+	", run.kind, run.place, run.starts, run.pr_repo, run.pr_number, f.handoff_commit, steps.roles, steps.keys, steps.types" +
 	" from (select " + string(issueColumns) + " from issues where project = $1 and github_repo <> '') issue") +
 	(" join plan_tasks on plan_tasks.issue = issue.key and plan_tasks.generation = issue.generation" +
 		" join lateral (select r.kind, r.place, r.starts, r.role, r.pr_repo, r.pr_number, r.started_at from step_starts r" +
@@ -451,10 +453,12 @@ var handedOffSQL = builtSQL(("select issue.*, " + planTaskColumns +
 		" join phases f on f.issue = plan_tasks.issue and f.role = " + runRoleSQL("run") +
 		" and f.step_task = plan_tasks.task and f.step_place = run.place") +
 	(" join lateral (select coalesce(array_agg(s.role order by s.position), '{}') roles," +
-		" coalesce(array_agg(s.agent_key order by s.position), '{}') keys from plan_steps s where s.issue = plan_tasks.issue" +
+		" coalesce(array_agg(s.agent_key order by s.position), '{}') keys," +
+		" coalesce(array_agg(s.type order by s.position), '{}') types from plan_steps s where s.issue = plan_tasks.issue" +
 		" and s.generation = plan_tasks.generation and s.task = plan_tasks.task) steps on true") +
 	(" where plan_tasks.state = '" + string(TaskRunning) + "' and plan_tasks.running_kind = '" + PlaceStep + "'" +
-		" and plan_tasks.step_wait = '" + string(StepWaitNone) + "' and " + runRoleSQL("run") + " = '" + string(claim.RoleImplementer) + "'" +
+		" and plan_tasks.step_wait = '" + string(StepWaitNone) + "' and (" + runRoleSQL("run") + " = '" + string(claim.RoleImplementer) + "'" +
+		" or steps.types[run.place] = '" + string(plan.TypeImplementation) + "')" +
 		" and f.handoff_commit <> '' and (f.completed_at = $2 or run.started_at is null or f.completed_at >= run.started_at)" +
 		" order by issue.key, plan_tasks.task"))
 

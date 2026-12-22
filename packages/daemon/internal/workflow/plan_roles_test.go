@@ -1,9 +1,13 @@
 package workflow
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -91,6 +95,7 @@ func TestAStepOfARoleOfAPlanStartsAndABootLeavesIt(t *testing.T) {
 	// step_stop row names that claim, would be written and read below rather than refused.
 	pass := intake.HandoffComplete{Generation: gen, Issue: key, Role: claim.RoleImplementer, Claim: claim.Token(treeRoleToken(t, key, claim.RoleImplementer)),
 		Summary: "built", Commit: stepCommitW, HandoffRecord: "impl-1", HandoffVersion: 1}
+	ownPullRequestAt(t, pool, key, stepCommitW)
 	if result := complete(t, pool, engine, "impl-1", pass); result.Refusal != nil {
 		t.Fatalf("the implementer's pass was refused: %+v", result.Refusal)
 	}
@@ -112,4 +117,47 @@ func TestAStepOfARoleOfAPlanStartsAndABootLeavesIt(t *testing.T) {
 	if stops := superviseRequests(t, pool, "step_stop"); len(stops) != 0 {
 		t.Fatalf("step_stop rows after the boot = %v, want none", stops)
 	}
+}
+
+// ownPullRequestAt records key's own pull request, the one on the issue's branch (stepRoot's #42),
+// at head, as the daemon's read of GitHub records the implementer's push before its completion at
+// head: an implementation step's pass moves its task on only while the record holds the task's own
+// pull request at the pass's commit. The rest of the record, a review's decision with it, stays as
+// the engine left it.
+func ownPullRequestAt(t *testing.T, pool *pgxpool.Pool, key, head string) {
+	t.Helper()
+	records := record.NewStore()
+	var pr *record.PullRequest
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		var err error
+		if pr, err = records.PullRequestOnBranch(t.Context(), tx, key, claim.IssueBranch(key)); err != nil || pr != nil {
+			return err
+		}
+		// Under task branches by id (#11579) the running task works its own ref, which stepRoot's #42
+		// on the issue's branch is no pull request of: the task's own is #42 on that ref.
+		issue, err := records.Issue(t.Context(), tx, key)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s for its running task's branch: %v", key, err)
+		}
+		stored, err := records.Plan(t.Context(), tx, key, issue.Generation)
+		if err != nil || stored == nil {
+			return err
+		}
+		for _, task := range stored.Tasks {
+			if task.State == record.TaskRunning && task.Branch != "" {
+				if pr, err = records.PullRequestOnBranch(t.Context(), tx, key, task.Branch); err != nil || pr != nil {
+					return err
+				}
+				pr = &record.PullRequest{Issue: key, Repo: issue.Repo, Number: 42, Branch: task.Branch, Base: "main",
+					State: record.PullRequestOpen, Failing: []string{}}
+				return nil
+			}
+		}
+		return nil
+	})
+	if pr == nil {
+		t.Fatalf("%s has no pull request of its running task recorded", key)
+	}
+	pr.HeadSHA = head
+	seedPR(t, pool, *pr)
 }

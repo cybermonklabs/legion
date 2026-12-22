@@ -171,9 +171,8 @@ func assertTask(t *testing.T, tasks map[string]record.PlanTask, task string, sta
 // A's last-step pass queues C's join in the same transaction, before A is attested. C starts
 // testing only when its join ends. Even a verified head and A's own approved review leave A
 // passed until C attests it. That attestation makes A done without a retro of its own, while the
-// issue stays in the workflow with no done status and no linger. Done, A cannot return: a later
-// failing attestation of A by C, through the return of an attestation failure (returnAttested),
-// leaves A done and starts nothing of it.
+// issue stays in the workflow with no done status and no linger. A later failing attestation of A
+// returns it to its last implementation step while C waits for the repair.
 func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -302,12 +301,11 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 		}
 		return engine.returnAttested(ctx, tx, s, TriggerStepFailed, row)
 	})
-	if a := tasksOf(t, pool, engine, root.Key)["a"]; a.State != record.TaskDone || a.Place != stepPlace(2) {
-		t.Errorf("task a returned after it was done: a done task cannot return; it stands %s at %+v, want %s at %+v",
-			a.State, a.Place, record.TaskDone, stepPlace(2))
-	}
-	if after := len(startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a")); after != before {
-		t.Errorf("task a returned after it was done: a done task cannot return; its implementer's starts went from %d to %d", before, after)
+	updated := tasksOf(t, pool, engine, root.Key)
+	assertTask(t, updated, "a", record.TaskRunning, stepPlace(1))
+	assertWaits(t, updated, "c", stepPlace(1), record.StepWaitAttestation)
+	if after := len(startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a")); after != before+1 {
+		t.Errorf("A's implementer has %d starts, want %d after the failure returned A", after, before+1)
 	}
 }
 
@@ -448,7 +446,7 @@ func TestAConflictUsesItsTasksStandingWhenAnotherTaskIsEarlier(t *testing.T) {
 				Branch: bBranch, Base: "main", HeadSHA: conflictHead, ConflictingHead: conflictHead, Failing: []string{}}
 			seedPR(t, pool, pr)
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				at, hold, reviewerRuns, line, ok, err := StandingOfPullRequest(ctx, engine.store, tx, pr)
+				at, hold, reviewerRuns, line, place, ok, err := StandingOfPullRequest(ctx, engine.store, tx, pr)
 				if err != nil {
 					return err
 				}
@@ -459,7 +457,7 @@ func TestAConflictUsesItsTasksStandingWhenAnotherTaskIsEarlier(t *testing.T) {
 				if !ok || at != want || (hold != nil) != held || (held && hold.From != phase.Testing) {
 					t.Fatalf("the pull request's task stands in %s with %+v (%t), want %s from its testing step", at, hold, ok, want)
 				}
-				if classify.ConflictReadsHeadChecks(at, hold, reviewerRuns, line, nil, pr) {
+				if classify.ConflictReadsHeadChecks(at, hold, reviewerRuns, line, place, nil, pr) {
 					t.Fatal("the testing round requested head checks, want it to continue without them")
 				}
 				return nil

@@ -342,28 +342,18 @@ func acceptingAnswer(subject string, back []phase.Phase) string {
 	if len(back) == 0 {
 		return fmt.Sprintf("sign %s off with `sign_off`; its task has no step before the acceptance to move it back to", subject)
 	}
+	count := make(map[phase.Phase]int)
+	for _, p := range back {
+		count[p]++
+	}
 	named := make([]string, len(back))
 	for i, p := range back {
 		named[i] = string(p)
-	}
-	return fmt.Sprintf("sign %s off with `sign_off`, or call `request_backward_move` to move it back to %s", subject, listed(named, "or"))
-}
-
-// MoveBackTargets lists the distinct phases before acceptance in order of their first place.
-// The owner's news includes a repeated phase because returnTo can select one of its places.
-// A task that starts at acceptance has an empty list. A line without acceptance has no such news.
-func MoveBackTargets(line []phase.Phase) ([]phase.Phase, error) {
-	at := slices.Index(line, phase.Accepting)
-	if at < 0 {
-		return nil, fmt.Errorf("the line %v holds no acceptance", line)
-	}
-	back := []phase.Phase{}
-	for _, p := range line[:at] {
-		if !slices.Contains(back, p) {
-			back = append(back, p)
+		if count[p] > 1 {
+			named[i] = fmt.Sprintf("%s (`return_to: %d`)", p, i+1)
 		}
 	}
-	return back, nil
+	return fmt.Sprintf("sign %s off with `sign_off`, or call `request_backward_move` to move it back to %s", subject, listed(named, "or"))
 }
 
 // architectNews is the root architect's summary after its gate sentence: each pair of versions

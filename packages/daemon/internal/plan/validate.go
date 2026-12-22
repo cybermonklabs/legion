@@ -151,6 +151,8 @@ const (
 	waitsCycle
 	roleFile
 	attestsNotNeeded
+	unresolvedAttests
+	outsideIssueAttests
 	causes // how many kinds there are
 )
 
@@ -188,6 +190,8 @@ var causeWords = [causes]string{
 	waitsCycle:             "cycles of plan waits",
 	roleFile:               "role files of the issue's repository that define no role",
 	attestsNotNeeded:       "attests entries that name a task their task does not need",
+	unresolvedAttests:      "attests entries that name no task of this plan",
+	outsideIssueAttests:    "attests entries that name another issue",
 }
 
 // reasons is the reasons of one refusal of a plan, as Supported and Validate find them: of each
@@ -367,12 +371,12 @@ func validate(p Plan, d Deployment, checkWaits bool) []Refusal {
 			})
 		}
 		for _, word := range task.AttestsUnresolved {
-			found.add(unresolvedNeed, task.ID, func() string {
+			found.add(unresolvedAttests, task.ID, func() string {
 				return fmt.Sprintf("task %s attests %s, which names no task of this plan.", task.ID, quoted(word))
 			})
 		}
 		for _, word := range task.AttestsOutsideIssue {
-			found.add(outsideIssueNeed, task.ID, func() string {
+			found.add(outsideIssueAttests, task.ID, func() string {
 				return fmt.Sprintf("task %s attests %s, which names another issue, %s: "+
 					"a task attests only a task of this plan.", task.ID, quoted(word), quoted(issueOf(word)))
 			})
@@ -735,11 +739,16 @@ func chainOf(cycle []string) string {
 	return strings.Join(append(chain, link(len(cycle)-1)), ", ")
 }
 
-func indexedNeeds(tasks []Task) [][]int {
+func taskIndices(tasks []Task) map[string]int {
 	index := make(map[string]int, len(tasks))
 	for i, task := range tasks {
 		index[task.ID] = i
 	}
+	return index
+}
+
+func indexedNeeds(tasks []Task) [][]int {
+	index := taskIndices(tasks)
 	needs := make([][]int, len(tasks))
 	for i, task := range tasks {
 		for _, id := range task.Needs {

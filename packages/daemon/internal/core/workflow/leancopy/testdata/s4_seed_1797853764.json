@@ -160,7 +160,8 @@
         "Forward": { "From": "", "To": "", "Carries": false },
         "DepartingPull": { "Known": false, "Key": { "Repo": "", "Number": 0 }, "State": "", "MergedIntoIssueBase": false },
         "TakenMerge": { "Repo": "", "Number": 0 },
-        "MergeNoticePhase": ""
+        "MergeNoticePhase": "",
+        "WasOnMain": false
       },
       {
         "ID": "c",
@@ -216,7 +217,8 @@
         "Forward": { "From": "", "To": "", "Carries": false },
         "DepartingPull": { "Known": false, "Key": { "Repo": "", "Number": 0 }, "State": "", "MergedIntoIssueBase": false },
         "TakenMerge": { "Repo": "", "Number": 0 },
-        "MergeNoticePhase": ""
+        "MergeNoticePhase": "",
+        "WasOnMain": false
       },
       {
         "ID": "d",
@@ -284,7 +286,8 @@
         "Forward": { "From": "", "To": "", "Carries": false },
         "DepartingPull": { "Known": false, "Key": { "Repo": "", "Number": 0 }, "State": "", "MergedIntoIssueBase": false },
         "TakenMerge": { "Repo": "", "Number": 0 },
-        "MergeNoticePhase": ""
+        "MergeNoticePhase": "",
+        "WasOnMain": false
       },
       {
         "ID": "s",
@@ -364,7 +367,8 @@
         "Forward": { "From": "", "To": "", "Carries": false },
         "DepartingPull": { "Known": false, "Key": { "Repo": "", "Number": 0 }, "State": "", "MergedIntoIssueBase": false },
         "TakenMerge": { "Repo": "", "Number": 0 },
-        "MergeNoticePhase": ""
+        "MergeNoticePhase": "",
+        "WasOnMain": true
       }
     ],
     "Runs": [
@@ -1440,7 +1444,7 @@
           "Verdict": "",
           "Summary": "reviewed",
           "Body": "{\"head\":\"h2\"}",
-          "Record": ""
+          "Record": "rec-s-review"
         },
         "Reason": "",
         "Failed": {

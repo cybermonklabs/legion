@@ -7,7 +7,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -18,11 +17,15 @@ import (
 // which only the words of the early merge notice read; and
 // the pull request the run at its present place selected (DepartingPull), by the rule every reader
 // of a task's run reads it by (record.PlanPullRequests.Run, of the load's one read of the issue's
-// pull requests): the latest ordinary run of its place at the issue's generation, open or ended, as
-// the engine's runPullRequestRow reads it — the row that run names, or its recorded absence where it
-// names none or names a row its issue left behind — and not Known where the place has no run of the
-// generation, so the core ranks the task's branch. A run with no plan rows reads the issue's merge
-// pull request where its task stands at its merge, as the engine's scope of it does.
+// pull requests): the latest ordinary run of its place at the issue's generation — the row that run
+// names, or its recorded absence where it names none or names a row its issue left behind — and not
+// Known where the place has no such run, so the core ranks the task's branch. Before the task's
+// merge only an open run selects, the one the move into merging carries to the merger (the engine's
+// startPullFrom); a run that ended there selects nothing, as the engine's startPull ranks the
+// task's branch for the merger then: the pass the merge's gate holds ends its run, and its move
+// into the merge comes at a later fact. At the merge the merge run selects, open or ended, as the
+// engine's runPullRequestRow reads it. A run with no plan rows reads the issue's merge pull request
+// where its task stands at its merge, as the engine's scope of it does.
 func (c Core) mergeInputs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, tasks []workflow.Task, pulls record.PlanPullRequests) error {
 	taken, err := record.TakenMerges(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -33,7 +36,7 @@ func (c Core) mergeInputs(ctx context.Context, tx pgx.Tx, issue record.Issue, li
 		t.TakenMerge = workflow.PullRequestKey(taken[t.ID])
 		if !l.planned {
 			t.MergeNoticePhase = workflow.Phase(issue.Phase)
-			if t.At < 1 || t.At > int64(len(l.phases)) || l.phases[t.At-1] != phase.Merging {
+			if !l.mergingAt(t.At) {
 				continue
 			}
 			pr, err := c.store.MergePullRequestRow(ctx, tx, issue.Key, "")
@@ -48,7 +51,7 @@ func (c Core) mergeInputs(ctx context.Context, tx pgx.Tx, issue record.Issue, li
 		at, _ := record.StandingOfTask(issue, l.task, l.phases)
 		t.MergeNoticePhase = workflow.Phase(at)
 		run, ran := pulls.Run(l.task.Task)
-		if !ran {
+		if !ran || !run.Open && !l.mergingAt(t.At) {
 			continue
 		}
 		t.DepartingPull = workflow.MergeEntryPull{Known: true}

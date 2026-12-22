@@ -275,7 +275,7 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 // taken off because a parent's approved pull request then waited outside the merge queue and went
 // stale against its base. Now no phase of a parent starts while an open child stands under it, and
 // the admission pass that sees one moves a parent in accepting to awaiting_children, where it holds
-// no slot and from which it comes back as the first step of its walk after the implementer's,
+// no slot and from which it usually comes back at the step after its latest implementation,
 // testing on today's line, whose round runs on its head merged with the base's tip once that tip
 // carries the children's merges (dispatch://INFRA-3320 R9, R12). So the refusal is the backstop
 // for a sign-off that comes before that pass, and the hold itself for a parent whose pull request
@@ -283,25 +283,25 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 //
 // Past that, the core refuses it while a root whose step rests on the issue's approval is still in
 // the workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW), and then while a Dispatch child of the issue is
-// open (SIGNOFF_CHILD_OPEN), each naming what holds it, in that order (dispatch://INFRA-3320 R8):
-// the issue's requirements are proved by the checks of the issues under it together, so it is
-// accepted after them, before the admission pass that would move it. A parent that the wait has
-// already moved stands in awaiting_children, no phase that sign_off acts on, and is refused with the
-// wait's own code, naming its open children (R11). The wait is the issue's own and is read first,
-// before any task; then the task: an issue no task of which stands at accepting is refused
-// SIGNOFF_OUTSIDE_ACCEPTING, naming the issue's phase; a call naming no task while two or more
-// stand there is refused TASK_REQUIRED, and one naming a task not at accepting, or any task of a
-// run with no plan rows, TASK_NOT_AT_PHASE, each changing nothing. A task at accepting whose step
-// waits for the join of its needs is refused SIGNOFF_JOIN_WAITING, before the holds, changing
-// nothing, and is signed off once the join lands (LEGION, 2026-12-19 11:10:53Z). The judgement is
-// the core's (signOffScope), which the sign_off route asks first in a read-only transaction of its
-// own, before it writes anything in Dispatch (SignOffRefusal), and the core's event applies again.
+// open (SIGNOFF_CHILD_OPEN), each naming what holds it, in that order (dispatch://INFRA-3320 R8).
+// The issue's wait in awaiting_children is read first, before any task. Then the core refuses
+// SIGNOFF_OUTSIDE_ACCEPTING if no task stands at accepting, TASK_REQUIRED if more than one stands
+// there and none is named, or TASK_NOT_AT_PHASE if the named task is not at accepting or the run
+// has no plan rows. Once a task is identified, a sign-off of another place is refused
+// SIGNOFF_STALE_ENTRY and an omitted place on a task with multiple acceptances is refused
+// PLACE_REQUIRED, before SIGNOFF_JOIN_WAITING and the acceptance holds (signOffScope).
+// The route checks these refusals before it writes anything in Dispatch (SignOffRefusal), and the
+// fact checks them again before applying the core event.
 func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	s, refusal, err := e.signOffScope(ctx, tx, *issue, fact.Task)
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	s, refusal, err := e.signOffScope(ctx, tx, *issue, stored, fact)
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
@@ -327,16 +327,35 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	return intake.Result{Refusal: refusal}, err
 }
 
-// signOffScope is the workflow core's judgement of the owner's sign-off of task, "" where the call
-// names none, on issue as the record holds it in tx (CoreEvents.JudgeSignOff, read and never
-// written), and where nothing refuses it the scope of the task the sign-off accepts. Each refusal
-// of a task whose step waits for the join of its needs (SIGNOFF_JOIN_WAITING) writes one log line
-// naming the issue and the task once its transaction commits, the route's read-only judgement or
-// the fact's, so the refused calls can be counted.
-func (e *Engine) signOffScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (TaskScope, *intake.Refusal, error) {
-	refusal, judged, err := e.coreEvents.JudgeSignOff(ctx, tx, issue.Key, task)
+// signOffScope uses the core's read-only judgement and checks the request's place on the task at
+// accepting. The core returns the task for an accepted sign-off or a join wait. Its three
+// acceptance-hold refusals return no task, so signOffScope rebuilds the scope with noPlanScope
+// or actScopeWith. A place refusal comes before join and acceptance holds. The same place check
+// runs before the route writes in Dispatch and under the fact lock before the core event.
+func (e *Engine) signOffScope(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, fact intake.SignOff) (TaskScope, *intake.Refusal, error) {
+	refusal, judged, err := e.coreEvents.JudgeSignOff(ctx, tx, issue.Key, fact.Task)
 	if err != nil {
 		return TaskScope{}, nil, err
+	}
+	var s TaskScope
+	var ok bool
+	switch {
+	case refusal == nil || refusal.Code == "SIGNOFF_JOIN_WAITING":
+		s, ok = scopeOrNoPlan(issue, stored, judged)
+		if !ok {
+			return TaskScope{}, nil, fmt.Errorf("read %s at generation %d for task %s: its plan holds no such task", issue.Key, issue.Generation, judged)
+		}
+	case refusal.Code == signOffChildInWorkflow || refusal.Code == signOffRestingRoot || refusal.Code == signOffChildOpen:
+		if stored == nil {
+			s = noPlanScope(issue)
+		} else if s, ok, _ = actScopeWith(issue, stored, fact.Task, phase.Accepting); !ok {
+			return TaskScope{}, refusal, nil
+		}
+	default:
+		return TaskScope{}, refusal, nil
+	}
+	if placeRefusal := signOffPlaceRefusal(s.walk, fact); placeRefusal != nil {
+		return TaskScope{}, placeRefusal, nil
 	}
 	if refusal != nil {
 		if refusal.Code == "SIGNOFF_JOIN_WAITING" {
@@ -345,7 +364,7 @@ func (e *Engine) signOffScope(ctx context.Context, tx pgx.Tx, issue record.Issue
 		}
 		return TaskScope{}, refusal, nil
 	}
-	s, err := e.scopeOf(ctx, tx, issue, judged)
+	s, err = scopeWithRun(ctx, e.store, tx, s)
 	return s, nil, err
 }
 
@@ -406,7 +425,7 @@ func (e *Engine) SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.Sign
 	if refusal := e.sinksHeldCallOn(ctx, fact, *issue, stored); refusal != nil {
 		return refusal, false, nil
 	}
-	s, refusal, err := e.signOffScope(ctx, tx, *issue, fact.Task)
+	s, refusal, err := e.signOffScope(ctx, tx, *issue, stored, fact)
 	if err != nil || refusal != nil {
 		return refusal, false, err
 	}
@@ -428,6 +447,29 @@ func signOffAccepts(s TaskScope, pr *record.PullRequest) bool {
 	at := s.at()
 	row, ok := s.walk.row(at, TriggerSignOff, record.TaskPlace{}, transitionSnapshot(at, pr))
 	return ok && PhaseStatus(row.To) == PhaseStatus(phase.Retro)
+}
+
+// Choices of acceptance share the architect grant and may have no open run.
+// The request's place distinguishes a sign-off sent again at a later acceptance.
+func signOffPlaceRefusal(w Walk, fact intake.SignOff) *intake.Refusal {
+	at, _ := w.placeIn(phase.Accepting)
+	if fact.Place != 0 {
+		if at.Kind != record.PlaceStep || at.Position != fact.Place {
+			return fact.PlaceStale(w.Task, at.Position)
+		}
+		return nil
+	}
+	var firstTwo [2]int
+	places := firstTwo[:0]
+	for i, p := range w.Line {
+		if p == phase.Accepting {
+			places = append(places, i+1)
+		}
+	}
+	if len(places) > 1 {
+		return fact.PlaceRequired(w.Task, places, at.Position)
+	}
+	return nil
 }
 
 // holdBeforeRetro is the move of a parent into to, its retro, by the pass of its task's last step

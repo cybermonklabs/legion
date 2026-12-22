@@ -235,9 +235,10 @@ type Task struct {
 	Forward Forward
 	// DepartingPull is S5's (INFRA-3570): the pull request the run at the task's present place
 	// selected, as the loader projects it per task (Known), its recorded absence among them (Known,
-	// the zero Key and an empty State). At the step before the merge it is the departing run's
-	// selection, which the move into merging carries; at the merge it is the merge run's. Known false
-	// leaves the merge to the branch-ranked fields above (selectedPull).
+	// the zero Key and an empty State). At the step before the merge it is the selection of that
+	// step's open run, which the move into merging carries; a step whose run ended has none. At the
+	// merge it is the merge run's, open or ended. Known false leaves the merge to the branch-ranked
+	// fields above (selectedPull).
 	DepartingPull MergeEntryPull
 	// TakenMerge is the task's witness that its work is on main (onMain), and not a record that its
 	// merge step ran: the pull request whose merge the task took at its merge, or its own pull request
@@ -250,6 +251,14 @@ type Task struct {
 	// MergeNoticePhase is the phase the event task stood at before the implementing gate, as the
 	// record holds it (the engine's TaskScope.at()). Only the words of the early merge notice read it.
 	MergeNoticePhase Phase
+	// WasOnMain says that the task's work was on main by a fact that has since fallen: a write of its
+	// passed head at another head than the one the loader read PassedHeadOnMain at drops the fact
+	// and sets it (passedAt: a pass, passAttested, or the end of a hold as work on main,
+	// applyOnMain). Nothing clears it, since main only grows; the record keeps it on the task's row
+	// (record.PlanTask.WasOnMain). The return rule reads it (neverReturns, R7): no move back and no
+	// failure sends back work that was on main, and no tell names such a return; a rule that sends
+	// back only the task's current head reads onMain.
+	WasOnMain bool
 }
 
 // MergeEntryPull is the pull request a run selected for its task's merge (Task.DepartingPull): its

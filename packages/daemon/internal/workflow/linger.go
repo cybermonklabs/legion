@@ -708,15 +708,33 @@ func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	isOwn := func(pr record.PullRequest) bool {
 		return slices.ContainsFunc(owns, func(own record.PullRequest) bool { return e.samePullRequest(own, pr) })
 	}
+	var named []record.RunPullRequest
+	var readPlan, planned, unnamedSnapshot bool
 	for at := range set {
 		pr := &set[at]
+		if pr.State != record.PullRequestMerged || isOwn(*pr) {
+			continue
+		}
+		if pr.Linked {
+			if !readPlan {
+				named, planned, err = e.store.PlanRunPullRequests(ctx, tx, issue.Key)
+				if err != nil {
+					return nil, nil, err
+				}
+				readPlan = true
+			}
+			if planned && !runNamesPullRequest(named, e.cfg.RepositoryRenames, pr.Repo, pr.Number) {
+				unnamedSnapshot = unnamedSnapshot || pr == snapshot
+				continue
+			}
+		}
 		otherTask := pr.Task != "" && !ownTask(pr.Task)
-		if pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase || otherTask || isOwn(*pr) || !madeInRun(pr, false, issue, run) {
+		if pr.MergedIntoIssueBase || otherTask || !madeInRun(pr, false, issue, run) {
 			continue
 		}
 		merges = append(merges, pr)
 	}
-	if len(merges) == 0 {
+	if len(merges) == 0 && !unnamedSnapshot {
 		if held := e.heldSnapshotMerge(ctx, issue, snapshot, reader); held != nil {
 			merges = append(merges, held)
 		}
@@ -1211,8 +1229,16 @@ func awaitsMerge(issue record.Issue) bool {
 	return record.StandsIn(issue, phase.Merging)
 }
 
-// awaitsMerge reads the same merge wait for one task, rather than the aggregate issue.
+// awaitsMerge reads the same merge wait for one task, rather than the aggregate issue. A run with
+// no plan rows has no task row, so its one task, "", stands at its merge where the issue's own
+// phase puts it there, a hold from merging included (record.PlacedAt): the place the workflow
+// core's loader reads for that task (corerun/workflowcore's line.at), so the engine waits on the
+// merge the core decides. Its derived standing (TaskScope.standing) is admitted, which no merge
+// ends: read there, the merge of such a run is never taken and the run stays in merging.
 func (s TaskScope) awaitsMerge() bool {
+	if !s.walk.Stored {
+		return record.PlacedAt(s.issue) == phase.Merging
+	}
 	return s.standsAt() == phase.Merging
 }
 

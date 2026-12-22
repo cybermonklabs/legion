@@ -186,7 +186,8 @@ func (g *codecGen) task() workflow.Task {
 		AttestationTargets: codecList(g, (*codecGen).text), EndedUnmerged: g.flag(),
 		DepartingPull: workflow.MergeEntryPull{Known: g.flag(), Key: workflow.PullRequestKey{Repo: g.text(), Number: g.num()},
 			State: g.text(), MergedIntoIssueBase: g.flag()},
-		TakenMerge: workflow.PullRequestKey{Repo: g.text(), Number: g.num()}, MergeNoticePhase: workflow.Phase(g.text())}
+		TakenMerge: workflow.PullRequestKey{Repo: g.text(), Number: g.num()}, MergeNoticePhase: workflow.Phase(g.text()),
+		WasOnMain: g.flag()}
 }
 
 func (g *codecGen) forward() workflow.Forward {
@@ -395,6 +396,11 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			leancopy.GetPullRequest, leancopy.MarkPullRequest)},
 		{"Task", codecRoundTrip(leancopy.KindTask, (*codecGen).task, leancopy.PutTask, leancopy.GetTask,
 			leancopy.MarkTask)},
+		{"TaskWasOnMain", codecRoundTrip(leancopy.KindTask, func(g *codecGen) workflow.Task {
+			task := g.task()
+			task.WasOnMain = true
+			return task
+		}, leancopy.PutTask, leancopy.GetTask, leancopy.MarkTask)},
 		{"LineStep", codecRoundTrip(leancopy.KindLineStep, (*codecGen).lineStep, leancopy.PutLineStep,
 			leancopy.GetLineStep, leancopy.MarkLineStep)},
 		{"Run", codecRoundTrip(leancopy.KindRun, (*codecGen).run, leancopy.PutRun, leancopy.GetRun, leancopy.MarkRun)},
@@ -557,7 +563,7 @@ func TestCodecAgreesWithLean(t *testing.T) {
 		values := []workflow.Handoff{
 			{Role: workflow.Tester},
 			{Role: workflow.Tester, Auxiliary: &workflow.AuxiliaryHandoff{}},
-			{Role: workflow.Tester, Auxiliary: &workflow.AuxiliaryHandoff{Phase: workflow.Testing, Record: "extra-report"}},
+			{Role: workflow.Tester, Auxiliary: &workflow.AuxiliaryHandoff{Phase: workflow.Testing, Record: "extra-report"}, Record: "ordinary-report"},
 		}
 		if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindHandoff, values,
 			leancopy.PutHandoff, leancopy.GetHandoff, leancopy.MarkHandoff); err != nil {

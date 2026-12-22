@@ -47,8 +47,10 @@ import (
 // branch at origin (legion/<issue>@origin for the task that holds the issue's own branch); the
 // commit the implementer stands on for retro; and the commit the merger's own completion stands
 // on. The workflow core's entry rule reads it against the head the record holds. The
-// implementer's completion of implementing is also held to an open pull request on its branch at
-// its commit, or a merged one recorded (implementationPullRequest: HANDOFF_NO_PULL_REQUEST). If
+// implementer's completion of implementing, and the pass of a step of the type implementation a
+// role of the plan runs, the first of which opens the task's pull request, are also held to an
+// open pull request on its branch at its commit, or a merged one recorded
+// (implementationPullRequest: HANDOFF_NO_PULL_REQUEST). If
 // the task's base is a need's branch or its join branch, the open pull request must be against
 // that base (HANDOFF_PULL_REQUEST_BASE). A check report carries no commit and no report (nothing
 // was pushed or written) and a Verdict of pass, pending or fail; a tester's completion a Verdict
@@ -611,15 +613,18 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		if proof, goesOn = s.readAttestation(w, r, position, req.Commit, role); !goesOn {
 			return
 		}
-		implementation := role == claim.RoleImplementer && stands == phase.Implementing && req.Report != ""
+		implementation := role == claim.RoleImplementer && stands == phase.Implementing
 		if stands == phase.Step && customStep && req.Verdict == "pass" && req.Report == "" &&
 			position.run.Ref.Place().TaskPlace() == position.at {
 			step, _ := record.StepOfPlace(position.steps, position.at)
 			implementation = step.Type == plan.TypeImplementation
 		}
-		if implementation && !position.lingers {
-			if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
-				return
+		if implementation {
+			githubUnread = true
+			if !position.lingers && (customStep || req.Report != "") {
+				if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
+					return
+				}
 			}
 		}
 	}
@@ -922,9 +927,10 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 	return fmt.Sprintf("%s: the daemon has queued no task of generation %d for this claim, and may queue none (the new run's phase may be another claim's). End this turn without completing and tell the architect; if that task arrives, call the same handoff_complete in its turn", stale, current)
 }
 
-// implementationPullRequest is the implementer's completion's read of GitHub: in implementing, a
-// completion moves its issue to its task's next step (testing, in the default steps) only on a
-// pull request recorded open or merged for it (workflow's TriggerImplementationReady), and only
+// implementationPullRequest is the read of GitHub of the implementer's completion and of the pass
+// of a step of the type implementation a role of the plan runs: such a completion moves its task
+// to its next step (testing, in the default steps) only on the task's own pull request recorded
+// open at its commit or merged (the workflow core's report), and only
 // the opened webhook, or the daemon's per-issue read standing in for one that webhook lost
 // (readIssuePullRequest), records one open. So before the completion is applied, the open pull
 // requests on the completing task's branch (position.branch: the issue's own for an issue with no
@@ -957,7 +963,9 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 //   - one open at commit and against the task's base, where it has one: when the record does not
 //     already hold it open, apply the intake.PullRequestOpened its webhook would have carried,
 //     using the read's stable id (intake.OpenedRead). A failure to apply it is FACT_APPLY_FAILED,
-//     with the completion not applied.
+//     with the completion not applied. Where the record holds it open at another head, behind
+//     GitHub or ahead of this read, the workflow core holds the completion and tells the architect;
+//     the per-issue read the completion queues follows the head GitHub shows (followHead).
 //   - none, with the record holding the pull request merged: the completion is applied and moves
 //     the issue to its task's next step. The work landed, its merge told the architect
 //     (pr-merged), and the workflow runs on.
@@ -968,10 +976,9 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 //   - unreadable (a repository the record cannot name, a failed token mint or a failed read,
 //     GitHub's rate limit among them): logged WARN, and the completion is applied as it was before
 //     this read, so GitHub's trouble never blocks it; the per-issue read records the pull request
-//     when it finds one. The fact says GitHub went unread (intake.HandoffComplete.GitHubUnread),
-//     so the workflow moves the issue on it only on a pull request the record holds open at its
-//     commit, or merged, and holds it otherwise until a pull request event records one open at
-//     its commit (the workflow core's pull_request event).
+//     when it finds one. The fact records whether the route confirmed an open pull request at
+//     the reported commit. The workflow core always judges the move by the task's recorded pull
+//     request. It uses the flag only for the recovery advice.
 //
 // A completion the workflow refuses whatever GitHub shows reads nothing: the route calls this only
 // for one that is not already applied (eventID, its key, read with intake.Applied) and whose tree
@@ -1047,7 +1054,7 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		// record holding the pull request open is one GitHub closed or merged since the daemon last
 		// heard, and the completion waits for whichever of the two the daemon records next.
 		if record.LetsImplementationMove(recorded) && recorded.State != record.PullRequestOpen {
-			return true, false
+			return true, true
 		}
 		var message string
 		if record.OnNextChange(*issue) && issue.Merge.Merged() {

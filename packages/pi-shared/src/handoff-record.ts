@@ -222,9 +222,8 @@ export interface StepCopy {
 
 const FOR_STEP = "the working copy of this session's step cannot be found";
 
-/** Find the task whose step the daemon names `token`'s claim as working (`tasks[].claim`), which is
- * not the plan's agent where the step is of another role than its agent's own, and not an
- * undelivered step waiting for the same claim. */
+/** A claim can have an undelivered step waiting in another task or have finished an earlier task,
+ * so use the delivered step before looking at a finished merge. */
 export function stepCopy(
   env: NodeJS.ProcessEnv,
   record: Pick<LegionIssue, "phase" | "tasks" | "pullRequest">,
@@ -233,11 +232,12 @@ export function stepCopy(
   const own = issueBranch(env, FOR_STEP);
   // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
   const workspace = env["LEGION_WORKSPACE"] ?? "";
-  const task = record.tasks?.find(
-    (task) =>
-      task.claim === token &&
-      (task.state === "held" || (task.state === "running" && task.wait === undefined))
-  );
+  const task =
+    record.tasks?.find(
+      (task) =>
+        task.claim === token &&
+        (task.state === "held" || (task.state === "running" && task.wait === undefined))
+    ) ?? record.tasks?.find((task) => task.claim === token && task.state === "done");
   if (task === undefined) {
     return {
       workspace,

@@ -15,10 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -27,20 +25,13 @@ import (
 const s5Repo = "sjawhar/legion"
 const s5TakenMergeSource = "workflow-taken-merge"
 
-func s5Fact(r *rig, fn func(context.Context, pgx.Tx) error) {
-	r.t.Helper()
-	if err := store.Transact(pg.InClass(r.t.Context(), pg.ClassFacts), r.facts, fn); err != nil {
-		r.t.Fatal(err)
-	}
-}
-
 func s5OpenTree(r *rig) {
 	r.t.Helper()
 	project, err := claim.ProjectToken("LEGION")
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	s5Fact(r, func(ctx context.Context, tx pgx.Tx) error {
+	r.transact(func(ctx context.Context, tx pgx.Tx) error {
 		_, err := treelifecycle.Open(ctx, tx, project, issueKey, treelifecycle.AuthorityWorkflow)
 		return err
 	})
@@ -183,8 +174,8 @@ func TestAStandingMergeTakeDoesNotReenterOrStartTheMerger(t *testing.T) {
 			takes := s5Takes(workflowEffects(result.Effects))
 			if len(takes) != 1 || takes[0].Merge != (workflow.PullRequestKey{Repo: s5Repo, Number: 42}) ||
 				takes[0].Step.Task != "default" || takes[0].Step.Place != task.At || takes[0].Step.Role != workflow.Merger ||
-				takes[0].Step.Claim != string(merger.Claim) || takes[0].Step.Entry != 3 || takes[0].Step.Generation != 7 {
-				t.Fatalf("standing takes = %+v, want one take of #42 for the exact given merger run (entry 3, generation 7) at place %d", takes, task.At)
+				takes[0].Step.Claim != string(merger.Claim) || takes[0].Step.Entry != 0 || takes[0].Step.Generation != 0 {
+				t.Fatalf("standing takes = %+v, want one take of #42 naming the merge step at place %d and no run: the engine resolves the run (83cb2abf)", takes, task.At)
 			}
 			// The merger's completion debt of the taken entry is several merges' task-keyed one; this
 			// test reads only the move, the run's end and what no standing take may start.
@@ -307,8 +298,8 @@ func TestATakenMergeReloadsItsOwnEvidenceAfterTheSnapshotChanges(t *testing.T) {
 	want := workflow.PullRequestKey{Repo: s5Repo, Number: 7}
 	result := r.apply("take-the-run-selection", e)
 	if takes := s5Takes(workflowEffects(result.Effects)); len(takes) != 1 || takes[0].Merge != want ||
-		takes[0].Step.Claim != string(merger.Claim) || takes[0].Step.Entry != 3 || takes[0].Step.Generation != 7 {
-		t.Fatalf("recheck takes = %+v, want one take of %+v for the exact merge run (entry 3, generation 7)", takes, want)
+		takes[0].Step.Claim != string(merger.Claim) || takes[0].Step.Entry != 0 || takes[0].Step.Generation != 0 {
+		t.Fatalf("recheck takes = %+v, want one take of %+v naming the merge step and no run: the engine resolves the run (83cb2abf)", takes, want)
 	}
 	s5RequireClosedRun(r, merger, selected.HeadSHA)
 	if marks := s5TakenMergeMarks(r, 7); !slices.Equal(marks, []string{issueKey + ":7:default:" + s5Repo + "#7"}) {
@@ -352,7 +343,7 @@ func TestATakenMergeReloadsItsOwnEvidenceAfterTheSnapshotChanges(t *testing.T) {
 	})
 	s5RequireTakenMerge(t, r, 8, want, true)
 
-	s5Fact(r, func(ctx context.Context, tx pgx.Tx) error {
+	r.transact(func(ctx context.Context, tx pgx.Tx) error {
 		st := record.NewStore()
 		issue, err := st.Issue(ctx, tx, issueKey)
 		if err != nil {

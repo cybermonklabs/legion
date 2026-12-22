@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -148,7 +148,7 @@ func TestACarriedMergerWaitTakesAMergeAlreadyMadeAtReadmission(t *testing.T) {
 				t.Fatalf("before readmission: tasks=%+v closeHeld=%t waits=%+v openRuns=%+v owed=%+v; want old wait and the specified own pull/owe", before.Tasks, before.CloseHeld, before.AgentWaiters, before.OpenRuns, before.Owed)
 			}
 
-			if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), r.facts, func(ctx context.Context, tx pgx.Tx) error {
+			if err := store.TransactScoped(t.Context(), r.facts, "the readmission", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 				ctx = flow.OpenFact(ctx)
 				old, err := records.Issue(ctx, tx, issueKey)
 				if err != nil || old == nil {

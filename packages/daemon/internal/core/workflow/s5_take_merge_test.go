@@ -281,10 +281,10 @@ func TestARecheckOfTheTaskOfARunWithNoPlanRowsDecidesItsMerge(t *testing.T) {
 				return
 			}
 			f := s5RequireTake(t, effects, s5Key7)
-			want := s5MergeRun
+			want := s5MergeStep
 			want.Task = ""
 			if !slices.Equal(effectKinds(effects), []EffectKind{EffectTakeMerge}) || f.Step != want {
-				t.Errorf("the recheck of task \"\" emitted %+v; want only take_merge naming its open merge run %+v", effects, want)
+				t.Errorf("the recheck of task \"\" emitted %+v; want only take_merge naming its merge step %+v", effects, want)
 			}
 			if task.State != TaskVerifying || task.At != 6 || task.TakenMerge != s5Key7 {
 				t.Fatalf("after the take task \"\" is %s at %d with taken merge %+v; want it verifying at its merge 6, having taken o/r#7",

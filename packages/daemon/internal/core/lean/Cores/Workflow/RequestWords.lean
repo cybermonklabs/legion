@@ -44,11 +44,11 @@ def backwardNoToWords (role issue : String) : String :=
   s!"a backward move names the phase it moves to; the {role}'s move of {issue} named none, so it changed nothing"
 
 /-- Each step `w1`, `w2` is named by its plan's word (`stepWord`). -/
-def backwardTwoWords (task issue : String) (p1 : Int64) (w1 : String) (p2 : Int64) (w2 : String) («at» : Phase)
+def backwardTwoWords (task issue : String) (p1 : Int64) (w1 : String) (p2 : Int64) (w2 : String) («at» to : Phase)
     (roles : String) : String :=
-  s!"task {task} of {issue} has more than one earlier step that runs as step; the two nearest are {p1} ({w1}) and {p2} ({w2}), " ++
-    s!"so a move back to step does not say which one the task returns to; this move changed nothing. A move back from {«at»} names " ++
-    s!"the place with request_backward_move and returnTo, sent by {roles}."
+  s!"task {task} of {issue} has more than one earlier step that runs as {to}; the two nearest are {p1} ({w1}) and {p2} ({w2}), " ++
+    s!"so a move back to {to} does not say which one the task returns to; this move changed nothing. A move back from {«at»} names " ++
+    s!"the place with request_backward_move and return_to, sent by {roles}."
 
 def backwardUnservedWords («at» to : Phase) (role issue : String) : String :=
   s!"a backward move reaches an earlier step of the task, at an earlier phase or at step, and no backward row of {«at»} serves {to}; the {role}'s move of {issue} changed nothing"

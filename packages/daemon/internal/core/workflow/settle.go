@@ -53,6 +53,8 @@ func settle(s State, at core.Time) (State, []Effect) {
 // has not merged it, and t is in one of the pass's cases: its own head's read stands and lacks an
 // input (readLacksInput); or it implements and cannot be read, no run of it at its place standing in
 // the current generation (unreadable); or it implements and its pass went stale (passMoved).
+// It reads onMain, not neverReturns: the return reconciles t's current head, which a task whose work
+// was on main (WasOnMain) passed at after that work, so that head is not the one that was on main.
 // While a task verifies, the pass holds an eligible return instead (returnLacking).
 func returnsLacking(s State, t Task) bool {
 	return s.Attests && !s.Lingers && !onMain(t) &&
@@ -216,9 +218,10 @@ func SignedOff(s State, t Task) bool {
 }
 
 // acceptedReport is the report the sign-off of t's acceptance hands on: the report of the step
-// before it, the step the owner accepted, read as lastReport reads a step's report; none where the
-// acceptance is t's first step, as on the line of a task that implements nothing whose one step is
-// the owner's acceptance (the engine's acceptedReport).
+// before it, the step the owner accepted, read as lastReport reads a step's report, the record that
+// holds it included, as every carried report holds its record; none where the acceptance is t's
+// first step, as on the line of a task that implements nothing whose one step is the owner's
+// acceptance (the engine's acceptedReport).
 func acceptedReport(s State, t Task) Handoff {
 	step, before := stepAt(t, t.At-1)
 	if !before {
@@ -230,7 +233,7 @@ func acceptedReport(s State, t Task) Handoff {
 		word = ""
 	}
 	return Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit, Verdict: row.Verdict,
-		Summary: row.Summary, Body: row.Report}
+		Summary: row.Summary, Body: row.Report, Record: row.Record}
 }
 
 // settleStart is the settle before a start of starting's task at its place (EventSettleStart, the

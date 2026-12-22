@@ -13,16 +13,19 @@ import (
 // deleted, so the run holds none. #42 merges to main while a hold of the issue's close stands:
 // this process's boot, still to apply, or the open link acme/deploy#6990. The door that clears
 // that hold, the boot's fact or the link's merge, takes #42's merge and stands the issue in
-// verifying at testing, as it did before S5 (closeMerged).
+// verifying at testing.
 //
 // Controls: the same merge with no hold, which GitHub's merge event takes at once; and the same
 // doors over the run's plan rows kept (the default plan the seed writes), which take the merge of
 // the plan's one task.
 //
-// The fault it catches: a recheck that reads task "" as the workflow core's issue-final decision
+// The faults it catches: a recheck that reads task "" as the workflow core's issue-final decision
 // (of an issue none of whose tasks stands at its merge), under which the task of a run with no plan
 // rows, at its merge with its own pull request merged, takes nothing at the boot or the link's
-// merge, and the issue stands in merging.
+// merge, and the issue stands in merging; and an engine that reads that task's merge wait on its
+// derived standing, admitted (TaskScope.awaitsMerge), not where the core's loader places it, under
+// which GitHub's merge event fails on the core's take ("the task stands at admitted, not at its
+// merge") and the boot and the link ask the core nothing, so the issue stands in merging.
 func TestTheDoorThatClearsAHoldTakesTheMergeOfARunWithNoPlanRows(t *testing.T) {
 	t.Parallel()
 	const boot = "s5-no-plan-rows-boot"

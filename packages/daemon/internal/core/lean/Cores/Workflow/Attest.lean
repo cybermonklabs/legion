@@ -97,11 +97,21 @@ theorem onMain_of_own {t : Task} (h : onMainByOwnPullRequest t = true) : onMain 
   rw [h]
   rfl
 
+/-- Changing a passed head drops its ancestry read but keeps its evidence for the return rule. -/
+def passedAt (t : Task) (head : String) : Task :=
+  { t with
+    wasOnMain := t.wasOnMain || (t.passedHeadOnMain && head != t.passedHead)
+    passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead
+    passedHead := head }
+
+def neverReturns (t : Task) : Bool :=
+  onMain t || t.wasOnMain
+
 /-- Go's `revocable`: an input a failure sends back to its last implementation step: its steps passed (passed,
 verifying or done) and its work is not on main (`onMain`, LEGION 2026-12-18 00:51Z; a merge into another issue's branch
 leaves it revocable, spec v105). -/
 def revocable (t : Task) : Bool :=
-  inputPassed t && !onMain t
+  inputPassed t && !neverReturns t
 
 def taskOf (tasks : List Task) (id : String) : Task × Bool :=
   let (i, ok) := taskIndex tasks id
@@ -254,6 +264,15 @@ def retriesListedInput (s : State) (t : Task) (role : String) : Bool :=
   let (entry, _) := entryRun s.runs t.id t.«at» role
   !(t.attestationTargets.getD []).isEmpty && implements t && !onMain t &&
     (failedInputs s t t.«at» entry.entry).any (fun id => id != t.id)
+
+def staleListedJoin (s : State) (t : Task) : Bool :=
+  implements t && !onMain t && !t.joinBlocked && t.wait == "" &&
+    ((stepAt t t.«at»).2 && (stepAt t t.«at»).1.attests) &&
+    (t.attestationTargets.getD []).any (fun id =>
+      let (input, found) := taskOf s.tasks id
+      let joined := headOf t.joinedInputs id
+      id != t.id && found && implements input && stepsPassed input && joined != "" &&
+        input.passedHead != "" && input.passedHead != joined)
 
 def putAttestation (evidence : List Attestation) (a : Attestation) : List Attestation :=
   let (old, ok) := evidenceOf evidence a.task a.attester a.position
@@ -519,7 +538,7 @@ evidence (`:510-529`, with `failureOnMain` answering false for an empty list, `:
 `late` for both refusals, so the copy takes it too. The refusal of a late report of merged work is a separate,
 shared rule, kept on `infra-6532/row7-late-refusal` for a decision against R7. -/
 def onMainFailure (s : State) (failed : List String) : Bool :=
-  !failed.isEmpty && failed.all fun id => onMain (taskOf s.tasks id).1
+  !failed.isEmpty && failed.all fun id => neverReturns (taskOf s.tasks id).1
 
 /-- The current report `r` would send `t` back: a test or step that fails, or, where `t` stands at its review, the
 reviewer's row requests changes on `t`'s own pull request, which rejects the round (`pullRound`). -/
@@ -536,7 +555,7 @@ too: LEGION's narrowing of 2026-12-18 17:14Z is the refusal of a failure that na
 and a report that would send the task itself back is refused whenever it would move it, which is what keeps merged
 work off every way back (`MergedNeverBackReport`). -/
 def ownOnMainFailure (t : Task) (row : Row) (r : Report) : Bool :=
-  onMain t && returnsTask t row r
+  neverReturns t && returnsTask t row r
 
 /-- The current report `r` is the completion of `t`'s implementation while `t`'s own pull request, as the state holds
 it, can change no more and does not hold the commit `r` reports: it is closed without merging (`PullRequestClosed`),
@@ -640,7 +659,7 @@ def tellLateReview (st : Stepping) (ti : Nat) (entry : Int64) (carried : Handoff
     let (input, _) := taskOf st.s.tasks id
     let place := lastImplementation input
     -- An input on main by its own pull request was never returned: its worker hears nothing (LEGION 22:48Z, (i)(b)).
-    if place == 0 || onMain input then
+    if place == 0 || neverReturns input then
       continue
     let role := (stepAt input place).1.role
     let (run, ok) := lastRunOfRole st.s.runs id role
@@ -1144,7 +1163,7 @@ def passAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
     -- The loader's ancestry fact is about the passed head it read (WF-OM1): a new passed head drops it (INFRA-6532,
     -- ProgressProof's control_flag_outlives_head).
     if implemented || !implements t then
-      t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
+      t := passedAt t head
     t := { t with joinedHead := head }
     changed := true
   if st.s.attests && merges t && lastStep && t.«at» < Int64.ofNat t.line.length then

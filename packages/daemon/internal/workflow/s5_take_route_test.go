@@ -237,10 +237,12 @@ func TestAnEntryHandedToACoreThatHoldsThePlanTakesNothingAndFailsNothing(t *test
 // explicitly (takeMerge, through stoppedMergeVerifies), and keeps, as every take of the workflow
 // core does (record.KeepTakenMerge), the mark of the merge the task took on the generation
 // (record.TakenMergeSource, <issue>:<generation>:<task>:<repository>#<number>), in the same fact, so
-// the core reads the task's work as on main (Task.TakenMerge). The merge of #43 can keep #43 as a's
-// witness already (the core's keepWitness), so the case takes the child's marks away before the
-// done, as a record kept before the daemon kept witnesses holds none: the take's own mark is then
-// the one the record holds. The fault this catches is an explicit take that keeps no mark.
+// the core reads the task's work as on main (Task.TakenMerge). The child's one task is the fixture's
+// (stoppedBeforeItsFirstStep, default under #11579's task branches by id). The merge of #43 can keep
+// #43 as that task's witness already (the core's keepWitness), so the case takes the child's marks
+// away before the done, as a record kept before the daemon kept witnesses holds none: the take's own
+// mark is then the one the record holds. The fault this catches is an explicit take that keeps no
+// mark.
 func TestTheArchitectsExplicitTakeKeepsTheTakenMergeMark(t *testing.T) {
 	t.Parallel()
 	rig := heldMergedChild(t, stoppedBeforeItsFirstStep)
@@ -251,7 +253,7 @@ func TestTheArchitectsExplicitTakeKeepsTheTakenMergeMark(t *testing.T) {
 	})
 	architectsDone(rig)
 	rig.stands(waitChild, phase.Verifying, "testing")
-	if marks, want := childTakenMergeMarks(t, rig), []string{fmt.Sprintf("%s:%d:a:%s#%d", waitChild, waitGeneration, waitRepo, waitChildNumber)}; !slices.Equal(marks, want) {
+	if marks, want := childTakenMergeMarks(t, rig), []string{fmt.Sprintf("%s:%d:%s:%s#%d", waitChild, waitGeneration, stoppedBeforeItsFirstStep.id, waitRepo, waitChildNumber)}; !slices.Equal(marks, want) {
 		t.Fatalf("the taken merge marks of %s after its architect's done = %v, want %v", waitChild, marks, want)
 	}
 }
@@ -266,7 +268,7 @@ func TestTheArchitectsExplicitTakeKeepsTheTakenMergeMark(t *testing.T) {
 func TestTheArchitectsExplicitTakeKeepsTheWitnessItsTaskHolds(t *testing.T) {
 	t.Parallel()
 	rig := heldChild(t, stoppedBeforeItsFirstStep)
-	witness := fmt.Sprintf("%s:%d:a:%s#%d", waitChild, waitGeneration, waitRepo, waitChildNumber-1)
+	witness := fmt.Sprintf("%s:%d:%s:%s#%d", waitChild, waitGeneration, stoppedBeforeItsFirstStep.id, waitRepo, waitChildNumber-1)
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		_, err := rig.engine.store.MarkProcessed(t.Context(), tx, record.TakenMergeSource, witness)
 		return err
