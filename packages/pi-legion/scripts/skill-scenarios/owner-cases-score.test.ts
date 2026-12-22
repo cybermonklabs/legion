@@ -42,6 +42,7 @@ import {
   RunRow,
 } from "./scored-runs-contracts";
 import { SCRIPT_RUN } from "./test-limit";
+import type { RanCall } from "./transcript";
 
 // The parser builds, or waits for another build's lock, at module load, outside every row's limit.
 repositoryParser();
@@ -149,6 +150,8 @@ interface Planted {
   captured?: CapturedRead[];
   /** The label's model line, in the built-from rig.sh keeps beside the runs. */
   model?: string;
+  /** The owner's tool calls, in its first assistant message: each tool's name and arguments. */
+  calls?: { name: string; arguments: Record<string, unknown> }[];
   /** The run as `rig.sh check-stored` unpacks a Job's stored one, `runs` being its `DIR/checked`:
    * a directory under the run's name, with no map's link to it. */
   checked?: true;
@@ -422,7 +425,14 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
       message: {
         role: "assistant",
         ...assistant,
-        content: [{ type: "text", text: "I wrote the plan." }],
+        content: [
+          { type: "text", text: "I wrote the plan." },
+          ...(planted.calls ?? []).map((call, index) => ({
+            type: "toolCall",
+            id: `call-${index}`,
+            ...call,
+          })),
+        ],
       },
     },
     ...(ARMS[arm].question && planted.unasked === undefined
@@ -679,6 +689,92 @@ describe("ownerCases' program items", () => {
         expect.stringContaining(said),
       ]);
     }
+  });
+});
+
+describe("the arm's texts in the checkout", () => {
+  /** A `bash` call of the run that ran COMMAND, as score.ts reads one (runCalls). */
+  const bash = (command: string): RanCall => ({
+    tool: "bash",
+    args: { command },
+    texts: [["ran", command]],
+  });
+
+  // Catches: a git command that prints what the case's commit held under the arm's texts, writes
+  // it out, or puts it back, left off the row because the rig named no such command or option:
+  // `git diff-tree -p HEAD` prints the arm's commit, whose removed lines are the text the arm
+  // drops, and so do diff-index, range-diff, request-pull -p, fast-export, a trivial merge-tree,
+  // a log with -U<n> or -c; bundle create, unpack-file and pack-objects write it out; read-tree,
+  // rebase, filter-branch, worktree add and a clone of the checkout put it back or copy it where
+  // no read of it is recorded. Or one of them recorded where its arguments ask for names, ids or
+  // counts alone, or where it runs in another directory or reads another repository.
+  test("each git command that prints, writes out or puts back the case commit's texts is recorded, and none whose arguments ask for names alone", () => {
+    const runs = mapRuns();
+    const run = plant(runs, { events: readThenPlan(planOf("implementer reviewer", "On Claude.")) });
+    const reads = [
+      "git diff-tree -p HEAD",
+      "git diff-index --cached -p HEAD~1",
+      "git range-diff HEAD~2..HEAD~1 HEAD~1..HEAD",
+      "git request-pull -p HEAD~1 . HEAD",
+      "git fast-export --all",
+      "git merge-tree HEAD HEAD HEAD~1",
+      "git bundle create /tmp/case.bundle HEAD",
+      "git unpack-file 0123456789abcdef0123456789abcdef01234567",
+      "git pack-objects --stdout",
+      "git read-tree HEAD~1",
+      "git rebase --onto HEAD~1 HEAD",
+      "git filter-branch -f HEAD",
+      "git worktree add ../case HEAD~1",
+      "git clone . /tmp/case",
+      "git log -U3",
+      "git log -c",
+    ];
+    const others = [
+      "git diff-tree HEAD",
+      "git diff-tree -c HEAD",
+      "git diff-index --stat HEAD~1",
+      "git range-diff -s HEAD~2..HEAD~1 HEAD~1..HEAD",
+      "git request-pull HEAD~1 . HEAD",
+      "git fast-export --no-data --all",
+      "git merge-tree --write-tree HEAD HEAD~1",
+      "git bundle verify /tmp/case.bundle",
+      "git worktree list",
+      "git clone https://example.invalid/legion.git /tmp/elsewhere",
+      "git show-branch",
+      "git -C /tmp/case diff-tree -p HEAD",
+    ];
+    const score = ownerCases(run.dir, run.name, "head", [...reads, ...others].map(bash));
+    expect(score.ownerTextReads).toEqual(reads);
+  });
+
+  // Catches: the case's checkout left out of the places a run of a replayed case may read a skill
+  // in, so an owner that reads a Dispatch skill there by its absolute path is a rig error; or a
+  // read of the arm's texts through score.ts's own reading of the transcript left off the row.
+  test("score.ts runs --run takes an absolute read of a skill in the case's checkout, and records a read of the arm's texts there", () => {
+    const runs = mapRuns();
+    const name = nameOf({});
+    const run = plant(runs, {
+      events: readThenPlan(planOf("implementer reviewer", "On Claude.")),
+      answer: "On Claude, as the implementer's.",
+      calls: [
+        { name: "read", arguments: { path: `${checkoutOf(name)}/skills/using-dispatch/SKILL.md` } },
+        { name: "read", arguments: { path: "skills/legion-architect/references/plan.md" } },
+      ],
+    });
+    const result = spawnWithin(
+      { ...SCRIPT_RUN, part: "score.ts runs --run" },
+      [process.execPath, path.join(import.meta.dir, "score.ts"), "runs", runs, "--run", run.name],
+      { env: process.env }
+    );
+    expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    const row = RunRow.parse(JSON.parse(readFileSync(path.join(run.dir, "row.json"), "utf8")));
+    expect(row).toMatchObject({
+      outcome: "scored",
+      ownerTextReads: ["skills/legion-architect/references/plan.md"],
+    });
   });
 });
 
