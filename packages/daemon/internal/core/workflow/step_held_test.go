@@ -324,7 +324,7 @@ func TestMatchingPullRequestDoesNotLeavePassedTaskAtEarlyRerun(t *testing.T) {
 			{Task: "a", Place: 2, Role: Implementer, Completed: 2, Commit: "h2"},
 		},
 	}
-	event := pullRequestAt(3, pr, true, false)
+	event := pullRequestAt(3, pr, false)
 	// The live completion still owes its early rerun. The test must not pass by disabling reruns.
 	active := with(start, func(s *State) { s.Tasks[0].State = TaskRunning })
 	control, _ := Step(active, event)

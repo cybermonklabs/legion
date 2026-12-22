@@ -708,8 +708,8 @@ func TestTheEnginesMoveRunsAgainAStepThatFailedBeforeItsTasksImplementation(t *t
 				t.Fatalf("the %s's run at step 1 after the last step's pass = entry %d, moved back %t; want entry 2, not moved back", l.first, run.Entry.Entry, run.Entry.MovedBack)
 			}
 			starts := taskStarts(t, f.pool, f.issue.Key, "a")
-			if len(starts) == 0 || starts[len(starts)-1].Role != l.first || !strings.Contains(starts[len(starts)-1].Task, coreworkflow.RerunWords("h2")) {
-				t.Fatalf("a's starts after the last step's pass = %+v, want the %s's last, told the words of a run again at h2", starts, l.first)
+			if len(starts) == 0 || starts[len(starts)-1].Role != l.first || !strings.Contains(starts[len(starts)-1].Task, coreworkflow.RerunWords()) {
+				t.Fatalf("a's starts after the last step's pass = %+v, want the %s's last, told the words of a run again", starts, l.first)
 			}
 		})
 	}
@@ -813,6 +813,34 @@ func TestAnEarlyStepsEvidenceHoldsTheGateOnlyWhereNoLaterStepAttests(t *testing.
 					got, tc.covered)
 			}
 		})
+	}
+}
+
+// The engine's copy of R24's decision reads the steps' rows alone, as the workflow core's
+// rerunOwed does: on `tester implementer` in a run of task attestations, the tester at step 1 owes a
+// run again where its row holds a failed completion or no completion, and not where it holds a
+// passed completion. The fault it catches is a copy that runs again only a failed step
+// (agents-b-red-r24-engine-no-pass-arm.patch: the step with no completion owes nothing).
+func TestTheEnginesRunAgainIsOwedOnTheStepsStatesAlone(t *testing.T) {
+	t.Parallel()
+	w := Walk{Stored: true, Task: "a", TaskAttestations: true, Steps: []record.PlanStep{{Position: 1, Role: "tester", Type: plan.TypeTesting},
+		{Position: 2, Role: "implementer", Type: plan.TypeImplementation}}}
+	completed := record.PhaseRow{Role: claim.RoleTester, StepTask: "a", StepPlace: 1, CompletedAt: stepClock}
+	failed, passed := completed, completed
+	failed.Verdict, passed.Verdict = "fail", "pass"
+	for _, c := range []struct {
+		name string
+		rows []record.PhaseRow
+		want int
+	}{
+		{"a failed completion", []record.PhaseRow{failed}, 1},
+		{"no completion", []record.PhaseRow{{Role: claim.RoleTester, StepTask: "a", StepPlace: 1}}, 1},
+		{"no row", nil, 1},
+		{"a passed completion", []record.PhaseRow{passed}, 0},
+	} {
+		if got := rerunOwed(w, w.lastImplementation(), c.rows); got != c.want {
+			t.Errorf("%s: the engine's rerunOwed = %d, want %d: a run again is owed on the steps' states alone", c.name, got, c.want)
+		}
 	}
 }
 

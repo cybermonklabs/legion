@@ -104,27 +104,20 @@ func rerunning(issue record.Issue, w Walk, last int, rows []record.PhaseRow, run
 	return latest.Entry.Entry > 0 && !latest.Entry.MovedBack
 }
 
-// failedEarly is the workflow core's failedEarly on rows: the row of the step at place p of w's
-// task holds a completion with the verdict fail, which a fail of that step writes on it
-// (writeEarlyFail).
-func failedEarly(rows []record.PhaseRow, w Walk, p int) bool {
+// passedEarly is the workflow core's passedEarly on rows: the row of the step at place p of w's task
+// holds a completion with the verdict pass.
+func passedEarly(rows []record.PhaseRow, w Walk, p int) bool {
 	row, _ := record.StepRowOf(rows, claim.Role(w.Steps[p-1].Role), w.Task, p)
-	return !row.CompletedAt.IsZero() && row.Verdict == "fail"
+	return !row.CompletedAt.IsZero() && row.Verdict == "pass"
 }
 
 // rerunOwed is the workflow core's rerunOwed on the record: the first step of w's task that attests
-// its own work before its last implementation step, last, and owes a run again at the task's passed
-// head, head: its row holds a failed completion (failedEarly), or its evidence of the task is no
-// pass at head; 0 where none does.
-func rerunOwed(w Walk, last int, rows []record.PhaseRow, evidence []record.Attestation, head string) int {
+// its own work before its last implementation step, last, and owes a run again once the task's last
+// step passed: it failed, or it holds no pass of its own (passedEarly); 0 where none does. It reads
+// the steps' rows alone, no head.
+func rerunOwed(w Walk, last int, rows []record.PhaseRow) int {
 	for p := 1; p < last; p++ {
-		if !w.earlyAttesting(p, last) {
-			continue
-		}
-		if failedEarly(rows, w, p) {
-			return p
-		}
-		if a, ok := evidenceOf(evidence, w.Task, w.Task, p); ok && (a.SourceHead != head || a.Verdict != "pass") {
+		if w.earlyAttesting(p, last) && !passedEarly(rows, w, p) {
 			return p
 		}
 	}

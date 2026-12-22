@@ -24,15 +24,16 @@ func failedTaskInvalidWords(id, task string) string {
 	return fmt.Sprintf("failedTasks names %q, which is not a distinct implementation input of task %s. Nothing was recorded.", id, task)
 }
 
-// RerunWords is the reason a step that failed before its task's implementation runs again with,
-// once the task's last step passed at head (R24): it tests or reviews the task at that head. Its
-// pass attests the task only where no attesting step stands after the implementation
-// (earlyAttests), so the words say only where each verdict takes the task. The engine's own
-// transition gives the same words (workflow's transitionReporting).
-func RerunWords(head string) string {
-	return fmt.Sprintf("This step failed before the task's implementation. The task's last step has passed since: "+
-		"check the task again at its passed head %s. A pass lets the task go on from its last step; a fail sends the work back "+
-		"to the task's last implementation step.", head)
+// RerunWords is the reason a step that failed, or holds no pass, before its task's implementation
+// runs again with once the task's last step passed (R24): it tests or reviews the task again. It
+// names no head: the run again is decided on the steps' states alone. Its pass attests the task only
+// where no attesting step stands after the implementation (earlyAttests), so the words say only
+// where each verdict takes the task. The engine's own transition gives the same words (workflow's
+// transitionReporting).
+func RerunWords() string {
+	return "This step failed, or did not pass, before the task's implementation. The task's last step has passed since: " +
+		"check the task again. A pass lets the task go on from its last step; a fail sends the work back " +
+		"to the task's last implementation step."
 }
 
 func failedTasksRequiredWords(task string, inputs []string) string {

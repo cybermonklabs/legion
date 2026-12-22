@@ -156,12 +156,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	var lastStep Walk
 	headPlace, headRow, headTrigger := w.Place, handoff, trigger
 	if passedAgain {
-		evidence, err := e.store.Attestations(ctx, tx, issue.Key, issue.Generation)
-		if err != nil {
-			return err
-		}
-		task, _ := s.plan.TaskOf(w.Task)
-		if owed = rerunOwed(w, early.last, early.rows, evidence, task.PassedHead); owed == 0 {
+		if owed = rerunOwed(w, early.last, early.rows); owed == 0 {
 			var passed Row
 			var found bool
 			if lastStep, passed, found = w.lastStepPass(pr); !found {
@@ -219,22 +214,16 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 			}
 		}
 	}
-	// The pass of the task's last step, its head recorded, enters the first step owed a run again
-	// at that head (R24). Either entry is not moved back and counts no return, and its start is
-	// told the pass's report with the words of a run again (coreworkflow.RerunWords).
+	// The pass of the task's last step enters the first step owed a run again (R24), on the steps'
+	// rows alone. Either entry is not moved back and counts no return, and its start is told the
+	// pass's report with the words of a run again (coreworkflow.RerunWords).
 	if passesStep(trigger) && early.early && !early.again && w.Place == (record.TaskPlace{Kind: record.PlaceStep, Position: len(w.Steps)}) {
-		evidence, err := e.store.Attestations(ctx, tx, issue.Key, issue.Generation)
-		if err != nil {
-			return err
-		}
-		task, _ := s.plan.TaskOf(w.Task)
-		owed = rerunOwed(w, early.last, early.rows, evidence, task.PassedHead)
+		owed = rerunOwed(w, early.last, early.rows)
 	}
 	if owed > 0 {
 		to := record.TaskPlace{Kind: record.PlaceStep, Position: owed}
 		row = Row{From: at, Trigger: trigger, To: record.PhaseAt(w.Line, to, record.TaskRunning), FromPlace: w.Place, ToPlace: to}
-		task, _ := s.plan.TaskOf(w.Task)
-		reason = coreworkflow.RerunWords(task.PassedHead)
+		reason = coreworkflow.RerunWords()
 	}
 	// A move back out of merging into the task's steps ends the open retro beside the merge of its
 	// run stopped, as a return (endRetroBesideMerge), since the merger sent the work back.

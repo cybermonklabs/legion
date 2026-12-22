@@ -108,7 +108,7 @@ func TestAStepThatFailedBeforeItsTasksImplementationRunsAgainOnceTheLastStepPass
 			owed := false
 			for _, e := range effects {
 				if e.Kind == EffectOweTask && e.Owe.Role == l.role && e.Owe.Place == 1 && e.Owe.Entry == 2 && !e.Owe.MovedBack &&
-					e.Owe.Reason == RerunWords("h2") {
+					e.Owe.Reason == RerunWords() {
 					owed = true
 				}
 			}
@@ -208,4 +208,36 @@ func implementerReport2() Report {
 	r := implementerReport()
 	r.Key, r.Entry = "implementer-2", 2
 	return r
+}
+
+// R24's run again is decided on the steps' states alone (rerunOwed): once task a's last step
+// passes, on `tester implementer`, the tester at step 1 runs again where its row holds a failed
+// completion or no completion at all, and not where its row holds a pass, whatever head its evidence
+// of a names. The faults it catches are a decision keyed on heads
+// (agents-b-red-r24-rekey-heads.patch: the pass whose evidence names h1, not a's passed head h2, owes
+// a run again) and one that runs again only a failed step (agents-b-red-r24-no-pass-arm.patch: the
+// step with no completion owes nothing).
+func TestARunAgainIsOwedOnTheStepsStatesAlone(t *testing.T) {
+	t.Parallel()
+	line := earlyLines()[0].steps
+	for _, c := range []struct {
+		name     string
+		row      Row
+		evidence []Attestation
+		want     int64
+	}{
+		{name: "a failed completion", row: Row{Task: "a", Place: 1, Role: Tester, Completed: 1, Verdict: VerdictFail}, want: 1},
+		{name: "no completion", row: Row{Task: "a", Place: 1, Role: Tester}, want: 1},
+		{name: "a pass whose evidence names another head", row: Row{Task: "a", Place: 1, Role: Tester, Completed: 1, Verdict: VerdictPass},
+			evidence: []Attestation{{Task: "a", Attester: "a", Position: 1, SourceHead: "h1", ReadHead: "h1", Verdict: VerdictPass}}},
+	} {
+		s := with(atTesting(), func(s *State) {
+			s.Attests = true
+			s.Tasks[0].Line, s.Tasks[0].At, s.Tasks[0].PassedHead = line, 2, "h2"
+			s.Rows, s.Evidence = []Row{c.row}, c.evidence
+		})
+		if got := rerunOwed(s, s.Tasks[0]); got != c.want {
+			t.Errorf("%s: rerunOwed = %d, want %d: a run again is owed on the steps' states alone", c.name, got, c.want)
+		}
+	}
 }

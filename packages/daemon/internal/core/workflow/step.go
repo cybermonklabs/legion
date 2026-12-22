@@ -409,11 +409,12 @@ func attestsBefore(s State, t Task, p, last int64) bool {
 	return s.Attests && p < last && isStepPlace(t, p) && t.Line[p-1].Attests
 }
 
-// failedEarly says whether the early attesting step at place p of t last failed: its row holds a
-// completion with the verdict fail, which returnWork writes on it.
-func failedEarly(s State, t Task, p int64) bool {
+// passedEarly says whether the early attesting step at place p of t last passed: its row holds a
+// completion with the verdict pass. A row with a failed completion, with no completion, or none at
+// all, holds no pass of the step.
+func passedEarly(s State, t Task, p int64) bool {
 	row := rowAt(s.Rows, t.ID, p, t.Line[p-1].Role)
-	return row.Completed != 0 && row.Verdict == VerdictFail
+	return row.Completed != 0 && row.Verdict == VerdictPass
 }
 
 // rerunning says whether t stands at a run again of an early attesting step (R24): its last step's
@@ -431,18 +432,13 @@ func rerunning(s State, t Task) bool {
 	return ok && !run.MovedBack
 }
 
-// rerunOwed is the first early attesting step of t that owes a run again at t's passed head (R24):
-// it last failed, or it attests t and its evidence of t is no pass at that head; 0 where none does.
+// rerunOwed is the first early attesting step of t that owes a run again once t's last step passed
+// (R24): it failed, or it holds no pass of its own (passedEarly); 0 where none does. It reads the
+// steps' rows alone, no head.
 func rerunOwed(s State, t Task) int64 {
 	last := lastImplementation(t)
 	for p := int64(1); p < last; p++ {
-		if !attestsBefore(s, t, p, last) {
-			continue
-		}
-		if failedEarly(s, t, p) {
-			return p
-		}
-		if a, ok := evidenceOf(s.Evidence, t.ID, t.ID, p); ok && (a.SourceHead != t.PassedHead || a.Verdict != VerdictPass) {
+		if attestsBefore(s, t, p, last) && !passedEarly(s, t, p) {
 			return p
 		}
 	}
@@ -483,7 +479,7 @@ func (st *stepping) rerunEarly(ti int, carried Handoff, ended Notice, worked Ste
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At }, core.NoLongerWanted)
 	t.At, t.Wait, t.State = owed, "", TaskRunning
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
-	st.enter(t, false, carried, RerunWords(t.PassedHead), ended)
+	st.enter(t, false, carried, RerunWords(), ended)
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 	return true
 }
