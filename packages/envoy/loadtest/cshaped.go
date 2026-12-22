@@ -135,10 +135,12 @@ type cshapedHeldPair struct {
 
 // cshapedMinuteRound is one minute of one pair: every judged set's head read and base read.
 type cshapedMinuteRound struct {
-	Pair     int               `json:"pair"`
-	Minute   int               `json:"minute"`
-	HeadSlot string            `json:"head_slot,omitempty"`
-	Reads    []cshapedHeldPair `json:"reads"`
+	Pair     int    `json:"pair"`
+	Minute   int    `json:"minute"`
+	HeadSlot string `json:"head_slot,omitempty"`
+	// Assignment is the attribution Job's assignment of the pair (cshapedAssignBB, H1 or H2).
+	Assignment string            `json:"assignment,omitempty"`
+	Reads      []cshapedHeldPair `json:"reads"`
 }
 
 type cshapedPlan struct {
@@ -161,6 +163,9 @@ type cshapedPlan struct {
 	DelaysSource    string                    `json:"delays_source,omitempty"`
 	// AlternateSlots is whether the head's instance changes from pair to pair (alternateSlots).
 	AlternateSlots bool `json:"alternate_slots,omitempty"`
+	// AttributionBlocks is the attribution Job's blocks of three minute pairs (attribute), 0 in
+	// every other plan.
+	AttributionBlocks int `json:"attribution_blocks,omitempty"`
 }
 
 // The two instances a pair's sides run on: slot a is the head on the first Postgres (/work/pg) and
@@ -329,20 +334,77 @@ func cshapedMakePlan(seed uint64, role string, issues, forms, kinds []string, dr
 		}
 	}
 	if slices.Contains(kinds, cshapedMinute) {
-		order := cshapedStream(seed, 4)
-		for p := range sizes.MinutePairs {
-			for minute := range sizes.MinuteReads {
-				round := cshapedMinuteRound{Pair: p, Minute: minute}
-				for _, issue := range issues {
-					for _, form := range forms {
-						round.Reads = append(round.Reads, cshapedHeldPair{Pair: p, Issue: issue, Form: form, HeadFirst: cshapedCoin(order)})
-					}
-				}
-				plan.Minute = append(plan.Minute, round)
-			}
-		}
+		plan.Minute = cshapedMinuteRounds(seed, sizes, issues, forms)
 	}
 	return plan, nil
+}
+
+// cshapedMinuteRounds is the minute kind's rounds: each pair's minutes, each minute every judged
+// set's head read and base read, in an order drawn from stream 4.
+func cshapedMinuteRounds(seed uint64, sizes cshapedSizes, issues, forms []string) []cshapedMinuteRound {
+	var rounds []cshapedMinuteRound
+	order := cshapedStream(seed, 4)
+	for p := range sizes.MinutePairs {
+		for minute := range sizes.MinuteReads {
+			round := cshapedMinuteRound{Pair: p, Minute: minute}
+			for _, issue := range issues {
+				for _, form := range forms {
+					round.Reads = append(round.Reads, cshapedHeldPair{Pair: p, Issue: issue, Form: form, HeadFirst: cshapedCoin(order)})
+				}
+			}
+			rounds = append(rounds, round)
+		}
+	}
+	return rounds
+}
+
+// The attribution Job's three assignments of a pair: BB, the base over P1's base database (base_a)
+// against the base over P2's (live_b); H1, the head over P1's head database (live) against the base
+// over P2's; H2, the head over P2's head database (head_b) against the base over P1's. A pair's
+// first side is the plan's head side whatever runs it, so its difference, the first side's p90 less
+// the second's, is P1 less P2 in BB and the head less the base in H1 and H2. Each maps to the
+// script's slot: bb, a and b.
+const (
+	cshapedAssignBB = "bb"
+	cshapedAssignH1 = "h1"
+	cshapedAssignH2 = "h2"
+	cshapedSlotBB   = "bb"
+)
+
+var (
+	cshapedAssignments = []string{cshapedAssignBB, cshapedAssignH1, cshapedAssignH2}
+	cshapedAssignSlot  = map[string]string{cshapedAssignBB: cshapedSlotBB, cshapedAssignH1: cshapedSlotA, cshapedAssignH2: cshapedSlotB}
+)
+
+// attribute makes a minute-kind plan the attribution Job's: blocks of three pairs, each block one
+// pair of each assignment in an order drawn from stream 11, the reads' order within each minute
+// drawn as the minute kind's (stream 4), so the plan is fixed by the seed and the block count.
+func (p *cshapedPlan) attribute(blocks int) error {
+	if !slices.Equal(p.Kinds, []string{cshapedMinute}) {
+		return fmt.Errorf("the attribution plan is the minute kind alone, not %v", p.Kinds)
+	}
+	if blocks < 1 {
+		return fmt.Errorf("the attribution plan needs at least one block of three pairs, not %d", blocks)
+	}
+	p.Sizes.MinutePairs = 3 * blocks
+	p.Minute = cshapedMinuteRounds(p.Seed, p.Sizes, p.Issues, p.Forms)
+	p.AttributionBlocks, p.AlternateSlots = blocks, true
+	order := cshapedStream(p.Seed, 11)
+	assign := make([]string, 0, p.Sizes.MinutePairs)
+	for range blocks {
+		for _, k := range order.Perm(len(cshapedAssignments)) {
+			assign = append(assign, cshapedAssignments[k])
+		}
+	}
+	for i := range p.Minute {
+		round := &p.Minute[i]
+		round.Assignment = assign[round.Pair]
+		round.HeadSlot = cshapedAssignSlot[round.Assignment]
+		for j := range round.Reads {
+			round.Reads[j].HeadSlot = round.HeadSlot
+		}
+	}
+	return nil
 }
 
 // takeDelays sets each kind's delay of each issue to the larger of its two runs' at the plan's m.
@@ -379,6 +441,7 @@ func runCshapedPlan(args []string) error {
 	delaysPath := fs.String("delays", "", "the second control's delays (the control role)")
 	commentPerStart := fs.String("comment-per-start", cshapedCommentAll, "the issues a comment start comments on: all three in turn, or one")
 	alternate := fs.Bool("alternate-slots", false, "give the head the other instance in about half the pairs, the order drawn from the seed")
+	attribution := fs.Int("attribution-blocks", 0, "the attribution Job's blocks of three minute pairs (BB, H1, H2 in an order drawn from the seed); 0 for any other Job")
 	out := fs.String("out", "", "where the plan is written (required)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -398,8 +461,16 @@ func runCshapedPlan(args []string) error {
 	if err != nil {
 		return err
 	}
+	if *alternate && *attribution > 0 {
+		return errors.New("-alternate-slots and -attribution-blocks are two layouts; give one")
+	}
 	if *alternate {
 		plan.alternateSlots()
+	}
+	if *attribution > 0 {
+		if err := plan.attribute(*attribution); err != nil {
+			return err
+		}
 	}
 	data, err := json.MarshalIndent(plan, "", " ")
 	if err != nil {
@@ -420,7 +491,43 @@ func runCshapedPlan(args []string) error {
 	fmt.Printf("PLAN seed=%d role=%s m=%d alpha=%.6g forms=%s kinds=%s dry_run=%t first_pairs=%d (head first %d) comment_per_start=%s comment_pairs=%d (head first %d) warm_pairs=%d minute_rounds=%d\n",
 		plan.Seed, plan.Role, plan.M, plan.Alpha, strings.Join(plan.Forms, ","), strings.Join(plan.Kinds, ","), plan.DryRun,
 		len(plan.First), headFirst(plan.First), plan.CommentPerStart, len(plan.Comment), headFirst(plan.Comment), len(plan.Warm), len(plan.Minute))
-	if plan.AlternateSlots {
+	if plan.AttributionBlocks > 0 {
+		var blocks []string
+		for b := range plan.AttributionBlocks {
+			var parts []string
+			for _, round := range plan.Minute {
+				if round.Minute == 0 && round.Pair/3 == b {
+					parts = append(parts, fmt.Sprintf("%d:%s/%s", round.Pair, round.Assignment, round.HeadSlot))
+				}
+			}
+			blocks = append(blocks, fmt.Sprintf("[%s]", strings.Join(parts, " ")))
+		}
+		fmt.Printf("PLAN attribution blocks=%d minute_pairs=%d (pair:assignment/slot) %s\n", plan.AttributionBlocks, plan.Sizes.MinutePairs, strings.Join(blocks, " "))
+		sets := make([]string, 0, len(plan.Minute[0].Reads))
+		for _, r := range plan.Minute[0].Reads {
+			sets = append(sets, r.Issue+"|"+r.Form)
+		}
+		fmt.Printf("PLAN attribution schedule: pair p's minute m at +(%d·p + m)·%d s after the first read, later by any pair boundary's overrun (the Job's SCHEDULE lines); each minute reads %s in that order, each set's two reads F (the first side first) or S (the second first)\n",
+			plan.Sizes.MinuteReads, plan.Sizes.MinuteSeconds, strings.Join(sets, " "))
+		sides := map[string]string{cshapedAssignBB: "first=base@P1 second=base@P2", cshapedAssignH1: "first=head@P1 second=base@P2", cshapedAssignH2: "first=head@P2 second=base@P1"}
+		var minutes []string
+		for _, round := range plan.Minute {
+			order := make([]byte, len(round.Reads))
+			for j, r := range round.Reads {
+				order[j] = 'S'
+				if r.HeadFirst {
+					order[j] = 'F'
+				}
+			}
+			minutes = append(minutes, string(order))
+			if round.Minute == plan.Sizes.MinuteReads-1 {
+				at := round.Pair * plan.Sizes.MinuteReads * plan.Sizes.MinuteSeconds
+				fmt.Printf("PLAN attribution pair=%d block=%d assignment=%s %s slot=%s first_read=+%02d:%02d:%02d minutes=[%s]\n", round.Pair, round.Pair/3,
+					round.Assignment, sides[round.Assignment], round.HeadSlot, at/3600, at/60%60, at%60, strings.Join(minutes, " "))
+				minutes = nil
+			}
+		}
+	} else if plan.AlternateSlots {
 		var minute []string
 		for _, round := range plan.Minute {
 			if round.Minute == 0 {
@@ -532,6 +639,12 @@ type cshapedRead struct {
 	DbMs         int    `json:"db_ms"`
 	DbCalls      int    `json:"db_calls"`
 	DbWaitMs     int    `json:"db_wait_ms"`
+	// RequestStartedAt is the access line's request_started_at (RFC 3339 with nanoseconds), the
+	// start of the read's window over the statement log (cshapedAttribute).
+	RequestStartedAt string `json:"request_started_at,omitempty"`
+	// CurlUs is curl's time_total for the read in whole microseconds, a figure the attribution Job
+	// records beside elapsed_ms; nothing is judged on it.
+	CurlUs int64 `json:"curl_us,omitempty"`
 }
 
 // cshapedLogFields reads one slog text line's key=value pairs, a quoted value unquoted.
@@ -573,7 +686,7 @@ func cshapedLogFields(line string) map[string]string {
 
 type cshapedAccess struct {
 	ElapsedMs, RosterWaitMs, DbMs, DbCalls, DbWaitMs int
-	CountSource                                      string
+	CountSource, RequestStartedAt                    string
 }
 
 func cshapedAtoi(fields map[string]string, key string) int {
@@ -614,7 +727,7 @@ func cshapedReadLog(log io.Reader) (map[string]cshapedAccess, map[string]int64, 
 			}
 			access[ua] = cshapedAccess{ElapsedMs: cshapedAtoi(f, "elapsed_ms"),
 				RosterWaitMs: cshapedAtoi(f, "roster_wait_ms"), DbMs: cshapedAtoi(f, "db_ms"), DbCalls: cshapedAtoi(f, "db_calls"),
-				DbWaitMs: cshapedAtoi(f, "db_wait_ms"), CountSource: f["count_source"]}
+				DbWaitMs: cshapedAtoi(f, "db_wait_ms"), CountSource: f["count_source"], RequestStartedAt: f["request_started_at"]}
 		case strings.Contains(line, `msg="dispatch: backlink count stored"`), strings.Contains(line, `msg="dispatch: backlink count unchanged"`):
 			f := cshapedLogFields(line)
 			at, err := time.Parse(time.RFC3339Nano, f["committed_at"])
@@ -640,7 +753,8 @@ func cshapedReadLog(log io.Reader) (map[string]cshapedAccess, map[string]int64, 
 }
 
 // cshapedReadClient reads the script's line of each read: user agent, kind, pair, issue, form,
-// sequence, start and end in epoch ms, status, answered count and the delay the read named.
+// sequence, start and end in epoch ms, status, answered count, the delay the read named and, where
+// the attribution Job writes it, curl's time_total in microseconds.
 func cshapedReadClient(client io.Reader) ([]cshapedRead, error) {
 	var reads []cshapedRead
 	scanner := bufio.NewScanner(client)
@@ -648,8 +762,8 @@ func cshapedReadClient(client io.Reader) ([]cshapedRead, error) {
 	for scanner.Scan() {
 		n++
 		cols := strings.Split(scanner.Text(), "\t")
-		if len(cols) != 11 {
-			return nil, fmt.Errorf("client line %d holds %d fields, want 11", n, len(cols))
+		if len(cols) != 11 && len(cols) != 12 {
+			return nil, fmt.Errorf("client line %d holds %d fields, want 11, or 12 with curl's time_total in microseconds", n, len(cols))
 		}
 		ints := make([]int64, 0, 6)
 		for _, i := range []int{2, 5, 6, 7, 8, 10} {
@@ -659,8 +773,16 @@ func cshapedReadClient(client io.Reader) ([]cshapedRead, error) {
 			}
 			ints = append(ints, v)
 		}
-		reads = append(reads, cshapedRead{UA: cols[0], Kind: cols[1], Pair: int(ints[0]), Issue: cols[3], Form: cols[4],
-			Seq: int(ints[1]), StartMs: ints[2], EndMs: ints[3], Status: int(ints[4]), Answer: cols[9], DelayMs: int(ints[5])})
+		r := cshapedRead{UA: cols[0], Kind: cols[1], Pair: int(ints[0]), Issue: cols[3], Form: cols[4],
+			Seq: int(ints[1]), StartMs: ints[2], EndMs: ints[3], Status: int(ints[4]), Answer: cols[9], DelayMs: int(ints[5])}
+		if len(cols) == 12 {
+			us, err := strconv.ParseInt(cols[11], 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("client line %d field 12: %w", n, err)
+			}
+			r.CurlUs = us
+		}
+		reads = append(reads, r)
 	}
 	return reads, scanner.Err()
 }
@@ -730,6 +852,7 @@ func cshapedMakeStart(meta cshapedStartMeta, issues []string, client, log io.Rea
 		if a, ok := access[r.UA]; ok {
 			r.Logged, r.ElapsedMs, r.CountSource = true, a.ElapsedMs, a.CountSource
 			r.RosterWaitMs, r.DbMs, r.DbCalls, r.DbWaitMs = a.RosterWaitMs, a.DbMs, a.DbCalls, a.DbWaitMs
+			r.RequestStartedAt = a.RequestStartedAt
 		} else {
 			record.Unlogged++
 		}
@@ -828,12 +951,12 @@ func cshapedNearestRank(values []int, q int) int {
 
 // cshapedMidRanks2 is each value's rank among values, tied values at their mean rank, doubled so
 // every rank is a whole number.
-func cshapedMidRanks2(values []int) []int {
+func cshapedMidRanks2[T cmp.Ordered](values []T) []int {
 	order := make([]int, len(values))
 	for i := range order {
 		order[i] = i
 	}
-	slices.SortStableFunc(order, func(a, b int) int { return values[a] - values[b] })
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(values[a], values[b]) })
 	ranks := make([]int, len(values))
 	for i := 0; i < len(order); {
 		j := i

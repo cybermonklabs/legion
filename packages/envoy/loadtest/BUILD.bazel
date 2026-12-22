@@ -13,6 +13,7 @@ go_library(
         "codepaths.go",
         "copymeta.go",
         "cshaped.go",
+        "cshaped_attribution.go",
         "cshaped_diag.go",
         "curves.go",
         "curvetrend.go",
@@ -145,6 +146,7 @@ go_test(
     name = "loadtest_test",
     srcs = [
         "cloudsqlcpu_test.go",
+        "cshaped_attribution_test.go",
         "cshaped_diag_test.go",
         "cshaped_test.go",
         "guard_test.go",

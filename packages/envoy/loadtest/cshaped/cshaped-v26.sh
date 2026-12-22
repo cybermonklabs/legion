@@ -5,7 +5,9 @@
 # every set. ROLE record also runs the sets with the counts stored, the new page's reads with none,
 # the fill from a cutover's state to its end, the sweep and the controls the record Job carries;
 # rerun runs only the live kinds of LIVE_KINDS, control the live sets against the second control's
-# build, and calibration the live sets with the base on both sides. Lines start with $P-.
+# build, and calibration the live sets with the base on both sides. ATTRIBUTION_BLOCKS=<n> makes a
+# rerun of the minute kind the attribution Job, judged by loadgen cshaped-attribution. Lines start
+# with $P-.
 : "${ROLE:?ROLE is record, rerun, control or calibration}"
 : "${SEED:?SEED is the seed of the live sets, fixed before the run}"
 : "${CSHAPED_SCRIPT_COMMIT:?make-run-v26.sh names the commit this script came from}"
@@ -63,14 +65,36 @@ case $ALTERNATE_SLOTS in
   0 | 1) ;;
   *) fail "ALTERNATE_SLOTS $ALTERNATE_SLOTS is neither 0 nor 1" ;;
 esac
+# ATTRIBUTION_BLOCKS=<n> runs the attribution Job: n blocks of three minute pairs, each block one
+# pair of each assignment in an order drawn from the seed (cshaped-plan -attribution-blocks), on the
+# alternation's four databases, one start a side for each pair: H1 is slot a (the head over live on
+# the first instance, P1, against the base over live_b on the second, P2), H2 slot b (the head over
+# head_b on P2 against the base over base_a on P1), and BB slot bb (the base over base_a on P1, in
+# the plan's head side, against the base over live_b on P2). After the warm-ups both Postgres
+# servers log every statement on the four databases (log_min_duration_statement = 0), the time
+# loadgen cshaped-attribution judges. Each pair boundary checkpoints both instances and waits for
+# autovacuum to go quiet, at most ATTRIBUTION_QUIET_SECONDS, so that a stuck worker cannot hold the
+# Job past its deadline; the line names any pair that starts unquiet.
+ATTRIBUTION_BLOCKS=${ATTRIBUTION_BLOCKS:-0}
+ATTRIBUTION_QUIET_SECONDS=${ATTRIBUTION_QUIET_SECONDS:-600}
+[[ $ATTRIBUTION_BLOCKS =~ ^[0-9]+$ ]] || fail "ATTRIBUTION_BLOCKS $ATTRIBUTION_BLOCKS is no whole number"
+if [ "$ATTRIBUTION_BLOCKS" != 0 ]; then
+  [ "$ROLE" = rerun ] && [ "$LIVE_KINDS" = minute ] && [ "$ALTERNATE_SLOTS" = 0 ] ||
+    fail "the attribution Job is ROLE=rerun with LIVE_KINDS=minute and no ALTERNATE_SLOTS"
+  ALTERNATE_SLOTS=1
+fi
+# HEAD_SIDE_BASE=1 in a BB pair: the base runs the plan's head side, over P1's base database.
+HEAD_SIDE_BASE=0
 ALT_HEAD_DB=head_b
 ALT_BASE_DB=base_a
-# live_slot <a|b>: the databases each side reads in a pair of that slot.
+# live_slot <a|b|bb>: the databases each side reads in a pair of that slot.
 live_slot() {
+  HEAD_SIDE_BASE=0
   case $1 in
     a) LIVE_HEAD_DB=live LIVE_BASE_DB=live_b ;;
     b) LIVE_HEAD_DB=$ALT_HEAD_DB LIVE_BASE_DB=$ALT_BASE_DB ;;
-    *) fail "slot $1 is neither a nor b" ;;
+    bb) LIVE_HEAD_DB=$ALT_BASE_DB LIVE_BASE_DB=live_b HEAD_SIDE_BASE=1 ;;
+    *) fail "slot $1 is none of a, b and bb" ;;
   esac
 }
 # live_port <db> <port on the first instance>: a server's port by the instance its database is on,
@@ -142,7 +166,7 @@ dry_tools() {
   CENSUS_SQL=/work/harness/packages/envoy/loadtest/testdata/issue-reads/census.sql
 }
 if [ "$DRY_RUN" = 0 ]; then build_copy_tools; else dry_tools; fi
-for f in reset.sql reset-state.sql autovacuum.sql sweep-lease.sql readers_sql_test.go.txt; do
+for f in reset.sql reset-state.sql autovacuum.sql sweep-lease.sql readers_sql_test.go.txt $([ "$ATTRIBUTION_BLOCKS" = 0 ] || echo attribution-statements.txt); do
   [ -f "$CSHAPED_DIR/$f" ] || fail "no $f at $HARNESS"
   say "SQL $f sha256=$(sha256sum "$CSHAPED_DIR/$f" | cut -d' ' -f1)"
 done
@@ -294,7 +318,11 @@ COMMENTED=$(q "$LIVE_HEAD_DB" "select key from public.issues where key not in ($
 # ---- the plan
 plan_args=(-seed "$SEED" -role "$ROLE" -issues "$THREE" -forms "$LIVE_FORMS" -kinds "$LIVE_KINDS" -comment-per-start "$COMMENT_PER_START" -out /work/plan.json)
 [ "$DRY_RUN" = 0 ] || plan_args+=(-dry-run)
-[ "$ALTERNATE_SLOTS" = 0 ] || plan_args+=(-alternate-slots)
+if [ "$ATTRIBUTION_BLOCKS" != 0 ]; then
+  plan_args+=(-attribution-blocks "$ATTRIBUTION_BLOCKS")
+elif [ "$ALTERNATE_SLOTS" = 1 ]; then
+  plan_args+=(-alternate-slots)
+fi
 if [ "$ROLE" = control ]; then
   : "${CONTROL_DELAYS:?the control role needs CONTROL_DELAYS, the delay table of the second control}"
   printf '%s\n' "$CONTROL_DELAYS" > /work/control-delays.json
@@ -345,23 +373,27 @@ live_start() {
 }
 
 # live_read <name> <port> <kind> <pair> <issue> <form> <delay> <seq>: one read as its page sends it,
-# its start and end on the client and the count it answered in the server's client file. The base's
-# page names no count form (the base refuses the parameter), so every base read, and in calibration
-# the base's in the head's place too, is the read with no parameter. The second control's build
-# reads its delay from X-Cshaped-Delay-Ms, which both sides are sent alike.
+# its start and end on the client, the count it answered and curl's time_total in microseconds in
+# the server's client file. The base's page names no count form (the base refuses the parameter), so
+# every base read, and in calibration or a BB pair the base's in the head's place too, is the read
+# with no parameter. The second control's build reads its delay from X-Cshaped-Delay-Ms, which both
+# sides are sent alike.
 live_read() {
-  local ua="cs26-$1-$3-$4-$5-$6-$8" body="/work/tmp/body-$1-$8" query="" status answer start t
+  local ua="cs26-$1-$3-$4-$5-$6-$8" body="/work/tmp/body-$1-$8" query="" out status total us=0 answer start t
   local -a delay=()
-  if [ "$6" != noform ] && [[ $1 == h-* ]] && [ "$ROLE" != calibration ]; then query="?referenced_by_count=$6"; fi
+  if [ "$6" != noform ] && [[ $1 == h-* ]] && [ "$ROLE" != calibration ] && [ "$HEAD_SIDE_BASE" = 0 ]; then query="?referenced_by_count=$6"; fi
   [ "$ROLE" != control ] || delay=(-H "X-Cshaped-Delay-Ms: $7")
   t=${EPOCHREALTIME/[.,]/}
   start=$((t / 1000))
-  status=$(curl -sS -A "$ua" -H 'X-Dispatch-User: alice' -H 'Dispatch-Trees: 1' "${delay[@]}" -o "$body" -w '%{http_code}' \
+  out=$(curl -sS -A "$ua" -H 'X-Dispatch-User: alice' -H 'Dispatch-Trees: 1' "${delay[@]}" -o "$body" -w '%{http_code} %{time_total}' \
     "http://127.0.0.1:$2/api/v1/issues/$5$query" 2> /dev/null)
   t=${EPOCHREALTIME/[.,]/}
+  status=${out%% *} total=${out#* }
+  # curl writes time_total in seconds with six decimals.
+  [[ $total =~ ^[0-9]+\.[0-9]{6}$ ]] && us=$((10#${total/./}))
   answer=$(jq -c '.referenced_by_count' "$body" 2> /dev/null)
   rm -f "$body"
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$ua" "$3" "$4" "$5" "$6" "$8" "$start" "$((t / 1000))" "${status:-0}" "$answer" "$7" \
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$ua" "$3" "$4" "$5" "$6" "$8" "$start" "$((t / 1000))" "${status:-0}" "$answer" "$7" "$us" \
     >> "/work/client-$1.tsv"
 }
 
@@ -409,6 +441,53 @@ live_autovacuum() {
   else
     say "AUTOVACUUM $1 overlap=no"
   fi
+}
+
+# live_av_workers: the autovacuum workers running on either instance, each P1:<pid>:<database> or
+# P2:<pid>:<database>, empty where none runs.
+live_av_workers() {
+  local p1 p2
+  p1=$(q postgres "select string_agg('P1:' || pid || ':' || coalesce(datname, '-'), ' ' order by pid) from pg_catalog.pg_stat_activity where backend_type = 'autovacuum worker'") ||
+    fail "read P1's autovacuum workers"
+  p2=$(q admin_b "select string_agg('P2:' || pid || ':' || coalesce(datname, '-'), ' ' order by pid) from pg_catalog.pg_stat_activity where backend_type = 'autovacuum worker'") ||
+    fail "read P2's autovacuum workers"
+  echo $p1 $p2
+}
+
+# live_boundary <pair>: the attribution Job's boundary before a pair. Both instances take a
+# CHECKPOINT, then the boundary waits until neither runs an autovacuum worker, at most
+# ATTRIBUTION_QUIET_SECONDS; where a worker ran, both take one more CHECKPOINT once it is quiet, so
+# that worker's writes are flushed before the pair too.
+live_boundary() {
+  local waited=0 seen='' workers
+  q postgres checkpoint > /dev/null && q admin_b checkpoint > /dev/null || fail "the checkpoint before pair $1"
+  while :; do
+    workers=$(live_av_workers) || fail "read the autovacuum workers before pair $1: $workers"
+    [ -n "$workers" ] || break
+    seen="$seen $workers"
+    [ "$waited" -lt "$ATTRIBUTION_QUIET_SECONDS" ] || break
+    sleep 1
+    waited=$((waited + 1))
+  done
+  if [ -n "$seen" ]; then
+    q postgres checkpoint > /dev/null && q admin_b checkpoint > /dev/null || fail "the second checkpoint before pair $1"
+  fi
+  say "BOUNDARY pair=$1 checkpoint=P1,P2 autovacuum_workers_seen=[$(tr ' ' '\n' <<< "$seen" | sed '/^$/d' | sort -u | paste -sd' ')] waited=${waited}s quiet=$([ -z "$workers" ] && echo yes || echo no)"
+}
+
+# live_log_statements: from here every session on the four databases that does not opt out has
+# each statement logged with its duration (log_min_duration_statement = 0). The harness's own
+# sessions opt out (PGOPTIONS), since its reset's deletes would read as the count loops' writes.
+live_log_statements() {
+  local db admin
+  export PGOPTIONS='-c log_min_duration_statement=-1'
+  for db in "$LIVE_HEAD_DB" "$ALT_BASE_DB" "$LIVE_BASE_DB" "$ALT_HEAD_DB"; do
+    admin=postgres
+    [ "$(pg_port "$db")" = 5432 ] || admin=admin_b
+    q "$admin" "alter database $db set log_min_duration_statement = 0" > /dev/null || fail "log every statement on $db"
+    say "STATEMENT-LOG db=$db port=$(pg_port "$db") settings=$(q "$admin" "select array_to_string(s.setconfig, ',') from pg_catalog.pg_db_role_setting s
+      join pg_catalog.pg_database d on d.oid = s.setdatabase where d.datname = '$db' and s.setrole = 0")"
+  done
 }
 
 # live_admin <side>: the admin database of the instance the side's database is on, whose
@@ -699,15 +778,19 @@ live_held() {
 # live_held_start <warm|minute> <start pair>: one held start a side, for every pair of the kind
 # (start pair -1) or for that pair alone, each server on its database's instance's port.
 live_held_start() {
-  local kind=$1 start=$2 sfx='' hz_h hz_b pair issue form head_first minute at side order n port hport bport
+  local kind=$1 start=$2 sfx='' hz_h hz_b pair issue form head_first minute at side order n port hport bport head_bin=$HEAD_BIN
+  local -a head_env=(DISPATCH_TEST_BACKLINK_WORKER=0)
   [ "$start" = -1 ] || sfx="-$start"
+  [ "$HEAD_SIDE_BASE" = 0 ] || { head_bin=$BASE_BIN; head_env=(); }
   hport=$(live_port "$LIVE_HEAD_DB" 8873) bport=$(live_port "$LIVE_BASE_DB" 8873)
-  [ "$ROLE" = calibration ] || { live_reset "h-$kind$sfx"; live_autovacuum "h-$kind$sfx" before; }
+  [ "$ROLE" = calibration ] || [ "$HEAD_SIDE_BASE" = 1 ] || live_reset "h-$kind$sfx"
+  [ "$ATTRIBUTION_BLOCKS" = 0 ] || live_boundary "$start"
+  [ "$ROLE" = calibration ] || [ "$HEAD_SIDE_BASE" = 1 ] || live_autovacuum "h-$kind$sfx" before
   live_trace_reset head
   live_trace_reset base
   : > "/work/client-h-$kind$sfx.tsv"
   : > "/work/client-b-$kind$sfx.tsv"
-  live_start "h-$kind$sfx" "$HEAD_BIN" "$LIVE_HEAD_DB" "$hport" DISPATCH_TEST_BACKLINK_WORKER=0
+  live_start "h-$kind$sfx" "$head_bin" "$LIVE_HEAD_DB" "$hport" "${head_env[@]}"
   hz_h=$LIVE_HEALTHZ
   live_start "b-$kind$sfx" "$BASE_BIN" "$LIVE_BASE_DB" "$bport"
   hz_b=$LIVE_HEALTHZ
@@ -730,6 +813,16 @@ live_held_start() {
     done < <(jq -r --argjson p "$start" '.warm[] | select($p < 0 or .pair == $p) | [.pair, .issue, .form, .head_first] | @tsv' /work/plan.json)
   else
     [ -n "$HELD_T0" ] || { now_ms; HELD_T0=$NOW_MS; }
+    # A pair's minutes stay a minute apart: a boundary that ends after the pair's first read was due
+    # moves the rest of the schedule later by its overrun.
+    if [ "$ATTRIBUTION_BLOCKS" != 0 ]; then
+      now_ms
+      at=$((HELD_T0 + start * SZ_MINUTE_READS * SZ_MINUTE_SECONDS * 1000))
+      if [ "$NOW_MS" -gt "$at" ]; then
+        say "SCHEDULE pair=$start its boundary ended $((NOW_MS - at)) ms after its first read was due: the schedule moves that much later"
+        HELD_T0=$((HELD_T0 + NOW_MS - at))
+      fi
+    fi
     while IFS=$'\t' read -r pair minute issue form head_first; do
       at=$((HELD_T0 + (pair * SZ_MINUTE_READS + minute) * SZ_MINUTE_SECONDS * 1000))
       now_ms
@@ -744,7 +837,7 @@ live_held_start() {
       done
     done < <(jq -r --argjson p "$start" '.minute[] | select($p < 0 or .pair == $p) | .pair as $q | .minute as $m | .reads[] | [$q, $m, .issue, .form, .head_first] | @tsv' /work/plan.json)
   fi
-  [ "$ROLE" = calibration ] || live_autovacuum "h-$kind$sfx" after
+  [ "$ROLE" = calibration ] || [ "$HEAD_SIDE_BASE" = 1 ] || live_autovacuum "h-$kind$sfx" after
   stop_server "h-$kind$sfx"
   stop_server "b-$kind$sfx"
   live_trace head "h-$kind$sfx"
@@ -762,6 +855,7 @@ if [ "$ALTERNATE_SLOTS" = 1 ]; then
   live_warmup base b
   live_slot a
 fi
+[ "$ATTRIBUTION_BLOCKS" = 0 ] || live_log_statements
 for kind in $LIVE_KINDS; do
   say "LIVE kind=$kind started"
   case $kind in
@@ -772,9 +866,17 @@ for kind in $LIVE_KINDS; do
   esac
   say "LIVE kind=$kind ended"
 done
-/work/loadgen cshaped-judge -plan /work/plan.json -starts /work/live-starts.jsonl -reads /work/live-reads.jsonl -out /work/live-judgement.json |
-  sed "s/^/$P-/"
-[ "${PIPESTATUS[0]}" = 0 ] || fail "the judgement of the live sets"
+if [ "$ATTRIBUTION_BLOCKS" = 0 ]; then
+  /work/loadgen cshaped-judge -plan /work/plan.json -starts /work/live-starts.jsonl -reads /work/live-reads.jsonl -out /work/live-judgement.json |
+    sed "s/^/$P-/"
+  [ "${PIPESTATUS[0]}" = 0 ] || fail "the judgement of the live sets"
+else
+  /work/loadgen cshaped-attribution -plan /work/plan.json -reads /work/live-reads.jsonl -statements "$CSHAPED_DIR/attribution-statements.txt" \
+    -pg-log /work/pg.log -pg-log /work/pg-b.log -p1-head live -p1-base "$ALT_BASE_DB" -p2-head "$ALT_HEAD_DB" -p2-base live_b \
+    -out /work/attribution.json | sed "s/^/$P-/"
+  [ "${PIPESTATUS[0]}" = 0 ] || fail "the attribution judgement"
+  say "ATTRIBUTION-LOGS pg.log bytes=$(stat -c %s /work/pg.log) pg-b.log bytes=$(stat -c %s /work/pg-b.log) (both in the evidence)"
+fi
 }
 
 # fill_run <name> <binary> <db> <port> [VAR=value...]: the server started (with the settings given),

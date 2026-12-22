@@ -129,6 +129,38 @@ logs:
    stays up until the duty ends the sweep's leased pass, then its set runs again. After three runs
    that each met a sweep the Job stops, and the set goes to INFRA-7172's architect.
 
+## The attribution Job
+
+`ATTRIBUTION_BLOCKS=<n>` with `ROLE=rerun` and `LIVE_KINDS=minute` runs c-shaped's attribution Job
+by the rule posted on INFRA-7290 before it ran. The pod's two Postgres instances each hold a head
+database and a base database, restored from one copy and warmed alike: P1 (`/work/pg`) holds `live`
+and `base_a`, P2 (`/work/pg-b`) holds `head_b` and `live_b`. `loadgen cshaped-plan
+-attribution-blocks <n>` orders the three assignments inside each block of three minute pairs from
+the seed: BB, the base over `base_a` against the base over `live_b`; H1, the head over `live`
+against the base over `live_b`; H2, the head over `head_b` against the base over `base_a`. Only a
+pair's two servers run during it, the head's with its worker off. Before each pair both instances
+take a CHECKPOINT and the Job waits, at most `ATTRIBUTION_QUIET_SECONDS` (600), until neither runs
+an autovacuum worker (`BOUNDARY` lines); a boundary that ends after its pair's first read was due
+moves the rest of the schedule later (`SCHEDULE` lines), so each pair's reads stay a minute apart.
+
+After the warm-ups, every statement on the four databases is logged with its duration
+(`log_min_duration_statement = 0`, `STATEMENT-LOG` lines); the harness's own sessions opt out
+through `PGOPTIONS`. Each read's client line carries curl's `time_total` in microseconds. `loadgen
+cshaped-attribution` then reads both Postgres logs (kept in the evidence) and judges the Job: each
+read's time is the sum of the logged parse, bind and execute steps (and simple-protocol
+statements) of its own statements (`attribution-statements.txt`, normalized), on its database,
+starting inside its window widened 1 ms each side; then each pair's d, each block's o_k and c_k
+per set, the exact signed-rank tests of an offset on the failing set and on the pooled o_k, the
+head's cost (Hodges-Lehmann, its 95% interval, the one-sided p) with its tolerance, v29's noise
+test on each instance, and the count loops' statements by pair (`ATTRIBUTION-*` lines).
+`loadgen cshaped-statement-list` writes the list from the read's statements and names the
+record's trace lines that hold each.
+
+`prepare-attribution.sh <harness commit> <out dir>` writes the Job, the record's timed Job with
+preferences for the record's machine type and pool; `place-attribution.sh <job.json> <out dir>`
+submits it and deletes a try that lands on another machine type before its first read, up to six
+tries.
+
 ## Tests
 
 - `go test ./loadtest -run '^TestCshaped'` (from `packages/envoy`): the schedule, the pairing,
