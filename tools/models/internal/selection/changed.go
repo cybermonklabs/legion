@@ -16,8 +16,10 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
 
+// MODULE.bazel fetches each declared tool by its row of .github/ci-tools.yaml, through
+// bazel/ci_tools.bzl, so a change to either changes the tools a model runs.
 var globalPaths = []string{manifest.Path, "tools/models", "tools/go.mod", "tools/go.sum",
-	"MODULE.bazel", "bazel/tools", "go.work", "go.work.sum"}
+	"MODULE.bazel", "bazel/tools", "bazel/ci_tools.bzl", ".github/ci-tools.yaml", "go.work", "go.work.sum"}
 
 // Git runs git at the repository root and returns its stdout.
 func Git(ctx context.Context, root string, args ...string) (string, error) {

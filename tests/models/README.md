@@ -331,7 +331,7 @@ Unknown names exit `2`. No matching models print `[]` and exit `0`.
 
 `select` and `run` both accept `--changed-since <rev>` to compare the named commit with `HEAD`, not with uncommitted changes.
 The comparison also applies to named models.
-Changes to the runner, `MODULE.bazel` or `bazel/tools/` select every model that matches the stage and property filters.
+Changes to the runner, `MODULE.bazel`, `bazel/tools/`, `bazel/ci_tools.bzl` or `.github/ci-tools.yaml`, whose rows `MODULE.bazel` fetches the tools by, select every model that matches the stage and property filters.
 Changes to `.bun-version` select models with a family whose generator is pinned Bun.
 Other changes select models whose model, code, fault, input or axioms script paths match.
 A path that is a symlink, or passes through one, also matches at every repository path its resolution passes through: each link it follows and the path it ends at, since validation and the scratch copy follow the whole chain, so retargeting a link in the middle changes what they read.
