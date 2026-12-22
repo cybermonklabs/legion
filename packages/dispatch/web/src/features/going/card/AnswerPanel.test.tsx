@@ -1,0 +1,216 @@
+import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import {
+  GOING_ERROR_ANSWER_DID_NOT_ARRIVE,
+  GOING_ERROR_ANSWER_FAILED,
+  GOING_ERROR_NO_MODEL_CONFIGURED,
+  GOING_EVENT_BLOCK,
+  GOING_EVENT_END,
+  GOING_EVENT_ERROR,
+  GOING_EVENT_ITEM,
+  GOING_EVENT_REPLACE,
+  GOING_EVENT_TEXT,
+  GOING_EVENT_WAIT,
+} from "@legion/contracts";
+import { screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+
+import { renderWithQueries } from "../../../__tests__/query-provider";
+import { installResizeObserver, type ResizeControl } from "../../../__tests__/scroll-box";
+import { api } from "../../../api/client";
+import type { GoingBlockData, GoingEvent } from "../../../api/types";
+import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { clockWords } from "../../search/blocks/block-cells";
+import { AnswerPanel } from "./AnswerPanel";
+import { freshAnswer, type GoingAnswer, withFrame } from "./useGoingAnswer";
+
+beforeAll(warmMarkdownRenderer);
+
+let resize: ResizeControl;
+beforeEach(() => {
+  resize = installResizeObserver();
+});
+afterEach(() => {
+  resize.restore();
+});
+
+function answerOf(frames: readonly GoingEvent[]): GoingAnswer {
+  return frames.reduce(withFrame, freshAnswer("what is open in DEMO?", false, "run-1"));
+}
+
+function draw(
+  answer: GoingAnswer,
+  { onOpenInPanel, onStop }: { onOpenInPanel?: () => void; onStop?: () => void } = {}
+): HTMLElement {
+  renderWithQueries(
+    <MemoryRouter>
+      <AnswerPanel answer={answer} onOpenInPanel={onOpenInPanel} onStop={onStop} stale={false} />
+    </MemoryRouter>
+  );
+  return screen.getByTestId("going-answer");
+}
+
+const text = (words: string): GoingEvent => ({ data: { text: words }, event: GOING_EVENT_TEXT });
+const plan: GoingEvent = {
+  data: { href: "/DEMO/artifact/plan-md", id: "plan-md", kind: "document", title: "Plan" },
+  event: GOING_EVENT_ITEM,
+};
+const end = (items: number): GoingEvent => ({ data: { items, words: 4 }, event: GOING_EVENT_END });
+const failure = (code: string): GoingEvent => ({ data: { code }, event: GOING_EVENT_ERROR });
+const block = (data: GoingBlockData): GoingEvent => ({ data, event: GOING_EVENT_BLOCK });
+
+test("a streaming answer draws its text so far and its sources, busy, with Stop and no Open in panel where none is offered", () => {
+  const card = draw(answerOf([text("Two issues are open\\."), plan]), { onStop: () => undefined });
+  expect(card.dataset.state).toBe("streaming");
+  expect(card.getAttribute("aria-busy")).toBe("true");
+  expect(screen.getByTestId("going-answer-text").textContent).toBe("Two issues are open.");
+  const source = within(screen.getByTestId("going-answer-items")).getByRole("link", {
+    name: "Plan",
+  });
+  expect(source.getAttribute("href")).toBe("/DEMO/artifact/plan-md");
+  expect(screen.getByTestId("going-answer-stop").textContent).toBe("Stop");
+  expect(screen.queryByTestId("going-answer-open")).toBeNull();
+});
+
+test("an answer the server replaced shows only the answer that took its place, and says so", () => {
+  draw(
+    answerOf([
+      text("The first answer"),
+      plan,
+      { data: {}, event: GOING_EVENT_REPLACE },
+      text("The second"),
+    ])
+  );
+  expect(screen.getByTestId("going-answer-text").textContent).toBe("The second");
+  expect(screen.queryByTestId("going-answer-items")).toBeNull();
+  expect(screen.getByTestId("going-answer-replaced").textContent).toBe(
+    "Dispatch replaced the first answer."
+  );
+});
+
+test("an answer the person stopped keeps what it drew, settled, and says they stopped it", () => {
+  const stopped: GoingAnswer = { ...answerOf([text("Part of"), plan]), state: "stopped" };
+  const card = draw(stopped);
+  expect(card.dataset.state).toBe("stopped");
+  expect(card.getAttribute("aria-busy")).toBe("false");
+  expect(screen.getByTestId("going-answer-text").textContent).toBe("Part of");
+  expect(screen.getByTestId("going-answer-stopped").textContent).toBe("You stopped this answer.");
+  expect(screen.queryByTestId("going-answer-stop")).toBeNull();
+});
+
+test("a failed answer says why in words, and names the full answer only where the card offers Open in panel", () => {
+  const failed = answerOf([failure(GOING_ERROR_ANSWER_FAILED)]);
+  const card = draw(failed);
+  expect(card.dataset.state).toBe("failed");
+  expect(screen.getByTestId("going-answer-error").textContent).toBe(
+    "Dispatch could not reach the model."
+  );
+  expect(screen.queryByTestId("going-answer-open")).toBeNull();
+});
+
+test("a failed answer offering Open in panel names the full answer as its step", () => {
+  draw(answerOf([failure(GOING_ERROR_ANSWER_DID_NOT_ARRIVE)]), { onOpenInPanel: () => undefined });
+  expect(screen.getByTestId("going-answer-error").textContent).toBe(
+    "The model did not reply. Ask for the full answer."
+  );
+  expect(screen.getByTestId("going-answer-open").textContent).toBe("Open in panel");
+});
+
+test("a Dispatch with no answering model says its one sentence, never a code, and offers no step", () => {
+  draw(answerOf([failure(GOING_ERROR_NO_MODEL_CONFIGURED)]), { onOpenInPanel: () => undefined });
+  expect(screen.getByTestId("going-answer-error").textContent).toBe(
+    "Answers are off on this Dispatch: it has no answering model."
+  );
+  expect(screen.queryByTestId("going-answer-open")).toBeNull();
+});
+
+test("a failure this page does not know is said in words, not as its code", () => {
+  draw(answerOf([failure("A_LATER_CODE")]));
+  expect(screen.getByTestId("going-answer-error").textContent).toBe(
+    "Dispatch could not write a short answer."
+  );
+});
+
+test("a chart the answer draws follows its text, captioned with its title, from its frame's rows", () => {
+  draw(
+    answerOf([
+      text("Events rose"),
+      block({
+        kind: "chart",
+        rows: [
+          { events: 3, week: "2026-W44" },
+          { events: 5, week: "2026-W45" },
+        ],
+        spec: {
+          mark: "line",
+          params: { project: "DEMO" },
+          source: "read_project_activity",
+          table: "weeks",
+          x: "week",
+          y: "events",
+        },
+        title: "Events by week",
+      }),
+      end(0),
+    ])
+  );
+  const figure = screen.getByTestId("going-block");
+  expect(figure.dataset.kind).toBe("chart");
+  expect(within(figure).getByTestId("going-block-caption").textContent).toBe("Events by week");
+  expect(screen.queryByTestId("going-answer-no-source")).toBeNull();
+});
+
+test("a table the answer draws shows a row for each row of its frame, its issues as chips", async () => {
+  const summaries = spyOn(api, "getIssueSummary").mockImplementation(async (key: string) => ({
+    documents: [],
+    key,
+    project: "DEMO",
+    status: "todo",
+    title: `The issue ${key}`,
+  }));
+  draw(
+    answerOf([
+      block({
+        kind: "table",
+        rows: [
+          { key: "DEMO-12", status: "todo", title: "Twelve" },
+          { key: "DEMO-13", status: "done", title: "Thirteen" },
+        ],
+        spec: {
+          columns: ["key", "status"],
+          params: { project: "DEMO" },
+          source: "read_progress",
+          table: "issues",
+        },
+        title: "Open issues",
+      }),
+    ])
+  );
+  const figure = screen.getByTestId("going-block");
+  expect(figure.dataset.kind).toBe("table");
+  expect(within(figure).getAllByRole("row")).toHaveLength(3);
+  await waitFor(() => expect(screen.getAllByText(/^The issue DEMO-\d+$/u)).toHaveLength(2));
+  summaries.mockRestore();
+});
+
+test("an answer that ended citing nothing and drawing no block says it rests on no source", () => {
+  draw(answerOf([text("Nothing cites this"), end(0)]));
+  expect(screen.getByTestId("going-answer-no-source").textContent).toBe(
+    "This answer rests on no source."
+  );
+});
+
+test("an answer waiting on the model service says until when, and its next text ends the wait", () => {
+  const until = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const waiting = answerOf([{ data: { until }, event: GOING_EVENT_WAIT }]);
+  const { unmount } = renderWithQueries(
+    <MemoryRouter>
+      <AnswerPanel answer={waiting} onOpenInPanel={undefined} onStop={undefined} stale={false} />
+    </MemoryRouter>
+  );
+  expect(screen.getByTestId("going-answer-wait").textContent).toBe(
+    `Waiting for the model service until ${clockWords(Date.parse(until))}`
+  );
+  unmount();
+  draw(withFrame(waiting, text("Here")));
+  expect(screen.queryByTestId("going-answer-wait")).toBeNull();
+});

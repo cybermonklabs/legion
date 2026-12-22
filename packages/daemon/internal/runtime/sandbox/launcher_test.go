@@ -187,9 +187,9 @@ func TestABindingWriteConflictedTwiceFailsTheLaunch(t *testing.T) {
 	defer cutShort()
 	// The callback counts for itself rather than reading the helper's own counter: that one is
 	// 2 inside this call only because conflictSecretUpdates adds before it calls back, and a
-	// row whose cancel turns on another function's order of two statements hangs to the test
-	// binary's deadline the day that order changes. The helper's count is still what the
-	// assertion below reads.
+	// row whose cancel turns on another function's order of two statements hangs until the
+	// rig's testwait.Context ends, the day that order changes. The helper's count is still what
+	// the assertion below reads.
 	var conflicts atomic.Int32
 	served := conflictSecretUpdates(g, secret, 2, func(s *corev1.Secret) {
 		s.Data[GitHubHostsKey("sjawhar")] = []byte(ghconfig.Hosts("ghs_refreshed_lease"))
