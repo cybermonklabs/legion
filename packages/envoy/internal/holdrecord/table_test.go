@@ -8,8 +8,8 @@ import (
 
 // workflows is every workflow of the hold's table, in the design's order.
 func workflows() []Workflow {
-	return []Workflow{WorkflowCutover, WorkflowRollback, WorkflowSelectionRecovery, WorkflowBucketsCreate, WorkflowBucketsRecreate,
-		WorkflowBucketsRestore, WorkflowStreamsUpdate, WorkflowHubRestore, WorkflowStreamsCensus}
+	return []Workflow{WorkflowCutover, WorkflowRollback, WorkflowSelectionRecovery, WorkflowBucketsRecreate, WorkflowBucketsRestore,
+		WorkflowStreamsUpdate, WorkflowHubRestore, WorkflowStreamsCensus}
 }
 
 // Assumption A2, as Decide stands: a command's own pending intent admits it again (its rerun after a
@@ -135,7 +135,7 @@ func TestACutRunCountsAsAChange(t *testing.T) {
 	for _, x := range []struct {
 		w Workflow
 		c string
-	}{{WorkflowCutover, "replay"}, {WorkflowBucketsCreate, "buckets create"}, {WorkflowStreamsUpdate, "streams update"}} {
+	}{{WorkflowCutover, "replay"}, {WorkflowBucketsRestore, "buckets restore"}, {WorkflowStreamsUpdate, "streams update"}} {
 		stop := Operation{Command: x.c, State: StateStop, Outputs: map[string]string{stopLeftKey: LeftUnchanged}}
 		cut := Done{Workflow: x.w, Ops: []Operation{op(CommandSet, StateIntent), op(CommandSet, StateDone),
 			op(x.c, StateIntent), op(x.c, StateIntent), stop}}
@@ -175,10 +175,10 @@ func TestDecideRefusesInItsDocumentedOrder(t *testing.T) {
 			CommandRelease, ErrOutOfOrder, "not complete"},
 		{"a second hold set", Done{Workflow: WorkflowCutover, Ops: with()}, CommandSet, ErrAlreadyDone, CommandSet},
 		{"before hold set's done, though the command is not admitted either", Done{Workflow: WorkflowCutover,
-			Ops: []Operation{op(CommandSet, StateIntent), op(CommandSet, StateStop)}}, "buckets create", ErrOutOfOrder, CommandSet},
-		{"not admitted", Done{Workflow: WorkflowCutover, Ops: with()}, "buckets create", ErrNotAdmitted, "cutover"},
-		{"after completion, though the command is done too", Done{Workflow: WorkflowBucketsCreate,
-			Ops: with(op("buckets create", StateIntent), op("buckets create", StateDone)), Complete: true}, "buckets create", ErrAlreadyDone, "the record is complete"},
+			Ops: []Operation{op(CommandSet, StateIntent), op(CommandSet, StateStop)}}, "buckets restore", ErrOutOfOrder, CommandSet},
+		{"not admitted", Done{Workflow: WorkflowCutover, Ops: with()}, "buckets restore", ErrNotAdmitted, "cutover"},
+		{"after completion, though the command is done too", Done{Workflow: WorkflowBucketsRestore,
+			Ops: with(op("buckets restore", StateIntent), op("buckets restore", StateDone)), Complete: true}, "buckets restore", ErrAlreadyDone, "the record is complete"},
 		{"excluded", Done{Workflow: WorkflowHubRestore, Ops: with(op(CommandProve, StateIntent), op(CommandProve, StateDone))},
 			CommandAbort, ErrExcluded, CommandProve},
 		{"abort with no command stopped", Done{Workflow: WorkflowCutover, Ops: with()}, CommandAbort, ErrOutOfOrder, "no command has stopped"},
