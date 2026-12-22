@@ -1,4 +1,5 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load(":counted-walk.bzl", "counted_walk_binary")  # keep
@@ -781,9 +782,9 @@ go_test_part(
 )
 
 # The text guards on the plain binary (shared), in //go:build !race files: they read the module's
-# migrations, scripts and seeds as text (moduleRoot, through //packages/envoy:tree) and the
-# contracts' approval inventory, and run no go command. Carrying //packages/envoy:tree here alone
-# keeps unrelated edits under packages/envoy/ off the other parts.
+# migrations, scripts and seeds as text (moduleRoot, through source_guard_files) and the contracts'
+# approval inventory, and run no go command. Carrying source_guard_files here alone keeps unrelated
+# edits under packages/envoy/ off the other parts.
 # keep
 go_test_part(
     name = "api_source_guards_test",
@@ -799,13 +800,30 @@ go_test_part(
         ]),
     ],
     data = [
+        ":source_guard_files",
         "//packages/contracts:testdata/approval-readers.json",
-        "//packages/envoy:tree",
     ],
     deadline = 900,
     services = [],
     shared = True,
     tags = [],
+)
+
+# The files of the envoy module the text guards' walks of moduleRoot keep: readModuleText's
+# (moduleTextScanSkipped: .sql, .sh, .py, .ts and .js), sqlFilesSpellingTheRule's (.sql) and
+# writingFunctions' (the store's *.up.sql migrations). A file of another kind is not read, so an
+# edit to it leaves api_source_guards_test's cached result as it was.
+# keep
+tree_files(
+    name = "source_guard_files",
+    srcs = ["//packages/envoy:tree"],
+    name_suffixes = [
+        ".js",
+        ".py",
+        ".sh",
+        ".sql",
+        ".ts",
+    ],
 )
 
 # The file gen-go.ts --check compares with its render (the test copy of HISTORICAL_TREE_SHAPES, the
