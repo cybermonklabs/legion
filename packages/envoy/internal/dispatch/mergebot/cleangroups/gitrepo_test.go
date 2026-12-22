@@ -608,6 +608,57 @@ func TestAStackWithAmbiguousLowerForksRequiresMergingTheLowerBranch(t *testing.T
 	}
 }
 
+func TestAnAmbiguousTransitiveForkNamesTheBranchToMerge(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	root := r.commit(map[string]*string{"root": new("keep\n")})
+	landed := r.commit(map[string]*string{"d": new("keep\n")}, root)
+	main := r.squash(landed, root)
+	left := r.commit(map[string]*string{"p": new("keep\n")}, root)
+	right := r.commit(map[string]*string{"q": new("keep\n")}, root)
+	a := r.commit(map[string]*string{"q": new("keep\n"), "a": new("new A change\n")}, left, right)
+	b := r.commit(map[string]*string{"b": new("keep\n")}, left)
+	upper := r.commit(map[string]*string{"q": new("keep\n"), "d": new("keep\n"), "own": new("approved\n")}, b, right, landed, main)
+	if forks := strings.Fields(r.git(nil, "", "merge-base", "--all", upper, a)); len(forks) != 2 || !slices.Contains(forks, left) || !slices.Contains(forks, right) {
+		t.Fatalf("forks with A %v, want the two historical sides", forks)
+	}
+	if fork := r.git(nil, "", "merge-base", "--all", upper, b); fork != b {
+		t.Fatalf("fork with B %s, want B's current head %s", fork, b)
+	}
+	in := Input{Base: main, Main: main, DefaultBranch: "main",
+		Landed: []Landed{{Number: 1, Head: landed, Commit: main}},
+		Candidates: []Candidate{
+			{Number: 2, Head: a, HeadBranch: "A"},
+			{Number: 3, Head: b, HeadBranch: "B", BaseBranch: "A"},
+			{Number: 4, Head: upper, BaseBranch: "B"},
+		},
+	}
+	git := openRepo(t, r)
+	got, err := Plan(t.Context(), git, in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := statusOf(t, got, 4)
+	if s.Class != ClassForkPoints || s.Do != DoMergeBaseBranch || !slices.Equal(s.Members, []int{2}) ||
+		s.Reason != "has 2 merge bases with #2's head (branch A): merge branch A" {
+		t.Errorf("status %+v, want the two forks with A and an instruction to merge A", s)
+	}
+	if len(got.Rounds) != 1 || !slices.Equal(got.Rounds[0].Members, []int{2, 3}) || len(got.Chain.Links) != 2 {
+		t.Errorf("rounds %v and chain %+v, want only #2 and #3 to ride", roundMembers(got), got.Chain)
+	}
+
+	updated := r.commit(map[string]*string{"a": new("new A change\n")}, upper, a)
+	in.Candidates[2].Head = updated
+	got, err = Plan(t.Context(), git, in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := r.git(nil, "", "rev-parse", updated+"^{tree}")
+	if len(got.Rounds) != 1 || !slices.Equal(got.Rounds[0].Members, []int{2, 3, 4}) || got.Chain.Tree != want {
+		t.Errorf("rounds %v and chain %+v; want all three with tree %s after merging A", roundMembers(got), got.Chain, want)
+	}
+}
+
 func TestALandedBranchLayerKeepsItsResolutionOfTheSyntheticBase(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)

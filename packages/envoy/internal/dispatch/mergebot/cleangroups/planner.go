@@ -495,6 +495,9 @@ func (p *planner) forkPointStatus(i, count int, lower Landed) Status {
 	if lower.Number != 0 {
 		status.Do, status.Members = DoMergeBaseBranch, []int{lower.Number}
 		from, target = fmt.Sprintf("#%d's head", lower.Number), branchToMerge(lower)
+		if lower.HeadBranch != "" {
+			from += " (" + target + ")"
+		}
 	} else if p.in.DefaultBranch != "" {
 		target += " (" + p.in.DefaultBranch + ")"
 	}
@@ -775,6 +778,8 @@ func (p *planner) foldActiveStack(ctx context.Context, i int, fork, branchFork s
 				return Merge{}, fmt.Errorf("find #%d's shared point with lower layer #%d: %w", c.Number, tip.Number, err)
 			}
 			if len(points) != 1 {
+				status := p.forkPointStatus(i, len(points), tip)
+				p.stackRefusal[i] = &status
 				return Merge{}, nil
 			}
 			tip.Head = points[0]
