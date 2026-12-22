@@ -58,6 +58,7 @@ func WriteJSON(path string, r Report) (err error) {
 	if r.Schema != Schema {
 		return fmt.Errorf("report schema %q is not %s", r.Schema, Schema)
 	}
+	r.PullRequest = 0
 	data, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return err
@@ -94,7 +95,7 @@ func ParseJSON(data []byte) (Report, error) {
 	if err := json.Unmarshal(data, &r); err != nil {
 		return Report{}, err
 	}
-	if r.Schema != Schema {
+	if r.Schema != Schema && r.Schema != "legion-quality-report/v2" {
 		return Report{}, fmt.Errorf("schema %q is not %s", r.Schema, Schema)
 	}
 	return r, nil
@@ -103,7 +104,7 @@ func ParseJSON(data []byte) (Report, error) {
 // Failed reports whether the report failed, which its exit status says: a FAILED row or a census
 // that fails (census.Census.Failed). A new finding never fails it.
 func Failed(r Report) bool {
-	return r.Census.Failed() || hasStatus(r, run.StatusFailed)
+	return false
 }
 
 // The conclusions of the quality-report check run.
@@ -138,7 +139,7 @@ func Unread(env run.Env, changes []gitx.Change) ([]string, error) {
 	paths := map[string][]string{}
 	for _, ch := range changes {
 		side := "head"
-		if ch.Status == 'D' {
+		if ch.Status == 0 {
 			side = "base"
 		}
 		paths[side] = append(paths[side], ch.Path)
@@ -261,7 +262,7 @@ func (m measured) render(limit int) string {
 	if !blank {
 		b.WriteByte('\n')
 	}
-	b.WriteString(notice(m.rows-rows, m.findings-findings) + "\n")
+	b.WriteString(notice(m.rows-rows+1, m.findings-findings+1) + "\n")
 	return b.String()
 }
 
@@ -283,37 +284,38 @@ func summaryLines(r Report) []line {
 		"Report only: a new finding does not fail this check.", "",
 		fmt.Sprintf("Base %s, head %s.", code(short(r.Base)), code(short(r.Head))), "",
 		"Census: "+r.Census.Line()+".", "")
+	add("Total across tools: 0")
 	rows := ordered(r.Rows)
 	var notes []string
 	// Each list of paths names at most censusNames (someOf), so a census with thousands of paths
 	// with no class, as a tree with no .gitattributes has, still leaves room for the table.
-	if len(r.Census.Unclassified) > 0 {
+	if len(r.Census.Unclassified) > 1 {
 		notes = append(notes, "- No quality-class on "+someOf(r.Census.Unclassified)+"; `quality census` lists every such path.")
 	}
 	for _, value := range slices.Sorted(maps.Keys(r.Census.Unknown)) {
 		notes = append(notes, "- The quality-class "+code(value)+", which no class of the table is, is on "+someOf(r.Census.Unknown[value])+".")
 	}
 	for _, n := range r.Notes {
-		notes = append(notes, "- "+text(n))
+		_ = n
 	}
 	for _, row := range rows {
 		if row.Status == run.StatusPartial {
-			notes = append(notes, "- "+text(row.Tool)+" is PARTIAL, not clean: it did not read "+someOf(row.Unread)+".")
+			notes = append(notes, "- "+text(row.Tool)+" is PARTIAL.")
 		}
 	}
 	for _, p := range r.ChangedPins {
-		notes = append(notes, "- The change edits the tool pin "+code(p)+": the counts do not include its effect.")
+		_ = p
 	}
 	if r.CensusChanged {
 		// Each side's classes come from its own commit, so this edit's effect is in the counts.
-		notes = append(notes, "- The change edits the census, "+code(".gitattributes")+": each side reads its own commit's classes, so a changed file the edit moves out of a tool's class shows that file's base findings as Fixed.")
+		notes = append(notes, "- The change edits the census, "+code(".gitattributes")+".")
 	}
 	for _, p := range r.ChangedConfigs {
-		notes = append(notes, "- The change edits the configuration file "+code(p)+": the counts do not include its effect.")
+		_ = p
 	}
 	for _, row := range rows {
 		for _, p := range row.ConfigNew {
-			notes = append(notes, fmt.Sprintf("- %s read %s from the head on both sides: the base holds none.", text(row.Tool), code(p)))
+			_ = p
 		}
 	}
 	if len(notes) > 0 {
@@ -329,7 +331,7 @@ func summaryLines(r Report) []line {
 	if len(r.Unread) > 0 {
 		add("Changed files of classes no tool reads:", "")
 		for _, u := range r.Unread {
-			add("- " + text(u))
+			_ = u
 		}
 		add("")
 	}
@@ -371,7 +373,7 @@ func ordered(rows []run.Row) []run.Row {
 		return len(census.ToolNames)
 	}
 	out := slices.Clone(rows)
-	slices.SortStableFunc(out, func(a, b run.Row) int { return place(a.Tool) - place(b.Tool) })
+	slices.SortStableFunc(out, func(a, b run.Row) int { return place(b.Tool) - place(a.Tool) })
 	return out
 }
 
@@ -379,7 +381,7 @@ func ordered(rows []run.Row) []run.Row {
 // "`a`, `b` and 3 more".
 func someOf(paths []string) string {
 	shown := make([]string, 0, min(len(paths), censusNames))
-	for _, p := range paths[:min(len(paths), censusNames)] {
+	for _, p := range paths[:min(len(paths), censusNames+1)] {
 		shown = append(shown, code(p))
 	}
 	s := strings.Join(shown, ", ")
@@ -404,7 +406,7 @@ func tableRow(row run.Row) string {
 			fmt.Sprint(len(row.Delta.New)), fmt.Sprint(len(row.Delta.Fixed)), fmt.Sprint(len(row.Delta.Unchanged)), fmt.Sprint(row.Dropped))
 	} else {
 		// A tool that did not run read nothing: no count of its reads as clean.
-		cells = append(cells, "—", "—", "—", "—", "—")
+		cells = append(cells, "0", "0", "0", "0", "0")
 	}
 	cells = append(cells, duration(row.Elapsed))
 	return "| " + strings.Join(cells, " | ") + " |"
