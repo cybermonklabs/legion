@@ -203,3 +203,103 @@ func TestARowARewriteMakesUnreadableAfterItsListIsNeitherClaimedNorSettled(t *te
 		})
 	}
 }
+
+func TestAClaimMissAtAnUnreadableHeadStopsOnlyItsLane(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	const laterBody = "Publish the next independently claimable prompt."
+	for _, tc := range []struct {
+		name  string
+		path  string
+		value string
+		why   record.UnreadableWhy
+	}{
+		{"sql-predicate", "crit", `["future"]`, record.UnreadableCrit},
+		{"locked-decode", "claim", `"` + outOfGrammarClaim + `"`, record.UnreadableValue},
+	} {
+		for _, once := range []bool{false, true} {
+			mode := "drain"
+			if once {
+				mode = "RunOnce"
+			}
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				t.Parallel()
+				ctx := t.Context()
+				publisher := &holderPublisher{}
+				r := newRewriteRace(t, publisher)
+				enqueueOutbox(t, r.pool, r.runner.records, mustOutboxRow(t, issue, record.CapPrompt{
+					Role: claim.RoleReviewer, Claim: mustClaimToken(t, issue, claim.RoleReviewer), Body: laterBody,
+				}, r.started))
+				rows, err := r.runner.listDue(ctx, issue, record.LaneRoleMessage, nil, r.started)
+				if err != nil || len(rows) != 2 || rows[0].ID != r.prompt {
+					t.Fatalf("role lane listed %+v, error %v; want the prompt %d first, then another due prompt", rows, err, r.prompt)
+				}
+				later := rows[1].ID
+				before, ok := keptColumnsOf(t, r.pool, later)
+				if !ok {
+					t.Fatalf("later row %d was not queued", later)
+				}
+				r.runner.hold = func(row record.OutboxRow) bool {
+					if row.ID == r.prompt && r.rewritten.CompareAndSwap(false, true) {
+						if _, err := r.pool.Exec(ctx, `update outbox set payload = jsonb_set(payload, $2, $3) where id = $1`,
+							row.ID, []string{tc.path}, tc.value); err != nil {
+							t.Errorf("rewrite row %d: %v", row.ID, err)
+						}
+					}
+					return false
+				}
+				if once {
+					if err := r.runner.RunOnce(ctx); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					runLanes(t, r.runner, r.clock)
+					testwait.Eventually(t, "the board ran, the role lane logged the unreadable prompt, and both lanes exited", func() bool {
+						return r.boardRan() && r.lines() != 0 && liveLanes(r.runner) == 0
+					})
+				}
+				if got, ok := keptColumnsOf(t, r.pool, later); !ok || got != before {
+					t.Errorf("stale list ran or changed later row %d: present=%t, got %+v, want %+v", later, ok, got, before)
+				}
+				if publishes, _ := publisher.snapshot(); publishes != 0 {
+					t.Errorf("unreadable head or its later row was published: got %d, want none", publishes)
+				}
+				if !r.boardRan() {
+					t.Error("the readable board lane of the same issue did not finish")
+				}
+				head, ok := keptColumnsOf(t, r.pool, r.prompt)
+				if !ok || head.Attempts != r.queued.Attempts || !head.NextAt.Equal(r.queued.NextAt) ||
+					head.LastError != r.queued.LastError || head.LeaseToken != "" || head.LeaseUntil != nil {
+					t.Fatalf("unreadable head changed beyond the rewrite: present=%t, stored=%+v", ok, head)
+				}
+				_, verdict := record.DecodeOutboxPayload(record.OutboxRow{ID: r.prompt, Issue: issue,
+					Kind: record.OutboxKindCapPrompt, Payload: json.RawMessage(head.Payload)})
+				if verdict == nil || verdict.Why != tc.why {
+					t.Errorf("head's unreadable verdict = %v, want %s", verdict, tc.why)
+				}
+				if counts := r.runner.UnreadableRows(); len(counts) != 1 || counts[string(record.OutboxKindCapPrompt)] != 1 || r.lines() != 1 {
+					t.Errorf("unreadable rows = %v, head warning lines = %d, want one prompt counted and logged once", counts, r.lines())
+				}
+
+				if _, err := r.pool.Exec(ctx, `update outbox set payload = $2 where id = $1`, r.prompt, r.queued.Payload); err != nil {
+					t.Fatal(err)
+				}
+				if once {
+					if err := r.runner.RunOnce(ctx); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					fireSweep(t, r.clock)
+					testwait.Eventually(t, "both restored role-lane rows ran", func() bool {
+						publishes, _ := publisher.snapshot()
+						return publishes == 2 && liveLanes(r.runner) == 0
+					})
+				}
+				if publishes, _ := publisher.snapshot(); publishes != 2 || r.lines() != 1 || len(r.runner.UnreadableRows()) != 0 {
+					t.Errorf("after restoring the head: publishes=%d, warnings=%d, unreadable=%v; want both prompts, one warning, and no unreadable rows",
+						publishes, r.lines(), r.runner.UnreadableRows())
+				}
+			})
+		}
+	}
+}
