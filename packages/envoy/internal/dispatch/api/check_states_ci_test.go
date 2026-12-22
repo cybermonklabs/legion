@@ -469,7 +469,7 @@ func wantCISuccess(t *testing.T, what string, events []checkStatesEvent, head st
 // stand-in that answers every request 500 and fails the test on any), on a NATS server of the rig's
 // own whose notification stream the listener's publisher owns: the intake takes the pull request
 // events off it, and marks every issue with an open head owed at each take-over of its durable
-// (markOpenHeadsOwed).
+// (cievents.MarkOpenHeadsOwed).
 type checkStatesIntakeRig struct {
 	*checkStatesRig
 	uri       string
@@ -693,7 +693,7 @@ func TestASettledCIRunPublishesTheStateOfItsCheck(t *testing.T) {
 // acknowledges every message and marks nothing -- holds the durable, the run's success is written
 // into the record with no mark (the marks of this build's batch are deleted), and k3 stays
 // published no. Once the holder lets go, this build's intake takes the durable over, which marks
-// ACME-1 before it binds the durable (markOpenHeadsOwed), and the settle publishes k3 at H1 yes,
+// ACME-1 before it binds the durable (cievents.MarkOpenHeadsOwed), and the settle publishes k3 at H1 yes,
 // with roles [ci] and ci_case success. The CI intake marks so too after its bind (a delivery test).
 // It fails at a settler that appends no check.state_changed, and where the take-over marks none.
 func TestARecordWriteTheBuildBeforeLeftUnmarkedIsPublishedAfterTheTakeOver(t *testing.T) {

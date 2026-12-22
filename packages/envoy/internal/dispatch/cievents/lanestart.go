@@ -116,7 +116,7 @@ func applyLaneControl(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
 		c.Generation, c.Op, c.ID, digest, msg.StreamEpoch, int64(msg.StreamSeq), msg.ID, canonical); err != nil {
 		return Applied{}, err
 	}
-	return Applied{Changed: true}, nil
+	return Applied{Changed: true, Lane: true}, nil
 }
 
 // activationMargin is how far after an activation's time GitHub's source time for a fact must be,

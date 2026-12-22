@@ -230,7 +230,7 @@ type heldDurable struct {
 	handle func(delivery *intakeDelivery, message intakeMessage)
 	// beforeTakeOver, when not nil, runs in each take-over under this intake's hold, before the
 	// take-over changes the durable, and a take-over it fails does not go on: the delivery
-	// intake's mark of every issue with an open head (markOpenHeadsOwed). Nil for the job intake
+	// intake's mark of every issue with an open head (cievents.MarkOpenHeadsOwed). Nil for the job intake
 	// and for a held durable outside this package.
 	beforeTakeOver func(ctx context.Context) error
 

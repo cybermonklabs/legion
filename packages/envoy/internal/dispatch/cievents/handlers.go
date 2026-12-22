@@ -45,10 +45,13 @@ type Message struct {
 }
 
 // Applied is what one handler's apply changed: the head (lower(repo) as the payload names it, and the
-// commit) whose record it wrote, and whether any stored fact changed.
+// commit) whose record it wrote, and whether any stored fact changed. Lane says the apply changed
+// the CI lane itself, an activation or a suspension (LaneControlHandler), which decides whether any
+// head reads whole, so every head's answer may change though no fact of it did.
 type Applied struct {
 	Repo, SHA string
 	Changed   bool
+	Lane      bool
 }
 
 // Handler applies one kind; several may register on a kind, each under its own effect name, the

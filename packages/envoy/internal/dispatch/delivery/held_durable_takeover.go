@@ -70,7 +70,7 @@ func readHeld[T any](ctx context.Context, d *heldDurable, read func(context.Cont
 // Before it changes the durable -- before keepDurable's update, and before finishTakeOver -- it
 // runs beforeTakeOver (runBeforeTakeOver), and a failure ends the take-over with the durable as it
 // was, for the next attempt to take over again. The delivery intake marks there the check states
-// of every issue with an open head owed (markOpenHeadsOwed): this intake holds the durable's hold,
+// of every issue with an open head owed (cievents.MarkOpenHeadsOwed): this intake holds the durable's hold,
 // so the holder before it has stopped delivering, and a settlement of a pull request's checks that
 // holder acknowledged with no mark, as a build before the settlements' marks does, is read again by
 // the settle each mark starts. A mark the take-over could not write would leave such a settlement

@@ -200,7 +200,7 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
 	// every issue with an open head, so the settler reads those heads again. A bind that fails
 	// before here marks nothing, so a retry every bindEvery through a NATS outage writes no mark.
 	marking, cancelMark := context.WithTimeout(ctx, takeOverCallTimeout)
-	err = markOpenHeadsOwed(marking, c.pool)
+	err = cievents.MarkOpenHeadsOwed(marking, c.pool)
 	cancelMark()
 	if err != nil {
 		c.tuning.log.Error("dispatch ci intake: mark the open heads owed", "error", err)
