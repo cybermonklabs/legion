@@ -10,6 +10,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+func (c Core) mergeWaitsForReport(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan) (bool, error) {
+	if stored == nil || stored.PartsOnly {
+		return false, nil
+	}
+	b, found, err := c.store.SubWorkflowOf(ctx, tx, issue.Key)
+	if err != nil || !found || b.View {
+		return false, err
+	}
+	return !b.Started || !b.ReportCurrent || b.ReportedGeneration != issue.Generation ||
+		b.ReportedVersion != stored.Version.Version, nil
+}
+
 func setTaskOwnership(issue record.Issue, stored *record.StoredPlan, bindings map[string]record.SubWorkflow, l line, task *workflow.Task) error {
 	if !l.planned {
 		return nil

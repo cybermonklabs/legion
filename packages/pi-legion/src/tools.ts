@@ -1139,10 +1139,11 @@ export function createLegionTool(deps: {
         "`.legion/roles/<role>.md` of the issue's repository defines. " +
         "A task can name an `owner` for its inline parts or bind a child workflow with `issue`. Without `owner`, a binding uses the child's architect. " +
         "A sub-owner uses register_plan to write its group's parts and its own steps, not other tasks. " +
-        "A version binding a child can return staged instead of a selected plan. Repeat that version to read the same operation's result; " +
-        "do not send another version while it is pending. Update an older plugin if the daemon refuses PLAN_STAGING_UNSUPPORTED. " +
+        "While a child binding is pending, register_plan returns that reservation and selects no new plan. " +
+        "Repeat the version that reserved the binding to read its outcome. An older client gets HTTP 202 without a plan or reservation details. " +
         "report_sub_workflow (issue, generation, version, heads, tasks, nested) is the bound child's owner's report of joined work. " +
         "Give the child's current generation and selected plan version, the exact passed task attempts and nested report revisions, and one joined head per repository with passed work. " +
+        "If the child finished with no work, report no heads. It then waits for its checks without a merge. " +
         "A returned task invalidates its earlier attempt even at the same head. An exact repeat of a current report changes nothing. " +
         "Update an older plugin if the daemon refuses REPORT_UNSUPPORTED. " +
         "A task may repeat a role. A role block's id is its name, `type` its type, `model` its model and text its prompt. " +

@@ -134,6 +134,10 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err != nil {
 		return workflow.State{}, err
 	}
+	waitsForReport, err := c.mergeWaitsForReport(ctx, tx, *issue, stored)
+	if err != nil {
+		return workflow.State{}, err
+	}
 	lines := linesOf(stored)
 	for _, l := range lines {
 		task, err := c.task(ctx, tx, *issue, l)
@@ -143,6 +147,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		if err := setTaskOwnership(*issue, stored, bindings, l, &task); err != nil {
 			return workflow.State{}, err
 		}
+		task.MergeWaitsForReport = waitsForReport && l.planned && !l.task.Merges
 		if task.At > 0 && task.At <= int64(len(l.phases)) {
 			task.AgentHeldByChildren = record.StartHeldByChildren(*issue, stored, task.ID, l.phases[task.At-1])
 		}

@@ -2451,15 +2451,14 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // The route makes and applies PlanGiven in its own process. For a version that binds a child,
 // the workflow also stores the candidate with its reservation until the binding settles.
 type PlanGiven struct {
-	Issue            string
-	Generation       uint64
-	Plan             plan.Plan
-	GivenBy          claim.Token
-	Giver            plan.Giver
-	Held             HeldPlan
-	Adopting         string
-	Readded          map[string]PlanRefRead
-	StagingSupported bool
+	Issue      string
+	Generation uint64
+	Plan       plan.Plan
+	GivenBy    claim.Token
+	Giver      plan.Giver
+	Held       HeldPlan
+	Adopting   string
+	Readded    map[string]PlanRefRead
 }
 
 type PlanRefRead struct {
@@ -3441,6 +3440,7 @@ type Result struct {
 	Defect             *DefectAnswer
 	Wait               *record.Run
 	WaitEnded          bool
+	StagedPlan         *record.StagedPlanVersion
 	Started            []claim.Role
 	OutdatedBy         int64
 }
@@ -4204,6 +4204,9 @@ func ApplyHandlers(ctx context.Context, tx pgx.Tx, fact Fact, handlers []Handler
 		}
 		if result.Wait == nil {
 			result.Wait = applied.Wait
+		}
+		if result.StagedPlan == nil {
+			result.StagedPlan = applied.StagedPlan
 		}
 		result.WaitEnded = result.WaitEnded || applied.WaitEnded
 		if len(result.Started) == 0 {

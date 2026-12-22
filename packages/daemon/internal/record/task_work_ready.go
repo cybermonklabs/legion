@@ -41,7 +41,7 @@ func TaskBindings(ctx context.Context, tx pgx.Tx, records Store, stored *StoredP
 	bindings := make(map[string]SubWorkflow, len(all))
 	for _, binding := range all {
 		if !binding.View {
-			binding.ReportCurrent = binding.ReportCurrent && len(stored.SubWorkflowInputs[binding.Task]) != 0
+			binding.ReportCurrent = binding.ReportCurrent && stored.SubWorkflowInputs[binding.Task] != nil
 			if binding.ReportCurrent && stored.MergesTask(binding.Task) {
 				child, err := records.Plan(ctx, tx, binding.Child, binding.ReportedGeneration)
 				if err != nil {

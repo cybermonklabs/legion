@@ -4,6 +4,7 @@ body: |
   A bound child's architect completes its own design before its workers start. A binding cannot leave live members behind in the child's existing tree.
   The parent's task list links to the child's original work even when no parent step starts.
   A bound child whose work passed stays open without a worker or admission slot until the containing merge starts its verification.
+  Competing registrations share the pending plan reservation, and older clients can start that reservation. A bound child with no work can report and enter verification without a merge.
 time: 2026-12-22T11:30:08Z
 custom:
   Issue: INFRA-3570

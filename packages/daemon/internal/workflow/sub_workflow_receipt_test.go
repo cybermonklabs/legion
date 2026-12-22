@@ -63,7 +63,7 @@ func TestBindingCannotLeaveLiveMembersWithoutTheirTreeRoot(t *testing.T) {
 						return err
 					}
 				}
-				got, err := engine.Apply(ctx, tx, intake.PlanGiven{Issue: root, Generation: 1, GivenBy: owner, StagingSupported: true,
+				got, err := engine.Apply(ctx, tx, intake.PlanGiven{Issue: root, Generation: 1, GivenBy: owner,
 					Plan: plan.Plan{ArtifactID: "plan-208", Version: 1, Tasks: []plan.Task{{ID: "f", BlockID: "f-block", IssueRef: "dispatch://" + child}}}})
 				if err != nil {
 					return err

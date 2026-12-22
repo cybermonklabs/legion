@@ -148,7 +148,7 @@ func StagedSubWorkflowChildren(staged record.StagedPlanVersion) ([]intake.SubWor
 	return version.Children, nil
 }
 
-func (e *Engine) stageSubWorkflow(ctx context.Context, tx pgx.Tx, f intake.PlanGiven, g givenVersion) (bool, *intake.Refusal, error) {
+func (e *Engine) stageSubWorkflow(ctx context.Context, tx pgx.Tx, f intake.PlanGiven, g givenVersion) (intake.Result, error) {
 	var bindings []record.SubWorkflow
 	var children []intake.SubWorkflowChild
 	for _, task := range f.Plan.Tasks {
@@ -158,7 +158,7 @@ func (e *Engine) stageSubWorkflow(ctx context.Context, tx pgx.Tx, f intake.PlanG
 		}
 		b, found, err := e.store.SubWorkflowOf(ctx, tx, child)
 		if err != nil {
-			return false, nil, err
+			return intake.Result{}, err
 		}
 		bindings = append(bindings, record.SubWorkflow{Child: child, Issue: f.Issue, Generation: f.Generation,
 			Task: task.ID, BlockID: task.BlockID, Owner: task.SubOwnerRole(), Revision: b.Revision})
@@ -167,21 +167,17 @@ func (e *Engine) stageSubWorkflow(ctx context.Context, tx pgx.Tx, f intake.PlanG
 		}
 	}
 	if len(children) == 0 {
-		return false, nil, nil
-	}
-	if !f.StagingSupported {
-		return false, &intake.Refusal{Status: 409, Code: "PLAN_STAGING_UNSUPPORTED",
-			Message: "update the Legion plugin to register a plan that binds a child workflow"}, nil
+		return intake.Result{}, nil
 	}
 	operation := intake.StagedPlanOperation(f.Issue, f.Plan.ArtifactID, f.Plan.Version)
 	claims, err := e.store.RoleClaims(ctx, tx, []claim.Token{f.GivenBy})
 	if err != nil {
-		return false, nil, err
+		return intake.Result{}, err
 	}
 	owner := claims[f.GivenBy]
 	if owner == nil || owner.Session == "" {
-		return false, &intake.Refusal{Status: 403, Code: "ARCHITECT_REQUIRED",
-			Message: "the session no longer holds the plan's registering claim"}, nil
+		return intake.Result{Unspent: true, Refusal: &intake.Refusal{Status: 403, Code: "ARCHITECT_REQUIRED",
+			Message: "the session no longer holds the plan's registering claim"}}, nil
 	}
 	tree := owner.Tree
 	if f.Generation != 0 && g.issue != nil {
@@ -191,7 +187,7 @@ func (e *Engine) stageSubWorkflow(ctx context.Context, tx pgx.Tx, f intake.PlanG
 		Tree: tree, Parent: f.Issue, Session: owner.Session,
 		Architect: f.GivenBy, SubWorkflowChildren: children}, nil)
 	if err != nil || refused != nil {
-		return false, refused, err
+		return intake.Result{Refusal: refused, Unspent: refused != nil}, err
 	}
 	v := stagedSubWorkflowVersion{Fact: f, Version: g.version, Tasks: g.tasks, Steps: g.steps,
 		Changed: g.changed, TextOnly: g.textOnly, PassedOver: g.passedOver != nil,
@@ -208,7 +204,7 @@ func (e *Engine) stageSubWorkflow(ctx context.Context, tx pgx.Tx, f intake.PlanG
 	}
 	payload, err := json.Marshal(v)
 	if err != nil {
-		return false, nil, err
+		return intake.Result{}, err
 	}
 	expected := 0
 	if g.stored != nil {
@@ -217,15 +213,20 @@ func (e *Engine) stageSubWorkflow(ctx context.Context, tx pgx.Tx, f intake.PlanG
 	if g.passedOver != nil {
 		expected = g.passedOver.Version
 	}
-	written, err := e.store.PutStagedPlanVersion(ctx, tx, record.StagedPlanVersion{Issue: f.Issue, Generation: f.Generation,
-		ArtifactID: f.Plan.ArtifactID, Version: f.Plan.Version, ExpectedVersion: expected, Fact: payload, Operation: operation, CreatedAt: e.now()})
-	if err != nil || !written {
-		return !written, nil, err
+	staged := record.StagedPlanVersion{Issue: f.Issue, Generation: f.Generation, ArtifactID: f.Plan.ArtifactID,
+		Version: f.Plan.Version, ExpectedVersion: expected, Fact: payload, Operation: operation, CreatedAt: e.now(), State: "pending"}
+	written, err := e.store.PutStagedPlanVersion(ctx, tx, staged)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if !written {
+		existing, err := e.store.StagedPlanVersion(ctx, tx, operation)
+		return intake.Result{StagedPlan: existing, Unspent: true}, err
 	}
 	if err := e.store.PutTakeIn(ctx, tx, take); err != nil {
-		return false, nil, err
+		return intake.Result{}, err
 	}
-	return true, nil, e.enqueue(ctx, tx, f.Issue, record.TakeInWrite{Operation: operation, Architect: f.GivenBy})
+	return intake.Result{StagedPlan: &staged}, e.enqueue(ctx, tx, f.Issue, record.TakeInWrite{Operation: operation, Architect: f.GivenBy})
 }
 
 func (e *Engine) subWorkflowTakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn) (record.TakeIn, *intake.Refusal, error) {
@@ -550,19 +551,17 @@ func (e *Engine) subWorkflowReported(ctx context.Context, tx pgx.Tx, f intake.Su
 	refuse := func(code, message string) (intake.Result, error) {
 		return intake.Result{Unspent: true, Refusal: &intake.Refusal{Status: 409, Code: code, Message: message}}, nil
 	}
-	if m.Binding.Child == "" || m.Generation != f.Generation || m.Version != f.Version {
+	if m.Binding.Child == "" || m.Version < 1 || m.Generation != f.Generation || m.Version != f.Version {
 		return refuse("REPORT_STALE", fmt.Sprintf("read the current sub-workflow generation and plan of %s and report again", f.Issue))
 	}
 	if !m.Binding.Started || len(m.Pending) != 0 {
 		return refuse("PARTS_NOT_DONE", fmt.Sprintf("finish the pending work of %s before reporting: %s", f.Issue, strings.Join(m.Pending, ", ")))
 	}
-	if len(m.Tasks)+len(m.Nested) == 0 {
-		return refuse("TASK_HAS_NO_PARTS", f.Issue+" has no parts to report")
-	}
 	if !maps.Equal(f.Tasks, m.Tasks) || !maps.Equal(f.Nested, m.Nested) {
 		return refuse("REPORT_STALE", fmt.Sprintf("a step or nested report of %s changed; read the new attempts and report again", f.Issue))
 	}
-	if len(f.Heads) == 0 || !slices.Equal(f.Inputs, m.Inputs) || slices.ContainsFunc(m.Inputs, func(input record.SubWorkflowInput) bool {
+	noWork := len(m.Inputs) == 0
+	if noWork != (len(f.Heads) == 0) || !slices.Equal(f.Inputs, m.Inputs) || slices.ContainsFunc(m.Inputs, func(input record.SubWorkflowInput) bool {
 		return f.Heads[input.Repo] == ""
 	}) {
 		return refuse("PARTS_NOT_JOINED", fmt.Sprintf("report a joined head that contains the passed parts of %s in each repository", f.Issue))
@@ -570,6 +569,18 @@ func (e *Engine) subWorkflowReported(ctx context.Context, tx pgx.Tx, f intake.Su
 	changed, err := e.store.PutSubWorkflowReport(ctx, tx, f.Issue, f.Generation, f.Version, f.Heads, f.Tasks, f.Nested)
 	if err != nil || !changed {
 		return intake.Result{Duplicate: err == nil}, err
+	}
+	if noWork {
+		issue, err := e.store.Issue(ctx, tx, f.Issue)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if issue != nil && record.InWorkflow(*issue) && issue.OwnState != record.IssueVerifying {
+			if err := e.enterBoundChildVerification(ctx, tx, *issue); err != nil {
+				return intake.Result{}, err
+			}
+		}
+		return intake.Result{}, e.subWorkflowChanged(ctx, tx, f.Issue)
 	}
 	merges, err := e.store.SubWorkflowMerges(ctx, tx, f.Issue)
 	if err != nil {
@@ -783,6 +794,10 @@ func (e *Engine) enterSubWorkflowVerifying(ctx context.Context, tx pgx.Tx, issue
 	if _, err := e.keepMergeOfRun(ctx, tx, &issue, pr); err != nil {
 		return err
 	}
+	return e.enterBoundChildVerification(ctx, tx, issue)
+}
+
+func (e *Engine) enterBoundChildVerification(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if err := e.endSlotBinding(ctx, tx, &issue); err != nil {
 		return err
 	}
@@ -792,7 +807,7 @@ func (e *Engine) enterSubWorkflowVerifying(ctx context.Context, tx pgx.Tx, issue
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return err
 	}
-	// The child has a merge to verify, but no child merger ran or owes a report.
+	// No child merger ran for this verification or owes a report.
 	issue.Phase, issue.OwnState, issue.Status, issue.MergerCompletionOwed = phase.Verifying, record.IssueVerifying, PhaseStatus(phase.Verifying), false
 	return e.EnterVerifyingUnmerged(ctx, tx, issue)
 }

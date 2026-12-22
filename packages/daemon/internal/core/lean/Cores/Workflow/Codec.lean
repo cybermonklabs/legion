@@ -292,7 +292,8 @@ private instance : Wire (Option PartsRead) where
 /-- Task's wire puts the presence-encoded attestation targets between `Forward` and `EndedUnmerged`. -/
 instance : Wire Task where
   put x rest := Wire.put x.id <| Wire.put x.partOf <| Wire.put x.ownerClaim <| Wire.put x.branch <|
-    Wire.put x.bound <| Wire.put x.boundHeads <| Wire.put x.boundReady <| Wire.put x.line <| Wire.put x.at <|
+    Wire.put x.bound <| Wire.put x.boundHeads <| Wire.put x.boundReady <| Wire.put x.mergeWaitsForReport <|
+    Wire.put x.line <| Wire.put x.at <|
     Wire.put x.state <|
     Wire.put x.pass <| Wire.put x.ownersRetro <| Wire.put x.skipsMerge <| Wire.put x.retroHeldTold <|
     Wire.put x.needs <| Wire.put x.passedHead <| Wire.put x.joinedHead <| Wire.put x.joinedInputs <|
@@ -309,6 +310,7 @@ instance : Wire Task where
     let (bound, bs) ← Wire.get (α := BoundPart) bs
     let (boundHeads, bs) ← Wire.get (α := List Input) bs
     let (boundReady, bs) ← Wire.get (α := Bool) bs
+    let (mergeWaitsForReport, bs) ← Wire.get (α := Bool) bs
     let (line, bs) ← Wire.get (α := List LineStep) bs
     let (at_, bs) ← Wire.get (α := Int64) bs
     let (state, bs) ← Wire.get (α := TaskState) bs
@@ -338,7 +340,7 @@ instance : Wire Task where
     let (forward, bs) ← Wire.get (α := Forward) bs
     let (attestationTargets, bs) ← Wire.get (α := Option (List String)) bs
     let (endedUnmerged, bs) ← Wire.get (α := Bool) bs
-    pure (⟨id, partOf, ownerClaim, branch, bound, boundHeads, boundReady, line, at_, state, pass,
+    pure (⟨id, partOf, ownerClaim, branch, bound, boundHeads, boundReady, mergeWaitsForReport, line, at_, state, pass,
       ownersRetro, skipsMerge, retroHeldTold, needs, passedHead,
       joinedHead, joinedInputs, joinAttempt, wait, joinBlocked, joinUnqueued, pullState, pullHead, pullMergeForward,
       pullMergedIntoIssueBase, agentHeldByChildren, retroHeldMovedBack, passedHeadOnMain, endedUnmerged, readCompared,
@@ -1180,7 +1182,8 @@ instance : Mark PartsRead where
 instance : Mark Task where
   mark p x := ⟨Mark.mark (p + 1) x.id, Mark.mark (p + 30) x.partOf, Mark.mark (p + 31) x.ownerClaim,
     Mark.mark (p + 32) x.branch, Mark.mark (p + 33) x.bound, Mark.mark (p + 34) x.boundHeads,
-    Mark.mark (p + 35) x.boundReady, Mark.mark (p + 2) x.line, Mark.mark (p + 3) x.at,
+    Mark.mark (p + 35) x.boundReady, Mark.mark (p + 37) x.mergeWaitsForReport,
+    Mark.mark (p + 2) x.line, Mark.mark (p + 3) x.at,
     Mark.mark (p + 4) x.state, Mark.mark (p + 5) x.pass,
     Mark.mark (p + 6) x.ownersRetro, Mark.mark (p + 36) x.skipsMerge,
     Mark.mark (p + 7) x.retroHeldTold, Mark.mark (p + 8) x.needs,

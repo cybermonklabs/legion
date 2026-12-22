@@ -108,10 +108,14 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   An inline group's sub-owner plans and joins its parts, then reports the joined work from the group's first step; the group's child issue is a view, not another execution.
   A task with `issue` instead refers to a child's own workflow; a binding without `owner` uses the child's architect.
   A plan that adds a binding is staged. The parent selects the version and writes the binding in one transaction after Dispatch commits the management move; tasks written under the reference are still the parent's tasks.
+  A registration that finds a pending reservation returns that reservation without selecting another version.
+  A client whose contract predates staged receipts gets the pending status without a selected plan.
   A binding cannot move a tree root alone while other issues still use that tree; use ordinary takeover first.
   At first promotion, the parent publishes its plan with the child link even if the only work that starts is a step-less reference.
   A bound workflow report names the child's generation, selected plan version, exact passed attempts and nested report revisions. The joined heads must contain that work. A return makes the report no longer current, even at the same commit.
   A bound child that contributes to a containing merge stands in `awaiting_inclusion` after its tasks pass. It keeps its open Dispatch status, runs no worker and holds no admission slot. The recorded containing merge, not the task pass, starts verification.
+  A bound child's implicit merger waits for its current report; a task explicitly marked to merge does not wait for the report.
+  A current empty report records no head and starts verification without a merge.
   Older state and issue record clients read `held` for `awaiting_inclusion`, without a change to the child's Dispatch status.
   A task may repeat a role; steps with no key start their own agents, and those with the same role and key reuse one agent and session.
   Testing and review follow the last implementation step. `acceptance:owner` is optional and may stand at any place, including in a task with no pull request.

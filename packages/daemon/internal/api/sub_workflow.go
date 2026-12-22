@@ -111,25 +111,21 @@ func (s *server) reportSubWorkflow(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusConflict, "PARTS_NOT_DONE", message)
 		return
 	}
-	if len(milestone.Tasks) == 0 && len(milestone.Nested) == 0 {
-		s.writeFailure(w, r, http.StatusConflict, "TASK_HAS_NO_PARTS", "The child workflow has no parts to report.")
-		return
-	}
 	if !maps.Equal(milestone.Tasks, fact.Tasks) || !maps.Equal(milestone.Nested, fact.Nested) {
 		s.writeFailure(w, r, http.StatusConflict, "REPORT_STALE", "These are not the current task attempts or nested reports. Read the child again before reporting it.")
 		return
 	}
 	repositoryHeads := make(map[string]string, len(fact.Heads))
-	used := make(map[string]bool, len(fact.Heads))
 	for _, input := range milestone.Inputs {
-		repo := strings.ToLower(input.Repo)
-		if head := fact.Heads[repo]; head != "" {
-			repositoryHeads[input.Repo] = head
-			used[repo] = true
+		head := fact.Heads[strings.ToLower(input.Repo)]
+		if head == "" {
+			s.writeFailure(w, r, http.StatusConflict, "PARTS_NOT_JOINED", "Report the joined head of each repository that has passed work in the child workflow.")
+			return
 		}
+		repositoryHeads[input.Repo] = head
 	}
-	if len(used) != len(fact.Heads) || len(used) == 0 {
-		s.writeFailure(w, r, http.StatusConflict, "PARTS_NOT_JOINED", "Report the joined head of each repository that has passed work in the child workflow.")
+	if len(repositoryHeads) != len(fact.Heads) {
+		s.writeFailure(w, r, http.StatusConflict, "PARTS_NOT_JOINED", "Report only the repositories that have passed work in the child workflow.")
 		return
 	}
 	fact.Heads = repositoryHeads

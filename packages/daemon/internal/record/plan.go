@@ -636,7 +636,7 @@ type StoredPlan struct {
 	// TaskAttestations selects the run's completion rules, never a plan version's.
 	TaskAttestations bool
 
-	// An entry with no heads is a bound task whose child has no usable report.
+	// A nil entry is a bound task without a usable report. An empty map is a current report with no work.
 	SubWorkflowInputs map[string]map[string]string
 	// Rows-only branch and pull request readers supply own-work facts without loading steps.
 	ownWork map[string]bool

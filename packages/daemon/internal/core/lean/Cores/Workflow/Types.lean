@@ -265,6 +265,7 @@ structure Task where
   bound : BoundPart := default
   boundHeads : List Input := []
   boundReady : Bool := false
+  mergeWaitsForReport : Bool := false
   line : List LineStep
   «at» : Int64
   state : TaskState

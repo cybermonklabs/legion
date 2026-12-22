@@ -707,6 +707,7 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	putBoundPart(w, t.Bound)
 	leancodec.List(w, t.BoundHeads, PutInput)
 	w.Bool(t.BoundReady)
+	w.Bool(t.MergeWaitsForReport)
 	leancodec.List(w, t.Line, PutLineStep)
 	w.Int64(t.At)
 	w.String(string(t.State))
@@ -744,7 +745,8 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 func GetTask(r *leancodec.Reader) workflow.Task {
 	t := workflow.Task{ID: r.String(), PartOf: r.String(), OwnerClaim: r.String(), Branch: r.String(),
 		Bound: getBoundPart(r), BoundHeads: leancodec.ReadList(r, GetInput), BoundReady: r.Bool(),
-		Line: leancodec.ReadList(r, GetLineStep), At: r.Int64(),
+		MergeWaitsForReport: r.Bool(),
+		Line:                leancodec.ReadList(r, GetLineStep), At: r.Int64(),
 		State: workflow.TaskState(r.String()), Pass: r.Int64(), OwnersRetro: r.Bool(),
 		SkipsMerge:    r.Bool(),
 		RetroHeldTold: leancodec.ReadList(r, (*leancodec.Reader).String),
@@ -774,7 +776,8 @@ func MarkTask(at int64, t workflow.Task) workflow.Task {
 		PartOf: leancodec.MarkString(at+30, t.PartOf), OwnerClaim: leancodec.MarkString(at+31, t.OwnerClaim),
 		Branch: leancodec.MarkString(at+32, t.Branch), Bound: markBoundPart(at+33, t.Bound),
 		BoundHeads: leancodec.MarkList(at+34, t.BoundHeads, MarkInput), BoundReady: leancodec.MarkBool(at+35, t.BoundReady),
-		At: leancodec.MarkInt64(at+3, t.At), State: workflow.TaskState(leancodec.MarkString(at+4, string(t.State))),
+		MergeWaitsForReport: leancodec.MarkBool(at+37, t.MergeWaitsForReport),
+		At:                  leancodec.MarkInt64(at+3, t.At), State: workflow.TaskState(leancodec.MarkString(at+4, string(t.State))),
 		Pass:          leancodec.MarkInt64(at+5, t.Pass),
 		OwnersRetro:   leancodec.MarkBool(at+6, t.OwnersRetro),
 		RetroHeldTold: leancodec.MarkList(at+7, t.RetroHeldTold, leancodec.MarkString),

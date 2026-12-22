@@ -11,44 +11,97 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// An old client must not activate a binding it cannot read. The ordinary plan is the control:
-// the same caller and document must still be able to register without a staged result.
-func TestRegisterPlanRefusesBindingForAnOlderContract(t *testing.T) {
+func TestRegisterPlanStagesBindingForAnOlderContract(t *testing.T) {
 	t.Parallel()
 	w := newPlanWorld(t, true)
+	parent := "LEGION-209"
+	w.h.handoffs.issues["LEGION-213"] = dispatch.Issue{Key: "LEGION-213", Status: "backlog", Parent: &parent}
 	binding := taskBlock("reference", "")
-	binding.Attributes["issue"] = "dispatch://LEGION-211"
+	binding.Attributes["issue"] = "dispatch://LEGION-213"
 	w.h.handoffs.givePlan(childDoc, 1, binding)
-	send := func(version int) (int, string) {
-		answer := w.h.request(http.MethodPost, "/legion/v1/plans/register", PlanRegisterRequest{
-			GrantID: w.root.grant(t), Issue: "LEGION-209", ArtifactID: childDoc, Version: version,
-		}, stating(275))
-		return answer.Code, answer.Body.String()
-	}
-	if status, body := send(1); status != 409 || !strings.Contains(body, `"code":"PLAN_STAGING_UNSUPPORTED"`) {
-		t.Errorf("old client registering a binding: %d %s; want PLAN_STAGING_UNSUPPORTED", status, body)
+	answer := w.h.requestUnsettled(http.MethodPost, "/legion/v1/plans/register", PlanRegisterRequest{
+		GrantID: w.root.grant(t), Issue: parent, ArtifactID: childDoc, Version: 1,
+	}, stating(275))
+	if status, body := answer.Code, answer.Body.String(); status != http.StatusAccepted || strings.Contains(body, `"plan"`) || strings.Contains(body, `"staged"`) {
+		t.Errorf("old client registering a binding: %d %s; want 202 without a plan or staged field", status, body)
 	}
 	if err := store.Transact(t.Context(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
-		if pending, err := records.PendingStagedPlanVersion(ctx, tx, "LEGION-209"); err != nil || pending != nil {
-			t.Errorf("refused registration left a staged row: %+v, %v", pending, err)
+		if pending, err := records.PendingStagedPlanVersion(ctx, tx, parent); err != nil || pending == nil || pending.Version != 1 {
+			t.Errorf("registration left no pending reservation for version 1: %+v, %v", pending, err)
 		}
 		if stored, err := records.Plan(ctx, tx, "LEGION-209", 1); err != nil || stored != nil {
-			t.Errorf("refused registration selected a version: %+v, %v", stored, err)
+			t.Errorf("pending registration selected a version: %+v, %v", stored, err)
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestRegisterPlanTakesAnOrdinaryPlanForAnOlderContract(t *testing.T) {
+	t.Parallel()
+	w := newPlanWorld(t, true)
 	w.h.handoffs.givePlan(childDoc, 2, taskBlock("ordinary", "tester"))
-	if status, body := send(2); status != http.StatusOK || strings.Contains(body, `"staged"`) {
-		t.Errorf("old client registering an ordinary plan: %d %s; want 200 without staged", status, body)
+	answer := w.h.request(http.MethodPost, "/legion/v1/plans/register", PlanRegisterRequest{
+		GrantID: w.root.grant(t), Issue: "LEGION-209", ArtifactID: childDoc, Version: 2,
+	}, stating(275))
+	if answer.Code != http.StatusOK || strings.Contains(answer.Body.String(), `"staged"`) || !strings.Contains(answer.Body.String(), `"plan"`) {
+		t.Errorf("old client registering an ordinary plan: %d %s; want 200 with a plan and no staged field", answer.Code, answer.Body)
+	}
+}
+
+func TestRegisterPlanAnswersWithTheReservationThatWonTheFactRace(t *testing.T) {
+	w := newPlanWorld(t, true)
+	const parent = "LEGION-209"
+	under := parent
+	w.h.handoffs.issues["LEGION-213"] = dispatch.Issue{Key: "LEGION-213", Status: "backlog", Parent: &under}
+	binding := taskBlock("reference", "")
+	binding.Attributes["issue"] = "dispatch://LEGION-213"
+	w.h.handoffs.givePlan(childDoc, 1, binding)
+	w.h.handoffs.givePlan(childDoc, 2, taskBlock("ordinary", "tester"))
+	const route = "/legion/v1/plans/register"
+	grant := w.root.grant(t)
+	var winner PlanRegisterResponse
+	var loserEvent string
+	restore := intake.UseTestHooks(intake.TestHooks{BeforeTransaction: func(_ context.Context, _, id string, fact intake.Fact) error {
+		if given, ok := fact.(intake.PlanGiven); ok && given.Issue == parent && given.Plan.Version == 2 {
+			loserEvent = id
+			first := w.h.requestUnsettled(http.MethodPost, route, PlanRegisterRequest{
+				GrantID: grant, Issue: parent, ArtifactID: childDoc, Version: 1,
+			}, nil)
+			if first.Code != http.StatusAccepted {
+				t.Fatalf("the winning registration did not reserve the child: %d %s", first.Code, first.Body)
+			}
+			decodeInto(t, first, &winner)
+		}
+		return nil
+	}})
+	defer restore()
+	answer := w.h.requestUnsettled(http.MethodPost, route, PlanRegisterRequest{
+		GrantID: grant, Issue: parent, ArtifactID: childDoc, Version: 2,
+	}, nil)
+	if loserEvent == "" || winner.Staged == nil || winner.Staged.Operation == "" || winner.Staged.State != "pending" {
+		t.Fatalf("the competing request did not reach the fact race, winner: %+v", winner.Staged)
+	}
+	if answer.Code != http.StatusAccepted {
+		t.Fatalf("the losing registration gave %d %s; want 202 for the winner", answer.Code, answer.Body)
+	}
+	var got PlanRegisterResponse
+	decodeInto(t, answer, &got)
+	if strings.Contains(answer.Body.String(), `"plan"`) || got.Staged == nil || *got.Staged != *winner.Staged {
+		t.Fatalf("the losing registration gave %s, want only the winning reservation %+v", answer.Body, *winner.Staged)
+	}
+	var spent bool
+	if err := w.h.store.Pool().QueryRow(t.Context(), `select exists(select from processed_events where source='api' and event_id=$1)`, loserEvent).Scan(&spent); err != nil || spent {
+		t.Fatalf("the losing fact marked itself spent: %t, %v", spent, err)
 	}
 }
 

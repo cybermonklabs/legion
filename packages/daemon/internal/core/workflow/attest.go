@@ -1022,7 +1022,7 @@ func (st *stepping) mergeAttested(ti int) bool {
 // A read can start before all transitive prerequisites finish if the direct inputs are ready.
 func MergeGateJudgement(s State, task string) (ready, read bool) {
 	t, ok := taskOf(s.Tasks, task)
-	if !ok || !Merges(t) {
+	if !ok || !Merges(t) || t.MergeWaitsForReport {
 		return false, false
 	}
 	inputsReady := gateInputsReady(s.Tasks, t)

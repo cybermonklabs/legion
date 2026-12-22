@@ -16,11 +16,6 @@ func StagedPlanOperation(issue, artifact string, version int) string {
 	return uuid.NewSHA1(stagedPlanNamespace, fmt.Appendf(nil, "%s/%s/%d", issue, artifact, version)).String()
 }
 
-func PlanStagingPending(issue string, version int, operation string) *Refusal {
-	return &Refusal{Status: 409, Code: "PLAN_STAGING_PENDING",
-		Message: fmt.Sprintf("%s is waiting for version %d to settle (operation %s). Register your version again after that operation settles.", issue, version, operation)}
-}
-
 type TakeIn struct {
 	Kind                                   string
 	SubWorkflowChildren                    []SubWorkflowChild
@@ -46,14 +41,14 @@ type TakeoverClaimEnded struct {
 }
 
 type TakeInSettled struct {
-	Kind      string
+	Kind                string
 	SubWorkflowChildren []SubWorkflowChildReceipt
-	Operation string
-	Architect claim.Token
-	Taken     bool
-	Refusal   *Refusal
-	Readings  []DispatchIssue
-	Issues    []string
+	Operation           string
+	Architect           claim.Token
+	Taken               bool
+	Refusal             *Refusal
+	Readings            []DispatchIssue
+	Issues              []string
 }
 
 type SubWorkflowChild struct {

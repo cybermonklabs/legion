@@ -88,7 +88,6 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(planStagedContract)"),
 	}},
 	{row: "Staged plan and child report contracts", compares: []comparisonSite{
-		comparedIn("internal/api/plan_staged.go", "server.planStagingSupported", "contract >= entryNumber(planStagedContract)"),
 		comparedIn("internal/api/sub_workflow.go", "server.reportSubWorkflow", "contract < entryNumber(subWorkflowReportContract)"),
 	}},
 	// The replaces entry's two rows of shapeAnswer (contract_20261125170509_replaces.go), which take

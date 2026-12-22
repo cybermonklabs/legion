@@ -47,23 +47,23 @@ import (
 func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven) (intake.Result, error) {
 	own, err := e.store.StagedPlanVersion(ctx, tx, intake.StagedPlanOperation(fact.Issue, fact.Plan.ArtifactID, fact.Plan.Version))
 	if err != nil || own != nil {
-		return intake.Result{}, err
+		return intake.Result{StagedPlan: own, Unspent: own != nil}, err
 	}
 	pending, err := e.store.PendingStagedPlanVersion(ctx, tx, fact.Issue)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	if pending != nil {
-		return intake.Result{Unspent: true, Refusal: intake.PlanStagingPending(fact.Issue, pending.Version, pending.Operation)}, nil
+		return intake.Result{StagedPlan: pending, Unspent: true}, nil
 	}
 	given, refusal, err := e.versionRefusal(ctx, tx, fact)
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
 	}
 	if !given.taken {
-		staged, refused, err := e.stageSubWorkflow(ctx, tx, fact, given)
-		if staged || refused != nil || err != nil {
-			return intake.Result{Refusal: refused, Unspent: refused != nil}, err
+		result, err := e.stageSubWorkflow(ctx, tx, fact, given)
+		if result.StagedPlan != nil || result.Refusal != nil || err != nil {
+			return result, err
 		}
 	}
 	return e.applyGivenVersion(ctx, tx, fact, given, nil)

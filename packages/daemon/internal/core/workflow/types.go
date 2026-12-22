@@ -181,6 +181,7 @@ type Task struct {
 	Bound                   BoundPart
 	BoundHeads              []Input
 	BoundReady              bool
+	MergeWaitsForReport     bool
 	Line                    []LineStep
 	At                      int64
 	State                   TaskState

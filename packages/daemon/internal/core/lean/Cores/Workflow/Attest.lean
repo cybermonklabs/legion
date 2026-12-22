@@ -1168,7 +1168,7 @@ def doneState (s : State) (t : Task) : TaskState :=
 `MergeGateJudgement`). Direct inputs can allow a read before transitive inputs are ready. -/
 def mergeGateJudgement (s : State) (id : String) : Bool × Bool :=
   let (t, found) := taskOf s.tasks id
-  if !found || !merges t then (false, false)
+  if !found || !merges t || t.mergeWaitsForReport then (false, false)
   else
     let ready := gateInputsReady s.tasks t
     let merged := onMain t

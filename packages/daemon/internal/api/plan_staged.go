@@ -13,19 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-func (s *server) supportsPlanStaging(w http.ResponseWriter, r *http.Request) bool {
-	if !s.planStagingSupported(r) {
-		s.writeFailure(w, r, http.StatusConflict, "PLAN_STAGING_UNSUPPORTED", "Update the Legion plugin before registering a plan that binds a child workflow.")
-		return false
-	}
-	return true
-}
-
-func (s *server) planStagingSupported(r *http.Request) bool {
-	contract, stated := statedContract(r)
-	return !stated || contract >= entryNumber(planStagedContract)
-}
-
 func (s *server) answerPlanReservation(w http.ResponseWriter, r *http.Request, issue, operation string) bool {
 	if s.records == nil || s.pool == nil {
 		return false
@@ -45,13 +32,11 @@ func (s *server) answerPlanReservation(w http.ResponseWriter, r *http.Request, i
 	if staged == nil {
 		return false
 	}
-	if staged.Operation != operation {
-		s.writeRefusal(w, r, intake.PlanStagingPending(issue, staged.Version, staged.Operation))
-		return true
-	}
-	if !s.supportsPlanStaging(w, r) {
-		return true
-	}
+	s.writePlanReservation(w, r, staged)
+	return true
+}
+
+func (s *server) writePlanReservation(w http.ResponseWriter, r *http.Request, staged *record.StagedPlanVersion) {
 	status := http.StatusOK
 	if staged.State == "pending" {
 		status = http.StatusAccepted
@@ -59,12 +44,11 @@ func (s *server) answerPlanReservation(w http.ResponseWriter, r *http.Request, i
 	s.writeAnswer(w, r, AnswerPlanRegister, status, PlanRegisterResponse{Staged: &StagedPlanResponse{
 		Operation: staged.Operation, State: staged.State, Code: staged.Code, Message: staged.Message,
 	}})
-	return true
 }
 
-func (s *server) planRegistrationContext(w http.ResponseWriter, r *http.Request, issue string, generation uint64, given plan.Plan) (partsOnly, stages, ok bool) {
+func (s *server) planRegistrationContext(w http.ResponseWriter, r *http.Request, issue string) (partsOnly, ok bool) {
 	if s.records == nil || s.pool == nil {
-		return false, false, true
+		return false, true
 	}
 	err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		binding, bound, err := s.records.SubWorkflowOf(ctx, tx, issue)
@@ -81,28 +65,14 @@ func (s *server) planRegistrationContext(w http.ResponseWriter, r *http.Request,
 			}
 			partsOnly = !parent.MergesTask(binding.Task)
 		}
-		for _, task := range given.Tasks {
-			child := task.SubWorkflowChild()
-			if child == "" {
-				continue
-			}
-			held, found, err := s.records.SubWorkflowForTask(ctx, tx, issue, generation, task.ID)
-			if err != nil {
-				return err
-			}
-			if !found || held.View || held.Child != child || held.Owner != task.SubOwnerRole() {
-				stages = true
-				break
-			}
-		}
 		return nil
 	})
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the plan's binding context", "issue", issue)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "Could not read the plan's sub-workflow bindings.")
-		return false, false, false
+		return false, false
 	}
-	return partsOnly, stages, true
+	return partsOnly, true
 }
 
 func (s *server) subOwnerForPlan(w http.ResponseWriter, r *http.Request, grant credential.Grant, issue string) (generation uint64, giver plan.Giver, ok bool) {

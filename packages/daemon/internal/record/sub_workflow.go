@@ -127,12 +127,12 @@ func (s *Postgres) MarkSubWorkflowStarted(ctx context.Context, tx pgx.Tx, child 
 
 func (s *Postgres) PutSubWorkflowReport(ctx context.Context, tx pgx.Tx, child string, generation uint64, version int, heads map[string]string,
 	tasks map[string]SubWorkflowTaskFence, nested map[string]SubWorkflowNestedFence) (bool, error) {
-	tag, err := tx.Exec(ctx, `update sub_workflows b set reported_generation = $2, reported_version = $3, reported_heads = $4,
+	tag, err := tx.Exec(ctx, `update sub_workflows b set reported_generation = $2, reported_version = $3, reported_heads = coalesce($4::jsonb, '{}'),
 		reported_tasks = coalesce($5::jsonb, '{}'), reported_nested = coalesce($6::jsonb, '{}'), report_current = true, report_revision = b.report_revision + 1
 		from issues i where b.child = $1 and i.key = b.issue and i.generation = b.generation
 		and not b.view and b.started and (not b.report_current or
 		(b.reported_generation, b.reported_version, b.reported_heads, b.reported_tasks, b.reported_nested)
-		is distinct from ($2, $3, $4, coalesce($5::jsonb, '{}'), coalesce($6::jsonb, '{}')))`,
+		is distinct from ($2, $3, coalesce($4::jsonb, '{}'), coalesce($5::jsonb, '{}'), coalesce($6::jsonb, '{}')))`,
 		child, int64(generation), version, heads, tasks, nested)
 	if err != nil {
 		return false, fmt.Errorf("record the sub-workflow report of %s: %w", child, err)

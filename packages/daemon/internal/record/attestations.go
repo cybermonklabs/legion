@@ -163,7 +163,7 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 	for _, id := range slices.Concat(row.Needs, p.ImplementationInputs(task)) {
 		need, ok := p.TaskOf(id)
 		if heads, bound := p.SubWorkflowInputs[id]; bound {
-			if len(heads) == 0 {
+			if heads == nil {
 				return nil, false
 			}
 			for repo, head := range heads {
@@ -365,7 +365,7 @@ func (p *StoredPlan) ReadInputs(task string, evidence []Attestation) (map[string
 				continue
 			}
 			if heads, bound := p.SubWorkflowInputs[part.Task]; bound {
-				if len(heads) == 0 {
+				if heads == nil {
 					return nil, false
 				}
 				for repo, head := range heads {

@@ -613,7 +613,23 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 		if stored == nil {
 			return fmt.Errorf("move task %s of %s to %s: its plan rows are gone", w.Task, issue.Key, to)
 		}
-		own = ownStateAfter(own, walksOf(issue.Key, stored))
+		var walks []Walk
+		if own == record.IssueVerifying && place.Kind == record.PlaceMerge {
+			bindings, err := record.TaskBindings(ctx, tx, e.store, stored)
+			if err != nil {
+				return err
+			}
+			walks = walksForStanding(issue.Key, stored, bindings)
+			// A started reference carried by the issue's merges has no local step to finish.
+			// Verification still waits for the child's report, inclusion and checks.
+			walks = slices.DeleteFunc(walks, func(walk Walk) bool {
+				b := bindings[walk.Task]
+				return b.Started && !b.View && len(walk.Steps) == 0 && !stored.MergesTask(walk.Task)
+			})
+		} else {
+			walks = walksOf(issue.Key, stored)
+		}
+		own = ownStateAfter(own, walks)
 		if own == record.IssueVerifying {
 			over := verifyingOver(stored, w.Task, place)
 			if err := e.store.MarkVerifyingOver(ctx, tx, issue.Key, issue.Generation, over); err != nil {

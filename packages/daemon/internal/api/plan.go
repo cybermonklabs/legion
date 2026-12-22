@@ -222,11 +222,8 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	partsOnly, stages, ok := s.planRegistrationContext(w, r, req.Issue, generation, given)
+	partsOnly, ok := s.planRegistrationContext(w, r, req.Issue)
 	if !ok {
-		return
-	}
-	if stages && !s.supportsPlanStaging(w, r) {
 		return
 	}
 	held, pinned, ok := s.heldAt(w, r, req.Issue, generation, given, reference)
@@ -266,11 +263,13 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fact := intake.PlanGiven{Issue: req.Issue, Generation: generation, Plan: given, GivenBy: grant.Claim, Giver: giver, Held: held, Adopting: adopting,
-		Readded: reused, StagingSupported: s.planStagingSupported(r)}
-	if !s.factTaken(w, r, fmt.Sprintf("plan:%s:%d:%s:%d", req.Issue, generation, artifactID, req.Version), fact) {
+		Readded: reused}
+	result, ok := s.takeFact(w, r, fmt.Sprintf("plan:%s:%d:%s:%d", req.Issue, generation, artifactID, req.Version), fact)
+	if !ok {
 		return
 	}
-	if stages && s.answerPlanReservation(w, r, req.Issue, operation) {
+	if result.StagedPlan != nil {
+		s.writePlanReservation(w, r, result.StagedPlan)
 		return
 	}
 	running, added, unverified, err := s.takenAt(r.Context(), req.Issue, generation, artifactID, req.Version)
