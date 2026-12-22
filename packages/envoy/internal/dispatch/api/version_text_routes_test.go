@@ -84,6 +84,8 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v1/asks/open", class: noVersion, handler: "(*server).listOpenAsks"},
 	{route: "GET /api/v1/asks/{id}", class: noVersion, handler: "(*server).getAsk"},
 	{route: "GET /api/v1/asks/{id}/followers", class: noVersion, handler: "(*server).listAskFollowers"},
+	// Reads the ask's project (askProject) and its run's draft in ask_rewrites (askRewriteDraftStatement).
+	{route: "GET /api/v1/asks/{id}/rewrites/stream", class: noVersion, handler: "(*server).streamAskRewrite"},
 	// Calls refs.Node("artifact") and refs.BlockLinks -> resolveNodes -> loadArtifactNodes/loadBlockNodes (v.authors, v.created_at).
 	{route: "GET /api/v1/block-links", class: versionMetadata, handler: "(*server).getBlockLinks"},
 	{route: "GET /api/v1/broadcasts", class: noVersion, handler: "(*server).listBroadcasts"},
@@ -255,6 +257,8 @@ var versionTextRoutes = []versionTextRoute{
 	// With ?source= it calls readQuestionMap -> refs.QuestionMap -> documentQuestions (versions.TextOf), the /api/v2 successor of GET /api/v1/references/questions.
 	{route: "GET /api/v2/asks", class: returnsVersionText, handler: "(*server).listAsksV2"},
 	{route: "GET /api/v2/asks/{id}", class: noVersion, handler: "(*server).getAskV2"},
+	// Reads the ask's project (askProject) and its run's draft in ask_rewrites (askRewriteDraftStatement).
+	{route: "GET /api/v2/asks/{id}/rewrites/stream", class: noVersion, handler: "(*server).streamAskRewrite"},
 	// Calls refs.Node("artifact") and refs.BlockLinks -> resolveNodes -> loadArtifactNodes/loadBlockNodes (v.authors, v.created_at).
 	{route: "GET /api/v2/block-links", class: versionMetadata, handler: "(*server).getBlockLinksV2"},
 	// getBlockSchemaBytes writes the pre-rendered pmdoc.SchemaJSON bytes and reads no table.
