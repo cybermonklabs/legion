@@ -18,9 +18,11 @@ function pullNumber(link: ExternalLink): number {
  * with no pull request link draws nothing.
  */
 export function HeaderPullRequest({
+  deferDetails,
   issue,
   onRevealSidebar,
 }: {
+  deferDetails?: boolean;
   issue: IssueDetails;
   /** Reveals the Code group when its sidebar is folded. Otherwise the link works normally. */
   onRevealSidebar?: () => void;
@@ -50,7 +52,12 @@ export function HeaderPullRequest({
   // Part 5, 21.2 rules 3 and 5; `dispatch-inline-link`).
   return (
     <span className="min-w-0 max-w-full text-sm" data-header-pull-request="">
-      <GitHubLink inline link={shown} />
+      <GitHubLink
+        deferDetails={deferDetails}
+        inline
+        knownState={issue.pull_request?.url === shown.url ? issue.pull_request.state : undefined}
+        link={shown}
+      />
       {more === 0 ? null : (
         <>
           {" "}
