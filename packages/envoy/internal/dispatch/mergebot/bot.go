@@ -527,10 +527,10 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 		if order, ok := orders[admission.Number]; ok && liftsHold(seen.evaluation, admission, order) {
 			admission.Kind = mergewindow.Free
 		}
-		if !held || !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
+		if !held || !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.Rules.CheckApps, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
 			continue
 		}
-		read, err := b.readIssue(ctx, repo, pr, pr.Head, bases[pr.BaseRef], seen.snapshot.RequiredChecks)
+		read, err := b.readIssue(ctx, repo, pr, pr.Head, bases[pr.BaseRef])
 		// readIssue reads nothing for a pull request with no issue, a design gate that is not open
 		// or a bot with no results reader, so the step counts none of those answers.
 		if pr.Rank.HasIssue && !read.DesignGateNotOpen && b.Results != nil {

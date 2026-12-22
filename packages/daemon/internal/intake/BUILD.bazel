@@ -260,6 +260,7 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
+        "//packages/envoy/subjectforms",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsinprocess",
         "//packages/envoy/testparallel",

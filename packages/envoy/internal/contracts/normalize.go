@@ -16,12 +16,27 @@ import (
 	"unicode/utf8"
 )
 
+// LegionDaemonSessionPrefix mirrors oauthwire for packages that cannot import Cipher.
+// TestTheLegionDaemonSessionPrefixIsCiphers holds both values equal.
+const LegionDaemonSessionPrefix = "legion-daemon:"
+
+// IsLegionDaemonSession recognizes a Legion daemon's session for any Dispatch project.
+func IsLegionDaemonSession(id string) bool {
+	project, found := strings.CutPrefix(id, LegionDaemonSessionPrefix)
+	return found && projectKey.MatchString(project)
+}
+
+// GithubEnvelopeInput is one GitHub delivery: its event (X-GitHub-Event), its delivery GUID, its
+// body decoded, and the ids its envelopes take. Raw is the body as GitHub sent it, given where the
+// listener publishes GitHub's body (ENVOY_GITHUB_BODIES): GithubEnvelopes then carries it whole on
+// each envelope of a non-CI kind (githubBodyEvent). Nil, no envelope carries a body.
 type GithubEnvelopeInput struct {
 	Event    string
 	Delivery string
 	Body     map[string]any
 	EventID  string
 	TraceID  string
+	Raw      []byte
 }
 
 func GithubEnvelope(input GithubEnvelopeInput) Envelope {
@@ -38,6 +53,38 @@ func GithubEnvelope(input GithubEnvelopeInput) Envelope {
 		Payload:        githubPayload(input.Event, input.Body),
 		TraceID:        input.TraceID,
 	}
+}
+
+// GithubReadinessEnvelope normalizes an invalidation from the configured readiness App's
+// webhook. The ordinary GitHub event normalizer never emits this readiness envelope.
+func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
+	if input.Event != "status" && input.Event != "repository_ruleset" && input.Event != "check_run" {
+		return Envelope{}, false
+	}
+	owner, repo := githubRepo(input.Body)
+	item := GithubEnvelope(input)
+	if input.Event == "check_run" {
+		run, _ := input.Body["check_run"].(map[string]any)
+		o, ok := GithubCIObservation(input.Event, run, owner, repo, "")
+		if !ok || o.AppID == "" || o.Status == "" {
+			return Envelope{}, false
+		}
+		payload, _ := json.Marshal(map[string]string{
+			"kind": "readiness_check_run", "repo": owner + "/" + repo, "sha": o.SHA,
+			"context": o.CheckName, "state": o.Status, "conclusion": o.Conclusion,
+			"created_at": o.ObservedAt, "run": strconv.FormatUint(o.CheckRunID, 10), "app": o.AppID,
+			"action": stringValue(input.Body["action"]),
+		})
+		item.Payload = string(payload)
+	}
+	if item.Payload == "" || owner == "unknown" || repo == "unknown" {
+		return Envelope{}, false
+	}
+	item.Topic = GithubSubject(owner, repo, GithubReadinessKind)
+	if input.Event == "repository_ruleset" && input.Raw != nil {
+		item.GithubEvent, item.GithubBody = input.Event, string(input.Raw)
+	}
+	return item, true
 }
 
 // The two workflow files whose runs Dispatch records the results of, as GitHub's path names each
@@ -81,6 +128,16 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 		// omitempty, and every Legion daemon that hears the repository terminates such an envelope
 		// as poison.
 		return nil
+	}
+	if input.Raw != nil && githubBodyEvent(input.Event) {
+		// Every envelope of the delivery carries the body, each mention copy among them, since each
+		// is a copy of this one: a reader of any of its topics reads the same body. A body that holds
+		// another repository's object goes as its marker on each.
+		if reason := githubBodyOtherRepository(input.Event, input.Body); reason != "" {
+			item = GithubBodyMarker(item, input, len(input.Raw), reason)
+		} else {
+			item.GithubEvent, item.GithubBody = input.Event, string(input.Raw)
+		}
 	}
 	if copied, ok := githubDefaultBranchWorkflowCopy(input, item); ok {
 		// The copy goes first and keeps the envelope's dedupe key, as a mention copy does below: a
@@ -788,7 +845,7 @@ const GithubEventStreamsKind = "stream"
 var GithubTopicKinds = githubTopicKinds()
 
 func githubTopicKinds() []string {
-	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind, GithubEventStreamsKind}
+	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind, GithubEventStreamsKind, GithubReadinessKind}
 	for _, kind := range githubEventKinds {
 		kinds = append(kinds, kind)
 	}
@@ -802,23 +859,19 @@ func githubTopicKinds() []string {
 // GithubFiltersWithoutCI keeps normal GitHub events, including Event Streams, without the raw CI
 // copies. prefix ends at the repository token, without a trailing dot.
 func GithubFiltersWithoutCI(prefix string) []string {
-	return githubFiltersWithoutCI(prefix, true)
+	return githubFiltersWithout(prefix, []string{GithubCIKind})
 }
 
-// GithubWebhookFiltersWithoutCI is for consumers that read only the listener's webhook events
-// and settlement topics, not cipher's Event Streams.
-func GithubWebhookFiltersWithoutCI(prefix string) []string {
-	return githubFiltersWithoutCI(prefix, false)
+// GithubFiltersWithoutNamedOnly keeps webhook and settlement topics without CI copies,
+// Event Streams or merge window readiness deliveries.
+func GithubFiltersWithoutNamedOnly(prefix string) []string {
+	return githubFiltersWithout(prefix, githubKindsNamedOnly)
 }
 
-func githubFiltersWithoutCI(prefix string, streams bool) []string {
-	count := len(GithubTopicKinds) - 1
-	if !streams {
-		count--
-	}
-	filters := make([]string, 0, 2*count)
+func githubFiltersWithout(prefix string, excluded []string) []string {
+	filters := make([]string, 0, 2*(len(GithubTopicKinds)-len(excluded)))
 	for _, kind := range GithubTopicKinds {
-		if kind != GithubCIKind && (streams || kind != GithubEventStreamsKind) {
+		if !slices.Contains(excluded, kind) {
 			filter := prefix + "." + kind
 			filters = append(filters, filter, filter+".>")
 		}
@@ -1207,8 +1260,22 @@ func githubPayload(event string, body map[string]any) string {
 			"commit_id":    nestedString(body, "review", "commit_id"),
 			"head_sha":     nestedString(body, "pull_request", "head", "sha"),
 		}
+		if node := nestedString(body, "review", "node_id"); node != "" {
+			data["review_node_id"] = node
+		}
 		markLegionFooter(data, reviewBody)
 		addCappedBody(data, reviewBody)
+	case "repository_ruleset":
+		if nestedString(body, "repository_ruleset", "target") == "branch" {
+			data = map[string]string{"kind": "policy", "repo": repo, "action": action,
+				"ruleset_id":         nestedNumberString(body, "repository_ruleset", "id"),
+				"ruleset_updated_at": nestedString(body, "repository_ruleset", "updated_at")}
+		}
+	case "status":
+		if sha, name, state := stringValue(body["sha"]), stringValue(body["context"]), stringValue(body["state"]); sha != "" && name != "" && state != "" {
+			data = map[string]string{"kind": "readiness_status", "repo": repo, "sha": sha,
+				"context": name, "state": state, "created_at": stringValue(body["created_at"])}
+		}
 	case "pull_request":
 		data = map[string]string{
 			"kind":     "pr",

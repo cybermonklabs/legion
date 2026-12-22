@@ -422,6 +422,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - parent-status-fix: the boot's one-time fix of parents' statuses
 //     (api.RunParentStatusFixAtBoot).
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
+//   - merge-window-github-readiness-repair: event-driven reads that can run while a census holds its lease.
+//   - merge-window-github-readiness-sweep: the independent completeness census and check reads.
 //   - merge-window: the merge window's evaluator (mergewindow.Run).
 //
 // Each name has one caller; each intake takes its own durable's name from its own goroutine,
@@ -472,11 +474,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // one more, the per-issue Legion facts one more, the merge window reconcile one more, the merge
 // window's evaluator one more, the search items fill one more, the meaning vector fill one more,
 // the check states settler one more and the HNSW freeze one more. The HNSW freeze also opens one
-// direct work connection (HNSWFreezeConnections), so a serving process opens at most 128
-// connections (ConnectionsPerProcess). Three such processes need 384 connections against the
+// direct work connection (HNSWFreezeConnections), so a serving process opens at most 130
+// connections (ConnectionsPerProcess). Three such processes need 390 connections against the
 // Dispatch deployment's configured 800. A tier with max_connections=500 and three reserved slots
-// admits three processes at that ceiling, not four: 4*128=512 exceeds 497. A tier with 800 admits
-// six (768 of 797), not seven. Count serving, surge and terminating pods and other clients
+// admits three processes at that ceiling, not four: 4*130=520 exceeds 497. A tier with 800 admits
+// six (780 of 797), not seven. Count serving, surge and terminating pods and other clients
 // together, and read SHOW max_connections before changing a deployment's replica or roll limits.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
@@ -491,7 +493,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 36
+const LeasePoolSize = 38
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass

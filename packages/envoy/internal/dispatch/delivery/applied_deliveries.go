@@ -21,8 +21,8 @@ import (
 
 // The effects a delivery applies, each one write of its own: a pull request's head row with the
 // attribution event it appends, its delivery row, a run, its jobs, each issue.deployed a delivery
-// writes, the production deploys it records, and the authority a GitHub authority event ends
-// (applyGitHubAuthority).
+// writes, the production deploys it records, the authority a GitHub authority event ends
+// (applyGitHubAuthority), and the merge window's state the event moves (applyWindowSource).
 const (
 	effectPullRequestHead = "pull_request_head"
 	effectAttribution     = "attribution_event"
@@ -32,6 +32,7 @@ const (
 	effectDeployedEvent   = "deployed_event"
 	effectDeployRecorded  = "deploy_recorded"
 	effectGitHubAuthority = "github_authority"
+	effectMergeWindow     = "merge_window"
 )
 
 // AppliedDeliveriesKept is how long a delivery's effects stay recorded: more than twice the three

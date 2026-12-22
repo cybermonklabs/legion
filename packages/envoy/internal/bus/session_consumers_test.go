@@ -4184,24 +4184,27 @@ func TestAConsumerCarriesTheInactiveThresholdItsHandleWasOpenedWith(t *testing.T
 	}
 }
 
-func TestGitHubWildcardNarrowingCountsOnlyTheCICopyPassedOver(t *testing.T) {
+func TestGitHubWildcardNarrowingCountsOnlyNamedKindsPassedOver(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
 	consumers.SetNarrowed(func(string, map[string]uint64, bool) {})
 	const prefix = "notifications.github.acme.widgets"
 	const ci = prefix + ".ci.>"
+	const eventStream = prefix + ".stream.>"
 	for _, subject := range []string{prefix + ".pr.7", prefix + ".stream.7.read", prefix + ".ci.workflow_job.completed"} {
 		publishStored(t, owner, subject, subject)
 	}
 	info := &jetstream.ConsumerInfo{Config: jetstream.ConsumerConfig{FilterSubject: prefix + ".>"}}
-	filters := contracts.GithubTopicWithoutCI(prefix + ".>")
+	filters := contracts.GithubSessionTopics(prefix + ".>")
 	for _, row := range []struct {
 		name    string
 		filters []string
 		want    map[string]uint64
 	}{
-		{"without a CI follow", filters, map[string]uint64{ci: 1}},
-		{"with a CI follow", append(slices.Clone(filters), prefix+".ci.workflow_job.>"), map[string]uint64{}},
+		{"no explicit follow", filters, map[string]uint64{ci: 1, eventStream: 1}},
+		{"with a stream follow", append(slices.Clone(filters), eventStream), map[string]uint64{ci: 1}},
+		{"with a partial CI follow", append(slices.Clone(filters), prefix+".ci.workflow_job.>"), map[string]uint64{eventStream: 1}},
+		{"with both follows", append(slices.Clone(filters), prefix+".ci.workflow_job.>", eventStream), map[string]uint64{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			got, err := consumers.passedOverBy(testwait.Context(t), "s-ci-narrowing", info, row.filters, 1)

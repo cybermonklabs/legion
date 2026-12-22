@@ -19,6 +19,7 @@ import (
 // (listenerwire/envelope_generated.go), named here as well.
 type Envelope = listenerwire.Envelope
 type EnvelopeSender = listenerwire.EnvelopeSender
+type EnvelopeGithubBodyOmitted = listenerwire.EnvelopeGithubBodyOmitted
 
 func ValidateWire(raw []byte) error {
 	var fields map[string]json.RawMessage
@@ -634,6 +635,14 @@ const (
 	StepInputCode      = "STEP_INPUT"
 	StepWriterCode     = "STEP_WRITER"
 	StepOtherIssueCode = "STEP_OTHER_ISSUE"
+)
+
+const (
+	AssigneeAcceptanceTask       = "assignee-acceptance"
+	AssigneeAcceptancePlace      = 1
+	AssigneeAcceptanceKind       = "step"
+	AssigneeAcceptanceRole       = "acceptance"
+	AssigneeAcceptanceGeneration = 1
 )
 
 // The states of a step of an issue's plan in the steps read beside the results of a run that

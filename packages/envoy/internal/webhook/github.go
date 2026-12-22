@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/bodybudget"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/verify"
@@ -71,8 +72,10 @@ func WithMergeState(observer MergeStateObserver) GitHubOption {
 // 25 MB ("Payloads are capped at 25 MB", docs.github.com/en/webhooks/webhook-events-and-payloads,
 // "Payload cap"), read as MiB so no delivery GitHub sends is refused. A push of a thousand commits
 // is several megabytes, and a refused delivery is lost for good, since a redelivery is the same
-// body. A body past the NATS max payload is served too: no envelope carries the body whole, and
-// each text an envelope copies from it is capped (contracts' maxEnvelopeTextRunes).
+// body. A body past the NATS max payload is served too: an envelope carries the body whole only
+// with ENVOY_GITHUB_BODIES on (WithBodies) or as a CI delivery's copy (WithCICopies), each going as
+// a marker in place of a body that does not fit, and each text an envelope copies from it is
+// capped (contracts' maxEnvelopeTextRunes).
 const githubMaxBody = 25 << 20
 
 // githubPublishAction names a GitHub delivery's publish in its failure line (failureLine): the
@@ -215,14 +218,11 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				return publishedLine(key, fmt.Sprintf(" object_id=%q change_key=%q", githubLogBodyField(objectID), githubLogBodyField(changeKey)))
 			})
 		}
-		// A pull request's CI events update durable state, and are published on GitHub's lane only
-		// as their copy, when the copies are on (githubOptions.publishCICopy), after the records,
-		// so a delivery is answered 2xx only once both are done. The summary loop publishes one
-		// settled checks envelope for each commit whose suites and check runs are done. A finished
-		// Actions job on the default branch, of a run with no pull request, records nothing and is
-		// published below.
-		if obs := contracts.GithubCIObservations(event, payload, verdictAppID); len(obs) > 0 {
-			recorded := 0
+		// Record pull request CI facts before publishing any envelope or raw copy from
+		// the delivery. A run on a test merge can have no pull request to record.
+		obs := contracts.GithubCIObservations(event, payload, verdictAppID)
+		recorded := 0
+		if len(obs) > 0 {
 			logRecorded := func(o contracts.CIObservation) {
 				log.Printf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q status=%q conclusion=%q",
 					delivery, targetID, event, githubLogBodyField(repository), githubLogBodyField(objectID),
@@ -256,11 +256,68 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				logRecorded(o)
 				recorded++
 			}
-			// A copy's own github published line logs it; the outcome stays what the records make
-			// it, as for every CI kind but workflow_job and workflow_run (below).
-			if _, ok := publishCopy(); !ok {
+		}
+		trigger := mentionTrigger
+		if trigger == "" {
+			trigger = "@legion"
+		}
+		ordinary := len(obs) == 0 && event != "status" && event != "repository_ruleset"
+		readiness := (event == "repository_ruleset" || options.ciCopies && (event == "status" || event == "check_run")) &&
+			githubAppWebhook(targetType, targetID, options.statusApp)
+		input := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload}
+		if ordinary || readiness {
+			input.EventID, input.TraceID = id.New(), id.New()
+			if options.bodies {
+				input.Raw = body
+			}
+		}
+		var items []contracts.Envelope
+		if ordinary {
+			items = contracts.GithubEnvelopes(input, trigger)
+		}
+		carried := deliveryBody{input: input, size: len(body)}
+		publish := func(item contracts.Envelope) bool {
+			if err := item.Validate(); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return false
+			}
+			fields := ""
+			if event == "merge_group" {
+				fields = mergeGroupFields(item.Payload)
+			}
+			// An envelope the hub refuses as too large whole goes as its marker, answered 2xx, since
+			// the same body would be refused on every redelivery (deliveryBody.omit).
+			item = carried.prepare(answer, publisher, item)
+			err := publisher.PublishEachWithin(answer, item, publishedLine(item.DedupeKey, fields+carried.fields(item)))
+			if errors.Is(err, bus.ErrTooLarge) && item.GithubBody != "" {
+				item = carried.omit(item, err.Error())
+				err = publisher.PublishEachWithin(answer, item, publishedLine(item.DedupeKey, fields+carried.fields(item)))
+			}
+			if err != nil {
+				failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, item.Topic})
+				return false
+			}
+			return true
+		}
+		for _, item := range items {
+			if !publish(item) {
 				return
 			}
+		}
+		readinessPublished := false
+		if readiness {
+			if item, ok := contracts.GithubReadinessEnvelope(input); ok {
+				if !publish(item) {
+					return
+				}
+				readinessPublished = true
+			}
+		}
+		copied, ok := publishCopy()
+		if !ok {
+			return
+		}
+		if len(obs) > 0 {
 			effect := "ignored"
 			if recorded > 0 {
 				effect = "ci-recorded"
@@ -270,40 +327,10 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			_, _ = w.Write([]byte("ok"))
 			return
 		}
-		trigger := mentionTrigger
-		if trigger == "" {
-			trigger = "@legion"
-		}
-		items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
-			Event:    event,
-			Delivery: delivery,
-			Body:     payload,
-			EventID:  id.New(),
-			TraceID:  id.New(),
-		}, trigger)
-		for _, item := range items {
-			if err := item.Validate(); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-			fields := ""
-			if event == "merge_group" {
-				fields = mergeGroupFields(item.Payload)
-			}
-			if err := publisher.PublishEachWithin(answer, item, publishedLine(item.DedupeKey, fields)); err != nil {
-				failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, item.Topic})
-				return
-			}
-		}
-		copied, ok := publishCopy()
-		if !ok {
-			return
-		}
 		// GitHub's lane goes first, the delivery's copy among it, so a CI-lane failure never holds
 		// back an envelope the GitHub lane's readers take: GitHub's redelivery keeps the delivery's
 		// GUID, so its republish there is a duplicate the stream drops, and the CI lane then stores
-		// the delivery. The CI-record branch above never takes a CI-lane event:
-		// contracts.GithubCIObservations reads check_run and check_suite alone.
+		// the delivery.
 		laneStored := contracts.IsCILaneEvent(event) && options.ciLane != nil
 		if laneStored && !options.publishCILane(answer, w, failures, delivery, targetID, event, action, payload, body) {
 			return
@@ -312,7 +339,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// (copyIsThePublish); for every other CI kind the outcome is what it is without the copy,
 		// whose own github published line still logs it.
 		effect := "ignored"
-		if len(items) > 0 || laneStored || (copied && copyIsThePublish(event)) {
+		if len(items) > 0 || readinessPublished || laneStored || (copied && copyIsThePublish(event)) {
 			effect = "published"
 		}
 		log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q", delivery, targetID, effect)

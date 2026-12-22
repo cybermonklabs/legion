@@ -191,6 +191,7 @@ func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput
 	var check mergewindow.ApprovalCheck
 	if r := read.Repository; r != nil {
 		in.ReadAt, in.DefaultBranch, in.BaseSHA, in.RequiredChecks, in.Rules = &r.ReadAt, r.DefaultBranch, r.BaseSHA, r.RequiredChecks, r.Rules
+		in.GitHubReadinessCompleteAt = r.GitHubReadinessCompleteAt
 		if read.ApprovalCheck.CheckMode(r.RequiredChecks) {
 			check = read.ApprovalCheck
 		}
@@ -264,9 +265,11 @@ func dispatchClaimKey(body string) string {
 // selected by ReadWindow. Only the selected layer keeps a HeadRef. Review mode holds no
 // approval-check unread mark; withWindowApprovalCheck adds the check-mode evidence separately.
 func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
-	pr := mergewindow.PullRequest{Number: p.Head.Number, Head: p.Head.HeadSHA, HeadRef: p.Head.HeadRef, BaseRef: p.Head.BaseRef}
-	if !p.SelectedLayer {
-		pr.HeadRef = ""
+	pr := mergewindow.PullRequest{
+		Number: p.Head.Number, Head: p.Head.HeadSHA, StoredHeadRef: p.Head.HeadRef, BaseRef: p.Head.BaseRef,
+	}
+	if p.SelectedLayer {
+		pr.HeadRef = p.Head.HeadRef
 	}
 	for _, r := range p.Reviews {
 		switch r.State {
@@ -285,8 +288,9 @@ func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	if slices.Contains(pr.Unread, mergewindow.UnreadApprovalCheck) {
 		pr.Unread = slices.DeleteFunc(slices.Clone(pr.Unread), func(u string) bool { return u == mergewindow.UnreadApprovalCheck })
 	}
-	pr.FailedChecks, pr.PassedChecks, pr.RunningChecks = f.FailedChecks, f.PassedChecks, f.RunningChecks
+	pr.FailedChecks, pr.PassedChecks, pr.RunningChecks, pr.CheckRuns = f.FailedChecks, f.PassedChecks, f.RunningChecks, f.CheckRuns
 	pr.Mergeable, pr.SuccessfulChecks, pr.ReviewDecision, pr.StatusContexts = f.Mergeable, f.SuccessfulChecks, f.ReviewDecision, f.StatusContexts
+	pr.GitHubReadiness = f.GitHubReadiness
 	if f.Draft != nil {
 		pr.Draft = *f.Draft
 	}

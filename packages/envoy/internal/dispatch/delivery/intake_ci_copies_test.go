@@ -1,7 +1,5 @@
 package delivery
 
-// The intake's durable hears no copy of a CI delivery the listener publishes on GitHub's lane.
-
 import (
 	"slices"
 	"strings"
@@ -16,9 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A copy or Event Streams message is stored first, so a filter that takes one hands it over before
-// the ordinary webhook or settlement events this durable should receive.
-func TestTheDeliveryDurableHearsEveryGitHubKindButTheCICopies(t *testing.T) {
+// The durable a real intake creates and binds takes, on a real hub, a message of every kind of
+// GitHub's lane it took before, each kind contracts.GithubTopicKinds names right after the
+// repository and with more tokens after it, a pull request's pr.<n> among them, and of the
+// named-only kinds it takes readiness and GitHub's Event Streams merge_conflict.
+// It takes no raw CI copies and no other Event Streams event. Those are stored first
+// so that taking one would disturb the order of the expected subjects.
+func TestTheDeliveryDurableHearsEveryGitHubKindButTheNamedOnlyKinds(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
@@ -37,15 +39,20 @@ func TestTheDeliveryDurableHearsEveryGitHubKindButTheCICopies(t *testing.T) {
 		event, token, _ := strings.Cut(kind, ".")
 		publishSubject(t, js, contracts.GithubCICopySubject("acme", "widgets", event, token))
 	}
-	publishSubject(t, js, "notifications.github.acme.widgets.stream.7.read")
-	var wanted []string
+	for _, kind := range []string{"stream.7.merge_conflict", "stream.7.read", "stream.7.unwatched"} {
+		publishSubject(t, js, contracts.GithubSubject("acme", "widgets", kind))
+	}
+	wanted := []string{
+		contracts.GithubSubject("acme", "widgets", "stream.7.merge_conflict"),
+		"notifications.github.acme.widgets.readiness",
+	}
 	for _, kind := range contracts.GithubTopicKinds {
 		if kind == contracts.GithubCIKind || kind == contracts.GithubEventStreamsKind {
 			continue
 		}
 		wanted = append(wanted, contracts.GithubSubject("acme", "widgets", kind), contracts.GithubSubject("acme", "widgets", kind+".7"))
 	}
-	for _, subject := range wanted {
+	for _, subject := range wanted[1:] {
 		publishSubject(t, js, subject)
 	}
 
@@ -69,7 +76,7 @@ func TestTheDeliveryDurableHearsEveryGitHubKindButTheCICopies(t *testing.T) {
 		heard = append(heard, msg.Subject())
 	}
 	if !slices.Equal(heard, wanted) {
-		t.Fatalf("the durable's filters %q %q take %q, want every kind but the CI copies, in order: %q",
+		t.Fatalf("the durable's filters %q %q take %q, want merge_conflict, readiness and every ordinary kind, in order: %q",
 			deployed.FilterSubject, deployed.FilterSubjects, heard, wanted)
 	}
 	info, err := probe.Info(t.Context())

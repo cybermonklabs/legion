@@ -9,6 +9,8 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/subjectforms"
+
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -55,6 +57,7 @@ func TestTheGitHubConsumerHearsEveryGoldenSubjectButTheCICopies(t *testing.T) {
 		for _, kind := range []string{"workflow_job.completed", "workflow_run.requested", "check_run.created", "check_suite.completed", "status.success", "merge_group.checks_requested", "pull_request.enqueued"} {
 			publish(t, js, GitHubRepositoryPrefix(repository)+".ci."+kind, []byte(`{}`))
 		}
+		publish(t, js, GitHubRepositoryPrefix(repository)+".readiness", []byte(`{}`))
 		wanted = append(wanted, GitHubRepositoryPrefix(repository)+".stream.7.read")
 	}
 	for _, subject := range wanted {
@@ -74,9 +77,34 @@ func TestTheGitHubConsumerHearsEveryGoldenSubjectButTheCICopies(t *testing.T) {
 		heard = append(heard, msg.Subject())
 	}
 	if !slices.Equal(heard, wanted) {
-		t.Fatalf("the GitHub consumer of %v handed over %q, want webhook and Event Streams subjects but no CI copy, in order: %q", repositories, heard, wanted)
+		t.Fatalf("the GitHub consumer of %v handed over %q, want webhook and Event Streams subjects without CI copies or readiness events, in order: %q", repositories, heard, wanted)
 	}
 	if info := consumerInfo(t, stream, githubConsumerName(spec.Project)); info.NumPending != 0 {
 		t.Fatalf("the GitHub consumer leaves %d messages pending past the goldens, want none", info.NumPending)
+	}
+}
+
+// The daemon explicitly follows Event Streams facts it decodes and excludes raw CI copies.
+func TestTheDaemonNamesStreamWithoutFollowingCICopies(t *testing.T) {
+	t.Parallel()
+	repository := ghrepo.MustParse("acme/widgets")
+	prefix := GitHubRepositoryPrefix(repository)
+	filters := githubFilters([]ghrepo.Repository{repository})
+	want := append(subjectforms.GithubFiltersWithoutNamedOnly(prefix), prefix+".stream.>")
+	if !slices.Equal(filters, want) {
+		t.Errorf("the daemon's GitHub filters of %s are %q, want %q", repository, filters, want)
+	}
+	for _, subject := range []string{prefix + ".stream", prefix + ".ci.workflow_job.completed", prefix + ".readiness"} {
+		if filtersTake(filters, subject) {
+			t.Errorf("the daemon's GitHub filters of %s take %s", repository, subject)
+		}
+	}
+	for _, subject := range []string{
+		prefix + ".pr.7", prefix + ".pr.7.review", prefix + ".push.branch.main",
+		prefix + ".stream.7.merge_conflict", prefix + ".stream.7.read", prefix + ".stream.7.unwatched",
+	} {
+		if !filtersTake(filters, subject) {
+			t.Errorf("the daemon's GitHub filters of %s leave out %s", repository, subject)
+		}
 	}
 }

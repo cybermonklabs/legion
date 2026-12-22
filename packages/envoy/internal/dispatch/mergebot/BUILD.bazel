@@ -90,6 +90,7 @@ go_test(
         "group_test.go",
         "inactive_writes_test.go",
         "intervals_test.go",
+        "issue_results_log_test.go",
         "journal_landings_test.go",
         "journal_refusals_test.go",
         "judgement_identity_test.go",
@@ -201,9 +202,11 @@ go_test(
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/ordertest",
@@ -212,6 +215,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
 

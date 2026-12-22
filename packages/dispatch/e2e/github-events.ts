@@ -55,9 +55,120 @@ export async function waitForListener(): Promise<void> {
 
 const eventsDir = new URL("./testdata/github-provider/events/", import.meta.url);
 
+/** octokit's examples at the events README's pin, scrubbed, as the Go module's tests read them
+ *  (packages/envoy/scripts/fixtures/github/recorded, SOURCES.md there). */
+const recordedDir = new URL("../../envoy/scripts/fixtures/github/recorded/", import.meta.url);
+
 /** The provider example at `name`, parsed. */
 function example(name: string): Record<string, unknown> {
   return JSON.parse(readFileSync(new URL(name, eventsDir), "utf8")) as Record<string, unknown>;
+}
+
+/** The example a non-CI row posts: `recorded/<name>` is octokit's scrubbed example
+ *  (`recordedDir`), any other name a file of this directory, both as the events README lists
+ *  them. */
+function anyExample(name: string): Record<string, unknown> {
+  const recorded = name.startsWith("recorded/");
+  const url = new URL(
+    recorded ? name.slice("recorded/".length) : name,
+    recorded ? recordedDir : eventsDir
+  );
+  return JSON.parse(readFileSync(url, "utf8")) as Record<string, unknown>;
+}
+
+/** `base` with `overrides` written over it: an object of both is merged key by key, and every
+ *  other value of `overrides` (an array among them) replaces the one of `base`. */
+function overwritten(base: unknown, overrides: unknown): unknown {
+  if (!isObject(base) || !isObject(overrides)) return overrides;
+  const merged: Record<string, unknown> = { ...base };
+  for (const [key, value] of Object.entries(overrides)) merged[key] = overwritten(base[key], value);
+  return merged;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** One signed delivery: the exact bytes posted, the headers GitHub sends with them, and its id. */
+export interface SignedDelivery {
+  readonly body: Buffer;
+  readonly delivery: string;
+  readonly event: string;
+  readonly headers: Record<string, string>;
+}
+
+/** `bytes` as GitHub delivers `event`: GitHub's delivery headers, a fresh delivery id (or
+ *  `delivery`, for a duplicate), and the signature of those bytes under the stack's webhook
+ *  secret, or under `secret` for a row that sends a wrong one. */
+function signed(
+  event: string,
+  bytes: Buffer,
+  options: { readonly delivery?: string; readonly secret?: string } = {}
+): SignedDelivery {
+  const secret = options.secret ?? stackValue(process.env, webhookSecretVariable) ?? "";
+  if (secret === "") throw new Error(`the stack carries no ${webhookSecretVariable}`);
+  const delivery = options.delivery ?? randomUUID();
+  const signature = createHmac("sha256", secret).update(bytes).digest("hex");
+  return {
+    body: bytes,
+    delivery,
+    event,
+    headers: {
+      "Content-Type": "application/json",
+      "User-Agent": "GitHub-Hookshot/044aadd",
+      "X-GitHub-Delivery": delivery,
+      "X-GitHub-Event": event,
+      "X-GitHub-Hook-ID": "100000001",
+      "X-GitHub-Hook-Installation-Target-ID": "100000002",
+      "X-GitHub-Hook-Installation-Target-Type": "integration",
+      "X-Hub-Signature-256": `sha256=${signature}`,
+    },
+  };
+}
+
+/** A signed delivery of `event` whose body is the example `example` (`anyExample`) with
+ *  `overrides` written over it (`overwritten`): the row's own repository, an action, a field
+ *  octokit's example lacks. The body is the JSON text of that object, and the signature is of
+ *  those bytes. */
+export function githubDelivery(
+  event: string,
+  example: string,
+  overrides: Record<string, unknown>,
+  options: { readonly delivery?: string; readonly secret?: string } = {}
+): SignedDelivery {
+  const body = overwritten(anyExample(example), overrides);
+  return signed(event, Buffer.from(JSON.stringify(body)), options);
+}
+
+/** The repository `fullName` as a delivery's overrides name it: its full name, its name and its
+ *  owner's login, written over the example's repository. */
+export function repositoryOverrides(fullName: string): Record<string, unknown> {
+  const [owner = "", name = ""] = fullName.split("/");
+  return { repository: { full_name: fullName, name, owner: { login: owner } } };
+}
+
+/** A push to `refs/heads/main` of `fullName` whose body is above `bytes`: the three commits of
+ *  `push.commits.mutated.json` repeated, each copy with an id of its own, the last the head
+ *  commit, so the push's before, pusher, sender and head commit are the example's. */
+export function largePush(fullName: string, bytes: number): SignedDelivery {
+  const base = overwritten(
+    anyExample("push.commits.mutated.json"),
+    repositoryOverrides(fullName)
+  ) as Record<string, unknown>;
+  const template = base.commits as Record<string, unknown>[];
+  const commits: Record<string, unknown>[] = [];
+  let size = JSON.stringify(base).length;
+  for (let index = 0; size <= bytes; index++) {
+    const commit = {
+      ...template[index % template.length],
+      id: index.toString(16).padStart(40, "0"),
+    };
+    commits.push(commit);
+    size += JSON.stringify(commit).length + 1;
+  }
+  const head = { ...template[template.length - 1] };
+  commits.push(head);
+  return signed("push", Buffer.from(JSON.stringify({ ...base, commits, head_commit: head })));
 }
 
 /** A repository as GitHub names it in a delivery: its numeric id, node id and full name. */
@@ -162,11 +273,19 @@ export function authorizationRevoked(user: {
   };
 }
 
+/** The events a signed row posts: the listener publishes each of these. */
 export type GithubEvent =
   | "repository"
   | "installation"
   | "installation_repositories"
-  | "github_app_authorization";
+  | "github_app_authorization"
+  | "pull_request"
+  | "pull_request_review"
+  | "pull_request_review_comment"
+  | "issue_comment"
+  | "issues"
+  | "push"
+  | "merge_group";
 
 /** One delivery as the listener answered it. */
 export interface Posted {
@@ -183,27 +302,18 @@ export async function postDelivery(
   body: Record<string, unknown>,
   options: { readonly delivery?: string; readonly secret?: string } = {}
 ): Promise<Posted> {
-  const secret = options.secret ?? stackValue(process.env, webhookSecretVariable) ?? "";
-  if (secret === "") throw new Error(`the stack carries no ${webhookSecretVariable}`);
-  const bytes = JSON.stringify(body);
-  const delivery = options.delivery ?? randomUUID();
-  const signature = createHmac("sha256", secret).update(bytes).digest("hex");
+  return postSigned(signed(event, Buffer.from(JSON.stringify(body)), options));
+}
+
+/** Posts `signedDelivery` to the listener's /webhook/github as it is: its bytes and headers. */
+export async function postSigned(signedDelivery: SignedDelivery): Promise<Posted> {
   const response = await fetch(`${listenerOrigin()}/webhook/github`, {
-    body: bytes,
-    headers: {
-      "Content-Type": "application/json",
-      "User-Agent": "GitHub-Hookshot/044aadd",
-      "X-GitHub-Delivery": delivery,
-      "X-GitHub-Event": event,
-      "X-GitHub-Hook-ID": "100000001",
-      "X-GitHub-Hook-Installation-Target-ID": "100000002",
-      "X-GitHub-Hook-Installation-Target-Type": "integration",
-      "X-Hub-Signature-256": `sha256=${signature}`,
-    },
+    body: new Uint8Array(signedDelivery.body),
+    headers: signedDelivery.headers,
     method: "POST",
   });
   await response.body?.cancel();
-  return { delivery, status: response.status };
+  return { delivery: signedDelivery.delivery, status: response.status };
 }
 
 /** How many effects Dispatch's intake recorded as applied for `delivery`: the durable record of a
@@ -294,6 +404,41 @@ export async function storedEnvelope(nc: NatsConnection, subject: string) {
   const stream = await jsm.streams.find(subject);
   const stored = await jsm.streams.getMessage(stream, { last_by_subj: subject });
   return { data: stored.data, header: stored.header, seq: stored.seq, stream };
+}
+
+/** The stream that holds GitHub's lane on the stack's bus, and the last sequence it holds: a row
+ *  reads the envelopes a delivery stored after it (`deliveryEnvelopes`). */
+export async function githubLaneMark(nc: NatsConnection): Promise<{ stream: string; seq: number }> {
+  const jsm = await nc.jetstreamManager();
+  const stream = await jsm.streams.find(githubSubject("e2e", "mark", "pr.1"));
+  const info = await jsm.streams.info(stream);
+  return { seq: info.state.last_seq, stream };
+}
+
+/** One envelope the listener stored for a delivery: its subject and the envelope as stored. */
+export interface StoredDeliveryEnvelope {
+  readonly subject: string;
+  readonly envelope: Record<string, unknown>;
+}
+
+/** The envelopes of GitHub's lane stored after `mark` whose source event is `delivery`, in the
+ *  order they were stored: every copy the listener published of that delivery, and nothing of
+ *  any other delivery a row or a process stored meanwhile. */
+export async function deliveryEnvelopes(
+  nc: NatsConnection,
+  mark: { stream: string; seq: number },
+  delivery: string
+): Promise<StoredDeliveryEnvelope[]> {
+  const jsm = await nc.jetstreamManager();
+  const info = await jsm.streams.info(mark.stream);
+  const found: StoredDeliveryEnvelope[] = [];
+  for (let seq = mark.seq + 1; seq <= info.state.last_seq; seq++) {
+    const stored = await jsm.streams.getMessage(mark.stream, { seq }).catch(() => undefined);
+    if (stored === undefined || !stored.subject.startsWith("notifications.github.")) continue;
+    const envelope = JSON.parse(new TextDecoder().decode(stored.data)) as Record<string, unknown>;
+    if (envelope.source_event_id === delivery) found.push({ envelope, subject: stored.subject });
+  }
+  return found;
 }
 
 /** Whether the NATS subject filter `filter` matches `subject`. */
