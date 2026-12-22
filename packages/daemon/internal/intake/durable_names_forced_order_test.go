@@ -467,11 +467,11 @@ func TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWri
 						case got.boot != nil:
 							t.Fatalf("the third boot on fixed names: %v", got.boot)
 						case want == loses && !slices.Equal(got.delivered, seqRange(22, 30)):
-							t.Fatalf("the fixed name made again at message 20 delivered %v after the restart, want 22 to 30: the predecessor's floor 21 in its state", got.delivered)
-						case want == delivers && !slices.Equal(got.delivered, seqRange(20, 30)):
-							t.Fatalf("the fixed name made again at message 20 delivered %v after the restart, want 20 to 30: the late write lands nothing it serves from", got.delivered)
-						case want == losesOrDelivers && !slices.Equal(got.delivered, seqRange(22, 30)) && !slices.Equal(got.delivered, seqRange(20, 30)):
-							t.Fatalf("the fixed name made again at message 20 delivered %v after the restart, want 22 to 30 or 20 to 30", got.delivered)
+							t.Fatalf("the fixed name made again after checkpoint 20 delivered %v after the restart, want 22 to 30: the predecessor's floor 21 in its state", got.delivered)
+						case want == delivers && !slices.Equal(got.delivered, seqRange(21, 30)):
+							t.Fatalf("the fixed name made again after checkpoint 20 delivered %v after the restart, want 21 to 30: the late write lands nothing it serves from", got.delivered)
+						case want == losesOrDelivers && !slices.Equal(got.delivered, seqRange(22, 30)) && !slices.Equal(got.delivered, seqRange(21, 30)):
+							t.Fatalf("the fixed name made again after checkpoint 20 delivered %v after the restart, want 22 to 30 or 21 to 30", got.delivered)
 						}
 					})
 					t.Run("treatment: a fresh name made again", func(t *testing.T) {

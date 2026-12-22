@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/testnatsinprocess"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // readerCloseRig is a fresh daemon's creator on the hooked in-process server, with the record of
@@ -37,7 +38,7 @@ func newReaderCloseRig(t *testing.T) readerCloseRig {
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
 	spec := freshSpec(t, &lockedBuffer{}, js)
-	d, err := newDurableNames(js, pool, spec, &remadeFailures{})
+	d, err := newDurableNames(js, testpg.ForProject(pool).(Pool), spec, &remadeFailures{})
 	if err != nil {
 		t.Fatalf("the daemon's creator: %v", err)
 	}
