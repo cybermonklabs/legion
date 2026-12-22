@@ -223,11 +223,13 @@ func (w *BacklinkWorker) fill(ctx context.Context, passes int) (backlinkFillRoun
 	case round.ended:
 		return round, nil
 	}
-	if _, err := w.Pool.Exec(ctx, `
+	if started, err := w.Pool.Exec(ctx, `
 		update public.issue_backlink_count_definitions set fill_started_at = pg_catalog.clock_timestamp()
 		where id = $1 and fill_started_at is null
 	`, w.Definition); err != nil {
 		return round, fmt.Errorf("start the fill of backlink count definition %s: %w", w.Definition, err)
+	} else if started.RowsAffected() == 1 {
+		time.Sleep(4 * time.Minute)
 	}
 	issues, err := w.fillRank(ctx)
 	if err != nil {
