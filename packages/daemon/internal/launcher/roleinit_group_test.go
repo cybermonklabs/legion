@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -448,14 +447,9 @@ func runRoleGroupStage(t *testing.T, plan roleGroupPlan) error {
 	if err := process.start(); err != nil {
 		return err
 	}
-	ended := make(chan struct{})
-	var raw []byte
-	go func() {
-		raw, _ = io.ReadAll(process.status)
-		close(ended)
-	}()
+	staged := running(t, role, process)
 	if plan.Stop {
-		if !awaitPath(filepath.Join(tmp, "ready"), ended, plan.Deadline) {
+		if !awaitPath(filepath.Join(tmp, "ready"), staged.ended, plan.Deadline) {
 			return errors.New("the stand-in shim never said it was ready to be stopped")
 		}
 		// The launcher's stop of a generation in an issue pod: SIGTERM to role-init alone, then
@@ -466,30 +460,21 @@ func runRoleGroupStage(t *testing.T, plan roleGroupPlan) error {
 		}
 		killed := "no"
 		select {
-		case <-ended:
+		case <-staged.ended:
 		case <-time.After(time.Until(plan.Deadline)):
 			killed = "yes"
 			_ = process.cmd.Process.Kill()
-			<-ended
+			<-staged.ended
 		}
 		fmt.Printf("group killed=%s\n", killed)
 	}
 	if plan.Hang {
-		if !awaitPath(filepath.Join(tmp, "ready"), ended, plan.Deadline) {
+		if !awaitPath(filepath.Join(tmp, "ready"), staged.ended, plan.Deadline) {
 			return errors.New("the stand-in shim never said it was ready to hang")
 		}
 		fmt.Println("group hanging=yes")
 	}
-	<-ended
-	_ = process.status.Close()
-	if err := process.cmd.Wait(); err != nil {
-		fmt.Printf("group role-init=%v\n", err)
-	}
-	if status := parseStatus(raw); status == nil {
-		fmt.Println("group status=none")
-	} else {
-		fmt.Printf("group status=%d\n", status.ExitStatus())
-	}
+	staged.finish()
 	fmt.Printf("group saved=%s\n", presence(filepath.Join(tmp, "saved")))
 	fmt.Printf("group descendant=%s\n", presence(filepath.Join(tmp, "descendant")))
 	return nil

@@ -48,7 +48,7 @@ go_test(
         "approve_grant_test.go",
         "bounded_reads_test.go",
         "broker_refused_test.go",
-        "claims_doc_test.go",
+        "claims_fixture_test.go",
         "decide_carry_test.go",
         "dpop_proof_unstorable_test.go",
         "ended_request_test.go",
