@@ -337,6 +337,7 @@ var silentEmpty = []string{
 	"record Postgres.OpenRuns",
 	"record Postgres.PhaseEntries",
 	"record Postgres.PhasesOf",
+	"record Postgres.PlanVersionsInUse",
 	"record Postgres.PlansOf",
 	"record Postgres.ProjectionPullRequests",
 	"record Postgres.ProjectClaims",
@@ -365,6 +366,7 @@ var silentEmpty = []string{
 	"store Store.IssuesClaims",
 	"store Store.IssuesClaimsTx",
 	"store Store.IssuesReleasedForWait",
+	"store Store.ScanConversations",
 }
 
 func methodCalls(pkg string, receiver any) map[string]readCall {

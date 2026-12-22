@@ -233,6 +233,9 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 	at := s.now()
 	var held []record.PauseHeldRow
 	req := store.ResumeRequest{Project: s.project, By: by, At: at, MarkHeld: func(ctx context.Context, tx pgx.Tx, pause store.Pause) error {
+		if err := s.records.EndGoalChecksOfProject(ctx, tx, s.project); err != nil {
+			return err
+		}
 		var err error
 		held, err = s.records.MarkPauseHeldRows(ctx, tx, s.project, pause.ID, s.now())
 		return err
@@ -241,7 +244,7 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 		req.Notice = resumedNotice
 	}
 	var resumed store.Resumed
-	err = store.Transact(ctx, s.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	err = store.TransactScoped(ctx, s.store.Pool(), "resume the project", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if resumed, err = s.store.Resume(ctx, req); err != nil {
 			return err

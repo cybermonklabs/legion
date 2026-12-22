@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+    Wake the root architect each hour with a `goal-check` notice once its design gate has opened, until the root closes.
+    Set `goal_check_interval_minutes` to change the cadence, and use `legion state --json` to read the next check.
+    A goal check held across a suspension is not delivered after the root resumes.
+time: 2026-12-22T07:27:06Z
+custom:
+    Issue: INFRA-9410

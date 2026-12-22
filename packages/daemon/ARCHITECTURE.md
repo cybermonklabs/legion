@@ -165,6 +165,8 @@ The daemon is one pipeline, and each stage has one home:
 
 - An obligation's points are outbox rows of kind `core_point` on a lane of their own (`record.LaneCorePoint`), each due at its point's runner time on the core's clock: a point must apply within the runner's allowance of its time, so it waits behind no start or notice, and a project's pause holds none, since its event starts no turn.
 
+- A root's goal check is a timed outbox row of its own (`goal_check_due`), not an obligation of the composed step, because a wake owes no work and has no deadline, alert or outage.
+
 ### Agents, workspaces and pods
 
 - A claim keeps its session across restarts.
