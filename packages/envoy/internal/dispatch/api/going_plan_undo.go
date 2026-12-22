@@ -21,6 +21,121 @@ func (s *server) authorizeGoingReversalKey(w http.ResponseWriter, r *http.Reques
 	return s.authorizeGoingPlanKey(w, r) && requireAbsentReversalBody(w, r)
 }
 
+func (s *server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Request, body []byte) bool {
+	id, reader, ok := s.goingReplayReader(w, r)
+	if !ok {
+		return false
+	}
+	var held map[string]json.RawMessage
+	var heldRun string
+	var lines []struct{ Plan, Row int32 }
+	if json.Unmarshal(body, &held) != nil || json.Unmarshal(held["run"], &heldRun) != nil || heldRun != id ||
+		json.Unmarshal(held["lines"], &lines) != nil || lines == nil {
+		writeGoingRunNotFound(w, r)
+		return false
+	}
+	for key := range held {
+		switch key {
+		case "run", "lines", "write_recipients": // The keyed layer refreshes recipients separately.
+		default:
+			writeGoingRunNotFound(w, r)
+			return false
+		}
+	}
+	if len(lines) == 0 {
+		// An empty receipt names no effect, including when the original write
+		// omitted effects its caller could not see.
+		return true
+	}
+	plans, rowNumbers := make([]int32, len(lines)), make([]int32, len(lines))
+	for i, line := range lines {
+		plans[i], rowNumbers[i] = line.Plan, line.Row
+	}
+	visible, err := storedGoingReversalVisible(r.Context(), reader, id, held["lines"], plans, rowNumbers)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	if !visible {
+		writeGoingRunNotFound(w, r)
+		return false
+	}
+	return true
+}
+
+func storedGoingReversalVisible(ctx context.Context, reader *planBackend, run string, held json.RawMessage, plans, rowNumbers []int32) (bool, error) {
+	// A run can have effects the original reply omitted. Look up only the
+	// rows in that reply, in the newest-first order used by undoGoingEffects.
+	rows, err := reader.q.Query(ctx, `select plan, row, effect, reversal
+		from going_plan_landings where run_id = $1::uuid and (plan, row) in
+		(select held.plan, held.row from unnest($2::integer[], $3::integer[]) as held(plan, row))
+		order by plan desc, row desc`, run, plans, rowNumbers)
+	if err != nil {
+		return false, err
+	}
+	landings, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (goingplan.Landing, error) {
+		var l goingplan.Landing
+		err := row.Scan(&l.Plan, &l.Row, &l.Effect, &l.Reversal)
+		return l, err
+	})
+	if err != nil || len(landings) != len(plans) {
+		return false, err
+	}
+	receipts := make([]goingplan.UndoLine, 0, len(landings))
+	keys := make([]string, 0, len(landings))
+	for _, l := range landings {
+		effect, receipt := l.Effect, l.Reversal
+		if effect == nil || effect.Item == "" || receipt == nil || receipt.Plan != l.Plan || receipt.Row != l.Row ||
+			len(effect.Fields) == 0 || len(receipt.Fields) != len(effect.Fields) {
+			return false, nil
+		}
+		switch effect.Kind {
+		case "create", "claim", "field": // These are the issue effects the write routes record.
+		default:
+			return false, nil
+		}
+		keys = append(keys, effect.Item)
+		for i, field := range effect.Fields {
+			if receipt.Fields[i].Field != field {
+				return false, nil
+			}
+			switch field {
+			case "parent":
+				for _, value := range []json.RawMessage{effect.Before[field], effect.After[field]} {
+					var parent string
+					if json.Unmarshal(value, &parent) != nil {
+						return false, nil
+					}
+					if parent != "" {
+						keys = append(keys, parent)
+					}
+				}
+			case "blocked_by":
+				var before, after []string
+				if json.Unmarshal(effect.Before[field], &before) != nil || json.Unmarshal(effect.After[field], &after) != nil {
+					return false, nil
+				}
+				keys = append(keys, goingSetDifference(before, after)...)
+				keys = append(keys, goingSetDifference(after, before)...)
+			}
+		}
+		receipts = append(receipts, *receipt)
+	}
+	if !goingplan.SameValue(held, goingValue(receipts)) {
+		return false, nil
+	}
+	visible, err := reader.visibleIssues(ctx, keys)
+	if err != nil {
+		return false, err
+	}
+	for _, key := range keys {
+		if !visible[key] {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 func requireAbsentReversalBody(w http.ResponseWriter, r *http.Request) bool {
 	if r.Body == nil || r.Body == http.NoBody {
 		return true

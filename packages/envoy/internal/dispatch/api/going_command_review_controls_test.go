@@ -227,20 +227,134 @@ func TestKeyedCommandReplayChecksProjectVisibility(t *testing.T) {
 
 				again := send(t, w.alice)
 				checkNoPrivateData(t, again)
+				if replayed(again) {
+					t.Error("the refusal sent a stored replay header")
+				}
+				if route == "reversal" {
+					requireCommandStatus(t, "the keyed reversal refuses the private receipt", again, http.StatusNotFound)
+					if code, _ := refusalOf(t, again); code != apicode.GoingRunNotFound.Name() {
+						t.Fatalf("reversal did not give the opaque run refusal: %s", again.Body)
+					}
+					req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
+					req.Header.Set(contracts.IdempotencyKeyHeader, key+"-empty")
+					empty := httptest.NewRecorder()
+					w.alice.ServeHTTP(empty, req)
+					requireCommandStatus(t, "fresh key keeps only an empty receipt", empty, http.StatusOK)
+					if undo := decodeBody[goingplan.Undo](t, empty); undo.Run != plan.Run || len(undo.Lines) != 0 {
+						t.Fatalf("fresh key returned the hidden receipt: %s", empty.Body)
+					}
+					repeat := httptest.NewRecorder()
+					w.alice.ServeHTTP(repeat, req.Clone(t.Context()))
+					requireCommandStatus(t, "replay an empty receipt without disclosing the hidden effect", repeat, http.StatusOK)
+					if !replayed(repeat) || !bytes.Equal(repeat.Body.Bytes(), empty.Body.Bytes()) {
+						t.Fatalf("empty receipt did not replay unchanged: %s", repeat.Body)
+					}
+					return
+				}
 				switch again.Code {
 				case http.StatusForbidden, http.StatusNotFound:
 				case http.StatusOK:
-					if route == "plan-review" {
-						t.Errorf("revoked plan review replay succeeded: HTTP %d (replayed=%t)", again.Code, replayed(again))
-					} else if undo := decodeBody[goingplan.Undo](t, again); undo.Run != plan.Run || len(undo.Lines) != 0 {
-						t.Errorf("revoked reversal replay did not hide the private receipt: HTTP %d (replayed=%t)", again.Code, replayed(again))
-					}
+					t.Errorf("revoked plan review replay succeeded: HTTP %d (replayed=%t)", again.Code, replayed(again))
 				default:
 					t.Errorf("revoked replay did not give an access refusal: HTTP %d %s", again.Code, again.Body)
 				}
 			})
 			if after := snapshot(t); after != before {
 				t.Errorf("replays changed the issue, plan, effects or events:\nbefore %s\nafter  %s", before, after)
+			}
+		})
+	}
+}
+
+func TestKeyedReversalChecksTheRelationshipsOfItsHeldRows(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, field string
+		hideFirst   bool
+		want        int
+	}{
+		{name: "unrelated_hidden_row", field: "title", hideFirst: true, want: http.StatusOK},
+		{name: "visible_row_does_not_mask_hidden_row", field: "title", want: http.StatusNotFound},
+		{name: "hidden_parent_on_visible_row", field: "parent", want: http.StatusNotFound},
+		{name: "hidden_blocker_on_visible_row", field: "blocked_by", want: http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const project = "VAULT"
+			w := newCommandWitness(t)
+			private := createTestIssue(t, w.bob, project, "Private target")
+			public := createTestIssue(t, w.alice, commandWitnessProject, "Public target")
+			seedExec(t, w.db, "make the target private", `update projects set owner=$1, visibility='private' where key=$2`,
+				commandWitnessBob, project)
+			seedMember(t, w.db, w.server.deps, commandWitnessAlice, "full", project)
+
+			changes := []agentwire.PlanChange{e4Rename(t, public, "New public title"), e4Rename(t, private, "New private title")}
+			rows := []int{0, 1}
+			ticks := []commandTick{{Row: 0, Tick: true}, {Row: 1, Tick: true}}
+			switch tc.field {
+			case "parent":
+				changes = []agentwire.PlanChange{{Tool: "dispatch_issue_update",
+					Arguments: commandJSON(t, map[string]string{"issue": public, "parent": private})}}
+				rows, ticks = rows[:1], ticks[:1]
+			case "blocked_by":
+				changes = []agentwire.PlanChange{{Tool: "dispatch_issue_blocker_add",
+					Arguments: commandJSON(t, map[string]any{"issue": public, "blocked_by": []string{private}})}}
+				rows, ticks = rows[:1], ticks[:1]
+			}
+			path, client := w.propose(t, "Change the targets", changes...)
+			plan := w.readPlan(t, path)
+			requireCommandStatus(t, "approve the real edits", w.review(t, path, plan, ticks...), http.StatusOK)
+			applyCommandRows(t, client, plan.Run, rows)
+
+			revoke := func() {
+				t.Helper()
+				tag, err := w.db.Pool.Exec(t.Context(), `delete from project_access
+					where project_key=$1 and principal_kind='person' and principal=$2`, project, commandWitnessAlice)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("revoke the run owner's private project access: %s (%v)", tag, err)
+				}
+			}
+			if tc.hideFirst {
+				revoke()
+			}
+			send := func() *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
+				req.Header.Set(contracts.IdempotencyKeyHeader, "reverse-visible-row")
+				res := httptest.NewRecorder()
+				w.alice.ServeHTTP(res, req)
+				return res
+			}
+			first := send()
+			requireCommandStatus(t, "first reversal", first, http.StatusOK)
+			undone := decodeBody[goingplan.Undo](t, first)
+			wantRows := 1
+			if tc.field == "title" && !tc.hideFirst {
+				wantRows = 2
+			}
+			if undone.Run != plan.Run || len(undone.Lines) != wantRows {
+				t.Fatalf("first reversal did not return %d rows: %s", wantRows, first.Body)
+			}
+			for i, line := range undone.Lines {
+				if line.Row != wantRows-1-i || len(line.Fields) != 1 || line.Fields[0].Field != tc.field || !line.Fields[0].OK {
+					t.Fatalf("first reversal did not return the succeeded rows newest first: %s", first.Body)
+				}
+			}
+			if !tc.hideFirst {
+				revoke()
+			}
+			requireCommandStatus(t, "the source issue is still visible", dispatchRequest(
+				t, w.alice, http.MethodGet, "/api/v2/issues/"+public, nil, ""), http.StatusOK)
+			requireCommandStatus(t, "the other issue is now hidden", dispatchRequest(
+				t, w.alice, http.MethodGet, "/api/v2/issues/"+private, nil, ""), http.StatusNotFound)
+			repeat := send()
+			requireCommandStatus(t, "replay after the private target became hidden", repeat, tc.want)
+			if tc.want == http.StatusNotFound {
+				if replayed(repeat) || bytes.Contains(repeat.Body.Bytes(), []byte(private)) {
+					t.Fatalf("refusal exposed the stored receipt: %s", repeat.Body)
+				}
+			} else {
+				if !replayed(repeat) || !bytes.Equal(repeat.Body.Bytes(), first.Body.Bytes()) {
+					t.Fatalf("the already-reversed public row did not replay unchanged: %s", repeat.Body)
+				}
 			}
 		})
 	}
