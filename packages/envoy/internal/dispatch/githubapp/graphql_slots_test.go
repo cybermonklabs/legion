@@ -374,7 +374,7 @@ func TestGraphQLSlotFailureIsReportedWithoutCountingASend(t *testing.T) {
 
 type failedGraphQLSlot struct{ holdingLimits }
 
-func (failedGraphQLSlot) TakeGraphQLSlot(context.Context, int64, bool) (func(), error) {
+func (*failedGraphQLSlot) TakeGraphQLSlot(context.Context, int64, bool) (func(), error) {
 	return nil, context.DeadlineExceeded
 }
 
