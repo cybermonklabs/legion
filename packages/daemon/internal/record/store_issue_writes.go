@@ -236,7 +236,25 @@ func (s *Postgres) SetObservedCloseWaits(ctx context.Context, tx pgx.Tx, issue I
 }
 
 func (s *Postgres) IssuesWithoutCloseWaits(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
-	return queryIssues(ctx, tx, "select "+string(issueColumns)+" from issues where project = $1 and observed_close_waits is null order by key", project)
+	// Backfill reads only the close decision's inputs. The full issue projection also
+	// computes running steps from claims, which is not work the backfill needs to do.
+	rows, err := tx.Query(ctx, `select key, tree, project, phase, generation, status, coalesce(merge_number, 0),
+		coalesce(merge_repo, ''), coalesce(next_change, 0), coalesce(next_change_follows, 0),
+		coalesce(next_change_follows_repo, '')
+		from issues where project = $1 and observed_close_waits is null order by key`, project)
+	if err != nil {
+		return nil, fmt.Errorf("read close decision inputs for project %s: %w", project, err)
+	}
+	issues, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Issue, error) {
+		var issue Issue
+		err := row.Scan(&issue.Key, &issue.Tree, &issue.Project, &issue.Phase, &issue.Generation, &issue.Status,
+			&issue.Merge.Number, &issue.Merge.Repo, &issue.NextChange, &issue.NextChangeFollows, &issue.NextChangeFollowsRepo)
+		return issue, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read close decision inputs for project %s: %w", project, err)
+	}
+	return issues, nil
 }
 
 // MarkIssueMoved records at as when the daemon last saw key move. It is the one writer of

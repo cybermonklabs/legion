@@ -165,6 +165,19 @@ func (s *Postgres) OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]
 		"select "+defectColumns+" from defects where issue = $1 and "+openDefect+" order by id", issue)
 }
 
+func (s *Postgres) OpenCarriedPersonRequest(ctx context.Context, tx pgx.Tx, key string, generation uint64) (*Defect, error) {
+	request, err := scanDefect(tx.QueryRow(ctx, "select "+defectColumns+` from defects
+		where issue = $1 and carried_by = $2 and kind = $3 and role = $4 and `+openDefect+` order by id limit 1`,
+		key, generation, string(DefectKindRequest), string(RequesterPerson)))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the open request of a person carried by %s's change %d: %w", key, generation, err)
+	}
+	return &request, nil
+}
+
 // CarriedUnmergedHeads lists distinct commits whose reasons a change carried by generation or
 // earlier and marked merged, but that no counted read has proved and no person has closed over.
 // A later generation's merges need not descend from a proved commit: its branch starts at the

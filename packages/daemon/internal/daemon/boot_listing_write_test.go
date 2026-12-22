@@ -725,12 +725,12 @@ func TestABootListingsPersonsDoneEndsThatPersonsRequest(t *testing.T) {
 	}
 }
 
-// personsMoveReads is the store with its reads of whose move decides an issue out of the workflow
-// counted (workflow.Engine.PersonsMoveDecides): an issue's open defects, and the batched read of
-// open requests of a person.
+// personsMoveReads counts the listing's authority reads and the targeted request lookup
+// that a resulting new change needs to publish its close decision.
 type personsMoveReads struct {
 	record.Store
-	openDefects, openPersonRequests atomic.Int64
+	openDefects, openPersonRequests           atomic.Int64
+	carriedRequests, unrelatedCarriedRequests atomic.Int64
 }
 
 func (s *personsMoveReads) OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]record.Defect, error) {
@@ -743,10 +743,17 @@ func (s *personsMoveReads) OpenPersonRequests(ctx context.Context, tx pgx.Tx, ke
 	return s.Store.OpenPersonRequests(ctx, tx, keys)
 }
 
-// The boot listing reads whose move decides once for the whole listing: three closed children out
-// of the workflow, each behind a listing whose done matches its record's, as a comment after the
-// close leaves one, cost one batched read and no read of one issue's defects. Only the child that
-// holds a person's open request has its event log read (listedWrite).
+func (s *personsMoveReads) OpenCarriedPersonRequest(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*record.Defect, error) {
+	s.carriedRequests.Add(1)
+	if issue != writeChild {
+		s.unrelatedCarriedRequests.Add(1)
+	}
+	return s.Store.OpenCarriedPersonRequest(ctx, tx, issue, generation)
+}
+
+// Three closed children with a newer listing cost one batched authority read and no full
+// defect reads. Only the child with a person's request needs an event log read and a
+// targeted lookup for the close decision of its next change.
 func TestABootListingReadsWhoseMoveDecidesOnceForTheListing(t *testing.T) {
 	t.Parallel()
 	reads := &personsMoveReads{Store: record.NewStore()}
@@ -776,6 +783,9 @@ func TestABootListingReadsWhoseMoveDecidesOnceForTheListing(t *testing.T) {
 	}
 	if got := reads.openPersonRequests.Load(); got != 1 {
 		t.Fatalf("the listing read the open requests of a person %d times, want once", got)
+	}
+	if got, unrelated := reads.carriedRequests.Load(), reads.unrelatedCarriedRequests.Load(); got != 1 || unrelated != 0 {
+		t.Fatalf("the listing looked up %d carried requests (%d for other issues), want one for %s", got, unrelated, writeChild)
 	}
 	for _, key := range append([]string{writeChild}, others...) {
 		want := 0

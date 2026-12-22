@@ -22,12 +22,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// storeBeforeTheLegacyWaitConversion is a database of its own as a daemon of the release before the
-// conversion of legacy waits left it: every embedded migration stamped below
-// legacyAgentWaitsMigration, applied as the store applies one (the SQL and its schema_version row in
-// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. Its
-// Migrate is the deploy of this release: it applies what the binary embeds at or above that stamp,
-// and a release that ships no conversion of legacy waits embeds none there.
+// storeBeforeTheLegacyWaitConversion applies the migrations that precede the conversion, so
+// 20261217084907_core_agent_wait has marked each wait for an agent 0. It also applies the
+// close decision column that the current fixture writers need. The test deploys the conversion
+// with Store.Migrate after it records the legacy wait.
 func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -42,8 +40,8 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyAgentWaitsMigration {
-			break
+		if migration.Version >= legacyAgentWaitsMigration && migration.Version != migrations.ObservedCloseWaits {
+			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, migration.SQL); err != nil {

@@ -73,6 +73,7 @@ func TestTheStateRouteAndEventsAgreeOnWhichClosesWait(t *testing.T) {
 		request         claim.Role
 		person          string
 		waits           bool
+		boot            bool
 	}{
 		{name: "ordinary issue"},
 		{name: "verifying", verifying: true, waits: true},
@@ -82,6 +83,8 @@ func TestTheStateRouteAndEventsAgreeOnWhichClosesWait(t *testing.T) {
 		{name: "the person's next change before a pull request", next: true, request: record.RequesterPerson, person: "the-asker", waits: true},
 		{name: "the operator's unnamed request before a pull request", next: true, request: record.RequesterPerson, waits: true},
 		{name: "next change with no requester or pull request", next: true},
+		{name: "boot backfills a person's next change before a pull request", boot: true, next: true, request: record.RequesterPerson, waits: true},
+		{name: "boot backfills a next change with no requester or pull request", boot: true, next: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			key := fmt.Sprintf("LEGION-%d", 570+i)
@@ -95,7 +98,7 @@ func TestTheStateRouteAndEventsAgreeOnWhichClosesWait(t *testing.T) {
 			})
 			assertView(key, "", current)
 			assertChanges(key, "")
-			commit(func(ctx context.Context, tx pgx.Tx) error {
+			write := func(ctx context.Context, tx pgx.Tx) error {
 				if tc.verifying {
 					issue.OwnState = record.IssueVerifying
 					return records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Verifying})
@@ -116,7 +119,24 @@ func TestTheStateRouteAndEventsAgreeOnWhichClosesWait(t *testing.T) {
 					pr.MergedAsOwn, pr.MergeSHA, pr.MergedAt = true, "merge", pullRequestsNow
 				}
 				return records.PutPullRequest(ctx, tx, pr)
-			})
+			}
+			if tc.boot {
+				if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					if _, err := tx.Exec(ctx, "update issues set observed_close_waits = null where key = $1", key); err != nil {
+						return err
+					}
+					return write(ctx, tx)
+				}); err != nil {
+					t.Fatal(err)
+				}
+				assertView(key, "", current)
+				assertChanges(key, "")
+				commit(func(ctx context.Context, tx pgx.Tx) error {
+					return engine.BackfillCloseWaits(ctx, tx, issue.Project)
+				})
+			} else {
+				commit(write)
+			}
 			want, changes := "", ""
 			if tc.waits {
 				want, changes = "true", "null->true"

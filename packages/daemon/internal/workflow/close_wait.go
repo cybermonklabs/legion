@@ -2027,18 +2027,7 @@ func (e *Engine) personsOpenRequest(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil || !noPullRequest {
 		return nil, err
 	}
-	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
-	if err != nil {
-		return nil, err
-	}
-	for i := range open {
-		request := &open[i]
-		if request.Kind == record.DefectKindRequest && request.Role == record.RequesterPerson &&
-			request.CarriedBy == issue.NextChange {
-			return request, nil
-		}
-	}
-	return nil, nil
+	return e.store.OpenCarriedPersonRequest(ctx, tx, issue.Key, issue.NextChange)
 }
 
 func (e *Engine) refreshWrittenCloseWaits(ctx context.Context, tx pgx.Tx) error {
