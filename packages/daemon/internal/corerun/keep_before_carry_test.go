@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // keptAtCarry is the tally core whose step keeps a second ask beside the first (twoAsks) and whose
@@ -62,7 +61,7 @@ func TestACarrierSeesEveryEffectItsApplyKeeps(t *testing.T) {
 	t.Parallel()
 	pool := tallyPool(t)
 	c := &keptAtCarry{seen: map[core.EffectID][]core.EffectID{}}
-	runner := corerun.NewComposed[tallyState, tallyEvent, tallyEffect](store.NewPool(pool), c).WithClock(clocktest.New(epoch))
+	runner := corerun.NewComposed[tallyState, tallyEvent, tallyEffect](factPool(pool), c).WithClock(clocktest.New(epoch))
 	result := apply(t, runner, "s", "two-asks", tallyEvent{Kind: "add", N: 1, Ask: true})
 	var asks []core.EffectID
 	for _, f := range result.Effects {
