@@ -863,3 +863,56 @@ func TestASnapshotReadsOneViewAndRefusesEveryStatementButARead(t *testing.T) {
 		}
 	}
 }
+
+// TxStatus answers the transaction status that the store transaction's connection last read: T in
+// the transaction and its savepoint, and E for both once a statement in the savepoint failed. A
+// savepoint that ended refuses with pgx.ErrTxClosed, as its other methods do, and once the
+// transaction ended so do both. At a cut it refuses as Conn does, and so does BackendPID, whose
+// rule it shares.
+func TestTxStatusFollowsTheTransactionAndRefusesOnceItEndedOrAtACut(t *testing.T) {
+	t.Parallel()
+	database, ctx := transactionFixture(t)
+	refusal := func(read func()) (refused error) {
+		defer func() { refused, _ = recover().(error) }()
+		read()
+		return nil
+	}
+	tx := begin(t, ctx, database.Pool)
+	released := begin(t, ctx, tx)
+	commit(t, ctx, released)
+	if err := refusal(func() { store.TxStatus(released) }); !errors.Is(err, pgx.ErrTxClosed) {
+		t.Errorf("TxStatus of a released savepoint answered with no refusal (recovered %v), want pgx.ErrTxClosed", err)
+	}
+	savepoint := begin(t, ctx, tx)
+	if got := [2]byte{store.TxStatus(tx), store.TxStatus(savepoint)}; got != [2]byte{'T', 'T'} {
+		t.Fatalf("the transaction and its savepoint answer %q, want T for each", got)
+	}
+	if _, err := savepoint.Exec(ctx, `select 1 / 0`); err == nil {
+		t.Fatal("a division by zero answered no error")
+	}
+	if got := [2]byte{store.TxStatus(tx), store.TxStatus(savepoint)}; got != [2]byte{'E', 'E'} {
+		t.Fatalf("after the failed statement the transaction and its savepoint answer %q, want E for each", got)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("roll the transaction back: %v", err)
+	}
+	for name, level := range map[string]pgx.Tx{"transaction": tx, "savepoint": savepoint} {
+		if err := refusal(func() { store.TxStatus(level) }); !errors.Is(err, pgx.ErrTxClosed) {
+			t.Errorf("TxStatus of the ended %s answered with no refusal (recovered %v), want pgx.ErrTxClosed", name, err)
+		}
+	}
+	cut, err := asof.ParseCut("2026-10-01T00:00:00Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	atCut := begin(t, asof.WithCut(ctx, cut), database.Pool)
+	for name, read := range map[string]func(){
+		"TxStatus":   func() { store.TxStatus(atCut) },
+		"BackendPID": func() { store.BackendPID(atCut) },
+	} {
+		var refused *store.RefusedAtCutError
+		if err := refusal(read); !errors.As(err, &refused) {
+			t.Errorf("%s at a cut answered with no refusal (recovered %v), want RefusedAtCutError", name, err)
+		}
+	}
+}

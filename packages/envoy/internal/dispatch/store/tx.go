@@ -669,14 +669,32 @@ func (t *classedTx) Prepare(context.Context, string, string) (*pgconn.StatementD
 func (t *classedTx) Conn() *pgx.Conn                { panic(t.refuse("Tx.Conn")) }
 func (t *classedTx) LargeObjects() pgx.LargeObjects { panic(t.refuse("Tx.LargeObjects")) }
 
-// BackendPID answers the server process of tx's connection, for code that names its backend
-// to Postgres (pg_stat_activity, pg_locks). It hands out only the number, never the
-// connection, so the type's refusal of Conn stands. At a cut it refuses as Conn does.
-func BackendPID(tx pgx.Tx) uint32 {
+// pgConnOf is the connection under tx, of which BackendPID and TxStatus each hand out one reading,
+// never the connection itself, so the type's refusal of Conn stands. At a cut it refuses as Conn
+// does.
+func pgConnOf(tx pgx.Tx) *pgconn.PgConn {
 	if t, ok := tx.(*classedTx); ok && !t.state.atCut {
-		return t.inner.Conn().PgConn().PID()
+		return t.inner.Conn().PgConn()
 	}
-	return tx.Conn().PgConn().PID()
+	return tx.Conn().PgConn()
+}
+
+// BackendPID answers the server process of tx's connection, for code that names its backend
+// to Postgres (pg_stat_activity, pg_locks). At a cut it refuses as Conn does (pgConnOf).
+func BackendPID(tx pgx.Tx) uint32 { return pgConnOf(tx).PID() }
+
+// TxStatus answers the transaction status that tx's connection last read from Postgres: 'T' in a
+// transaction, 'E' in one a failed statement aborted, and 'I' outside any. At a cut it refuses as
+// Conn does (pgConnOf), whether or not tx has ended. Otherwise, a store transaction or savepoint
+// whose level has ended panics with pgx.ErrTxClosed, the error its Begin, Commit, Rollback and
+// statement, batch and copy methods answer then (refusal): the end of the outermost level ends
+// every level, and its connection may be back in the pool, where another caller's statements write
+// the status this would read. A pgx.Tx of another type is read as it is, through its own Conn.
+func TxStatus(tx pgx.Tx) byte {
+	if t, ok := tx.(*classedTx); ok && !t.state.atCut && t.closed {
+		panic(pgx.ErrTxClosed)
+	}
+	return pgConnOf(tx).TxStatus()
 }
 
 // InnerConnForTest gives a test fixture the connection hidden by the transaction type.
