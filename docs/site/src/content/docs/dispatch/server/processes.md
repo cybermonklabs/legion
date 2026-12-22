@@ -218,10 +218,10 @@ What the two processes share, and what each keeps to itself:
 
 - The parent status fix runs once per database, before any server of the release serves.
   With `DISPATCH_PARENT_STATUS_RULE=on`, it is a release pass (`api.RunParentStatusFix`, `parentStatusReleasePass` in `cmd/dispatch/release_passes.go`): `envoy-dispatch migrate` runs it, or, with `DISPATCH_MIGRATE_STEP` off, the boot runs it after every caller of the lease pool has reserved its connection.
-  A step-on process runs no fix, and `/readyz` names `pass parent-status-fix` until the fix's record is there.
+  A step-on process runs no fix; `/readyz` names `pass parent-status-fix` until the fix is recorded.
   With the step off, the optional profiler, the receipt-stream checkpoint worker in `configureRuntime`, and the boot passes and fills before `buildAppContext` can start before the fix.
   A step-off process's HTTP listener and the background loops it starts after `buildAppContext`, including the events outbox, wait for the fix to finish;
-  a step-on process listens before it opens the database, its readiness gate refuses every path but `/livez`, `/readyz` and `/metrics` until the record is there and the registry of live servers has admitted the process, and it starts those loops only once both hold, some of them (the boot repairs, the decisions step, the search index build, the meaning vector partitions and index build, the display tree fill, the event store's ClickHouse migrations and the `server.started` announcer below, whose pass makes the delivery rank cutover's `ALTER` of `project_rank_orders`) only once the gate has opened.
+  a step-on process listens before it opens the database, its readiness gate serves only `/livez`, `/readyz` and `/metrics` until the fix is recorded and the registry of live servers admits the process, and it starts those loops only once both hold, some (the boot repairs, the decisions step, the search index build, the meaning vector partitions and index build, the display tree fill, the event store's ClickHouse migrations and the `server.started` announcer below) only after the gate opens.
   One process takes the lease `parent-status-fix` and runs the fix: it unlinks each open issue from its `done` parent, then moves each not-started ancestor of an issue in work to `in_progress`, the highest first.
   Each change is one write through the `PATCH`'s write core with the rule on, as Dispatch's system actor (`parent-status-rule`), with a comment on the issue it changes.
   That process then writes the record of the fix, the one row of `parent_status_fix` ([migration `20261120131444`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261120131444_parent_status_fix.up.sql)).
@@ -275,6 +275,7 @@ What the two processes share, and what each keeps to itself:
   Each process looks every 5 seconds, and an advisory lock keeps two from inserting or publishing at once.
   So a roll announces nothing until its last old process is gone, a restart of every process on one commit announces nothing, and a rollback to an earlier commit announces it again.
   A process whose NATS is down announces into the table and leaves the publish to one whose bus answers.
+  A step-on process starts its announcer only once its readiness gate has opened, since an agreeing pass of it can make the delivery rank cutover, which alters `project_rank_orders`.
   Builds before this registry do not register:
   the first release that carries it announces as soon as its own processes agree, and a process of an earlier release that starts during that release still publishes its own start, so that release is deployed with no process of the earlier one serving beside it (production ran one pod with `Recreate` for it).
 
