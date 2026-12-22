@@ -2384,9 +2384,12 @@ func expiryOf(token map[string]any) (time.Time, bool) {
 // as it matches that registration, and its token never gains issue-create. Only a pod of an
 // account BROKER_POD_CHILD_ACCOUNTS lists (ExchangeConfig.PodChildAccounts) has children: a pod
 // that can read another pod's recorded id before its registration lands could otherwise mint
-// under it first. A name the configuration fixes or reserves is no child's: the store is not
-// asked, and the claim decides it as it decides any. A trade the child rule does not admit keeps
-// the refusal of a pod no registration names.
+// under it first. A child's token lives the shorter of the provider's lifetime and
+// childAccessLifetime (capChildLifetime), so a token minted just before its parent's registration
+// ends, or a registration of its name lands, outlives that by fifteen minutes at most. A name the
+// configuration fixes or reserves is no child's: the store is not asked, and the claim decides it
+// as it decides any. A trade the child rule does not admit keeps the refusal of a pod no
+// registration names.
 func (p *Provider) registeredPodSession(ctx context.Context, request oauth2.Requester, session *oauthstore.ExchangeSession) error {
 	if session.Instance == "" {
 		return nil
@@ -2432,6 +2435,7 @@ func (p *Provider) registeredPodSession(ctx context.Context, request oauth2.Requ
 				WithHintf("No registration says this pod may write under the session name '%s'. A pod writes under a session name its deployment registered for it.", name))
 		}
 		session.Registrar, session.ChildOf, session.ChildBound = child, parent, first
+		capChildLifetime(session, p.exchange.lifetimeClock().Now())
 		return nil
 	}
 	session.Registrar = registered
@@ -2452,6 +2456,29 @@ func (p *Provider) podSessionChild(ctx context.Context, principal, pod, name str
 		return "", "", false, nil
 	}
 	return p.store.PodSessionChild(ctx, principal, pod, name)
+}
+
+// childAccessLifetime is the longest a session pod's child's token lives (capChildLifetime).
+const childAccessLifetime = 15 * time.Minute
+
+// capChildLifetime holds a child's token to childAccessLifetime counted from now, the moment its
+// trade was admitted, or to the lifetime the exchange already decided where that ends sooner
+// (oauthstore.ExchangeSession.AccessLifetime and AccessDeadline). A decided lifetime that never
+// started already expires the token at once (SetExpiresAt) and is left so; the parent's own
+// trades are not touched.
+func capChildLifetime(session *oauthstore.ExchangeSession, now time.Time) {
+	deadline := now.UTC().Add(childAccessLifetime)
+	if session.AccessLifetime > 0 {
+		if session.AccessDeadline.IsZero() {
+			return
+		}
+		if deadline.Before(session.AccessDeadline) {
+			session.AccessDeadline = deadline
+		}
+		session.AccessLifetime = min(session.AccessLifetime, childAccessLifetime)
+		return
+	}
+	session.AccessLifetime, session.AccessDeadline = childAccessLifetime, deadline
 }
 
 // logPodChild logs a session pod's child session's first trade once it has committed: the one

@@ -974,11 +974,17 @@ for it and frees the claim it wrote. The broker logs a child's first trade at IN
 `broker: bound a session pod's child session name under its session's registration`, naming the
 principal, the pod, the session, the parent session and the registrar.
 
+A child's token lives the shorter of `BROKER_ACCESS_TOKEN_SECONDS` and 900 seconds, whatever the
+setting, and the pod's own tokens keep the setting. A child's trade holds its parent registration,
+then the child's binding, then the name's claim, each until the trade commits, so a release or a
+renewal of the parent and a registration of the child's name each wait for a trade in flight,
+and the next trade after a release is refused.
+
 Two limits remain. A pod of a listed account that learns a fresh id another way before that id's
 registration lands could bind it as its child; the registration then ends the child and frees the
-name. And a child's token, like every token the exchange mints, lives to its own expiry, at most
-`BROKER_ACCESS_TOKEN_SECONDS` (900 seconds by default) after its parent's registration ends or a
-registration of its name lands: the end refuses the next trade and revokes no token.
+name. And a child's token lives to its own expiry, at most 900 seconds after its parent's
+registration ends or a registration of its name lands: the end refuses the next trade and revokes
+no token.
 
 The token exchange refuses a pod's trade under a live registration that another registrar wrote,
 or under a name bound to no registrar, `invalid_grant`, with a description that begins

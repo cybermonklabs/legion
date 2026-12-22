@@ -678,13 +678,19 @@ func (s *Store) PodSessionRegistered(ctx context.Context, podUID, session, jkt s
 // handover. A name the configuration fixes or reserves is refused there; the provider asks nothing
 // of this for such a name.
 //
-// The binding is read with a share lock (childBinding), held until the exchange's transaction
-// ends, and a first trade holds the row it inserts the same way. A registration of the name
-// updates that row in its trigger, so it waits for the trade to commit and then frees the claim
-// the trade wrote; a trade that reads the row after a registration committed finds no child marks
-// and is refused. So no child trade can claim the name again after a registration freed it.
-// principal is the pod's principal; the binding records it, and the trigger frees only a claim of
-// that principal.
+// The trade takes its locks in one order, held until the exchange's transaction ends: the parent
+// registration's row (oauth_pod_sessions, a share lock), then the child's binding
+// (pod_session_registrars, a share lock, childBinding; a first trade holds the row it inserts the
+// same way), then the claim (oauth_session_bindings, BindExchangeSession's row lock). A release or a
+// renewal of the parent updates the parent's row, so it waits for a trade in flight, and a trade
+// that reads the row after a release committed finds it released and is refused: no release lands
+// between a trade's check of its parent and its mint. A registration of the name updates the
+// binding in its trigger, so it waits for the trade to commit and then frees the claim the trade
+// wrote; a trade that reads the binding after a registration committed finds no child marks and is
+// refused, so no child trade claims the name again after a registration freed it. A registration's
+// trigger locks the name's binding and then its claim, the same order, and a registration or a
+// release of another name locks none of a trade's rows. principal is the pod's principal; the
+// binding records it, and the trigger frees only a claim of that principal.
 func (s *Store) PodSessionChild(ctx context.Context, principal, podUID, session string) (registrar, parent string, first bool, err error) {
 	if !childSessionShape.MatchString(session) || principal == "" {
 		return "", "", false, nil
@@ -694,7 +700,8 @@ func (s *Store) PodSessionChild(ctx context.Context, principal, podUID, session 
 	}
 	rows, err := s.db(ctx).Query(ctx, `select p.session, p.registrar
 		from oauth_pod_sessions p join pod_session_registrars b on b.session_name = p.session and b.registrar = p.registrar
-		where p.pod_uid = $1 and p.expires_at > now() and p.released_at is null and p.jkt is null and b.child_pod_uid is null`, podUID)
+		where p.pod_uid = $1 and p.expires_at > now() and p.released_at is null and p.jkt is null and b.child_pod_uid is null
+		for share of p`, podUID)
 	if err != nil {
 		return "", "", false, fmt.Errorf("read the pod's own session registration: %w", err)
 	}

@@ -45,14 +45,54 @@ func (ts *testServer) childBindings(t *testing.T) []string {
 // answered 200 with an access token, which it answers; what names the trade.
 func (ts *testServer) podTrade(t *testing.T, what, pod, session string) string {
 	t.Helper()
+	token, _ := ts.podTradeLife(t, what, pod, session)
+	return token
+}
+
+// podTradeLife is podTrade that also answers the token's expires_in, in seconds.
+func (ts *testServer) podTradeLife(t *testing.T, what, pod, session string) (string, int) {
+	t.Helper()
 	answer := tokenEndpointCall(t, ts.URL, newSigningKey(t), podExchangeForm(ts.rolesTradeToken(t, pod), session))
 	var body struct {
 		AccessToken string `json:"access_token"`
+		ExpiresIn   int    `json:"expires_in"`
 	}
 	if err := json.Unmarshal(answer.body, &body); err != nil || answer.status != http.StatusOK || body.AccessToken == "" {
 		t.Fatalf("%s: %s's trade under %s = %d %s, want 200 with an access token", what, pod, session, answer.status, strings.TrimSpace(string(answer.body)))
 	}
-	return body.AccessToken
+	return body.AccessToken, body.ExpiresIn
+}
+
+// TestAChildsTokenLivesAtMostFifteenMinutes: on a broker whose tokens live an hour
+// (BROKER_ACCESS_TOKEN_SECONDS=3600), pod P's token for its own session S lives the hour, its
+// child's token lives 900 seconds at most, and P's next token for S still lives the hour: a child
+// is held to the shorter of the configured lifetime and fifteen minutes, so a token minted just
+// before its parent's registration ends outlives it by fifteen minutes at most, and the parent's
+// token is unchanged.
+func TestAChildsTokenLivesAtMostFifteenMinutes(t *testing.T) {
+	t.Parallel()
+	ts := newProfiledTestServer(t, "", func(*api.Deps) {}, ciphertest.WithPodChildAccounts(ciphertest.ExchangeRolesAccount),
+		ciphertest.WithTokenLifetime(time.Hour))
+	const s, p = "session-p", "pod-uid-p"
+	daemonA := ts.accountToken(t, daemonAccount, "", time.Hour)
+	ts.admits(t, "A's registration of "+p+" for "+s, daemonA, ts.rolesPodToken(t, p), p, s)
+	hour := func(what string, life int) {
+		t.Helper()
+		if life < 3500 || life > 3600 {
+			t.Errorf("%s lives %d s, want the configured hour (3600 s)", what, life)
+		}
+	}
+	_, parentLife := ts.podTradeLife(t, "the parent's trade", p, s)
+	hour(p+"'s token for "+s, parentLife)
+	childToken, childLife := ts.podTradeLife(t, "a child's trade", p, childOfP)
+	if childLife < 800 || childLife > 900 {
+		t.Errorf("%s's token for its child %s lives %d s, want at most 900 s, the child's cap, and close to it", p, childOfP, childLife)
+	}
+	if left := time.Until(time.Unix(ts.readsBack(t, "the child's token", childToken).ExpiresAt, 0)); left > 900*time.Second || left < 800*time.Second {
+		t.Errorf("the child's token reads back expiring in %s, want at most 900 s and close to it", left.Round(time.Second))
+	}
+	_, againLife := ts.podTradeLife(t, "the parent's next trade", p, s)
+	hour(p+"'s next token for "+s, againLife)
 }
 
 // tradesUnder fails the test unless pod's trade under session is answered 200 with an access token;

@@ -143,3 +143,52 @@ func TestARegistrationFreesOnlyTheChildsOwnClaim(t *testing.T) {
 		t.Fatalf("the binding of %s after the registration reads %q, %v; want no child marks", childID, marks, err)
 	}
 }
+
+// TestAReleaseWaitsForAChildsTradeInFlightThenRefusesTheNext: pod P, registered for S with no
+// key, opens a trade of its child C, which reads its parent registration. A release of S by its
+// registrar then waits, read as a lock wait in pg_stat_activity, and does not commit while the
+// trade is in flight. Once the trade claims C and commits, the release commits, and P's next child
+// trade is refused: the trade holds its parent registration until it commits, so a release never
+// lands between a trade's check of the parent and its mint.
+func TestAReleaseWaitsForAChildsTradeInFlightThenRefusesTheNext(t *testing.T) {
+	ctx := context.Background()
+	s, pool := newStore(t)
+	const p, parent = "pod-uid-p", "session-p"
+	if _, err := s.RegisterPodSession(ctx, registrarA, registeredAccount, p, parent, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	_, claim := childTrade(t, s, p)
+	released := make(chan error, 1)
+	go func() {
+		_, err := s.ReleasePodSessions(ctx, registrarA, []string{parent})
+		released <- err
+	}()
+	for waiting := false; !waiting; {
+		select {
+		case err := <-released:
+			t.Fatalf("the release of %s committed (%v) while %s's child trade under it was in flight; want it to wait for the trade", parent, err, p)
+		case <-time.After(50 * time.Millisecond):
+		}
+		if err := pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity
+			where datname = current_database() and wait_event_type = 'Lock')`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claim()
+	select {
+	case err := <-released:
+		if err != nil {
+			t.Fatalf("the release of %s: %v", parent, err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatalf("the release of %s did not commit within 30 s of the child trade's commit", parent)
+	}
+	next, err := s.BeginTX(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Rollback(next) }()
+	if registrar, _, _, err := s.PodSessionChild(next, childPrincipal, p, childID); registrar != "" || err != nil {
+		t.Fatalf("PodSessionChild for %s under %s after the release of %s = %q, %v; want no registrar: the parent is released", p, childID, parent, registrar, err)
+	}
+}

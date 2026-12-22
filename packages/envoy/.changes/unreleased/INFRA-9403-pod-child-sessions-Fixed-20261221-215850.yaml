@@ -9,7 +9,8 @@ body: |-
   no declared handover names, and no principal holds, while the pod holds exactly one live
   registration that names no key (a session pod's own session), and binds the name to that
   registration's registrar as that pod's child (migration 0068). The child's token names the pod's
-  own subject, person and projects, it trades only while that registration is live, another pod is
+  own subject, person and projects and lives at most 15 minutes, it trades only while that
+  registration is live (a release waits for a trade in flight), another pod is
   refused its name, its claim takes no name another principal holds, and its token never gains
   `issue-create`. Any registration of the name, by a broker of any build, ends the child and frees
   its claim (a trigger on `oauth_pod_sessions`). Unset, no pod trades for a child: list only an

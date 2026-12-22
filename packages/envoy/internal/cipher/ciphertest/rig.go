@@ -460,6 +460,12 @@ func WithAccessLifetime(d time.Duration) Option {
 	return func(c *rigConfig) { c.accessLifetime = d }
 }
 
+// WithTokenLifetime sets how long the access tokens NewOAuthProvider's provider issues live, as
+// BROKER_ACCESS_TOKEN_SECONDS sets it; fifteen minutes when not given.
+func WithTokenLifetime(d time.Duration) ProviderOption {
+	return func(c *providerConfig) { c.accessLifetime = d }
+}
+
 // WithProfiles serves file as the deployment's profiles file, the JSON BROKER_PROFILES_FILE
 // names (policytest.ProfilesFile builds one), so a test asks for a profile by its name as a session
 // of a deployment that lists it does. Every github-app secret the policy serves is a profile's or
