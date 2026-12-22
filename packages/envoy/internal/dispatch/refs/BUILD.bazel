@@ -86,6 +86,7 @@ go_library(
 
 go_test(
     name = "refs_test",
+    size = "large",  # keep
     timeout = "long",  # keep
     srcs = [
         "ask_anchor_artifact_test.go",
