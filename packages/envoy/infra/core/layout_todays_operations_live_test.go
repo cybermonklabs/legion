@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -25,9 +26,9 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// todayStaticKinds are the reviewed kinds whose operations the rig's static users run, by name: a
-// listener's own user, a listener's host user and a host's run the listener's, the webhook
-// listener's host user the webhook listener's, and the session user a session's.
+// todayStaticKinds are the reviewed kinds the rig's static users run the operations of. A
+// listener host's user and a host's run the listener's, and a webhook listener's host user the
+// webhook listener's, since their grants are built on that listener's grant.
 var todayStaticKinds = map[string]string{
 	rigListener:     natsgrant.KindListener,
 	rigListenerHost: natsgrant.KindListener,
@@ -49,7 +50,16 @@ var todayStaticKinds = map[string]string{
 // JetStream request is answered with no API error and names what it asked for, a pull delivers a
 // message of its consumer, and an acknowledgement is confirmed and takes its message from the
 // consumer's pending count. Between two test users of CLIENTS a nested request, answered after a
-// stream info of the responder's own, carries that info, and an SDK service answers.
+// stream info of the responder's own, carries that info, and an SDK service answers. At the
+// containment cut each push consumer a client makes today, on a connection whose inbox prefix is
+// its per-account prefix, delivers into CLIENTS: envoy-dispatch's three durables on the
+// notification stream and its key watches of the redelivery, CI state and merge-state buckets,
+// under each Dispatch client, and a listener's durable on the notification stream and a key watch
+// in each other store account it makes consumers in, by each member of the listener family and by
+// Edge; each durable's acknowledgement is confirmed. The same push consumer on a connection of the
+// bare inbox root delivers nothing, nor does a listener's in LEGACY and ROLECLAIMS on a connection
+// under nats.go's root's per-account prefix, which neither exports: the server finds no subscriber
+// of its deliver subject in the store account and keeps the message pending.
 func TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {
@@ -73,6 +83,11 @@ func TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS(t *testing.T) {
 			d := startTodayRig(t, run.step, clients)
 			for _, c := range clients {
 				t.Run(c.name, func(t *testing.T) { d.drive(t, step, c) })
+			}
+			for _, m := range todayFamily {
+				if member, ok := d.family[m.name]; ok {
+					t.Run("family-"+m.name, func(t *testing.T) { d.switchedFamily(t, member, m.name) })
+				}
 			}
 			t.Run("nested-request", d.nestedRequest)
 			t.Run("sdk-reply", d.sdkReply)
@@ -178,7 +193,8 @@ func todayCallOf(t *testing.T, op reviewed.SupportedOperation) todayCall {
 // account the step holds it in, with a store-side connection there: a seed message in each, and a
 // message on each subject a reviewed direct get reads. The watcher, a test user of CLIENTS allowed
 // every subscription, receives the core publishes; the responder and the requester make the
-// nested request and the SDK call.
+// nested request and the SDK call; at the containment cut each member of todayFamily has its
+// switched user (todaySwitched), by name.
 type todayRig struct {
 	hub     *rigHub
 	s       *rigServer
@@ -189,6 +205,7 @@ type todayRig struct {
 	filters              map[string]string
 	watcher              *rigClient
 	responder, requester *rigStatic
+	family               map[string]*rigStatic
 }
 
 func startTodayRig(t *testing.T, step natslayout.Step, clients []todayClient) *todayRig {
@@ -207,8 +224,6 @@ func startTodayRig(t *testing.T, step natslayout.Step, clients []todayClient) *t
 			needed[call.stream] = true
 		}
 	}
-	streams := slices.Sorted(maps.Keys(needed))
-	sides, added := storeSides(t, natsLayout(t, step), streams...)
 	watcher := &rigStatic{name: "fixture-today-watcher", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{"layout.today.watcher"}, Subscribe: []string{">"}}}
 	d := &todayRig{
 		sides:     map[string]*rigClient{},
@@ -216,8 +231,27 @@ func startTodayRig(t *testing.T, step natslayout.Step, clients []todayClient) *t
 		filters:   map[string]string{},
 		responder: &rigStatic{name: "fixture-today-responder", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{"$JS.API.>", "$SRV.>", "_INBOX.>"}, Subscribe: []string{"layout.>", "$SRV.>", "_INBOX.>"}}},
 		requester: &rigStatic{name: "fixture-today-requester", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{"layout.>"}, Subscribe: []string{"_INBOX.>"}}},
+		family:    map[string]*rigStatic{},
 	}
-	r := startStepRig(t, step, nil, "released", append(added, watcher, d.responder, d.requester)...)
+	users := []*rigStatic{watcher, d.responder, d.requester}
+	if step == natslayout.StepContainment {
+		for _, m := range todayFamily {
+			d.family[m.name] = todaySwitched(t, m.name, m.kind, m.webhook)
+			users = append(users, d.family[m.name])
+		}
+		for _, account := range todayListenerAccounts {
+			needed[account.stream] = true
+		}
+		for kind := range kinds {
+			for _, p := range todayPushConsumers(kind) {
+				needed[p.stream] = true
+			}
+		}
+	}
+	streams := slices.Sorted(maps.Keys(needed))
+	sides, added := storeSides(t, natsLayout(t, step), streams...)
+	in := productionInputs(t, []string{rigEdge})
+	r := startStepRig(t, step, &in, "released", append(added, users...)...)
 	d.hub, d.s = r.hub, r.s
 	d.watcher = static(t, r.s.url, watcher.name, watcher.seed)
 	byAccount := map[string]*rigClient{}
@@ -304,31 +338,29 @@ func (d *todayRig) connect(t *testing.T, c todayClient) (*rigClient, *core.Rules
 	return static(t, d.s.url, c.name, d.hub.seeds[c.name]), u.Publish
 }
 
-// todayAdmits reports whether rules admit a publish of subject by the server's subject matcher: an
-// allow covers it and no deny does.
-func todayAdmits(rules *core.Rules, subject string) bool {
-	covers := func(patterns []string) bool {
-		return slices.ContainsFunc(patterns, func(pattern string) bool { return natsserver.SubjectMatchesFilter(subject, pattern) })
-	}
-	return covers(rules.Allow) && !covers(rules.Deny)
-}
-
 // drive connects as c, requires CLIENTS to hold it, and runs each operation of c's kind it runs at
 // step, each its own subtest, then deletes every consumer they name, so the next client makes its
 // own. The callout's client runs each crossing of its kind with no read of its grant, which Cipher
 // builds and TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount holds to admit every
 // crossing, and no core publish, which that test holds no grant to; a static user runs each
-// crossing and core publish its rendered grant admits.
+// crossing and core publish its rendered grant admits. At the containment cut c then makes each
+// push consumer of todayPushConsumers its grant admits twice: on a connection whose inbox prefix
+// is its root's per-account prefix, and on its connection of the bare root; and Edge makes a
+// listener's push consumers in JETSTREAM, LEGACY, ROLECLAIMS and CISTATE (todayListenerAccounts).
 func (d *todayRig) drive(t *testing.T, step string, c todayClient) {
 	conn, publish := d.connect(t, c)
+	var grant *clientsGrant
+	if publish != nil {
+		grant = &clientsGrant{allow: publish.Allow, deny: publish.Deny}
+	}
 	require.Equal(t, natslayout.ClientsAccount, d.s.account(t, conn.Conn), "%s's account", c.name)
 	var ops []reviewed.SupportedOperation
 	for _, op := range reviewed.SupportedOperations() {
 		switch {
 		case op.Kind != c.kind || !op.AppliesTo(step):
-		case publish == nil && op.Crosses:
+		case grant == nil && op.Crosses:
 			ops = append(ops, op)
-		case publish != nil && (op.Crosses || op.Operation == reviewed.OperationCorePublish) && todayAdmits(publish, op.Subject):
+		case grant != nil && (op.Crosses || op.Operation == reviewed.OperationCorePublish) && grant.admits(op.Subject):
 			ops = append(ops, op)
 		}
 	}
@@ -346,6 +378,292 @@ func (d *todayRig) drive(t *testing.T, step string, c todayClient) {
 			require.NoError(t, err, "the store side's delete of %s.%s", call.stream, call.consumer)
 		}
 	}
+	if step != string(natslayout.StepContainment) {
+		return
+	}
+	machine, root := d.identity(t, c)
+	if c.kind == natsgrant.KindEdgeListener {
+		under := func(t *testing.T, inbox string) *rigClient { return d.connectUnder(t, c, inbox) }
+		d.switchedAccounts(t, conn, under, machine, func(account string) string { return todayPrefix(root, account) })
+	}
+	for _, p := range todayPushConsumers(c.kind) {
+		if grant != nil && !grant.admits(p.createSubject()) {
+			continue
+		}
+		t.Run("push/"+p.label, func(t *testing.T) { d.pushSwitched(t, d.connectUnder(t, c, todayPrefix(root, p.account)), p) })
+		t.Run("unswitched/"+p.label, func(t *testing.T) { d.pushUnswitched(t, conn, p) })
+	}
+}
+
+// todayPrefix is root's per-account inbox prefix in account, <root>.<account word>, JETSTREAM's
+// word being notifications. At the containment cut a push delivery reaches CLIENTS only under such
+// a prefix, while a request reply comes back through the service import's response under either
+// prefix.
+func todayPrefix(root, account string) string {
+	return root + "." + natslayout.AccountWord(account)
+}
+
+// todayListenerAccounts are the store accounts a listener makes consumers in, each with a stream
+// of it: the notification stream, whose durable a listener makes, and a bucket it watches in each
+// other; and whether the account exports nats.go's root's per-account prefix to CLIENTS at the
+// containment cut. LEGACY and ROLECLAIMS export none: at the cut only the listener family and
+// Edge watch there, each under its own prefix.
+var todayListenerAccounts = []struct {
+	account, stream string
+	defaultRoot     bool
+}{
+	{natslayout.JetStreamAccount, bus.Stream, true},
+	{natslayout.LegacyAccount, kvStream(bus.InterestBucket), false},
+	{natslayout.RoleClaimsAccount, kvStream(bus.RoleClaimBucket), false},
+	{natslayout.CIStateAccount, kvStream(bus.CIStateBucket), true},
+}
+
+// todayFamily are the rig's listener family, every static user that runs a listener, by the kind
+// and webhook input core.KindGrant renders its grant from, Dispatch's listener among them.
+var todayFamily = []struct {
+	name    string
+	kind    core.UserKind
+	webhook bool
+}{
+	{rigListener, core.KindListener, false},
+	{rigListenerHost, core.KindListenerHost, false},
+	{rigWebhook, core.KindListenerHost, true},
+	{rigHost, core.KindHost, false},
+	{rigDispatch, core.KindDispatch, false},
+}
+
+// todaySwitched is a test user of CLIENTS under the grant core.KindGrant renders for a member of
+// the listener family, whose one inbox subscribe is nats.go's _INBOX.>, with a subscribe of its
+// per-account prefixes added. No rendered grant holds that subscribe, so the rows run this test
+// user.
+func todaySwitched(t *testing.T, name string, kind core.UserKind, webhook bool) *rigStatic {
+	t.Helper()
+	grant, ok := core.KindGrant(kind, name, webhook)
+	require.True(t, ok)
+	return &rigStatic{name: "fixture-switched-" + name, account: natslayout.ClientsAccount, grant: natsgrant.Permissions{
+		Publish: grant.Publish.Allow, PublishDeny: grant.Publish.Deny,
+		Subscribe: append(slices.Clone(grant.Subscribe.Allow), natsgrant.ReplyRoot+".listener."+name+".>"), SubscribeDeny: grant.Subscribe.Deny,
+	}}
+}
+
+// switchedFamily is switchedAccounts for a member of the listener family, whose per-account
+// prefixes are listenerPrefix's and whose bare root is nats.go's. In each account that exports no
+// per-account prefix of nats.go's root, the member's same push consumer on a connection under that
+// prefix, <root>.<account word>, delivers nothing either.
+func (d *todayRig) switchedFamily(t *testing.T, member *rigStatic, machine string) {
+	c := static(t, d.s.url, member.name, member.seed)
+	require.Equal(t, natslayout.ClientsAccount, d.s.account(t, c.Conn), "%s's account", member.name)
+	under := func(t *testing.T, inbox string) *rigClient {
+		return static(t, d.s.url, member.name, member.seed, natsgo.CustomInboxPrefix(inbox))
+	}
+	d.switchedAccounts(t, c, under, machine, func(account string) string { return listenerPrefix(machine, account) })
+	for _, a := range todayListenerAccounts {
+		if a.defaultRoot {
+			continue
+		}
+		p := todayListenerPush(machine, a.account, a.stream)
+		t.Run("default-"+p.label, func(t *testing.T) {
+			d.pushUnswitched(t, under(t, todayPrefix(strings.TrimSuffix(natsgo.InboxPrefix, "."), a.account)), p)
+		})
+	}
+}
+
+// switchedAccounts: in each store account of todayListenerAccounts, the listener of machine makes
+// the push consumer it makes there (todayListenerPush) on a connection under(prefix(account)),
+// whose inbox prefix is its per-account prefix, and the same on base, its connection of its bare
+// root.
+func (d *todayRig) switchedAccounts(t *testing.T, base *rigClient, under func(t *testing.T, inbox string) *rigClient, machine string, prefix func(account string) string) {
+	for _, a := range todayListenerAccounts {
+		p := todayListenerPush(machine, a.account, a.stream)
+		t.Run(p.label, func(t *testing.T) { d.pushSwitched(t, under(t, prefix(a.account)), p) })
+		t.Run("unswitched-"+p.label, func(t *testing.T) { d.pushUnswitched(t, base, p) })
+	}
+}
+
+// todayListenerPush is the push consumer the listener of machine makes on stream in account: its
+// durable on the notification stream, a key watch of a bucket's stream, labelled by the account's
+// word.
+func todayListenerPush(machine, account, stream string) todayPush {
+	word := natslayout.AccountWord(account)
+	if stream == bus.Stream {
+		return todayPush{label: word, account: account, stream: stream, name: bus.ListenerDurable(machine), acks: true}
+	}
+	return todayKeyWatch(word, account, strings.TrimPrefix(stream, "KV_"), "watch-"+bus.ListenerSpelling(machine))
+}
+
+// connectUnder connects as c again with inbox as its inbox prefix.
+func (d *todayRig) connectUnder(t *testing.T, c todayClient, inbox string) *rigClient {
+	t.Helper()
+	if !c.static {
+		conn, err := service(t, d.s.url, c.kind, "", inbox)
+		require.NoError(t, err, "the callout refused %s", c.kind)
+		return conn
+	}
+	return static(t, d.s.url, c.name, d.hub.seeds[c.name], natsgo.CustomInboxPrefix(inbox))
+}
+
+// todayPush is a push consumer a client makes today: its subtest label, the store account that
+// holds its stream, the stream, its name, the filter it takes ("" for every subject), a subject
+// that filter takes ("" for the stream's seed subject), and whether it is a durable that takes
+// acknowledgements or, when not, a key watch as nats.go makes one.
+type todayPush struct {
+	label, account, stream, name, filter, subject string
+	acks                                          bool
+}
+
+// todayKeyWatch is a watch of bucket's keys, held in account, a push consumer named name and
+// labelled label.
+func todayKeyWatch(label, account, bucket, name string) todayPush {
+	return todayPush{label: label, account: account, stream: kvStream(bucket), name: name, filter: "$KV." + bucket + ".>", subject: "$KV." + bucket + ".switched"}
+}
+
+// createSubject is the consumer create the client sends, with the filter in its subject where it
+// has one, as nats.go sends it.
+func (p todayPush) createSubject() string {
+	subject := "$JS.API.CONSUMER.CREATE." + p.stream + "." + p.name
+	if p.filter != "" {
+		subject += "." + p.filter
+	}
+	return subject
+}
+
+// todayPushConsumers are the push consumers that a client of kind makes today other than a
+// listener's (switchedAccounts): envoy-dispatch's three durables on the notification stream, each
+// with the filter its intake takes, and its key watches: the webhook redelivery index's and
+// records' scans (internal/dispatch/redeliver) of the redelivery bucket in REDELIVERY, and in
+// CISTATE the CI records' watches (internal/cistore, internal/dispatch/delivery) of the CI state
+// bucket and the merge-state reads (internal/mergestate) of the merge-state bucket.
+func todayPushConsumers(kind string) []todayPush {
+	switch kind {
+	case natsgrant.KindDispatch:
+		return []todayPush{
+			{bus.DispatchDeliveryDurable, natslayout.JetStreamAccount, bus.Stream, bus.DispatchDeliveryDurable, "notifications.github.>", "notifications.github.acme.repo.push", true},
+			{bus.DispatchJobDurable, natslayout.JetStreamAccount, bus.Stream, bus.DispatchJobDurable, "notifications.github.*.*.job.>", "notifications.github.acme.repo.job.done", true},
+			{bus.DispatchLegionStateDurable, natslayout.JetStreamAccount, bus.Stream, bus.DispatchLegionStateDurable, "notifications.legion.*.state", "notifications.legion.p1.state", true},
+			todayKeyWatch("watch-redelivery", natslayout.RedeliveryAccount, bus.WebhookRedeliveryBucket, "watch-dispatch-redelivery"),
+			todayKeyWatch("watch-ci-state", natslayout.CIStateAccount, bus.CIStateBucket, "watch-dispatch-ci-state"),
+			todayKeyWatch("watch-merge-state", natslayout.CIStateAccount, bus.MergeStateBucket, "watch-dispatch-merge-state"),
+		}
+	}
+	return nil
+}
+
+// identity is c's machine id and inbox root: a static user's name, which the rig renders it for,
+// and nats.go's root; the callout entry's machine id and the inbox prefix it connects with.
+func (d *todayRig) identity(t *testing.T, c todayClient) (machine, root string) {
+	t.Helper()
+	root = strings.TrimSuffix(natsgo.InboxPrefix, ".")
+	if c.static {
+		return c.name, root
+	}
+	s := rigService(t, c.kind)
+	if s.inbox != "" {
+		root = s.inbox
+	}
+	return strings.Split(s.entry, "/")[1], root
+}
+
+// pushConsumer has c subscribe a fresh inbox of its own, under its inbox prefix as nats.go makes
+// one, and create p delivering there, starting at the stream's next message, and returns the inbox,
+// its subscription and the create's answer; the store side deletes the consumer once the test
+// ends.
+func (d *todayRig) pushConsumer(t *testing.T, c *rigClient, p todayPush) (string, *natsgo.Subscription, jetstream.ConsumerInfo) {
+	t.Helper()
+	deliver := c.NewInbox()
+	sub, err := c.SubscribeSync(deliver)
+	require.NoError(t, err)
+	require.NoError(t, c.Flush())
+	side := d.sides[p.stream]
+	t.Cleanup(func() {
+		err := rigJetStream(t, side.Conn).DeleteConsumer(context.Background(), p.stream, p.name)
+		if !errors.Is(err, jetstream.ErrConsumerNotFound) {
+			require.NoError(t, err, "the store side's delete of %s.%s", p.stream, p.name)
+		}
+	})
+	// A key watch is the ordered push consumer nats.go's watch creates: no acknowledgements, one
+	// delivery, flow control with idle heartbeats, in memory with one replica.
+	config := jetstream.ConsumerConfig{
+		Name: p.name, DeliverSubject: deliver, FilterSubject: p.filter, DeliverPolicy: jetstream.DeliverNewPolicy,
+		AckPolicy: jetstream.AckNonePolicy, MaxDeliver: 1, FlowControl: true, IdleHeartbeat: 5 * time.Second, MemoryStorage: true, Replicas: 1,
+	}
+	if p.acks {
+		config = jetstream.ConsumerConfig{
+			Name: p.name, Durable: p.name, DeliverSubject: deliver, FilterSubject: p.filter, DeliverPolicy: jetstream.DeliverNewPolicy,
+			AckPolicy: jetstream.AckExplicitPolicy,
+		}
+	}
+	body, err := json.Marshal(struct {
+		Stream string                   `json:"stream_name"`
+		Config jetstream.ConsumerConfig `json:"config"`
+	}{p.stream, config})
+	require.NoError(t, err)
+	var created jetstream.ConsumerInfo
+	answer := requireAPIAnswer(t, c.Conn, p.createSubject(), body)
+	require.NoError(t, json.Unmarshal(answer.Data, &created), "%s", answer.Data)
+	require.Equal(t, p.name, created.Name)
+	return deliver, sub, created
+}
+
+// pushed stores a message p takes from the store side and returns its body.
+func (d *todayRig) pushed(t *testing.T, p todayPush, body string) string {
+	t.Helper()
+	subject := p.subject
+	if subject == "" {
+		subject = d.seed(t, p.stream)
+	}
+	storeOn(t, d.sides[p.stream].Conn, subject, body)
+	return body
+}
+
+// pushInfo is p's consumer info as the store side reads it from the server.
+func (d *todayRig) pushInfo(t *testing.T, p todayPush) jetstream.ConsumerInfo {
+	t.Helper()
+	var info jetstream.ConsumerInfo
+	answer := requireAPIAnswer(t, d.sides[p.stream].Conn, "$JS.API.CONSUMER.INFO."+p.stream+"."+p.name, nil)
+	require.NoError(t, json.Unmarshal(answer.Data, &info), "%s", answer.Data)
+	return info
+}
+
+// pushSwitched: with p delivering to an inbox of c, whose prefix is a per-account prefix, the
+// server finds c's subscription there (push_bound) and c receives the stored message in CLIENTS;
+// where p takes acknowledgements, c's is confirmed and moves the consumer's acknowledgement floor,
+// and else the consumer counts the one delivery.
+func (d *todayRig) pushSwitched(t *testing.T, c *rigClient, p todayPush) {
+	deliver, sub, created := d.pushConsumer(t, c, p)
+	require.True(t, created.PushBound, "%s's account finds no subscriber of %s", p.stream, deliver)
+	body := d.pushed(t, p, "pushed")
+	msg, err := sub.NextMsg(testwait.UntilGiveUp(t))
+	for err == nil && msg.Header.Get("Status") != "" {
+		msg, err = sub.NextMsg(testwait.UntilGiveUp(t))
+	}
+	require.NoError(t, err, "no delivery on %s", deliver)
+	require.Equal(t, body, string(msg.Data))
+	require.True(t, strings.HasPrefix(msg.Reply, "$JS.ACK."+p.stream+"."+p.name+"."), "%s delivered %q, no message of %s", deliver, msg.Reply, p.name)
+	if !p.acks {
+		require.EqualValues(t, 1, d.pushInfo(t, p).Delivered.Consumer, "%s's deliveries", p.name)
+		return
+	}
+	requireAPIAnswer(t, c.Conn, msg.Reply, []byte("+ACK"))
+	info := d.pushInfo(t, p)
+	require.Zero(t, info.NumAckPending, "the acknowledgement on %s left its message pending", msg.Reply)
+	require.EqualValues(t, 1, info.AckFloor.Consumer, "%s's acknowledgement floor", p.name)
+}
+
+// pushUnswitched: with p delivering to an inbox of c under a prefix no export of p's account to
+// CLIENTS covers, its bare root or a per-account prefix the account does not export, the server
+// finds no subscriber of the deliver subject in that account though c holds one in CLIENTS, and
+// keeps the stored message pending and undelivered, so none reaches c.
+func (d *todayRig) pushUnswitched(t *testing.T, c *rigClient, p todayPush) {
+	deliver, sub, created := d.pushConsumer(t, c, p)
+	require.False(t, created.PushBound, "%s's account finds a subscriber of %s", p.stream, deliver)
+	d.pushed(t, p, "unswitched")
+	info := d.pushInfo(t, p)
+	require.False(t, info.PushBound, "%s's account finds a subscriber of %s", p.stream, deliver)
+	require.EqualValues(t, 1, info.NumPending, "%s holds no stored message for %s", p.name, deliver)
+	require.Zero(t, info.Delivered.Consumer, "%s delivered on %s", p.name, deliver)
+	pending, _, err := sub.Pending()
+	require.NoError(t, err)
+	require.Zero(t, pending, "%s reached CLIENTS", deliver)
 }
 
 // run runs op from c and requires the server's success.
