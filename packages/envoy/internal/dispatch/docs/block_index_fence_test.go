@@ -805,12 +805,12 @@ func requireTheUploadIsFenced(t *testing.T, database *store.Store, service *Serv
 			if err != nil {
 				return 0, fmt.Errorf("replace the document's text: %w", err)
 			}
-			version, err := ledger.QueueVersion(ctx, document, stored, []model.Actor{alice}, nil, ledger.SchemaVersionOf(document, stored))
+			version, err := ledger.QueueVersion(ctx, document, stored.Markdown, []model.Actor{alice}, nil, ledger.SchemaVersionOf(document, stored.Markdown))
 			if err != nil {
 				return 0, fmt.Errorf("queue the upload's version: %w", err)
 			}
 			ledger.WroteVersion(document, version)
-			_, write, err := service.IndexDocumentReferences(joined, document, version.Number, stored)
+			_, write, err := service.IndexDocumentReferences(joined, document, version.Number, stored.Markdown)
 			if err != nil {
 				return 0, fmt.Errorf("index version %d: %w", version.Number, err)
 			}

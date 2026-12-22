@@ -16,6 +16,7 @@ go_library(
         "controller.go",
         "controller_notices.go",
         "design_news_told.go",
+        "fact_gate.go",
         "fleet_alerts.go",
         "gateway_class.go",
         "idle.go",
@@ -36,10 +37,12 @@ go_library(
         "pod_replacement.go",
         "pool.go",
         "project_lock.go",
+        "project_release.go",
         "published_notice_keys.go",
         "release_cancel.go",
         "release_records.go",
         "role_holders.go",
+        "scoped.go",
         "state_events.go",
         "store.go",
         "task_branch_heads.go",
@@ -70,6 +73,7 @@ go_library(
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
         "//packages/envoy/pgdsn",
@@ -85,6 +89,7 @@ go_test(
     # A new migration's tests need no shared source-list edit. Gazelle preserves this glob.
     srcs = glob(["*_test.go"]),  # keep
     data = [
+        "stalled_merge_way_back.sql",
         "//:docs/rollbacks/20261130141605_deployment_roles.md",
     ] + glob(["testdata/**"]),  # keep
     deadline = 900,  # keep
@@ -123,6 +128,7 @@ go_test(
         "//packages/daemon/internal/testrollback",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
         "//packages/daemon/internal/workflow",
@@ -130,7 +136,6 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/migrationid",
         "//packages/envoy/poolguard",
-        "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",

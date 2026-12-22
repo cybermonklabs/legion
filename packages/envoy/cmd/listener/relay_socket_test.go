@@ -57,8 +57,8 @@ func TestARelaySocketForwardsAFrameAndPublishesItsReceipt(t *testing.T) {
 	if err := json.Unmarshal(frame.data(t), &item); err != nil || item.EventID != stored.EventID {
 		t.Fatalf("the frame carries %q (%v), want the stored event %s", frame.data(t), err, stored.EventID)
 	}
-	if got := frame.Headers[relayHeaderSubject]; !slices.Equal(got, []string{contracts.LegacyAgentSubject(session)}) {
-		t.Fatalf("the frame's %s header is %q, want the stored subject", relayHeaderSubject, got)
+	if got := frame.Headers[bus.RelayHeaderSubject]; !slices.Equal(got, []string{contracts.LegacyAgentSubject(session)}) {
+		t.Fatalf("the frame's %s header is %q, want the stored subject", bus.RelayHeaderSubject, got)
 	}
 
 	client.pub(frame.Reply, relayReplyReceived)
@@ -138,7 +138,7 @@ func TestARelaySocketCarriesRefusalMeasurementsToTheOwningRelay(t *testing.T) {
 	client.pub(frame.Reply, "refused:busy")
 	client.pub(frame.Reply, relayReplyNak)
 	again := client.next(30 * time.Second)
-	if again.Op != "msg" || !slices.Equal(again.Headers[relayHeaderStreamSeq], []string{strconv.FormatUint(seq, 10)}) {
+	if again.Op != "msg" || !slices.Equal(again.Headers[bus.RelayHeaderStreamSeq], []string{strconv.FormatUint(seq, 10)}) {
 		t.Fatalf("the socket sent %s after the nak, want the refused message at %d again", again.raw, seq)
 	}
 	const summary = "refusal:taken:1234:0:1:busy"
@@ -196,7 +196,7 @@ func TestARelaySocketRefusesASubjectAndAReplyItWasNotGranted(t *testing.T) {
 	// The frame names an event of the token's project, which the edge's rule passes to this
 	// socket (edgeFrameVerdict), so only the socket's subscriptions keep it away.
 	stray := &natsgo.Msg{Subject: bus.DeliverSubject(other), Reply: bus.RelayReplyPrefix + "stray.1", Data: []byte(`{"stray":true}`),
-		Header: natsgo.Header{relayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}}
+		Header: natsgo.Header{bus.RelayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}}
 	if err := publisher.PublishMsg(stray); err != nil {
 		t.Fatalf("publish a frame for %s: %v", other, err)
 	}
@@ -271,9 +271,9 @@ func TestAProbeOfASocketIsNeitherForwardedNorAnswered(t *testing.T) {
 // negative controls of all of them: an answer that has not changed, and one whose not-held
 // deadline is still ahead, keep the socket open. Each row's own control is the check of its case
 // removed, and the socket stays open.
+//
+//nolint:paralleltest // it requires each socket to close within 1 s (closeCode(time.Second)) of the broker's changed answer, and to stay open through quiet windows of 500 ms and 1 s.
 func TestAnOpenSocketClosesByTheBrokersAnswer(t *testing.T) {
-	// Not parallel: it requires each socket to close within 1 s (closeCode(time.Second)) of the
-	// broker's changed answer, and to stay open through quiet windows of 500 ms and 1 s.
 	type outcome struct {
 		code int
 		text string
@@ -366,9 +366,9 @@ func TestAnOpenSocketClosesByTheBrokersAnswer(t *testing.T) {
 // page of another origin would send (control: an Origin of the listener's own host opens); a fifth
 // socket of one session is refused 429 (control: the fourth opens); and a socket the listener
 // closes at its stop is closed 1012, and an upgrade after the stop is refused 503 by serve.
+//
+//nolint:paralleltest // it requires each socket the listener's stop closed to show its 1012 close within 2 s (closeCode(2 * time.Second)).
 func TestARelaySocketUpgradeIsRefusedAsTheWireSays(t *testing.T) {
-	// Not parallel: it requires each socket the listener's stop closed to show its 1012 close
-	// within 2 s (closeCode(2 * time.Second)).
 	rig := newRelaySocketRig(t)
 	const session, other = "ses_edge_upgrade", "ses_not_the_tokens"
 	token := "access-token-of-the-upgrading-session"
@@ -479,9 +479,9 @@ func TestARelaySocketRefusesASessionThatIsNotOneSubjectToken(t *testing.T) {
 // row establishes the blocked writer; the write wait and the close grace remain unchanged.
 // Control: end taking the data writers' lock, or the watch writing its ping in line; the
 // connection does not close within the bound.
+//
+//nolint:paralleltest // the stop and revoke rows each require the connection to close within their grace.
 func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
-	// Not parallel: the stop and revoke rows each require the connection to close within their
-	// grace.
 	for _, row := range []struct {
 		name  string
 		close func(t *testing.T, rig *relaySocketRig, token string)
@@ -584,9 +584,9 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 // fast a flood arrives decide whether the write blocks. The rig checks once an hour, so no check
 // and no ping closes the socket meanwhile. Control: end of code 0 closing nothing; the connection
 // stays as long as the client sends, and the row fails naming how long it waited.
+//
+//nolint:paralleltest // it requires the socket to drop within 12 s (relaySocketWriteWait + relaySocketCloseGrace + 1 s) of its write blocking, a write whose own deadline is 10 s.
 func TestARelaySocketWhoseWriteFailsIsDroppedAtOnce(t *testing.T) {
-	// Not parallel: it requires the socket to drop within 12 s (relaySocketWriteWait +
-	// relaySocketCloseGrace + 1 s) of its write blocking, a write whose own deadline is 10 s.
 	held := &heldWrites{deadlines: true}
 	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withHeldWrites(held))
 	const session = "ses_edge_write_fails"
@@ -684,9 +684,9 @@ const relaySocketFrameWire = 700 << 10
 // gorilla each frame whole (WriteJSON), which writes a frame past twice its buffer as one fragment
 // under its connection's write lock, and the frame's empty last fragment after it; the close waits
 // for all of the frame's data, which the client reads first, and the row names it.
+//
+//nolint:paralleltest // it reads every goroutine's stack (runtime.Stack in awaitControlWriteWaiting) for a close waiting in WriteControl, which another test's socket would also match.
 func TestARelaySocketsCloseGoesBetweenTheFragmentsOfAFrame(t *testing.T) {
-	// Not parallel: it reads every goroutine's stack (runtime.Stack in awaitControlWriteWaiting)
-	// for a close waiting in WriteControl, which another test's socket would also match.
 	held := &heldWrites{}
 	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withPendingLimits(2, 1<<30), withCloseGrace(time.Hour), withWriteWait(time.Hour), withHeldWrites(held))
 	const session = "ses_edge_held_writer"
@@ -732,9 +732,9 @@ func TestARelaySocketsCloseGoesBetweenTheFragmentsOfAFrame(t *testing.T) {
 // waits on the client's own reads, bounded only by the test binary's deadline. Control: write
 // handing gorilla each frame whole (WriteJSON); the ping waits for all of the frame's data, which
 // the client reads first, and the row names it.
+//
+//nolint:paralleltest // it reads every goroutine's stack (runtime.Stack in awaitControlWriteWaiting) for a ping waiting in WriteControl, which another test's socket would also match.
 func TestARelaySocketsPingGoesBetweenTheFragmentsOfAFrame(t *testing.T) {
-	// Not parallel: it reads every goroutine's stack (runtime.Stack in awaitControlWriteWaiting)
-	// for a ping waiting in WriteControl, which another test's socket would also match.
 	held := &heldWrites{}
 	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withPendingLimits(1<<16, 1<<30), withWriteWait(time.Hour), withHeldWrites(held))
 	const session = "ses_edge_held_ping"
@@ -803,9 +803,9 @@ func TestARelaySocketsPingGoesBetweenTheFragmentsOfAFrame(t *testing.T) {
 // the socket closing 1013 slow_consumer once its subscription dropped a frame (forward reading
 // Subscription.Dropped); the client reads the first frame and then that close, and the row fails
 // naming it.
+//
+//nolint:paralleltest // it requires the socket to stay open through a 1 s quiet window (stillOpen(time.Second)) after nats.go dropped frames ahead of its queue.
 func TestARelaySocketStaysOpenWhenTheNATSClientDropsAFrameAheadOfItsQueue(t *testing.T) {
-	// Not parallel: it requires the socket to stay open through a 1 s quiet window
-	// (stillOpen(time.Second)) after nats.go dropped frames ahead of its queue.
 	rig := newRelaySocketRig(t, withCheckEvery(time.Hour))
 	const session, sent = "ses_edge_nats_drops", 6
 	client, _ := rig.open(t, session)
@@ -964,9 +964,9 @@ func TestARelaySocketClosesOnABinaryFrame(t *testing.T) {
 // A socket whose subscription its connection lost closes 1013 nats_unavailable at its next check,
 // on which its client opens it again after 5 s, on whichever replica answers. Control: the
 // subscription's check removed; the socket stays open, and the row fails naming it.
+//
+//nolint:paralleltest // it requires the socket to close within 2 s (closeCode(2 * time.Second)) of its NATS connection's close, its check running every 100 ms (relaySocketTestCheck).
 func TestARelaySocketClosesWhenItsSubscriptionIsLost(t *testing.T) {
-	// Not parallel: it requires the socket to close within 2 s (closeCode(2 * time.Second)) of
-	// its NATS connection's close, its check running every 100 ms (relaySocketTestCheck).
 	rig := newRelaySocketRig(t)
 	const session = "ses_edge_lost_subscription"
 	client, _ := rig.open(t, session)
@@ -983,9 +983,9 @@ func TestARelaySocketClosesWhenItsSubscriptionIsLost(t *testing.T) {
 // to a second past that exp, so the close rests on the socket reading the exp and not on the
 // broker's refusal. Control: the verdict reading only the broker's refusal as expired; the socket
 // stays open past the exp, and the row fails naming it.
+//
+//nolint:paralleltest // it requires the socket to close within 4 s (closeCode(4 * time.Second)) of opening with a token that expires in 2 s.
 func TestAnOpenSocketClosesAtItsTokensExpiry(t *testing.T) {
-	// Not parallel: it requires the socket to close within 4 s (closeCode(4 * time.Second)) of
-	// opening with a token that expires in 2 s.
 	rig := newRelaySocketRig(t, withCheckEvery(time.Hour))
 	const session = "ses_edge_expiring"
 	token := "access-token-that-expires-in-two-seconds"
@@ -1004,9 +1004,9 @@ func TestAnOpenSocketClosesAtItsTokensExpiry(t *testing.T) {
 // and the row times the end of the connection from the close frame. Control: the reader leaving
 // the connection to end's grace once end has run (read's conn.Close removed); each case's
 // connection ends a whole grace after the close, and the row fails naming how long.
+//
+//nolint:paralleltest // it requires the connection to end within 250 ms (relaySocketCloseGrace/4) of the client's answer to the close.
 func TestARelaySocketDropsItsConnectionWhenTheClientAnswersTheClose(t *testing.T) {
-	// Not parallel: it requires the connection to end within 250 ms (relaySocketCloseGrace/4) of
-	// the client's answer to the close.
 	for _, row := range []struct {
 		name  string
 		close func(rig *relaySocketRig, client *relaySocketClient, token string)
@@ -1276,8 +1276,8 @@ func TestARelaySocketCarriesEveryValueOfAHeaderInOrder(t *testing.T) {
 
 	bare := publishRelayFrame(t, rig.owner.url, session, nil)
 	frame = client.next(5 * time.Second)
-	if subjects := frame.Headers[relayHeaderSubject]; len(frame.Headers) != 1 || !slices.Equal(subjects, bare.Header.Values(relayHeaderSubject)) {
-		t.Fatalf("a frame of a message carrying only the relay's header is %s, want exactly %s %v", frame.raw, relayHeaderSubject, bare.Header.Values(relayHeaderSubject))
+	if subjects := frame.Headers[bus.RelayHeaderSubject]; len(frame.Headers) != 1 || !slices.Equal(subjects, bare.Header.Values(bus.RelayHeaderSubject)) {
+		t.Fatalf("a frame of a message carrying only the relay's header is %s, want exactly %s %v", frame.raw, bus.RelayHeaderSubject, bare.Header.Values(bus.RelayHeaderSubject))
 	}
 }
 
