@@ -44,6 +44,7 @@ go_test(
         "first_start_table_test.go",
         "gate_read_asked_test.go",
         "group_attest_test.go",
+        "group_attested_dormant_test.go",
         "group_completion_test.go",
         "group_decided_test.go",
         "group_held_runs_test.go",

@@ -961,6 +961,14 @@ func (st *stepping) returnGroupAttested(ti int, reports []memberReport) bool {
 	}
 	st.carry = nil
 	t := st.s.Tasks[ti]
+	st.mootAgentWaits(func(w AgentWaiter) bool {
+		if w.Task != t.ID || w.Generation != st.s.Generation || !tookReport(t, w.Place) {
+			return false
+		}
+		return slices.ContainsFunc(st.s.Owed, func(o Owed) bool {
+			return o.Task == w.Task && o.Place == w.Place
+		})
+	}, core.EntrySuperseded)
 	t.GroupTaken, t.GroupReturnTo = nil, 0
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	for _, m := range reports {
