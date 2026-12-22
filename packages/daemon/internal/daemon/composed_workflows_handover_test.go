@@ -659,6 +659,17 @@ func (r *composedHandoverRig) dispatchIssueSnapshot(key string) map[string]any {
 	delete(issue, "parent")
 	delete(issue, "last_seq")
 	delete(issue, "updated_at")
+	// Reparenting changes the delivery-rank input revision, not the rank.
+	delete(issue, "rank_revision")
+	// The issue detail labels approvals by their place in the current tree's gate.
+	// Losing that label on reparenting does not change the approval or design-gate record.
+	if gate, ok := issue["approval_gate"].([]any); ok {
+		for _, entry := range gate {
+			if approval, ok := entry.(map[string]any); ok {
+				delete(approval, "step")
+			}
+		}
+	}
 	return issue
 }
 
@@ -673,7 +684,7 @@ func (r *composedHandoverRig) expectSavedWork(key string, before handoverSavedWo
 		r.t.Fatalf("handover changed the questions or claims, launched a process or pod, or created a check pass on %s\nbefore %+v\nafter  %+v", key, before, after)
 	}
 	if !reflect.DeepEqual(before.issue, after.issue) {
-		r.t.Fatalf("handover changed Dispatch fields other than parent, sequence and update time on %s\nbefore %+v\nafter  %+v", key, before.issue, after.issue)
+		r.t.Fatalf("handover changed preserved Dispatch fields on %s\nbefore %+v\nafter  %+v", key, before.issue, after.issue)
 	}
 	if !reflect.DeepEqual(before.defects, after.defects) {
 		r.t.Fatalf("handover changed the recorded defects on %s\nbefore %+v\nafter  %+v", key, before.defects, after.defects)
