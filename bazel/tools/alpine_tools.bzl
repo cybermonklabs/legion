@@ -16,6 +16,9 @@ load("//bazel:ci_tools.bzl", "ci_tools_registry")
 
 _SOURCED = ["git-mergetool--lib", "git-sh-i18n", "git-sh-setup"]
 
+# The programs of Alpine's git-daemon package that go on Git's exec path.
+_DAEMON_HELPERS = ["git-daemon", "git-http-backend"]
+
 _PROGRAMS = {
     "git": "git/usr/bin/git",
 }
@@ -160,34 +163,41 @@ def _alpine_tools_impl(rctx):
     for name, program in _PROGRAMS.items():
         rctx.file("bin/" + name, _wrapper(rctx, release, library_path, program))
 
-    # Git's exec path: the helpers of git and of git-daemon (git-daemon, git-http-backend and
-    # git-shell, which the fixtures' local servers run). Each program Git starts from it by name
-    # gets the loader wrapper; each shell command and the libraries those source keep their bytes
-    # and run by their own #!/bin/sh.
+    # Git's exec path. Each program Git starts from it by name gets the loader wrapper; each shell
+    # command and the libraries those source keep their bytes and run by their own #!/bin/sh.
+    core = "git/usr/libexec/git-core"
     kinds = {}
-    for core in ["git/usr/libexec/git-core", "git-daemon/usr/libexec/git-core"]:
-        for helper in rctx.path("pkg/" + core).readdir():
-            name = helper.basename
-            if name == "mergetools":
-                for tool in helper.readdir():
-                    rctx.file("exec/mergetools/" + tool.basename, rctx.read(tool), executable = False)
-                continue
-            if name in _SOURCED:
-                rctx.file("exec/" + name, rctx.read(helper), executable = False)
-                continue
-            real = str(helper.realpath)
-            if real not in kinds:
-                head = rctx.read(helper)[:4]
-                if head.startswith("#!"):
-                    kinds[real] = "script"
-                elif head == "\177ELF":
-                    kinds[real] = "elf"
-                else:
-                    fail("alpine_tools: %s is neither a #! script nor an ELF program" % helper)
-            if kinds[real] == "script":
-                rctx.file("exec/" + name, rctx.read(helper), executable = True)
+    for helper in rctx.path("pkg/" + core).readdir():
+        name = helper.basename
+        if name == "mergetools":
+            for tool in helper.readdir():
+                rctx.file("exec/mergetools/" + tool.basename, rctx.read(tool), executable = False)
+            continue
+        if name in _SOURCED:
+            rctx.file("exec/" + name, rctx.read(helper), executable = False)
+            continue
+        real = str(helper.realpath)
+        if real not in kinds:
+            head = rctx.read(helper)[:4]
+            if head.startswith("#!"):
+                kinds[real] = "script"
+            elif head == "\177ELF":
+                kinds[real] = "elf"
             else:
-                rctx.file("exec/" + name, _wrapper(rctx, release, library_path, core + "/" + name))
+                fail("alpine_tools: %s is neither a #! script nor an ELF program" % helper)
+        if kinds[real] == "script":
+            rctx.file("exec/" + name, rctx.read(helper), executable = True)
+        else:
+            rctx.file("exec/" + name, _wrapper(rctx, release, library_path, core + "/" + name))
+
+    # git-daemon's two servers, which the fixtures' local repositories run (git daemon, and git
+    # http-backend behind a CGI server), wrapped as Git's own helpers are. The package's git-shell
+    # is a link to git's usr/bin/git-shell, which no test runs.
+    for name in _DAEMON_HELPERS:
+        program = "git-daemon/usr/libexec/git-core/" + name
+        if rctx.read("pkg/" + program)[:4] != "\177ELF":
+            fail("alpine_tools: pkg/%s is no ELF program" % program)
+        rctx.file("exec/" + name, _wrapper(rctx, release, library_path, program))
 
     rctx.delete("downloads")
     rctx.file("BUILD.bazel", _BUILD)
