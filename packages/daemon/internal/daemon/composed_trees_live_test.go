@@ -33,6 +33,8 @@ import (
 const composedTreesWait = 30 * time.Second
 
 func TestComposedAppliesOfTwoTreesOfOneProjectOverlapLive(t *testing.T) {
+	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names, and it reads and
+	// resets the process's own minute reading (treelock.Minute), which a test beside it would move.
 	fixtureenv.Live(t)
 	natsURL := os.Getenv(liveNATSURLEnv)
 	if natsURL == "" {

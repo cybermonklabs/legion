@@ -258,9 +258,10 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		"3 1 " + tester + " ended '" + testStart + "' '" + testEnd + "'",
 		"4 1 " + reviewer + " open '" + reviewStart + "' ''",
 	}
-	fenceWayBack := wayBackOf(t, treeFenceVersion, "the tree write fence")
+	fenceWayBack := []string{wayBackOf(t, issueTablesFenceVersion, "the issues' obligation tables' write fence"),
+		wayBackOf(t, treeFenceVersion, "the tree write fence")}
 	for run := 1; run <= 2; run++ {
-		execAll(t, store, fenceWayBack)
+		execAll(t, store, fenceWayBack...)
 		execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease), wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
 			wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease), wayBackOf(t, stepRunsVersion, stepRunsRelease))
 		if got := rowsAsText(t, store, folded); !reflect.DeepEqual(got, foldedRows) {
@@ -279,7 +280,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	readsCommits("after the roll forward", testing3, testStart, testEnd)
 	readsCommits("after the roll forward", reviewing4, reviewStart, "")
 
-	execAll(t, store, fenceWayBack)
+	execAll(t, store, fenceWayBack...)
 	execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease))
 	execAll(t, store, wayBackOf(t, signOffTimeVersion, signOffTimeRelease))
 	execAll(t, store, wayBackOf(t, generationBoundsVersion, generationBoundsRelease))
