@@ -413,7 +413,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_background_hours", Default: "`4`", RequiredBy: "no",
-			Description: "Hours before the daemon notifies the architect of background work a session has reported running in every report since it began, or of a held stale-plugin refresh. A report that nothing runs ends the count of background work. The notice does not release the hold. Decimals are allowed. The value must exceed `worker_silence_minutes`.",
+			Description: "Hours before the daemon notifies the architect of background work a session has reported running in every report since it began, or tells the held role's owner of a held stale-plugin refresh. A report that nothing runs ends the count of background work. The notice does not release the hold. Decimals are allowed. The value must exceed `worker_silence_minutes`.",
 			Read:        reads(readHours, func(f *fileConfig, v *time.Duration) { f.WorkerBackground = v }),
 		},
 		{

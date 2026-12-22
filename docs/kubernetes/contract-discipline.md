@@ -112,7 +112,7 @@ Four limits follow from what the rule reads:
 
 - A worker that has sent no activity report in its launch, such as a Claude Code role under tmux that has run no turn, waits on its old contract until it reports, or until an operator suspends and resumes its claim, which stops the old process and whatever it still runs.
   A worker whose every report the daemon refuses waits on its old contract too, until an operator suspends and resumes its claim: a stale named claim, such as `implementer-2`, whose process runs a plugin from before the plugins reported under their own registered claim, sends each report under its role's claim token, and the daemon refuses each one at authentication (`api: refused a session activity report`).
-  Past `worker_background_hours` the architect that owns the issue is told of either hold, and the telling names a refusal of each report as one possible cause.
+  Past `worker_background_hours` the architect that owns the issue is told of the hold, in either case, and the telling names a refusal of each report as one possible cause.
 
 - A background job that a turn starts after the turn's last report of no running work, and that no report names before the turn's end, is not acknowledged work: the turn's end decides from that last report and can replace the job.
 

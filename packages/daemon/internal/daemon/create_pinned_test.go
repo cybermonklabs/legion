@@ -10,9 +10,9 @@ import (
 
 // createPinnedForTest keeps a fixture's machine valid for the test's lifetime.
 // Tests of eviction use Create directly and release their pins at the decision boundary.
-// A claim built with an activity report has it written through the store's own report write
-// (PutClaimActivity), since the store keeps a report only there: a row's first claim write holds
-// none, as the store's putClaim keeps it.
+// A claim built with an activity report has it written through the store's report write
+// (PutClaimActivity) where the store has one, since such a store keeps a report only there: a
+// row's first claim write holds none, as the store's putClaim keeps it.
 func createPinnedForTest(t testing.TB, s *supervisor, ctx context.Context, c supervise.Claim, prompt string) (*supervise.Machine, bool, error) {
 	t.Helper()
 	m, release, created, err := s.Create(ctx, c, prompt)

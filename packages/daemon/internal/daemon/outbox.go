@@ -3145,8 +3145,10 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // notice of the issue pod's disk (tellControllerOfKeptPod). A telling of a held refresh is written
 // on its issue and alerted (writeUnheardTelling) at those endings, at every other ending that
 // finishes it undelivered, and while its architect's claim is suspended by anyone but the idle
-// release (waitsOnSuspendedOwner), its own exit's included, where its row keeps waiting for that
-// architect.
+// release in a tree that does not linger (waitsOnSuspendedOwner), its own exit's included, where
+// its row keeps waiting for that architect. In a lingering tree, an architect a project release
+// stopped for whom a boot start is coming is waited for until that boot (bootStartWait), and
+// deliverNotice writes no telling for it before then.
 // What the listener's answer to the publish then decides — a delivery the architect's session did
 // not confirm, a holder that cannot take the payload, a forward the listener's own NATS grant
 // denies, a holder only unresponsive, a role nobody holds — is the re-hold policy's
@@ -3450,11 +3452,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	// tree root's architect its own exit suspended: the wake below can start it again, where a wake
 	// reaches its issue and no pause or queued start holds it, but the rule can refuse that resume,
 	// as it can a queued start, and nothing then brings the architect back, so the telling waits on
-	// neither. In a lingering tree the check above decides instead: where a boot start is coming for
-	// an architect a project release stopped, the row waits for that boot, and the telling with it,
-	// unwritten; where none is, the architect counts as stopped with its tree, and the stopped
-	// branch writes the telling.
-	if waitsOnSuspendedOwner(tree.root.Lingers(), owner) {
+	// neither. In a lingering tree, the row waits above for a coming boot start of an architect a
+	// project release stopped, and this hold-back writes no telling for it before that boot.
+	if waitsOnSuspendedOwner(lingers, owner) {
 		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect, "its architect's claim is suspended"); err != nil {
 			return err
 		}

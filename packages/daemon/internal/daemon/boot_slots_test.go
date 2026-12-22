@@ -242,8 +242,6 @@ const treeFenceMigration = 20261222035058
 // blockerMergeReadsMigration is 20261222161319_blocker_merge_reads, whose acceptances' triggers
 // call the fence's function (legion_tree_fence), so it cannot apply before treeFenceMigration. A
 // store that withholds the fence withholds it too, and Store.Migrate applies it after the fence.
-// staleRefreshHoldsMigration's triggers call the fence's function too, so it is withheld and
-// applied the same way.
 const blockerMergeReadsMigration = 20261222161319
 
 // sharedReturnReportsFenceMigration is 20261222161205_shared_return_reports_fence, whose triggers

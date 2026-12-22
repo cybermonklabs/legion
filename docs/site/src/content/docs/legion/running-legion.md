@@ -2728,7 +2728,8 @@ same day.
 
 A `refresh-held-alert` tells of a stale-plugin refresh held past `worker_background_hours` whose
 telling its owner architect cannot take: the telling's delivery to that architect ends
-undelivered, or waits because the architect's claim is suspended other than by the idle release.
+undelivered, or waits because the architect's claim is suspended other than by the idle release,
+in a tree that does not linger.
 A tree root's architect that its own exit suspended is such an owner too: the delivery can start it
 again, where a wake reaches its issue and no pause or queued start holds it, and it then takes its
 own copy as well, but that start can be refused or not come.

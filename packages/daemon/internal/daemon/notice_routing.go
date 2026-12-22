@@ -525,10 +525,7 @@ func stoppedWithTree(lingers bool, held supervise.ClaimView) bool {
 // own attempt asks that resume where a wake reaches its issue and neither a pause nor a start
 // already queued holds it (wakeForDelivery). An architect the idle release stopped is woken for
 // the notice instead, and one that holds its role no longer in a lingering tree has stopped with
-// its tree (stoppedWithTree). Nor does this answer for a project release's architect of a
-// lingering tree: deliverNotice and reholdNotice count it stopped with its tree where no boot
-// start is coming for it (bootStartComing), and where one is, deliverNotice holds the notice for
-// that boot and writes no telling of a held refresh before it.
+// its tree (stoppedWithTree).
 func waitsOnSuspendedOwner(lingers bool, held supervise.ClaimView) bool {
 	return !lingers && held.State == supervise.StateSuspended && !held.Released()
 }

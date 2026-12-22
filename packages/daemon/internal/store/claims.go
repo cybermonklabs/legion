@@ -334,7 +334,10 @@ func (s *Store) ClaimStep(ctx context.Context, token claim.Token) (supervise.Ste
 // ClaimActivity is the activity report the store holds for launch generation of token's claim
 // (PutClaimActivity's columns, the phase reminder aside), and whether it holds one: what a
 // machine reads of the process it is letting go, which its own claim carries only as the machine
-// read it at boot (supervise.Deps.ClaimActivity, the machine's recordEnd). It is read before the
+// read it at boot (supervise.Deps.ClaimActivity, read by the machine's recordEnd and its
+// replacement hold, readLaunchActivity), and the project release's background hold reads it too
+// (internal/daemon's projectrelease_pod.go). The teller of a held refresh reads the same report in
+// its own transaction (ClaimActivityTx, internal/daemon's refresh_hold.go). It is read before the
 // launch's own write, which clears the five columns as it moves the generation (putClaim).
 //
 // Only a report of that launch is answered. The columns hold the report of the launch the row
