@@ -83,6 +83,7 @@ func TestAStackLendingChangeIsAnEventOfItsRepositorysProjects(t *testing.T) {
 		lending []mergewindow.StackLendingEdge
 	}
 	var got []event
+	var passes []int64
 	for rows.Next() {
 		var project, raw string
 		var notify bool
@@ -100,9 +101,17 @@ func TestAStackLendingChangeIsAnEventOfItsRepositorysProjects(t *testing.T) {
 			t.Errorf("the event on %s is %s, want repository %s and a lending list", project, raw, repo)
 		}
 		got = append(got, event{project, payload.PassAt.UTC().Format("15:04"), payload.Lending})
+		passes = append(passes, payload.Pass)
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
+	}
+	// Each pass's two events share its number, and each later pass's number is greater.
+	for i := 0; i+1 < len(passes); i += 2 {
+		if passes[i] <= 0 || passes[i] != passes[i+1] || i > 0 && passes[i] <= passes[i-1] {
+			t.Errorf("the passes' numbers are %v, want one number for each pass's two events, each pass's greater than the one before", passes)
+			break
+		}
 	}
 	lent := []mergewindow.StackLendingEdge{{Lower: 30, Lender: 31, Stack: 4, Trunk: "main"}}
 	want := []event{{"ACME", "10:00", lent}, {"OTHR", "10:00", lent}, {"ACME", "10:06", lent}, {"OTHR", "10:06", lent},
