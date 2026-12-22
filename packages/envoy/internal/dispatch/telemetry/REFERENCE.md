@@ -992,7 +992,7 @@ By `runner_kind` and `price_class`: the `jobs` that ran, their `runner_minutes`,
 
 ### events.repository_ci_r5_counts
 
-INFRA-4858's R5 counts, by `figure`, each with its `items` and their `runner_minutes`: `double run over 10 minutes`, the double runs of `events.repository_ci_rework` with `over_ten`; `run by hand of a pull-request workflow`, each `workflow_dispatch` run of a workflow file that ran on a pull request in the window (a file that only a pull-request workflow calls counts only when it ran on a pull request itself); `run a label started`, each pull-request run whose `trigger` is `labeled` or `unlabeled`; and `job on a push to the default branch`, each job of a run on a push to the default branch of `events.repository_ci_merges`. R5 holds the label count only in the repositories of `LABEL_REPOS` and the push count only off `DEPLOY_LIST`, lists the store does not hold.
+INFRA-4858's R5 counts, by `figure`, each with its `items` and their `runner_minutes`: `double run over 10 minutes`, the double runs of `events.repository_ci_rework` with `over_ten`; `run by hand of a pull-request workflow`, each `workflow_dispatch` run in the window of a workflow file that the store holds a pull-request run of, whenever that run was made (a file that only a pull-request workflow calls counts only when it ran on a pull request itself); `run a label started`, each pull-request run whose `trigger` is `labeled` or `unlabeled`; and `job on a push to the default branch`, each job of a run on a push to the default branch of `events.repository_ci_merges`. R5 holds the label count only in the repositories of `LABEL_REPOS` and the push count only off `DEPLOY_LIST`, lists the store does not hold.
 
 ### events.repository_ci_ceilings
 
@@ -1000,7 +1000,7 @@ INFRA-4858's R7 ceilings that the store's records give: for each workflow file (
 
 ### events.repository_ci_completeness
 
-For each `hour` of run attempts: the `runs` held, the `completed_runs` GitHub's delivery says completed, those with no job held (`jobless_runs`), those whose every held job completed (`runs_all_jobs_ended`) and their `share_all_jobs_ended` of the completed runs that hold a job, the `orphan_jobs` held, by their queued hour, that no held run attempt names, and the CI lane's `markers` received in the hour, deliveries too large to store whole. A completed run whose held job never completed lost that job's last delivery.
+For each `hour` that holds a run attempt, a job that no held run attempt names, or a marker: the `runs` held, the `completed_runs` GitHub's delivery says completed, those with no job held (`jobless_runs`), those whose every held job completed (`runs_all_jobs_ended`) and their `share_all_jobs_ended` of the completed runs that hold a job, the `orphan_jobs` held, by their queued hour, that no held run attempt names, and the CI lane's `markers` received in the hour, deliveries too large to store whole. An hour with no run attempt reads 0 runs and a null share. A completed run whose held job never completed lost that job's last delivery.
 
 ### events.repository_ci_merges
 
