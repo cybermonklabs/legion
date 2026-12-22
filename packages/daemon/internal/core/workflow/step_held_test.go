@@ -203,7 +203,7 @@ func TestAPassedTasksCloseEndsNoHold(t *testing.T) {
 func TestAMatchingPullRequestHeadMovesOnlyTheRunningImplementation(t *testing.T) {
 	t.Parallel()
 	pr := heldPullRequest("abc")
-	for _, state := range []TaskState{TaskPassed, TaskRunning} {
+	for _, state := range []TaskState{TaskPassed, TaskHeld, TaskRunning} {
 		t.Run(string(state), func(t *testing.T) {
 			t.Parallel()
 			s := State{Issue: issueKey, Generation: 1, RunningAgentsKnown: true,
@@ -214,10 +214,12 @@ func TestAMatchingPullRequestHeadMovesOnlyTheRunningImplementation(t *testing.T)
 				Rows: []Row{{Task: "a", Place: 1, Role: Implementer, Commit: "abc", Completed: 1}},
 			}
 			got, effects := Step(s, pullRequestAt(300, pr, true, true))
-			if state == TaskPassed {
-				if !reflect.DeepEqual(got.Tasks, s.Tasks) || len(got.RunningAgents) != 0 || len(effects) != 0 {
-					t.Errorf("passed task moved to %d with rows %+v and effects %s; want no move or worker start",
-						got.Tasks[0].At, got.RunningAgents, encoded(effects))
+			if state != TaskRunning {
+				want := s
+				want.PullRequest = pr
+				if !reflect.DeepEqual(got, want) || len(effects) != 0 {
+					t.Errorf("%s task left state %+v and emitted %s; want only the recorded pull request",
+						state, got, encoded(effects))
 				}
 				return
 			}
