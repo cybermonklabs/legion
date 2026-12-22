@@ -270,7 +270,7 @@ func newStepRecordsRigOnSeeded(t *testing.T, proof liveProof, dispatch *scratchD
 // walkTitles is the title of each issue of a run, in order. Dispatch refuses a new issue whose
 // title is a near copy of an open one's (POSSIBLE_DUPLICATE), so no two share a word that counts.
 var walkTitles = []string{"One issue walks to done", "A second change rates its plan", "Third piece merges after its retro", "Fourth job refused unrated",
-	"Fifth ticket runs reordered"}
+	"Fifth ticket runs reordered", "Sixth request lints without models"}
 
 // on moves the walk's steps to issue key of the run.
 func (r *stepRecordsRig) on(key string) {
@@ -1042,9 +1042,13 @@ func (r *stepRecordsRig) writeHandoffBodyOf(issue, session, word, body string) (
 	return written.ID, written.Version
 }
 
+// send sends request and answers the status and the body. How long a server the rig started takes
+// to answer is no subject of the tests that send to it, and Dispatch can hold a create's answer for
+// seconds by design, so the client's one bound is testwait's shared one (testwait.Remaining), with
+// no span of the rig's own.
 func (r *stepRecordsRig) send(request *http.Request) (int, []byte) {
 	r.t.Helper()
-	response, err := (&http.Client{Timeout: 10 * time.Second}).Do(request)
+	response, err := (&http.Client{Timeout: testwait.Remaining(r.t)}).Do(request)
 	if err != nil {
 		r.t.Fatalf("%s %s: %v", request.Method, request.URL.Path, err)
 	}
@@ -1071,9 +1075,10 @@ func (r *stepRecordsRig) readStepsOf(issue string) (stepRecordsRead, error) {
 }
 
 // personRead is GET path on Dispatch as a person of the project reads it, decoded into into, or
-// the error that the read met.
+// the error that the read met. Its client is bounded as send's is, by testwait.Remaining, which
+// fails t, so personRead runs on the test's goroutine.
 func (r *stepRecordsRig) personRead(path string, into any) error {
-	answer, err := personGet(&http.Client{Timeout: 10 * time.Second}, r.dispatch.base, "step-records", path)
+	answer, err := personGet(&http.Client{Timeout: testwait.Remaining(r.t)}, r.dispatch.base, "step-records", path)
 	if err != nil {
 		return err
 	}
@@ -1393,8 +1398,8 @@ type stepClaimant struct {
 	prompts   chan shimwire.Prompt
 	mu        sync.Mutex
 	// model is the model the agent's answers name, as Oh My Pi's message_end names it: the model
-	// its launch's spec named (runtime.SpawnSpec.Model: a role of the deployment's own model, or the
-	// model a role of the issue's plan names), and stepRecordsModel for a launch that named none,
+	// its launch's spec named (runtime.SpawnSpec.Model: the model a role of the issue's plan
+	// names), and stepRecordsModel for a launch that named none,
 	// until its test gives the agent another.
 	model string
 	// sh is the shim's connection to the daemon now running, which a restart replaces.
