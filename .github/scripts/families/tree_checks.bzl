@@ -217,8 +217,9 @@ def tree_checks_targets():
     )
 
     # Job test-arm64: the private-name check's term list, and private-names.yaml's choice of the
-    # rules its text step applies (private-names-text-rules.sh). The audited-match cases read
-    # the filtered compound-engineering package bun.lock pins, installed by the Bun runner.
+    # rules its text step applies (private-names-text-rules.sh). Its audited-match cases copy six
+    # files of the compound-engineering package from the install the Bun runner puts in the target's
+    # copy (bazel/bun/runner.sh), so they read the files bun.lock pins.
     bun_script_test(
         name = "check_private_names_terms_test",
         command = [

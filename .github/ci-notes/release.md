@@ -21,8 +21,8 @@ and ends in a tripwire (`release-push.sh no-credential`) that fails when a crede
 from it anyway. For packages with a names job, that job checks the artifacts between build and
 publish for private names: rendered changelog entries and, for the scanned plugins, the tarballs.
 The Pi Legion tarball includes public upstream text that the committed rules mistake for a private
-name. `check-private-names.sh` allows the audited matches in two files of the bundled
-compound-engineering package only while their bytes match. An update that changes one of the two
+name. `check-private-names.sh` allows the audited matches in six files of the bundled
+compound-engineering package only while their bytes match. An update that changes one of the six
 files fails `pi_legion_names` until a person approves a new inventory in the script. That
 exception does not apply to the deployment's term list.
 A names job runs no dependency code. Publishing Pi Envoy requires a successful build without

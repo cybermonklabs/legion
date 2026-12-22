@@ -436,9 +436,9 @@ def images_targets():
         ],
     )
 
-    # The cold and warm frozen installs, the community skill packages taken from their committed
-    # archives, behind the proxy that refuses the proof SDK's old GitHub route (proof-sdk-offline.sh
-    # says how). The cold install that fills the cache from the package registry is a build action's,
+    # The cold and warm frozen installs, with only the community skill packages seeded, behind the
+    # proxy that refuses the proof SDK's old GitHub route (proof-sdk-offline.sh says how). The cold
+    # install that fills the cache from the package registry is a build action's,
     # @proof_sdk_offline_fetch (proof_sdk_offline.bzl), keyed on the install's inputs; this test
     # reads that install's exit and proxy log, then installs cold and warm again from a copy of its
     # cache, in the sandbox with no network, so a package the cache lacks fails the install. Its
