@@ -579,7 +579,7 @@ type workflowRuntime struct {
 //
 // coreLimits are the limits the workflow core's composed step runs under (overrides.coreLimits):
 // the zero value, in production, is coredaemon.DefaultLimits.
-func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run string, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, coreLimits coredaemon.Limits) (opened *workflowRuntime, _ error) {
+func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run string, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, coreLimits coredaemon.Limits, quota *gitHubQuotaListener) (opened *workflowRuntime, _ error) {
 	if cfg.DispatchURL == "" {
 		return nil, nil
 	}
@@ -601,6 +601,9 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		// api.github.com).
 		var counter *githubrate.Counter
 		owned, counter = countingTokens(cfg.GitHubApps, githubAPI, log)
+		if quota != nil {
+			quota.observe(counter)
+		}
 		receipts = githubrate.NewReceiptStream(githubrate.NativeIdentity("daemon", cfg.Revision), log, time.Now)
 		counter.SetReceiptStream(receipts)
 		tokens = owned
@@ -667,10 +670,18 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		return nil, err
 	}
 	w.oneApp = cfg.GitHubApps.OneAppForBothRoles
+	implementCredential := "private_key_command"
+	if cfg.GitHubApps.Implement.TokenCommand != "" {
+		implementCredential = "token_command"
+	}
 	log.Info("legion daemon: github apps", "project", cfg.Project, "one_app_for_both_roles", w.oneApp,
 		"implement_app_id", strings.TrimSpace(cfg.GitHubApps.Implement.AppID), "review_app_id", strings.TrimSpace(cfg.GitHubApps.Review.AppID),
-		"review_login", reviewAppLogin)
-	if err := proveAppKeys(ctx, tokens, installed, w.oneApp, waits, log); err != nil {
+		"review_login", reviewAppLogin, "implement_credential", implementCredential)
+	readOwners := tokens.InstalledOwners
+	if owned != nil {
+		readOwners = owned.BootInstalledOwners
+	}
+	if err := proveAppKeys(ctx, readOwners, installed, w.oneApp, waits, log); err != nil {
 		return nil, err
 	}
 	// The database is shared by every project's daemon: the workflow reads this project's issues.
