@@ -375,7 +375,8 @@ private theorem staleWait_current {s : State} {w : AgentWaiter} (h : staleWait s
     w.generation = s.generation := by
   by_cases hg : w.generation = s.generation
   · exact hg
-  · simp only [staleWait, hg, not_false_eq_true, ↓reduceIte] at h
+  · unfold staleWait at h
+    rw [if_pos hg] at h
     exact ((by decide : Core.RunEnd ≠ "") h).elim
 
 /-- The busy rule under one agent is the copy's `agentBusyUnder`. -/

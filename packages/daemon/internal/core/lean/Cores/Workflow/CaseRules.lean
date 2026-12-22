@@ -1467,8 +1467,7 @@ example :
     let merge := { (default : LineStep) with phase := Merging, role := Merger, claim := "m" }
     let a := { (default : Task) with id := "a", «at» := 1, state := TaskDone, line := [merge] }
     let b := { a with id := "b" }
-    let entry := { (default : Run) with task := "a", place := 1, role := Merger, claim := "m", entry := 1 }
-    let mergerRun := { entry with given := true }
+    let mergerRun := { Demo.r1 with task := "a", place := 1, role := Merger, claim := "m" }
     let r := { (default : Report) with task := "a", claim := "m", role := Merger, entry := 1 }
     let s := { (default : State) with tasks := [a, b], runs := [mergerRun], mergerOwed := [{ task := "a", entry := 1 }] }
     leftItsPhase s a default mergerRun r = true ∧

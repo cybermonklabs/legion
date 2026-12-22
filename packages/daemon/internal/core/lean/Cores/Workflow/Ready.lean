@@ -46,6 +46,35 @@ def qualifiedNeedsDone (s : State) (t : Task) : Bool :=
     | none => false
     | some need => qualifiedLets need
 
+/-- If a qualified need does not admit a start, either its occurrence is still on the way
+to its milestone, or the record gives a reason for the owner notice. -/
+theorem qualifiedNeedsWait {s : State} {t : Task} (h : qualifiedNeedsDone s t = false) :
+    ∃ ref ∈ t.qualified, qualifiedStuck s ref ≠ "" ∨
+      ∃ need, qualifiedOf s ref = some need ∧ qualifiedLets need = false ∧ qualifiedStuck s ref = "" := by
+  have absent : ∃ ref ∈ t.qualified,
+      (match qualifiedOf s ref with | none => false | some need => qualifiedLets need) = false := by
+    by_cases found : ∃ ref ∈ t.qualified,
+        (match qualifiedOf s ref with | none => false | some need => qualifiedLets need) = false
+    · exact found
+    · have done : qualifiedNeedsDone s t = true := by
+        unfold qualifiedNeedsDone
+        rw [List.all_eq_true]
+        intro ref hr
+        cases hd : (match qualifiedOf s ref with | none => false | some need => qualifiedLets need) with
+        | false => exact (found ⟨ref, hr, hd⟩).elim
+        | true => rfl
+      exact ((by decide : true ≠ false) (done.symm.trans h)).elim
+  obtain ⟨ref, hr, hneed⟩ := absent
+  refine ⟨ref, hr, ?_⟩
+  by_cases stuck : qualifiedStuck s ref = ""
+  · right
+    cases hn : qualifiedOf s ref with
+    | none =>
+      have len := congrArg String.length stuck
+      simp [qualifiedStuck, hn, String.length_append] at len <;> omega
+    | some need => exact ⟨need, rfl, by simpa only [hn] using hneed, stuck⟩
+  · exact Or.inl stuck
+
 /-- `workflow.NeedsDone` (`ready.go:150`). -/
 def needsDone (s : State) (t : Task) : Bool :=
   (t.needs.all fun id =>
@@ -79,13 +108,13 @@ private def readyEffects (r : Ready) (opening : Bool) (last : Core.EffectID) : L
 
 def NoticeQualifiedNeedHeld : String := "qualified-need-held"
 
-private def qualifiedTold (s : State) (t : Task) (ref : TaskRef) : Told :=
+def qualifiedTold (s : State) (t : Task) (ref : TaskRef) : Told :=
   { kind := "qualified-need-held", key := s!"{s.issue}:{s.generation}:{t.id}:{ref.key}:{ref.block}" }
 
-private def qualifiedNotice (s : State) (t : Task) (ref : TaskRef) (why : String) : Notice :=
+def qualifiedNotice (s : State) (t : Task) (ref : TaskRef) (why : String) : Notice :=
   let explanation := s!"Task {t.id} of {s.issue} waits for task {ref.task} of {ref.issue}, which cannot arrive: {why}. "
   let remedy := "Give a version of the plan that changes the need, or restore that task."
-  { to := s.owner, kind := NoticeQualifiedNeedHeld, task := t.id, why := explanation ++ remedy }
+  { (default : Notice) with to := s.owner, kind := NoticeQualifiedNeedHeld, task := t.id, why := explanation ++ remedy }
 
 private def qualifiedNotesFor (s : State) (t : Task) : List TaskRef → List Told → Core.EffectID →
     List Told × List Effect
@@ -276,6 +305,21 @@ example :
       (selectAfter before { after with told := next.told } []).2.map (·.kind) = [EffectStartReady] ∧
       (selectAfter before { after with tasks := [{ a with state := TaskDone }, e] } []).2.map (·.kind) =
         [EffectStartReady] := by
+  decide +kernel
+
+/-- A verifier holds ready selection even when the needed occurrence has passed with a head.
+A place-zero task without the waiting flag is not at this ready door. -/
+example :
+    let ref : TaskRef := ⟨"LEG-8", "b1@1", "build"⟩
+    let waiting := { (default : Task) with id := "d", state := TaskRunning, waitingForNeeds := true, qualified := [ref] }
+    let ownVerifier := { (default : Task) with id := "v", state := TaskVerifying }
+    let source := { (default : Task) with state := TaskPassed, passedHead := "pass" }
+    let need : QualifiedTask := ⟨ref, source, true, true⟩
+    let s := { (default : State) with generation := 3, tasks := [waiting], qualified := [need] }
+    let request := { (default : Ready) with generation := 3, source := "qualified" }
+    (ready { s with tasks := [waiting, ownVerifier] } request).2 = [] ∧
+      (ready { s with tasks := [{ waiting with waitingForNeeds := false }] } request).2 = [] ∧
+      (ready s request).2.map (fun f => (f.kind, f.ready.task)) = [(EffectStartReady, "d")] := by
   decide +kernel
 
 end Workflow
