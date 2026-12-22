@@ -50,9 +50,9 @@ func TestHistoryFloorDrainDeletesTheRowsBelowEachFloorOnceNoProcessServes(t *tes
 
 	var live string
 	if err := database.Pool.QueryRow(ctx, `
-		insert into server_processes (instance, signing_keys, heartbeat_at)
-		values (gen_random_uuid(), array['a-key'], now())
-		returning instance::text`).Scan(&live); err != nil {
+		insert into server_processes (instance, signing_keys, heartbeat_at, owner_lock_protocol)
+		values (gen_random_uuid(), array['a-key'], now(), $1)
+		returning instance::text`, store.OwnerLockProtocol).Scan(&live); err != nil {
 		t.Fatalf("register a live process: %v", err)
 	}
 	if code, out := drain(); code != 1 || !strings.Contains(out, "refused: 1 live server processes are registered") {
