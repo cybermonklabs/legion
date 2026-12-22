@@ -360,6 +360,18 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	return given, nil, nil
 }
 
+// attestersOf is each other task of p whose attests list, as attestsForComparison cut it, names
+// task, in p's task order.
+func attestersOf(p plan.Plan, task string) []string {
+	var attesters []string
+	for _, t := range p.Tasks {
+		if t.ID != task && slices.Contains(t.Attests, task) {
+			attesters = append(attesters, t.ID)
+		}
+	}
+	return attesters
+}
+
 // attestsForComparison is p with each task's attests list cut to the entries the run uses: those
 // that name an implementing task, where the run attests by task and the task has a step that
 // attests. An entry the run ignores changes the work of no existing step, so an edit to it alone
@@ -529,6 +541,21 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			continue
 		}
 		given.textOnly = append(given.textOnly, id)
+	}
+	// Who attests a task decides when it is done, which is behaviour, not text: a version that adds
+	// or removes an attester of a running, held or passed task changes that task, as R20 runs a
+	// running plan to its end as registered.
+	for _, task := range given.stored.Tasks {
+		if !task.State.RunningOrHeld() && task.State != record.TaskPassed {
+			continue
+		}
+		if slices.ContainsFunc(refused, func(r plan.Refusal) bool { return r.Task == task.Task }) {
+			continue
+		}
+		if !slices.Equal(attestersOf(held, task.Task), attestersOf(next, task.Task)) {
+			refused = append(refused, plan.RunningTaskChanged(task.Task))
+			given.textOnly = slices.DeleteFunc(given.textOnly, func(id string) bool { return id == task.Task })
+		}
 	}
 	// The version keeps the stored steps of each task it leaves as it was and of each running task
 	// it changes in its text alone (givenRows), so each of those steps is judged at its stored type.

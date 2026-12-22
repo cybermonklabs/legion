@@ -14,13 +14,13 @@ import (
 
 // A new plan's task with no attests list attests only its own work (R24): an implementing task d
 // that needs a and reviews its own work after its implementer attests d alone, and an integration
-// task that needs a and b and implements nothing attests neither. It uses only what main already
-// had, so it fails on a daemon that attests each need.
+// task that needs a, b and d and implements nothing attests none of them. It uses only what main
+// already had, so it fails on a daemon that attests each need.
 func TestANeedAloneAttestsNothing(t *testing.T) {
 	w := newPlanWorld(t, true)
 	w.givesWithSlug()
 	d := needing(taskBlock("d", "implementer reviewer"), childRef("a"))
-	integration := needing(taskBlock("integration", "tester"), childRef("a")+" "+childRef("b"))
+	integration := needing(taskBlock("integration", "tester"), childRef("a")+" "+childRef("b")+" "+childRef("d"))
 	w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer reviewer"), taskBlock("b", "implementer reviewer"), d, integration)
 	if answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1); answer.Code != http.StatusOK {
 		t.Fatalf("register plan = %d: %s", answer.Code, answer.Body)
