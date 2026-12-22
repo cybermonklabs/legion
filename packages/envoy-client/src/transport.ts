@@ -1426,6 +1426,9 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       // the credential's own words (a pending registration names its session).
       if (unminted !== undefined && deadline.aborted) return { notSent: unminted };
       if (refusedByStop()) return { stopping: true };
+      if (unminted !== undefined && credential?.allowAnonymousFallback === false) {
+        return { notSent: unminted };
+      }
       // A trade still under way when the credential's share ended is a credential on its way,
       // not one this machine lacks or the broker refused: a process's first trade, or the first
       // after its token lapsed, can take a little over a share (a person's trade renews their
