@@ -6,7 +6,7 @@ import { waitFor } from "@testing-library/react";
 import { ApiError, api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { inboxQuery, inboxThreadsQuery, myInboxCountQuery } from "../../api/queries";
-import { refreshQueries } from "../../api/query-refresh";
+import { refreshOnFocus, refreshQueries } from "../../api/query-refresh";
 import type { DispatchEvent, InboxRow } from "../../api/types";
 import { replyRow } from "../threads/replies-fixture";
 import { issueAsk } from "./inbox-fixture";
@@ -225,5 +225,51 @@ test("an answer's event reads both halves again in one request, and both show th
     });
   } finally {
     for (const stop of stops) stop();
+  }
+});
+
+test("showing the Inbox joins its stale threads with an ask refresh owed while hidden", async () => {
+  const getMyInbox = spyOn(api, "getMyInbox").mockResolvedValue({
+    answer: answerOf([issueAsk({ id: "ask-bob" })], [replyRow("thread-1")]),
+    asOf: "2026-12-20T00:00:00Z",
+  });
+  restores.push(getMyInbox);
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  });
+  const asks = inboxQuery("bob");
+  const threads = inboxThreadsQuery();
+  const [oldAsks, oldThreads] = await Promise.all([
+    client.fetchQuery(asks),
+    client.fetchQuery(threads),
+  ]);
+  const old = Date.now() - 31_000;
+  client.setQueryData(asks.queryKey, oldAsks, { updatedAt: old });
+  client.setQueryData(threads.queryKey, oldThreads, { updatedAt: old });
+  getMyInbox.mockClear();
+  const stopAsks = new QueryObserver(client, { ...asks, refetchOnMount: false }).subscribe(
+    () => {}
+  );
+  const stopThreads = new QueryObserver(client, { ...threads, refetchOnMount: false }).subscribe(
+    () => {}
+  );
+  const stopFocus = focusManager.subscribe((visible) => {
+    if (visible) refreshOnFocus(client, [asks.queryKey, threads.queryKey], 200);
+  });
+  try {
+    focusManager.setFocused(false);
+    refreshQueries(client, [{ queryKey: asks.queryKey, exact: true }]);
+    expect(getMyInbox).not.toHaveBeenCalled();
+    focusManager.setFocused(true);
+    await waitFor(() => {
+      expect(client.getQueryState(asks.queryKey)?.dataUpdatedAt).toBeGreaterThan(old);
+      expect(client.getQueryState(threads.queryKey)?.dataUpdatedAt).toBeGreaterThan(old);
+    });
+    expect(getMyInbox.mock.calls).toEqual([[{ waiting_on: "bob" }]]);
+  } finally {
+    stopFocus();
+    stopAsks();
+    stopThreads();
+    focusManager.setFocused(undefined);
   }
 });

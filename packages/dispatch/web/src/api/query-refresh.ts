@@ -405,8 +405,9 @@ export function refreshOnFocus(
     const maxAge = typeof staleTime === "function" ? staleTime(query) : staleTime;
     if (query.state.status !== "error" && !query.isStaleByTime(maxAge)) continue;
     const hash = query.queryHash;
-    if (state.owed.has(hash)) continue;
-    owe(state, query, Date.now());
+    if (state.focusPending.has(hash)) continue;
+    // An already owed half must wait beside its peer when a hidden page becomes visible.
+    if (!state.owed.has(hash)) owe(state, query, Date.now());
     if (!state.owed.has(hash)) continue;
     state.focusPending.add(hash);
     pending.push(query);
