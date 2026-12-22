@@ -21,9 +21,9 @@ const (
 	treeFenceTriggers   = 84
 )
 
-// fenceWriterStore is a store of a database of its own, migrated through every migration but the
-// tree fence, which it answers, and another session's transaction that holds a row lock on
-// listener_reports, the last table the fence locks: another project's writer on a shared database.
+// fenceWriterStore opens a database at the migration immediately before the tree fence. It
+// returns the unapplied fence and another session's transaction holding a row lock on
+// listener_reports, the last table the fence locks.
 func fenceWriterStore(t *testing.T) (*Store, migrations.Migration, pgx.Tx) {
 	t.Helper()
 	ctx := context.Background()
@@ -40,9 +40,11 @@ func fenceWriterStore(t *testing.T) (*Store, migrations.Migration, pgx.Tx) {
 	}
 	var fence migrations.Migration
 	for _, migration := range all {
-		if migration.Version == treeFenceVersion {
-			fence = migration
-			continue
+		if migration.Version >= treeFenceVersion {
+			if migration.Version == treeFenceVersion {
+				fence = migration
+			}
+			break
 		}
 		if _, err := st.apply(ctx, migration); err != nil {
 			t.Fatalf("apply %s: %v", migration.Name, err)
