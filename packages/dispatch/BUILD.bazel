@@ -1752,14 +1752,6 @@ exports_files(
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
-# The typeface the Dispatch web app ships, whose package.json and license
-# scripts/third-party-notices.test.ts of //scripts reads.
-filegroup(
-    name = "reads_scripts",
-    srcs = glob(["web/src/fonts/inter/**"]),
-    visibility = ["//scripts:__pkg__"],
-)
-
 # The frame guard //scripts/e2e/lib's bun_test runs: live-conversation-sender-check.test.ts imports
 # scripts/e2e/lib/live-conversation-check.ts, which checks each frame with it.
 filegroup(
