@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -54,10 +55,13 @@ var (
 // schemaGrants are what the schema login holds: what DISPATCH_CLICKHOUSE_SCHEMA_USER's row of the
 // settings table says the migrations need, and no more, so a migration that needs another grant
 // fails here before it fails a deployment. It holds no CREATE SETTINGS PROFILE: the migrations put
-// the readers' limits on their roles.
+// the readers' limits on their roles. It holds ALTER ROLE on the two reader roles alone, one grant
+// each, which a migration needs to change their settings.
 var schemaGrants = []string{
 	"GRANT SELECT, INSERT, CREATE TABLE, CREATE VIEW, ALTER TABLE, ALTER VIEW, DROP TABLE, DROP VIEW ON events.* TO legion_schema WITH GRANT OPTION",
 	"GRANT CREATE ROLE, CLUSTER ON *.* TO legion_schema",
+	"GRANT ALTER ROLE ON legion_reader TO legion_schema",
+	"GRANT ALTER ROLE ON legion_dispatch_reader TO legion_schema",
 }
 
 // Options names servers already running, or the images Start runs. All empty, Start runs the
@@ -81,6 +85,26 @@ type Options struct {
 	// WithoutCI starts the store with no CI stream and no clickhouse-ci durable, as a deployment
 	// is until its CI lane is switched on; Store.ProvisionCI makes them later.
 	WithoutCI bool
+	// ClickHouseMemory caps the ClickHouse container Start runs, in bytes, and its server at 80%
+	// of that, clickhouse/legion.xml's share of its 1 GiB; 0 for those 1 GiB. A test given running
+	// servers takes theirs.
+	ClickHouseMemory int64
+}
+
+// serverMemoryCap is clickhouse/legion.xml's cap on the server: 80% of its container's 1 GiB.
+const serverMemoryCap = "<max_server_memory_usage>858993459</max_server_memory_usage>"
+
+// sizedServerConfig is clickhouse/legion.xml with its server capped at 80% of memory bytes, or as
+// it is where memory is 0.
+func sizedServerConfig(t testing.TB, memory int64) string {
+	t.Helper()
+	if memory == 0 {
+		return serverConfig
+	}
+	if !strings.Contains(serverConfig, serverMemoryCap) {
+		t.Fatalf("clickhouse/legion.xml holds no %s to size", serverMemoryCap)
+	}
+	return strings.Replace(serverConfig, serverMemoryCap, fmt.Sprintf("<max_server_memory_usage>%d</max_server_memory_usage>", memory*4/5), 1)
 }
 
 // EnvOptions are the Options the environment names, so every package whose tests run the store
@@ -114,6 +138,51 @@ type Store struct {
 	durables map[string]string
 	reader   readerSetup
 	running  *runningReader
+
+	heldSubjects map[string]bool
+	heldMessages map[heldMessageKey]bool
+	caseMessages map[heldMessageKey]bool
+}
+
+// SharedStore owns one pair of servers for a serial test binary. Each Start
+// recreates the databases, logins, roles, streams and durables, and starts no
+// reader. Tests may change that state until their cleanups have run. The owner
+// closes the fixture after testing.M.Run returns.
+type SharedStore struct {
+	lease   sync.Mutex
+	servers helper.StartReply
+}
+
+// Start takes a lease on the fixture until the test and its cleanups end.
+func (s *SharedStore) Start(t testing.TB, options Options) *Store {
+	t.Helper()
+	if options.ClickHouseMemory != 0 {
+		t.Fatal("a store of its own size (Options.ClickHouseMemory) cannot share servers: start it with telemetrytest.Start")
+	}
+	if !s.lease.TryLock() {
+		t.Fatal("the shared event store is already in use; its tests must run serially")
+	}
+	t.Cleanup(s.lease.Unlock)
+	if s.servers.ID == "" && (options.ClickHouseURL == "" || options.NATSURL == "") {
+		s.servers = startStoreContainers(t, options)
+	}
+	return startStore(t, options, s.servers)
+}
+
+// Close stops the servers the fixture started, if any. It leaves caller-owned
+// servers running.
+func (s *SharedStore) Close() error {
+	if s.servers.ID == "" {
+		return nil
+	}
+	return removeContainers(s.servers.ID)
+}
+
+func startStoreContainers(t testing.TB, options Options) helper.StartReply {
+	t.Helper()
+	return startContainers(t, helper.StartArgs{Kind: helper.KindStore,
+		ClickHouseImage: options.ClickHouseImage, ServerConfig: sizedServerConfig(t, options.ClickHouseMemory), UsersConfig: usersConfig,
+		ClickHouseMemory: options.ClickHouseMemory, NATSImage: options.NATSImage, NATSConfig: natsConfig}, "the store's servers")
 }
 
 // Start makes an event store for t with no migration applied and no reader running: the streams
@@ -125,15 +194,21 @@ type Store struct {
 // and control, the logins and the roles.
 func Start(t testing.TB, options Options) *Store {
 	t.Helper()
+	var servers helper.StartReply
+	if options.ClickHouseURL == "" || options.NATSURL == "" {
+		servers = startStoreContainers(t, options)
+		t.Cleanup(func() { stopContainers(t, servers.ID, "the store's servers") })
+	}
+	return startStore(t, options, servers)
+}
+
+func startStore(t testing.TB, options Options, servers helper.StartReply) *Store {
+	t.Helper()
 	ctx := t.Context()
 	clickHouse, natsURL := options.ClickHouseURL, options.NATSURL
 	reader := readerSetup{binary: options.ReaderBinary, image: options.ReaderImage,
 		natsURL: natsURL, clickHouseNative: options.ClickHouseNative, log: filepath.Join(t.TempDir(), "reader.log")}
-	if clickHouse == "" || natsURL == "" {
-		servers := startContainers(t, helper.StartArgs{Kind: helper.KindStore,
-			ClickHouseImage: options.ClickHouseImage, ServerConfig: serverConfig, UsersConfig: usersConfig,
-			NATSImage: options.NATSImage, NATSConfig: natsConfig}, "the store's servers")
-		t.Cleanup(func() { stopContainers(t, servers.ID, "the store's servers") })
+	if servers.ID != "" {
 		clickHouse, natsURL = servers.ClickHouseURL, servers.NATSURL
 		reader.natsURL, reader.clickHouseNative = servers.NATSURL, servers.ClickHouseNative
 		if reader.binary == "" {
@@ -152,10 +227,6 @@ func Start(t testing.TB, options Options) *Store {
 			t.Fatalf("clear the store: %s: %v", statement, err)
 		}
 	}
-	provisioned, err := testnatsstream.ProvisionNotifications([]string{natsURL}, streamSettings)
-	if err != nil {
-		t.Fatalf("provision the event store's notification stream on %s: %v", natsURL, err)
-	}
 	conn, err := nats.Connect(natsURL)
 	if err != nil {
 		t.Fatalf("connect to the store's NATS at %s: %v", natsURL, err)
@@ -164,6 +235,10 @@ func Start(t testing.TB, options Options) *Store {
 	js, err := conn.JetStream()
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
+	}
+	provisioned, err := testnatsstream.ProvisionNotifications([]string{natsURL}, streamSettings)
+	if err != nil {
+		t.Fatalf("provision the event store's notification stream on %s: %v", natsURL, err)
 	}
 	for _, statement := range append([]string{
 		"CREATE DATABASE events ENGINE = Replicated('/clickhouse/databases/events_" + strings.ReplaceAll(uuid.NewString(), "-", "") + "', '{shard}', '{replica}')",
@@ -275,18 +350,21 @@ func (s *Store) Settle(t testing.TB) {
 	}
 }
 
-// HoldAcks makes the reader hold each message on subjects unacknowledged past its durable's
-// acknowledgement wait, so the stream delivers it again while the reader still inserts it, as it
-// does when the reader stops between an insert and its acknowledgement: each durable that reads a
-// subject (testnatsstream.DurableOf) waits wait for each acknowledgement, and a view of the test's
-// own on events.bus sleeps hold once for each block that holds a row on a subject, which the
-// reader's insert, and so its acknowledgement, waits on. A subject no durable reads fails t: no
-// hold could make the stream deliver it again. The sleep is once a block, not once a row:
-// ClickHouse caps a sleep at 3 s a block and fails the insert past it, and a failed insert stops
-// before the views after the failing one, so a block of the copies the stream delivered again
-// would reach events.bus and no typed table. The view runs as its definer, the administrator,
-// since the reader's login may insert into the bus and read nothing. release, which runs once
-// however often it is called, drops the view and gives each durable back its own wait.
+// CreateControlDatabase makes the ClickHouse database for a test's control
+// tables and views. It leaves any existing control objects in place.
+func (s *Store) CreateControlDatabase(t testing.TB) {
+	t.Helper()
+	s.exec(t, "CREATE DATABASE IF NOT EXISTS control ENGINE = Atomic")
+}
+
+// HoldAcks makes the reader hold messages on subjects past their durable's
+// acknowledgement wait. A view on events.bus delays an insert that contains
+// a subject and body it has not held yet, then records the pair. The reader
+// writes one block at a time, so redelivery sees the pair and is not delayed.
+// The delay is once per block: ClickHouse refuses more than 3 s per block.
+// A subject with no durable fails the test. The view runs as its definer
+// because the reader cannot read the bus. Release drops the view and restores
+// each durable's original acknowledgement wait.
 func (s *Store) HoldAcks(t testing.TB, subjects []string, wait, hold time.Duration) (release func()) {
 	t.Helper()
 	held := map[durable]time.Duration{}
@@ -307,10 +385,10 @@ func (s *Store) HoldAcks(t testing.TB, subjects []string, wait, hold time.Durati
 		}
 		held[d] = info.Config.AckWait
 	}
+	s.CreateControlDatabase(t)
 	for _, statement := range []string{
-		"CREATE DATABASE IF NOT EXISTS control ENGINE = Atomic",
-		"CREATE TABLE control.held (slept UInt8) ENGINE = Null",
-		fmt.Sprintf("CREATE MATERIALIZED VIEW control.hold_acks TO control.held DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT sleep(%g) AS slept FROM events.bus WHERE subject IN (%s)", hold.Seconds(), strings.Join(quoted, ", ")),
+		"CREATE TABLE control.held (subject String, body String, slept UInt8) ENGINE = Memory",
+		fmt.Sprintf("CREATE MATERIALIZED VIEW control.hold_acks TO control.held DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT subject, body, sleep(%g) AS slept FROM events.bus WHERE subject IN (%s) AND (subject, body) NOT IN (SELECT subject, body FROM control.held)", hold.Seconds(), strings.Join(quoted, ", ")),
 	} {
 		s.exec(t, statement)
 	}
@@ -320,6 +398,13 @@ func (s *Store) HoldAcks(t testing.TB, subjects []string, wait, hold time.Durati
 			t.Fatal(err)
 		}
 	}
+	s.heldSubjects = make(map[string]bool, len(subjects))
+	for _, subject := range subjects {
+		s.heldSubjects[subject] = true
+	}
+	if s.heldMessages == nil {
+		s.heldMessages = make(map[heldMessageKey]bool)
+	}
 	released := false
 	return func() {
 		t.Helper()
@@ -327,6 +412,7 @@ func (s *Store) HoldAcks(t testing.TB, subjects []string, wait, hold time.Durati
 			return
 		}
 		released = true
+		s.heldSubjects = nil
 		for d, before := range held {
 			if err := testnatsstream.SetAckWait(urls, d.stream, d.name, before); err != nil {
 				t.Fatal(err)
@@ -336,6 +422,21 @@ func (s *Store) HoldAcks(t testing.TB, subjects []string, wait, hold time.Durati
 			s.exec(t, statement)
 		}
 	}
+}
+
+// A second publish of the same subject and body cannot be distinguished
+// from a redelivery as it enters the store.
+type heldMessageKey struct {
+	subject, body string
+}
+
+func requireUniqueHeld(t testing.TB, seen map[heldMessageKey]bool, message Message) {
+	t.Helper()
+	key := heldMessageKey{message.Subject, string(message.Data)}
+	if seen[key] {
+		t.Fatalf("duplicate held message on %s", message.Subject)
+	}
+	seen[key] = true
 }
 
 // Direct is the direct sender: it builds each message of p with its route's own function
@@ -349,6 +450,9 @@ func Direct(t testing.TB, s *Store, p Publish) Sent {
 	}
 	sent := Sent{Duplicate: len(messages) > 0}
 	for _, message := range messages {
+		if s.heldSubjects[message.Subject] {
+			requireUniqueHeld(t, s.heldMessages, message)
+		}
 		ack, err := s.JS.Publish(message.Subject, message.Data)
 		if err != nil {
 			t.Fatalf("%s: publish on %s: %v", p.Path, message.Subject, err)

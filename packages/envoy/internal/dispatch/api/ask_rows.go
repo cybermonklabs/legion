@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -99,6 +100,15 @@ end`
 // the sides match as they are stored. The expression spans three tables, so no index on
 // issues.assignee (store/migrations/0034_issue_assignee.up.sql:6) serves a filter on it.
 const askedOfPersonExpression = `coalesce(a.asked_of, i.assignee, p.default_assignee)`
+
+const askOwnerProject = "coalesce(i.project_key, ar.project_key)"
+
+// askProjectVisible checks the project of ask a, joined to its issue i and artifact ar.
+// A stored conversation-file ask keeps its visibility without a session ownership record.
+func askProjectVisible(viewer string) string {
+	return `(case when ` + askOwnerProject + ` is null then ar.session_id is not null
+		else ` + access.ProjectClause(askOwnerProject, viewer) + ` end)`
+}
 
 // ownerProjectJoin attaches the projects row as p for a row already joined to its issue as i and
 // its document as ar. Both askedOfPersonJoins and projectOfComment (api/project_scope.go) append
@@ -291,17 +301,22 @@ func scanAskRow(row pgx.Row, extra ...any) (model.Ask, error) {
 	return ask, nil
 }
 
-// attachAskBacklinkCounts reads every listed ask's inbound graph-edge count in one query. The
-// count is nullable on model.Ask because mutation responses do not pay for it; list and detail
-// readers always set it, including zero. An ask's own clarification replies are inbound edges
-// too (`graph_edges`' `replies_to` arm), and the card renders that thread inline directly
-// below the count, so they are not what "referenced by" counts.
+// attachAskBacklinkCounts reads every listed ask's inbound graph-edge count in one statement
+// (refs.QueueAskBacklinkCounts). The count is nullable on model.Ask because mutation responses do
+// not pay for it; list and detail readers always set it, including zero. An ask's own
+// clarification replies are inbound edges too (`graph_edges`' `replies_to` arm), and the card
+// renders that thread inline directly below the count, so they are not what "referenced by"
+// counts.
 func attachAskBacklinkCounts(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask) error {
 	if len(asks) == 0 {
 		return nil
 	}
-	counts, err := refs.BacklinkCounts(ctx, q, who, "ask", distinctAskIDs(asks), refs.AskBacklinkExclusions)
-	if err != nil {
+	counts := map[string]int{}
+	batch := &pgx.Batch{}
+	if err := refs.QueueAskBacklinkCounts(ctx, batch, who, distinctAskIDs(asks), counts); err != nil {
+		return err
+	}
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return err
 	}
 	applyAskBacklinkCounts(asks, counts)
@@ -358,7 +373,7 @@ func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []
 func queueAskCountsAndParts(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask, askIDs []string) (func(), error) {
 	counts := map[string]int{}
 	partIDs := make([]refs.AskIDs, len(asks))
-	err := refs.QueueBacklinkCounts(ctx, b, who, "ask", askIDs, refs.AskBacklinkExclusions, counts)
+	err := refs.QueueAskBacklinkCounts(ctx, b, who, askIDs, counts)
 	refs.QueueAskPartIDs(b, asks, partIDs)
 	return func() {
 		applyAskBacklinkCounts(asks, counts)

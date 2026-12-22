@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -179,7 +180,7 @@ func suspendedImplementer(t *testing.T, sup *supervisor, issue record.Issue, by 
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, Generation: 1,
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, Generation: 1,
 		State: supervise.StateSuspended, SuspendedBy: by, Session: "ses_implementer", SessionFile: "/sessions/implementer.jsonl"}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -585,7 +586,7 @@ func TestABootThatStoppedBeforeTheOpenChecksRepairLeavesItToTheNextBoot(t *testi
 		at := time.Now()
 		engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: func() time.Time { return at }}, quietLogger(), workflowtest.Core)
 		w := &workflowRuntime{pool: pool, records: records, engine: engine, dispatchProject: "LEGION", log: quietLogger(), release: "v2"}
-		if err := w.recordBoot(ctx, st); err != nil {
+		if err := w.recordBoot(ctx, st, stateTestRun, api.Settings{}); err != nil {
 			t.Fatalf("record a boot of release v2: %v", err)
 		}
 		return w
@@ -1367,24 +1368,6 @@ func TestACheckWakeRowStartsTheNextLookAndAReplacedChecksStartsNone(t *testing.T
 	}
 }
 
-// The boot fact carries the boot's record id and nothing of the binary's build: no build is
-// compared against an open production check, so the boot reads neither its own revision nor
-// Dispatch's.
-func TestTheBootFactCarriesTheBootAlone(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	facts := &outboxFactHandler{}
-	w := &workflowRuntime{pool: pool, records: record.NewStore(), dispatchProject: "LEGION",
-		handlers: []intake.Handler{facts}, log: quietLogger()}
-	w.engine = workflow.New(record.NewStore(), workflow.Config{Project: "LEGION"}, quietLogger(), w.workflowCore)
-	if err := w.booted(context.Background(), 7); err != nil {
-		t.Fatalf("booted = %v", err)
-	}
-	if got := facts.facts(); len(got) != 1 || got[0] != (intake.DaemonBooted{Boot: 7}) {
-		t.Fatalf("the boot applied %+v, want the boot alone", got)
-	}
-}
-
 // lookRetirement is the rig of a `retire_look` row: checkRoot's lingering root, its production
 // check worked by the tester (openCheck at look 1, open, holding checkLookID), and the outbox over
 // a supervisor whose look and phase fences are the daemon's own (workflowRuntime), as
@@ -1449,7 +1432,7 @@ func (r *lookRetirement) claimIn(state supervise.ClaimState, by supervise.Suspen
 	case supervise.StateReady, supervise.StateWorking, supervise.StateIdle:
 		c.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: r.token, Incarnation: "4242:77", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
 	}
-	machine, _, err := r.sup.Create(r.ctx, c, "")
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, c, "")
 	if err != nil {
 		r.t.Fatalf("create the tester's claim %s: %v", state, err)
 	}
@@ -1572,7 +1555,7 @@ func TestARetireLookRowRetiresOnlyThatLooksTask(t *testing.T) {
 
 	t.Run("a send in flight waits", func(t *testing.T) {
 		r := newLookRetirement(t)
-		machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: r.root.Tree, Issue: r.root.Key,
+		machine, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: r.root.Tree, Issue: r.root.Key,
 			Role: claim.RoleTester, State: supervise.StateQueued}, "")
 		if err != nil {
 			t.Fatalf("create the tester's claim: %v", err)
@@ -1668,16 +1651,16 @@ func TestARetireLookRowRetiresOnlyThatLooksTask(t *testing.T) {
 		})
 	}
 
-	t.Run("no claim of the role on this daemon finishes the row", func(t *testing.T) {
+	t.Run("no claim of the role in the store finishes the row", func(t *testing.T) {
 		r := newLookRetirement(t)
 		enqueueOutbox(t, r.pool, r.records, r.row(true))
 		if err := r.runner.RunOnce(r.ctx); err != nil {
 			t.Fatalf("run once: %v", err)
 		}
 		if left := outboxRows(t, r.pool); left != 0 {
-			t.Fatalf("outbox rows after the retirement of a claim this daemon does not hold = %d, want the row finished", left)
+			t.Fatalf("outbox rows after the retirement of a claim the store does not hold = %d, want the row finished", left)
 		}
-		if !strings.Contains(r.logged.String(), "this daemon supervises no claim of the check's role") {
+		if !strings.Contains(r.logged.String(), "the store holds no claim of the check's role") {
 			t.Fatalf("the log = %q, want the row finished because no claim is held", r.logged.String())
 		}
 		r.noSecretLogged()

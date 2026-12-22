@@ -28,6 +28,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -200,7 +201,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 	ctx := context.Background()
 	databaseURL := storetest.Empty(t)
 	base := baseRelease(t)
-	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp)
+	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp, serverTag)
 	database, err := pgx.Connect(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("connect to the run's database: %v", err)
@@ -1045,9 +1046,13 @@ func runCurrentCLI(t *testing.T, server *dispatchProcess, home string, args ...s
 	if err != nil {
 		t.Fatalf("resolve this head's CLI: %v", err)
 	}
+	bun, err := hosttool.Path("bun")
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "bun", append([]string{entry}, args...)...)
+	cmd := exec.CommandContext(ctx, bun, append([]string{entry}, args...)...)
 	cmd.Dir = home
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),

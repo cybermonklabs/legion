@@ -21,11 +21,13 @@
 #
 # The listener's watcher finds a recreated bucket itself: it reads its bucket's stream every 2 s,
 # and a new stream starts a read of the new bucket at once. The reread and interrupt scenarios stop
-# the listener while the rig recreates and fills a bucket, so that read reads all of it. The monitor
-# arms its 30 s ticker between the listener's ready and monitor-started lines; clear_tick schedules
-# the phase between the bounded tick grid times. Ticker work can run late, so the judges reject
-# logged self-health failures or rebuilds too. recreate-live checks that the watcher's finding and
-# read precede the next bounded tick; it runs an INVALID shape again, up to 3 attempts in all.
+# the listener while the rig recreates and fills a bucket, so that read reads all of it. In reread
+# the listener reaches NATS through refillrig readhold, which holds that read under way until a
+# poll of the recreated list has answered inside it. The monitor arms its 30 s ticker between the
+# listener's ready and monitor-started lines; clear_tick schedules the phase between the bounded
+# tick grid times. Ticker work can run late, so the judges reject logged self-health failures or
+# rebuilds too. recreate-live checks that the watcher's finding and read precede the next bounded
+# tick; it runs an INVALID shape again, up to 3 attempts in all.
 set -euo pipefail
 # This rig's NATS is a throwaway server with no users. nats.go refuses an nkey when the server sends
 # no nonce ("nats: nkeys not supported by the server"), so no process here inherits an operator's
@@ -43,7 +45,9 @@ Run the listener and a throwaway NATS server and prove, per scenario:
   reread         a recreated bucket's re-read keeps every record until it completes (session
                  bucket, interest bucket, and a recreate with an identical record set)
   interrupt      a re-read that NATS interrupts removes nothing and is read again by the listener
-                 itself (stop: SIGSTOP past the 10 s idle timer; restart: kill and start NATS again)
+                 itself (stop: SIGSTOP until the stopped read times out, 2 s into it in the test
+                 build of the listener this mode starts, which reads again 500 ms later; restart:
+                 kill and start NATS again)
   refuse         both lists answer the refilling 503 or a complete 200 during boot; the refilling
                  503, with no gauge sample, once NATS has been down past the 2-minute stale bound,
                  then a complete 200 once it is back; 200 [] and a 0 sample for empty buckets
@@ -54,13 +58,15 @@ Run the listener and a throwaway NATS server and prove, per scenario:
                  longer)
 
 Options:
-  --binaries <dir>             run refillrig, fixturebuckets, loopbackhost, the listener and natsd
-                               of this directory, built from this checkout (the Bazel target's
-                               e2e_refill_binaries), and build none, so go is not needed; the
-                               directory must share no tree with --out
+  --binaries <dir>             run refillrig, fixturebuckets, loopbackhost, the listener,
+                               listener-quick-reread and natsd of this directory, built from this
+                               checkout (the Bazel target's e2e_refill_binaries), and build none,
+                               so go is not needed; the directory must share no tree with --out
   --listener-bin, --natsd-bin  run these binaries instead of building them from this checkout or
                                taking them from --binaries. The listener must log "self-health
-                               monitor started"; natsd must honor -a and -p.
+                               monitor started"; natsd must honor -a and -p. A given listener runs
+                               the interrupt(stop) phase too, at its own build's waits (a 10 s scan
+                               idle timeout and a 5 s wait to read again in a production build).
   --out <dir>                  evidence directory (default $TEST_UNDECLARED_OUTPUTS_DIR/envoy-e2e-refill
                                under a Bazel test, else $TMPDIR/envoy-e2e-refill); its contents
                                are replaced
@@ -163,7 +169,7 @@ if [[ -n "$binaries" ]]; then
   resolve "$binaries" || exit 2
   binaries=$resolved
   given=(refillrig fixturebuckets loopbackhost)
-  [[ -n "$listener_bin" ]] || given+=(listener)
+  [[ -n "$listener_bin" ]] || given+=(listener listener-quick-reread)
   [[ -n "$natsd_bin" ]] || given+=(natsd)
   for name in "${given[@]}"; do
     if [[ ! -x "${binaries}/${name}" || -d "${binaries}/${name}" ]]; then
@@ -224,12 +230,16 @@ readonly listener_url="http://127.0.0.1:${listener_port}"
 nats_url=""
 
 # Record counts. A re-read has to last long enough for polls to land inside it, and an interrupted
-# one long enough for the interruption to land before its scan ends. A recreated bucket of the
-# reread scenario also holds delete markers spread among its records: the read streams past them
-# and no list answer carries them, so the read lasts many list answers.
+# one has to outlast what NATS sends before the listener acknowledges more (the push consumer's
+# 2 MB flow-control window: 6,715 of these session records was the most an interrupt by SIGSTOP
+# delivered before its stop, in eight runs on arm64), so the scan cannot end on what arrived before
+# the interruption; 21,000 records are three times that, and each list answer of them costs half
+# what one of 41,000 did. A recreated bucket of the reread scenario also holds delete markers spread
+# among its records: the read streams past them and no list answer carries them, so the read lasts
+# many list answers.
 readonly reread_count=3000
 readonly reread_markers=100000
-readonly interrupt_count=40000
+readonly interrupt_count=20000
 readonly interrupt_side_count=1000
 readonly boot_count=40000
 # recreate-live: same and chg sessions of this many each in the old bucket, which is created with
@@ -249,8 +259,12 @@ readonly outage_api_count=3
 # The listener's default stale bound: 2 minutes (or half a bucket's MaxAge when shorter).
 readonly stale_bound_seconds=120
 # Minimum time to the next self-health tick when beginning each phase, in seconds. A reread took
-# 2.3 s and an interrupt by SIGSTOP 11.5 s on a 4-CPU build Job, 10 s of it the scan's idle timer.
-# A run that exceeds this estimate and crosses the tick is INVALID, never a pass.
+# 2.3 s on a 4-CPU build Job. An interrupt by SIGSTOP of a 41,000-record bucket took 20.8 s on a
+# 2-CPU arm64 build Job beside two stress-ng workers, 10 s of it the production scan idle timeout
+# its stopped read waited out, and about 26 s on CI's arm64 leg. The listener that phase starts is
+# now a test build whose stopped read times out after 2 s and is read again 500 ms later
+# (listener-quick-reread), on 21,000 records. A run that exceeds this estimate and crosses the tick
+# is INVALID, never a pass.
 readonly reread_window=15
 readonly interrupt_window=20
 # How many answers each list's poll takes after the moment a judge holds the list to the bucket
@@ -273,6 +287,10 @@ readonly fixturebuckets="${bin_dir}/fixturebuckets"
 
 nats_pid=""
 listener_pid=""
+readhold_pid=""
+readhold_dir=""
+readhold_log=""
+readhold_url=""
 pollers=()
 awaiter=""
 awaiter_out=""
@@ -287,13 +305,14 @@ listener_start_offset=0
 verdicts=()
 verdict_names=()
 phase_result=""
+phase_fatal=0
 
 say() { printf 'e2e-refill: %s\n' "$*" >&2; }
 
 # cleanup stops what this run started and exits with rc, the status the trap that ran it passes
 # (cleanup_rig, lib/listener-rig.sh).
 cleanup() {
-  cleanup_rig "$1" "${pollers[@]}" "$awaiter" "$listener_pid" "$nats_pid"
+  cleanup_rig "$1" "${pollers[@]}" "$awaiter" "$listener_pid" "$readhold_pid" "$nats_pid"
 }
 
 required=(curl flock jq setsid)
@@ -333,6 +352,9 @@ else
     go build -o "$fixturebuckets" ./internal/testnats/cmd/fixturebuckets
     if [[ -z "$listener_bin" ]]; then
       go build -o "${bin_dir}/listener" ./cmd/listener
+      # The Bazel target's listener_test_quick_reread (cmd/listener/BUILD.bazel) is this build.
+      go build -ldflags "-X main.sessionScanIdleBuild=2s -X main.sessionRereadDelayBuild=500ms" \
+        -o "${bin_dir}/listener-quick-reread" ./cmd/listener
     fi
     if [[ -z "$natsd_bin" ]]; then
       go build -o "${bin_dir}/natsd" ./internal/testnats/cmd/natsd
@@ -340,9 +362,14 @@ else
   )
 fi
 listener_binary="${listener_bin:-${bin_dir}/listener}"
+# The listener the interrupt(stop) phase starts (run_interrupt): its session registry ends a read
+# that delivers nothing for 2 s as timed out and reads the bucket again 500 ms later, so the phase
+# does not wait out the production 10 s and 5 s for the read it stops.
+interrupt_stop_listener_binary="${listener_bin:-${bin_dir}/listener-quick-reread}"
 natsd_binary="${natsd_bin:-${bin_dir}/natsd}"
-readonly listener_binary natsd_binary
+readonly interrupt_stop_listener_binary natsd_binary
 say "listener: ${listener_binary}"
+say "listener of interrupt (stop): ${interrupt_stop_listener_binary}"
 say "natsd: ${natsd_binary}"
 
 # provision gives this run's NATS the buckets a listener copies and the fixture's marker stream
@@ -549,33 +576,107 @@ judge() {
   "$rig" judge "$@" 2>"${run_dir}/judge.err" || printf 'INVALID the rig could not judge: %s\n' "$(tr '\n' ' ' <"${run_dir}/judge.err")"
 }
 
+# start_readhold starts refillrig readhold on the run's NATS address, on a port of its own,
+# relaying to NATS, and sets readhold_url once it prints where it listens.
+start_readhold() {
+  readhold_dir="${run_dir}/readhold"
+  readhold_log="${run_dir}/readhold.jsonl"
+  mkdir -p "$readhold_dir"
+  : >"$readhold_log"
+  "$rig" readhold -listen "${nats_host}:0" -target "$nats_url" -control "$readhold_dir" \
+    -log "$readhold_log" >"${run_dir}/readhold.out" &
+  readhold_pid=$!
+  local deadline=$((SECONDS + 30)) address
+  while ((SECONDS < deadline)); do
+    if ! kill -0 "$readhold_pid" 2>/dev/null; then
+      say "ERR: the relay ended before it listened"
+      return 1
+    fi
+    address="$(sed -n 's/^readhold listening on //p' "${run_dir}/readhold.out" | head -n1)"
+    if [[ -n "$address" ]]; then
+      readhold_url="nats://${address}"
+      return 0
+    fi
+    sleep 0.05
+  done
+  say "ERR: the relay did not listen within 30 seconds"
+  return 1
+}
+
+stop_readhold() {
+  if [[ -n "$readhold_pid" ]] && kill -0 "$readhold_pid" 2>/dev/null; then
+    kill "$readhold_pid" 2>/dev/null || true
+    wait "$readhold_pid" 2>/dev/null || true
+  fi
+  readhold_pid=""
+}
+
+# arm_readhold arms the relay for phase name on bucket kind, by a file moved into place whole, and
+# waits up to 10 s for the relay's armed line of that phase past offset in its log.
+arm_readhold() {
+  local name=$1 kind=$2 offset=$3 arm deadline=$((SECONDS + 10))
+  arm="$(mktemp "${readhold_dir}/arm.XXXXXX")"
+  printf '{"phase":"%s","bucket":"%s"}\n' "$name" "$kind" >"$arm"
+  mv -f -- "$arm" "${readhold_dir}/arm"
+  until tail -c "+$((offset + 1))" -- "$readhold_log" |
+    jq -e -R --arg phase "$name" 'fromjson? | select(.event == "armed" and .phase == $phase)' >/dev/null 2>&1; do
+    if ((SECONDS >= deadline)); then
+      say "ERR: the relay logged no armed line for ${name} within 10 seconds"
+      return 1
+    fi
+    sleep 0.01
+  done
+}
+
+# end_phase ends a reread phase in which the rig could not do what the arguments name: it continues
+# the listener, stops the polls and sets phase_fatal, since what the next phase's buckets hold is
+# then unknown.
+end_phase() {
+  kill -CONT "$listener_pid"
+  poll_stop
+  phase_result="INVALID the rig could not $*"
+  phase_fatal=1
+}
+
 # reread_phase recreates one bucket clear of a self-health tick, polls both lists until the read
 # of the new bucket has completed, and judges it into phase_result. The listener is stopped while
 # the rig deletes, creates and fills the bucket, so the read its watcher begins once it runs again
 # (its stream probe finds the new stream at once) reads the whole bucket, as one that a recreate
-# between two probes gets. It runs in this shell, not a command substitution, so the pollers it
-# starts are this shell's to stop on any exit.
+# between two probes gets. The relay holds that read from half its records on until the recreated
+# list's poll has an answer that began inside it (refillrig release): the read waits for the
+# observation, and only for it, never for a set time, so how long the read runs and how long an
+# answer takes decide nothing. That poll starts once the listener has continued, so its observing
+# answer waits behind no request the stop held. It runs in this shell, not a command substitution,
+# so the pollers it starts are this shell's to stop on any exit.
 reread_phase() {
   local name=$1 kind=$2 before=$3 after=$4 steady=$5 universe=$6
-  local registry="session registry" steady_list=interests offset begin completed="" tick_crossed=0
+  local registry="session registry" steady_list=interests offset holds_offset begin completed="" tick_crossed=0
   if [[ "$kind" == interests ]]; then
     registry="interest registry"
     steady_list=sessions
   fi
+  phase_fatal=0
   offset="$(log_offset)"
-  poll_start "$name" sessions "$universe"
-  poll_start "$name" interests "$universe"
+  holds_offset="$(stat -c %s "$readhold_log")"
+  poll_start "$name" "$steady_list" "$universe"
   clear_tick "$reread_window"
   say "${name}: recreating the ${kind} bucket with ${after} and ${reread_markers} delete markers, the listener stopped"
   kill -STOP "$listener_pid"
   if ! "$rig" recreate -nats "$nats_url" -bucket "$kind" -sets "$after" -markers "$reread_markers" >&2; then
-    kill -CONT "$listener_pid"
-    poll_stop
-    phase_result="INVALID the rig could not recreate the ${kind} bucket"
+    end_phase "recreate the ${kind} bucket"
+    return 0
+  fi
+  if ! arm_readhold "$name" "$kind" "$holds_offset"; then
+    end_phase "arm the relay for the ${kind} bucket"
     return 0
   fi
   kill -CONT "$listener_pid"
+  poll_start "$name" "$kind" "$universe"
   if begin="$(await_line -offset "$offset" -match "${registry} bucket was recreated;" -timeout 75s)"; then
+    if ! "$rig" release -obs "${run_dir}/${name}-${kind}.jsonl" -after-ns "${begin%% *}" \
+      -release "${readhold_dir}/release" -timeout 10s >"${run_dir}/${name}-release.txt"; then
+      say "${name}: no answer of the ${kind} list that began inside the read ended within 10 seconds; only the relay's limit ends its hold"
+    fi
     completed="$(await_line -offset "$offset" -match "${registry} cache warm-up@completed" \
       -after-ns "${begin%% *}" -timeout 90s)" || completed=""
   fi
@@ -594,7 +695,8 @@ reread_phase() {
   fi
   phase_result="$(judge reread -log "$listener_log" -offset "$offset" -registry "$registry" \
     -obs "${run_dir}/${name}-${kind}.jsonl" -before "$before" -after "$after" \
-    -steady-obs "${run_dir}/${name}-${steady_list}.jsonl" -steady-sets "$steady")"
+    -steady-obs "${run_dir}/${name}-${steady_list}.jsonl" -steady-sets "$steady" \
+    -holds "$readhold_log" -holds-offset "$holds_offset" -phase "$name")"
   if ((tick_crossed)) && [[ "$phase_result" != FAIL* ]]; then
     phase_result="INVALID a self-health tick may have fallen before the observation window ended"
   fi
@@ -603,15 +705,18 @@ reread_phase() {
 # run_reread registers old and both through the listener, then recreates the session bucket
 # holding both with changed titles and new, the interest bucket holding both with changed
 # directories and new, and the session bucket again with the very records it holds, so only its
-# creation time changes. A phase that could not recreate its bucket ends the scenario: what the
-# next phase expects the buckets to hold is unknown.
+# creation time changes. A phase that could not recreate its bucket, or arm the relay, ends the
+# scenario: what the next phase expects the buckets to hold is unknown. The listener reaches NATS
+# through the relay in this scenario alone, and stops before it, so it never loses NATS before its
+# shutdown.
 run_reread() {
   local n=$reread_count phases=() universe first second phase label name kind before after steady
   universe="old=${n},both=${n},new=${n}"
   first="old=${n}:1,both=${n}:1"
   second="both=${n}:2,new=${n}:2"
   fresh reread
-  start_listener
+  start_readhold
+  start_listener NATS_URLS="$readhold_url"
   wait_ready
   say "reread: registering old and both, ${n} sessions each, through the listener"
   "$rig" register -url "$listener_url" -sets "old=${n},both=${n}" >&2
@@ -625,17 +730,23 @@ run_reread() {
     reread_phase "$name" "$kind" "$before" "$after" "$steady" "$universe"
     phases+=("${label}: ${phase_result}")
     say "${phases[-1]}"
-    [[ "$phase_result" != "INVALID the rig could not recreate"* ]] || break
+    ((phase_fatal == 0)) || break
   done
+  stop_listener
+  stop_readhold
   verdict reread "$(combine "${phases[@]}")"
 }
 
-# run_interrupt interrupts the read of a recreated 41,000-record session bucket the moment it
+# run_interrupt interrupts the read of a recreated 21,000-record session bucket the moment it
 # begins: the listener is stopped while the rig recreates and fills the bucket, and the read its
 # watcher begins once it runs again is the one interrupted, by SIGSTOP (mode stop) or SIGKILL and a
-# restart (mode restart) of NATS, sent the moment that read's install line appears.
+# restart (mode restart) of NATS, sent the moment that read's install line appears. Mode stop starts
+# interrupt_stop_listener_binary, whose stopped read times out after 2 s and is read again 500 ms
+# later; start_listener reads listener_binary, which this function's local names.
 run_interrupt() {
   local mode=$1 n=$interrupt_count side=$interrupt_side_count offset line interrupted signal=STOP completed="" later tick_crossed=0 result
+  local listener_binary=$listener_binary
+  [[ "$mode" != stop ]] || listener_binary=$interrupt_stop_listener_binary
   fresh "interrupt-${mode}"
   start_listener
   wait_ready
@@ -670,8 +781,9 @@ run_interrupt() {
   case "$mode" in
     stop)
       # Stopped, NATS sends nothing more, and once the listener has applied what it already
-      # received, nats.go's 10 s idle timer ends the scan as timed out (or the watcher ends). NATS is
-      # continued only once the listener's log says which, or after a minute.
+      # received, the session registry's scan idle timeout (2 s in the test build this mode starts)
+      # ends the scan as timed out (or the watcher ends). NATS is continued only once the
+      # listener's log says which, or after a minute.
       say "interrupt (stop): NATS stopped; continuing it once the scan times out or the watcher ends"
       await_line -offset "$offset" -after-ns "$interrupted" -timeout 60s \
         -match 'session registry cache warm-up@timed out' -match 'session registry watcher stopped' >/dev/null || true

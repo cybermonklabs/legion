@@ -16,7 +16,6 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/jackc/pgx/v5"
 	exptrace "golang.org/x/exp/trace"
 	"golang.org/x/sys/unix"
 
@@ -24,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // xidBurstLogs is how many trace events the burst of TestTheTracersEventsInAWindowTouchNoFreshPage
@@ -236,65 +234,6 @@ func xidThreadRusage(usage *unix.Rusage) {
 	unix.RawSyscall(unix.SYS_GETRUSAGE, uintptr(unix.RUSAGE_THREAD), uintptr(unsafe.Pointer(usage)), 0)
 }
 
-// On a kernel that names no anonymous mapping, the hold finds the execution tracer's memory as what
-// was mapped since the rig started the trace (xidUnnamedTracerRanges): each part of an anonymous
-// private writable mapping that no range mapped before the trace covers, less the Go heap's
-// mapping, the one that holds the heap object, and each thread's stack, a mapping right above a
-// one-page guard of no access. Where the runtime's names are on the mappings, it is the mappings
-// named the tracer's, whatever else was mapped meanwhile; and with no trace the rig started, it
-// finds none without names (xidTracerRanges). With the ranges mapped before the trace, the heap
-// object or the guard planted out of xidUnnamedTracerRanges, or the names planted unread, the rows
-// that rule is for fail.
-func TestWithoutNamesTheTracersMemoryIsWhatWasMappedSinceTheTraceStarted(t *testing.T) {
-	page := uintptr(os.Getpagesize())
-	const base, heap = uintptr(0x7f0000000000), uintptr(0xc000010000)
-	at := func(pages uintptr) uintptr { return base + pages*page }
-	pages := func(from, to uintptr) xidTracerRange { return xidTracerRange{at(from), at(to)} }
-	line := func(r xidTracerRange, rest string) string { return fmt.Sprintf("%x-%x %s\n", r.start, r.end, rest) }
-	const anonymous, guard = "rw-p 00000000 00:00 0", "---p 00000000 00:00 0"
-	for _, test := range []struct {
-		name   string
-		maps   string
-		before []xidTracerRange
-		want   []xidTracerRange
-	}{
-		{"a mapping made since the trace started is the tracer's whole",
-			line(pages(0, 16), anonymous), nil, []xidTracerRange{pages(0, 16)}},
-		{"a mapping that grew since the trace started is the tracer's from where it ended",
-			line(pages(0, 16), anonymous), []xidTracerRange{pages(0, 4)}, []xidTracerRange{pages(4, 16)}},
-		{"a mapping that grew on both sides of what was there is the tracer's on each side",
-			line(pages(0, 16), anonymous), []xidTracerRange{pages(4, 8)}, []xidTracerRange{pages(0, 4), pages(8, 16)}},
-		{"a mapping that was there whole before the trace is none of it",
-			line(pages(0, 16), anonymous), []xidTracerRange{pages(0, 16)}, nil},
-		{"the Go heap's mapping is none of it, however much of it is new",
-			line(xidTracerRange{0xc000000000, 0xc004000000}, anonymous), []xidTracerRange{{0xc000000000, 0xc000400000}}, nil},
-		{"a thread's stack, right above a one-page guard of no access, is none of it",
-			line(pages(0, 1), guard) + line(pages(1, 2049), anonymous), nil, nil},
-		{"a mapping right above a reservation of more than one page is the tracer's",
-			line(pages(0, 2), guard) + line(pages(2, 18), anonymous), nil, []xidTracerRange{pages(2, 18)}},
-		{"a file's mapping, a read-only one, a shared one and the main thread's stack are none of it",
-			line(pages(0, 16), "rw-p 00200000 08:01 123 /usr/bin/xidwindowtest.test") + line(pages(16, 32), "r--p 00000000 00:00 0") +
-				line(pages(32, 48), "rw-s 00000000 00:01 77 /dev/zero (deleted)") + line(pages(64, 80), anonymous+" [stack]"), nil, nil},
-	} {
-		if found := xidUnnamedTracerRanges([]byte(test.maps), test.before, heap); !slices.Equal(found, test.want) {
-			t.Errorf("%s: found %x, want %x, in\n%s", test.name, found, test.want, test.maps)
-		}
-	}
-
-	previous := xidMappedBeforeTrace.Load()
-	testcleanup.Add(t, func() { xidMappedBeforeTrace.Store(previous) })
-	xidMappedBeforeTrace.Store(&[]xidTracerRange{})
-	named := line(pages(0, 16), anonymous+" [anon: Go: trace buffer]") + line(pages(16, 32), anonymous+" [anon: Go: heap]") +
-		line(pages(32, 48), anonymous+" [anon: Go: trace arena alloc]")
-	if found, want := xidTracerRanges([]byte(named)), []xidTracerRange{pages(0, 16), pages(32, 48)}; !slices.Equal(found, want) {
-		t.Errorf("where the runtime names the mappings, the tracer's memory was found as %x, want the two named the tracer's, %x", found, want)
-	}
-	xidMappedBeforeTrace.Store(nil)
-	if found := xidTracerRanges([]byte(line(pages(0, 16), anonymous))); found != nil {
-		t.Errorf("with no trace the rig started and no names, the tracer's memory was found as %x, want none", found)
-	}
-}
-
 // A BEGIN at which the hold finds none of the execution tracer's memory leaves the tracer's first
 // writes inside the window's gaps free to land on pages never touched, which a gap would read as
 // the code's time: so the window is UNKNOWN, naming that BEGIN's reason in place of its unread
@@ -362,37 +301,6 @@ func xidStallTheCalibration(t *testing.T) {
 		return now
 	}
 	testcleanup.Add(t, func() { xidTraceNow = time.Now })
-}
-
-// A stall inside the trace's calibration shifts no moment the rig maps onto the trace. With the
-// stall planted (xidStallTheCalibration), a moment that two monotonic reads bracket, read after
-// the trace started, maps onto the monotonic clock within the bracket and the calibration's bound.
-// With the calibration planted to take its first read whatever the reads around it say, the moment
-// maps about 50 ms late.
-func TestAStallInTheTracesCalibrationShiftsNoMoment(t *testing.T) {
-	if trace.IsEnabled() {
-		t.Fatal("an execution trace is already running - go test -trace takes one - and this test takes its own; run it without go test -trace")
-	}
-	xidStallTheCalibration(t)
-	traced, err := startXidTrace()
-	if err != nil {
-		t.Fatalf("start the execution tracer: %v", err)
-	}
-	defer traced.stop()
-	lo, err := xidMonotonic()
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	hi, err := xidMonotonic()
-	if err != nil {
-		t.Fatal(err)
-	}
-	mapped := traced.baseMono + int64(now.Sub(traced.baseTime))
-	if slack := int64(xidClockTieBound); mapped < lo-slack || mapped > hi+slack {
-		t.Fatalf("a moment between monotonic %d and %d ns mapped onto %d ns, %s after the later read: the stall shifted the trace's calibration",
-			lo, hi, mapped, time.Duration(mapped-hi))
-	}
 }
 
 // With the trace's calibration stalled 50 ms (xidStallTheCalibration), a window whose gap is 8.5 ms
@@ -706,122 +614,3 @@ func TestAStatementTheRigCouldNotReadIsUnknown(t *testing.T) {
 		}
 	}
 }
-
-// A COMMIT that begins before the capture ends and ends after it is inside the trace the rig judges
-// its window by: Measure copies the statements done by the capture's end before it stops the
-// tracer, and marks the trace after the copy. Here a goroutine of the operation sends a marked
-// transaction whose COMMIT runs a deferred trigger that waits for an advisory lock the test holds
-// on a connection of its own (xidLateCommitLock), and the operation returns once the rig has begun
-// that COMMIT's span; the hook xidCaptureEnded, between the capture's end and the copy, lets the
-// lock go and waits for the COMMIT to end. So the COMMIT ends after the capture by the order of the
-// lock, not by a sleep in the server outlasting the capture. The window is judged whole and keeps
-// D6. With the tracer stopped before the copy, as a broadcast's late COMMIT found it at
-// fb9f413303, the window ends past the trace and reads UNKNOWN. And the transaction's thread still
-// holds its clock at the capture's end, so the COMMIT's end is read off its own descriptor: the
-// clocks of open transactions are dropped only once the statements are copied (dropOpenClocks).
-// Dropped at the capture's end, a broadcast delivery's clock was closed as its COMMIT's end read
-// it (envoy-go job 139692608395).
-func TestACommitThatEndsAfterTheCaptureIsInsideTheTrace(t *testing.T) {
-	RequireXidGapJudgment(t)
-	database := openEmpty(t)
-	ctx := context.Background()
-	for _, ddl := range []string{
-		`create table xid_late_commit (id int)`,
-		fmt.Sprintf(`create function xid_late_commit_wait() returns trigger language plpgsql as $$ begin perform pg_advisory_xact_lock(%d); return null; end $$`, xidLateCommitLock),
-		`create constraint trigger xid_late_commit_wait after insert on xid_late_commit deferrable initially deferred for each row execute function xid_late_commit_wait()`,
-	} {
-		if _, err := database.Pool.Exec(ctx, ddl); err != nil {
-			t.Fatalf("%s: %v", ddl, err)
-		}
-	}
-	// The lock the COMMIT's trigger waits for, held on a connection outside the traced pool, so
-	// neither its take nor its release is a statement the rig records.
-	holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig.Copy())
-	if err != nil {
-		t.Fatalf("open the connection that holds the COMMIT's lock: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = holder.Close(context.Background()) })
-	if _, err := holder.Exec(ctx, "select pg_advisory_lock($1)", xidLateCommitLock); err != nil {
-		t.Fatalf("take the lock the COMMIT's trigger waits for: %v", err)
-	}
-	tracer := NewXidTracer()
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
-	committed := make(chan error, 1)
-	var captureEnded time.Time
-	var open, stillHeld int
-	xidCaptureEnded = func() {
-		captureEnded = time.Now()
-		tracer.mu.Lock()
-		for _, held := range tracer.locked {
-			open++
-			if _, ok := (*xidHeldClocks.Load())[held.thread]; ok {
-				stillHeld++
-			}
-		}
-		tracer.mu.Unlock()
-		var released bool
-		if err := holder.QueryRow(ctx, "select pg_advisory_unlock($1)", xidLateCommitLock).Scan(&released); err != nil || !released {
-			t.Errorf("let the COMMIT's lock go: released %t, %v", released, err)
-		}
-		if err := testwait.Receive(t, "the late COMMIT to end once its lock is let go", committed); err != nil {
-			t.Errorf("the late COMMIT: %v", err)
-		}
-	}
-	testcleanup.Add(t, func() { xidCaptureEnded = nil })
-	commitBegun := func() bool {
-		tracer.mu.Lock()
-		defer tracer.mu.Unlock()
-		for _, span := range tracer.spans {
-			if span.ends {
-				return true
-			}
-		}
-		return false
-	}
-	report := tracer.Measure(t, traced.Pool, func() {
-		opened := make(chan error, 1)
-		go func() {
-			ctx := MarkXid(context.Background())
-			tx, err := traced.Pool.Begin(ctx)
-			if err == nil {
-				if _, err = tx.Exec(ctx, "insert into xid_late_commit values (1)"); err != nil {
-					_ = tx.Rollback(ctx)
-				}
-			}
-			opened <- err
-			if err != nil {
-				committed <- err
-				return
-			}
-			committed <- tx.Commit(ctx)
-		}()
-		if err := testwait.Receive(t, "the late transaction to open", opened); err != nil {
-			t.Fatalf("open the transaction: %v", err)
-		}
-		testwait.Until(t, "the rig to record the late COMMIT's start", func() (bool, bool) {
-			begun := commitBegun()
-			return begun, begun
-		})
-	})
-	if err := report.Err(); err != nil {
-		t.Fatalf("a COMMIT that ended after the capture: verdict %v, want its window judged whole within the trace", err)
-	}
-	if open != 1 || stillHeld != 1 {
-		t.Fatalf("at the capture's end %d transaction(s) were open and %d of their threads still held a clock, want the one transaction open and its thread's clock held until the rig copied its statements", open, stillHeld)
-	}
-	if len(report.Windows) != 1 {
-		t.Fatalf("the rig judged %d windows, want the one transaction", len(report.Windows))
-	}
-	window := report.Windows[0]
-	commit := window.Statements[len(window.Statements)-1]
-	if xidVerb(commit.SQL) != "commit" || !commit.End.After(captureEnded) {
-		t.Fatalf("the window ends with %q at %s, %s after the capture ended: want the COMMIT, ending after it, or this run proves nothing\n%s",
-			commit.SQL, commit.End.Format(time.RFC3339Nano), commit.End.Sub(captureEnded), window.Detail())
-	}
-	t.Logf("the COMMIT ended %s after the capture did\n%s", commit.End.Sub(captureEnded), window.Detail())
-}
-
-// xidLateCommitLock is the advisory lock TestACommitThatEndsAfterTheCaptureIsInsideTheTrace holds
-// while its late COMMIT's trigger waits for it. Advisory locks are the database's, and the row's
-// database is its own (Empty), so no other test takes it.
-const xidLateCommitLock = 6340

@@ -95,13 +95,13 @@ func aGuardedPushFixture(t *testing.T, message string) (dir, url, line string) {
 
 // leakCheck runs the command as git's hook and a pod's scripts run it: stdin is what they pipe
 // in, and the status and what reached stderr are what they read. Standard output is the hook's
-// own, and the command writes nothing to it. The command's context ends when what is left of the
-// test binary's deadline less testBoundMargin has passed, and a command still running then fails
-// the test by name: a check that a loaded machine makes slow passes. A fixed minute ended a slow
-// check, and the row read the guard's setup failure that followed.
+// own, and the command writes nothing to it. The command's context ends at testwait.Remaining's
+// limit, and a command still running then fails the test by name: a check that a loaded machine
+// makes slow passes. A fixed minute would end a slow check, and the row would read the guard's
+// setup failure that follows.
 func leakCheck(t *testing.T, stdin string, args ...string) (int, string) {
 	t.Helper()
-	limit := testwait.Bounded(t, 1<<60, testBoundMargin)
+	limit := testwait.Remaining(t)
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	t.Cleanup(cancel)
 	previous := leakCheckStdin
@@ -110,7 +110,7 @@ func leakCheck(t *testing.T, stdin string, args ...string) (int, string) {
 	var stdout, stderr bytes.Buffer
 	code := run(ctx, append([]string{"legion", "leak-check"}, args...), &stdout, &stderr)
 	if ctx.Err() != nil {
-		t.Fatalf("legion leak-check %q still ran when its limit of %s, %s before the test binary's deadline, passed (exit %d): %s", args, limit.Round(time.Millisecond), testBoundMargin, code, stderr.String())
+		t.Fatalf("legion leak-check %q still ran when its limit of %s passed (exit %d): %s", args, limit.Round(time.Millisecond), code, stderr.String())
 	}
 	if stdout.Len() > 0 {
 		t.Errorf("printed %q on standard output, want nothing", stdout.String())
@@ -617,8 +617,9 @@ func TestLeakCheckWithNoRuleFileRunsNoRuleSilently(t *testing.T) {
 // A call the command cannot read is a usage error, exit 2, and no write is checked by it: a hook
 // or a script that called it wrongly has cleared nothing. A help request is the one call that
 // prints the usage, on standard output, and exits 0.
+//
+//nolint:paralleltest // it sets the package variable leakCheckStdin (leakCheck).
 func TestLeakCheckRefusesACallItCannotRead(t *testing.T) {
-	// Not parallel: it sets the package variable leakCheckStdin (leakCheck).
 	for _, tc := range []struct {
 		name string
 		args []string
@@ -656,8 +657,9 @@ func TestLeakCheckRefusesACallItCannotRead(t *testing.T) {
 // answer's own Error() (leakguard's errors.go) and the URL rule on every command's stderr
 // (newRoot), and these rows hold the two together; leakguard's
 // TestNoAnswerPrintsACredentialThePushsNameCarries holds the first alone.
+//
+//nolint:paralleltest // it sets environment variables of the whole process; it changes the whole process's working directory; it sets the package variables forkReadBound (pushVisibilityReadEnv), leakCheckStdin (leakCheck) and leakguardCurl (pushVisibilityReadEnv).
 func TestLeakCheckPrePushPrintsNoCredentialItsRemoteCarries(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory; it sets the package variables forkReadBound (pushVisibilityReadEnv), leakCheckStdin (leakCheck) and leakguardCurl (pushVisibilityReadEnv).
 	const token = "FAKEtok3nZQ9x"
 	remote := "https://" + token + "@github.com/" + noSuchRepo + ".git"
 	// The push as the command names it (leakguard.PushName), through the URL rule.

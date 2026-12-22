@@ -60,11 +60,20 @@ const sideQuestionPoll = 250 * time.Millisecond
 var reviewerActor = model.Actor{Kind: "system", ID: "dispatch-reviewer"}
 
 // askRewriteAnswer is what POST /asks/{id}/rewrites answers: the ask, whether this request started
-// a rewrite or found one running, and the ask's rewrite as a read now carries it.
+// a rewrite or found one running, and the ask's rewrite as a read now carries it, with the trees
+// of its original wording for a caller that sent `Dispatch-Trees: 1`.
 type askRewriteAnswer struct {
-	AskID   string            `json:"ask_id"`
-	Started bool              `json:"started"`
-	Rewrite model.TextRewrite `json:"rewrite"`
+	AskID   string         `json:"ask_id"`
+	Started bool           `json:"started"`
+	Rewrite askRewriteRead `json:"rewrite"`
+}
+
+// askRewriteStart is what a request of Rewrite found: the ask, whether the request started a
+// rewrite, and the ask's rewrite, which the route answers in its read shape (askRewriteAnswer).
+type askRewriteStart struct {
+	askID   string
+	started bool
+	rewrite model.TextRewrite
 }
 
 // askRewriteRun is one run of a person's Rewrite: the ask, the run's id, which the ask's
@@ -110,7 +119,7 @@ func (s *server) rewriteAsk(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer, project, found, err := s.startAskRewrite(r.Context(), person, r.PathValue("id"), chosen)
+	start, project, found, err := s.startAskRewrite(r.Context(), person, r.PathValue("id"), chosen)
 	if found {
 		s.recordRewriteRequest(person, project)
 	}
@@ -118,6 +127,12 @@ func (s *server) rewriteAsk(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The answer carries the original wording the request has just read, so its trees are read
+	// where it stands, as every write's own answer is (shapeBuilt), once the transaction has ended.
+	answer := askRewriteAnswer{AskID: start.askID, Started: start.started, Rewrite: askRewriteReadOf(start.rewrite)}
+	shapeBuilt(wantsDisplayTrees(r), func(reader *displayTreeReader) {
+		answer.Rewrite.register(reader, start.rewrite.Original)
+	})
 	WriteJSON(w, http.StatusAccepted, answer)
 }
 
@@ -129,19 +144,19 @@ func (s *server) rewriteAsk(w http.ResponseWriter, r *http.Request) {
 // wording it keeps as the run's original is the ask's then. It answers the ask's project and
 // whether the ask exists, for the request's record: once it has read the project, every refusal,
 // the 410 of a deleted document among them, is of an ask that exists.
-func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id string, chosen reviewer.Model) (askRewriteAnswer, string, bool, error) {
+func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id string, chosen reviewer.Model) (askRewriteStart, string, bool, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
-		return askRewriteAnswer{}, "", false, err
+		return askRewriteStart{}, "", false, err
 	}
 	defer tx.Rollback(ctx)
 	unlocked, err := s.loadAsk(ctx, tx, id)
 	if err != nil {
-		return askRewriteAnswer{}, "", false, err
+		return askRewriteStart{}, "", false, err
 	}
 	project, err := readAskProject(ctx, tx, id)
 	if err != nil {
-		return askRewriteAnswer{}, "", false, err
+		return askRewriteStart{}, "", false, err
 	}
 	// The owner first, as every write of an ask takes it, so the run's row and its event never
 	// wait on a writer that holds the owner and waits on the ask. The ask is read again under it,
@@ -149,79 +164,85 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 	// anchored to or owned by a deleted document is refused 410 ARTIFACT_DELETED before its state
 	// is read. The record's document check is shared with Define (refuseDeletedAskDocument).
 	if _, _, err := ownerStatus(ctx, ownerOf(unlocked.IssueKey, unlocked.ArtifactID), lockedOwnerRead(tx), refusesDeleted); err != nil {
-		return askRewriteAnswer{}, project, true, err
+		return askRewriteStart{}, project, true, err
 	}
 	ask, document, scope, err := s.readAskForTransition(ctx, tx, id)
 	if err != nil {
-		return askRewriteAnswer{}, project, true, err
+		return askRewriteStart{}, project, true, err
 	}
 	if err := document.deletedError(); err != nil {
-		return askRewriteAnswer{}, project, true, err
+		return askRewriteStart{}, project, true, err
 	}
 	if err := refuseDeletedAskDocument(ctx, tx, refs.AskScopeOf(ask, "")); err != nil {
-		return askRewriteAnswer{}, project, true, err
+		return askRewriteStart{}, project, true, err
 	}
 	switch {
 	case s.deps.RewriteDefine == nil:
-		return askRewriteAnswer{}, project, true, errorf(apicode.RewriteNoModel,
+		return askRewriteStart{}, project, true, errorf(apicode.RewriteNoModel,
 			"this deployment sets no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*)")
 	case ask.Kind == "approval":
-		return askRewriteAnswer{}, project, true, errorf(apicode.AskKindFixed,
+		return askRewriteStart{}, project, true, errorf(apicode.AskKindFixed,
 			"an approval request is not rewritten: its question is Dispatch's own, and the document under approval is what its reader reads")
 	case ask.State != "open":
-		return askRewriteAnswer{}, project, true, errorf(apicode.AskNotOpen, "only an open question is rewritten")
+		return askRewriteStart{}, project, true, errorf(apicode.AskNotOpen, "only an open question is rewritten")
 	}
 	original := askWordingRead(ask)
 	encodedOriginal, err := encodeJSON(original)
 	if err != nil {
-		return askRewriteAnswer{}, project, true, err
+		return askRewriteStart{}, project, true, err
 	}
 	encodedPerson, err := encodeJSON(person)
 	if err != nil {
-		return askRewriteAnswer{}, project, true, err
+		return askRewriteStart{}, project, true, err
 	}
 	run := askRewriteRun{askID: ask.ID, run: uuid.NewString(), person: person, model: chosen}
 	// A press while the run before still waits for the asking session's answer sends the session
 	// no second question: this run waits for the answer to the one already out.
 	if run.waiting, err = s.waitingAskRewriteQuestion(ctx, tx, ask.ID); err != nil {
-		return askRewriteAnswer{}, project, true, err
+		return askRewriteStart{}, project, true, err
+	}
+	var questionMessage *string
+	if run.waiting != nil {
+		questionMessage = &run.waiting.message
 	}
 	// The run takes the row unless a fresh run holds it: a request while one runs is answered
 	// that run's state and starts nothing. A run older than the bound is one a stopped process
-	// left, which a new run replaces. Every column a run writes starts empty, so nothing of the run
-	// before reaches this one's card or record.
+	// left, which a new run replaces. Every column a run writes but question_message starts empty,
+	// so nothing of the run before reaches this one's card or record. question_message takes the
+	// side question still out, in the transaction that found it waiting, so the row the next press
+	// reads it from (waitingAskRewriteQuestion) names it whatever becomes of this run.
 	err = tx.QueryRow(ctx, `
-		insert into ask_rewrites (ask_id, run, state, asked_by, original)
-		values ($1, $2, 'rewriting', $3, $4)
+		insert into ask_rewrites (ask_id, run, state, asked_by, original, question_message)
+		values ($1, $2, 'rewriting', $3, $4, $6)
 		on conflict (ask_id) do update
 		set run = excluded.run, state = 'rewriting', asked_by = excluded.asked_by, original = excluded.original,
-			question_message = null, reason = null, calls = '[]', started_at = now(), finished_at = null,
+			question_message = excluded.question_message, reason = null, calls = '[]', started_at = now(), finished_at = null,
 			first_text_at = null, refined_at = null
 		where ask_rewrites.state <> 'rewriting' or ask_rewrites.started_at <= now() - $5::interval
 		returning started_at`,
-		ask.ID, run.run, encodedPerson, encodedOriginal, intervalOf(askRewriteBound())).Scan(&run.started)
+		ask.ID, run.run, encodedPerson, encodedOriginal, intervalOf(askRewriteBound()), questionMessage).Scan(&run.started)
 	if errors.Is(err, pgx.ErrNoRows) {
 		running, err := s.runningAskRewrite(ctx, tx, ask.ID)
-		return askRewriteAnswer{AskID: ask.ID, Rewrite: running}, project, true, err
+		return askRewriteStart{askID: ask.ID, rewrite: running}, project, true, err
 	}
 	if err != nil {
-		return askRewriteAnswer{}, project, true, err
+		return askRewriteStart{}, project, true, err
 	}
 	rewrite := model.TextRewrite{State: model.RewriteRewriting, By: model.RewriteByPerson, At: run.started.UTC(), Original: original}
 	event, err := s.appendEvent(ctx, tx, ownerOf(ask.IssueKey, ask.ArtifactID).event("ask.rewriting", person,
 		model.AskRewriteEventPayload{ID: ask.ID, IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID, Rewrite: rewrite, ScopeArtifactID: scope}))
 	if err != nil {
-		return askRewriteAnswer{}, project, true, err
+		return askRewriteStart{}, project, true, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return askRewriteAnswer{}, project, true, err
+		return askRewriteStart{}, project, true, err
 	}
 	s.publish(ctx, event)
 	// The run sends the asking session its side question and appends the rewrite's events after
 	// this answer (runAskRewrite), so the answer cannot name who the write reaches.
 	partialWriteRecipients(ctx)
 	s.detached.Go(func() { s.runAskRewrite(s.postContext(), run) })
-	return askRewriteAnswer{AskID: ask.ID, Started: true, Rewrite: rewrite}, project, true, nil
+	return askRewriteStart{askID: ask.ID, started: true, rewrite: rewrite}, project, true, nil
 }
 
 // postContext is the context a Rewrite's run and a request's own record of it run on: the
@@ -530,16 +551,17 @@ type sideAnswer struct {
 // not live would hold the run for the whole wait and answer nothing. The question goes as a
 // message from Dispatch to that session, kept on its own conversation, whose text names the ask
 // by its address, so the reference graph links the two; the session's reply is kept in the same
-// thread. A run that finds an earlier run's question still waiting (askRewriteRun.waiting) sends
-// none and waits for the answer to that one until that question's wait ends. The lookup and the
-// send run on ctx and the wait for the answer on waiting, until deadline. It answers the channel
-// the goroutine sends its one sideAnswer on, the zero sideAnswer where no question goes out.
+// thread. A run that finds an earlier run's question still waiting (askRewriteRun.waiting), which
+// its row names from its start (startAskRewrite), sends none and waits for the answer to that one
+// until that question's wait ends. The lookup and the send run on ctx and the wait for the answer
+// on waiting, until deadline. It answers the channel the goroutine sends its one sideAnswer on,
+// the zero sideAnswer where no question goes out.
 func (s *server) askRewriteSideQuestion(ctx, waiting context.Context, run askRewriteRun, subject reviewer.Subject, deadline time.Time) <-chan sideAnswer {
 	answers := make(chan sideAnswer, 1)
 	s.detached.Go(func() {
 		switch {
 		case run.waiting != nil:
-			answers <- s.awaitRewriteSideQuestion(ctx, waiting, run, subject.Writer, run.waiting.message, run.waiting.question, run.waiting.deadline)
+			answers <- s.awaitRewriteAnswer(waiting, subject.Writer, *run.waiting)
 		case s.sideQuestionSession(ctx, subject.Writer):
 			answers <- s.sendRewriteSideQuestion(ctx, waiting, run, subject, deadline)
 		default:
@@ -550,7 +572,9 @@ func (s *server) askRewriteSideQuestion(ctx, waiting context.Context, run askRew
 }
 
 // sendRewriteSideQuestion is askRewriteSideQuestion's goroutine where it asks: the question sent,
-// and its answer awaited (awaitRewriteSideQuestion).
+// and its answer awaited (awaitRewriteAnswer). The run's row names the question in the transaction
+// that stores the message (createMessageInput.recordWith), so a press that can find the question
+// sent finds it waiting too (waitingAskRewriteQuestion) and asks no second one.
 func (s *server) sendRewriteSideQuestion(ctx, waiting context.Context, run askRewriteRun, subject reviewer.Subject, deadline time.Time) sideAnswer {
 	question, err := reviewer.RewriteQuestion(s.askAddress(ctx, run.askID), subject.Text)
 	if err != nil {
@@ -563,23 +587,24 @@ func (s *server) sendRewriteSideQuestion(ctx, waiting context.Context, run askRe
 		slog.Warn("dispatch: write a rewrite's side question", "ask", run.askID, "error", err)
 		return sideAnswer{}
 	}
+	input.recordWith = func(b *store.WriteBatch, messageID string) {
+		b.Queue("", `update ask_rewrites set question_message = $3 where ask_id = $1 and run = $2`, run.askID, run.run, messageID)
+	}
 	message, _, err := s.createStoredMessage(ctx, "", nil, input, delivery, false, reviewerActor)
 	if err != nil {
+		// A send that failed after the message's commit leaves the message stored with an attempt
+		// the delivery sweep sends, and the row naming it, so a later press within its wait joins
+		// it rather than asking again; this run reads no answer.
 		slog.Warn("dispatch: send a rewrite's side question", "ask", run.askID, "error", err)
 		return sideAnswer{}
 	}
-	return s.awaitRewriteSideQuestion(ctx, waiting, run, subject.Writer, message.ID, question, deadline)
+	return s.awaitRewriteAnswer(waiting, subject.Writer, waitingSideQuestion{message: message.ID, question: question, deadline: deadline})
 }
 
-// awaitRewriteSideQuestion keeps message, the side question asked as question, on the run's row,
-// and waits on waiting until deadline for writer's answer to it.
-func (s *server) awaitRewriteSideQuestion(ctx, waiting context.Context, run askRewriteRun, writer, message, question string, deadline time.Time) sideAnswer {
-	if _, err := s.deps.Store.Pool.Exec(ctx, `
-		update ask_rewrites set question_message = $3 where ask_id = $1 and run = $2`, run.askID, run.run, message); err != nil {
-		slog.Warn("dispatch: record a rewrite's side question", "ask", run.askID, "error", err)
-	}
-	answer := reviewer.Answer{Question: question, Text: s.awaitSideAnswer(waiting, message, writer, deadline)}
-	return sideAnswer{answer: answer, message: message}
+// awaitRewriteAnswer waits on waiting, until asked's wait ends, for writer's answer to asked.
+func (s *server) awaitRewriteAnswer(waiting context.Context, writer string, asked waitingSideQuestion) sideAnswer {
+	answer := reviewer.Answer{Question: asked.question, Text: s.awaitSideAnswer(waiting, asked.message, writer, asked.deadline)}
+	return sideAnswer{answer: answer, message: asked.message}
 }
 
 // awaitSideAnswer waits until deadline for session's reply to the message id, and answers its

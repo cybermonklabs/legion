@@ -8,12 +8,11 @@
 //
 // The second is the owner lock's (internal/dispatch/store/ownerlock.go): no statement takes a row
 // lock of any level (update, no key update, share or key share) on issues, artifacts or projects
-// outside the owner-row locks the owner lock's own code takes (OwnerRowLockSites). A writer
-// serialises on its owner's advisory lock (store.LockOwner), which assigns no transaction id; a
-// row lock does, so one taken in a transaction's read phase would hold that id across everything
-// the read phase does, and an owner row locked by a writer that skips the advisory lock no longer
-// excludes the read phase of one that takes it. Asks are outside the second rule, which names
-// issues, artifacts and projects alone.
+// outside the write-phase exceptions (OwnerRowLockSites). A writer serialises on its owner's
+// advisory lock (store.LockOwner), which assigns no transaction id; a row lock does, so taking one
+// in a transaction's read phase would hold that id across every read. An owner row locked by a
+// writer that skips the advisory lock no longer excludes a reader that takes it. Asks are outside
+// the second rule, which names issues, artifacts and projects alone.
 //
 // The rule reads each statement as package sqltext folds it, in every non-test file of the
 // module: a lock clause spelled in a string literal, or in a chain of literals, constants and
@@ -54,22 +53,9 @@ var Analyzer = &analysis.Analyzer{
 // module that declares them, each named as sqltext names where a statement is: a function, a
 // method as "Recv.Name", or a package-level value. They are the events' lockEventOwner, which
 // takes the row at the no-key-update level when the transaction appends, under the owner's
-// advisory lock it takes first; the store's three owner lock levels, the package-level variables
-// ownerLockExclusive, ownerLockShared and ownerLockTry, whose row locks are the statements the
-// owner lock runs right after its advisory lock, before the read it guards, while its fleet read
-// answers that a process of an earlier build is live (store.lockOwnerRows); and an issue create's
-// share lock of its parent's row (server.createIssueFrom, the create both versions run). That one
-// runs only with the parent-status rule on, in the create's write phase, after the update of the
-// project's next_number gave the transaction its id, as the statement just before the issue's
-// insert. It orders the create against a close of that parent: a close whose update ran first
-// makes it wait and read `done`, and a create whose share lock ran first makes the close's update
-// wait, and the close's second read then sees the new child. It takes no lock in the read phase
-// and replaces no advisory lock. Every other declaration and function of ownerlock.go is under
-// the rule.
+// advisory lock it takes first.
 var OwnerRowLockSites = map[string][]string{
-	"internal/dispatch/api/issue_create.go": {"server.createIssueFrom"},
-	"internal/dispatch/events/broker.go":    {"lockEventOwner"},
-	"internal/dispatch/store/ownerlock.go":  {"ownerLockExclusive", "ownerLockShared", "ownerLockTry"},
+	"internal/dispatch/events/broker.go": {"lockEventOwner"},
 }
 
 // ownerLockTables are the tables the room lock's rule covers: the two owner rows of a document,
@@ -121,7 +107,7 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 			if rowLockClause.MatchString(statement.Text) && ownerRowTable.MatchString(statement.Text) && !ownerRowLockSite(site.Path, statement) {
 				seen[offence] = true
-				report.Reportf(pass, statement.Expr.Pos(), "%s takes a row lock on %s outside the owner lock's own owner-row locks (ownerlocks.OwnerRowLockSites: events.lockEventOwner; store.ownerLockExclusive, ownerLockShared and ownerLockTry; api's server.createIssueFrom): %q. "+
+				report.Reportf(pass, statement.Expr.Pos(), "%s takes a row lock on %s outside the owner lock's own owner-row locks (ownerlocks.OwnerRowLockSites: events.lockEventOwner): %q. "+
 					"Take the owner's advisory lock (store.LockOwner, LockOwners, LockOwnersShared or TryLockOwners) and read the row plainly in the statement after it",
 					place(statement), strings.Join(ownerRowTables, ", "), statement.Text)
 			}

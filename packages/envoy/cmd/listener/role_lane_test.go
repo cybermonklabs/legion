@@ -47,7 +47,7 @@ func TestRoleLaneForwarderPublishesEachHoldersForwardsInOrderWithoutWaitingForOu
 	published := map[string][]string{}
 	var settled atomic.Int32
 	cfg := harness.config
-	cfg.forwardRole = func(subject string, item contracts.Envelope, _ string, _ time.Duration, _ bus.Keep) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(_ context.Context, subject string, item contracts.Envelope, _ string, _ time.Duration, _ bus.Keep) (func() (bus.StoredAck, error), error) {
 		mu.Lock()
 		published[subject] = append(published[subject], item.EventID)
 		mu.Unlock()
@@ -546,9 +546,9 @@ func TestRoleLaneForwardsAndStoresEachRoleMessageOnceAcrossTwoListeners(t *testi
 // percentile past 1 s, where over a quarter of that, 100 messages in 2.5 s, it does not. The
 // gathering ends on the count, and that no forward comes past them is read from what the listeners
 // report once settled, as the row of each message once across two listeners reads it.
+//
+//nolint:paralleltest // it requires the busier role's forwards to reach their holder within 1 s of their publish at the 99th percentile.
 func TestRoleLaneForwardsOneRoleWithoutDelayingAnother(t *testing.T) {
-	// Not parallel: it requires the busier role's forwards to reach their holder within 1 s of
-	// their publish at the 99th percentile.
 	const (
 		rate     = 40
 		duration = 10 * time.Second

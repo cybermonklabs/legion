@@ -489,7 +489,7 @@ func TestABoundWriteNoStreamTakesStopsAtTheResendLimitUnderALongCaller(t *testin
 				return nil, nil
 			}}
 			sends := 0
-			_, err := writtenWithin(kv, caller, nil, func(given context.Context) (int, error) {
+			_, err := writtenWithin(kv, caller, "retried", func(given context.Context) (int, error) {
 				sends++
 				deadline, ok := given.Deadline()
 				if sends == 1 {

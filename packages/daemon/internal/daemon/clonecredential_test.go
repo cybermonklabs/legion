@@ -72,16 +72,7 @@ func TestTmuxBootRewritesEveryOlderClonesCredentialHelper(t *testing.T) {
 	if _, err := os.Stat(realGit); err != nil {
 		t.Skipf("no git at %s: %v", realGit, err)
 	}
-	// The clone's helper keys are read with `git config --get-all`, which lists every scope, and the
-	// host's own config can carry the very helper asserted here (`gh auth setup-git` writes the
-	// github.com one to ~/.gitconfig). Neither the global nor the system file may reach the test,
-	// and each reader is shut out of them by the measure that fits it. The fix-up runs its git
-	// through workspace.execRunner.Run, which builds that child's environment out of this
-	// process's own, so the two t.Setenv lines below are the measure for it. That child needs no
-	// measure against the environment's own scope: the runner drops the pod's GIT_CONFIG_* block
-	// itself (withoutGitConfigPairs, internal/workspace/config.go:256 and :577-581). The test's
-	// own git helper and its `git init` below read nothing of this process's environment: each
-	// carries fixtureenv.Isolated, which shuts out the files and the environment block alike.
+	// `git config --get-all` reads every scope, including any helper a host writes outside the clone.
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
 	for _, tc := range literalRootCases {

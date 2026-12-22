@@ -19,12 +19,14 @@ COPY packages/envoy/internal/clock/*.go ./internal/clock/
 COPY packages/envoy/internal/id/*.go ./internal/id/
 COPY packages/envoy/httpoutage/*.go ./httpoutage/
 COPY packages/envoy/listenerwire/*.go ./listenerwire/
+COPY packages/envoy/listenerwire/native/*.go ./listenerwire/native/
 COPY packages/envoy/internal/contracts/*.go ./internal/contracts/
 COPY packages/envoy/internal/nettimeout/*.go ./internal/nettimeout/
 COPY packages/envoy/tlsalert/*.go ./tlsalert/
 COPY packages/envoy/internal/redact/*.go ./internal/redact/
 COPY packages/envoy/natsconn/*.go ./natsconn/
 COPY packages/envoy/cipheraddr/*.go ./cipheraddr/
+COPY packages/envoy/commitid/*.go ./commitid/
 COPY packages/envoy/internal/cipher/oauthwire/*.go ./internal/cipher/oauthwire/
 COPY packages/envoy/internal/ctxlock/*.go ./internal/ctxlock/
 COPY packages/envoy/internal/dpopproof/*.go ./internal/dpopproof/

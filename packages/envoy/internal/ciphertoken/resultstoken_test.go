@@ -48,14 +48,14 @@ func resultsRun() *ciphertoken.CIRun {
 	}
 }
 
-// decides is what Verify and Live answer for token on rig, failing the test when either answers
-// otherwise than the other.
+// decides is what Verify and LiveUntil answer for token on rig, failing the test when either
+// answers otherwise than the other.
 func decides(t *testing.T, rig *rig, caller *signer, token string) (ciphertoken.Caller, error) {
 	t.Helper()
 	decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
-	live, liveErr := rig.verifier.Live(t.Context(), caller.at(resourcePath, token))
+	live, _, liveErr := rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token))
 	if !errors.Is(liveErr, err) && !errors.Is(err, liveErr) || !sameCaller(live, decided) {
-		t.Fatalf("Live = %+v, %v beside Verify's %+v, %v; an open connection is held to the rule the request was", live, liveErr, decided, err)
+		t.Fatalf("LiveUntil = %+v, %v beside Verify's %+v, %v; an open connection is held to the rule the request was", live, liveErr, decided, err)
 	}
 	return decided, err
 }
@@ -176,9 +176,10 @@ func TestAResultsScopeBesideANamedProjectScopeIsRefused(t *testing.T) {
 // field of it, in the forms the broker mints, since what it may write is held to that run's
 // commit and job; one that carries none, a run missing a field, a run whose workflow_ref is not
 // its repository, a path and a branch (oauthwire.JobWorkflowPath), or a run whose commit or
-// workflow commit is not 40 lowercase hex or whose run, attempt or check run is not a positive
-// decimal, is no session's credential even to a verifier that serves results tokens. So is one
-// naming no project, two projects, no person, or a service, none of which a result entry mints,
+// workflow commit is no whole commit id (40 lowercase hex, or 64 in a SHA-256 repository) or
+// whose run, attempt or check run is not a positive decimal, is no session's credential even to a
+// verifier that serves results tokens. So is one naming no project, two projects, no person, or a
+// service, none of which a result entry mints,
 // and a run beside any token but a results token: a read-only token, a job's public and named
 // tokens, and an approve-only token.
 // The negative control is the whole results token on the same verifier, which it accepts.

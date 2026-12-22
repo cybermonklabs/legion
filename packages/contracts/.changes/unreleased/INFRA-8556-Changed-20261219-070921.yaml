@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The search answer's `query.broadened` is true again where it says something: a search of the
+  present whose query writes a phrase, an `OR` or a `-word`, whose conditions no item the search
+  keeps meets, and whose words some item holds, drops those conditions and reads the query's words
+  as plain words. It is false in every other answer, a search at a past time's included.
+  `SEARCH_BROADENED_NOTICE` is the line a client shows beside such an answer's hits; it names the
+  conditions dropped, since a meaning hit of the answer may hold none of the words. The
+  `dispatch_search` description says what such a search answers and quotes that line. The
+  OpenAPI documents of the search routes and of the search records routes say so.
+time: 2026-12-19T07:09:22Z
+custom:
+  Issue: INFRA-8556

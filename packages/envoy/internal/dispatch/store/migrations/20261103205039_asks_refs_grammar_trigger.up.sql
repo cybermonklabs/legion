@@ -7,9 +7,10 @@
 -- refs.askScope): the document the ask's block is on, else the anchor's artifact_id, else the
 -- document that owns it, else its issue, whose spec it belongs to then.
 -- The update is a trigger of its own with a WHEN of its own, as the comments trigger's is, because
--- `update of ... anchor` fires on every anchor write and the anchor writes a settlement makes
--- change no edge: docs/marks.go rewrites anchor.quote and anchor.orphaned as a quote moves, and
--- docs/anchor_blocks.go writes anchor.block_id. Neither calls refs.replaceRefs, so without the
+-- `update of ... anchor` fires on every anchor write and the anchor writes of a settlement and of
+-- the block-id backfill change no edge: docs/anchor_refresh.go (refreshAnchors) rewrites
+-- anchor.quote and anchor.orphaned as a quote moves, and docs/anchor_blocks.go
+-- (BackfillAnchorBlocks) writes anchor.block_id. Neither calls refs.replaceRefs, so without the
 -- WHEN each such row stays owed until a drain re-indexes a text that has not changed. Only the
 -- anchor's artifact_id is read, so only that part of it is compared. The insert is a trigger of
 -- its own because a WHEN clause of an insert trigger may not name OLD.
@@ -44,6 +45,7 @@
 --
 -- These migrations touch no stored row.
 -- replaces: 20261103205039_asks_refs_grammar_trigger.up.sql sha256:412afd1c0cf016dc859814971a1af9e97bb9abcab712abaf5e56e710609a37b1
+-- replaces: 20261103205039_asks_refs_grammar_trigger.up.sql sha256:d1429be2f3b1072676ee9e895168772916dcae9cea7dc0365dfc378e266785be
 create trigger asks_refs_grammar_owed_insert after insert on asks
   for each row execute function refs_grammar_owe('ask');
 create trigger asks_refs_grammar_owed_update
