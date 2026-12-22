@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -470,7 +469,7 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 		wakePluginOldCalls(r, observer, idle, idleModel, idleBefore.Session, oldIdle, oldContract, "old-caller")
 	})
 	if v.register {
-		r.step("a-marked-attempt-that-registers-below-its-floor-fails-once", func() {
+		r.step("a-marked-attempt-that-registers-below-its-floor-is-accepted-once", func() {
 			wakePluginStaleRegistration(r, observer, idle, idleModel, idleBefore.Session, oldIdle, oldContract, func() {
 				profileMu.Lock()
 				defer profileMu.Unlock()
@@ -816,8 +815,10 @@ func sameMoment(a, b *time.Time) bool {
 	return a == nil && b == nil || a != nil && b != nil && a.Equal(*b)
 }
 
-// Make the next process of this marked claim load the same older bundles. Its
-// registration must fail without a replacement loop or a marked prompt.
+// Make the next process of this marked claim load the same older bundles. Its registration stands
+// (R43): the replacement keeps running on the older plugin, its claim records no failure, no
+// second replacement starts, and the marked task stays owed and reaches no model. The ready logs
+// the owed work with both contracts.
 func wakePluginStaleRegistration(r *rig, observer *wakePluginHTTP, token claim.Token, model *wakePluginModel, session string, pane *localPane, oldContract int, armOld func()) {
 	r.t.Helper()
 	panesOf := func() []*localPane {
@@ -833,40 +834,45 @@ func wakePluginStaleRegistration(r *rig, observer *wakePluginHTTP, token claim.T
 	armOld()
 	task := "MARKED-OLDER-REPLACEMENT-" + randomSuffix(r.t)
 	wakePluginQueueMarked(r, token, task)
-	var refused wakePluginHTTPCall
-	wakePluginAwait(r, "old-plugin-registration-answered-409", paneReady, func() bool {
+	var accepted wakePluginHTTPCall
+	wakePluginAwait(r, "old-plugin-registration-answered-200", paneReady, func() bool {
 		for _, call := range observer.callsSince(boundary, session) {
-			if call.Route == "/legion/v1/claims/register" && call.Contract == oldContract && call.Status == http.StatusConflict {
-				refused = call
+			if call.Route == "/legion/v1/claims/register" && call.Contract == oldContract && call.Status == http.StatusOK {
+				accepted = call
 				return true
 			}
 		}
 		return false
 	})
-	// The sentence is spelled out rather than read from the claim package, so a build that answers
-	// with another sentence fails here.
-	want := fmt.Sprintf("plugin registered contract %d; the pending work requires contract %d", oldContract, api.DaemonAPIVersion())
-	if !strings.Contains(refused.Body, want) {
-		r.fails("registration-answer-names-the-work-floor", "409 answer %q, want it to carry %q", refused.Body, want)
-	}
-	wakePluginAwait(r, "incompatible-attempt-fails", paneReady, func() bool {
-		c := r.claim(token)
-		return c.Locator == nil && c.Failure != nil && c.Failure.Cause == supervise.CauseStalePlugin
+	// The line is spelled out rather than read from the supervise package, so a build that logs
+	// another line, or refuses the registration instead, fails here.
+	const owedLine = "supervise: the ready process cannot take the work it owes; the work stays owed"
+	var owed []loggedRecord
+	wakePluginAwait(r, "owed-work-line-names-both-contracts", paneReady, func() bool {
+		owed = nil
+		for _, line := range wakePluginLines(r, mark, owedLine) {
+			if line.Attrs["claim"] == string(token) && fmt.Sprint(line.Attrs["registered"]) == fmt.Sprint(oldContract) &&
+				fmt.Sprint(line.Attrs["required"]) == fmt.Sprint(api.DaemonAPIVersion()) {
+				owed = append(owed, line)
+			}
+		}
+		return len(owed) > 0
 	})
-	wakePluginStable(r, "one-failed-attempt-keeps-the-task-owed", 2*localObserveInterval, func() bool {
+	wakePluginStable(r, "one-accepted-replacement-keeps-the-task-owed", 2*localObserveInterval, func() bool {
 		panes := panesOf()
 		c := r.claim(token)
-		return !pane.running() && len(panes) == before+1 && !panes[before].running() && c.Pending != nil &&
-			c.Pending.Task == task && c.Pending.ConfirmedAt == nil && len(model.turnsCarrying(boundary, task)) == 0
+		return !pane.running() && len(panes) == before+1 && panes[before].running() && c.Locator != nil && c.Failure == nil &&
+			c.PluginContract == oldContract && c.Pending != nil && c.Pending.Task == task && c.Pending.ConfirmedAt == nil &&
+			len(model.turnsCarrying(boundary, task)) == 0
 	})
-	stale := panesOf()[before]
-	staleLog, err := os.ReadFile(stale.log)
+	replacement := panesOf()[before]
+	replacementLog, err := os.ReadFile(replacement.log)
 	if err != nil {
-		r.fails("refused-launch-log", "%v", err)
+		r.fails("accepted-replacement-log", "%v", err)
 	}
-	wakePluginEvidence(r, "stale-registration.json", map[string]any{"refused": refused, "want": want,
-		"refusedLaunch": map[string]any{"pid": stale.pid, "generation": stale.spec.Generation, "log": string(staleLog)},
-		"calls":         observer.callsSince(boundary, session), "logs": wakePluginLogEvidence(r, mark)})
+	wakePluginEvidence(r, "stale-registration.json", map[string]any{"accepted": accepted, "owedLines": len(owed),
+		"acceptedLaunch": map[string]any{"pid": replacement.pid, "generation": replacement.spec.Generation, "log": string(replacementLog)},
+		"claim":          r.claim(token), "calls": observer.callsSince(boundary, session), "logs": wakePluginLogEvidence(r, mark)})
 }
 
 func wakePluginCatchUps(t *testing.T) {

@@ -1417,6 +1417,7 @@ With no rate set, neither kind waits there.
 
 A daemon that cannot install a plugin at a counted session's minimum logs one Error per such claim at boot: `supervise: the daemon cannot install a plugin that meets the claim's work`, with `registered` and `required`.
 Under Kubernetes that can mean `runtime.kubernetes.plugins` names no plugin pair.
+The same line names a session whose relaunch onto this daemon's plugin already ran for its work and came up below the minimum: the daemon relaunches a session once for its work, and not again while its contract stands.
 The count still includes those sessions: their work stays owed and their process keeps running.
 
 A relaunch also waits for any refusal of its launch path to clear: a tree lifecycle cleanup already reserved for the claim's tree, an epoch the claim has moved past, or a store that did not answer.
@@ -1431,9 +1432,10 @@ Read it with the daemon's log:
 - **`supervise: the process speaks another plugin contract; relaunching it onto the current plugin`** at Warn, with `claim=`, is written for each relaunch that passes the launch check.
   A refusal before that check passes writes no such line.
 
-- **`api: refused a call from a process on another plugin contract`** at Warn, with `claim=` and `route=`, reports a refused stale call.
-  A ready, idle or working stale session's ordinary calls are served and write none.
-  A registration is refused for its contract only where its launch's work needs a contract above it, with `plugin registered contract <n>; the pending work requires contract <m>`.
+- **`api: refused a call from a process on another plugin contract`** at Warn, with `session=` and `route=`, reports a refused call of the operator-managed controller recorded at another contract.
+  A claim's calls and its registration are served on any contract, below its work's minimum as well.
+
+- **`supervise: the ready process cannot take the work it owes; the work stays owed`** at Warn, with `claim=`, `delivery=`, `registered=`, `required=` and the reason under `error=`, reports a ready process whose work needs a newer contract than a relaunch can bring, for example a relaunched process that registered below the work's minimum again.
 
 - **`supervise: an event failed`** at Error, with `claim=`, the `event` and the refusal under `error=`, reports a refused attempt.
   A refused sweep post names `event=supervise.StalePlugin`.

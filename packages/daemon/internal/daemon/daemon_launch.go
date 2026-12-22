@@ -219,11 +219,11 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 //
 // It is one rule read in three places, each of which would otherwise act on a claim no install
 // of this deployment can move: this package's own stale-plugin pass (refreshStalePlugins); the
-// machine's stale registration, which supervise cannot decide for itself because a role's
-// backend is the daemon's configuration (supervise.Deps.NoPluginInstall, handed this same
-// function); and the API's stale-caller refusal, which would otherwise hold such a worker's
-// grants, its handoff_complete and its ready on a relaunch that never comes
-// (api.Options.NoPluginInstall, api's staleClaim). The harness is backends' for c's issue
+// machine's delivery gate, which supervise cannot decide for itself because a role's backend is
+// the daemon's configuration (supervise.Deps.NoPluginInstall, handed this same function), and
+// which keeps such a worker's work owed rather than relaunch it onto the same plugin; and the
+// API's refusal of a role its plugin cannot read (api.Options.NoPluginInstall,
+// refusedDeploymentRole). The harness is backends' for c's issue
 // (roleBackends); nil reads worker_backends alone. backends reads the issue's plan only for a role
 // worker_backends puts on Claude Code that is none of Legion's, the one case where a role of the
 // plan, which runs on Oh My Pi, changes the answer, and it reads it under ctx, the context of the
@@ -236,7 +236,7 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 // the claim: no reader takes it as a claim an install moves or as one no install moves. Each logs
 // the error once, or returns it, and decides nothing on it — no call refused, no relaunch posted,
 // no registration charged, no count made — and asks again at its next call or pass
-// (staleForTheLane, supervise.RelaunchReplacesStalePlugin, supervise's staleRegistration).
+// (staleForTheLane, supervise's pluginRefreshAvailable, api's refusedDeploymentRole).
 func noPluginInstall(ctx context.Context, cfg config.Config, backends roleBackend, c supervise.Claim) (bool, error) {
 	if cfg.Runtime.Name != "kubernetes" {
 		return false, nil

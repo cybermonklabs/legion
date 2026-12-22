@@ -1848,17 +1848,16 @@ type Deps struct {
 	// call that asks, so RelaunchReplacesStalePlugin asks it only of a claim its cheap terms find stale.
 	//
 	// A claim it answers true for, at any contract, is never relaunched by the stale-plugin lane
-	// and never charged for its stale registration (staleRegistration): the relaunch would keep
-	// the pod, bring the same plugin back and charge the claim toward failed, and a failed claim
-	// cannot push its work. Such a claim is left running, and the update round over its pod is
-	// what carries it: its role is asked the steps of UpdateTask like any other, on its own Envoy
-	// topic (internal/daemon's openPodUpdate), and the replacement brings it up on a new image
-	// (internal/daemon's refreshStalePlugins).
+	// (pluginRefreshAvailable): the relaunch would keep the pod and bring the same plugin back.
+	// Its work above its contract stays owed. Such a claim is left running, and the update round
+	// over its pod is what carries it: its role is asked the steps of UpdateTask like any other, on
+	// its own Envoy topic (internal/daemon's openPodUpdate), and the replacement brings it up on a
+	// new image (internal/daemon's refreshStalePlugins).
 	//
 	// An error is a read that failed, and the answer beside it says nothing of the claim: a reader
 	// logs the error once and decides nothing on it — it refuses nothing, relaunches nothing,
 	// charges nothing and reports no fact of the claim's launch — and asks again at its next call
-	// (staleRegistration, relaunchReplacesStalePlugin, internal/api's staleClaim).
+	// (pluginRefreshAvailable, internal/api's refusedDeploymentRole).
 	NoPluginInstall func(ctx context.Context, c Claim) (bool, error)
 	// PaneDataDirs are the directories under which c's own agent keeps the data of the harness
 	// it runs, where the deployment runs its agents as a Unix user of their own: that user's

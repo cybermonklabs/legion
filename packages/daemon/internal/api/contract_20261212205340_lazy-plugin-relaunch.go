@@ -6,9 +6,10 @@ package api
 // existing registration at or above that minimum is sufficient. The daemon does
 // not interrupt a turn, or send marked work to a process below the minimum.
 //
-// If a launch for marked work registers below its minimum, registration is
-// refused with 409 and the work stays owed. A repeated registration by an
-// adopted process does not request a replacement by itself.
+// A registration below a work's minimum is accepted, a launch's included, and keeps its
+// recorded contract. The work relaunches the process once onto the current plugin; a relaunched
+// process that still registers below the minimum is not relaunched again for that work, and the
+// work stays owed. A repeated registration by an adopted process requests no replacement.
 //
 // `claimsToRefresh` in `GET /legion/v1/state` counts ready claims that hold work
 // requiring a higher plugin contract and are eligible for the refresh lane.

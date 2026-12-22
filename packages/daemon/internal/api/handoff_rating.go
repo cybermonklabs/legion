@@ -20,7 +20,7 @@ import (
 // other refuses them (PLAN_RATING_UNEXPECTED), and so does a production check's report (the route's
 // checkReport). A claim whose plugin declared this contract or a later one must rate
 // (intake.HandoffComplete.MustRate, PLAN_RATING_REQUIRED); a plugin below it never sends the two,
-// and its retro, where the daemon serves its claim (staleClaim), completes with no rating.
+// and its retro, which the daemon serves on the contract its claim records, completes with no rating.
 const PlanRatingContract = 168
 
 // planRatingOf holds a completion's rating of the plan to the rule of a rating and returns it,

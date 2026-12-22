@@ -111,23 +111,23 @@ func (m *Machine) holdStaleRelaunch(trigger string) {
 }
 
 // relaunchStale replaces the claim's process now, onto this daemon's plugin: the one act of the
-// stale-plugin lane, for a claim no turn is running on. Its callers are refreshPlugin, for the
-// controller, for a claim registered and not yet ready and for a claim whose turn has just ended;
-// relaunchForStaleTask, for an idle or ready claim a task is waiting for; and staleRegistration,
-// whose own registration is refused in the same decision. trigger names what found the claim
-// ("boot", "sweep", "task", "registration"), for the line it logs.
+// stale-plugin lane, for a claim no turn is running on. Its callers are refreshPlugin, for a
+// ready or idle claim holding work above its contract, including one whose turn has just ended,
+// and relaunchForStaleTask, for an idle or ready claim a task is waiting for. No registration
+// raises it (R43). trigger names what found the claim ("boot", "sweep", "task"), for the line it
+// logs.
 //
 // kind is the wake kind the launch waits under: WakePluginRefresh for the lane's own relaunches,
-// refreshPlugin's, and WakeLaunch for the relaunch of a task or a registration, which is
+// refreshPlugin's, and WakeLaunch for the relaunch of a task, which is
 // one claim's own launch. It is carried on the relaunch's intent rather than passed down the
 // launch path, because the launch path is every launch's (relaunchMarked, markPluginRelaunch,
 // reserveWake).
 //
 // The relaunch marks the claim where its launch starts the process that replaces the stale one
-// (relaunchMarked, launchNow), which is what keeps the registration that follows a relaunch that
-// ran from being relaunched again for free (staleRegistration). A registration of the old
-// process that arrives while that launch still waits its turn meets no mark of this relaunch;
-// staleRegistration's own guard answers it (launchWaits).
+// (relaunchMarked, launchNow), which is what keeps a replacement that still registers below the
+// work's floor from being relaunched again for that work (Claim.PluginRelaunchSpent). A
+// registration of the old process that arrives while that launch still waits its turn meets no
+// mark of this relaunch and raises nothing either.
 func (m *Machine) relaunchStale(ctx context.Context, kind WakeKind, trigger string) error {
 	if m.held == nil {
 		if err := m.checkLaunch(ctx); err != nil {
@@ -151,8 +151,8 @@ func (m *Machine) relaunchStale(ctx context.Context, kind WakeKind, trigger stri
 // (interrupted).
 //
 // The invariant the mark carries is that it names a relaunch whose launch has run, which is what
-// lets staleRegistration read a registration that still differs after it as the second stale one
-// in a row and charge the claim toward failed. That is why nothing of the claim is written here.
+// lets a replacement that still registers below the work's floor be read as a relaunch already
+// spent on that work (Claim.PluginRelaunchSpent). That is why nothing of the claim is written here.
 // This call can end with no launch at all — the take-back the replacement makes first can fail
 // (interrupted), the lifecycle recheck every launch makes can refuse it (launchAfter's
 // checkLaunch), and a held suspension ends it in a suspension instead (endHeld) — and the launch
@@ -263,9 +263,9 @@ func (m *Machine) dropPluginIntent() {
 }
 
 // commitPluginRelaunch writes the mark of the stale-plugin relaunch whose launch is starting now:
-// PluginRelaunchFor names the contract that relaunch was made for, which is what lets
-// staleRegistration read the next registration that still differs as the second stale one in a
-// row and charge it toward failed. Its one caller is launchNow, before the write that records the
+// PluginRelaunchFor names the contract that relaunch was made for, which is what lets a
+// replacement that still registers below the work's floor be read as a relaunch already spent on
+// that work (Claim.PluginRelaunchSpent). Its one caller is launchNow, before the write that records the
 // launch, so the mark reaches the store with that write, which comes before the runtime starts
 // the process: a restart between the two, or a start the runtime refuses, can leave a mark whose
 // launch was recorded but whose process never ran. It writes nothing for a launch no stale-plugin

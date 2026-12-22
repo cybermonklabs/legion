@@ -104,8 +104,8 @@ Its named steps check:
    Its own activity report that the job runs reaches the daemon after the daemon recorded that turn's end, while the daemon reads the claim idle on the same old process, and the daemon must serve it.
    The claim reads just before that report and just after its answer show the same process, session, generation and turn; the job's end then starts a turn of its own, which the driver waits out before it requires every call of the step served.
    A separate case queues marked work and makes that replacement load the genuine older plugin one more time.
-   The observer keeps its 409 registration answer, which names the registered and required contracts.
-   The refused process ends after one attempt and the marked work stays owed.
+   The observer keeps its 200 registration answer at the older contract, and the daemon's line `supervise: the ready process cannot take the work it owes; the work stays owed` must name the claim, the registered contract and the required one.
+   The replacement keeps running with no failure recorded and no second replacement, and the marked work stays owed and reaches no model.
 
 5. A marked task whose minimum exceeds the old registration replaces a fully reported idle worker.
    The driver runs both with and without a real asynchronous job.
@@ -161,6 +161,6 @@ There the copies, which leave the rate out, load the control's default of 8: the
 The control writes no restore line, so it also fails `restored-rows-woken`, and where its boot relaunches the idle old-plugin sessions eagerly, as in the cutover cases, it fails `no-boot-refresh`; `every-owed-launch-matched` can pass at rate 8.
 A failure at `settings-copy-input` or at an `old-start-` assertion is a setup failure, not a control.
 
-Accept the control only when it reaches the named runtime assertions and fails on the changed behavior: paced waits, pause refused at explicit rate zero, eager idle relaunch, refused stale activity, the old registration sentence, a missing combined first prompt, missing restored-row logging, or a paced first start on the settings copies.
+Accept the control only when it reaches the named runtime assertions and fails on the changed behavior: paced waits, pause refused at explicit rate zero, eager idle relaunch, refused stale activity, a refused or failed registration of the older replacement (`old-plugin-registration-answered-200`, `owed-work-line-names-both-contracts`), a missing combined first prompt, missing restored-row logging, or a paced first start on the settings copies.
 A compile error, missing input, skipped test or nonzero wrapper status alone is not a behavioral control.
 Keep the complete positive and control evidence separately.

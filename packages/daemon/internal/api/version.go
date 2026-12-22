@@ -2668,10 +2668,8 @@ const DaemonAPIFirstFloor = 293
 // it, on the issue as the completion's own transaction reads it (`TriggerRetroCompleted`), and its
 // own refusals, a held issue's 409 among them, come first. A claim whose plugin declared this
 // contract or a later one must rate (`PLAN_RATING_REQUIRED`), so a plugin built from this commit
-// sends both on its retro; a plugin below it never sends them, and its retro, where the daemon
-// serves its claim (`staleClaim`: a claim in a turn, in an update round, with no plugin install,
-// or on a daemon that relaunches onto no plugin), completes with no rating
-// (`api.PlanRatingContract`).
+// sends both on its retro; a plugin below it never sends them, and its retro, which the daemon
+// serves on the contract its claim records, completes with no rating (`api.PlanRatingContract`).
 // Every refusal is a 400 that records nothing, so the same completion, corrected, is taken: the
 // route writes `PLAN_RATING_INPUT` and a report's `PLAN_RATING_UNEXPECTED` before the fact is
 // applied, and the workflow refuses the rest with the fact left unspent (`intake.Result.Unspent`).
@@ -2683,8 +2681,8 @@ const DaemonAPIFirstFloor = 293
 // The decoder of every request body (`decodeJSON`) also refuses a body any string of which, a
 // member's name and an earlier copy of a repeated member included, holds U+0000, which
 // PostgreSQL's text and jsonb cannot hold: 400 `invalid request body` naming the string's place and
-// where in it the character stands (`unstorableJSON`), or first the stale-caller 409 where the
-// route can name a stale caller (`readBody`'s identity check), as for any body that does not
+// where in it the character stands (`unstorableJSON`), or first the stale operator controller's
+// 409 where the route can name that caller (`readBody`'s identity check), as for any body that does not
 // decode. A route that stored such a string answered 500 before, and one that only compared it
 // took it; every route now refuses it before it reads the body.
 // (This entry takes 168, the lowest number above main's 160 that no open pull request declared

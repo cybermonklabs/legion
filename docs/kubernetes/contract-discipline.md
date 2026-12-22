@@ -11,7 +11,7 @@ Work can carry a minimum plugin contract (`MinPluginContract`), the number of th
 When a claim's recorded contract is below its work's minimum, the daemon relaunches its process onto the current plugin with that work, without replacing its issue pod or disk and without interrupting a turn.
 The replacement's first task prompt gives the relaunch record before the task in one message.
 The work never goes to the older plugin: a daemon that cannot install a plugin at the minimum leaves the process running and the work owed.
-A launch for such work whose registration is below the minimum is refused once with 409, `plugin registered contract <n>; the pending work requires contract <m>`, and the work stays owed with no further launch.
+A registration below the minimum is accepted, a launch's included, and keeps its recorded contract: the work's delivery decides the relaunch, which runs once for that work, and a relaunched process that still registers below the minimum is not relaunched again; its ready logs `supervise: the ready process cannot take the work it owes; the work stays owed` (`registered`, `required`) and the work stays owed.
 
 When pacing is configured, a task's relaunch uses a `launch` wake; the boot's and the sweep's relaunch of a ready claim that holds such work uses `plugin-refresh`.
 `claimsToRefresh` counts the ready claims that hold work above their recorded contract; `wakesWaiting` lists queued wakes.
@@ -76,15 +76,13 @@ A Claude Code pane is exempt from nothing there:
 its plugin is the built `packages/claude-envoy` that `LEGION_CLAUDE_PLUGIN_DIR` names, whose MCP configuration and plugin argument every launch writes afresh, so a relaunch rereads that directory and brings the worker up on whatever it holds now, exactly as an Oh My Pi pane comes back on the plugin installed on the daemon's host.
 The same task and turn rules apply to these panes.
 
-A launch for work with a minimum plugin contract whose registration is below that minimum receives 409, `plugin registered contract <n>; the pending work requires contract <m>`.
-The daemon writes the refusal before stopping the process.
-Any other launch's registration on an older contract is accepted, and a registered process on an older contract is served until work needs a newer one.
-The operator-managed controller instead receives the instruction to run `legion controller start` from the daemon's release.
+A registration on an older contract is accepted, below a launch's minimum as well, and a registered process on an older contract is served until work needs a newer one.
+The operator-managed controller instead receives 409 `STALE_PLUGIN_CONTRACT` with the instruction to run `legion controller start` from the daemon's release.
 A claim whose launch installs no plugin (a Claude Code role in a pod) is never refused on its contract: nothing relaunches it, so it is served on its old contract until its pod's idle release, or until the update round of a floor raised above its pod, and the next pod brings the configured image.
 Every other undecodable request body is logged `api: refused an undecodable request body` naming the route and the decoder's error.
 A string anywhere in a request body, a member's name or its value, that holds a NUL character (U+0000), which PostgreSQL's text and jsonb cannot hold and the daemon's store would keep as U+FFFD, makes the body undecodable too:
-its route acts on nothing in it, and it is answered 400 `invalid request body: <place> holds a NUL character (U+0000) at character <n>, which the daemon API refuses rather than store it as U+FFFD` (or a stale caller's refusal, as any undecodable body is), naming the string's place in the body (`planReason`, `tasks[0].text`) and the character's place in the string, counted from 1 in code points, and never the string itself.
-A relaunched process that registers still below its work's minimum fails its claim once for its stale plugin, spending no further launch budget; the work stays owed and no automatic launch follows.
+its route acts on nothing in it, and it is answered 400 `invalid request body: <place> holds a NUL character (U+0000) at character <n>, which the daemon API refuses rather than store it as U+FFFD` (or the stale operator-managed controller's refusal, as any undecodable body of that controller is), naming the string's place in the body (`planReason`, `tasks[0].text`) and the character's place in the string, counted from 1 in code points, and never the string itself.
+A relaunched process that registers still below its work's minimum keeps its claim ready and its work owed, spending no launch budget, and no automatic launch follows while this daemon's contract stands; a daemon of another contract relaunches it once more for that work.
 The contract shows on every claim view — `GET /legion/v1/state`, `legion state --json`, `read_record`'s `pluginContract` field
 — on `legion claims list`'s line, whose last three columns are the claim's `updateRound`, the `updateHead` its worker reported (`-` for neither) and the tool call its agent is in (`-` for none), and on the state's controller locator.
 A role reads its own two numbers with the `legion` tool's `read_build`, which every claim session has, the controller's among them (`packages/pi-shared/src/legion-phase-ops.ts`).
