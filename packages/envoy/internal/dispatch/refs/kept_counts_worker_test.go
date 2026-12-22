@@ -2,15 +2,23 @@ package refs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -158,8 +166,8 @@ func TestAMarkedAskIsCountedWithinAPollOfItsWrite(t *testing.T) {
 // a loaded machine, so only a unit with no bound reaches it.
 const keptUnitGuard = 10 * time.Second
 
-// Each of the worker's transactions runs under keptCountBounds, so a unit something holds ends at
-// a bound, leaves the ask's mark, and the worker's next unit counts the ask once nothing holds it.
+// Each of the worker's transactions begins with keptCountBegin, so a unit something holds ends at a
+// bound, leaves the ask's mark, and the worker's next unit counts the ask once nothing holds it.
 // In the first row a transaction of the test locks the ask's stored count, and the unit that counts
 // the ask again waits on that lock in its write of the count until its statement_timeout ends the
 // statement (57014). In the second the unit's client stalls in BeforeCommit, between two of its
@@ -223,6 +231,167 @@ func TestAUnitHeldPastItsBoundEndsThereAndTheNextUnitCountsTheAsk(t *testing.T) 
 		worker.BeforeCommit = nil
 		w.countOnward(worker, "once its client no longer stalled")
 	})
+}
+
+// The first statement of a unit's transaction that pgx prepares, in a round trip of its own before
+// the one that runs it, takes the transaction's REPEATABLE READ snapshot at its parse, and a
+// migration's concurrent index build waits for that snapshot. The unit's bounds are in force
+// before then (keptCountBegin), so while the unit's client stalls right after that prepare,
+// PostgreSQL ends the transaction's backend at its transaction_timeout, and the unit answers an
+// error once its client resumes. Control: with the bounds set by a statement with arguments after
+// BEGIN, that statement is the one prepared, its parse takes the snapshot before any bound is in
+// force, and the backend holds it for as long as the client stalls.
+func TestAUnitsTransactionEndsAtItsBoundWhileItsClientStallsAfterItsFirstPrepare(t *testing.T) {
+	t.Parallel()
+	w := newKeptWorld(t)
+	stall := &keptPrepareStall{stalled: make(chan uint32, 1), release: make(chan struct{})}
+	single := storetest.Reopened(t, w.database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.ConnConfig.Tracer = stall
+	})
+	worker := &KeptCounts{Pool: single.Pool}
+	unit := make(chan error, 1)
+	go func() {
+		_, err := worker.Pass(w.ctx)
+		unit <- err
+	}()
+	released := false
+	defer func() {
+		if !released {
+			close(stall.release)
+		}
+	}()
+	backend := testwait.Receive(t, "the first statement of the unit's transaction to be prepared", stall.stalled)
+	testwait.Until(t, "PostgreSQL to end the stalled unit's transaction", func() (string, bool) {
+		var state, xmin string
+		err := w.pools[1].QueryRow(w.ctx, `select coalesce(state, 'none'), coalesce(backend_xmin::text, 'none') from pg_stat_activity
+			where pid = $1 and datname = current_database()`, int64(backend)).Scan(&state, &xmin)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "ended", true
+		}
+		if err != nil {
+			return "unread: " + err.Error(), false
+		}
+		return fmt.Sprintf("backend %d %s, holding a snapshot of xmin %s", backend, state, xmin), false
+	})
+	released = true
+	close(stall.release)
+	err := testwait.Receive(t, "the unit to answer once its client resumes", unit)
+	if err == nil {
+		t.Fatal("the unit answered no error once its client resumed past its transaction's end")
+	}
+	t.Logf("the unit answered %v once its client resumed", err)
+}
+
+// keptPrepareStall is a tracer that stalls its connection's client right after pgx has prepared
+// the first statement it prepares, before the round trip that runs it, until release closes, and
+// sends the connection's backend on stalled as it stalls.
+type keptPrepareStall struct {
+	stalled  chan uint32
+	release  chan struct{}
+	prepared atomic.Bool
+}
+
+func (*keptPrepareStall) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (*keptPrepareStall) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (*keptPrepareStall) TracePrepareStart(ctx context.Context, _ *pgx.Conn, _ pgx.TracePrepareStartData) context.Context {
+	return ctx
+}
+
+func (s *keptPrepareStall) TracePrepareEnd(_ context.Context, conn *pgx.Conn, data pgx.TracePrepareEndData) {
+	if data.Err != nil || s.prepared.Swap(true) {
+		return
+	}
+	s.stalled <- conn.PgConn().PID()
+	<-s.release
+}
+
+// keptKeysUnrelatedTuples is how many graph_tuples rows from blocks that name none of the world's
+// targets the reader-keys test adds, so a read that reads the table rather than the ask's links
+// shows in its row count.
+const keptKeysUnrelatedTuples = 20000
+
+// keptKeysCommentTuples is how many graph_tuples rows from comments the reader-keys test holds when
+// the planner's statistics are taken, each naming an issue of its own, so those statistics read a
+// target as named by few tuples.
+const keptKeysCommentTuples = 1000
+
+// Each read of graph_tuples by the reader-keys read of one ask reads only the ask's own links,
+// under a generic plan and under a custom one, while the planner's statistics are those of a store
+// whose tuples all came from comments and that held no node reserved for its author beyond the
+// world's one, so they read `from_kind = 'block'` as about one row and such nodes as few. A read
+// that scans the table, or keys graph_tuples_as_of_out on the kind of source, reads every block
+// tuple each time it runs, and the read can run once for each such node; at production's size,
+// tens of millions of tuples, that outlasts the unit's bounds. Control: the statement without the
+// graph_tuples arm's to_kind <> 'value' and the byte order of its from_kind test reads every block
+// tuple each time.
+func TestTheReaderKeysReadOfAnAskReadsOnlyItsOwnLinks(t *testing.T) {
+	t.Parallel()
+	w := newKeptWorld(t)
+	w.write(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select 'comment', 'kept-comment-' || g, 'mentions', 'issue', 'KEPT-' || g, now(), '{}', 0, true
+		from generate_series(1, ` + strconv.Itoa(keptKeysCommentTuples) + `) g`)
+	// With autovacuum off on both tables, nothing analyzes them again after these statistics.
+	for _, statement := range []string{
+		`alter table graph_tuples set (autovacuum_enabled = false)`,
+		`alter table graph_nodes set (autovacuum_enabled = false)`,
+		`analyze graph_tuples, graph_nodes`,
+		`select pg_restore_attribute_stats('schemaname', 'public', 'relname', 'graph_tuples', 'attname', 'from_kind', 'inherited', false,
+			'null_frac', 0::real, 'avg_width', 8::integer, 'n_distinct', 1::real,
+			'most_common_vals', '{comment}'::text, 'most_common_freqs', '{1}'::real[])`,
+	} {
+		if _, err := w.pools[1].Exec(w.ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	w.write(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select 'block', 'KEPT/doc#u' || g, 'mentions', 'issue', 'KEPT-' || g, now(), '{}', 0, true
+		from generate_series(1, ` + strconv.Itoa(keptKeysUnrelatedTuples) + `) g`)
+	w.write(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		select 'session', 'kept-hidden-' || g, 'session', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0
+		from generate_series(1, 7) g`)
+	var linked int
+	if err := w.pools[1].QueryRow(w.ctx, `select count(*) from graph_tuples where to_kind in ('ask', 'ask_block')
+		and (to_id = $1 or to_id in (select node_id from ask_blocks where ask_id = $1::uuid))`, w.ids.ask).Scan(&linked); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := w.pools[1].Acquire(w.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	kinds := make([]string, len(credentialComparedKinds))
+	for i, kind := range credentialComparedKinds {
+		kinds[i] = store.QuoteLiteral(kind)
+	}
+	plans := map[string]json.RawMessage{
+		"generic": explaintest.AnalyzedGenericPlan(t, w.ctx, conn, "kept_keys", keptCountKeysSQL, []string{"text", "text[]"},
+			[]string{store.QuoteLiteral(w.ids.ask), "array[" + strings.Join(kinds, ", ") + "]::text[]"}),
+		"custom": explaintest.AnalyzedPlanUnder(t, w.ctx, w.pools[1], keptCountKeysSQL, nil, w.ids.ask, credentialComparedKinds),
+	}
+	for _, mode := range []string{"generic", "custom"} {
+		ran := false
+		for _, scan := range explaintest.ScanReads(t, plans[mode]) {
+			// A bitmap read is reported for its index scan and its heap scan; the heap scan's is the read.
+			if scan.Relation != "graph_tuples" || scan.Node.Type == "Bitmap Index Scan" || scan.Node.Loops == 0 {
+				continue
+			}
+			ran = true
+			each := scan.RowsRead / scan.Node.Loops
+			t.Logf("%s plan: %s, %.0f each of the %.0f times it ran, and %d name the ask or a part of it", mode, scan, each, scan.Node.Loops, linked)
+			if each > float64(linked) {
+				t.Errorf("%s plan: %s, %.0f each time it ran, where %d name the ask or a part of it, out of %d: it reads the table, or every block tuple. Plan: %s",
+					mode, scan, each, linked, keptKeysUnrelatedTuples+keptKeysCommentTuples+linked, plans[mode])
+			}
+		}
+		if !ran {
+			t.Errorf("%s plan: the reader-keys read never read graph_tuples, where %d tuples name the ask or a part of it. Plan: %s", mode, linked, plans[mode])
+		}
+	}
 }
 
 // passUntilHeld runs worker's units, each under keptUnitGuard, until one answers an error or held
