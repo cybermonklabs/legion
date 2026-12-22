@@ -122,11 +122,7 @@ func (r *policyReplica) run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			end, cancel := context.WithTimeout(context.WithoutCancel(ctx), replicaBeat)
-			defer cancel()
-			if err := r.store.EndPolicyReplica(end, r.row.Process); err != nil {
-				slog.Warn("broker: this process's policy_replicas row was not deleted at its stop, and counts at its address until it ages out", "live_for", replicaLiveFor, "error", err)
-			}
+			r.end(ctx)
 			return
 		case <-ticks.C:
 			err := r.beat(ctx)
@@ -147,4 +143,13 @@ func (r *policyReplica) beat(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, replicaBeat)
 	defer cancel()
 	return r.store.BeatPolicyReplica(ctx, r.row)
+}
+
+// end deletes the row once ctx, the serving context, has ended, bounded by replicaBeat.
+func (r *policyReplica) end(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), replicaBeat)
+	defer cancel()
+	if err := r.store.EndPolicyReplica(ctx, r.row.Process); err != nil {
+		slog.Warn("broker: this process's policy_replicas row was not deleted at its stop, and counts at its address until it ages out", "live_for", replicaLiveFor, "error", err)
+	}
 }
