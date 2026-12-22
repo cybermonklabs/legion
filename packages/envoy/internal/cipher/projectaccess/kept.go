@@ -76,7 +76,8 @@ var errNotKeptYet = errors.New("projectaccess: no write has kept Dispatch's answ
 type Keeper interface {
 	// KeepPersonAnswer writes the member kind ("" for none) by kindAsOf and, if held is not nil,
 	// the hold and its deadline by asOf, in one transaction when writing both.
-	KeepPersonAnswer(ctx context.Context, person, memberKind string, kindAsOf time.Time, held *bool, asOf time.Time, notHeldUntil *time.Time) error
+	// It reports whether the kind write changed a row and committed.
+	KeepPersonAnswer(ctx context.Context, person, memberKind string, kindAsOf time.Time, held *bool, asOf time.Time, notHeldUntil *time.Time) (bool, error)
 	// ForgetMemberKind removes the member kind without changing the hold.
 	ForgetMemberKind(ctx context.Context, person string) error
 	// KeptMemberKind is the member kind kept for person. found is false when no kind is kept.
@@ -325,10 +326,10 @@ func (c *Client) keepPerson(ctx context.Context, person string, answer cachedPer
 // write took. c.kept is set.
 func (c *Client) writePerson(ctx context.Context, person string, answer cachedPerson) error {
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keepTimeout)
-	err := c.kept.keeper.KeepPersonAnswer(writeCtx, person, answer.kind, answer.kindAsOf, answer.held, answer.asOf, deadline(answer))
+	kindWritten, err := c.kept.keeper.KeepPersonAnswer(writeCtx, person, answer.kind, answer.kindAsOf, answer.held, answer.asOf, deadline(answer))
 	cancel()
 	c.mu.Lock()
-	c.kept.settleLocked(person, answer, err)
+	c.kept.settleLocked(person, answer, kindWritten, err)
 	c.mu.Unlock()
 	return err
 }
@@ -344,10 +345,10 @@ func deadline(answer cachedPerson) *time.Time {
 	return &until
 }
 
-// settleLocked remembers refused writes of restricted kinds by member_kind_as_of and of holds
+// settleLocked remembers refused writes of non-full kinds by member_kind_as_of and of holds
 // by as_of. A newer hold supersedes a remembered one even if its own write fails. c.mu is held.
-func (k *keeping) settleLocked(person string, answer cachedPerson, err error) {
-	if err == nil {
+func (k *keeping) settleLocked(person string, answer cachedPerson, kindWritten bool, err error) {
+	if kindWritten {
 		delete(k.kindRemoveFailed, person)
 	}
 	switch remembered, ok := k.unkept[person]; {

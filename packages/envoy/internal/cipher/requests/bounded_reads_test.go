@@ -70,7 +70,7 @@ func TestARevokeByALoginTheGrantDoesNotNameEndsItWhileDispatchHangs(t *testing.T
 	pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-"+t.Name())
 	grantID := judgedGrant(t, m, pod, podKey, 600, "SHARED_KEY")
 	at := time.Now().Add(-time.Minute)
-	if err := m.Store.KeepPersonAnswer(t.Context(), insider, projectaccess.MemberFull, at, new(false), at, nil); err != nil {
+	if _, err := m.Store.KeepPersonAnswer(t.Context(), insider, projectaccess.MemberFull, at, new(false), at, nil); err != nil {
 		t.Fatalf("keep %s as a full member who is not held: %v", insider, err)
 	}
 	keepProject(t, m.Store, insider, "INFRA", projectaccess.VisibilityPrivate)

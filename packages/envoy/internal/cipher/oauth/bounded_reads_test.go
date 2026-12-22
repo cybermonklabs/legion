@@ -58,7 +58,7 @@ func newSilentDispatch(t *testing.T) *silentDispatch {
 	}
 	t.Cleanup(st.Close)
 	at := time.Now().Add(-time.Minute)
-	if err := st.KeepPersonAnswer(context.Background(), person, projectaccess.MemberFull, at, new(false), at, nil); err != nil {
+	if _, err := st.KeepPersonAnswer(context.Background(), person, projectaccess.MemberFull, at, new(false), at, nil); err != nil {
 		t.Fatalf("keep %s as a full member who is not held: %v", person, err)
 	}
 	access.Keep(st, nil, nil)

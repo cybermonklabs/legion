@@ -185,7 +185,7 @@ func TestHoldGateKeepsAHeldAnswerPastItsDeadline(t *testing.T) {
 		projectaccesstest.StaticAccount("token"), st)
 	held(wire.gate, carol, "from a held answer carrying a not_held_until already past")
 	at := time.Date(2026, 11, 15, 0, 0, 0, 0, time.UTC)
-	if err := st.KeepPersonAnswer(ctx, dave, projectaccess.MemberFull, at, new(true), at, new(at.Add(time.Second))); err != nil {
+	if _, err := st.KeepPersonAnswer(ctx, dave, projectaccess.MemberFull, at, new(true), at, new(at.Add(time.Second))); err != nil {
 		t.Fatal(err)
 	}
 	stopped := newRig(answering(t, http.StatusServiceUnavailable, `{"code":"UNAVAILABLE","error":"down"}`), projectaccesstest.StaticAccount("token"), st)

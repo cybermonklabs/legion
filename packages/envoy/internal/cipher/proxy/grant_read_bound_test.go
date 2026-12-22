@@ -92,8 +92,8 @@ func (k *stalledKeeper) PersonStanding(ctx context.Context, _ string) (store.Sta
 	return store.Standing{}, false, fmt.Errorf("store: read person_standing: %w", ctx.Err())
 }
 
-func (*stalledKeeper) KeepPersonAnswer(context.Context, string, string, time.Time, *bool, time.Time, *time.Time) error {
-	return nil
+func (*stalledKeeper) KeepPersonAnswer(context.Context, string, string, time.Time, *bool, time.Time, *time.Time) (bool, error) {
+	return false, nil
 }
 
 func (*stalledKeeper) ForgetMemberKind(context.Context, string) error {

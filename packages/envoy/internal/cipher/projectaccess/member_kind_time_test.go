@@ -162,3 +162,60 @@ func TestAnAnswerWithNoMemberKindTimeKeepsNothing(t *testing.T) {
 		})
 	}
 }
+
+func TestFailedRemovalSurvivesANoopTimedWrite(t *testing.T) {
+	for _, withHold := range []bool{false, true} {
+		t.Run(fmt.Sprintf("hold=%t", withHold), func(t *testing.T) {
+			_, st := memberKindTimeStore(t)
+			dispatch := projectaccesstest.NewServer(t, nil, nil)
+			r := keepingClientOf(dispatch, keeperRefusingRemoval{st})
+			t2 := r.clock.read().Add(-time.Minute)
+			t1, t3 := t2.Add(-time.Second), t2.Add(time.Second)
+			holdAt := t1
+			reply := func(kind string, at time.Time) {
+				fields := ""
+				if !at.IsZero() {
+					fields = fmt.Sprintf(`,"member_kind_as_of":%q`, at.Format(time.RFC3339Nano))
+				}
+				if withHold {
+					holdAt = holdAt.Add(time.Second)
+					fields += fmt.Sprintf(`,"held":false,"as_of":%q`, holdAt.Format(time.RFC3339Nano))
+				}
+				dispatch.SetAnswer(http.StatusOK, fmt.Sprintf(`{"person":%q,"member_kind":%q%s}`, keptAda, kind, fields))
+				dispatch.SetDown(false)
+				r.clock.advance(projectaccess.CacheTTL)
+				r.kindOf(t, keptAda, kind, "from the live reply")
+			}
+			stopDispatch := func() {
+				dispatch.SetDown(true)
+				r.clock.advance(projectaccess.CacheTTL)
+			}
+
+			reply(projectaccess.MemberFull, t2)
+			reply(projectaccess.MemberFull, time.Time{})
+			stopDispatch()
+			r.refused(t, keptAda, "after the failed removal")
+
+			reply(projectaccess.MemberRestricted, t1)
+			if got := keptKind(t, st, keptAda, projectaccess.MemberFull, "the no-op write of t1"); !got.Equal(t2) {
+				t.Fatalf("kind time = %v; want still t2 %v", got, t2)
+			}
+			if withHold {
+				checkStandingTime(t, st, false, holdAt)
+			}
+			stopDispatch()
+			t.Run("no-op does not clear refusal", func(t *testing.T) {
+				r.refused(t, keptAda, "after a no-op write did not replace the t2 full row")
+			})
+
+			reply(projectaccess.MemberFull, t3)
+			if got := keptKind(t, st, keptAda, projectaccess.MemberFull, "the recovery write"); !got.Equal(t3) {
+				t.Fatalf("kind time = %v; want t3 %v", got, t3)
+			}
+			stopDispatch()
+			t.Run("actual write clears refusal", func(t *testing.T) {
+				r.kindOf(t, keptAda, projectaccess.MemberFull, "after a write replaced t2")
+			})
+		})
+	}
+}

@@ -329,7 +329,7 @@ func standingUntil(t *testing.T, st *store.Store, person string) (held bool, ans
 // held answer of a full member.
 func keepHeld(t *testing.T, st *store.Store, person string, asOf time.Time) {
 	t.Helper()
-	if err := st.KeepPersonAnswer(context.Background(), person, projectaccess.MemberFull, asOf, new(true), asOf, nil); err != nil {
+	if _, err := st.KeepPersonAnswer(context.Background(), person, projectaccess.MemberFull, asOf, new(true), asOf, nil); err != nil {
 		t.Fatalf("keep a held answer of %s: %v", person, err)
 	}
 }
@@ -553,7 +553,7 @@ func TestADispatchThatAnswersNoHeldIsLoggedOnceAMinuteForEveryone(t *testing.T) 
 	st := storetest.Open(t)
 	kept := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	keepHeld(t, st, ada, kept)
-	if err := st.KeepPersonAnswer(ctx, bob, projectaccess.MemberFull, kept, new(false), kept, nil); err != nil {
+	if _, err := st.KeepPersonAnswer(ctx, bob, projectaccess.MemberFull, kept, new(false), kept, nil); err != nil {
 		t.Fatal(err)
 	}
 	asOf := time.Now().UTC().Truncate(time.Microsecond)

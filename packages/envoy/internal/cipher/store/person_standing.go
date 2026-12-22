@@ -31,18 +31,23 @@ const keepPersonStandingSQL = `insert into person_standing (person, held, answer
 // equal times. A missing hold leaves the previous hold in place.
 // The transaction rolls back both writes on failure, though either row can already hold a
 // later answer. Both tables require person to be a canonical login.
-func (s *Store) KeepPersonAnswer(ctx context.Context, person, memberKind string, kindAsOf time.Time, held *bool, asOf time.Time, notHeldUntil *time.Time) error {
+// The result reports whether the kind row changed and the write committed.
+func (s *Store) KeepPersonAnswer(ctx context.Context, person, memberKind string, kindAsOf time.Time, held *bool, asOf time.Time, notHeldUntil *time.Time) (bool, error) {
 	if held == nil {
-		_, err := s.Pool.Exec(ctx, keepMemberKindSQL, person, memberKind, kindAsOf)
-		return err
+		tag, err := s.Pool.Exec(ctx, keepMemberKindSQL, person, memberKind, kindAsOf)
+		return err == nil && tag.RowsAffected() != 0, err
 	}
-	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, keepMemberKindSQL, person, memberKind, kindAsOf); err != nil {
+	var kindWritten bool
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, keepMemberKindSQL, person, memberKind, kindAsOf)
+		if err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, keepPersonStandingSQL, person, *held, asOf, notHeldUntil)
+		kindWritten = tag.RowsAffected() != 0
+		_, err = tx.Exec(ctx, keepPersonStandingSQL, person, *held, asOf, notHeldUntil)
 		return err
 	})
+	return err == nil && kindWritten, err
 }
 
 // ForgetMemberKind removes only the kept kind, so an older Dispatch's answer cannot
