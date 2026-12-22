@@ -6353,7 +6353,8 @@ func TestStepAgreesWithLean_StepOrder(t *testing.T) {
 		{"custom implementation without an own pull request holds", noCustomPull, custom, 3, "", "", customAsOrdinary},
 		{"custom implementation with a closed own pull request is refused", closedCustomPull, custom, 3, "HANDOFF_NO_PULL_REQUEST", "", nil},
 		{"custom implementation takes a matching own head", ordered(3), custom, 4, "", "", nil},
-		{"custom implementation names the wrong own head despite a matching linked head", staleCustom, customUnread, 3, "", "", nil},
+		{"confirmed live read still holds at another stored head", staleCustom, custom, 3, "", "", nil},
+		{"unread live head adds only conditional carry instructions", staleCustom, customUnread, 3, "", "", nil},
 		{"built-in implementation takes the matching own head", ordered(1), builtIn, 2, "", "", nil},
 		{"built-in implementation waits for its own head despite a matching linked head", stale, builtIn, 1, "", "", func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
 			own := s.PullRequest
@@ -6396,6 +6397,16 @@ func TestStepAgreesWithLean_StepOrder(t *testing.T) {
 						}
 						if f.Kind == workflow.EffectNotice && f.Notice.Kind == workflow.NoticeRetroHeld {
 							retroRole = f.Notice.Role
+						}
+					}
+					if tc.start.Tasks[0].At == 3 && tc.report.Role == coder && tc.start.PullRequest.Head == "another-head" {
+						if len(effects) != 1 || effects[0].Notice.Kind != workflow.NoticePullRequestMissing {
+							t.Fatalf("a mismatch must send one pull request notice: %+v", effects)
+						}
+						why := effects[0].Notice.Why
+						if !strings.Contains(why, "If the live head is h2, do not push again.") ||
+							strings.Contains(why, "carry the pull request to the pushed commit") != tc.report.GitHubUnread {
+							t.Fatalf("wrong recovery instructions for unread=%t: %s", tc.report.GitHubUnread, why)
 						}
 					}
 					if retroRole != tc.role {
@@ -6441,7 +6452,8 @@ func TestStepAgreesWithLean_StepOrder(t *testing.T) {
 			func(_ workflow.State, _ workflow.Event, next workflow.State, effects []workflow.Effect) {
 				wantKinds(t, "ambiguous backward move", effects, workflow.EffectRefuse)
 				if next.Tasks[0].At != 5 || effects[0].Refuse.Code != "BACKWARD_REFUSED" ||
-					!strings.Contains(effects[0].Refuse.Words, "runs as implementing; the two nearest are 2 (implementer) and 3 (implementer)") {
+					!strings.Contains(effects[0].Refuse.Words, "runs as implementing; the two nearest are 2 (implementer) and 3 (implementer)") ||
+					!strings.Contains(effects[0].Refuse.Words, "request_backward_move and return_to") {
 					t.Fatalf("ambiguous backward move: task at %d, refusal %+v", next.Tasks[0].At, effects[0].Refuse)
 				}
 			})
@@ -6462,6 +6474,35 @@ func TestStepAgreesWithLean_StepOrder(t *testing.T) {
 			t.Fatalf("comparison must catch the old phase-only wording: %v, %v", d, err)
 		}
 		t.Logf("comparison caught the plant: %v", d)
+	})
+	t.Run("child wait names the step after the latest typed implementation", func(t *testing.T) {
+		s := ordered(5)
+		s.Tasks[0].State = workflow.TaskAwaitingChildren
+		s.Tasks[0].Line[1] = workflow.LineStep{Phase: workflow.Reviewing, Role: workflow.Reviewer}
+		s.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "In progress"}}
+		event := workflow.NewBackward(200, workflow.Backward{Task: "a", Role: auditor,
+			To: workflow.Implementing, Generation: s.Generation, By: genClaim(auditor)})
+		d, err := compareWithLean(leancopy.Copy, goWorkflow, s, []workflow.Event{event},
+			func(_ workflow.State, _ workflow.Event, next workflow.State, effects []workflow.Effect) {
+				wantKinds(t, "child wait", effects, workflow.EffectRefuse)
+				if next.Tasks[0].At != 5 || !strings.Contains(effects[0].Refuse.Words, "goes back to testing by itself") {
+					t.Fatalf("the child wait did not name the test after the coder: %+v", effects)
+				}
+			})
+		if err != nil || d != nil {
+			t.Fatalf("Go and Lean differ: %v, %v", d, err)
+		}
+		s.Tasks[0].Line[2].Implements = false
+		d, err = compareWithLean(leancopy.Copy, goWorkflow, s, []workflow.Event{event},
+			func(_ workflow.State, _ workflow.Event, _ workflow.State, effects []workflow.Effect) {
+				wantKinds(t, "single implementation child wait", effects, workflow.EffectRefuse)
+				if !strings.Contains(effects[0].Refuse.Words, "goes back to reviewing by itself") {
+					t.Fatalf("the single implementation did not return to the next step: %+v", effects)
+				}
+			})
+		if err != nil || d != nil {
+			t.Fatalf("Go and Lean differ on the single implementation: %v, %v", d, err)
+		}
 	})
 }
 
