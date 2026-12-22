@@ -285,12 +285,18 @@ type e2eServer struct {
 	issues map[string]string
 }
 
-// start starts binary with settings on a database of its own and serves it behind a front door,
-// once it is healthy. Header identity's acknowledgement goes: the server signs people in.
+// start starts binary with settings on a database of its own, migrated as this build's store
+// migrates it (storetest.Open), and serves it behind a front door, once it is healthy (startOn).
 func (r *e2eRig) start(t *testing.T, binary string, settings map[string]string) *e2eServer {
 	t.Helper()
-	database := storetest.Open(t)
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
+	return r.startOn(t, binary, storetest.Open(t).Pool.Config().ConnString(), settings)
+}
+
+// startOn starts binary with settings on the database at databaseURL and serves it behind a front
+// door, once it is healthy. Header identity's acknowledgement goes: the server signs people in.
+func (r *e2eRig) startOn(t *testing.T, binary, databaseURL string, settings map[string]string) *e2eServer {
+	t.Helper()
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{
 		Binary: binary, Env: settings, Without: []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
 	})
 	process.waitHealthy(t)

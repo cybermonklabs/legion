@@ -314,9 +314,11 @@ func TestUnreadableRowsLive(t *testing.T) {
 	rig := newE2ERig(t)
 	settings := rig.settings(rig.atCanonical)
 	client := openAPILiveClient(t, "127.0.0.1")
+	// Each other build migrates a database of its own: one the head's migrations made can record a
+	// migration's text that an older build refuses to start on.
 	servers := [2]*unreadableLiveServer{
 		unreadableLiveFixtures(t, rig, client, "head", rig.start(t, head, settings)),
-		unreadableLiveFixtures(t, rig, client, "base", rig.start(t, base, settings)),
+		unreadableLiveFixtures(t, rig, client, "base", rig.startOn(t, base, storetest.Empty(t), settings)),
 	}
 	routes := unreadableLiveRoutes()
 
@@ -344,7 +346,7 @@ func TestUnreadableRowsLive(t *testing.T) {
 	// is held to the head's merge base with main rather than to the base.
 	t.Run("v1-index", func(t *testing.T) {
 		var bodies [2][]byte
-		for i, server := range []*e2eServer{servers[0].server, rig.start(t, mergeBase, settings)} {
+		for i, server := range []*e2eServer{servers[0].server, rig.startOn(t, mergeBase, storetest.Empty(t), settings)} {
 			answer := readOpenAPILive(t, client, http.MethodGet, server.process.url("/api/v1"), e2eCanonicalHost, nil, "")
 			answer.require(t, http.StatusOK, "")
 			bodies[i] = answer.body
