@@ -2457,13 +2457,14 @@ class Verdict(unittest.TestCase):
         skipped = {**every, "test-browser": "skipped"}
         self.assertEqual(self.verdict(skipped).returncode, 0)
         # Off a pull request build skips by its own condition. A test job that skips on a merge
-        # group was kept from running by a cancel (the next test).
+        # group once targets succeeded was kept from running by a cancel (the next test).
         self.assertEqual(self.verdict({**every, "build": "skipped"}, event="merge_group").returncode, 0)
 
     def test_a_merge_group_fails_a_test_job_a_cancel_skipped(self):
-        # ci-ok runs on a cancelled merge group too, and there each test job's own `if:` starts it
-        # once targets succeeded unless the run was cancelled, so a skip there is the cancel's and
-        # ci-ok fails it. A later attempt's ci-ok reads the same skip and fails the same way.
+        # ci-ok runs on a merge group cancelled by hand too, and there each test job's own `if:`
+        # starts it once targets succeeded unless the run was cancelled, so a skip after targets
+        # succeeded is the cancel's and ci-ok fails it, as does a later attempt's ci-ok whose
+        # needs keep that skip.
         group = {name: "success" for name in EVERY_JOB - {"ci-ok"}} | {"gate": "skipped", "build": "skipped"}
         self.assertEqual(self.verdict(group, event="merge_group").returncode, 0)
         for job in TEST_JOBS:

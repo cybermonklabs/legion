@@ -24,12 +24,12 @@
 # name of its own for it (CHECK, such as `ci-ok (not tested: a draft)`), which passes and says why:
 # the head then has no failed ci-ok for a check that never ran.
 #
-# On a merge group ci-ok runs on a cancelled run too, under always(), so that main's queue reads a
-# failure rather than waiting out its 180 minutes. There each test job's own if: starts it once
-# targets succeeded, unless the run was cancelled, and a class that selected nothing still takes
-# one leg, so a test job skipped while targets succeeded was kept from running by a cancel: the
-# verdict fails it. A later attempt's ci-ok reads the skip the cancelled attempt left, and fails
-# it the same way.
+# On a merge group ci-ok runs on a run cancelled by hand too, under always(), so that main's queue
+# reads a failure rather than waiting out its 180 minutes; a force-cancel ends it with no verdict.
+# There each test job's own if: starts it once targets succeeded, unless the run was cancelled,
+# and a class that selected nothing still takes one leg, so a test job skipped while targets
+# succeeded was kept from running by a cancel: the verdict fails it. A later attempt's ci-ok whose
+# needs keep that skip fails it the same way.
 #
 # Env: NEEDS (toJSON(needs)), UNTOUCHED (the untouched step's verdict, empty where it did not run),
 # DECISION, CHECK and WHY (the gate's outputs, empty off a pull request), GITHUB_EVENT_NAME and
