@@ -1,6 +1,6 @@
 """go_sdk_command: a command of the Go SDK go.work selects, built from that SDK's source.
 
-The SDK ships no prebuilt test2json (go1.27.3's pkg/tool has none), so `go tool test2json` builds
+The SDK ships no prebuilt test2json (go1.27.4's pkg/tool has none), so `go tool test2json` builds
 one before it runs it, into the go command's build cache: in a test, whose cache is empty, about
 20 s and 280 MB of memory a run. A Go test's check (bazel/go/defs.bzl, `check`) converts the test's
 log, the output of a test binary rules_go ran with -test.v=test2json, to test2json events with
