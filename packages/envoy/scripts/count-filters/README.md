@@ -22,7 +22,7 @@ Its scratch directory is under `TMPDIR` and is removed after the stack stops.
 No fake roster is needed.
 For a negative control, set `DISPATCH_COUNT_FILTERS_BINARY` to the absolute path of an existing Dispatch binary; the launcher runs that binary on its own isolated database instead of this checkout's Dispatch, whether that one would come from `LEGION_ENVOY_STACK_BIN` or from a build.
 
-CI runs two Bazel targets of `packages/envoy/scripts/BUILD.bazel` in the test-arm64 legs: `count_filters_typecheck` typechecks this program, and `count_filters` runs `run.ts` against the Dispatch server of `//packages/envoy:envoy_stack_binaries`, which the leg names in `LEGION_ENVOY_STACK_BIN`.
+CI runs two Bazel targets of `packages/envoy/scripts/BUILD.bazel` in the test-arm64 legs: `count_filters_typecheck` typechecks this program, and `count_filters` runs `run.ts` against the Dispatch server of `//packages/envoy:envoy_stack_binaries`, which its own runfiles hold (`LEGION_ENVOY_STACK_BIN` names its rlocationpath), on a Postgres of its own (the `postgres_bun` service, which sets `DISPATCH_TEST_DATABASE_URL`), in the sandbox; Bazel reuses its pass while its inputs hold.
 Both targets hold the imported web rules and what they import (`//packages/dispatch:count_filters_reads`), so a change to them selects both.
 
 ## Seed, reads and verdict

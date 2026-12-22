@@ -17,9 +17,9 @@
  *
  * Run it from packages/envoy-client with `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:session`.
  * That script is the command this package's target bun_test_session_stall runs in the test-arm64
- * leg, with LEGION_E2E_ENVOY_STACK set by the target and LEGION_ENVOY_STACK_BIN by the leg's
- * prepare step, which builds natsd and the listener once: its `--timeout` is the one guard of the
- * file's hooks and rows, and it loads the row-deadline preload
+ * leg, with LEGION_E2E_ENVOY_STACK set by the target and LEGION_ENVOY_STACK_BIN naming the
+ * runfiles path of //packages/envoy:envoy_stack_binaries, which Bazel builds once for it: its
+ * `--timeout` is the one guard of the file's hooks and rows, and it loads the row-deadline preload
  * (`@legion/test-fixtures/row-deadline`) their waits end by.
  */
 

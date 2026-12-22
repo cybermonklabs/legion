@@ -961,13 +961,13 @@ bun_script_test(
 
 # Job test-arm64: the count-filters HTTP driver against a real Dispatch
 # (`bun packages/envoy/scripts/count-filters/run.ts` from the root), c-count-filters' check.
-# run.ts starts the Dispatch stack, which starts the dispatch of //packages/envoy:envoy_stack_binaries,
-# which the target holds in its data and whose copy the leg names in LEGION_ENVOY_STACK_BIN, which
-# the target inherits (.github/scripts/ci-leg.sh prepare), and migrates a database of its own on the
-# leg's Postgres service (DISPATCH_TEST_DATABASE_URL, which the macros give each external target).
-# It reads the bundle nowhere in its own copy of the tree, so the BUN_RUNNER_RUNFILE_ONLY_ entry
-# keeps the bundle out of that copy (bazel/bun/runner.sh). It runs outside the sandbox with a
-# 900-second deadline.
+# run.ts starts the Dispatch stack, which starts the dispatch of //packages/envoy:envoy_stack_binaries
+# from the target's own runfiles (LEGION_ENVOY_STACK_BIN names the bundle's rlocationpath, which the
+# stack helpers read under TEST_SRCDIR), and migrates a database of its own on the target's
+# postgres_bun service, a Postgres of its own, which gives it DISPATCH_TEST_DATABASE_URL. It reads
+# the bundle nowhere in its own copy of the tree, so the BUN_RUNNER_RUNFILE_ONLY_ entry keeps the
+# bundle out of that copy (bazel/bun/runner.sh). It reads no server a job runs, so it runs in the
+# sandbox under block-network with a 900-second deadline, and Bazel reuses its pass.
 bun_script_test(
     name = "count_filters",
     command = [
@@ -979,13 +979,10 @@ bun_script_test(
     directory = "",
     env = {
         "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
+        "LEGION_ENVOY_STACK_BIN": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
     },
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     overlay = API_GENERATED,
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    services = ["postgres_bun"],
 )
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).

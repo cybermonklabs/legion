@@ -1,9 +1,8 @@
 // packages/envoy-client/test/stack-commands-bundle.ts
 //
-// The drift check of //packages/envoy:envoy_stack_binaries, the directory a CI leg exports as
-// LEGION_ENVOY_STACK_BIN: it must hold each command STACK_COMMANDS (test/envoy-stack.ts) names, as
-// an executable file, and nothing else, since the TypeScript stack helpers start no other command
-// from it. Its control takes one listed command out of a copy of the bundle and shows both this
+// Checks that //packages/envoy:envoy_stack_binaries holds exactly the executable files named in
+// STACK_COMMANDS (test/envoy-stack.ts). The TypeScript stack helpers start no other command from
+// the bundle. Its control takes one listed command out of a copy and shows both this
 // check and checkoutBinaries refusing it by name. //packages/envoy-client:stack_commands_bundle runs
 // it with the bundle's runfile in STACK_COMMANDS_BUNDLE; its name holds no .test, so bun_test's glob
 // leaves it out and the target runs it by path.
