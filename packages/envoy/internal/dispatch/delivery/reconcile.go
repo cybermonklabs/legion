@@ -357,7 +357,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	// The production deploys this pass's runs reached, then the attribution of merged pull
 	// requests to the deploys whose commits hold their merges, within its own allowance of calls,
 	// so a deploy recorded here can be attributed in the same pass.
-	if _, err := RecordProductionDeploys(ctx, r.pool, settings); err != nil {
+	if _, err := RecordProductionDeploys(ctx, r.pool, r.events, settings); err != nil {
 		record("record production deploys", err)
 	}
 	recordRead("attribute merged pull requests to deploys", r.reconcileDeployAttribution(ctx))
@@ -657,11 +657,10 @@ func (r *Reconcile) reconcilePartialPullRequests(ctx context.Context) error {
 // reconcilePullRequestHeads reads the pull request heads ListStalePullRequestHeads hands it, at
 // most PullRequestHeadBatch of them a pass: the rows a write left unread (UpsertPullRequestHead
 // lists those writes) and the rows a rule older than this build's judged, once per rule version
-// (AttributionRuleVersion). ListStalePullRequestHeads states what reaches a row without this pass
-// and the pass's limits. A row this pass moves from one issue to another records that move on both
-// issues, through the broker handed to the refresh (UpsertPullRequestHead). A rate limit stops the
-// batch and fails the pass, as every other GitHub step's does; any other per-row failure is logged
-// and leaves the row for the next pass.
+// (AttributionRuleVersion). A row this pass moves from one issue to another records that move on
+// both issues, through the broker handed to the refresh (UpsertPullRequestHead). A rate limit stops
+// the batch and fails the pass, as every other GitHub step's does; any other per-row failure is
+// logged and leaves the row for the next pass.
 func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time) error {
 	stale, err := ListStalePullRequestHeads(ctx, r.pool, PullRequestHeadBatch)
 	if err != nil {

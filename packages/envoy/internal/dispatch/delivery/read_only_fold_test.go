@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -11,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -67,12 +70,8 @@ var resultsHeadsReads = []resultsHeadsRead{
 // merge the request's read-throughs learned as the yes a writer's store of it would have written
 // (Branches.PrefetchDefaultBranchCommit, Branches.ApplyCommitOnBranch), the commit-pulls read,
 // which passes them to the read of the stored rows its pull requests' histories stand in from
-// (Attributor.ReadCommitPulls, Attributor.readCommitPulls), the refresh, which passes them to
-// a failed history read's stand-in (Attributor.readPullRequestHead, headStandIn.judge), and the
-// gate's claimed heads (MergeBotClaimedHeads), which lay them on the heads the SQL function
-// merge_bot_claimed_heads chooses from the table: an answer that adds or reopens a pull request
-// changes no head it chooses, so the fold, whose oracle stores each answer first, does not model
-// it.
+// (Attributor.ReadCommitPulls, Attributor.readCommitPulls), and the refresh, which passes them to
+// a failed history read's stand-in (Attributor.readPullRequestHead, headStandIn.judge).
 // A function is named by its name, and a method as Type.Method.
 var answeredReads = []string{
 	"headsStatement.query",
@@ -86,7 +85,6 @@ var answeredReads = []string{
 	"mergeLearnedOnBranch",
 	"Attributor.ReadCommitPulls",
 	"Attributor.readCommitPulls",
-	"MergeBotClaimedHeads",
 }
 
 // answerShapes is each type that holds GitHub's answers to one results read: the heads one
@@ -189,8 +187,17 @@ const (
 	// written before attribution_rule is (stampLegacyAttributionRule), since every insert writes
 	// AttributionRuleVersion.
 	foldLegacyRule foldWriter = "a row of rule 0"
+	// foldUnmarked is no writer's write: a delivery's complete write with its whole-read marker
+	// taken off and the whole-read trigger off, which would judge the row incomplete, so the row
+	// is complete with no marker, as 20261220230602's one-time update left a closed row.
+	foldUnmarked foldWriter = "a complete row with no marker"
 	// foldAnswered is no writer: an answer the read-only read's request learned from GitHub.
 	foldAnswered foldWriter = "an answer of the request"
+	// foldRefusedRefresh is the request's refresh of the head's pull request, read at the head's
+	// read time, which GitHub refuses (404): the read-only read lays the stamp its refresh answers
+	// (ReadPullRequestHead), and the writer's path stamps the row as the writer's refresh does
+	// (foldWriterStamp).
+	foldRefusedRefresh foldWriter = "a refresh GitHub refused"
 )
 
 // foldStep is one step of a fold history, in time order.
@@ -238,7 +245,11 @@ func (q foldQuestion) String() string {
 // row stored under its exact name, and keeping every other spelling's row, leaves
 // HeadStoredAt(acme/gadgets, the stored head) true in "a newer answer under another case of the
 // stored row's name"; and partitioning the answers by the exact case of their repository leaves it
-// true in "two answers of one request in two cases of one name".
+// true in "two answers of one request in two cases of one name". The control for "a refused read's
+// stamp of a complete row with no marker" is a read-only stamp that carries the row's completeness
+// and AttributionRuleVersion as they stand: the row then reads complete at rule 15 with no stamp,
+// and not unattributed for the linking issue, where the writer's path reads it incomplete at rule
+// 14, stamped with the trigger's judgement.
 func TestTheReadOnlyFoldAnswersAsTheWritersPath(t *testing.T) {
 	t.Parallel()
 	wants, stamps, refusals := foldStoredAtWants(), foldStampWants(), foldRefusedWants()
@@ -451,6 +462,9 @@ func foldStampWants() map[string][]foldStamp {
 		"a complete answer over a stamped incomplete row": {
 			{deliveryRepo, 5, EarlierRead{}},
 		},
+		"a refused read's stamp of a complete row with no marker": {
+			{deliveryRepo, 5, EarlierRead{Cause: foldWholeReadJudgement}},
+		},
 	}
 }
 
@@ -468,6 +482,7 @@ func foldRefusedWants() map[string][]foldRefused {
 	return map[string][]foldRefused{
 		"a refused read's stamp of an incomplete row":                 {{5, true}},
 		"a cut body's copy of the row's own second over a proven row": {{5, false}},
+		"a refused read's stamp of a complete row with no marker":     {{5, false}},
 	}
 }
 
@@ -673,6 +688,15 @@ func foldHistories() []foldHistory {
 			delivered(timed(stamped(incomplete(head(5, sha("1"))), "read-a", 3), at(3), nil)),
 			answered(timed(stamped(incomplete(head(5, sha("1"))), "read-b", 20), at(3), read(20))),
 		}},
+		// A complete row of a source a history can change that holds no whole-read marker; the
+		// request's refresh of it, which GitHub refused, at minute 20. The writer's stamp is an
+		// update, which the whole-read trigger judges: the row ends incomplete at a rule of at most
+		// 14, stamped with the trigger's judgement and no read (pull_request_heads_whole_read), and
+		// not refused; the read-only stamp must answer the row so.
+		{"a refused read's stamp of a complete row with no marker", []foldStep{
+			unmarked(timed(credited(head(5, sha("1")), foldIssue), at(1), read(10))),
+			refusedRefresh(timed(credited(head(5, sha("1")), foldIssue), at(1), read(20))),
+		}},
 		// A whole read proved the row, read at minute 10; the intake's copy of an envelope of the row's
 		// own second whose body the listener cut leaves it incomplete, keeping its read time, with a
 		// stamp of minute 11: no refusal, on either path. The request's answer of another pull
@@ -809,8 +833,9 @@ func manyAnswers() []foldStep {
 // foldSetup makes one history's database, which the test owns: the fold issues (seedFoldIssues)
 // and then each step that comes before the answers, a writer's step run through the writer's own
 // statement and a rule-0 step through stampLegacyAttributionRule (foldWrite). It answers the
-// pool, the test's context and the request's answers, added in the order the request read them.
-// It fails where a writer's step or a rule-0 step comes after an answer of the request.
+// pool, the test's context and the request's answers, added in the order the request read them,
+// a refused refresh's stamp among them (foldReadOnlyStamp). It fails where a writer's step or a
+// rule-0 step comes after an answer of the request.
 func foldSetup(t *testing.T, steps []foldStep) (*store.Pool, context.Context, HeadAnswers) {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
@@ -818,9 +843,16 @@ func foldSetup(t *testing.T, steps []foldStep) (*store.Pool, context.Context, He
 	var answers HeadAnswers
 	answering := false
 	for index, step := range steps {
-		if step.writer == foldAnswered {
+		switch step.writer {
+		case foldAnswered:
 			answering = true
 			answers.Add(step.pulls)
+			continue
+		case foldRefusedRefresh:
+			answering = true
+			for _, head := range step.pulls.Heads {
+				answers.Add(foldReadOnlyStamp(t, ctx, pool, answers, head))
+			}
 			continue
 		}
 		if answering {
@@ -830,6 +862,55 @@ func foldSetup(t *testing.T, steps []foldStep) (*store.Pool, context.Context, He
 		foldWrite(t, ctx, pool, step)
 	}
 	return pool, ctx, answers
+}
+
+// foldStampRead is the id of the read a refused refresh's step makes, on both paths.
+const foldStampRead = "read-b"
+
+// foldWholeReadJudgement is the cause the whole-read trigger stamps on a row it judges incomplete
+// (pull_request_heads_whole_read), with no read and at its write's moment.
+const foldWholeReadJudgement = "judged before the whole commit-history read"
+
+// foldRefusingGitHub is a client of a GitHub that answers 404 for every pull request.
+func foldRefusingGitHub(t *testing.T) *githubapp.Client {
+	t.Helper()
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+	})
+	return fake.newTestClient()
+}
+
+// foldReadOnlyStamp is the read-only refresh of head's pull request at head's read time, with the
+// request's answers so far, which GitHub refuses: the stamp ReadPullRequestHead answers.
+func foldReadOnlyStamp(t *testing.T, ctx context.Context, pool *store.Pool, answers HeadAnswers, head PullRequestHead) CommitPulls {
+	t.Helper()
+	pulls, err := NewAttributor().ReadPullRequestHead(WithReadID(ctx, foldStampRead), pool, foldRefusingGitHub(t), nil,
+		head.Repo, head.Number, *head.CheckedAt, answers)
+	if !errors.Is(err, ErrPullRequestNotFound) || len(pulls.Heads) != 1 {
+		t.Fatalf("the read-only refresh of %s#%d answered %+v and %v, want the row's stamp and GitHub's refusal", head.Repo, head.Number, pulls.Heads, err)
+	}
+	return pulls
+}
+
+// foldWriterStamp is the writer's refresh of head's pull request at head's read time, in tx, which
+// GitHub refuses: the refresh's read (readPullRequestHead), then MarkPullRequestHeadChecked's
+// statement with the arguments the refresh passes it (freshPullRequestHead).
+func foldWriterStamp(t *testing.T, ctx context.Context, pool *store.Pool, tx pgx.Tx, head PullRequestHead) {
+	t.Helper()
+	ctx = WithReadID(ctx, foldStampRead)
+	now := *head.CheckedAt
+	read, stamp, err := NewAttributor().readPullRequestHead(ctx, noPageWaits{}, silentLog, pool, foldRefusingGitHub(t), nil, HeadAnswers{},
+		head.Repo, head.Number, now)
+	if !stamp || !errors.Is(read.refusal, ErrPullRequestNotFound) {
+		t.Fatalf("the writer's refresh of %s#%d read %+v, %t, %v; want GitHub's refusal to stamp", head.Repo, head.Number, read, stamp, err)
+	}
+	var named bool
+	if err := tx.QueryRow(ctx, stampPullRequestHeadChecked+"\n\treturning "+stampNamesRead, head.Repo, head.Number, now,
+		AttributionRuleVersion, ReadIDOf(ctx), causeText(errors.Join(read.refusal, err))).Scan(&named); err != nil {
+		t.Fatalf("the writer's stamp of %s#%d: %v", head.Repo, head.Number, err)
+	}
 }
 
 // at is minute minutes past 9:00 on 2026-11-20, in UTC: the times of the fold histories.
@@ -924,6 +1005,17 @@ func answered(head PullRequestHead) foldStep {
 	return foldStep{writer: foldAnswered, pulls: CommitPulls{Heads: []PullRequestHead{head}}}
 }
 
+// unmarked is a step that stores head complete with no whole-read marker (foldUnmarked).
+func unmarked(head PullRequestHead) foldStep {
+	return foldStep{writer: foldUnmarked, pulls: CommitPulls{Heads: []PullRequestHead{head}}}
+}
+
+// refusedRefresh is the request's refresh of head's pull request at head's read time, which GitHub
+// refuses (foldRefusedRefresh).
+func refusedRefresh(head PullRequestHead) foldStep {
+	return foldStep{writer: foldRefusedRefresh, pulls: CommitPulls{Heads: []PullRequestHead{head}}}
+}
+
 // foldHead is pull request number of repo at commit, open, credited to nobody by a read of every
 // attribution source and carrying no time.
 func foldHead(repo string, number int, commit string) PullRequestHead {
@@ -959,7 +1051,8 @@ func seedFoldIssues(t *testing.T, ctx context.Context, pool *store.Pool) {
 }
 
 // foldWrite runs a step that comes before the answers: a writer's step through the writer's own
-// statement, and foldLegacyRule's through stampLegacyAttributionRule.
+// statement, foldLegacyRule's through stampLegacyAttributionRule, and foldUnmarked's as a delivery
+// whose marker an update with the whole-read trigger off takes off.
 func foldWrite(t *testing.T, ctx context.Context, pool *store.Pool, step foldStep) {
 	t.Helper()
 	switch step.writer {
@@ -976,6 +1069,24 @@ func foldWrite(t *testing.T, ctx context.Context, pool *store.Pool, step foldSte
 	case foldLegacyRule:
 		for _, head := range step.pulls.Heads {
 			stampLegacyAttributionRule(t, ctx, pool, head.Repo, head.Number)
+		}
+	case foldUnmarked:
+		for _, head := range step.pulls.Heads {
+			if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+				t.Fatalf("%s of %s#%d: %v", step.writer, head.Repo, head.Number, err)
+			}
+			for _, statement := range []struct {
+				sql  string
+				args []any
+			}{
+				{`alter table pull_request_heads disable trigger pull_request_heads_whole_read`, nil},
+				{`update pull_request_heads set attribution_whole_read_at = null where repo = $1 and number = $2`, []any{head.Repo, head.Number}},
+				{`alter table pull_request_heads enable trigger pull_request_heads_whole_read`, nil},
+			} {
+				if _, err := pool.Exec(ctx, statement.sql, statement.args...); err != nil {
+					t.Fatalf("%s of %s#%d: %v", step.writer, head.Repo, head.Number, err)
+				}
+			}
 		}
 	default:
 		t.Fatalf("%s writes nothing", step.writer)
@@ -1077,7 +1188,8 @@ func foldStoredAtCommits(steps []foldStep, read, issue string) []foldQuestion {
 // writers left, in the order the request read them, as a writer's read-through stores it
 // (UpsertPullRequestHead): through upsertPullRequestHeadInTx, which lands it on the row stored
 // under another case of its name and, where the read was asked under another key than that row,
-// moves the asked row's former heads onto it and drops the asked row (rekeyAndDropHead). Then the
+// moves the asked row's former heads onto it and drops the asked row (rekeyAndDropHead); and each
+// refresh GitHub refused stamps its row as the writer's refresh does (foldWriterStamp). Then the
 // writer's read runs in the transaction, through attributor as the read-only read's does. No
 // transaction of the oracle commits, so the read-only reads beside it read the rows the writers
 // left.
@@ -1089,12 +1201,14 @@ func foldOracle(t *testing.T, ctx context.Context, pool *store.Pool, attributor 
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	for index, step := range steps {
-		if step.writer != foldAnswered {
-			continue
-		}
 		for _, head := range step.pulls.Heads {
-			if _, err := upsertPullRequestHeadInTx(ctx, tx, nil, head); err != nil {
-				t.Fatalf("the oracle's step %d, %s of %s#%d: %v", index, step.writer, head.Repo, head.Number, err)
+			switch step.writer {
+			case foldAnswered:
+				if _, err := upsertPullRequestHeadInTx(ctx, tx, nil, head); err != nil {
+					t.Fatalf("the oracle's step %d, %s of %s#%d: %v", index, step.writer, head.Repo, head.Number, err)
+				}
+			case foldRefusedRefresh:
+				foldWriterStamp(t, ctx, pool, tx, head)
 			}
 		}
 	}
@@ -1114,7 +1228,8 @@ func foldOracle(t *testing.T, ctx context.Context, pool *store.Pool, attributor 
 // lower case and its number, equal in every column of HeadAnswers but checked_at and its stamp's
 // moment, the repository as written among them, the first; then one answer each later repeat
 // replaces the read time and the stamp's moment of; and a third only where that second answer
-// carries a read time and a repeat carries none, after which each repeat replaces the third's.
+// carries a read time and a repeat carries none, after which each repeat replaces the third's. A
+// refresh GitHub refused adds the stamp it answers, which no answer of the histories repeats.
 func foldAnswerRuns(steps []foldStep) int {
 	type run struct {
 		answer   string
@@ -1124,6 +1239,13 @@ func foldAnswerRuns(steps []foldStep) int {
 	held := 0
 	runs := map[string]run{}
 	for _, step := range steps {
+		if step.writer == foldRefusedRefresh {
+			for _, head := range step.pulls.Heads {
+				runs[fmt.Sprintf("%s#%d", strings.ToLower(head.Repo), head.Number)] = run{answer: string(foldRefusedRefresh), held: 1, lastRead: true}
+				held++
+			}
+			continue
+		}
 		if step.writer != foldAnswered {
 			continue
 		}
@@ -1361,14 +1483,14 @@ func (s *foldStandIn) attribute(ctx context.Context, q store.Queryer, attributor
 }
 
 // describeAttributedHeads is heads in short, in their order: each pull request's number, branch,
-// head, two times, linked repository, proof, whether its stamp records a refused read, and the
-// stamp.
+// head, two times, linked repository, the rule that judged it, proof, whether its stamp records a
+// refused read, and the stamp.
 func describeAttributedHeads(heads []AttributedHead) string {
 	described := make([]string, 0, len(heads))
 	for _, head := range heads {
-		described = append(described, fmt.Sprintf("#%d from %q at %.7s read %s updated %s linked %q proven %t refused %t stamp %s",
+		described = append(described, fmt.Sprintf("#%d from %q at %.7s read %s updated %s linked %q rule %d proven %t refused %t stamp %s",
 			head.Number, head.HeadRef, head.HeadSHA, describeFoldTime(head.CheckedAt), describeFoldTime(head.EventAt), head.LinkedRepo,
-			head.Proven, head.Refused, describeStamp(head.Incomplete)))
+			head.AttributionRule, head.Proven, head.Refused, describeStamp(head.Incomplete)))
 	}
 	return "[" + strings.Join(described, "; ") + "]"
 }
@@ -1390,10 +1512,15 @@ func describeFoldTime(moment *time.Time) string {
 }
 
 // describeStamp is the stamp of the read that left a row's attribution incomplete in short: its
-// id, its cause and its moment in UTC, "-" for none.
+// id, its cause and its moment in UTC, "-" for none. The whole-read trigger's judgement is stamped
+// at its write's moment, which a read-only read, writing nothing, has none of, so its moment is
+// left out.
 func describeStamp(read EarlierRead) string {
 	at := "-"
-	if !read.At.IsZero() {
+	switch {
+	case read.Cause == foldWholeReadJudgement:
+		at = "its write's"
+	case !read.At.IsZero():
 		at = read.At.UTC().Format(time.RFC3339Nano)
 	}
 	return fmt.Sprintf("{by %q, cause %q, at %s}", read.By, read.Cause, at)

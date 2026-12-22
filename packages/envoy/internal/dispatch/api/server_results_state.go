@@ -194,10 +194,13 @@ func (s *server) resultsLog(ctx context.Context) (context.Context, *slog.Logger)
 // errResultsGitHubDeadline (delivery.WithGitHubDeadline), and as the stop of its history reads
 // (delivery.WithHistoryDeadline), each of which writes historyStopMessage through log where the
 // stop ends it, with what the history read had made (delivery.HistoryStop) and the time the read
-// waited for its results slot. The computation's context does not end at the stop.
+// waited for its results slot. The computation's context does not end at the stop, and the stop
+// does not end with ctx: it ends at the deadline or at the release, so a fetch that runs on past
+// the caller on the computation's values (prefetchCommitPulls) is still cut at the deadline, with
+// its cause. Each call on ctx itself still ends with ctx (delivery.GitHubCall).
 func (s *server) startResultsComputation(ctx context.Context, issueKey string, log *slog.Logger) (context.Context, func(), error) {
 	waitedFrom := s.clock().Now()
-	stop, release := s.clock().WithTimeoutCause(ctx, s.gitHubDeadline(), errResultsGitHubDeadline)
+	stop, release := s.clock().WithTimeoutCause(context.WithoutCancel(ctx), s.gitHubDeadline(), errResultsGitHubDeadline)
 	if err := s.takeResultsRead(ctx); err != nil {
 		release()
 		return nil, nil, err

@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -23,7 +22,7 @@ import (
 
 // results_call_pool_test.go holds the process's pool of results calls (resultsCallPool): a lone
 // read keeps up to its cap (resultsReadCallCap) of them in flight, the process never more than the
-// pool holds, with the merge bot's gate reader, the check-run reads and the branch compares, holds
+// pool holds, with the check-run reads and the branch compares, holds
 // compares and default-branch reads among them, a read waits only for a free call, and a
 // check-run read's wait for one ends at that read's own bound.
 
@@ -50,10 +49,6 @@ const poolCIHeads = ciHeadReadConcurrency
 // poolRepositoryKey is the key the stand-in counts a read of repo's default branch under
 // (poolGitHub).
 func poolRepositoryKey(repo string) string { return "the repository " + repo }
-
-// poolBranchCheck is p1, a before_merge check that names the branch writeHead's rows are on, so
-// the gate reader also makes its ordinary read of the issue (GateReader.resultsOfChecks).
-const poolBranchCheck = ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\"legion/work\"}\nThe part passes at its own head.\n:::\n"
 
 // poolGitHub is the GitHub of the call pool's rows: an App installed on every repository, each
 // with main as its default branch, that answers each call the pool bounds (a commit's pull
@@ -446,9 +441,7 @@ func TestALoneReadUsesUpToItsCap(t *testing.T) {
 // TestTheProcessKeepsItsResultsCallsUnderItsPool: three reads at once, each of forty planned
 // commits whose calls GitHub holds, keep every one of the pool's calls in flight and no more
 // (resultsCallPoolSize), each read no more than its cap, and every read answers once the calls are
-// let go. The merge bot's gate reader, built on the results server's Deps (NewGateReader), takes
-// its calls from the same pool: its ordinary read of an issue whose check names branches, beside
-// two results reads, keeps the process inside the pool too.
+// let go.
 func TestTheProcessKeepsItsResultsCallsUnderItsPool(t *testing.T) {
 	// Not parallel: each row's reads keep the pool's 64 calls in flight, and each call's fetch takes
 	// a connection of the server's shared pool (store's shared pool) for its statements and the
@@ -481,42 +474,6 @@ func TestTheProcessKeepsItsResultsCallsUnderItsPool(t *testing.T) {
 			rig.finish(t, read, "k1", answers[index])
 		}
 		rig.wantWithinPool(t, full, reads...)
-	})
-	t.Run("the gate reader beside two results reads", func(t *testing.T) {
-		rig := newPoolRig(t)
-		reads := []poolRead{
-			rig.issue(t, "the first read", "POOLA", parityRepo, parityBeforeMergeCheck, "k1", 40),
-			rig.issue(t, "the second read", "POOLB", parityRepo, parityBeforeMergeCheck, "k1", 40),
-		}
-		gated := rig.issue(t, "the gate's ordinary read", "POOLG", parityRepo, poolBranchCheck, "p1", 40)
-		writeHead(t, rig.served.deps.Store, parityRepo, 70, headCommit, "open", gated.issue)
-		gate := NewGateReader(rig.deps, nil)
-		warmDefaultBranch(t, gate.s, parityRepo)
-		planned, gatePlanned := prefetched(rig.served), prefetched(gate.s)
-		rig.github.reset()
-		rig.github.hold(reads[0].name, reads[1].name, gated.name)
-		answers := []<-chan *httptest.ResponseRecorder{rig.start(t, reads[0]), rig.start(t, reads[1])}
-		gateAnswered := make(chan error, 1)
-		go func() {
-			_, err := gate.ResultsAt(t.Context(), gated.issue, headCommit, parityRepo, "", 70, mergebot.SnapshotChecks{})
-			gateAnswered <- err
-		}()
-		for range reads {
-			testwait.Receive(t, "each results read's planning to end and its fetches to start", planned)
-		}
-		testwait.Receive(t, "the gate's ordinary read's planning to end and its fetches to start", gatePlanned)
-		_, full := rig.github.awaitHeld(resultsCallPoolSize)
-		if full {
-			testwait.Span(t, poolQuietSpan, poolQuietWhy)
-		}
-		rig.github.letGo()
-		for index, read := range reads {
-			rig.finish(t, read, "k1", answers[index])
-		}
-		if err := testwait.Receive(t, "the gate's answer", gateAnswered); err != nil {
-			t.Fatalf("the gate's answer of %s: %v", gated.issue, err)
-		}
-		rig.wantWithinPool(t, full, append(reads, gated)...)
 	})
 }
 

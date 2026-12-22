@@ -27,6 +27,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
+// quotaAPI is the API base URL of the client that sends path: a GitHub Enterprise Server's REST
+// root for a path under /api/v3, and GitHub's own root otherwise.
+func quotaAPI(path string) string {
+	if strings.HasPrefix(path, "/api/v3/") {
+		return "https://ghe.example/api/v3"
+	}
+	return ""
+}
+
 // The process's registry, with RegisterGitHubCalls run on it and the process's one Counter,
 // serves on /metrics each call made through the Counter's transport: a read with a registered
 // installation token, a call the App's JWT signs, a pair of GraphQL queries whose second raised
@@ -57,7 +66,7 @@ func TestMetricsServeEachGitHubCountByInstallationBudgetAndCaller(t *testing.T) 
 		_, _ = io.WriteString(w, `{}`)
 	}})
 	counter.Register("ghs_first", "101")
-	client := &http.Client{Transport: counter.Transport(nil)}
+	client := &http.Client{Transport: counter.Transport("", nil)}
 	get := func(ctx context.Context, method, path, authorization string) {
 		t.Helper()
 		request, err := http.NewRequestWithContext(ctx, method, github.URL+path, nil)
@@ -196,7 +205,7 @@ func TestGitHubQuotaDispatchExport(t *testing.T) {
 	send := func(status int, path, token, resource string, used, limit int, resets time.Time) {
 		t.Helper()
 		header := quotaFixtureHeaders(resource, used, limit, resets)
-		client := counter.Transport(quotaRoundTrip(func(*http.Request) (*http.Response, error) {
+		client := counter.Transport(quotaAPI(path), quotaRoundTrip(func(*http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: status, Header: header, Body: &unreadQuotaBody{t}}, nil
 		}))
 		request := httptest.NewRequest(http.MethodGet, path, nil)
@@ -265,7 +274,7 @@ func TestGitHubQuotaDispatchOverflow(t *testing.T) {
 	counter.Register("fixture-token", "101")
 	firstReset := now.Add(20 * time.Minute)
 	var header http.Header
-	transport := counter.Transport(quotaRoundTrip(func(*http.Request) (*http.Response, error) {
+	transport := counter.Transport("", quotaRoundTrip(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Header: header, Body: http.NoBody}, nil
 	}))
 	request := httptest.NewRequest(http.MethodGet, "/repos/fixture/private", nil)
@@ -300,7 +309,7 @@ func TestGitHubQuotaDispatchIdleAnswersDoNotOccupyWindows(t *testing.T) {
 	RegisterGitHubCalls(registry, counter)
 	counter.Register("fixture-token", "101")
 	var header http.Header
-	transport := counter.Transport(quotaRoundTrip(func(*http.Request) (*http.Response, error) {
+	transport := counter.Transport("", quotaRoundTrip(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Header: header, Body: http.NoBody}, nil
 	}))
 	request := httptest.NewRequest(http.MethodGet, "/repos/fixture/private", nil)
@@ -353,7 +362,7 @@ func TestGitHubQuotaDispatchAtomicScrape(t *testing.T) {
 	})
 	RegisterGitHubCalls(registry, counter)
 	counter.Register("fixture-token", "101")
-	transport := counter.Transport(quotaRoundTrip(func(*http.Request) (*http.Response, error) {
+	transport := counter.Transport("", quotaRoundTrip(func(*http.Request) (*http.Response, error) {
 		return &http.Response{
 			StatusCode: http.StatusOK, Header: quotaFixtureHeaders("core", 82, 100, reset), Body: http.NoBody,
 		}, nil
@@ -410,7 +419,7 @@ func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 			header = quotaFixtureHeaders("core", row.used, 100, now.Add(time.Hour))
 		}
 		header.Set("X-GitHub-Request-Id", row.requestID)
-		client := counter.Transport(quotaRoundTrip(func(*http.Request) (*http.Response, error) {
+		client := counter.Transport(quotaAPI(row.path), quotaRoundTrip(func(*http.Request) (*http.Response, error) {
 			calls++
 			if row.status == http.StatusTooManyRequests {
 				return &http.Response{StatusCode: row.status, Header: header, Body: &unreadQuotaBody{t}}, nil
@@ -433,7 +442,7 @@ func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 			t.Fatalf("caller got %q, %v; want its original answer", body, err)
 		}
 	}
-	failure := counter.Transport(quotaRoundTrip(func(*http.Request) (*http.Response, error) {
+	failure := counter.Transport("", quotaRoundTrip(func(*http.Request) (*http.Response, error) {
 		calls++
 		return nil, io.ErrUnexpectedEOF
 	}))
@@ -510,7 +519,7 @@ func TestGitHubQuotaRefusalAcrossRegistrationExpiry(t *testing.T) {
 	now = now.Add(2 * time.Hour) // The registration is still live when the headers arrive.
 	arrived := now
 	message := strings.NewReader(`{"message":"You have exceeded a secondary rate limit"}`)
-	transport := counter.Transport(quotaRoundTrip(func(*http.Request) (*http.Response, error) {
+	transport := counter.Transport("", quotaRoundTrip(func(*http.Request) (*http.Response, error) {
 		return &http.Response{
 			StatusCode: http.StatusForbidden,
 			Header:     quotaFixtureHeaders("core", 25, 100, arrived.Add(time.Hour)),

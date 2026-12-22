@@ -348,20 +348,19 @@ func (c *Branches) RepositoryFacts(carry *BranchCarry, repoFull string) Reposito
 // context not yet ended; every exit before that step discards it without a write or a cache
 // change.
 //
-// answers is what the caller's request learned from GitHub and stored nowhere (HeadAnswers). A
-// merged pull request among them is its merge commit on its base branch, the yes a writer's store
-// of it would have written by now (UpsertPullRequestHead), so it answers as that stored row would.
+// answers is the caller's request's answers (HeadAnswers). A merged pull request among them is its
+// merge commit on its base branch, the yes a writer's store of it would have written by now
+// (UpsertPullRequestHead), so it answers as that stored row would.
 //
-// A writer's read passes carry nil. A read-only caller's results read, which stores nothing and
-// keeps nothing after its request (api/results_comparison.go, comparisonReader.onBranch), passes
-// a carry of its own (BranchCarry): the default branch its own read of the repository found, read
-// before the cache, and the pairs a compare read of its own was refused as unseen, read before the
-// holds. It reads the stored row, the repository's readability, the unseen holds and the
-// default-branch cache exactly as a writer's read does, asks GitHub where a writer's read would,
-// and answers what a writer's read would answer. It writes no branch_commits row, puts no default
-// branch in the cache and holds or marks no pair: where a writer's read would put a default branch
-// in the cache or hold a pair as unseen, its carry carries it instead, and where a writer's read
-// marks a pair seen, it marks nothing.
+// A writer's read passes carry nil. A read-only caller passes a carry of its own (BranchCarry): the
+// default branch its own read of the repository found, read before the cache, and the pairs a
+// compare read of its own was refused as unseen, read before the holds. It reads the stored row,
+// the repository's readability, the unseen holds and the default-branch cache exactly as a
+// writer's read does, asks GitHub where a writer's read would, and answers what a writer's read
+// would answer. It writes no branch_commits row, puts no default branch in the cache and holds or
+// marks no pair: where a writer's read would put a default branch in the cache or hold a pair as
+// unseen, its carry carries it instead, and where a writer's read marks a pair seen, it marks
+// nothing.
 //
 // Its compare read's answer is written nowhere. It deletes this process's holds as a writer's read
 // does: an entry unseenHeld finds lapsed, and any hold of the pair isDefaultBranch recognises.

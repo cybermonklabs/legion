@@ -2958,14 +2958,19 @@ func newReadThroughStandIn(t *testing.T, repos ...string) readThroughStandIn {
 
 // process is a Dispatch process holding the stand-in's App key and reading its GitHub, on
 // database, or on a database of its own where database is nil: a process whose claims, GitHub
-// client and default-branch cache start empty, as another pod's do.
-func (s readThroughStandIn) process(t *testing.T, database *store.Store) (http.Handler, *store.Store, *server) {
+// client and default-branch cache start empty, as another pod's do. Each of options sets more of
+// its server's options, as onTheClock does.
+func (s readThroughStandIn) process(t *testing.T, database *store.Store, options ...func(*testServerOptions)) (http.Handler, *store.Store, *server) {
 	t.Helper()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+	serving := testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: s.pem},
 		githubAPIBase: s.upstream,
 		store:         database,
-	})
+	}
+	for _, option := range options {
+		option(&serving)
+	}
+	handler, database, _, served := newRegisteredTestServer(t, serving)
 	return handler, database, served
 }
 

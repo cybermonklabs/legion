@@ -39,7 +39,7 @@ The three share one module, which pins their dependency versions, and one image;
   A complete write of a pull request's head row stores a whole-read marker (`attribution_whole_read_at`), and the record of a commit's answered pull requests holds one of its own (`commit_pull_reads.answered_whole_at`); a trigger clears each marker on a write that changes what it marks and names no marker, an older build's included.
   A head row of a source a history can change (any but a branch, an external link or a GitHub issue link) that is not both complete and marked is unproven, and a results read that names no commit trusts no unproven credit.
   A results read takes a record of a commit's answered pull requests as an answer only where the record holds its marker.
-  The commit keys a proven head row holds of a whole history read at its head stand in for that history at that head and base branch under this build's rule: a read of a commit's pull requests takes them before it reads any history, and a head write whose own history read failed is judged from them.
+  The commit keys a head row holds of the whole history read at its head stand in for that history at that head and base branch under this build's rule only where the row is complete and marked, not where its source alone makes it proven: a read of a commit's pull requests takes them before it reads any history, and a head write whose own history read failed is judged from them.
   A read that names a commit (`?at=`, the merge bot gate's read at a head) takes each stored credit as it stands, proven or not.
 
 - A Dispatch process keeps at most 88 GitHub calls of four components in flight, under GitHub's documented 100 concurrent requests: 64 of its results reads, 8 of the job intake, 8 of the delivery reconcile and 8 of the pull-request intake.
@@ -77,6 +77,9 @@ The three share one module, which pins their dependency versions, and one image;
   A document write that introduces a `ci_check` naming ci-ok is refused, and settlement deletes one a browser introduces; a check the document held with it in its newest version from before 2026-12-19T02:00:00Z keeps it.
   Dispatch records GitHub's commit statuses, which the listener records none of, since a status names no pull request; with `ENVOY_GITHUB_CI_COPIES=on` it publishes a status's copy alone.
   A commit status and a check run of the same name stay separate entries, so one cannot retire the other.
+
+- Which `before_merge` checks of an issue apply to a pull request is one function, `internal/dispatch/checkapply`'s `ChecksForPR`, which the results read, the check states settler and the merge bot's gate call.
+  A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 

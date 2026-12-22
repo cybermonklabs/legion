@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -108,9 +109,11 @@ func (g *cutShortGitHub) askedFrom() map[string]int {
 }
 
 // cutShort starts request on handler, waits for want of its asks to be held at GitHub (held), ends
-// the request's context, waits for the handler to return, and answers what GitHub had been sent
-// at the moment of the cut (sent).
-func cutShort(t *testing.T, handler http.Handler, request *http.Request, held <-chan string, fake *commitPullsFake, want int) int {
+// the request's context, runs end where it is not nil, waits for the handler to return, and answers
+// what GitHub had been sent at the moment of the cut (sent). A writer's read returns only once its
+// fetches in flight at the cut have ended, so end releases what GitHub holds or passes the read's
+// GitHub deadline (passTheDeadline).
+func cutShort(t *testing.T, handler http.Handler, request *http.Request, held <-chan string, fake *commitPullsFake, want int, end func()) int {
 	t.Helper()
 	ctx, cancel := context.WithCancel(request.Context())
 	defer cancel()
@@ -122,8 +125,20 @@ func cutShort(t *testing.T, handler http.Handler, request *http.Request, held <-
 	}
 	sent := fake.sent()
 	cancel()
+	if end != nil {
+		end()
+	}
 	testwait.Receive(t, "the read cut short to return", done)
 	return sent
+}
+
+// passTheDeadline moves clock, the clock of a process on onTheClock's options that has not moved
+// from historyClockStart, to the GitHub deadline of the results read it serves, once the read has
+// armed it.
+func passTheDeadline(t *testing.T, clock *clocktest.Fake) {
+	t.Helper()
+	awaitArmedAt(t, clock, "the results read's GitHub deadline", historyClockStart.Add(testHistoryDeadline))
+	clock.Advance(testHistoryDeadline)
 }
 
 // cutShortIssue makes an issue of project in parityRepo on handler whose one before_merge check
@@ -138,35 +153,39 @@ func cutShortIssue(t *testing.T, handler http.Handler, served *server, project s
 	return issue.Key, commits, ids
 }
 
-// A read whose caller leaves while GitHub answers slowly sends GitHub nothing after the cut: the
-// fetches in flight end with the request, and no further fetch, CI read or other call starts,
-// in the handler or in any work it leaves running.
-func TestAResultsReadAsksGitHubNothingOnceItsCallerHasGone(t *testing.T) {
+// A writer's read whose caller leaves while GitHub holds every ask starts no fetch and no other
+// call after the cut, in the handler or in any work it leaves running: no read-through of the walk
+// and no CI read. Its fetches in flight at the cut run on to its GitHub deadline, where GitHub
+// still holds them, so Dispatch sends GitHub nothing more. A read-only caller's fetches end with it
+// (TestACutReadStoresTheWholeAnswersThatLandWithinItsDeadline's read-only row).
+func TestACutReadStartsNoFetchOrOtherCallOnceItsCallerHasGone(t *testing.T) {
 	t.Parallel()
-	handler, _, served, fake := readThroughGitHub(t, parityRepo)
-	served.resultsCallSlots = resultsReadConcurrency
+	standIn := newReadThroughStandIn(t, parityRepo)
+	clock := clocktest.New(historyClockStart)
+	handler, _, served := standIn.process(t, nil, onTheClock(clock, resultsReadConcurrency))
 	standingResultsClock(served)
 	issue, _, _ := cutShortIssue(t, handler, served, "GONE")
 	github := newCutShortGitHub(t, issue, 0)
-	fake.answers(github.answer(t.Context()))
+	standIn.fake.answers(github.answer(t.Context()))
 	request := newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
-	sent := cutShort(t, handler, request, github.held, fake, resultsReadConcurrency)
+	sent := cutShort(t, handler, request, github.held, standIn.fake, resultsReadConcurrency, func() { passTheDeadline(t, clock) })
 	github.releaseAll()
 	awaitBackgroundWrites(t, served)
-	if late := fake.sent() - sent; late != 0 {
+	if late := standIn.fake.sent() - sent; late != 0 {
 		t.Errorf("Dispatch sent GitHub %d requests after the read's caller had gone, want none", late)
 	}
 }
 
-// A writer's read cut short after GitHub answered eight of its commits keeps those eight answers
-// where every process reads them: a second process on the same database, whose own claims start
-// empty as another pod's do, asks GitHub nothing about those commits, asks about each other commit
-// once, and finishes inside the daemon's ten-second bound. The cut read stores pull request 97's
-// attributed head before the second process starts; the second process compares the check with
-// that head too.
+// A writer's read cut short after GitHub answered eight of its commits and while it held eight
+// more keeps the sixteen answers, those eight among them that GitHub gives only after the cut and
+// before the read's GitHub deadline, where every process reads them, and starts no fetch after the
+// cut: a second process on the same database, whose own claims start empty as another pod's do,
+// asks GitHub nothing about those sixteen commits, asks about the seventeenth once, and finishes
+// inside the daemon's ten-second bound. The cut read stores pull request 97's attributed head
+// before the second process starts; the second process compares the check with that head too.
 //
 //nolint:paralleltest // the second read measures the daemon's ten-second HTTP client deadline (deadlineResults).
-func TestAReadCutShortKeepsWhatItFetchedForEveryProcess(t *testing.T) {
+func TestAReadCutShortKeepsWhatItFetchedAndWhatLandsWithinItsDeadlineForEveryProcess(t *testing.T) {
 	standIn := newReadThroughStandIn(t, parityRepo)
 	first, database, firstServed := standIn.process(t, nil)
 	firstServed.resultsCallSlots = resultsReadConcurrency
@@ -175,12 +194,8 @@ func TestAReadCutShortKeepsWhatItFetchedForEveryProcess(t *testing.T) {
 	github := newCutShortGitHub(t, issue, resultsReadConcurrency)
 	standIn.fake.answers(github.answer(t.Context()))
 	request := newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
-	sent := cutShort(t, first, request, github.held, standIn.fake, resultsReadConcurrency)
-	github.releaseAll()
+	cutShort(t, first, request, github.held, standIn.fake, resultsReadConcurrency, github.releaseAll)
 	awaitBackgroundWrites(t, firstServed)
-	if late := standIn.fake.sent() - sent; late != 0 {
-		t.Errorf("Dispatch sent GitHub %d requests after the read's caller had gone, want none", late)
-	}
 	var stored bool
 	if err := database.Pool.QueryRow(t.Context(), `
 		select exists (
@@ -193,23 +208,31 @@ func TestAReadCutShortKeepsWhatItFetchedForEveryProcess(t *testing.T) {
 	if !stored {
 		t.Fatal("the cut read did not store pull request 97's attributed head")
 	}
-	kept := github.answeredAtOnce()
-	if len(kept) != resultsReadConcurrency {
-		t.Fatalf("GitHub answered %d commits before the cut, want %d", len(kept), resultsReadConcurrency)
+	if answered := github.answeredAtOnce(); len(answered) != resultsReadConcurrency {
+		t.Fatalf("GitHub answered %d commits before the cut, want %d", len(answered), resultsReadConcurrency)
 	}
-	github.askedFrom()
+	kept := github.askedFrom()
+	if len(kept) != 2*resultsReadConcurrency {
+		t.Errorf("the cut read asked GitHub about %d commits, want the %d its fetches asked before the cut", len(kept), 2*resultsReadConcurrency)
+	}
+	for sha, times := range kept {
+		if times != 1 {
+			t.Errorf("the cut read asked GitHub about %s %d times, want once", sha, times)
+		}
+	}
 
 	second, _, secondServed := standIn.process(t, database)
 	secondServed.resultsClock = clock.Now
 	read := deadlineResults(t, second, issue, "the second process's read")
 	asked := github.askedFrom()
 	for _, sha := range commits {
+		_, fetched := kept[sha]
 		want := 1
-		if slices.Contains(kept, sha) {
+		if fetched {
 			want = 0
 		}
 		if asked[sha] != want {
-			t.Errorf("the second process asked GitHub about %s %d times, want %d (kept before the cut: %t)", sha, asked[sha], want, want == 0)
+			t.Errorf("the second process asked GitHub about %s %d times, want %d (fetched by the cut read: %t)", sha, asked[sha], want, fetched)
 		}
 	}
 	assertLatencyResults(t, read, "k1", ids, model.CommitOtherCommit)
@@ -218,10 +241,11 @@ func TestAReadCutShortKeepsWhatItFetchedForEveryProcess(t *testing.T) {
 	}
 }
 
-// A read-only caller's read cut short keeps nothing: it stores no answer, no answered read and no
-// claim, before the cut or after it (plan D32), so a later read asks GitHub as before.
-func TestAReadOnlyReadCutShortKeepsNothing(t *testing.T) {
-	t.Parallel()
+// readOnlyCutShortRig is a Dispatch reading the stand-in's GitHub, for a read held to
+// resultsReadConcurrency calls, whose read-only caller presents parityReadOnlyToken through pair's
+// caller, and the key of an issue of project that cutShortIssue made.
+func readOnlyCutShortRig(t *testing.T, project string) (*brokerTokenRig, readThroughStandIn, *parityPair, string) {
+	t.Helper()
 	standIn := newReadThroughStandIn(t, parityRepo)
 	pair := newParityIdentity(t, standIn.pem)
 	rig := newBrokerTokenRigOn(t, testServerOptions{
@@ -232,13 +256,21 @@ func TestAReadOnlyReadCutShortKeepsNothing(t *testing.T) {
 	rig.broker.Says(parityWriterToken, pair.writing)
 	rig.broker.Says(parityReadOnlyToken, pair.narrowed)
 	standingResultsClock(rig.served)
-	issue, _, _ := cutShortIssue(t, rig.handler, rig.served, "NARROW")
+	issue, _, _ := cutShortIssue(t, rig.handler, rig.served, project)
+	return rig, standIn, pair, issue
+}
+
+// A read-only caller's read cut short keeps nothing: it stores no answer, no answered read and no
+// claim, before the cut or after it (plan D32), so a later read asks GitHub as before.
+func TestAReadOnlyReadCutShortKeepsNothing(t *testing.T) {
+	t.Parallel()
+	rig, standIn, pair, issue := readOnlyCutShortRig(t, "NARROW")
 	github := newCutShortGitHub(t, issue, resultsReadConcurrency)
 	standIn.fake.answers(github.answer(t.Context()))
 	found := parityStored(t, rig.database)
 	foundInProcess := fmt.Sprintf("%+v", &rig.served.commitPulls)
 	request := pair.caller.presenting(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", parityReadOnlyToken, nil)
-	cutShort(t, rig.handler, request, github.held, standIn.fake, resultsReadConcurrency)
+	cutShort(t, rig.handler, request, github.held, standIn.fake, resultsReadConcurrency, nil)
 	github.releaseAll()
 	awaitBackgroundWrites(t, rig.served)
 	if left := parityStored(t, rig.database); left != found {
@@ -249,34 +281,195 @@ func TestAReadOnlyReadCutShortKeepsNothing(t *testing.T) {
 	}
 }
 
-// A fetch the cut interrupts is no answer to keep: GitHub named the commit's pull request, but the
-// read of that pull request's commit messages, which its attribution needs, was still under way
-// when the caller left. The read stores no head and no answered read and leaves no claim, so the
-// next read asks GitHub about the commit again rather than taking the cut for GitHub's answer.
-func TestAFetchTheCutInterruptedIsNotKept(t *testing.T) {
+// A fetch the read's GitHub deadline interrupts is no answer to keep: GitHub named the commit's
+// pull request, but the read of that pull request's commit messages, which its attribution needs,
+// was still under way when the caller left, and GitHub held it past the deadline. The read records
+// no answered read for every process, stores no attributed head and leaves no claim, so the next
+// read asks GitHub about each commit again rather than taking the cut for GitHub's answer.
+func TestAFetchTheReadsDeadlineInterruptedIsNotKept(t *testing.T) {
 	t.Parallel()
-	handler, database, served, fake := readThroughGitHub(t, parityRepo)
-	clock := standingResultsClock(served)
+	standIn := newReadThroughStandIn(t, parityRepo)
+	clock := clocktest.New(historyClockStart)
+	handler, database, served := standIn.process(t, nil, onTheClock(clock, 0))
+	stamps := standingResultsClock(served)
 	issue, commits, _ := cutShortIssue(t, handler, served, "MID")
-	fake.answers(openPullAt(97, issue))
+	standIn.fake.answers(openPullAt(97, issue))
 	holds := newCutShortHolds(t)
-	fake.listsCommits(func(repo, number string) string {
+	standIn.fake.listsCommits(func(repo, number string) string {
 		holds.hold(t.Context(), number)
-		return fake.heads.commitList(repo, number)
+		return standIn.fake.heads.commitList(repo, number)
 	})
-	found := parityStored(t, database)
 	request := newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
-	cutShort(t, handler, request, holds.held, fake, 1)
+	cutShort(t, handler, request, holds.held, standIn.fake, 1, func() { passTheDeadline(t, clock) })
 	holds.releaseAll()
 	awaitBackgroundWrites(t, served)
-	if left := parityStored(t, database); left != found {
-		t.Errorf("the read cut short kept a fetch the cut interrupted; it found\n%s\nand left\n%s", found, left)
+	answered, err := delivery.AnsweredCommitPulls(t.Context(), database.Pool, commits, stamps.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(answered) != 0 {
+		t.Errorf("the read cut short recorded %v answered for every process, want nothing recorded", answered)
+	}
+	var attributed bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select exists (select 1 from pull_request_heads where repo = $1 and number = 97 and attribution_complete)
+	`, parityRepo).Scan(&attributed); err != nil {
+		t.Fatal(err)
+	}
+	if attributed {
+		t.Error("the read cut short stored pull request 97 attributed, from a history read its deadline interrupted")
 	}
 	for _, sha := range commits {
-		if hold := served.commitPulls.Held(parityRepo, sha, clock.Now()); hold != delivery.CommitPullUnheld {
+		if hold := served.commitPulls.Held(parityRepo, sha, stamps.Now()); hold != delivery.CommitPullUnheld {
 			t.Errorf("the read cut short left %s held %v, want unheld", sha, hold)
 		}
 	}
+	spent := standIn.fake.asks(parityRepo)
+	readResults(t, handler, issue)
+	if asked := standIn.fake.asks(parityRepo) - spent; asked != cutShortCommits {
+		t.Errorf("the next read asked GitHub about the commits %d times, want once each of %d", asked, cutShortCommits)
+	}
+}
+
+// cutReadSlots and cutReadCommits are the call slots of the writer's read of
+// TestACutReadStoresTheWholeAnswersThatLandWithinItsDeadline and the results it plans, each at a
+// commit of its own: more commits than slots, so the read leaves commits unstarted while GitHub
+// holds the asks it started.
+const (
+	cutReadSlots   = 2
+	cutReadCommits = 4
+)
+
+// TestACutReadStoresTheWholeAnswersThatLandWithinItsDeadline: a writer's read plans more commits
+// than its call slots, GitHub holds the two asks of a commit's pull requests it starts, and its
+// caller leaves at 10 s. GitHub then answers the first ask, before the read's GitHub deadline,
+// naming pull request 97, whose attribution reads the pull request's history. The read stores that
+// answer whole, attributed and with its whole-answer marker (answered_whole_at), and fails no claim
+// on its commit, so a second process asks GitHub nothing about it. The deadline cuts the second ask:
+// its commit holds no marker and its claim is released, not failed, so the second process asks
+// about it again, as about each commit the cut read never started, since no fetch starts once its
+// caller has gone. The fetches run on a context whose own end comes keepFetchedBound after the
+// read's GitHub deadline. A read-only caller's read asks GitHub for no page once its caller has
+// gone.
+func TestACutReadStoresTheWholeAnswersThatLandWithinItsDeadline(t *testing.T) {
+	t.Parallel()
+	t.Run("a writer's read", func(t *testing.T) {
+		t.Parallel()
+		standIn := newReadThroughStandIn(t, parityRepo)
+		clock := clocktest.New(historyClockStart)
+		first, database, served := standIn.process(t, nil, onTheClock(clock, cutReadSlots))
+		stamps := standingResultsClock(served)
+		issue := issueInRepository(t, first, "LAND", parityRepo, "A read its caller leaves").Key
+		uploadDocument(t, first, "/api/v1/issues/"+issue, "verification.md", parityBeforeMergeCheck)
+		commits, _ := latencyResults(t, first, issue, "k1", cutReadCommits)
+		awaitBackgroundWrites(t, served)
+		landing, cut := newCutShortHolds(t), newCutShortHolds(t)
+		var mu sync.Mutex
+		asked, asks := map[string]int{}, 0
+		standIn.fake.answers(func(repo, sha string) string {
+			mu.Lock()
+			asked[sha]++
+			asks++
+			ask := asks
+			mu.Unlock()
+			switch ask {
+			case 1:
+				landing.hold(t.Context(), sha)
+			case 2:
+				cut.hold(t.Context(), sha)
+			}
+			return openPullAt(97, issue)(repo, newHeadCommit)
+		})
+		askedFrom := func() map[string]int {
+			mu.Lock()
+			defer mu.Unlock()
+			counted := asked
+			asked = map[string]int{}
+			return counted
+		}
+		landed := make(chan string, cutReadCommits)
+		served.resultsFetched = func(_, sha string) { landed <- sha }
+		request := newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
+		ctx, leave := context.WithCancel(request.Context())
+		defer leave()
+		request = request.WithContext(ctx)
+		done := make(chan struct{})
+		go func() { first.ServeHTTP(httptest.NewRecorder(), request); close(done) }()
+		landingSHA := testwait.Receive(t, "GitHub to hold the read's first ask", landing.held)
+		cutSHA := testwait.Receive(t, "GitHub to hold the read's second ask", cut.held)
+		awaitArmedAt(t, clock, "the results read's GitHub deadline", historyClockStart.Add(testHistoryDeadline))
+		if fetchesEnd := historyClockStart.Add(testHistoryDeadline + keepFetchedBound); !slices.ContainsFunc(clock.Armed(), fetchesEnd.Equal) {
+			t.Errorf("the read's fetches armed no end of their own for %s, keepFetchedBound past its GitHub deadline; armed: %v", fetchesEnd.Format(time.RFC3339), clock.Armed())
+		}
+		const leaving = 10 * time.Second
+		clock.Advance(leaving)
+		askedFrom()
+		leave()
+		landing.releaseAll()
+		for sha := ""; sha != landingSHA; {
+			sha = testwait.Receive(t, "the released ask's fetch to land", landed)
+		}
+		clock.Advance(testHistoryDeadline - leaving)
+		testwait.Receive(t, "the cut read to return", done)
+
+		for sha := range askedFrom() {
+			if sha != landingSHA && sha != cutSHA {
+				t.Errorf("the cut read asked GitHub about %s after its caller had gone, want only %s and %s, whose fetches were in flight at the cut", sha, landingSHA, cutSHA)
+			}
+		}
+		now := stamps.Now()
+		answered, err := delivery.AnsweredCommitPulls(t.Context(), database.Pool, commits, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, whole := answered[[2]string{strings.ToLower(parityRepo), landingSHA}]; !whole || len(answered) != 1 {
+			t.Errorf("the cut read recorded %v answered with the whole-answer marker, want only %s, whose answer landed within its deadline", answered, landingSHA)
+		}
+		var stored bool
+		if err := database.Pool.QueryRow(t.Context(), `
+			select exists (
+				select 1 from pull_request_heads
+				where repo = $1 and number = 97 and head_sha = $2 and issue_key = $3 and attribution_complete
+			)
+		`, parityRepo, newHeadCommit, issue).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		if !stored {
+			t.Error("the cut read did not store pull request 97 attributed, from the answer that landed within its deadline")
+		}
+		if held := served.commitPulls.Held(parityRepo, landingSHA, now); held == delivery.CommitPullFailed {
+			t.Errorf("the cut read failed the claim on %s, whose answer landed within its deadline", landingSHA)
+		}
+		if held := served.commitPulls.Held(parityRepo, cutSHA, now); held != delivery.CommitPullUnheld {
+			t.Errorf("the cut read left %s, whose ask its deadline cut, held %v, want its claim released", cutSHA, held)
+		}
+
+		second, _, secondServed := standIn.process(t, database)
+		secondServed.resultsClock = stamps.Now
+		readResults(t, second, issue)
+		again := askedFrom()
+		for _, sha := range commits {
+			want := 1
+			if sha == landingSHA {
+				want = 0
+			}
+			if again[sha] != want {
+				t.Errorf("the second process asked GitHub about %s %d times, want %d (landed within the cut read's deadline: %t)", sha, again[sha], want, want == 0)
+			}
+		}
+	})
+	t.Run("a read-only caller's read", func(t *testing.T) {
+		t.Parallel()
+		rig, standIn, pair, issue := readOnlyCutShortRig(t, "SHUT")
+		github := newCutShortGitHub(t, issue, 0)
+		standIn.fake.answers(github.answer(t.Context()))
+		request := pair.caller.presenting(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", parityReadOnlyToken, nil)
+		sent := cutShort(t, rig.handler, request, github.held, standIn.fake, resultsReadConcurrency, github.releaseAll)
+		awaitBackgroundWrites(t, rig.served)
+		if late := standIn.fake.sent() - sent; late != 0 {
+			t.Errorf("the read-only caller's read sent GitHub %d requests after its caller had gone, want none", late)
+		}
+	})
 }
 
 // Kept answers follow the walk's order and recheck stored heads as the walk does. The first
@@ -310,7 +503,7 @@ func TestKeptAnswersDiscardAFetchedAnswerAtAHeadTheyAlreadyStored(t *testing.T) 
 		first.ServeHTTP(w, r)
 	})
 	request := newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
-	cutShort(t, handler, request, holds.held, standIn.fake, len(commits))
+	cutShort(t, handler, request, holds.held, standIn.fake, len(commits), nil)
 	served.resultsFetched = nil
 	holds.releaseAll()
 	var head string

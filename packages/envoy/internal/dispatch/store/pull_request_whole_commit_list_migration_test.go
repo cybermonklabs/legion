@@ -24,14 +24,16 @@ const (
 	deliveryPullRequestsWholeReadVersion = 20261220230603
 )
 
-// TestTheWholeCommitListMigrationsLockOneTableEach: each of the three migrations, and each of
-// their down files, locks one table alone above ACCESS SHARE (pgmigrate.TouchedTables; a down
-// file's delete of its own version row aside), so neither the runner nor an operator's rollback
-// holds one of the three while it waits for another. The release before's writers take them in
-// orders that would close a cycle with a file that held two: a head write holds the pull
-// request's advisory lock and then reads commit_pull_reads, the walk of the stored pull requests
-// and the window's park read pull_request_heads and then wait for that advisory lock, and the
-// walk's judgement reads delivery_pull_requests before pull_request_heads. delivery's
+// TestTheWholeCommitListMigrationsLockOneTableEach: the statements of each of the three
+// migrations, and of each of their down files, name one table alone above ACCESS SHARE
+// (pgmigrate.TouchedTables, which reads statement text; a down file's delete of its own version
+// row aside), so neither the runner nor an operator's rollback holds two of the three. The test
+// sees no lock a trigger takes: 20261220230602's one-time update fires one that takes ACCESS SHARE
+// and ROW EXCLUSIVE on other tables, modes no writer conflicts with. The release before's writers
+// take the three in orders that would close a cycle with a file that held two: a head write holds
+// the pull request's advisory lock and then reads commit_pull_reads, the walk of the stored pull
+// requests and the window's park read pull_request_heads and then wait for that advisory lock, and
+// the walk's judgement reads delivery_pull_requests before pull_request_heads. delivery's
 // TestTheWholeCommitListMigrationsRunBesideAHeadWriteTheWalkAndThePark and
 // TestTheWholeCommitListMigrationsRunBesideTheWalk run them beside those writers.
 func TestTheWholeCommitListMigrationsLockOneTableEach(t *testing.T) {

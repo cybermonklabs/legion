@@ -255,15 +255,11 @@ func fetchCommitPullPayloads(ctx context.Context, waits pageClock, client *githu
 // complete, and nothing else: the pull request (its title, body, head branch and the repository
 // that branch lives in, "" where GitHub names none) and then its whole history
 // (fetchCommitMessagesWithToken), which takes the pull request's count, base and head from that
-// read rather than reading it again. history is what the caller asks of the history read beside
-// them: the backfill's second step of its reservation, run once the comparison's page 1 names its
-// total, the process's memo of whole histories, which answers it with no call where it holds the
-// history at that base and head, and where its line goes (historyReadMessage). A complete row
-// already holds every other fact FetchPullRequest reads, its first commit's time included, so the
-// backfill makes one call plus the history's rather than FetchPullRequest's two plus them. It
-// answers how many pages it counts, for the backfill's call budget: the pull request's and the
-// history's (fetchCommitMessagesWithToken), each once however many tries it took (readGitHubPage),
-// a failed one included and no token mint among them, so 0 where its first mint failed.
+// read rather than reading it again. history is the caller's options of that history read
+// (historyOptions), whose head, base and pull it sets from its read of the pull request. It answers
+// how many pages it counts, for the backfill's call budget: the pull request's and the history's
+// (fetchCommitMessagesWithToken), each once however many tries it took (readGitHubPage), a failed
+// one included and no token mint among them, so 0 where its first mint failed.
 func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, repoFull string, number int, history historyOptions) (attributionFacts, string, int, error) {
 	tokenSource := func() (string, error) { return client.RepositoryToken(ctx, owner, repo) }
 	token, err := tokenSource()

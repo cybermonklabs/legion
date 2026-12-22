@@ -242,8 +242,9 @@ func (rec *recorder) log() *slog.Logger {
 // behind roster_wait_ms and its write of the stored copy (api's readRouteRoster), the work a
 // request hands to the background, which is a broadcast's delivery, a question's answering run and
 // the store of display trees (api's detachedFrom, each on a context that masks the request's line),
-// and a websocket's heartbeat checks of its caller (api's whileCallerResolves). Each add is atomic:
-// statements a request runs side by side each add their own time, so db_ms can pass elapsed_ms.
+// and a websocket's credential checks of its caller, once a second (api's whileCallerResolves,
+// api.Deps.CredentialCheck). Each add is atomic: statements a request runs side by side each add
+// their own time, so db_ms can pass elapsed_ms.
 // The time is the real clock's, whatever clock elapsed_ms is read on (HandlerOn), and each sum
 // is kept in nanoseconds and cut to milliseconds once, when the line is written.
 type Timing struct {
@@ -292,6 +293,15 @@ func (t *Timing) AddRosterWait(waited time.Duration) {
 	}
 }
 
+type gitHubCallsKey struct{}
+
+// CountGitHubCalls counts the requests a background operation sends through GitHubTransport.
+// A shared fetch's requests belong to the operation that started it, not to its waiters.
+func CountGitHubCalls(ctx context.Context) (context.Context, *atomic.Int64) {
+	count := new(atomic.Int64)
+	return context.WithValue(ctx, gitHubCallsKey{}, count), count
+}
+
 // GitHubTransport is base, http.DefaultTransport where base is nil, adding each request it hands
 // to base to the github_calls of the request whose line the request's context carries (TimingOf),
 // whatever GitHub answers, and each of them whose context carries HistoryCaller to its
@@ -308,10 +318,10 @@ func GitHubTransport(base http.RoundTripper) http.RoundTripper {
 	return gitHubTransport{base: cmp.Or(base, http.DefaultTransport)}
 }
 
-// HistoryCaller is the caller kind (githubrate.WithCaller) of the calls a pull request's history
-// read makes for its history (delivery's fetchCommitMessagesWithToken): its commit list's pages,
-// its read of the pull request and its comparison's pages. The requests of HistoryCaller a request
-// sends are its line's github_history_calls, beside github_calls, which counts them too.
+// HistoryCaller is the caller kind (githubrate.WithCaller) of a pull request's history read;
+// delivery's historyCaller says which of the read's requests carry it. The requests of
+// HistoryCaller a request sends are its line's github_history_calls, beside github_calls, which
+// counts them too.
 const HistoryCaller = "commit_history"
 
 // NoteResultsRead makes the request log distinguish zero comparison sends from
@@ -328,9 +338,16 @@ type gitHubTransport struct {
 
 func (t gitHubTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	ctx := request.Context()
-	if timing := TimingOf(ctx); timing != nil && githubrate.Counted(ctx) {
-		timing.githubCalls.Add(1)
-		if githubrate.CallerOf(ctx) == HistoryCaller {
+	var count *atomic.Int64
+	timing := TimingOf(ctx)
+	if timing != nil {
+		count = &timing.githubCalls
+	} else {
+		count, _ = ctx.Value(gitHubCallsKey{}).(*atomic.Int64)
+	}
+	if count != nil && githubrate.Counted(ctx) {
+		count.Add(1)
+		if timing != nil && githubrate.CallerOf(ctx) == HistoryCaller {
 			timing.historyCalls.Add(1)
 		}
 		if githubrate.ResultsComparison(ctx) {
@@ -680,10 +697,10 @@ func MarkedClosedByClient(ctx context.Context) bool {
 }
 
 // Detached returns ctx with its request's recorder masked, so a caller resolved on it names no
-// one on the line. A connection that resolves its caller again on every heartbeat
-// (api.whileCallerResolves: the document socket and the live socket) does so on it: the line
-// names the caller the request was admitted as, and a heartbeat that resolves only the bearer's
-// credential would otherwise replace the session the request named.
+// one on the line. A connection that resolves its caller again on its credential check
+// (api.whileCallerResolves: the document socket and the live socket, every api.Deps.CredentialCheck)
+// does so on it: the line names the caller the request was admitted as, and a check that resolves
+// only the bearer's credential would otherwise replace the session the request named.
 func Detached(ctx context.Context) context.Context {
 	return context.WithValue(ctx, callerKey{}, (*recorder)(nil))
 }
@@ -994,15 +1011,15 @@ func closedRecorder(w http.ResponseWriter) *recorder {
 // the client closed the connection, half-closed its side (a read that meets the end of the
 // stream), or reset the stream, or a deadline set on the connection ran out. A client that gives
 // up waiting - a page at its own deadline, a proxy at its timeout - closes the same way, so a 499
-// says the client left, and its line's elapsed_ms says how long it waited. No Dispatch route
-// leaves a deadline set on its connection past the end of the body while its handler works (api's
-// readFor), and Dispatch shuts down without closing a connection under a request (cmd/dispatch's
-// shutdown). A cancel that Dispatch makes - a handler's own context, the server's lifetime -
-// leaves it live. w is the writer a handler was given: the walk follows each layer's Unwrap, as
-// http.ResponseController does. A Part answers for the request it is a part of and marks nothing:
-// the request's own handler marks it, on its goroutine, once its parts are done. A writer this
-// package did not wrap, or one that hides what it wraps (api.keyedAnswer, whose answer a key
-// keeps), reports false.
+// says the client left; its line's elapsed_ms runs to the handler's return, which can come after
+// the client left. No Dispatch route leaves a deadline set on its connection past the end of the
+// body while its handler works (api's readFor), and Dispatch shuts down without closing a
+// connection under a request (cmd/dispatch's shutdown). A cancel that Dispatch makes - a handler's
+// own context, the server's lifetime - leaves it live. w is the writer a handler was given: the
+// walk follows each layer's Unwrap, as http.ResponseController does. A Part answers for the
+// request it is a part of and marks nothing: the request's own handler marks it, on its goroutine,
+// once its parts are done. A writer this package did not wrap, or one that hides what it wraps
+// (api.keyedAnswer, whose answer a key keeps), reports false.
 func MarkClosedByClient(w http.ResponseWriter) bool {
 	return markClosedByClient(w) != nil
 }
@@ -1212,10 +1229,8 @@ const (
 	// none records zero.
 	fieldGitHubCalls = "github_calls"
 
-	// fieldGitHubHistoryCalls counts those of github_calls a pull request's history read sent
-	// (HistoryCaller): its commit list's pages, its read of the pull request and its comparison's
-	// pages (delivery's fetchCommitMessagesWithToken). It is written right after github_calls, and
-	// only on the line of a request that sent one.
+	// fieldGitHubHistoryCalls counts those of github_calls whose context carries HistoryCaller. It
+	// is written right after github_calls, and only on the line of a request that sent one.
 	fieldGitHubHistoryCalls    = "github_history_calls"
 	fieldGitHubComparisonCalls = "github_comparison_calls"
 

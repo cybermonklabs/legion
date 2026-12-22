@@ -1,15 +1,19 @@
 -- 20261220230602_pull_request_heads_whole_read.down.sql
 --
 -- The rollback an operator runs by hand on a lasting image rollback, with no process of the release
--- that carries 20261220230602 serving, after the down file of 20261220230603: it restores
--- pull_request_heads as it stood before the up file, with check_states_owe_head_update as
--- 20261206090020 left it, and none of the trigger, its function, the check constraint or the
--- added columns. Once the trigger is gone, it sets rule 13 on each incomplete row of an at-risk
--- source, so the release before's reconcile, which offers an open or merged row of a rule below 14
--- whether or not it is stamped read, offers each open or merged one again. It locks
--- pull_request_heads alone, so it never holds one table's lock while it waits for another's, and a
--- writer of the release before that runs beside it closes no lock cycle with it. It deletes the
--- migration's version row last, so the next boot of a release that carries it applies it again.
+-- that carries 20261220230602 serving, after the down files of 20261221041105 and 20261220230603:
+-- 20261221041105 replaces this migration's trigger function and adds its own trigger and columns
+-- to pull_request_heads, and its down file restores that function, so this file run before it
+-- would leave 20261221041105's objects and version row, and the next boot would apply this
+-- migration again and skip 20261221041105. It restores pull_request_heads as it stood before the
+-- up file, with check_states_owe_head_update as 20261206090020 left it, and none of the trigger,
+-- its function, the check constraint or the added columns. Once the trigger is gone, it sets rule
+-- 13 on each incomplete row of an at-risk source, so the release before's reconcile, which offers
+-- an open or merged row of a rule below 14 whether or not it is stamped read, offers each open or
+-- merged one again. It locks pull_request_heads alone, so it never holds one table's lock while it
+-- waits for another's, and a writer of the release before that runs beside it closes no lock
+-- cycle with it. It deletes the migration's version row last, so the next boot of a release that
+-- carries it applies it again.
 drop trigger pull_request_heads_whole_read on pull_request_heads;
 drop function pull_request_heads_whole_read();
 

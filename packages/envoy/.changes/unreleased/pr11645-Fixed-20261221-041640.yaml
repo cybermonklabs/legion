@@ -27,6 +27,11 @@ body: |-
   grant reads, each result's record's read-through and the process's other GitHub calls, those
   of the CI and merge window reconciles among them, come on top (`packages/envoy/ARCHITECTURE.md`).
 
+  A results read whose caller leaves before its 40 s deadline, as the Legion daemon's 10 s reads
+  do, keeps the answers of the reads of its result commits' pull requests that were under way: they
+  run on to the deadline, and each that lands whole is stored, so the next read asks GitHub nothing
+  for it. No such read starts after the caller left, and a read with a read-only token keeps none.
+
   The access-log line of a request that called GitHub for a pull request's history counts those
   calls as `github_history_calls`, and they count under the caller kind `commit_history` in the
   rate reading and in `envoy_dispatch_github_requests_total`. A results read at the present time
