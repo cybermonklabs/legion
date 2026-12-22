@@ -37,22 +37,30 @@ type factGated interface {
 // class, and takes the barrier there with no gate and no retry of its own: the open transaction's
 // runner retries it.
 func TransactScoped(ctx context.Context, pool TxPool, what string, scope treelock.Scope, write func(context.Context, pgx.Tx) error) error {
-	return transactScoped(ctx, pool, what, scope, pgx.ReadWrite, write)
+	return transactScoped(ctx, pool, what, scope, "", write)
 }
 
-// ReadScoped uses the same runner as TransactScoped. A standalone read opens read-only,
-// with no epoch lock or transaction ID; a nested read keeps the outer transaction's mode.
-func ReadScoped(ctx context.Context, pool TxPool, what string, scope treelock.Scope, read func(context.Context, pgx.Tx) error) error {
+// TransactScopedReadOnly takes the same barrier as TransactScoped. It opens a standalone
+// transaction read-only, without an epoch or transaction ID read. When called inside the runner,
+// it joins at the enclosing transaction's access mode.
+func TransactScopedReadOnly(ctx context.Context, pool TxPool, what string, scope treelock.Scope, read func(context.Context, pgx.Tx) error) error {
 	return transactScoped(ctx, pool, what, scope, pgx.ReadOnly, read)
 }
 
-func transactScoped(ctx context.Context, pool TxPool, what string, scope treelock.Scope, mode pgx.TxAccessMode, write func(context.Context, pgx.Tx) error) error {
-	if pg.CommitScoped(ctx) {
-		return pg.TransactRaw(ctx, pool, pgx.TxOptions{}, scopedWrite(what, scope, write, nil))
+func transactScoped(ctx context.Context, pool TxPool, what string, scope treelock.Scope, mode pgx.TxAccessMode, body func(context.Context, pgx.Tx) error) error {
+	// The opening batch sends declared statements before scopedWrite takes the barrier.
+	if pg.FirstDeclared(ctx) {
+		return pg.ErrFirstUnsent
+	}
+	if joinedMode := pg.JoinedAccessMode(ctx); joinedMode != "" {
+		if mode == pgx.ReadOnly {
+			mode = joinedMode
+		}
+		return pg.TransactRaw(ctx, pool, pgx.TxOptions{AccessMode: mode}, scopedWrite(what, scope, body, nil))
 	}
 	ctx = pg.InClass(ctx, pg.ClassFacts)
 	for attempt := 1; ; attempt++ {
-		err := scopedAttempt(ctx, pool, what, scope, mode, write)
+		err := scopedAttempt(ctx, pool, what, scope, mode, body)
 		if err == nil {
 			return nil
 		}

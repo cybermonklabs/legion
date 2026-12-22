@@ -7,3 +7,5 @@ See the [overview](docs/overview.md) for local runtime requirements and the [hos
 The [metrics serving proof](docs/metrics-route.md) checks the daemon's unauthenticated `/metrics` route and loopback-only profiler.
 
 The [unreadable outbox proof](docs/outbox-unreadable-two-builds.md) checks that an unreadable row holds only its own lane and that an earlier daemon build can read the migrated database.
+
+The [two-daemon leader epoch proof](docs/epoch-gate-two-daemons.md) uses the [daemon setup helper](docs/lib/daemon-rig.md).

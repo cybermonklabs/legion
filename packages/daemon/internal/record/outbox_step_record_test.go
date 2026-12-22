@@ -347,9 +347,9 @@ func TestAStepRecordsPullRequestIsTakenWithItsNumberOrNotAtAll(t *testing.T) {
 			if string(row.Payload) != tc.stored {
 				t.Fatalf("the record is queued as %s, want %s", row.Payload, tc.stored)
 			}
-			decoded, err := DecodeOutboxPayload(OutboxRow{ID: 73, Kind: OutboxKindStepRecord, Payload: json.RawMessage(tc.stored)})
-			if err != nil {
-				t.Fatalf("the stored payload was refused: %v", err)
+			decoded, unreadable := DecodeOutboxPayload(OutboxRow{ID: 73, Kind: OutboxKindStepRecord, Payload: json.RawMessage(tc.stored)})
+			if unreadable != nil {
+				t.Fatalf("the stored payload was refused: %v", unreadable)
 			}
 			got, ok := decoded.(StepRecord)
 			if !ok || !reflect.DeepEqual(got.StepPullRequest, tc.record.StepPullRequest) {
@@ -379,9 +379,9 @@ func TestAStepRecordsPullRequestIsTakenWithItsNumberOrNotAtAll(t *testing.T) {
 			if _, err := NewOutboxRow("LEG-1", record, time.Now()); err == nil || !strings.Contains(err.Error(), tc.reason) {
 				t.Errorf("NewOutboxRow = %v, want a refusal naming %q", err, tc.reason)
 			}
-			_, err := DecodeOutboxPayload(OutboxRow{ID: 74, Kind: OutboxKindStepRecord, Payload: json.RawMessage(tc.stored)})
-			if err == nil || !strings.Contains(err.Error(), tc.reason) {
-				t.Errorf("DecodeOutboxPayload(%s) = %v, want a refusal naming %q", tc.stored, err, tc.reason)
+			_, unreadable := DecodeOutboxPayload(OutboxRow{ID: 74, Kind: OutboxKindStepRecord, Payload: json.RawMessage(tc.stored)})
+			if unreadable == nil || !strings.Contains(unreadable.String(), tc.reason) {
+				t.Errorf("DecodeOutboxPayload(%s) = %v, want a refusal naming %q", tc.stored, unreadable, tc.reason)
 			}
 		})
 	}

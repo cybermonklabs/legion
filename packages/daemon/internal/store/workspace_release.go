@@ -442,7 +442,7 @@ const confirmationClaims = `select coalesce(string_agg(token || ' (' || state ||
 func (s *Store) PodReleaseConfirmationNow(ctx context.Context, project, issue, pod string) (PodReleaseConfirmation, bool, error) {
 	var found PodReleaseConfirmation
 	var holds bool
-	err := ReadScoped(ctx, s.pool, "read pod release confirmation", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err := TransactScopedReadOnly(ctx, s.pool, "read pod release confirmation", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		confirmed, err := scanConfirmation(tx.QueryRow(ctx, `select `+confirmationColumns+` from workspace_release_confirmations
 			where project = $1 and issue = $2 and pod_uid = $3 order by id desc limit 1`, project, issue, pod))
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -603,6 +603,9 @@ func WorkspaceReleaseRecordsOfProjectTx(ctx context.Context, tx pgx.Tx, project 
 // observations and confirmations newest first, as tx reads them: of issue alone, or of every issue
 // where issue is "".
 func readWorkspaceReleaseRecords(ctx context.Context, tx pgx.Tx, project, issue string) (map[string]WorkspaceReleaseRecords, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	// of names what is read, for the errors; observed and confirmed narrow the observations (`w`)
 	// and the confirmations to issue.
 	of, observed, confirmed, args := "project "+project, "", "", []any{project}

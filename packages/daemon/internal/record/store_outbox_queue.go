@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/noticelog"
 	"github.com/sjawhar/legion/daemon/internal/store/outboxread"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // EnqueueGatedSteps writes the one gated_steps_publish row of publish's project, whose issue
@@ -106,10 +107,9 @@ func (s *Postgres) EnqueueProjectController(ctx context.Context, tx pgx.Tx, proj
 // again with the newer payload as soon as a PUT that Dispatch took, or refused for good, ends
 // (finishLease); a PUT that failed is retried on the row's backoff (RetryOutbox), and that run
 // sends the newer payload. The lease stays the worker's until its run ends, so no other lane sends
-// the newer set before the older one lands. A row it holds that this build cannot read
-// (outboxread.LockReadable) is left as it is, and the unique index keeps a second from beside it.
-// This publish uses its own conflict target and payload replacement, rather than Enqueue's
-// gateway_class coalescing (enqueueGatewayClassConflictSQL).
+// the newer set before the older one lands. A row this build cannot read stays as it is
+// (outboxread.LockReadable), and the unique index prevents a second row. This publish has its
+// own conflict target and replacement, not Enqueue's gateway-class coalescing.
 func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish DesignGatesPublish, nextAt time.Time) error {
 	row, err := NewOutboxRow(publish.Issue, publish, nextAt)
 	if err != nil {
@@ -154,14 +154,14 @@ func outboxLaneForWrite(kind OutboxKind) (string, error) {
 }
 
 // enqueueOutboxSQL is EnqueueID's insert of an outbox row, created_at its $7 or the column's own
-// now() where $7 is null, and enqueueGatewayClassConflictSQL the clause a gateway_class row adds to it.
-const (
-	enqueueOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, lane)
+// now() where $7 is null.
+const enqueueOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, lane)
 		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9, $10)`
-	enqueueGatewayClassConflictSQL = `
+
+var enqueueGatewayClassSQL = enqueueOutboxSQL + `
 		on conflict (issue, payload) where kind = 'gateway_class'
-		do update set next_at = least(outbox.next_at, excluded.next_at), lease_token = ` + queueAgainLeaseSQL
-)
+		do update set next_at = least(outbox.next_at, excluded.next_at), lease_token = ` + queueAgainLeaseSQL + `
+		where outbox.id = any($11) and ` + string(outboxReadable) + ` returning id`
 
 // Enqueue inserts row as EnqueueID does.
 func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
@@ -179,8 +179,8 @@ func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error 
 // to the earlier next_at rather than starting another retry chain. A trigger during a leased run
 // marks its lease queued again (queueAgainLeaseSQL): the run may have read the record before the
 // trigger committed, so finishLease frees the row due at once instead of deleting the trigger. The
-// lease stays that run's until it finishes. A gateway_class upsert answers the existing row's id
-// when it coalesces a trigger, including while that row runs under its lease.
+// lease stays that run's until it finishes. A gateway_class upsert answers the existing row's id,
+// including when this build cannot read that row and leaves it unchanged.
 func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error) {
 	var createdAt *time.Time
 	if !row.CreatedAt.IsZero() {
@@ -198,20 +198,41 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 			return 0, err
 		}
 	}
-	statement := enqueueOutboxSQL
-	if row.Kind == OutboxKindGatewayClass {
-		statement += enqueueGatewayClassConflictSQL + " where " + string(outboxReadable)
-	}
 	var id int64
-	if err := tx.QueryRow(ctx, statement+" returning id",
-		string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, createdAt, row.LeaseToken, row.LeaseUntil, lane).Scan(&id); err != nil {
-		if row.Kind == OutboxKindGatewayClass && errors.Is(err, pgx.ErrNoRows) {
-			return 0, nil
-		}
+	if row.Kind == OutboxKindGatewayClass {
+		id, err = enqueueGatewayClass(ctx, tx, row, createdAt, lane)
+	} else {
+		err = tx.QueryRow(ctx, enqueueOutboxSQL+" returning id",
+			string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, createdAt, row.LeaseToken, row.LeaseUntil, lane).Scan(&id)
+	}
+	if err != nil {
 		return 0, fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
 	}
 	noticelog.Queued(ctx, id, string(row.Kind), row.Issue, row.Payload)
 	return id, nil
+}
+
+func enqueueGatewayClass(ctx context.Context, tx pgx.Tx, row OutboxRow, createdAt *time.Time, lane string) (int64, error) {
+	const candidate = `kind = 'gateway_class' and issue = $1 and payload = $2::jsonb`
+	payload := string(row.Payload)
+	var id int64
+	for recheck := false; ; recheck = true {
+		locked, err := outboxread.LockReadable(ctx, tx, candidate, row.Issue, payload)
+		if err != nil {
+			return 0, err
+		}
+		if recheck && len(locked.IDs) == 0 {
+			err := tx.QueryRow(ctx, `select id from outbox where `+candidate, row.Issue, payload).Scan(&id)
+			return id, err
+		}
+		err = tx.QueryRow(ctx, enqueueGatewayClassSQL,
+			string(row.Kind), row.Issue, payload, row.Attempts, row.NextAt, row.LastError, createdAt, row.LeaseToken, row.LeaseUntil, lane, locked.IDs).Scan(&id)
+		if recheck || !errors.Is(err, pgx.ErrNoRows) {
+			return id, err
+		}
+		// The conflict lock is held even if the upsert returned no row. Read again under
+		// that lock: a concurrent insert can supply a readable row the first read missed.
+	}
 }
 
 // supersedeTaskBranchHeads takes the kept heads (TaskBranch.Heads) off every task_branch row
@@ -490,6 +511,9 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) (
 // Claim and Stands project the queued payload's actual claim and shared task/run fence without
 // filtering stale rows out: admission still needs each stale row's own lease token to finish it.
 func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([]OwedStart, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, string(owedStartsSQL), project)
 	if err != nil {
 		return nil, fmt.Errorf("list the starts %s owes its workers: %w", project, err)
@@ -542,6 +566,9 @@ func (s *Postgres) DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, statu
 // DropEndedCorePoints deletes the core_point rows of project that core asked for obligation, that
 // no lane has leased and that this build can read (outboxread.LockReadable).
 func (s *Postgres) DropEndedCorePoints(ctx context.Context, tx pgx.Tx, project, core string, obligation ObligationRef) error {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return err
+	}
 	const points = `kind = $1 and project = $2 and lease_until is null
 		and payload @> jsonb_build_object('core', $3::text, 'obligation', jsonb_build_object('kind', $4::text, 'subject', $5::text, 'episode', $6::bigint))`
 	args := []any{string(OutboxKindCorePoint), project, core, obligation.Kind, obligation.Subject, obligation.Episode}

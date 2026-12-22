@@ -180,8 +180,8 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 					t.Fatal(err)
 				}
 				inTx(t, pool, func(tx pgx.Tx) {
+					ctx := testpg.Held(t, t.Context())
 					records := record.NewStore()
-					ctx := testpg.Held(t, context.Background())
 					if _, err := records.OpenTreeLifecycle(ctx, tx, token, "ACME-12", treelifecycle.AuthorityOperator); err != nil {
 						t.Fatalf("open the operator's tree under ACME-12: %v", err)
 					}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // UnappliedLaunch is a launch row of a claim (claim_launches) whose process-start fact, the event
@@ -38,6 +39,9 @@ type UnappliedLaunch struct {
 // (claim_launches' key) and each row's fact by its event (processed_events' key). It plans as
 // LiveClaims plans (storetext.LiveRead).
 func UnappliedLaunchesTx(ctx context.Context, tx pgx.Tx, project, source string) ([]UnappliedLaunch, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	return storetext.LiveRead(ctx, tx, func() ([]UnappliedLaunch, error) {
 		rows, err := tx.Query(ctx, `with replayed as materialized (
 				select token, issue from claims where project = $1 and not retired and role <> 'controller'

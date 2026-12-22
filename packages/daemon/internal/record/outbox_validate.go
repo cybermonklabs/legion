@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
 )
 
+var attestationRecordVerdicts = []string{"pass", "fail", "read"}
+
 // validateOutboxPayload refuses a payload no row may carry. issue is the row's key
 // (OutboxRow.Issue), which a `pause_stop` row's own Issue is read against.
 func validateOutboxPayload(issue string, payload OutboxPayload) error {
@@ -625,7 +627,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a decision a message for a released agent carries names the decision's id")
 		}
 	// The rest of what Dispatch takes is Dispatch's to judge, and a value it refuses ends the row
-	// with a warning (the outbox's permanentRefusal). These two it would not: an empty id
+	// with a warning (the outbox's recordRefused). These two it would not: an empty id
 	// addresses the route's parent path, which Dispatch's router answers NOT_FOUND "no route for
 	// …", the one answer the row waits on for ever; and a write without the step's identity is
 	// refused only when it is the record's first, so the same defect would make a record on one
@@ -708,7 +710,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				return fmt.Errorf("an attestation record names the attesting run's step record by its uuid, or none; it names %q", value.Step)
 			}
 		}
-		if value.SourceHead == "" || value.ReadHead == "" || !slices.Contains([]string{"pass", "fail", "read"}, value.Verdict) {
+		if value.SourceHead == "" || value.ReadHead == "" || !slices.Contains(attestationRecordVerdicts, value.Verdict) {
 			return fmt.Errorf("an attestation record carries both heads and a verdict of pass, fail or read; it carries %q, %q and %q",
 				value.SourceHead, value.ReadHead, value.Verdict)
 		}

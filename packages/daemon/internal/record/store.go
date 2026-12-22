@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 const maxInt64 = uint64(^uint64(0) >> 1)
@@ -723,6 +724,9 @@ func (s *Postgres) StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue, task
 
 // TaskActsOf reads the current task places in one statement.
 func (s *Postgres) TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (map[string]map[string]RunningStep, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select i.key, `+pods.ActsColumn("i.key", "i.generation")+`
 		from issues i where i.project = $1 and exists (
 			select 1 from plan_tasks t where t.issue = i.key and t.generation = i.generation and t.running_kind <> ''
@@ -1081,6 +1085,9 @@ func (s *Postgres) MoveKeptClaims(ctx context.Context, tx pgx.Tx, from, to int64
 }
 
 func (s *Postgres) ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) ([]string, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	trees, err := releasedTrees(ctx, tx, `with decisions as (
 		update parked_decisions set claimed_by = null where claimed_by = $1 returning issue
 	), approvals as (
@@ -1096,6 +1103,9 @@ func (s *Postgres) ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) 
 
 func (s *Postgres) ReleaseHeldDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string,
 	marks []DecisionMark) ([]string, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	if len(marks) == 0 {
 		return nil, nil
 	}
@@ -1124,6 +1134,9 @@ func (s *Postgres) ReleaseHeldApproval(ctx context.Context, tx pgx.Tx, token cla
 }
 
 func (s *Postgres) HeldKeptRefs(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) ([]string, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select ref from parked_decisions where held_by_claim = $1 and held_by_delivery = $2`,
 		string(token), delivery)
 	if err != nil {
@@ -1281,7 +1294,7 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 // issue_branch row of the issue is unfinished, so no role starts before its issue's branch exists
 // on GitHub (IssueBranch), and a create GitHub keeps failing holds the issue's roles back while
 // the row retries, until it passes or a refusal for good ends it (internal/daemon's
-// permanentRefusal). A task_branch row holds no start: a task's branch serves the steps of that task
+// issueBranchRefused). A task_branch row holds no start: a task's branch serves the steps of that task
 // alone (TaskBranch). A start of an issue's role also waits while an older issue_release row of the
 // issue is in the outbox, and, once that release is committed, while its teardown row is, whatever
 // the start's age, so no role starts in the pod the release's teardown is about to take
@@ -1371,7 +1384,7 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 			and (coalesce(outbox.payload->>'phase', '') <> '' or coalesce(outbox.payload->>'task', '') <> '')
 			and exists (select 1 from outbox first_message
 				where first_message.project = outbox.project and first_message.kind = $3 and first_message.issue = outbox.issue and first_message.id < outbox.id
-				and coalesce((first_message.payload->>'firstMessage')::boolean, false)
+				and first_message.payload->'firstMessage' = 'true'::jsonb
 				and coalesce(first_message.payload->>'generation', '') = coalesce(outbox.payload->>'generation', '')
 				and ` + supervisedClaimSQL("first_message") + ` = ` + supervisedClaimSQL("outbox") + `))
 		and not (outbox.kind = any($7::text[]) and exists (select 1 from outbox earlier

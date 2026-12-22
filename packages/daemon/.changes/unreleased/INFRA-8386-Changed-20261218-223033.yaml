@@ -1,0 +1,12 @@
+kind: Changed
+body: >-
+  Each outbox kind has one descriptor (`internal/daemon/outbox_descriptors.go`): the check that
+  decides whether a row is still owed, the work it does, and how a failure of that work is read.
+  Stale checks run before a row's work unless they must share its lock or transaction, or read the
+  result of its work. A validator that finishes a stale row logs `outbox row dropped by its
+  validator` with the row's kind, issue and reason. A tree close first tries to reserve cleanup;
+  if it succeeds, it must finish that cleanup even if the close is stale. Retry, refusal and
+  GitHub rate-limit behavior stay the same.
+time: 2026-12-18T22:30:33Z
+custom:
+    Issue: INFRA-8386

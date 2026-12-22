@@ -214,8 +214,10 @@ func TestAWriteThatMovesAnIssueToOrFromP0QueuesItsGatewayClassRow(t *testing.T) 
 						if row.Issue != tc.after.Key {
 							t.Errorf("row.Issue = %q, want %q", row.Issue, tc.after.Key)
 						}
-						decoded, err := DecodeOutboxPayload(row)
-						must(t, err)
+						decoded, unreadable := DecodeOutboxPayload(row)
+						if unreadable != nil {
+							t.Fatalf("decode gateway class row %d: %v", row.ID, unreadable)
+						}
 						wantPayload := GatewayClass{Issue: tc.after.Key}
 						if decoded != wantPayload {
 							t.Errorf("decoded payload = %#v, want %#v", decoded, wantPayload)
@@ -292,6 +294,42 @@ func TestGatewayClassEnqueuesKeepOnePayloadAtTheEarlierTime(t *testing.T) {
 				t.Fatalf("repeated payload left %d rows, earliest due at %s, want one due at %s", count, nextAt, now)
 			}
 		})
+	}
+}
+
+func TestGatewayClassEnqueueLeavesAnUnreadableConflictUnchanged(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := migratedStore(t)
+	records := NewStore()
+	const issue = "LEGION-208"
+	due := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	row, err := NewOutboxRow(issue, GatewayClass{Issue: issue, SandboxUID: "uid-1"}, due.Add(-time.Minute))
+	must(t, err)
+	var id int64
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, tx.QueryRow(ctx, `insert into outbox
+			(kind, issue, payload, lane, attempts, next_at, last_error, lease_token, lease_until)
+			values ('gateway_class', $1, $2, 'future-gateway-lane', 3, $3, 'old error', 'old lease', $4) returning id`,
+			issue, string(row.Payload), due, due.Add(time.Minute)).Scan(&id))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		gotID, err := records.EnqueueID(ctx, tx, row)
+		must(t, err)
+		if gotID != id {
+			t.Fatalf("enqueue returned row %d, want existing row %d", gotID, id)
+		}
+	})
+	var attempts int
+	var nextAt, leaseUntil time.Time
+	var lastError, leaseToken string
+	var payloadMatches bool
+	must(t, st.Pool().QueryRow(ctx, `select attempts, next_at, last_error, lease_token, lease_until, payload = $2
+		from outbox where id = $1`, id, string(row.Payload)).Scan(&attempts, &nextAt, &lastError, &leaseToken, &leaseUntil, &payloadMatches))
+	if attempts != 3 || !nextAt.Equal(due) || lastError != "old error" ||
+		leaseToken != "old lease" || !leaseUntil.Equal(due.Add(time.Minute)) || !payloadMatches {
+		t.Errorf("enqueue changed the unreadable conflict: attempts=%d next_at=%s last_error=%q lease=%q/%s payload unchanged=%t",
+			attempts, nextAt, lastError, leaseToken, leaseUntil, payloadMatches)
 	}
 }
 

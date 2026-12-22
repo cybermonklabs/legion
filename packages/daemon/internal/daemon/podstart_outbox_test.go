@@ -183,7 +183,7 @@ func runsPromptly(t *testing.T, runner *outbox, what string, row record.OutboxRo
 // held, the outbox runner its stop rows run through, the runtime, and the log of its machines,
 // whose starts go through one pod start gate (podGated). tree is whether its tree's lifecycle is
 // opened, as admission opens it: a tree close of a tree with none reserves no cleanup and is
-// decided on the claim alone (reservedTreeClose), which is the close that reads the claim.
+// decided on the claim alone (validateTreeClose), which is the close that reads the claim.
 type podStopRig struct {
 	pool   *store.Pool
 	st     *store.Store

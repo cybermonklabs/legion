@@ -51,6 +51,7 @@ func OnePayloadOfEachKind(issue string, at time.Time) map[OutboxKind]OutboxPaylo
 		MergeForwardMessage{Role: claim.RoleImplementer, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Implementing, PullRequest: 42, Why: ConflictCheckNotGreen},
 		StepRecord{ID: "0b9e5c2a-7f43-5d1e-9a6b-3c4d5e6f7a8b", Task: "default", Step: 2, Kind: "step", Role: "implementer", Type: "implementation", Agent: "legion-leg-leg-1-implementer", Generation: 1},
 		PlanRecord{ID: "5d6e7f80-91a2-5b3c-8d4e-5f6a7b8c9d0e", Generation: 1, Source: "default", Tasks: []PlanRecordTask{{ID: "default", Steps: []string{"planner"}}}},
+		AttestationRecord{Generation: 1, Task: "default", Attester: "checks", Place: 1, Step: run, SourceHead: "c0de", ReadHead: "d00d", Verdict: "pass"},
 		ClaimRelease{Session: "ses-1"}, CloseRead{Generation: 3}, CloseWaitPublish{Generation: 3},
 		AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer", Text: "Thanks, that settles it."},
 		MergeRead{Issue: issue, Generation: 3, Requester: RequesterPerson, Request: "issue.updated todo by user:a-person"},
@@ -59,6 +60,7 @@ func OnePayloadOfEachKind(issue string, at time.Time) map[OutboxKind]OutboxPaylo
 		PullRequestBranchRead{Generation: 1, Repo: "acme/gadgets", Number: 7, Branches: []string{"legion/LEGION-208"}},
 		CoreOutage{Project: project, Action: "join", Item: 1, Effect: 4, Obligation: &obligation, LastError: "no start error is recorded"},
 		CorePoint{Core: "workflow", Project: project, ID: 2, Due: at.UnixMilli(), Obligation: obligation, Point: "work"},
+		GatewayClass{Issue: issue, SandboxUID: "test-sandbox-uid"},
 	}
 	result := make(map[OutboxKind]OutboxPayload, len(payloads))
 	for _, payload := range payloads {

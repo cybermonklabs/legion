@@ -49,7 +49,7 @@ func (s *sentStatements) statements() []string {
 }
 
 // opened counts what the statements sent say of the transactions they ran in: the BEGINs, those of
-// them READ ONLY, the reads of the transaction's id, and the transaction-level advisory locks.
+// them READ ONLY, the reads of the transaction's id, and the advisory lock or barrier calls.
 func (s *sentStatements) opened() (begins, readOnly, ids, locks int) {
 	for _, sql := range s.statements() {
 		lower := strings.ToLower(strings.TrimSpace(sql))
@@ -62,7 +62,7 @@ func (s *sentStatements) opened() (begins, readOnly, ids, locks int) {
 		if strings.Contains(lower, "pg_current_xact_id") {
 			ids++
 		}
-		if strings.Contains(lower, "legion_take_exclusive") {
+		if strings.Contains(lower, "pg_advisory_xact_lock") || strings.HasPrefix(lower, "select legion_take_exclusive(") {
 			locks++
 		}
 	}
@@ -70,11 +70,11 @@ func (s *sentStatements) opened() (begins, readOnly, ids, locks int) {
 }
 
 // A read the store opens a transaction of its own for, which writes nothing and takes no row lock,
-// opens it read-only (TransactWith, pgx.ReadOnly): PostgreSQL then refuses a write the read would
+// opens it read-only (pgx.ReadOnly): PostgreSQL then refuses a write the read would
 // make, and the commit costs no read of the transaction's id, which only a transaction that may
 // write needs. A read that serializes with writes takes the project barrier inside that read-only
 // transaction (locks). Each method runs the store on a pool whose connections record what they
-// send.
+// send. Controller is the control: a read that opened read-only before the others were held to it.
 func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 	t.Parallel()
 	seed := migratedStore(t)
@@ -156,12 +156,12 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			_, err := s.DuePodBackstops(ctx, "legion", time.Now())
 			return err
 		}},
-		// IssueSuspension, PodReleaseConfirmationNow and IssueRelease take the project barrier
-		// inside their read-only transactions.
 		{name: "PodKeepOf", run: func(ctx context.Context, s *Store) error {
 			_, err := s.PodKeepOf(ctx, "legion", "LEGION-1")
 			return err
 		}},
+		// The close, confirmation and release checks take the exclusive project barrier
+		// inside their read-only transaction (locks: 1).
 		{name: "IssueSuspension", locks: 1, run: func(ctx context.Context, s *Store) error {
 			_, err := s.IssueSuspension(ctx, "legion", IssueClose{Issue: "LEGION-1", Tree: "LEGION-1", IssueGeneration: 1, TreeGeneration: 1, Row: 1}, func(string) bool { return false })
 			return err
@@ -189,9 +189,9 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 				t.Fatalf("open the recording pool: %v", err)
 			}
 			t.Cleanup(traced.Close)
-			pool := NewPool(traced)
-			pool.UseProject("LEGION")
-			if err := read.run(ctx, &Store{pool: pool}); err != nil {
+			s := &Store{pool: NewPool(traced)}
+			s.Pool().UseProject(seed.Pool().Project())
+			if err := read.run(ctx, s); err != nil {
 				t.Fatalf("%s: %v", read.name, err)
 			}
 			statements := sent.statements()

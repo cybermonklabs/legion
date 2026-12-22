@@ -48,6 +48,7 @@ var enumeratedFields = func() []enumeratedField {
 		{OutboxKindMergeForward, "$.step", stringValues(slices.Sorted(maps.Keys(mergeForwardRoles))), false},
 		{OutboxKindMergeForward, "$.why", []string{string(ConflictMergeNext), string(ConflictRulesUnread), string(ConflictRequiresCurrent), string(ConflictCheckNotGreen)}, true},
 		{OutboxKindStepRecord, "$.result", stepRecordResults, false},
+		{OutboxKindAttestationRecord, "$.verdict", attestationRecordVerdicts, false},
 		{OutboxKindPendingBasisSeed, "$.step", steps, false},
 		{OutboxKindGatedStepsPublish, "$.steps[*]", steps, false},
 		{OutboxKindDesignGatesPublish, "$.gates[*].step", append(slices.Clone(steps), "decisions"), false},
@@ -122,7 +123,7 @@ var requiredKeys = map[requiredKeyScope][]string{
 	{Kind: OutboxKindMergeForward, Discriminator: "step", Value: string(MergeForwardAsk)}:                    {"step", "why"},
 	{Kind: OutboxKindStepRecord}:                                                                             {"id", "task", "kind", "role"},
 	{Kind: OutboxKindPlanRecord}:                                                                             {"id"},
-	{Kind: OutboxKindAttestationRecord}:                                                                      {"generation", "task", "attester", "place"},
+	{Kind: OutboxKindAttestationRecord}:                                                                      {"generation", "task", "attester", "place", "source_head", "read_head", "verdict"},
 	{Kind: OutboxKindPullRequestLinkRead}:                                                                    {"repo", "number"},
 	{Kind: OutboxKindPullRequestBranchRead}:                                                                  {"repo", "number", "generation", "branches"},
 	{Kind: OutboxKindMergeRead}:                                                                              {"issue", "generation", "requester", "request"},
@@ -139,6 +140,7 @@ var sqlCannotCheck = []string{
 	"state_admission:$.project", "state_boot:$.project", "state_change:$.issue", "state_change:$.project",
 	"step_record:$.id", "step_record:$.kind", "supervise:$.role",
 	"issue_bundle:$.role", "step_record:$.step", "task_copy_remove:$.branch", "task_branch:$.heads.*",
+	"attestation_record:$.step", "gateway_class:$.issue", "gateway_class:$.sandbox", "gateway_class:$.sandboxUid",
 }
 
 // requiredKeysClause is the predicate that a payload of kind holds each key the decoder requires of

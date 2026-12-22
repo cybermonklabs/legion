@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"reflect"
 	"runtime/debug"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -258,8 +259,9 @@ func OnCommit(ctx context.Context, fn func()) {
 	scope.hooks = append(scope.hooks, fn)
 }
 
-// OnCommitFirst registers fn ahead of every OnCommit hook, in registration order.
-// It follows OnCommit's commit, unknown-outcome, savepoint and caller rules.
+// OnCommitFirst registers fn ahead of every OnCommit hook, in registration order. A scoped
+// transaction releases its fact gate before these hooks (OnCommitReleasing). Otherwise fn follows
+// OnCommit's commit, unknown-outcome, savepoint and caller rules.
 func OnCommitFirst(ctx context.Context, fn func()) {
 	scope := writingScope(ctx, "pg.OnCommitFirst")
 	scope.first = append(scope.first, fn)
@@ -335,6 +337,15 @@ func CommitScoped(ctx context.Context) bool {
 	return scope != nil && scope.writing.Load()
 }
 
+// JoinedAccessMode reports the access mode a join on ctx must use, or "" when no transaction
+// body is active.
+func JoinedAccessMode(ctx context.Context) pgx.TxAccessMode {
+	if scope := scopeOf(ctx); scope != nil && scope.writing.Load() {
+		return access(scope.options)
+	}
+	return ""
+}
+
 // LoggerOf returns the logger of the transaction scoped to ctx, or the default logger.
 func LoggerOf(ctx context.Context) *slog.Logger {
 	if scope := scopeOf(ctx); scope != nil {
@@ -364,10 +375,11 @@ func LoggerOf(ctx context.Context) *slog.Logger {
 //     BEGIN tried again on another connection, because the one it met was closed, answers its own
 //     failure where its wait for that other connection ends, not ErrAcquireBound. A transaction of
 //     another pool, which records no hand-out, runs under the write bound counted from its begin.
-//     A write of this layer's pool begins with its opening batch (Pool.BeginRaw), which sends the
-//     first statements ctx declares (WithFirst) and reads the transaction's id; declared
-//     statements on a pool that is not this layer's, or on a join, are refused (ErrFirstUnsent).
-//     write's context declares nothing, and carries what the declared statements gave (Opened).
+//     A write of this layer's pool opens with a batch (Pool.BeginRaw). On a gated pool, the
+//     batch takes the shared leader lock and reads the epoch before any declared statement
+//     (WithFirst). The batch reads the transaction's id last. A join or a pool outside this layer
+//     refuses declarations (ErrFirstUnsent). The body's context carries their results (Opened),
+//     not the declarations.
 //   - A rollback is deferred as soon as the transaction begins, so a panic in write, or any
 //     return below, gives the connection back to the pool and clears the caller's hold mark. It
 //     runs on the commit's context, below, so a rollback after the caller's cancel still reaches
@@ -462,7 +474,12 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 	}
 	hooks := scope.hooks
 	if len(scope.first) != 0 {
-		hooks = append(scope.first, scope.hooks...)
+		if scope.releasing {
+			// The scoped runner registered the gate release first.
+			hooks = slices.Insert(hooks, 1, scope.first...)
+		} else {
+			hooks = append(scope.first, hooks...)
+		}
 	}
 
 	err = tx.Commit(committing)
@@ -539,8 +556,10 @@ func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write f
 		return err
 	}
 	registered, first, uncertain, before := 0, 0, 0, 0
+	releasing := false
 	if scope != nil {
 		registered, first, uncertain, before = len(scope.hooks), len(scope.first), len(scope.unknown), len(scope.beforeRelease)
+		releasing = scope.releasing
 	}
 	// PostgreSQL releases the advisory locks a rolled-back savepoint took, so the held record forgets
 	// them too.
@@ -557,6 +576,7 @@ func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write f
 		if scope != nil {
 			scope.hooks, scope.first, scope.unknown = scope.hooks[:registered], scope.first[:first], scope.unknown[:uncertain]
 			scope.beforeRelease = scope.beforeRelease[:before]
+			scope.releasing = releasing
 		}
 		if held != nil {
 			held.Rewind(mark)

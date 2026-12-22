@@ -50,6 +50,7 @@ go_test(
         "completions_backfill_test.go",
         "completions_completed_test.go",
         "composed_carriers_test.go",
+        "composed_point_ended_test.go",
         "composed_points_test.go",
         "composed_project_test.go",
         "composed_result_test.go",
@@ -90,6 +91,7 @@ go_test(
         "stop_test.go",
         "sweep_error_test.go",
         "take_keeps_move_test.go",
+        "tree_fence_test.go",
         "wait_end_test.go",
         "workflowcore_test.go",
     ],
@@ -124,6 +126,7 @@ go_test(
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

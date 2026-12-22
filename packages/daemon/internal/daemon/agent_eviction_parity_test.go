@@ -254,6 +254,7 @@ func retiredRegistrationOutcome(t *testing.T, keep bool, session string) (int, s
 	if err != nil {
 		t.Fatal(err)
 	}
+	st.Pool().UseProject(pool.Project())
 	t.Cleanup(st.Close)
 	testpg.ForProject(st.Pool())
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -325,6 +326,7 @@ func retiredTurnOutcome(t *testing.T, keep bool, generation uint64) (int, string
 	if err != nil {
 		t.Fatal(err)
 	}
+	st.Pool().UseProject(pool.Project())
 	t.Cleanup(st.Close)
 	testpg.ForProject(st.Pool())
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())

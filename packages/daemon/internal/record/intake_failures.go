@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/outboxread"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // giveUpNoticeDelay is how long the intake-gave-up notice a give-up opens waits for its publish,
@@ -566,9 +567,12 @@ func (s *Postgres) countGiveUps(ctx context.Context, tx pgx.Tx, project string, 
 // took may never reach the controller: a leased row is being published, and a row the outbox
 // gave back to retry may have reached the controller in the attempt that failed, while its retry
 // publishes under the same key (OutboxPublishKey), which Envoy does not deliver twice. So with no
-// row left to join it opens one on the project key, due giveUpNoticeDelay after now, counting
-// and naming giveUp.
+// row left to join it opens one on the project key, due giveUpNoticeDelay after now, counting and
+// naming giveUp.
 func (s *Postgres) countIntakeGiveUp(ctx context.Context, tx pgx.Tx, project string, giveUp NoticeGiveUp, now time.Time) (int64, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return 0, err
+	}
 	if err := pg.TakeLock(ctx, tx, pg.KeyIntakeGiveUpNotice, project); err != nil {
 		return 0, fmt.Errorf("lock %s's intake-gave-up notice: %w", project, err)
 	}

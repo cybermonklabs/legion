@@ -31,6 +31,7 @@ import (
 type unsupportedOutboxPayload struct{}
 
 func (unsupportedOutboxPayload) OutboxKind() OutboxKind { return "unsupported" }
+func (unsupportedOutboxPayload) outboxPayload()         {}
 
 func TestAgentMessageKeepsNumberedClaimAndDefaultsLegacyRows(t *testing.T) {
 	t.Parallel()
@@ -608,6 +609,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	if len(lanes) != len(every) {
 		t.Errorf("the lanes list %d kinds, want the %d the outbox stores", len(lanes), len(every))
 	}
+	records := []OutboxKind{OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord}
 	if got := LaneKinds(LaneRecord); !slices.Equal(got, records) {
 		t.Errorf("LaneKinds(%s) = %v, want %v", LaneRecord, got, records)
 	}
@@ -1273,19 +1275,20 @@ func TestAMessageArtifactIsRefusedUnlessDispatchWouldFileItUnderItsName(t *testi
 func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 	critical := map[string]string{
 		"unknown field": "surprise",
-		"a stored status row still carrying an old mark": "personHandover",
-		"a check wake with an unknown field":             "build",
-		"a check bound with a field":                     "look",
-		"a retro bound with an unknown field":            "agent",
-		"a hook prompt with an unknown field":            "cap",
-		"an update ask with an unknown field":            "reasons",
-		"a branch read with an unknown field":            "phase",
-		"a conflict confirm with an unknown field":       "base",
-		"a merge-forward message with an unknown field":  "task",
-		"a claim release naming an issue":                "issue",
-		"a pending-basis seed with an unknown field":     "approver",
-		"a re-parent seed with an unknown field":         "told",
-		"a task copy's removal with an unknown field":    "dir",
+		"a stored status row still carrying an old mark":   "personHandover",
+		"a check wake with an unknown field":               "build",
+		"a check bound with a field":                       "look",
+		"a retro bound with an unknown field":              "agent",
+		"a hook prompt with an unknown field":              "cap",
+		"an update ask with an unknown field":              "reasons",
+		"a branch read with an unknown field":              "phase",
+		"a conflict confirm with an unknown field":         "base",
+		"a merge-forward message with an unknown field":    "task",
+		"a claim release naming an issue":                  "issue",
+		"a pending-basis seed with an unknown field":       "approver",
+		"a re-parent seed with an unknown field":           "told",
+		"a task copy's removal with an unknown field":      "dir",
+		"a stored gateway-class row with an unknown field": "high",
 	}
 	for _, tc := range []struct {
 		name   string

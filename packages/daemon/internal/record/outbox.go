@@ -250,7 +250,7 @@ func OutboxKinds() []OutboxKind {
 // outboxInOrder), since Dispatch reads the sequence for gaps and lanes that ran side by side, one
 // per issue, would publish out of sequence. So a state row that fails holds every later state row
 // of its project until it is published, but for one the listener refuses the same way however
-// often it is sent: internal/daemon's settle finishes that row, logged (permanentRefusal,
+// often it is sent: internal/daemon's settle finishes that row, logged (stateEventRefused,
 // finishRefused), and the rows after it run.
 //
 // The gateway-class lane (LaneGatewayClass) runs the writes of the gateway-class mark and its
@@ -343,7 +343,7 @@ var roleWaitKinds = []OutboxKind{
 // prompt, a role message (a merge-conflict notice among them) and an update round's ask. Every
 // other kind publishes to no role and answers false. internal/daemon's settle reads it to end, at
 // that run, a row whose message the listener refused for the message itself (messageRefused,
-// permanentRefusal, finishRefused). internal/daemon's TestEveryOutboxKindIsClassifiedForTheRoleWait
+// finishRefused). internal/daemon's TestEveryOutboxKindIsClassifiedForTheRoleWait
 // names every kind the lanes run with its answer, so a kind added to a lane fails it until
 // somebody decides which it is.
 func (k OutboxKind) WaitsForRole() bool {
@@ -478,8 +478,17 @@ type OwedStart struct {
 	OwedEffect int64
 }
 
-// OutboxPayload is the sealed vocabulary of payloads a workflow may enqueue.
-type OutboxPayload interface{ OutboxKind() OutboxKind }
+// OutboxPayload is the sealed vocabulary of payloads a workflow may enqueue. The unexported
+// marker (outbox_seal.go) keeps every implementation in this package, so the kinds a reader
+// switches over are the ones laneKinds lists. The sumtype:decl directive marks the interface for
+// gochecksumtype, which no lint of this repository runs yet: a type switch over it may still
+// leave a kind out without a default.
+//
+//sumtype:decl
+type OutboxPayload interface {
+	OutboxKind() OutboxKind
+	outboxPayload()
+}
 
 // artifactSlug is the grammar of a Dispatch slug, which every reader of a dispatch:// link spells.
 var artifactSlug = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
@@ -585,7 +594,7 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 //
 // `task-stopped` is a task stopped where it stands, its issue held: by its owner's stop_task
 // (workflow's taskStopped), whose notice names the architect that made the call (StoppedBy) and
-// reaches the issue's architect only when that is another claim (the daemon's deliverNotice);
+// reaches the issue's architect only when that is another claim (the daemon's validateNotice);
 // or by a failed step that no step before it of the type implementation can take the work back
 // from (workflow's stopUnreturned); or by a step whose role the deployment no longer defines,
 // stopped on a move onto it, at the daemon's boot or kept stopped at a person's todo (workflow's
@@ -681,7 +690,7 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 //
 // `branch-refused` (BranchRefusedNotice) is an issue_branch row that GitHub, or the deployment's
 // private-name rules, refused in a way a retry meets again, so the row ended rather than retried
-// (internal/daemon's permanentRefusal, finishRefused, branchRefusedNotice): its Role is the
+// (internal/daemon's issueBranchRefused, finishRefused, branchRefusedNotice): its Role is the
 // issue's architect, and its Reason names the branch, whether the row created or moved it, the
 // refusal's kind and the write's error, with GitHub's answer quoted as data. It is told once for
 // each generation of the issue, the generation the refused row served (Store.RefuseBranch): a

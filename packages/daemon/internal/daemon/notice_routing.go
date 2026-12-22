@@ -143,7 +143,7 @@ type treeSnapshot struct {
 
 // closeWaitHolds is whether a notice of kind is still true of issue (holds), and whether the
 // delivery judges a notice of kind on its issue at all (judged, readNoticeTree); where a judged
-// notice does not hold, the delivery finishes the row with nothing published (deliverNotice). Only
+// notice does not hold, the delivery finishes the row with nothing published (validateNotice). Only
 // the two close-wait notices are judged, each queued on the issue it is about to tell the owning
 // architect of a wait in that issue's close (workflow's close_wait.go). close-wait-standing, which
 // the workflow queues from tellEachStanding, tells what the issue still waits for in verifying, so
@@ -173,7 +173,7 @@ func closeWaitHolds(kind record.NoticeKind, issue record.Issue) (holds, judged b
 // closeWaitRead is a close-wait notice's issue as the delivery's read of its tree found it
 // (readNoticeTree): whether the notice holds of it (closeWaitHolds), its phase, its lifecycle
 // status in the daemon's record, and the moment of that read by the runner's clock. The delivery
-// drops the notice where it does not hold (deliverNotice), and the line that ends the row names
+// drops the notice where it does not hold (validateNotice), and the line that ends the row names
 // its phase, its status and that moment (fields).
 type closeWaitRead struct {
 	holds  bool
@@ -318,7 +318,7 @@ func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string, rou
 // architect is resolved again rather than recorded when it was held, since a sub-architect can
 // start or end while it waits, and by the rule its own publish follows (noticeArchitect). An
 // earlier row whose architect cannot be resolved is no architect's, so it holds back no later
-// notice; it finishes on its own attempt (notice).
+// notice; it finishes on its own attempt (validateNotice).
 //
 // The moment is what the row behind it waits for: an earlier row the wake pacing holds is due
 // minutes out — at the moment the pacing reserved for a catch-up (record.Notice.PacedAt), or, for
@@ -359,7 +359,7 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 // the architect above it while the child's own architect was stopped would be read there as that
 // architect's own state. It waits for its architect, and finishes undelivered once that claim
 // will not hold its role again or, for a child's catch-up, once the child is out of the workflow
-// by its status or its phase (deliverNotice's record.InWorkflow), since a park leaves that claim
+// by its status or its phase (validateNotice's record.InWorkflow), since a park leaves that claim
 // suspended rather than ended. A root's catch-up gets no such check: besides the endings every
 // notice has, catchUpSuperseded, stoppedWithTree and architectEnded end it. An owner-step goes to
 // the owner of its issue's acceptance by rule (record.OwnerClaim), the issue's own architect,

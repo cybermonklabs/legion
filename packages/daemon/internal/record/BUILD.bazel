@@ -65,6 +65,7 @@ go_library(
         "outbox_pull_requests.go",
         "outbox_readable.go",
         "outbox_role_messages.go",
+        "outbox_seal.go",
         "outbox_supervise.go",
         "outbox_task_copy_remove.go",
         "outbox_task_pull_requests_close.go",
@@ -155,6 +156,7 @@ go_library(
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
         "//packages/envoy/cievidence",
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody",
@@ -176,6 +178,12 @@ COPY_WRITERS = ["TestEveryWriterOfTheCopyIsAReading"]
 SOURCE_WALK = [
     "TestEveryInsertOfAnOutboxRowStoresItsLane",
     "TestThisBuildWritesNoCrit",
+]
+
+# These fence checks read the daemon's source as well as the migrated database.
+FENCE_READ_TESTS = [
+    "TestEveryProjectReadOfTreeStateRefusesUnderATreeScope",
+    "TestOnlyTheCacheRefreshAllowsAProjectRead",
 ]
 
 go_test(
@@ -227,6 +235,8 @@ go_test(
         "export_test.go",
         "external_test.go",
         "fact_writes_test.go",
+        "fence_reads_test.go",
+        "fence_test.go",
         "first_message_order_test.go",
         "gate_basis_test.go",
         "gate_publish_test.go",
@@ -382,7 +392,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(CHECK_STATES_TESTS + COPY_WRITERS + SOURCE_WALK),
+        anchored(CHECK_STATES_TESTS + COPY_WRITERS + SOURCE_WALK + FENCE_READ_TESTS),
     ],  # keep
     data = [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
@@ -418,9 +428,11 @@ go_test(
         "//packages/daemon/internal/testoutbox",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/pgplan",
+        "//packages/daemon/internal/testpg/sqlcheck",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/steprecord",
@@ -477,4 +489,16 @@ go_test_part(
         anchored(SOURCE_WALK),
     ],
     data = ["//packages/daemon:tree"],
+)
+
+# keep
+go_test_part(
+    name = "record_fence_reads_test",
+    of = "record_test",
+    args = [
+        "-test.run",
+        anchored(FENCE_READ_TESTS),
+    ],
+    data = ["//packages/daemon:tree"],
+    services = ["postgres"],
 )

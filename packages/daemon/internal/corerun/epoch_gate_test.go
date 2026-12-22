@@ -66,12 +66,13 @@ func TestACorerunApplyBeforeTheEpochTakeIsRefusedBeforeItIsSent(t *testing.T) {
 	point := tallyPoint("s", 1)
 	openObligation(t, raw, point)
 	sent := &sentText{}
-	st, err := store.OpenGated(ctx, raw.Config().ConnString(), pg.Gate{Project: "LEGION", Deposed: func(*pg.DeposedError) {}}, sent)
+	const project = "LEGION"
+	st, err := store.OpenGated(ctx, raw.Config().ConnString(), pg.Gate{Project: project, Deposed: func(*pg.DeposedError) {}}, sent)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	st.Pool().UseProject("LEGION")
+	st.Pool().UseProject(project)
 	r := corerun.NewComposed[tallyState, tallyEvent, tallyEffect](st.Pool(), pointTally{}).WithClock(clocktest.New(epoch))
 	before := sent.len()
 	if _, err := r.Apply(ctx, "s", "add-before-take", tallyEvent{Kind: "add", N: 5}); !errors.Is(err, pg.ErrNoEpoch) {

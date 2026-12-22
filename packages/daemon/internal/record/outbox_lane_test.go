@@ -29,12 +29,13 @@ func TestEveryInsertOfAnOutboxRowStoresItsLane(t *testing.T) {
 	_, file, _, _ := runtime.Caller(0)
 	root := filepath.Dir(filepath.Dir(testcheckout.Runfile(file)))
 	insert := regexp.MustCompile(`(?i)\binsert\s+into\s+outbox\s*\(`)
-	// Each entry names the writer exercised below; Enqueue and EnqueueID share enqueue's insert.
+	// Each entry names the writer exercised below; EnqueueID uses enqueueOutboxSQL for plain
+	// inserts and as the prefix of the gateway-class upsert.
 	writers := map[string]int{
 		"record/store_outbox_queue.go:EnqueueGatedSteps":        1,
 		"record/store_outbox_queue.go:EnqueueProjectController": 1,
 		"record/store_outbox_queue.go:EnqueueDesignGates":       1,
-		"record/store_outbox_queue.go:enqueue":                  1,
+		"record/store_outbox_queue.go:<package scope>":          1,
 		"record/store_outbox_queue.go:EnqueueStart":             1,
 		"store/idle.go:insertOutboxRow":                         1,
 		"store/left_sessions.go:enqueueLeftSessionRelease":      1,
@@ -155,6 +156,8 @@ func TestEveryInsertOfAnOutboxRowStoresItsLane(t *testing.T) {
 			"LEGION-1010": CoreOutage{Project: "LEGION", Action: "join", Item: 1, Effect: 4,
 				Obligation: &ObligationRef{Kind: "step", Subject: "LEGION-1010/default/2/implementer/1", Episode: 1}, LastError: "no start error is recorded"},
 			"LEGION-1011": CapPrompt{Role: claim.RoleReviewer, Claim: "legion-legion-legion-1011-reviewer", Body: "Review cap reached."},
+			"LEGION-1012": AttestationRecord{Generation: 1, Task: "default", Attester: "checks", Place: 1, SourceHead: "c0de", ReadHead: "d00d", Verdict: "pass"},
+			"LEGION-1013": GatewayClass{Issue: "LEGION-1013"},
 		} {
 			queued, err := NewOutboxRow(issue, payload, now)
 			must(t, err)
@@ -176,6 +179,8 @@ func TestEveryInsertOfAnOutboxRowStoresItsLane(t *testing.T) {
 		"LEGION-1009": {OutboxKindCorePoint, LaneCorePoint},
 		"LEGION-1010": {OutboxKindCoreOutage, LaneBoard},
 		"LEGION-1011": {OutboxKindCapPrompt, LaneRoleMessage},
+		"LEGION-1012": {OutboxKindAttestationRecord, LaneRecord},
+		"LEGION-1013": {OutboxKindGatewayClass, LaneGatewayClass},
 	} {
 		if LaneOf(want.kind) != want.lane {
 			t.Errorf("%s runs on lane %q, want %q", want.kind, LaneOf(want.kind), want.lane)

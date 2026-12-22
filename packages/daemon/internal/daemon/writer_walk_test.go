@@ -163,7 +163,11 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 				if _, take := barrierCalls[callee]; take && !strings.HasPrefix(callee, "treelock.") {
 					return true
 				}
-				if !lifecycleTakes[callee] && !strings.HasPrefix(callee, "treelock.") {
+				// Only a take is refused in a plain transaction's closure: a treelock call that takes no
+				// lock and marks no record (a read's guard, treelock.ProjectRead, or a scope's constructor)
+				// may sit there, as internal/record's fence test puts a read's guard on the context the
+				// read runs under.
+				if _, take := barrierCalls[callee]; !take && !lifecycleTakes[callee] {
 					return true
 				}
 				if opener := plainOpener(stack); opener != "" {
@@ -225,7 +229,6 @@ var wantLockSites = []string{
 	"internal/api/pod_release.go server.confirmPodRelease store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/backfill.go fillRepositories store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/backfill.go nameRepositories store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/conflict_notice.go outbox.conflictRoleMessage store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/design_news.go workflowRuntime.queueDesignNews store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/late_count_boot.go workflowRuntime.recoverLateCounts store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/merge_forward.go outbox.endMergeForwardAsk store.TransactScoped(treelock.Exclusive())",
@@ -236,6 +239,7 @@ var wantLockSites = []string{
 	"internal/daemon/outbox.go outbox.endRefusedNoReader store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/outbox.go outbox.settling store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/outbox_close_wait.go outbox.closeWaitPublish store.TransactScoped(treelock.Exclusive())",
+	"internal/daemon/outbox_validators_boardHeld.go outbox.validateConflictNotice store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/parked_decision.go outbox.settleUnderFacts store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/rename_pass.go renamePass.write store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/repositories.go workflowRuntime.followListing store.TransactScoped(treelock.Exclusive())",

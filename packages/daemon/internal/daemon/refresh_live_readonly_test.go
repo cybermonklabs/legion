@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -16,24 +16,24 @@ func TestTheLiveRepositoryRefreshReadsUnderTheProjectBarrierReadOnly(t *testing.
 	ctx := context.Background()
 	base := isolatedOutboxPool(t)
 	sent := &sentStatements{}
-	cfg := base.Config()
-	cfg.ConnConfig.Tracer = sent
-	raw, err := pgxpool.NewWithConfig(ctx, cfg)
+	const project = "LEGION"
+	st, err := store.OpenGated(ctx, base.Config().ConnString(), pg.Gate{Project: project}, sent)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(raw.Close)
-	pool := store.NewPool(raw)
-	pool.UseProject("LEGION")
+	t.Cleanup(st.Close)
+	st.Pool().UseProject(project)
 	w := &workflowRuntime{
-		pool: pool, records: record.NewStore(), dispatchProject: "LEGION",
-		repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger(),
+		pool: st.Pool(), records: record.NewStore(), dispatchProject: project,
+		repositories: newRepositories(project, ghrepo.Renames{}), log: quietLogger(),
 	}
+	// A read can run on the gated pool before it has taken its epoch.
+	before := len(sent.statements())
 	if err := w.refreshLive(ctx); err != nil {
 		t.Fatal(err)
 	}
 	var begins, readOnly, ids, locks, reads int
-	for _, sql := range sent.statements() {
+	for _, sql := range sent.statements()[before:] {
 		lower := strings.ToLower(strings.TrimSpace(sql))
 		if strings.HasPrefix(lower, "begin") {
 			begins++
@@ -44,14 +44,17 @@ func TestTheLiveRepositoryRefreshReadsUnderTheProjectBarrierReadOnly(t *testing.
 		if strings.Contains(lower, "pg_current_xact_id") {
 			ids++
 		}
-		if strings.Contains(lower, "legion_take_exclusive") {
+		if strings.HasPrefix(lower, "select legion_take_exclusive(") {
 			locks++
 		}
 		if strings.Contains(lower, "from issues") {
+			if locks != 1 {
+				t.Fatalf("live-issue read sent before taking the exclusive barrier: %s", sql)
+			}
 			reads++
 		}
 	}
 	if begins != 1 || readOnly != 1 || ids != 0 || locks != 1 || reads != 1 {
-		t.Fatalf("begins=%d read-only=%d ID reads=%d barrier takes=%d issue reads=%d; want 1,1,0,1,1", begins, readOnly, ids, locks, reads)
+		t.Fatalf("begins=%d read-only=%d ID reads=%d exclusive barriers=%d issue reads=%d; want 1,1,0,1,1", begins, readOnly, ids, locks, reads)
 	}
 }

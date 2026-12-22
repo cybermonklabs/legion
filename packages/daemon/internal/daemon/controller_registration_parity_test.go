@@ -27,6 +27,7 @@ func retiredControllerRegistrationOutcome(t *testing.T, keep, launched bool, ses
 	if err != nil {
 		t.Fatal(err)
 	}
+	st.Pool().UseProject(pool.Project())
 	t.Cleanup(st.Close)
 	testpg.ForProject(st.Pool())
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())

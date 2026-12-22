@@ -6,9 +6,9 @@ import (
 	"fmt"
 )
 
-// ErrFirstUnsent refuses declared first statements (WithFirst) that no opening batch can send: a
-// read-only transaction, a transaction that joins an open one, and a transaction of a pool that is
-// not this layer's. It is returned before anything is sent.
+// ErrFirstUnsent refuses declared first statements (WithFirst) where the opening batch may
+// not send them: a read-only transaction, a join, a pool that is not this layer's, or a scoped
+// transaction that must take its barrier before caller statements. Nothing is sent.
 var ErrFirstUnsent = errors.New("platform/pg: declared first statements can be sent only by a write that begins on this layer")
 
 // firstKey is the context key of a transaction's declared first statements (WithFirst), and in
@@ -27,8 +27,8 @@ type firstState struct {
 // reads the transaction's id, in one round trip, whichever opener begins it (Pool.Write, or a door
 // of the store over Pool.BeginRaw). Each is a Write or a Lock. The body's context carries no
 // declaration, so a transaction the body opens or joins does not send them again; it carries what
-// they gave instead (Opened). A declaration on a read-only begin, a join, or a pool that is not this
-// layer's is refused with ErrFirstUnsent, before anything is sent.
+// they gave instead (Opened). A declaration on a read-only transaction, a join, a different
+// transaction layer, or the scoped barrier runner is refused before anything is sent (ErrFirstUnsent).
 func WithFirst(ctx context.Context, statements ...Statement) context.Context {
 	return context.WithValue(ctx, firstKey{}, &firstState{statements: statements})
 }
@@ -41,6 +41,9 @@ func Opened(ctx context.Context) []CommandTag {
 	}
 	return nil
 }
+
+// FirstDeclared reports whether ctx declares first statements for the next transaction.
+func FirstDeclared(ctx context.Context) bool { return firstOf(ctx) != nil }
 
 // firstOf is the statements ctx declares (WithFirst), nil where it declares none.
 func firstOf(ctx context.Context) []Statement {

@@ -126,7 +126,6 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox = w.newOutbox(supervision.plan.listener.publisher(supervision.cfg.EnvoyURL),
 		supervision.supervisor, supervision.supervisor.store, supervision.cfg.Gates.Steps(),
 		supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon)
-	w.registry.SetUnreadableRowsSource(w.outbox.UnreadableRows)
 	w.outbox.hold, w.outbox.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask
 	w.outbox.laneCount = supervision.plan.outboxLaneCount
 	w.outbox.beforeStatusWrite, w.outbox.failFinish = supervision.plan.beforeOutboxStatusWrite, supervision.plan.failOutboxFinish
@@ -150,9 +149,11 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		supervision.finalKept = w.engine.CountLateFinal
 	}
 	w.outbox.catchUps = w.catchUps
-	if w.gatewayClassLane.Load() != nil {
+	if gateway := w.gatewayClassLane.Load(); gateway != nil {
 		w.outbox.runs = func(lane record.OutboxLane) bool { return lane != record.LaneGatewayClass }
+		w.outbox.gatewayUnread = &gateway.unread
 	}
+	w.registry.SetUnreadableRowsSource(w.outbox.UnreadableRows)
 	w.outboxWake.Store(w.outbox)
 	w.limits = supervision.supervisor.deps.Limits
 	supervision.supervisor.OnDurableState(w.claimDurableState)

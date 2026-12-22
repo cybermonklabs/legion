@@ -692,7 +692,7 @@ func (m *newsModel) readmit() {
 // rootTask is the tree root's architect handed the task of a new entry, which names two decisions
 // a person made on the tree while nobody in it could hear them and carries the news the architect's
 // row is owed, as the workflow's start of an entry carries them (record.SuperviseRequest.Kept, the
-// start executor's newsForStart). The task waits behind a turn of the architect's own (or, the first
+// start's validator's newsForStart). The task waits behind a turn of the architect's own (or, the first
 // time, for the architect's process to come up), and meanwhile a newer decision on the same
 // reference replaces one of the two, which leaves the task no longer holding it. So the task's send
 // narrows it to the decision that stays, and renders its news again under the narrowed text
