@@ -356,7 +356,11 @@ private def tellStaleAcceptance (st : Stepping) (t : Task) (place : Int64) : Ste
 theorem tellStaleAcceptance_effects_prefix (st : Stepping) (t : Task) (place : Int64) :
     st.effects <+: (tellStaleAcceptance st t place).effects := by
   unfold tellStaleAcceptance
-  repeat' split <;> first | exact List.prefix_refl _ | exact List.prefix_append _ _
+  dsimp only
+  rw [apply_ite Stepping.effects]
+  split
+  · exact List.prefix_refl _
+  · exact List.prefix_append _ _
 
 private def clearAcceptanceAt (t : Task) (st : Stepping) (place : Int64) : Stepping :=
   let step := (stepAt t place).1
@@ -379,7 +383,7 @@ theorem clearAcceptance_keeps_tasks (st : Stepping) (t : Task) (places : List In
     rw [ih]
     unfold clearAcceptanceAt
     dsimp only
-    repeat' split <;> rfl
+    simp only [apply_ite Stepping.s, apply_ite State.tasks, ite_self]
 
 theorem clearAcceptance_keeps_effects (st : Stepping) (t : Task) (places : List Int64) :
     (clearAcceptance st t places).effects = st.effects := by
@@ -390,7 +394,7 @@ theorem clearAcceptance_keeps_effects (st : Stepping) (t : Task) (places : List 
     rw [ih]
     unfold clearAcceptanceAt
     dsimp only
-    repeat' split <;> rfl
+    simp only [apply_ite Stepping.effects, ite_self]
 
 /-- `t`'s reruns joined with `stale`, each place once, in line order. -/
 def joinReruns (t : Task) (stale : List Int64) : List Int64 :=
@@ -443,7 +447,7 @@ theorem oweRerun_keeps_tasks (st : Stepping) (ti : Nat) (why : String) :
     · split
       · unfold tellStaleAcceptance
         dsimp only
-        repeat' split <;> rfl
+        simp only [apply_ite Stepping.s, apply_ite State.tasks, emit, ite_self]
       · rfl
     · rfl
 

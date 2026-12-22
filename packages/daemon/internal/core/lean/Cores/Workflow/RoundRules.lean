@@ -265,10 +265,11 @@ private theorem activeReview_iff (T : Task) : (currentReviewStep T).2.2 = true �
   have hs : (standing T == Reviewing || standing T == StepPhase) = true ↔
       standing T = Reviewing ∨ standing T = StepPhase := by simp [Bool.or_eq_true]
   unfold currentReviewStep ActiveReview
+  dsimp only
   by_cases hS : standing T = Reviewing ∨ standing T = StepPhase
   · rw [if_pos (hs.mpr hS), if_pos hS]
-    change ((stepAt T T.«at»).2 && reviewStep (stepAt T T.«at»).1) = true ↔ ReviewAt T T.«at»
-    exact reviewAt_iff _ _
+    rcases he : stepAt T T.«at» with ⟨step, ok⟩
+    simpa only [he] using reviewAt_iff T T.«at»
   · rw [if_neg (fun h => hS (hs.mp h)), if_neg hS]
     by_cases hM : standing T = Merging
     · have hb : (standing T == Merging) = true := by simpa using hM
@@ -276,8 +277,8 @@ private theorem activeReview_iff (T : Task) : (currentReviewStep T).2.2 = true �
       cases he : T.reruns.head? with
       | none => simp
       | some place =>
-        change ((stepAt T place).2 && reviewStep (stepAt T place).1) = true ↔ ReviewAt T place
-        exact reviewAt_iff _ _
+        rcases he' : stepAt T place with ⟨step, ok⟩
+        simpa only [he'] using reviewAt_iff T place
     · have hb : ¬ ((standing T == Merging) = true) := by simpa using hM
       simp only [hb, hM, ↓reduceIte, Bool.false_eq_true]
 
@@ -467,7 +468,10 @@ theorem reviewRound_rule (s : State) (T : Task) (row : Row) (t : Core.Time) :
       rw [if_pos left, if_pos right]
       exact proj
     · have right : ¬ (initial.1 == .roundRejected || !worksLinks T) = true := outcome ▸ left
-      rw [if_neg left, if_neg right, judged_linked, proj]
+      rw [if_neg left, if_neg right, judged_linked]
+      let entry := (entryRun s.runs T.id row.place row.role).1
+      change linkedRules t row entry s.linked 1 (judged own) = linkedRules t row entry s.linked 1 initial
+      rw [proj]
   · have h' : (!roundStands T || !reviewRerunDecisionCurrent s T row) = true := by
       cases ha : roundStands T <;> cases hb : reviewRerunDecisionCurrent s T row <;>
         simp_all
@@ -633,11 +637,12 @@ theorem round_names_only_own (s : State) (T : Task) (row : Row) (t : Core.Time)
 
 /-- A configured review can approve without an issue pull request, but not while verification holds it. -/
 example :
-    let T : Task := { (default : Task) with id := "a", «at» := 1, state := TaskRunning,
-      line := [{ (default : LineStep) with phase := StepPhase, role := "auditor", type := TypeReview }] }
-    let row : Row := { (default : Row) with task := "a", role := "auditor", place := 1,
-      completed := 100, commit := "h2", verdict := VerdictPass,
-      decision := { (default : ReviewDecision) with state := DecisionApproved, head := "h2", entry := 1 } }
+    let line : List LineStep := [{ (default : LineStep) with phase := StepPhase, role := "auditor", type := TypeReview }]
+    let T : Task := { (default : Task) with id := "a", «at» := 1, state := TaskRunning, line }
+    let decision : ReviewDecision := { (default : ReviewDecision) with state := DecisionApproved, head := "h2", entry := 1 }
+    let row : Row := {
+      (default : Row) with task := "a", role := "auditor", place := 1,
+        completed := 100, commit := "h2", verdict := VerdictPass, decision }
     (roundRule default T row 200).1 = .roundApproved ∧
       (roundRule default { T with wait := WaitVerifying } row 200).1 = .roundOpen := by
   decide +kernel
