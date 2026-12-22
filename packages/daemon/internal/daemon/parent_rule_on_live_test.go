@@ -44,9 +44,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// parentRuleOnRepaired is the line Dispatch logs at each start the rule holds in some project, once
-// its repair has run, with how many closed issues it reopened and how many it could not.
-var parentRuleOnRepaired = regexp.MustCompile(`msg="dispatch: parent status repair finished" reopened=(\d+) failed=(\d+)`)
+// parentRuleOnRepaired is the summary Dispatch logs when the rule runs at startup: counts of
+// reopens and failures, and milliseconds spent reading the repair candidates.
+var parentRuleOnRepaired = regexp.MustCompile(`(?m)msg="dispatch: parent status repair finished" reopened=(\d+) failed=(\d+) read_ms=(\d+)(?:[ \t]|$)`)
 
 // parentRuleOnOtherProject is the project the control lists in place of the rig's, so the rule is on
 // in both runs and the control shows it acting on no project the list does not hold.
@@ -237,10 +237,10 @@ type parentRuleOnUnjudged struct{ error }
 func (p *parentRuleOnRun) repairCounted() error {
 	found := parentRuleOnRepaired.FindStringSubmatch(p.dispatch.output.String())
 	if found == nil {
-		return parentRuleOnUnjudged{errors.New("the output of Dispatch's second start holds no line `dispatch: parent status repair finished`, though the rule is on in both runs")}
+		return parentRuleOnUnjudged{errors.New("Dispatch's second start logged no repair summary with reopened, failed and read_ms, though the rule is on in both runs")}
 	}
-	p.note("Dispatch's start log: %s", found[0])
-	reopened, failed := found[1], found[2]
+	reopened, failed, readMS := found[1], found[2], found[3]
+	p.note("Dispatch's start log: reopened=%s failed=%s read_ms=%s", reopened, failed, readMS)
 	parent, err := p.dispatchIssue(p.parent)
 	if err != nil {
 		return err
@@ -532,9 +532,10 @@ func (p *parentRuleOnRun) repairEvent() (scratchEvent, bool, error) {
 func (p *parentRuleOnRun) waitDispatchApplied(key string, event scratchEvent) error {
 	id := event.factID()
 	bound := testwait.Bounded(p.t, stepRecordsWait, testwait.Margin)
-	ctx, cancel := context.WithTimeout(p.t.Context(), bound)
-	defer cancel()
 	if !testwait.Holds(bound, 100*time.Millisecond, func() bool {
+		// Holds checks once more after its polling deadline. Keep that query live too.
+		ctx, cancel := context.WithTimeout(p.t.Context(), 2*time.Second)
+		defer cancel()
 		var applied bool
 		err := p.st.Pool().QueryRow(ctx,
 			"select exists(select from processed_events where source = 'dispatch' and event_id = $1)", id).Scan(&applied)

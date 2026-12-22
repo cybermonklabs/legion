@@ -1,0 +1,5 @@
+kind: Added
+body: 'When the parent-status rule is enabled, Dispatch startup logs how many milliseconds it spent reading repair candidates alongside the repair counts.'
+time: 2026-12-22T12:38:28Z
+custom:
+    Issue: INFRA-3570

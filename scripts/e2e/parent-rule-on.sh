@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The live proof of the parent-status rule switched on for a project: a scratch Dispatch that
 # starts with the project in DISPATCH_PARENT_STATUS_RULE_PROJECTS repairs the closed parent that
-# holds an open child and logs the count, refuses a person's close of a parent while its child is
-# open, and reopens the closed ancestors of a person's reopened child; the whole daemon starts
+# holds an open child and logs the repair count and the time to read the candidates. It refuses a
+# person's close of a parent while its child is open and reopens the closed ancestors of a
+# person's reopened child. The whole daemon starts
 # nothing for the repaired parent and asks for its status once, after its last child closes, which
 # Dispatch takes as its one done. The driver
 # (packages/daemon/internal/daemon/parent_rule_on_live_test.go, which this script builds with

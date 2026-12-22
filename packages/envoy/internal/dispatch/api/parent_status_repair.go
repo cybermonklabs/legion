@@ -12,6 +12,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -95,10 +96,12 @@ func (s *server) repairParentStatuses(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	readStarted := time.Now()
 	repairs, err := readParentStatusRepairs(ctx, pool, s.deps.ParentStatusRule)
 	if err != nil {
 		return err
 	}
+	readMS := time.Since(readStarted).Milliseconds()
 	reopened, failed := 0, 0
 	for _, repair := range repairs {
 		written, err := s.writeIssue(ctx, repair.call(ctx))
@@ -113,7 +116,7 @@ func (s *server) repairParentStatuses(ctx context.Context) error {
 		}
 		reopened += len(written.reopenedAbove)
 	}
-	s.log().Info("dispatch: parent status repair finished", "reopened", reopened, "failed", failed)
+	s.log().Info("dispatch: parent status repair finished", "reopened", reopened, "failed", failed, "read_ms", readMS)
 	if failed > 0 {
 		return fmt.Errorf("parent status repair could not reopen %d issues", failed)
 	}

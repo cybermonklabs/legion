@@ -242,18 +242,28 @@ func (rig repairRig) requireClosedAtCleared(t *testing.T, keys []string) {
 	}
 }
 
-// requireLoggedReopened fails t unless records hold one line at INFO whose reopened attribute
-// counts reopened issues.
+// requireLoggedReopened requires an INFO record with the repair count and the time to read candidates.
 func requireLoggedReopened(t *testing.T, records []slog.Record, reopened int) {
 	t.Helper()
 	var counts []string
 	for _, record := range records {
+		if record.Message != "dispatch: parent status repair finished" {
+			continue
+		}
+		var count, elapsed slog.Value
 		record.Attrs(func(attribute slog.Attr) bool {
-			if attribute.Key == "reopened" {
-				counts = append(counts, record.Level.String()+" "+attribute.Value.String())
+			switch attribute.Key {
+			case "reopened":
+				count = attribute.Value
+			case "read_ms":
+				elapsed = attribute.Value
 			}
 			return true
 		})
+		counts = append(counts, record.Level.String()+" "+count.String())
+		if elapsed.Kind() != slog.KindInt64 || elapsed.Int64() < 0 {
+			t.Errorf("the repair reported reopened=%s with read_ms=%v, want a nonnegative integer duration in milliseconds", count, elapsed)
+		}
 	}
 	if want := []string{"INFO " + strconv.Itoa(reopened)}; !slices.Equal(counts, want) {
 		t.Errorf("the repair logged the reopened counts %q, want one line %q", counts, want)
