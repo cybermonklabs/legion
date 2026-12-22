@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -71,6 +72,9 @@ func TestASnippetKeepsASourceTheSplitWouldReadAsATag(t *testing.T) {
 	message := searchIssueMessage(t, handler, issue.Key, "alice", "Clone <org/repo> and read search.go now.")
 	embedWindowsAs(t, database, embedder, "message_block", "message/"+message, angledVector(0.9, 2))
 	processAllPending(t, database, embedder)
+	// The load's stand-in: the search's meaning and keyword statements wait 6 s on held tables.
+	releaseMeaning, releaseKeyword := holdMeaningStatements(t, database), holdKeywordStatements(t, database)
+	time.AfterFunc(6*time.Second, func() { releaseMeaning(); releaseKeyword() })
 	body := searchResponse(t, handler, url.Values{"q": {"search"}}.Encode())
 	// The snippet escapes the angles, as it does for any raw HTML of a body.
 	if got, want := snippetOf(t, body, "message", message), "Clone &lt;org/repo&gt; and read search.go now."; got != want {
