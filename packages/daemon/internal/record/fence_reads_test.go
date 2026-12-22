@@ -32,7 +32,6 @@ var guardsOutsideTheSweep = map[string]string{
 		"promoteHolds runs, and admit's TestThePassBehindBeginPassReadsTheProject shows the trace that pass's read",
 	"internal/admit (*Admission).restoreSettledSlots": "admit's TestAnOwedSlotGrantReachedUnderATreeScopeRunsAgainExclusive " +
 		"forces a shared approval and checks that a needs-exclusive retry restores the slot, not a write-fence retry",
-	"internal/corerun/workflowcore composedCore.LockComposition": "the project-row bootstrap reads prior points in INSERT ... SELECT; TestComposedProjectBootstrapRetriesUnderTheExclusiveBarrier exercises that read",
 }
 
 // readCall calls one function of the daemon in tx, under ctx, and answers its error.
