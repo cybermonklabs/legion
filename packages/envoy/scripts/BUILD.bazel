@@ -109,6 +109,26 @@ harness_test(
     data = [":files"],
 )
 
+# Job test-arm64: release-install-tar.sh, the step of dispatch_release_source that writes
+# node_modules.tar, over fixture installs in Bun's isolated layout, with the pinned Bun and the
+# cyclic-bin finalizer (no install, no network): two installs that differ only in a cyclic bin link
+# Bun skipped give one tar, which holds the link, and one that differs in a workspace's
+# node_modules/.bin gives another.
+harness_test(
+    name = "release_install_tar_test",
+    size = "small",
+    src = "release-install-tar.test.sh",
+    data = [
+        "release-install-tar.sh",
+        "//bazel/bun:finalize-cyclic-bins.mjs",
+        "@bun//:bun",
+    ],
+    env = {
+        "BUN": "$(rlocationpath @bun//:bun)",
+        "CYCLIC_BIN_FINALIZER": "$(rlocationpath //bazel/bun:finalize-cyclic-bins.mjs)",
+    },
+)
+
 # Job test-arm64: dispatch-build-prepare.sh's ref check and release-base choice in fixture checkouts
 # (CI-pinned, shallow, by-sha, stale and current), against a file:// origin (no network, no build).
 harness_test(
