@@ -178,7 +178,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(run).toMatchObject({ code: 0, stderr: "" });
       const stored = await storedResults(issue);
       expect(run.stdout).toContain(
-        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as session ${NO_ROLE}, with no role of ${issue}. Result ${stored[0]?.id}.\n\n${daemon(issue)}\n\nPull request body line:\n`
+        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as session ${NO_ROLE}, with no role of ${issue}. Result ${stored[0]?.id}.\n\n${daemon(issue)}\n\nResult line:\n`
       );
       expect(await rolesNamed()).toBe(named);
       expect(stored).toEqual([expect.objectContaining({ role: "", session: NO_ROLE })]);
@@ -194,7 +194,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(run).toMatchObject({ code: 0, stderr: "" });
       const stored = await storedResults(issue);
       expect(run.stdout).toContain(
-        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as tester. Result ${stored[0]?.id}.\n\nPull request body line:\n`
+        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as tester. Result ${stored[0]?.id}.\n\nResult line:\n`
       );
       expect(await rolesNamed()).toBe(named);
       expect(stored).toEqual([expect.objectContaining({ role: "tester", session: TESTER })]);
@@ -210,7 +210,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(run).toMatchObject({ code: 0, stderr: unsent(issue) });
       const stored = await storedResults(issue);
       expect(run.stdout).toContain(
-        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as tester. Result ${stored[0]?.id}.\n\nPull request body line:\n`
+        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as tester. Result ${stored[0]?.id}.\n\nResult line:\n`
       );
       expect(await rolesNamed()).toBe(named);
       expect(stored).toEqual([expect.objectContaining({ role: "tester", session: TESTER })]);
