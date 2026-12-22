@@ -29,11 +29,8 @@ import (
 // again, with one owner-step, where no turn of the owner heard it, by these paths, each through
 // one writer (tellOwedStep):
 //
-//   - after each catch-up of the owner, to a session the told mark says was not told
-//     (tellOwedAfterCatchUp, toldThisSession): the catch-up at each ready of its claim
-//     (claimReady), where a fresh session, a launch that does not resume the session the last
-//     owner-step reached and the launch the operator's retry make are told, and the catch-up that
-//     no launch wrote, a hand-over of what the tree keeps among them (CatchUpTheTreesOwed);
+//   - at the owner's ready event and at hand-over, when the current registration was
+//     not told (tellOwedAfterCatchUp);
 //   - the periodic pass over an owner silent past the bound (ownerSilent), which the daemon's
 //     silence sweep mints for an architect idle over an open run of its issue;
 //   - the fire of the backstop that the release of the owner's pod arms at its acceptance
@@ -205,19 +202,9 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return owedStep{step: step, run: runs[open], task: task}, true, nil
 }
 
-// toldThisSession is the one rule of whether an owner-step of the run owed names already reached
-// the owner of issue as its claim is ready now at launch (record.Run.OwnerTold, read with the run
-// in this transaction, which the outbox writes as the listener takes the notice): published to the
-// session the claim runs in now, whose transcript holds the message, at this launch or at an
-// earlier one this launch resumed. A delivered notice row is deleted, so the run's row is the one
-// record of it.
-//
-// The mark names the session the listener forwarded to, and a launch only where the claim the
-// outbox read ran in that session (the daemon's ownerToldMark). A mark that names a session is
-// decided by that session alone: a fresh session, after a loss or in the same launch whose resume
-// of the session told failed, was not given the message, and the catch-up tells it again. Only a
-// mark with no session, where the claim the outbox read recorded none, is decided by its launch. A
-// mark that names nobody reached nobody, and a run no owner-step reached is told again too.
+// A bound forward can be stored without the admitted process reading it. Its receipt
+// suppresses a repeat only for that launch and session. Earlier session-only and
+// launch-only receipts use the identity they could record.
 func (e *Engine) toldThisSession(ctx context.Context, tx pgx.Tx, issue record.Issue, owed owedStep, launch uint64) (bool, error) {
 	told := owed.run.OwnerTold
 	if told == (record.OwnerTold{}) {
@@ -225,6 +212,9 @@ func (e *Engine) toldThisSession(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	if told.Session == "" {
 		return told.Launch == launch, nil
+	}
+	if told.Launch != 0 && told.Launch != launch {
+		return false, nil
 	}
 	owner, err := record.OwnerClaim(issue)
 	if err != nil {
@@ -237,15 +227,9 @@ func (e *Engine) toldThisSession(ctx context.Context, tx pgx.Tx, issue record.Is
 	return told.Session == session, nil
 }
 
-// tellOwedAfterCatchUp tells the owner of issue its acceptance after a catch-up written for
-// launch: the catch-up names the acceptance that waits on this architect, and the session of
-// launch may never have been given its owner-step. So the acceptance is told again after it where
-// its run started and has not ended and no owner-step of that run is still queued
-// (owedOwnersStep), and no owner-step of that run reached the session the claim runs in
-// (toldThisSession): a fresh session, a launch that does not resume the session told, and the
-// launch the operator's retry makes. It is the one rule of every writer of a catch-up: the ready
-// (claimReady) and the hand-over's catch-up (CatchUpTheTreesOwed). path names the writer in the
-// log line.
+// Catch-up can reach a new launch while the previous launch's bound forward was
+// unread. Tell the current registration if that acceptance still runs and has no
+// notice queued. The path identifies which catch-up triggered the new notice.
 func (e *Engine) tellOwedAfterCatchUp(ctx context.Context, tx pgx.Tx, issue record.Issue, launch uint64, path string) error {
 	owed, ok, err := e.owedOwnersStep(ctx, tx, issue)
 	if err != nil || !ok {
