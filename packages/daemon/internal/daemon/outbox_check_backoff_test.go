@@ -561,7 +561,7 @@ func productionLookHoldsOnItsPod(t *testing.T, hold workflow.IdleHold) {
 		case workflow.IdleHoldUnownedWorkspaceNoReader:
 			var err error
 			decline, err = noReaderDecline(issue.Key, claim.RoleArchitect, store.PodReleaseUpdateRound, now.Add(-2*time.Hour),
-				noReaderRead(issue.Key, "old-pod"), store.DeclinedWork{})
+				noReaderRead(issue.Key, "old-pod"), store.DeclinedWork{}, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -702,7 +702,7 @@ func heldProductionLookRechecks(t *testing.T, closedTree, clearDecline bool) {
 	if clearDecline {
 		r.runner.idleReleases = true
 		decline, err := noReaderDecline(issue.Key, claim.RoleArchitect, store.PodReleaseUpdateRound, now.Add(-time.Hour),
-			noReaderRead(issue.Key, "old-pod"), store.DeclinedWork{})
+			noReaderRead(issue.Key, "old-pod"), store.DeclinedWork{}, false)
 		if err != nil {
 			t.Fatal(err)
 		}
