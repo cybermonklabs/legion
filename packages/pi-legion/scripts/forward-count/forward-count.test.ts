@@ -1998,6 +1998,8 @@ describe("collect and resolve with local readers", () => {
               });
             case `/api/v1/issues/${id}/events`:
               return Response.json([]);
+            case `/api/v1/issues/${id}/comments`:
+              return Response.json([]);
             case `/api/v1/issues/${id}/messages`:
               return Response.json(
                 returns.map(({ record, reason }) => ({
