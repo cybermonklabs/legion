@@ -2696,10 +2696,9 @@ held lifecycle rows: 1; the longest waiting, supervise row 802 of WIDGETS-12, ha
 ```
 
 `legion state --json` lists each under `heldOutboxRows`, with its `id`, `kind` and `issue`,
-`waitedSeconds` counted from when the row came due, and `waitsOn`, the id of the running row. Once
-such a wait passes two minutes the daemon logs a warning, `outbox row held behind its issue's
-running lifecycle row`, with `row`, `kind`, `issue`, `waitsOn` and `waited`: search the log for
-it, then look at what the row `waitsOn` names is doing.
+`waitedSeconds` counted from when the row came due, and `waitsOn`, the id of the row it waits for.
+A closing issue can wait for a `task-finished` notice before it suspends its architect.
+When the row it waits for is a running lifecycle row and the wait passes two minutes, the daemon logs `outbox row held behind its issue's running lifecycle row`, with `row`, `kind`, `issue`, `waitsOn` and `waited`.
 
 ## GitHub events wait
 

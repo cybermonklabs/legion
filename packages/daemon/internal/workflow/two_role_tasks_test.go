@@ -89,11 +89,7 @@ func TestAStoppedTaskOfOneRoleLeavesTheTaskOfAnotherRunning(t *testing.T) {
 	if suspends := superviseRowsOf(t, pool, root.Key, "suspend"); len(suspends) != 0 {
 		t.Fatalf("the stop wrote the suspends %+v, want none: the stopped agent keeps its session", suspends)
 	}
-	notices := noticesOf(t, pool, root.Key, "task-stopped")
-	if len(notices) != 1 || notices[0].Role != claim.RoleImplementer || notices[0].Phase != phase.Implementing ||
-		!strings.HasSuffix(notices[0].Reason, ". Task c needs it and waits; each other task goes on.") {
-		t.Fatalf("the task-stopped notices of %s = %+v, want the one of a's stop naming c, which waits on it", root.Key, notices)
-	}
+	requireCancellationNotice(t, pool, root, "a", stopsBy)
 	mark := lastOutboxID(t, pool)
 
 	retextA(t, pool, engine, root, 2)
@@ -138,11 +134,7 @@ func TestAStopOfATaskOfOneRoleHoldsOnlyTheTasksThatNeedIt(t *testing.T) {
 	if stops := superviseRowsOf(t, pool, root.Key, "step_stop"); len(stops) != 1 || stops[0].Role != claim.RoleReviewer {
 		t.Fatalf("the step stops of %s = %+v, want the one of c's reviewer", root.Key, stops)
 	}
-	notices := noticesOf(t, pool, root.Key, "task-stopped")
-	if len(notices) != 1 || !strings.HasSuffix(notices[0].Reason, ". Tasks d, e need it and wait; each other task goes on.") ||
-		!strings.HasPrefix(notices[0].Reason, "task c of LEGION-208 was stopped by its owner") || notices[0].Role != claim.RoleReviewer {
-		t.Fatalf("the task-stopped notices of %s = %+v, want the one of c's stop naming d and e, which wait on it", root.Key, notices)
-	}
+	requireCancellationNotice(t, pool, root, "c", "task c of LEGION-208 was stopped by its owner")
 
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 

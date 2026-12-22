@@ -850,9 +850,7 @@ func TestALostRoleAtTheFirstStepOfATaskOfSeveralStopsIt(t *testing.T) {
 	if starts := roleStartsOf(t, pool, root.Key, "checker"); len(starts) != 0 {
 		t.Fatalf("the checker's starts of %s = %+v, want none: the deployment no longer defines it", root.Key, starts)
 	}
-	if stopped := noticesOf(t, pool, root.Key, "task-stopped"); len(stopped) != 1 || stopped[0].Role != "checker" || stopped[0].Reason != "task b of LEGION-208 was stopped: "+why {
-		t.Fatalf("the task-stopped notices of %s = %+v, want exactly one, the checker's, with the reason", root.Key, stopped)
-	}
+	requireCancellationNotice(t, pool, root, "b", why)
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
 		t.Fatalf("%s after b stopped stands in %s (hold %+v), want implementing with no hold: a runs", root.Key, issue.Phase, issue.Hold)
 	}

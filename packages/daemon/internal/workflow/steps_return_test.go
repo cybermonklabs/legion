@@ -392,7 +392,7 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 // before the reviewer is of the type implementation, so nothing can take the work back, and the
 // task stops as stop_task stops it: the task stopped with why, the issue held from reviewing for
 // the stopped task, the reviewer's step ended failed and returned nowhere, its process stopped
-// (step_stop) and its session kept, and the owner told once (task-stopped). The first test's
+// (step_stop) and its session kept, and the owner told once (task-finished). The first test's
 // assertion of that review, that the issue stands in implementing, fails on it.
 func TestAReturnWithNoImplementationStepStopsTheTask(t *testing.T) {
 	t.Parallel()
@@ -429,13 +429,7 @@ func TestAReturnWithNoImplementationStepStopsTheTask(t *testing.T) {
 	if got := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer)); got != implementerBefore {
 		t.Fatalf("the stop started the implementer %d times, want none", got-implementerBefore)
 	}
-	// A notice is the architect's to read, and names the role and the phase it is about, as the
-	// held notice of a failed claim does.
-	notices := noticesOf(t, pool, root.Key, "task-stopped")
-	if len(notices) != 1 || notices[0].Role != claim.RoleReviewer || notices[0].Phase != phase.Reviewing ||
-		!strings.Contains(notices[0].Reason, "task a") || !strings.Contains(notices[0].Reason, "step 3 (reviewer)") {
-		t.Fatalf("the task-stopped notices = %+v, want one to the owner about the reviewer, naming task a and step 3 (reviewer)", notices)
-	}
+	requireCancellationNotice(t, pool, root, "a", why)
 	stops := superviseRowsOf(t, pool, root.Key, "step_stop")
 	if len(stops) != 1 || stops[0].Role != claim.RoleReviewer || stops[0].Generation != root.Generation ||
 		stops[0].Reason != "task a of LEGION-208 was stopped: "+why {

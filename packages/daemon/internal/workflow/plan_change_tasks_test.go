@@ -85,11 +85,7 @@ func TestAStoppedTaskLeavesTheOtherTasksRunning(t *testing.T) {
 	if len(ends) != 1 || ends[0].Task != "a" || ends[0].Role != "implementer" || resultOf(ends[0]) != "stopped" {
 		t.Fatalf("the step ends the stop wrote on %s = %+v, want the one of a's step, stopped", root.Key, ends)
 	}
-	notices := noticesOf(t, pool, root.Key, "task-stopped")
-	if len(notices) != 1 || notices[0].Role != claim.RoleImplementer || notices[0].Phase != phase.Implementing ||
-		!strings.HasSuffix(notices[0].Reason, ". Task c needs it and waits; each other task goes on.") {
-		t.Fatalf("the task-stopped notices of %s = %+v, want the one of a's stop naming c, which waits on it", root.Key, notices)
-	}
+	requireCancellationNotice(t, pool, root, "a", stopsBy)
 
 	seedTaskPRs(t, pool, root.Key, "b")
 	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
@@ -198,11 +194,7 @@ func TestAStoppedTaskHoldsOnlyTheTasksThatNeedIt(t *testing.T) {
 		stops[0].Claim != agentClaim(t, root.Key, "impl-c") {
 		t.Fatalf("the step stops of %s = %+v, want the one of c's agent impl-c", root.Key, stops)
 	}
-	notices := noticesOf(t, pool, root.Key, "task-stopped")
-	if len(notices) != 1 || !strings.HasSuffix(notices[0].Reason, ". Tasks d, e need it and wait; each other task goes on.") ||
-		!strings.HasPrefix(notices[0].Reason, "task c of LEGION-208 was stopped by its owner") || notices[0].Role != claim.RoleImplementer {
-		t.Fatalf("the task-stopped notices of %s = %+v, want the one of c's stop naming d and e, which wait on it", root.Key, notices)
-	}
+	requireCancellationNotice(t, pool, root, "c", "task c of LEGION-208 was stopped by its owner")
 
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 

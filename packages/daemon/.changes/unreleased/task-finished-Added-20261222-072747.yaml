@@ -1,0 +1,5 @@
+kind: Added
+body: An architect gets one notice when a plan task finishes or is cancelled. A closing issue sends its last task's notice before it suspends the architect.
+time: 2026-12-22T07:27:47Z
+custom:
+    Issue: INFRA-9410

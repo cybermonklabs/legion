@@ -1,0 +1,5 @@
+kind: Changed
+body: An issue's held outbox rows can show that its suspension waits for a task-finished notice. The existing waitsOn field identifies the notice row.
+time: 2026-12-22T07:27:47Z
+custom:
+    Issue: INFRA-9410

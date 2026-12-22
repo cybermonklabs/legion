@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -216,12 +215,9 @@ func stopRefusal(s TaskScope) *intake.Refusal {
 	return nil
 }
 
-// stopUnreturned stops s's task, whose step standing in the phase s's task stands at failed with
-// no step before it of the type implementation to take its work back (returnTarget), as stop_task
-// stops it (stopTask), its step ending as end says; and tells the task's owner once, in a notice
-// of kind task-stopped whose reason names the task and the step. No return happened, so no pass,
-// pair, round or hook is counted. A failed step stands in the phase of its role, where a hold
-// always stands, so the stop's refusal is an error.
+// stopUnreturned stops a task when no implementation step can take the failed work back.
+// A failed step stands in the phase of its role, where a hold can stand, so a refusal is an error.
+// With no return, there is no pass, pair, round or hook to count.
 func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end StepEnd) error {
 	issue, w, at := s.issue, s.walk, s.at()
 	place, _ := w.placeIn(at)
@@ -234,18 +230,11 @@ func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end
 	if refusal != nil {
 		return fmt.Errorf("stop task %s of %s after its failed step: %s", w.Task, issue.Key, refusal.Message)
 	}
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "task-stopped", Role: claim.Role(w.Steps[place.Position-1].Role), Phase: at, Reason: said})
+	return nil
 }
 
-// taskStopped is the owner's stop_task of one task of a recorded issue: the task stops where it
-// stands, in the fact's own transaction, as stopTask stops it, its running step ending stopped,
-// with the reason that its owner stopped it, and each other task of its plan goes on, the tasks
-// that need it waiting for it. The architect the issue's notices reach is told in a task-stopped
-// notice of the phase the stop holds the issue from (stopTask) that names the architect that made
-// the call (Notice.StoppedBy): the daemon's notice executor publishes it only where that is another
-// claim, since the caller is answered by its own call. Where tasks of the plan need the stopped
-// task and are neither done nor left (tasksWaitingOn), the notice names them and says that each
-// other task goes on; a plan of one task has no such task, so its notice says nothing of them.
+// taskStopped is the owner's stop_task of one task of a recorded issue.
+// The tasks that need it wait and each other task goes on.
 //
 // Apply judged the stop already on the record as the fact reads it (requestRefusal): an
 // architect that owns the issue no longer, or a stop of a run the issue has left since its route
@@ -369,21 +358,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
-	// The role of the step the stop ended, read on the stopped task's walk as it stood before the
-	// stop (Walk.endingRole): at step the role of the step at the task's place, never another task's
-	// step there, and the role of the phase everywhere else: the architect at admitted, before the
-	// task's first step.
-	notice := record.Notice{Kind: "task-stopped", Role: target.walk.endingRole(from), Phase: from, StoppedBy: fact.By,
-		Reason: why + ", the architect " + string(fact.By)}
-	// The tasks that need the stopped task wait for it, and the notice names them (tasksWaitingOn).
-	switch waiting := tasksWaitingOn(stored, w.Task); len(waiting) {
-	case 0:
-	case 1:
-		notice.Reason += fmt.Sprintf(". Task %s needs it and waits; each other task goes on.", waiting[0])
-	default:
-		notice.Reason += fmt.Sprintf(". Tasks %s need it and wait; each other task goes on.", strings.Join(waiting, ", "))
-	}
-	return intake.Result{}, e.notice(ctx, tx, issue.Key, notice)
+	return intake.Result{}, nil
 }
 
 // othersRun says whether a task of stored, the plan of the issue keyed key, other than task runs

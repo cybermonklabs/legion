@@ -109,3 +109,17 @@ It restores `agent_message` only while `20261203093000_outbox_kind_agent_message
 So with every daemon stopped, before the first way back, list the kinds the outbox holds, `select kind, count(*) from outbox group by kind`, and delete the queued rows of each kind that no `OutboxKind` constant of the target release names (`git show <tag>:packages/daemon/internal/record/outbox.go` and `git show <tag>:packages/daemon/internal/stateevent/stateevent.go`) and that the way back's restored table does not hold (the `insert` statements of the way back in `packages/daemon/internal/store/migrations/20261207062440_drop_outbox_kinds.up.sql`), `delete from outbox where kind = '<kind>';`.
 Leave the rows of the restored kinds to the ways back: a delete before them would take rows that a way back reads first, such as those merge reads.
 Where the way back of `20261207062440_drop_outbox_kinds` refuses a row all the same, the error names a kind its list lacks: delete that kind's rows and run it again.
+
+**Task-finished notices on rollback.**
+If the target release does not know `task-finished`, let these notices finish while the current daemon runs.
+After you stop the daemon, check that no new notice entered the queue:
+
+```sql
+select id, issue, payload
+from outbox
+where project = '<PROJECT>' and kind = 'notice' and payload->>'kind' = 'task-finished';
+```
+
+If rows remain, save them before you delete them and tell their architects which task ends were not delivered.
+Delete only these rows with the same project, kind and payload predicates before starting the earlier daemon.
+This change has no database migration to undo.

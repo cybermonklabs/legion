@@ -1199,6 +1199,7 @@ type Store interface {
 	// StopTask writes task stopped for reason, at the place it stands, ending a hold's reason, its
 	// step's wait and what its start kept for after that wait.
 	StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason string) error
+	QueueTaskFinished(ctx context.Context, tx pgx.Tx, task TaskID, ended, reason string) error
 	// HoldTask writes a running or held task held at the place it stands, for reason: "" for a
 	// failed claim, HoldEscalated or HoldForChildren.
 	HoldTask(ctx context.Context, tx pgx.Tx, task TaskID, reason HoldReason) error

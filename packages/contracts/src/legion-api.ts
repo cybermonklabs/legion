@@ -871,12 +871,9 @@ const legionStrandedClaim = z.object({
   state: z.enum(["suspended", "failed", "retired"]).optional(),
 });
 
-/** `api.HeldOutboxRow` — one due lifecycle outbox row its issue's lifecycle lane cannot run yet,
- * because another lifecycle row of the issue is running (`record.Store.HeldRows`, contract 28):
- * the lane runs an issue's lifecycle rows one at a time, in the order they were queued. `waitedSeconds`
- * counts from the moment the row became due, so a retried row's earlier backoffs are not counted as
- * waiting on its sibling; `waitsOn` is the id of the running row — or, for a role's start fenced
- * behind its issue's branch row, that branch row while it runs. */
+/** `api.HeldOutboxRow` — a due lifecycle row waiting for a running lifecycle row or a queued
+ * task-finished notice of the same issue. `waitedSeconds` counts from when the row became due;
+ * `waitsOn` is the row it waits for. */
 const legionHeldOutboxRow = z.object({
   id: z.number().int().positive().optional(),
   kind: nonEmptyString.optional(),
@@ -2117,8 +2114,8 @@ const legionPaused = z.object({
  * `agentSecretsLogin` is absent when the deployment configures no broker (contract 9);
  * `capabilities` is the deployment's report, never null (contract 16); `strandedClaims` is every
  * claim nothing will wake, by issue and then role, never null (contract 23); `heldOutboxRows` is
- * every due lifecycle outbox row held behind its issue's running one, by when it came due and then
- * id, never null (contract 28); `repositories` is the repositories the project's live records
+ * every due lifecycle row held by a running lifecycle row or a queued task-finished notice,
+ * ordered by when it came due and then id, never null (contract 28); `repositories` is the repositories the project's live records
  * name, the ones of them Dispatch's webhook App is not known to be installed on, and the caches of
  * the rest (contracts 31, 43, 202); `settings` is the daemon's resolved
  * legion.yaml with no credential, credential source or credential file path, required, and loose

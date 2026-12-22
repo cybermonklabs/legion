@@ -361,12 +361,9 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // neither the engine's deployment nor the plan in force defines, or one the plan defines on a model
 // the deployment does not list. The deployment the engine was given dropped the role or the model
 // while a task still had a step of it to run. The task stops where it stands as stop_task stops it
-// (stopTask), its step ending as end says, with the reason that names the step and the role, and
-// the model where the model is what was lost, and the task's owner is told once, in a task-stopped
-// notice that names the role. The owner's next version of the plan, or a person who defines the
-// role or lists the model again and sets the root back to todo, starts the task again. s's copy
-// stands where a hold can stand (stopRefusal answers nothing for it), so a refusal of the stop is
-// an error, as stopUnreturned's is.
+// (stopTask), with the step and the lost role or model in its reason. The owner's next plan version
+// can start it again. A person can restore the role or model, then set the root back to todo.
+// The task stands where a hold can stand, so a refusal of the stop is an error.
 func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace, end StepEnd) error {
 	why, told := lostStop(s, lost, e.cfg.Deployment)
 	refusal, err := e.stopTask(ctx, tx, s, why, told.Reason, end, false)
@@ -376,7 +373,7 @@ func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, s TaskScope, lost 
 	if refusal != nil {
 		return fmt.Errorf("stop task %s of %s at its lost role: %s", s.walk.Task, s.issue.Key, refusal.Message)
 	}
-	return e.notice(ctx, tx, s.issue.Key, told)
+	return nil
 }
 
 // keepLostStop answers a person's todo on a root held for its stopped task, s's, when a step of

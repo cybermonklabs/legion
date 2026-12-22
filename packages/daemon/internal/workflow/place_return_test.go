@@ -66,9 +66,7 @@ func TestAStepWithNoImplementationBeforeItStopsNamingItsPlace(t *testing.T) {
 			if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, want) {
 				t.Fatalf("%s stands in %s with hold %+v, want held %+v", root.Key, issue.Phase, issue.Hold, want)
 			}
-			if roles := rolesOf(noticesOf(t, pool, root.Key, "task-stopped")); !reflect.DeepEqual(roles, []claim.Role{tc.role}) {
-				t.Fatalf("the task-stopped notices name %v, want the %s once", roles, tc.role)
-			}
+			requireCancellationNotice(t, pool, root, "a", why)
 		})
 	}
 }

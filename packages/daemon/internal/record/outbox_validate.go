@@ -189,6 +189,12 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if (value.OwnerStep != nil) != (value.Kind == OwnerStepNotice) {
 			return fmt.Errorf("a %s notice carries the run of an owner's step only when it is an owner-step, and an owner-step names the run it tells", value.Kind)
 		}
+		if (value.TaskFinished != nil) != (value.Kind == TaskFinishedNotice) {
+			return fmt.Errorf("only a task-finished notice carries a task end, and it must carry one")
+		}
+		if ended := value.TaskFinished; ended != nil && (value.Role != claim.RoleArchitect || ended.Task == "" || (ended.Ended != "done" && ended.Ended != "cancelled")) {
+			return fmt.Errorf("a task-finished notice names its task, goes to the architect, and reports done or cancelled")
+		}
 		if (value.Kind == VolumeNearFullNotice) != (value.Volume != nil) {
 			return fmt.Errorf("a %s notice carries a volume sweep only when it is one", value.Kind)
 		}

@@ -132,6 +132,9 @@ admission to close. The architect:
 The architect writes no code. A child issue runs the steps its own plan names, or the default
 steps, as its root does, with a pull request of its own, inside the same tree.
 
+An architect gets a `task-finished` notice when a task of its plan finishes or is cancelled.
+The notice names the task and how it ended; individual steps do not send this notice.
+
 Size pull requests to deliver the work most efficiently and reliably, with no preference on their number.
 Each round tests a large pull request whole again; one failure holds all the work, and the request merges late.
 It can also conflict with the default branch.

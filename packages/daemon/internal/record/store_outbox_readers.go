@@ -365,23 +365,11 @@ func (s *Postgres) UnfinishedLanes(ctx context.Context, tx pgx.Tx, project strin
 	return lanes, nil
 }
 
-// HeldRows is every due, unleased lifecycle row of project's issues a lane may not run at now
-// (outboxClaimable negated) that has a lifecycle row of its issue running to wait on (outboxLaneFree
-// negated), by next_at then id, each with that row: the oldest of its issue's running lifecycle
-// rows. Issue "" is every issue of project. It is the lanes' own predicates read back, so what the
-// state shows held is exactly what the lanes hold back. A start fenced behind an older issue_branch
-// row of its issue is held while the branch row runs — issue_branch is a lifecycle kind, so the
-// start waits on it — and listed by nothing while the branch row waits unleased for its retry, since
-// it then waits on no running row, as it did before the lanes. A start fenced behind an
-// issue_release row of its issue — an older one, or the teardown of a committed release whatever
-// the start's age (outboxInOrder) — is held and listed the same way: on the release's teardown
-// while it runs, and by nothing while the teardown waits for its retry. Board rows are never held by
-// the lane rule: their lane runs them as they come due. A role message that an older role message to
-// the same role precedes is not held here either: it runs, and its executor answers it with a wait
-// (OlderRoleMessageQueued, internal/daemon's roleMessage). A row the lane rule holds fails the claim, so the claim's negation
-// adds no row to the lane rule's; it is written out because Postgres types a parameter by its uses
-// and refuses a statement with one it never uses, and the ordering rules' kinds are among the
-// parameters every fragment shares.
+// HeldRows lists due lifecycle rows held by a live lifecycle lease, or close suspensions and linger
+// expiry held by an older task-finished notice, ordered by next_at then id with the row each waits on.
+// An empty issue selects every issue of the project.
+// A start waiting for an issue_branch or issue_release row is listed only while a lifecycle
+// lease holds it; a task-finished notice holds suspension even while it waits for a retry.
 func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]HeldRow, error) {
 	rows, err := tx.Query(ctx, string(heldRowsSQL), outboxDueArgs(now, project, issue)...)
 	if err != nil {

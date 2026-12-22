@@ -1312,10 +1312,11 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 // WaitsForItsSlot's, which reads this rule with the same task/run fence as admission. A start
 // carrying work also waits behind an earlier first-message start of that claim and generation
 // (SuperviseRequest.FirstMessage) while that row stands: the outbox finishes it once that message
-// starts a turn, or once the message's keep has ended and no turn can start from it. Supervise
-// rows need no other such rule: a stop names the run it ends through the claim's own record of
-// the newest start run against it (claims.last_start_row), so ordering them here would buy nothing
-// that survives a retry the runtime delayed. And a state row ($7 is the state lane's kinds) waits
+// starts a turn, or once the message's keep has ended and no turn can start from it. A close's
+// issue and architect suspensions and linger expiry wait for older task-finished notices,
+// including resends. Otherwise the lifecycle lane can take the architect before the board
+// lane publishes the last task's notice. Other role stops use the claim's own record of its
+// newest start (claims.last_start_row). And a state row ($7 is the state lane's kinds) waits
 // while an unfinished state row of its project has a lower sequence: every state row carries the
 // bare project key as its issue, and takes its sequence when its transaction commits
 // (OutboxRow.StateSeq), so the project's one state lane publishes its rows strictly in sequence
@@ -1372,6 +1373,7 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 			where publish.project = outbox.project and publish.kind = ` + sqlText(string(OutboxKindCloseWaitPublish)) + ` and publish.issue = outbox.issue and publish.id < outbox.id))
 		and not (outbox.kind = $3 and outbox.payload->>'op' = 'start' and exists (select 1 from outbox branch
 			where branch.project = outbox.project and branch.kind = $4 and branch.issue = outbox.issue and branch.id < outbox.id))
+		and not (` + taskFinishedHoldsSuspend + `)
 		and not (outbox.kind = $3 and outbox.payload->>'op' = 'start' and exists (select 1 from outbox teardown
 			where teardown.project = outbox.project and teardown.kind = $6 and teardown.issue = outbox.issue and (teardown.id < outbox.id
 				or exists (select 1 from issue_releases mark
@@ -1386,6 +1388,17 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 				and ` + supervisedClaimSQL("first_message") + ` = ` + supervisedClaimSQL("outbox") + `))
 		and not (outbox.kind = any($7::text[]) and exists (select 1 from outbox earlier
 			where earlier.project = outbox.project and earlier.kind = any($7::text[]) and earlier.issue = outbox.issue and earlier.state_seq < outbox.state_seq))`)
+
+var (
+	taskFinishedSuspend = `(outbox.kind = ` + sqlText(string(OutboxKindIssueSuspend)) + `
+		or outbox.kind = ` + sqlText(string(OutboxKindLingerClose)) + `
+		or (outbox.kind = $3 and outbox.payload->>'op' = 'suspend' and coalesce(outbox.payload->>'role', '') = 'architect'))`
+	olderTaskFinished = `select finished.id from outbox finished
+		where finished.project = outbox.project and finished.issue = outbox.issue
+		and finished.kind = ` + sqlText(string(OutboxKindNotice)) + ` and finished.payload->>'kind' = ` + sqlText(string(TaskFinishedNotice)) + `
+		and (finished.id < outbox.id or (finished.payload->>'resend_of')::bigint < outbox.id)`
+	taskFinishedHoldsSuspend = taskFinishedSuspend + ` and exists (` + olderTaskFinished + `)`
+)
 
 // startWaitsForSlot is outboxInOrder's rule for a supervise row the statement names outbox: a start
 // marked as waiting for its issue's admission slot (SuperviseRequest.NeedsSlot) while the slots
@@ -1533,12 +1546,15 @@ var claimRowSQL builtSQL = `update outbox set lease_token = $9, lease_until = $1
 // generic plan can prove the predicate and use the index instead of a bitmap merge with
 // outbox_due. The embedded predicates (outboxClaimable, outboxLaneFree) still reference $5 as a
 // parameter: the outboxDueArgs position is unchanged.
-var heldRowsSQL builtSQL = `select ` + outboxColumns + `, (select min(running.id) from outbox running
-			where running.project = outbox.project and running.issue = outbox.issue and running.id <> outbox.id and running.kind in ` + lifecycleKindInList + ` and running.lease_until > $1) as waits_on
+var heldRowsSQL = builtSQL(`select ` + outboxColumns + `,
+		coalesce(case when ` + taskFinishedSuspend + ` then (` + olderTaskFinished + ` order by finished.id limit 1) end,
+			(select min(running.id) from outbox running
+			where running.project = outbox.project and running.issue = outbox.issue and running.id <> outbox.id and running.kind in ` + string(lifecycleKindInList) + ` and running.lease_until > $1)) as waits_on
 		from outbox where outbox.project = $8 and ($9::text = '' or outbox.issue = $9::text)
-		and outbox.kind in ` + lifecycleKindInList + `
-		and ` + outboxUnleasedDue + ` and not (` + outboxClaimable + `) and not ` + outboxLaneFree + `
-		order by next_at, id`
+		and outbox.kind in ` + string(lifecycleKindInList) + `
+		and ` + outboxUnleasedDue + ` and not (` + string(outboxClaimable) + `)
+		and (not ` + outboxLaneFree + ` or (` + taskFinishedHoldsSuspend + `))
+		order by next_at, id`)
 
 // pauseHeld is the rows of the project $2 that its open pause holds at $1 and that are due and
 // under no live lease: the outbox's own rules (outboxUnleasedDue, outboxPauseFree), the pause's

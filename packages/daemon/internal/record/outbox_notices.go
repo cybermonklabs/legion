@@ -60,7 +60,8 @@ type Notice struct {
 	// so the daemon's notice executor publishes the notice only when the architect the issue's
 	// notices reach is another claim (the daemon's deliverNotice). Published keeps it, so a re-held
 	// copy is judged the same way.
-	StoppedBy claim.Token `json:"stoppedBy,omitempty"`
+	StoppedBy    claim.Token         `json:"stoppedBy,omitempty"`
+	TaskFinished *NoticeTaskFinished `json:"taskFinished,omitempty"`
 	// Resends counts the times the notice was queued again after the listener could not forward
 	// it to its architect's session (the daemon's rehold), which stops at a cap.
 	Resends int `json:"resends,omitempty"`

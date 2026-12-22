@@ -49,9 +49,8 @@ type State struct {
 	Admission           Admission            `json:"admission"`
 	Issues              map[string]Issue     `json:"issues"`
 	PendingStatusWrites []PendingStatusWrite `json:"pendingStatusWrites"`
-	// HeldOutboxRows is every due lifecycle outbox row held behind its issue's running lifecycle
-	// row (record.Store.HeldRows), in the order the store lists them: next_at, then id. Never null;
-	// empty while every due lifecycle row runs (contract 28).
+	// HeldOutboxRows lists due lifecycle rows held by a running lifecycle row or by a task-finished notice
+	// (record.Store.HeldRows), in the order the store lists them: next_at, then id. Never null.
 	HeldOutboxRows []HeldOutboxRow `json:"heldOutboxRows"`
 	// StrandedClaims is every claim nothing will wake (workflow.Stranded), by issue and then
 	// role: the trees that will not move again until someone acts. Never null; empty while every
@@ -2360,12 +2359,8 @@ type PendingStatusWrite struct {
 }
 
 // HeldOutboxRow is a due lifecycle effect its issue's lifecycle lane cannot run yet, because
-// another lifecycle row of the issue is running: the lane runs an issue's lifecycle rows one at a
-// time, in the order they were queued, so a start, a suspend or a workspace removal waits while an
-// earlier one of its issue is under a live lease. WaitedSeconds counts from the moment the row
-// became due (its next_at), so a retried row's earlier backoffs are not counted as waiting on its
-// sibling; WaitsOn is the id of the running row — or, for a role's start fenced behind its issue's
-// branch row, that branch row while it runs.
+// another lifecycle row of the issue is running or an older task-finished notice is still queued.
+// WaitedSeconds counts from when the row became due, and WaitsOn is the id of the row it waits for.
 type HeldOutboxRow struct {
 	ID            int64  `json:"id"`
 	Kind          string `json:"kind"`

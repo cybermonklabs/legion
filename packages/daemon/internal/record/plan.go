@@ -1817,13 +1817,25 @@ func (s *Postgres) DeletePlan(ctx context.Context, tx pgx.Tx, issue string, gene
 func (s *Postgres) DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tasks []string) error {
 	describe := fmt.Sprintf("delete tasks %v of the plan of %s at generation %d", tasks, issue, generation)
 	rows, err := tx.Query(ctx, `delete from plan_tasks where issue = $1 and generation = $2 and task = any($3)
-		and state in ('waiting', 'stopped') returning task`, issue, int64(generation), tasks)
+		and state in ('waiting', 'stopped') returning task, state`, issue, int64(generation), tasks)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
-	deleted, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	type removedTask struct {
+		id    string
+		state TaskState
+	}
+	removed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (removedTask, error) {
+		var task removedTask
+		err := row.Scan(&task.id, &task.state)
+		return task, err
+	})
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
+	}
+	deleted := make([]string, len(removed))
+	for i, task := range removed {
+		deleted[i] = task.id
 	}
 	var kept []string
 	for _, task := range tasks {
@@ -1841,6 +1853,15 @@ func (s *Postgres) DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, gen
 		where issue = $1 and carried_by = $2 and kind = '`+string(DefectKindDefect)+`' and carried_task = any($3) and `+openDefect,
 		issue, int64(generation), deleted); err != nil {
 		return fmt.Errorf("%s: give back the carries of the removed tasks: %w", describe, err)
+	}
+	for _, task := range removed {
+		if task.state == TaskWaiting {
+			id := TaskID{issue: issue, generation: generation, id: task.id}
+			reason := fmt.Sprintf("Task %s of %s was cancelled: a later version of the plan removed it.", task.id, issue)
+			if err := s.QueueTaskFinished(ctx, tx, id, "cancelled", reason); err != nil {
+				return err
+			}
+		}
 	}
 	noteRecordWrite(ctx)
 	return nil
@@ -1874,18 +1895,26 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place T
 	if !place.valid() {
 		return fmt.Errorf("%s: no task stands at that place", describe)
 	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set running_kind = $4, position = $5, state = $6,
+	var prior TaskState
+	err := tx.QueryRow(ctx, `with prior as (
+		select state from plan_tasks where issue = $1 and generation = $2 and task = $3 and state <> 'left' for update
+	) update plan_tasks set running_kind = $4, position = $5, state = $6,
 		stopped_reason = case when $6 = 'left' then stopped_reason else '' end, hold_reason = '', hold_origin_unknown = false,
 		`+endsStepWait+`, `+endsJoin+`
-		where issue = $1 and generation = $2 and task = $3 and state <> 'left'
+		from prior where issue = $1 and generation = $2 and task = $3
 		and ($4 <> 'step' or exists (select 1 from plan_steps where plan_steps.issue = $1 and plan_steps.generation = $2
-			and plan_steps.task = $3 and plan_steps.position = $5))`,
-		task.issue, int64(task.generation), task.id, place.Kind, place.Position, state)
+			and plan_steps.task = $3 and plan_steps.position = $5))
+		returning prior.state`, task.issue, int64(task.generation), task.id, place.Kind, place.Position, state).Scan(&prior)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%s: the plan holds no such task that is in the workflow, or the task no such step", describe)
+	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("%s: the plan holds no such task that is in the workflow, or the task no such step", describe)
+	if state == TaskDone && prior != TaskDone {
+		if err := s.QueueTaskFinished(ctx, tx, task, "done", fmt.Sprintf("Task %s of %s is done.", task.id, task.issue)); err != nil {
+			return err
+		}
 	}
 	noteRecordWrite(ctx)
 	return nil
@@ -1907,14 +1936,24 @@ func (s *Postgres) StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason 
 	if reason == "" {
 		return fmt.Errorf("%s: a stop records why", describe)
 	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set state = 'stopped', stopped_reason = $4, hold_reason = '',
+	var prior TaskState
+	err := tx.QueryRow(ctx, `with prior as (
+		select state from plan_tasks where issue = $1 and generation = $2 and task = $3 and state not in ('done', 'left') for update
+	) update plan_tasks set state = 'stopped', stopped_reason = $4, hold_reason = '',
 		`+endsStepWait+`, `+endsJoin+`
-		where issue = $1 and generation = $2 and task = $3 and state not in ('done', 'left')`, task.issue, int64(task.generation), task.id, reason)
+		from prior where issue = $1 and generation = $2 and task = $3
+		returning prior.state`, task.issue, int64(task.generation), task.id, reason).Scan(&prior)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%s: the plan holds no such task that is not done and in the workflow", describe)
+	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("%s: the plan holds no such task that is not done and in the workflow", describe)
+	if prior != TaskStopped {
+		told := fmt.Sprintf("Task %s of %s was cancelled: stopped (%s).", task.id, task.issue, reason)
+		if err := s.QueueTaskFinished(ctx, tx, task, "cancelled", told); err != nil {
+			return err
+		}
 	}
 	noteRecordWrite(ctx)
 	return nil
