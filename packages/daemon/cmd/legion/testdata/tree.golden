@@ -69,7 +69,7 @@ legion status
 legion stop	--config string
 legion tree-waits	--compare string	--pr string
 legion version	--contracts bool
-legion worker-shim	hidden	--agent-secrets-bin string	--agent-secrets-key-dir string	--boot-token-file string	--connect string	--dir string	--path string	--pod-safety bool	--pod-token-file string	--provider-env-dir string	--reap-orphans bool	--stop-grace duration	--warm-codegraph bool
+legion worker-shim	hidden	--agent-secrets-bin string	--agent-secrets-key-dir string	--boot-token-file string	--connect string	--dir string	--path string	--pod-safety bool	--pod-token-file string	--provider-env-dir string	--reap-orphans bool	--session-evidence-id string	--stop-grace duration	--warm-codegraph bool
 legion worker-shim host	hidden
 legion working-copy	--base string	--branch string	--merged-head string
 legion workspace-init	hidden
