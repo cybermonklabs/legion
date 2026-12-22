@@ -225,8 +225,9 @@ var variablesTheRuntimeRemoves = []func(name, value string) bool{
 	named(runtime.SessionIdentityNames),
 	// The machine identity a process trades at the secrets broker (cipherclient.MachineIdentity;
 	// its token file is a credential-shaped name): under dispatch_token_broker the daemon's own,
-	// which it trades for a token of the session legion-daemon:<project>, so a pane told it could
-	// trade it for that token.
+	// which it trades for a token of the session legion-daemon:<project>. A pane inherits none of
+	// it; an Oh My Pi pane under dispatch_token_broker is told it by the runtime instead, beside a
+	// key of its own and the registration of its own session (paneBroker).
 	named(machineIdentityNames),
 	named(runtime.GitConfigurationNames),
 	prefixed(runtime.GitConfigurationPrefixes),
@@ -240,7 +241,8 @@ var variablesTheRuntimeRemoves = []func(name, value string) bool{
 // machineIdentityNames are the variables that name the machine identity a process proves at the
 // secrets broker, beside the token file AGENT_SECRETS_MACHINE_TOKEN_FILE names (envoy's
 // cipherclient.MachineIdentity): the kind of identity, and the audience or the account it is
-// proved for. A pane inherits none of them (variablesTheRuntimeRemoves).
+// proved for. A pane inherits none of them (variablesTheRuntimeRemoves); a broker pane is told the
+// daemon's (paneIdentityNames).
 var machineIdentityNames = []string{"AGENT_SECRETS_MACHINE_IDENTITY", "AGENT_SECRETS_MACHINE_AUDIENCE", "AGENT_SECRETS_POOL_ACCOUNT", "AGENT_SECRETS_POOL_AUDIENCE"}
 
 // named is the class of exactly the names in list, and prefixed the class of every name one of

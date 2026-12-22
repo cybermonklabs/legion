@@ -285,6 +285,13 @@ type Runtime struct {
 	takeOver string
 	// leakCheckManifestSHA256 is Options.LeakCheckManifestSHA256, the digest every pane is told.
 	leakCheckManifestSHA256 string
+	// paneBroker is the secrets broker every Oh My Pi pane is registered at under
+	// dispatch_token_broker (Options.DispatchTokenBroker), nil without it; paneSessions is each
+	// broker pane's registration the runtime keeps written, by claim (keepPaneSession), guarded by
+	// paneMu.
+	paneBroker   *paneBroker
+	paneMu       sync.Mutex
+	paneSessions map[claim.Token]*paneSession
 
 	// run executes one tmux argv. A field so an in-package test can record every argv the
 	// runtime hands tmux; New sets it to runTmux.
@@ -363,6 +370,8 @@ func New(opts Options) (*Runtime, error) {
 		return nil, errors.New("tmux runtime: no connection directory")
 	case (opts.DispatchURL == "") != (opts.DispatchTokenFile == ""):
 		return nil, errors.New("tmux runtime: the Dispatch URL and token file must be configured together")
+	case opts.DispatchTokenBroker && opts.DispatchURL == "":
+		return nil, errors.New("tmux runtime: dispatch_token_broker gives each Oh My Pi pane a Dispatch identity of its own, and no dispatch_url names the Dispatch it trades for")
 	case opts.DispatchTokenFile != "" && !filepath.IsAbs(opts.DispatchTokenFile):
 		// The path is not quoted: a token pasted where dispatch_token_file's path goes would print.
 		return nil, errors.New("tmux runtime: the Dispatch token file's path is not absolute")
@@ -410,6 +419,17 @@ func New(opts Options) (*Runtime, error) {
 	// rig — is held to it here, over the keys this directory actually holds.
 	if err := CheckOperatorNames(environ, opts.PaneUser.Account(), opts.PaneEnv, providerKeys, opts.DispatchTokenFile != ""); err != nil {
 		return nil, err
+	}
+	var broker *paneBroker
+	if opts.DispatchTokenBroker {
+		for _, name := range paneBrokerOwned {
+			if _, ok := opts.PaneEnv[name]; ok {
+				return nil, fmt.Errorf("tmux runtime: runtime.tmux.pane_env names %s, which the runtime tells every Oh My Pi pane itself under dispatch_token_broker", name)
+			}
+		}
+		if broker, err = newPaneBroker(environ, opts.Log); err != nil {
+			return nil, err
+		}
 	}
 	overlays := slices.Clone(opts.PiConfigFiles)
 	for _, files := range opts.RoleConfigFiles {
@@ -476,6 +496,8 @@ func New(opts Options) (*Runtime, error) {
 		tracked:                 map[string]*trackedProcess{},
 		displaced:               map[claim.Token]runtime.Locator{},
 		paneReplaced:            map[string]paneReplacement{},
+		paneBroker:              broker,
+		paneSessions:            map[claim.Token]*paneSession{},
 	}
 	if r.commandTimeout == 0 {
 		r.commandTimeout = defaultCommandTimeout
