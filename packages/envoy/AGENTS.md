@@ -15,6 +15,9 @@ Read `cmd/dispatch/README.md` and `cmd/dispatch/AGENTS.md` before you change the
   `envoy-infra buckets create` makes a copied bucket, also on a hub whose storage is replaced and for each bucket a clustered hub's restore did not bring; a delete of one waits for the held `recreate`, since `envoy-infra buckets recreate` refuses outside the writer hold, `envoy-infra hold` (`infra/README.md`, "envoy-infra buckets").
   The known-session bucket is the one a listener serves without; code opens a copied bucket with `bus.EnsureKeyValue` and creates it only on a test fixture's connection (`internal/bus/bustest`).
 
+- A new `$JS.API.STREAM.` request or a new store in a package that `cmd/listener` or `cmd/dispatch` imports goes in `internal/storesites/sites.json`, which the code rule `storesites` and the audit target `internal/storeaudit` hold to the code.
+  `internal/storesites/release-r.json` is that list as the first release that obeys `ENVOY_STREAMS_OPERATOR_MADE` shipped it, which holds the start set of each later release, and never changes.
+
 - In Dispatch, call the listener before a transaction opens, never inside one (`internal/dispatch/api/envoy_resolve.go`).
 
 - A transaction that appends events for more than one owner calls `events.Broker.LockOwners` on all of them before its first `Append`, or two writers can deadlock.
