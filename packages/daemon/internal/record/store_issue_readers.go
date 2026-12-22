@@ -74,6 +74,9 @@ type ParentWait struct {
 }
 
 func (s *Postgres) ParentWaits(ctx context.Context, tx pgx.Tx, project string) ([]ParentWait, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	// Neither phase can have running steps (RunningOf). A repaired parent can still be
 	// in phase done with status in_progress, outside the issues_live index.
 	// Dispatch can still show a rejected park or close while its set-back waits to run.
