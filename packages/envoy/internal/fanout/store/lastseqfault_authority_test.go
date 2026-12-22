@@ -53,7 +53,7 @@ func (lastSeqPrivate) Visibility(context.Context, string) (protocol.ProjectVisib
 // and goes on to that record, which the first writer's copy fence refuses.
 var errLastSeqValidated = errors.New("the validation record is stored, and the case ends the pass before the record after it")
 
-// lastSeqAuthorityOwner is one owner of partition 0 in row B9a, with its authority writer.
+// lastSeqAuthorityOwner is one owner of partition 0 in rows B9a and B9b, with its authority writer.
 type lastSeqAuthorityOwner struct {
 	name, holder string
 	conn         *natsgo.Conn
@@ -99,11 +99,12 @@ func lastSeqCipher(t *testing.T) string {
 // after a read of the subject's last message: store.AuthorityWriter's attempts.
 const lastSeqPlantedAttempts = 5
 
-// lastSeqPlantedValidation is the planted writer of both controls: a validation record on subject
-// as the authority writer stored it before the guard's reader rule and the check of its claim,
-// expecting the last message a LastBySubject read at the stream's leader answers there and 0 where
-// it answers none, with the headers storeValidation sends and no body, stored again after a read
-// that follows each wrong-last-sequence refusal, and taken as the subject's tip once stored.
+// lastSeqPlantedValidation is the planted writer of the controls of rows B9a and B9b: a validation
+// record on subject as the authority writer stored it before the guard's reader rule and the check
+// of its claim, expecting the last message a LastBySubject read at the stream's leader answers
+// there and 0 where it answers none, with the headers storeValidation sends and no body, stored
+// again after a read that follows each wrong-last-sequence refusal, and taken as the subject's tip
+// once stored.
 func lastSeqPlantedValidation(ctx context.Context, conn *natsgo.Conn, subject string) error {
 	js, err := jetstream.New(conn)
 	if err != nil {
@@ -415,4 +416,172 @@ func (c lastSeqKeyChain) effects() []string {
 		lines = append(lines, "the reads of the key stopped: "+c.failed.Error())
 	}
 	return lines
+}
+
+// Row B9b: a validation record on ENVOY_NOTIFICATIONS' pass subject, which partition 0's authority
+// writer stores before its term's first pass record there (store.AuthorityWriter's validate,
+// authority.go) as it does on a key's subject in row B9a: no body, and the expectation of the last
+// message its tip read, by the guard's reader rule, found there, 0 where it found none. Its one
+// reader is the next owner's takeover (readNotificationsLead and newestPassFrom, lead.go), which
+// walks back from the subject's last message past validation records to the newest pass, through
+// its replica's checks of their claims (store.ValidationClaims), and decides from that pass and
+// ENVOY_CONTROL's newest copy which lead it repairs or stops at. The first writer is the owner at
+// term 2, which took partition 0 from the second at term 1, and whose pass stores the subject's
+// validation record, the pass's copy in ENVOY_CONTROL and the pass record; the second's write is its
+// validation record on the subject alone (store.AuthorityWriter.Validate). In the after-landing
+// shape the second reads the subject once the first's pass stored it; in the before-landing shape
+// it read the subject empty before the first wrote, so it expects 0, and a fault that lands before
+// its check lets that record over the pass.
+//
+// Skipped compares the takeover's reading once the fault has cleared with the same schedule with no
+// fault, where the takeover finds newest the first's pass record, the one pass record any writer
+// stores on the subject, and decides no lead, since ENVOY_CONTROL's newest copy is that pass's
+// (store.LeadZero): a reading that finds another pass newest or decides another lead passes over
+// that pass with no gap told. Envoy's trials read through the takeover's own reads
+// (store.AuthorityWriter.ReadPassLead). Effects record the subject's messages and both readings.
+//
+// The planted change of both controls is a writer that keeps the old tip read, which takes the
+// leader's "no message" as an empty subject (lastSeqPlantedValidation), and a takeover reader that
+// takes a validation record naming no predecessor as the pass chain's start
+// (store.AuthorityWriter.ReadPassLeadStartingAtZero). After landing, neither shows harm alone: the
+// takeover's own claim check walks past the old tip read's write over the pass, and Envoy's writer,
+// which reads the subject after the pass landed, stores no record naming no predecessor above it.
+// Before landing, Envoy's writer stores that record itself, so the planted reader alone shows harm.
+func TestLastSeqFaultThePassSubjectValidationRecord(t *testing.T) {
+	lastseqfault.Run(t, passValidationCase(t, lastseqfault.AfterLanding))
+}
+
+func TestLastSeqFaultThePassSubjectValidationRecordBeforeLanding(t *testing.T) {
+	lastseqfault.Run(t, passValidationCase(t, lastseqfault.BeforeLanding))
+}
+
+// passValidationCase is row B9b's case in shape. Its readings wait for every store to settle once
+// the fault has cleared (lastSeqSettled), since the takeover reads ENVOY_CONTROL too.
+func passValidationCase(t *testing.T, shape lastseqfault.Shape) lastseqfault.Case {
+	t.Helper()
+	subject := native.AuthorityPassSubject
+	var first *lastSeqAuthorityOwner
+	return lastseqfault.Case{
+		Row:    "B9b",
+		Writer: asks.WriterFanOut,
+		Record: fmt.Sprintf("a validation record on ENVOY_NOTIFICATIONS' pass subject (store.AuthorityWriter's validate, internal/fanout/store/authority.go), %s", shape),
+		Owner:  "INFRA-8633",
+		NamedOutcome: "a validation record naming no predecessor over the pass subject's newest pass, which restarts the pass chain so that a " +
+			"takeover taking it as the chain's start finds another pass newest and decides from it, with no gap told, as the inventory gives row B9",
+		NamedOutcomeSource: lastSeqOutcomeSource,
+		NoRead:             lastSeqNoRead(shape),
+		Account:            "$G",
+		Stream:             bus.Stream,
+		Subject:            subject,
+		Shape:              shape,
+		Provision:          provisionLastSeqStores,
+		Contenders: func(t *testing.T, rig *lastseqfault.Rig, trial lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
+			cipher := lastSeqCipher(t)
+			second := newLastSeqAuthorityOwner(t, rig, 2, lastSeqSecond, lastSeqSecondHolder, cipher, nil)
+			first = newLastSeqAuthorityOwner(t, rig, 1, lastSeqFirst, lastSeqFirstHolder, cipher, nil)
+			write := func(ctx context.Context) error { return second.writer.Validate(ctx, subject) }
+			if lastSeqPlanted(trial) {
+				write = func(ctx context.Context) error { return lastSeqPlantedValidation(ctx, second.conn, subject) }
+			}
+			return &lastseqfault.Contender{Name: first.name, Write: first.writer.Pass, Owns: lastSeqPassRecordOwns, Gate: first.fenceHeld},
+				&lastseqfault.Contender{Name: second.name, Write: write, Owns: func(data []byte) bool { return len(data) == 0 }, Gate: second.fenceHeld}
+		},
+		Skipped: func(ctx context.Context, t *testing.T, rig *lastseqfault.Rig, trial lastseqfault.Trial, _, _ *lastseqfault.Contender) (bool, string) {
+			lastSeqSettled(t, rig)
+			read := first.writer.ReadPassLead
+			if lastSeqPlanted(trial) {
+				read = first.writer.ReadPassLeadStartingAtZero
+			}
+			lead, err := read(ctx)
+			return lastSeqPassMessagesOf(ctx, first.conn).skipped(lead, err)
+		},
+		Effects: func(ctx context.Context, t *testing.T, rig *lastseqfault.Rig, _ lastseqfault.Trial, _, _ *lastseqfault.Contender) []string {
+			lastSeqSettled(t, rig)
+			effects := lastSeqPassMessagesOf(ctx, first.conn).effects()
+			lead, err := first.writer.ReadPassLead(ctx)
+			effects = append(effects, lastSeqPassLeadText("the takeover's reads", lead, err))
+			lead, err = first.writer.ReadPassLeadStartingAtZero(ctx)
+			return append(effects, lastSeqPassLeadText("the planted takeover reader, which starts the chain at a validation record naming no predecessor,", lead, err))
+		},
+		Bound: "a validation record carries no fence; its writer's next record on the subject names it and is conditional on the owner's copy fence, " +
+			"which another term's version refuses, stopping that owner",
+	}
+}
+
+// lastSeqPassRecordOwns is row B9b's first writer's Owns: a pass record.
+func lastSeqPassRecordOwns(data []byte) bool {
+	_, err := listenerwire.DecodeCatchup[listenerwire.CatchupPassRecord](data)
+	return err == nil
+}
+
+// lastSeqPassMessages are the pass subject's messages read at ENVOY_NOTIFICATIONS' leader once the
+// fault has cleared, oldest first, each "<seq>: ...", and the newest pass record among them, 0 for
+// none.
+type lastSeqPassMessages struct {
+	lines  []string
+	newest uint64
+	failed error
+}
+
+func lastSeqPassMessagesOf(ctx context.Context, conn *natsgo.Conn) lastSeqPassMessages {
+	client := &bus.Client{Conn: conn}
+	var m lastSeqPassMessages
+	for next := uint64(1); ; {
+		msg, err := client.NextBySubject(ctx, bus.Stream, native.AuthorityPassSubject, next)
+		switch {
+		case errors.Is(err, bus.ErrNoMessage):
+			return m
+		case err != nil:
+			m.failed = fmt.Errorf("read %s from %d: %w", native.AuthorityPassSubject, next, err)
+			return m
+		}
+		link, err := listenerwire.DecodeCatchupChained[listenerwire.CatchupPassRecord](msg.Sequence, msg.Header[listenerwire.CatchupAuthorityValidationHeader], msg.Data)
+		switch {
+		case err != nil:
+			m.failed = fmt.Errorf("%s's message at %d: %w", native.AuthorityPassSubject, msg.Sequence, err)
+			return m
+		case link.Validation:
+			m.lines = append(m.lines, fmt.Sprintf("%d: a validation record naming %d", msg.Sequence, link.Names))
+		default:
+			m.lines = append(m.lines, fmt.Sprintf("%d: a pass record naming %d", msg.Sequence, link.Names))
+			m.newest = msg.Sequence
+		}
+		next = msg.Sequence + 1
+	}
+}
+
+// skipped reports whether lead, a takeover's reading of both pass subjects, finds another pass
+// newest than the newest pass record the subject holds, or decides another lead than store.LeadZero,
+// as the takeover reads the same schedule with no fault. A reading that fails decides nothing, so it
+// passes over nothing.
+func (m lastSeqPassMessages) skipped(lead store.PassLead, err error) (bool, string) {
+	if m.failed != nil || err != nil || lead.Newest == m.newest && lead.Lead == store.LeadZero {
+		return false, ""
+	}
+	return true, fmt.Sprintf("the pass subject holds %v; with no fault the takeover finds the pass record at %d newest and decides %s, "+
+		"and this takeover reads R at %d, finds %s newest and decides %s, with no gap told", m.lines, m.newest, store.LeadZero, lead.R, lastSeqPassAt(lead.Newest), lead.Lead)
+}
+
+// effects are the pass subject's messages.
+func (m lastSeqPassMessages) effects() []string {
+	lines := []string{fmt.Sprintf("the pass subject holds %v, its newest pass record at %d", m.lines, m.newest)}
+	if m.failed != nil {
+		lines = append(lines, "the read of the pass subject stopped: "+m.failed.Error())
+	}
+	return lines
+}
+
+// lastSeqPassLeadText is reader's reading of both pass subjects, lead, in words.
+func lastSeqPassLeadText(reader string, lead store.PassLead, err error) string {
+	if err != nil {
+		return reader + " cannot read the lead: " + err.Error()
+	}
+	return fmt.Sprintf("%s read R at %d and find %s newest, deciding %s", reader, lead.R, lastSeqPassAt(lead.Newest), lead.Lead)
+}
+
+func lastSeqPassAt(seq uint64) string {
+	if seq == 0 {
+		return "no pass"
+	}
+	return "the pass at " + strconv.FormatUint(seq, 10)
 }

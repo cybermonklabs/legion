@@ -37,8 +37,8 @@ const (
 	lastSeqSecondHolder = "replica-b"
 )
 
-// lastSeqPartition is the partition rows C1 to C4 contend for; row C5's control fence and row
-// B9a's authority writer are partition 0's.
+// lastSeqPartition is the partition rows C1 to C4 contend for; row C5's control fence and the
+// authority writers of rows B9a and B9b are partition 0's.
 const lastSeqPartition uint32 = 1
 
 // lastSeqStateStream is envoy_fanout's stream, which holds the owner keys and the nonce keys.
