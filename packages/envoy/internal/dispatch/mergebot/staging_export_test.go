@@ -102,13 +102,13 @@ func TestMergeBotStagingMissingGatesCannotBecomeAnUnrelatedFailureLanding(t *tes
 		{{Name: CIOKCheck, HeadSHA: "other", Status: "completed", Conclusion: "failure"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
 		{{Name: CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "skipped"}, {Name: PrivateNamesCheck, Status: "completed", Conclusion: "failure"}},
 	} {
-		if got := judgeRun(jobs, "sha"); got != RunIncomplete {
+		if got := judgeRun(jobs, "acme/widgets", "sha"); got != RunIncomplete {
 			t.Fatalf("missing mandatory work can reach cause-based landing: %s", got)
 		}
 	}
 	// The control: ci-ok at the head decides, and a failed private-names beside it does not.
 	if got := judgeRun([]RunJob{{Name: CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
-		{Name: PrivateNamesCheck, Status: "completed", Conclusion: "failure"}}, "sha"); got != RunGreen {
+		{Name: PrivateNamesCheck, Status: "completed", Conclusion: "failure"}}, "acme/widgets", "sha"); got != RunGreen {
 		t.Fatalf("a green ci-ok beside a failed private-names = %s, want green", got)
 	}
 }
@@ -176,10 +176,29 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 		{"two ci-ok jobs", []RunJob{job(CIOKCheck, "success"), job(CIOKCheck, "success")}, RunIncomplete},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := judgeRun(tc.jobs, "sha"); got != tc.want {
+			if got := judgeRun(tc.jobs, "acme/widgets", "sha"); got != tc.want {
 				t.Fatalf("judgeRun = %s, want %s", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestLegionStagingRequiresCIAtTheStagedHead(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, head, conclusion string
+		state                  RunState
+	}{
+		{"ci", "sha", "success", RunGreen},
+		{"ci", "sha", "failure", RunRed},
+		{"ci", "other", "success", RunIncomplete},
+		{"ci", "sha", "skipped", RunIncomplete},
+		{CIOKCheck, "sha", "success", RunIncomplete},
+	} {
+		jobs := []RunJob{{Name: row.name, HeadSHA: row.head, Status: "completed", Conclusion: row.conclusion}}
+		if got := judgeRun(jobs, "cybermonklabs/legion", "sha"); got != row.state {
+			t.Errorf("%s %s at %s: staging verdict = %s, want %s", row.name, row.conclusion, row.head, got, row.state)
+		}
 	}
 }
 

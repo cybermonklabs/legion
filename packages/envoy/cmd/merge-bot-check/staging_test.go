@@ -53,7 +53,7 @@ func TestStagingNamedFixtures(t *testing.T) {
 		{"dispatch-verdict-name", 1, "ci-ok (dispatch)"},
 		{"dispatch-private-names", 1, "private-names (dispatch)"},
 		{"title-beside-verdict", 1, "pr-title"},
-		{"verdict-missing", 1, "missing job ci-ok"},
+		{"verdict-missing", 1, "missing job ci"},
 		{"private-names-failed", 1, "completed with failure"},
 		{"required-job-cancelled", 1, "cancelled"},
 		{"required-job-failed", 1, "failure"},
@@ -101,7 +101,7 @@ func TestStagingJudgesARecordedPushRunOfCIYAMLByItsConclusionsAlone(t *testing.T
 		"FAIL: run 49673787694 completed with failure, not success",
 		"FAIL: run 49673787694 actor is sjawhar-agent[bot] (329211056), not legion-implementer[bot] (343353655)",
 		"FAIL: run 49673787694 triggering_actor is sjawhar-agent[bot] (329211056), not legion-implementer[bot] (343353655)",
-		"FAIL: required job ci-ok (153051277099) completed with failure, not success",
+		"FAIL: missing job ci",
 	}
 	if got := strings.Split(strings.TrimSpace(stderr.String()), "\n"); code != 1 || stdout.Len() != 0 || !slices.Equal(got, want) {
 		t.Fatalf("exit=%d stdout=%q stderr lines=%q, want exit 1 and exactly %q", code, &stdout, got, want)

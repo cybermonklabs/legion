@@ -33,9 +33,9 @@ type cutoverCheck struct {
 
 // cutoverChecks is every check the ruleset may require; any other required check fails.
 var cutoverChecks = map[string]cutoverCheck{
-	"ci-ok":                   {app: githubActionsAppID, required: true},
-	"pr-title":                {app: githubActionsAppID, required: true},
-	"merge-bot":               {app: legionAppID, required: true},
+	"ci":                      {app: githubActionsAppID, required: true},
+	"private-names":           {app: githubActionsAppID},
+	"merge-bot":               {app: legionAppID},
 	dispatchVerificationCheck: {app: dispatchAppID},
 }
 
@@ -169,8 +169,13 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 		return out
 	}
 	out.summary = append(out.summary, fmt.Sprintf("%s at %s (blob %s) triggers: %s", ciWorkflowPath, r.CIWorkflow.Ref, r.CIWorkflow.SHA, strings.Join(triggers, ", ")))
-	if !slices.Contains(triggers, "merge_group") {
-		out.fail("%s has no merge_group trigger, which the rollback to GitHub's merge queue needs", ciWorkflowPath)
+	for _, event := range []string{"pull_request", "push"} {
+		if !slices.Contains(triggers, event) {
+			out.fail("%s has no %s trigger", ciWorkflowPath, event)
+		}
+	}
+	if slices.Contains(triggers, "merge_group") {
+		out.fail("%s has a merge_group trigger; the merge train uses push", ciWorkflowPath)
 	}
 	return out
 }

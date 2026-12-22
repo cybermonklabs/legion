@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 var stagingRef = regexp.MustCompile(`^automation/merge-bot/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/[1-9][0-9]*$`)
@@ -16,7 +17,6 @@ var stagingRef = regexp.MustCompile(`^automation/merge-bot/[0-9a-f]{8}-[0-9a-f]{
 const (
 	stagingWorkflow = ".github/workflows/ci.yaml"
 	stagingEvent    = "push"
-	stagingVerdict  = "ci-ok"
 )
 
 // stagingBot is App 5341240's bot user, whose push of a staging ref starts the staging run.
@@ -155,9 +155,10 @@ func checkStaging(r *stagingRecord, o options) result {
 			out.fail("job %s is not a job of the merge bot's push run", j.Name)
 		}
 	}
-	j, ok := present[stagingVerdict]
+	verdict := mergebot.StagingVerdictCheck(r.Repo)
+	j, ok := present[verdict]
 	if !ok {
-		out.fail("missing job %s", stagingVerdict)
+		out.fail("missing job %s", verdict)
 	} else if j.Status != "completed" || j.Conclusion == "" {
 		out.unread("required job %s (%d) is not completed with a conclusion", j.Name, j.ID)
 	} else if cievidence.Conclusion(j.Conclusion).Class() != cievidence.ClassPass {
