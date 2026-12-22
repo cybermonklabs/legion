@@ -2265,10 +2265,8 @@ func (s *Service) settlementCredit(ctx context.Context, tx pgx.Tx, state *roomSt
 // newer than every stored row - the settlement holds that lock, so the append is still to come, or
 // is queued in the settlement's own transaction for an update it stores, whose row it did not read
 // - and the in-flight credits the capture took fold over recorded, in the order the room stores
-// their updates, by the rule that append follows (owedUpdates.fold): a credit that holds an author
-// or a sender names its edit source in recorded's place, nil for an edit no one peer can be
-// credited with, and a credit that holds neither, a content change the room took with no peer
-// connected, keeps the recorded editor, as recorded would once that append had landed.
+// their updates, by the rule that append follows (owedUpdates.fold), so the latest editor is the
+// edit source the row would name once that append had landed.
 // durableLatest, the latest person sender the row names, is what the capture names as the person
 // who edited last for the version's edit notice (captureAuthors, latestEditSource).
 //

@@ -590,11 +590,11 @@ type owedUpdates struct {
 	setPerson bool
 }
 
-// fold folds in the next update, credited with authors and with lastActor as its latest edit
-// source, by the one rule that decides whether an update names an edit source: one whose credit
-// holds an author or a sender names lastActor (credit), nil for an edit no one peer can be
-// credited with, and any other - a content change taken with no peer connected, whose credit holds
-// neither, or an update with no credit at all - leaves the edit source as it stands.
+// fold folds in the next update's credit, of authors and with lastActor as its latest edit source,
+// by the one rule that decides whether an update names an edit source: a credit that holds an
+// author or a sender names lastActor (credit), nil for an edit no one peer can be credited with,
+// and one that holds neither, a content change taken with no peer connected, leaves the edit source
+// as it stands.
 func (o *owedUpdates) fold(lastActor *model.Actor, authors map[string]model.Actor) {
 	if len(authors) > 0 || lastActor != nil {
 		o.credit(lastActor, anyPerson(authors))

@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"context"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
@@ -161,8 +162,6 @@ type editSourceFixture struct {
 	ask      string
 	// run is the paragraph's text the update under test changes or retypes.
 	run string
-	// release lets the held observer go once the row's values are read; nil for room first.
-	release func()
 }
 
 // newEditSourceFixture is a row's document before the update under test, with no peer connected.
@@ -228,17 +227,19 @@ type editSourceBefore struct {
 }
 
 // settleTheUpdate makes the update under test in row's order and settles the document once. Room
-// first, the room lands the update before the settlement. Settlement first on the first read, the
-// update's observer is held before it runs (beforeObserveUpdate), so the settlement's read
-// delivers and credits it. Settlement first on the stamp path, the update is made once the
-// settlement has read the room and before its stamp (afterSettleRead): a content change's observer
-// is held once it has credited the change (afterCreditUpdate), and a retype, whose drain answers
-// no change, so that hook never runs, is held before its observer runs and delivered by an exact
-// read of the room the test makes (atPoint), whose drain arms no settlement for an entry through
-// its own position, where the stamp's own observer would arm one and supersede the settlement.
-// Settlement first, the settlement must have stored the update in its own transaction: the stored
-// head moves by the update (and the stamp, on the stamp path), and once the held observer goes,
-// the room's own append stores nothing more.
+// first, the room lands the update before the settlement: its own append must move the stored head,
+// and the settlement must take the document's pending row, since a closed issue's row that wants no
+// version and the kept editor reads the same with no settlement at all. Settlement first on the
+// first read, the update's observer is held before it runs (beforeObserveUpdate), so the
+// settlement's read delivers and credits it. Settlement first on the stamp path, the update is made
+// once the settlement has read the room and before its stamp (afterSettleRead): a content change's
+// observer is held once it has credited the change (afterCreditUpdate), and a retype, whose drain
+// answers no change, so that hook never runs, is held before its observer runs and delivered by an
+// exact read of the room the test makes (atPoint), whose drain arms no settlement for an entry
+// through its own position, where the stamp's own observer would arm one and supersede the
+// settlement. Settlement first, the settlement must have stored the update in its own transaction:
+// the stored head moves by the update (and the stamp, on the stamp path), and once the held
+// observer goes, the room's own append stores nothing more.
 func (f *editSourceFixture) settleTheUpdate(t *testing.T, row editSourceRow) editSourceBefore {
 	t.Helper()
 	service, artifactID := f.service, f.artifactID
@@ -271,6 +272,7 @@ func (f *editSourceFixture) settleTheUpdate(t *testing.T, row editSourceRow) edi
 
 	before := editSourceBefore{version: latestVersionNumber(t, service, artifactID), event: latestEventID(t, service.store)}
 	head := storedHead(t, service.store, artifactID)
+	var release func()
 	switch {
 	case row.order == roomFirst:
 		if edit != nil {
@@ -279,28 +281,34 @@ func (f *editSourceFixture) settleTheUpdate(t *testing.T, row editSourceRow) edi
 			t.Fatalf("apply bob's retype to the room: %v", err)
 		}
 		waitForLandedAppends(t, service, artifactID)
+		if landed := storedHead(t, service.store, artifactID); landed < head+1 {
+			t.Fatalf("the room's append left the stored head at %d, want at least %d: this row is for an update the room stores before the settlement", landed, head+1)
+		}
 		settleNow(service, artifactID)
+		if owed, err := settlementPending(context.Background(), service.store.Pool, artifactID); err != nil || owed {
+			t.Fatalf("after the settlement the document owes a settlement = %t (%v), want none: this row is for a settlement of the update the room stored", owed, err)
+		}
 		return before
 	case row.path == firstRead:
-		f.release = held(&service.beforeObserveUpdate)
+		release = held(&service.beforeObserveUpdate)
 		settleNow(service, artifactID)
 	default:
 		service.afterSettleRead = func(name string) {
-			if name != artifactID || f.release != nil {
+			if name != artifactID || release != nil {
 				return
 			}
 			if edit != nil {
-				f.release = held(&service.afterCreditUpdate)
+				release = held(&service.afterCreditUpdate)
 				return
 			}
-			f.release = held(&service.beforeObserveUpdate)
+			release = held(&service.beforeObserveUpdate)
 			if _, _, _, err := service.atPoint(artifactID, room, func(roomPoint, *crdt.ApplyView) {}); err != nil {
 				t.Errorf("deliver bob's retype by an exact read of the room: %v", err)
 			}
 		}
 		settleNow(service, artifactID)
 		service.afterSettleRead = nil
-		if f.release == nil {
+		if release == nil {
 			t.Fatal("the settlement never reached the window between its first read and its stamp")
 		}
 	}
@@ -312,8 +320,7 @@ func (f *editSourceFixture) settleTheUpdate(t *testing.T, row editSourceRow) edi
 	if settled < head+stored {
 		t.Fatalf("the settlement left the stored head at %d, want at least %d: this row is for a settlement that stores the update itself", settled, head+stored)
 	}
-	f.release()
-	f.release = nil
+	release()
 	waitForLandedAppends(t, service, artifactID)
 	if now := storedHead(t, service.store, artifactID); now != settled {
 		t.Fatalf("the room's own append moved the stored head from %d to %d once its observer went: the settlement did not store the update", settled, now)
