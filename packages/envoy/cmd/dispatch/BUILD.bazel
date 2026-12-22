@@ -14,6 +14,9 @@ load(":checkout_builds.bzl", "dispatch_checkout_builds")  # keep
 # gazelle:build_tags taskprogressroll
 # gazelle:build_tags twobuild
 
+# keep
+OPENAPI_DOCUMENT = ["TestOpenAPIDocumentLive"]
+
 # No target holds the failover drill, which runs with go test in a build Job
 # (bazel/test-inventory.sh says why).
 # gazelle:exclude proof_failover_test.go
@@ -433,7 +436,7 @@ go_test(
     # tagged run's --test_filter still selects its tag's rows.
     args = [
         "-test.skip",
-        anchored(ALONE + CHECKOUT_BUILDS + MERGE_BOT_RUNTIME + TEXTSEARCH_REFUSALS + MEASUREMENTS + EVENT_STORE),
+        anchored(ALONE + CHECKOUT_BUILDS + MERGE_BOT_RUNTIME + TEXTSEARCH_REFUSALS + MEASUREMENTS + EVENT_STORE + OPENAPI_DOCUMENT),
     ],  # keep
     data = _DISPATCH_TEST_DATA,  # keep
     deadline = 3600,  # keep
@@ -715,6 +718,23 @@ go_tagged_test(
     of = "dispatch_test",
     deadline = 1200,
     tag = "multiprocess",
+)
+
+# keep
+go_test_part(
+    name = "dispatch_openapi_document_test",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(OPENAPI_DOCUMENT),
+    ],
+    data = [
+        ":dispatch_test_plain",
+        "//packages/contracts:files_schemas_dispatch_openapiany_all",
+    ],
+    deadline = 280,
+    env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
+    size = "medium",
 )
 
 # ALONE, with nothing else running beside its bounds (exclusive-if-local). It takes dispatch_test's
