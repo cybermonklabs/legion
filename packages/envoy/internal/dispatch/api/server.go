@@ -57,6 +57,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -240,10 +241,10 @@ type Deps struct {
 	// the bound. A search at a cut keeps its own split whatever it is (searchBoundsAtACut).
 	SearchHedgeAfter time.Duration
 	// SearchItemsWorkerRuns says this server's process runs the search items worker (cmd/dispatch,
-	// RunSearchItemsWorker, every second), so a write reaches search_items within about a second of
-	// its commit. Where it is false, as for every server a test builds, a search of the present
-	// drains search_items_queue before it reads (drainSearchItemsBeforeSearch), so it reads every
-	// write committed before it.
+	// RunSearchItemsWorker, woken by each commit that queued a row), so a write reaches
+	// search_items within about a second of its commit. Where it is false, as for every server a
+	// test builds, a search of the present drains search_items_queue before it reads
+	// (drainSearchItemsBeforeSearch), so it reads every write committed before it.
 	SearchItemsWorkerRuns bool
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
@@ -298,6 +299,7 @@ type Deps struct {
 	// production's frozen answer to the question in place of the local search (goingSearch). Nil
 	// is a deployment's, which searches its own store.
 	GoingFrozenSearch *GoingFrozenSearch
+	GoingRunEvents    *GoingRunEventSignal
 	// HorizonStallAfter and HorizonWarnEvery replace how long a pending event-horizon
 	// observation waits before the process logs its stall warning, and how often each of that
 	// Horizon's three warnings repeats - the stall warning while the stall stands, the
@@ -446,6 +448,12 @@ type Deps struct {
 	// PARENT_STATUS_CONFLICT, and a reopen moves the closed issues above it to in_progress
 	// (parent_status_rule.go). The zero value holds in no project.
 	ParentStatusRule ParentStatusRule
+	// Telemetry reads the event store's views: the Legion board's numbers and each project's
+	// Delivery and Pipeline numbers (cmd/dispatch: DISPATCH_CLICKHOUSE_READ_USER beside
+	// DISPATCH_CLICKHOUSE_URL; telemetry.NewReader). Nil, a deployment with no ClickHouse or no read
+	// user, shows current state alone and says "telemetry not configured" where the numbers would be
+	// (telemetryStatusOf).
+	Telemetry *telemetry.Reader
 	// Logger is where the server writes the lines it writes through log: each request's access-log
 	// line and the one debug line of a request its client closed (accesslog.HandlerOn), and every
 	// line of each route, loop and helper that calls
@@ -649,6 +657,7 @@ type DepsInput struct {
 	DefineBound time.Duration
 	// GoingFrozenSearch is the card's frozen seeding search; see Deps.GoingFrozenSearch.
 	GoingFrozenSearch *GoingFrozenSearch
+	GoingRunEvents    *GoingRunEventSignal
 	// HorizonStallAfter and HorizonWarnEvery replace the five-second stall threshold and the
 	// thirty-second repeat of every event-horizon warning; see Deps.HorizonStallAfter.
 	HorizonStallAfter time.Duration
@@ -678,6 +687,8 @@ type DepsInput struct {
 	Clock clock.Clock
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE_PROJECTS; see Deps.ParentStatusRule.
 	ParentStatusRule ParentStatusRule
+	// Telemetry reads the event store's views; nil reads none. See Deps.Telemetry.
+	Telemetry *telemetry.Reader
 	// Logger is where the server writes its lines; see Deps.Logger. Nil is the default logger as
 	// it is at each line.
 	Logger *slog.Logger
@@ -807,6 +818,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		ListenerTakeoverWindow:   input.ListenerTakeoverWindow,
 		DefineBound:              input.DefineBound,
 		GoingFrozenSearch:        input.GoingFrozenSearch,
+		GoingRunEvents:           input.GoingRunEvents,
 		HorizonStallAfter:        input.HorizonStallAfter,
 		HorizonWarnEvery:         input.HorizonWarnEvery,
 		ListenerRosterUncached:   input.ListenerRosterUncached,
@@ -819,6 +831,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		DashboardAssets:          input.DashboardAssets,
 		Clock:                    input.Clock,
 		ParentStatusRule:         input.ParentStatusRule,
+		Telemetry:                input.Telemetry,
 		Logger:                   input.Logger,
 
 		CheckStatesCurrentHeadExpiry: input.CheckStatesCurrentHeadExpiry,
@@ -833,7 +846,12 @@ func NewDeps(input DepsInput) (Deps, error) {
 // value for each handler concern. New fields belong to the state file for their concern, so
 // independent work does not converge on this declaration.
 type server struct {
-	deps Deps
+	deps           Deps
+	goingRunEvents *GoingRunEventSignal
+	goingReaders   goingRunReaders
+	// telemetry is Deps.Telemetry, the reads of the event store's views, nil where the deployment
+	// configures none; each read takes a Scope of one project for one caller (telemetryScope).
+	telemetry *telemetry.Reader
 	// searchItemsFilled holds that the search items fill has finished, once a search has read it
 	// so (searchItemsReady): a finished fill stays finished, so no later search reads it again.
 	searchItemsFilled atomic.Bool
@@ -1271,12 +1289,16 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	}
 	memory := memorybudget.Limit()
 	s := &server{
-		deps: deps, lifetime: lifetime,
+		deps: deps, lifetime: lifetime, telemetry: deps.Telemetry,
 		listAnswers:  newListAnswerCache(memorybudget.Share(memory, listAnswerCacheBytes, memorybudget.Ceiling)),
 		commentLists: newCommentListCache(memorybudget.Share(memory, commentListCacheBytes, memorybudget.Ceiling)),
 		rosters: rosterCache{
 			ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
 		}}
+	s.goingRunEvents = deps.GoingRunEvents
+	if s.goingRunEvents == nil {
+		s.goingRunEvents = NewGoingRunEventSignal()
+	}
 	s.brokerTokenCheck = s.brokerTokenStillLive
 	s.issueMapWalkLimit = issueMapWalkBound
 	s.questionMapSeal = newQuestionMapETagSeal(deps.QuestionMapETagKeys)
@@ -2906,7 +2928,10 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 			next(w, r)
 			return
 		}
-		if queryDecoded {
+		// A decoded row's decoder refuses a key its query does not declare, as_of among them, so
+		// the gate reads as_of only where the row answers it and its query declares it
+		// (asOfQuery): GET /api/v2/me/inbox (v2AsOf).
+		if queryDecoded && !answers {
 			next(w, r)
 			return
 		}
@@ -3020,7 +3045,8 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, false
 	}
-	if !actor.Credential.Holds(model.ScopePerson) {
+	person, holds := personLogin(actor)
+	if !holds {
 		refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
 			"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
 		return model.Actor{}, false
@@ -3028,10 +3054,6 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 	// Past that check the credential is not nil: Credential.Holds answers false for nothing at
 	// all.
 	credential := actor.Credential
-	person := actor.ID
-	if actor.Owner != nil {
-		person = *actor.Owner
-	}
 	var act *model.ActorAct
 	if credential.TokenID != "" || credential.Session != "" {
 		sent := requestSessionSent(r)
@@ -3058,7 +3080,21 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 	}
 	// Proven: every credential that holds the person scope proves its person - the cookie its
 	// login, a personal or broker-issued token the owner it names.
-	return model.Actor{Kind: "user", ID: model.CanonicalLogin(person), Act: act, Proven: true}, true
+	return model.Actor{Kind: "user", ID: person, Act: act, Proven: true}, true
+}
+
+// personLogin is the person a credential acts for, as actingPerson records them: the cookie
+// caller's own login, else the owner the credential names, in canonical form
+// (model.CanonicalLogin); false for a credential that does not hold the person scope.
+func personLogin(actor model.Actor) (string, bool) {
+	if !actor.Credential.Holds(model.ScopePerson) {
+		return "", false
+	}
+	person := actor.ID
+	if actor.Owner != nil {
+		person = *actor.Owner
+	}
+	return model.CanonicalLogin(person), true
 }
 
 // actSessionFromBody records on actor's act the session the request body names, for the

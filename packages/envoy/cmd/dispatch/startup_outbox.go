@@ -2,7 +2,6 @@ package main
 
 import (
 	"log/slog"
-	"os"
 
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -18,12 +17,12 @@ func (startup *startupState) openOutboxPools() *store.Pool {
 	// those requests are growing the pool by have been built (store relayPoolSize).
 	if err := database.Pool.OpenRelay(); err != nil {
 		slog.Error("dispatch: open the delivery relay's pool", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	outboxPool, err := database.Pool.Outbox()
 	if err != nil {
 		slog.Error("dispatch: open the events outbox's pool", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	return outboxPool
 }

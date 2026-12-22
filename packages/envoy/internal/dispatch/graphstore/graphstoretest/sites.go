@@ -141,6 +141,13 @@ var storeWriteCallSites = map[string]string{
 	// tuples, with no owner row. graphcensus' TestEveryBackfillBatchTakesTheStoreLockOrder holds it
 	// to those steps.
 	"graphcensus/backfill.go#writeOwedRun": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
+	// Creating a turn holds the run row before writing its new interaction and author nodes.
+	// It never waits on an existing interaction node. The sweep instead tries the person's run
+	// lock, locks existing interaction nodes, then locks the run rows without waiting. It marks
+	// the nodes gone before deleting the runs. The graph writer test holds Write and WriteState
+	// to their lock order after the rows each path already holds.
+	"goingrun/interaction.go#writeGoingRunInteraction": "graphstore#TestEveryStoreWriteTakesOneLockOrder",
+	"goingrun/interaction.go#sweepGoingConversation":   "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 	// The backfill's passes over what a process of the release before writes of a run during a
 	// roll (graphcensus' TestTheBackfillMendsWhatAnOlderPodWroteOfARun): a frame it appended with
 	// no value, stated through Write after the run's interaction node row `for no key update`, the

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -81,7 +82,7 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	var requestedBy *model.Actor
 	var heldUntil *time.Time
 	attempt, err := scanCommentDelivery(tx.QueryRow(ctx, `
-		select `+commentDeliveryColumns+`, d.requested_by, d.claimed_at + `+model.DeliveryClaimLapseInterval+`
+		select `+inboxsql.CommentDeliveryColumns+`, d.requested_by, d.claimed_at + `+model.DeliveryClaimLapseInterval+`
 		from comment_deliveries d
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3
 		for update
@@ -278,7 +279,7 @@ func (c *commentRelay) settleRow(ctx context.Context, tx pgx.Tx, in relaySettle)
 func (c *commentRelay) readRow(ctx context.Context, tx pgx.Tx, claim attemptClaim) (settledAttempt, bool, error) {
 	var mine bool
 	row, err := scanCommentDelivery(tx.QueryRow(ctx, `
-		select `+commentDeliveryColumns+`, claimed_at is not distinct from $4
+		select `+inboxsql.CommentDeliveryColumns+`, claimed_at is not distinct from $4
 		from comment_deliveries
 		where comment_id = $1 and target = $2 and attempt = $3
 	`, c.intent.PostID, c.intent.Target, claim.attempt, claim.claimedAt), &mine)
@@ -327,7 +328,7 @@ func (s *server) recordCommentIntentResolution(
 			    session_id = coalesce(session_id, $5),
 			    resolve_error = $6`,
 		`comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and `+intentClaimHeldHere("$7"),
-		commentDeliveryColumns+", claimed_at", "$7"),
+		inboxsql.CommentDeliveryColumns+", claimed_at", "$7"),
 		comment.ID, target.Target, claim.attempt, target.Delivery, target.SessionID, resolveError, intent.ID),
 		&renewed.claimedAt)
 	if errors.Is(err, pgx.ErrNoRows) {

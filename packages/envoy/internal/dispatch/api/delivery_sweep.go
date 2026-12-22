@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -279,7 +280,7 @@ func (s *server) settleSupersededMentions(ctx context.Context) error {
 	total := 0
 	for {
 		rows, err := s.deps.Store.Pool.Query(ctx, `
-			select `+commentDeliveryColumns+`
+			select `+inboxsql.CommentDeliveryColumns+`
 			from comment_deliveries d
 			where `+supersededCommentAttempt+`
 			order by d.created_at
@@ -429,7 +430,7 @@ func (s *server) settleUndeliverableMention(ctx context.Context, undeliverable u
 		update comment_deliveries d set state = 'failed', error = $4, claimed_at = now()
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3 and d.state = 'pending' and `+model.DeliveryClaimFreeSQL+`
 		  and (`+commentAttemptMentionGone+` or `+commentAttemptDocumentGone+`)
-		returning `+commentDeliveryColumns,
+		returning `+inboxsql.CommentDeliveryColumns,
 		comment.ID, undeliverable.target, undeliverable.attempt, undeliverable.cause))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
