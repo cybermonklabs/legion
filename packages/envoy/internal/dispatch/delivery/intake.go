@@ -388,6 +388,12 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 	if err := RecordResultsPush(ctx, in.pool, payload["repo"], branch, payload["before"], payload["after"],
 		payload["default_branch"], payload["complete_commit_shas"], at); err != nil {
 		in.tuning.log.Warn("dispatch delivery: record the results branch tip", "repo", payload["repo"], "branch", branch, "error", err)
+	} else if !at.IsZero() {
+		repair, cancel := context.WithTimeout(ctx, commitCompareBound)
+		defer cancel()
+		if err := repairResultsBranchAnswers(repair, in.pool, in.github, payload["repo"], branch); err != nil {
+			in.tuning.log.Warn("dispatch delivery: leave results branch evidence for reconcile", "repo", payload["repo"], "branch", branch, "error", err)
+		}
 	}
 	left, err := in.attributor.LeaveClosedHeadsUnread(ctx, in.pool, payload["repo"], branch, payload["after"], payload["head_subject"])
 	switch {

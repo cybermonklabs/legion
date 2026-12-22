@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -195,4 +196,119 @@ func PrepareResultsBranchAnswer(ctx context.Context, pool *store.Pool, client *g
 		return ErrResultsBranchNotRecorded
 	}
 	return err
+}
+
+// repairResultsBranchAnswers revisits previously known negatives made stale by
+// a push. It reads the existing facts rather than scheduling a second queue.
+func repairResultsBranchAnswers(ctx context.Context, pool *store.Pool, client *githubapp.Client, repo, branch string) error {
+	if client == nil {
+		return nil
+	}
+	rows, err := pool.Query(ctx, `
+		select answers.repo, answers.branch, answers.sha
+		from branch_commits answers
+		join results_branch_tips tips using (repo, branch)
+		where not answers.on_branch and tips.tip is not null
+			and answers.compared_tip is distinct from tips.tip
+			and ($1 = '' or answers.repo = lower($1) and answers.branch = $2)
+		order by answers.checked_at desc, answers.repo, answers.branch, answers.sha
+		limit 16
+	`, repo, branch)
+	if err != nil {
+		return err
+	}
+	type pair struct{ repo, branch, sha string }
+	pairs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (pair, error) {
+		var p pair
+		err := row.Scan(&p.repo, &p.branch, &p.sha)
+		return p, err
+	})
+	if err != nil {
+		return err
+	}
+	ctx = githubrate.WithResultsRepair(ctx)
+	var failed error
+	for _, p := range pairs {
+		err := PrepareResultsBranchAnswer(ctx, pool, client, p.repo, p.branch, p.sha)
+		if err != nil {
+			failed = errors.Join(failed, fmt.Errorf("%s %s at %s: %w", p.repo, p.branch, p.sha, err))
+		}
+		if ctx.Err() != nil || errors.Is(err, githubapp.ErrResultsRepairBudgetExhausted) {
+			break
+		}
+	}
+	return failed
+}
+
+// repairMergedResultPairs prepares the facts that become necessary when a pull
+// request merges with results already recorded. The merge and the recorded
+// results themselves identify missing pairs for intake and for later passes.
+func repairMergedResultPairs(ctx context.Context, pool *store.Pool, client *githubapp.Client, repo string, number int) error {
+	if client == nil {
+		return nil
+	}
+	rows, err := pool.Query(ctx, `
+		select distinct lower(h.repo), h.base_ref, r.commit_sha, h.merge_commit_sha
+		from check_results r
+		join pull_request_heads h on h.state = 'merged' and h.merge_commit_sha is not null
+		where r.comparison_phase in ('after_merge', 'default_branch')
+			and ($1 = '' or lower(h.repo) = lower($1) and h.number = $2)
+			and (
+				(r.commit_repo is null and h.issue_key = r.check_issue_key)
+				or (lower(r.commit_repo) = lower(h.repo) and exists (
+					select 1 from issue_external_links link
+					where link.issue_key = r.check_issue_key and lower(link.url) = lower(h.url)
+				))
+			)
+			and not exists (select 1 from check_result_retractions retracted where retracted.result_id = r.id)
+			and (
+				(r.commit_sha <> h.merge_commit_sha and not exists (
+					select 1 from commit_holds holds where holds.repo = lower(h.repo)
+						and holds.commit_sha = r.commit_sha and holds.merge_sha = h.merge_commit_sha
+				))
+				or (h.base_ref <> '' and not exists (
+					select 1 from branch_commits answer
+					left join results_branch_tips tip using (repo, branch)
+					where answer.repo = lower(h.repo) and answer.branch = h.base_ref and answer.sha = r.commit_sha
+						and (answer.on_branch or answer.compared_tip = tip.tip)
+				) and not exists (
+					select 1 from results_branch_tips tip
+					where tip.repo = lower(h.repo) and tip.branch = h.base_ref and tip.tip = r.commit_sha
+				))
+			)
+		order by 1, 2, 3, 4
+		limit 16
+	`, repo, number)
+	if err != nil {
+		return err
+	}
+	type pair struct{ repo, branch, commit, merge string }
+	pairs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (pair, error) {
+		var p pair
+		err := row.Scan(&p.repo, &p.branch, &p.commit, &p.merge)
+		return p, err
+	})
+	if err != nil {
+		return err
+	}
+	ctx = githubrate.WithResultsRepair(ctx)
+	branches := &Branches{}
+	var failed error
+	for _, p := range pairs {
+		if p.commit != p.merge {
+			_, err := branches.CommitHolds(ctx, pool, client, p.repo, p.commit, p.merge, time.Now())
+			failed = errors.Join(failed, err)
+			if ctx.Err() != nil || errors.Is(err, githubapp.ErrResultsRepairBudgetExhausted) {
+				break
+			}
+		}
+		if p.branch != "" {
+			err := PrepareResultsBranchAnswer(ctx, pool, client, p.repo, p.branch, p.commit)
+			failed = errors.Join(failed, err)
+			if ctx.Err() != nil || errors.Is(err, githubapp.ErrResultsRepairBudgetExhausted) {
+				break
+			}
+		}
+	}
+	return failed
 }

@@ -122,6 +122,18 @@ func ResultsComparison(ctx context.Context) bool {
 	return marked
 }
 
+type resultsRepairKey struct{}
+
+// WithResultsRepair puts non-CI repair and history fill in their shared allowance.
+func WithResultsRepair(ctx context.Context) context.Context {
+	return context.WithValue(ctx, resultsRepairKey{}, true)
+}
+
+func ResultsRepair(ctx context.Context) bool {
+	marked, _ := ctx.Value(resultsRepairKey{}).(bool)
+	return marked
+}
+
 type withoutCountKey struct{}
 
 // WithoutCounting marks a non-GitHub request sent through the GitHub transport. It leaves native

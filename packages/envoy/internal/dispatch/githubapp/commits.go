@@ -163,7 +163,14 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 	if err := json.Unmarshal(body, &comparison); err != nil {
 		return false, fmt.Errorf("decode the comparison of %s/%s %s...%s: %w", owner, repo, branch, sha, ShownErr(err))
 	}
-	return comparison.Status == "behind" || comparison.Status == "identical", nil
+	switch comparison.Status {
+	case "behind", "identical":
+		return true, nil
+	case "ahead", "diverged":
+		return false, nil
+	default:
+		return false, fmt.Errorf("comparison of %s/%s %s...%s returned no recognized status", owner, repo, branch, sha)
+	}
 }
 
 // compareNotAvailable reports whether body is GitHub's answer that it cannot build a comparison's

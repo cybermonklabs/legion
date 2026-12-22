@@ -239,6 +239,12 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
 	now := r.clock.Now()
 	headErr := r.reconcilePullRequestHeads(ctx, now)
+	if err := repairResultsBranchAnswers(ctx, r.pool, r.github, "", ""); err != nil {
+		slog.Warn("dispatch delivery: repair results branch evidence", "error", err)
+	}
+	if err := repairMergedResultPairs(ctx, r.pool, r.github, "", 0); err != nil {
+		slog.Warn("dispatch delivery: repair results merge evidence", "error", err)
+	}
 	// The intake records the effects of each delivery it applies whether or not delivery is
 	// configured (a pull request's head among them), so their prune runs beside the head pass,
 	// ahead of every step the settings gate. A failure is logged, and the next pass prunes again.

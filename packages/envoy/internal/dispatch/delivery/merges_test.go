@@ -531,6 +531,36 @@ func TestResultsComparisonCapChargesRealSendsAcrossClients(t *testing.T) {
 	t.Fatalf("sent %d HTTP requests without exhausting the 60-send comparison share", sends.Load())
 }
 
+func TestAnIncompleteComparisonResponseCannotBecomeAStoredNo(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const (
+		repo   = "acme/widgets"
+		commit = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+		merge  = "abababababababababababababababababababab"
+	)
+	var sent atomic.Int32
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/compare/"+commit+"..."+merge, func(w http.ResponseWriter, _ *http.Request) {
+		if sent.Add(1) == 1 {
+			mustEncode(t, w, map[string]any{})
+			return
+		}
+		mustEncode(t, w, map[string]any{"status": "behind"})
+	})
+	client := fake.newTestClient()
+	branches := &Branches{}
+	if answer, err := branches.CommitHolds(ctx, pool, client, repo, commit, merge, time.Now()); answer != HoldUnknown || err == nil {
+		t.Fatalf("incomplete comparison = %v, %v; want unknown with a cause", answer, err)
+	}
+	if answer, err := branches.CommitHolds(ctx, pool, client, repo, commit, merge, time.Now()); answer != Holds || err != nil {
+		t.Fatalf("valid comparison after incomplete response = %v, %v; want holds", answer, err)
+	}
+	if sent.Load() != 2 {
+		t.Fatalf("sent %d comparisons, want one incomplete and one valid", sent.Load())
+	}
+}
+
 // The landing of a branch on the base it merged into is a merged pull request whose head is
 // that branch: LandingOf lists each, newest merge first, with its merge commit and final head,
 // whatever spelling of the repository its row carries. A pull request still open from that

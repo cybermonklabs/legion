@@ -452,21 +452,27 @@ func WithLimits(limits Limits) Option {
 // ErrComparisonBudgetExhausted is a results comparison refused before a REST send.
 var ErrComparisonBudgetExhausted = errors.New("comparison budget exhausted")
 
-func (c *Client) admitResultsComparison(ctx context.Context) error {
+var ErrResultsRepairBudgetExhausted = errors.New("non-CI repair and history fill budget exhausted")
+
+func (c *Client) admitResultsRead(ctx context.Context) error {
+	scope, maximum, exhausted := "results-comparison:", 60, ErrComparisonBudgetExhausted
+	if githubrate.ResultsRepair(ctx) {
+		scope, maximum, exhausted = "results-repair:", 240, ErrResultsRepairBudgetExhausted
+	}
 	ledger, ok := c.limits.(interface {
 		AdmitReadSend(context.Context, string, int) (bool, error)
 	})
 	if !ok {
-		return errors.New("the shared comparison budget is unavailable")
+		return errors.New("the shared results read budget is unavailable")
 	}
 	bounded, cancel := context.WithTimeout(ctx, LimitRecordTimeout)
 	defer cancel()
-	ok, err := ledger.AdmitReadSend(bounded, "results-comparison:"+c.rateApp, 60)
+	ok, err := ledger.AdmitReadSend(bounded, scope+c.rateApp, maximum)
 	if err != nil {
-		return fmt.Errorf("check the comparison budget: %w", err)
+		return fmt.Errorf("check the shared results read budget: %w", err)
 	}
 	if !ok {
-		return ErrComparisonBudgetExhausted
+		return exhausted
 	}
 	return nil
 }

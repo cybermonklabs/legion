@@ -83,6 +83,26 @@ func (t restTransport) RoundTrip(req *http.Request) (*http.Response, error) { re
 
 func (c *Client) buildREST() error {
 	httpClient := *c.http
+	transport := httpClient.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	if ordinary, ok := transport.(*http.Transport); ok {
+		// Metered reads must not replay on an idle HTTP/1 or reused HTTP/2
+		// connection below the admission point. Go does not retry a failed
+		// exchange on a new HTTP/1 connection.
+		singleSend := ordinary.Clone()
+		singleSend.DisableKeepAlives = true
+		protocols := new(http.Protocols)
+		protocols.SetHTTP1(true)
+		singleSend.Protocols = protocols
+		httpClient.Transport = restTransport(func(req *http.Request) (*http.Response, error) {
+			if githubrate.ResultsComparison(req.Context()) || githubrate.ResultsRepair(req.Context()) {
+				return singleSend.RoundTrip(req)
+			}
+			return ordinary.RoundTrip(req)
+		})
+	}
 	base := accesslog.GitHubTransport(httpClient.Transport)
 	apiBase := c.base + "/"
 	origin, err := url.Parse(apiBase)
@@ -136,8 +156,8 @@ func (c *Client) buildREST() error {
 			// API origin must not inherit App attribution after its credential is removed.
 			bounded = githubrate.WithApp(bounded, c.rateApp)
 		}
-		if githubrate.ResultsComparison(bounded) && c.isAPIOrigin(req.URL) {
-			if err := c.admitResultsComparison(bounded); err != nil {
+		if (githubrate.ResultsComparison(bounded) || githubrate.ResultsRepair(bounded)) && c.isAPIOrigin(req.URL) {
+			if err := c.admitResultsRead(bounded); err != nil {
 				if req.Body != nil {
 					_ = req.Body.Close()
 				}
@@ -158,6 +178,12 @@ func (c *Client) buildREST() error {
 	httpClient.Transport = restTransport(func(req *http.Request) (*http.Response, error) {
 		// net/http can copy Authorization to another port or a subdomain. Check every
 		// hop before the counter or network sees the credential.
+		if (githubrate.ResultsComparison(req.Context()) || githubrate.ResultsRepair(req.Context())) && !c.isAPIOrigin(req.URL) {
+			if req.Body != nil {
+				_ = req.Body.Close()
+			}
+			return nil, errors.New("GitHub redirected a metered results read outside its API origin")
+		}
 		if req.Header.Get("Authorization") != "" && !c.isAPIOrigin(req.URL) {
 			req = req.Clone(req.Context())
 			req.Header.Del("Authorization")

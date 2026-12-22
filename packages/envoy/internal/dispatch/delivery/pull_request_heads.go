@@ -4101,6 +4101,13 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	if written.applied && head.incomplete.By != "" && cutOrHeadless {
 		logHeadStamp(ctx, in.tuning.log, repoFull, number, attributed.incompleteErr)
 	}
+	if written.applied && head.State == "merged" && head.MergeCommitSHA != "" {
+		repair, cancel := context.WithTimeout(ctx, commitCompareBound)
+		defer cancel()
+		if err := repairMergedResultPairs(repair, in.pool, in.github, repoFull, number); err != nil {
+			in.tuning.log.Warn("dispatch delivery: leave results merge evidence for reconcile", "repo", repoFull, "number", number, "error", err)
+		}
+	}
 	return attributed.messages, nil
 }
 

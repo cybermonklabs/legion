@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/poolguard"
@@ -1402,6 +1403,7 @@ func (c *comparisonReader) onNamedBranch(
 	}
 	defaultBranch, read := c.defaultBranchIn(ctx, walked)
 	unknown, asked := false, false
+	unreadableHold := false
 	answer := delivery.BranchDoesNotCarry
 	for index, basis := range compared.bases {
 		merge := compared.merges[index]
@@ -1421,6 +1423,9 @@ func (c *comparisonReader) onNamedBranch(
 					answer = delivery.BranchDoesNotCarry
 					continue
 				case delivery.HoldUnknown:
+					cause := c.holdAnswers[[3]string{strings.ToLower(walked), result.CommitSHA, merge.commit}].cause
+					unreadableHold = unreadableHold || (cause != nil && delivery.RepositoryUnreadable(cause.err) &&
+						!errors.Is(cause.err, githubapp.ErrCompareNotFound))
 					unknown = true
 					continue
 				}
@@ -1435,7 +1440,7 @@ func (c *comparisonReader) onNamedBranch(
 	}
 	if asked && (unknown || answer == delivery.BranchUnseen || defaultBranch == noDefaultBranchNamed) {
 		reason := model.ReasonReadFailed
-		if read == delivery.RepositoryUnseen && !unknown {
+		if unreadableHold || (read == delivery.RepositoryUnseen && !unknown) {
 			reason = model.ReasonRepositoryUnreadable
 		}
 		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: reason, Repo: named}
