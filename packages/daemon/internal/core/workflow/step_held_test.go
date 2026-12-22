@@ -261,6 +261,37 @@ func TestAHoldEndedOnMainKeepsTheOnMainFactOnlyAtItsHead(t *testing.T) {
 	}
 }
 
+func TestS5RunCanRecoverOnMainAfterAReturn(t *testing.T) {
+	t.Parallel()
+	start := held()
+	a := &start.Tasks[0]
+	a.Line = append(a.Line[:2:2], a.Line[5])
+	a.PassedHead, a.PassedHeadOnMain = "h0", true
+	a.DepartingPull.Known = true
+	pr := heldPullRequest("h1")
+	pr.State = PullRequestMerged
+	middle, _ := Step(start, pullRequestAt(300, pr, true))
+	if a := middle.Tasks[0]; a.At != 3 || onMain(a) {
+		t.Fatalf("hold release left task at %d, on main %v; want its merge, off main", a.At, onMain(a))
+	}
+	back, effects := Step(middle, NewBackward(400, Backward{Task: "a", Role: Merger, To: Implementing,
+		ReturnTo: 2, Reason: "redo", By: cMerger}))
+	if a := back.Tasks[0]; a.At != 2 || a.Pass != start.Tasks[0].Pass+1 {
+		t.Fatalf("backward left task at %d with %d returns, effects %v", a.At, a.Pass, effectKinds(effects))
+	}
+	run, _ := entryRun(back.Runs, "a", 2, Implementer)
+	reentered, effects := Step(back, NewReport(500, Report{Key: "implementation-after-return",
+		Claim: cImplementer, Role: Implementer, Task: "a", Generation: start.Generation, Serving: start.Generation,
+		Entry: run.Entry, Commit: pr.Head, Record: "record-after-return", Version: 2, Body: implBody}))
+	if a := reentered.Tasks[0]; a.At != 3 || onMain(a) {
+		t.Fatalf("new completion left task at %d, on main %v, effects %v", a.At, onMain(a), effectKinds(effects))
+	}
+	final, effects := Step(reentered, NewPullRequest(600, PullRequestEvent{Task: "a", PullRequest: pr, Cause: CauseMergeEntry}))
+	if a := final.Tasks[0]; !onMain(a) || a.Pass != start.Tasks[0].Pass+1 || !implements(a) || !isDone(a) {
+		t.Fatalf("final state does not refute no-back composition: task %+v, effects %v", a, effectKinds(effects))
+	}
+}
+
 // heldPullRequest is task a's pull request #42, open at head on the issue's own branch, whose
 // working copy is the issue's.
 func heldPullRequest(head string) PullRequest {
