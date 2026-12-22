@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-import { rm, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import {
   DISPATCH_AS_OF_HEADER,
@@ -389,6 +389,7 @@ async function startSession(
     readonly mainRecords?: boolean;
     readonly silentCommand?: boolean;
     readonly heldCommand?: boolean;
+    readonly firstNoticeOnClaimedRole?: boolean;
     readonly answerNonToolCalls?: boolean;
   } = {}
 ): Promise<CardSession> {
@@ -400,9 +401,11 @@ async function startSession(
     mainRecords = false,
     silentCommand = false,
     heldCommand = false,
+    firstNoticeOnClaimedRole = false,
   } = options;
   const { binary, nats } = setup();
   const { root, home, workspace, sessions } = await ompRoot(binary, "card-delivery-omp-", cleanup);
+  const claimedSession = firstNoticeOnClaimedRole ? randomUUID() : undefined;
 
   const startupHold = holdStartup ? Promise.withResolvers<void>() : undefined;
   let startupEnd: string | undefined;
@@ -592,11 +595,18 @@ async function startSession(
           ENVOY_NATS_URL: nats,
           DISPATCH_URL: base,
           DISPATCH_TOKEN,
+          ...(claimedSession === undefined
+            ? {}
+            : {
+                ENVOY_SESSION_ROLE: "card-delivery",
+                ENVOY_SESSION_ROLE_SESSION: claimedSession,
+                ENVOY_CARD_WAKE_RECORD_FILE: path.join(root, "wake.jsonl"),
+              }),
           // A held startup's registration pass gets the row's time left as its deadline, so the
           // pass never ends the hold, only the bounds `startupEnded` names.
           ...(holdStartup ? { ENVOY_PASS_DEADLINE_MS: String(Math.floor(timeLeft())) } : {}),
         },
-        args,
+        args: claimedSession === undefined ? args : ["--session-id", claimedSession, ...args],
         onFrame: (frame) => {
           frames.push(frame);
           if ("type" in frame && frame.type === "response" && "id" in frame) {
@@ -1230,6 +1240,30 @@ test.skipIf(skip)(
     expect(handOver(card)).toBe("idle");
   }
 );
+
+test.skipIf(skip)("a claimed idle RPC session’s first role notice reaches the model", async () => {
+  const session = await startSession({ firstNoticeOnClaimedRole: true });
+  const claimed = await session.until("the real extension to claim the role", () =>
+    session.requests.find(
+      (request) => request.path === "/v1/roles/set" && request.body.session_id === session.sid
+    )
+  );
+  expect(claimed.body.role).toBe("card-delivery");
+  await session.settled();
+  expect(session.turns).toHaveLength(0);
+
+  const notice = await session.card("claimed-first-notice");
+  try {
+    const turn = await session.nextTurn("the first model request to include the role notice");
+    expect(conversation(turn.request).split(notice)).toHaveLength(2);
+    expect(turn.index).toBe(0);
+    turn.reply([text("Read the role notice.")]);
+    await probe(session, 1);
+  } finally {
+    const trace = await readFile(path.join(session.root, "wake.jsonl"), "utf8").catch(() => "");
+    console.info(`Claimed role startup-card trace:\n${trace || "(empty)"}`);
+  }
+});
 
 // The third hand-over an Envoy card can be given (extensions/envoy.ts, `handCard`): the inert
 // card, a steer with `triggerTurn: false`. A BTW is answered on Dispatch and never shown as a
