@@ -118,7 +118,6 @@ Two notes on what the script had to learn about its own surface:
 
 ## In CI
 
-In every merge group and train, a test leg of `.github/workflows/ci.yaml` runs `//packages/daemon:go_vet_e2e`, which runs `go vet -tags e2e ./...` (which also compiles the e2e-tagged Stage 4a harness) in `packages/daemon`, and its `test-x86_64` job runs this script as `//scripts:stage1_skeleton_test`, with `LEGION_E2E_PG_DSN` pointing at the job's Postgres service, so the script runs no docker of its own there.
-That job installs `tmux` (`.github/actions/install-tmux`), without which the daemon refuses to start, and the pinned `jj` (`.github/actions/install-jj`), which the daemon resolves at boot and refuses to start without.
-The test runner provides `psql` and libpq.
-The hosted proof in `.github/workflows/e2e.yaml` also uses the runner's PostgreSQL client and connects to that workflow's PostgreSQL service.
+Run this proof as `bazel test //scripts:stage1_skeleton_test` on a host with Go, tmux, jj and the PostgreSQL client installed.
+Set `LEGION_E2E_PG_DSN` to the PostgreSQL server for the proof.
+The script creates and drops its own database on that server.
