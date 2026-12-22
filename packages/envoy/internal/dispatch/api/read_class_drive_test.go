@@ -106,6 +106,11 @@ const searchRecorded = "the id of the search's own record, which each search mak
 const postHistoryStatement = `\bleft\s+join\s+lateral\s*\(\s*select\s+id,\s*body,\s*edited_by,\s*edited_at\s+from\s+post_body_history\b`
 
 var projectControllerReadStatement = statementOf(`\bfrom\s+projects\s+p\s+left\s+join\s+project_controllers\b`)
+
+// projectTelemetryProjectRead is loadProject's read from the handler's requireProjectV2 check,
+// distinct from the route's visibility queries. It runs even without a telemetry reader.
+var projectTelemetryProjectRead = statementOf(`^\s*select\s+key,\s*name,\s*gated_steps,\s*default_repo,\s*proven_sessions,\s*created_at\s+from\s+projects\s+where\s+key\s*=\s*\$1\s*$`)
+
 var issueMapReadStatement = statementOf(`\bwith\s+recursive\s+map_subtree\s+as\b`)
 
 // accessorVersionRead is a read of document versions through the versions accessor: a select of
@@ -152,6 +157,18 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v2/projects/{key}/controller": {
 		target:    "/api/v2/projects/$project/controller",
 		statement: projectControllerReadStatement,
+	},
+	// The drive has no telemetry reader. Both reports still load the seeded project and answer
+	// 200 with telemetry not_configured, as they do on a deployment without a reader.
+	"GET /api/v2/projects/{key}/delivery": {
+		target:    "/api/v2/projects/$project/delivery?from=2026-12-01T00:00:00Z&to=2026-12-08T00:00:00Z",
+		statement: projectTelemetryProjectRead,
+		volatile:  []volatileMember{{"computed_at", readTime}},
+	},
+	"GET /api/v2/projects/{key}/pipeline": {
+		target:    "/api/v2/projects/$project/pipeline?at=2026-12-07T12:00:00Z",
+		statement: projectTelemetryProjectRead,
+		volatile:  []volatileMember{{"computed_at", readTime}},
 	},
 	"GET /api/v1/projects/{key}/related": {
 		target:    "/api/v1/projects/$relatedProject/related?title=Drive+every+row&text=The+issue+page+lists+every+open+ask",
