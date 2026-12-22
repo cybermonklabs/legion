@@ -198,7 +198,9 @@ structure ReleaseFacts (st : Stepping) (i : Nat) : Prop where
   unheld : (heldT st i).state ≠ TaskHeld ∧ (heldT st i).state ≠ TaskHeldForChildren ∧
     (heldT st i).state ≠ TaskAwaitingChildren ∧ (heldT st i).agentHeldByChildren = false
   alone : ∀ u ∈ st.s.tasks, u.id = (heldT st i).id → u = heldT st i
-  noOccupant : ∀ o ∈ st.s.runningAgents, o.task ≠ (heldT st i).id
+  noPrimary : ∀ o ∈ st.s.runningAgents, o.task = (heldT st i).id →
+    CIFix.runsAt (heldT st i).ciFix o.place 0 = true
+  placeFree : CIFix.runsAt (heldT st i).ciFix (heldT st i).«at» 0 = false
 
 theorem releaseFacts {P : List (String × Int64)} {st : Stepping} {i : Nat} (h : InvAt P st.s)
     (hval : invalidAgentWait st.s (heldW st i) = "") (hready : agentWaitReady st.s i = true) : ReleaseFacts st i := by
@@ -213,12 +215,21 @@ theorem releaseFacts {P : List (String × Int64)} {st : Stepping} {i : Nat} (h :
   have halone : ∀ u ∈ st.s.tasks, u.id = (heldT st i).id → u = heldT st i := fun u hu he =>
     task_of_id hN hti' hu he
   refine ⟨hlt, hmem, hti', hid, hrun, hw, hat, by rw [hat]; exact hok, by rw [hat]; exact hcl,
-    h.2.1.2.2.2.2.1 _ hmem, halone, fun o ho he => ?_⟩
-  obtain ⟨u, hu, hu', hidle⟩ := h.2.2.2.2 o ho
-  obtain rfl := halone u hu (hu'.trans he)
-  rcases hidle with ⟨hi, -⟩ | ⟨-, hj⟩
-  · exact absurd (hw.symm.trans hi.2) (by decide)
-  · exact absurd (hw.symm.trans hj) (by decide)
+    h.2.1.2.2.2.2.1 _ hmem, halone, ?_, ?_⟩
+  · intro o ho he
+    obtain ⟨u, hu, hu', hOcc⟩ := h.2.2.2.2 o ho
+    obtain rfl := halone u hu (hu'.trans he)
+    rcases hOcc with ⟨⟨hIdle, -⟩ | ⟨-, hj⟩, -⟩ | hRepair
+    · exact absurd (hw.symm.trans hIdle.2) (by decide)
+    · exact absurd (hw.symm.trans hj) (by decide)
+    · exact hRepair.running
+  · have hr := ((waitReady_iff st.s i).mpr hready).2.2.1
+    have hTask : taskWithId st.s (heldW st i).task = some (heldT st i) := by
+      rw [taskWithId_eq, hti]
+      rfl
+    apply Bool.eq_false_iff.mpr
+    intro hh
+    exact hr (Or.inl (by rw [show st.s.agentWaiters.getD i default = heldW st i from rfl, hTask, Option.any_some, ← hat]; exact hh))
 
 theorem released_tasks (st : Stepping) (i : Nat) :
     (released st i).s.tasks = putTask st.s.tasks (heldIdx st i) (releasedT st i) := rfl

@@ -399,7 +399,7 @@ theorem enteredAs_owed_sub {X Y : Stepping} {t : Task} {c : Handoff} {reason : S
   · intro hc hb
     obtain ⟨ms, ot, op, tail, h1, h2, h3, h4, h5, h6⟩ := hR (hc ∘ hCH.mp) (hb ∘ hbusy.mp)
     exact ⟨ms, ot, op, tail, h1, fun x hx => mootOf_owed_sub hS hsub (h2 x hx), h3,
-      by simpa only [hS] using h4, by simpa only [hS] using h5, h6⟩
+      by simpa only [hS, nextEntry] using h4, by simpa only [hS] using h5, h6⟩
 
 /-! ## The theorem -/
 

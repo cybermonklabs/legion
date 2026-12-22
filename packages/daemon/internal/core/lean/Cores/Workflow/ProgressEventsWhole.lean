@@ -34,8 +34,8 @@ theorem releaseFree_keeps {P : List (String × Int64)} {st : Stepping} {i : Nat}
                  outcome := Core.Started } }).mono fun x hx => List.mem_cons_of_mem _ hx
   -- the released task's wait ends first, so withdrawing its held start leaves no task waiting on nothing (the
   -- release writes both; neither reads the other)
-  have K2 := putTask_keeps K1 hF.lt (releasedT st i) rfl rfl rfl (fun _ => hF.unheld)
-    (fun hp => absurd (hF.running.symm.trans hp) (by decide)) (fun _ _ _ _ => Or.inl ⟨⟨hF.running, rfl⟩, hF.step⟩)
+  have K2 := putTask_keeps K1 hF.lt (releasedT st i) rfl rfl rfl rfl (fun _ => hF.unheld)
+    (fun hp => absurd (hF.running.symm.trans hp) (by decide)) (fun _ _ _ _ _ => Or.inl ⟨⟨hF.running, rfl⟩, hF.step⟩)
     (fun x hx _ => hx) (Or.inl ⟨List.mem_cons_self, by dsimp only; decide⟩)
   have hN : ((putTask st.s.tasks (heldIdx st i) (releasedT st i)).map (·.id)).Nodup := by
     rw [putTask, map_id_set' (l := st.s.tasks) (i := heldIdx st i) (x := releasedT st i) rfl]; exact hi.1.1.1
@@ -48,13 +48,22 @@ theorem releaseFree_keeps {P : List (String × Int64)} {st : Stepping} {i : Nat}
   have K4 : ProgressEntry.Keeps (((heldT st i).id, (heldT st i).«at») :: P) (heldHold st i).2 := K3.fr hFr
   have hra : (heldHold st i).2.s.runningAgents = st.s.runningAgents := hFr.1.running
   obtain ⟨hid, hl, -, hat, hst, hw, -⟩ := view_eq hv
+  have hkey : PrimaryAtKey (heldHold st i).2.s ((heldHold st i).2.s.tasks.getD (heldIdx st i) default) := by
+    intro u hu huid o ho he hf
+    have hN' := (ids_of_view hFr.1.tasks) ▸ hN
+    have hEq := C5Frames.eq_of_ids_nodup hN' hu (getD_mem (by rw [hlen]; exact hF.lt)) huid
+    subst u
+    have hr := hF.noPrimary o (hra ▸ ho) (he.trans hid)
+    exact absurd hf (by rw [view_ciFix hv, hr]; decide)
   refine enterReady_agent_keeps K4 (by rw [hlen]; exact hF.lt) rfl (by rw [hst]; exact hF.running) (by rw [hw])
     (by rw [Rows.stepAt_congr hl, hat]; exact hF.step) (by rw [Rows.stepAt_congr hl, hat]; rfl)
-    (by rw [hid, hat]; exact List.mem_cons_self)
-    (fun _ _ o ho => by rw [hra] at ho; rw [hid]; exact hF.noOccupant o ho) (fun x hx hne => ?_) _ _ _ _ _ _
-  rcases List.mem_cons.mp hx with rfl | hx
-  · exact absurd (by rw [hid]) hne
-  · exact hx
+    (by rw [hid, hat]; exact List.mem_cons_self) hkey (fun x hx hne => ?_) _ ?_ _ _ _ _ _
+  · rcases List.mem_cons.mp hx with rfl | hx
+    · exact absurd (by rw [hid]) hne
+    · exact hx
+  · intro _
+    rw [view_ciFix hv, hat]
+    exact hF.placeFree
 
 theorem releasesKeep : ReleasesKeep := fun _ _ _ hb hval hready hh => releaseFree_keeps hb hval hready hh
 
@@ -81,7 +90,7 @@ theorem eventKeeps_awaitAgent : EventKeeps step EventAwaitAgent := by
   rw [hpend]
   have h0 : ProgressEntry.Keeps P { s, effects := [], «at» := e.«at» } := ProgressEntry.Keeps.start h
   obtain ⟨st, heq, hK⟩ := awaitAgent_keeps_of (at_ := e.«at») h (hok.1 hk)
-    (fun ti step hlt hid' hat hrun hw hst hcl hnm => by
+    (fun ti step hlt hid' hat hrun hw hst hcl hnm _hAgentFree => by
       have hstep : stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at» = (step, true) := by
         rw [hat]; exact hst
       -- the task waits for nothing, its start exempt; it enters the start as the release of a wait enters it
