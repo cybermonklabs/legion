@@ -573,13 +573,15 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	// A late completion by a role other than the architect, of a run whose step a plan version took
 	// off its task's line (runLeftLine), of a phase other than the one the task stands in, where the
-	// entry the claim serves differs from the role's entry now (completing, record.EntriesDiffer) and
-	// the role runs no step at the phase the task stands in (record.Issue.RunsAt), is refused
-	// HANDOFF_NOT_CURRENT_PHASE in the released daemon's words (legion-v30.25.4's intake.EntryFence).
-	// The architect's completion instead reaches the core's ACCEPTANCE_IS_SIGN_OFF refusal. This
-	// check follows the completion's key and the finished-task refusal, but precedes GitHub, the
-	// Dispatch record and the fact, so it writes nothing and leaves the key unspent. The core owns
-	// the worker check (HANDOFF_NOT_THE_STEPS_WORKER).
+	// entry the claim serves and the entry position.roleEntry returns (completing) are both nonzero
+	// and differ (record.EntriesDiffer) and the role runs no step at the phase the task stands in
+	// (record.Issue.RunsAt), is refused HANDOFF_NOT_CURRENT_PHASE in the released daemon's words
+	// (legion-v30.25.4's intake.EntryFence). The architect's completion instead reaches the core's
+	// ACCEPTANCE_IS_SIGN_OFF refusal. This check follows the completion's key and the finished-task
+	// refusal and precedes GitHub, the Dispatch record and the fact, so it writes nothing and leaves
+	// the key unspent. Every other such completion goes on to the workflow core, which owns the
+	// worker check (HANDOFF_NOT_THE_STEPS_WORKER) and, where the task gives the role no place, reads
+	// the completion on its own run of that task where that run is found.
 	if works && role != claim.RoleArchitect && position.runLeftLine(role) && position.completion != stands {
 		if record.EntriesDiffer(entry, completing.Entry.Entry) && !issue.RunsAt(stands, role) {
 			s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE", notRunningPhaseCompletion(role, stands, grant.Issue))

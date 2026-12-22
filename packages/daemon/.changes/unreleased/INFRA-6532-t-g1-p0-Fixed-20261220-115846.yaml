@@ -1,20 +1,19 @@
 kind: Fixed
 body: >-
-  The workflow core reads a phase worker's completion of a task whose plan gives its role no step on
-  that task's own run — the run its claim names, where it is a run of that task and role — not on the
-  role's newest run of another task. A plan version that takes a task's merge off its line leaves that
-  task's merger run without a place, and a completion of it now completes its own task's row, or is
-  refused where its claim names another task's run. The read this corrects is latent: no completion
-  the daemon builds is taken on another task's row, since where the role's newest run is another
-  task's the worker check refuses it, its claim being another. A late report of a step a later plan
-  version removed, of a phase other than the one its task stands in, now gets one of three answers.
-  Where the role has a newer run of another task, the entry the report serves is behind it, and the
-  role runs no step at the task's phase, it is refused HANDOFF_NOT_CURRENT_PHASE, as the released
-  daemon refuses it. Where the role's newest run is another task's under another claim otherwise (a
-  joined worker's run among them, or a report that serves entry 0), it is refused
-  HANDOFF_NOT_THE_STEPS_WORKER. Where the role has no newer run, it is accepted on its own task's row.
-  Neither refusal records anything or writes a handoff record. A deployment role's late report of such
-  a step, of the phase its task stands in, is refused HANDOFF_NOT_CURRENT_STEP.
+  The workflow core reads and writes a phase worker's completion of a task whose plan gives its role
+  no step on that task's own run — the run its claim names, where it is a run of that task and role —
+  and that task's row, never on another task's run or row. A plan version that takes a task's merge
+  off its line leaves that task's merger run without a place, and a completion of it now completes its
+  own task's row. The worker check is unchanged: where the role's newest run is another claim's, the
+  completion is refused HANDOFF_NOT_THE_STEPS_WORKER, as before. The read this corrects is latent: no
+  completion the daemon builds was taken on another task's row, since the worker check refused it, its
+  claim being another. One answer changes. A late report, by a role other than the architect, of a step
+  a later plan version removed, of a phase other than the one its task stands in, where the entry it
+  serves and the role's current entry are both set and differ and the role runs no step at the task's
+  phase, is refused HANDOFF_NOT_CURRENT_PHASE, as the released daemon refuses it, before anything is
+  written, with its key unspent. Where the role's newest entry run is on a task a plan version deleted,
+  this refuses a report that was accepted before. Every other such report gets the workflow core's
+  usual answer.
 time: 2026-12-20T11:58:46Z
 custom:
     Issue: INFRA-6532
