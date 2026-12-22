@@ -51,21 +51,24 @@ theorem copy_returns :
 theorem endOnly_refused : ¬ ReturnRule endOnly := by
   intro h
   have := (h fixing 0 0 default "" default default (by decide) (by decide) (by decide) (by decide) (by decide)
-    (by unfold ImplementsAtSteps; decide) (by unfold Working; decide) (fun h => absurd h (by decide))).2.2.1
+    (by unfold ImplementsAtSteps; decide) (by unfold Working; decide) (fun h => absurd h (by decide))
+    (by decide +kernel)).2.2.1
   exact absurd this (by decide)
 
 /-- `noOp` does not raise the pass of a failed fix. -/
 theorem noOp_refused : ¬ ReturnRule noOp := by
   intro h
   have := (h fixing 0 0 default "" default default (by decide) (by decide) (by decide) (by decide) (by decide)
-    (by unfold ImplementsAtSteps; decide) (by unfold Working; decide) (fun h => absurd h (by decide))).2.1
+    (by unfold ImplementsAtSteps; decide) (by unfold Working; decide) (fun h => absurd h (by decide))
+    (by decide +kernel)).2.1
   exact absurd this (by decide)
 
 /-- `ignoreNonFix` does not return a failed tester. -/
 theorem ignoreNonFix_refused : ¬ ReturnRule ignoreNonFix := by
   intro h
   have := (h testerFailing 0 0 default "" default default (by decide) (by decide) (by decide) (by decide)
-    (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide) (fun h => absurd h (by decide))).2.1
+    (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide) (fun h => absurd h (by decide))
+    (by decide +kernel)).2.1
   exact absurd this (by decide)
 
 /-- info: 'Workflow.Faults.ReviewModelSol.copy_returns' depends on axioms: [propext, Classical.choice, Quot.sound] -/

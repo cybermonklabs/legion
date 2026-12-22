@@ -45,9 +45,9 @@ theorem wrong_ends {l : List Effect} {d : Int64} (h : EndsFailed l d) : EndsFail
   exact ⟨wrongPayload e, by simp only [List.getLast?_map, he, Option.map_some], hk, hr, hd⟩
 
 theorem wrong_starts_satisfy_return_rule : ReturnRule wrongReturnStarts := by
-  intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt hOwn
   obtain ⟨hd, hp, hs, hc0, he, hn⟩ :=
-    return_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+    return_own_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt hOwn
   refine ⟨hd, hp, ?_, hc0, wrong_ends he, ?_⟩
   · change starts _ st < ((returnWork st ti rt c reason ended worked).effects.map wrongPayload).countP (isStart _)
     rw [wrong_count]
@@ -124,9 +124,9 @@ def duplicateReturnStarts : ReturnFn := fun st ti rt c reason ended worked =>
   { out with effects := duplicateStarts out.effects }
 
 theorem duplicate_starts_satisfy_return_rule : ReturnRule duplicateReturnStarts := by
-  intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt hOwn
   obtain ⟨hd, hp, hs, hc0, ⟨e, he, hek, her, hed⟩, hn⟩ :=
-    return_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+    return_own_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt hOwn
   refine ⟨hd, hp, ?_, hc0, ⟨e, duplicate_last he hek, hek, her, hed⟩, ?_⟩
   · change starts _ st < (duplicateStarts _).countP (isStart _)
     rw [duplicate_count]
