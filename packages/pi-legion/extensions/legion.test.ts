@@ -2861,7 +2861,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     // The host starts a run before that run's messages (`agent_start`,
     // `packages/agent/src/agent-loop.ts:730-732, 797-808`). The start clears the end it saved for
-    // the run it continues (`AgentSession`, `agent-session.ts:6999-7005`), so the hidden
+    // the run it continues (`AgentSession`, `agent-session.ts:7138-7144`), so the hidden
     // run's end is its own and its pass reports it. Red when the hidden run's terminal end is taken
     // for a dropped continuation, or for a turn closed with no pass: that end then sends a third
     // report.
