@@ -14,7 +14,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -23,6 +25,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The commits reviewerWaitRig's GitHub stand-in answers acme/widgets#86 at, and the commit its
@@ -266,6 +270,122 @@ func TestReviewerWaitingForPullRequestStopsWhenIssueLeaves(t *testing.T) {
 	}
 	if starts := rt.CallsOf("Spawn"); len(starts) != 0 {
 		t.Fatalf("launches after the issue left = %+v, want none", starts)
+	}
+}
+
+func TestAClosedTreeRetiresAReviewerWaitingForItsPullRequest(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	for _, started := range []bool{true, false} {
+		name := "waiting reviewer"
+		if started {
+			name = "started reviewer"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			runner, sup, pool := runnerIn(t, phase.Implementing, "in_progress", &holderPublisher{}, quietLogger())
+			st := runner.trees.(*store.Store)
+			sup.store, sup.deps.Store = st, st
+			launchedClaim(t, sup, issue, issue, claim.RoleImplementer)
+			clock := reviewerWaitRig(t, sup, pool)
+			var logs syncBuffer
+			runner.log = slog.New(slog.NewJSONHandler(&logs, nil))
+			now := time.Now().UTC()
+			runner.now = func() time.Time { return now }
+			engine := workflow.New(runner.records, workflow.Config{
+				Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+				Clock: runner.now,
+			}, quietLogger(), workflowtest.Core)
+			runner.engine = engine
+			sup.deps.PluginContract = api.DaemonAPIVersion()
+			rt := sup.deps.Runtime.(*fake.Runtime)
+			token := mustClaimToken(t, issue, claim.RoleReviewer)
+			sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+			machine, _ := waitingReviewer(t, sup, pool)
+			waiting := machine.Claim()
+			if waiting.State != supervise.StateLaunching || waiting.Locator != nil || len(rt.CallsOf("Spawn")) != 1 {
+				t.Fatalf("reviewer did not wait without starting: state %s, locator %v", waiting.State, waiting.Locator)
+			}
+			if started {
+				recordReviewPullRequest(t, pool)
+				if n := clock.fire(30 * time.Second); n != 1 {
+					t.Fatalf("fired %d launch retries, want one", n)
+				}
+				machine.Wait()
+				generation := machine.Claim().Generation
+				if err := machine.Handle(ctx, supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses-reviewer", SessionFile: "/sessions/reviewer.jsonl", PluginContract: api.DaemonAPIVersion()}); err != nil {
+					t.Fatal(err)
+				}
+				if err := machine.Handle(ctx, supervise.RequestReady{Claim: token, Generation: generation, Session: "ses-reviewer"}); err != nil {
+					t.Fatal(err)
+				}
+				if got := machine.Claim(); got.State != supervise.StateReady || got.Locator == nil {
+					t.Fatalf("control reviewer did not start: state %s, locator %v", got.State, got.Locator)
+				}
+			}
+			now = time.Now().UTC()
+			if _, err := pool.Exec(ctx, `update outbox set next_at = $2 where id = $1`, waiting.LastStartRow, now.Add(2*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+
+			applyFact(t, pool, "dispatch", "backlog", intake.DispatchIssue{Key: issue, Type: "issue.updated",
+				Seq: 6, Status: "backlog", ResolvedRepo: "acme/widgets", Title: "Workflow", Rank: "U"}, engine)
+			applyFact(t, pool, "outbox", "linger", intake.LingerExpired{Issue: issue, Generation: 1}, engine)
+			for range 2 {
+				now = now.Add(time.Second)
+				rows, err := runner.listDue(ctx, issue, []record.OutboxKind{record.OutboxKindSupervise}, now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, row := range rows {
+					if err := runner.runRow(ctx, row); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			var startExists bool
+			if err := pool.QueryRow(ctx, `select exists (select 1 from outbox where id = $1)`, waiting.LastStartRow).Scan(&startExists); err != nil || startExists {
+				t.Fatalf("the invalid first-message start did not finish: still queued %t, read error %v\n%s", startExists, err, logs.String())
+			}
+			live, err := st.TreeLive(ctx, "legion", issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored, found, err := st.ClaimOfProject(ctx, "legion", token)
+			if err != nil || !found || stored.State != supervise.StateRetired {
+				t.Fatalf("stored reviewer: found=%t, state=%s, read error %v; want retired before the launch retry\n%s", found, stored.State, err, logs.String())
+			}
+			t.Logf("stored reviewer %s: %s", token, stored.State)
+			if releases := len(rt.CallsOf("CleanupTree")); live || releases != 1 {
+				t.Fatalf("closed tree %s: live=%t, runtime cleanups=%d; want confirmed cleanup once\n%s", issue, live, releases, logs.String())
+			}
+			t.Logf("tree %s: cleanup confirmed, one runtime release", issue)
+
+			server := api.NewServer("127.0.0.1", 0, api.Options{
+				Supervisor: sup, Project: "legion", DispatchProject: "LEGION", OperatorToken: testOperatorToken,
+			})
+			httpServer := httptest.NewServer(server.Handler)
+			t.Cleanup(httpServer.Close)
+			d := &daemon{t: t, ctx: ctx, client: httpServer.Client(), base: httpServer.URL}
+			for _, view := range d.claims() {
+				if view.Token == token {
+					t.Fatalf("operator inventory includes reviewer %s of the closed tree", token)
+				}
+			}
+			if view := d.claim(token); view.State != string(supervise.StateRetired) {
+				t.Fatalf("operator lookup of %s = %s, want retired", token, view.State)
+			}
+			t.Logf("operator inventory omits %s, but exact-token lookup returns it retired", token)
+			clock.fire(30 * time.Second)
+			machine.Wait()
+			wantStarts := 1
+			if started {
+				wantStarts++
+			}
+			if got, starts := machine.Claim(), len(rt.CallsOf("Spawn")); got.State != supervise.StateRetired || got.Locator != nil || starts != wantStarts {
+				t.Fatalf("after the launch retry was due, reviewer is %s, locator %v, starts %d; want retired with no locator and %d starts", got.State, got.Locator, starts, wantStarts)
+			}
+		})
 	}
 }
 
