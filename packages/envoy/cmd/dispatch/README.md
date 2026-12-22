@@ -216,8 +216,10 @@ go test -tags multiprocess -count=1 -timeout 30m ./cmd/dispatch  # two servers, 
 bash scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
 bash scripts/build-dispatch-build.sh --commit edb69e0d7588ec037847182e74a04a343a0664c9 --out "$TMPDIR/dispatch-first-rollout"
 bash scripts/build-dispatch-build.sh --commit 4cf2bd80d2bb68ead8850588867fa1cc707a0461 --out "$TMPDIR/dispatch-rank-first"
+bash scripts/build-dispatch-build.sh --commit 0b42e195a94068fd4143a73b2791b4f1c62e5e51 --out "$TMPDIR/dispatch-include-parent"
 DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-previous" DISPATCH_FIRST_ROLLOUT_BUILD="$TMPDIR/dispatch-first-rollout" \
   DISPATCH_RANK_FIRST_BUILD="$TMPDIR/dispatch-rank-first" \
+  DISPATCH_INCLUDE_PARENT_BUILD="$TMPDIR/dispatch-include-parent" \
   go test -tags twobuild -count=1 -timeout 30m ./cmd/dispatch   # this build beside earlier ones
 ```
 

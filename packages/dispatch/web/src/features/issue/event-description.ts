@@ -436,6 +436,12 @@ function describe(event: DispatchEvent): string | SentencePart[] {
         ? `${kept} for an hour and no session took it`
         : `${kept} and Envoy no longer held it to keep again`;
     }
+    // A record of a run is a row of the event log no issue owns, so no issue's events list holds
+    // one and no line of the log reads it. The case answers `never`, in the words a type this build
+    // does not know reads in.
+    case "step.recorded":
+    case "plan.recorded":
+      return `Event recorded: ${event.type}`;
   }
   return event satisfies never;
 }
