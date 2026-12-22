@@ -12,16 +12,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/tools/quality/internal/process"
 	"github.com/sjawhar/legion/tools/quality/internal/processtest"
 )
+
+func TestMain(m *testing.M) {
+	os.Exit(testwait.Run(m))
+}
 
 func TestRunsCancellationHelper(t *testing.T) {
 	processtest.Helper(t)
 }
 
 func TestCallCancellationPreservesItsCauseAndStopsItsSession(t *testing.T) {
-	t.Setenv("QUALITY_FAKE_GH", "")
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
