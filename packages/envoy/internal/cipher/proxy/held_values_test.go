@@ -220,7 +220,7 @@ func TestACachedValueIsNotANewRelease(t *testing.T) {
 	if got := b.grantUsed(t, grantID); got != used+1 {
 		t.Fatalf("the cached calls wrote %d grant.used rows; want none", got-used-1)
 	}
-	if err := b.grants.RevokeGrant(t.Context(), grantID, b.enrollmentID); err != nil {
+	if err := b.grants.RevokeGrant(t.Context(), grantID, b.enrollmentID, nil); err != nil {
 		t.Fatalf("revoke the grant: %v", err)
 	}
 	if after := b.call(client, held); after.status != http.StatusProxyAuthRequired || after.code != codeGrantNotLive || len(after.seen) != 0 {
