@@ -19,7 +19,14 @@ import (
 
 const pausedV87Predecessor = "7a5969af083f634b7d189a758c6760cabd0dbead"
 
-var v87NoWayBackShapes = []int{20261202073002, 20261211045931, 20261212194018}
+// v87NoWayBackShapes are the migrations after legion-v28.13.1 whose headers say they carry no way
+// back, in version order: the answer loop's seven and the two claims-index migrations. The
+// documented ways back leave each one's schema, so the reference receives each one's own SQL in
+// this order and the schema diff allows nothing else.
+var v87NoWayBackShapes = []int{
+	20261202073000, 20261202073001, 20261202073002, 20261202073003, 20261202073004, 20261202073005,
+	20261202073007, 20261211045931, 20261212194018,
+}
 
 func proveV87EarlyWayBack(t *testing.T, db earlyV87Databases, pausedBefore v87Snapshot) {
 	t.Helper()
@@ -96,13 +103,17 @@ func proveV87EarlyWayBack(t *testing.T, db earlyV87Databases, pausedBefore v87Sn
 		}
 	}
 
+	retainedSet := slices.Sorted(slices.Values(retained))
+	if !slices.Equal(retainedSet, v87NoWayBackShapes) {
+		t.Fatalf("v87 way back left migrations %v with no way back, want exactly %v", retainedSet, v87NoWayBackShapes)
+	}
 	for _, version := range v87NoWayBackShapes {
 		migration, exists := byVersion[version]
-		if !exists || !slices.Contains(retained, version) {
+		if !exists {
 			t.Fatalf("v87 expected migration %d's documented no-way-back shape", version)
 		}
-		// Only the empty reference receives these three native DDL blocks. The older database
-		// under test keeps whatever the documented ways back left, including records.
+		// Only the empty reference receives these native DDL blocks. The older database under
+		// test keeps whatever the documented ways back left, including records.
 		v87PSQL(t, old, "reference-"+migration.Name, migration.SQL)
 	}
 	v87PSQL(t, old, "reference-sign-off-placeholder.sql", `alter table step_starts add column sign_off_placeholder boolean not null default false;`)

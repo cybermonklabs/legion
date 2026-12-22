@@ -170,7 +170,8 @@ Separately, the early paused copy runs the ordered ways back and boots the relea
 That is the `legion` of the release's `legion-linux-amd64.tar.gz`, whose sha256 `e3e401688a99d9f525570e7894ac72b6373c5e20d13c4cad39f462ca95ef960c` and `legion version` the driver checks, and whose running process it reads from `/proc`.
 It runs `legion config check` and `legion start` on the tmux runtime that release ships, beside the archived v28.13.1 Dispatch, and reads its `/healthz` and `/legion/v1/state`.
 For 30 seconds after it serves, the driver reads each claim's recorded process and the panes of the daemon's tmux server: a new process or a pane is a launch, and `v87-earlier-boot-launches.json` must list none.
-Its schema comparison uses a fresh database migrated by that archive, with `step_starts.sign_off_placeholder` and the three documented retained shapes added only to the reference.
+Its schema comparison uses a fresh database migrated by that archive, with `step_starts.sign_off_placeholder` and, in version order, the own SQL of each of the nine migrations after that release that carry no way back (the answer loop's seven, `20261202073000` to `20261202073007`, `20261211045931_issues_lingering_roots` and `20261212194018_claims_without_deduplication`) added only to the reference.
+The way back fails when the migrations it left without a way back are any other set.
 After the migrations, every record the seven tables held before is still there, by its key (an issue, claim, pause, stored plan or plan task) or by its issue (a step start or a phase).
 The person closes the open child with `dispatch issue-update --status done` and reads it with `dispatch read`; the owners give their plan versions with `dispatch artifact --force`.
 Each runs this checkout's command line client against Dispatch's own routes, as a personal token of the person.
