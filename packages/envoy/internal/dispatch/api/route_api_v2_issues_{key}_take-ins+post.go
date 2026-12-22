@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-const issueTakeInPattern = "/issues/{key}/take-in"
+const issueTakeInPattern = "/issues/{key}/take-ins"
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
@@ -26,7 +26,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"A successful move includes the taken_in receipt in its issue.updated event. The 200 answer gives the issue, the receipt and whether it changed. " +
 			"A replay returns the stored result. Moving the issue does not discharge its checks. The issue's ordinary parent, priority and closed-issue rules still apply.",
 		Handler:  s.takeInIssue,
-		Resource: "take-in", Kind: kindCollection,
+		Resource: "take-ins", Kind: kindCollection,
 		Body: requestBody{Kind: bodyJSON, Type: issueTakeInInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: issueTakeInAnswer{}, Refusals: []routeAnswer{
 			{Status: http.StatusConflict, Body: parentStatusConflictBody{}},

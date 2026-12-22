@@ -33,7 +33,7 @@ func (c *HTTPClient) TakeIn(ctx context.Context, key string, req TakeInRequest) 
 		Issue   issueResponse `json:"issue"`
 		TakenIn TakeInReceipt `json:"taken_in"`
 	}
-	if err := c.requestKeyed(ctx, http.MethodPost, "/api/v2/issues/"+url.PathEscape(key)+"/take-in", req.Operation, req, &answer); err != nil {
+	if err := c.requestKeyed(ctx, http.MethodPost, "/api/v2/issues/"+url.PathEscape(key)+"/take-ins", req.Operation, req, &answer); err != nil {
 		return TakeInAnswer{}, err
 	}
 	return TakeInAnswer{Issue: answer.Issue.issue(), TakenIn: answer.TakenIn}, nil

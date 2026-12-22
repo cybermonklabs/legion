@@ -346,7 +346,8 @@ func TestEveryRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T) {
 		}
 	}
 
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	rig := newBrokerTokenRig(t)
+	handler, database, served := rig.handler, rig.database, rig.served
 	createTestProject(t, handler, "ACME")
 
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -604,6 +605,36 @@ func TestEveryRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T) {
 					t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
 				}
 				assertDueDateMember(t, decodeBody[map[string]json.RawMessage](t, resp), want, "DELETE /api/v2/issues/{key}/claim")
+			},
+		},
+		{
+			name: "POST /api/v2/issues/{key}/take-ins",
+			run: func(t *testing.T) {
+				created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+					"project": "ACME", "title": "Receiving Legion tree", "labels": []string{"legion"}, "force": true,
+				}, "alice")
+				requireTaken(t, "file the receiving tree", created, http.StatusCreated)
+				parent := decodeBody[model.Issue](t, created).Key
+				caller := newBrokerCaller(t)
+				const token = "due-date-take-in-daemon"
+				rig.broker.Says(token, liveDaemonTokenOf(caller.jkt, "ACME"))
+				published := rig.serve(caller.presenting(t, http.MethodPut, "/api/v1/issues/"+parent+"/role-holders", token,
+					map[string]any{"holders": []issueRoleHolder{architectOf(childStatusArchitect)}}))
+				requireTaken(t, "publish the receiving architect", published, http.StatusOK)
+
+				body := issueTakeInTestBody(parent, nil, parent, childStatusArchitect, false)
+				request := caller.presenting(t, http.MethodPost, "/api/v2/issues/"+key+"/take-ins", token, body)
+				request.Header.Set("Idempotency-Key", body["operation"].(string))
+				response := rig.serve(request)
+				requireTaken(t, "take in the issue with a due date", response, http.StatusOK)
+				answer := decodeBody[struct {
+					Issue   map[string]json.RawMessage `json:"issue"`
+					Changed bool                       `json:"changed"`
+				}](t, response)
+				if !answer.Changed {
+					t.Fatalf("take-in did not move the issue: %s", response.Body)
+				}
+				assertDueDateMember(t, answer.Issue, want, "POST /api/v2/issues/{key}/take-ins issue")
 			},
 		},
 	}

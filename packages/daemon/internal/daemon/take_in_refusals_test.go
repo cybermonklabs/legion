@@ -91,7 +91,7 @@ func TestPendingTakeInSettlesWhenDispatchRefuses(t *testing.T) {
 				}
 				proxy := httputil.NewSingleHostReverseProxy(origin)
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-					if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/take-in") {
+					if takeInPOST(req) {
 						if attempts.Add(1) == 1 {
 							close(arrived)
 						}
@@ -111,7 +111,7 @@ func TestPendingTakeInSettlesWhenDispatchRefuses(t *testing.T) {
 								http.Error(w, err.Error(), http.StatusBadRequest)
 								return
 							}
-							key := strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, "/api/v2/issues/"), "/take-in")
+							key := strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, "/api/v2/issues/"), "/take-ins")
 							w.Header().Set(dispatch.IdempotencyKeyHeader, req.Header.Get(dispatch.IdempotencyKeyHeader))
 							w.Header().Set("Content-Type", "application/json")
 							_ = json.NewEncoder(w).Encode(map[string]any{

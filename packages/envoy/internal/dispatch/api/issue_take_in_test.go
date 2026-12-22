@@ -22,7 +22,7 @@ func init() { addTourSteps("issue take-in", issueTakeInTourSteps) }
 
 func issueTakeInTourSteps() []tourStep {
 	return []tourStep{{
-		Method: http.MethodPost, Pattern: "/issues/{key}/take-in", Status: http.StatusOK,
+		Method: http.MethodPost, Pattern: "/issues/{key}/take-ins", Status: http.StatusOK,
 		Missing: []tourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound, As: &tourCaller{Login: "alice"}}},
 		Setup: func(t *testing.T, tour *routeTour) tourRequest {
 			issue := tour.issue(t)
@@ -191,7 +191,7 @@ func TestArchitectTakeInChecksProvenAssignmentOnEveryIssueWrite(t *testing.T) {
 					issue := rig.issue(t, []string{"legion"}, "", "todo")
 					child := rig.issue(t, nil, issue, "triage")
 					keys := []string{root, branch, other, issue, child}
-					path := "/api/v2/issues/" + issue + "/take-in"
+					path := "/api/v2/issues/" + issue + "/take-ins"
 					daemon := rig.credential(t, legionDaemonToken)
 					for _, row := range []struct {
 						name, session, reason string
@@ -238,7 +238,7 @@ func TestArchitectTakeInChecksProvenAssignmentOnEveryIssueWrite(t *testing.T) {
 					t.Run("closed issue", func(t *testing.T) {
 						closed := rig.issue(t, nil, "", "done")
 						before := childStatusSnapshotOf(t, rig, closed, root, branch)
-						requireRefused(t, daemon.send(t, http.MethodPost, "/api/v2/issues/"+closed+"/take-in",
+						requireRefused(t, daemon.send(t, http.MethodPost, "/api/v2/issues/"+closed+"/take-ins",
 							issueTakeInTestBody(branch, nil, root, childStatusArchitect, false)), http.StatusConflict, "ISSUE_CLOSED")
 						requireChildStatusUnchanged(t, rig, before, closed, root, branch)
 					})
@@ -287,7 +287,7 @@ func TestArchitectTakeInChecksProvenAssignmentOnEveryIssueWrite(t *testing.T) {
 						member := rig.issue(t, nil, other, "triage")
 						keys := []string{root, branch, other, member}
 						before := childStatusSnapshotOf(t, rig, keys...)
-						response := daemon.send(t, http.MethodPost, "/api/v2/issues/"+member+"/take-in",
+						response := daemon.send(t, http.MethodPost, "/api/v2/issues/"+member+"/take-ins",
 							issueTakeInTestBody(branch, other, root, childStatusArchitect, true))
 						requireRefused(t, response, http.StatusConflict, "TAKE_IN_HELD")
 						if !strings.Contains(response.Body.String(), foreignTakeInArchitect) || !strings.Contains(response.Body.String(), other) {
@@ -301,7 +301,7 @@ func TestArchitectTakeInChecksProvenAssignmentOnEveryIssueWrite(t *testing.T) {
 						rig.publishRoles(t, oldParent, architectOf(foreignTakeInArchitect))
 						keys := []string{root, branch, oldParent, member}
 						before := childStatusSnapshotOf(t, rig, keys...)
-						response := daemon.send(t, http.MethodPost, "/api/v2/issues/"+member+"/take-in",
+						response := daemon.send(t, http.MethodPost, "/api/v2/issues/"+member+"/take-ins",
 							issueTakeInTestBody(branch, oldParent, root, childStatusArchitect, true))
 						requireRefused(t, response, http.StatusConflict, "TAKE_IN_HELD")
 						if !strings.Contains(response.Body.String(), foreignTakeInArchitect) || !strings.Contains(response.Body.String(), oldParent) {
@@ -363,7 +363,7 @@ func TestIssueTakeInLeavesItsAgreedChecksOwed(t *testing.T) {
 		":::check{#owed surface=\"cli\" run=\"go test ./...\"}\nRun the original tests.\n:::\n")
 	before := checkOf(t, readResults(t, rig.handler, issue), "owed")
 	send := issueTakeInKeyedDaemon(t, rig)
-	response := send(t, "/api/v2/issues/"+issue+"/take-in", issueTakeInTestBody(root, oldParent, root, childStatusArchitect, false))
+	response := send(t, "/api/v2/issues/"+issue+"/take-ins", issueTakeInTestBody(root, oldParent, root, childStatusArchitect, false))
 	requireTaken(t, "take the issue with a check", response, http.StatusOK)
 	(ruleRig{database: rig.database}).requireIssue(t, issue, "todo", root)
 	if count := countRows(t, rig.database, `select count(*) from events where issue_key = $1 and type = 'child.removed' and payload->>'child_key' = $2`, oldParent, issue); count != 1 {
@@ -387,7 +387,7 @@ func TestIssueTakeInRefusesWhenTheReceivingRootChanged(t *testing.T) {
 		"/api/v1/issues/"+reserved, map[string]any{"parent": outer}), http.StatusOK)
 
 	issue := rig.issue(t, nil, "", "todo")
-	path := "/api/v2/issues/" + issue + "/take-in"
+	path := "/api/v2/issues/" + issue + "/take-ins"
 	keys := []string{issue, parent, reserved, outer}
 	before := childStatusSnapshotOf(t, rig, keys...)
 	send := issueTakeInKeyedDaemon(t, rig)
@@ -434,7 +434,7 @@ func TestIssueTakeInRefusesClaimsPlacedAfterTheDaemonRead(t *testing.T) {
 			requireTaken(t, "claim the issue after the daemon's read", claim, http.StatusOK)
 			before := childStatusSnapshotOf(t, rig, keys...)
 
-			response := send(t, "/api/v2/issues/"+issue+"/take-in", body)
+			response := send(t, "/api/v2/issues/"+issue+"/take-ins", body)
 			requireRefused(t, response, http.StatusConflict, "TAKE_IN_HELD")
 			refusal := decodeBody[refusalAnswer](t, response)
 			if !strings.Contains(refusal.Error, holder) || !strings.Contains(refusal.Error, held) {
@@ -451,7 +451,7 @@ func TestIssueTakeInAlreadyUnderTheParentAnswersAfterArchitectReplacement(t *tes
 	root := rig.issue(t, []string{"legion"}, "", "in_progress")
 	rig.publishRoles(t, root, architectOf(oldTakeInArchitect))
 	issue := rig.issue(t, nil, "", "todo")
-	path := "/api/v2/issues/" + issue + "/take-in"
+	path := "/api/v2/issues/" + issue + "/take-ins"
 	send := issueTakeInKeyedDaemon(t, rig)
 	body := issueTakeInTestBody(root, nil, root, oldTakeInArchitect, false)
 	first := send(t, path, body)
