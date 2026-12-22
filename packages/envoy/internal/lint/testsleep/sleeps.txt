@@ -41,7 +41,6 @@ internal/dispatch/api/issue_closed_at_test.go 1
 internal/dispatch/api/priority_members_append_cost_test.go 1
 internal/dispatch/api/projection_store_test.go 1
 internal/dispatch/api/reading_approval_test.go 1
-internal/dispatch/api/rewrite_define_test.go 1
 internal/dispatch/api/search_embed_beside_read_test.go 1
 internal/dispatch/api/search_items_test.go 1
 internal/dispatch/api/search_meaning_bound_test.go 1
