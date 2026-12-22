@@ -312,8 +312,8 @@ func seedWaitingRows(rig *waitRig, payloads map[record.OutboxKind]record.OutboxP
 			if err != nil {
 				return fmt.Errorf("build the %s row: %w", kind, err)
 			}
-			if _, err := record.DecodeOutboxPayload(row); err != nil {
-				return fmt.Errorf("decode the %s row: %w", kind, err)
+			if _, unreadable := record.DecodeOutboxPayload(row); unreadable != nil {
+				return fmt.Errorf("decode the %s row: %v", kind, unreadable)
 			}
 			if ids[kind], err = record.NewStore().EnqueueID(rig.t.Context(), tx, row); err != nil {
 				return err

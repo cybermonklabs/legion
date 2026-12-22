@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // AttestingStep is plan.StepAttests at the step's stored type: sign-off must not depend on itself.
@@ -423,13 +424,16 @@ func (s *Postgres) queueAttestationRecord(ctx context.Context, tx pgx.Tx, a Atte
 // one of the key (outboxInOrder). A key whose rows have gone is queued again at each boot, which
 // Dispatch takes as the fact it holds and appends nothing for.
 func (s *Postgres) QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project string) (int, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return 0, err
+	}
 	rows, err := tx.Query(ctx, `select a.issue, a.generation, a.task, a.attester, a.position, a.entry, a.attempt,
 			a.source_head, a.read_head, a.verdict, a.report
 		from task_attestations a join issues i on i.key = a.issue and i.generation = a.generation
 		where i.project = $1 and i.phase <> 'done'
 			and not exists (select 1 from outbox o where o.kind = $2 and o.issue = a.issue
-				and (o.payload->>'generation')::bigint = a.generation and o.payload->>'task' = a.task
-				and o.payload->>'attester' = a.attester and (o.payload->>'place')::int = a.position)
+				and o.payload->'generation' = to_jsonb(a.generation) and o.payload->>'task' = a.task
+				and o.payload->>'attester' = a.attester and o.payload->'place' = to_jsonb(a.position))
 		order by a.issue, a.generation, a.task, a.attester, a.position`, project, string(OutboxKindAttestationRecord))
 	if err != nil {
 		return 0, fmt.Errorf("read the attestations of %s's open runs: %w", project, err)
