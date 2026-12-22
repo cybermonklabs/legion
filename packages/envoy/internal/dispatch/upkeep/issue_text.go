@@ -6,6 +6,8 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // IssueTextReadOptions controls whether to return full text and lock vector rows.
@@ -28,13 +30,14 @@ type IssueTextState struct {
 	markIDs []int64
 }
 
-const issueTextMarks = `select m.key, m.source, m.id, m.xid, m.written_at,
+var issueTextMarks = `select m.key, m.source, m.id, m.xid, m.written_at,
 	encode(sha256(convert_to(body.text, 'UTF8')), 'hex'), case when $3 then body.text end,
-	coalesce(octet_length(v.markdown), 0)
+	coalesce(octet_length(vt.markdown_text), 0)
 	from search_upkeep_marks m
 	left join artifact_versions v on m.source = 'issue_text' and v.id = m.version_id
+	cross join lateral (select ` + versions.TextOf("v") + ` offset 0) vt(markdown_text)
 	cross join lateral (
-		select case when m.source = 'issue_text' then issue_embedding_text(m.title, v.markdown) end offset 0
+		select case when m.source = 'issue_text' then issue_embedding_text(m.title, vt.markdown_text) end offset 0
 	) body(text)
 	where m.source = any($1) and m.source in ('issue_text', 'issue_item') and (m.source = 'issue_text' or $4)
 	  and m.key = any($2) and pg_visible_in_snapshot(m.xid, pg_current_snapshot()) order by m.id`
