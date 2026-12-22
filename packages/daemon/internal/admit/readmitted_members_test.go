@@ -63,23 +63,26 @@ func putClaimRow(t *testing.T, pool *pgxpool.Pool, root, key string, token claim
 	})
 }
 
-// readmittedTree records the running tree runningTree seeds and moves its root to backlog and back
-// to todo, as the controller's restart did on 2026-11-23. The backlog parks the root and gives its
-// slot to LEGION-750; the todo re-admits it at generation 2, where it waits in the line.
+// readmittedTree records the running tree runningTree seeds and moves its root to icebox and back
+// to todo, a re-admission. The icebox takes the root out of the workflow and gives its slot to
+// LEGION-750; the todo re-admits it at generation 2, where it waits in the line. (On 2026-11-23 the
+// controller's restart was a backlog and a todo; a Dispatch backlog now keeps the root in the
+// workflow and its todo restores the same run, so the re-admission these cases read takes a status
+// that leaves the workflow.)
 //
 // With cleaned false the root comes back inside its linger, so its tree's lifecycle stands open
 // under the workflow, as INFRA-3118's did on 2026-11-23. With cleaned true the tree's cleanup was
-// reserved between the backlog and the todo, as after a linger that ended.
+// reserved between the icebox and the todo, as after a linger that ended.
 func readmittedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, cleaned bool) {
 	t.Helper()
 	runningTree(t, pool, cleaned)
-	apply(t, pool, admission, "root-backlog", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "backlog", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
-	if got := issue(t, pool, rmRoot); !got.Lingers() || got.Status != "backlog" {
-		t.Fatalf("the parked %s = %#v, want it lingering in backlog", rmRoot, got)
+	apply(t, pool, admission, "root-icebox", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "icebox", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
+	if got := issue(t, pool, rmRoot); !got.Lingers() || got.Status != "icebox" {
+		t.Fatalf("the parked %s = %#v, want it lingering in icebox", rmRoot, got)
 	}
 	if !holdsSlot(t, pool, rmActive) || holdsSlot(t, pool, rmRoot) {
-		t.Fatalf("the slots after %s's backlog = %#v, want %s promoted onto the slot it gave back", rmRoot, slots(t, pool), rmActive)
+		t.Fatalf("the slots after %s's icebox = %#v, want %s promoted onto the slot it gave back", rmRoot, slots(t, pool), rmActive)
 	}
 	if cleaned {
 		inTx(t, pool, func(tx pgx.Tx) {
@@ -584,7 +587,7 @@ func slotChanges(t *testing.T, pool *pgxpool.Pool) []slotChange {
 	return changes
 }
 
-// A root moved to backlog and back to todo while its project is paused comes back with its tree's
+// A root moved to icebox and back to todo while its project is paused comes back with its tree's
 // slots and wait marks of the generation before still standing, since a paused pass releases
 // nothing and the re-admission ends the linger that release reads. The re-admission frees them
 // all, each slot with its state event from its index to null, as a daemon with a workflow queues
@@ -618,8 +621,8 @@ func TestReadmittedMembersOfARootMovedOutAndBackDuringAPauseComeBackAfterTheResu
 		{
 			name: "a member holds the cap's one slot and the root's was given back for a wait",
 			before: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				apply(t, pool, admission, "active-backlog", intake.DispatchIssue{Key: rmActive, ResolvedRepo: "acme/widgets", Seq: 2,
-					Type: "issue.updated", Status: "backlog", Title: rmActive, Rank: "A", HandedOver: handed}, admission.engine)
+				apply(t, pool, admission, "active-icebox", intake.DispatchIssue{Key: rmActive, ResolvedRepo: "acme/widgets", Seq: 2,
+					Type: "issue.updated", Status: "icebox", Title: rmActive, Rank: "A", HandedOver: handed}, admission.engine)
 				releaseForWait(t, pool, rmRoot)
 				takeSlot(t, pool, rmImplementing)
 			},
@@ -636,8 +639,8 @@ func TestReadmittedMembersOfARootMovedOutAndBackDuringAPauseComeBackAfterTheResu
 			runningTree(t, pool, false)
 			row.before(t, pool, admission)
 			pause := pauseTestProject(t, pool, fixedNow)
-			apply(t, pool, admission, "root-backlog", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-				Status: "backlog", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
+			apply(t, pool, admission, "root-icebox", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+				Status: "icebox", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
 			var freed []slotChange
 			for _, slot := range slots(t, pool) {
 				if slot.Issue == rmRoot || slices.Contains(rmMembers, slot.Issue) {
