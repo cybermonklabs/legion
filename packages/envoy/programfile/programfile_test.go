@@ -23,7 +23,7 @@ import (
 // failed so under load (TestTheSessionStorageProbeClassifiesWhatOhMyPiSaid/refuses, one run in
 // 660).
 //
-// Not parallel: its forks are the condition it measures.
+//nolint:paralleltest // its forks are the condition it measures.
 func TestAProgramWrittenWhileTheProcessForksRuns(t *testing.T) {
 	dir := t.TempDir()
 	testexec.RunsBeside(t, 400, func(i int) error {
@@ -44,7 +44,7 @@ func TestAProgramWrittenWhileTheProcessForksRuns(t *testing.T) {
 // run met 1 to 3 refusals in 400 runs, and none in one of five, with Append's lock taken out; five
 // give a fork five spans a run.
 //
-// Not parallel: its forks are the condition it measures.
+//nolint:paralleltest // its forks are the condition it measures.
 func TestAProgramAppendedToWhileTheProcessForksRuns(t *testing.T) {
 	dir := t.TempDir()
 	testexec.RunsBeside(t, 400, func(i int) error {
@@ -68,7 +68,7 @@ func TestAProgramAppendedToWhileTheProcessForksRuns(t *testing.T) {
 // opens with the caller's flag: os.O_EXCL refuses a file already there and leaves it as it was,
 // and os.O_TRUNC writes over one.
 //
-// Not parallel: it sets the process's umask.
+//nolint:paralleltest // it sets the process's umask.
 func TestWriteGivesTheModeItNamesAndOpensWithTheFlag(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "program")
