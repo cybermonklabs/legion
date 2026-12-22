@@ -1,8 +1,4 @@
-import {
-  type DOMSerializer,
-  drawCellLineWidths,
-  type ProseMirrorNode,
-} from "@legion/proof-editor/display";
+import { drawCellLineWidths, type ProseMirrorNode } from "@legion/proof-editor/display";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import {
@@ -123,14 +119,15 @@ function collectAskHosts(element: HTMLElement, parsed: ProseMirrorNode): readonl
 export type BeforeMarkdownAttach = (body: ParentNode) => void;
 
 /** How a surface fills its element from the parsed document: `MarkdownBody` serializes the whole
- *  tree, `MarkdownPreview` one line of inline content. The serializer is the engine's: the
- *  schema's own, except that it writes a Dispatch picture as the placeholder a `DispatchPicture`
- *  portals into (`markdown-engine.ts`). `taskComments` says which of the tree's `<!-- -->` nodes
- *  are the task form's comment, which every paint draws as nothing (`./task-comments.ts`). */
+ *  tree, `MarkdownPreview` one line of inline content. The engine is the one that parsed it, whose
+ *  serializer is the schema's own, except that it writes a Dispatch picture as the placeholder a
+ *  `DispatchPicture` portals into (`markdown-engine.ts`), and whose `renderSpec` opens a node as
+ *  that serializer does. `taskComments` says which of the tree's `<!-- -->` nodes are the task
+ *  form's comment, which every paint draws as nothing (`./task-comments.ts`). */
 export type PaintMarkdown = (
   element: HTMLElement,
   parsed: ProseMirrorNode,
-  serializer: DOMSerializer,
+  engine: Pick<MarkdownEngine, "renderSpec" | "serializer">,
   taskComments: TaskCommentScope,
   beforeAttach?: BeforeMarkdownAttach
 ) => void;
@@ -867,7 +864,7 @@ export function useRenderedMarkdown(
       const beforeAttach = references === undefined ? prepareDraftMarkdown : undefined;
       const askDocument = references === undefined || Card === undefined ? undefined : parsed;
       const paintHeld = heldForPaint.current;
-      const serializer = paintHeld ? engine.heldSerializer : engine.serializer;
+      const paintEngine = paintHeld ? { ...engine, serializer: engine.heldSerializer } : engine;
       const finish = (prepared?: PreparedPaint, openFence = openMermaidFence): void => {
         settlePending();
         setAskHosts(
@@ -922,7 +919,7 @@ export function useRenderedMarkdown(
           releaseTheirPlace = keepTheReadersPlace(element);
         }
         if (replaceInSlices === undefined) {
-          paint(element, parsed, serializer, taskComments, beforeAttach);
+          paint(element, parsed, paintEngine, taskComments, beforeAttach);
           painted.current = markdown;
           paintedTree.current = tree;
           finish();
@@ -931,13 +928,7 @@ export function useRenderedMarkdown(
         setIsPending(true);
         let running = true;
         const stop = paintAcrossTasks(
-          replaceInSlices(
-            element,
-            parsed,
-            paintHeld ? { ...engine, serializer } : engine,
-            taskComments,
-            beforeAttach
-          ),
+          replaceInSlices(element, parsed, paintEngine, taskComments, beforeAttach),
           layoutBatch,
           () => {
             running = false;
@@ -973,13 +964,9 @@ export function useRenderedMarkdown(
             engine.parse(source, softBreaks, rawHtml)
           );
         const draft = inSlices
-          ? yield* retained.build(
-              parsed,
-              paintHeld ? { ...engine, serializer } : engine,
-              taskComments
-            )
+          ? yield* retained.build(parsed, paintEngine, taskComments)
           : document.createElement("div");
-        if (!inSlices) paint(draft, parsed, serializer, taskComments);
+        if (!inSlices) paint(draft, parsed, paintEngine, taskComments);
         beforeAttach?.(draft);
         // Run the link pass on fresh nodes so it cannot empty a retained portal's host.
         const prepared = {
