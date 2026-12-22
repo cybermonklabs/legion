@@ -418,7 +418,7 @@ func (r *rolePromptRuleLive) seed() {
 	for _, seeded := range r.seededRoles() {
 		seededNames = append(seededNames, fmt.Sprintf("%s on %s in %s", seeded.name, seeded.issue, seeded.phase))
 	}
-	r.note("seeded %s, each claim mid-launch, with no configured role prompt file; each pane uses the daemon's composition, and the daemon launches the controller",
+	r.note("seeded %s, each claim mid-launch; each pane uses the daemon's composition, and the daemon launches the controller",
 		strings.Join(seededNames, ", "))
 }
 
@@ -856,7 +856,7 @@ func descendantCarrying(root int, word string) int {
 // composer gives: the controller's two (ControllerPromptPaths) are held by the steps that run them
 // (controllerCarriesItsComposition, operatorControllerRuns), and no step of this proof runs the
 // compositions of a repository role file in `mode: replace` (ComposeReplaced,
-// ControllerReplacedPromptPaths) or of a role the deployment or a plan defines (ComposeStep).
+// ControllerReplacedPromptPaths) or of a role a plan defines (ComposeStep).
 func (r *rolePromptRuleLive) everyCompositionPrintsItsSize() {
 	r.t.Helper()
 	ran := func(composition string) bool {

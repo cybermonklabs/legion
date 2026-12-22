@@ -357,18 +357,13 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readAnswers, func(f *fileConfig, v *answersFile) { f.Answers = v }),
 		},
 		{
-			Name: rolesKey, Default: "the deployment defines no role of its own", RequiredBy: "no",
-			Description: "The roles the deployment defines of its own, which the loader and `legion config check` judge and the state's settings show, which `worker_backends`, `worker_stall_backstop_hours` and `role_config_files` take, and which a step of a plan names as it names Legion's. Each key is a role's name, " + roleGrammarWords + ", and none of Legion's own names or the names an issue pod uses for itself (" + codeWords(legionNames) + "), nor the name Legion gives a second or later agent of another role, that role's name with a dash and a number from 2, the role cut so that the name holds at most 32 characters, such as `planner-2`, or `checker-2` where `checker` is a role of `roles`; each value the role's `type` and `prompt_file`, and its optional `model` and `github_app`.",
-			Read:        reads(readRoles, func(f *fileConfig, v []Role) { f.Roles = v }),
-		},
-		{
-			Name: roleTypesKey, Default: "a role's type is one of Legion's five: " + codeWords(builtinTypes), RequiredBy: "no",
-			Description: "The types of a step the deployment adds to Legion's five, which a role of `roles` may then have: each " + roleGrammarWords + ", none of the five and named once.",
+			Name: roleTypesKey, Default: "Legion's five types of a step: " + codeWords(builtinTypes), RequiredBy: "no",
+			Description: "The types of a step the deployment adds to Legion's five, which the state's settings show: each " + roleGrammarWords + ", none of the five and named once. A role an issue's plan defines, by its block or by a repository's role file, may have any type of that grammar.",
 			Read:        reads(readRoleTypes, func(f *fileConfig, v []plan.Type) { f.RoleTypes = v }),
 		},
 		{
 			Name: "worker_backends", Default: "every role runs on Oh My Pi", RequiredBy: "no",
-			Description: "The issue roles that run on Claude Code instead of Oh My Pi: each key a phase worker's role (`planner`, `implementer`, `tester`, `reviewer`, `merger`) or a role of `roles`, each value `omp` or `claude`; the architect and the controller always run on Oh My Pi.",
+			Description: "The issue roles that run on Claude Code instead of Oh My Pi: each key a phase worker's role (`planner`, `implementer`, `tester`, `reviewer`, `merger`), each value `omp` or `claude`; the architect and the controller always run on Oh My Pi, and so does every role an issue's plan defines.",
 			Read:        reads(readWorkerBackends, func(f *fileConfig, v map[claim.Role]runtime.Backend) { f.WorkerBackends = v }),
 		},
 		{
@@ -377,13 +372,8 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readRoleConfigFiles, func(f *fileConfig, v map[claim.Role][]string) { f.RoleConfigFiles = v }),
 		},
 		{
-			Name: rolePromptFilesKey, Default: "each step role uses Legion's job text", RequiredBy: "no",
-			Description: "Replace the job text of a built-in step role with a nonblank file. Each key is one of " + codeWords(rolePromptFileRoles) + ". Each value is one path, relative to `legion.yaml` if not absolute. The role keeps Legion's headless mechanics and worker protocol.",
-			Read:        reads(readRolePromptFiles, func(f *fileConfig, v map[claim.Role]string) { f.RolePromptFiles = v }),
-		},
-		{
 			Name: "models", Default: "no model is listed", RequiredBy: "no",
-			Description: "The models a role an owner's plan defines may name, in the order an operator reads them back: each one word, as the role's harness takes it, and each named once. The model each role of `roles` names is listed after them, so `legion config check`, the served settings and the owner read one list.",
+			Description: "The models a role an owner's plan defines may name, in the order an operator reads them back: each one word, as the role's harness takes it, and each named once; `legion config check`, the served settings and the owner read this one list.",
 			Read:        reads(readModels, func(f *fileConfig, v []string) { f.Models = v }),
 		},
 		{
@@ -567,8 +557,8 @@ func podDefault(side, issue, controller string) string {
 }
 
 // codeWords is words as a description lists them: each in backticks, comma-separated, in order.
-// The descriptions of `roles` and `role_types` list from the lists the readers read (legionNames,
-// builtinTypes), so the table holds no copy of them.
+// The description of `role_types` lists from the list its reader reads (builtinTypes), so the
+// table holds no copy of it.
 func codeWords[W ~string](words []W) string {
 	quoted := make([]string, len(words))
 	for i, word := range words {
@@ -607,21 +597,11 @@ var nestedKeys = []memberGroup{
 		{Name: "every", Default: "none: a hook that names no `every` is refused", RequiredBy: "yes",
 			Description: "How many of the moves it counts fire the hook: it fires when those counts, added up, are a whole multiple of this number."},
 		{Name: "roles", Default: "none: a hook that names no `roles` is refused", RequiredBy: "yes",
-			Description: "The roles its words are put in front of, at least one, each one of implementer, tester, reviewer, planner and merger or a role of `roles`; the architect is refused, since the daemon's own wake to an architect is a notice."},
+			Description: "The roles its words are put in front of, at least one, each one of implementer, tester, reviewer, planner and merger; the architect is refused, since the daemon's own wake to an architect is a notice."},
 		{Name: "prompt", Default: "the words come from `prompt_file`", RequiredBy: "when the hook names no `prompt_file`: a hook carries the words it puts in front of its roles",
 			Description: "The words themselves, written in the file."},
 		{Name: "prompt_file", Default: "the words come from `prompt`", RequiredBy: "when the hook names no `prompt`: a hook carries the words it puts in front of its roles",
 			Description: "A file the words are read from at boot, resolved against the directory of the file that set it, as `instructions` is; a missing, unreadable or empty one refuses the boot."},
-	}},
-	{Path: rolesKey + ".<NAME>", Members: []member{
-		{Name: "type", Default: "none: a role that names no type is refused", RequiredBy: "yes",
-			Description: "The type of the role's steps: one of Legion's five (" + codeWords(builtinTypes) + ") or a type `role_types` names."},
-		{Name: "prompt_file", Default: "none: a role that names no prompt file is refused", RequiredBy: "yes",
-			Description: "The file of the prompt the role's agent starts with, the deployment's own words for it, resolved against the directory of the file that set it, as a hook's `prompt_file` is; boot, `legion config check` and `legion probe-boot` read it as they read a hook's, and refuse one that is missing, unreadable or empty."},
-		{Name: "model", Default: "the model the role's agent's own settings choose", RequiredBy: "no",
-			Description: "The model the role's agent runs, a non-empty string that does not begin with `-` and holds no white space, no control character and no format character, since it is one argument of the agent's command line and is printed as written: a leading hyphen would make it an option, white space would split it, and a control or a format character would not print as written; `legion config check` and the state's settings show it as written where it holds no token's run, and the key `roles.<NAME>.model` in its place otherwise."},
-		{Name: "github_app", Default: "`review`", RequiredBy: "no",
-			Description: "The GitHub App the role works as, `implement` or `review`; a role of the type `review` may name `review` alone."},
 	}},
 	{Path: "capabilities", Members: []member{
 		{Name: "decided", Default: "every capability the deployment leaves open is reported open", RequiredBy: "no",
@@ -629,9 +609,9 @@ var nestedKeys = []memberGroup{
 	}},
 	{Path: "github_apps", Members: []member{
 		{Name: "implement", Default: "none: a file that names no implement App is refused", RequiredBy: "yes",
-			Description: "The App the implement role works as — the implementer, the merger, each role of `roles` whose `github_app` is `implement` and each role of an issue's plan of the type implementation — whose token clones every pod's workspace and pushes and lands the change; with two Apps, no review of Legion's reviewer comes from it."},
+			Description: "The App the implement role works as — the implementer, the merger and each role of an issue's plan of the type implementation — whose token clones every pod's workspace and pushes and lands the change; with two Apps, no review of Legion's reviewer comes from it."},
 		{Name: "review", Default: "none: a file that names no review App is refused, unless `one_app_for_both_roles` is true, which gives the review role the implement App", RequiredBy: "when `one_app_for_both_roles` is not true",
-			Description: "The App every other role works as — architect, planner, tester, reviewer, each role of `roles` whose `github_app` is `review` or unset and each role of an issue's plan of another type or of none — whose token writes the reviews and the check runs the implement App may not."},
+			Description: "The App every other role works as — architect, planner, tester, reviewer and each role of an issue's plan of another type or of none — whose token writes the reviews and the check runs the implement App may not."},
 		{Name: "one_app_for_both_roles", Default: "false: the review role works as the review App, and the boot refuses one App for both roles", RequiredBy: "no",
 			Description: "A project's switch to one App: set true, every role works as the implement App, so `review` may be left out and a `review` that names another `app_id`, credential or `installations` than `implement` is refused. With a key, each role's token holds its own role's permissions; an App on `token_command` gives every role what its command's profile releases, and the daemon does not narrow it to the role's set. The boot reads that App's login and installations once for both roles and takes its login as the reviewer's, and a review from another account decides a round only where GitHub gives that account the type `User`. GitHub refuses an App's approval of a pull request the App opened, so switch a project only once no repository and base branch it merges into requires an approval that the review App can give."},
 	}},
@@ -753,7 +733,7 @@ var nestedKeys = []memberGroup{
 		{Name: "repository_cache", Default: "every cache runs on the daemon's own sizes and intervals", RequiredBy: "no",
 			Description: "The cache pod of each repository a live record names, which workspace-init uses to fill an issue pod's clone before GitHub supplies its delta."},
 		{Name: "setup", Default: "a role starts its Oh My Pi with nothing run first", RequiredBy: "no",
-			Description: "A command, as an argv, every role runs in its working directory with its own environment before each start of its Oh My Pi, which starts only once the command exits 0. It may install an Oh My Pi plugin marketplace from GitHub: such an install renames a directory in the role's home overlay, and gVisor's opaque mark on that directory stopped the pod's sandbox until legion-v19.18.1 mounted the overlay with `userxattr` (dispatch://INFRA-1262); a command that must stop no role skips the daemon-launched controller and exits 0 whatever step fails, as this short form does: `[/bin/sh, -c, '[ -z \"$LEGION_CONTROLLER\" ] || exit 0; cd ~ || exit 0; omp plugin marketplace remove <name> >/dev/null 2>&1; timeout 120 omp plugin marketplace add <owner>/<repo> && timeout 60 omp plugin install <plugin>@<name> --force && omp plugin enable <plugin>@<name> || echo \"skills install failed\" >&2; omp plugin marketplace remove <name> >/dev/null 2>&1; exit 0']` (docs/kubernetes.md, Configuration, gives the full example, which names the step that failed, and explains each step)."},
+			Description: "A command, as an argv, every role runs in its working directory with its own environment before each start of its Oh My Pi, which starts only once the command exits 0. It may install an Oh My Pi plugin marketplace from GitHub: such an install renames a directory in the role's home overlay, and gVisor's opaque mark on that directory stopped the pod's sandbox until legion-v19.18.1 mounted the overlay with `userxattr` (dispatch://INFRA-1262); a command that must stop no role skips the daemon-launched controller and exits 0 whatever step fails, as this short form does: `[/bin/sh, -c, '[ -z \"$LEGION_CONTROLLER\" ] || exit 0; cd ~ || exit 0; omp plugin marketplace remove <name> >/dev/null 2>&1; timeout 120 omp plugin marketplace add <owner>/<repo> && timeout 60 omp plugin install <plugin>@<name> --force && omp plugin enable <plugin>@<name> || echo \"skills install failed\" >&2; omp plugin marketplace remove <name> >/dev/null 2>&1; exit 0']` (docs/kubernetes/configuration.md, Configuration, gives the full example, which names the step that failed, and explains each step)."},
 		{Name: "skills_repository", Default: "", RequiredBy: "no",
 			Description: "Removed: a role installs its skills with Oh My Pi's own commands in `setup`; the loader refuses a file that still sets it."},
 		{Name: "test_postgres", Default: "`false`", RequiredBy: "no",

@@ -623,8 +623,8 @@ type sentences struct{ abandoned, ended bool }
 // text that tells the two apart, since two such texts can be the same word for word. The
 // relaunch's record is no task, and gets no such sentence.
 //
-// Each prompt to a review role — the reviewer, or a role of type review the deployment or the
-// claim's issue's plan defines (Machine.reviewsRecordedHead), the roles whose launch records a
+// Each prompt to a review role — the reviewer, or a role of type review the claim's issue's plan
+// defines (Machine.reviewsRecordedHead), the roles whose launch records a
 // head — names the recorded head its process was launched at (Claim.ReviewLaunchHead, the commit
 // LEGION_REVIEW_HEAD names and the optional `legion review-read` helper reads), where that is a
 // full commit ID: a reviewer's task names it just before its closing sentence, which
@@ -1293,12 +1293,8 @@ func (m *Machine) sendPending(ctx context.Context) error {
 		return nil
 	}
 	// Nor is a claim whose every `legion` call this daemon refuses for a stale plugin handed its
-	// task: it waits for the process the refresh lane's relaunch starts (staleRefusesClaim). It is
-	// asked below the three above and below the question of whether there is a task at all,
-	// because it is the costliest of the four: under Kubernetes, for a claim its cheap terms find
-	// stale, Deps.NoPluginInstall reads the plan of the claim's issue from the daemon's store, and
-	// every send of a claim holding nothing would otherwise pay for it.
-	if m.staleRefusesClaim(ctx) {
+	// task: it waits for the process the refresh lane's relaunch starts (staleRefusesClaim).
+	if m.staleRefusesClaim() {
 		return nil
 	}
 	// The definition of the claim's role on its issue (roleCommits) decides the rest of the send:
@@ -1313,7 +1309,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	}
 	// Nor is a claim whose task the daemon holds back for a reason the claim does not record
 	// (Deps.DeliveryWaits), told whether the claim's role is a review role on its issue: a review
-	// role the deployment or the issue's plan defines whose process runs in a pod whose role-init
+	// role the issue's plan defines whose process runs in a pod whose role-init
 	// prepares no recorded review commits for it is handed its task in the pod that replaces it,
 	// once its process runs there and is ready. The task is the held thing, under the one hold
 	// source a machine has (PendingTaskHold), since a claim holds at most one pending task, so the
@@ -2103,6 +2099,9 @@ func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generati
 func (m *Machine) RetireLookTask(ctx context.Context, look CheckLook, reported bool) (bool, error) {
 	m.mu.Lock()
 	defer m.unlock()
+	if m.evicted.Load() {
+		return false, ErrEvicted
+	}
 	m.section = "RetireLookTask"
 
 	retire := false
@@ -2586,7 +2585,8 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 	// A phase task's prompt puts the agent to work in its task's working copy, which its send
 	// adopts first. Until the agent takes that prompt (takeAck), it may work in either copy.
 	at, _ := d.phaseCopy(m.claim.Issue)
-	if at != "" && at != m.agentCopy {
+	copyChanged := at != "" && at != m.agentCopy
+	if copyChanged {
 		m.agentCopy = ""
 	}
 	send := &sending{id: d.ID, generation: generation, copy: at}
@@ -2635,13 +2635,16 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 		if err != nil {
 			ev = PromptRefused{Claim: token, Generation: generation, DeliveryID: d.ID, Request: request, Err: err, Started: started, send: send}
 		}
-		if err := m.Handle(working, ev); err != nil {
-			m.log.Error("supervise: prompt outcome", "delivery", d.ID, "error", err)
+		if handleErr := m.Handle(working, ev); handleErr != nil {
+			m.log.Error("supervise: prompt outcome", "delivery", d.ID, "error", handleErr)
+		} else if notify := m.deps.AdoptionCopyKnown; err == nil && copyChanged && notify != nil {
+			// An early turn could hold every copy while the send was outstanding. Once the
+			// acknowledgement publishes its copy, tasks in the other copies can go.
+			if v := m.view.Load(); v.State == StateWorking && v.AgentCopy == at {
+				notify(token)
+			}
 		}
-		m.mu.Lock()
-		m.goroutines--
-		m.idle.Broadcast()
-		m.mu.Unlock()
+		m.finishGoroutine()
 	}()
 	return nil
 }
@@ -2729,7 +2732,7 @@ func (m *Machine) roleEntry() int64 {
 
 // roleCommits is whether the claim's role commits to its issue's shared working copy in its phase
 // (Deps.RoleCommits, plan.RoleCommits.InPhase): by the definition of the role the issue's plan in
-// force gives it, else the deployment's or Legion's. It is read once for the launch the claim
+// force gives it, else Legion's. It is read once for the launch the claim
 // names (Claim.Generation) and the phase entry of its pending task (roleEntry), and kept for them
 // (Machine.committing): the launch that starts a process keeps the answer its spec carries
 // (runtime.SpawnSpec.PhaseCommits), or reads it as it builds the spec where the builder gave none
@@ -2774,7 +2777,7 @@ func (m *Machine) reviewsRecordedHead(ctx context.Context) (bool, error) {
 // rather than this claim's: an adoption made for a prompt that writes no phase commit only takes
 // the workspace from whichever role is working in it. A daemon with no GitHub Apps adopts
 // nothing. The controller has no checkout, and a review role (the reviewer, or a role of type
-// review the deployment or the issue's plan defines) reads evidence without writing a phase commit
+// review the issue's plan defines) reads evidence without writing a phase commit
 // to the issue's workspace.
 func (m *Machine) adopts(d Delivery, commits bool) bool {
 	return m.deps.Identity != nil && d.Phase != "" && commits

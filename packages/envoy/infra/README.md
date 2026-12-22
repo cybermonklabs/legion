@@ -232,7 +232,7 @@ the extraction, and fails on any other digest or when no line names the archive.
 `--cert-identity` pins the signer to this repository's `release-envoy-infra.yaml` read from `main`,
 `--source-ref` to a run started on `main`, and `--deny-self-hosted-runners` to a GitHub-hosted
 runner, so an archive attested by any other workflow, branch or runner in the repository fails;
-`--repo` alone checks only the repository (`docs/kubernetes.md`, "Pin by digest, never by tag",
+`--repo` alone checks only the repository (`docs/kubernetes/pin-by-digest-never-by-tag.md`, "Pin by digest, never by tag",
 explains each flag). `--version` prints the release's version, `<version>`. Put the binary on your
 `PATH`; the commands below call it `envoy-infra`.
 
@@ -366,6 +366,7 @@ is replaced can fail to start because the old pod has not mounted the certificat
 | `natsImage`, `reloaderImage`, `exporterImage` | required | nats-server, the chart's config reloader and its Prometheus exporter, each pinned by digest: `<name>@sha256:<64 lowercase hex digits>`. Chart 2.15.1 runs `nats:2.15.1-alpine`, `natsio/nats-server-config-reloader:0.24.0` and `natsio/prometheus-nats-exporter:0.20.2` by default. The `gcp` `natslive` tests run the chart's configuration on that reloader and exporter and on nats-server 2.15.4, and the `core` `natslive` tests run the rendered authorization on `nats:2.15.4-alpine` (`testnats.HubImage`); pin `natsImage` to a 2.15.4 or later release, since 2.15.1 to 2.15.3 can drop the answer to a JetStream request sent while a new server makes its reply subscription ([nats-io/nats-server#8823](https://github.com/nats-io/nats-server/issues/8823)). Pin each image's digest. |
 | `natsReplicas` | unset | Only with a session listener (`listener` or `tailnet.listener`): its `ENVOY_NATS_REPLICAS`, the copies JetStream keeps of every stream and bucket the listener creates, 1 to 3, since the hub runs three servers and JetStream refuses a stream with more copies than it has servers. Unset, the variable is unset and the listener keeps one copy. |
 | `streamMaxBytes` | unset | The byte limit of the listener's notification stream, at least 1, rendered as the session listener's `ENVOY_STREAM_MAX_BYTES`. With or without `tailnet` it sizes `maxFileStoreGb`, `diskSizeGb` and `natsMemory` (see [Sizing](#sizing)). Unset, the variable is unset and the listener sets no limit, so a deployed stream keeps the one it has. |
+| `notificationsRetention` | unset | Only with a session listener (`listener` or `tailnet.listener`): its `ENVOY_NOTIFICATIONS_RETENTION`, the retention of the listener's notification stream, `limits` or `interest` exactly as written. `limits` leaves the stream's retention as deployed. `interest` makes the listener switch `ENVOY_NOTIFICATIONS` to interest retention once its retention durable exists. Set `interest` only after every consumer of the stream runs a build that supports it, and in production only once the hub runs, pinned by digest, a nats-server build in which a consumer delete on an interest stream checks only the deleted consumer's messages, and a server start, a leader change and the switch to interest each read the stream once for all consumers, and the production-shaped load test passes at that build against limits retention: with consumers deleted, interest retention keeps limits retention's publish rate, a server restart and a leader change recover within production's grace, and the switch itself completes. On nats-server 2.15.4 each consumer delete held every publish for up to 16 seconds; a server restart or leader change, which checks every stored message against every consumer, was not healthy 30 minutes after a clean stop; and the switch itself checks the stream against every consumer (see [`ENVOY_NOTIFICATIONS_RETENTION`](../deploy/README.md#listener-settings)). Unset, the variable is unset and the listener keeps the deployed retention. |
 | `maxFileStoreGb` | see [Sizing](#sizing) | JetStream's `max_file_store`, in whole GiB, below `diskSizeGb`. |
 | `diskSizeGb` | see [Sizing](#sizing) | Each hub pod's claim, in whole GiB, above `maxFileStoreGb`. It is the StatefulSet's claim template: [The protected StatefulSet](#the-protected-statefulset) says how to grow it. |
 | `storageClassName` | the cluster's default class | The claims' StorageClass, a DNS subdomain. |
@@ -396,9 +397,10 @@ input:
 
 - an nkey seed (`bus.HoldsSeed`) in the hub's own name, first, then in any plain string input:
   `namespace`, `name`, `serviceName`, the images, `storageClassName`, `natsCpu`, `natsMemory`,
-  `priorityClassName`, an entry of any of the three namespace lists, a user's `machineId`,
-  `listenerMachineId` or `dispatchMachineId`, `routeAuthorization`'s `secretName`, `secretKey` and
-  `stage`, and, of `tailnet`, `serviceName`, `tailnetDnsName`, `tailscaleImage`, a tag,
+  `priorityClassName`, `notificationsRetention`, an entry of any of the three namespace lists, a
+  user's `machineId`, `listenerMachineId` or `dispatchMachineId`, `routeAuthorization`'s
+  `secretName`, `secretKey` and `stage`, and, of `tailnet`, `serviceName`, `tailnetDnsName`,
+  `tailscaleImage`, a tag,
   and, of `listener` or `tailnet.listener`, `image`, `seedSecretName`, `seedSecretKey`, `natsAudience`, `machineId`,
   `cpu`, `memory`, `oidcIssuer`, `oidcAudience`, `consumerNames`, and `clientNamespaces`,
   `allowedHosts` and `oidcAccounts` entries, and `authCallout`'s `issuer`, `xkey` and
@@ -416,6 +418,9 @@ input:
 - a `natsReplicas` outside 1 to 3, and a `natsReplicas` without a session listener (`listener` or
   `tailnet.listener`), which alone takes it;
 - a `streamMaxBytes` below 1;
+- a `notificationsRetention` other than `limits` or `interest`, the empty string included, and a
+  `notificationsRetention` without a session listener (`listener` or `tailnet.listener`), which
+  alone takes it;
 - a `maxFileStoreGb` below 1, at or above `diskSizeGb`, or, with `streamMaxBytes`, below the store
   that limit needs (see [Sizing](#sizing)), naming both inputs; a `diskSizeGb` at or below the
   `maxFileStoreGb` it gives by default;
@@ -672,10 +677,11 @@ Three more objects carry that pod:
 The listener runs as machine `<l>.machineId`, `tailnet.serviceName` by default with `tailnet` and
 required without it, and binds `0.0.0.0`, the address its own Service reaches it at. It connects
 to NATS at `serviceUrl` with `ENVOY_ALLOW_REMOTE_NATS=1`.
-`ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES` are set exactly when `natsReplicas` and
-`streamMaxBytes` are. `ENVOY_SENDER_MESSAGES_PER_MINUTE` and `ENVOY_SENDER_MESSAGE_BURST` are set
-exactly when `<l>.senderMessagesPerMinute` and `<l>.senderMessageBurst`
-are ([The listener's sender limit](#the-listeners-sender-limit)). Setting, changing or removing
+`ENVOY_NATS_REPLICAS`, `ENVOY_STREAM_MAX_BYTES` and `ENVOY_NOTIFICATIONS_RETENTION` are set exactly
+when `natsReplicas`, `streamMaxBytes` and `notificationsRetention` are.
+`ENVOY_SENDER_MESSAGES_PER_MINUTE` and `ENVOY_SENDER_MESSAGE_BURST` are set exactly when
+`<l>.senderMessagesPerMinute` and `<l>.senderMessageBurst` are
+([The listener's sender limit](#the-listeners-sender-limit)). Setting, changing or removing
 either changes the pod's environment, so the update rolls the pod as above. `ENVOY_CONSUMER_NAMES`
 is set exactly when `<l>.consumerNames` is, and a change to it rolls the pod the same way
 ([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)).
@@ -1065,7 +1071,7 @@ resources each of those is, the sandbox and the public origin in the paragraph u
 | Private services access range and connection | Cloud SQL receives a private IP on the component's VPC. | Not built |
 | Autopilot cluster | Enables the Secret Manager add-on, Secret Sync with rotation (GKE 1.33 or later; a new Secret Manager version reaches a synced Kubernetes Secret whose SecretProviderClass reads `versions/latest` without an apply), and Workload Identity. With `rbacSecurityGroup`, it names that security group for Google Groups for RBAC. | Built |
 | Cloud SQL instance, database, user and generated password | PostgreSQL 18 by default (`databaseVersion`), private IP only, automated backups and point-in-time recovery. The instance carries the database flag `cloudsql.enable_pg_textsearch` set to `on`, which preloads the `pg_textsearch` extension Dispatch's migrations create ([A cluster and a database instance the component does not make](#a-cluster-and-a-database-instance-the-component-does-not-make)). | Not built |
-| Kubernetes namespace (not with `existingNamespace`), ServiceAccounts `<hostname>` and `<hostname>-listener`, Secrets, ConfigMap and SecretProviderClass | The app's account, `<hostname>`, which Workload Identity lets mount the NATS seed, or whose projected token for `natsAudience` the NATS auth service admits, and whose projected token the app presents to the listener, and the listener's own, `<hostname>-listener`, which Workload Identity lets mount the seed, or whose projected token for `natsAudience` the NATS auth service admits, and which holds nothing else, so no listener pod carries the app's account; the generated application secrets (`<hostname>-dispatch`), the listener's generated bearer in a Secret of its own (`<hostname>-listener`, one key `ENVOY_API_TOKEN`), the Serve configuration (ConfigMap `<hostname>-serve`, rendered from the component's own names and registered after the Tailscale Service), and the NATS seed mount, SecretProviderClass `<hostname>-nats-seed`, which is not registered with `natsAudience` (and, with `azureEmbedKeySecret`, a second SecretProviderClass, `<hostname>-azure-embed-key`, for the Azure embedder's key, with `chatTokenSecret` a third, `<hostname>-chat-token`, for the answerer's bearer token, and with `legionStateTokens` a fourth, `<hostname>-legion-state-tokens`, for the Legion state intake's read-only bearers). | Not built |
+| Kubernetes namespace (not with `existingNamespace`), ServiceAccounts `<hostname>` and `<hostname>-listener`, Secrets, ConfigMap and SecretProviderClass | The app's account, `<hostname>`, which Workload Identity lets mount the NATS seed, or whose projected token for `natsAudience` the NATS auth service admits, and whose projected token the app presents to the listener, and the listener's own, `<hostname>-listener`, which Workload Identity lets mount the seed, or whose projected token for `natsAudience` the NATS auth service admits, and which holds nothing else, so no listener pod carries the app's account; the generated application secrets (`<hostname>-dispatch`), the listener's generated bearer in a Secret of its own (`<hostname>-listener`, one key `ENVOY_API_TOKEN`), the Serve configuration (ConfigMap `<hostname>-serve`, rendered from the component's own names and registered after the Tailscale Service), and the NATS seed mount, SecretProviderClass `<hostname>-nats-seed`, which is not registered with `natsAudience` (and, with `azureEmbedKeySecret`, a second SecretProviderClass, `<hostname>-azure-embed-key`, for the Azure embedder's key, and with `legionStateTokens` a third, `<hostname>-legion-state-tokens`, for the Legion state intake's read-only bearers). | Not built |
 | Tailscale Service `svc:<hostname>` | The name every reader reaches Dispatch at, which the component declares itself through the `tailscale` provider it is given: one port, `tcp:443`, no tags, and a comment naming `<hostname>.<tailnetDnsName>`, the tailnet name it serves. It requests no tags because the OAuth client that creates it may not be allowed to set any, and Tailscale refuses a Service whose requested tags that client may not set; the hosts' own `tags` are what auto-approve them as the Service's hosts, and a tailnet policy grants the Service by its name. It is a tailnet resource and no child of the cluster, so it is parented on the component alone, its `protect` follows `deletionProtection` rather than being fixed (a child's explicit `Protect` overrides what it would inherit, so a fixed one could be changed only by a resource transform on the component, `transforms` or `register_resource_transform` in Python, or a state edit), and it is registered after the Cloud SQL instance. The provider's create is an upsert, so one that already exists under that name is adopted, its comment and ports overwritten; the request carries no tags, and Tailscale's API reference does not say whether the live Service keeps its own ([Moving a stack that declares the Service itself](#moving-a-stack-that-declares-the-service-itself)). | Not built |
 | ServiceAccount `<hostname>-tailnet`, Role and RoleBinding `<hostname>-tailnet-tls` | The front door's pods run as an account of their own, which the Role lets `get` and `patch` the one Secret `<hostname>-tailnet-tls` and nothing else (no `create`, since the component creates it, and no `update`, since the pods send merge patches), so neither the app nor the listener, nor the account `serviceAccountSubject` names, can write the certificate. With `tailnetIdentity` the ServiceAccount carries `iam.gke.io/gcp-service-account: <googleServiceAccount>`. The pod does not automount the account's token: only `cert-publish`, which calls the API server, mounts it, so the tailnet-facing `tailscale` and `advertiser` containers hold no credential for the Secret. The RoleBinding names the Role by an output that waits on the Role's ID, so a preview that creates the Role leaves the name unknown and pulumi-kubernetes sends no server-side dry run of the binding, which an account without the `bind` verb would see refused as "not found" while the Role does not exist. | Not built |
 | Secret `<hostname>-tailnet-auth-key` (only with `tailnetAuthKey`) | The front door's Tailscale auth key, under `TS_AUTHKEY`. | Not built |
@@ -1206,11 +1212,11 @@ refusal is a `core.InputError` naming `existingCluster`, after the prefix
 - The Secret Manager add-on off, while a pod mounts a Secret Manager secret through the add-on's
   CSI driver: `existingCluster: cluster <name> in <location> has the Secret Manager add-on off:
   every pod mounts the NATS seed through it`. With `natsAudience` no pod mounts the seed, and only
-  the app's pod mounts a secret through the add-on: `azureEmbedKeySecret` when it is set,
-  `chatTokenSecret` when it is set, and `legionStateTokens` when it names any. The message then ends
-  `has the Secret Manager add-on off: the app's pod mounts <inputs> through it`, where `<inputs>` is
-  each of the three that is set, joined by `and`. With `natsAudience` and none of the three, the
-  lookup takes a cluster with the add-on off.
+  the app's pod mounts a secret through the add-on: `azureEmbedKeySecret` when it is set, and
+  `legionStateTokens` when it names any. The message then ends `has the Secret Manager add-on off:
+  the app's pod mounts <inputs> through it`, where `<inputs>` is each of the two that is set, joined
+  by `and`. With `natsAudience` and neither of the two, the lookup takes a cluster with the add-on
+  off.
 - No NetworkPolicy enforcement, which is neither Dataplane V2 (`datapathProvider`
   `ADVANCED_DATAPATH`) nor network policy on: `existingCluster: cluster <name> in <location>
   enforces no NetworkPolicy: its datapathProvider is "<provider>", not ADVANCED_DATAPATH, and its
@@ -2034,6 +2040,8 @@ Before registering any resources, the component refuses `natsReplicas` outside 1
 An unset input renders no environment variable: the replica count defaults to one copy, and the listener sets no byte limit, leaving a deployed stream's limit unchanged.
 Both inputs are independent of `natsInCluster`.
 
+Dispatch takes no `notificationsRetention`: the listener beside Dispatch holds no retention durable and leaves the stream's retention to the session listener (`gcp:ClusteredNatsHub`'s `notificationsRetention`).
+
 `senderMessagesPerMinute` and `senderMessageBurst` are the listener's sender limit
 ([The listener's sender limit](#the-listeners-sender-limit)): `ENVOY_SENDER_MESSAGES_PER_MINUTE`
 and `ENVOY_SENDER_MESSAGE_BURST`, each rendered only when its input is set, on the listener's
@@ -2384,10 +2392,9 @@ service-account token for the audience `azureFederationAudience` (plain; unset,
 `api://AzureADTokenExchange`), valid for an hour and rotated before it runs out, into the volume
 `azure-federation` at `/var/run/secrets/azure-federation/token`, which
 `DISPATCH_AZURE_FEDERATED_TOKEN_FILE` names, and Dispatch exchanges it with Microsoft Entra for an
-access token on every renewal. Those three variables are the Azure sign-in the embedder and the
-answerer share, read by whichever of them is on Azure, so either `azureEmbedEndpoint` or
-`azureChatEndpoint` (below) accepts `azureTenantId`, `azureClientId` and
-`azureFederationAudience`, and with neither endpoint each is refused. The endpoint, the
+access token on every renewal. Those three variables are the embedder's keyless sign-in, so
+`azureEmbedEndpoint` accepts `azureTenantId`, `azureClientId` and `azureFederationAudience`, and
+without it each is refused. The endpoint, the
 deployment, the key secret's path and the two ids
 are Pulumi inputs and may be another resource's outputs (an Azure program's, for the endpoint and
 the identity). Every replica gets the same values, which Dispatch requires: one deployment runs
@@ -2395,35 +2402,6 @@ one embedder configuration, and a model change on Azure takes a new `azureEmbedD
 the vectors' identity names the deployment, not the model (`docs/site/src/content/docs/dispatch/server/search.md`,
 "Search"). Without `azureEmbedEndpoint`, Dispatch embeds on Bedrock as it always did, and nothing
 of the embedder's own inputs renders.
-
-The answerer's inputs are a fourth optional group, which names the model Dispatch generates text
-with and reaches the app's `envoy-dispatch` container alone. Either of its two endpoints turns it
-on, and the two are refused together, since one deployment names one answerer.
-`azureChatEndpoint` is a chat deployment of an Azure AI Foundry resource:
-`DISPATCH_ANSWERER=azure` and `DISPATCH_AZURE_CHAT_ENDPOINT`, the base URL `/chat/completions` is
-appended to. It comes with `azureChatTokensPerMinute` (plain, a positive integer, the deployment's
-quota, rendered as `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE`) and `azureChatDeployment`
-(`DISPATCH_AZURE_CHAT_DEPLOYMENT`, the name each request sends as its model), and may come with
-`azureChatApiVersion` (`DISPATCH_AZURE_CHAT_API_VERSION`; unset, a request sends no `api-version`)
-and `azureChatScope` (`DISPATCH_AZURE_CHAT_SCOPE`; unset, the scope the embedder asks for), both
-plain, since one Foundry resource serves two inference families whose route, `api-version` and
-token scope differ and which of them a deployment serves is named by that deployment. Its one
-credential is the shared keyless sign-in, `azureTenantId` with `azureClientId`: the Azure chat
-form takes no API key, so the endpoint is refused without them, and a deployment that embeds on
-Bedrock and answers on Azure is what that sharing is for. `chatEndpoint` is the other form, any
-OpenAI-shaped chat completions service: `DISPATCH_ANSWERER=endpoint` and `DISPATCH_CHAT_ENDPOINT`,
-with `chatModel` (plain, `DISPATCH_CHAT_MODEL`, the model each request names) and
-`chatTokenSecret`, this group's one secret input: a Secret Manager secret's resource path whose
-value is the bearer token every call presents, read at run time as the Azure key is, through the
-SecretProviderClass `<hostname>-chat-token` and its own CSI volume, mounted read-only at
-`/var/run/secrets/chat-token`, whose file `token` `DISPATCH_CHAT_TOKEN_FILE` names, under a grant
-of its own (`<hostname>-chat-token-accessor`) the app Deployment waits for. Dispatch re-reads that
-file on every call, but the CSI driver writes it when a pod starts and the component's cluster
-turns on no Secret Manager rotation, so a new token version reaches Dispatch only when its pods
-restart: after a rotation, roll the Dispatch app Deployment. The two endpoints, the Azure chat
-deployment and the token's secret path are Pulumi inputs and may be another resource's outputs.
-With neither endpoint nothing of this group renders: Dispatch then configures no model, and its
-server starts and says so.
 
 `legionStateTokens` lists the read-only bearers Dispatch's Legion state intake presents when it
 reads a project's Legion daemon whole (`GET /legion/v1/state?view=observed`), which a daemon
@@ -2520,12 +2498,7 @@ and an `agentSecretsUrl` that is not an absolute http(s) URL with no path; and,
 of the Azure embedder's group, any `azureEmbed` input without `azureEmbedEndpoint`, an endpoint
 without `azureEmbedTokensPerMinute` or with one below 1, both credential forms or neither,
 `azureTenantId` or `azureClientId` without the other, an `azureFederationAudience` without them or
-empty, and any of the three without `azureEmbedEndpoint` and `azureChatEndpoint` alike, since the
-sign-in is shared; and, of the answerer's group, any `azureChat` input without
-`azureChatEndpoint` and any `chat` input without `chatEndpoint`, the two endpoints together, an
-`azureChatEndpoint` without `azureChatTokensPerMinute` (or with one below 1), without
-`azureChatDeployment` or without the keyless sign-in, a `chatEndpoint` without `chatTokenSecret`
-or `chatModel`, and an empty `azureChatApiVersion`, `azureChatScope` or `chatModel`.
+empty, and any of the three without `azureEmbedEndpoint`.
 
 With the tailnet group otherwise complete, the component refuses these before registering
 anything:
@@ -2553,8 +2526,7 @@ unset: tailnetDnsName, tags, tailscaleImage, frontDoorToolsImage)`.
 Once each Pulumi input resolves, before any child takes it, it refuses a seed in
 `tailnetAuthKey`, `signInClientSecret`, `natsSeedSecret`, `databaseWaitsFor`, `databasePassword`,
 `azureEmbedEndpoint`, `azureEmbedDeployment`, `azureEmbedKeySecret`, `azureTenantId`,
-`azureClientId`, `azureChatEndpoint`, `azureChatDeployment`, `chatEndpoint`, `chatTokenSecret` and
-`existingDatabaseInstance`; a blank or
+`azureClientId` and `existingDatabaseInstance`; a blank or
 whitespace-only `tailnetAuthKey`, `signInClientSecret` or `databasePassword`, none of which can work
 blank (the front door cannot join the tailnet, Dispatch refuses a blank sign-in secret at boot, and
 no login takes a blank password) — each a
@@ -2590,8 +2562,7 @@ unproven (`docs/plans/2026-10-14-dispatch-gcp-plan.md`, the hardening ledger); i
 the first apply stops at the app's readiness wait, and a grant made then lets the next apply
 finish. The component itself grants that
 principal `roles/secretmanager.secretAccessor` only on the NATS seed secret (and on the Azure key
-secret when `azureEmbedKeySecret` is set, and on the chat token's secret when `chatTokenSecret`
-is), and grants the listener's own account, `<hostname>-listener`, the same role on the NATS seed
+secret when `azureEmbedKeySecret` is set), and grants the listener's own account, `<hostname>-listener`, the same role on the NATS seed
 secret alone (`<hostname>-listener-nats-seed-accessor`). It grants each of the two accounts the
 NATS seed a second time by its uid,
 `principal://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/<project id>.svc.id.goog/kubernetes.serviceaccount.uid/<uid>`
@@ -2631,7 +2602,7 @@ the subject never names): the cluster's own issuer,
 and `system:serviceaccount:<namespace>:<hostname>`. For the component's own cluster, `<location>`
 is `region` and `<cluster name>` is `hostname`. With `existingCluster` they are the location that
 the lookup reports and the name that `existingCluster` gives. The keyless Azure form rests on
-them, for the embedder and the answerer alike: the
+them, for the embedder: the
 managed identity `azureClientId` names holds a federated identity credential whose issuer is
 `serviceAccountIssuer`, whose subject is `serviceAccountSubject` and whose audience is
 `api://AzureADTokenExchange` (or the `azureFederationAudience` set), which admits the app pods'
@@ -2709,10 +2680,8 @@ it lapses, read-only at `/var/run/secrets/envoy/nats-token`, which `NATS_SERVICE
 and there is no seed and no `seed-stat`. With
 `agentSecretsUrl` set, the `envoy-dispatch` container alone also mounts its projected
 ServiceAccount token, read-only, at `/var/run/secrets/dispatch/agent-secrets-account-token`; with
-`azureEmbedKeySecret`, the Azure key at `/var/run/secrets/azure-embed/key`; with the keyless
-Azure form, which `azureChatEndpoint` takes too, the projected token at
-`/var/run/secrets/azure-federation/token`; and with `chatTokenSecret`, the answerer's bearer token
-at `/var/run/secrets/chat-token/token`.
+`azureEmbedKeySecret`, the Azure key at `/var/run/secrets/azure-embed/key`; and with the keyless
+Azure form, the projected token at `/var/run/secrets/azure-federation/token`.
 
 With `replaceUnderHold` unset or false, each Deployment takes its update strategy from its own
 replica count. At one pod it is recreated, stopping the old pod before the new one starts: a roll
@@ -2857,10 +2826,7 @@ spread onto the pods that have just come up.
 
 Every container reads its environment once, at start, and Dispatch reads the Azure key file and
 the NATS seed once, at boot, as the listener reads the seed, so a pod boots on a secret's new value
-only when it restarts. The answerer's bearer token is the exception among the mounted files:
-Dispatch reads `DISPATCH_CHAT_TOKEN_FILE` on every call, so a new version of `chatTokenSecret`
-reaches a running pod on its own, as the projected tokens do. The component's own Secrets restart
-their readers by themselves: each pod
+only when it restarts. The component's own Secrets restart their readers by themselves: each pod
 template carries a `checksum/<secret>` annotation holding the resourceVersion of every component
 Secret its environment reads, `<hostname>-dispatch` and `<hostname>-listener` on the app,
 `<hostname>-listener` on the listener, and `<hostname>-tailnet-auth-key` on the front door only
@@ -2917,9 +2883,8 @@ these are preconditions of that procedure, not guarantees the component makes.
   negative generation or a repeated one.
 
 The projected tokens need no restart either: the kubelet rewrites them in place, and Dispatch
-reads the broker token on every call, the keyless Azure form's token on every exchange with
-Entra — the answerer's sign-in as much as the embedder's — and the answerer's bearer token on
-every call; with `natsAudience` each pod's NATS connection moves to the newer copy of its token
+reads the broker token on every call, and the keyless Azure form's token on every exchange with
+Entra; with `natsAudience` each pod's NATS connection moves to the newer copy of its token
 ten minutes before the one it connected with lapses. The secrets the component does not own carry
 no checksum, so after rotating one, restart
 the Deployments that read it, once the synced Kubernetes Secret or the mounted file holds the new
@@ -3208,7 +3173,7 @@ says what each apply registers, and what Pulumi then does.
   component's own instance holds the database and the login `dispatch` with the component's
   password.
 - Make every federated credential that trusts `serviceAccountIssuer`, such as the Azure
-  embedder's and the answerer's, trust the new cluster's issuer too. The new issuer is
+  embedder's, trust the new cluster's issuer too. The new issuer is
   `https://container.googleapis.com/v1/projects/<project id>/locations/<location>/clusters/<name>`.
 - With `rbacSecurityGroup`, set the security group on the new cluster in the program that makes
   it: the component's input reaches only the cluster the component makes.
@@ -5206,12 +5171,13 @@ named bucket first, and changes no bucket that is there, so it can run again:
 
 For each absent bucket, the run sends a create with no writer proof
 (`bus.CreateMissingCopiedBucket`). Where a JetStream cluster answers it with `did_create`, the run
-prints `created <bucket> (<n> copies)`. A cluster's answer without `did_create` means the stream is
-already there. The run reads it again: if it matches, the run exits 0, and if it differs, the run
-exits 1 and names each difference. With no lost create answer, the present line is `<bucket>
+prints `created <bucket> (<n> copies)`. A successful cluster reply without `did_create` includes
+the existing stream's configuration. The run compares that configuration without another request.
+If it matches, the run exits 0; if it differs, it exits 1 and names each difference. With no lost
+create answer, the present line is `<bucket>
 present at <n> copies with its own configuration, made by another client after the read: left as
 it is`. After a lost create answer, the run does not say who made the bucket: its own create may
-have made it. The run reads the bucket again the same way when the create's own lookup finds it,
+have made it. The run reads the configuration separately when the create's own lookup finds it,
 or when the server answers "stream name already in use". A standalone server answers two equal
 creates the same, so there the run prints
 `created <bucket> (<n> copies), unless another client created it at the same moment`.
@@ -7035,7 +7001,7 @@ client on the server gets, other listeners' durable push deliveries included. Th
 publish to a session's frames.
 
 The auth service handles `operator`, `probe`, `jsread`, `stepdown`, `ossv-find`,
-`ossv-find-consumers`, `topology`, `consumer-age` and `proof-frontier` entries of
+`ossv-find-consumers`, `topology`, `consumer-age`, `capture-read` and `proof-frontier` entries of
 `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those entries configures a static
 user. List `operator` and
 `probe` at most once each, as `operator/-/*=<account>` and `probe/-/*=<account>`. List
@@ -7047,14 +7013,18 @@ once for each account of the provisioning Job that runs `envoy-infra topology ap
 holds no other entry for the user `service`, so the Job runs under an account of its own. List
 `consumer-age/-/*=<account>` for the account of the job that measures the age of the oldest message
 ClickHouse's durables have not acknowledged (`natsgrant.ConsumerAge`: those durables' infos and the
-two streams' stored messages, under the inbox prefix `_INBOX_envoy._consumer_age`). List at
-most one `proof-frontier` entry for the dedicated Kubernetes workload below. ClickHouse's NATS
+two streams' stored messages, under the inbox prefix `_INBOX_envoy._consumer_age`). A verification
+workload uses `capture-read/-/*=system:serviceaccount:<namespace>:<name>`, with the CONNECT user
+`capture-read`, its projected token as the password, and `_INBOX_envoy._capture_read` as the inbox
+prefix. It can read `ENVOY_NOTIFICATIONS` stream info, stored messages, and the
+`clickhouse-notifications` consumer's info. It cannot create or pull a consumer. Its workload
+must be allowed to read message bodies from the whole notification stream. List at most one
+`proof-frontier` entry for the dedicated Kubernetes workload below. ClickHouse's NATS
 reader is no entry: it presents the CONNECT user `clickhouse` and, as its password, a NATS user JWT
 that the account key `BROKER_NATS_CLICKHOUSE_ISSUER` names signed, at most 30 days long, and is
-answered with `natsgrant.ClickHouse`. A client asks for a
-`stepdown` entry with the CONNECT user `stepdown` (`natscred.StepDownUser`, which
-`natscred.StepDown` presents) and for an entry of every other kind with the user `service`. The
-user selects one entry when an account has both a `stepdown` entry and one entry of another kind.
+answered with `natsgrant.ClickHouse`. The CONNECT user selects the grant for the account's
+verified token: `stepdown` for a step-down entry, `capture-read` for a capture entry, and
+`service` for the other service entries.
 `natsgrant.Operator(phase)` is the
 deployment's one operator identity's grant, a function of the NATS writer hold's phase, which the
 hold's row in the secrets broker's Postgres holds and the auth service reads at each decision. Each
@@ -7173,13 +7143,10 @@ notification stream serves every project, so the grant cannot be held to project
 entry takes no machine id and `*` alone, and the broker refuses one with a machine id or with `-`
 at its start, naming the entry. A client asks for a `stepdown` entry with the CONNECT user
 `stepdown` (`natscred.StepDownUser`; the credential `natscred.StepDown` presents it at each
-connect and each renewal probe) beside its platform token, and the user `service` never reaches
-one. So one account may be named in a `stepdown` entry and in one entry of another kind, a
-`jsread` entry among them, the user `service` reaching the other, and each connection holds one
-entry's grant, never both; a token whose account has no entry for the user it sent is refused
-`service_not_listed`. Two `stepdown` entries of one account, or two of its entries of other kinds,
-are refused at the broker's start, naming both. The deployment's `hub-stepdown` must connect as
-the user `stepdown`.
+connect and each renewal probe) beside its platform token. An account can have separate
+`stepdown`, `capture-read` and `service` entries. Each connection gets only the grant
+selected by its CONNECT user. A connection gets a refusal if the account has no entry for that
+user. Duplicate entries for the same account and CONNECT user are refused at broker startup.
 
 `natsgrant.OSSVFind()` is the grant of the OSS Verify find-index runner, which reads GitHub push
 events from the one durable consumer `ossv-find-builder` of `ENVOY_NOTIFICATIONS`
@@ -7700,7 +7667,11 @@ reloader from `tools/pinned/nats-server-config-reloader`, which takes minutes on
 
 The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE` and
 `ENVOY_INFRA_DOCKER_PLUGIN`; without them a test fails and prints the commands that build both.
-Keep `-count=1`: the test cache cannot see a rebuilt image behind a fixed tag.
+Keep `-count=1`: the test cache cannot see a rebuilt image behind a fixed tag. Under `go test`
+the tests build the envoy-infra plugin they run themselves. Under Bazel they run the plugin
+binary Bazel builds for them,
+`//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live`, from
+their runfiles, and fail without it.
 
 CI runs the unit tests as each package's `go_test` target and the `natslive` tests as
 `core_natslive_test`, `seed_natslive_test` and `gcp_natslive_test`, in the test legs of

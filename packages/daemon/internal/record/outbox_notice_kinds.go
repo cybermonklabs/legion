@@ -15,8 +15,8 @@ const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
 
 // The notices of the composed core's obligations. An owner notice tells the owner its obligation is
 // open after its work point. A controller notice tells the project's controller that a step's
-// start was refused because the deployment no longer defines its role or model (workflow's
-// refuseLostStart). An alert notice is the alert of an obligation still open at its alert point
+// start was refused because the deployment no longer lists its model. An alert notice names an
+// obligation still open at its alert point
 // (R7): a ControllerNotice row of the alert class, which the outbox gives the deployment's alert
 // route, keyed by its row so the alert sink posts it once, and never the controller
 // (ObligationAlert writes it beside the issue's message).
@@ -131,7 +131,7 @@ func (n ControllerNotice) validateObligation() error {
 // architect is the role that would be, and each arm is a reading that it did not take, cannot be
 // reached, or has not moved.
 //
-// A pod-wait-held notice names an issue whose pod was built before the deployment defined a role
+// A pod-wait-held notice names an issue whose pod was built before the issue's plan named a role
 // that waits for it — a start (the outbox's roleWaitsForItsPod) or a claim whose launch the runtime
 // refused for the pod's update round — where something holds back what would end that wait: the
 // idle rule keeps the pod because a suspension the operator or the controller holds keeps a claim
@@ -393,7 +393,7 @@ const VolumeNearFullNotice NoticeKind = "volume-near-full"
 // reaches the project's controller instead, as a ControllerNotice of the same kind and words
 // (internal/daemon's tellControllerOfKeptPod), since the pod counts as told once its notice is
 // queued. No earlier release decodes it, so a rollback deletes its unsent rows, the controller's
-// among them, first (docs/kubernetes.md, "Rolling back the release that keeps no saved workspace").
+// among them, first (docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md, "Rolling back the release that keeps no saved workspace").
 //
 // An update round over a drift the pod's roles can keep working under that reads work in the pod's
 // workspace, or cannot read it, keeps the pod too (R7 of #5285, internal/daemon's
@@ -410,7 +410,7 @@ const WorkspaceKeptNotice NoticeKind = "workspace-kept"
 // the architect's because the work is gone with the pod and the architect is who can have it made
 // again. Where the owning architect will not hold its role again, it reaches the project's
 // controller instead, as WorkspaceKeptNotice does. No earlier release decodes it, so a rollback
-// deletes its unsent rows with the workspace-kept ones (docs/kubernetes.md, "Rolling back the
+// deletes its unsent rows with the workspace-kept ones (docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md, "Rolling back the
 // release that keeps no saved workspace").
 const WorkspaceTakenNotice NoticeKind = "workspace-taken"
 

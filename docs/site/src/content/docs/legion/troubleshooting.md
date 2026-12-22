@@ -65,15 +65,15 @@ legion config check --config legion.yaml
 | `worker_stop_timeout_seconds must be at least 9 when runtime is kubernetes: …` | Raise it to 9 or more. A role's stop gives its agent 5 s to exit, drains its output for 1 s and waits at least 3 s for the CodeGraph warm-up to release its lease on the issue volume; a smaller grace would let the pod kill the shim with the lease held, and the role's relaunch would skip its own build for a minute. |
 | `projects must configure <PROJECT>, the daemon's own project` (or `projects must configure the project the key project names, the daemon's own`) | `project` must also be a key of `projects`. If the project key contains a run of 8 or more hex digits, or a run of 10 or more letters or digits that contains a digit or spans at least 16 bytes, ignoring case, this message names it `project` instead. Other messages use `projects[<n>]`, its position in `projects` counted from 0, where this table writes `projects.<KEY>`. |
 | `postgres_dsn is required (or set LEGION_POSTGRES_DSN)` | Give the daemon its database. |
-| `<LEGION_LEAK_CHECK_REPOSITORY or leak_check.repository> is set and the manifest sha256 is not: …` or `<LEGION_LEAK_CHECK_MANIFEST_SHA256 or leak_check.manifest_sha256> is set and the repository is not: …` | The deployment's shared leak check is two values, set together or not at all: the repository it is published from and the check's manifest digest, one sha256 over every file it runs from ([Worker image](https://github.com/sjawhar/legion/blob/main/docs/kubernetes.md#worker-image)). Set the half the message names, in the daemon's environment or in `legion.yaml`; or unset the half that is set, and the daemon runs no shared leak check. |
+| `<LEGION_LEAK_CHECK_REPOSITORY or leak_check.repository> is set and the manifest sha256 is not: …` or `<LEGION_LEAK_CHECK_MANIFEST_SHA256 or leak_check.manifest_sha256> is set and the repository is not: …` | The deployment's shared leak check is two values, set together or not at all: the repository it is published from and the check's manifest digest, one sha256 over every file it runs from ([Worker image](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/worker-image.md#worker-image)). Set the half the message names, in the daemon's environment or in `legion.yaml`; or unset the half that is set, and the daemon runs no shared leak check. |
 | `connect to Postgres at …: default_query_exec_mode=<mode> is refused: the store's text rule needs the type of each parameter, which pgx learns from the server only in cache_statement, cache_describe and describe_exec` | `postgres_dsn` sets `default_query_exec_mode` to `exec` or `simple_protocol`, in which pgx sends each value with no parameter type, so the store cannot apply its text rule to what it writes. Remove `default_query_exec_mode` from the DSN, or set another mode: `cache_statement` (pgx's default), `cache_describe` or `describe_exec`. |
 | `unknown key <key>` (or `unknown key at line <n> under <mapping>, whose name has no key's shape (…)`) | A typo, or a setting Legion no longer has; the message says which when it knows. `Unknown key "projects.<KEY>.repo": the daemon takes each issue's repository from Dispatch …` is one: set the issue's repository, or the project's default repository, in Dispatch and delete the key ([Upgrade](/legion/legion/running-legion/#upgrade)). A name outside the keys' grammar (lower-case letters, digits and `_`, from a letter, 40 at most, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits), such as a token or a URL pasted where a key goes, is named by its line alone: open the file at that line. A typo holding a `-` or an upper-case letter is named by its line too. |
 | `omp_invocation is not used when runtime is kubernetes: …` | Remove it: every pod runs the worker image's Oh My Pi. |
-| `worker_backends.architect is claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger and each role of the deployment: …` | Claude Code runs the phase workers and each role the deployment defines in `roles`; leave the architect on `omp`. |
+| `worker_backends.architect is claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger: …` | Claude Code runs the phase workers; leave the architect on `omp`. |
 | `worker_backends runs a role on claude, and boot is missing …` | Under tmux, give the daemon's environment what the message names: `LEGION_CLAUDE_PATH` and `LEGION_BUN_PATH` (or `claude` and `bun` on `PATH`), and `LEGION_CLAUDE_PLUGIN_DIR`, the absolute path of a built `packages/claude-envoy`. A Kubernetes daemon needs none of them: the worker image carries the plugin and Claude Code's pin, and each Claude role's pod installs the pinned Claude Code at launch, so `worker_backends` is accepted there with nothing else set. A launch whose install fails or does not verify fails, printing a `legion claude-code: …` line, so such a pod must reach the npm registry. |
 | `role_config_files.<role> entry <file> is under no runtime.kubernetes.pod.volume_mounts mount_path: …` (or `… is not among the items volume <name> projects …`) | Under Kubernetes a role's overlay must be a file the operator's mounts carry: mount the ConfigMap holding it, or add the item. If the overlay path contains characters outside `a-z`, `0-9`, `.`, `_`, `-` and `/` or a token-shaped run, the message uses `entry <n>` and omits the mount path and the suggested item path. For a projected item path that fails the same check, it uses `item <n>`. A token-shaped run is 8 or more hex digits, or 10 or more letters or digits that contain a digit or span at least 16 bytes, ignoring case. The message names a volume whose name has neither a key's shape nor a role's by its place (`runtime.kubernetes.pod.volumes[<n>]`). |
 | `role_config_files.<role> names <file>, which the <role>'s Oh My Pi could not read: …` | Under tmux the file must exist on the host and be readable by the user every pane runs as: the daemon's own, or the `runtime.tmux.pane_user` where the file names one, which the boot asks through that user's own helper. |
-| `role_config_files.<role> …` (another refusal) | The message names the entry: a role that is neither Legion's nor one of `roles`, an empty list, a relative path, a path named twice or already every role's, the controller without `controller: daemon`, or a role on `claude`. |
+| `role_config_files.<role> …` (another refusal) | The message names the entry: a role that is not Legion's, an empty list, a relative path, a path named twice or already every role's, the controller without `controller: daemon`, or a role on `claude`. |
 | `tmux runtime: provider key <NAME> is a variable every pane already carries` (or `tmux runtime: provider key <NAME> would not reach OMP: every pane carries <NAME>_FILE`) | A `provider_keys` entry names a variable every pane already holds: one the tmux runtime sets on a pane itself, or one the pane inherits from the daemon's own environment; or one whose `<NAME>_FILE` pointer a pane holds. A pane's shim refuses to start over a key its environment already names, an empty value included, and skips without a word a key whose pointer it names, so that key would never reach Oh My Pi. Name the key by a variable of the provider's own, or stop setting that name in the daemon's environment. A credential-shaped name (`…_TOKEN`, `…_KEY`, …) in the daemon's environment reaches no pane and is refused here for no key. |
 | `tmux runtime: pane variable <NAME> is one the runtime sets on every pane itself` (or `tmux runtime: pane variable <NAME> is part of the git identity each launch sets for its role`, or `tmux runtime: pane variable <NAME> would keep provider key <NAME> from OMP: …`) | A `runtime.tmux.pane_env` entry names a variable the runtime writes on every pane itself, one of the six the launch sets so the role commits as its own App, or a provider key or that key's `<NAME>_FILE` pointer, which a pane's shim would then refuse to start over or skip. Take the entry out; the value a pane needs is the runtime's own. `PATH`, the four `XDG_*` directories, `OTEL_RESOURCE_ATTRIBUTES` (which the runtime adds each launch's issue and role to) and `PUBLIC_LEAK_CHECK` are the operator's to set here. |
 | `the daemon's own PATH leads with <entry>, not the daemon's launcher directory <dir>: …` (or `the daemon's own PATH does not hold the daemon's launcher directory <dir>, which must be its first entry: …`, and the same two of the pane environment's own: `runtime.tmux.pane_env's PATH leads with <entry>, not the daemon's launcher directory <dir>: …` or `runtime.tmux.pane_env's PATH does not hold the daemon's launcher directory <dir>, which must be its first entry: …`) | Lead the daemon's own `PATH`, and the `PATH` of `runtime.tmux.pane_env` where the file sets one, with the state directory's `bin/`: a pane's `gh`, `git` and `jj` are the wrappers the daemon writes there, and one of the three found before them answers in their place. The message names the entry that leads instead and every directory before `bin/` that holds a `gh`, a `git` or a `jj`. First, and not merely present, because a launch prefix that runs `mise x` keeps only the first entry of a pane's `PATH` ahead of the directories mise prepends, and `PI_SHELL_PREFIX` covers the agent's bash tool alone. Set `PATH` in the daemon's own unit or shell and run the check under that same environment. The directory itself need not exist yet: a deployment's first boot passes this check and then writes the wrappers ([What a pane's gh, git and jj are](https://github.com/sjawhar/legion/blob/main/docs/deployment.md#what-a-panes-gh-git-and-jj-are)). |
@@ -99,8 +99,8 @@ legion config check --config legion.yaml
 | `projects.<KEY>.experiments key "…" must match ^[a-z0-9-]{1,32}$: an experiment's name is recorded with every draw it makes` (or `projects.<KEY>.experiments.<NAME>.variants[<n>] name "…" must match ^[a-z0-9-]{1,32}$: a draw records the variant it drew by name`, `projects.<KEY>.experiments.<NAME>.variants names <name> twice`, `projects.<KEY>.experiments[<n>] names the experiment projects.<KEY>.experiments[<m>] names: …`, or `projects.<KEY>.experiments.<NAME>.variants[<n>] names the variant projects.<KEY>.experiments.<NAME>.variants[<m>] names: …`) | An experiment's name and an arm's name are 1 to 32 characters of `a-z`, `0-9` and `-`, and each is named once, because every draw records both. A valid name can still contain a run of 8 or more hex digits, or a run of 10 or more letters or digits that contains a digit or spans at least 16 bytes, ignoring case. Refusals use its position from 0, `experiments[<n>]` or `variants[<n>]`, in place of `<NAME>` or `<ARM>` in this table. |
 | `projects.<KEY>.experiments.<NAME>.mode must be off, on, or random (got "…")` | The mode is one of three words: `off` (the default, and what a block that names no mode gets), `on`, or `random`. |
 | `projects.<KEY>.experiments.<NAME>.unit must be tree or issue (got "…")` | The unit is `tree`, the default, which draws once for a whole tree and gives every issue of it the same arm, or `issue`, which draws for each issue on its own. |
-| `… at line <n> has no key's shape (…): it must be …` | The key takes one of the few words the message lists after `it must be`: a `mode` or a `unit`, an arm's `plan`, a backend of `worker_backends`, a hook's `on`, a role's `github_app`, `production_check` or `runtime.tmux.take_over`. The word at that line is none of them, and it has no key's shape (lower-case letters, digits and `_`, from a letter, 40 at most, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits). Such a word can be a token pasted where the word goes, so the message names the key and its line, never the word: open the file at that line and write one of the words the message lists. A word of a key's shape is named as written instead, in the key's own refusal, such as `… must be off, on, or random (got "…")`. |
-| `projects.<KEY>.experiments.<NAME>.roles names "…", which is not a Legion issue role (…)` (or `projects.<KEY>.experiments.<NAME>.roles names no role: …`, `projects.<KEY>.experiments.<NAME>.roles names <role> twice`, `projects.<KEY>.experiments.<NAME>.roles entry <n> is outside the role grammar: …`, or `projects.<KEY>.experiments.<NAME>.roles must be a sequence of Legion issue roles, …`) | `roles` lists the issue roles whose launches load the experiment's arms, each once: `architect`, `planner`, `implementer`, `tester`, `reviewer` or `merger`. The controller runs in no experiment. For every issue role, each role of `roles` included, leave the key out. |
+| `… at line <n> has no key's shape (…): it must be …` | The key takes one of the few words the message lists after `it must be`: a `mode` or a `unit`, an arm's `plan`, a backend of `worker_backends`, a hook's `on`, `production_check` or `runtime.tmux.take_over`. The word at that line is none of them, and it has no key's shape (lower-case letters, digits and `_`, from a letter, 40 at most, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits). Such a word can be a token pasted where the word goes, so the message names the key and its line, never the word: open the file at that line and write one of the words the message lists. A word of a key's shape is named as written instead, in the key's own refusal, such as `… must be off, on, or random (got "…")`. |
+| `projects.<KEY>.experiments.<NAME>.roles names "…", which is not a Legion issue role (…)` (or `projects.<KEY>.experiments.<NAME>.roles names no role: …`, `projects.<KEY>.experiments.<NAME>.roles names <role> twice`, `projects.<KEY>.experiments.<NAME>.roles entry <n> is outside the role grammar: …`, or `projects.<KEY>.experiments.<NAME>.roles must be a sequence of Legion issue roles, …`) | `roles` lists the issue roles whose launches load the experiment's arms, each once: `architect`, `planner`, `implementer`, `tester`, `reviewer` or `merger`. The controller runs in no experiment. For every issue role, each role an issue's plan defines included, leave the key out. |
 | `… entry <n> is outside the role grammar: …` | A list of roles' names, an experiment's `roles`, a project's `default_steps` (each entry a role, or a role and a key, as `acceptance:owner`) or a hook's `roles`, holds an entry at that place, counted from 1, that is no word of the role grammar: `a-z`, `0-9` and `-`, from a letter, at most 32 characters, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits. Such an entry can be a token pasted where a role goes, so the message names the list and the entry's place, never the entry: open the file at that entry and write a role the list takes. |
 | `projects.<KEY>.experiments.<NAME>.variants is required: an experiment draws among the variants its block lists` (or `projects.<KEY>.experiments.<NAME>.variants lists no variant: …`, or `projects.<KEY>.experiments.<NAME> is <mode> and lists one variant: …`) | List the arms the experiment compares. A mode other than `off` needs at least two of them: a draw among one arm measures nothing, so list the arm it is compared against, or set `mode: off`. |
 | `projects.<KEY>.experiments.<NAME> is on and names no on_variant: …` (or `projects.<KEY>.experiments.<NAME>.on_variant names "…", which is no variant of the experiment (…)`, or `projects.<KEY>.experiments.<NAME>.on_variant at line <n> names no variant of the experiment (…)`) | `mode: on` gives every new unit one arm, so name that arm in `on_variant`, and name one this experiment lists. An `on_variant` of no key's shape is named by its line alone. |
@@ -117,7 +117,7 @@ legion config check --config legion.yaml
 | `projects.<KEY>.commit_issue_trailer_repos[<n>] must be "owner/name" (got "…")` or `projects.<KEY>.commit_issue_trailer_repos names <owner>/<name> twice` (or, for an entry the refusal does not print, `projects.<KEY>.commit_issue_trailer_repos[<n>] must be "owner/name": …` or `projects.<KEY>.commit_issue_trailer_repos[<n>] names the repository projects.<KEY>.commit_issue_trailer_repos[<m>] names: …`) | Each entry is one repository, written `owner/name`, and one repository is named once: names are compared as GitHub compares them, without case, so a second spelling of one name is the file saying the same thing twice. If an entry contains a run of 8 or more hex digits, or a run of 10 or more letters or digits that contains a digit or spans at least 16 bytes, ignoring case, the message gives its position alone. Open the file at that entry. |
 | `projects.<KEY>.commit_issue_trailer_repos[<n>] (<owner>/<name>) and projects.<KEY>.commit_issue_trailer_repos[<m>] (<owner>/<name>) name one repository: repository_renames makes … one repository, so the list names it twice; name it once` (an entry the refusal does not print is named by its place alone, with no `(<owner>/<name>)` after it) | A configured rename makes the two entries select the same repository. Keep the one the project uses now and delete the other. |
 | `<PROJECT> is already running (pid <n>)` (from `legion start` itself) | A daemon for this project is already registered on the machine: `legion status <PROJECT>`, `legion legions`. |
-| `project <PROJECT> is held by another live daemon on this database: <boot>, pid <pid>, host <host>, server session <server pid> since <time>` or `the hold keys of projects <PROJECT> and <OTHER> collide on this database: <boot>, pid <pid>, host <host>, server session <server pid> since <time>` (from `legion start` itself, once its store opened and its tries of the project's hold spanned at least 90 seconds) | Another daemon holds this project on this database, where `<boot>` is the `daemon_boot row <id> (started <time>)` that the holder's session names, `daemon_boot row <id>` alone where its row cannot be read, or `a holder whose session names no boot`, which a daemon that recorded its boot also shows where naming it on its hold failed: if this daemon is to drive the project, stop that one first, with the pid the refusal names, on the pod or host whose name starts with the refusal's host, since the server can cut the host short; a pod and its replacement can share that start and that pid, and the `daemon_boot` row and the server session the refusal names tell the holder apart; where no running daemon is the holder, its server session outlived it, and [Clearing a hold a vanished daemon left](https://github.com/sjawhar/legion/blob/main/docs/kubernetes.md#clearing-a-hold-a-vanished-daemon-left) reads the holder and ends that session; the second text means the holder's session names another project whose key equals this one's on this database, so give one of the two projects a database of its own ([One daemon of a project on a database](https://github.com/sjawhar/legion/blob/main/docs/kubernetes.md#one-daemon-of-a-project-on-a-database)). |
+| `project <PROJECT> is held by another live daemon on this database: <boot>, pid <pid>, host <host>, server session <server pid> since <time>` or `the hold keys of projects <PROJECT> and <OTHER> collide on this database: <boot>, pid <pid>, host <host>, server session <server pid> since <time>` (from `legion start` itself, once its store opened and its tries of the project's hold spanned at least 90 seconds) | Another daemon holds this project on this database, where `<boot>` is the `daemon_boot row <id> (started <time>)` that the holder's session names, `daemon_boot row <id>` alone where its row cannot be read, or `a holder whose session names no boot`, which a daemon that recorded its boot also shows where naming it on its hold failed: if this daemon is to drive the project, stop that one first, with the pid the refusal names, on the pod or host whose name starts with the refusal's host, since the server can cut the host short; a pod and its replacement can share that start and that pid, and the `daemon_boot` row and the server session the refusal names tell the holder apart; where no running daemon is the holder, its server session outlived it, and [Clearing a hold a vanished daemon left](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/one-daemon-of-a-project-on-a-database.md#clearing-a-hold-a-vanished-daemon-left) reads the holder and ends that session; the second text means the holder's session names another project whose key equals this one's on this database, so give one of the two projects a database of its own ([One daemon of a project on a database](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/one-daemon-of-a-project-on-a-database.md#one-daemon-of-a-project-on-a-database)). |
 | `capability <name> is open: <detail>; to record a decision, add to legion.yaml: capabilities.decided.<name>: "<reason>"` (after the `Config OK` line, exit 0) | A report, not a refusal: the deployment leaves a worker capability open. The check names the rows the file alone decides — `resource-limits` while a role lacks CPU and memory in both requests and limits, `secrets` while no broker is configured — and the daemon logs the same line at boot for every open row, `model-fallback` included when the probe read `retry.modelFallback` false under your overlay or could not read it at all (the probe's OK line marks that `model-fallback=unread`, the probe pod's log says why), `pool-capacity` when the image probe pod was Unschedulable before it scheduled (the detail counts the attempts that waited and quotes the scheduler's reason), and `repository-cache-room` when a repository cache's last health read carries a failure for lack of space, logged also at the first controller tick after the row opens (the detail names each such cache with its claim, its room and the step that failed, and says that room comes from growing the cache's claim in place and raising `runtime.kubernetes.repository_cache.volume`). Close the gap, or add the `capabilities.decided.<name>: "<reason>"` line it prints to record your decision. `legion state --json` lists every row under `capabilities`, each deployment row carrying `source` (`configuration` or `boot`, and `caches` on `repository-cache-room`), and the controller's daily report names each open one. In the daemon's log alone (the check prints no such row), a line without the `; to record a decision` tail — `capability <name> is open: pod <sandbox>/<container> (<role>, <issue>): <fact>`, or `pane <window>:<pane>` under tmux — is a live row (`subagents`, `web-search`, `mcp`, `repository-extensions`, `dispatch-envoy-tools`, `github`) that a running session's own check at its start failed: the daemon logs the fact alone, with the claim, role, issue and locator as the line's attributes, as the session reports ready, then this pod-naming form at boot and at the first controller tick after the set of open rows changed, and `legion state` shows the row `open` with that detail, naming each failing session. The fact is what the session measured inside its Oh My Pi (`web_search is not a registered tool`, `not connected: <server> (<error>)`, `agents the prompts dispatch that the task tool does not resolve: <names>`, `not discovered: <paths>`, `Envoy tools missing: <names>`, `dispatch read failed: <stderr>`, `gh viewer login failed: <stderr>`, or `did not finish within 8 s`, which the `github` row follows with the step `legion gh` was in: `did not finish within 8 s; at <step>, <ms> ms after legion gh started`, or `did not finish within 8 s; legion gh wrote no step`). No `capabilities.decided` line applies: fix what the fact names in the session's environment, and the row heals when that process is relaunched with the gap closed or reports anew at its next boot — a session that booted during a Dispatch, GitHub or search-provider outage reads open until then. The session's own report is under `issues.<KEY>.architect.capabilities` or `issues.<KEY>.workers.<role>.claim.capabilities` in `legion state --json`. |
 
 **At boot, after the check passes**, the daemon checks its GitHub Apps, the cluster and the image.
@@ -816,7 +816,7 @@ and the wait. The re-sent prompt tells the agent the turn stopped, names the HTT
 provider answered when it answered one, and carries none of the provider's own words. A content
 filter is sent again because Oh My Pi's router has already cooled the model that refused, so the
 next prompt goes to the next model of its fallback chain that is not cooling
-([Starting fresh when a session is lost or wedged](https://github.com/sjawhar/legion/blob/main/docs/kubernetes.md#starting-fresh-when-a-session-is-lost-or-wedged));
+([Starting fresh when a session is lost or wedged](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md#starting-fresh-when-a-session-is-lost-or-wedged));
 a 429, a 408, a 401, a 403, a 5xx and an error the provider answered no status for are sent again
 too: a credential error is the fleet's rather than this claim's work, so it climbs the ladder like
 any other and the `provider-errors` notice at six (below) is what tells a person. A session that
@@ -1002,7 +1002,7 @@ image pins, from the repository the deployment names (`LEGION_LEAK_CHECK_REPOSIT
 `LEGION_LEAK_CHECK_MANIFEST_SHA256` in the daemon's environment, or `leak_check.repository` and
 `leak_check.manifest_sha256` in `legion.yaml`), and pushes it to the pod's launcher, which installs
 it before any role of the pod starts
-([Worker image](https://github.com/sjawhar/legion/blob/main/docs/kubernetes.md#worker-image)). A
+([Worker image](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/worker-image.md#worker-image)). A
 deployment that names no check runs none: the daemon logs `daemon: the deployment leak check is
 not configured` once at boot, and no launch is refused for the check and no claim carries this
 sentence.
@@ -1092,7 +1092,10 @@ controller. A hold whose `holdReason` is `task-stopped` (its owner stopped its t
 failed with no earlier step of the type implementation to take its work back, which stops the
 task) or `children` (a parent waits, after its last step passed, for the issues beneath it, the roots that
 rest on its approval or its open Dispatch children, and the refusal names which) is no failure,
-and a retry of it is refused with `TASK_STOPPED` or `HELD_FOR_CHILDREN`. A root's
+and a retry of it is refused with `TASK_STOPPED` or `HELD_FOR_CHILDREN`. A hold whose `holdReason`
+is `plan-sinks` is no failure either: the issue's plan has two or more tasks and records no needs
+for any of them, and only a later version of the plan ends it (see `PLAN_SINKS_HELD` under the refused completions
+below). A root's
 architect that failed (`architect.state` is `failed` on the root) leaves nobody to act on the
 notices that come to it, and the controller is woken. Unless the root's `phase` is `done`, the
 controller relaunches the architect with `retry`, which keeps its session.
@@ -1225,7 +1228,7 @@ is gone. A forget or a start the daemon refuses after this command stopped the c
 claim is started by running the same command again, and a claim the refusal left in another
 state, such as `launching` with its launch tried again at the probe interval, starts by itself.
 What a refusal does on its own, before any of this, is in the paragraphs above and in
-[Starting fresh when a session is lost or wedged](https://github.com/sjawhar/legion/blob/main/docs/kubernetes.md#starting-fresh-when-a-session-is-lost-or-wedged).
+[Starting fresh when a session is lost or wedged](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md#starting-fresh-when-a-session-is-lost-or-wedged).
 When the workflow refused that phase's restart — a lingering tree, whose members stay where they
 stood, is the usual cause — the command prints a second line under the claim's own, saying the
 claim is back in a new session owing no task and why nothing restarted its phase, and the
@@ -1278,14 +1281,16 @@ The line `supervise: wake ran` of a wake that queue let out names its current `r
 names none.
 An issue's numeric priority gives no wake a preference.
 
-A controller's or operator's suspension or stop keeps a waiting launch's queue position in memory.
-The machine saves its queue, join sequence, original join time and original join turn.
+A controller's or operator's suspension or stop keeps a waiting launch's queue position with the
+claim: its queue, the original join's boot ID, sequence and time, and its turn counter.
 A resume, retry or fresh session returns the next launch before later joins of its queue.
 A kept first-queue place survives clearing a charged death. A current first-queue reason,
 including sign-off, promotes a kept second-queue place. A let-out that wins the race with the
 suspension or stop spends the place.
 
-The place ends at the claim's next let-out or ready agent.
+The claim stores the place until its next let-out, an unpaced launch run or a ready agent, so it
+survives a daemon restart, after which it returns ahead of places that later boots joined in its
+queue.
 The operator's direct retry of a launch that still waits runs immediately, without a paced turn.
 The pacing reads no rank. Where shared effective delivery rank orders a queue, the saved
 sequence orders only launches of equal rank in that queue. A launch of higher effective delivery
@@ -1295,9 +1300,10 @@ A first-queue wake runs within `k + 2 + floor(k/3)` turns of its latest entry in
 The entry is its join, a later message or sign-off mark, or the return of a kept place. The bound
 holds while it stays in that queue until its let-out. `k` counts first-queue let-outs ahead of it
 in that interval, including returned kept places. An older kept place can delay a newer one.
-The log's `joinedAt` and `turnsWaited` count from the original join.
+The log's `joinedAt` names the original join; `turnsWaited` counts from that join within one
+daemon boot, or from the kept place's return after a restart.
 
-A daemon restart forgets each waiting wake's place. The launches it finds unfinished, a
+A daemon restart forgets each waiting wake's place but a kept one. The launches it finds unfinished, a
 claim launching with no process, and the relaunches of processes the previous daemon found dead go
 back into the pacing's two queues, each queue in one order, the order their tasks were queued, the
 oldest first, so among those a claim that waited before the restart goes ahead of work owed after
@@ -1335,7 +1341,7 @@ The daemon logs both: the wake's own line when it runs, `supervise: wake ran`, n
 For a returned kept place, these four fields describe the wait at its return, not its original join.
 
 A kept place's return can release immediately yet report `waited=true` and `waitedFor` from the original join, without those four fields.
-`joinedAt` and `turnsWaited` still describe the original join.
+`joinedAt` still names the original join; after a daemon restart, `turnsWaited` counts from the return.
 
 A `turnLate` there is a turn, or the daemon's decision after it, that came more than one interval late.
 A `catch-up` that waited names the same fields, its work starting when the outbox publishes it.
@@ -1771,6 +1777,8 @@ A claim's agent works in the copy of the last phase task whose prompt it took, a
 Its jobs stay in the copy where a turn started them, so the daemon counts the claim's background work in every copy whose phase task the agent took since its process started.
 Where the daemon does not know that copy, as for a claim that has taken no phase task since its process started, the claim's turns and background work hold every working copy of the issue.
 So the tasks of one plan, each in its own copy, run at the same time, and an issue of one task waits as before.
+If a turn starts before the daemon receives the phase prompt's acknowledgement, the daemon may not yet know its working copy.
+When the acknowledgement identifies the copy, the daemon checks waiting tasks again. The turn still holds adoption of that copy, but not adoption of other copies.
 
 When a turn or send hold reaches `worker_background_hours`, the daemon queues one `worker-background-stalled` notice for the issue's architect naming the current holder.
 The daemon counts that turn wait in memory from the delivery's first turn hold across repeated turns and changing holders.
@@ -1926,7 +1934,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   provisions a fresh clone and workspace from its pushed branch on a disk of its own, except on a
   kept volume (below). Run no `jj`, `git` or `omp` in a running issue pod either: any role can
   plant configuration in its clone or workspace that starts a program with every role's
-  credentials in reach (`docs/kubernetes.md` in the repository, "A shell on an issue's disk").
+  credentials in reach (`docs/kubernetes/a-shell-on-an-issues-disk.md` in the repository, "A shell on an issue's disk").
 
   On a kept volume (`runtime.kubernetes.sandbox.microvm.keep_volume`), a failure of an init
   container can come from the volume itself. So the issue's next launch gives the issue a new,
@@ -1939,7 +1947,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   - The kubelet ended the pod itself, for example in an eviction for node pressure or for a
     storage limit, or in a graceful node shutdown.
 
-  The full rule is in `docs/kubernetes.md` in the repository ("A kept volume on a microVM pod",
+  The full rule is in `docs/kubernetes/a-kept-volume-on-a-microvm-pod.md` in the repository ("A kept volume on a microVM pod",
   "The reset").
 - **An issue's work is gone after its pod was replaced.** That is the shape of the runtime, not a
   failure: an issue's disk is its pod's own and is deleted with the pod, so a stop, a close, a
@@ -1951,7 +1959,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   volume stays through a node loss and a replacement of the pod, and the next pod finds the
   workspace as the last pod left it. That volume goes when the issue leaves the workflow, when its
   disk's shape changes, or when the daemon resets it after a failed init container
-  (`docs/kubernetes.md` in the repository, "A kept volume on a microVM pod").
+  (`docs/kubernetes/a-kept-volume-on-a-microvm-pod.md` in the repository, "A kept volume on a microVM pod").
 - **`worker-stream: rejected hello (stale worker generation)`** in the daemon's log is the fence
   working: a pod from an older generation of a claim tried to connect after a newer one replaced it.
   Nothing to do.
@@ -2327,7 +2335,7 @@ legion state --config legion.yaml --json | jq '.issues["WIDGETS-12"] | {podHold,
   daemon reads the pod again after an hour, and a clean read ends the hold.
 - **`workspace_no_reader`** or **`unowned_workspace_no_reader`**: no reader of the pod can read
   its workspace.
-  [A pod no reader can read](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#a-pod-no-reader-can-read)
+  [A pod no reader can read](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/a-pod-no-reader-can-read.md#a-pod-no-reader-can-read)
   says how the daemon decides it, what the `workspace-no-reader` notice and `podReleaseRecords`
   hold, what ends the hold, and what an operator does. To record a person's confirmation, run
   `legion issue confirm-pod-release` as
@@ -2464,7 +2472,7 @@ These arrive as messages on the Dispatch issue:
   role's phases row is on, and then what decided it, which is one of four readings: the
   completion is at another commit than the head the record holds, or the record holds no pull
   request for the issue; it names no commit at all, so it says nothing about any head; the phase
-  ends with no handoff record this role writes — retro, merging, and `step`, the phase of a role of the deployment — so nothing the completion
+  ends with no handoff record this role writes — retro, merging, and `step`, the phase of a role of the issue's plan — so nothing the completion
   names says which entry's work it is, and no head it reports on answers for it; or the move
   that handed the phase out again moved the issue back, which asks for this phase's work to be
   done again whatever head the completion names. When the task of that entry already waits on
@@ -2490,6 +2498,49 @@ These arrive as messages on the Dispatch issue:
   completion changed nothing`, and nothing is recorded: the task of that role's entry was
   queued for the phase the issue has left, so the daemon drops it unsent and owes the claim
   none.
+- **A worker's completion refused `PLAN_SINKS_HELD`, and the issue held with `holdReason:
+  plan-sinks`.** The issue's plan has two or more tasks and records no needs for any of them. No
+  writer of this release stores such a plan, since intake holds a plan of two or more tasks to one
+  task that no task needs, so this release holds it. Every task of such a plan is needed by no
+  task, and this release takes an issue's merge only from the one such task, so no task of it
+  would merge. A plan whose needs are recorded is not held, whatever number of its tasks no task
+  needs. Until the issue's change
+  merges, the daemon holds it (at its boot, when it loads the issue, and when a first step or a
+  re-admission carries the plan) and steps none of its work. It logs `workflow: this release holds
+  an issue whose plan of two or more tasks records no needs` once when the hold begins, naming the
+  issue and the plan's version, and `workflow: a completion of an issue held for its plan's
+  unrecorded needs is refused` once for each refused completion. The architect is told once, in a
+  `held` notice that names the version and the version that ends the hold: one that keeps every
+  task with its steps and no needs, which the notice lists, even where the plan's document names
+  needs for them, and adds one task that needs every task. A later version can change only the
+  text of a task that has started, so a version that gives one of them needs is refused. Each
+  completion the issue's agents send is refused unspent, and the refusal tells the worker, in the
+  words the `legion` tool's description gives for the code
+  (`packages/contracts/fixtures/daemon-api/plan-sinks-held.json` holds the two equal), not to give
+  up: keep the work, end the turn, and send the same completion again once the architect has
+  registered the new version. An issue in verifying or at done is not held, and neither is an
+  issue at its merge where one task stands at its merge and every other is done: that task's
+  merged pull request is the issue's merge. Where two tasks stand at their merges, or one there
+  while another has work, the issue is held at merging and no merger starts; a person's merge of
+  one of those pull requests on GitHub moves that task alone on, done at its merge, and the issue
+  stays held, its notice standing, until the version that ends the hold. Every other call of an
+  agent that moves the issue's work or records an act of it (a move back, a sign-off, a retro
+  report, a stop of a task, a report or withdrawal of a defect, a close of a root, a declared
+  wait, the architect's retry or escalation and an operator's `legion claims retry`) is refused
+  the same way, 409 `PLAN_SINKS_HELD` with the hold's words, then told that the call changed
+  nothing and that sending it again changes nothing while the hold stands (a worker to keep its
+  work and wait, the architect to register the version first; only a completion is told to send
+  itself again), and logs `workflow: a call of an agent on an issue held for its plan's unrecorded
+  needs is refused` once for each call. A sign-off or an architect's move back that names no task,
+  while two or more tasks of the plan run, is first answered 409 `TASK_REQUIRED`, which writes
+  nothing, as on any issue; the same call naming its task is then refused `PLAN_SINKS_HELD`. A
+  person's todo on such a root is taken and keeps the hold. A GitHub, Dispatch or daemon fact
+  whose move would start a step of the held issue (a
+  merge, a review, a join's end) is applied, and the start waits: the daemon logs `workflow: a
+  start of an issue held for its plan's unrecorded needs waits for the version that ends the
+  hold`, and the version that ends the hold starts each task it leaves standing at a step with no
+  run, logging `workflow: the version that ends the hold of its issue starts a task that stood at a
+  step with no run`.
 - **A worker's completion refused `HANDOFF_NOT_CURRENT_STEP`.** The completion is of the phase its
   task stands in, but not of the task's own current run at the step the task stands at: the run
   it reports is of another step of the task in the same phase (a late report of a step the task
@@ -2537,14 +2588,9 @@ so an answer that waited behind a newer one never releases a first read or clear
 forward keeps the phase: the role asked — the implementer, or in `merging` the merger — merges in
 the issue workspace and pushes with no handoff and no completion, the phase's worker, when that is
 the reviewer, where the merge follows its technical review, or, at `step`, the role of the
-deployment whose step runs, is told to stop writing the workspace and not to complete its phase at
+issue's plan whose step runs, is told to stop writing the workspace and not to complete its phase at
 the old head, and is then told the new head, and `workflow: the merge forward landed` names both
 heads.
-At `step`, a role the deployment no longer defines is told neither, since its task stays stopped until the role is defined again.
-A hold or a landed queued for such a role before the restart that dropped it is not sent either: the
-restarted daemon logs `outbox merge-forward message finished undelivered: the workflow no longer
-delivers it` with `why` naming `the deployment no longer defines the role <role>`, and the role's
-released claim is not woken.
 A completion of `testing`, `reviewing`, `step` or `retro`, the phase the issue stands in (`retro`
 only on a run from before the retro moved beside the merge), that names a head a merge
 forward replaced, the head an earlier merge forward replaced included, or that names no head once
@@ -2555,7 +2601,7 @@ recorded or refused as a completion behind its phase entry is
 ([Concepts](/legion/legion/concepts/#review-signalling)). A merge forward after the reviewer's
 approval asks no new review. A red check sends nothing back from anywhere.
 
-That refusal compares heads by name, so one completion at `step` escapes it. A role the deployment
+That refusal compares heads by name, so one completion at `step` escapes it. A role the issue's plan
 defines reports the commit its workspace stands on, `@-`. When that role made a commit of its own on
 top of the head a merge forward replaced, its completion names that commit, which is neither the
 replaced head nor the new one, and the daemon takes it: it keeps the heads each merge forward

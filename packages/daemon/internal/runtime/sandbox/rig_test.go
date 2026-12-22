@@ -61,11 +61,14 @@ import (
 )
 
 const (
-	testNamespace      = "legion"
-	testProject        = "legion"
-	testImage          = "ghcr.io/cybermonklabs/legion-worker@sha256:1d10089a0000000000000000000000000000000000000000000000000000beef"
-	testTree           = "LEGION-208"
-	testRigBootTimeout = 2 * time.Second
+	testNamespace = "legion"
+	testProject   = "legion"
+	// testDispatchProject is the project the test project's issues are recorded under
+	// (Options.DispatchProject).
+	testDispatchProject = "LEGION"
+	testImage           = "ghcr.io/cybermonklabs/legion-worker@sha256:1d10089a0000000000000000000000000000000000000000000000000000beef"
+	testTree            = "LEGION-208"
+	testRigBootTimeout  = 2 * time.Second
 	// testSessionDSNKey is the providers Secret's key holding the session database's URL under the
 	// postgres store (Options.SessionStore), which every runtime a test configures carries as a
 	// postgres deployment's does.
@@ -98,18 +101,19 @@ const testSlowCommandTimeout = 7 * time.Minute
 // the test deadline unless a timeout-verdict row asks for withTestBootTimeout.
 func testOptions() Options {
 	return Options{
-		Namespace:    testNamespace,
-		Project:      testProject,
-		Store:        newFakeStore(),
-		Image:        testImage,
-		StorageClass: "gp2",
-		IssueVolume:  resource.MustParse("20Gi"),
-		Resources:    reservations(),
-		SessionStore: ompsessions.Store{Kind: ompsessions.StorePostgres, DSNSecret: testSessionDSNKey},
-		StreamURL:    "tcp://192.0.2.250:13371",
-		DaemonURL:    "http://192.0.2.250:13370",
-		EnvoyURL:     "http://192.0.2.250:9020",
-		NATSURLs:     []string{"nats://192.0.2.250:4222"},
+		Namespace:       testNamespace,
+		Project:         testProject,
+		DispatchProject: testDispatchProject,
+		Store:           newFakeStore(),
+		Image:           testImage,
+		StorageClass:    "gp2",
+		IssueVolume:     resource.MustParse("20Gi"),
+		Resources:       reservations(),
+		SessionStore:    ompsessions.Store{Kind: ompsessions.StorePostgres, DSNSecret: testSessionDSNKey},
+		StreamURL:       "tcp://192.0.2.250:13371",
+		DaemonURL:       "http://192.0.2.250:13370",
+		EnvoyURL:        "http://192.0.2.250:9020",
+		NATSURLs:        []string{"nats://192.0.2.250:4222"},
 		Tools: Tools{
 			GH: "/usr/local/bin/gh", Git: "/usr/bin/git", JJ: "/usr/local/bin/jj", Legion: "/opt/legion/bin/legion",
 			AgentSecrets: "/opt/legion/bin/agent-secrets",
@@ -151,21 +155,21 @@ func (staticTokens) Token(_ context.Context, repo ghrepo.Repository) (string, er
 // staticCredentialExpiry is the lease expiry every rendered test credential carries.
 var staticCredentialExpiry = time.Date(2026, 10, 8, 13, 0, 0, 0, time.UTC)
 
-// appOf is the App a role of Legion's acts as (appauth.AppRoleFor, under a deployment that
-// defines no role of its own); a role it does not define fails the test.
+// appOf is the App a role of Legion's acts as (appauth.AppRoleFor, on an issue whose plan defines
+// no role); a role it does not define fails the test.
 func appOf(t testing.TB, role claim.Role) appauth.AppRole {
 	t.Helper()
-	app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
+	app, err := appauth.AppRoleFor(role, appauth.Planned{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return app
 }
 
-// legionApp is appOf for a helper with no test to fail: it panics on a role the deployment does
-// not define, which only a test of a role Legion does not have reaches.
+// legionApp is appOf for a helper with no test to fail: it panics on a role that is none of
+// Legion's, which only a test of a role Legion does not have reaches.
 func legionApp(role claim.Role) appauth.AppRole {
-	app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
+	app, err := appauth.AppRoleFor(role, appauth.Planned{})
 	if err != nil {
 		panic(err)
 	}
@@ -180,7 +184,7 @@ func staticCredentialToken(role claim.Role) string {
 
 // staticOwnerToken is the lease staticCredential renders for role on an owner other than the
 // issue's: that owner's own installation lease, which a role's bundle holds at the role's own
-// permissions and no narrower (appauth.GitHubCredential, INFRA-2543).
+// permissions and no narrower (appauth.GitHubCredential).
 func staticOwnerToken(role claim.Role, owner string) string {
 	return "ghs_" + string(legionApp(role)) + "_lease_" + owner
 }
@@ -191,7 +195,7 @@ func staticOwnerToken(role claim.Role, owner string) string {
 // owner (appauth.AppRoleFor), and acme holding acme's own, rendered as gh's files with a fixed
 // expiry; repo's owner is the default.
 func staticCredential(_ context.Context, _ string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-	app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
+	app, err := appauth.AppRoleFor(role, appauth.Planned{})
 	if err != nil {
 		return ghconfig.Bundle{}, err
 	}
@@ -391,9 +395,12 @@ type fakeStore struct {
 	homes     map[string]string
 	unretired map[claim.Token]bool
 	claims    []supervise.Claim
-	agents    map[string]map[claim.Agent]claim.Role
-	planErr   error
-	planReads int
+	// shownTrees are the trees whose retired claims LongClaimIssues reads, as the store reads those
+	// of a tree that is open or lingers; a retired claim of any other tree gives no key.
+	shownTrees map[string]bool
+	agents     map[string]map[claim.Agent]claim.Role
+	planErr    error
+	planReads  int
 	// gatewayClasses holds each issue's recorded gateway class and fencing counter; an unset key
 	// reads as unrecorded (Recorded false, High false, Seq 0).
 	gatewayClasses  map[string]runtime.GatewayClass
@@ -581,13 +588,20 @@ func (s *fakeStore) ReadClaim(_ context.Context, token claim.Token) (supervise.C
 	return c, found, nil
 }
 
-func (s *fakeStore) LongClaimIssues(_ context.Context, project string, atLeast int) ([]string, error) {
+// LongClaimIssues answers as the store's read of the shown claims does: the key of each claim that
+// is not retired, and of each retired claim whose tree is shown (open or lingering), here the trees
+// the test names in shownTrees. A retired claim of any other tree gives no key.
+func (s *fakeStore) LongClaimIssues(_ context.Context, project, dispatchProject string, now time.Time, atLeast int) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.read = append(s.read, fmt.Sprintf("LongClaimIssues(%s, %d)", project, atLeast))
+	s.read = append(s.read, fmt.Sprintf("LongClaimIssues(%s, %s, %s, %d)", project, dispatchProject, now.UTC().Format(time.RFC3339Nano), atLeast))
+	if dispatchProject == "" {
+		return nil, errors.New("LongClaimIssues was asked with no Dispatch project")
+	}
 	var keys []string
 	for _, c := range s.claims {
-		if c.Project == project && len(c.Issue) >= atLeast && !slices.Contains(keys, c.Issue) {
+		shown := c.State != supervise.StateRetired || s.shownTrees[c.Tree]
+		if c.Project == project && shown && len(c.Issue) >= atLeast && !slices.Contains(keys, c.Issue) {
 			keys = append(keys, c.Issue)
 		}
 	}
@@ -670,10 +684,9 @@ func testSpec(t *testing.T, token claim.Token, role claim.Role, issue string) ru
 }
 
 // builtinCommits is the answer of whether role commits in its phase that supervise's
-// Machine.spawnSpec writes into the spec of a launch of role on a deployment that defines no role
-// of its own and an issue whose plan defines none: that of Legion's built-in roles
-// (plan.Deployment.CommitsInPhase). A test of a role the deployment or the plan defines sets the
-// answer of that definition instead.
+// Machine.spawnSpec writes into the spec of a launch of role on an issue whose plan defines no
+// role: that of Legion's built-in roles (plan.Deployment.CommitsInPhase). A test of a role the plan
+// defines sets the answer of that definition instead.
 func builtinCommits(role claim.Role) runtime.PhaseCommits {
 	return runtime.PhaseCommits{Known: true, Commits: plan.Deployment{Roles: plan.BuiltinRoles()}.CommitsInPhase(role, nil)}
 }
@@ -941,8 +954,11 @@ func withResumesBySession() rigOption { return func(g *rig, _ *Options) { g.resu
 
 // withWorkspaceRead has every fake launcher's hello say it reads the issue workspace, and answer
 // each workspace-work request with answer, as a launcher of this release answers the daemon's read
-// of a pod no role process reads through (R6 of #5285).
+// of a pod no role process reads through.
 func withWorkspaceRead(answer shimwire.WorkspaceWorkResult) rigOption {
+	if answer.OK {
+		answer.SideHeads = true
+	}
 	return func(g *rig, _ *Options) { g.readsWorkspace, g.workspaceAnswer = true, answer }
 }
 
@@ -1415,7 +1431,7 @@ func nextRigVersion() string { return fmt.Sprintf("rig-rv-%d", rigVersions.Add(1
 // (k8stesting.ObjectReaction), but answers a JSON patch whose test operation fails as the API
 // server does: 422 Invalid (fenceRefused), not json-patch's ErrTestFailed, which the fake returns
 // as it is and which no apierrors predicate reads. Either way the patch writes nothing. Every other
-// answer, error or not, is the fake's own. docs/testing.md says which reactions apply through it.
+// answer, error or not, is the fake's own. docs/testing/the-sandbox-rigs-fake-refuses-a-failed-patch-test-as-the-api-server-does.md says which reactions apply through it.
 func applySandboxPatches(tracker k8stesting.ObjectTracker) k8stesting.ReactionFunc {
 	apply := k8stesting.ObjectReaction(tracker)
 	return func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
@@ -1606,7 +1622,7 @@ func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services
 			// such a pod is on its way out - then waited for a pod this controller was never
 			// going to create. That is what red this package's pod-drift row about 4 times in
 			// 100 under load, at every bound it was given, with the controller reading
-			// `generation 3, Running, pod uid-pod-13 terminating` for ever (INFRA-985).
+			// `generation 3, Running, pod uid-pod-13 terminating` for ever.
 			if started, ok := terminating[pod.UID]; ok && time.Since(started) >= time.Duration(g.suspendDelay.Load()) {
 				_ = g.kube.Tracker().Delete(podsGVR, testNamespace, pod.Name)
 			}

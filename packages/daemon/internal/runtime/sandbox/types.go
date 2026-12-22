@@ -199,11 +199,13 @@ type Store interface {
 	// claim whose process a workspace read asks (runningClaimConn) and the controller's claim, whose
 	// session guards the controller's volume.
 	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
-	// LongClaimIssues is each distinct issue key, at least atLeast bytes long, of a stored claim of
-	// project in any state, retired claims included, in byte order: the keys a hashed
-	// legion.dev/issue label of the project's issue Sandbox can stand for, which the gateway-class
-	// mark's mapping of such a label reads after the project's records (sandboxIssueKey).
-	LongClaimIssues(ctx context.Context, project string, atLeast int) ([]string, error)
+	// LongClaimIssues is each distinct issue key, at least atLeast bytes long, of a shown claim of
+	// project at now (a live claim, or a retired claim of a tree that is open, lingers, or is an
+	// open operator tree; dispatchProject names the issues' project), in byte order: the keys a
+	// hashed legion.dev/issue label of the project's issue Sandbox can stand for, which the
+	// gateway-class mark's mapping of such a label reads after the project's records
+	// (sandboxIssueKey). A Sandbox of an ended tree's claim maps by its own Secret instead.
+	LongClaimIssues(ctx context.Context, project, dispatchProject string, now time.Time, atLeast int) ([]string, error)
 	// PlanAgents is each agent of issue's plan in force by its name (the name its claim token ends
 	// in), with its own role: the role its stored claim records once that claim exists, else the
 	// role of its first step in the plan in force by task and place, so a plan edit that removes a
@@ -234,7 +236,8 @@ type Store interface {
 type Options struct {
 	// Namespace is where every Sandbox, pod, and Secret of the runtime lives; Project is the
 	// value of the legion.dev/project label on every one of them, and the informers select on it.
-	Namespace, Project string
+	// DispatchProject is the project the issues of Project are recorded under (config's project).
+	Namespace, Project, DispatchProject string
 	// Store is the durable state the runtime reads.
 	Store Store
 	// Image is the worker image, pinned by digest: New refuses one without "@sha256:".
@@ -283,13 +286,10 @@ type Options struct {
 	ControllerSlackChannels []string
 	// Pod is the operator's pod configuration, added to every worker pod and to the probe pod.
 	Pod Pod
-	// RoleApps is the reader of a role's App (the daemon's roleApps): Deployed is each role the
-	// deployment defines in its settings (`roles`) with the GitHub App it acts as, and Plan reads a
-	// role the plan in force of an issue defines, which acts as the App of its type there. The
-	// runtime reads a pod's Apps over Deployed (podAppRoles) in its drift check (movedGhDirs), and
-	// the App of a slot's role on its issue over both (namesApp), and the daemon builds the
-	// runtime's bundle source over the same reader (internal/daemon's sandboxRuntime,
-	// appauth.GitHubBundles). A nil Deployed is a deployment that defines no role.
+	// RoleApps is the reader of a role's App (the daemon's roleApps): Plan reads a role the plan in
+	// force of an issue defines, which acts as the App of its type there. The runtime reads the App
+	// of a slot's role on its issue over it (namesApp), and the daemon builds the runtime's bundle
+	// source over the same reader (internal/daemon's sandboxRuntime, appauth.GitHubBundles).
 	RoleApps appauth.RoleApps
 	// RoleConfigFiles is the operator's `role_config_files`: absolute paths of Oh My Pi settings
 	// overlays a role alone names in PI_CONFIG_FILES, by role, after the operator's own (Pod.Env's

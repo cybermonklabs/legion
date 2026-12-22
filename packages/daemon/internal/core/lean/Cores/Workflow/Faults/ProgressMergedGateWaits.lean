@@ -180,7 +180,8 @@ def settleRoundsGate (gate : Stepping → Nat → Bool × Stepping) : Nat → St
   | 0, st => st
   | fuel + 1, st =>
     let next := settlePassGate gate st
-    if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks then next
+    if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks &&
+        verifyingWaits next.s.tasks == verifyingWaits st.s.tasks then next
     else settleRoundsGate gate fuel next
 
 /-- `settleAttestations` (`Step.lean`) over the gate `gate`. -/
@@ -329,7 +330,7 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
     return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
 
   let before := reviewRound s t row «at»
-  row := { row with reviews := reviewHistory s t row r.role }
+  row := { row with reviews := reviewHistory s t row }
   st := spend st r
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
@@ -381,7 +382,7 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
       st := moveOnGate gate st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
     if stands == StepPhase then
-      st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
+      st := { st with s.rows := putRow st.s.rows (reviewedHead row entry r) }
     if r.verdict == VerdictPass then
       st := moveOnGate gate st ti carried ended worked
     else if r.verdict == VerdictFail then
@@ -402,10 +403,12 @@ where
     let st := settleAttestationsGate gate st
     (st.s, st.effects)
 
-/-- `settle` (`Step.lean:1013-1016`) over the gate `gate`. -/
+/-- `settle` (`Step.lean:1443-1446`) over the gate `gate`: the release of the waits for a verifying first, then the
+attestation settle over `gate` and the passes after it. -/
 def settleGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestationsGate gate st) none)))
+  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestationsGate gate (releaseVerifying st))
+    none)))
   (st.s, st.effects)
 
 /-- `step` (`Step.lean:1024-1035`) over the gate `gate`. -/

@@ -356,7 +356,7 @@ func parkedOverItsProcess(t *testing.T, sup *supervisor, issue string, role clai
 	token := mustClaimToken(t, issue, role)
 	live := liveClaim(1, token, sup.deps.PluginContract-1)
 	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = token, "legion", issue, issue, role, supervise.StateIdle
-	machine, _, err := sup.Create(ctx, live)
+	machine, _, err := createPinnedForTest(t, sup, ctx, live)
 	if err != nil {
 		t.Fatalf("create the live %s's claim: %v", role, err)
 	}
@@ -392,7 +392,7 @@ func runnerIn(t *testing.T, at phase.Phase, status string, publisher outboxNotic
 }
 
 // runnerOn is runnerIn over pool and records, for a caller that writes the issue's plan at
-// generation 1 first: an issue at a step of a role the deployment defines stands there only on a
+// generation 1 first: an issue at a step of a role the issue's plan defines stands there only on a
 // plan that names that step (seedCheckerStep), which the seed of the issue then places.
 func runnerOn(t *testing.T, pool *store.Pool, records record.Store, at phase.Phase, status string, publisher outboxNotices, log *slog.Logger) (*outbox, *supervisor) {
 	t.Helper()
@@ -413,7 +413,7 @@ func runnerOn(t *testing.T, pool *store.Pool, records record.Store, at phase.Pha
 // source `released`, its session intact, and nothing but a wake to bring its pod back.
 func releasedClaim(t *testing.T, sup *supervisor, role claim.Role) *supervise.Machine {
 	t.Helper()
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role),
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role),
 		Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: role, Generation: 1, ServingGeneration: 1,
 		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
 		Session: "ses-" + string(role), SessionFile: t.TempDir() + "/session.jsonl"})

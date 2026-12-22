@@ -8,8 +8,16 @@ const (
 	failedNeedRejectionWords = "an approval cannot report failed implementation inputs; nothing was recorded"
 	attestationWaitingWords  = "This step waits for its inputs or its gate. Nothing was recorded."
 	inputRunningWords        = "An implementation input has not passed at a recorded head. Nothing was recorded."
-	staleReadWords           = "the ancestry read belongs to another entry, attempt or source head; nothing was recorded"
-	rejoinReason             = "Fetch the task branch and read the corrected joined inputs. Keep your own commits; do not reset the branch."
+	staleReadWords           = "The ancestry read does not match the current step or its inputs. Legion did not complete the step. " +
+		"Call `legion` with `op: read_record`. Find your current step and task branch in `record.tasks`. " +
+		"If you still owe the step, use the current head of its task branch. " +
+		"If the branch was deleted after its pull request merged, use the recorded `pullRequest.head`. " +
+		"To retry the same completion, resend its original `report` unchanged if it had one. " +
+		"For a new completion that takes `report`, set `head` in that JSON to the full commit hash you checked. " +
+		"If the step takes no `report`, omit it. The tool uses the task workspace's `@-` for the commit. " +
+		"Then call `legion` with `op: handoff_complete`. " +
+		"This lets the daemon check ancestry for the current entry, attempt and submitted head."
+	rejoinReason = "Fetch the task branch and read the corrected joined inputs. Keep your own commits; do not reset the branch."
 )
 
 func failedTaskInvalidWords(id, task string) string {
@@ -95,9 +103,7 @@ func inputHeadWords(input, issue, verdict, head, source, task string) string {
 // report names that a merge forward replaced, "" where it names none; the head that merge left, or
 // the newest that landed; and the instruction, to wait for the landed message, to make the merge
 // where the reporting agent also works the asked role's step (own), or else to work at head now.
-// review is whether the reporting step, the step the task stands at, is of the type review: the
-// reviewer, or a role of type review the deployment or the plan defines, is told the review
-// role's restart (as the Lean copy's `mergedForward.review`).
+// review tells the reviewer or a plan review role to restart against the new head.
 type mergedForward struct {
 	issue    string
 	role     string

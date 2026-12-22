@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -34,18 +33,9 @@ func compactHarnessLogging(t *testing.T, backend func(claim.Role) runtime.Backen
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
 		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
-		Handlers: []intake.Handler{&phaseRestarter{}}, Backend: byRole(backend), Log: log,
+		Handlers: []intake.Handler{&phaseRestarter{}}, Backend: backend, Log: log,
 	}).Handler
 	return h
-}
-
-// byRole is backend as Options.Backend reads it: a role's harness whatever the claim's issue. Nil
-// stays nil, the Oh My Pi of every role.
-func byRole(backend func(claim.Role) runtime.Backend) func(context.Context, string, claim.Role) (runtime.Backend, error) {
-	if backend == nil {
-		return nil
-	}
-	return func(_ context.Context, _ string, role claim.Role) (runtime.Backend, error) { return backend(role), nil }
 }
 
 // compactDoor is one of the two ways a compaction is asked for: `legion claims compact`, which
@@ -595,7 +585,7 @@ func TestACompactionOfAStoppedControllerNamesItsKeeperRatherThanFreshSession(t *
 func TestACompactionOfAControllerFailedForCyberPolicyNamesItsKeeper(t *testing.T) {
 	h := compactHarness(t, nil)
 	token := claim.ControllerToken(testProject)
-	if _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
+	if _, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 		Token: token, Project: testProject, Role: claim.RoleController, Generation: 1, State: supervise.StateFailed,
 		Session: "ses_controller", SessionFile: "/tmp/controller.jsonl", FailureCause: supervise.CauseCyberPolicy,
 		Failure: "a provider error that cannot clear ended this claim's turn: OpenAI's cyber_policy refusal of this session's content",
@@ -654,7 +644,7 @@ func TestACompactionIsRefusedForAClaudeCodeClaim(t *testing.T) {
 }
 
 // `controller` is no role the controller's own tool may name, as it is none for a fresh session:
-// the roles a claim can be on are Legion's six and each role of the deployment, and the project's
+// the roles a claim can be on are Legion's six and each role of the issue's plan, and the project's
 // controller is none of them.
 func TestTheControllersCompactRefusesTheRoleController(t *testing.T) {
 	h := compactHarness(t, nil)
@@ -664,7 +654,7 @@ func TestTheControllersCompactRefusesTheRoleController(t *testing.T) {
 		ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: "controller"}, nil)
 
 	refusedSaying(t, recorder, http.StatusBadRequest, "INVALID_ROLE",
-		"role must be one of architect, planner, implementer, tester, reviewer, merger, or a role of this deployment; "+
+		"role must be one of architect, planner, implementer, tester, reviewer, merger, or a role of the issue's plan; "+
 			"the project's controller is none of them, and the controller does not compact its own session")
 }
 

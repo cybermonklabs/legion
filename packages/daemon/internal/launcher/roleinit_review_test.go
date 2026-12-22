@@ -77,7 +77,7 @@ func newReviewStagePlan(t *testing.T) reviewStagePlan {
 	return reviewStagePlan{Self: self, Mount: stageMountPoint(t), Path: strings.Join(path, ":")}
 }
 
-// customReviewStageRoles are review roles a deployment defines, beside the built-in reviewer: the
+// customReviewStageRoles are review roles the issues' plans define, beside the built-in reviewer: the
 // stage starts each as the reviewer starts, told the same recorded commits, and the test holds each
 // to what the reviewer gets.
 var customReviewStageRoles = []string{"security-reviewer", "critic"}
@@ -90,7 +90,7 @@ var customReviewStageRoles = []string{"security-reviewer", "critic"}
 // Successful preparation logs the verified head and base, while a refused preparation logs no
 // success. A retired review clone an earlier build kept on the volume stays there, and no role,
 // the reviewer included, sees it or writes through its cover to the volume. The implementer's
-// checkout does not move. Each review role the deployment defines (customReviewStageRoles) starts
+// checkout does not move. Each review role the issue's plan defines (customReviewStageRoles) starts
 // as the reviewer does: its role-init prepares the recorded commits it is told, whatever its slot's
 // name, and it reads the head through the issue workspace with the Git role-init tells it.
 func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
@@ -409,7 +409,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 	if err := generation("reviewer", "agent-reviewer", s.located.Dir, s.first); err != nil {
 		return err
 	}
-	// Each review role the deployment defines, told the same recorded commits the runtime tells
+	// Each review role the issue's plan defines, told the same recorded commits the runtime tells
 	// the reviewer, under a slot named for that role rather than the reviewer.
 	for _, role := range customReviewStageRoles {
 		if err := generation(role, "agent-"+role, s.located.Dir, s.first); err != nil {
@@ -799,6 +799,11 @@ func setupGitProbe() {
 		first, err := os.OpenFile(filepath.Join(plan.Dir, setupFirstFetchFile), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		switch {
 		case errors.Is(err, fs.ErrExist):
+			// A retry after the first fetch: the failing cases refuse every fetch.
+			if plan.Fetch != fetchPasses {
+				fmt.Fprintln(os.Stderr, setupProbeFailure)
+				os.Exit(1)
+			}
 		case err != nil:
 			refuse("record the setup's first fetch", err)
 		default:

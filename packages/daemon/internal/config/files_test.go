@@ -425,35 +425,6 @@ func TestWriteVariantInstructionsWritesTheHeadedCopyPerVariant(t *testing.T) {
 	}
 }
 
-// The copy of a role's prompt file is a blank line, the words ReadRolePrompt answered and a
-// newline, at `role-prompts/<name>.md` under the state directory, and each write replaces it whole:
-// a launch joins it after the pod guidance, so the blank line puts the role's words in a
-// paragraph of their own.
-func TestWriteRolePromptWritesTheWordsAsAParagraphOfTheirOwn(t *testing.T) {
-	stateDir := t.TempDir()
-	copied := RolePromptCopy(stateDir, "checker")
-	if want := filepath.Join(stateDir, "role-prompts", "checker.md"); copied != want {
-		t.Errorf("RolePromptCopy = %q, want %q", copied, want)
-	}
-	for _, words := range []string{"You are the checker. Run the checks and report pass or fail.", "You are the checker. Report each failing check by name."} {
-		if err := WriteRolePrompt([]byte(words), stateDir, "checker"); err != nil {
-			t.Fatalf("WriteRolePrompt: %v", err)
-		}
-		if got, err := os.ReadFile(copied); err != nil || string(got) != "\n"+words+"\n" {
-			t.Errorf("the copy = %q, %v; want %q", got, err, "\n"+words+"\n")
-		}
-	}
-}
-
-// A write under the state directory that fails at a path of a path's shape names the os error's
-// cause alone (osCause), never the os error's own text: that names the temporary file
-// writeAtomically renames onto the copy, `.<base>.<random text>`, whose 26 characters of
-// crypto/rand text (paneuser's temporaryName) hold a token's run (tokenShaped). An instructions
-// copy is named by its path (writeFailure), and a role's prompt copy by its role
-// (WriteRolePrompt), whose refusal a launch logs once while it stands (internal/daemon's
-// instructionsCopy.refused). Each row writes at a path relative to a test's own directory
-// (instructionsDir), a path of a path's shape, onto a copy a directory holding a file stands in,
-// so the rename fails.
 func TestAFailedWriteAtAPathOfAPathsShapeNamesNoTemporaryFile(t *testing.T) {
 	instructionsDir(t)
 	long := Variant{Name: "long"}
@@ -465,8 +436,6 @@ func TestAFailedWriteAtAPathOfAPathsShapeNamesNoTemporaryFile(t *testing.T) {
 			write: func() error { return WriteDeploymentInstructions([]byte("Look first.\n"), "state", "DEMO") }},
 		{name: "a variant's copy", copy: VariantInstructionsFile("state", "plan", long), want: "write " + VariantInstructionsFile("state", "plan", long) + ": file exists",
 			write: func() error { return WriteVariantInstructions([]byte("Look first.\n"), "state", "DEMO", "plan", long) }},
-		{name: "a role's prompt copy", copy: RolePromptCopy("state", "checker"), want: "write the prompt's copy of role checker: file exists",
-			write: func() error { return WriteRolePrompt([]byte("You are the checker."), "state", "checker") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !pathShape(tc.copy) {

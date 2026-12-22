@@ -35,15 +35,14 @@ type Engine interface {
 	// from where the work stands, handoff, the row of the report the step follows, and reason; the
 	// start names owed, the owe_task effect it carries out, or the start obligation of an await_agent,
 	// whose start keeps its wait from agentWaitSince, the moment that await holds it from (zero for
-	// an owe_task). It answers false where it started nothing: the deployment no longer defines the
-	// step's role or model, the refusal is recorded and told, and the obligation stays open.
+	// an owe_task). If the deployment no longer lists the step's model, the engine records and
+	// sends the refusal, returns false and leaves the obligation open.
 	StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, handoff record.PhaseRow,
 		from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time) (bool, error)
 	// EnterStep moves task into place, the core's choice, whose phase is to, through the engine's own
 	// move, and starts its step there with all a move into a phase starts beside it, naming owed with
 	// agentWaitSince as StartStep does; the end of the run the task left stays the one the core
-	// named. It answers false where the move stands but the step started nothing: the deployment no
-	// longer defines its role or model.
+	// named. It returns false if the move stands but the deployment no longer lists the model.
 	EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, to phase.Phase, handoff record.PhaseRow,
 		movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time) (bool, error)
 	// CloseHeld says whether a merge GitHub already made waits in merging rather than closing at the
@@ -57,8 +56,16 @@ type Engine interface {
 		owed record.ObligationRef, obligationGeneration uint64) error
 	// WriteIssue is the engine's one writer of an issue, which derives where it stands from its tasks.
 	WriteIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error
-	// PutTaskStanding writes the issue where its tasks put it once a task moved, with the status of
-	// the phase it entered.
+	// HoldForSinks holds the issue for its plan's unrecorded needs, where its plan of two or more
+	// tasks records no needs, no one task merges and its change has not merged (record.SinksHold),
+	// and answers the hold's words and whether it is so held, telling its architect once and
+	// logging the hold's beginning once (record.HoldPlanSinks).
+	HoldForSinks(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, bool, error)
+	// RefusedForSinks logs the one line of a completion of the issue refused for that hold, naming
+	// the issue and the version of its plan.
+	RefusedForSinks(ctx context.Context, issue record.Issue, version record.PlanVersion)
+	// PutTaskStanding writes the issue where its tasks put it once a task moved, or its wait went
+	// into or out of a verifying, with the status of the phase it entered.
 	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
 	// StartReady starts, as the engine's move of a task past its last step does after it, each
 	// task of the issue's plan that waits and whose needs are done, task having passed its last
@@ -79,6 +86,9 @@ type Engine interface {
 	ReadMergeStateOnCommit(ctx context.Context, repo string, number int)
 	// LinkedPullRequests is each open linked pull request the issue's roles work beside own.
 	LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) ([]record.PullRequest, error)
+	// LeftBehind says whether pr is a pull request its issue left behind on another repository,
+	// which no reader of the issue's work takes as the issue's.
+	LeftBehind(issue *record.Issue, pr *record.PullRequest) bool
 	// PutLinkedDecision writes the review decision a linked pull request holds of its own.
 	PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, number int, decision *record.ReviewDecision) error
 	// HeadChecks is the line of each check run GitHub reported on a pull request's head.

@@ -4,9 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"os"
-	"slices"
 
 	"github.com/sjawhar/envoy/pgdsn"
 
@@ -41,7 +39,6 @@ type bootReads struct {
 	planGuidance        []byte             // nil when the configuration names none
 	variantInstructions []variantInstructions
 	hookPrompts         map[string]string // the words of each hook whose prompt_file names a file, by hook name; nil while no hook names one
-	rolePrompts         []rolePrompt      // the words read for each role with a configured prompt file
 	tmux                tmuxReads         // runtime: tmux
 	sandbox             sandboxReads      // runtime: kubernetes
 	// warnings are the lines of what the operator configured that the daemon takes and warns of
@@ -67,43 +64,6 @@ type variantInstructions struct {
 	contents   []byte
 }
 
-// rolePrompt records a role prompt boot read and how to read it again before a launch.
-// The source is the path as diagnostics may show it, not necessarily the actual path.
-type rolePrompt struct {
-	name   claim.Role
-	source string
-	words  []byte
-	read   func() ([]byte, error)
-}
-
-// readBoot is every refusal boot makes from the configuration, the daemon's environment (environ,
-// the `os.Environ()` form this process was started with, and getenv for the OMP invocation) and
-// the files they name, writing nothing: the project key's
-// shape (config.CheckProjectKey), the project token, the operator bearer's file, the read-only
-// state bearer's file when configured (state_token_file), operator configuration colliding with
-// Legion's own (checkOperatorConfig, whose warnings it logs on log, each as it reads), the
-// daemon's service token set beside a setting of its own NATS nkey seed
-// (natsauth.RefuseServiceTokenBesideDaemonSeed, on presence alone, before the launch secrets or
-// any seed is read, so the refusal names both settings whatever the pane seed's file holds), the
-// launch secrets (readLaunchSecrets), the deployment's private-name rule file among them, which it
-// compiles (compilePrivateNameRules), the daemon's own NATS credential (natsauth.DaemonCredential:
-// its service token's file, else its own nkey seed, else the pane seed, with their refusals), the
-// instructions file, the owners' plan guidance file, every declared variant's instructions file,
-// the file of every hook that reads its words from one (`hooks[].prompt_file`), the configured
-// role prompt files (`roles.<name>.prompt_file` and `role_prompt_files`), the Dispatch bearer's
-// file, or under dispatch_token_broker the transition token's file where the configuration names
-// one, and the runtime's own reads (readTmux, readSandbox).
-// hostOMP is whether boot runs the host's Oh My Pi, false only for a test that replaced the
-// runtime, and host the steps readTmux asks this host about the pane user through
-// (paneUserHost): thisHost everywhere but a boot's test, which stands in for them
-// (overrides.paneUser). prepare runs it first; CheckStart is it
-// for `legion config check`, so the check refuses whatever boot refuses before its first write,
-// with one exception: under dispatch_token_broker, the identity variables boot trades with and
-// its first trade at the secrets broker are boot's alone (dispatchCredential), so a check reads
-// the file and needs no identity. What boot does after it is not a
-// check's to do: create the state directory, write the instructions and plan guidance copies and
-// the Dispatch token file, read provider keys from secretsd, and run the plugin gate or the image
-// probe.
 func readBoot(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool, host paneUserHost, log *slog.Logger) (bootReads, error) {
 	var r bootReads
 	var err error
@@ -185,31 +145,6 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 			r.hookPrompts = map[string]string{}
 		}
 		r.hookPrompts[hook.Name] = words
-	}
-	// The prompt file of every role of `roles`, read and refused as a hook's is
-	// (config.ReadRolePrompt), so a missing, unreadable or empty one refuses boot, `legion config
-	// check` and `legion probe-boot` alike. Boot writes the words it read to the role's copy
-	// (writeInstructionsCopies), which each launch of the role reads.
-	for _, role := range cfg.Roles {
-		words, err := config.ReadRolePrompt(role)
-		if err != nil {
-			return bootReads{}, err
-		}
-		r.rolePrompts = append(r.rolePrompts, rolePrompt{
-			name: role.Name, source: role.PromptFile, words: words,
-			read: func() ([]byte, error) { return config.ReadRolePrompt(role) },
-		})
-	}
-	for _, role := range slices.Sorted(maps.Keys(cfg.RolePromptFiles)) {
-		file := cfg.RolePromptFiles[role]
-		words, err := file.Read(role)
-		if err != nil {
-			return bootReads{}, err
-		}
-		r.rolePrompts = append(r.rolePrompts, rolePrompt{
-			name: role, source: file.PathShown(role), words: words,
-			read: func() ([]byte, error) { return file.Read(role) },
-		})
 	}
 	// Every declared variant's instructions, read as the deployment's are and refused the same
 	// way, in the order the project's file declares the experiments
@@ -470,7 +405,7 @@ func readTmux(cfg config.Config, environ []string, getenv func(string) string, h
 	return r, nil
 }
 
-// roleOverlay is one Oh My Pi settings overlay a role of this deployment names in its
+// roleOverlay is one Oh My Pi settings overlay one of Legion's roles names in its
 // PI_CONFIG_FILES after the operator's own: the key the operator wrote it under with its path
 // (KeyFile), and who reads it, as a refusal of the file names the two (`<key> names <path>,
 // which <reader>: <why>`).
@@ -487,7 +422,7 @@ type roleOverlay struct {
 // in the experiments'.
 func roleOverlays(cfg config.Config) []roleOverlay {
 	var overlays []roleOverlay
-	for _, role := range cfg.OverlayRoles() {
+	for _, role := range config.RoleConfigRoles {
 		for _, file := range cfg.RoleConfigFiles[role] {
 			overlays = append(overlays, roleOverlay{
 				KeyFile: config.KeyFile{Setting: "role_config_files." + string(role), Path: file},
@@ -558,6 +493,8 @@ type CheckedNATS struct {
 // parse is named by its setting alone, with none of pgx's text, since that text quotes the DSN (a
 // keyword DSN's password among it, which pgx masks only when written `password=<value>`); any
 // other refusal names the DSN's address and the driver's detail, never the DSN's password.
+// With dispatch_token_broker, only startup needs identity variables and trades at the secrets
+// broker; a config check reads the transition token file if configured, without making that trade.
 func CheckStart(cfg config.Config, environ []string) (CheckedNATS, []string, error) {
 	return checkStartWith(cfg, environ, os.Getenv, thisHost())
 }

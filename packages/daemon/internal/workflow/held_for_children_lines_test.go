@@ -431,8 +431,16 @@ func (c retriedClaims) Machine(token claim.Token) (*supervise.Machine, bool) {
 	return m, ok
 }
 
-func (c retriedClaims) Create(_ context.Context, created supervise.Claim, _ string) (*supervise.Machine, bool, error) {
-	return nil, false, fmt.Errorf("the retry route creates no claim, and it created %s", created.Token)
+func (c retriedClaims) MachineOf(_ context.Context, token claim.Token) (*supervise.Machine, func(), bool, error) {
+	m, ok := c.Machine(token)
+	if !ok {
+		return nil, nil, false, nil
+	}
+	return m, func() {}, true, nil
+}
+
+func (c retriedClaims) Create(_ context.Context, created supervise.Claim, _ string) (*supervise.Machine, func(), bool, error) {
+	return nil, nil, false, fmt.Errorf("the retry route creates no claim, and it created %s", created.Token)
 }
 
 // The claims reads, each the store's own with retriedProject in SQL, as the daemon's supervisor
@@ -691,7 +699,7 @@ func heldParentReaders() []heldParentReader {
 					for _, role := range roles {
 						for _, step := range steps {
 							answers = append(answers, fmt.Sprintf("%s ask of %s, %s %s: %q", ask.Role, ask.Phase, role, step,
-								leftMergeForwardAt(issue, s.standsAt(), false, &asked, h.r.engine.Deployment(), role, step, ask.Head, withdrawnAt{})))
+								leftMergeForwardAt(issue, s.standsAt(), false, &asked, role, step, ask.Head, withdrawnAt{})))
 						}
 					}
 				}
@@ -834,8 +842,9 @@ func heldParentReaders() []heldParentReader {
 						return nil, err
 					}
 					merged := h.pr(t)
-					_, _, fence, err := MergeForwardAt(ctx, h.r.engine.store, tx, h.r.engine.Deployment(), key, record.MergeForwardMessage{Repo: merged.Repo,
+					_, _, fence, err := MergeForwardAt(ctx, h.r.engine.store, tx, key, record.MergeForwardMessage{Repo: merged.Repo,
 						PullRequest: merged.Number, Role: role, Step: record.MergeForwardAsk, Head: ask.Head})
+
 					if err != nil {
 						return nil, err
 					}

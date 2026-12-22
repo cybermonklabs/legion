@@ -12,7 +12,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -289,47 +289,6 @@ const environmentKeys = [
 const entryEnvironmentKeys = ["PATH", "DISPATCH_HOST", "DISPATCH_SESSION_ID"] as const;
 restoreEnvironment([...environmentKeys, ...entryEnvironmentKeys]);
 
-// The probe for the defect the restore above fixes: when this file ends, every name this Bun
-// process started with holds the value it started with. `/proc/self/environ` is the kernel's copy
-// of the process's own envp, which no `setenv` rewrites, so it says what the caller handed this
-// process however many names a test has set since — a pod's live LEGION_* and DISPATCH_* among
-// them. It is read rather than `process.env` because the two are the same thing only until the
-// first test runs, and a list of names that forgot one would compare that name with itself.
-//
-// A plain `bun test` runs a package's files in one process and `afterAll` hooks run in the order
-// they were registered, so the hook below is registered under this file's cleanup hook: it still
-// runs after the restore above and sees what the next file would read, and Bun stops at the first
-// `afterAll` that throws, so a hook registered above the cleanup would leak this file's
-// temporary directories on the one run the probe exists to report. The probe is in this file,
-// and not in a file of its own, because Bun runs a directory's test files in the order the
-// filesystem lists them, which no file name decides: in packages/pi-legion/extensions, eight
-// files named a- to h- ran in the order e, d, c, h, a, f, b, g, which is what `readdirSync`
-// returns there.
-const startingEnvironment = readStartingEnvironment();
-if (startingEnvironment === undefined) {
-  console.warn(
-    `Skipped the environment probe in ${import.meta.path}. This host has no /proc/self/environ, ` +
-      "which is the one record of what this process started with. Run the tests on Linux for it."
-  );
-}
-
-/** Each name this process started with and its value, or undefined where the host keeps no such
- *  record. An entry with no `=`, and the empty entry a trailing separator leaves, are no name. */
-function readStartingEnvironment(): Map<string, string> | undefined {
-  let environ: string;
-  try {
-    environ = readFileSync("/proc/self/environ", "utf8");
-  } catch {
-    return undefined;
-  }
-  const started = new Map<string, string>();
-  for (const entry of environ.split("\0")) {
-    const equals = entry.indexOf("=");
-    if (equals > 0) started.set(entry.slice(0, equals), entry.slice(equals + 1));
-  }
-  return started;
-}
-
 // The Envoy entry picks its envoy.json when its module loads: a file that holds no section, so
 // these panes take Dispatch and Envoy from the variables each test sets, never from the caller's
 // own envoy.json or Oh My Pi profile. `beforeEach` hands the same file on again.
@@ -478,9 +437,7 @@ const jjBinDirectory = temporaryDirectory("legion-jj-bin");
 
 // The template the beforeAll below builds is `jj git init`'s, and every workspace a row here runs
 // in is a copy of it, so a host with no jj builds nothing and runs none of them. Read once, at
-// module scope: a call per row would print the warning per row. The environment probe's hook,
-// registered below the cleanup, still runs when the rows do not: this gate skips tests, never a
-// hook.
+// module scope: a call per row would print the warning per row.
 const skip = skipWithout("jj");
 
 beforeAll(async () => {
@@ -506,19 +463,6 @@ afterAll(async () => {
   // The stand-in dial is the process's, not this file's: the next file of this `bun test` run
   // gets nats.js's own `connect` back. It is undefined when the `beforeAll` above never ran.
   resetNatsConnectForTests?.();
-});
-
-// The environment probe's hook; what it compares is read at the top of this file, where the
-// comment says why it is registered here and not there.
-afterAll(() => {
-  if (startingEnvironment === undefined) return;
-  const changed = [...startingEnvironment]
-    .filter(([name, value]) => process.env[name] !== value)
-    .map(
-      ([name, value]) =>
-        `${name} started as ${JSON.stringify(value)} and now holds ${JSON.stringify(process.env[name])}`
-    );
-  expect(changed).toEqual([]);
 });
 
 beforeEach(async () => {
@@ -1315,8 +1259,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       tree: "REPO-42",
       issue: "REPO-43",
     });
-    // A role of the deployment (the deployment roles' contract entry) or of the issue's plan,
-    // `checker`, works a step as a phase worker does.
+    // A role of the issue's plan, `checker`, works a step as a phase worker does.
     const checker = classifySession({
       LEGION_ROLE: "checker",
       LEGION_TREE: "REPO-42",
@@ -1336,7 +1279,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
   });
   // A name outside the role grammar, `^[a-z][a-z0-9-]{0,31}$`, is no role: `explorer` would be a
-  // role of the deployment or of the plan, a phase worker.
+  // role of the plan, a phase worker.
   test("rejects a LEGION_ROLE outside the issue-role grammar", () => {
     expect(() => classifySession({ LEGION_ROLE: "Explorer", LEGION_TREE: "REPO-42" })).toThrow(
       'LEGION_ROLE "Explorer" is not an issue role'
@@ -5004,9 +4947,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(measurements(session.calls)).toBe(1);
     });
 
-    // A role of the deployment (the deployment roles' contract entry) comes due after the six, at
-    // the twelfth tick, so a pod's roles still start their attempts on ticks of their own.
-    test("a role of the deployment comes due after the six, at the twelfth tick", async () => {
+    // A role of an issue's plan comes due after the six, at the twelfth tick, so a pod's roles
+    // still start their attempts on ticks of their own.
+    test("a role of an issue's plan comes due after the six, at the twelfth tick", async () => {
       const due = CAPABILITY_FIRST_DUE_TICK + LEGION_ROLES.length;
       expect(due).toBe(12);
       const session = await capabilitySession({

@@ -415,7 +415,7 @@ func failedReviewerOn(t *testing.T, h *harness, tree, issue string, refusal erro
 	}
 	refusedLaunch := fake.SpawnResult{Err: refusal}
 	h.runtime.ScriptSpawn(refusedLaunch, refusedLaunch, refusedLaunch)
-	m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{Token: token, Project: testProject, Tree: tree, Issue: issue,
+	m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{Token: token, Project: testProject, Tree: tree, Issue: issue,
 		Role: claim.RoleReviewer, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)

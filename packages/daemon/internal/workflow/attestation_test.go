@@ -1217,7 +1217,9 @@ func TestATaskMergedIntoAnotherIssuesBranchDoesNotStandAsMerged(t *testing.T) {
 // C tests A and B. A's own pull request merged, so A's work is merged and no return can take it
 // back. A failure that names A alone is refused as the failure of main (FAILED_INPUTS_ON_MAIN),
 // unspent, and nothing changes; a failure that names A and B returns B alone, and D, which builds
-// on A, is told nothing of A's failure, since A stands and will not change.
+// on A, is told nothing of A's failure, since A stands and will not change. Task z, needing C and D
+// and not started, is the plan's one task that no task needs, as intake requires
+// (record.HoldPlanSinks).
 //
 // The faults it catches are a failure that sends back merged work, after that work released the
 // tasks that need it, and a notice to A's dependents that A failed and has a head to decide on.
@@ -1236,7 +1238,8 @@ func TestAFailureOfMergedWorkSendsNothingBack(t *testing.T) {
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskPassed, place: stepPlace(1)},
 				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1)},
-				planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+				planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"impl-z"}, needs: []string{"c", "d"}, state: record.TaskWaiting})
 			pr := f.pulls["a"]
 			pr.State = record.PullRequestMerged
 			seedPR(t, f.pool, pr)
@@ -1520,9 +1523,6 @@ func TestAnImplementationTypeStepBeforeTheImplementerPassesWithNoCommit(t *testi
 	t.Parallel()
 	pool := attestationPool(t)
 	engine := returnEngine()
-	coder := deploymentRoles()
-	coder.Roles["coder"] = plan.RoleDef{Name: "coder", Type: plan.TypeImplementation}
-	engine.cfg.Deployment = coder
 	// stepRoot's pull request #42 would give the coder's pass a head; this root has none yet.
 	root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 		Project: "LEGION", Title: "root", Phase: phase.Step, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}

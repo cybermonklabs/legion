@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -108,13 +106,8 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !claim.IsRole(req.Role) {
-		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not one of %s", req.Role, roleList()))
-		return
-	}
-	if !claim.IsBuiltin(req.Role) && !s.spawnableDeploymentRole(string(req.Role)) {
-		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not a spawnable role; deployment-defined roles: %s",
-			req.Role, s.deploymentRoleNames()))
+	if !claim.IsBuiltin(req.Role) {
+		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not one the operator spawns (%s)", req.Role, runtime.JoinRoles(claim.Roles)))
 		return
 	}
 	token, err := s.workerToken(r.Context(), req.Issue, req.Role, req.PlanTask)
@@ -152,11 +145,12 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	m, created, err := s.supervisor.Create(ctx, c)
+	m, release, created, err := s.supervisor.Create(ctx, c)
 	if err != nil {
 		s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, err)
 		return
 	}
+	defer release()
 	// The operator is waiting on this answer, so the wake pacing never holds this launch
 	// (supervise's reserveWake): one person's spawn is not the wave the pacing exists for, and a
 	// route that answered with a claim parked launching would read as a daemon that did nothing.
@@ -207,28 +201,6 @@ func waitsForPodRound(m *supervise.Machine, err error) bool {
 	return pod != nil && errors.Is(err, runtime.ErrAwaitingPodRound)
 }
 
-// spawnableDeploymentRole says whether role is a role of the deployment the operator may start: one
-// the deployment's settings define that runs as the phase step and is none of Legion's six. The
-// plan's built-in steps, including owner acceptance, are not deployment roles.
-func (s *server) spawnableDeploymentRole(role string) bool {
-	return plan.RunsAs(role) == phase.Step && !claim.IsBuiltin(claim.Role(role)) && s.deployment.Defines(role)
-}
-
-// deploymentRoleNames lists the spawnable roles configured in addition to Legion's six.
-func (s *server) deploymentRoleNames() string {
-	var names []string
-	for role := range s.deployment.Roles {
-		if s.spawnableDeploymentRole(role) {
-			names = append(names, role)
-		}
-	}
-	if len(names) == 0 {
-		return "none"
-	}
-	sort.Strings(names)
-	return strings.Join(names, ", ")
-}
-
 // drawExperiments draws the tree-unit experiments the project declares for tree, for the open
 // that creates the tree's lifecycle row to run in its own transaction
 // (store.Store.OpenOperatorTreeLifecycle, experiment.DrawAndRecord): one answer per experiment,
@@ -241,6 +213,21 @@ func (s *server) drawExperiments(tree string) func(ctx context.Context, tx pgx.T
 	return func(ctx context.Context, tx pgx.Tx) error {
 		return experiment.DrawAndRecord(ctx, tx, s.records, tree, s.experiments, config.ExperimentTree, s.source, s.now())
 	}
+}
+
+// operatorMachine pins the requested claim until its caller releases it.
+func (s *server) operatorMachine(w http.ResponseWriter, r *http.Request, token claim.Token) (*supervise.Machine, func(), bool) {
+	m, release, found, err := s.supervisor.MachineOf(r.Context(), token)
+	if err != nil {
+		s.logRequestFailure(r, err, "api: read the operator's claim")
+		s.refuse(w, r, http.StatusInternalServerError, "the daemon could not read claim "+string(token))
+		return nil, nil, false
+	}
+	if !found {
+		s.refuse(w, r, http.StatusNotFound, "no claim "+string(token))
+		return nil, nil, false
+	}
+	return m, release, true
 }
 
 // claimRequest is one operator request on an existing claim: event builds the request the claim's
@@ -262,11 +249,11 @@ func (s *server) claimRequest(request string, event func(http.ResponseWriter, *h
 	post func(http.ResponseWriter, *http.Request, *supervise.Machine, claim.Token, string, supervise.Event) (int, bool)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		token := claim.Token(r.PathValue("token"))
-		m, ok := s.supervisor.Machine(token)
+		m, release, ok := s.operatorMachine(w, r, token)
 		if !ok {
-			s.refuse(w, r, http.StatusNotFound, "no claim "+string(token))
 			return
 		}
+		defer release()
 		ev, ok := event(w, r, m.View().Claim)
 		if !ok {
 			return
@@ -489,11 +476,11 @@ func (s *server) forgetSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := claim.Token(r.PathValue("token"))
-	m, ok := s.supervisor.Machine(token)
+	m, release, ok := s.operatorMachine(w, r, token)
 	if !ok {
-		s.refuse(w, r, http.StatusNotFound, "no claim "+string(token))
 		return
 	}
+	defer release()
 	c := m.Claim()
 	if !c.HoldsSession(req.Session) {
 		s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
@@ -543,11 +530,11 @@ func forgettable(state supervise.ClaimState) bool {
 // Machine.Claim, which waits out a start still running (dispatch://INFRA-5649 R4).
 func (s *server) retryClaim(w http.ResponseWriter, r *http.Request) {
 	token := claim.Token(r.PathValue("token"))
-	m, ok := s.supervisor.Machine(token)
+	m, release, ok := s.operatorMachine(w, r, token)
 	if !ok {
-		s.refuse(w, r, http.StatusNotFound, "no claim "+string(token))
 		return
 	}
+	defer release()
 	var req RetryRequest
 	if !s.readOptionalBody(w, r, &req) {
 		return
@@ -593,17 +580,16 @@ func (s *server) retryClaim(w http.ResponseWriter, r *http.Request) {
 // each, so no worker is left on a tree volume that is being deleted. The close reserves the tree's
 // cleanup first, so no claim of the tree can bind or launch meanwhile; after every claim stopped,
 // the store's reserved cleanup has the runtime release the tree (Options.Releaser) and confirms
-// it. A release failure leaves the reservation durable for the same close to resume; a claim the
-// daemon supervises no machine for cannot be stopped that way, since the stop route answers 404 for
-// it, until the daemon restarts and builds a machine for every stored claim; the 500 says so for
-// that claim. Nothing retries either for the operator.
+// it. A release failure leaves the reservation durable for the same close to resume; a claim
+// MachineOf finds no machine for, which builds one for every claim the store holds, is one the
+// store no longer holds, and the 500 names it. Nothing retries either for the operator.
 func (s *server) closeTree(w http.ResponseWriter, r *http.Request) {
 	token := claim.Token(r.PathValue("token"))
-	root, ok := s.supervisor.Machine(token)
+	root, release, ok := s.operatorMachine(w, r, token)
 	if !ok {
-		s.refuse(w, r, http.StatusNotFound, "no claim "+string(token))
 		return
 	}
+	defer release()
 	c := root.Claim()
 	ctx, decided := s.decision(r, token)
 	defer decided()
@@ -647,16 +633,23 @@ func (s *server) closeTree(w http.ResponseWriter, r *http.Request) {
 	defer s.decisions.begin(others)()
 	var unstopped []string
 	for _, other := range others {
-		m, ok := s.supervisor.Machine(other)
+		m, release, ok, err := s.supervisor.MachineOf(ctx, other)
+		if err != nil {
+			s.logFailure("api: read a claim of a tree the operator closed", "claim", other, "error", err)
+			unstopped = append(unstopped, fmt.Sprintf("%s (%v)", other, err))
+			continue
+		}
 		if !ok {
 			s.log.Error("api: a claim of a tree the operator closed has no machine to stop", "claim", other)
-			unstopped = append(unstopped, fmt.Sprintf("%s (the daemon supervises no machine for it, so legion claims stop cannot reach it until the daemon restarts)", other))
+			unstopped = append(unstopped, fmt.Sprintf("%s (the claim is no longer stored)", other))
 			continue
 		}
 		// The stop is part of the close the operator asked for (RequestStop.Asked): a close asked
 		// again stops the tree's other claims again, and each writes a retirement its row refused
 		// before, which the tree's cleanup waits on (pendingTreeClaims).
-		if err := m.Handle(ctx, supervise.RequestStop{Claim: other, By: supervise.SuspendedByOperator, Asked: true}); err != nil {
+		err = m.Handle(ctx, supervise.RequestStop{Claim: other, By: supervise.SuspendedByOperator, Asked: true})
+		release()
+		if err != nil {
 			s.logFailure("api: stop a claim of a tree the operator closed", "claim", other, "error", err)
 			unstopped = append(unstopped, fmt.Sprintf("%s (%v)", other, err))
 		}

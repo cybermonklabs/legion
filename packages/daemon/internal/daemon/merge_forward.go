@@ -35,10 +35,7 @@ import (
 // Each attempt first reads the issue, its pull request and whether its tree lingers in one
 // transaction, and finishes the row undelivered, with one log line naming why, once the message is
 // no longer to be delivered by the workflow's rule for these rows (workflow.MergeForwardAt, whose
-// leftMergeForwardAt and withdrawalLeft list each case). The rule reads the roles the deployment
-// this daemon booted with defines (r.deployment) and the roles the issue's stored plan defines: a
-// row to a role neither defines, one a restart since it was queued dropped among them, is no
-// longer delivered, since a wake would resume a claim whose launch then fails. Role-message rows
+// leftMergeForwardAt and withdrawalLeft list each case). Role-message rows
 // run in no order of the issue's, so a hold still queued behind its landed would otherwise tell
 // the worker to wait for a head that already came.
 // What follows - a claim that failed or retired, the design gate, the wake and the publish - is
@@ -76,7 +73,7 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 	var left string
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		issue, pr, left, err = workflow.MergeForwardAt(ctx, r.records, tx, r.deployment, row.Issue, payload)
+		issue, pr, left, err = workflow.MergeForwardAt(ctx, r.records, tx, row.Issue, payload)
 		return err
 	}); err != nil {
 		return fmt.Errorf("read the issue and the pull request of %s: %w", row.Issue, err)
@@ -100,8 +97,8 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 		r.releaseReviewHold(row.Issue, token, row.ID)
 		return nil
 	}
-	// A review role — the reviewer, or a role of type review the deployment or the issue's plan
-	// defines — is told that its process starts again at the new head, as the machine relaunches it
+	// A review role — the reviewer, or a role of type review the issue's plan defines — is told
+	// that its process starts again at the new head, as the machine relaunches it
 	// (record.MergeForwardMessage.MessageOf). Whether it is one is read once for the attempt, for the
 	// row's issue (supervise.Deps.RoleCommits), and the delivery takes that answer
 	// (heldMessage.reviews); a read that fails leaves the row to its next attempt.
@@ -141,10 +138,13 @@ func (r *outbox) endMergeForwardAsk(ctx context.Context, row record.OutboxRow, p
 			return err
 		}
 		launch = 0
-		if held := r.supervisedClaim(token); !record.ClaimEnded(held.State) {
+		held, err := r.heldClaim(ctx, tx, token)
+		if err != nil {
+			return err
+		}
+		if !record.ClaimEnded(held.State) {
 			launch = held.Generation
 		}
-		var err error
 		asked, err = workflow.MergeForwardAskEnded(ctx, r.records, r.log, tx, row.Issue, payload, token, delivered, told, launch, r.now().UTC())
 		return err
 	}); err != nil {

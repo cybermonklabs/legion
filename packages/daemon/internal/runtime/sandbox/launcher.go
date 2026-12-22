@@ -438,15 +438,17 @@ func (r *Runtime) launcherRead(ctx context.Context, issue, pod string, session *
 	if !ok {
 		return none, fmt.Errorf("read %s's workspace through launcher %s: answered by a %s frame", issue, session.token, answer.FrameType())
 	}
+	if result.OK && allHeads && !result.AllHeads {
+		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher did not make the all-head read a disk a pause holds needs: its reply did not affirm it (a launcher older than that read reads only the work under working copies and bookmarks)", issue, session.token)
+	}
 	work, refused, err := runtime.WorkspaceWorkOf(result)
 	switch {
+	case errors.Is(err, runtime.ErrWorkspaceSideHeadsNotRead) && !allHeads:
+		return r.launcherRead(ctx, issue, pod, session, true, mergedHeads)
 	case err != nil:
 		return none, fmt.Errorf("read %s's workspace through launcher %s: %w", issue, session.token, err)
 	case refused != "":
 		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher refused: %s", issue, session.token, refused)
-	}
-	if allHeads && !result.AllHeads {
-		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher did not make the all-head read a disk a pause holds needs: its reply did not affirm it (a launcher older than that read reads only the work under working copies and bookmarks)", issue, session.token)
 	}
 	work.PodUID = pod
 	return work, nil
@@ -978,8 +980,8 @@ const (
 )
 
 // launcherBound is "" where pod is one whose launchers this runtime bound: the Secret of every
-// role the pod was built with (templateRoles: a pod is judged by its own roles, never by a role the
-// deployment defined after it) exists, is the Sandbox's, binds pod by uid, and records its
+// role the pod was built with (templateRoles: a pod is judged by its own roles, never by a slot
+// the issue's plan named after it) exists, is the Sandbox's, binds pod by uid, and records its
 // gh bundle's default owner (GitHubDefaultKey, empty for a controller whose project has no GitHub
 // owner), which every role of one pod shares and l takes as its gitHubDefault, every agent's
 // GH_CONFIG_DIR. Otherwise it is why not: unboundTemplate where the stored template names no role

@@ -289,9 +289,8 @@ func liveRootSpec(project, issue string, token claim.Token, bootToken, prompt st
 }
 
 // builtinCommits is the answer of whether role commits in its phase that a claim's machine writes
-// into the spec of its launch (supervise.Machine.spawnSpec) where neither the deployment nor the
-// issue's plan defines a role of its own: that of Legion's built-in roles
-// (stepplan.Deployment.CommitsInPhase).
+// into the spec of its launch (supervise.Machine.spawnSpec) where the issue's plan defines no role
+// of its own: that of Legion's built-in roles (stepplan.Deployment.CommitsInPhase).
 func builtinCommits(role claim.Role) runtime.PhaseCommits {
 	return runtime.PhaseCommits{Known: true, Commits: stepplan.Deployment{Roles: stepplan.BuiltinRoles()}.CommitsInPhase(role, nil)}
 }
@@ -381,7 +380,7 @@ func (firstLaunchStore) IssuesClaims(context.Context, string, []string) ([]super
 func (firstLaunchStore) ReadClaim(context.Context, claim.Token) (supervise.Claim, bool, error) {
 	return supervise.Claim{}, false, nil
 }
-func (firstLaunchStore) LongClaimIssues(context.Context, string, int) ([]string, error) {
+func (firstLaunchStore) LongClaimIssues(context.Context, string, string, time.Time, int) ([]string, error) {
 	return nil, nil
 }
 func (firstLaunchStore) PlanAgents(context.Context, string, string) (map[claim.Agent]claim.Role, error) {

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -298,6 +299,10 @@ type overrides struct {
 	// through (pause_rig_test.go). A daemon with no workflow hands nothing. nil, in production, is
 	// nothing.
 	supervising func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
+	// bootSupervisor exposes the boot's supervisor to tests, including without a workflow.
+	bootSupervisor func(*supervisor)
+	// keepRetiredMachines disables eviction for parity tests.
+	keepRetiredMachines bool
 	// streamWaitBegan runs, naming the claim, once an agent's request has queued its mark on the
 	// worker stream and begins to wait for the claim's machine to handle what the stream read
 	// before it (supervision.awaitStreamWithin); nil, in production, is nothing. It is the seam a
@@ -430,8 +435,11 @@ type plan struct {
 	// (api.Options.ControllerRepository), and controllerSkills the skills of its last read, which
 	// the registration of the daemon's own controller answers (api.Options.ControllerSkills). All
 	// nil without a workflow.
-	roleFile             func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error)
-	controllerRoleFile   func(ctx context.Context) (prompts.RepositoryRole, error)
+	roleFile           func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error)
+	controllerRoleFile func(ctx context.Context) (prompts.RepositoryRole, error)
+	// repositoryRoles is each role an issue repository's role files define (repositoryRoles.definedRoles),
+	// which an owner's launch is told; nil without a workflow.
+	repositoryRoles      func(ctx context.Context, repo ghrepo.Repository, branch string) ([]stepplan.PlanRole, error)
 	controllerRepository func(ctx context.Context) (api.ControllerRepository, error)
 	controllerSkills     func() []api.RepositorySkillFile
 	// owner is the architect that owns a claim on an issue that is not its tree's root, read from
@@ -464,14 +472,6 @@ type plan struct {
 	// repository state's own (repositories.renames, which is cfg.RepositoryRenames). Never nil,
 	// as installed is not.
 	left *appauth.LeftOut
-	// deploymentApps is each role the deployment defines in its settings (`roles`) with the App
-	// its github_app names (deploymentApps(cfg.Roles)). It is the one map every reader of a
-	// role's App takes, beside a role of an issue's plan (run's claimApps, roleApps): handed to
-	// each runtime's bundle source (appauth.GitHubBundles, in tmuxRuntime and sandboxRuntime), the
-	// Kubernetes runtime's pods' Apps (sandbox.Options.RoleApps, which its drift check reads), a
-	// launch's addressing (appOwners, over sandbox.PodAppRoles) and role identities
-	// (specs.deployed), and the workflow's git identity (workflowRuntime.roleApps).
-	deploymentApps appauth.DeploymentApps
 	// stepStands, lookHolds, retroWakeHolds, retroAfterCloseHolds, rootHears, rootTask, designNews,
 	// taskText, workingCopy and treeClosable are the workflow's answers to the supervisor's
 	// predicates; nil without a workflow, where every delivery is sent as it was queued and every
@@ -574,8 +574,8 @@ type plan struct {
 	// carries its seed unless it is the pane seed.
 	nats natsConnection
 	// instructions is the path of the daemon's copy of the deployment's instructions, "" when the
-	// configuration names none, and instructionsCopies every copy of an instructions file and of a
-	// role's prompt file, which each launch reads again first (writeInstructionsCopies).
+	// configuration names none, and instructionsCopies holds the copies each launch refreshes
+	// (writeInstructionsCopies).
 	instructions       string
 	instructionsCopies *instructionsCopies
 	// planGuidance is the path of the daemon's copy of the owners' plan guidance, one of
@@ -803,7 +803,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		pluginRelaunchable = *o.pluginRelaunchable
 	}
 	p := plan{
-		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(), deploymentApps: deploymentApps(cfg.Roles),
+		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(),
 		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop,

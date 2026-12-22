@@ -21,10 +21,8 @@ def isHead (commit : String) : Bool :=
 def putReviewRead (reviews : List ReviewRead) (read : ReviewRead) : List ReviewRead :=
   put reviews read fun x y => compare x.claim y.claim
 
-def reviewedHead (s : State) (row : Row) (entry : Run) (r : Report) : Row :=
+def reviewedHead (row : Row) (entry : Run) (r : Report) : Row :=
   if entry.role != r.role || !entry.reviewType || !entry.given || r.entry != entry.entry then row
-  else if keepsOneCommit s r.role then
-    if r.commit != "" then { row with reviewedHead := r.commit } else row
   else if !isHead r.commit then row
   else { row with reviews := putReviewRead row.reviews { claim := entry.claim, head := r.commit, entry := entry.entry },
                   reviewedHead := r.commit }

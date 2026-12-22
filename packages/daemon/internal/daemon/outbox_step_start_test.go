@@ -99,7 +99,7 @@ func seedStepStartPlan(t *testing.T, pool *store.Pool, records record.Store, at 
 	}
 }
 
-// Every role the deployment defines runs as the phase step, so a start that names the phase alone
+// Every role outside Legion's six runs as the phase step, so a start that names the phase alone
 // does not say which step it is of. The linter's start of step 3 of `implementer checker linter`
 // was queued, under the transition's lock, while the task stood at step 3. It waited on its row's
 // backoff (an operator's suspension of the claim, or a pod built before the role); meanwhile a
@@ -318,7 +318,7 @@ func (r *promotionRig) start(t *testing.T, id int64, generation uint64) (*superv
 	t.Helper()
 	ctx := context.Background()
 	token := mustClaimToken(t, stepStartKey, claim.RoleImplementer)
-	machine, _, err := r.sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: stepStartKey, Issue: stepStartKey,
+	machine, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: stepStartKey, Issue: stepStartKey,
 		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
 		Session: "ses_implementer", SessionFile: "/sessions/implementer.jsonl"})
 	if err != nil {

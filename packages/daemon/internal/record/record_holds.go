@@ -1,7 +1,9 @@
 package record
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -52,6 +54,155 @@ const HoldTaskStopped HoldReason = "task-stopped"
 // task stands at (PlacedAt), and the issue stands at its retro on every line (StandsAt), which
 // holds no slot: the retro starts once none of them holds it.
 const HoldForChildren HoldReason = "children"
+
+// HoldPlanSinks is the hold of an issue whose change has not merged (ChangeMerged) and whose plan
+// of its generation is two or more tasks with every stored needs array empty (NeedsUnrecorded),
+// with no one task that merges (SinksHold, MergingTaskOf: not one standing at its merge with every
+// other done). No writer of this release stores such a plan, since intake holds a plan of two or
+// more tasks to one task that no task needs (plan.Supported), so this release holds it. Every task
+// of such a plan is needed by no task, and this release takes an issue's merge only from the one
+// such task, so its work would end done with no merge, or each task passed with no merge to wait
+// for. At merging, such a plan has two tasks at their merges, or one there while another has work:
+// the hold starts no merger, and a pull request of one of them that merges anyway moves that task
+// alone on (workflow's takeHeldTaskMerge). It holds its issue at the daemon's
+// boot, at the load of its state and at a carry of it (Store.CarryPlan), and the workflow core steps
+// none of its work. Its architect is told the plan's version and the version that ends the hold
+// (PlanSinksWords). Any later version intake takes records the needs of a plan of two or more tasks,
+// or holds one task, so it ends the hold: the issue's standing derives from its tasks again. A plan
+// whose needs are recorded is not held, whatever number of its tasks no task needs: intake holds
+// such a version to one (plan.Supported), and the work that makes several legal keeps this hold. The
+// wire value names the release that first took it: plan-sinks.
+const HoldPlanSinks HoldReason = "plan-sinks"
+
+// ChangeUnmerged says whether an issue that stands at at with hold has not merged its change: it
+// stands, and is held from, neither verifying nor done. An issue in verifying or at done has merged
+// its change, and is not held for its plan's unrecorded needs (SinksHold): a version
+// registered there is kept as a request for the next change rather than written, so a hold there
+// could not end (LEGION's decision of 2026-12-20).
+func ChangeUnmerged(at phase.Phase, hold *Hold) bool {
+	from := at
+	if at == phase.Held && hold != nil {
+		from = hold.From
+	}
+	return from != phase.Verifying && from != phase.Done
+}
+
+// ChangeMerged says whether issue, as its record holds it, has merged its change or left the
+// workflow: its copy stands, or is held from, verifying or done (ChangeUnmerged), or its own state
+// is verifying or done (IssueVerifying, the merge of its task that merges taken, or IssueDone, the
+// issue closed, left or parked at done). It reads the issue's record and never where its tasks put
+// it: tasks that each stand done or passed, with no task's merge taken as the issue's, derive done,
+// and that is the stand the hold of its plan's unrecorded needs keeps it out of (SinksHold).
+func ChangeMerged(issue Issue) bool {
+	if !ChangeUnmerged(issue.Phase, issue.Hold) {
+		return true
+	}
+	return issue.OwnState == IssueVerifying || issue.OwnState == IssueDone
+}
+
+// NeedsUnrecorded says whether tasks, the tasks of one version of a plan, each with its needs
+// (needs), are the shape the hold of a plan's unrecorded needs holds (HoldPlanSinks): two or more
+// tasks, and no needs among them. A plan of one task records no needs and needs none, and no
+// writer of this release stores a plan of two or more tasks without needs, since intake holds it to
+// one task that no task needs (plan.Supported). It reads no plan source, and it holds rows of this
+// shape whatever their source: an omitted needs value and an empty one are stored alike
+// (plan_tasks.needs is text[] not null default '{}').
+func NeedsUnrecorded[T any](tasks []T, needs func(T) []string) bool {
+	if len(tasks) < 2 {
+		return false
+	}
+	for _, task := range tasks {
+		if len(needs(task)) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// NeedsUnrecorded says whether p's tasks are the shape the hold of a plan's unrecorded needs holds
+// (NeedsUnrecorded): two or more task rows, and every needs array empty. A run with no plan rows
+// holds none.
+func (p *StoredPlan) NeedsUnrecorded() bool {
+	return p != nil && NeedsUnrecorded(p.Tasks, func(task PlanTask) []string { return task.Needs })
+}
+
+// SinksHold says whether issue, whose plan in force at its generation is stored, is held for that
+// plan's unrecorded needs (HoldPlanSinks), and answers the plan's tasks, each needed by no task: a
+// plan of two or more tasks with every stored needs array empty (StoredPlan.NeedsUnrecorded) with
+// no one task that merges (StoredPlan.MergingTask), of an issue whose change has not merged
+// (ChangeMerged), at merging included (LEGION's ruling of 2026-12-20). A plan whose needs are
+// recorded is never held, whatever number of its tasks no task needs. Such a plan of which one task
+// stands at its merge and every other is done gives that one the issue's merge (MergingTaskOf), so
+// its issue is not held and a merged pull request of it moves the issue on; an issue in verifying
+// or at done is left as it stands.
+func SinksHold(issue Issue, stored *StoredPlan) ([]string, bool) {
+	if stored == nil || ChangeMerged(issue) || !stored.NeedsUnrecorded() {
+		return nil, false
+	}
+	if _, merges := stored.MergingTask(); merges {
+		return nil, false
+	}
+	return stored.Sinks(), true
+}
+
+// PlanSinksWords is what the hold of issue for the unrecorded needs of stored, its plan, says
+// (HoldPlanSinks): the version of the plan, its tasks (sinks: with no needs recorded, each is
+// needed by no task), and the version that ends the hold, which its architect registers. It names
+// a version the plan's rules take: one that keeps every task of stored with its steps and no
+// needs, which a later version may not change for a task that started (plan.RunningChange) or
+// finished (intake.FinishedTask), and adds one task that needs every one of sinks, so that task
+// alone is needed by no task. The needs are the rows' own, never the plan document's, whatever its
+// blocks say. The held notice to the architect carries it with what the hold does to the agents'
+// reports (PlanSinksNoticeWords), and the refusal of a completion with what its worker does
+// (PlanSinksHeldInstruction).
+func PlanSinksWords(issue string, stored *StoredPlan, sinks []string) string {
+	return fmt.Sprintf("Version %d of the plan of %s at generation %d holds %d tasks (%s) and records no needs for any of them. "+
+		"This release takes an issue's merge "+
+		"only from the one task of its plan that no task needs, so it cannot tell which task of this plan merges. Legion holds %s "+
+		"and steps none of its work until its architect registers a new version of the plan (register_plan) that keeps every task "+
+		"of version %d with its steps and no needs, even where the plan's document names needs for them, and adds one new task "+
+		"that needs %s, so that new task alone is needed by no task. A later version can change only the text of a task that has "+
+		"started, and nothing of a task that is done, so a version that gives one of them needs is refused. That version ends "+
+		"the hold.",
+		stored.Version.Version, issue, stored.Version.Generation, len(stored.Tasks), strings.Join(sinks, ", "), issue,
+		stored.Version.Version, strings.Join(sinks, " and "))
+}
+
+// PlanSinksNoticeWords is the held notice's summary for the hold words says (PlanSinksWords): the
+// architect is told that its agents' reports are refused until the version arrives, and that they
+// wait for it.
+func PlanSinksNoticeWords(words string) string {
+	return words + " Until that version is registered, every completion this issue's agents send is refused " + PlanSinksHeldCode +
+		", nothing of it is recorded, and each agent keeps its work and waits for the version."
+}
+
+// PlanSinksHeldCode is the code of the refusal of a completion of an issue held for its plan's
+// unrecorded needs (HoldPlanSinks): 409, unspent, its words the hold's (PlanSinksWords) and then
+// what its worker does (PlanSinksHeldInstruction). The wire value names the release that first
+// took it: PLAN_SINKS_HELD.
+const PlanSinksHeldCode = "PLAN_SINKS_HELD"
+
+// PlanSinksHeldInstruction is what a PLAN_SINKS_HELD refusal of a completion tells the worker after
+// the hold's words: the one text the plugins' PLAN_SINKS_HELD_INSTRUCTION holds. It is the
+// completion's alone; another call refused for the hold is told PlanSinksWorkerCallInstruction or
+// PlanSinksArchitectCallInstruction.
+const PlanSinksHeldInstruction = "do not give up and keep your work: end this turn without completing, and send this same " +
+	"completion again once the architect has registered the new version of the plan"
+
+// PlanSinksWorkerCallInstruction is what a PLAN_SINKS_HELD refusal of a worker's call other than a
+// completion (a move back, a retro report, a declared wait) tells it after the hold's words: the
+// call changed nothing, sending it again changes nothing while the hold stands, and the issue is
+// held until the version its architect registers ends the hold.
+const PlanSinksWorkerCallInstruction = "This call changed nothing, and sending it again changes nothing while the hold " +
+	"stands: keep your work, end this turn, and wait for the architect to register the version of the plan that ends the hold."
+
+// PlanSinksArchitectCallInstruction is what a PLAN_SINKS_HELD refusal of an architect's call tells
+// it after the hold's words (a sign-off, a stop of a task, a report or withdrawal of a defect, a
+// close of a root, a move back from the acceptance): the call changed nothing, sending it again
+// changes nothing while the hold stands, and the one thing that ends the hold is the version its
+// architect registers.
+const PlanSinksArchitectCallInstruction = "This call changed nothing, and sending it again changes nothing while the hold " +
+	"stands: the issue's architect registers the version of the plan that ends the hold first (register_plan)."
 
 // TaskStanding is where an issue stands for one task alone, whose place's phase is at (PhaseAt)
 // and whose state is state: at itself, and for a held task held from at for its hold's reason
@@ -351,7 +502,7 @@ func (i Issue) besidesChildrenWait(steps []RunningStep) []RunningStep {
 // R12), as the first step of the issue's walk after the implementer's rather than as itself
 // (ReturnStep): a held testing, reviewing or accepting does, since each round of them before the
 // wait ran on a base without the children's merges, and a held planning or implementing comes
-// back as that phase. A held step, the step of a role the deployment defines, does too where its
+// back as that phase. A held step, the step of a role the issue's plan defines, does too where its
 // place stands after the implementer's: several steps can run as step, so the workflow reads that
 // by the place the task stood at through the wait (workflow's Walk.returnPlace), and a step before
 // the implementer's comes back as itself.

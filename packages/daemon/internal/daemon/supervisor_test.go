@@ -683,6 +683,7 @@ func newIssueRig(t *testing.T) *issueRig {
 			return runtime.GitIdentity{Name: "legion-" + string(role) + "[bot]", Email: string(role) + "@example.invalid"}, nil
 		},
 		IssueInTurn: sup.claimInTurn, TakeAdoption: sup.takeAdoption, ReleaseAdoption: sup.releaseAdoption,
+		AdoptionCopyKnown: sup.wakeIssue,
 	}
 	t.Cleanup(sup.stop)
 	return &issueRig{t: t, ctx: ctx, sup: sup, rt: rt, conns: conns, project: project}
@@ -703,7 +704,7 @@ func (r *issueRig) readyOn(issue string, role claim.Role, conn runtime.Conn) (cl
 	if err != nil {
 		r.t.Fatalf("the token of %s: %v", role, err)
 	}
-	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-208",
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-208",
 		Issue: issue, Role: role, State: supervise.StateQueued})
 	if err != nil {
 		r.t.Fatalf("create %s: %v", token, err)
@@ -794,6 +795,65 @@ func TestAPhaseTaskWaitsForTheTurnOfAnotherClaimOfItsIssue(t *testing.T) {
 	made := rig.rt.CallsOf("AdoptWorkingCopy")
 	if len(made) != adoptions+1 || made[adoptions].Identity.Name != "legion-tester[bot]" {
 		t.Fatalf("adoptions = %+v, want one more, for the tester's App", made)
+	}
+}
+
+// While a turn starts before the prompt answer, the daemon does not yet know which copy the
+// agent works in. The answer narrows the hold to the copy named by the phase task. The other
+// copy can be adopted without waiting for that turn to end; the same copy still cannot.
+func TestAPhaseTaskInAnotherCopyGoesWhenTheTurnCopyBecomesKnown(t *testing.T) {
+	t.Parallel()
+	const writingCopy = "legion/LEGION-209.b"
+	for _, tc := range []struct {
+		name, branch string
+		wantPrompts  int
+	}{
+		{name: "different copy", branch: "legion/LEGION-209.c", wantPrompts: 1},
+		{name: "same copy", branch: writingCopy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newIssueRig(t)
+			gated := newGatedPrompt()
+			implementer, writing := rig.ready(claim.RoleImplementer, gated)
+			testerConn := fake.NewConn()
+			tester, waiting := rig.ready(claim.RoleTester, testerConn)
+
+			if err := writing.Handle(rig.ctx, supervise.RequestDeliver{Claim: implementer, Task: "work task b", ID: "outbox:1",
+				Phase: phase.Implementing, Generation: 1, Branch: writingCopy}); err != nil {
+				t.Fatal(err)
+			}
+			delivery := testwait.Receive(t, "task b's send to reach its prompt", gated.entered)
+			if err := writing.Handle(rig.ctx, supervise.StreamTurnStart{Claim: implementer, DeliveryID: delivery}); err != nil {
+				t.Fatal(err)
+			}
+			if view := writing.View(); view.State != supervise.StateWorking || !view.SendInFlight || view.AgentCopy != "" {
+				t.Fatalf("task b before the answer: state %s, sending %t, copy %q; want working, sending, unknown copy",
+					view.State, view.SendInFlight, view.AgentCopy)
+			}
+			if err := waiting.Handle(rig.ctx, supervise.RequestDeliver{Claim: tester, Task: "test the branch", ID: "outbox:2",
+				Phase: phase.Testing, Generation: 1, Branch: tc.branch}); err != nil {
+				t.Fatal(err)
+			}
+			waiting.Wait()
+			if got := len(testerConn.Prompts()); got != 0 || rig.adoptions() != 1 {
+				t.Fatalf("before task b's answer, got %d tester prompts and %d adoptions; want 0 and 1", got, rig.adoptions())
+			}
+
+			close(gated.release)
+			writing.Wait()
+			if view := writing.View(); view.State != supervise.StateWorking || view.SendInFlight || view.AgentCopy != writingCopy {
+				t.Fatalf("task b after the answer: state %s, sending %t, copy %q; want working in %q with no send in flight",
+					view.State, view.SendInFlight, view.AgentCopy, writingCopy)
+			}
+			decided := make(chan struct{})
+			rig.sup.drained(tester, decided)
+			testwait.Receive(t, "the tester to handle any wake from task b's answer", decided)
+			waiting.Wait()
+			if got := len(testerConn.Prompts()); got != tc.wantPrompts || rig.adoptions() != 1+tc.wantPrompts {
+				t.Fatalf("after task b's answer and before its turn ends, got %d tester prompts and %d adoptions; want %d and %d",
+					got, rig.adoptions(), tc.wantPrompts, 1+tc.wantPrompts)
+			}
+		})
 	}
 }
 
@@ -1038,7 +1098,7 @@ func TestSupervisedMachineFindsEachClaimAddedBeforeOrAfterAnother(t *testing.T) 
 	created := map[claim.Token]*supervise.Machine{}
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester} {
 		token := mustClaimToken(t, "LEGION-208", role)
-		machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+		machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
 			Issue: "LEGION-208", Role: role, State: supervise.StateQueued})
 		if err != nil {
 			t.Fatalf("create %s: %v", token, err)
@@ -1070,7 +1130,7 @@ func TestSupervisedReadersRaceWithNoAdd(t *testing.T) {
 	create := func(i int) *supervise.Machine {
 		issue := fmt.Sprintf("LEGION-%d", 300+i)
 		token := mustClaimToken(t, issue, claim.RoleImplementer)
-		machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
+		machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
 			Role: claim.RoleImplementer, State: supervise.StateQueued})
 		if err != nil {
 			t.Errorf("create %s: %v", token, err)

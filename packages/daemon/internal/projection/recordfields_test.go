@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 // decisionsOf is table indexed by field name, with the table held to record: every field of the
@@ -260,7 +261,9 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 	current := supervise.Claim{
 		Token: token, Project: "OTHER", Tree: root, Issue: root, Role: claim.RoleImplementer,
 		Generation: 3, TreeEpoch: 2,
-		Session: "ses_implementer_500", SessionFile: "/var/lib/legion/sessions/ses_implementer_500.jsonl",
+		WakePlace: &wakepace.SavedPlace{Boot: 4, Sequence: 9, Queue: wakepace.Second, JoinedAt: queuedAt, Joined: 1},
+		Session:   "ses_implementer_500", SessionFile: "/var/lib/legion/sessions/ses_implementer_500.jsonl",
+		AnsweredModel:  "anthropic/claude-sonnet-4-5",
 		CompletedPhase: supervise.PhaseCompletion{Session: "ses_implementer_500", Generation: 2, Phase: phase.Implementing, Entry: 6},
 		WorkRevision:   9, WorkRevisionOp: "operation",
 		WorkAdvance:       supervise.WorkAdvance{Base: 9, IDs: []string{"pending"}},
@@ -349,7 +352,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		Unapproved:       &record.WaitUnapproved{Checks: []string{"c-old"}, Since: mergedAt},
 	})
 
-	// An issue at step, the step of checker, a role the deployment defines, whose view carries the
+	// An issue at step, the step of checker, a role the issue's plan defines, whose view carries the
 	// role of its running step (`stepRole`): the held child above stands in awaiting_person, where
 	// no step runs, so that key is read off this one (servedKeys' elsewhere).
 	const atStep = "LEGION-505"

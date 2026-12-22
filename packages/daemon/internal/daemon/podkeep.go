@@ -202,8 +202,8 @@ type podWaitKey struct {
 // wait runs in a slot of another name than its role (runtime.OtherSlot) and was judged by the zero
 // podPlanRoles, which asks the plan nothing and reads that role as no role of the plan
 // (podPlanRoles.judged): a claim (awaitingPodClaims) or a start the idle release names
-// (unownedPodWaiters). Such a role can be one the issue's plan defines rather than the deployment,
-// so the notice does not say the deployment defined it.
+// (unownedPodWaiters). Such a role can be one the issue's plan defines, which that reading never
+// asked, so the notice does not say the issue's plan named it.
 type podWaiter struct {
 	role          claim.Role
 	slot          claim.Agent
@@ -539,7 +539,7 @@ func waitingLaunchKept(issue, pod string, waiting []supervise.Claim, work runtim
 	if failed != nil {
 		found = fmt.Sprintf("The read could not be made. The error of the read, in quotes, is: %s. The daemon can open another round after %.0f minutes to read the disk again.",
 			readError(failed), pods.DeclineUnreadRetry.Minutes())
-		remedy = "If the launcher still cannot read the disk, see “Carrying unpushed work out of an issue's pod” in docs/kubernetes.md. Repeating replace_pod will not make the same read succeed."
+		remedy = "If the launcher still cannot read the disk, see “Carrying unpushed work out of an issue's pod” in docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md. Repeating replace_pod will not make the same read succeed."
 	} else {
 		found = "The read found work that no branch or tag on origin holds. " +
 			strings.Join(workSentences(work, "held", "that no branch or tag on origin holds"), " ")

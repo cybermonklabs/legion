@@ -39,6 +39,9 @@ lemmas, `ProgressRelease.lean`):
   a queue entry still for 180 minutes on the controller's list). LEGION, 2026-12-17 23:07Z.
 - M6 `needsWait` and M9 `startReady` (R7): a task that has not started waits on a need that can move, or, every need
   done, the engine starts it (Main, 2026-12-18).
+- `heldByVerifying`: it waits for the verifying that holds its rejoin or its return (`WaitVerifying`), and a task
+  verifies, so its move is the end of that verifying: the owner's decided wait 1, merged work with a check not yet
+  passed, on the controller's hourly list for 24 hours.
 
 `Progressing` is the guarantee. The input's contract (`Contract`), the writes the engine may make between events
 (`EngineWrite`) and the contract on a fact's acts and close (`FactActs`, `CloseOK`) are its hypotheses, each with the
@@ -226,9 +229,8 @@ instance (s : State) (t : Task) : Decidable (MergeQueued s t) := by unfold Merge
 
 /-- The next move of a task (M1-M9). `reaches n` is the hypothesis that the notice `n` reaches its recipient. -/
 inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
-  /-- M1: its start is owed. This counts row 3's wait (`RefusedStart`): a start the engine refused because the
-  deployment no longer defines the step's role or model stays owed, the controller told once, and the step waits for
-  the deployment or a plan version to define its role again (LEGION 2026-12-19 04:37Z). -/
+  /-- M1: its start is owed, including a start the engine refuses because the deployment does not list the step's
+  model (`RefusedStart`). The start stays owed until the deployment lists the model or the plan changes the step. -/
   | owed {t : Task} : Idle t → StartOwed s t → NextMove reaches s t
   /-- M2: the held start's agent is held (`Blocked`: an occupant of the running steps, or an earlier held start, holds
   it; Main's decision of 2026-12-19, LEGION's held-start fix: a held start whose agent is free is no move, as no fact
@@ -269,6 +271,13 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   2096-2106`; the same on main 6ad3bb3e, `engine_phase_start.go:425-427`, `project.go:2074, 2078`). -/
   | startReady {t : Task} : s.lingers = false → Unstarted t → (∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
       NextMove reaches s t
+  /-- The verifying holds it (LEGION's rule and ruling (a)): it passed, or runs and waited for its
+  attestation, and now waits for the verifying that holds its rejoin or its return (`WaitVerifying`, Go's
+  `waitVerifying`), and a task verifies; the settle after that verifying ends gives it back its wait
+  (`releaseVerifying`). Its move is the end of that verifying: the owner's decided wait 1, merged work with a check
+  not yet passed, which stands on the controller's hourly list for 24 hours. -/
+  | heldByVerifying {t : Task} : t.wait = WaitVerifying → (∃ u ∈ s.tasks, u.state = TaskVerifying) →
+      NextMove reaches s t
 
 /-- The guarantee: an issue that wants agents (R36: "An issue in backlog wants no agents") has a next move for each of
 its open tasks. -/
@@ -289,6 +298,46 @@ task's line alone, `corerun/workflowcore/line.go`). -/
 def OneMerge (s : State) : Prop :=
   (∀ t ∈ s.tasks, ∀ u ∈ s.tasks, merges t = true → merges u = true → t.id = u.id) ∧
     ∀ t ∈ s.tasks, ∀ u ∈ s.tasks, merges u = true → u.id ∉ t.needs
+
+/-- The tasks of the plan that no task of it needs, in the plan's order: its sinks (`plan.Sinks`,
+`packages/daemon/internal/plan/plan.go`; the loader's `record.StoredPlan.Sinks`). -/
+def sinks (s : State) : List Task :=
+  s.tasks.filter fun u => s.tasks.all fun t => !t.needs.contains u.id
+
+/-- The issue's merge is still ahead: a task of it runs at a place of its line that is no merge. The record then puts the
+issue at that place's phase or an earlier one, since merging is the last phase of today's order and the issue stands at
+the first phase a task runs at (`issuePhaseOfTasks`, `packages/daemon/internal/workflow/line.go`; a task the record
+holds waiting loads running at place 0, `corerun/workflowcore/line.go`, and is left out), never at merging, verifying or
+done, so `record.ChangeUnmerged` (`packages/daemon/internal/record/record_holds.go`) holds of it, and no task of a plan
+of several sinks takes its merge (`record.MergingTaskOf`: one sink at its merge, every other done). -/
+def MergeAhead (s : State) : Prop := ∃ t ∈ s.tasks, t.state = TaskRunning ∧ t.«at» ≠ 0 ∧ phaseAt t ≠ Merging
+
+instance (s : State) : Decidable (MergeAhead s) :=
+  inferInstanceAs (Decidable (∃ t ∈ s.tasks, t.state = TaskRunning ∧ t.«at» ≠ 0 ∧ phaseAt t ≠ Merging))
+
+/-- The loader's contract on the plan's sinks (README, "The input's contracts"): a plan the loader gives, for any event but
+the delivery of an owe, of an issue whose merge is still ahead has one sink. It rests on three things, none a count of
+stored rows. Intake refuses a plan of more than one (`plan.Supported`, `plan/validate.go:831`), and every writer of a
+plan stores exactly a version intake took, or the one task of the default steps, so no writer of this release stores a
+plan of two or more tasks with every stored needs array empty. Rows of that shape make each of their tasks a sink: the
+load refuses such a plan of an issue whose change has not merged and no one sink of which takes its merge
+(`record.SinksHold`, `record.NeedsUnrecorded`, `corerun/workflowcore/load.go`; the boot, the first step and a
+re-admission's carry hold it too, `workflow/plan_sinks.go`), whose Go test is `TestTheLoaderRefusesAPlanOfTwoSinks`
+(`corerun/workflowcore/merge_contract_test.go`). A plan whose needs are recorded loads, whatever its sinks
+(`TestTheLoaderLoadsAPlanWhoseNeedsAreRecorded`), so for it the contract rests on intake and the writers, not on the load:
+rows of such a plan with several sinks, written past the writers, would load. The loader gives a plan of several sinks
+otherwise only of an issue in verifying or at done, or
+one whose one sink at its merge takes the merge with every other sink done (LEGION, 2026-12-20), where no task runs at a
+place that is no merge, so the contract asks one sink only where the merge is ahead. The one exception is the delivery of
+an owe (`EventDelivered`): the load gives it the state of a held issue, plan and all, since it closes the owe its effect
+id names and steps no work of the issue, and a refused delivery would leave the owe open with nothing to close it
+(`TestTheHoldOfAPlanOfTwoSinksLetsADeliveredOweThrough`, `corerun/workflowcore/merge_contract_test.go`). A premise built on
+this contract is of the state an event other than a delivery is stepped from. Its controls are
+`oneSink_refutes_two_sinks`, `oneSink_one_sink` and `oneSink_two_sinks_at_merge` (`ProgressStated.lean`). -/
+def OneSink (s : State) : Prop := MergeAhead s → (sinks s).length = 1
+
+instance (s : State) : Decidable (OneSink s) :=
+  inferInstanceAs (Decidable (MergeAhead s → (sinks s).length = 1))
 
 /-- An owed start and an open run of the same task, role and positive entry are of the same place and of the issue's
 generation: the run end withdraws the owes of a run it ends by task, role and entry (`endOverRuns`,
@@ -385,18 +434,108 @@ def IdleCarried (s : State) (t : Task) : Prop :=
 /-- What each task carries: a state the core writes, a wait it writes, a running task at a step, a passed task or a wait
 for attestation only on a plan that attests (`doneState`, `waitAttestation` is reached through `passAttested` and
 `returnAttested` only where `attests` holds), and the history of an idle task (`IdleCarried`) and of a task waiting
-for its agent (a held start, M2). -/
+for its agent (a held start, M2). A task the verifying guard holds (`holdable`, `waitVerifying`) waits for the verifying,
+running or passed, and carries what it carried before the hold: the plan attests, and a running one merges if it
+implements, as it did while it waited for its attestation, which the end of the hold gives back (`releasedTask`). -/
 def Carried (s : State) (t : Task) : Prop :=
   (t.state = TaskRunning ∨ t.state = TaskPassed ∨ t.state = TaskVerifying ∨ t.state = TaskDone) ∧
-    (t.wait = "" ∨ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = WaitJoin ∨ t.wait = WaitAttestation)) ∧
+    (t.wait = "" ∨ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = WaitJoin ∨ t.wait = WaitAttestation) ∨
+      (t.state = TaskRunning ∨ t.state = TaskPassed) ∧ t.wait = WaitVerifying) ∧
     (t.state = TaskRunning → (stepAt t t.«at»).2 = true ∨ t.«at» = 0 ∧ t.wait = "") ∧
-    (t.state = TaskPassed ∨ t.wait = WaitAttestation → s.attests = true) ∧
+    (t.state = TaskPassed ∨ t.wait = WaitAttestation ∨ t.wait = WaitVerifying → s.attests = true) ∧
     (t.state = TaskPassed → Int64.ofNat t.line.length < t.«at» + 1 ∧ 0 < t.line.length) ∧
-    (t.wait = WaitAttestation → implements t = true → merges t = true) ∧
+    (t.wait = WaitAttestation ∨ t.state = TaskRunning ∧ t.wait = WaitVerifying → implements t = true →
+      merges t = true) ∧
     (Idle t → phaseAt t = Merging → t.pullState = PullRequestMerged →
       t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true) ∧
     (Idle t → IdleCarried s t) ∧
     (t.state = TaskRunning → t.wait = WaitAgent → ∃ i, HeldStart s t i)
+
+/-- A task the verifying guard holds (`holdable`: passed, or running and waiting for its attestation) carries, waiting
+for the verifying, what it carried, in any state whose plan attests as it did: it is neither idle nor waiting for its
+agent, so no other field of the state is read. -/
+theorem Carried.held {s s' : State} {T : Task} (h : Carried s T) (hh : holdable T = true)
+    (ha : s'.attests = s.attests) : Carried s' { T with wait := WaitVerifying } := by
+  obtain ⟨c1, -, c3, c4, c5, c6, -, -, -⟩ := h
+  have hst : T.state = TaskPassed ∨ T.state = TaskRunning ∧ T.wait = WaitAttestation := by
+    unfold holdable at hh
+    simpa only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] using hh
+  have hne : WaitVerifying ≠ ("" : String) := by decide
+  refine ⟨c1, Or.inr (Or.inr ⟨?_, rfl⟩), fun hr => Or.inl ?_, fun _ => ?_, c5, fun hw hi => ?_,
+    fun hi => absurd hi.2 hne, fun hi => absurd hi.2 hne,
+    fun _ hw => absurd (show WaitVerifying = WaitAgent from hw) (by decide)⟩
+  · rcases hst with hp | ⟨hr, -⟩
+    · exact Or.inr hp
+    · exact Or.inl hr
+  · rcases hst with hp | ⟨-, hw⟩
+    · exact absurd (hp.symm.trans hr) (by decide)
+    · rcases c3 hr with hs | ⟨-, hw'⟩
+      · exact hs
+      · rw [hw] at hw'; exact absurd hw' (by decide)
+  · rw [ha]
+    rcases hst with hp | ⟨-, hw⟩
+    · exact c4 (Or.inl hp)
+    · exact c4 (Or.inr (Or.inl hw))
+  · rcases hw with hw | ⟨hr, -⟩
+    · exact absurd (show WaitVerifying = WaitAttestation from hw) (by decide)
+    · rcases hst with hp | ⟨-, hwa⟩
+      · exact absurd (hp.symm.trans hr) (by decide)
+      · exact c6 (Or.inl hwa) hi
+
+/-- A task that waits for a verifying, as the end of the hold leaves it (`releasedTask`: passed and waiting for nothing,
+or waiting for its attestation again), carries what it must in any state whose plan attests as it did:
+it is neither idle nor waiting for its agent, so no other field of the state is read. -/
+theorem Carried.released {s s' : State} {T : Task} (h : Carried s T) (hv : T.wait = WaitVerifying)
+    (ha : s'.attests = s.attests) : Carried s' (releasedTask T) := by
+  obtain ⟨c1, c2, c3, c4, c5, c6, -, -, -⟩ := h
+  have hrp : T.state = TaskRunning ∨ T.state = TaskPassed := by
+    rcases c2 with hw | ⟨-, hw | hw | hw⟩ | ⟨hs, -⟩
+    · rw [hv] at hw; exact absurd hw (by decide)
+    · rw [hv] at hw; exact absurd hw (by decide)
+    · rw [hv] at hw; exact absurd hw (by decide)
+    · rw [hv] at hw; exact absurd hw (by decide)
+    · exact hs
+  have hrel : releasedTask T =
+      { T with wait := if (T.state == TaskPassed) = true then "" else WaitAttestation } := by
+    unfold releasedTask
+    rw [if_neg (by simp [hv])]
+  rw [hrel]
+  rcases hrp with hr | hp
+  · have hif : (if (T.state == TaskPassed) = true then "" else WaitAttestation) = WaitAttestation := by
+      rw [hr]; decide
+    rw [hif]
+    have hne : WaitAttestation ≠ ("" : String) := by decide
+    refine ⟨c1, Or.inr (Or.inl ⟨hr, Or.inr (Or.inr rfl)⟩), fun _ => Or.inl ?_, fun _ => ?_, c5,
+      fun _ hi => c6 (Or.inr ⟨hr, hv⟩) hi, fun hi => absurd hi.2 hne, fun hi => absurd hi.2 hne,
+      fun _ hw => absurd (show WaitAttestation = WaitAgent from hw) (by decide)⟩
+    · rcases c3 hr with hs | ⟨-, hw'⟩
+      · exact hs
+      · rw [hv] at hw'; exact absurd hw' (by decide)
+    · rw [ha]; exact c4 (Or.inr (Or.inr hv))
+  · have hif : (if (T.state == TaskPassed) = true then "" else WaitAttestation) = "" := by
+      rw [hp]; decide
+    rw [hif]
+    have hnr : T.state ≠ TaskRunning := by rw [hp]; decide
+    refine ⟨c1, Or.inl rfl, fun hr => absurd hr hnr, fun _ => ?_, c5, fun hw _ => ?_,
+      fun hi => absurd hi.1 hnr, fun hi => absurd hi.1 hnr, fun hr => absurd hr hnr⟩
+    · rw [ha]; exact c4 (Or.inl hp)
+    · rcases hw with hw | ⟨hr, -⟩
+      · exact absurd (show ("" : String) = WaitAttestation from hw) (by decide)
+      · exact absurd hr hnr
+
+/-- The end of the hold leaves a task that waits for no verifying as it was. -/
+theorem releasedTask_of_ne {T : Task} (hv : T.wait ≠ WaitVerifying) : releasedTask T = T := by
+  unfold releasedTask
+  rw [if_pos (by simp [hv])]
+
+/-- The end of the hold leaves no task waiting for a verifying. -/
+theorem releasedTask_wait (t : Task) : (releasedTask t).wait ≠ WaitVerifying := by
+  unfold releasedTask
+  split
+  · rename_i h
+    simpa using h
+  · show (if (t.state == TaskPassed) = true then "" else WaitAttestation) ≠ WaitVerifying
+    split <;> decide
 
 /-- Every task carries what it must, but a running task at a step whose start the fact still owes the core (`P`, task
 and place): the engine hands it later in the same fact. A passed task stands at its line's end whether or not its
@@ -448,13 +587,10 @@ def StartMatches (s : State) (start : Owe) : Prop :=
     (stepAt t start.place).2 = true ∧ (stepAt t start.place).1.role = start.role ∧
       (stepAt t start.place).1.phase = start.phase ∧ claimOf s t start.place = start.claim
 
-/-- Row 3's wait (INFRA-3570's design row 3; LEGION 2026-12-19 04:37Z keeps it on #10082): the engine refuses the start
-of a step whose role or model the deployment no longer defines (`workflow/core_doors.go:36-37, 252-253`
-`refuseLostStart`, the controller told once, `:62-72`); the owe stands, its task at its place, and no run of its task,
-place and entry is opened (`corerun/workflowcore/carry.go:299, 309, 311`). The step waits for the deployment or a plan
-version to define its role again. Every other owed start opens its run in the transaction that applies its owe
-(`carry.go:166-202`), and an owe of a place is mooted in the step its task leaves that place (LEGION 04:37Z,
-`infra-6532/owe-leaves-place`). -/
+/-- If the deployment does not list a step's model, the engine refuses its start and tells the controller only
+when it first records the refusal against that obligation (`refuseLostStart`). The task stays at its place, the
+start stays owed, and no run opens for that task, place, and entry. A start that proceeds opens its run when the
+engine applies the obligation. A task's move away from the place closes the obligation for that place. -/
 def RefusedStart (s : State) (o : Owed) : Prop :=
   o.entry ≠ 0 ∧ (∃ t ∈ s.tasks, t.id = o.task ∧ t.«at» = o.place) ∧
     ∀ r ∈ s.runs, ¬ (r.task = o.task ∧ r.place = o.place ∧ r.entry = o.entry)
@@ -585,12 +721,15 @@ theorem waitsFor_cases {s : State} {t u : Task} (h : WaitsFor s t u) : u ∈ s.t
   | throughFinished hv h1 h2 _ _ h5 h6 _ h8 h9 h10 h11 =>
     exact Or.inr (Or.inr (Or.inr (Or.inr ⟨_, hv, h1, h2, h5, h6, h8, h9, h10, h11⟩)))
 
-/-- No case holds of a task that neither waits for nothing nor for its agent or a join, whose read is not due and that
-waits for no other task (the decidable test `WaitsForCases` false of every task): the form each refutation of
-progress reads. -/
+/-- No case holds of a task that neither waits for nothing nor for its agent or a join, whose read is not due, that waits
+for no other task (the decidable test `WaitsForCases` false of every task) and that no verifying holds: the form each
+refutation of progress reads. The last premise `hV` excludes the case `heldByVerifying` (the task waits for a
+verifying while a task of `s` verifies); where it is not given, `decide +kernel` decides it on the concrete state. -/
 theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬ Idle t)
     (hA : ¬ (t.state = TaskRunning ∧ t.wait = WaitAgent)) (hJ : ¬ (t.state = TaskRunning ∧ t.wait = WaitJoin))
-    (hR : ¬ (Attesting t ∧ ReadDue s t)) (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u) : ¬ NextMove reaches s t := by
+    (hR : ¬ (Attesting t ∧ ReadDue s t)) (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u)
+    (hV : ¬ (t.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying) := by decide +kernel) :
+    ¬ NextMove reaches s t := by
   intro h
   cases h with
   | owed hi _ => exact hI hi
@@ -603,6 +742,7 @@ theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬
   | mergeQueued hm => exact hI hm.1
   | needsWait hu _ _ _ _ => exact hI hu.idle
   | startReady _ hu _ => exact hI hu.idle
+  | heldByVerifying hw hv => exact hV ⟨hw, hv⟩
 
 end Progress
 end Workflow

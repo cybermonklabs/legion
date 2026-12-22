@@ -323,12 +323,12 @@ type afterCreatingClaim struct {
 	hook func()
 }
 
-func (s afterCreatingClaim) Create(ctx context.Context, c supervise.Claim) (*supervise.Machine, bool, error) {
-	m, created, err := s.testSupervisor.Create(ctx, c)
+func (s afterCreatingClaim) Create(ctx context.Context, c supervise.Claim) (*supervise.Machine, func(), bool, error) {
+	m, release, created, err := s.testSupervisor.Create(ctx, c)
 	if err == nil && created {
 		s.hook()
 	}
-	return m, created, err
+	return m, release, created, err
 }
 
 func TestARefusedSpawnDoesNotRetireTheClaimAnotherSpawnLaunched(t *testing.T) {

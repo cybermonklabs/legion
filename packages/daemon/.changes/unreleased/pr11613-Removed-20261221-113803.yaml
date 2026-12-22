@@ -1,0 +1,5 @@
+kind: Removed
+body: Legion no longer reads `role_prompt_files` in `legion.yaml`. A file that still sets it boots, and the daemon opens none of the files it names; boot logs one warning that names the key, and `legion config check` prints it after its OK line. Put a built-in role's prompt in the repository's `.legion/roles/<role>.md`, or define a role in a `plan_role` block of the issue's plan, then remove the key.
+time: 2026-12-21T11:38:03.099733968Z
+custom:
+    Issue: pr11613

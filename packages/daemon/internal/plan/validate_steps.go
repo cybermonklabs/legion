@@ -124,7 +124,7 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 			if readsPullRequest[step.Role] {
 				found.yet(readsBeforeImplementer, t.ID, func() string {
 					word := quoted(step.String())
-					return fmt.Sprintf("step %d of task %s names %s, and no step before it names the role implementer, whose pull request %s reads; a role of this deployment that reports pass or fail needs none.",
+					return fmt.Sprintf("step %d of task %s names %s, and no step before it names the role implementer, whose pull request %s reads; a role of the issue's plan that reports pass or fail needs none.",
 						at, t.ID, word, word)
 				})
 			}
@@ -152,7 +152,7 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 // runsTogether is each role whose stored steps this release runs together with another step (Step.Together):
 // the tester and the reviewer, which each read the head of the implementer's pull request and
 // report on it, so the two read one head and the task returns once for both. A join of the
-// implementer, the planner or acceptance, or of a role the deployment or the issue's plan defines,
+// implementer, the planner or acceptance, or of a role the issue's plan defines,
 // whatever its type, waits for a later release that says what such steps read and what their
 // return is.
 var runsTogether = map[string]bool{"tester": true, "reviewer": true}

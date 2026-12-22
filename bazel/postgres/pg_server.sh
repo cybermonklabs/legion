@@ -10,7 +10,7 @@
 # verifier at SCRAM_ITERATIONS iterations, one unless the service sets it (the default is 4096), so
 # every connection still authenticates by SCRAM, and a wrong password is still refused, but a
 # client's key derivation is one HMAC rather than 4096: under the race detector those cost a test
-# package's connections about 40 s of CPU (server-auth.test.sh holds all three). Bun 1.4.4's SQL
+# package's connections about 40 s of CPU. Bun 1.4.4's SQL
 # client refuses a verifier of fewer than 4,096 iterations (src/sql_jsc/postgres/PostgresSQLConnection.rs
 # at bun-v1.4.4), so the service of a target whose tests hand its URL to Bun's SQL client, such as
 # the pinned Oh My Pi, //bazel/postgres:server_bun, sets 4096. The last
@@ -28,7 +28,7 @@
 # for one segment of 61 MiB, which fits beside an idle server's own segments (1.2 MiB) with 1.5 MiB
 # to spare, and fails with "could not resize shared memory segment" (SQLSTATE 53100) once the
 # server holds more there. CI's services keep posix, with a 1 GiB /dev/shm
-# (postgres-service-settings.sh). server-dsm.test.sh holds the setting and such a build.
+# (postgres-service-settings.sh).
 #
 # Usage: PORT=<port> POSTGRES=<runfiles path of bin/postgres> LOCALE_CTYPE=<runfiles path> [SCRAM_ITERATIONS=<n>] pg_server.sh [option...]
 #   Each option goes on postgres' command line after the settings above, and a later -c wins

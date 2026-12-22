@@ -68,16 +68,6 @@ const computeClassKey = "cloud.google.com/compute-class"
 // Guest memory, in MiB, that a Kata microVM guest boots with before its container's limit is added.
 const kataDefaultMemoryAnnotation = "io.katacontainers.config.hypervisor.default_memory"
 
-// Guest kernel parameters every microVM pod asks Kata to add. virtio_net.gso=0 turns off the guest
-// NIC's TCP segmentation offload: on GKE Sandbox nodes the host drops each segmentation-offload
-// packet a guest sends to another node while single packets pass, so with the offload on the pod's
-// TCP sends to another node stall at retransmission timeouts. With it off the guest's own stack
-// cuts each packet to the MTU.
-const (
-	kataKernelParamsAnnotation = "io.katacontainers.config.hypervisor.kernel_params"
-	kataGuestKernelParams      = "virtio_net.gso=0"
-)
-
 // safeToEvictAnnotation is the Cluster Autoscaler key; GKE Autopilot honours it set to "false" as a
 // request for extended-duration protection. An issue pod whose cpu or memory request is below its
 // limit carries it not at all, so Autopilot gives it no node of its own: it shares a node
@@ -352,9 +342,8 @@ type gatewayMark struct {
 }
 
 // reviewRole is whether the launch's role is a review role on its issue: the reviewer, or a role of
-// type review the deployment or the issue's plan defines (the plan's type decides for a name both
-// define), by the spec's one answer of whether the role commits in its phase
-// (runtime.SpawnSpec.PhaseCommits), which prepare refuses a spec without. Such a role is told the
+// type review the issue's plan defines, by the spec's one answer of whether the role commits in its
+// phase (runtime.SpawnSpec.PhaseCommits), which prepare refuses a spec without. Such a role is told the
 // recorded commits it reviews (issuePod.agentEnv) and starts only in a pod whose role-init prepares
 // them (reviewRoleAwaitsCommits).
 func (l launch) reviewRole() bool {
@@ -514,9 +503,8 @@ func (l launch) brokersDispatch(r *Runtime) bool {
 // is the role and variant overlays appended after the operator's. carried names the arms whose
 // every file is present, used in spend attributes so model calls record which arms actually ran.
 // A role the plan of the launch's issue defines takes none of the settings the deployment keys by
-// its name (runtime.SpawnSpec.OwnConfigFiles), so it names none of the overlays role_config_files
-// names for a deployment role of that name, whether the launch keeps a pod (keptOverlays) or builds
-// one.
+// a role's name (runtime.SpawnSpec.OwnConfigFiles), so it names none of the overlays
+// role_config_files names, whether the launch keeps a pod (keptOverlays) or builds one.
 func (l launch) overlays(r *Runtime) (files []string, carried []runtime.Variant) {
 	if l.kept != nil {
 		return l.kept.told, l.kept.carried
@@ -944,7 +932,6 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 	if l.microVM != nil {
 		labels[labelSandbox] = string(SandboxMicroVM)
 		annotations[kataDefaultMemoryAnnotation] = strconv.Itoa(l.microVM.DefaultMemory)
-		annotations[kataKernelParamsAnnotation] = kataGuestKernelParams
 	}
 	if r.leakCheck.Configured() {
 		annotations[leakCheckerAnnotation] = r.leakCheck.ManifestSHA256
