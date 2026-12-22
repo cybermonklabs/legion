@@ -481,6 +481,176 @@ func TestConcurrentReadersShareOneImmutableComparison(t *testing.T) {
 	}
 }
 
+func TestConcurrentReadersShareTypedComparisonFailures(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{
+		{"rate limit", http.StatusTooManyRequests},
+		{"repository refusal", http.StatusForbidden},
+		{"missing pair", http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			const repo = "acme/widgets"
+			var sends atomic.Int32
+			started, release, duplicate := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			fake := newFakeGitHub(t)
+			fake.handle("GET /repos/acme/widgets/compare/"+headOfFive+"..."+mergeOfFive, func(w http.ResponseWriter, r *http.Request) {
+				switch sends.Add(1) {
+				case 1:
+					close(started)
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
+					}
+					if tc.status == http.StatusTooManyRequests {
+						w.Header().Set("Retry-After", "30")
+					}
+					w.WriteHeader(tc.status)
+					mustEncode(t, w, map[string]any{"message": http.StatusText(tc.status)})
+					return
+				case 2:
+					close(duplicate)
+				}
+				mustEncode(t, w, map[string]any{"status": "behind"})
+			})
+			type result struct {
+				answer HoldAnswer
+				err    error
+			}
+			startRead := func() <-chan result {
+				read := make(chan result, 1)
+				client := fake.newTestClient()
+				go func() {
+					answer, err := (&Branches{}).CommitHolds(ctx, pool, client, repo, headOfFive, mergeOfFive, time.Now())
+					read <- result{answer, err}
+				}()
+				return read
+			}
+			owner := startRead()
+			select {
+			case <-started:
+			case <-ctx.Done():
+				t.Fatal("the owner did not send the comparison")
+			}
+			waiter := startRead()
+			select {
+			case <-duplicate:
+				t.Fatal("a waiter sent a second comparison while the first was pending")
+			case <-time.After(time.Second):
+			case <-ctx.Done():
+				t.Fatal("the readers did not reach the comparison")
+			}
+			close(release)
+			for _, reader := range []<-chan result{owner, waiter} {
+				select {
+				case got := <-reader:
+					if got.answer != HoldUnknown || got.err == nil {
+						t.Fatalf("comparison got %v, %v; want unknown with a cause", got.answer, got.err)
+					}
+					switch tc.status {
+					case http.StatusTooManyRequests:
+						if limit, ok := githubapp.AsRateLimit(got.err); !ok || limit.Status != tc.status || limit.Wait != 30*time.Second {
+							t.Fatalf("comparison error = %v; want a typed rate limit with a 30-second wait", got.err)
+						}
+					case http.StatusForbidden:
+						if !RepositoryUnreadable(got.err) || pairFailure(got.err) {
+							t.Fatalf("comparison error = %v; want a repository refusal, not a missing pair", got.err)
+						}
+					case http.StatusNotFound:
+						if !RepositoryUnreadable(got.err) || !pairFailure(got.err) {
+							t.Fatalf("comparison error = %v; want both the repository and missing-pair tags", got.err)
+						}
+					}
+				case <-ctx.Done():
+					t.Fatal("a reader did not receive the comparison failure")
+				}
+			}
+			if got := sends.Load(); got != 1 {
+				t.Fatalf("overlapping readers sent %d comparisons, want 1", got)
+			}
+			if answer, err := (&Branches{}).CommitHolds(ctx, pool, fake.newTestClient(), repo, headOfFive, mergeOfFive, time.Now()); answer != Holds || err != nil || sends.Load() != 2 {
+				t.Fatalf("new reader got %v, %v after %d sends; want success from a fresh comparison", answer, err, sends.Load())
+			}
+		})
+	}
+}
+
+func TestAnExpiredCommitComparisonAttemptCannotPublish(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	pair := commitHoldPair{"acme/widgets", headOfFive, mergeOfFive}
+	attempt, claimed, err := pair.claim(ctx, pool)
+	if err != nil || !claimed {
+		t.Fatalf("claim for the departing owner = %t, %v", claimed, err)
+	}
+
+	// The first owner leaves without publishing. Shorten its lease on the database
+	// clock so a reader can take over in this test without a production wait.
+	var expiry time.Time
+	err = pool.QueryRow(ctx, `
+		update commit_hold_attempts set expires_at = clock_timestamp() + interval '1 second'
+		where attempt = $1 returning expires_at
+	`, attempt).Scan(&expiry)
+	if err != nil {
+		t.Fatalf("shorten the departed owner's lease: %v", err)
+	}
+	var sends atomic.Int32
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/compare/"+headOfFive+"..."+mergeOfFive, func(w http.ResponseWriter, r *http.Request) {
+		sends.Add(1)
+		var expired bool
+		if err := pool.QueryRow(r.Context(), `select clock_timestamp() >= $1`, expiry).Scan(&expired); err != nil || !expired {
+			t.Errorf("replacement sent before the old lease expired: expired=%t, error=%v", expired, err)
+		}
+		// Try to publish a stale yes while the new owner is still reading GitHub.
+		if err := pair.publish(r.Context(), pool, attempt, true, time.Now(), nil); !errors.Is(err, errCommitHoldLeaseLost) {
+			t.Errorf("stale attempt published: %v", err)
+		}
+		mustEncode(t, w, map[string]any{"status": "diverged"})
+	})
+	branches := &Branches{}
+	if answer, err := branches.CommitHolds(ctx, pool, fake.newTestClient(), pair.repo, pair.commit, pair.merge, time.Now()); answer != DoesNotHold || err != nil {
+		t.Fatalf("replacement got %v, %v; want its own no verdict", answer, err)
+	}
+	if answer, err := (&Branches{}).CommitHolds(ctx, pool, fake.newTestClient(), pair.repo, pair.commit, pair.merge, time.Now()); answer != DoesNotHold || err != nil || sends.Load() != 1 {
+		t.Fatalf("fresh reader got %v, %v after %d sends; want the stored no after one comparison", answer, err, sends.Load())
+	}
+}
+
+func TestCommitComparisonWaitRespectsTheGitHubDeadline(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	pair := commitHoldPair{"acme/widgets", headOfFive, mergeOfFive}
+	if _, claimed, err := pair.claim(ctx, pool); err != nil || !claimed {
+		t.Fatalf("claim for the pending owner = %t, %v", claimed, err)
+	}
+
+	cause := errors.New("the request's GitHub work ended")
+	githubDeadline, stop := context.WithTimeoutCause(ctx, 100*time.Millisecond, cause)
+	defer stop()
+	fake := newFakeGitHub(t)
+	var sends atomic.Int32
+	fake.handle("GET /repos/acme/widgets/compare/"+headOfFive+"..."+mergeOfFive, func(w http.ResponseWriter, _ *http.Request) {
+		sends.Add(1)
+		mustEncode(t, w, map[string]any{"status": "behind"})
+	})
+	answer, err := (&Branches{}).CommitHolds(WithGitHubDeadline(ctx, githubDeadline), pool, fake.newTestClient(), pair.repo, pair.commit, pair.merge, time.Now())
+	if answer != HoldUnknown || !errors.Is(err, cause) || ctx.Err() != nil || sends.Load() != 0 {
+		t.Fatalf("waiter got %v, %v after %d comparisons (outer context %v); want its GitHub deadline, without sending", answer, err, sends.Load(), ctx.Err())
+	}
+}
+
 func TestResultsComparisonCapChargesRealSendsAcrossClients(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -507,7 +677,7 @@ func TestResultsComparisonCapChargesRealSendsAcrossClients(t *testing.T) {
 		}
 		answer, err := branches.CommitHolds(ctx, pool, client, repo, fmt.Sprintf("%040x", i), merge, time.Now())
 		if err != nil {
-			if answer != HoldUnknown || !strings.Contains(err.Error(), "comparison budget exhausted") {
+			if answer != HoldUnknown || !errors.Is(err, githubapp.ErrComparisonBudgetExhausted) {
 				t.Fatalf("comparison %d got %v, %v; want the exhausted-budget cause", i, answer, err)
 			}
 			if got := sends.Load(); got != 60 {
@@ -515,7 +685,7 @@ func TestResultsComparisonCapChargesRealSendsAcrossClients(t *testing.T) {
 			}
 			cold := fake.newTestClient(githubapp.WithLimits(ratelimit.New(pool)))
 			answer, err = branches.CommitHolds(ctx, pool, cold, repo, fmt.Sprintf("%040x", 62), merge, time.Now())
-			if sends.Load() != 60 || answer != HoldUnknown || err == nil || !strings.Contains(err.Error(), "comparison budget exhausted") {
+			if sends.Load() != 60 || answer != HoldUnknown || !errors.Is(err, githubapp.ErrComparisonBudgetExhausted) {
 				t.Fatalf("after exhaustion, cold client returned %v, %v with %d total HTTP sends", answer, err, sends.Load())
 			}
 			answer, err = branches.CommitHolds(ctx, pool, cold, repo, fmt.Sprintf("%040x", 1), merge, time.Now())

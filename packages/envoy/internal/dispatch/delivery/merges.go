@@ -5,9 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"log/slog"
-	"strings"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -212,22 +211,11 @@ func (a HoldAnswer) String() string {
 	}
 }
 
-// CommitHolds answers whether commit's history holds merge, in repoFull, the repository of the
-// commit. A stored answer answers first; else GitHub's compare of commit with merge
-// (githubapp.Client.CommitOnBranch with commit as its base side: `behind` and `identical` say the
-// commit holds the merge) is asked, and the answer is stored in commit_holds, including
-// when the request has a read-only credential. A stored yes or no never expires because
-// the commits never change. A store that fails is logged (storeCommitHolds).
-// GitHub's 422 `not_available`, a diff it cannot build, is such a no, which CommitOnBranch answers
-// as it answers `ahead`. A read that fails is stored nowhere and answers HoldUnknown, so the next
-// read asks GitHub again: a 403 or a 404 (the App cannot read the repository, or the repository
-// does not hold one of the commits) as a rate limit, a 5xx or a timeout does. The repository is
-// lowercased in the key, as branch_commits keys its own (readBranchCommit), since one repository
-// reaches here under GitHub's spelling and under the lowercased one an issue's repository is stored
-// under. The error is why the answer is HoldUnknown: GitHub's failure, the token mint's, a name
-// GitHub's names do not allow, the GitHub deadline's or the caller's end. It is nil beside every
-// other answer; pairFailure reads from it whether the failure is the pair's. The compare is one
-// call (askCommitHolds), after the token mint, which takes no call slot.
+// CommitHolds answers whether commit's history holds merge in repoFull. A stored yes or no
+// answers before GitHub App access is checked. On a miss, only the owner of the pair's durable
+// lease asks GitHub, and only that attempt can publish. Overlapping readers see its outcome,
+// including a failure that proves nothing about the commits. Later readers may retry a failure.
+// GitHub's 422 not_available is a proved no (githubapp.Client.CommitOnBranch), not a failure.
 func (c *Branches) CommitHolds(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, commit, merge string, now time.Time,
 ) (HoldAnswer, error) {
@@ -236,76 +224,186 @@ func (c *Branches) CommitHolds(
 		return answer, err
 	}
 
-	// Only a cold pair needs a session. Register before inspecting ownership so a
-	// contender cannot miss the owner's completion, and never hold a transaction
-	// or consume a connection from the request pool while GitHub runs.
 	ctx, cancel := context.WithTimeout(ctx, commitCompareBound)
 	defer cancel()
-	conn, err := pool.Listener(ctx)
-	if err != nil {
-		return HoldUnknown, err
-	}
-	defer func() {
-		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-		defer stop()
-		_ = conn.Close(cleanup)
-	}()
-	key := strings.ToLower(repoFull) + ":" + commit + ":" + merge
-	hash := fnv.New64a()
-	_, _ = hash.Write([]byte("dispatch-commit-hold:" + key))
-	lock := int64(hash.Sum64())
-	channel := fmt.Sprintf("dispatch_commit_hold_%016x", hash.Sum64())
-	if _, err := conn.Exec(ctx, "listen "+pgx.Identifier{channel}.Sanitize()); err != nil {
-		return HoldUnknown, err
-	}
-	var acquired bool
-	if err := conn.QueryRow(ctx, "select pg_try_advisory_lock($1)", lock).Scan(&acquired); err != nil {
-		return HoldUnknown, err
-	}
-	answer, err = readCommitHold(ctx, conn, repoFull, commit, merge)
-	if !acquired {
-		if !errors.Is(err, pgx.ErrNoRows) {
+	call, done := GitHubCall(ctx)
+	defer done(nil)
+	pair := commitHoldPair{repoFull, commit, merge}
+	for {
+		// Start the HTTP bound before taking the lease. A delayed claim or an owner
+		// paused after claiming cannot start a live call near the lease's expiry.
+		owner, stop := context.WithTimeout(call, commitCompareOwnerBound)
+		attempt, claimed, err := pair.claim(owner, pool)
+		if err == nil && claimed {
+			answer, err := pair.compare(owner, pool, client, attempt, now)
+			stop()
 			return answer, err
 		}
-		return awaitCommitHold(ctx, conn, key, repoFull, commit, merge)
-	}
-	notice := commitHoldNotice{Key: key}
-	defer func() {
-		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-		defer stop()
-		payload, _ := json.Marshal(notice)
-		// The release and the notification have one statement boundary: everyone
-		// who observed the lock has already subscribed when this commit notifies.
-		_, _ = conn.Exec(cleanup, "select pg_notify($1, $2), pg_advisory_unlock($3)", channel, string(payload), lock)
-	}()
-	if !errors.Is(err, pgx.ErrNoRows) {
-		notice.record(err)
+		stop()
+		if err == nil {
+			answer, err = pair.await(call, pool, attempt)
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			err = fmt.Errorf("claim the shared commit comparison: %w", err)
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			// The lease expired or was replaced. Look for the verdict before
+			// trying ownership again. A different writer can have stored it.
+			answer, err = readCommitHold(call, pool, repoFull, commit, merge)
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+		}
+		if cause := context.Cause(call); err != nil && cause != nil {
+			return HoldUnknown, fmt.Errorf("wait for the shared commit comparison: %w", cause)
+		}
 		return answer, err
 	}
-	if githubrate.CallerOf(ctx) == githubrate.ResultsCaller {
-		ctx = githubrate.WithResultsComparison(ctx)
+}
+
+const (
+	commitCompareBound      = 40 * time.Second
+	commitCompareOwnerBound = 30 * time.Second
+	commitCompareLease      = 35 * time.Second
+	commitComparePublish    = time.Second
+)
+
+var errCommitHoldLeaseLost = errors.New("the shared commit comparison attempt no longer owns its lease")
+
+type commitHoldPair struct {
+	repo, commit, merge string
+}
+
+// Notifications only wake readers of the attempt. The payload is not evidence.
+func commitHoldChannel(attempt int64) string {
+	return "dispatch_commit_hold_" + strconv.FormatInt(attempt, 10)
+}
+
+func (p commitHoldPair) claim(ctx context.Context, pool *store.Pool) (attempt int64, claimed bool, err error) {
+	// An active row read at the start of the statement identifies the exact attempt to
+	// wait for. An insert racing an uncommitted claim may see neither row and retry.
+	// Reap expired rows on traffic, without a separate worker. Do not reap the active
+	// row this statement could replace.
+	err = pool.QueryRow(ctx, `
+		with active as materialized (
+			select attempt from commit_hold_attempts
+			where repo = lower($1) and commit_sha = $2 and merge_sha = $3
+				and failure is null and expires_at > clock_timestamp()
+		), reaped as (
+			delete from commit_hold_attempts where attempt in (
+				select attempt from commit_hold_attempts
+				where expires_at <= statement_timestamp()
+					and (failure is not null or (repo, commit_sha, merge_sha) <> (lower($1), $2, $3))
+				order by expires_at limit 32 for update skip locked
+			)
+		), claimed as (
+			insert into commit_hold_attempts as a (repo, commit_sha, merge_sha, expires_at)
+			select lower($1), $2, $3, clock_timestamp() + $4::bigint * interval '1 millisecond'
+			where not exists (select from active)
+			on conflict (repo, commit_sha, merge_sha) where failure is null
+				do update set attempt = excluded.attempt,
+					expires_at = clock_timestamp() + $4::bigint * interval '1 millisecond'
+				where a.expires_at <= clock_timestamp()
+			returning attempt
+		)
+		select attempt, true from claimed
+		union all select attempt, false from active
+	`, p.repo, p.commit, p.merge, commitCompareLease.Milliseconds()).Scan(&attempt, &claimed)
+	return attempt, claimed, err
+}
+
+func (p commitHoldPair) compare(ctx context.Context, pool *store.Pool, client *githubapp.Client, attempt int64, now time.Time) (HoldAnswer, error) {
+	answer, readErr := readCommitHold(ctx, pool, p.repo, p.commit, p.merge)
+	holds := answer == Holds
+	err := readErr
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = context.Cause(ctx)
 	}
-	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
-	var holds bool
-	if err == nil {
-		holds, err = askCommitHolds(ctx, client, token, owner, repo, commit, merge)
+	if errors.Is(readErr, pgx.ErrNoRows) && err == nil {
+		if githubrate.CallerOf(ctx) == githubrate.ResultsCaller {
+			ctx = githubrate.WithResultsComparison(ctx)
+		}
+		owner, repo, token, tokenErr := repositoryRead(ctx, client, p.repo)
+		err = tokenErr
+		if err == nil {
+			holds, err = askCommitHolds(ctx, client, token, owner, repo, p.commit, p.merge)
+		}
 	}
-	if err == nil {
-		err = storeCommitHolds(ctx, pool, repoFull, commit, merge, holds, now)
+	if cause := context.Cause(ctx); err != nil && cause != nil && !errors.Is(err, cause) {
+		err = &gitHubStoppedError{err: err, cause: cause}
+	}
+	// Publish even when the GitHub deadline ended the owner's call. Both publication
+	// statements check the same attempt and its expiry on the database clock.
+	publish, stop := context.WithTimeout(context.WithoutCancel(ctx), commitComparePublish)
+	defer stop()
+	publishErr := p.publish(publish, pool, attempt, holds, now, err)
+	if readErr == nil {
+		return answer, nil // The answer was already durable; releasing the lease cannot change it.
+	}
+	if publishErr != nil {
+		if errors.Is(publishErr, errCommitHoldLeaseLost) {
+			if answer, readErr := readCommitHold(publish, pool, p.repo, p.commit, p.merge); readErr == nil {
+				return answer, nil
+			}
+		}
+		return HoldUnknown, fmt.Errorf("publish the shared commit comparison: %w", publishErr)
 	}
 	if err != nil {
-		notice.record(err)
 		if !cannotSeeRepository(err) {
-			slog.Warn("dispatch: answer whether a commit holds a merge", "repo", repoFull, "commit", commit, "merge", merge, "error", err)
+			slog.Warn("dispatch: answer whether a commit holds a merge", "repo", p.repo, "commit", p.commit, "merge", p.merge, "error", err)
 		}
 		return HoldUnknown, err
 	}
-	return holdAnswerOf(holds), nil
+	// A proof from another write path may have won the immutable insert.
+	return readCommitHold(publish, pool, p.repo, p.commit, p.merge)
 }
 
-// This bounds an unbounded caller and a waiter whose owner stops without notifying.
-// The results request's earlier deadline still applies.
-const commitCompareBound = 40 * time.Second
+func (p commitHoldPair) publish(ctx context.Context, pool *store.Pool, attempt int64, holds bool, now time.Time, failure error) error {
+	var updated int64
+	var err error
+	if failure == nil {
+		tag, execErr := pool.Exec(ctx, `
+			with lease as materialized (
+				select attempt, expires_at from commit_hold_attempts
+				where attempt = $1 and failure is null for update
+			), owned as (
+				delete from commit_hold_attempts a using lease
+				where a.attempt = lease.attempt and lease.expires_at > clock_timestamp()
+				returning a.repo, a.commit_sha, a.merge_sha
+			), saved as (
+				insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at)
+				select repo, commit_sha, merge_sha, $2, $3 from owned
+				on conflict (repo, commit_sha, merge_sha) do nothing
+			)
+			select pg_notify($4, '') from owned
+		`, attempt, holds, now, commitHoldChannel(attempt))
+		updated, err = tag.RowsAffected(), execErr
+	} else {
+		body, marshalErr := json.Marshal(recordCommitHoldFailure(failure))
+		if marshalErr != nil {
+			return marshalErr
+		}
+		tag, execErr := pool.Exec(ctx, `
+			with lease as materialized (
+				select attempt, expires_at from commit_hold_attempts
+				where attempt = $1 and failure is null for update
+			), finished as (
+				update commit_hold_attempts a
+				set failure = $2, expires_at = clock_timestamp() + $3::bigint * interval '1 millisecond'
+				from lease where a.attempt = lease.attempt and lease.expires_at > clock_timestamp()
+				returning a.attempt
+			)
+			select pg_notify($4, '') from finished
+		`, attempt, body, commitCompareBound.Milliseconds(), commitHoldChannel(attempt))
+		updated, err = tag.RowsAffected(), execErr
+	}
+	if err != nil {
+		return err
+	}
+	if updated == 0 {
+		return errCommitHoldLeaseLost
+	}
+	return nil
+}
 
 type commitHoldRows interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
@@ -322,42 +420,139 @@ func readCommitHold(ctx context.Context, q commitHoldRows, repoFull, commit, mer
 	return holdAnswerOf(holds), nil
 }
 
-// The notice is only for overlapping readers. A failed attempt never adds a
-// verdict to commit_holds, and a later request can try again.
-type commitHoldNotice struct {
-	Key     string
-	Failure string `json:",omitempty"`
-	Missing bool   `json:",omitempty"`
-}
-
-func (n *commitHoldNotice) record(err error) {
+func (p commitHoldPair) await(ctx context.Context, pool *store.Pool, attempt int64) (HoldAnswer, error) {
+	conn, err := pool.Listener(ctx)
 	if err != nil {
-		n.Failure = err.Error()
-		n.Missing = pairFailure(err)
+		return HoldUnknown, err
 	}
-}
-
-func awaitCommitHold(ctx context.Context, conn *pgx.Conn, key, repoFull, commit, merge string) (HoldAnswer, error) {
+	defer func() {
+		cleanup, stop := context.WithTimeout(ctx, commitComparePublish)
+		defer stop()
+		_ = conn.Close(cleanup)
+	}()
+	if _, err := conn.Exec(ctx, "listen "+pgx.Identifier{commitHoldChannel(attempt)}.Sanitize()); err != nil {
+		return HoldUnknown, err
+	}
 	for {
-		completed, err := conn.WaitForNotification(ctx)
+		// Subscribe before reading the specific attempt. Its outcome may already
+		// be recorded, including when the old owner finished before LISTEN.
+		answer, left, err := p.readAttempt(ctx, conn, attempt)
+		if left <= 0 || err != nil {
+			return answer, err
+		}
+		lease, stop := context.WithTimeout(ctx, left)
+		_, err = conn.WaitForNotification(lease)
+		stop()
 		if err != nil {
+			// The owner may have departed without notifying. Read the durable
+			// state even after a wait timeout or a broken listener.
+			answer, left, readErr := p.readAttempt(ctx, pool, attempt)
+			if left <= 0 || readErr != nil {
+				return answer, readErr
+			}
 			return HoldUnknown, fmt.Errorf("wait for the shared commit comparison: %w", err)
 		}
-		var notice commitHoldNotice
-		if err := json.Unmarshal([]byte(completed.Payload), &notice); err != nil {
-			return HoldUnknown, fmt.Errorf("read the shared commit comparison notice: %w", err)
-		}
-		if notice.Key != key {
-			continue
-		}
-		if notice.Missing {
-			return HoldUnknown, fmt.Errorf("%w: %s", githubapp.ErrCompareNotFound, notice.Failure)
-		}
-		if notice.Failure != "" {
-			return HoldUnknown, errors.New(notice.Failure)
-		}
-		return readCommitHold(ctx, conn, repoFull, commit, merge)
 	}
+}
+
+func (p commitHoldPair) readAttempt(ctx context.Context, q commitHoldRows, attempt int64) (HoldAnswer, time.Duration, error) {
+	var holds *bool
+	var body []byte
+	var seconds float64
+	err := q.QueryRow(ctx, `
+		select h.holds, a.failure, coalesce(extract(epoch from a.expires_at - clock_timestamp()), 0)::float8
+		from (select 1) as request
+		left join commit_holds h on h.repo = lower($1) and h.commit_sha = $2 and h.merge_sha = $3
+		left join commit_hold_attempts a on a.attempt = $4
+	`, p.repo, p.commit, p.merge, attempt).Scan(&holds, &body, &seconds)
+	if err != nil {
+		return HoldUnknown, 0, err
+	}
+	if body != nil {
+		var failure commitHoldFailure
+		if err := json.Unmarshal(body, &failure); err != nil {
+			return HoldUnknown, 0, fmt.Errorf("read the shared commit comparison failure: %w", err)
+		}
+		return HoldUnknown, 0, &failure
+	}
+	if holds != nil {
+		return holdAnswerOf(*holds), 0, nil
+	}
+	if seconds <= 0 {
+		return HoldUnknown, 0, pgx.ErrNoRows
+	}
+	return HoldUnknown, time.Duration(seconds * float64(time.Second)), nil
+}
+
+// A failure receipt lives only long enough for readers that joined this attempt.
+// Keep the error text and the types that callers use to classify a refusal or retry.
+type commitHoldFailure struct {
+	Text   string
+	Tags   uint16                    `json:",omitempty"`
+	Limit  *githubapp.RateLimitError `json:",omitempty"`
+	Status *githubapp.StatusError    `json:",omitempty"`
+}
+
+// Append new tags rather than reordering: different replicas can read a receipt.
+var commitHoldFailureTags = [...]error{
+	githubapp.ErrCompareNotFound,
+	githubapp.ErrRepositoryUnreadable,
+	githubapp.ErrNoInstallation,
+	githubapp.ErrInstallationSuspended,
+	githubapp.ErrNoAppKey,
+	githubapp.ErrComparisonBudgetExhausted,
+	githubapp.ErrResultsRepairBudgetExhausted,
+	ErrTokenMint,
+	context.Canceled,
+	context.DeadlineExceeded,
+}
+
+func recordCommitHoldFailure(err error) commitHoldFailure {
+	failure := commitHoldFailure{Text: err.Error()}
+	for i, tag := range commitHoldFailureTags {
+		if errors.Is(err, tag) {
+			failure.Tags |= 1 << i
+		}
+	}
+	if limited, ok := githubapp.AsRateLimit(err); ok {
+		value := *limited
+		value.Body = githubapp.ShownBody(value.Body)
+		failure.Limit = &value
+	}
+	var status *githubapp.StatusError
+	if errors.As(err, &status) {
+		value := *status
+		value.Body = githubapp.ShownBody(value.Body)
+		failure.Status = &value
+	}
+	return failure
+}
+
+func (f *commitHoldFailure) Error() string { return f.Text }
+
+func (f *commitHoldFailure) Is(target error) bool {
+	for i, tag := range commitHoldFailureTags {
+		if f.Tags&(1<<i) != 0 && target == tag {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *commitHoldFailure) As(target any) bool {
+	switch out := target.(type) {
+	case **githubapp.RateLimitError:
+		if f.Limit != nil {
+			*out = f.Limit
+			return true
+		}
+	case **githubapp.StatusError:
+		if f.Status != nil {
+			*out = f.Status
+			return true
+		}
+	}
+	return false
 }
 
 // askCommitHolds is GitHub's compare of commit with merge in owner/repo (CommitHolds), one call
@@ -381,10 +576,9 @@ func pairFailure(err error) bool {
 
 // storeCommitHolds stores GitHub's answer for one pair, whether commit's history holds merge in
 // repoFull, in commit_holds under the repository in lower case, checked at now, and keeps it for
-// good: a pair that already has an answer keeps it. It is the one write of commit_holds, for the
-// compare's answer (CommitHolds) and for the attribution step's proof that the repository does not
-// hold commit (firstHoldingDeploy, from readDeployCommit's deployCommitAbsent). A write that fails
-// is logged and stores nothing, so the next read of the pair asks GitHub again.
+// good: a pair that already has an answer keeps it. The attribution step uses this when it
+// proves the repository does not hold commit (firstHoldingDeploy, from deployCommitAbsent).
+// A GitHub comparison instead writes in the same statement that checks its lease (publish).
 func storeCommitHolds(ctx context.Context, pool *store.Pool, repoFull, commit, merge string, holds bool, now time.Time) error {
 	_, err := pool.Exec(ctx, `
 		insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at)
