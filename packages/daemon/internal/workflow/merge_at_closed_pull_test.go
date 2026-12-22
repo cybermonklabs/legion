@@ -317,7 +317,7 @@ func TestABackfilledOwnMergeFromBeforeTheRunIsAMergeOfTheLeave(t *testing.T) {
 	}
 }
 
-// The door of an architect's done on a child (mergedThisGeneration) counts the child's own merge by
+// The door of an architect's done on a child (CloseWaits) counts the child's own merge by
 // the leave's rule: a merged own row merged as its task's own (merged_as_own) before the run began,
 // while the issue's merge snapshot names another merge, an earlier generation's, which the clear of
 // that generation's rows left behind. The leave takes that row (mergesOfRun's MergedAsOwn), so the
@@ -361,10 +361,10 @@ func TestAnArchitectsDoneOnAChildWhoseOwnMergeFromBeforeTheRunIsNotTheSnapshotsI
 			child, got)
 	}
 	setBack := func(n record.Notice) bool {
-		return strings.Contains(n.Reason, "The daemon set your done on "+child+" back.")
+		return strings.HasPrefix(n.Reason, "You set "+child+" to done. The daemon will try to restore its status.")
 	}
 	if told := noticesOf(t, r.pool, "LEGION-208", "close-waits"); !slices.ContainsFunc(told, setBack) {
-		t.Fatalf("the close-waits notices of LEGION-208 are %+v, want one that tells its architect its done on %s was set back", told, child)
+		t.Fatalf("the close-waits notices of LEGION-208 are %+v, want one that tells its architect the daemon will try to restore %s's status", told, child)
 	}
 }
 

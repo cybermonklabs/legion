@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -69,7 +70,7 @@ func TestTheStateRouteAndEventsAgreeOnWhichClosesWait(t *testing.T) {
 	}
 	commit := func(t *testing.T, write func(context.Context, pgx.Tx) error) {
 		t.Helper()
-		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := store.TransactScoped(ctx, st.Pool(), "write the close-wait inputs", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 			ctx = engine.OpenFact(ctx)
 			if err := write(ctx, tx); err != nil {
 				return err
