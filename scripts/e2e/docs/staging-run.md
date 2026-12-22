@@ -86,3 +86,40 @@ Use the full source commit, the exact `bun --revision` output, and the trusted s
 The verifier extracts a private source tree from the commit and uses the frozen lockfile without running installation scripts.
 It refuses a dirty checkout, archive filters that change the committed files, unresolved build imports, external modules outside the allowed file and path built-ins, or a different bundle digest.
 The protected Job runs the verified bundle against the read-only capture without installing packages.
+
+## Check captured guidance and order
+
+`staging-guidance-run.ts` and `staging-order-run.ts` still create, start, capture, and clean up their runs.
+They save `case.json` in each private issue directory and use the same assertions as the standalone reader.
+Pass one issue directory, such as `<guidance-root>/guided`, not the parent directory passed to the writer.
+
+```sh
+bun --no-install scripts/e2e/staging-workflow-read.ts --run-dir DIR --case guidance-guided
+```
+
+- Guidance cases are `guidance-guided`, `guidance-unguided`, `guidance-continuation`, `guidance-custom-role`, `guidance-attestation`, and `guidance-sub-owner`.
+  The writer checks that its fixture configuration covers every applicable case.
+  For each case, `case.json` keeps the tested owner, the earlier issue, the daemon's selected artifact and version, and that case's expected behavior.
+  The reader requires the native selected plan (`snapshots/submitted/steps.json` and `plan-version.json`) and the owner's raw transcript in `sessions/`.
+  Neither the current plan nor a list of messages replaces those records.
+
+- Order cases are `order-reviewer`, `order-tester`, `order-implementer`, and `order-planner`.
+  The reader checks `snapshots/completed/steps.json` and the completed worker's raw transcript in `sessions/` against the submitted order and the inventory line saved in `case.json`.
+  For `order-implementer`, the writer also saves `snapshots/completed/implementation-file.json` with the repository, recorded commit, file path, and file contents from that commit.
+  The implementation report does not replace this file receipt.
+
+The reader uses only files under the run directory.
+It exits nonzero for missing or invalid required evidence and does not contact staging, read credentials, start helper processes, or write files.
+
+For the protected Job, use `scripts/e2e/staging-workflow-read.ts` as `ENTRYPOINT` in [Rebuild a protected reader](#rebuild-a-protected-reader).
+Pin the verified bundle digest with the reviewed source commit and exact Bun runtime image digest.
+Run `bun --no-env-file --no-install` on the verified bundle with the same `--run-dir` and `--case` arguments.
+Do not invoke either writer in the Job.
+
+Run the source and bundle against the same local fixtures:
+
+```sh
+bun test scripts/e2e/staging-workflow-read.test.ts scripts/e2e/lib/agent-workflow-observations.test.ts
+STAGING_WORKFLOW_READ_TEST_ENTRY="$BUNDLE_DIR/staging-workflow-read.mjs" \
+  bun test scripts/e2e/staging-workflow-read.test.ts
+```

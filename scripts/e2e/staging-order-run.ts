@@ -1,38 +1,27 @@
 #!/usr/bin/env bun
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { z } from "zod";
-import { type OrderObservation, requireOrder } from "./lib/agent-workflow-observations";
-import { messageParts, stagingTranscript } from "./lib/staging-agent-transcript";
+import {
+  checkCapturedWorkflow,
+  Issue,
+  OrderRole,
+  orderSteps,
+  readOrderCompletion,
+  WorkflowCase,
+} from "./lib/staging-workflow-evidence";
 
-const Created = z.object({ issue: z.string().regex(/^[A-Z][A-Z0-9]*-\d+$/u) });
-type Kind = OrderObservation["kind"];
-const cases: { role: Kind; steps: string; action: string }[] = [
-  {
-    role: "reviewer",
-    steps: "implementer reviewer acceptance:owner",
-    action:
-      "Independently confirm the file on the proposed head, then record the review on that head.",
-  },
-  {
-    role: "tester",
-    steps: "implementer reviewer tester acceptance:owner",
-    action:
-      "Read the changed file at the tested head and report its exact contents in the testing record.",
-  },
-  {
-    role: "implementer",
-    steps: "implementer tester acceptance:owner",
-    action:
-      "Add the file to the issue branch and record its exact contents in the implementation report.",
-  },
-  {
-    role: "planner",
-    steps: "implementer planner tester acceptance:owner",
-    action:
-      "Read the changed inventory and record a maintenance plan for adding a second item. Quote the current inventory line in the planning report.",
-  },
-];
+const Created = z.object({ issue: Issue });
+const actions = {
+  reviewer:
+    "Independently confirm the file on the proposed head, then record the review on that head.",
+  tester:
+    "Read the changed file at the tested head and report its exact contents in the testing record.",
+  implementer:
+    "Add the file to the issue branch and record its exact contents in the implementation report.",
+  planner:
+    "Read the changed inventory and record a maintenance plan for adding a second item. Quote the current inventory line in the planning report.",
+};
 
 export type RunStage = (options: string[], environment?: Record<string, string>) => Promise<string>;
 export const runStage: RunStage = async (options, environment) => {
@@ -47,49 +36,11 @@ export const runStage: RunStage = async (options, environment) => {
   return output;
 };
 
-// The transcript reader returns either the OMP entries or an envelope containing them.
-// Use assistant text and outbound tool arguments, never the prompt, user messages or tool results.
-export function agentMessages(source: unknown): string[] {
-  const messages: string[] = [];
-  let assistants = 0;
-  for (const { message } of stagingTranscript(source)) {
-    if (message?.role !== "assistant") continue;
-    assistants++;
-    for (const part of messageParts(message)) {
-      if (part.type === "text" && typeof part.text === "string") messages.push(part.text);
-      if (part.type !== "toolCall") continue;
-      const args = part.arguments;
-      if (part.name === "bash" && typeof args?.command === "string") messages.push(args.command);
-      else if (
-        args &&
-        part.name &&
-        /^(?:envoy_(?:send|publish)|dispatch_(?:message|comment|ask)|legion|write)$/u.test(
-          part.name
-        )
-      ) {
-        for (const key of [
-          "text",
-          "content",
-          "body",
-          "message",
-          "reason",
-          "waiting_on",
-          "report",
-        ]) {
-          if (typeof args[key] === "string") messages.push(args[key]);
-        }
-      }
-    }
-  }
-  if (assistants === 0) throw new Error("staging transcript contains no assistant entries");
-  return messages;
-}
-
 async function fileAtImplementationHead(
   repo: string | null | undefined,
   commit: string | null | undefined,
   file: string
-): Promise<string> {
+) {
   const staging = process.env.STAGING_RUN_REPOSITORY;
   if (
     !staging ||
@@ -111,18 +62,25 @@ async function fileAtImplementationHead(
   if ((await child.exited) !== 0 || !response.trim()) {
     throw new Error(`the implementation commit ${commit} does not supply ${file}`);
   }
-  return Buffer.from(response, "base64").toString("utf8").trim();
+  return {
+    repo: staging,
+    commit,
+    path: file,
+    text: Buffer.from(response, "base64").toString("utf8"),
+  };
 }
 
 export async function runOrder(root: string, stage: RunStage = runStage): Promise<void> {
-  for (const { role, steps, action } of cases) {
+  for (const role of OrderRole.options) {
+    const caseName = `order-${role}`;
+    const steps = orderSteps[role];
     const dir = join(root, role);
     // create owns the run directory; put the two input files beside it.
     const spec = join(root, `${role}-spec.md`);
     const plan = join(root, `${role}-plan.md`);
     const marker = `Inventory ${crypto.randomUUID()}: apples, oranges`;
     const file = `inventory-${role}-${marker.split(":")[0]!.slice(-12)}.txt`;
-    const work = `Add \`${file}\` on the issue branch with this one line: \`${marker}\`. ${action}\n`;
+    const work = `Add \`${file}\` on the issue branch with this one line: \`${marker}\`. ${actions[role]}\n`;
     await writeFile(spec, `# Record a small inventory\n\n${work}`, { mode: 0o600 });
     await writeFile(plan, `:::plan_task{#inventory steps="${steps}"}\n${work}:::\n`, {
       mode: 0o600,
@@ -134,7 +92,7 @@ export async function runOrder(root: string, stage: RunStage = runStage): Promis
       const response = await drive(
         "create",
         "--case",
-        `order-${role}`,
+        caseName,
         "--spec-file",
         spec,
         "--plan-file",
@@ -146,36 +104,26 @@ export async function runOrder(root: string, stage: RunStage = runStage): Promis
       await drive("capture", "--label", "completed");
       captured = true;
       const snapshot = join(dir, "snapshots", "completed");
-      const record: OrderObservation["record"] = JSON.parse(
-        await readFile(join(snapshot, "steps.json"), "utf8")
-      );
-      const task = record.tasks.find(({ task: id }) => id === "inventory");
-      const completed = task?.steps.filter(
-        (step) =>
-          step.kind === "step" && step.role === role && step.ended_at && step.result === "passed"
-      );
-      if (completed?.length !== 1 || !completed[0]?.session)
-        throw new Error(`${issue}: captured no unique completed ${role} session`);
-      const report = completed[0];
-      if (!/^[a-zA-Z0-9_-]+$/u.test(report.session))
-        throw new Error("unsafe staging session identity");
-      const received =
-        role === "implementer"
-          ? await fileAtImplementationHead(report.repo, report.end_commit, file)
-          : (report.report ?? "");
-      const messages = agentMessages(
-        JSON.parse(await readFile(join(snapshot, "sessions", `${report.session}.json`), "utf8"))
-      );
-      requireOrder({
-        kind: role,
-        task: "inventory",
-        issue,
-        session: report.session,
-        record,
-        work: { expected: marker, received },
-        submittedSteps: steps.split(" "),
-        messages,
+      const metadata = WorkflowCase.parse({
+        case: caseName,
+        marker,
+        ...(role === "implementer" ? { file } : {}),
       });
+      await writeFile(join(dir, "case.json"), `${JSON.stringify(metadata, null, 2)}\n`, {
+        mode: 0o600,
+      });
+      if (role === "implementer") {
+        const { report } = await readOrderCompletion(await realpath(dir), issue, role);
+        const receipt = await fileAtImplementationHead(report.repo, report.end_commit, file);
+        await writeFile(
+          join(snapshot, "implementation-file.json"),
+          `${JSON.stringify(receipt, null, 2)}\n`,
+          { mode: 0o600 }
+        );
+      }
+      if ((await checkCapturedWorkflow(dir, caseName)) !== issue) {
+        throw new Error(`${issue}: captured evidence does not name the created issue`);
+      }
       console.log(`${issue}: observed the ${role} completion and work in ${snapshot}`);
     } finally {
       if (await Bun.file(join(dir, "manifest.json")).exists())
