@@ -475,7 +475,7 @@ count, since the drift of the placement is a larger share of a smaller leg.
 
 WHY EVERY JOB THAT RUNS THE SUITE BUILDS CONTRACTS FIRST.
 Playwright loads packages/dispatch/e2e/playwright.config.ts before it runs anything of this suite's own, and that config imports e2e/api.ts, which imports `@legion/contracts`.
-Playwright's runner is Node, which takes that package's `default` export condition - `dist/`, which is gitignored - so a checkout that has never built it dies while the config loads, with `Cannot find module @legion/contracts/dist/<module>.js`.
+Playwright's runner is Node, which takes that package's `default` export condition - `dist/`, which is gitignored - so a checkout that has never built it dies while the config loads, with `Cannot find module @legion/contracts/dist/index.js`.
 No hook of the suite can be early enough: `globalSetup` runs after the config has loaded.
 A workstation gets the build from `bun run e2e`, which carries `build:contracts`; every job of this workflow that runs Playwright itself builds the contracts before its browser step.
 The verified GitHub and two-process witness targets build them themselves, in the copy of their declared files they run in, before their command (`packages/dispatch/BUILD.bazel#_HOST_BROWSER_BEFORE`, packages/dispatch's `build:contracts`), so their jobs build none.
