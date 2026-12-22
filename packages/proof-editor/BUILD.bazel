@@ -41,8 +41,7 @@ _TEST_DATA = glob(
 
 bun_test(
     name = "bun_test_main",
-    size = "medium",
-    timeout = "long",
+    size = "large",  # Keep the existing 900 s timeout.
     srcs = glob(
         ["**/*.test.ts"],
         exclude = _HARD_BREAK_TESTS + _MARKDOWN_TESTS,
@@ -61,8 +60,7 @@ bun_test(
 
 bun_test(
     name = "bun_test_markdown",
-    size = "medium",
-    timeout = "long",  # The CPU-cost rows have their own 300 s ceiling.
+    size = "large",  # The CPU-cost rows have their own 300 s ceiling.
     srcs = _MARKDOWN_TESTS,
     data = _TEST_DATA,
     tags = ["resources:memory:1200"],
