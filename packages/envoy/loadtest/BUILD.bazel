@@ -199,6 +199,7 @@ go_test(
     srcs = [
         "accesslog_test.go",
         "cloudsqlcpu_test.go",
+        "events_test.go",
         "guard_test.go",
         "lists_test.go",
         "loopseed_check_test.go",
@@ -220,6 +221,10 @@ go_test(
         anchored(LISTSEED_DB),
     ],  # keep
     data = glob(["testdata/**"]) + [
+        "cluster/manifests/oidc-issuer.yaml",  # keep
+        "open-docs-2026-11-30.json",  # keep
+        "routes-polls.txt",  # keep
+        "routes-spec-loop-2026-11-03.txt",  # keep
         "//packages/envoy/cmd/listener",  # keep
     ],
     embed = [":loadtest_lib"],

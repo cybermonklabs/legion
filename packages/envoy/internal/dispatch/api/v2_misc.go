@@ -656,7 +656,7 @@ type goingActionsV2Query struct {
 	pageQuery
 }
 
-// listGoingActionsV2 answers GET /api/v2/going-actions: the /api/v2 catalogue (goingToolRoutesV2),
+// listGoingActionsV2 answers GET /api/v2/going-actions: the v2 catalogue,
 // as GET /api/v1/going/catalogue answers the /api/v1 one.
 func (s *server) listGoingActionsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {

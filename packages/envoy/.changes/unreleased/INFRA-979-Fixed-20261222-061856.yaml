@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  `events.issue_state_spans` ends a design gate's span, of any step, at the next `designGate`
+  change that names no step, which a Legion daemon from cybermonklabs/legion#11628 on writes, and
+  at the issue's next move of its phase to `done`. A step's `closed` that an older daemon wrote no
+  longer stays open for good, and the issue's design-gate wait in `events.issue_intervals` ends
+  there too. A wait on a gate of no step has the ref `gate`, with no step after it, and an empty
+  detail. Migration `20261222150106_design_gate_stepless`, which Dispatch applies at boot, makes
+  both views again.
+time: 2026-12-22T06:18:56Z
+custom:
+    Issue: INFRA-979
