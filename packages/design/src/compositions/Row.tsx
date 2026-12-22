@@ -428,16 +428,16 @@ export function Row(props: RowProps) {
             {mark !== undefined && <Mark mark={mark} />}
           </div>
           <div className="col-start-3 row-start-1 min-w-0">
-            <div
-              className={`${GENERAL_LINE} min-w-0 text-sm leading-prose`}
-              data-row-part="words"
-            >
+            <div className={`${GENERAL_LINE} min-w-0 text-sm leading-prose`} data-row-part="words">
               <span className="min-w-0 wrap-anywhere">
                 {href === undefined ? title : <Link href={href}>{title}</Link>}
               </span>
             </div>
             {contextLines !== undefined && contextLines.length > 0 && (
-              <div className="min-w-0 text-xs wrap-anywhere text-text-muted" data-row-part="context">
+              <div
+                className="min-w-0 text-xs wrap-anywhere text-text-muted"
+                data-row-part="context"
+              >
                 {contextLines.map((line) => (
                   <p data-row-context={line.id} key={line.id}>
                     {line.label !== undefined && <span>{line.label} </span>}

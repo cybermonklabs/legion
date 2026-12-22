@@ -1,4 +1,4 @@
-import { Button, type ButtonVariant } from "../ui/Button";
+import { Button } from "../ui/Button";
 import { Collapsible } from "../ui/Collapsible";
 import { CopyButton } from "../ui/CopyButton";
 import type { IconName } from "../ui/icons";
@@ -7,7 +7,7 @@ export interface ButtonActionValue {
   readonly kind: "button";
   readonly label: string;
   readonly onPress: () => void;
-  readonly variant?: ButtonVariant;
+  readonly variant?: "primary" | "secondary" | "ghost";
   readonly icon?: IconName;
   readonly disabled?: boolean;
   readonly pending?: boolean;
