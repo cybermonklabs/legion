@@ -133,12 +133,11 @@ def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Step
   let failed := failedInputs st.s t t.«at» entry.entry
   if failed.length == 0 then
     return (false, st)
-  let verifies := aTaskVerifies st.s.tasks
   st := waitAttestation st ti
   for id in failed.filter (fun id => !onMain (taskOf st.s.tasks id).1) do
     let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
     st := tellInputHead st id a.sourceHead "failed" a.readHead
-  st := if verifies then holdInputs st failed else returnInputs st failed { (default : FailedInput) with
+  st := returnInputs st failed { (default : FailedInput) with
     task := t.id, place := t.«at», reviewHead := row.decision.head, reviewBody := row.decision.body } carried
   return (true, st)
 
@@ -164,8 +163,8 @@ def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff)
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
 
-def settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) («at» : Core.Time) (carried : Handoff)
-    (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
+def settleRound (st : Stepping) (ti : Nat) (row : Row) («at» : Core.Time) (carried : Handoff)
+    (ended : Notice) (worked : StepRecord) (returnTo : Int64) : Stepping := Id.run do
   let mut st := st
   let t := st.s.tasks.getD ti default
   let r := reviewRound st.s t row «at»
@@ -173,19 +172,17 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) («at» 
     let (returns, st') := rejectedAttestation st t row
     st := st'
     if !returns then
-      return openRound (tellRejection st t row r.other) ti worked
-    return returnWork st ti 0 carried r.body ended worked
+      return roundOpens (tellRejection st t row r.other byCompletion) ti byCompletion
+    return returnWork st ti returnTo carried r.body ended worked
   else if r.outcome == .roundApproved then
     let (approves, st') := approveAttestation st t row
     st := st'
     if !approves then
-      return openRound st ti worked
+      return roundOpens st ti byCompletion
     return moveOn st ti carried ended worked
   else if r.outcome == .roundStuck then
-    if r.cause == .stuckMergeState then
-      return openRound (tellStuckMergeState st t row r) ti worked
-    return openRound (stuckRound st t row before r) ti worked
-  return openRound st ti worked
+    return roundOpens (tellStuck st t row r byCompletion) ti byCompletion
+  return roundOpens st ti byCompletion
 
 /-- The copy's `rejoinedRow` keeping the completion of every row, the owner's acceptance's too: a rejoin into an
 acceptance keeps the sign-off of the visit before it. -/
@@ -304,7 +301,7 @@ def applyOnMain (st : Stepping) («at» : Core.Time) (ti : Nat) (carried : Hando
   { st with s.tasks := putTask st.s.tasks ti t }
 
 def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
-  if !p.own then
+  if !s.ownsPullRequest p.pullRequest then
     return (s, [])
   let mut st : Stepping := { s, effects := [], «at» }
   st := { st with s.pullRequest := p.pullRequest }
@@ -492,7 +489,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     else if r.verdict == VerdictFail then
       st := returnWork st ti r.returnTo carried "" ended worked
   else if stands == Reviewing then
-    st := settleRound st ti row before «at» carried ended worked
+    st := settleRound st ti row «at» carried ended worked r.returnTo
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
       kind := EffectRateRetro

@@ -183,8 +183,8 @@ def reviewState (f : Forward) : State :=
     attests := true, tasks := [doneInput, approvedMerge f], runningAgentsKnown := true,
     runs := [{ (default : Run) with task := "m", place := 1, role := Reviewer, claim := "r", entry := 1, given := true }],
     rows := [{ (default : Row) with
-      task := "m", place := 1, role := Reviewer, completed := 5, commit := "h1",
-      decision := { (default : ReviewDecision) with state := DecisionApproved, head := "h1" } }] }
+      task := "m", place := 1, role := Reviewer, claim := "r", completed := 5, commit := "h1", verdict := VerdictPass,
+      decision := { (default : ReviewDecision) with state := DecisionApproved, head := "h1", entry := 1 } }] }
 
 /-- Carried by a merge of main, the approval at `h1` stands at `h2`: `m` passes its review and its gate, and goes on
 to its merge. -/

@@ -169,9 +169,12 @@ def IdsBelow (st : Stepping) : Prop := ∀ w ∈ st.s.agentWaiters, w.episode �
 (`replaced`) where it has one, else the review's approval or request for changes where the move left reviewing, else
 the completion of `from` by the role it left, and the open children, each with the Status that holds it. -/
 def childrenReason (issue : String) («from» : Phase) (role : String) (movedBack : Bool) («open» : List OpenChild)
-    (replaced : String := "") : String :=
+    (replaced reason : String := "") : String :=
   (if replaced ≠ "" then replaced
-    else if «from» = Reviewing then (if movedBack then "a review asked for changes" else "a review approved the head")
+    else if «from» = Reviewing then
+      if movedBack then
+        if reason ≠ "" then "a review asked for changes: " ++ reason else "a review asked for changes"
+      else "a review approved the head"
     else "the " ++ role ++ " completed " ++ «from») ++
     ", while these Dispatch children of " ++ issue ++ " were open: " ++
     ", ".intercalate («open».map fun child => child.key ++ " (" ++ child.status ++ ")")
@@ -1069,7 +1072,7 @@ theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c
     let out := awaitChildren st ti t mb c ended reason
     out.s.tasks = putTask st.s.tasks ti { t with state := TaskAwaitingChildren } ∧
     out.s.childrenWait = { owner := t.id, start := (stepAt t t.«at»).1.phase,
-                           reason := childrenWaitReason st.s.issue (heldCause ended.phase ended.role mb ended.why)
+                           reason := childrenWaitReason st.s.issue (heldCause ended.phase ended.role mb ended.why reason)
                              st.s.openChildren,
                            since := st.«at», children := (st.s.openChildren.map (·.key)).eraseDups } ∧
     out.s.childrenWaitedAt = st.«at» ∧
@@ -1079,7 +1082,7 @@ theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c
       aw.owe = { (default : Owe) with
         claim := claimOf st.s t t.«at», role := (stepAt t t.«at»).1.role, task := t.id, place := t.«at»,
         phase := (stepAt t t.«at»).1.phase, movedBack := mb, report := c, reason } ∧
-      aw.notice = { (default : Notice) with why := heldCause ended.phase ended.role mb ended.why } ∧
+      aw.notice = { (default : Notice) with why := heldCause ended.phase ended.role mb ended.why reason } ∧
       n.kind = EffectNotice ∧ n.notice.kind = NoticeAwaitingChildren ∧ n.notice.to = st.s.owner := by
   intro out
   have hk := keys_loop st.s.openChildren []
@@ -1479,21 +1482,12 @@ theorem childrenHold_forget (st : Stepping) (t : Task) («from» : Phase) :
   rfl
 
 theorem childrenReason_eq (issue : String) («from» : Phase) (role : String) (mb : Bool) («open» : List OpenChild)
-    (replaced : String) :
-    childrenWaitReason issue (heldCause «from» role mb replaced) «open» =
-      childrenReason issue «from» role mb «open» replaced := by
+    (replaced reason : String) :
+    childrenWaitReason issue (heldCause «from» role mb replaced reason) «open» =
+      childrenReason issue «from» role mb «open» replaced reason := by
   unfold childrenWaitReason heldCause childrenReason openChildNames
-  by_cases hrp : replaced = ""
-  · subst hrp
-    by_cases h : «from» = Reviewing
-    · cases mb <;> simp [h] <;> rfl
-    · have h' : («from» == Reviewing) = false := by simpa using h
-      simp only [h', bne_self_eq_false, ne_eq, eq_self_iff_true, not_true_eq_false, Bool.false_and,
-        Bool.false_eq_true, ↓reduceIte, h]
-      rfl
-  · have hb : (replaced != "") = true := by simpa using hrp
-    simp only [hb, ↓reduceIte, ne_eq, hrp, not_false_eq_true]
-    rfl
+  by_cases hrp : replaced = "" <;> by_cases h : «from» = Reviewing <;>
+    by_cases hr : reason = "" <;> cases mb <;> simp [hrp, h, hr] <;> rfl
 
 end EnterExact
 
@@ -1538,7 +1532,7 @@ theorem enter_exact (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
       out.s.tasks.getD k default = { t with state := TaskAwaitingChildren } ∧
       out.s.childrenWait = { owner := t.id, start := step.phase,
                              reason := childrenReason st.s.issue ended.phase ended.role true st.s.openChildren
-                               ended.why,
+                               ended.why reason,
                              since := st.«at», children := (st.s.openChildren.map (·.key)).eraseDups } ∧
       out.s.childrenWaitedAt = st.«at» ∧ out.s.runs = st.s.runs.map (fun r => { r with beforeWait := true }) ∧
       out.s.agentWaiters = st.s.agentWaiters ∧ out.s.owed = st.s.owed ∧
@@ -1546,7 +1540,7 @@ theorem enter_exact (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
         aw.owe = { (default : Owe) with
           claim := step.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
           movedBack := true, report := c, reason } ∧
-        aw.notice = { (default : Notice) with why := heldCause ended.phase ended.role true ended.why } ∧
+        aw.notice = { (default : Notice) with why := heldCause ended.phase ended.role true ended.why reason } ∧
         n.kind = EffectNotice ∧ n.notice.kind = NoticeAwaitingChildren ∧ n.notice.to = st.s.owner) ∧
     (¬ ChildrenHold st.s t ended.phase → Busy st.s t →
       out.s.tasks.getD k default = { t with wait := WaitAgent } ∧
