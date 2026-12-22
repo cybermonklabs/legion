@@ -735,7 +735,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	// transaction (headWriteBusy).
 	site, what := "follow-head-issue", "the delivery row of "+head.Repo+"#"+strconv.Itoa(head.Number)
 	if endsHolds {
-		tail.QueueTry("end the holds of "+head.Repo+" at "+head.HeadSHA, endCommitPullReads, head.Repo, head.HeadSHA)
+		tail.Queue("end the holds of "+head.Repo+" at "+head.HeadSHA, endCommitPullReads, head.Repo, head.HeadSHA)
 		site, what = "end-commit-holds", what+" or a hold of its commit "+head.HeadSHA
 	}
 	if applied && head.AttributionComplete {
