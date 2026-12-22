@@ -52,10 +52,11 @@ func endedChangeRig(t *testing.T) *waitRig {
 }
 
 // versionTwo is the owner's version 2 over the change's plan, given at generation: it keeps a and adds
-// x, which needs a (x is the version's new sink).
+// x (implementer, tester), which needs a (x is the version's new sink). x's own tester attests its
+// work, since the workflow refuses a version that adds a task no step attests (plan.UnattestedSince).
 func versionTwo(t *testing.T, generation uint64) intake.PlanGiven {
 	t.Helper()
-	x := givenTask(t, "Do x.", "implementer")
+	x := givenTask(t, "Do x.", "implementer", "tester")
 	x.ID, x.Needs = "x", []string{"a"}
 	return ownersPlan(t, waitRoot, generation, 2, givenTask(t, "Fix the widget.", "implementer", "reviewer"), x)
 }
@@ -184,10 +185,12 @@ func TestAVersionAfterANextChangeEndedStartsOneNextChange(t *testing.T) {
 // The controls of TestAVersionAfterANextChangeEndedStartsOneNextChange: the version in force given
 // again over the ended change writes nothing and starts no change; a version given while the change
 // stands at implementing is taken and started in the change's own generation: the change's plan is
-// a (implementer, reviewer), running, and m, which needs a and merges; version 2 adds x, which m
-// needs and which needs nothing, and x starts at its first step at once, no change opened; and a
-// version over the ended issue moved out of the workflow (its status backlog) is taken and starts
-// nothing, x waiting at no act and no change opened.
+// a (implementer, reviewer), running, and m (implementer, tester), which needs a and merges; version
+// 2 adds x (implementer, tester), which m needs and which needs nothing, and x starts at its first
+// step at once, no change opened; and a version over the ended issue moved out of the workflow (its
+// status backlog) is taken and starts nothing, x waiting at no act and no change opened. Each task
+// a version adds has its own tester, since the workflow refuses a task no step attests
+// (plan.UnattestedSince).
 func TestAVersionAfterANextChangeEndedControls(t *testing.T) {
 	t.Parallel()
 	t.Run("an identical version writes nothing", func(t *testing.T) {
@@ -210,11 +213,11 @@ func TestAVersionAfterANextChangeEndedControls(t *testing.T) {
 		rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 		rig.started(waitRoot, changeGeneration, 1)
 		a := givenTask(t, "Fix the widget.", "implementer", "reviewer")
-		m := givenTask(t, "Merge the fix.", "implementer")
+		m := givenTask(t, "Merge the fix.", "implementer", "tester")
 		m.ID, m.Needs = "m", []string{"a"}
 		mustTake(t, "the change's plan", rig.fact(ownersPlan(t, waitRoot, changeGeneration, 1, a, m)))
 		firstStep(t, rig.pool, rig.engine, waitRoot)
-		x := givenTask(t, "Do x.", "implementer")
+		x := givenTask(t, "Do x.", "implementer", "tester")
 		x.ID = "x"
 		m.Needs = []string{"a", "x"}
 		result := rig.fact(ownersPlan(t, waitRoot, changeGeneration, 2, a, m, x))
@@ -249,10 +252,11 @@ func TestAVersionAfterANextChangeEndedControls(t *testing.T) {
 // keptVersionRig stands a child in verifying whose tree is not live with its version's request kept:
 // the child merged, its plan's task a done, while its root stands at done with its tree closed: not
 // live, and not lingering, which would refuse the version (versionRefusal). The owner's version 2
-// keeps a and adds x, which needs a, so the plan keeps one task no task needs, as intake requires
-// (plan.Supported). The version is taken, the request kept, carried by no
-// change, and nothing starts: the child stays in verifying at waitGeneration with x waiting. It
-// answers the rig and the root's record.
+// keeps a and adds x (implementer, tester), which needs a, so the plan keeps one task no task needs,
+// as intake requires (plan.Supported), and x's own tester attests its work, as the workflow requires
+// of a task a version adds (plan.UnattestedSince). The version is taken, the request kept, carried
+// by no change, and nothing starts: the child stays in verifying at waitGeneration with x waiting.
+// It answers the rig and the root's record.
 func keptVersionRig(t *testing.T) (*waitRig, record.Issue) {
 	t.Helper()
 	rig := newWaitRig(t, "")
@@ -281,7 +285,7 @@ func keptVersionRig(t *testing.T) (*waitRig, record.Issue) {
 		}
 		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{a}, steps)
 	})
-	x := givenTask(t, "Do x.", "implementer")
+	x := givenTask(t, "Do x.", "implementer", "tester")
 	x.ID, x.Needs = "x", []string{"a"}
 	result := rig.fact(ownersPlan(t, waitChild, waitGeneration, 2, givenTask(t, "Fix the widget.", "implementer", "reviewer"), x))
 	kept := rig.issue(waitChild)
@@ -354,7 +358,7 @@ func TestAKeptVersionRequestStartsItsChangeWithThePlan(t *testing.T) {
 func TestALaterVersionOverAKeptRequestStartsNothing(t *testing.T) {
 	t.Parallel()
 	rig, root := keptVersionRig(t)
-	x := givenTask(t, "Do x well.", "implementer")
+	x := givenTask(t, "Do x well.", "implementer", "tester")
 	x.ID, x.Needs = "x", []string{"a"}
 	result := rig.fact(ownersPlan(t, waitChild, waitGeneration, 3, givenTask(t, "Fix the widget.", "implementer", "reviewer"), x))
 	after := rig.issue(waitChild)
@@ -375,9 +379,11 @@ func TestALaterVersionOverAKeptRequestStartsNothing(t *testing.T) {
 
 // The control of TestALaterVersionOverAKeptRequestStartsNothing: a later version with no kept request
 // starts its ready task as today. The root's next change runs at implementing the owner's version 1:
-// a (implementer, reviewer), running, and m, which needs a and merges. Version 2 adds x, which needs a
-// and which m needs, so x waits for a. Version 3 adds no task and drops x's need: x is ready, and the
-// version starts it at its first step in the change's own generation.
+// a (implementer, reviewer), running, and m (implementer, tester), which needs a and merges. Version
+// 2 adds x (implementer, tester), which needs a and which m needs, so x waits for a. Version 3 adds
+// no task and drops x's need: x is ready, and the version starts it at its first step in the
+// change's own generation. m and x each have their own tester, since the workflow refuses a task
+// a version adds or changes that no step attests (plan.UnattestedSince).
 func TestALaterVersionAtWorkStartsAsToday(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -386,11 +392,11 @@ func TestALaterVersionAtWorkStartsAsToday(t *testing.T) {
 	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 	rig.started(waitRoot, changeGeneration, 1)
 	a := givenTask(t, "Fix the widget.", "implementer", "reviewer")
-	m := givenTask(t, "Merge the fix.", "implementer")
+	m := givenTask(t, "Merge the fix.", "implementer", "tester")
 	m.ID, m.Needs = "m", []string{"a"}
 	mustTake(t, "the change's plan", rig.fact(ownersPlan(t, waitRoot, changeGeneration, 1, a, m)))
 	firstStep(t, rig.pool, rig.engine, waitRoot)
-	x := givenTask(t, "Do x.", "implementer")
+	x := givenTask(t, "Do x.", "implementer", "tester")
 	x.ID, x.Needs = "x", []string{"a"}
 	m.Needs = []string{"a", "x"}
 	mustTake(t, "version 2", rig.fact(ownersPlan(t, waitRoot, changeGeneration, 2, a, m, x)))

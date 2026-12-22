@@ -98,11 +98,13 @@ func asTheReleaseBefore(t *testing.T, rig *waitRig, dropped bool) {
 // A version holds over the rows a release before the name wrote. The child's change ended with no
 // pull request (endedChildChange), and the rows stand as that release left them
 // (asTheReleaseBefore): the column added by its migration over them, or, written by an older daemon
-// after it, naming no task. The tree then stops running. The owner's version 2 keeps a and adds x,
-// which needs a, so x becomes the plan's sink: it is taken, its request kept for the judge of the
-// close, x waits at no act, and the record names a as the task the verifying stands over. Version 3
-// changes only x's text: it is written and x still waits, with no start and no join of it queued,
-// the child in verifying at changeGeneration.
+// after it, naming no task. The tree then stops running. The owner's version 2 keeps a and adds x
+// (implementer, tester), which needs a, so x becomes the plan's sink: it is taken, its request kept
+// for the judge of the close, x waits at no act, and the record names a as the task the verifying
+// stands over. Version 3 changes only x's text: it is written and x still waits, with no start and
+// no join of it queued, the child in verifying at changeGeneration. x's own tester attests its
+// work, since the workflow refuses a version that adds or changes a task no step attests
+// (plan.UnattestedSince).
 //
 // The fault it catches is a verifying read from the plan's sink alone once the rows name no task:
 // version 2 reads no task verifying after its write moved the sink, keeps no request and starts x
@@ -122,7 +124,7 @@ func TestAVersionOverRowsTheReleaseBeforeWroteHolds(t *testing.T) {
 				t.Fatalf("setup: the rows name %v, want none", got)
 			}
 			closeTree(t, rig)
-			x := givenTask(t, "Do x.", "implementer")
+			x := givenTask(t, "Do x.", "implementer", "tester")
 			x.ID, x.Needs = "x", []string{"a"}
 			kept := rig.fact(ownersPlan(t, waitChild, changeGeneration, 2, givenTask(t, "Fix the widget.", "implementer", "reviewer"), x))
 			requests := rig.requests(waitChild)
@@ -134,7 +136,7 @@ func TestAVersionOverRowsTheReleaseBeforeWroteHolds(t *testing.T) {
 				t.Fatalf("version 2 over the rows of the release before = %+v, requests %+v, x %s at %+v, named %v; want it taken, its request kept, x waiting at no act and a named",
 					kept.Refusal, requests, waiting.State, waiting.Place, named)
 			}
-			x = givenTask(t, "Do x well.", "implementer")
+			x = givenTask(t, "Do x well.", "implementer", "tester")
 			x.ID, x.Needs = "x", []string{"a"}
 			result := rig.fact(ownersPlan(t, waitChild, changeGeneration, 3, givenTask(t, "Fix the widget.", "implementer", "reviewer"), x))
 			after := rig.issue(waitChild)
@@ -154,12 +156,14 @@ func TestAVersionOverRowsTheReleaseBeforeWroteHolds(t *testing.T) {
 
 // A version holds over unnamed rows whose sink moved off the done tasks, where the loader reads no
 // task verifying. The child's change ended (endedChildChange); the tree stops running and the
-// owner's version 2 adds x, which needs a, so its request is kept and x, waiting, is the plan's
-// sink; then the rows stand as an older daemon leaves them, naming no task (asTheReleaseBefore). a
-// is done at its step with no pull request of its own and is no longer the sink, so the loader reads
-// no task verifying. The owner's version 3 changes only x's text: the engine names a, the one done
-// task no other done task needs, before the write, and x still waits at no act with no start and no
-// join of it, the child in verifying at changeGeneration.
+// owner's version 2 adds x (implementer, tester), which needs a, so its request is kept and x,
+// waiting, is the plan's sink; then the rows stand as an older daemon leaves them, naming no task
+// (asTheReleaseBefore). a is done at its step with no pull request of its own and is no longer the
+// sink, so the loader reads no task verifying. The owner's version 3 changes only x's text: the
+// engine names a, the one done task no other done task needs, before the write, and x still waits
+// at no act with no start and no join of it, the child in verifying at changeGeneration. x's own
+// tester attests its work, since the workflow refuses a version that adds or changes a task no step
+// attests (plan.UnattestedSince).
 //
 // The fault it catches is a name taken from the loader's reading alone: no task is named, version 3
 // reads no task verifying and starts x at the generation whose change ended.
@@ -167,14 +171,14 @@ func TestAVersionOverUnnamedRowsWhoseSinkMovedHolds(t *testing.T) {
 	t.Parallel()
 	rig := endedChildChange(t)
 	closeTree(t, rig)
-	x := givenTask(t, "Do x.", "implementer")
+	x := givenTask(t, "Do x.", "implementer", "tester")
 	x.ID, x.Needs = "x", []string{"a"}
 	mustTake(t, "version 2", rig.fact(ownersPlan(t, waitChild, changeGeneration, 2, givenTask(t, "Fix the widget.", "implementer", "reviewer"), x)))
 	asTheReleaseBefore(t, rig, false)
 	if got := verifyingOverOf(t, rig, waitChild, changeGeneration); len(got) != 0 {
 		t.Fatalf("setup: the rows name %v, want none", got)
 	}
-	x = givenTask(t, "Do x well.", "implementer")
+	x = givenTask(t, "Do x well.", "implementer", "tester")
 	x.ID, x.Needs = "x", []string{"a"}
 	result := rig.fact(ownersPlan(t, waitChild, changeGeneration, 3, givenTask(t, "Fix the widget.", "implementer", "reviewer"), x))
 	after := rig.issue(waitChild)

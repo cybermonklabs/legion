@@ -20,9 +20,11 @@ import (
 )
 
 // readyChild stands waitRig's child at at with the owner's plan of two tasks: a (implementer,
-// reviewer), done at its review, and x (implementer), which needs a and waits at no act, so its
-// needs are done. At verifying the child stands where GitHub's merge left it (mergeChild), its
-// close waiting on its checks; at admitted its tree's gate is open.
+// reviewer), done at its review, and x (implementer, tester), which needs a and waits at no act, so
+// its needs are done. x's own tester attests its work, so a version that changes only x's text is
+// no change of a task no step attests (plan.UnattestedSince). At verifying the child stands where
+// GitHub's merge left it (mergeChild), its close waiting on its checks; at admitted its tree's gate
+// is open.
 func readyChild(t *testing.T, at phase.Phase) *waitRig {
 	t.Helper()
 	rig := newWaitRig(t, "")
@@ -50,6 +52,7 @@ func readyChild(t *testing.T, at phase.Phase) *waitRig {
 		{Issue: waitChild, Generation: waitGeneration, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 		{Issue: waitChild, Generation: waitGeneration, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
 		{Issue: waitChild, Generation: waitGeneration, Task: "x", Position: 1, Role: "implementer", Type: "implementation"},
+		{Issue: waitChild, Generation: waitGeneration, Task: "x", Position: 2, Role: "tester", Type: "testing"},
 	}
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		if err := record.NewStore().DeletePlan(t.Context(), tx, waitChild, waitGeneration); err != nil {
@@ -105,7 +108,7 @@ func TestATextOnlyVersionInVerifyingStartsNoWaitingTask(t *testing.T) {
 	t.Parallel()
 	textOnly := func(t *testing.T, rig *waitRig) (intake.Result, xStarts, record.Issue) {
 		t.Helper()
-		x := givenTask(t, "Do x well.", "implementer")
+		x := givenTask(t, "Do x well.", "implementer", "tester")
 		x.ID, x.Needs = "x", []string{"a"}
 		result := rig.fact(ownersPlan(t, waitChild, waitGeneration, 2, givenTask(t, "Fix the widget.", "implementer", "reviewer"), x))
 		return result, xStartsOf(t, rig), rig.issue(waitChild)
@@ -536,9 +539,11 @@ func closeTree(t *testing.T, rig *waitRig) {
 // over the change's task, and no version starts a task in it, whatever task the version makes the
 // plan's sink. The child's change ended (endedChildChange), and its tree then stops running (its
 // root done, the tree closed), so a request for new work on the child is kept for the judge of its
-// close. The owner's version 2 keeps a and adds x, which needs a: it is taken, its request kept, and
-// x waits at no act. Version 3 changes only x's text: it is taken and written, and x still waits at
-// no act, with no start and no join of it queued; the child stays in verifying at changeGeneration.
+// close. The owner's version 2 keeps a and adds x (implementer, tester), which needs a: it is taken,
+// its request kept, and x waits at no act. Version 3 changes only x's text: it is taken and
+// written, and x still waits at no act, with no start and no join of it queued; the child stays in
+// verifying at changeGeneration. x's own tester attests its work, since the workflow refuses a
+// version that adds or changes a task no step attests (plan.UnattestedSince).
 //
 // The fault it catches is a verifying read only from the plan's sink: once version 2 made x the
 // sink, no task of the ended change reads as verifying (a has no merged pull request and stands at
@@ -547,7 +552,7 @@ func TestAVersionOverAKeptRequestAfterAnEndedChangeStartsNothing(t *testing.T) {
 	t.Parallel()
 	rig := endedChildChange(t)
 	closeTree(t, rig)
-	x := givenTask(t, "Do x.", "implementer")
+	x := givenTask(t, "Do x.", "implementer", "tester")
 	x.ID, x.Needs = "x", []string{"a"}
 	kept := rig.fact(ownersPlan(t, waitChild, changeGeneration, 2, givenTask(t, "Fix the widget.", "implementer", "reviewer"), x))
 	requests := rig.requests(waitChild)
@@ -556,7 +561,7 @@ func TestAVersionOverAKeptRequestAfterAnEndedChangeStartsNothing(t *testing.T) {
 		t.Fatalf("version 2 over the ended change in a tree that is not live = %+v, requests %+v, x %s; want it taken, its request kept and x waiting",
 			kept.Refusal, requests, waiting.State)
 	}
-	x = givenTask(t, "Do x well.", "implementer")
+	x = givenTask(t, "Do x well.", "implementer", "tester")
 	x.ID, x.Needs = "x", []string{"a"}
 	result := rig.fact(ownersPlan(t, waitChild, changeGeneration, 3, givenTask(t, "Fix the widget.", "implementer", "reviewer"), x))
 	after := rig.issue(waitChild)
