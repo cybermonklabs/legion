@@ -58,6 +58,9 @@ The three share one module, which pins their dependency versions, and one image;
   Dispatch records GitHub's commit statuses, which the listener records none of, since a status names no pull request; with `ENVOY_GITHUB_CI_COPIES=on` it publishes a status's copy alone.
   A commit status and a check run of the same name stay separate entries, so one cannot retire the other.
 
+- Which `before_merge` checks of an issue apply to a pull request is one function, `internal/dispatch/checkapply`'s `ChecksForPR`, which the results read, the check states settler and the merge bot's gate call.
+  A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.
+
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until someone hands it to another person.
@@ -104,6 +107,9 @@ The three share one module, which pins their dependency versions, and one image;
 - The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
+
+- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames and receipt answers) and imports the standard library alone.
+  `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
 
 - Dispatch's server reaches Envoy only through public packages, the contracts and published bus operations, and each of its packages imports only what its module note allows, except where `.golangci-boundaries.yml` lists an exclusion or `cmd/dispatch-modules/baseline.txt` holds a line: those files still import Envoy's internals, use the bus client's raw NATS handles or break the module order.
   CI's lint refuses a new break, in an excluded file as in any other.

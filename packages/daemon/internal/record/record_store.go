@@ -455,11 +455,6 @@ type Store interface {
 	// what it remembers of its settled heads with it; a pull request the record holds no row of
 	// deletes nothing.
 	DeletePullRequest(ctx context.Context, tx pgx.Tx, repo string, number int) error
-	// DeleteBranchPullRequests deletes every row of issue's pull requests on branch, whatever its
-	// state and repository, and keeps each one's clock as a clear does (clearPullRequests); a branch
-	// the record holds no row on deletes nothing. It removes the pull requests of a task a later
-	// version of the plan removed.
-	DeleteBranchPullRequests(ctx context.Context, tx pgx.Tx, issue, branch string) error
 	// ClearEarlierRunPullRequest deletes issue's row of the pull request number of repo, repo
 	// compared without case, as a clear deletes a row (clearPullRequests): its clock is kept in
 	// cleared_pull_requests, so a late opened or reopen of it is fenced as after a clear, and what
@@ -516,6 +511,9 @@ type Store interface {
 	// StackedCheckWaits reads only closes in this project waiting for this repository and branch,
 	// each with the branch of the row that holds it.
 	StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, repo, branch string) ([]StackedCheckWait, error)
+	// StackedCheckWaitsOf returns issue's standing waits on its pull requests of repo, in branch
+	// order.
+	StackedCheckWaitsOf(ctx context.Context, tx pgx.Tx, issue, repo string) ([]StackedCheckWait, error)
 	// ProductionCheckAt reads the check of issue opened at openedAt, nil for none. A zero time
 	// is a legacy look fence and can name only the newest check, and only at generation zero.
 	ProductionCheckAt(ctx context.Context, tx pgx.Tx, issue string, openedAt time.Time) (*ProductionCheck, error)
@@ -627,6 +625,15 @@ type Store interface {
 	// claim store's IssueRunsElsewhere reads the same column the same way), so the caller
 	// converts. The read is through claims_issue, on (issue, project).
 	ProjectClaims(ctx context.Context, tx pgx.Tx, project string, issues []string) ([]TreeClaim, error)
+	// SuspendedClaims is every claim of the project on an issue that is suspended by source, in
+	// token order: its token, issue and role. It is what the boot reads the claims the project
+	// release stopped by (workflow's booted, its start of every such claim), whatever their role
+	// and wherever their issue stands, since the release lists them nowhere the boot reads.
+	//
+	// project is the claim project token (claim.ProjectToken), as ProjectClaims takes it. A claim
+	// on no issue — the project's own controller — is left out, since it stands in no tree and
+	// its own keeper resumes it.
+	SuspendedClaims(ctx context.Context, tx pgx.Tx, project string, source supervise.SuspendSource) ([]SuspendedClaim, error)
 	// HolderClaims is every role of the project's issues holding a slot, as a slot holder's
 	// state reads one (HolderClaim), in no order and never nil: each claim of the project on
 	// such an issue, with the queued time of the task it holds that no turn has confirmed, the
@@ -842,7 +849,12 @@ type Store interface {
 	// root leaves, which a re-admission, writing the root's next one first, passes as the one
 	// before; every other issue of the tree leaves its current one (Postgres.clearPullRequests).
 	// It raises the tree's own run as it clears: the root's tree_generation takes the root's
-	// generation, which the re-admission beside it raised.
+	// generation, which the re-admission beside it raised. It keeps the own pull request of each
+	// member that stands at its merge, whatever its state: the member keeps its generation and its
+	// place, and that row is the merge it waits for (Postgres.keptAtMerge). It also empties each
+	// phases row's completion (completed_at back to the zero time, as a step's next start clears
+	// it), so a worker the return starts again is owed its turn; a clear of one issue and a next
+	// change's clear keep the completion.
 	ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, forget KeptForget) ([]string, error)
 	// ClearChangeGeneration drops the facts generation, the generation of issue a next change
 	// leaves, owns when that change starts, and keeps the design gate: ClearGeneration's
@@ -990,8 +1002,8 @@ type Store interface {
 	// end. The wait holds each until then, so a write of the wait between the withdrawal or the end
 	// and that upload loses it from no version, and a withdrawal or an end the wait gained since
 	// that version was rendered stays. It writes the wait only where it takes something out. The
-	// caller holds the lock the workflow writes the wait under (treelifecycle.Serialize), so no
-	// write of it falls between this read and this write.
+	// caller holds the lock the workflow writes the wait under (the project barrier), so no write of
+	// it falls between this read and this write.
 	ClearWaitShown(ctx context.Context, tx pgx.Tx, issue string, shown StoredWait) error
 	// WithdrawDefect ends the open reported defect or request id of issue with reason, at at. It
 	// answers false where issue holds no such row: none of that id, a check's or a production
@@ -1205,6 +1217,11 @@ type Store interface {
 	// generation recorded it added (PlanVersion.Added), [] where it added none or the store holds
 	// no such version: what register_plan answers once the fact of a give of it is taken.
 	PlanAdded(ctx context.Context, tx pgx.Tx, issue string, generation uint64, artifactID string, version int) ([]string, error)
+	// TasksAdded is, for each task id a version of the plan of issue at generation added, the
+	// highest such version (Postgres.TasksAdded).
+	TasksAdded(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (map[string]int, error)
+	// EarlierPlanTasks holds the task rows needed to attribute work before generation.
+	EarlierPlanTasks(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]PlanTask, error)
 	// CarryPlan copies each version with its givers, added-task records and defined roles.
 	// With carried, tasks retain their places, holds, counts, branches, joins and waiting starts,
 	// and the generation retains every branch name it gave. Without carried, tasks wait at no act
@@ -1271,10 +1288,6 @@ type Store interface {
 	// task of a plan of one. The generation's task rows are locked first, so two starts at one time
 	// never take one name.
 	AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID) (string, error)
-	// GaveBranchesToOneTask says whether each branch name the generation of issue gave went to the
-	// task a plan of one held alone (plan_branches.one_task), true where it gave none: where it
-	// did, AssignTaskBranch gives the issue's own branch again to the task a plan holds alone.
-	GaveBranchesToOneTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error)
 	// SetJoinResult writes, in place of what the task held, the needs of task whose merge into the
 	// branch the join of its needs is made on GitHub refused as a conflict, and whether GitHub
 	// refused as a conflict the merge of task's join branch into its own branch.
@@ -1454,6 +1467,8 @@ type Store interface {
 	// the fact that the old tree was opened at all: a child out of a tree the daemon never opened
 	// carries nothing, and its own first draw answers for it.
 	CarryAssignments(ctx context.Context, tx pgx.Tx, project, key, from string, settled []DeclaredExperiment) (int, error)
+	// MarkOwnerPlanSelected records a first-step owner-plan choice for a default draw.
+	MarkOwnerPlanSelected(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// AssignmentsFor is the assignments of each of issues, by issue and then experiment, in one
 	// read; an issue with no assignment has no entry, and an empty list reads nothing. It is the
 	// read of the one or two keys a launch asks for.
@@ -1606,7 +1621,9 @@ type Store interface {
 	// is what a claim's record of the rows it has taken a task from rests on. A row a lane holds
 	// now is not touched, including one it takes while the call waits on its row lock, and the
 	// caller's row is written beside it. A lapsed lease holds nothing and is taken out like any
-	// other.
+	// other. A row taken out of another claim, of any generation, whose claim the project release
+	// stopped leaves that claim its start in its place (ReleaseStoppedStart), at the generation a
+	// start of its role serves now (Issue.GenerationOf).
 	EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) error
 	// OwedStarts is every pending worker start of the Dispatch project key project that waits for
 	// its issue's admission slot and that no live lease holds, a row whose lease has lapsed among
@@ -1662,6 +1679,10 @@ type Store interface {
 	// next. The earliest waiting row is the one answered, and it is held until tx ends, so no lane
 	// claims it before the change that relies on it commits.
 	OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (OutboxRow, bool, error)
+	// StackedCarryReadWaiting says whether a stacked_carry_read row of issue that no live lease holds
+	// asks read itself: the same wait, merge and commits. The row found is held until tx ends, as
+	// OutboxWaiting holds its own.
+	StackedCarryReadWaiting(ctx context.Context, tx pgx.Tx, issue string, read StackedCarryRead) (bool, error)
 	// UnfinishedLanes is each (issue, lane) with a row of project still in the outbox, by issue
 	// then lane.
 	UnfinishedLanes(ctx context.Context, tx pgx.Tx, project string) ([]LaneKey, error)
@@ -1719,6 +1740,11 @@ type Store interface {
 	// join it opens one: a new row made at now and due window after now.
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
 	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
+	// HoldOutbox returns row id to the outbox unrun while leaseToken holds it, a lease an enqueue
+	// marked queued again included: due again at nextAt with lastErr as its last error and its
+	// lease cleared, and its attempts as they were, since nothing of the row was tried. A stale
+	// lease's hold is a no-op.
+	HoldOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error
 	RecordLiveStartFailure(ctx context.Context, tx pgx.Tx, token claim.Token, identity supervise.StartObligation, launchGeneration uint64, lastErr string) (bool, error)
 	RecordRefusedStart(ctx context.Context, tx pgx.Tx, project, issue string, generation uint64, owedEffect int64, why string) (bool, error)
 	StartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) (string, bool, error)

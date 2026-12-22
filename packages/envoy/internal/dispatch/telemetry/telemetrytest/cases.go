@@ -80,8 +80,8 @@ type Publish struct {
 
 // Messages is what one publish through p's route puts on the bus, built anew at each call, as
 // its producer builds it at each publish:
-//   - dispatch-outbox: the outbox's envelope (outbox.Envelope) on each owner subject
-//     (outbox.OwnerSubjects), one encoding for every subject;
+//   - dispatch-outbox: the outbox's envelope on each owner subject (outbox.Envelope answers
+//     both), one encoding for every subject;
 //   - listener-publish: contracts.MessageEnvelope, a new event_id, source_event_id and issued_at
 //     at each call, on the topic;
 //   - github-webhook: each envelope of contracts.GithubEnvelopes on its own topic, with the new
@@ -100,7 +100,7 @@ func (p Publish) Messages() ([]Message, error) {
 		if err := json.Unmarshal(p.Event, &event); err != nil {
 			return nil, fmt.Errorf("dispatch-outbox: read the event: %w", err)
 		}
-		item, err := outbox.Envelope(event, p.Slug)
+		item, subjects, err := outbox.Envelope(event, p.Slug)
 		if err != nil {
 			return nil, fmt.Errorf("dispatch-outbox: %w", err)
 		}
@@ -109,7 +109,7 @@ func (p Publish) Messages() ([]Message, error) {
 			return nil, err
 		}
 		var messages []Message
-		for _, subject := range outbox.OwnerSubjects(event, item) {
+		for _, subject := range subjects {
 			messages = append(messages, Message{Subject: subject, Data: data})
 		}
 		return messages, nil
@@ -240,6 +240,36 @@ type Case struct {
 	Dir       string
 	Publishes []Publish
 	Checks    []Check
+}
+
+// SameCase reports whether the case directories a and b hold the same files: the same names, and
+// each pair one file once symlinks are followed (os.SameFile). A Bazel test reads its cases from
+// its runfiles, directories of symlinks to the checkout's files, so the case a person names by its
+// checkout path (TELEMETRY_RIG_EVENTS) is the same case as its runfiles copy though the two paths
+// differ, and a test that delivered both would deliver one case's events twice.
+func SameCase(a, b string) bool {
+	left, err := os.ReadDir(a)
+	if err != nil || len(left) == 0 {
+		return false
+	}
+	right, err := os.ReadDir(b)
+	if err != nil || len(right) != len(left) {
+		return false
+	}
+	for i, entry := range left {
+		if right[i].Name() != entry.Name() {
+			return false
+		}
+		l, err := os.Stat(filepath.Join(a, entry.Name()))
+		if err != nil {
+			return false
+		}
+		r, err := os.Stat(filepath.Join(b, entry.Name()))
+		if err != nil || !os.SameFile(l, r) {
+			return false
+		}
+	}
+	return true
 }
 
 // LoadCase reads the case at dir. A .sql without its .want, or a .want without its .sql, refuses

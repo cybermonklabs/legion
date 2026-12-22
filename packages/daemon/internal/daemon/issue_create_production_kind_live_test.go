@@ -123,9 +123,9 @@ type issueCreateArm struct {
 
 // TestIssueCreateProductionKind runs the control, then the candidate. A control that does not fail
 // the check for its stated reason stops the run: the check could not have failed.
+//
+//nolint:paralleltest // each arm gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestIssueCreateProductionKind(t *testing.T) {
-	// Not parallel: each arm gives the process back the operator's own environment, as t.Setenv
-	// does (fixtureenv.Live, which startRig calls first).
 	in := readIssueCreateInputs(t)
 	arms := []issueCreateArm{
 		{name: "control", dispatch: in.controlDispatch, namespace: in.controlNamespace, control: true},
@@ -261,12 +261,14 @@ func runIssueCreateArm(t *testing.T, in issueCreateInputs, arm issueCreateArm) {
 	o.workflowTokens = &firstMessagePodTokens{workflowTokenRecorder: &workflowTokenRecorder{}}
 	o.environ = issueCreateDaemonIdentity(o.environment(), in.broker.URL, in.exchangeTokenFile)
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, _ appauth.RoleApps,
-		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
+		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
+		held func() bool) (runtime.Runtime, error) {
 		external := "tcp://" + podTCPForward(t, in.host, strings.TrimPrefix(address, "tcp://"))
 		rt, _, err := burstableLiveRuntime(ctx, r.cfg, rc, listener, leakAPI, slog.New(r.daemon), burstableLiveRepository,
 			func(opts *sandbox.Options) {
 				opts.Agent = nil
 				opts.Store = st
+				opts.ProjectReleaseHolds = held
 				opts.StreamURL = external
 			})
 		if err == nil {

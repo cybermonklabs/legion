@@ -162,10 +162,10 @@ func (s *server) handoffComplete(w http.ResponseWriter, r *http.Request) {
 
 // completedAt is where a completion stood as the completion line names it: task, the plan task it
 // was read against ("" of an issue with no plan rows), place, the place that task stands at, as
-// `step/3`, `retro/0` or `merge/0`, run, the completing claim's newest run at the issue's generation
-// as its task, place and entry, `a step/1#1`, "" where the claim runs none, and entry, the entry the
-// claim serves, the core reading the completion against the claim's run of it. All are empty for a
-// call answered before the route read the issue's position.
+// `step/3`, `retro/0` or `merge/0`, run, the run selected for the completion (of the claim's served
+// entry where it is of another task or step, else its open or latest run), as its task, place and
+// entry, `a step/1#1`, or "" if the claim runs none. Entry is the entry the claim serves. All are
+// empty for a call answered before the route read the issue's position.
 type completedAt struct {
 	task, place, run string
 	entry            int64
@@ -360,8 +360,9 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		return
 	}
 	// A completion of an issue with plan rows is of one task of its plan (handoffPosition's
-	// completingTask: the task of the claim's open run at the issue's generation, else of its latest
-	// run there, record.Store.RunOfClaim, else the task that merges), and it stands where that task
+	// completionStanding: the task of the run whose start raised the entry the claim serves, else of
+	// the claim's open run at the issue's generation, else of its latest run there,
+	// record.Store.RunOfEntry and RunOfClaim, else the task that merges), and it stands where that task
 	// stands from here on (completionPosition.phase). A completion of no task of the plan completes
 	// no phase of it, and nothing is recorded; its refusal says so (intake.NoStepOfPlan), since the
 	// phase the issue stands in may be the role's.
@@ -641,7 +642,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// answered already received and the first rating stands, and a completion the core refused for
 	// its rating leaves the key unspent, so the same completion, corrected, applies.
 	fact := intake.HandoffComplete{Generation: issue.Generation, Serving: serving, ClaimHolds: notCurrent,
-		OwnClaim: ownClaim(*issue, role, grant.Claim), Issue: grant.Issue, Role: role, Claim: grant.Claim, Task: position.task,
+		OwnClaim: ownClaim(*issue, role, grant.Claim), Issue: grant.Issue, Role: role, Claim: grant.Claim, Task: position.task, Place: position.runStep(),
 		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, GitHubUnread: githubUnread,
 		HandoffRecord: wrote.ID, HandoffVersion: wrote.Version, Report: req.Report, Session: recordedSession(wrote, c.Session),
 		PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract,

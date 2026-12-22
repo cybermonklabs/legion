@@ -402,7 +402,7 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // where it exists to judge the block whatever it wrote: the controller tick and the linger
 // deadline. A fact that wrote such a record and ran no pass owes the judgement with the pass (the
 // pass that pays the owe judges it, whether or not the pause stops that pass), so it reads nothing
-// of the project (finalJudgement) under the lock every fact takes (intake.SerializeFacts). Any
+// of the project (finalJudgement) under the barrier every fact holds exclusive (treelock). Any
 // other fact took neither and wrote no record the block reads, so judging it would cost that read
 // for a block no write of its own moved. So neither an owed pass that runs no pass nor a pass the
 // pause stops that pays only the owes of facts that wrote nothing judges the block.
@@ -5353,6 +5353,12 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 		// given, and sending that entry's task is what brings its pod back. The one other start
 		// of a released claim is the boot's one-time repair of a merger the `awaiting_merge`
 		// cutover left stopped (workflow's cutoverMergerRepair), which no wake would start.
+		//
+		// A claim the project release stopped has no skip either. One behind its entry is sent
+		// that entry's work here like any other, a start the outbox holds while the release
+		// holds every start; the daemon's next boot, whose own start of every such claim reads
+		// the queued start, then writes none of its own (workflow's booted, StartFor), and a pass
+		// after the boot's start reads that start's entry and writes no second (OwedEntry).
 
 		// An agent the operator or the project's controller suspended is passed over whatever
 		// entry its claim stands on: `legion claims suspend`, or the controller's own suspend,
@@ -5620,6 +5626,22 @@ func (a *operation) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 // record reads the same task/run fence where a waiting start silences a backstop
 // (record.Store.WaitsForItsSlot), since a row this repair will finish brings no worker back.
 //
+// A row that names a phase and fails the task/run fence alone (record.OwedStart.Stands) — its
+// issue still in the workflow, its tree running, at the row's generation — and whose actual claim
+// (record.OwedStart.Claim), the claim the outbox's phase fence would have started with no task
+// (the daemon's releaseStoppedStart), is stored suspended by the project release is finished with
+// that claim's start written in its place (record.ReleaseStoppedStart), which is due at once and
+// stands in no part of the waiting line. So is a row of another generation than a start of its
+// role serves now whose own claim the project release stopped, where the boot would start that
+// claim: its issue
+// is in the workflow and its tree runs (record.TreeRuns of its root, over the pass's facts,
+// the rule the boot reads), the claims the outbox's generation fence starts (the daemon's
+// releaseStoppedInRun). A next change raises the issue's generation and deletes no queued row,
+// so such a row may be the claim's one start. Either start is written at the generation a start
+// of its role serves now (record.Issue.GenerationOf). A row of an issue out of the workflow, or
+// of a tree that lingers, waits in the line or has left, is finished alone, whatever its claim:
+// the boot leaves such a claim to the close, the re-admission or the promotion, and so does this.
+//
 // A tree that lingers is read by the absence of its root rather than by its root's deadline: a
 // lingering root is in phase done at a status that is not todo, which is exactly what the
 // project's live read leaves out (record.Store.LiveIssues), so its record is not here to carry
@@ -5633,7 +5655,9 @@ func (a *operation) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 // (record.OwedStart.Claim): a stop that outlived the row's own start ends the row too, since its
 // retry would otherwise start the stopped worker again when a slot came (stopOutlivedStart).
 // OwedStarts projects the shared task/run fence (record.OwedStart.Stands) and that claim from
-// the same payload; one batched RoleClaims call reads those kept claims after the queued rows.
+// the same payload; one batched RoleClaims call reads those kept claims, and the claims of the
+// rows whose fence alone or whose generation the issue left, after the queued rows, and no read
+// at all when there are none.
 //
 // It runs before the waiting line is judged, and so before the cap loop hands out any slot
 // (promoteHolds). That is what keeps the line and this repair from disagreeing: the line offers
@@ -5648,39 +5672,102 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 		byKey[issue.Key] = issue
 	}
 	finished := false
-	kept := make([]record.OwedStart, 0, len(facts.OwedRows))
-	tokens := make([]claim.Token, 0, len(facts.OwedRows))
-	for _, owed := range facts.OwedRows {
-		issue, recorded := byKey[owed.Issue]
-		root, rooted := byKey[issue.Tree]
-		if recorded && rooted && !record.OutOfWorkflow(issue.Status) && !root.Lingers() &&
-			owed.Generation == issue.Generation && owed.Stands {
-			kept = append(kept, owed)
-			tokens = append(tokens, owed.Claim)
-			continue
-		}
+	finishOwed := func(owed record.OwedStart) error {
 		// No live lease holds the row (record.Store.OwedStarts), so the token it carries is
 		// either none at all or the one a dead lane left on it, and the delete names that token:
 		// a lane that took the row between this pass's read and this write keeps it, and the
 		// next pass repairs what is left.
 		if err := a.store.FinishOutbox(ctx, tx, owed.ID, owed.LeaseToken); err != nil {
-			return finished, fmt.Errorf("finish the start %s owed a worker it can no longer reach: %w", owed.Issue, err)
+			return fmt.Errorf("finish the start %s owed a worker it can no longer reach: %w", owed.Issue, err)
 		}
 		if err := a.engine.OwedStartFinished(ctx, tx, owed); err != nil {
-			return finished, err
+			return err
 		}
 		finished = true
+		return nil
+	}
+	finishPast := func(owed record.OwedStart) error {
+		if err := finishOwed(owed); err != nil {
+			return err
+		}
 		pg.OnCommit(ctx, func() {
 			a.log.Info("admission: finished a held start whose issue has moved past it", "issue", owed.Issue, "row", owed.ID,
 				"role", owed.Role, "phase", owed.Phase, "generation", owed.Generation)
 		})
+		return nil
 	}
-	if len(kept) == 0 {
+	kept := make([]record.OwedStart, 0, len(facts.OwedRows))
+	var moved []record.OwedStart
+	tokens := make([]claim.Token, 0, len(facts.OwedRows))
+	for _, owed := range facts.OwedRows {
+		issue, recorded := byKey[owed.Issue]
+		root, rooted := byKey[issue.Tree]
+		runs := recorded && rooted && !record.OutOfWorkflow(issue.Status) && !root.Lingers() && owed.Generation == issue.Generation
+		if runs && owed.Stands {
+			// The fences keep this row, so it stands for the stop rule below.
+			kept = append(kept, owed)
+			tokens = append(tokens, owed.Claim)
+			continue
+		}
+		// A row of the issue's generation that names a phase and whose task and claim no longer
+		// have an open run at it is one the outbox's phase fence would finish: its claim is read
+		// for the release's rule below.
+		if runs && owed.Phase != "" {
+			moved = append(moved, owed)
+			tokens = append(tokens, owed.Claim)
+			continue
+		}
+		// A row of another generation than a start of its role serves now is weighed as one whose
+		// phase the issue left where the boot would start its claim: the issue is in the workflow
+		// and its tree runs (record.TreeRuns of its root, over the pass's facts, the rule the boot
+		// reads), asked of the one root only for a row of a stale generation.
+		if recorded && rooted && record.InWorkflow(issue) && owed.Generation != issue.GenerationOf("start", owed.Role) &&
+			claim.IsTreeRoot(root.Key, root.Tree) && record.TreeRuns(root, facts.Lifecycles[root.Key], facts.Gates[root.Key]) {
+			moved = append(moved, owed)
+			tokens = append(tokens, owed.Claim)
+			continue
+		}
+		if err := finishPast(owed); err != nil {
+			return finished, err
+		}
+	}
+	if len(tokens) == 0 {
 		return finished, nil
 	}
 	held, err := a.store.RoleClaims(ctx, tx, tokens)
 	if err != nil {
 		return finished, err
+	}
+	if len(moved) > 0 {
+		project, err := claim.ProjectToken(a.project)
+		if err != nil {
+			return finished, err
+		}
+		for _, owed := range moved {
+			if !held[owed.Claim].ProjectReleased() {
+				if err := finishPast(owed); err != nil {
+					return finished, err
+				}
+				continue
+			}
+			// The start names its claim beside its role by the one rule (record.SuperviseClaimNamed):
+			// none for the role's own token, as every writer of a start names it.
+			named, err := record.SuperviseClaimNamed(project, owed.Issue, owed.Role, owed.Claim)
+			if err != nil {
+				return finished, err
+			}
+			if err := finishOwed(owed); err != nil {
+				return finished, err
+			}
+			issue := byKey[owed.Issue]
+			if err := a.enqueue(ctx, tx, owed.Issue, record.ReleaseStoppedStart(issue.Tree, owed.Role, named, issue.GenerationOf("start", owed.Role)), a.now()); err != nil {
+				return finished, err
+			}
+			pg.OnCommit(ctx, func() {
+				a.log.Info("admission: a held start whose issue has moved past it starts the claim the project release stopped with no task",
+					"issue", owed.Issue, "row", owed.ID, "role", owed.Role, "phase", owed.Phase, "generation", owed.Generation)
+			})
+		}
 	}
 	for _, owed := range kept {
 		if !stopOutlivedStart(held[owed.Claim], owed) {

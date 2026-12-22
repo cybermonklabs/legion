@@ -1,9 +1,9 @@
 load("@bazel_skylib//lib:shell.bzl", "shell")
-load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
-load("//bazel/tools:defs.bzl", "with_tools_test")
+load("//bazel/tools:defs.bzl", "tool_step_test", "with_tools_test")
 load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS", "BROWSER_STUB_LAYOUT_SECONDS", "BROWSER_STUB_SECONDS")
 load(":browser-legs.bzl", "browser_legs")
 load(":e2e/browser-reads.bzl", "E2E_READS")
@@ -14,10 +14,9 @@ load(":e2e/population.bzl", "FULL_STUB_PROJECTS", "e2e_population")
 load(":e2e-data-consumers.bzl", "check_e2e_data_consumers")
 load(":web_build.bzl", "dispatch_web_build")
 
-# The package's `test` script is four `bun run`s: the contracts build (the cached harness
-# target's `before`), the web lane (bun_test), the sign-out lane (bun_test_web_sign_out), and
-# the harness lane (bun_test_harness's two tests). Each lane's `before` holds the script to
-# those four commands, so a command the script gains fails here rather than running in no target.
+# The package's test script builds contracts and runs three test lanes. Bazel
+# builds the contracts once and passes dist to the harness lane. Check that the
+# package script and Bazel still cover the same commands.
 _TEST_SCRIPT = "bun run build:contracts && bun run test:web web/src --path-ignore-patterns web/src/app-sign-out.test.tsx && bun run test:web --timeout 410000 web/src/app-sign-out.test.tsx && bun run test:harness e2e/__tests__"
 
 _SAME_TEST_SCRIPT = same_test_script("packages/dispatch", _TEST_SCRIPT)
@@ -55,14 +54,18 @@ _LANE_DATA = glob(
     ],
 ) + _LANE_LABELS
 
-# The web lanes' data, the same for both: what every target reads, every test file of web/ (the
-# files a lane does not run stay in its copy), the base script, which
-# web/src/__tests__/clone-gate.test.ts copies into its merge-group rows' repositories, and the
-# history step's script, which its pull request row runs in the checkout it makes as CI does.
-_WEB_DATA = _LANE_DATA + glob([
+_WEB_TEST_PATTERNS = [
     "web/**/*.test.ts",
     "web/**/*.test.tsx",
-]) + [
+]
+
+_INBOX_TEST = "web/src/features/inbox/Inbox.test.tsx"
+
+_SIGN_OUT_TEST = "web/src/app-sign-out.test.tsx"
+
+# The web tests' other inputs. clone-gate.test.ts copies the two history scripts into
+# the repositories it sets up for its tests.
+_WEB_DATA = _LANE_DATA + [
     "//.github/scripts:edited-migrations-base.sh",
     "//.github/scripts:fetch-main-history.sh",
     "//packages/contracts:api_documents",
@@ -71,33 +74,37 @@ _WEB_DATA = _LANE_DATA + glob([
     "//packages/envoy/internal/dispatch/text:reads_dispatch",
 ]
 
-# Job test-arm64: the web lane (`bun run test:web web/src --path-ignore-patterns
-# web/src/app-sign-out.test.tsx`), four workers in random order (bunfig.toml), one for each CPU of a
-# test leg's runner, so the target asks for those four (cpu:4). Bazel 8.9.0 counts a CPU request at
-# 0.6 to admit it (ResourceManager.java), so cpu:4 starts beside at most one running one-CPU action;
-# cpu:8 asked for 4.8 of the leg's 4 and waited until the leg ran nothing else (INFRA-6469). Its
-# web/src/features/refs/surface-lists.test.ts reads the contract's stored texts out of
-# packages/contracts/src/dispatch-api.generated.ts, which the root postinstall writes; the install
-# of bazel/bun/repositories.bzl runs no postinstall (--ignore-scripts), so the lane writes it in its
-# copy (API_GENERATED).
-# resources:memory: its processes held 2,458 MB at once (run 50592398535's test-arm64 (8), its
-# leg's `ci-leg: machine` line at 07:12:30Z), with a tenth more (INFRA-6469).
+# Bun schedules whole test files on four workers. Give the Inbox file its own Bazel
+# target so it can run in a different CI leg from the rest of the web tests.
 bun_test(
-    name = "bun_test",
+    name = "bun_test_web_inbox",
+    size = "medium",
+    timeout = "long",
+    srcs = [_INBOX_TEST],
+    before = _SAME_TEST_SCRIPT,
+    bun_args = ["web/src/features/inbox/Inbox.test.tsx"],
+    data = _LANE_DATA,
+    overlay = API_GENERATED,
+    script = "test:web",
+    tags = [
+        "cpu:1",
+        "resources:memory:2800",
+    ],
+)
+
+bun_test(
+    name = "bun_test_web_main",
+    size = "medium",
     timeout = "long",
     srcs = glob(
-        [
-            "web/**/*.test.ts",
-            "web/**/*.test.tsx",
+        _WEB_TEST_PATTERNS,
+        exclude = [
+            _INBOX_TEST,
+            _SIGN_OUT_TEST,
         ],
-        exclude = ["web/src/app-sign-out.test.tsx"],
     ),
     before = _SAME_TEST_SCRIPT,
-    bun_args = [
-        "web/src",
-        "--path-ignore-patterns",
-        "web/src/app-sign-out.test.tsx",
-    ],
+    bun_args = ["web/src"],
     data = _WEB_DATA,
     overlay = API_GENERATED,
     script = "test:web",
@@ -107,29 +114,37 @@ bun_test(
     ],
 )
 
+test_suite(
+    name = "bun_test",
+    tests = [
+        ":bun_test_web_inbox",
+        ":bun_test_web_main",
+    ],
+)
+
 # Job test-arm64: the sign-out lane (`bun run test:web --timeout 410000
 # web/src/app-sign-out.test.tsx`): the file alone, under the guard the package's `"//"` note sizes,
 # with the web lane's preloads, copy and generated texts.
 bun_test(
     name = "bun_test_web_sign_out",
     timeout = "long",
-    srcs = ["web/src/app-sign-out.test.tsx"],
+    srcs = [_SIGN_OUT_TEST],
     before = _SAME_TEST_SCRIPT,
     bun_args = [
         "--timeout",
         "410000",
         "web/src/app-sign-out.test.tsx",
     ],
-    data = _WEB_DATA,
+    data = _WEB_DATA + glob(_WEB_TEST_PATTERNS),
     overlay = API_GENERATED,
     script = "test:web",
 )
 
 # Job test-arm64: the harness lane (`bun run test:harness e2e/__tests__`), four workers in random
 # order, one for each CPU of a test leg's runner (cpu:4, as the web lane's comment says).
-# e2e/__tests__/row-configurations.test.ts spawns Playwright, whose Node resolution reads
-# contracts' built dist/, so the lane builds contracts in its copy first (`bun run build:contracts`,
-# the first command of the test script). Two files run a row under zsh, which skips where zsh is
+# e2e/__tests__/row-configurations.test.ts starts Playwright under Node, which reads
+# the declared contracts dist rather than the source exports Bun uses.
+# Two files run a row under zsh, which skips where zsh is
 # missing from PATH; the database cases of psql-session.test.ts, harness-stacks.test.ts,
 # replace-blocks-guard.test.ts and migration-tables.test.ts run on the Postgres its postgres_bun
 # service starts, skip where psql is missing from PATH, and fail under GITHUB_ACTIONS where
@@ -174,7 +189,7 @@ bun_test(
         ["e2e/**/*.test.ts"],
         exclude = _BLACKHOLE_TESTS + _PREVIEW_POSTGRES_TESTS + [_POPULATION_TEST],
     ),
-    before = _SAME_TEST_SCRIPT + "cd packages/dispatch && bun run build:contracts\n",
+    before = _SAME_TEST_SCRIPT,
     bun_args = ["e2e/__tests__"],
     data = _LANE_DATA + glob([
         "web/**/*.test.ts",
@@ -184,14 +199,13 @@ bun_test(
         # e2e/__tests__/catalog-inventory.test.ts reads (a Bun test holds only the manifest of the
         # directory it runs in, bazel/bun/defs.bzl).
         "//:bun_install_inputs",
-        # Workflow files and scripts the lane's tests read as text.
-        # e2e/__tests__/shard-split.test.ts reads the shard job's matrix, and
+        # Files the lane's tests read as text.
         # e2e/__tests__/census-scripts.test.ts runs the census's scripts group over this
         # repository, including the testing index and its per-rule guides.
-        "//:.github/workflows/dispatch-browser.yaml",
         "//:testing_guides",
         "//.github/scripts:reads_dispatch_harness",
         "//packages/contracts:reads_dispatch_harness",
+        "//packages/contracts:dist",
         # The writer that scripts/ci-log-command.ts runs where no step's token file is set, which
         # e2e/__tests__/ci-log-command.test.ts drives.
         "//.github/scripts:ci_log_command",
@@ -869,7 +883,7 @@ _CI_IDENTITY = ["LEGION_BROWSER_IDENTITY_FILE"]
 # reuse a result whose inputs did not change. Playwright's Node resolution reads what no file of the
 # tree holds: the API documents and modules the install's postinstall would assemble, which the
 # copy holds (API_GENERATED, each target's overlay), and contracts' dist/, which
-# _HOST_BROWSER_BEFORE builds first in that copy (the harness lane's `before`). _HOST_BROWSER_TOOLS
+# _HOST_BROWSER_BEFORE builds first in that copy. _HOST_BROWSER_TOOLS
 # are what the stacks run beside the built programs, each a declared input (bazel/tools/defs.bzl):
 # Playwright's Chromium as its install lays it out, and the PostgreSQL 18 tree, with pgvector and
 # pg_textsearch, each stack's Postgres starts from.
@@ -905,7 +919,7 @@ _ON_DEMAND_SPECS = {
 }
 
 # Every spec the parallel projects run: all but those the step targets below run
-# (e2e/browser-step-specs.bzl, which e2e/__tests__/full-lane.test.ts holds to the lane's selection).
+# (e2e/browser-step-specs.bzl).
 _ALL_BROWSER_SPECS = glob(
     ["e2e/**/*.e2e.ts"],
     exclude = E2E_CLOCK_SPECS + E2E_OTHER_STEP_SPECS + ["e2e/**/*.multiprocess.e2e.ts"],
@@ -1100,27 +1114,24 @@ _NIGHTLY_LEG = browser_legs(
     if leg not in _NIGHTLY_LEG.values()
 ]
 
-# The command every group target runs from this directory of the checkout, after the tool wrapper:
-# the run identity reader, then the group runner (.github/scripts/dispatch-browser-shard-suite.sh
-# --target), which starts a real-stack group's own file store and servers. Its data also holds the
-# nightly's leg script (dispatch-browser-shard-by-name.sh), which names the group targets a leg
-# runs, so a change to it selects them.
-sh_binary(
+# The group runner and its scripts, shared by all full shards.
+filegroup(
     name = "e2e_group_command",
     testonly = True,
-    srcs = ["//bazel/sh:checkout.sh"],
-    data = [
+    srcs = [
         _RUN_IDENTITY_DATA,
+        "e2e/run-browser-shard.sh",
+        "e2e/tools/module-timing-preload.cjs",
         ":e2e_data",
-        "//:bazel_pins",
         "//:dispatch_browser_runtime_inputs",
         "//.github/scripts:dispatch-browser-samples.sh",
         "//.github/scripts:dispatch-browser-shard-by-name.sh",
         "//.github/scripts:dispatch-browser-shard-record.sh",
         "//.github/scripts:dispatch-browser-shard-suite.sh",
+        "//packages/contracts:dispatch_openapi_document",
+        "//packages/contracts:dist",
         "//scripts/e2e/lib:process-tree.sh",
     ],
-    tags = ["manual"],
 )
 
 # What a real-stack group reads beside its specs and the built app: the fake accounts' tokens, the
@@ -1148,15 +1159,17 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
 # their results and reports. A group's data is its import closure with what the closure's modules
 # open by path (its :e2e_<id>_closure directory), its stub specs' recordings and its stack's built
 # app and programs.
+# The browser population index reads these generated targets. The script
+# census reads only literal Bun commands written in this BUILD file.
+_browser_group_test = bun_script_test
+
 [
-    with_tools_test(
+    _browser_group_test(
         name = "e2e_full_shard_%d" % group["number"],
         size = "medium",
-        args = [shell.quote(word) for word in [
-            "--in",
-            "packages/dispatch",
-            "--",
+        command = [
             _RUN_IDENTITY,
+            "e2e/run-browser-shard.sh",
         ] + (_FULL_BUILT if group["mode"] == "real" else []) + [
             "../../.github/scripts/dispatch-browser-shard-suite.sh",
             "--target",
@@ -1168,9 +1181,8 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
         ] if group["mode"] == "stub" else []) + ([
             "--split",
             group["split"],
-        ] if group["split"] else []) + ["--"] + group["specs"]],
-        cacheable = True,
-        data = [":e2e_%s_closure" % group["id"]] + (
+        ] if group["split"] else []) + ["--"] + group["specs"],
+        data = [":e2e_group_command"] + (
             glob(
                 [
                     "e2e/__recordings__/%s/%s/**" % (
@@ -1185,7 +1197,14 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
         ) + (
             (_FULL_BUILT_DATA + _REAL_BROWSER_DATA) if group["mode"] == "real" else [":web_dist"]
         ),
-        env = _WITNESS_SERVER_ENV if "e2e/concurrent-witness.e2e.ts" in group["specs"] else {},
+        env = {
+            "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
+        } | ({
+            "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+            "BUN_RUNNER_RUNFILE_ONLY_LEGACY_WEB_DIST": "$(rlocationpath :legacy_web_dist)",
+        } if group["mode"] == "real" else {}) | (
+            _WITNESS_SERVER_ENV if "e2e/concurrent-witness.e2e.ts" in group["specs"] else {}
+        ),
         env_inherit = _CI_IDENTITY + [
             "DISPATCH_E2E_FILE_STORE_ENDPOINT",
             "DISPATCH_E2E_PG_CONNECTIONS",
@@ -1193,23 +1212,15 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
             "LC_ALL",
             "PLAYWRIGHT_BROWSERS_PATH",
         ],
+        overlay = ":e2e_%s_closure" % group["id"],
         tags = [
             "browser",
             "cpu:16",
             "e2e-lane:full",
             "e2e-shard:%d" % group["number"],
             "exclusive-if-local",
-            "no-sandbox",
         ],
-        test = ":e2e_group_command",
-        tools = [
-            "bun",
-            "bun_checkout",
-            "postgresql",
-        ] if group["mode"] == "real" else [
-            "bun",
-            "bun_checkout",
-        ],
+        tools = ["postgresql"] if group["mode"] == "real" else [],
     )
     for group in _BROWSER_GROUPS_RUN
 ]
@@ -1237,67 +1248,154 @@ test_suite(
     )
 ]
 
-# The alone job's legs (the full lane): one Playwright project each, one worker, one stack.
-[
-    step_test(
-        name = "e2e_" + project.replace("-", "_"),
-        # why: .github/ci-notes/dispatch-browser.md#alone-budget
-        timeout = "long" if project == "chromium-alone" else "moderate",
-        command = [_RUN_IDENTITY] + _BUILT + [
-            "../../.github/scripts/dispatch-browser-alone-suite.sh",
-            project,
-        ],
-        data = _BUILT_DATA + [
-            _RUN_IDENTITY_DATA,
-            ":e2e_harness_data",
-            "//.github/scripts:dispatch-browser-alone-record.sh",
-            "//.github/scripts:dispatch-browser-alone-suite.sh",
-            "//.github/scripts:dispatch-browser-samples.sh",
-        ] + (["e2e/answer-parties.bus.e2e.ts"] if project == "chromium-bus" else _CLOCK_BROWSER_SPECS),
-        directory = "packages/dispatch",
-        env_inherit = _CI_IDENTITY + [
-            "DISPATCH_E2E_PG_CONNECTIONS",
-            "LANG",
-            "LC_ALL",
-            "PLAYWRIGHT_BROWSERS_PATH",
-        ],
-        # e2e-project: the identity the browser row reader expects records under (see above).
-        tags = [
-            "browser",
-            "cpu:16",
-            "e2e-project:" + project,
-            "exclusive-if-local",
-            "no-sandbox",
-        ],
-    )
-    for project in [
-        "chromium-alone",
-        "chromium-bus",
-        "firefox-alone",
-        "webkit-alone",
-    ]
+# These profiles run through the declared Bun install, app and PostgreSQL tree. Chromium also
+# comes from its Bazel runtime. The Firefox and WebKit profiles still use the browser image.
+_SEALED_BROWSER_DATA = _BUILT_DATA + [
+    _RUN_IDENTITY_DATA,
+    ":e2e_harness_data",
+    "e2e/name-files.hosts",
+    "e2e/name-files.resolv.conf",
+    "e2e/name-files.sh",
+    "e2e/sealed-browser-run.sh",
 ]
 
-# The multiprocess job (the full lane), against the harness's Postgres in Docker
-# (e2e/multiprocess-run.sh): the two-builds rows with B serving the previous release's dashboard
-# and the retention build on DISPATCH_E2E_RETENTION_BUILD; then two concurrent, one-worker
-# dashboard shards, each against its own two-server stack; then a sign-in across them. Where the
+_SEALED_BROWSER_ENV = _CI_IDENTITY + [
+    "LANG",
+    "LC_ALL",
+]
+
+# Keep these commands literal: web/scripts/census/bazel-steps.ts reads them from this file.
+bun_script_test(
+    name = "e2e_chromium_alone",
+    # why: .github/ci-notes/dispatch-browser.md#alone-budget
+    timeout = "long",
+    before = _HOST_BROWSER_BEFORE,
+    command = [
+        "../../.github/scripts/dispatch-browser-run-identity.sh",
+        "../../.github/scripts/dispatch-browser-built-inputs.sh",
+        "--web-dist",
+        "$(rlocationpath :web_dist)",
+        "--binaries",
+        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+        "--",
+        "e2e/sealed-browser-run.sh",
+        "chromium-alone",
+    ],
+    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
+    directory = "packages/dispatch",
+    env_inherit = _SEALED_BROWSER_ENV,
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:16",
+        "e2e-project:chromium-alone",
+        "exclusive-if-local",
+        "x86_64",
+    ],
+    tools = _HOST_BROWSER_TOOLS,
+)
+
+bun_script_test(
+    name = "e2e_chromium_bus",
+    timeout = "moderate",
+    before = _HOST_BROWSER_BEFORE,
+    command = [
+        "../../.github/scripts/dispatch-browser-run-identity.sh",
+        "../../.github/scripts/dispatch-browser-built-inputs.sh",
+        "--web-dist",
+        "$(rlocationpath :web_dist)",
+        "--binaries",
+        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+        "--",
+        "e2e/sealed-browser-run.sh",
+        "chromium-bus",
+    ],
+    data = _SEALED_BROWSER_DATA + ["e2e/answer-parties.bus.e2e.ts"],
+    directory = "packages/dispatch",
+    env_inherit = _SEALED_BROWSER_ENV,
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:16",
+        "e2e-project:chromium-bus",
+        "exclusive-if-local",
+        "x86_64",
+    ],
+    tools = _HOST_BROWSER_TOOLS,
+)
+
+bun_script_test(
+    name = "e2e_firefox_alone",
+    timeout = "moderate",
+    before = _HOST_BROWSER_BEFORE,
+    command = [
+        "../../.github/scripts/dispatch-browser-run-identity.sh",
+        "../../.github/scripts/dispatch-browser-built-inputs.sh",
+        "--web-dist",
+        "$(rlocationpath :web_dist)",
+        "--binaries",
+        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+        "--",
+        "e2e/sealed-browser-run.sh",
+        "firefox-alone",
+    ],
+    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS + ["//:dispatch_browser_runtime_inputs"],
+    directory = "packages/dispatch",
+    env_inherit = _SEALED_BROWSER_ENV + ["PLAYWRIGHT_BROWSERS_PATH"],
+    overlay = API_GENERATED,
+    tags = [
+        "browser",
+        "cpu:16",
+        "e2e-project:firefox-alone",
+        "exclusive-if-local",
+    ],
+    tools = ["postgresql_server"],
+)
+
+bun_script_test(
+    name = "e2e_webkit_alone",
+    timeout = "moderate",
+    before = _HOST_BROWSER_BEFORE,
+    command = [
+        "../../.github/scripts/dispatch-browser-run-identity.sh",
+        "../../.github/scripts/dispatch-browser-built-inputs.sh",
+        "--web-dist",
+        "$(rlocationpath :web_dist)",
+        "--binaries",
+        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+        "--",
+        "e2e/sealed-browser-run.sh",
+        "webkit-alone",
+    ],
+    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS + ["//:dispatch_browser_runtime_inputs"],
+    directory = "packages/dispatch",
+    env_inherit = _SEALED_BROWSER_ENV + ["PLAYWRIGHT_BROWSERS_PATH"],
+    overlay = API_GENERATED,
+    tags = [
+        "browser",
+        "cpu:16",
+        "e2e-project:webkit-alone",
+        "exclusive-if-local",
+    ],
+    tools = ["postgresql_server"],
+)
+
+# The multiprocess job (the full lane) keeps its image provider. When no provider is named,
+# e2e/multiprocess-run.sh uses the declared PostgreSQL tree. It runs the two-builds rows with
+# B serving the previous release's dashboard and the retention build on DISPATCH_E2E_RETENTION_BUILD.
+# Then it runs two concurrent, one-worker dashboard shards, each against its own two-server stack,
+# and signs in across them. Where the
 # job's steps prepared the previous release, retention build and stall directory (RUNNER_TEMP
 # reaches the target), it reads theirs; otherwise it prepares all three under its own $TEST_TMPDIR,
 # the previous release with
 # //packages/envoy/scripts:dispatch_build_prepare, so it needs no other test to run first.
-# leg-prepare:dispatch-host, on it and on each target below that takes its Chromium and Postgres
-# from the leg: before the leg's tests, .github/scripts/dispatch-e2e-prepare.sh installs this
-# package's Chromium and pulls the pinned Postgres image (DISPATCH_E2E_PG_IMAGE) for it (the leg's
-# dispatch_host fact, which .github/scripts/ci-targets/targets.py reads from the tag). The host
-# browser targets (_HOST_BROWSER_TOOLS: :e2e_verified_github and :e2e_multiprocess_witness) declare
-# both and carry no such tag. Its data holds the multiprocess specs its runs select, so the
+# The leg-prepare:dispatch-host tag keeps the existing Chromium and image preparation for this
+# checkout step. The sandboxed targets :e2e_verified_github and :e2e_multiprocess_witness declare
+# both tools and carry no such tag. This target's data holds the multiprocess specs it selects, so the
 # population index (e2e/population.bzl) gives each the targets that run it:
 # e2e/playwright.config.ts runs the two-process witness file only under
 # DISPATCH_E2E_TWO_PROCESS_WITNESS=1 (:e2e_multiprocess_witness), and the verified GitHub specs
 # only under the OIDC profile of a run that names them (:e2e_verified_github); none of its own
 # runs does either.
-step_test(
+tool_step_test(
     name = "e2e_multiprocess",
     timeout = "long",
     command = [_RUN_IDENTITY] + _BUILT + ["e2e/multiprocess-run.sh"],
@@ -1331,13 +1429,14 @@ step_test(
         "requires-network",
         "x86_64",
     ],
+    tools = ["postgresql_server"],
 )
 
 # Job test-x86_64: the verified GitHub rows, which the nightly's verified-github job of
-# dispatch-browser.yaml also runs by name (e2e/verified-github-run.sh): UI and ACCOUNT in the
-# two-process OIDC profile, then CACHE in the same profile with DISPATCH_E2E_GITHUB_EVENTS=1, which
-# gives both servers the stack's JetStream and the Postgres notification relay; each run lists its
-# rows with --list first. Like every browser target here it takes the web app, the server, the
+# dispatch-browser.yaml also runs by name (e2e/verified-github-run.sh). The UI and account rows
+# run beside the cache rows on their own stacks. The cache stack uses DISPATCH_E2E_GITHUB_EVENTS=1
+# for JetStream and the Postgres notification relay. The script lists both sets of rows before it
+# starts them. Like every browser target here it takes the web app, the server, the
 # issuer and natsd from Bazel, and with them the webhook listener with its fixturebuckets and the
 # test-only IAP server (the options of _VERIFIED_GITHUB_BUILT, which the command writes out, since
 # web/scripts/census/bazel-steps.ts reads a bun_script_test's command only as a literal). It runs as
@@ -1474,71 +1573,84 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
-# The embedder job (the full lane): "Browser-test the bar's two tiers against a
-# counting embedder", against the harness's Postgres in Docker.
-step_test(
+# The search-tier rows use the harness's counting embedder and its declared Chromium and Postgres.
+bun_script_test(
     name = "e2e_embedder",
     timeout = "moderate",
-    command = [_RUN_IDENTITY] + _BUILT + [
-        "bun",
-        "run",
-        "e2e:embedder:run",
+    before = _HOST_BROWSER_BEFORE,
+    command = [
+        "../../.github/scripts/dispatch-browser-run-identity.sh",
+        "../../.github/scripts/dispatch-browser-built-inputs.sh",
+        "--web-dist",
+        "$(rlocationpath :web_dist)",
+        "--binaries",
+        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
         "--",
-        "--output",
-        "e2e/test-results/e2e_embedder",
+        "e2e/sealed-browser-run.sh",
+        "embedder",
     ],
-    data = _BUILT_DATA + [
-        _RUN_IDENTITY_DATA,
-        "e2e/search-tiers.e2e.ts",
-        ":e2e_harness_data",
-    ],
+    data = _SEALED_BROWSER_DATA + ["e2e/search-tiers.e2e.ts"],
     directory = "packages/dispatch",
-    env_inherit = _CI_IDENTITY + [
-        "DISPATCH_E2E_PG_CONNECTIONS",
-        "DISPATCH_E2E_PG_IMAGE",
-        "HOME",
-        "LANG",
-        "LC_ALL",
-    ],
+    env_inherit = _SEALED_BROWSER_ENV,
+    overlay = API_GENERATED,
     tags = [
         "cpu:16",
         "exclusive-if-local",
-        "leg-prepare:dispatch-host",
-        "no-sandbox",
-        "requires-network",
         "x86_64",
     ],
+    tools = _HOST_BROWSER_TOOLS,
 )
 
-# The visual job (the full lane): "Browser-test dispatch dashboard against its baselines", with
-# Playwright in the pinned container (e2e/visual-run.sh).
-step_test(
+# The pinned Playwright container :e2e_visual compares the baselines in (.github/ci-images.yaml's
+# playwright row).
+_VISUAL_IMAGE = "//bazel/images:ci_playwright_v1_64_1_noble"
+
+# The visual job (the full lane): "Browser-test dispatch dashboard against its baselines". The stack
+# and its seed run as a host browser target's do (_HOST_BROWSER_BEFORE, the postgresql_server
+# tool), in the sandbox's copy of the declared files, and Playwright runs in the pinned container
+# (e2e/visual-run.sh), whose fonts and browser builds draw every pixel of a baseline. That
+# container is an input: the loader below streams its image into the test's Docker, and the
+# script starts it by the tag LEGION_TEST_PLAYWRIGHT_IMAGE names (requires-docker,
+# bazel/sh/defs.bzl), so a change to the image, the baselines or any declared file reruns the
+# comparison, and nothing else does. The baselines are inputs too: a pass is against these bytes.
+# Keep the command literal: web/scripts/census/bazel-steps.ts reads it from this file.
+bun_script_test(
     name = "e2e_visual",
     timeout = "moderate",
-    command = [_RUN_IDENTITY] + _BUILT + [
-        "../../.github/scripts/dispatch-browser-visual-suite.sh",
+    before = _HOST_BROWSER_BEFORE,
+    command = [
+        "../../.github/scripts/dispatch-browser-run-identity.sh",
+        "../../.github/scripts/dispatch-browser-built-inputs.sh",
+        "--web-dist",
+        "$(rlocationpath :web_dist)",
+        "--binaries",
+        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+        "--",
+        "e2e/visual-sandbox.sh",
     ],
     data = _BUILT_DATA + [
         _RUN_IDENTITY_DATA,
         "e2e/visual.e2e.ts",
+        "e2e/visual-sandbox.sh",
         ":e2e_harness_data",
-        "//.github/scripts:dispatch-browser-visual-suite.sh",
-    ],
+    ] + glob(["e2e/__screenshots__/**"]),
     directory = "packages/dispatch",
+    env = {
+        "LEGION_TEST_PLAYWRIGHT_IMAGE": IMAGE_TAGS[_VISUAL_IMAGE],
+    },
     env_inherit = _CI_IDENTITY + [
-        "DISPATCH_E2E_PG_CONNECTIONS",
-        "HOME",
         "LANG",
         "LC_ALL",
     ],
+    images = [_VISUAL_IMAGE],
+    overlay = API_GENERATED,
     tags = [
         "cpu:16",
         "exclusive-if-local",
-        "leg-prepare:dispatch-host",
-        "no-sandbox",
-        "requires-network",
+        "requires-docker",
         "x86_64",
     ],
+    tools = ["postgresql_server"],
 )
 
 _LAYOUT_PROJECT = "chromium-layout"
@@ -1657,6 +1769,15 @@ filegroup(
 filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = ["web/src/features/agent-view/renderable-frame.ts"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+# The Codex release and install the Codex leg sources from beside it, which
+# scripts/e2e/envoy-session-delivery.sh sources too and the scan of the e2e scripts
+# (scripts/e2e/lib/source-scan.ts) reads through it, for //scripts/e2e/lib:bun_test.
+filegroup(
+    name = "reads_scripts_e2e_lib_shell",
+    srcs = ["e2e/acceptance/outside-agent-codex-install.sh"],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
