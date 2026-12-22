@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The steps of TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold (design_news_model_test.go):
@@ -349,9 +350,17 @@ func (m *newsModel) do(name string) {
 func (m *newsModel) wait() {
 	for _, a := range m.agents() {
 		if a.machine != nil {
-			a.machine.Wait()
+			m.settle(a)
 		}
 	}
+}
+
+// settle waits until every send a's machine started has had its outcome handled (supervise's
+// Machine.Wait), within testwait's span; a machine that holds a send past it fails the run, naming
+// its seed and step.
+func (m *newsModel) settle(a *newsModelAgent) {
+	m.t.Helper()
+	testwait.Returns(m.t, fmt.Sprintf("the %s's machine's decisions in flight to end (seed %d, step %d)", a.name, m.seed, m.step), a.machine.Wait)
 }
 
 // approve is a person saving a new version of the spec and approving it: the gate closes at the
@@ -382,7 +391,7 @@ func (m *newsModel) handle(a *newsModelAgent, ev supervise.Event) {
 	if err := a.machine.Handle(m.r.ctx, ev); err != nil && !errors.Is(err, errModelWrite) {
 		m.fail("handle %T for the %s: %v", ev, a.name, err)
 	}
-	a.machine.Wait()
+	m.settle(a)
 }
 
 // result is the end of the turn a's agent is in, and that turn's result, which says it ran. The
@@ -551,7 +560,7 @@ func (m *newsModel) startReviewer() {
 	m.t.Helper()
 	m.r.run(ofKind(record.OutboxKindIssueBranch))
 	m.r.run(reviewerStarts)
-	m.reviewer.machine.Wait()
+	m.settle(m.reviewer)
 }
 
 // handover is a re-entry of the child (reenterChild) whose next run stops at its tester's step,
@@ -584,7 +593,7 @@ func (m *newsModel) handover() {
 	if tester.machine == nil {
 		tester.machine, tester.conn = m.r.connect(pathChild, claim.RoleTester)
 	}
-	tester.machine.Wait()
+	m.settle(tester)
 	m.observeAgent(tester)
 	if tester.next == "" && m.clock.armedLadder() {
 		// The first hand-over's tester turn ended in a provider error, whose ladder the new task
@@ -753,7 +762,7 @@ func (m *newsModel) rootTask() {
 	keep(newer)
 	if a.machine == nil {
 		a.machine, a.conn = m.r.connect(pathRoot, claim.RoleArchitect)
-		a.machine.Wait()
+		m.settle(a)
 	} else {
 		m.handle(a, supervise.StreamTurnEnd{Claim: a.token})
 	}
