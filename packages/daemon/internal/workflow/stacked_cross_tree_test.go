@@ -130,10 +130,11 @@ func TestALeaveAndItsStackedBasesMergeOnTwoTreesKeepTheCheck(t *testing.T) {
 	}
 	// The base merges on a pool of its own, as another daemon's consumer's fact would: the two
 	// facts meet at the database's locks alone.
+	basePool := testpg.ForProject(testpg.OpenPool(t, pool.Config().ConnString()))
 	carrier := intake.PullRequestMerged{Repo: repo, Number: 42, HeadSHA: "head", MergeSHA: "merge-42", Base: "main", MergedAt: childAt.Add(2 * time.Minute)}
 	mergedBase := make(chan error, 1)
 	go func() {
-		result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "stacked-cross-tree", "base-merged", carrier, New(record.NewStore(), cfg, nil, testCore), admissionStub{})
+		result, err := intake.ApplyFact(ctx, basePool, "stacked-cross-tree", "base-merged", carrier, New(record.NewStore(), cfg, nil, testCore), admissionStub{})
 		if err == nil && result.Refusal != nil {
 			err = fmt.Errorf("refused: %+v", *result.Refusal)
 		}
