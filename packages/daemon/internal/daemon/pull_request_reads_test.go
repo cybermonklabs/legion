@@ -520,6 +520,7 @@ type activityGitHub struct {
 	updated        time.Time
 	activity       []string
 	activityStatus int
+	secondPull     bool
 	// reviews is the JSON array GET /pulls/86/reviews answers, empty for the cases about the head
 	// alone; a case about what a listed review decides at a read-found head sets its own (lists).
 	reviews string
@@ -565,6 +566,12 @@ func (g *activityGitHub) serve(t *testing.T) *httptest.Server {
 			w.Write([]byte("[" + pull + "]"))
 		case "/repos/acme/widgets/pulls/86":
 			w.Write([]byte(pull))
+		case "/repos/acme/widgets/pulls/87":
+			if !g.secondPull {
+				http.NotFound(w, r)
+				return
+			}
+			w.Write([]byte(strings.NewReplacer(`"number":86`, `"number":87`, "/pull/86", "/pull/87", `"ref":"main"`, `"ref":"release"`).Replace(pull)))
 		case "/repos/acme/widgets/pulls/86/reviews":
 			if g.reviews == "" {
 				w.Write([]byte(`[]`))
@@ -629,6 +636,67 @@ func TestTheReadRebuildsTheReviewAppsRedTestPushesLost(t *testing.T) {
 	}
 	lateWebhookPushDecidesNothing(t, pool, w, webhookPush("code", "red-tests", reviewAppLogin))
 	lateWebhookPushDecidesNothing(t, pool, w, webhookPush("red-tests", "more-red-tests", reviewAppLogin))
+}
+
+func TestTwoPullRequestsRecoverOneBranchPushOnce(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const repo, branch, moved = "acme/widgets", "legion/CAPTURE-1", "pushed"
+	at := captureHeadUpdated.Add(time.Second)
+	pool := isolatedOutboxPool(t)
+	seedCapture(t, pool, phase.Implementing, "in_progress")
+	github := &activityGitHub{secondPull: true}
+	github.moved(moved, at, activityEntry(branch, "push", "code", moved, implementerLogin, at))
+	w := reviewAppRuntime(pool, github.serve(t).URL, quietLogger())
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return w.records.PutPullRequest(ctx, tx, record.PullRequest{
+			Issue: "CAPTURE-1", Repo: repo, Branch: branch, Base: "release", Number: 87,
+			State: record.PullRequestOpen, HeadSHA: "code", HeadUpdatedAt: captureHeadUpdated,
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Both detail reads prepare their push while neither has written its receipt.
+	var reads []readPush
+	for _, number := range []int{86, 87} {
+		pr, err := w.pullRequestRow(ctx, pullReadOf(repo, number))
+		if err != nil || pr == nil || pr.HeadSHA != "code" || pr.Branch != branch {
+			t.Fatalf("pull request %d before replay = %+v, %v; want the old head on %s", number, pr, err, branch)
+		}
+		client, detail, err := w.readPullRequest(ctx, *pr)
+		if err != nil || detail.Number != number || detail.Head.SHA != moved {
+			t.Fatalf("GitHub's answer for pull request %d = %+v, %v; want head %s", number, detail, err, moved)
+		}
+		pushes, err := w.headPushes(ctx, client, *pr, detail.Head.SHA, detail.baseRepository())
+		if err != nil || len(pushes) != 1 || pushes[0].fact.ActivityID != at.Unix() {
+			t.Fatalf("pull request %d prepared pushes %v, %v; want the branch activity", number, pushes, err)
+		}
+		reads = append(reads, pushes[0])
+	}
+
+	assertPushes := func() {
+		t.Helper()
+		for _, number := range []int{86, 87} {
+			pr, err := w.pullRequestRow(ctx, pullReadOf(repo, number))
+			if err != nil || pr == nil || len(pr.Pushes) != 1 || pr.Pushes[0].ActivityID != at.Unix() {
+				t.Errorf("pull request %d after replay = %+v, %v; want exactly one copy of the branch push", number, pr, err)
+			}
+		}
+	}
+	first, err := intake.ApplyFact(ctx, pool, "github", reads[0].eventID, reads[0].fact, w.handlers...)
+	if err != nil || first.Duplicate || first.Refusal != nil {
+		t.Fatalf("first read applied as %+v, %v; want one new push for the branch", first, err)
+	}
+	assertPushes()
+	second, err := intake.ApplyFact(ctx, pool, "github", reads[1].eventID, reads[1].fact, w.handlers...)
+	if err != nil || !second.Duplicate {
+		t.Errorf("second read applied as %+v, %v; want the existing branch receipt", second, err)
+	}
+	assertPushes()
+	if got := headReads(t, pool, "push-read"); got != 1 {
+		t.Errorf("recovery wrote %d push receipts, want one", got)
+	}
 }
 
 // The implementer pushes onto the recorded head and the push webhook is lost with the synchronize,

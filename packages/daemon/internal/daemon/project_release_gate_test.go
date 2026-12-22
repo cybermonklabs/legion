@@ -336,9 +336,9 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 // (merge_read), the read through Dispatch of whether a head seen in merging is a forward merge
 // alone (forward_merge_read) and the read of GitHub of whether a merge into the default branch
 // holds the change a done issue's production check waits for (stacked_carry_read) run: each tells
-// a role only through a start or a notice, which waits, and forward_merge_read records its answer
-// and queues nothing. The
-// project's three state events run too
+// a role only through a start or a notice, which waits. The read of a held implementation
+// report's pull request (pull_request_handoff_read) runs for the same reason. A forward-merge
+// read records its answer and queues nothing. The project's three state events run too
 // (state_change, state_admission and state_boot): they publish to Dispatch
 // what it observes of the daemon and start or prompt no role, and the release's own stops write
 // state_change rows, each claim it stops a change of that claim's state, which a held row would

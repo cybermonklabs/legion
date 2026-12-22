@@ -312,8 +312,9 @@ webhook or a separate read:
   lookup, checked inside the synchronize's transaction.
   A push the read cannot rebuild is left to its own webhook.
   An issue read also recovers missing pushes after the pull request head has already been recorded.
-  It uses GitHub's activity ID, so a later push between the same two commits after a reset is
-  separate from the earlier push. Reading either activity again does not replay it twice.
+  A push recovered from GitHub's activity is recorded once for the repository and branch, even
+  when two pull requests share that branch. If a reset makes the same push possible again, GitHub
+  gives the new push a different activity ID.
   The merge-queue read remains bound to its head and applies no synchronize.
 - **A mergeability and a merge state.** GitHub's own answer for the head is recorded. It is what
   a head conflicting with its base is read from, and what an approval waits on in `reviewing`.

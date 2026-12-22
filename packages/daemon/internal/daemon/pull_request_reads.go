@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -427,7 +428,8 @@ func (w *workflowRuntime) headPushes(ctx context.Context, github githubrest.Clie
 // which for a repository GitHub renamed with no configured rename is the name it had, and the
 // other pull requests on its head branch are recorded under the name GitHub holds now, which the
 // workflow runs the push's base push under (intake.Push.BaseRepo, as decodePush sets it for the
-// webhook's push). A read applies each activity under its own identity (pushReadEventID).
+// webhook's push). A read applies each activity under a branch-scoped receipt, because the push
+// applies to every open pull request on that branch.
 // Pending webhooks have no activity ID, so each can cover one entry for the same edge and actor.
 // A move already made is not evidence that a later push of those same two heads arrived.
 //
@@ -476,12 +478,15 @@ func (w *workflowRuntime) lostPushes(ctx context.Context, github githubrest.Clie
 	if answered != "" && !w.repositories.same(answered, pr.Repo) {
 		baseRepo = answered
 	}
+	// Match the record's case-insensitive repository and exact branch lookup. Keep the
+	// project scope: each project applies the push to its own workflow records.
+	prefix := fmt.Sprintf("push-read:%s:%s:branch:%q:activity:", w.dispatchProject, strings.ToLower(pr.Repo), pr.Branch)
 	eventIDs := make([]string, len(chain))
 	for i, entry := range chain {
 		if entry.ID <= 0 {
 			return nil, "GitHub's branch activity names a push without an id", nil
 		}
-		eventIDs[i] = w.pushReadEventID(pr, entry)
+		eventIDs[i] = prefix + strconv.FormatInt(entry.ID, 10)
 	}
 	applied, err := intake.Applied(ctx, w.pool, "github", eventIDs)
 	if err != nil {
@@ -545,12 +550,6 @@ func followActivity(activity []githubrest.Activity, from, to string) ([]githubre
 		at = entry.Before
 	}
 	return nil, fmt.Sprintf("the %d newest entries of the branch's activity do not lead back from %s to the recorded head %s", len(activity), to, from)
-}
-
-// pushReadEventID identifies one GitHub activity occurrence, not the pair of heads it moved.
-// Reading the same occurrence again is the same fact; a reset and a second push are not.
-func (w *workflowRuntime) pushReadEventID(pr record.PullRequest, entry githubrest.Activity) string {
-	return fmt.Sprintf("push-read:%s:%s#%d:activity:%d", w.dispatchProject, pr.Repo, pr.Number, entry.ID)
 }
 
 // heardSpelling is repo, the GitHub spelling a record keeps (record.Issue.GitHubRepo), as GitHub
