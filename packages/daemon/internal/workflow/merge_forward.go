@@ -293,7 +293,7 @@ func (e *Engine) withdrawUnowed(ctx context.Context, tx pgx.Tx, s TaskScope, pr 
 // every cause: the merger's retry in merging, the implementer's next start in its retro, or an
 // operator's retry of either. The held workers stay held meanwhile, since the merge stays owed.
 // Each launch is told the ask once. While a row of the ask is still queued the ready sends nothing
-// and leaves the ask to that row - the row that woke a released role among them, whose wake is
+// and leaves the ask to that row - the row that woke a stopped role among them, whose wake is
 // that launch, and the row the move into merging sent the merger at the launch before it
 // (askMergerAtEntry) - and the row's end, delivered or not, settles under the fact lock with the
 // claim's launch read again (MergeForwardAskEnded): it records the launch the row reached, so the
@@ -348,9 +348,9 @@ const mergerAskedAtEntryLine = "workflow: a merge forward still owed is asked ag
 // to it, and the row's end sends the ask to a later launch the row did not reach
 // (MergeForwardAskEnded). Where the launch read is behind the live one - a relaunch in flight, or
 // a claim write still owed - the row waits for the later launch's session and is credited to the
-// launch it reaches. A claim the store holds failed or retired, and one it holds none of, read as
+// launch it reaches. A claim the store holds failed, and one it holds none of, read as
 // launch 0, as the executor reads them (the daemon's claimEnded), so nothing is sent and the ready
-// of the next launch asks; a released claim reads as its launch, and the row wakes it.
+// of the next launch asks; a stopped claim reads as its launch, and the row wakes it.
 //
 // As with every row of a merge-forward ask (the daemon's deliverHeld), a launch may be told
 // twice, never zero times. For example, where the launch read before the publish is behind a
@@ -376,7 +376,7 @@ func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, s TaskScope) e
 		return err
 	}
 	var launch uint64
-	if merger := held[token]; merger != nil && !supervise.FailedOrRetired(merger.State) {
+	if merger := held[token]; merger != nil && merger.State != supervise.StateFailed {
 		launch = merger.Launch
 	}
 	pr, err := askAgain(ctx, e.store, e.log, tx, issue, s.plan, claim.RoleMerger, token, launch, e.now(), runs)
@@ -393,7 +393,7 @@ func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, s TaskScope) e
 // the head owed to another role keeps waiting (heldWorker), by the rule that holds a worker a move
 // or a retry starts (holdStartedWorker). Its callers are every other way the daemon brings a worker
 // back to its phase's work: the ready of each launch of the worker's claim (claimReady), which the
-// daemon makes on its own - a process that died and is relaunched within its budgets, a released
+// daemon makes on its own - a process that died and is relaunched within its budgets, a stopped
 // pod a message wakes, a session the runtime cannot resume and replaces with a fresh one in the
 // same launch (supervise's startFresh) - and whose fresh session holds none of its predecessor's
 // messages, the hold among them; the silence repair's send of the work to a worker up between
@@ -455,7 +455,7 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, s TaskScope, rol
 // names it (record.Store.PullRequestRowOfRun), none where it names none, and for a claim that runs
 // none the first row of the task agentRun answers among each task's
 // (record.Store.TaskPullRequestRows): its row alone, which no caller writes back, nil where it
-// sent nothing. Launch 0 is no launch: a claim that failed or retired, or one the daemon holds
+// sent nothing. Launch 0 is no launch: a claim that failed, or one the daemon holds
 // none of, is asked at the ready of its next launch. A pull request that is not open and a tree
 // that lingers tell nobody. Its callers are a launch's ready (askAgainAtLaunch) and the move into
 // merging (askMergerAtEntry), each with the claim of the worker on role's step (RoleWorker) and
@@ -518,7 +518,7 @@ func askAgain(ctx context.Context, store record.Store, log *slog.Logger, tx pgx.
 // queueAsk queues a row of asked, the record's ask of pr's head, to its asked role
 // (mergeForwardMessageOf), unless a row of that ask is still queued for that role and head
 // (record.Store.QueuedMergeForwardAsk), which reaches the role by its own delivery, or issue's tree
-// lingers (record.TreeLingers), where every role is suspended. It answers whether it queued one.
+// lingers (record.TreeLingers), where ordinary merge-forward work is not sent. It answers whether it queued one.
 // The row names the asked role and stored claim, whichever role's launch brought the send.
 func queueAsk(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScope, pr record.PullRequest, asked record.MergeForward, token claim.Token,
 	launch uint64, now time.Time) (bool, error) {
@@ -594,7 +594,7 @@ func (e *Engine) askAtReopen(ctx context.Context, tx pgx.Tx, s TaskScope, pr rec
 // daemon's workerToken). delivered says whether the row was delivered; told is the launch of that
 // claim the delivery reached, which the executor reads before the publish, and 0 for a row that
 // ends undelivered; launch is the claim's launch as the executor reads it in tx, 0 where the claim
-// has failed or retired or the daemon holds none. It answers whether it sent the ask again.
+// has failed or the daemon holds none. It answers whether it sent the ask again.
 //
 // Where the record's ask is the row's own - of its head, naming its role, not landed - a delivered
 // row records on it (record.MergeForward.SentLaunch) the latest of the launch it names, told, and
@@ -986,7 +986,7 @@ func (e *Engine) dropMergeForward(ctx context.Context, tx pgx.Tx, pr *record.Pul
 // The architect and the role asked are told nothing more: the architect's checks-red notice
 // already said the merge was asked for, and the role asked pushed it; in merging that role is the
 // merger, which the landed reaches as the worker of merging. A tree that lingers
-// (record.TreeLingers, where every role is suspended) records and tells nothing.
+// (record.TreeLingers) records and tells nothing for this merge-forward landing.
 func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
 	issue := s.issue
 	asked := pr.MergeForward
@@ -1263,10 +1263,11 @@ func logTaskLeftPlan(ctx context.Context, log *slog.Logger, issue record.Issue, 
 // nil for none) is open; then a withdrawal is judged by its own rules (withdrawalLeft, which reads
 // withdrawn, where the task of pr stands), and every other step goes while pr holds a merge forward
 // of head (record.PullRequest.MergeForward) that, for an ask or a hold, has not landed. In each
-// other state the message would tell its role of work nobody wants any more. The roles of a tree
-// that lingers are suspended. A role the deployment no longer defines is one a restart dropped
+// other state the message would tell its role of work nobody wants any more. A lingering tree
+// receives no merge-forward message, even while a check or retro is spared. A role the deployment
+// no longer defines is one a restart dropped
 // after the row was queued: mergeForwardWorker writes no row to it, the boot stopped its task
-// (stopLostRoles), and a delivery would wake its released claim, whose launch then fails for want
+// (stopLostRoles), and a delivery would wake its stopped claim, whose launch then fails for want
 // of the role. The workflow drops the ask on a move into the task's implementation step or
 // awaiting_children and when the issue leaves the workflow (clearMergeForward), and a merge forward
 // of another head is a newer ask, which has its own messages. A pull request that is not open ends

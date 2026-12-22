@@ -63,7 +63,7 @@ func TestSharedReviewerInTmuxLive(t *testing.T) {
 		// replace the test-owned program and commit B normally, moving the actual checkout HEAD.
 		moved := p.workflow("advance").stdout
 		moved = strings.TrimSpace(moved)
-		if err := p.r.rt.Suspend(testwait.Context(t), loc); err != nil {
+		if err := p.r.rt.Stop(testwait.Context(t), loc); err != nil {
 			t.Fatal(err)
 		}
 		awaitGone(t, p.r.rt, loc, "the reviewer's suspend")
@@ -614,8 +614,8 @@ func (p *sharedReviewProof) askOmp(loc runtime.Locator, after uint64, stage, rec
 // suspend stops loc's pane through rt, the runtime that launched it, and waits until it is gone.
 func (p *sharedReviewProof) suspend(rt *Runtime, loc runtime.Locator, what string) {
 	p.t.Helper()
-	if err := rt.Suspend(testwait.Context(p.t), loc); err != nil {
-		p.t.Fatalf("Suspend %s: %v", what, err)
+	if err := rt.Stop(testwait.Context(p.t), loc); err != nil {
+		p.t.Fatalf("Stop %s: %v", what, err)
 	}
 	awaitGone(p.t, rt, loc, what+"'s suspend")
 }

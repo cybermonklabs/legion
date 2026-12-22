@@ -70,7 +70,7 @@ func takeOverRefusal(loc runtime.Locator) string {
 	return fmt.Sprintf(`tmux runtime cannot act on a "sandbox" locator (%s): a daemon that ran the project under runtime kubernetes recorded it; once every pod of that daemon is stopped, runtime.tmux.take_over: kubernetes lets this daemon take the claim over`, loc.Claim)
 }
 
-// Probe, Suspend and Release of a foreign locator answer at once and run no tmux: the probe is
+// Probe, Stop and Release of a foreign locator answer at once and run no tmux: the probe is
 // Gone and Displaced, naming the pod, and a stop has nothing of it to stop.
 func TestAForeignLocatorIsGoneDisplacedAndRunsNoTmux(t *testing.T) {
 	t.Parallel()
@@ -85,8 +85,8 @@ func TestAForeignLocatorIsGoneDisplacedAndRunsNoTmux(t *testing.T) {
 	if obs.Kind != runtime.Gone || !obs.Displaced || obs.Locator != loc || !strings.Contains(obs.Detail, "pod legion-legion-43/roles") {
 		t.Errorf("Probe of a foreign locator = %+v, want Gone, Displaced, naming its pod", obs)
 	}
-	if err := f.Suspend(ctx, loc); err != nil {
-		t.Errorf("Suspend of a foreign locator: %v", err)
+	if err := f.Stop(ctx, loc); err != nil {
+		t.Errorf("Stop of a foreign locator: %v", err)
 	}
 	if err := f.Release(ctx, runtime.Known{Claim: loc.Claim, Locator: &loc}); err != nil {
 		t.Errorf("Release of a foreign locator: %v", err)
@@ -110,8 +110,8 @@ func TestWithoutTakeOverASandboxLocatorIsRefusedNamingTheKey(t *testing.T) {
 	if _, err := f.Probe(ctx, loc); err == nil || err.Error() != want {
 		t.Errorf("Probe = %v, want %q", err, want)
 	}
-	if err := f.Suspend(ctx, loc); err == nil || err.Error() != want {
-		t.Errorf("Suspend = %v, want %q", err, want)
+	if err := f.Stop(ctx, loc); err == nil || err.Error() != want {
+		t.Errorf("Stop = %v, want %q", err, want)
 	}
 	known := []runtime.Known{{Claim: loc.Claim, Locator: &loc}, {Claim: "legion-omp-legion-45-architect"}}
 	if err := f.ReconcileOrphans(ctx, known, 0); err == nil || err.Error() != "reconcile orphans: "+want {
@@ -203,7 +203,7 @@ func TestAForeignLocatorStoppedBeforeTheSweepIsNotReported(t *testing.T) {
 	if err := f.ReconcileOrphans(ctx, []runtime.Known{{Claim: tester.Claim, Locator: &tester}, {Claim: planner.Claim, Locator: &planner}}, 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Suspend(ctx, tester); err != nil {
+	if err := f.Stop(ctx, tester); err != nil {
 		t.Fatal(err)
 	}
 	out := make(chan runtime.Observation, 4)

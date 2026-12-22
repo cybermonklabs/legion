@@ -68,8 +68,8 @@ func TestANewProcessesRegistrationIsWrittenInItsHelloDecision(t *testing.T) {
 	r.h.ready()
 
 	r.h.rt.ScriptResume(r.inPod(2))
-	r.h.must(RequestSuspend{Claim: r.h.token, By: SuspendedByOperator})
-	r.h.must(RequestResume{Claim: r.h.token, By: SuspendedByOperator})
+	r.h.must(RequestEnd{Claim: r.h.token})
+	r.h.must(RequestSpawn{Claim: r.h.token, Exempt: true})
 	r.fillQueue(100)
 	writesBefore := len(r.broker.writesFor(session))
 	if err := r.hello(newKey); err != nil {
@@ -109,8 +109,8 @@ func TestARestartBeforeTheFirstRegistrationIsTakenKeepsItABindingWrite(t *testin
 		r.h.ready()
 
 		r.h.rt.ScriptResume(r.inPod(2))
-		r.h.must(RequestSuspend{Claim: r.h.token, By: SuspendedByOperator})
-		r.h.must(RequestResume{Claim: r.h.token, By: SuspendedByOperator})
+		r.h.must(RequestEnd{Claim: r.h.token})
+		r.h.must(RequestSpawn{Claim: r.h.token, Exempt: true})
 		r.broker.setStatus(session, http.StatusServiceUnavailable)
 		if err := r.hello(newKey); err != nil {
 			t.Fatal(err)
@@ -371,14 +371,14 @@ func TestATakenEventOfAnOlderIncarnationRecordsNothing(t *testing.T) {
 	r.h.rt.ScriptResume(r.inPod(2))
 	relaunched := make(chan error, 1)
 	go func() {
-		if err := r.h.handle(RequestSuspend{Claim: r.h.token, By: SuspendedByOperator}); err != nil {
+		if err := r.h.handle(RequestEnd{Claim: r.h.token}); err != nil {
 			relaunched <- err
 			return
 		}
-		relaunched <- r.h.handle(RequestResume{Claim: r.h.token, By: SuspendedByOperator})
+		relaunched <- r.h.handle(RequestSpawn{Claim: r.h.token, Exempt: true})
 	}()
-	testwait.Eventually(t, "suspend waiting on held registration write", func() bool {
-		_, ok := r.h.m.Deciding().(RequestSuspend)
+	testwait.Eventually(t, "end waiting on held registration write", func() bool {
+		_, ok := r.h.m.Deciding().(RequestEnd)
 		return ok
 	})
 	release()
@@ -485,7 +485,7 @@ func TestARoleStoppedWhileItsWriteIsQueuedIsCountedCancelled(t *testing.T) {
 	if err := r.hello(key); err != nil {
 		t.Fatal(err)
 	}
-	r.h.must(RequestSuspend{Claim: r.h.token, By: SuspendedByOperator})
+	r.h.must(RequestEnd{Claim: r.h.token})
 
 	if got := len(r.broker.writesFor(session)); got != writesBefore {
 		t.Fatalf("stopped queued write reached broker %d times, want 0", got-writesBefore)
@@ -592,7 +592,7 @@ func TestARoleStoppedWhileItsWriteIsInFlightIsCountedCancelled(t *testing.T) {
 
 				stopped := make(chan error, 1)
 				go func() {
-					stopped <- r.h.handle(RequestSuspend{Claim: r.h.token, By: SuspendedByOperator})
+					stopped <- r.h.handle(RequestEnd{Claim: r.h.token})
 				}()
 				<-entered
 				// For the in-flight cases, the idle bubble proves the keeper has recorded
@@ -600,7 +600,7 @@ func TestARoleStoppedWhileItsWriteIsInFlightIsCountedCancelled(t *testing.T) {
 				synctest.Wait()
 				select {
 				case err := <-stopped:
-					t.Fatalf("suspend returned before held write answered: %v", err)
+					t.Fatalf("the end returned before held write answered: %v", err)
 				default:
 				}
 				release()
@@ -610,7 +610,7 @@ func TestARoleStoppedWhileItsWriteIsInFlightIsCountedCancelled(t *testing.T) {
 					close(allow)
 				}
 				if err := <-stopped; err != nil {
-					t.Fatalf("suspend: %v", err)
+					t.Fatalf("end: %v", err)
 				}
 
 				if got := len(r.recordsFor("agent-secrets: registered the pod to trade under its session", session)); got != tc.wantRegistered {

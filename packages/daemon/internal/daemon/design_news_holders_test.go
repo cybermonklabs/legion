@@ -116,7 +116,7 @@ func TestAMemberIsNamedByItsRealPhaseWhenItsCallerHandedNoIssueOver(t *testing.T
 	r := newNewsReconcileRig(t)
 	root := r.member(reconcileRoot, "", phase.Implementing)
 	r.member(reconcileChild, reconcileRoot, phase.Testing)
-	tester := r.holder(reconcileChild, claim.RoleTester, supervise.StateIdle, "", 1)
+	tester := r.holder(reconcileChild, claim.RoleTester, supervise.StateIdle, 1)
 	child := record.ToldKey{Issue: reconcileChild, Audience: record.AudienceHolder, Agent: claim.Agent(claim.RoleTester)}
 
 	var holders map[record.ToldKey]record.OwedHolder
@@ -191,8 +191,8 @@ func TestAPhaseWorkerHoldingOwedNewsIsNamedWithItsEntryByOneReadOfItsRuns(t *tes
 	r := newNewsReconcileRig(t)
 	root := r.member(reconcileRoot, "", phase.Implementing)
 	r.member(reconcileChild, reconcileRoot, phase.Testing)
-	tester := r.holder(reconcileChild, claim.RoleTester, supervise.StateIdle, "", 1)
-	architect := r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, "", 2)
+	tester := r.holder(reconcileChild, claim.RoleTester, supervise.StateIdle, 1)
+	architect := r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, 2)
 	r.inTx(func(tx pgx.Tx) error {
 		return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: reconcileRoot, Role: claim.RoleArchitect, Claim: architect, Entry: 2,
 			EntryTask: "Coordinate the tree.", EntryRaisedAt: time.Now().UTC()})
@@ -236,8 +236,8 @@ func TestAMemberInAcceptingIsHeldByItsParentsArchitectWhateverItsCallerHandedOve
 	root := r.member(reconcileRoot, "", phase.Implementing)
 	r.member(reconcileChild, reconcileRoot, phase.Implementing)
 	r.member(reconcileGrandchild, reconcileChild, phase.Accepting)
-	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, "", 0)
-	own := r.holder(reconcileChild, claim.RoleArchitect, supervise.StateWorking, "", 0)
+	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
+	own := r.holder(reconcileChild, claim.RoleArchitect, supervise.StateWorking, 0)
 
 	for _, handed := range []bool{false, true} {
 		var holder record.NewsHolder
@@ -308,11 +308,11 @@ func TestADesignNewsOfAStepAKeyedAgentWorksReachesThatAgentsClaim(t *testing.T) 
 	r.runOn(reconcileRoot, claim.RoleTester, keyed)
 	// The tester's entry 1 is raised on the run of its step, under that run's claim, the keyed
 	// agent's (seedEntryRun); the tester's own claim is given that entry too.
-	own := r.holder(reconcileRoot, claim.RoleTester, supervise.StateIdle, "", 1)
+	own := r.holder(reconcileRoot, claim.RoleTester, supervise.StateIdle, 1)
 	r.inTx(func(tx pgx.Tx) error {
 		_, err := tx.Exec(r.ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry, suspended_by)
-			values ($1, 'legion', $2, $3, $4, 1, 'ses-keyed', '/sessions/keyed.jsonl', $5, 1, 0, 0, 0, 0, 1, '')`,
+			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry)
+			values ($1, 'legion', $2, $3, $4, 1, 'ses-keyed', '/sessions/keyed.jsonl', $5, 1, 0, 0, 0, 0, 1)`,
 			string(keyed), reconcileRoot, reconcileRoot, string(claim.RoleTester), string(supervise.StateIdle))
 		return err
 	})
@@ -344,7 +344,7 @@ func TestADesignNewsOfAStepAKeyedAgentWorksReachesThatAgentsClaim(t *testing.T) 
 		t.Fatalf("the news-only starts = %+v, want one %+v on %s", starts, want, reconcileRoot)
 	}
 
-	ownMachine := r.machine(reconcileRoot, claim.RoleTester, supervise.StateIdle, "", 1)
+	ownMachine := r.machine(reconcileRoot, claim.RoleTester, supervise.StateIdle, 1)
 	keyedMachine, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: reconcileRoot, Issue: reconcileRoot,
 		Role: claim.RoleTester, State: supervise.StateIdle, Generation: 1, Session: "ses-keyed", SessionFile: "/tmp/keyed.jsonl",
 		GivenEntry: 1}, "")
@@ -416,7 +416,7 @@ func TestTheRootArchitectsSummarySaysItAnswersAMemberInAcceptingItOwns(t *testin
 	r.member(reconcileChild, reconcileRoot, phase.Accepting)
 	r.told(reconcileRoot, record.AudienceHolder, 5)
 	r.told(reconcileChild, record.AudienceHolder, 4)
-	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, "", 0)
+	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
 
 	var drafts []memberDraft
 	r.inTx(func(tx pgx.Tx) error {
@@ -719,8 +719,8 @@ func TestTwoClaimsOfOneRoleAreEachToldAtTheirOwnStepsEntryAndTask(t *testing.T) 
 		r.stepRow(claim.RoleTester, token, task, 2, entry)
 		r.inTx(func(tx pgx.Tx) error {
 			_, err := tx.Exec(r.ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-				serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry, suspended_by)
-				values ($1, 'legion', $2, $2, $3, 1, $4, '/sessions/tester.jsonl', $5, 1, 0, 0, 0, 0, $6, '')`,
+				serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry)
+				values ($1, 'legion', $2, $2, $3, 1, $4, '/sessions/tester.jsonl', $5, 1, 0, 0, 0, 0, $6)`,
 				string(token), reconcileRoot, string(claim.RoleTester), "ses-"+string(agent), string(supervise.StateIdle), entry)
 			return err
 		})

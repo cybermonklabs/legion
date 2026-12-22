@@ -1,10 +1,12 @@
 package record
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -187,9 +189,8 @@ func supersedeTaskBranchHeads(ctx context.Context, tx pgx.Tx, row OutboxRow) err
 // The issue's other supervise starts name no phase or carry no task — a root's architect's
 // (admit's promotion), a child's own architect's plain start (workflow's gateOpened and
 // reviveArchitect), the roles brought back beside a member's phase worker (admit's
-// startMidPhaseMembers), a production check's look, a pod wake and the resume of a cancelled idle
-// release — and each of them is a start of its own that must still run. None of them is ever
-// taken out here.
+// startMidPhaseMembers), a production check's look and a pod wake — and each of them is a start
+// of its own that must still run. None of them is ever taken out here.
 const pendingPhaseStart = `issue = $1 and ` + phaseStartRow
 
 // phaseStartRow recognises a phase worker's queued start without selecting its issue.
@@ -241,8 +242,8 @@ const phaseStartRow = `kind = 'supervise'
 // from the moment a row it never waited on was queued, ahead of issues that came to wait before
 // it. The other way round, a start that waits for nothing is claimable at once, so taking out a
 // row that is waiting would move the start ahead of anything its lane has still to run behind
-// that row, a close's suspend among them (admit's promotion of a re-admitted tree queues its own
-// start behind that suspend, so the worker comes back after the stop rather than before it).
+// that row, a close's end_session among them (admit's promotion of a re-admitted tree queues its own
+// start behind that end_session, so the worker comes back after the stop rather than before it).
 // If a binding ends without a move, ClearSlotBinding removes the mark from the queued start.
 // The outbox's phase, generation and entry fences end stale starts, as admission's repair
 // does where a row waits in the line.
@@ -300,15 +301,6 @@ const phaseStartRow = `kind = 'supervise'
 // lease, deliver the earlier task it had already read, and then finish the row now carrying the
 // later one, which would delete the later task with nothing to re-place it: the issue's pending
 // delivery holds the resume pass off (StillWorked) and every completion of it is refused.
-//
-// Every insert takes a fresh number from outbox_write_mark_seq through the column's own default.
-// A row written over the one an issue owed keeps the created_at that holds its place in the
-// line, so its created_at says when the issue first came to wait and nothing about when this
-// payload was written; the write mark says the second, which is what the stop rule needs of it
-// (admit's stopOutlivedStart, and store's putClaim for what the sequence orders). A row that
-// carried the earlier row's mark would hand that rule a start written after an operator's stop
-// under the number the row took before it, and the rule would end the start the retry had just
-// written.
 //
 // Everything else of the replaced row rides over unchanged — its attempts, when it is next due
 // and the error it last recorded — so a row backing off keeps its backoff and carries the later
@@ -415,7 +407,7 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 	var owed []OwedStart
 	for rows.Next() {
 		var start OwedStart
-		if err := rows.Scan(&start.Issue, &start.CreatedAt, &start.ID, &start.WriteMark, &start.Role, &start.Phase,
+		if err := rows.Scan(&start.Issue, &start.CreatedAt, &start.ID, &start.Role, &start.Phase,
 			&start.Generation, &start.LeaseToken, &start.Claim, &start.Stands, &start.OwedEffect); err != nil {
 			return nil, fmt.Errorf("list the starts %s owes its workers: %w", project, err)
 		}
@@ -512,4 +504,60 @@ func (s *Postgres) NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, iss
 		return time.Time{}, false, fmt.Errorf("name a prompt in the message of %s's undelivered hook prompts on %s, outbox row %d: %w", role, issue, row.ID, err)
 	}
 	return row.NextAt, false, nil
+}
+
+// providerErrorsBatchReason is the reason of a provider-errors controller notice once its batch
+// names more than one claim (Postgres.CollectProviderError): the claims and their own reasons are
+// the batch's members.
+const providerErrorsBatchReason = "These agents each reached the provider-error notice threshold during one reporting interval."
+
+func (s *Postgres) CollectProviderError(ctx context.Context, tx pgx.Tx, project, issue string, first ControllerNotice, now time.Time, window time.Duration) (bool, error) {
+	if first.Kind != ProviderErrorsNotice || len(first.ProviderErrors) != 1 {
+		return false, fmt.Errorf("collect a provider error on %s: the notice is a %s notice naming %d claims, want a provider-errors notice naming one",
+			issue, first.Kind, len(first.ProviderErrors))
+	}
+	member := first.ProviderErrors[0]
+	// The lease test is read again once the row's lock is held (READ COMMITTED), so a run that
+	// leased the row while this waited for it leaves it out.
+	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
+		where kind = $1 and project = $2 and payload->>'kind' = $3 and payload ? 'provider_errors'
+			and attempts = 0 and lease_token = '' and next_at > $4
+		order by next_at, id limit 1 for update`,
+		string(OutboxKindControllerNotice), project, string(ProviderErrorsNotice), now))
+	if errors.Is(err, pgx.ErrNoRows) {
+		opened, err := NewOutboxRow(issue, first, now.Add(window))
+		if err != nil {
+			return false, fmt.Errorf("open %s's provider-errors notice for %s: %w", project, member.Claim, err)
+		}
+		if err := s.Enqueue(ctx, tx, opened); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read %s's open provider-errors notice: %w", project, err)
+	}
+	payload, err := DecodeOutboxPayload(row)
+	if err != nil {
+		return false, fmt.Errorf("read %s's provider-errors notice %d: %w", project, row.ID, err)
+	}
+	// The query took a controller notice row whose payload is a provider-errors batch, so the
+	// payload is such a notice.
+	notice := payload.(ControllerNotice)
+	at, already := slices.BinarySearchFunc(notice.ProviderErrors, member.Claim, func(held ProviderErrorMember, token claim.Token) int {
+		return cmp.Compare(held.Claim, token)
+	})
+	if already {
+		return false, nil
+	}
+	notice.ProviderErrors = slices.Insert(notice.ProviderErrors, at, member)
+	notice.Claim, notice.Role, notice.Reason = "", "", providerErrorsBatchReason
+	joined, err := NewOutboxRow(row.Issue, notice, row.NextAt)
+	if err != nil {
+		return false, fmt.Errorf("name %s in %s's provider-errors notice %d: %w", member.Claim, project, row.ID, err)
+	}
+	if _, err := tx.Exec(ctx, `update outbox set payload = $2 where id = $1`, row.ID, string(joined.Payload)); err != nil {
+		return false, fmt.Errorf("name %s in %s's provider-errors notice %d: %w", member.Claim, project, row.ID, err)
+	}
+	return false, nil
 }

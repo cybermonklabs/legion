@@ -28,13 +28,12 @@ func unownedIssue() pods.IdleView {
 				UpdatedAt: idleNow.Add(-90 * time.Minute),
 			},
 			{
-				Role: claim.RolePlanner, State: supervise.StateRetired,
+				Role: claim.RolePlanner, State: supervise.StateQueued,
 				UpdatedAt: idleNow.Add(-60 * time.Minute),
 			},
 			{
-				Role: claim.RoleImplementer, State: supervise.StateSuspended,
-				SuspendedBy: supervise.SuspendedByDaemon,
-				UpdatedAt:   idleNow.Add(-40 * time.Minute),
+				Role: claim.RoleImplementer, State: supervise.StateQueued,
+				UpdatedAt: idleNow.Add(-40 * time.Minute),
 			},
 		},
 	}
@@ -43,10 +42,9 @@ func unownedIssue() pods.IdleView {
 // The pod of an issue every claim of which has stopped is released, and each condition that
 // keeps such a pod standing is one row here, holding it under a hold of its own. The rows below
 // the holds prove what this rule is deliberately not held by: a decline that says nothing of the
-// disk the pod holds now (a read that failed, a start row after it, a pod made again since), and
-// the two suspensions that are the daemon's own rather than an operator's. The rule is pure, so
-// each row is the view, the clock, the idle period and whether the runtime holds the issue's
-// Sandbox, and nothing else.
+// disk the pod holds now (a read that failed, a start row after it, a pod made again since). The
+// rule is pure, so each row is the view, the clock, the idle period and whether
+// the runtime holds the issue's Sandbox, and nothing else.
 func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -64,19 +62,10 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 			name: "a claim of the issue is live",
 			view: func() pods.IdleView {
 				v := unownedIssue()
-				v.Claims[2].State, v.Claims[2].SuspendedBy = supervise.StateIdle, ""
+				v.Claims[2].State = supervise.StateIdle
 				return v
 			}(),
 			sandbox: true, want: IdleHoldUnownedClaimLive,
-		},
-		{
-			name: "a claim is suspended by an operator",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.Claims[2].SuspendedBy = supervise.SuspendedByOperator
-				return v
-			}(),
-			sandbox: true, want: IdleHoldUnownedSuspensionHolds,
 		},
 		{
 			name: "the issue's Sandbox is gone", view: unownedIssue(), sandbox: false,
@@ -107,70 +96,9 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 			sandbox: true, want: IdleHoldUnownedTreeNotLive,
 		},
 		{
-			name:    "the resume left an unused pod held",
-			view:    func() pods.IdleView { v := unownedIssue(); v.PauseHeld = true; v.PauseUnused = true; return v }(),
-			sandbox: true, want: IdleHoldNone,
-		},
-		{
-			name: "a pause still holds the pod",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.PauseHeld, v.Paused = true, true
-				return v
-			}(),
-			sandbox: true, want: IdleHoldUnownedPauseHeld,
-		},
-		{
-			// After the resume, a row the pause held is still queued or the pause still owes a
-			// launch, so the store does not read the pod as unused (store's unusedPausePod).
-			name:    "a held row or an owed launch keeps the post-pause pod",
-			view:    func() pods.IdleView { v := unownedIssue(); v.PauseHeld = true; return v }(),
-			sandbox: true, want: IdleHoldUnownedPauseHeld,
-		},
-		{
-			name: "an update round owns the unused post-pause pod",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.PauseHeld, v.PauseUnused, v.Claims[0].UpdateRound = true, true, "pod:round"
-				return v
-			}(),
-			sandbox: true, want: IdleHoldUnownedPauseHeld,
-		},
-		{
-			// A held pod whose claim records a process, waits for a slot or is launching is
-			// answered by that claim before the pause's hold is read, the order docs/kubernetes/idle-release.md's
-			// "Idle release" states. This row holds it, with "a post-pause role waits for a slot"
-			// and "a post-pause role is launching".
-			name: "a post-pause claim still records its process",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.PauseHeld, v.Claims[0].HasProcess = true, true
-				return v
-			}(),
-			sandbox: true, want: IdleHoldUnownedClaimProcess,
-		},
-		{
-			name: "a post-pause role waits for a slot",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.PauseHeld, v.Claims[0].State = true, supervise.StateQueued
-				return v
-			}(),
-			sandbox: true, want: IdleHoldUnownedClaimLive,
-		},
-		{
-			name: "a post-pause role is launching",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.PauseHeld, v.Claims[0].State = true, supervise.StateLaunching
-				return v
-			}(),
-			sandbox: true, want: IdleHoldUnownedClaimLive,
-		},
-		{
 			// A pod this rule would release while the project is paused is kept: the release's
 			// own transaction marks nothing while the project is paused (store.ReleaseIdleIssue).
-			name:    "the project is paused and no pause holds the pod",
+			name:    "the project is paused",
 			view:    func() pods.IdleView { v := unownedIssue(); v.Paused = true; return v }(),
 			sandbox: true, want: IdleHoldPaused,
 		},
@@ -399,28 +327,6 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 			}(),
 			sandbox: true, want: IdleHoldNone,
 		},
-		{
-			// The ordinary case this rule meets: an earlier idle release suspended the role and
-			// no wake brought it back.
-			name: "a claim an earlier release suspended",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.Claims[2].SuspendedBy = supervise.SuspendedByReleased
-				return v
-			}(),
-			sandbox: true, want: IdleHoldNone,
-		},
-		{
-			// Migration 0038's backfill of every suspension written before the column existed,
-			// most of which are the daemon's own: holding on it would keep those pods for ever.
-			name: "a claim suspended before the source was recorded",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.Claims[2].SuspendedBy = supervise.SuspendedByUnknown
-				return v
-			}(),
-			sandbox: true, want: IdleHoldNone,
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// The rule is decided as the daemon decides it (releaseUnownedPod): first with the
@@ -458,13 +364,13 @@ func leftChild() pods.IdleView {
 	return v
 }
 
-// A close with a live claim deletes a disk a role worked on, so it reads that disk first, as the
-// idle release does: the decision names the live roles and the daemon queues one workspace check,
-// which queues the stops only where it finds nothing unpushed. A decline that stands keeps the pod
-// with its work, and while the check waits the pod is the daemon's own act under way. A pod with
-// no live claim has no role to read through, so the decline on record is the one word the daemon
-// has of its disk: where it says the disk holds work (pods.IdleDecline.HoldsUnpushedWork), the pod
-// is kept as the release of a pod no claim owns keeps it, and otherwise it is closed.
+// A close with a live claim deletes a disk a role worked on, so it reads that disk first: the
+// decision names the live roles and the daemon queues one workspace check, which queues the stops
+// only where it finds nothing unpushed. A decline that stands keeps the pod with its work, and
+// while the check waits the pod is the daemon's own act under way. A pod with no live claim has no
+// role to read through, so the decline on record is the one word the daemon has of its disk: where
+// it says the disk holds work (pods.IdleDecline.HoldsUnpushedWork), the pod is kept as the release
+// of a pod no claim owns keeps it, and otherwise it is closed.
 // LeftPodCloseAfterCheck is the check's own decision once its read found nothing, and reads no
 // decline and no queued check: it is that check. It reads the moment the read began, and a turn
 // that started after it, by any claim, is one the read may not have seen.

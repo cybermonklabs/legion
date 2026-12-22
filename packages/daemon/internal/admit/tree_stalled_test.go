@@ -227,7 +227,7 @@ func seedClaimForProject(t *testing.T, records *store.Store, dispatchProject, tr
 	if err != nil {
 		t.Fatalf("%s token of %s: %v", role, issue, err)
 	}
-	if err := records.PutClaim(context.Background(), supervise.Claim{Token: token, Project: project, Tree: tree,
+	if _, err := records.PutClaim(context.Background(), supervise.Claim{Token: token, Project: project, Tree: tree,
 		Issue: issue, Role: role, TreeEpoch: 1, Generation: 1, State: state}); err != nil {
 		t.Fatalf("record the %s claim of %s in state %s: %v", role, issue, state, err)
 	}
@@ -904,7 +904,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		// a tree that has stopped with a message nobody will read.
 		const suspended = "LEGION-580"
 		seedQuietRoot(t, pool, suspended, "I", phase.Implementing)
-		seedClaim(t, records, suspended, suspended, claim.RoleImplementer, supervise.StateSuspended)
+		seedClaim(t, records, suspended, suspended, claim.RoleImplementer, supervise.StateQueued)
 		inTx(t, pool, func(tx pgx.Tx) {
 			row, err := record.NewOutboxRow(suspended, record.Notice{Kind: "held", Role: claim.RoleImplementer,
 				Phase: phase.Implementing, Reason: string(record.HoldEscalated)}, fixedNow)
@@ -1255,7 +1255,8 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		}
 		merging := seedQuietRoot(t, silentPool, deadMerging, "C", phase.Merging)
 		merger := putWorkerClaim(t, silentPool, deadMerging, deadMerging, claim.RoleMerger, merging.Generation,
-			supervise.StateReady, "")
+			supervise.StateReady)
+
 		if _, silentSlots := passFacts(t, silentPool); len(silentSlots) != 2 {
 			t.Fatalf("the project holds %#v, want the two slots of the deadlocked project alone: the unbound root needs no slot", silentSlots)
 		}
@@ -1301,8 +1302,9 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 // Every claim state that is work under way keeps its tree out of the report, however long the
 // tree has been quiet: an agent in a long turn makes no tool call for hours and its record
 // moves nowhere, so the quiet time alone would call its tree stopped. The four resting states
-// are the other half of the rule — an idle agent waits to be prompted, and a suspended, failed
-// or retired one is not coming back on its own — and a tree with nothing but those has stopped.
+// are the other half of the rule — an idle agent waits to be prompted, and a queued, failed or
+// retired one is not coming back on its own (a queued claim's session ended, or nothing launched
+// it) — and a tree with nothing but those has stopped.
 //
 // R6 (dispatch://INFRA-2560) adds one exception, and the second pass below holds it with its
 // control: a phase worker the daemon itself names silent — up between turns in ready, holding
@@ -1317,7 +1319,7 @@ func TestAWorkingTreeIsNeverReportedStalled(t *testing.T) {
 	registerController(t, pool)
 	records := claimStore(t, pool)
 
-	working := []supervise.ClaimState{supervise.StateQueued, supervise.StateLaunchUncertain, supervise.StateLaunching,
+	working := []supervise.ClaimState{supervise.StateLaunching, supervise.StateLaunching,
 		supervise.StateShimConnected, supervise.StateRegistered, supervise.StateReady, supervise.StateWorking}
 	keys := make([]string, 0, len(working)+2)
 	for i, state := range working {
@@ -1327,12 +1329,13 @@ func TestAWorkingTreeIsNeverReportedStalled(t *testing.T) {
 		keys = append(keys, root)
 	}
 
-	// A tree whose claims are all stopped: suspended by the operator, out of a budget, or over.
+	// A tree whose claims are all stopped: its session ended by the daemon, out of a budget, or
+	// over.
 	const stoppedClaims = "LEGION-610"
 	seedQuietRoot(t, pool, stoppedClaims, "B", phase.Implementing)
-	seedClaim(t, records, stoppedClaims, stoppedClaims, claim.RoleArchitect, supervise.StateSuspended)
+	seedClaim(t, records, stoppedClaims, stoppedClaims, claim.RoleArchitect, supervise.StateQueued)
 	seedClaim(t, records, stoppedClaims, stoppedClaims, claim.RoleImplementer, supervise.StateFailed)
-	seedClaim(t, records, stoppedClaims, stoppedClaims, claim.RoleTester, supervise.StateRetired)
+	seedClaim(t, records, stoppedClaims, stoppedClaims, claim.RoleTester, supervise.StateQueued)
 	keys = append(keys, stoppedClaims)
 
 	// A tree whose agents all sit idle, waiting to be prompted by nobody.
@@ -1349,7 +1352,7 @@ func TestAWorkingTreeIsNeverReportedStalled(t *testing.T) {
 
 	want := []string{stoppedClaims, allIdle}
 	if got := stalledRoots(t, pool); !reflect.DeepEqual(got, want) {
-		t.Fatalf("the controller was told of %v, want %v: a claim in any state but idle, suspended, failed or retired is work under way",
+		t.Fatalf("the controller was told of %v, want %v: a claim in any state but idle, queued, failed or retired is work under way",
 			got, want)
 	}
 
@@ -1379,13 +1382,13 @@ func TestAWorkingTreeIsNeverReportedStalled(t *testing.T) {
 		const silentReady = "LEGION-630"
 		silent := seedQuietRoot(t, silentPool, silentReady, "D", phase.Implementing)
 		silentToken := putWorkerClaim(t, silentPool, silentReady, silentReady, claim.RoleImplementer,
-			silent.Generation, supervise.StateReady, "")
+			silent.Generation, supervise.StateReady)
 
 		// The control: the same tree, with that worker's last step inside the silence bound.
 		const steppedReady = "LEGION-640"
 		stepped := seedQuietRoot(t, silentPool, steppedReady, "E", phase.Implementing)
 		steppedToken := putWorkerClaim(t, silentPool, steppedReady, steppedReady, claim.RoleImplementer,
-			stepped.Generation, supervise.StateReady, "")
+			stepped.Generation, supervise.StateReady)
 
 		silentSettled := settleMovements(t, silentPool, silentReady, steppedReady)
 		steppedAt(t, silentPool, silentToken, silentSettled.Add(-2*time.Hour))

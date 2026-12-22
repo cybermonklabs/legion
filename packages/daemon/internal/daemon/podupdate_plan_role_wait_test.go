@@ -57,7 +57,7 @@ func TestTheWalkJudgesAKeyedStartOfARoleOfThePlanByItsSlotAlone(t *testing.T) {
 				t.Fatalf("create the claim of %s: %v", implementer, err)
 			}
 			architect := mustClaimToken(t, issue.Key, claim.RoleArchitect)
-			if err := st.PutClaim(ctx, supervise.Claim{Token: architect, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+			if _, err := st.PutClaim(ctx, supervise.Claim{Token: architect, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 				Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle,
 				Locator: podUpdateLocator(architect, issue.Key, "pod-1")}); err != nil {
 				t.Fatal(err)
@@ -270,10 +270,9 @@ func TestABootRoundIsNotEndedWhileTheRoleOfAWaitingStartCannotBeRead(t *testing.
 		drift  func(*podUpdateRig)
 	}{
 		{"by claim", readyWorker(claim.RoleImplementer), func(r *podUpdateRig) { r.driftsBy(image) }},
-		// The operator's suspension holds the pod (roundPodEnds), so the sweep once the plan reads
-		// does not replace the pod by issue and end the round in the same tick after
-		// podlessBootReading writes the round's reasons again.
-		{"by issue", suspendedRole(claim.RoleImplementer, supervise.SuspendedByOperator), func(r *podUpdateRig) {
+		// The implementer is suspended and records no pod, so the boot's reading is the issue's
+		// (podlessBootReading).
+		{"by issue", queuedRole(claim.RoleImplementer), func(r *podUpdateRig) {
 			r.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 			r.rt.ScriptIssuePodDrift(podUpdateIssue, image)
 		}},
@@ -319,9 +318,9 @@ func TestABootRoundIsNotEndedWhileTheRoleOfAWaitingStartCannotBeRead(t *testing.
 // the read answers, the sweep decides on the decline as usual: no round opens, and the walk tells
 // the controller once of the waits the decline holds back (tellWaitHeld). The checker's claim
 // records the pod, so the walk owns it (walkOwnsPod): a try of the start at its fence, in the
-// implementer's slot and with the idle release on, reads the plan, waits on the pod and tells
-// nothing of the wait (outbox's podlessWaitNotice), though the decline holds the pod against that
-// release, so the controller is still told once.
+// implementer's slot, reads the plan, waits on the pod and tells nothing of the wait (outbox's
+// podlessWaitNotice), though the decline holds the pod against the release of a pod no claim
+// holds, so the controller is still told once.
 //
 // The fault it guards: a failed read leaves the start out of the waits the decline is read
 // against, so the claim's later wait reads as the oldest, the decline as read before every wait,
@@ -352,7 +351,7 @@ func TestADeclineIsNotReadAgainstTheWaitsOfAPlanThatCannotBeRead(t *testing.T) {
 	if row.ID != keyed {
 		t.Fatalf("the start of the checker queued on the issue is row %d, want the keyed agent's start, row %d", row.ID, keyed)
 	}
-	if _, err := rig.fenceTryIn(row, claim.Agent(claim.RoleImplementer), checkerRole, true); !errors.Is(err, runtime.ErrAwaitsPodUpdate) ||
+	if _, err := rig.fenceTryIn(row, claim.Agent(claim.RoleImplementer), checkerRole); !errors.Is(err, runtime.ErrAwaitsPodUpdate) ||
 		strings.HasPrefix(err.Error(), startWaitToldPrefix) {
 		t.Fatalf("the try of the keyed agent's start answered %v, want a wait for the pod that tells nobody", err)
 	}

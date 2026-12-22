@@ -483,8 +483,8 @@ github_apps:
 		t.Fatalf("seed has %d claims, want architect, implementer and tester", len(seed.Claims))
 	}
 	for _, held := range seed.Claims {
-		if held.State != "suspended" || held.SuspendedBy != "operator" || held.Pending != nil {
-			t.Fatalf("seed claim is not operator-suspended without pending work: %+v", held)
+		if held.State != "queued" || held.Pending != nil {
+			t.Fatalf("seed claim is not queued, its session ended by the daemon, without pending work: %+v", held)
 		}
 	}
 }

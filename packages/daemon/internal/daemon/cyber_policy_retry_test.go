@@ -91,7 +91,7 @@ func TestAStartRowRetriesAClaimAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
 			resend bool
 		}{
 			{"a start of a failed worker", claim.RoleTester, supervise.StateFailed, phase.Testing, false},
-			{"a start of a worker an operator stopped after it failed", claim.RoleTester, supervise.StateRetired, phase.Testing, false},
+			{"a start of a worker an operator stopped after it failed", claim.RoleTester, supervise.StateQueued, phase.Testing, false},
 			{"an older daemon's row of the held phase's retry", claim.RoleTester, supervise.StateFailed, phase.Testing, true},
 			{"a start of the root's architect", claim.RoleArchitect, supervise.StateFailed, "", false},
 		} {
@@ -109,7 +109,7 @@ func TestAStartRowRetriesAClaimAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
 				// A retired claim's start provisions the issue's workspace before it launches the
 				// agent again; the issue's pod provisions it here, so the start provisions nothing
 				// on this host.
-				rt.InPod = tc.state == supervise.StateRetired
+				rt.InPod = tc.state == supervise.StateQueued
 				token := mustClaimToken(t, issue.Key, tc.role)
 				held := heldForCyberPolicy(supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: tc.role}, cause)
 				held.State = tc.state
@@ -162,7 +162,7 @@ func TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns(
 	records := record.NewStore()
 	putOutboxIssue(t, pool, records, issue)
 	token := mustClaimToken(t, issue.Key, claim.RoleTester)
-	if err := st.PutClaim(ctx, heldForCyberPolicy(supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, TreeEpoch: 1, Issue: issue.Key, Role: claim.RoleTester},
+	if _, err := st.PutClaim(ctx, heldForCyberPolicy(supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, TreeEpoch: 1, Issue: issue.Key, Role: claim.RoleTester},
 		supervise.CauseProviderError)); err != nil {
 		t.Fatalf("store the held tester: %v", err)
 	}

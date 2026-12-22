@@ -88,23 +88,6 @@ func TestTheUnreadPodNoticeStatesTheRestatedTerms(t *testing.T) {
 	}
 }
 
-// The late-round notice of a round whose claims record no pod, held by an operator's suspension,
-// states the terms the round is decided by.
-func TestThePodlessLateRoundNoticeStatesTheRestatedTerms(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRig(t, onRecord(podlessMember(claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByOperator, false)))
-	rig.restated()
-	rig.clockAt(podUpdateBound.Add(time.Minute))
-	rig.sweepsSettled(2)
-	notices := rig.notices()
-	if len(notices) != 1 || notices[0].Update == nil {
-		t.Fatalf("past the bound the controller was told %+v, want one update-stalled notice", notices)
-	}
-	if got := notices[0].Update.Reasons; got != termsRestated {
-		t.Errorf("the notice names reasons %q, want the restated terms %q", got, termsRestated)
-	}
-}
-
 // The message on the issue when its pod went before its round was over states the terms the round
 // is decided by.
 func TestThePodWentMessageStatesTheRestatedTerms(t *testing.T) {

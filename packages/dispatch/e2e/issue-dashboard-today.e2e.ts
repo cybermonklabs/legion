@@ -99,7 +99,7 @@ import {
   nextFive,
   olderOf,
   phaseLink,
-  ROLE_WORDS,
+  roleWordsOf,
   STEP_ROWS,
   STEPS,
   type Step,
@@ -780,10 +780,21 @@ test("the agents at work are the roles that hold a claim, in the role words", as
     phase: "implementing",
     roles: EVERY_CLAIM_STATE,
   });
-  // The roles in the order the issue's Legion state gives them, a retired claim among them.
+  // The roles in the order the issue's Legion state gives them, a retired claim among them, and
+  // each in a turn where the seed wrote it so or wrote an older daemon's `working`.
   const roles = (await getIssueLegion(key)).state?.roles ?? [];
   expect(roles.map((role) => role.state).sort()).toEqual(
     EVERY_CLAIM_STATE.map((role) => role.state).sort()
+  );
+  expect(
+    roles
+      .filter((role) => role.in_turn)
+      .map((role) => role.role)
+      .sort()
+  ).toEqual(
+    EVERY_CLAIM_STATE.filter((role) => role.inTurn === true || role.state === "working")
+      .map((role) => role.role)
+      .sort()
   );
   const listed = roles.filter((role) => role.state !== "retired");
 
@@ -792,11 +803,7 @@ test("the agents at work are the roles that hold a claim, in the role words", as
   await expect(agents, "Dashboard draws no agents at work").toBeVisible();
   await expect(agents.getByRole("listitem")).toHaveText(
     listed.map(
-      (role) =>
-        new RegExp(
-          `^${literal(role.role)}\\b[\\s\\S]*\\b${ROLE_WORDS[role.state] ?? "in another state"}$`,
-          "i"
-        )
+      (role) => new RegExp(`^${literal(role.role)}\\b[\\s\\S]*\\b${roleWordsOf(role)}$`, "i")
     )
   );
 });

@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"strings"
@@ -10,9 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -414,12 +413,8 @@ func TestALaunchGivesUpOnAPodWhoseRepositoryCacheStaysStarting(t *testing.T) {
 	}
 }
 
-// An operator's stop of a claim whose launch waits on a pod still provisioning acts at once rather
-// than after the launch: it cancels the start in flight before it takes the machine's lock, as a
-// suspension does, and retires the claim, well inside a caller's two-minute timeout. Before, the
-// stop waited on the lock for as long as the launch ran, up to ProvisionBound at each try, logged
-// nothing while it did, and retired the claim long after its caller had given up. The request now
-// says, as it starts to wait for the decision in progress, what it waits behind.
+// An operator's stop of a claim whose pod still provisions cuts the launch before it waits
+// for the machine lock. An operator's retry does not cut the launch and logs what it waits for.
 func TestAStopOfAClaimWhoseLaunchWaitsOnAProvisioningPodActsAtOnce(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withTestBootTimeout())
@@ -437,20 +432,21 @@ func TestAStopOfAClaimWhoseLaunchWaitsOnAProvisioningPodActsAtOnce(t *testing.T)
 		t.Fatalf("the launch ended while its pod still provisioned: %v", err)
 	case <-time.After(g.opts.BootTimeout + time.Second):
 	}
-	// A resume, which cancels no start, waits behind the launch, and says so as it starts to.
-	resumed := make(chan error, 1)
+	// Exercise the retry's wait without allowing it to restart the role after the stop.
+	retryCtx := supervise.Standing(g.ctx, func(context.Context) (bool, error) { return false, nil })
+	retried := make(chan error, 1)
 	go func() {
-		resumed <- machine.Handle(g.ctx, supervise.RequestResume{Claim: spec.Claim, By: supervise.SuspendedByOperator})
+		retried <- machine.Handle(retryCtx, supervise.RequestAskedRetry{Claim: spec.Claim, By: supervise.AskedByOperator})
 	}()
-	g.eventually("the resume's line that it waits for the launch", func() bool {
+	g.eventually("the retry's line that it waits for the launch", func() bool {
 		said := logs.String()
 		return strings.Contains(said, "supervise: this request waits for the decision the claim's machine is making") &&
-			strings.Contains(said, "request=resume") && strings.Contains(said, "deciding=supervise.RequestSpawn")
+			strings.Contains(said, "request=retry") && strings.Contains(said, "deciding=supervise.RequestSpawn")
 	})
 
 	stopped := make(chan error, 1)
 	go func() {
-		stopped <- machine.Handle(g.ctx, supervise.RequestStop{Claim: spec.Claim, By: supervise.SuspendedByOperator, Asked: true})
+		stopped <- machine.Handle(g.ctx, supervise.RequestStop{Claim: spec.Claim, By: supervise.AskedByOperator, Asked: true})
 	}()
 	select {
 	case err := <-stopped:
@@ -463,49 +459,38 @@ func TestAStopOfAClaimWhoseLaunchWaitsOnAProvisioningPodActsAtOnce(t *testing.T)
 	if err := testwait.Receive(t, "the launch", launched); err == nil {
 		t.Error("the launch the stop cancelled answered nil, want its cut-short error")
 	}
-	if got := machine.Claim(); got.State != supervise.StateRetired {
-		t.Fatalf("claim after the stop = %s, want retired", got.State)
+	if got := machine.Claim(); got.State != supervise.StateQueued {
+		t.Fatalf("claim after the stop = %s, want queued", got.State)
 	}
-	testwait.Receive(t, "the resume", resumed)
+	if err := testwait.Receive(t, "the retry", retried); err == nil {
+		t.Fatal("the superseded retry was accepted")
+	}
 }
 
-// A stop cancels the start in flight only where it can act once it holds the machine's lock, since
-// a start it cut and then refused would leave the claim launching with no process until the next
-// boot. So these stops cancel nothing, and the launch runs on and starts the role: a stop of a
-// tree's root, which only the tree's close ends; the controller's stop of a claim the operator's
-// suspension holds; a stop nobody asked (Asked false), which is the daemon's own; and a stop whose
-// source is neither the operator nor the controller.
+// Only a current stop asked by an operator or controller cuts a start in flight.
+// A superseded stop or a stop that the daemon originated leaves the launch alone.
 func TestAStopThatCannotActCancelsNoStart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		spec func(*testing.T) runtime.SpawnSpec
-		held bool
-		stop func(claim.Token) supervise.RequestStop
+		ctx  func(context.Context) context.Context
+		stop supervise.RequestStop
 	}{
-		{name: "a tree's root", spec: rootSpec, stop: func(c claim.Token) supervise.RequestStop {
-			return supervise.RequestStop{Claim: c, By: supervise.SuspendedByOperator, Asked: true}
-		}},
-		{name: "the controller's stop under the operator's hold", spec: workerSpec, held: true, stop: func(c claim.Token) supervise.RequestStop {
-			return supervise.RequestStop{Claim: c, By: supervise.SuspendedByController, Asked: true}
-		}},
-		{name: "a stop nobody asked", spec: workerSpec, stop: func(c claim.Token) supervise.RequestStop {
-			return supervise.RequestStop{Claim: c, By: supervise.SuspendedByOperator}
-		}},
-		{name: "a stop of the daemon's own", spec: workerSpec, stop: func(c claim.Token) supervise.RequestStop {
-			return supervise.RequestStop{Claim: c, By: supervise.SuspendedByDaemon, Asked: true}
-		}},
+		{name: "a superseded controller stop",
+			ctx: func(ctx context.Context) context.Context {
+				return supervise.Standing(ctx, func(context.Context) (bool, error) { return false, nil })
+			},
+			stop: supervise.RequestStop{By: supervise.AskedByController, Asked: true}},
+		{name: "a stop nobody asked", stop: supervise.RequestStop{By: supervise.AskedByOperator}},
+		{name: "a stop of the daemon's own", stop: supervise.RequestStop{By: supervise.AskedByDaemon, Asked: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			g := newRig(t, nil, withTestBootTimeout())
 			g.autoStart.Store(false)
-			spec := tc.spec(t)
+			spec := workerSpec(t)
 			restored := supervise.Claim{
 				Token: spec.Claim, Project: spec.Project, Tree: spec.Tree, Issue: spec.Issue, Role: spec.Role, State: supervise.StateQueued,
-			}
-			if tc.held {
-				restored.SuspensionHeld, restored.SuspensionHeldBy = true, supervise.SuspendedByOperator
 			}
 			machine, _, _ := loggedSandboxMachine(t, g, spec, restored, io.Discard)
 			launched := make(chan error, 1)
@@ -519,7 +504,13 @@ func TestAStopThatCannotActCancelsNoStart(t *testing.T) {
 			}
 
 			stopped := make(chan error, 1)
-			go func() { stopped <- machine.Handle(g.ctx, tc.stop(spec.Claim)) }()
+			ctx := g.ctx
+			if tc.ctx != nil {
+				ctx = tc.ctx(ctx)
+			}
+			stop := tc.stop
+			stop.Claim = spec.Claim
+			go func() { stopped <- machine.Handle(ctx, stop) }()
 			select {
 			case err := <-launched:
 				t.Fatalf("the stop cut the launch short: %v", err)

@@ -59,7 +59,6 @@ var frozenPluginRequests = map[string]reflect.Type{
 	"POST /legion/v1/claims/exit":             reflect.TypeFor[claim.ExitRequest](),
 	"POST /legion/v1/claims/turn-outcome":     reflect.TypeFor[claim.TurnOutcomeRequest](),
 	"POST /legion/v1/claims/activity":         reflect.TypeFor[claim.ActivityRequest](),
-	"POST /legion/v1/claims/release-records":  reflect.TypeFor[ReleaseRecordsRequest](),
 	"POST /legion/v1/grants":                  reflect.TypeFor[GrantRequest](),
 	"POST /legion/v1/handoff/complete":        reflect.TypeFor[HandoffCompleteRequest](),
 	"POST /legion/v1/issues/status":           reflect.TypeFor[IssueStatusRequest](),
@@ -104,18 +103,17 @@ const sameBuild = "the `legion` command sends this body, and it is built from th
 // routesWithNoPluginBody is every POST route the server registers that pluginRequests holds no
 // row for and that decodes a body, with why no plugin's body reaches it.
 var routesWithNoPluginBody = map[string]string{
-	"POST /legion/v1/controller/secret":                      sameBuild + " (`legion controller start`)",
-	"POST /legion/v1/controller/github-credential":           sameBuild + " (`legion controller start`)",
-	"POST /legion/v1/operator/claims":                        sameBuild + " (`legion claims spawn`)",
-	"POST /legion/v1/operator/claims/{token}/deliver":        sameBuild + " (`legion claims deliver`)",
-	"POST /legion/v1/operator/claims/{token}/retry":          sameBuild + " (`legion claims retry`)",
-	"POST /legion/v1/operator/claims/{token}/forget-session": sameBuild + " (`legion claims forget-session`)",
-	"POST /legion/v1/operator/project/pause":                 sameBuild + " (`legion project pause`)",
-	"POST /legion/v1/operator/project/resume":                sameBuild + " (`legion project resume`)",
-	"POST /legion/v1/operator/intake/replay":                 sameBuild + " (`legion intake replay`)",
-	"POST /legion/v1/operator/intake/discard":                sameBuild + " (`legion intake discard`)",
-	"POST /legion/v1/operator/project/p0-bound":              sameBuild + " (`legion project set-p0-bound`)",
-	"POST /legion/v1/operator/project/p0-bound/clear":        sameBuild + " (`legion project clear-p0-bound`)",
+	"POST /legion/v1/controller/secret":               sameBuild + " (`legion controller start`)",
+	"POST /legion/v1/controller/github-credential":    sameBuild + " (`legion controller start`)",
+	"POST /legion/v1/operator/claims":                 sameBuild + " (`legion claims spawn`)",
+	"POST /legion/v1/operator/claims/{token}/deliver": sameBuild + " (`legion claims deliver`)",
+	"POST /legion/v1/operator/claims/{token}/retry":   sameBuild + " (`legion claims retry`)",
+	"POST /legion/v1/operator/project/pause":          sameBuild + " (`legion project pause`)",
+	"POST /legion/v1/operator/project/resume":         sameBuild + " (`legion project resume`)",
+	"POST /legion/v1/operator/intake/replay":          sameBuild + " (`legion intake replay`)",
+	"POST /legion/v1/operator/intake/discard":         sameBuild + " (`legion intake discard`)",
+	"POST /legion/v1/operator/project/p0-bound":       sameBuild + " (`legion project set-p0-bound`)",
+	"POST /legion/v1/operator/project/p0-bound/clear": sameBuild + " (`legion project clear-p0-bound`)",
 
 	// The operator's confirmation of the release of an issue pod that no path can read.
 	"POST /legion/v1/operator/issues/pod-release-confirmation": sameBuild + " (`legion issue confirm-pod-release`)",
@@ -125,14 +123,18 @@ var routesWithNoPluginBody = map[string]string{
 // no body needs a record. The census of the bodies this run decoded holds each such route to it
 // (requestDecodedProblems): a route of this set that decodes a body is a problem.
 var routesReadingNoBody = map[string]bool{
-	"POST /legion/v1/operator/claims/{token}/suspend":       true,
-	"POST /legion/v1/operator/claims/{token}/resume":        true,
 	"POST /legion/v1/operator/claims/{token}/stop":          true,
 	"POST /legion/v1/operator/claims/{token}/compact":       true,
 	"POST /legion/v1/operator/claims/{token}/release-names": true,
 	"POST /legion/v1/operator/claims/{token}/close":         true,
-	// The route park_child called, which answers every call with its refusal (RemovedRoutes).
-	"POST /legion/v1/children/park": true,
+	// Removed routes answer every call with their refusal (RemovedRoutes).
+	"POST /legion/v1/children/park":                          true,
+	"POST /legion/v1/claims/release-records":                 true,
+	"POST /legion/v1/agents/suspend":                         true,
+	"POST /legion/v1/agents/resume":                          true,
+	"POST /legion/v1/operator/claims/{token}/suspend":        true,
+	"POST /legion/v1/operator/claims/{token}/resume":         true,
+	"POST /legion/v1/operator/claims/{token}/forget-session": true,
 }
 
 // requestFieldPaths is every field path typ declares, read from its json tags as an answer's key
@@ -550,7 +552,8 @@ func TestTheRequestGateCatchesARemovedRouteItDoesNotDeclare(t *testing.T) {
 
 	t.Run("the entry says the route left at a recorded contract", func(t *testing.T) {
 		last := holding[len(holding)-1]
-		removed := map[string]int{route: last}
+		removed := maps.Clone(RemovedRoutes())
+		removed[route] = last
 		problems := requestShapeProblems(onFile, walked, AcceptedByName(), removed, DaemonAPIVersion())
 		if len(problems) != 1 {
 			t.Fatalf("the gate reported %d problems, want the one naming the record of contract %d:\n%s", len(problems), last, strings.Join(problems, "\n"))
@@ -565,7 +568,8 @@ func TestTheRequestGateCatchesARemovedRouteItDoesNotDeclare(t *testing.T) {
 
 	t.Run("the entry names a contract above this daemon's own", func(t *testing.T) {
 		above := DaemonAPIVersion() + 1
-		removed := map[string]int{route: above}
+		removed := maps.Clone(RemovedRoutes())
+		removed[route] = above
 		problems := requestShapeProblems(onFile, walked, AcceptedByName(), removed, DaemonAPIVersion())
 		if len(problems) != 1 {
 			t.Fatalf("the gate reported %d problems, want the one naming the entry's contract %d:\n%s", len(problems), above, strings.Join(problems, "\n"))

@@ -31,7 +31,9 @@ import (
 
 // sighting is what an issue's observations and its newest status write say as of one moment: the
 // phase the daemon observed ("" for none), whether the issue held a slot of its own, whether it sat
-// parked in `backlog` or `icebox`, and each role whose newest claim observation is `working`.
+// parked in `backlog` or `icebox`, and each role in a turn: its newest claim observation is
+// `working`, or, from the daemon API's claim-words entry, its newest in_turn observation is true
+// (turnMark).
 type sighting struct {
 	phase   string
 	holds   bool
@@ -50,11 +52,12 @@ func (i *issue) sightingAt(at time.Time) sighting {
 		seen.parked = slices.Contains(parkedStatuses, newest.value)
 	}
 	for field, marks := range i.observed {
-		role, claim := strings.CutPrefix(field, fieldClaimPrefix)
-		if !claim {
+		inTurn := turnMark(field)
+		if inTurn == nil {
 			continue
 		}
-		if newest, held := newestAt(marks, at); held && jsonString(newest.value) == "working" {
+		role := strings.TrimPrefix(strings.TrimPrefix(field, fieldClaimPrefix), fieldInTurnPrefix)
+		if newest, held := newestAt(marks, at); held && inTurn(newest.value) {
 			seen.working[role] = true
 		}
 	}
@@ -124,11 +127,11 @@ func recordedBy(marks []mark, at time.Time, through bool) []mark {
 	})]
 }
 
-// cuts is every moment the issue's phase, slot, claim or status was recorded at.
+// cuts is every moment the issue's phase, slot, claim, in_turn or status was recorded at.
 func (i *issue) cuts() []time.Time {
 	var moments []time.Time
 	for field, marks := range i.observed {
-		if field != fieldPhase && field != fieldSlot && !strings.HasPrefix(field, fieldClaimPrefix) {
+		if field != fieldPhase && field != fieldSlot && turnMark(field) == nil {
 			continue
 		}
 		for _, recorded := range marks {

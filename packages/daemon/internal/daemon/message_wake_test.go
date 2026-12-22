@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -23,24 +21,29 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // priorityWakeRig runs real outbox start rows, the listener's reports and the runtime's
 // observations against machines backed by Postgres, under the pace these tests chose with no
 // jitter, so each turn is one interval after the turn before it. Its clock moves one turn at a
 // time (run), and restart reads the claims the store holds into new machines in front of a fresh
-// pacer, as a daemon's boot does.
+// pacer, as a daemon's boot does. stateDir is the daemon's state directory, which a restart keeps:
+// a start of a claim queued over the session it kept provisions the issue's workspace there before
+// it relaunches the claim (the outbox's supervise), as the daemon always can, since its
+// configuration requires a state directory and its boot makes it.
 type priorityWakeRig struct {
-	t       *testing.T
-	pool    *store.Pool
-	st      *store.Store
-	records record.Store
-	clock   *waveClock
-	rt      *waveRuntime
-	sup     *supervisor
-	runner  *outbox
-	logged  *syncBuffer
-	issue   int
+	t        *testing.T
+	pool     *store.Pool
+	st       *store.Store
+	records  record.Store
+	stateDir string
+	clock    *waveClock
+	rt       *waveRuntime
+	sup      *supervisor
+	runner   *outbox
+	logged   *syncBuffer
+	issue    int
 }
 
 // newPriorityWakeRig is a rig over a database of its own, with the pacer's burst already spent
@@ -48,7 +51,7 @@ type priorityWakeRig struct {
 func newPriorityWakeRig(t *testing.T) *priorityWakeRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
-	r := &priorityWakeRig{t: t, pool: pool, st: outboxTreeStore(t, pool), records: record.NewStore()}
+	r := &priorityWakeRig{t: t, pool: pool, st: outboxTreeStore(t, pool), records: record.NewStore(), stateDir: t.TempDir()}
 	r.open()
 	return r
 }
@@ -71,15 +74,20 @@ func (r *priorityWakeRig) open() {
 	r.sup = sup
 	r.t.Cleanup(sup.stop)
 	r.runner = &outbox{log: log, pool: r.pool, records: r.records, supervisor: sup, trees: r.st,
-		project: "legion", dispatchProject: "LEGION", now: r.clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock.Now}
+		project: "legion", dispatchProject: "LEGION", now: r.clock.Now, tokens: outboxTokens{}, stateDir: r.stateDir,
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock.Now,
+		acts: outboxActs{provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
+			return workspace.Workspace{Dir: r.t.TempDir(), Bookmark: "legion/" + request.Issue}, nil
+		}}}
 	if _, out := sup.deps.WakePace.Pacer.Join(wakepace.Second).Let(); !out {
 		r.t.Fatal("the fresh bucket did not let its burst out")
 	}
 }
 
 // seed records the next issue of the rig, a root of its own tree in implementing, and creates its
-// implementer's claim in state: released for suspended, with no process for queued and launching,
-// and with a live one for every other.
+// implementer's claim in state: suspended by its own exit for suspended, with no process for
+// queued and launching, and with a live one for every other. A wake's start finishes without
+// acting on a role the daemon suspended, so the exit is the suspension a wake brings back.
 func (r *priorityWakeRig) seed(state supervise.ClaimState) supervise.Claim {
 	r.t.Helper()
 	r.issue++
@@ -94,8 +102,8 @@ func (r *priorityWakeRig) seed(state supervise.ClaimState) supervise.Claim {
 	c := liveClaim(r.issue, token, r.sup.deps.PluginContract)
 	c.Token, c.Project, c.Tree, c.Issue, c.Role = token, "legion", issue, issue, claim.RoleImplementer
 	c.State, c.ServingGeneration = state, 1
-	if state == supervise.StateSuspended {
-		c.Locator, c.SuspendedBy = nil, supervise.SuspendedByReleased
+	if state == supervise.StateQueued {
+		c.Locator = nil
 	} else if state == supervise.StateQueued || state == supervise.StateLaunching {
 		c.Locator = nil
 	}
@@ -105,11 +113,11 @@ func (r *priorityWakeRig) seed(state supervise.ClaimState) supervise.Claim {
 	return c
 }
 
-// start seeds a released implementer and runs the start row a wake of kind queues for it
+// start seeds a suspended implementer and runs the start row a wake of kind queues for it
 // (runStart), which resumes it by rule: a paced launch that waits in the queue its class names.
 func (r *priorityWakeRig) start(kind string) supervise.Claim {
 	r.t.Helper()
-	c := r.seed(supervise.StateSuspended)
+	c := r.seed(supervise.StateQueued)
 	r.runStart(c, kind)
 	return c
 }
@@ -321,28 +329,19 @@ func (r *priorityWakeRig) restart(older, priority claim.Token) {
 	}
 }
 
-// R1: a role whose open resume's wake carried a message, and whose work is owed later than the
+// R1: a role whose start row's wake carried a message, and whose work is owed later than the
 // other's, is placed in the message queue by the boot's pass. The mark the start row's executor
 // stored on the claim is what the pass reads.
 func TestARestartKeepsTheMessageMark(t *testing.T) {
 	t.Parallel()
 	r := newPriorityWakeRig(t)
 	older := r.start(pods.WakeChecks)
-	// The wake record and start are separate: seed a released role's open resume before the
-	// start runs, without a listener report that would also write the mark under test.
-	message := r.seed(supervise.StateSuspended)
-	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, _, err := store.RecordPodWakeTx(ctx, tx, store.PodResume{Project: "legion", Issue: message.Issue,
-			Role: string(message.Role), Claim: string(message.Token), Kind: pods.WakeRoleMessage, At: r.clock.Now()})
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	message := r.seed(supervise.StateQueued)
 	r.runStart(message, pods.WakeRoleMessage)
 	r.restart(older.Token, message.Token)
 }
 
-// R1: a claim that was not released, whose launch the previous daemon left unfinished, was marked
+// R1: a claim that was not suspended, whose launch the previous daemon left unfinished, was marked
 // by a listener's report before the restart. The boot's pass places its relaunch in the message
 // queue, though its work is owed later than the other's. A mark kept in the machine's memory alone
 // would be lost here.

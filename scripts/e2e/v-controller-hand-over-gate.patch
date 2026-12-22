@@ -1,10 +1,10 @@
 diff --git a/packages/daemon/internal/daemon/daemon_supervision.go b/packages/daemon/internal/daemon/daemon_supervision.go
 --- a/packages/daemon/internal/daemon/daemon_supervision.go
 +++ b/packages/daemon/internal/daemon/daemon_supervision.go
-@@ -395,7 +395,23 @@
+@@ -380,7 +380,23 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger,
  		Registrar:               p.secretsRegistrar,
- 		ControllerOnlyExchange:  cfg.ControllerOnlyExchange,
  		StepStands:              p.stepStands,
+ 		RecordStartFailure:      p.recordStartFailure,
 -		WaitHolds:               p.waitHolds,
 +		WaitHolds: func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 +			if d.Phase != "" {

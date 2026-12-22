@@ -81,12 +81,13 @@ func (h *Holds) ClaimHolds(_ context.Context, project string, token claim.Token)
 
 // ReleaseWith is supervise.Store.ReleaseHolds for a fake whose claim write is put: it writes c with
 // put, and only once put took it deletes every one of holds held for c's claim within c's project,
-// answering those in kind and then name order. A claim write put refuses frees nothing, as the
-// store's one transaction rolls its delete back. A fake that embeds Holds answers ReleaseHolds
-// with its own PutClaim: `return s.Holds.ReleaseWith(ctx, s.PutClaim, c, holds)`.
-func (h *Holds) ReleaseWith(ctx context.Context, put func(context.Context, supervise.Claim) error, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {
-	if err := put(ctx, c); err != nil {
-		return nil, err
+// answering those in kind and then name order, and the over mark put answered. A claim write put
+// refuses frees nothing, as the store's one transaction rolls its delete back. A fake that embeds
+// Holds answers ReleaseHolds with its own PutClaim: `return s.Holds.ReleaseWith(ctx, s.PutClaim, c, holds)`.
+func (h *Holds) ReleaseWith(ctx context.Context, put func(context.Context, supervise.Claim) (bool, error), c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, bool, error) {
+	over, err := put(ctx, c)
+	if err != nil {
+		return nil, false, err
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -99,5 +100,5 @@ func (h *Holds) ReleaseWith(ctx context.Context, put func(context.Context, super
 		}
 	}
 	slices.SortFunc(freed, supervise.CompareHolds)
-	return freed, nil
+	return freed, over, nil
 }

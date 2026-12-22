@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // queueStateBoot queues, in tx, the boot event of run (record.StateBoot): the settings the state
@@ -147,10 +146,30 @@ func pacedCatchUps(ctx context.Context, tx pgx.Tx, records record.Store, project
 	return wakes, nil
 }
 
+// registrationWatches is every registration deadline this daemon's machines watch a process by,
+// as each machine last published itself (supervise.Machine.RegistrationWatch), which the state
+// lays over the stored claims of the same incarnation (api.WithRegistrations, source.State). It
+// reads the published view as waitingWakes does, so the read never waits on a decision in flight,
+// takes the four values of each watch and no claim, and allocates nothing while no machine
+// watches a launch, which is every moment no claim is coming up. It reads memory alone: no store
+// holds a registration deadline, and a restart arms each one again from its own boot.
+func (s *supervision) registrationWatches() []supervise.RegistrationWatch {
+	if s.supervisor == nil {
+		return nil
+	}
+	var watched []supervise.RegistrationWatch
+	for _, m := range s.supervisor.supervised() {
+		if watch, watching := m.RegistrationWatch(); watching {
+			watched = append(watched, watch)
+		}
+	}
+	return watched
+}
+
 // source answers the state route out of one repeatable-read snapshot: the daemon itself, the cap
 // it admits under, every stored claim filed under the issue it is on, and the project's controller.
 // A machine persists its claim before it publishes it to supervision, so the durable snapshot
-// prevents a claim view and strandedClaims from describing different instants.
+// prevents two claim views from describing different instants.
 type source struct {
 	store        *store.Store
 	records      record.Store
@@ -185,6 +204,11 @@ type source struct {
 	// (supervision.waitingWakes); nil for a daemon that supervises nothing.
 	wakes    func() []supervise.WaitingWake
 	catchUps *catchUpPacing
+	// registrations is every registration deadline the daemon's machines watch a process by, as
+	// each machine last published it (supervision.registrationWatches), which State and Record lay
+	// over the stored claims of the same incarnation (api.WithRegistrations); nil for a daemon that
+	// supervises nothing, whose state shows no deadline.
+	registrations func() []supervise.RegistrationWatch
 	// repositories is the repository state the workflow fills, empty for a daemon with no
 	// workflow, whose state serves no repository.
 	repositories *repositories
@@ -212,8 +236,6 @@ type source struct {
 	// the plan of a claim's issue through tx, the state's own snapshot (stateNoPluginInstall),
 	// since State runs inside that transaction.
 	noPluginInstall func(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error)
-	// Use the same turn cutoff as the sweep, not the state route's boot-record time.
-	started time.Time
 	// architectStalls is the architect-stalled reading of the workflow's own admission
 	// (admit.Admission): every arm that holds for each root's architect, by root key, which State
 	// serves as each root's `architectStalls`, and one root's arms, which Record serves; nil for a
@@ -236,7 +258,8 @@ type architectStallReader interface {
 // over st and the records the route reads (records, the workflow's own where it runs one): the
 // configuration's project, runtime, cap, gated steps, experiments and settings; the boot's
 // start, clock and broker login (p); the supervision's deployment, capability reports, waiting
-// wakes and repository caches (s); p's repository state; the session the daemon's own Dispatch
+// wakes, registration deadlines and repository caches (s); p's repository state; the session the
+// daemon's own Dispatch
 // calls run under and the Sandbox runtime's Dispatch token counts, under dispatch_token_broker
 // alone (dispatchTokensOf); architectStalls, nil without a workflow; catchUps, the workflow's
 // place of each held catch-up in the wake pacing, nil without a workflow (pacedCatchUps); and
@@ -264,12 +287,12 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		reports:         s.capabilityReports,
 		wakes:           s.waitingWakes,
 		catchUps:        catchUps,
+		registrations:   s.registrationWatches,
 		repositories:    p.repositories,
 		caches:          s.cacheStatuses,
 		gatedSteps:      cfg.Gates.Steps(),
 		experiments:     cfg.ExperimentsDeclared(),
 		settings:        api.SettingsOf(cfg),
-		started:         p.started,
 		noPluginInstall: stateNoPluginInstall(cfg),
 		architectStalls: architectStalls,
 		stateRun:        stateRun,
@@ -305,22 +328,8 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if s.now != nil {
 		now = s.now().UTC()
 	}
-	claims, err := s.store.ShownClaimsTx(ctx, tx, s.projectToken, s.project, now)
-	if err != nil {
-		return api.State{}, nil, err
-	}
 	records := projectRecords{Store: s.records, project: s.project}
-	// What nothing will wake, judged before the projection and handed to it: an issue whose
-	// claim is stranded carries that answer on its own view (api.WhyView), and the judgement is
-	// the daemon's own over the store, the gated steps and the released wakes, which
-	// internal/projection may not read. It is read through tx like every other durable fact
-	// here, so the body is still one snapshot, and it is what the state serves as
-	// `strandedClaims` below.
-	resumes, err := strandedReleaseWakes(ctx, s.store, tx, s.projectToken, claims, now)
-	if err != nil {
-		return api.State{}, nil, err
-	}
-	stranded, err := workflow.Stranded(ctx, tx, records, s.project, s.gatedSteps, claims, resumes, now)
+	claims, err := s.store.ShownClaimsTx(ctx, tx, s.projectToken, s.project, now)
 	if err != nil {
 		return api.State{}, nil, err
 	}
@@ -342,28 +351,35 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		held = s.wakes()
 	}
 	// The slots reading names the cap beside the slots in use, and reads each holder's roles
-	// through the statement the tick's own reading reads them through, the one that holds when a
-	// suspended or a retired claim stopped and what start of each claim is on its way: each start
-	// row the outbox holds that names the claim, and a released pod's wake of it
-	// (record.Store.HolderClaims).
+	// through the statement the tick's own reading reads them through, including when a claim
+	// stopped and each start row the outbox holds that names it (record.Store.HolderClaims).
 	holderClaims, err := records.HolderClaims(ctx, tx, s.projectToken, s.project)
 	if err != nil {
 		return api.State{}, nil, err
 	}
 	state, err := projection.Project(ctx, projection.Inputs{
 		Tx: tx, Store: records, Project: s.project, Cap: s.admissionCap, Steps: s.gatedSteps,
-		Experiments: s.experiments, Claims: claims, Stranded: stranded, Reports: s.reports(),
+		Experiments: s.experiments, Claims: claims, Reports: s.reports(),
 		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
 	})
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	state.StrandedClaims = api.StrandedClaimsOf(stranded)
+	// The registration deadline each machine watches its claim's process by, laid over the stored
+	// claim it watches: the store keeps no deadline, since a restart arms each one again, so the
+	// view takes it from the machines' memory, and only where the stored claim records the
+	// incarnation the deadline watches, so a deadline of another launch of the claim never shows
+	// over this one (api.WithRegistrations). The failed launches beside it are the stored claim's.
+	// The issue record is built by Record, which lays the same deadlines over its own projection.
+	// The observed view carries each claim's state alone, so ObservedState reads none of it.
+	if s.registrations != nil {
+		state = api.WithRegistrations(state, claims, s.registrations())
+	}
 	// Which arms of the architect-stalled reading hold for each root, read in the same snapshot
 	// by the reading the admission pass wakes the controller from (admit's ArchitectStallArms),
 	// and served on each root's own view whether or not the controller was told. It is the
-	// daemon's judgement as strandedClaims is, over records internal/projection may not read, so
-	// it is put on the views here, beside that report, rather than judged a second time anywhere.
+	// daemon's judgement over records internal/projection may not read, so it is put on the views
+	// here rather than judged a second time anywhere.
 	if s.architectStalls != nil {
 		stalls, err := s.architectStalls.ArchitectStallArms(ctx, tx)
 		if err != nil {
@@ -488,9 +504,8 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 // has named the live trees (projection.Inputs.ClaimsOf). The live claims are what the entry's slot
 // and line come from; the members' claims are what its tree's quiet measure counts, by each
 // member's record, so a child carried into the tree keeps the claims of the tree it left in the
-// count. Its slot state reads key's own holder claims
-// (record.Store.HolderClaimsOfIssue), its stranded reading key's own claims, and, where key is a
-// tree's root, its architect stall arms key's own architect
+// count. Its slot state reads key's own holder claims (record.Store.HolderClaimsOfIssue), and,
+// where key is a tree's root, its architect stall arms key's own architect
 // (architectStallReader.ArchitectStallArmsOf), which answers none for any other issue.
 //
 // The claims it answers beside the state are the ones that place caller, a caller in a pod that
@@ -502,18 +517,6 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 		now = s.now().UTC()
 	}
 	records := projectRecords{Store: s.records, project: s.project}
-	issueClaims, err := s.store.IssueClaimsTx(ctx, tx, s.projectToken, key)
-	if err != nil {
-		return api.State{}, nil, err
-	}
-	resumes, err := strandedReleaseWakes(ctx, s.store, tx, s.projectToken, issueClaims, now)
-	if err != nil {
-		return api.State{}, nil, err
-	}
-	stranded, err := workflow.Stranded(ctx, tx, records, s.project, s.gatedSteps, issueClaims, resumes, now)
-	if err != nil {
-		return api.State{}, nil, err
-	}
 	paced, err := pacedCatchUps(ctx, tx, records, s.projectToken, s.project, now, s.catchUps)
 	if err != nil {
 		return api.State{}, nil, err
@@ -526,16 +529,27 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 	if err != nil {
 		return api.State{}, nil, err
 	}
+	// The claims the projection read for key's entry, which its claim views are views of, kept
+	// for the registration deadlines laid over those views below.
+	var entryClaims []supervise.Claim
 	state, err := projection.Project(ctx, projection.Inputs{
 		Tx: tx, Store: records, Project: s.project, Issue: key, Cap: s.admissionCap, Steps: s.gatedSteps,
-		Experiments: s.experiments, Stranded: stranded, Reports: s.reports(),
+		Experiments: s.experiments, Reports: s.reports(),
 		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
 		ClaimsOf: func(issues []record.Issue, live map[string]struct{}) ([]supervise.Claim, error) {
-			return s.store.RecordClaimsTx(ctx, tx, s.projectToken, s.project, now, s.recordIssues(key, issues, live))
+			claims, err := s.store.RecordClaimsTx(ctx, tx, s.projectToken, s.project, now, s.recordIssues(key, issues, live))
+			entryClaims = claims
+			return claims, err
 		},
 	})
 	if err != nil {
 		return api.State{}, nil, err
+	}
+	// The registration deadline each machine watches its claim's process by, laid over the stored
+	// claims the entry's views were projected from, as State lays it over the whole state, so the
+	// record shows the deadline and the failed launches the state's entry for key shows.
+	if s.registrations != nil {
+		state = api.WithRegistrations(state, entryClaims, s.registrations())
 	}
 	view, shown := state.Issues[key]
 	if !shown {
@@ -632,8 +646,8 @@ func (s *source) Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (super
 // contract from the claims, as it does for State, so the view and the contract it is cut to come
 // from one snapshot. It reads only what the view needs: the schema version, the boots, the state
 // publication, the project's claims and the P0 bound in force (`p0BoundView`) here, and what
-// projection.Observe reads there; it judges nothing the view does not serve: no stranded claims,
-// no stalled architects, no paced wakes.
+// projection.Observe reads there; it judges nothing the view does not serve: no stalled
+// architects, no paced wakes.
 func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
 	version, err := s.store.SchemaVersionTx(ctx, tx)
 	if err != nil {

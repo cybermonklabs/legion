@@ -154,6 +154,82 @@ func TestAStartOfATaskTheWorkflowCoreOwedTellsTheCoreItReachedItsClaim(t *testin
 	}
 }
 
+// The core owed A's start before A's attempt ended. The same claim now holds B's delivery.
+// Finishing A's obsolete outbox row must close A's owe, without giving the claim A's task or
+// replacing its delivery for B. The receipt is of a dropped row, not a report of B's delivery.
+func TestADroppedStartClosesOnlyTheCancelledPlanTasksOwe(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newOneStartRig(t)
+	start := theOneStartRow(t, rig.pool, rig.issue.Key)
+	decoded, err := record.DecodeOutboxPayload(start.row)
+	a, ok := decoded.(record.SuperviseRequest)
+	if err != nil || !ok || a.OwedEffect == 0 || a.Entry == 0 || a.PlanTask == "" ||
+		a.Role != claim.RoleImplementer || a.Phase != phase.Implementing || a.Claim != "" && a.Claim != rig.token {
+		t.Fatalf("the start produced by the core is %+v (%v), want a named, owed implementer start on %s", decoded, err, rig.token)
+	}
+	owed := core.EffectID(a.OwedEffect)
+	stillOwed := func() bool {
+		t.Helper()
+		var found bool
+		if err := rig.pool.QueryRow(ctx, `select exists (
+			select 1 from core_effects where core = $1 and subject = $2 and id = $3)`,
+			workflowcore.Name, rig.issue.Key, int64(owed)).Scan(&found); err != nil {
+			t.Fatalf("read whether effect %d is still owed: %v", owed, err)
+		}
+		return found
+	}
+	if !stillOwed() || coreKeySpent(t, rig.pool, rig.issue.Key, workflowcore.DeliveredKey(owed)) {
+		t.Fatalf("before cancellation the core does not owe effect %d without a delivery receipt", owed)
+	}
+
+	issue := rig.issue
+	issue.Phase = phase.Implementing
+	const bText = "The replacement task B."
+	b := supervise.Delivery{ID: "outbox:82", PlanTask: "b", Entry: a.Entry + 1, Task: bText,
+		Phase: a.Phase, Generation: a.Generation, QueuedAt: time.Now().UTC()}
+	seedSharedClaimRuns(t, rig.pool, issue, rig.token, a.PlanTask,
+		record.RunEntry{Entry: a.Entry, Task: a.Task}, record.RunEntry{Entry: b.Entry, Task: b.Task}, a.Task, b.Task)
+	cancelSharedClaimTask(t, rig.pool, issue, rig.token, a.PlanTask, a.Entry, b.Entry)
+	if !stillOwed() {
+		t.Fatalf("test setup removed effect %d before the outbox could settle it", owed)
+	}
+	w := coreRuntime(t, rig.pool, rig.engine)
+	rig.sup.deps.StepStands = w.stepStands
+	machine, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+		Role: a.Role, State: supervise.StateReady, Generation: 1, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl",
+		GivenEntry: b.Entry, Pending: &b}, "")
+	if err != nil {
+		t.Fatalf("create the shared implementer with B's delivery: %v", err)
+	}
+	conn := fake.NewConn()
+	rig.sup.deps.Conns.(*fake.Conns).Register(rig.token, conn)
+	out := w.newOutbox(nil, rig.sup, nil, nil, false)
+
+	if err := out.execute(ctx, start.row); err != nil {
+		t.Fatalf("finish the cancelled task's owed start: %v", err)
+	}
+	machine.Wait()
+	if !coreKeySpent(t, rig.pool, issue.Key, workflowcore.DeliveredKey(owed)) || stillOwed() {
+		t.Errorf("finishing the cancelled task's row did not settle its exact owed effect %d", owed)
+	}
+	got := machine.Claim()
+	if got.Pending == nil || got.Pending.ID != b.ID || got.Pending.PlanTask != b.PlanTask ||
+		got.Pending.Task != b.Task || got.Pending.Entry != b.Entry {
+		t.Fatalf("after the obsolete row, the shared claim holds %+v, want B's original delivery %+v", got.Pending, b)
+	}
+	if len(conn.Prompts()) != 0 {
+		t.Fatalf("the cancelled start sent %+v, want no prompt", conn.Prompts())
+	}
+	if err := machine.Handle(ctx, supervise.StreamHello{Claim: rig.token, Generation: got.Generation}); err != nil {
+		t.Fatalf("connect the shared claim to send B's delivery: %v", err)
+	}
+	machine.Wait()
+	if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != b.ID || !strings.Contains(prompts[0].Message, bText) {
+		t.Fatalf("the shared claim received %+v, want only B's delivery %s", prompts, b.ID)
+	}
+}
+
 // A boot writes nothing to the workflow core's record of the events it applied (core_events) for
 // the issues of its project that owe the core no work: two boots over one store, each by a runtime
 // of its own as a daemon started again builds it, leave the record as they found it, however many

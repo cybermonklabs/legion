@@ -369,7 +369,7 @@ func TestARelaunchSentenceGoesInFrontOfTheDaemonLaunchedControllersStartMessage(
 	workTurn(sh, start)
 	testwait.Eventually(t, "the start turn to end", func() bool {
 		c := d.claim(token)
-		return c.State == string(supervise.StateIdle) && c.Pending == nil
+		return claimHeldIn(c, supervise.StateIdle, nil) && c.Pending == nil
 	})
 
 	// The controller's process dies while it is idle. Its session left no report the daemon holds,
@@ -399,7 +399,7 @@ func TestARelaunchSentenceGoesInFrontOfTheDaemonLaunchedControllersStartMessage(
 	workTurn(sh, prompt)
 	testwait.Eventually(t, "the start turn to end with nothing left pending", func() bool {
 		c := d.claim(token)
-		return c.State == string(supervise.StateIdle) && c.Pending == nil
+		return claimHeldIn(c, supervise.StateIdle, nil) && c.Pending == nil
 	})
 	// The record is told by the confirmation's own write, at the turn's start, before the end
 	// that leaves the claim idle (supervise's confirmCarrying), so it is read once the turn is
@@ -569,7 +569,7 @@ func TestARelaunchSentenceTellsTheOperatorsRetryOfAStoppedWorkerWhatTheStopEnded
 	if !found {
 		t.Fatalf("the store holds no claim %s", rig.token)
 	}
-	if retired.State != supervise.StateRetired || retired.Pending != nil {
+	if retired.State != supervise.StateQueued || retired.Pending != nil {
 		t.Fatalf("after the stop the store holds the tester %s holding %+v, want it retired with the task its turn confirmed retired",
 			retired.State, retired.Pending)
 	}

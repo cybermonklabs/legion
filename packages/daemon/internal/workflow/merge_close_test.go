@@ -54,7 +54,7 @@ func TestAMergedChildWaitsInVerifyingAndRetiresNobody(t *testing.T) {
 			if kinds := noticeKinds(t, pool, "LEGION-209"); containsNotice(kinds, "child-closed") || !containsNotice(kinds, "close-waits") {
 				t.Fatalf("child notices = %v, want close-waits and no child-closed", kinds)
 			}
-			for _, op := range []string{"issue_close", "suspend"} {
+			for _, op := range []string{"issue_close", "end_session"} {
 				if got := superviseRequests(t, pool, op); len(got) != 0 {
 					t.Fatalf("%s rows at the merge = %v, want none", op, got)
 				}
@@ -122,7 +122,7 @@ func TestAnOffProjectsMergedRootCloseLingersWithEveryClaimSuspended(t *testing.T
 			everyClaim[issue+"/"+string(role)]++
 		}
 	}
-	if suspended := superviseRequests(t, pool, "suspend"); !sameCounts(suspended, everyClaim) {
+	if suspended := superviseRequests(t, pool, "end_session"); !sameCounts(suspended, everyClaim) {
 		t.Fatalf("the linger suspended %v, want each tree claim once: %v", suspended, everyClaim)
 	}
 	if check := productionCheck(t, pool, "LEGION-208"); check != nil {
@@ -168,7 +168,7 @@ func TestALingeringMembersMergeWaitsInVerifying(t *testing.T) {
 	if got := noticeKinds(t, pool, "LEGION-209"); containsNotice(got, "child-closed") {
 		t.Fatalf("child notices = %v, want no child-closed: the member waits for its checks", got)
 	}
-	for _, op := range []string{"issue_close", "suspend", "start"} {
+	for _, op := range []string{"issue_close", "end_session", "start"} {
 		if got := superviseRequests(t, pool, op); len(got) != 0 {
 			t.Fatalf("%s rows = %v, want none: the linger's rows already stopped the member, and no look starts at the merge", op, got)
 		}
@@ -239,7 +239,7 @@ func TestAMergedRootWaitsWhileItsChildRuns(t *testing.T) {
 		t.Fatalf("the root's status writes = %d done and %d testing, %v; want the one testing", done, testing, err)
 	}
 	assertOutboxCount(t, rig.pool, "linger_close", 0)
-	for _, op := range []string{"suspend", "issue_close"} {
+	for _, op := range []string{"end_session", "issue_close"} {
 		if got := superviseRequests(t, rig.pool, op); len(got) != 0 {
 			t.Fatalf("%s rows = %v, want none while the close waits", op, got)
 		}
@@ -334,7 +334,7 @@ func TestAMergedRootClosesWhenItsLastOpenChildLeaves(t *testing.T) {
 			assertOutboxCount(t, rig.pool, "linger_close", 1)
 			// The linger suspends every claim of the tree; a child the architect parked was suspended
 			// by its own departure first, so only the root's count is exactly one.
-			suspended := superviseRequests(t, rig.pool, "suspend")
+			suspended := superviseRequests(t, rig.pool, "end_session")
 			for _, issue := range []string{"LEGION-208", "LEGION-209"} {
 				for _, role := range claim.Roles {
 					key := issue + "/" + string(role)
@@ -370,7 +370,7 @@ func TestAnIssueReachingMergingOnAMergedPullRequestWaitsForItsTree(t *testing.T)
 	}
 	assertPhase(t, pool, phase.Verifying)
 	assertOutboxCount(t, pool, "linger_close", 0)
-	if got := superviseRequests(t, pool, "suspend"); len(got) != 0 {
+	if got := superviseRequests(t, pool, "end_session"); len(got) != 0 {
 		t.Fatalf("suspend rows = %v, want none while the close waits", got)
 	}
 	assertWaitNotice(t, pool, "LEGION-209")

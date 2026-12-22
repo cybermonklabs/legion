@@ -38,7 +38,7 @@ import (
 // that process with its pod once every worker of the pod has answered, no turn runs and no
 // claim's activity report holds it (roundEnd.holding), or at the round's bound whatever the
 // workers answered and whatever runs, and tells the controller when something holds it past that
-// bound (reconcilePodUpdates, tellUpdateStalled), so a backstop relaunch under it would replace a
+// bound (walkPodUpdates, tellUpdateStalled), so a backstop relaunch under it would replace a
 // process the round is about to replace and start its clock again.
 //
 // The stop itself is the machine's (supervise's backstopStalledTurn), which re-reads the claim's
@@ -49,11 +49,10 @@ import (
 // name the call the agent is actually in (supervise.StallBackstop.Step).
 //
 // Nobody is told from here. What this pass asks for is not what happens — the machine's own
-// fence can leave the turn alone, a wake already parked over the claim takes it, and a
-// suspension held for that turn ends the process rather than replacing it — so the owner is told
-// by the machine's own report of the end it made (stallBackstopped), and a sweep that posts over
-// a claim already told nothing tells nothing. The one thing left here is the notice a store
-// refused, told again at this tick (tellStallsOwed).
+// fence can leave the turn alone, and a wake already parked over the claim takes it — so the
+// owner is told by the machine's own report of the end it made (stallBackstopped), and a sweep
+// that posts over a claim already told nothing tells nothing. The one thing left here is the
+// notice a store refused, told again at this tick (tellStallsOwed).
 func (s *supervision) backstopStalledTurns(ctx context.Context, claims []supervise.Claim) {
 	s.tellStallsOwed(ctx)
 	now := s.plan.clock.Now()
@@ -125,9 +124,9 @@ const stallNoticeBudget = 30 * time.Second
 
 // stallBackstopped is the machine's report of what it did to a stalled turn
 // (supervise.Deps.StallBackstopped), and the only thing that tells the owner: a request the
-// machine answered by leaving the turn alone is told to nobody, and a turn a held suspension
-// ended is told as that. It is called inside the machine's decision, so the row is written on a
-// goroutine of its own, bounded by stallNoticeBudget; the sweep is not waited for, because a
+// machine answered by leaving the turn alone is told to nobody. It is called inside the machine's
+// decision, so the row is written on a goroutine of its own, bounded by stallNoticeBudget; the
+// sweep is not waited for, because a
 // notice whose whole purpose is that somebody hears it should not wait a tick for a tick it does
 // not need.
 //
@@ -286,14 +285,12 @@ const stallBackstopNotice = "worker-stalled"
 // carried.
 //
 // What it says happened is the end the machine reported (supervise.StallBackstopStop.End),
-// never what the sweep asked for and never what the machine set out to do: a turn a suspension
-// was already waiting for ends in that suspension, with nothing launched in its place, and an
-// owner told that the session had come back would go looking for a process that is not there.
-// Every other end reads the same way — a replacement the pacing parked has taken the task back
-// and not replaced the process yet, one the store would not write has stopped the worker and
-// not brought it back, and one whose every try the runtime refused has failed the claim — so
-// each says what is running for the claim now and what the owner is waiting on
-// (stallBackstopEnds).
+// never what the sweep asked for and never what the machine set out to do: a replacement the
+// pacing parked has taken the task back and not replaced the process yet, one the store would
+// not write has stopped the worker and not brought it back, and one whose every try the runtime
+// refused has failed the claim, and an owner told that the session had come back would go
+// looking for a process that is not there. So each end says what is running for the claim now
+// and what the owner is waiting on (stallBackstopEnds).
 //
 // Its opening is the end's too, and not one sentence shared by all of them, because the ends
 // are not one thing done. Its first clause — what the daemon did to the turn — is derived from
@@ -401,7 +398,7 @@ func stallStopClause(words stallEndWords, stop supervise.StallBackstopStop) stri
 // makes about the claim's stalled process. stallStopRefused says what the daemon knows and no
 // more: the runtime did not answer the stop, so the process is one nobody has seen end, and a
 // pod of it goes on holding its node's room and its disk until an operator or the tree's close
-// ends it (supervise's endHeld, stopPrevious). stallProcessNotStopped is the end that asked
+// ends it (supervise's stopPrevious). stallProcessNotStopped is the end that asked
 // for no stop at all, where that room and that disk are what nothing of the daemon's has given
 // back, and where the claim goes on recording the process until the queued launch comes due
 // (supervise's reserveWake, waitOnMachine).
@@ -509,17 +506,16 @@ func stallChargeClause(stop supervise.StallBackstopStop) string {
 // runtime answered with). Where the daemon has queued work — the parked launch, the launch waiting
 // at its issue pod's start gate, the retry of a launch the store refused — the row says what is
 // queued and what can end the claim before that work runs, since nothing writes this owner a
-// second notice when it does: a suspension already waiting ends the wake's turn in a stop
-// (supervise's wakeNow, endHeld), a suspension or a close takes a launch out of the pod's gate
-// (supervise's endPodPark), a lifecycle recheck refuses the launch and leaves the process as it
-// stands (runWake, relaunchRefused), a tree's close drops the queued launch with the process
-// (letGo), and a retry of a launch can run the claim's budget out and fail it (launchTries, fail).
-// Where nothing is queued — suspended, failed — the row says so and names what can bring the
-// claim back or end it, rather than promising a resume or a retry that may never come.
+// second notice when it does: a close takes a launch out of the pod's gate (supervise's
+// endPodPark), a lifecycle recheck refuses the launch and leaves the process as it stands
+// (runWake, relaunchRefused), a tree's close drops the queued launch with the process (letGo),
+// and a retry of a launch can run the claim's budget out and fail it (launchTries, fail). Where
+// nothing is queued — failed — the row says so and names what can bring the claim back or end
+// it, rather than promising a retry that may never come.
 //
 // No row names the stalled process or the stalled turn — not to say the
 // process was stopped, however plainly its end let that process go, and not that the turn was
-// ended: the runtime can refuse a stop and the machine goes on anyway (supervise's endHeld,
+// ended: the runtime can refuse a stop and the machine goes on anyway (supervise's
 // stopPrevious), so both subjects belong to the clauses the daemon derives from the machine's
 // own record of the stop (stallTurnClause, stallStopClause, stallProcessFate). So each row below
 // says what the daemon did to the launch, the session, the claim or the task, and leaves those two
@@ -542,25 +538,20 @@ var stallBackstopEnds = map[supervise.ProcessEnd]stallEndWords{
 		did: "and queued the replacement launch",
 		end: "the launch that replaces it is queued in the daemon's wake pacing, which estimated, when the daemon read it for this notice, that it lets the launch out at " + stallDueWord +
 			": a change to the pacing's queues or to its pace can move that moment earlier or later, for example a wake ahead of it in its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it moves it later. " +
-			"What the park settled is that launch queued and the claim waiting on it until the pacing lets it out. What the pacing lets out then may be nothing at all, or not the launch the park queued — a suspension waiting for this claim, " +
+			"What the park settled is that launch queued and the claim waiting on it until the pacing lets it out. What the pacing lets out then may be nothing at all, or not the launch the park queued — " +
 			"the lifecycle recheck every launch makes refusing this one, the tree's close dropping the queued launch, a take-back the store refuses when that launch comes due, a launch whose own write or start the daemon cannot make, " +
 			"and an operator's task that runs this launch before it is due are among the things that can change it",
 		process: stallProcessKept},
 	supervise.EndRelaunchWaitsForPod: {
 		did: "and queued the replacement launch at its issue's start gate",
 		end: "the launch that replaces it waits at its issue's start gate behind the roles of the issue that start or load their sessions before it, one load at a time, " +
-			"and the replacement starts when the gate grants it its start. A suspension of this claim, a close that retires it, " +
+			"and the replacement starts when the gate grants it its start. A close that retires it " +
 			"or the daemon's own shutdown, which the daemon's next start takes up, can come before that start, and a start refused until the claim's launch budget runs out leaves it failed with nothing started for it",
 		process: stallProcessLetGo},
 	supervise.EndRelaunchPending: {
 		did: "and did not get a replacement started in its place",
 		end: "the launch that replaces it has not started: either its write was refused, which the daemon tries again at its probe interval, or the daemon's own shutdown cut the launch short, which the daemon's next start takes up; " +
-			"and a suspension waiting for this claim, a tree cleanup already reserved or the claim's launch budget running out leaves it suspended or failed with nothing started for it instead",
-		process: stallProcessLetGo},
-	supervise.EndSuspended: {
-		did: "in the suspension that was already waiting for it",
-		end: "a suspension that was already waiting for this claim ran instead of a replacement, and the claim is suspended with nothing queued for it: " +
-			"what it waits on is a resume, or a close that retires it (its tree's, or, for a claim of a child, that child's close as done)",
+			"and a tree cleanup already reserved or the claim's launch budget running out leaves it queued or failed with nothing started for it instead",
 		process: stallProcessLetGo},
 	supervise.EndFailed: {
 		did: "and could not make the replacement, which failed the claim",

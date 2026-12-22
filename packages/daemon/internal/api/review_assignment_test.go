@@ -565,11 +565,11 @@ func TestAnAssignmentLeavesAReviewerThatFailedForAnotherCause(t *testing.T) {
 	}
 }
 
-// A reviewer an operator stopped is retired, and stays so: the route retries a failed reviewer and
+// A reviewer an operator stopped is queued, and stays so: the route retries a failed reviewer and
 // no other, even one that failed on the moved head before the operator stopped it and so still
 // carries that failure (supervise.Claim.FailureCause's doc). The assignment is recorded and nothing
-// is launched. The control is the route whose guard took a retired claim too
-// (supervise.FailedOrRetired), as the machine's retry row does: it relaunches the stopped reviewer.
+// is launched. The control is the route whose guard took a queued claim too
+// (supervise.RunsNothingState), as the machine's retry row does: it relaunches the stopped reviewer.
 func TestAnAssignmentLeavesAReviewerTheOperatorStopped(t *testing.T) {
 	h := newReviewAssignHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
@@ -578,16 +578,16 @@ func TestAnAssignmentLeavesAReviewerTheOperatorStopped(t *testing.T) {
 		t.Fatalf("stop %s = %d, want 200; body %s", token, recorder.Code, recorder.Body)
 	}
 	before, launches := m.Claim(), launchesOf(h)
-	if before.State != supervise.StateRetired || before.FailureCause != supervise.CauseAssignedHeadMoved {
-		t.Fatalf("setup: the stopped reviewer is %s, failed %q; want retired, still carrying the moved head's failure", before.State, before.Failure)
+	if before.State != supervise.StateQueued || before.FailureCause != supervise.CauseAssignedHeadMoved {
+		t.Fatalf("setup: the stopped reviewer is %s, failed %q; want queued, still carrying the moved head's failure", before.State, before.Failure)
 	}
 	recorder := h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": "LEGION-209",
 		"repo": "acme/widgets", "pullRequest": 42, "head": sideHead}, nil)
 	if recorder.Code != http.StatusOK || reviewAssignmentOf(t, h, "LEGION-209") == nil {
 		t.Fatalf("the assignment = %d %s, recorded %+v; want 200 and recorded", recorder.Code, recorder.Body, reviewAssignmentOf(t, h, "LEGION-209"))
 	}
-	if got := m.Claim(); got.State != supervise.StateRetired || launchesOf(h) != launches {
-		t.Fatalf("after the assignment the stopped reviewer is %s, launched %d more times; want it retired, launched no more", got.State, launchesOf(h)-launches)
+	if got := m.Claim(); got.State != supervise.StateQueued || launchesOf(h) != launches {
+		t.Fatalf("after the assignment the stopped reviewer is %s, launched %d more times; want it queued, launched no more", got.State, launchesOf(h)-launches)
 	}
 }
 

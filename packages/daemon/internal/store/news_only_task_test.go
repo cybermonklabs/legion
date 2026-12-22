@@ -39,7 +39,7 @@ func TestATaskOfNewsAloneIsReadBackMarkedSoByBothReadersOfAClaimsTask(t *testing
 				t.Fatal(err)
 			}
 			task.News, task.NewsOnly = news, tc.newsOnly
-			if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, task); err != nil {
+			if _, err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, task); err != nil {
 				t.Fatalf("queue the task: %v", err)
 			}
 

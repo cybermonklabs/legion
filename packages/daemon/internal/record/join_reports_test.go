@@ -115,11 +115,8 @@ func TestAJoinKeepsEachReportUntilItsTaskMoves(t *testing.T) {
 			t.Fatalf("the task after its move keeps %v and %d, want none: a move ends the join's reports", moved.JoinReported, moved.JoinReturnTo)
 		}
 		must(t, records.MoveTask(ctx, tx, task, at, TaskRunning))
-		report(tx, 3, 1)
-		must(t, records.StopTask(ctx, tx, task, "its owner stopped it"))
-		if stopped := readPlan(t, tx, planIssue, 1).Tasks[0]; stopped.JoinReported != nil || stopped.JoinReturnTo != 0 {
-			t.Fatalf("the task after its stop keeps %v and %d, want none: a stop ends the join's reports", stopped.JoinReported, stopped.JoinReturnTo)
-		}
+		// A held task runs nothing, so neither writer takes a report of it.
+		must(t, records.HoldTask(ctx, tx, task, HoldEscalated))
 
 		writers := []struct {
 			name  string
@@ -226,9 +223,9 @@ func TestStepStandsReadsTheJoinedStepsStandingAndReport(t *testing.T) {
 	})
 }
 
-// Admission and the backstop read the same fence for starts that wait for a slot. A queued task
-// for a reported join step is stale, while the other step's task still stands. A work-free start
-// cannot be a slot-waiting row: the outbox validates that every NeedsSlot start carries a task.
+// Admission reads the same fence for starts that wait for a slot. A queued task for a reported join
+// step is stale, while the other step's task still stands. A work-free start cannot be a
+// slot-waiting row: the outbox validates that every NeedsSlot start carries a task.
 func TestOwedJoinedStartsAndSlotWaitFollowEachStepsReport(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -264,7 +261,7 @@ func TestOwedJoinedStartsAndSlotWaitFollowEachStepsReport(t *testing.T) {
 			must(t, err)
 			ids[item.role] = id
 		}
-		check := func(want map[claim.Role]bool, waits bool) {
+		check := func(want map[claim.Role]bool) {
 			t.Helper()
 			owed, err := records.OwedStarts(ctx, tx, "LEGION")
 			must(t, err)
@@ -277,16 +274,12 @@ func TestOwedJoinedStartsAndSlotWaitFollowEachStepsReport(t *testing.T) {
 					t.Fatalf("OwedStarts row = %+v, want role/standing %v", row, want)
 				}
 			}
-			got, err := records.WaitsForItsSlot(ctx, tx, key)
-			if err != nil || got != waits {
-				t.Fatalf("WaitsForItsSlot(%s) = %t, %v; want %t", key, got, err, waits)
-			}
 		}
-		check(map[claim.Role]bool{claim.RoleTester: true, claim.RoleReviewer: true}, true)
+		check(map[claim.Role]bool{claim.RoleTester: true, claim.RoleReviewer: true})
 		must(t, records.ReportJoinedStep(ctx, tx, key, 1, plan.DefaultTask, 2, 0))
-		check(map[claim.Role]bool{claim.RoleTester: false, claim.RoleReviewer: true}, true)
+		check(map[claim.Role]bool{claim.RoleTester: false, claim.RoleReviewer: true})
 		must(t, records.FinishOutbox(ctx, tx, ids[claim.RoleReviewer], ""))
-		check(map[claim.Role]bool{claim.RoleTester: false}, false)
+		check(map[claim.Role]bool{claim.RoleTester: false})
 
 		start := SuperviseRequest{Op: "start", Tree: key, Role: claim.RoleTester, Generation: 1,
 			Phase: phase.Testing, PlanTask: plan.DefaultTask, NeedsSlot: true}
@@ -298,6 +291,6 @@ func TestOwedJoinedStartsAndSlotWaitFollowEachStepsReport(t *testing.T) {
 		must(t, err)
 		_, err = records.EnqueueID(ctx, tx, row)
 		must(t, err)
-		check(map[claim.Role]bool{claim.RoleTester: false}, false)
+		check(map[claim.Role]bool{claim.RoleTester: false})
 	})
 }

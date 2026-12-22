@@ -51,8 +51,8 @@ func OwnerClaim(issue Issue) (claim.Token, error) {
 // Any of these notices on a child with no parent goes to the tree root, never to the child's own
 // architect: a failed claim is passed over by the walk anyway, but a stalled one still holds its
 // role and would be told of its own stall, and the outbox can publish a child's close or status
-// change while the child's own architect still holds its role, before its suspension or close
-// lands. On a root each walk ends at the root, as every walk from the root does.
+// change while the child's own architect still holds its role, before the end of its session or
+// its close lands. On a root each walk ends at the root, as every walk from the root does.
 func NoticeStartsAtParent(kind NoticeKind, role claim.Role) bool {
 	aboutItsArchitect := role == claim.RoleArchitect &&
 		(kind == "worker-died" || kind == "worker-stalled" || kind == ProviderErrorsNotice || kind == ClaimWriteRefusedNotice)
@@ -63,9 +63,11 @@ func NoticeStartsAtParent(kind NoticeKind, role claim.Role) bool {
 // it, through its parents, whose architect claim holds its role (runs), else the tree root
 // (issue.Tree), whose architect is the tree's own claim. The daemon starts a child's architect
 // with the child's first phase, and starts a failed one again at the child's next phase start.
-// While a child's architect does not hold its role, which supervise.HoldsRole decides (and the
-// daemon's holdsRole over the machine's live view), the child's notices go on up to the architect
-// above it.
+// While a child's architect does not hold its role for the walk (WalkHolds: it failed, or its
+// session ended while no start that brings it work is queued), the child's notices go on up to the
+// architect above it. A reader in a transaction weighs the claims the store records
+// (ArchitectRuns); the daemon's outbox weighs its machines' live view by the same rule, which also
+// passes over a claim a decision in flight is stopping.
 // An issue whose key makes no claim token has no architect and owns nothing (TreeByKey), so a walk
 // that starts at one ends at the tree root.
 //
@@ -136,28 +138,78 @@ func TreeByKey(members []Issue) map[string]Issue {
 }
 
 // ClaimEnded is whether a claim in state will not hold its role again: the daemon does not
-// supervise it (""), or it failed or retired. A child's own architect that failed does start again,
+// supervise it (""), or it failed. A child's own architect that failed does start again,
 // at its child's next phase start (workflow's reviveArchitect); a notice for an ended claim waits
-// while a start that brings it work is queued (internal/daemon's architectComing). A suspended
-// claim has not ended: a resume starts its agent again — the operator's resume or deliver whoever
-// suspended it (`legion claims resume`), and the controller's any suspension but the operator's
-// (supervise.Claim.HeldAgainst) — and so does the workflow's
-// next start of its role for a claim the workflow suspended, which for a child's own architect is
-// the child's next first phase start (workflow's StartFirstPhase), or, after its tree's linger,
-// the re-admission's start of a child past admitted (admit's startMidPhaseMembers).
+// while a start that brings it work is queued (internal/daemon's architectComing). A queued claim
+// has not ended: the workflow's next start of its role starts it again on its recorded session,
+// which for a child's own architect is the child's next first phase start (workflow's
+// StartFirstPhase), or, after its tree's linger, the re-admission's start of a child past admitted
+// (admit's startMidPhaseMembers).
 func ClaimEnded(state supervise.ClaimState) bool {
-	return state == "" || supervise.FailedOrRetired(state)
+	return state == "" || state == supervise.StateFailed
 }
 
-// ArchitectRuns is the owner walk's runs for a reader in a transaction (ReadOwnerWalk): it reads
-// in tx the architect claims of tree's issues in one statement (Store.RoleClaims), and answers
-// whether a token's claim holds its role as the store records it (supervise.HoldsRole, the whole
-// rule for such a reader). A token the store holds no claim for holds no role, and neither does
-// one of an issue outside tree, which the read did not cover. project is the claim project token
-// (claim.ProjectToken); an issue whose key makes no claim token has no claim, so it is left out of
-// the read. The daemon's outbox reads the same rule over the machine's live view and also passes
-// over a claim whose process a decision in flight is stopping (the daemon's holdsRole), which no
-// record shows.
+// SessionEnded is whether a claim in state that records session has had its session ended: it runs
+// nothing (supervise.RunsNothingState) and records a session. An end — the agent's own exit, a stop
+// by the controller or a person, the daemon's end of the session — leaves the claim queued over the
+// session it kept, while a claim that never launched records none.
+func SessionEnded(state supervise.ClaimState, session string) bool {
+	return supervise.RunsNothingState(state) && session != ""
+}
+
+// WalkHolds is the one rule for whether an architect's claim holds its role for the owner walk
+// (OwningIssue), whoever reads it: holds, the reader's own reading of whether the claim holds its
+// role (supervise.HoldsRole over the record, ArchitectRuns; the daemon's machine view, which also
+// knows a stop in flight), unless its session has ended (SessionEnded) and no start that brings it
+// work is coming (coming, StartsComing). Nothing starts such an architect before the next start of
+// its role: a listener's wake starts only a tree root's architect, and neither the boot nor a
+// project's resume starts one. So whatever is addressed to it — a notice, a member's news, a
+// worker's report or question, a CI result — would wait with no bound, or be lost with the
+// session's topic: it goes on up to the architect above it. A root's architect stays the end of
+// every walk of its tree, so a root's notices still wait for its next start.
+func WalkHolds(holds bool, state supervise.ClaimState, session string, coming bool) bool {
+	return holds && (!SessionEnded(state, session) || coming)
+}
+
+// StartsComing reads in tx, for each issue of tree, the issues of one tree by key, whose architect
+// claim ended answers true for, whether a start that brings that architect work is queued
+// (RoleRun.StartQueued), by the architect's token, in one read of their runs (Store.RoleRuns). A
+// token it was not asked about is absent, which reads as no start coming. project is the tree's
+// claim project token.
+func StartsComing(ctx context.Context, store Store, tx pgx.Tx, project string, tree map[string]Issue,
+	ended func(claim.Token) bool) (map[claim.Token]bool, error) {
+	var keys []RoleRunKey
+	for _, issue := range tree {
+		token, err := claim.NewToken(project, issue.Key, claim.RoleArchitect)
+		if err != nil || !ended(token) {
+			continue
+		}
+		keys = append(keys, RunKey(token, issue, claim.RoleArchitect))
+	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	runs, err := store.RoleRuns(ctx, tx, keys)
+	if err != nil {
+		return nil, fmt.Errorf("read the queued starts of %d architects whose sessions ended: %w", len(keys), err)
+	}
+	coming := make(map[claim.Token]bool, len(keys))
+	for _, key := range keys {
+		coming[key.Token()] = runs[key.Token()].StartQueued()
+	}
+	return coming, nil
+}
+
+// ArchitectRuns is the owner walk's runs for a reader in a transaction (ReadOwnerWalk, and the
+// news holders' default, NewsClaims): it reads in tx the architect claims of tree's issues in one
+// statement (Store.RoleClaims), and the queued starts of those whose sessions ended in one more
+// (StartsComing), and answers whether a token's claim holds its role for the walk as the store
+// records it (WalkHolds over supervise.HoldsRole). A token the store holds no claim for holds no
+// role, and neither does one of an issue outside tree, which the read did not cover. project is
+// the claim project token (claim.ProjectToken); an issue whose key makes no claim token has no
+// claim, so it is left out of the read. The daemon's outbox weighs its machines' live view by the
+// same rule (its ownerRuns and liveOwnerRuns), which also passes over a claim whose process a
+// decision in flight is stopping, which no record shows.
 func ArchitectRuns(ctx context.Context, store Store, tx pgx.Tx, project string, tree map[string]Issue) (func(claim.Token) bool, error) {
 	tokens := make([]claim.Token, 0, len(tree))
 	for key := range tree {
@@ -169,9 +221,19 @@ func ArchitectRuns(ctx context.Context, store Store, tx pgx.Tx, project string, 
 	if err != nil {
 		return nil, err
 	}
+	holds := func(token claim.Token) bool {
+		c := held[token]
+		return c != nil && supervise.HoldsRole(c.State)
+	}
+	coming, err := StartsComing(ctx, store, tx, project, tree, func(token claim.Token) bool {
+		return holds(token) && SessionEnded(held[token].State, held[token].Session)
+	})
+	if err != nil {
+		return nil, err
+	}
 	return func(token claim.Token) bool {
 		c := held[token]
-		return c != nil && supervise.HoldsRole(c.State, c.SuspendedBy)
+		return c != nil && WalkHolds(holds(token), c.State, c.Session, coming[token])
 	}, nil
 }
 

@@ -55,14 +55,10 @@ func TestTheReadOfAProjectHoldsEachRetrosRating(t *testing.T) {
 	})
 }
 
-// A plugin from before PlanRatingContract can finish its in-progress retro without a rating
-// after a daemon deploy. The same completion is refused on the current contract before the
-// deploy. The test rolls back the stored plugin contract and removes the plan node to match
-// what the old release left, without changing the running turn.
-//
-// The retro requires no newer plugin, so ending its turn leaves the adopted implementer idle.
-// The merge's step record follows the retro's completion on the issue's records lane, so the
-// project read after the seven step records catches any plan or rating the new daemon wrote.
+// Restart during the retro's turn with the old contract in the claim and no plan in Dispatch.
+// Refusing the same completion before restart isolates the stored plugin contract as the reason
+// it is accepted afterward. The merge's step record follows the retro's completion on the issue's
+// records lane, so the project read after the seven records catches any plan or rating written.
 func TestAnOldPluginsRetroCompletesWithNoRatingAcrossTheDeploy(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
@@ -85,12 +81,17 @@ func TestAnOldPluginsRetroCompletesWithNoRatingAcrossTheDeploy(t *testing.T) {
 		r.deleteNode(plan)
 	})
 	implementer.waitState(supervise.StateWorking)
-	if got := r.d.claim(implementer.token).PluginContract; got != old {
-		t.Fatalf("the booted daemon reads %s at plugin contract %d, want %d: this case proves nothing", implementer.token, got, old)
+	kept := r.d.claim(implementer.token)
+	if kept.PluginContract != old || kept.Locator == nil {
+		t.Fatalf("the booted daemon reads %s at plugin contract %d with process %v, want %d on a process: this case proves nothing", implementer.token, kept.PluginContract, kept.Locator, old)
 	}
 
 	r.finish(implementer, "", r.retroCompletion(nil), phase.Merging)
 	implementer.waitState(supervise.StateIdle)
+	if after := r.d.claim(implementer.token); after.PluginContract != old || after.Locator == nil || after.Locator.Incarnation != kept.Locator.Incarnation {
+		t.Fatalf("after its retro's turn the daemon records %s at plugin contract %d on %v, want the old plugin's session kept: contract %d on %s",
+			implementer.token, after.PluginContract, after.Locator, old, kept.Locator.Incarnation)
+	}
 	r.merge()
 	var steps stepRecordsRead
 	r.waitSteps("the seven records of the walk whose retro gave no rating", func(got stepRecordsRead) error { steps = got; return stepsHold(got, stepRecordsSeven) })

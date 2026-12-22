@@ -174,9 +174,9 @@ func TestTheOpeningIsOwedToAnAcceptingChildsRowOnlyWhereAChildsArchitectHoldsIt(
 			seedTold(t, pool, root, record.AudienceHolder, took3)
 			seedTold(t, pool, child, record.AudienceHolder, took3)
 			seedTold(t, pool, root, record.AudienceArchitect, took3)
-			seedArchitectClaimIn(t, pool, root, root, 4, supervise.StateWorking, "")
+			seedArchitectClaimIn(t, pool, root, root, 4, supervise.StateWorking)
 			if tc.own {
-				seedArchitectClaimIn(t, pool, root, child, 4, supervise.StateWorking, "")
+				seedArchitectClaimIn(t, pool, root, child, 4, supervise.StateWorking)
 			}
 			engine := testEngine(config.DesignGateRootIssues, nil)
 
@@ -292,7 +292,7 @@ func TestAGateEventThatMovesNothingTellsNobody(t *testing.T) {
 
 // Under more than one gated step, the message is of the standing of every step the deployment
 // gates, not of the one row the event names. The start of a merger that has not started is held
-// while any required step is closed (the outbox's designGateClosed over classify.StandingGate), so
+// while any required step is closed (classify.StandingGate), so
 // an "opened" message sent while another document is still under review would say that a merge
 // the closed gate held is released while the gate still holds it (dispatch://INFRA-714/spec R5,
 // under the steps INFRA-1272 gates). The opening is told at the spec's own approval and at no
@@ -334,7 +334,7 @@ func TestTheGateMessageIsOfEveryGatedStepAndNotTheOneTheEventNames(t *testing.T)
 }
 
 // The message and the merger's start hold ask one question, so they read one predicate
-// (classify.StandingGate, the outbox's designGateClosed). A step the deployment gates that
+// (classify.StandingGate). A step the deployment gates that
 // nothing has registered names no document, so the hold passes it over; a message decided over a
 // predicate that let such a step hold the work would say nothing at all while the hold moved,
 // which is what a step list that grew left behind (dispatch://INFRA-714/spec R5).

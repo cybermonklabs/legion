@@ -254,9 +254,9 @@ control_edit() {
       # tester's later start in a plan of several tasks asks for a fresh session. The start's own
       # FreshSession is taken only by a claim that failed or retired (the outbox's startRetry), and
       # c's tester is live in its session at its second start, so the start names its step as
-      # another agent's instead: the outbox suspends the live claim for that agent's step
-      # (prepareClaimForStep), and the resume leaves its session behind for a new one (supervise's
-      # revive).
+      # another agent's instead: the outbox ends the live claim's session for that agent's step
+      # (prepareClaimForStep), and the next start leaves that session behind for a new one
+      # (supervise's revive).
       edit_file=packages/daemon/internal/workflow/effects_start_requests.go edit_function=started
       edit_old=$'\tstart := startRequest(s, role, worker, task, entry, marks)'
       edit_new=$'\tstart := startRequest(s, role, worker, task, entry, marks)\n\tif role == claim.RoleTester && entry > 1 && s.plan != nil && len(s.plan.Tasks) > 1 {\n\t\tstart.Agent += "#fresh-session"\n\t}'

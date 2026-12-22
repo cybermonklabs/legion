@@ -362,9 +362,8 @@ func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point b
 // nothing about whether the session is working.
 //
 // It reads the stopped sessions too (SessionIncludingStopped), so a session the listener knows
-// and that is not running is a recipient whose copy the listener stores for it, not an exclusion:
-// a broadcast to a team of suspended Legion sessions reaches each of them when it runs again. A
-// session the listener knows nothing about is still missing from the map, and still excluded.
+// and that is not running is a recipient whose copy the listener stores for it, not an exclusion.
+// A session the listener knows nothing about is still missing from the map, and still excluded.
 //
 // The reads run broadcastResolveConcurrency at a time under one budget taken from the
 // request's context (broadcastResolveAllowance) on the server's clock, and those two together

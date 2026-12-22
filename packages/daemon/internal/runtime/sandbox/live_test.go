@@ -1532,9 +1532,9 @@ func (r *liveRig) networkPathFailure(pod *corev1.Pod) error {
 }
 
 // suspend is a role-process stop. It leaves the issue pod in place; its launcher reports the
-// child exit, so Runtime.Suspend returns only after that role's process is gone.
+// child exit, so Runtime.Stop returns only after that role's process is gone.
 func (r *liveRig) suspend(c *liveClaim) error {
-	if err := r.rt.Suspend(r.ctx, *c.loc); err != nil {
+	if err := r.rt.Stop(r.ctx, *c.loc); err != nil {
 		return err
 	}
 	c.loc, c.state = nil, stateSuspended

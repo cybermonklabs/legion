@@ -1285,13 +1285,17 @@ func (s *seeding) slot(issue string, index int, taken, released time.Time) {
 }
 
 // claim writes one role's turn on the issue: the moment the role started to work and the moment
-// it stopped, which is the stretch the facts count as time in a turn.
+// it stopped, which is the stretch the facts count as time in a turn. It writes what Dispatch
+// observes of a daemon at or above the API's claim-words entry: the claim's word, `running`, and
+// whether it is in a turn (legion.InTurnFieldPrefix), true from the start and false from the end,
+// where the word stays `running` between turns.
 func (s *seeding) claim(issue, role string, started, ended time.Time) {
 	if !s.observed {
 		return
 	}
-	s.observe(issue, legion.ClaimFieldPrefix+role, `"working"`, started)
-	s.observe(issue, legion.ClaimFieldPrefix+role, `"idle"`, ended)
+	s.observe(issue, legion.ClaimFieldPrefix+role, `"running"`, started)
+	s.observe(issue, legion.InTurnFieldPrefix+role, `true`, started)
+	s.observe(issue, legion.InTurnFieldPrefix+role, `false`, ended)
 }
 
 // deploymentRole is the role the deployment defines whose step Spec.DeploymentStep writes: a name

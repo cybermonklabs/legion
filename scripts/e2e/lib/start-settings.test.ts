@@ -4176,7 +4176,7 @@ describe("start settings controls", () => {
       names: ["4: GH_TOKEN (through $run_gh)"],
     },
     {
-      title: "a function that hands its arguments to python3 (pack-memory-probe.sh:530)",
+      title: "a function that hands its arguments to python3 (pack-memory-probe.sh:505)",
       lines: [
         'measure() { local label=$1; shift; python3 "$peak" --label "$label" "$@"; }',
         "measure first --env JJ_RANDOMNESS_SEED=100",
@@ -4188,17 +4188,17 @@ describe("start settings controls", () => {
       ],
     },
     {
-      title: "a seed from a function's argument (pack-memory-probe.sh:1498)",
+      title: "a seed from a function's argument (pack-memory-probe.sh:1471)",
       lines: ['measure "$copy" "$@" --env "JJ_RANDOMNESS_SEED=$seed" -- "$jj"'],
       names: ["2: JJ_RANDOMNESS_SEED"],
     },
     {
-      title: "a seed from arithmetic (pack-memory-probe.sh:1501)",
+      title: "a seed from arithmetic (pack-memory-probe.sh:1474)",
       lines: ['measure "$copy" --env "JJ_RANDOMNESS_SEED=$((seed + 1))" -- "$jj"'],
       names: ["2: JJ_RANDOMNESS_SEED"],
     },
     {
-      title: "a seed in a subshell (pack-memory-probe.sh:1731)",
+      title: "a seed in a subshell (pack-memory-probe.sh:1649)",
       lines: ['(cd "$cwd" && measure "$copy" --env "JJ_RANDOMNESS_SEED=$((300 + n))" -- "$jj")'],
       names: ["2: JJ_RANDOMNESS_SEED"],
     },

@@ -82,7 +82,7 @@ func parkedFor(clock supervise.Clock, wait time.Duration) supervise.WakePace {
 
 // lettingOutAtOnce is a wake pacing on clock that lets every paced launch out at its join: a pacer
 // over a limiter that paces nothing. The pacing is on all the same, so each launch is paced, as
-// the wake lines it writes say, and its let-out is told the daemon (supervise.Deps.WakeLetOut).
+// the wake lines it writes say.
 func lettingOutAtOnce(clock supervise.Clock) supervise.WakePace {
 	pace := wakePaceOf(wakepace.New(0, 1, nil), clock)
 	pace.Interval, pace.Rate, pace.Burst = time.Minute, 1, 1

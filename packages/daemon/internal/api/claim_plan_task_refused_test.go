@@ -41,7 +41,7 @@ func readyPlanAgent(t *testing.T, h *harness, agent claim.Agent) claim.Token {
 // phases row last named impl-a's claim (implementersOfTwoTasks), a `planTask` that is no task of
 // the plan (bb, a misspelling of b) and a `planTask` that is a task of the plan with no step of the
 // implementer (c, the tester's) are each refused 409 PLAN_TASK_NOT_OF_ROLE at every action of the
-// agent door (stop, retry, suspend, resume, fresh session, compact), with a `claim` named and
+// agent door (stop, retry, fresh session, compact), with a `claim` named and
 // without, and at the operator's spawn, naming the plan's tasks or the tasks that have a step of
 // the implementer. Each refusal launches nothing and leaves both claims as they were, impl-a's
 // among them, which the role's row names.
@@ -84,7 +84,7 @@ func TestAPlanTaskThatStandsForNoStepOfTheRoleIsRefused(t *testing.T) {
 			launches := len(h.runtime.Calls())
 
 			for _, route := range []string{
-				"/legion/v1/agents/stop", "/legion/v1/agents/retry", "/legion/v1/agents/suspend", "/legion/v1/agents/resume",
+				"/legion/v1/agents/stop", "/legion/v1/agents/retry",
 				"/legion/v1/claims/fresh-session", "/legion/v1/claims/compact",
 			} {
 				for _, named := range []claim.Token{"", implB} {
@@ -151,8 +151,8 @@ func TestControllerStopNamesTheStoppedClaim(t *testing.T) {
 			}
 			var answer map[string]any
 			decodeInto(t, recorder, &answer)
-			if answer["claim"] != string(token) || answer["state"] != "retired" {
-				t.Fatalf("stop answer = %v, want claim %s retired", answer, token)
+			if answer["claim"] != string(token) || answer["state"] != "queued" {
+				t.Fatalf("stop answer = %v, want claim %s queued", answer, token)
 			}
 		})
 	}
@@ -220,8 +220,8 @@ func TestStopNamingAPlanTaskSelectsItsClaimAmongSameRole(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("stop naming task b beside two live implementer claims = %d %s, want 200", recorder.Code, recorder.Body)
 	}
-	if got := h.stored(b).State; got != supervise.StateRetired {
-		t.Fatalf("impl-b is %s, want retired", got)
+	if got := h.stored(b).State; got != supervise.StateQueued {
+		t.Fatalf("impl-b is %s, want queued", got)
 	}
 	if got := h.stored(a).State; got != supervise.StateReady {
 		t.Fatalf("impl-a is %s, want ready", got)

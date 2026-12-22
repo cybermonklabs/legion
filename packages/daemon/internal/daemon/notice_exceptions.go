@@ -20,11 +20,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // noticeExceptionSubjects is where the Envoy listener reports a role-lane forward it could not
@@ -188,9 +190,10 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 // state the listener reported it in: a session that will answer for itself is no failure of the
 // row's, so it costs no error line per attempt, where a publish that did fail still costs one.
 // A role no session holds is held for its architect while that architect's claim can hold it
-// again, or while its claim has ended (no claim, failed or retired) and a start that brings it
+// again, or while its claim has ended (no claim, or a failed one) and a start that brings it
 // work is queued, or, with no claim, it has just made one (architectComing), and finishes
-// undelivered once nobody will. The listener's refusal of the message itself
+// undelivered once nobody will. A notice held for a tree root's architect whose session ended
+// starts it again, as a message to it does (wakeRootForNotice). The listener's refusal of the message itself
 // (notify.ErrMessageRefused) is returned as the run's failure and ends the row at that run, with one
 // ERROR line and no follow-up of the kind (messageRefused, permanentRefusal, finishRefused) but the
 // record below. Any other failure is the row's, retried on its backoff. A notice of a pod that no
@@ -271,6 +274,9 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 	if ended := architectEnded(tree, state); ended != "" {
 		return r.finishNoticeForEndedArchitect(ctx, row, payload, tree, architect, state, ended)
 	}
+	if err := r.wakeRootForNotice(ctx, tree, architect); err != nil {
+		return fmt.Errorf("start the architect %s for its notice of %s: %w", architect, row.Issue, err)
+	}
 	return fmt.Errorf("%w: %s holds no role for %s: %w", errNoticeWaits, architect, row.Issue, published)
 }
 
@@ -297,6 +303,41 @@ func (r *outbox) finishNoticeForEndedArchitect(ctx context.Context, row record.O
 		"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "because", ended)
 	return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect,
 		fmt.Sprintf("not delivered: its architect %s will not hold its role again: %s", architect, ended))
+}
+
+// A kept root session may have no start queued after it exits. Reuse the role-message
+// wake so the notice waits for the architect to reclaim its topic.
+func (r *outbox) wakeRootForNotice(ctx context.Context, tree treeSnapshot, architect claim.Token) error {
+	root := tree.root
+	own, err := claim.NewToken(tree.project, root.Key, claim.RoleArchitect)
+	if err != nil || own != architect || r.pool == nil || r.records == nil {
+		return nil
+	}
+	held := r.supervisedClaim(architect)
+	if held.State != supervise.StateQueued || held.Session == "" || !record.InWorkflow(root) || root.Lingers() {
+		return nil
+	}
+	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		run, err := r.records.RoleRun(ctx, tx, architect, root, claim.RoleArchitect)
+		if err != nil {
+			return err
+		}
+		run.Claim = nil
+		if _, coming := workflow.ArchitectStartPending(root, 0, run); coming {
+			return nil
+		}
+		start, err := record.NewOutboxRow(root.Key, workflow.SessionWakeRow(root, pods.WakeRoleMessage, string(architect)), r.now())
+		if err != nil {
+			return err
+		}
+		if err := r.records.Enqueue(ctx, tx, start); err != nil {
+			return err
+		}
+		pg.OnCommit(ctx, func() {
+			r.log.Info("outbox notice starts the root architect whose session ended", "issue", root.Key, "architect", architect)
+		})
+		return nil
+	})
 }
 
 // noReaderNoticeEnded writes how the notice row row of a pod no path can read ended for recipient,
@@ -545,7 +586,9 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	if err != nil {
 		return err
 	}
-	if !holdsRole(held) {
+	// A claim the daemon's end left queued holds its role still, so a notice waits for its next
+	// start — unless its tree is finished, when no start is coming (stoppedWithTree).
+	if !holdsRole(held) || supervise.RunsNothingState(held.State) {
 		root, lingers, err := r.issueTree(ctx, issue)
 		if err != nil {
 			return err
@@ -817,7 +860,7 @@ func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) 
 			if err != nil {
 				return err
 			}
-			if owner, err := noticeArchitect(route.project, route.issues, issue, notice, r.holdsItsRole); err == nil && slices.Contains(architects, owner) {
+			if owner, err := noticeArchitect(route.project, route.issues, issue, notice, r.ownerRuns(route.coming)); err == nil && slices.Contains(architects, owner) {
 				released = append(released, row)
 			}
 		}

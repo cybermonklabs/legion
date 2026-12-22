@@ -375,7 +375,7 @@ func TestPodUpdateBackgroundOfAFailedOrSuspendedClaimHoldsNothing(t *testing.T) 
 	rig.reportsNothingRunning(claim.RoleImplementer)
 	rig.reportsBackgroundWork(claim.RoleTester, "async-job")
 	rig.reportsBackgroundWork(claim.RolePlanner, "subagent")
-	rig.suspendBy(claim.RoleTester, supervise.SuspendedByDaemon)
+	rig.endSession(claim.RoleTester)
 	if c := rig.claimOf(claim.RoleTester); c.UpdateRound != podUpdateRound || c.UpdateSignalledAt == nil {
 		t.Fatalf("the suspended tester = round %q answered=%t, want the round open on it and its answer standing",
 			c.UpdateRound, c.UpdateSignalledAt != nil)
@@ -438,6 +438,10 @@ func TestPodUpdateBackgroundReportedInTheLaunchTurnRefusesTheReplacement(t *test
 	}
 	if reason := fmt.Sprint(refusals[0]["reason"]); !strings.Contains(reason, string(claim.RoleImplementer)) || !strings.Contains(reason, "async-job") {
 		t.Errorf("the refusal's reason is %q, want it to name the implementer and the async job its report names", reason)
+	}
+	completions := loggedMessages(t, rig.logs.String(), "supervise: pod update replacement operation completed")
+	if len(completions) != 1 || completions[0]["outcome"] != "refused" {
+		t.Errorf("the replacement operation's completion was logged %+v, want one line whose outcome is refused", completions)
 	}
 
 	rig.clock.advance(time.Minute)
@@ -531,7 +535,7 @@ func TestPodUpdateBackgroundViewOfALaterLaunchReadsAsNoReport(t *testing.T) {
 	// round's own pod, so the live read finds a later launch than that row.
 	group := rig.snapshot()
 	read := rig.claimOf(claim.RoleImplementer).Generation
-	rig.suspendBy(claim.RoleImplementer, supervise.SuspendedByDaemon)
+	rig.endSession(claim.RoleImplementer)
 	rig.resumeInPod(claim.RoleImplementer)
 	rig.settleAll()
 	if c := rig.claimOf(claim.RoleImplementer); c.Generation <= read || c.UpdateSignalledAt == nil {
@@ -539,7 +543,7 @@ func TestPodUpdateBackgroundViewOfALaterLaunchReadsAsNoReport(t *testing.T) {
 			c.Generation, c.UpdateSignalledAt != nil, read)
 	}
 
-	rig.s.reconcilePodUpdates(rig.ctx, group)
+	rig.s.walkNow(rig.ctx, group)
 
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("the pod was replaced %d times over a relaunch of the implementer that has sent no report", len(calls))
@@ -573,7 +577,7 @@ func TestPodUpdateBackgroundOfAClaimInAnotherPodHoldsNothing(t *testing.T) {
 	rig.displacedInto(claim.RoleTester, podUpdateReplacementPod)
 	rig.settleAll()
 
-	rig.s.reconcilePodUpdates(rig.ctx, group)
+	rig.s.walkNow(rig.ctx, group)
 
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("the pod was replaced %d times with the issue's claims in two pods", len(calls))

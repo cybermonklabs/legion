@@ -510,8 +510,8 @@ func closeReadAgain(now time.Time, unreadSince time.Time) time.Time {
 // the issue in verifying over it), the stored wait with the moment of the entry, since when the
 // issue waits (GitHub's merged_at of the merge), read on the issue as the move wrote it
 // (storeEnteredWait), the row that writes close-wait.md, the first read of the checks, and one
-// close-waits notice to the owning architect. It starts nobody and suspends nothing: no role works
-// the wait, the claims and the pod stand, and the idle release frees the pod.
+// close-waits notice to the owning architect. It starts nobody and ends no session: no role works
+// the wait, and the claims and the pod stand.
 //
 // The merge ends the change it merged (changeMerged), whose reasons it marks merged, and it records
 // whether the merger's completion of the generation that merged is still owed
@@ -1547,9 +1547,9 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 // step and no reader reads that end (standingStep), each task of the run ended where it stands
 // (endTasks), as a leave ends them, so a task held for the verifying ends with the rest and the own
 // state the last move leaves is done's, the issue written where its tasks put it (putScope), and
-// child-closed to the architect above a child. The lingering tree owns worker retirement and pod
-// suspension. The production-check and retro handlers suspend the pod only when neither has open
-// work.
+// child-closed to the architect above a child. The last check or retro queues pod cleanup when no
+// other claim still needs it. This status write does not end a session; the tree's final close
+// ends any remaining sessions.
 func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScope, row Row) error {
 	status := PhaseStatus(row.To)
 	if err := e.status(ctx, tx, s.issue, status, ""); err != nil {

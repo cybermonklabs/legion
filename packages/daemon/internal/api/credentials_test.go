@@ -70,7 +70,7 @@ func controllerGrant(t *testing.T, h *harness) GrantResponse {
 // grant and a grant it already minted redeems nothing, as the shipped daemon revokes a session's
 // capability and grants on death, retirement, and teardown.
 func TestAClaimLeavingItsRunningStatesRevokesItsSecretAndGrants(t *testing.T) {
-	for _, exit := range []string{"died", "suspended", "stopped"} {
+	for _, exit := range []string{"died", "ended", "stopped"} {
 		t.Run(exit, func(t *testing.T) {
 			h := newCredentialHarness(t, &tokenSource{})
 			token, boot := h.launch("LEGION-208", claim.RoleImplementer)
@@ -92,12 +92,12 @@ func TestAClaimLeavingItsRunningStatesRevokesItsSecretAndGrants(t *testing.T) {
 			switch exit {
 			case "died":
 				h.relaunch(token)
-			case "suspended":
-				if err := machine.Handle(h.ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
-					t.Fatalf("suspend: %v", err)
+			case "ended":
+				if err := machine.Handle(h.ctx, supervise.RequestEnd{Claim: token, Reason: "the daemon ended the session"}); err != nil {
+					t.Fatalf("end the session: %v", err)
 				}
 			case "stopped":
-				if err := machine.Handle(h.ctx, supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
+				if err := machine.Handle(h.ctx, supervise.RequestStop{Claim: token, By: supervise.AskedByOperator}); err != nil {
 					t.Fatalf("stop: %v", err)
 				}
 			}

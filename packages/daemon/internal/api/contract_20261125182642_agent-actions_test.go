@@ -38,20 +38,17 @@ func init() {
 	})
 }
 
-// agentActionBodies is one AgentActionResponse per state of agentActionStates, the sources of
-// suspendSources taken in turn for `suspendedBy` and, one further on, for `suspensionHeldBy`: there
-// are more states than sources, so every source is carried at both keys. Each carries the retry's
-// `phaseNotRestarted` too, which the claim start entry added (claimStartContract), so the records
-// from that entry on describe it and shapeAnswer takes it off every record below.
+// agentActionBodies is one AgentActionResponse per state of agentActionStates. Each carries the
+// retry's `phaseNotRestarted` too, which the claim start entry added (claimStartContract), so the
+// records from that entry on describe it and shapeAnswer takes it off every record below. No body
+// carries `suspendedBy`, `suspensionHeld` or `suspensionHeldBy`, which the claim-suspension-removed
+// entry took off the answer (optionalKeysNoLongerWritten).
 func agentActionBodies() []any {
 	bodies := make([]any, 0, len(agentActionStates))
-	for i, state := range agentActionStates {
+	for _, state := range agentActionStates {
 		bodies = append(bodies, AgentActionResponse{
 			State:             state.Value,
 			Claim:             "legion-legion-legion-209-tester",
-			SuspendedBy:       suspendSources[i%len(suspendSources)].Value,
-			SuspensionHeld:    true,
-			SuspensionHeldBy:  suspendSources[(i+1)%len(suspendSources)].Value,
 			PhaseNotRestarted: "legion-legion-legion-209-tester stays failed, and the start of its phase testing waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state",
 		})
 	}

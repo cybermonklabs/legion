@@ -40,7 +40,7 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 	project := cfg.Projects[cfg.Project]
 	return workflow.Config{
 		Project: cfg.Project, Steps: cfg.Gates.Steps(),
-		Linger: cfg.Linger, ProductionCheckBound: cfg.ProductionCheckBound, WorkerSilence: cfg.WorkerSilence,
+		Linger: cfg.Linger, ProductionCheckBound: cfg.ProductionCheckBound,
 		AcceptancePluginContract: api.AcceptancePluginContract(),
 		LaunchFailureLimit:       cfg.LaunchFailureLimit,
 		ProductionCheckRole:      project.ProductionCheck,

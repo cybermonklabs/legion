@@ -82,12 +82,13 @@ type Store interface {
 	// (Issue.NextChangeStart) only where it records a new issue, and leaves a recorded issue's to
 	// PutNextChangeStart and FillNextChangeStartHead.
 	PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) error
-	// PutStandingNotingGatewayClass writes issue as PutStanding does, and answers the outbox key
+	// PutStandingNotingGatewayClass writes issue as PutStanding does, and answers what the write did
+	// that the daemon's writer acts on once it commits (StandingWrite): the outbox key
 	// (OutboxRow.Issue) of the gateway_class row the write queued, where it is a first write of an
 	// issue that starts now (Issue.StartsNow) or a write that moves the issue's gateway class, or ""
-	// where it queued none: the daemon's writer wakes that row's lane on commit, and no lane for a
-	// write that queued no row.
-	PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) (string, error)
+	// where it queued none, so the writer wakes that row's lane on commit, and no lane for a write
+	// that queued no row; and whether the write moved the over mark of the issue's claims.
+	PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) (StandingWrite, error)
 	// BindSlot records an effective approval, or marks that approval as owing a slot again.
 	BindSlot(ctx context.Context, tx pgx.Tx, issue string, binding SlotBinding) error
 	// ClearSlotBinding ends the approval's claim to a slot.
@@ -362,7 +363,7 @@ type Store interface {
 	// merges as the run of that task's place names it at the issue's generation, open or ended
 	// (PullRequestRowOfLatestRun), and MergePullRequestRow's where that place has no run there or
 	// the issue has no plan rows: the merge a reader of the merging task's work judges
-	// (workflow's PhaseFinished, MergingAt, closeMerged's callers; FillIdleClaimsAt's MergedInMerging).
+	// (workflow's PhaseFinished, MergingAt, closeMerged's callers).
 	// PutPullRequest refuses its record, naming the read.
 	MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
 	TaskPullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)
@@ -578,7 +579,7 @@ type Store interface {
 	SessionClaimsTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error)
 	// ArchitectIssueOfSession is the issue of the architect claim that the agent session holds in
 	// the tree, and whether it holds one. It reads the claim in any state, as SessionClaimsTree
-	// does: a suspended architect's session is still the session of its claim, and a write in
+	// does: a queued architect's session is still the session of its claim, and a write in
 	// Dispatch names that session.
 	ArchitectIssueOfSession(ctx context.Context, tx pgx.Tx, tree, session string) (string, bool, error)
 	// SessionOfTree says whether a claim of the tree recorded the agent session: as its session now,
@@ -615,7 +616,7 @@ type Store interface {
 	// trees the pass measures (TreeMember) — one read of what the agents of every tree are doing,
 	// for a pass that judges every tree of the project and may make no read per tree. A claim of an
 	// issue that is no member moves no tree (QuietTrees), so it is not read: a done child's
-	// retired claims, kept for ever, stay out of every pass.
+	// queued claims, kept for ever, stay out of every pass.
 	//
 	// project is the claim project token (claim.ProjectToken): `claims.project` holds the token,
 	// lowercased and alphanumeric, not the Dispatch project key the issue records carry (the
@@ -627,9 +628,8 @@ type Store interface {
 	// such an issue, with the queued time of the task it holds that no turn has confirmed, the
 	// moment its start under way began where it has not reached its agent's ready, when a report
 	// first found gone the process it records and when the launch it is owed was raised, the
-	// oldest start that names the claim the outbox holds and the wake of a released pod coming
-	// back for it, both keyed by the claim, and each claim a start the outbox holds names on such
-	// an issue that the project holds no claims row of.
+	// oldest start that names the claim the outbox holds, keyed by the claim, and each claim a
+	// start the outbox holds names on such an issue that the project holds no claims row of.
 	// It is what the admission pass reads for the slots reading of the tick notice, and what the
 	// daemon's state source reads for its projection, so the two read a holder's roles through
 	// one statement. The slots are the ones the caller's transaction holds. projectToken is the
@@ -799,8 +799,10 @@ type Store interface {
 	RecordCloseComment(ctx context.Context, tx pgx.Tx, key string, commentID int64, now time.Time) error
 	ClearCloseCommentAttempt(ctx context.Context, tx pgx.Tx, key string, attempted time.Time) error
 	// IssueClaims is every stored claim of issue in project (the claims' project token), in any
-	// state, with its stored role, ordered by token: what a walk over every claim of an issue
-	// reads (workflow's claimTargets), so each row it writes names one stored claim.
+	// state, with its stored role and over mark, ordered by token: what a walk over every claim of
+	// an issue reads (workflow's claimTargets), so each row it writes names one stored claim, and
+	// what the removal of a removed task's working copies reads to pass over an over claim's
+	// delivery (the daemon's removeTaskCopy).
 	IssueClaims(ctx context.Context, tx pgx.Tx, project, issue string) ([]IssueClaim, error)
 	// ClearGeneration empties the facts one generation of issue owns: a merged or closed pull
 	// request, the last generation's reading of a still-open one (the next generation runs on the
@@ -1107,14 +1109,14 @@ type Store interface {
 	// RunOfEntry reads the run of the claim's reported entry for role at generation, even when
 	// a newer run of that claim has started or the claim works another role at the same entry.
 	RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, role claim.Role, entry int64) (Run, bool, error)
+	// TasksOfClaim is each task of issue whose run at generation token runs, whatever its mark,
+	// once each in byte order (Postgres.TasksOfClaim): several where a keyed agent's claim ran the
+	// steps of several tasks.
+	TasksOfClaim(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) ([]string, error)
 	// StepStands says whether token runs an open run of issue at generation whose place's phase is
 	// at and whose task is neither held nor stopped (Postgres.StepStands): whether a delivery or a
 	// start queued for at on that run is still its claim's work.
 	StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error)
-	// WaitsForItsSlot says whether issue owes a worker a current start that waits for its
-	// admission slot while no slot of the issue stands, by the task/run fence admission reads
-	// (Postgres.WaitsForItsSlot), so an obsolete start cannot silence a released worker's backstop.
-	WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 	// MarkOwnerStepTold records whom the owner-step of the run step names reached, told: the
 	// daemon's outbox writes it as the listener takes the notice (Postgres.MarkOwnerStepTold). A
 	// new run has reached nobody, and no notice of it has ended.
@@ -1159,7 +1161,7 @@ type Store interface {
 	PendingLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error)
 	// DropLateCount drops the late count kept under the record id.
 	DropLateCount(ctx context.Context, tx pgx.Tx, id string) error
-	// StepAgentClaims is each claim not retired whose agent a fact of issue can start or end a
+	// StepAgentClaims is each claim not over whose agent a fact of issue can start or end a
 	// step of: the issue's own claims and the architect of its tree.
 	StepAgentClaims(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error)
 	// PutPlan stores version v of the plan of v's issue at v's generation, with the tasks it
@@ -1522,25 +1524,21 @@ type Store interface {
 	// ControllerNoticePending says whether the outbox of the Dispatch project key project still
 	// holds an unpublished controller notice of kind, so a wake is never queued behind an
 	// identical one. Issue "" reads every issue of the project, which is what a wake about the
-	// project alone asks; an issue, and with it a role and a claim, narrow the read to that one
-	// claim's own rows, for a kind whose notice stands per claim (NoticePerClaim): a claim token
-	// to the rows that name it (Notice.Claim), and a role with no token to that role's rows that
-	// name no claim, its own claim's. A role and a token of "" narrow nothing further, so an issue
-	// alone reads every row of that issue.
-	ControllerNoticePending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issue string, role claim.Role, token claim.Token) (bool, error)
+	// project alone asks; an issue narrows the read to that issue's rows, which is what a kind
+	// keyed by its issue asks (the tree-stalled notice, admit's wakeController).
+	ControllerNoticePending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issue string) (bool, error)
 	// ControllerNoticesPending is that same read made of many issues at once: the issues among
 	// issues whose own unpublished controller notice of kind the outbox of the Dispatch project
 	// key project still holds, as a set keyed by issue. It is the one statement above with the
 	// issue term taken as a list, in the caller's own transaction, so every issue's answer here is
-	// the answer ControllerNoticePending gives it; role narrows each issue's rows to that role
-	// exactly as it does there, and a role of "" narrows nothing. No issues at all reads nothing —
-	// the query is not made — and a wake about the project alone, which names no issue, is the
-	// single read's ask and not this one's.
+	// the answer ControllerNoticePending gives it. No issues at all reads nothing — the query is
+	// not made — and a wake about the project alone, which names no issue, is the single read's
+	// ask and not this one's.
 	//
 	// It is for the caller that must ask this of every root of one pass and may make no read per
 	// root: the stalled-tree rule asks it of the trees it is about to tell (admit's
 	// tellStalledTrees), on every pass (the pass rule on admit's Admission.Apply) and every boot.
-	ControllerNoticesPending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issues []string, role claim.Role) (map[string]struct{}, error)
+	ControllerNoticesPending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issues []string) (map[string]struct{}, error)
 
 	// PersonHandoverPending says whether outbox still holds a dispatch_status row of issue whose
 	// kind is PersonHandoverStatusRow: a finished row is deleted, so any such row
@@ -1722,6 +1720,18 @@ type Store interface {
 	// again (UndeliveredHookPrompts.Message), leaving when it is due as it is. With no window to
 	// join it opens one: a new row made at now and due window after now.
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
+	// CollectProviderError names the one claim of first (ControllerNotice.ProviderErrors), whose
+	// run of provider errors reached the notice threshold, in project's open provider-errors
+	// controller notice, inside tx, and answers whether this call opened that notice. The notice
+	// it joins is project's provider-errors controller notice that carries a batch, that no run
+	// has had (never attempted, under no lease) and that is still due after now, the soonest due
+	// first; it takes that row's lock. A published or retried row is closed, since a change of its
+	// payload would change what its outbox key published. Joining inserts the claim in claim
+	// order, names no claim and no role, and gives the notice the batch's reason, leaving when it
+	// is due as it is; a claim the batch names already adds nothing. With no notice to join it
+	// opens first on issue, due window after now. Two calls that both find no notice would each
+	// open one, so the caller orders its calls (internal/daemon's fact serializer).
+	CollectProviderError(ctx context.Context, tx pgx.Tx, project, issue string, first ControllerNotice, now time.Time, window time.Duration) (opened bool, err error)
 	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
 	RecordLiveStartFailure(ctx context.Context, tx pgx.Tx, token claim.Token, identity supervise.StartObligation, launchGeneration uint64, lastErr string) (bool, error)
 	RecordRefusedStart(ctx context.Context, tx pgx.Tx, project, issue string, generation uint64, owedEffect int64, why string) (bool, error)

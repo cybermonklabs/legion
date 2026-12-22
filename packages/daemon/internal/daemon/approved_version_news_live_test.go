@@ -59,7 +59,8 @@
 // before that record, is seeded and checked nothing there. The driver uses no Go symbol the change
 // adds: the start path's functions are main's own, and it reads and writes the told record in SQL
 // alone, so the script can build it against a base commit's daemon, which is the run's negative
-// control.
+// control. It reads a claim's state through claimHeldIn, which reads the claim's word and turn
+// from the operator's view (api.ClaimWordOf, api.InTurn), so that base must serve the claim words.
 //
 // No session of part one runs the legion plugin or writes a transcript, so part one has no
 // contract refusal of the plugin to read, which part two fails a run on (sessionsContractRefusal).
@@ -608,8 +609,9 @@ func (r *versionNewsLive) connect(member *versionNewsIssue, role claim.Role, bef
 	c := &versionNewsClaimant{r: r, token: token, tree: member.tree, issue: member.key, role: role, session: session,
 		sh: dialShim(t, address, launch.BootToken), arrived: make(chan struct{}, 1)}
 	r.await("the shim of "+string(token)+" connected", versionNewsWait, func() (bool, string) {
-		state := r.d.claim(token).State
-		return state == string(supervise.StateShimConnected), "state " + state
+		served, stored := r.d.claim(token), storedClaimState(t, r.st.Pool(), token)
+		return claimHeldIn(served, supervise.StateShimConnected, func() supervise.ClaimState { return stored }),
+			fmt.Sprintf("served %s (inTurn %t), stored %s", served.State, served.InTurn, stored)
 	})
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl", AgentID: session, PluginContract: versionNewsPluginContract(),
@@ -836,8 +838,8 @@ func (c *versionNewsClaimant) startTurn() {
 	c.mu.Unlock()
 	c.send(shimwire.AgentStart{})
 	c.r.await(c.name()+" in a turn", versionNewsWait, func() (bool, string) {
-		state := c.r.d.claim(c.token).State
-		return state == string(supervise.StateWorking), "state " + state
+		served := c.r.d.claim(c.token)
+		return claimHeldIn(served, supervise.StateWorking, nil), fmt.Sprintf("served %s (inTurn %t)", served.State, served.InTurn)
 	})
 }
 
@@ -856,8 +858,8 @@ func (c *versionNewsClaimant) endTurn() {
 	c.mu.Unlock()
 	c.send(shimwire.AgentEnd{})
 	c.r.await(c.name()+" out of its turn", versionNewsWait, func() (bool, string) {
-		state := c.r.d.claim(c.token).State
-		return state != string(supervise.StateWorking), "state " + state
+		served := c.r.d.claim(c.token)
+		return !served.InTurn, fmt.Sprintf("served %s (inTurn %t)", served.State, served.InTurn)
 	})
 }
 

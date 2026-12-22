@@ -267,18 +267,18 @@ func TestAShimThatCannotReadFallsBackToItsPodsReadingLauncher(t *testing.T) {
 	if reads := conn.WorkspaceWorkReads(); len(reads) != 1 || !slices.Equal(reads[0].MergedHeads, heads) {
 		t.Fatalf("the tester's shim was asked %+v, want one read that carries the merged heads %q", reads, heads)
 	}
-	if reads := launcherReads(g, workerToken); len(reads) != 1 || reads[0].Issue != testTree || reads[0].AllHeads || !slices.Equal(reads[0].MergedHeads, heads) {
-		t.Fatalf("the pod's launcher was sent %+v, want one read of %s with the ordinary scope and the merged heads %q", reads, testTree, heads)
+	if reads := launcherReads(g, workerToken); len(reads) != 1 || reads[0].Issue != testTree || !slices.Equal(reads[0].MergedHeads, heads) {
+		t.Fatalf("the pod's launcher was sent %+v, want one read of %s with the merged heads %q", reads, testTree, heads)
 	}
 }
 
 // A legacy role shim's clean reply cannot prove there is no side head. The runtime asks the same
-// pod's launcher for its wider all-head read, keeping any work that read finds.
-func TestALegacyShimFallsBackToItsPodsAllHeadRead(t *testing.T) {
+// pod's launcher for its read, which counts side heads, keeping any work that read finds.
+func TestALegacyShimFallsBackToItsPodsLauncherRead(t *testing.T) {
 	t.Parallel()
 	head := strings.Repeat("e", 40)
 	g := newRig(t, nil, withWorkspaceRead(shimwire.WorkspaceWorkResult{
-		OK: true, Head: head, Count: 1, Commits: []string{head}, AllHeads: true,
+		OK: true, Head: head, Count: 1, Commits: []string{head},
 	}))
 	loc := g.spawn(workerSpec(t))
 	recordClaims(t, g, loc)
@@ -291,14 +291,14 @@ func TestALegacyShimFallsBackToItsPodsAllHeadRead(t *testing.T) {
 		t.Fatalf("legacy shim fallback = %+v, %v; want the launcher's work in the same pod", work, err)
 	}
 	reads := launcherReads(g, workerToken)
-	if len(reads) != 1 || !reads[0].AllHeads || !slices.Equal(reads[0].MergedHeads, heads) {
-		t.Fatalf("launcher reads = %+v; want one all-head read with %q", reads, heads)
+	if len(reads) != 1 || !slices.Equal(reads[0].MergedHeads, heads) {
+		t.Fatalf("launcher reads = %+v; want one read with %q", reads, heads)
 	}
 }
 
 // A partial read from an old shim is not a no-reader decline: an operator confirmation must not
 // turn the shim's unexamined side heads into permission to release the pod.
-func TestALegacyShimWithoutAnAllHeadReaderIsNotANoReaderDecline(t *testing.T) {
+func TestALegacyShimWithoutALauncherReaderIsNotANoReaderDecline(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
 	loc := g.spawn(workerSpec(t))
@@ -671,8 +671,8 @@ func TestAStaleReviewerCannotHideIssueWorkspaceWork(t *testing.T) {
 		if reads := shim.WorkspaceWorkReads(); len(reads) != 1 || !slices.Equal(reads[0].MergedHeads, heads) {
 			t.Fatalf("the reviewer's shim was asked %+v, want one read carrying %q", reads, heads)
 		}
-		if sent := g.workspaceReadsSent(); len(sent) != 1 || sent[0].AllHeads || !slices.Equal(sent[0].MergedHeads, heads) {
-			t.Fatalf("the launcher was sent %+v, want one ordinary read carrying %q", sent, heads)
+		if sent := g.workspaceReadsSent(); len(sent) != 1 || !slices.Equal(sent[0].MergedHeads, heads) {
+			t.Fatalf("the launcher was sent %+v, want one read carrying %q", sent, heads)
 		}
 	})
 

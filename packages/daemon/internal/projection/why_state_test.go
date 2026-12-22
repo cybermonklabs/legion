@@ -3,7 +3,6 @@ package projection
 import (
 	"context"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -18,8 +17,6 @@ import (
 // and the fixture below holds an issue of every state and of every fill the daemon can render
 // from this record:
 //
-//   - claim_stopped, read first and whatever slot the issue holds: LEGION-100 is at work in a
-//     slot of the cap and its tree's architect is stranded, LEGION-101's own phase worker is;
 //   - waiting, the sentence the line already rendered for the member (LEGION-200), with one more
 //     clause for a member a link holds as well (LEGION-201);
 //   - blocked, the three judgements the published list has merged by then: the cycle of
@@ -37,8 +34,7 @@ import (
 // merging without live bindings, so they stand only in `admission.held` under at_work:
 // LEGION-700, whose tree's architect is reading the head its worker built, LEGION-701, whose
 // retro implementer is at work, and LEGION-702, whose merger rests between turns. All three
-// are in a running tree. The fixture hands any stranded claim to the claim_stopped arm first,
-// so the last arm reads a resting claim as work, not as a stopped claim.
+// are in a running tree, so the last arm reads a resting claim as work.
 //
 // Two more stand past their review and are working on nothing, and each is served `unlisted`
 // with the sentence of its held word: LEGION-703, which the daemon holds from its retro, where
@@ -83,10 +79,9 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 			},
 		}},
 		issues: []record.Issue{
-			// The tree whose work has stopped: its architect's claim is stranded, and its child
-			// LEGION-101's implementer is. LEGION-110 is held at admitted by two Dispatch links.
+			// A tree at work in a slot of the cap, and its child held at admitted by two Dispatch
+			// links.
 			lineIssue("LEGION-100", "LEGION-100", "in_progress", phase.Accepting, "A"),
-			lineIssue("LEGION-101", "LEGION-100", "in_progress", phase.Implementing, "B"),
 			lineIssue("LEGION-110", "LEGION-100", "todo", phase.Admitted, "C"),
 			// The two queued roots of the line, the second of them held by a link as well.
 			lineIssue("LEGION-200", "LEGION-200", "todo", phase.Admitted, "D"),
@@ -184,25 +179,13 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 		}
 		return token
 	}
-	// The stranded set is the daemon's own judgement, handed to the projection: the tree
-	// architect of LEGION-100, suspended, and the implementer of LEGION-101, failed. The
-	// implementer of LEGION-500 is a live claim and no part of it, so that issue is at work.
-	stranded := []supervise.Claim{
-		{Token: token("LEGION-100", claim.RoleArchitect), Project: "legion", Tree: "LEGION-100", Issue: "LEGION-100",
-			Role: claim.RoleArchitect, State: supervise.StateSuspended},
-		{Token: token("LEGION-101", claim.RoleImplementer), Project: "legion", Tree: "LEGION-100", Issue: "LEGION-101",
-			Role: claim.RoleImplementer, State: supervise.StateFailed},
-	}
 	// The workers of the issues in accepting, retro and merging, and the one the park
 	// suspended. The three of the running tree are a claim at work, a second at work and a
 	// third resting between its turns (supervise.StateIdle, one of the four states record's
 	// measure counts as no work under way), which is the pair of shapes the last arm must
-	// answer alike: the daemon will prompt an idle worker, and the set above is where a claim
-	// nothing will wake is named. The suspended worker of LEGION-711 is in no stranded set
-	// either, and for the reason the judgement itself gives: it refuses a tree that does not run
-	// (workflow.Stranded, over record.TreeRuns), so a park strands nothing and every answer
-	// about that tree is the last arm's.
-	claims := append([]supervise.Claim{
+	// answer alike: the daemon will prompt an idle worker. Every answer about the parked tree is
+	// the last arm's, since the tree does not run (record.TreeRuns).
+	claims := []supervise.Claim{
 		{Token: token("LEGION-500", claim.RoleImplementer), Project: "legion", Tree: "LEGION-500", Issue: "LEGION-500",
 			Role: claim.RoleImplementer, State: supervise.StateWorking, Session: "ses_implementer_500"},
 		{Token: token("LEGION-700", claim.RoleArchitect), Project: "legion", Tree: "LEGION-700", Issue: "LEGION-700",
@@ -212,10 +195,10 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 		{Token: token("LEGION-702", claim.RoleMerger), Project: "legion", Tree: "LEGION-700", Issue: "LEGION-702",
 			Role: claim.RoleMerger, State: supervise.StateIdle, Session: "ses_merger_702"},
 		{Token: token("LEGION-711", claim.RoleImplementer), Project: "legion", Tree: "LEGION-710", Issue: "LEGION-711",
-			Role: claim.RoleImplementer, State: supervise.StateSuspended, Session: "ses_implementer_711"},
-	}, stranded...)
+			Role: claim.RoleImplementer, State: supervise.StateQueued, Session: "ses_implementer_711"},
+	}
 
-	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: claims, Stranded: stranded, Now: projectedAt})
+	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: claims, Now: projectedAt})
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
@@ -245,10 +228,6 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 		t.Fatalf("LEGION-201 stands in the line and carries no waitingLine: %#v", got.Issues["LEGION-201"])
 	}
 	answers := map[string]api.WhyView{
-		"LEGION-100": {State: api.WhyClaimStopped,
-			Reason: "Its phase is accepting and its tree's architect claim is stranded at suspended, so nothing will wake it."},
-		"LEGION-101": {State: api.WhyClaimStopped,
-			Reason: "Its phase is implementing and its implementer is stranded at failed, so nothing will wake it."},
 		// Neither root has a priority, so each waits after P3 and its sentence says so.
 		"LEGION-200": {State: api.WhyWaiting,
 			Reason: "It has not started. It has no priority, so it waits after every issue at P0 to P3. " +
@@ -310,63 +289,5 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 	if line.Reason != "It has not started. It has no priority, so it waits after every issue at P0 to P3. "+
 		"It is 2nd of 2 issues with no priority that have not started, in Dispatch's delivery rank." {
 		t.Errorf("LEGION-201's waitingLine.reason = %q, want the place alone", line.Reason)
-	}
-}
-
-// The claim_stopped answer names the stranded claim as the state names a claim elsewhere. Two
-// claims of one issue can hold one role: LEGION-801's stranded worker is a
-// second agent of the implementer role, `implementer-2`, and its answer names that claim by its
-// token beside the role, so it reads apart from LEGION-802's, whose stranded worker is the role's
-// own claim and is named by the role alone. Each case holds the values its answer is built from
-// (the role, the claim's token, the state it stopped in), not the sentence.
-func TestTheClaimStoppedAnswerNamesTheStrandedClaimByItsClaim(t *testing.T) {
-	second, err := claim.AgentToken("legion", "LEGION-801", "implementer-2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	own, err := claim.NewToken("legion", "LEGION-802", claim.RoleImplementer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stranded := []supervise.Claim{
-		{Token: second, Project: "legion", Tree: "LEGION-801", Issue: "LEGION-801",
-			Role: claim.RoleImplementer, State: supervise.StateFailed},
-		{Token: own, Project: "legion", Tree: "LEGION-802", Issue: "LEGION-802",
-			Role: claim.RoleImplementer, State: supervise.StateFailed},
-	}
-	store := projectionStore{issues: []record.Issue{
-		lineIssue("LEGION-801", "LEGION-801", "in_progress", phase.Implementing, "A"),
-		lineIssue("LEGION-802", "LEGION-802", "in_progress", phase.Implementing, "B"),
-	}}
-	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION",
-		Claims: stranded, Stranded: stranded, Now: projectedAt})
-	if err != nil {
-		t.Fatalf("Project: %v", err)
-	}
-	role, failed := string(claim.RoleImplementer), string(supervise.StateFailed)
-	for _, want := range []struct {
-		key string
-		// names are the values the answer must hold, and leaves those it must not.
-		names, leaves []string
-	}{
-		{key: "LEGION-801", names: []string{role, string(second), failed}},
-		{key: "LEGION-802", names: []string{role, failed}, leaves: []string{string(own)}},
-	} {
-		why := got.Issues[want.key].Why
-		if why == nil || why.State != api.WhyClaimStopped {
-			t.Errorf("%s's why = %+v, want claim_stopped", want.key, why)
-			continue
-		}
-		for _, value := range want.names {
-			if !strings.Contains(why.Reason, value) {
-				t.Errorf("%s's answer %q does not name %q", want.key, why.Reason, value)
-			}
-		}
-		for _, value := range want.leaves {
-			if strings.Contains(why.Reason, value) {
-				t.Errorf("%s's answer %q names %q, want the role's own claim named by its role alone",
-					want.key, why.Reason, value)
-			}
-		}
 	}
 }

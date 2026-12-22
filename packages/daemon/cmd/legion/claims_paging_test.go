@@ -16,12 +16,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 )
 
-// pagedClaims is the operator list the paging tests serve: three claims in token order, the two
-// failed ones on the first page and on the second, and the sweep's record.
+// pagedClaims is the operator list the paging tests serve: three claims in token order, each in its
+// claim word as the daemon's operator list serves it, the two that failed to start on the first
+// page and on the second, and the sweep's record.
 var pagedClaims = []api.OperatorClaim{
-	{Token: "legion-legion-legion-208-architect", Tree: "LEGION-208", Issue: "LEGION-208", Role: "architect", State: "ready", Generation: 1},
-	{Token: "legion-legion-legion-209-implementer", Tree: "LEGION-208", Issue: "LEGION-209", Role: "implementer", State: "failed", Generation: 1},
-	{Token: "legion-legion-legion-210-tester", Tree: "LEGION-208", Issue: "LEGION-210", Role: "tester", State: "failed", Generation: 1},
+	{Token: "legion-legion-legion-208-architect", Tree: "LEGION-208", Issue: "LEGION-208", Role: "architect", State: string(api.ClaimRunning), Generation: 1},
+	{Token: "legion-legion-legion-209-implementer", Tree: "LEGION-208", Issue: "LEGION-209", Role: "implementer", State: string(api.ClaimFailedToStart), Generation: 1},
+	{Token: "legion-legion-legion-210-tester", Tree: "LEGION-208", Issue: "LEGION-210", Role: "tester", State: string(api.ClaimFailedToStart), Generation: 1},
 }
 
 // listDaemon serves the operator list of claims: in pages of two with next where paged, else, as a
@@ -217,59 +218,5 @@ func TestClaimsRetryFailedPagesToTheEnd(t *testing.T) {
 		if wantGets := map[bool]int{true: 2, false: 1}[paged]; gets != wantGets {
 			t.Errorf("retry --failed (paged %t) read the list in %d requests, want %d", paged, gets, wantGets)
 		}
-	}
-}
-
-// Plain `legion state` names a stranded claim's suspender from the operator list read to its end:
-// LEGION-208's implementer, released and never brought back, is named as released though its claim
-// is only on the list's second page, as TestPlainStateNamesTheClaimsNothingWillWake names it from a
-// whole list.
-func TestPlainStatePagesTheSuspendersToTheEnd(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
-	served := `{"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
-		`"pendingStatusWrites":[],` +
-		`"issues":{"LEGION-208":{"key":"LEGION-208","generation":1,"phase":"implementing","status":"in_progress","tree":"LEGION-208",` +
-		`"architect":{"session":"ses_legion-208_architect","state":"ready","pluginContract":48},` +
-		`"workers":{"implementer":{"claim":{"session":"ses_legion-208_implementer","state":"suspended","pluginContract":48}}}}},` +
-		`"strandedClaims":[{"issue":"LEGION-208","role":"implementer","state":"suspended"}]}`
-	claims := []api.OperatorClaim{
-		{Token: "legion-legion-legion-208-architect", Issue: "LEGION-208", Role: "architect", State: "ready", PluginContract: 48},
-		{Token: "legion-legion-legion-208-implementer", Issue: "LEGION-208", Role: "implementer", State: "suspended", SuspendedBy: "released", PluginContract: 48},
-	}
-	var mu sync.Mutex
-	pages := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path != claimsRoute {
-			_, _ = w.Write([]byte(served))
-			return
-		}
-		if r.Header.Get("Authorization") != "Bearer operator-token" {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		mu.Lock()
-		pages++
-		mu.Unlock()
-		answer := api.OperatorClaims{Claims: claims[:1], Next: string(claims[0].Token)}
-		if r.URL.Query().Get("after") == string(claims[0].Token) {
-			answer = api.OperatorClaims{Claims: claims[1:]}
-		}
-		_ = json.NewEncoder(w).Encode(answer)
-	}))
-	defer server.Close()
-	t.Chdir(t.TempDir())
-	t.Setenv("LEGION_ISSUE", "")
-	t.Setenv("LEGION_DAEMON_URL", server.URL)
-	var out, errb bytes.Buffer
-	args := []string{"legion", "state", "--operator-token-file", writeFile(t, "operator-token", "operator-token\n")}
-	if code := run(context.Background(), args, &out, &errb); code != 0 {
-		t.Fatalf("legion state = %d, stderr %q", code, errb.String())
-	}
-	if want := "released, woken over ten minutes ago and the pod never came back LEGION-208 implementer"; !strings.Contains(out.String(), want) {
-		t.Fatalf("legion state printed %q, want the released claim named from the list's second page: %q", out.String(), want)
-	}
-	if pages != 2 {
-		t.Errorf("legion state read %d pages of the list, want both", pages)
 	}
 }

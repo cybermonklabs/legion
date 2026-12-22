@@ -578,8 +578,8 @@ func slotRuleReaders() []slotRuleReader {
 				pool := migratedPool(t)
 				const root, member = "ACME-170", "ACME-171"
 				seedTreeAndMemberForProject(t, pool, acmeProject, root, member, phase.Retro, 1, false)
-				token := putWorkerClaimForProject(t, pool, acmeProject, root, member, claim.RoleImplementer, 1, supervise.StateSuspended,
-					supervise.SuspendedByDaemon)
+				token := putWorkerClaimForProject(t, pool, acmeProject, root, member, claim.RoleImplementer, 1, supervise.StateQueued)
+
 				seedStandingEntry(t, pool, record.PhaseRow{Issue: member, Role: claim.RoleImplementer, Claim: token},
 					seededEntry, seededEntryTask(member), fixedNow)
 				tickThrough(t, pool, ruledAdmission(t, 2, rule, silent()), "the pass")

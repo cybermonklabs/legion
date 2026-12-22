@@ -52,8 +52,7 @@ const endPoll = 20 * time.Millisecond
 // told to stop and that did not stop (OpEnd): it is the session the daemon's own child leads,
 // sudo's or the helper's, and so every process of this user's in it was started for that one op,
 // by the helper or by something the helper started. A process that left the session (setsid) is
-// not in it: the detached codegraph build of warm-codegraph is the one such process a helper
-// starts, on purpose.
+// not in it, and no helper starts one.
 //
 // The end is in order first: each such process is sent SIGTERM and then SIGCONT, so a helper the
 // pane user stopped goes on and handles the SIGTERM as a daemon's stop — it ends the group of

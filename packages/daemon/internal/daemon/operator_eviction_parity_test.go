@@ -15,6 +15,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -44,19 +46,21 @@ func runOperatorParity(t *testing.T, keep bool, tc operatorParityCase) operatorP
 	r := newIssueRig(t)
 	onTheClaimsStore(r.sup, st, keep)
 	const issue, tree = "LEGION-209", "LEGION-208"
+	parent := tree
+	records := record.NewStore()
+	putOutboxIssue(t, st.Pool(), records, runningRoot(tree, phase.Implementing))
+	putOutboxIssue(t, st.Pool(), records, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Tree: tree, Title: "child", Parent: &parent, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "V"})
 	life, err := st.OpenTreeLifecycle(ctx, "legion", tree, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
 	token := mustClaimToken(t, issue, claim.RoleTester)
-	c := supervise.Claim{Token: token, Project: "legion", Tree: tree, Issue: issue, Role: claim.RoleTester,
-		TreeEpoch: life.Epoch, Generation: 1, State: supervise.StateRetired, Session: "ses-fixed", SessionFile: "/sessions/fixed.jsonl",
-		Failure: "fixed failure", FailureCause: supervise.CauseDied}
-	if err := st.PutClaim(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	loadRetiredMachine(t, r.sup, token)
-	requireRetiredMachines(t, r.sup, keep)
+	putOverClaim(t, st, st.Pool(), supervise.Claim{Token: token, Project: "legion", Tree: tree, Issue: issue, Role: claim.RoleTester,
+		TreeEpoch: life.Epoch, Generation: 1, Session: "ses-fixed", SessionFile: "/sessions/fixed.jsonl",
+		Failure: "fixed failure", FailureCause: supervise.CauseDied})
+	loadOverMachine(t, r.sup, token)
+	requireOverMachines(t, r.sup, keep)
 	gate := make(chan struct{})
 	var gateOnce sync.Once
 	r.rt.HoldResume(func() { <-gate })
@@ -83,7 +87,7 @@ func runOperatorParity(t *testing.T, keep bool, tc operatorParityCase) operatorP
 	response := httptest.NewRecorder()
 	server.Handler.ServeHTTP(response, req)
 	if response.Code == http.StatusNotFound {
-		t.Fatalf("%s did not reach the retired claim: %s", tc.name, response.Body.String())
+		t.Fatalf("%s did not reach the over claim: %s", tc.name, response.Body.String())
 	}
 	stored, found, err := st.ClaimOfProject(ctx, "legion", token)
 	if err != nil || !found {
@@ -98,13 +102,17 @@ func runOperatorParity(t *testing.T, keep bool, tc operatorParityCase) operatorP
 	return result
 }
 
+// Each of the operator's requests on one claim answers an over claim (queued, its issue done) the
+// same, logs the same and leaves the same stored claim whether the daemon still holds the claim's
+// machine or has evicted it. The operator's suspend, resume and forget-session are not asked: this
+// daemon answers them 410 ROUTE_REMOVED without reading the body or the claim
+// (removedSuspensionRoute).
 func TestOperatorRequestsMatchBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []operatorParityCase{
-		{name: "stop"}, {name: "suspend"}, {name: "resume"},
+		{name: "stop"},
 		{name: "deliver", body: api.DeliverRequest{Task: "fixed task"}},
-		{name: "retry"}, {name: "forget-session", body: api.ForgetSessionRequest{Session: "ses-fixed"}},
-		{name: "compact"}, {name: "release-names"}, {name: "close"},
+		{name: "retry"}, {name: "compact"}, {name: "release-names"}, {name: "close"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			retained := runOperatorParity(t, true, tc)

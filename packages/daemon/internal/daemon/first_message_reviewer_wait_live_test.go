@@ -69,7 +69,7 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 		}
 		r.await("the reviewer's claim created and waiting", 3*time.Minute, func() bool {
 			view, found := r.heldClaim(reviewer)
-			return found && view.State == string(supervise.StateLaunching) &&
+			return found && claimHeldIn(view, supervise.StateLaunching, func() supervise.ClaimState { return storedClaimState(t, r.st.Pool(), reviewer) }) &&
 				strings.Contains(view.LastStartFailure, "no pull request is recorded")
 		})
 		// The launch is tried again at most 30 seconds apart, each try logged: the first try and at
@@ -112,7 +112,7 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 		}
 		r.await("the second reviewer's claim waiting", 3*time.Minute, func() bool {
 			view, found := r.heldClaim(reviewer2)
-			return found && view.State == string(supervise.StateLaunching) &&
+			return found && claimHeldIn(view, supervise.StateLaunching, func() supervise.ClaimState { return storedClaimState(t, r.st.Pool(), reviewer2) }) &&
 				strings.Contains(view.LastStartFailure, "no pull request is recorded")
 		})
 		// A person moves the issue to backlog: the stand-in Dispatch the daemon reads moves, and
@@ -129,18 +129,20 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 			},
 		})
 		// The second issue is its tree's root, and this rig's linger is zero, so the tree's cleanup
-		// retires its claims at once, the waiting reviewer's among them: it is released, retired
-		// with no process. (A child that leaves, or a root that lingers, has its waiting reviewer
-		// suspended at the next try instead: TestReviewerWaitingForPullRequestStopsWhenIssueLeaves.)
+		// ends its claims' sessions at once, the waiting reviewer's among them: it is released, queued
+		// with no process. (A child that leaves, or a root that lingers, has its waiting reviewer's
+		// session ended by the daemon instead: TestReviewerWaitingForPullRequestStopsWhenIssueLeaves.)
 		// A launch refused for want of a recorded pull request would end failed, which this refuses.
-		r.await("the second reviewer's claim retired", 2*time.Minute, func() bool {
-			return r.d.claim(reviewer2).State == string(supervise.StateRetired)
+		// The operator's inventory omits an over claim of a closed tree, so the claim is read by
+		// its token (daemon.claim), which every claim answers.
+		r.await("the second reviewer's claim queued with no process", 2*time.Minute, func() bool {
+			return claimHeldIn(r.d.claim(reviewer2), supervise.StateQueued, nil) && r.rt.current(reviewer2) == nil
 		})
 		// No process starts after the waiting launch's next try, at most 30 seconds later
 		// (reviewPullRequestRetry).
 		time.Sleep(35 * time.Second)
-		if view := r.d.claim(reviewer2); view.State != string(supervise.StateRetired) {
-			t.Fatalf("the second reviewer's claim after the waiting launch's next try = %+v, want it still retired", view)
+		if view := r.d.claim(reviewer2); !claimHeldIn(view, supervise.StateQueued, nil) {
+			t.Fatalf("the second reviewer's claim after the waiting launch's next try = %+v, want it still queued", view)
 		}
 		if pane := r.rt.current(reviewer2); pane != nil {
 			t.Fatalf("the backlogged issue's reviewer has a process: pid %d", pane.pid)
@@ -149,4 +151,15 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 			t.Fatalf("the backlogged issue's reviewer was launched %d times, want none", n)
 		}
 	})
+}
+
+// firstMessageLaunchCount is how many panes the rig's runtime started for token.
+func firstMessageLaunchCount(r *rig, token claim.Token) int {
+	count := 0
+	for _, pane := range r.rt.startedPanes() {
+		if pane.spec.Claim == token {
+			count++
+		}
+	}
+	return count
 }

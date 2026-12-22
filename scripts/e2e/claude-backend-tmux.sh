@@ -1062,9 +1062,9 @@ background_pair_started() {
 }
 # unprompted_turn: the daemon has the implementer's claim in a turn it handed no task — the turn
 # Claude Code starts by itself when a background result lands, which the bridge reports to the
-# daemon as agent_start…agent_end like any other. A claim working on a pending delivery is the
+# daemon as agent_start…agent_end like any other. A claim in a turn on a pending delivery is the
 # daemon's own task and is not one.
-unprompted_turn() { implementer_claim | jq -e '.state == "working" and .pending == null' >/dev/null; }
+unprompted_turn() { implementer_claim | jq -e '.inTurn == true and .pending == null' >/dev/null; }
 # phase_task_reached OFFSET: past OFFSET bytes the transcript holds the daemon's task of an
 # implementing step, the user entry that opens with `Working copy: ` and names
 # `Phase: implementing.`: the task that starts the implementer's second step, which the run's
@@ -1075,10 +1075,10 @@ phase_task_reached() {
       | if type == "string" then . else [.[]? | select(.type == "text") | .text] | join("\n") end;
       startswith("Working copy: ") and contains("Phase: implementing."))' >/dev/null
 }
-# implementer_at_rest: the implementer's claim is idle and holds no task, so the turn the daemon's
-# last task started has ended: a claim holds its task (`pending` in `legion claims list`) until that
-# turn ends. Idle alone reads true before the task is delivered too.
-implementer_at_rest() { implementer_claim | jq -e '.state == "idle" and .pending == null' >/dev/null; }
+# implementer_at_rest: the implementer's claim is running, not in a turn, and holds no task, so the
+# turn the daemon's last task started has ended: a claim holds its task (`pending` in `legion claims
+# list`) until that turn ends. Running out of a turn alone reads true before the task is delivered too.
+implementer_at_rest() { implementer_claim | jq -e '.state == "running" and .inTurn == false and .pending == null' >/dev/null; }
 
 # ---- the run's own reading of its Claude Code step (scripts/e2e/step-models-check.sh) -----------
 # implementer_start_read prints the daemon's read of the implementer's calls at the start of a step
@@ -1461,7 +1461,7 @@ stop_hook_reminded "$stall_offset" ||
   fail "the implementer completed its phase (handoff $(implementer_handoff)) before the proof's stall instruction left it a turn ending with the phase open: it did the work of the task that started its phase, against the proof's instructions, so there was no open phase for the Stop hook to remind"
 until_true 300 "the blocked turn to be continued in the same session" reminded_turn_continued "$stall_offset"
 timeout_hook=
-until_true 300 "the reminded implementer's turn to end" issue_worker_state "$issue" implementer idle
+until_true 300 "the reminded implementer's turn to end" issue_worker_at_rest "$issue" implementer
 note "the implementer ended a turn with implementing still open: Claude Code carried its Stop hook's block back as Stop hook feedback naming \"$stall_reminder_needle\", and took one more turn on it"
 pass
 
@@ -1469,7 +1469,7 @@ begin claude-implementer-handoff
 marker="claude-proof-marker-$ptoken-$RANDOM$RANDOM"
 send_agent "$issue" implementer "Claude backend proof implementation operation ($marker): make the smallest one-file change this issue's spec describes in your $repo workspace, commit it on legion/$issue, push the branch to origin, open a pull request from legion/$issue to the repository's default branch, then call the legion tool's handoff_complete with a concise summary and, as its report, the required implementation handoff. Do not merge."
 assert_implementer_handoff 900
-until_true 300 "the implementer's turn to end" issue_worker_state "$issue" implementer idle
+until_true 300 "the implementer's turn to end" issue_worker_at_rest "$issue" implementer
 note "handoff_complete through mcp__legion__legion carried the implementer's report, which the daemon wrote as its Dispatch handoff record under its Claude Code session $session, and its pushed commit $commit on $repo, which changes nothing under .legion/, with one pull request open on legion/$issue"
 pass
 
@@ -1503,7 +1503,7 @@ background_offset=$(stat -c %s "$transcript")
 send_agent "$issue" implementer "Claude backend proof background operation: start two pieces of work that outlive this turn and then end the turn at once. (1) With the Bash tool and run_in_background true, run exactly: /usr/bin/sleep 90 && printf '%s\\n' $bash_marker > $background_file && echo $bash_marker. (2) With your subagent tool, whichever of Task and Agent this build gives you, and run_in_background true, dispatch a subagent whose whole instruction is: sleep 90 seconds, then answer with the single word $agent_marker. Then end your turn with one line of plain prose saying both are running. Do not wait for either result in this turn, change no file of the repository, and call the legion tool in no turn of this operation. When the bash job's result reaches you, reply with one line BASH-RESULT $bash_marker and nothing else; when the subagent's result reaches you, reply with one line AGENT-RESULT $agent_marker and nothing else. Write neither of those two lines before the result it names has reached you."
 until_true 600 "the implementer to start the background bash job and the background subagent" \
   background_pair_started "$background_offset" "$bash_marker" "$agent_marker"
-until_true 300 "the implementer's turn to end while that work runs on" issue_worker_state "$issue" implementer idle
+until_true 300 "the implementer's turn to end while that work runs on" issue_worker_at_rest "$issue" implementer
 [ ! -e "$background_file" ] ||
   fail "$background_file exists while the turn that started the job has only just ended: the job must still be sleeping, or it proves nothing of a result that outlives its turn"
 turn_ended_offset=$(stat -c %s "$transcript")
@@ -1519,7 +1519,7 @@ until_true 900 "the subagent's result to reach the implementer in a turn of its 
 [ -s "$background_file" ] || fail "the background bash job never wrote $background_file"
 grep -Fq -- "$bash_marker" "$background_file" ||
   fail "$background_file does not carry $bash_marker: $(head -c 200 -- "$background_file")"
-until_true 300 "the implementer's last background turn to end" issue_worker_state "$issue" implementer idle
+until_true 300 "the implementer's last background turn to end" issue_worker_at_rest "$issue" implementer
 note "both results reached the implementer in turns of their own, after the turn that started them had ended, and the bash job wrote $background_file"
 pass
 
@@ -1602,7 +1602,7 @@ last_line=$(timeout 60 gh api "repos/$repo/contents/$smoke_file?ref=$tip" --jq .
   fail "could not read $smoke_file at $tip on $repo"
 [ "$last_line" = "$correction" ] ||
   fail "$smoke_file at $tip, the tip of $repo branch legion/$issue, ends with the line '$last_line', want the tester's correction $correction"
-until_true 300 "the implementer's turn to end" issue_worker_state "$issue" implementer idle
+until_true 300 "the implementer's turn to end" issue_worker_at_rest "$issue" implementer
 note "the tester's verdict $verdict sent $issue back to implementing at review round 0; the daemon's start read of the implementer's second step: $start_read; the implementer pushed the correction to $repo#$pr_number as $second_commit, the tip of legion/$issue, whose $smoke_file now ends with $correction"
 pass
 

@@ -429,11 +429,25 @@ func (s *keptForgetStore) tellingFailed(row int64) bool {
 //
 // Two answers are not the daemon's: a claim is admitted by writing it, and every launch passes.
 // Both are the tree lifecycle's, which this run opens for the root alone — the child it hands over
-// takes an architect claim of its own, under a tree no lifecycle here opens.
+// takes an architect claim of its own, under a tree no lifecycle here opens. The admission still
+// answers the message mark the row holds after its write, as the store's does (store.AdmitClaim),
+// read from the row the write left.
 type keptClaimStore struct{ *store.Store }
 
 func (s keptClaimStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
-	return c, s.PutClaim(ctx, c)
+	over, err := s.PutClaim(ctx, c)
+	if err != nil {
+		return supervise.Claim{}, err
+	}
+	stored, found, err := s.ReadClaim(ctx, c.Token)
+	if err != nil {
+		return supervise.Claim{}, err
+	}
+	if !found {
+		return supervise.Claim{}, fmt.Errorf("admit claim %s: the store holds no row after its write", c.Token)
+	}
+	c.Over, c.MessageMarkAt = over, stored.MessageMarkAt
+	return c, nil
 }
 
 func (keptClaimStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
@@ -528,6 +542,12 @@ const keptBusyRefusal = "Agent is already processing. Use steer() or followUp() 
 
 // keptBusy is that refusal as an Oh My Pi that gives it its code sends it.
 var keptBusy = &keptRefusal{reason: keptBusyRefusal, code: shimwire.CodeSessionBusy}
+
+// busyAnswer is Oh My Pi's refusal of prompt while a turn streams: session_busy, in the words the
+// pinned Oh My Pi gives.
+func busyAnswer(prompt shimwire.Prompt) shimwire.Response {
+	return shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: false, Error: keptBusyRefusal, Code: shimwire.CodeSessionBusy}
+}
 
 // keptSendBound is how long a step that armed the gate waits for the prompt. A send starts inside
 // the event that triggers it, on a goroutine of the machine's own, so the wait is a safety net
@@ -1651,7 +1671,7 @@ func (r *keptRun) park() {
 	if !lingers {
 		r.closeTreeLifecycle(keptRoot)
 	}
-	r.enqueue(keptRoot, record.SuperviseRequest{Op: "suspend", Tree: r.root.issue.Tree, Role: claim.RoleArchitect,
+	r.enqueue(keptRoot, record.SuperviseRequest{Op: "end_session", Tree: r.root.issue.Tree, Role: claim.RoleArchitect,
 		Generation: r.root.issue.Generation, Reason: "the tree left the workflow"})
 	r.tracef("park status=%s lingers=%t merge-ready-child=%t generation=%d suspend-row=%d", r.root.issue.Status, lingers,
 		mode == keptParkOverAMergeReadyChild, r.root.issue.Generation, r.lastRow())

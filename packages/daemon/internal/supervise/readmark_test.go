@@ -623,8 +623,8 @@ func TestAnOldProcessesRefusalLeavesTheNewSendsMark(t *testing.T) {
 	first, old := h.wantPrompts(base + 1)[base], h.conn.Sequence()
 	h.advance(2 * testRPC)
 
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
-	h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
+	h.must(RequestEnd{Claim: testToken})
+	h.must(RequestSpawn{Claim: testToken, Exempt: true})
 	h.reach(StateReady)
 	h.observe(runtime.Alive)
 	if p := h.pending(); p.DeliveredAt.IsZero() {
@@ -653,8 +653,8 @@ func TestAnOldProcessesRefusalLeavesTheSendInFlightUnanswered(t *testing.T) {
 	h.advance(2 * testRPC)
 	h.wantBudgets(Budgets{PromptFailures: 1})
 
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
-	h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
+	h.must(RequestEnd{Claim: testToken})
+	h.must(RequestSpawn{Claim: testToken, Exempt: true})
 	gated := newGatedConn()
 	h.conns.Register(testToken, gated)
 	if err := h.m.Handle(h.ctx, StreamHello{Claim: testToken, Generation: h.generation()}); err != nil {
@@ -727,11 +727,10 @@ func TestAnUnacknowledgedResendLeavesTheGivenUpPromptsRefusalToClearTheMark(t *t
 			gated.release <- struct{}{}
 			h.m.Wait()
 		}},
-		{name: "a relaunch, then the new process's send is lost", resend: func(h *harness) {
+		{name: "a relaunch after a death, then the new process's send is lost", resend: func(h *harness) {
 			h.conn.FailPrompt(errBoom)
-			h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
-			h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
-			h.reach(StateReady)
+			h.observe(runtime.Gone)
+			h.relaunched()
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

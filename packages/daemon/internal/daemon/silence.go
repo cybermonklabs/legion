@@ -171,12 +171,15 @@ func (s *supervision) tellSilentPhaseWorkers(ctx context.Context, claims []super
 	_ = s.applySweepFacts(ctx, facts)
 }
 
-// ownersSilent is the fact of each architect of owners, every one idle past bound since its last
-// step with no report of its own explaining that quiet, whose issue holds a run that started and
-// has not ended, and whose silence over that run is past its bound too (workflow.OwnerSilentSince,
-// workflow.OwnerSilentPast): bound, or workflow.WaitSilenceBound where waiting holds the issue (the
-// issues the daemon records as waiting on another issue). The owner of that run had that bound to
-// answer the run's notice. A failed read mints none and is logged, and the next sweep reads again.
+// ownersSilent is the facts of each architect of owners, every one idle past bound since its last
+// step with no report of its own explaining that quiet: one for each run of its issue that started
+// and has not ended, that is the architect's own (the owner's acceptance of a task: the run's role
+// is the architect's and its claim is this architect's), and whose silence is past its bound too
+// (workflow.OwnerSilentSince, workflow.OwnerSilentPast): bound, or workflow.WaitSilenceBound where
+// waiting holds the issue (the issues the daemon records as waiting on another issue). Each run is
+// judged on its own, so a run of another task that starts later hides none of them. The owner of
+// that run had that bound to answer the run's notice. A failed read mints none and is logged, and
+// the next sweep reads again.
 func (s *supervision) ownersSilent(ctx context.Context, owners []supervise.Claim, bound time.Duration, now time.Time, waiting map[string]bool) []sweptFact {
 	if len(owners) == 0 || s.openRuns == nil {
 		return nil
@@ -194,24 +197,25 @@ func (s *supervision) ownersSilent(ctx context.Context, owners []supervise.Claim
 	}
 	var facts []sweptFact
 	for _, c := range owners {
-		run, open := runs[c.Issue]
-		if !open {
-			continue
-		}
-		last := c.Step.LastStep()
-		since := workflow.OwnerSilentSince(last, run)
 		ownerBound := bound
 		if waiting[c.Issue] {
 			ownerBound = workflow.WaitSilenceBound
 		}
-		if !workflow.OwnerSilentPast(since, ownerBound, now) {
-			continue
+		last := c.Step.LastStep()
+		for _, run := range runs[c.Issue] {
+			if run.Role != claim.RoleArchitect || (run.Claim != "" && run.Claim != c.Token) {
+				continue
+			}
+			since := workflow.OwnerSilentSince(last, run)
+			if !workflow.OwnerSilentPast(since, ownerBound, now) {
+				continue
+			}
+			facts = append(facts, sweptFact{
+				ID: ownerSilentEventID(c.Token, c.Generation, since, run),
+				Fact: intake.WorkerSilent{Issue: c.Issue, Role: c.Role, Generation: c.ServingRun(),
+					LastStep: last, Bound: bound},
+			})
 		}
-		facts = append(facts, sweptFact{
-			ID: ownerSilentEventID(c.Token, c.Generation, since, run),
-			Fact: intake.WorkerSilent{Issue: c.Issue, Role: c.Role, Generation: c.ServingRun(),
-				LastStep: last, Bound: bound},
-		})
 	}
 	return facts
 }

@@ -399,7 +399,7 @@ func resumeText(issue record.Issue, at Standing) string {
 // for a run with plan rows, its task and its step. It is the one place every resume the engine sends
 // is composed: the promotion's start of a mid-phase worker (StartPromotedWorker, through
 // resumeTaskOn), an owed entry sent with no task (sendOwedEntry), the boot's resume by rule, the
-// cutover's repair of a merger, the catch-up's resume and the silence repair.
+// catch-up's resume and the silence repair.
 //
 // It answers the task as a start sends it, with the base-merge sentence where issue is a parent in
 // testing (withBaseMergeRun): every testing task of a parent asks for the round on the head merged

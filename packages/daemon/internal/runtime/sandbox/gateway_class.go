@@ -755,9 +755,9 @@ type issueKeys struct {
 
 // sandboxIssueKey is the exact issue key the issue Sandbox s is of, or "" where none maps: its
 // legion.dev/issue label, which holds the exact key for a key of up to 63 characters (labelValue);
-// past that, the project's record, then the project's shown claim (a live claim, or a retired
+// past that, the project's record, then the project's shown claim (a live claim, or an over
 // claim of a tree that is open or still lingers), then the key its Secrets carry
-// (annotationIssue), whose labelValue is the label. So a Sandbox of a retired claim whose tree's
+// (annotationIssue), whose labelValue is the label. So a Sandbox of an over claim whose tree's
 // linger ended is mapped by its own Secrets where it still has them, as one of a key no record and
 // no claim holds is (dispatch://INFRA-8885 R1: no path reads every claim); a Sandbox released and
 // kept Suspended has no Secrets, so it maps to no key. A 63-character key that reads as

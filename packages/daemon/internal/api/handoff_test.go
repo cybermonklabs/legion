@@ -2461,17 +2461,17 @@ func TestHandoffCompleteCarriesTheRunOfTheTaskBeingWorked(t *testing.T) {
 				t.Fatalf("start the turn: %v", err)
 			}
 			if tc.relaunch {
-				// The claim's own launch counter moves — a crash relaunch, a resume — while the
-				// run it is serving does not. A suspension is held for the agent's turn, so the turn
-				// ends first.
+				// The claim's own launch counter moves — a crash relaunch, a start of an ended
+				// session — while the run it is serving does not. The daemon's end of a session
+				// does not cut a turn, so the turn ends first.
 				if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
 					t.Fatalf("end the turn: %v", err)
 				}
-				if err := machine.Handle(context.Background(), supervise.RequestSuspend{Claim: tester.token, By: supervise.SuspendedByOperator}); err != nil {
-					t.Fatalf("suspend: %v", err)
+				if err := machine.Handle(context.Background(), supervise.RequestEnd{Claim: tester.token, Reason: "the daemon ended the session"}); err != nil {
+					t.Fatalf("end the session: %v", err)
 				}
-				if err := machine.Handle(context.Background(), supervise.RequestResume{Claim: tester.token, By: supervise.SuspendedByOperator}); err != nil {
-					t.Fatalf("resume: %v", err)
+				if err := machine.Handle(context.Background(), supervise.RequestSpawn{Claim: tester.token}); err != nil {
+					t.Fatalf("start the session again: %v", err)
 				}
 				// The relaunched pane registers its session again, which is what revokes the old
 				// grants; the run the claim is serving is not a property of the process.

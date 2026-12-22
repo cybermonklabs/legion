@@ -63,12 +63,6 @@ type Inputs struct {
 	// project's live claims (internal/daemon's source.Record), and judges liveness by the rule the
 	// quiet measure reads.
 	ClaimsOf func(issues []record.Issue, liveRoots map[string]struct{}) ([]supervise.Claim, error)
-	// Stranded are the claims the daemon judges nothing will wake (workflow.Stranded), handed
-	// in because that judgement reads the gated steps and the released wakes over the store and
-	// this package may not read internal/workflow: it is what says an issue's work has stopped
-	// on its worker rather than on its place in a queue (whyStates), and the caller reads it in
-	// the same transaction, so the state is still one snapshot. Nil is nothing stranded.
-	Stranded []supervise.Claim
 	// Reports is each claim's latest capability report, by claim (LEGION-663): a claim with one
 	// shows it whatever its incarnation — the view carries the reporting process's, for a reader
 	// to compare with the locator's — and a claim with none shows no capabilities. Nil is no
@@ -88,11 +82,11 @@ type Inputs struct {
 	// the daemon's own rule (record.SlotRule.OrMain), the one the daemon reads its state under.
 	SlotRule record.SlotRule
 	// HolderClaims are the roles of the project's slot holders as a slot holder's state reads them
-	// (each claim with the oldest start of its role the outbox holds and the wake of a released pod
-	// coming back for it, and each role with a start and no claim yet), read by the caller in this
+	// (each claim with the oldest start of its role the outbox holds, and each role with a start
+	// and no claim yet), read by the caller in this
 	// transaction through the statement the admission pass's tick reads them through
-	// (record.Store.HolderClaims), which is the one that holds when a suspended or a retired claim
-	// stopped. They are the only claims the slots reading reads: nil reads no claim, so every
+	// (record.Store.HolderClaims). They are the only claims the slots reading reads: nil reads no
+	// claim, so every
 	// holder reads as one no role of which has a claim or a start on its way.
 	HolderClaims []record.HolderClaim
 }
@@ -100,7 +94,7 @@ type Inputs struct {
 // ObservedInputs are the facts the observed view's part of the state is built from (Observe): the
 // fields of Inputs that it reads, each the same fact as the field of Inputs of the same name. They
 // are a value of their own so that the parameter's type says what Observe reads, and the facts of
-// the full state alone (Inputs' Experiments, Stranded, Reports, Wakes and HolderClaims) cannot
+// the full state alone (Inputs' Experiments, Reports, Wakes and HolderClaims) cannot
 // reach it. It names no slot rule: the observed view is the daemon's alone, read under the
 // daemon's own rule (Inputs.SlotRule's zero value).
 type ObservedInputs struct {
@@ -735,7 +729,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// when it entered it.
 	reading, holders := blockers.SlotsReading(blockers.SlotsInputs{
 		Cap: in.Cap, Issues: judged.Issues, Slots: slots, Rows: rows, Facts: facts, Line: line,
-		Blocked: projected.Admission.Blocked, Claims: in.HolderClaims, Stranded: in.Stranded,
+		Blocked: projected.Admission.Blocked, Claims: in.HolderClaims,
 	})
 	projected.Admission.Slots = &reading
 	for key, holder := range holders {
@@ -783,7 +777,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// give the live trees of the block (record.LiveRoots). Live is wider than running, and a
 	// parked root's tree is neither.
 	running := record.RunningRoots(own, facts)
-	whyStates(&projected, own, running, in.Stranded, rows, facts)
+	whyStates(&projected, own, running, rows, facts)
 	// Every root of this project's own records carries whether its tree runs (`treeRuns`), read
 	// from the same running roots, so the state serves the daemon's own rule (record.TreeRuns)
 	// rather than leaving a reader to rebuild it from the fields beside it, which decide it in no
@@ -864,7 +858,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 // the full state (Project). The admission block is the full state's own: the same judgement
 // (blockers.JudgeAdmission) over the same reads, unfiltered and in the same order, but for the
 // slots reading (api.Admission.Slots), which only the full state serves, since it is for `legion
-// state` alone and reads the holders' claims and the stranded judgement, which this read leaves
+// state` alone and reads the holders' claims, which this read leaves
 // out. The issues are every issue the full state lists, each with the members the definition of
 // the full state's views decides (listIssues), put on by the function that puts them on the full
 // state's issues (putListed), and each claim view as api.ClaimViewOf builds it. Every other member

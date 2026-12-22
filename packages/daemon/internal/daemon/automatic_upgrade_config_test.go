@@ -47,15 +47,9 @@ type upgradeFile struct {
 	Broker                            kindBroker
 }
 
-// The proof's clocks: a pod quiet for a minute is released, a released worker whose phase is open
-// is brought back two minutes after its release, and an update round reads the pod's workspace a
-// minute after it opens. Each is the shortest the loader takes, so the run waits out minutes,
-// not the production ten, sixty and thirty.
-const (
-	upgradeIdleMinutes       = 1
-	upgradeBackstopMinutes   = 2
-	upgradeRoundGraceMinutes = 1
-)
+// The proof's clock: an update round reads the pod's workspace a minute after it opens, the
+// shortest the loader takes, so the run waits out a minute, not the production thirty.
+const upgradeRoundGraceMinutes = 1
 
 // writeUpgradeConfig writes f's legion.yaml under f.Dir and answers its path. The project's
 // controller is the operator's (`controller: operator`), and the proof starts none: no controller
@@ -108,7 +102,6 @@ func writeUpgradeConfig(t testing.TB, f upgradeFile) string {
 			"resources":     map[string]any{"issue": kindSmallResources},
 			"pod":           pod,
 			"agent_secrets": f.Broker.agentSecrets(),
-			"idle_release":  map[string]int{"idle_minutes": upgradeIdleMinutes, "backstop_minutes": upgradeBackstopMinutes},
 		}},
 	}
 	body, err := yaml.Marshal(file)

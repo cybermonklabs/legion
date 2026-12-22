@@ -49,9 +49,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The issue pod, the claim's issue, and the session the claim's agent registers and the operator
-// then has it forget, whose names the release frees: its id, the one name of kind session, and
-// its file's base name.
+// The issue pod, the claim's issue, and the session the claim's agent registers and the operator's
+// fresh session then leaves behind, whose names the release frees: its id, the one name of kind
+// session, and its file's base name.
 const (
 	releasePod     = "pod-uid-released"
 	releaseIssue   = "LEGION-450"
@@ -159,7 +159,8 @@ func (c *sleepClock) waits() []time.Duration {
 }
 
 // releaseRig is the tester of an issue pod, under a daemon whose agent-secrets client reaches the
-// rig's broker through proxy, after the operator suspended it and had it forget releaseSession.
+// rig's broker through proxy, after the daemon ended its session and the operator's fresh session
+// left releaseSession behind.
 type releaseRig struct {
 	t           *testing.T
 	ctx         context.Context
@@ -177,10 +178,11 @@ type releaseRig struct {
 // block is set, with exchange_audience when exchange is true (newRegistrar), through its shim's
 // hello naming the role's own key and the pod's token, its agent's registration of releaseSession
 // and its ready. With exchange_audience the daemon registers the session for the pod at the broker,
-// and the pod's trade under it, proved with the role's key, is admitted. The operator then suspends
-// the claim, which stops the registration's renewal but leaves it live at the broker, and has the
-// claim forget releaseSession, so every name of that session is a name the operator's release
-// frees. The broker's carry check answers that nothing is carried (enrollsEveryPod).
+// and the pod's trade under it, proved with the role's key, is admitted. The daemon then ends the
+// claim's session, which stops the registration's renewal but leaves it live at the broker, and the
+// operator asks a fresh session, which leaves releaseSession behind, so every name of that session
+// is a name the operator's release frees. The broker's carry check answers that nothing is carried
+// (enrollsEveryPod).
 func newReleaseRig(t *testing.T, exchange bool) *releaseRig {
 	t.Helper()
 	broker := newBrokerRig(t)
@@ -272,11 +274,11 @@ func newReleaseRig(t *testing.T, exchange bool) *releaseRig {
 		}
 	}
 	handle(
-		supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator},
-		supervise.RequestForgetSession{Claim: token, Session: releaseSession, By: supervise.SuspendedByOperator},
+		supervise.RequestEnd{Claim: token},
+		supervise.RequestFreshSession{Claim: token, By: supervise.AskedByOperator},
 	)
 	if !slices.Contains(r.holds(), sessionHold) {
-		t.Fatalf("the claim holds %v after it forgot %s, want that session's id among them", r.holds(), releaseSession)
+		t.Fatalf("the claim holds %v after its fresh session left %s behind, want that session's id among them", r.holds(), releaseSession)
 	}
 	return r
 }

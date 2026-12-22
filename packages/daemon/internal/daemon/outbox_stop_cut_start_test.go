@@ -13,15 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// An operator's stop of a claim whose launch an outbox start row runs cuts that launch short and
-// retires the claim, and the start row finishes without launching the claim again. Its cut launch
-// answers the row an error that names the stop (supervise.ErrStartStopped), which the row reads as
-// a start that ends with no launch owed. Read as any other failed launch, the row would be retried
-// at its backoff, find the claim retired, and relaunch it with fresh budgets: the stop would not
-// hold. Before stops cut a start, a stop waited for the row's launch to end, the row finished, and
-// the stop retired the claim; either way the claim stays retired and launches once. So a stop that
-// cuts nothing waits for the launch, which the test then lets through, and fails only the check
-// that it did not wait: the checks of the row and the relaunch hold either way.
+// An operator's stop cuts the outbox launch short and leaves the claim queued.
+// The launch answers ErrStartStopped, so the row finishes instead of retrying the stopped
+// claim. The control lets a launch that is not cut finish normally: it still checks the row,
+// but the stop must fail the timing assertion.
 func TestAnOperatorsStopOfAClaimAnOutboxStartLaunchesHoldsWhenTheOutboxRunsAgain(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -73,7 +68,7 @@ func TestAnOperatorsStopOfAClaimAnOutboxStartLaunchesHoldsWhenTheOutboxRunsAgain
 	}
 	stopped := make(chan error, 1)
 	go func() {
-		stopped <- m.Handle(context.Background(), supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator, Asked: true})
+		stopped <- m.Handle(context.Background(), supervise.RequestStop{Claim: token, By: supervise.AskedByOperator, Asked: true})
 	}()
 	waited := false
 	select {
@@ -92,8 +87,8 @@ func TestAnOperatorsStopOfAClaimAnOutboxStartLaunchesHoldsWhenTheOutboxRunsAgain
 		t.Fatalf("the outbox's run of the start row = %v", err)
 	}
 	m.Wait()
-	if got := m.Claim().State; got != supervise.StateRetired {
-		t.Fatalf("after the stop the claim is %s, want retired", got)
+	if got := m.Claim().State; got != supervise.StateQueued {
+		t.Fatalf("after the stop the claim is %s, want queued", got)
 	}
 	if rows := outboxRows(t, pool); rows != 0 {
 		t.Errorf("the start row whose launch the stop cut is left for a retry: %d rows, want 0", rows)
@@ -104,8 +99,8 @@ func TestAnOperatorsStopOfAClaimAnOutboxStartLaunchesHoldsWhenTheOutboxRunsAgain
 		t.Fatalf("the outbox's next run = %v", err)
 	}
 	m.Wait()
-	if got, n := m.Claim().State, len(rt.CallsOf("Spawn")); got != supervise.StateRetired || n != 1 {
-		t.Fatalf("after the outbox's next run the claim is %s after %d spawns, want retired after 1: the start row the stop cut relaunched the claim it retired", got, n)
+	if got, n := m.Claim().State, len(rt.CallsOf("Spawn")); got != supervise.StateQueued || n != 1 {
+		t.Fatalf("after the outbox's next run the claim is %s after %d spawns, want queued after 1", got, n)
 	}
 	if waited {
 		t.Error("the stop waited 10 s behind the start row's launch, which it should have cut short")

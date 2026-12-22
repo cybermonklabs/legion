@@ -121,11 +121,11 @@ func TestAControllersFreshSessionWhoseStepMovesUnderItRestartsNoOtherAgentsStep(
 				t.Fatalf("spawn key a's agent: %v", err)
 			}
 			h.ready(keyed, "ses_keyed", m.Claim().Generation)
-			if err := m.Handle(ctx, supervise.RequestSuspend{Claim: keyed, By: supervise.SuspendedByDaemon, Reason: "its turn ended"}); err != nil {
-				t.Fatalf("suspend key a's agent: %v", err)
+			if err := m.Handle(ctx, supervise.RequestEnd{Claim: keyed, Reason: "its turn ended"}); err != nil {
+				t.Fatalf("end key a's session: %v", err)
 			}
-			if c := m.Claim(); c.State != supervise.StateSuspended || c.Session != "ses_keyed" {
-				t.Fatalf("key a's claim is %s recording %q, want it suspended on its session: the case's premise", c.State, c.Session)
+			if c := m.Claim(); c.State != supervise.StateQueued || c.Session != "ses_keyed" {
+				t.Fatalf("key a's claim is %s recording %q, want it queued on its session: the case's premise", c.State, c.Session)
 			}
 			move := func(ctx context.Context, tx pgx.Tx) error {
 				records := record.NewStore()
@@ -178,8 +178,8 @@ func TestAControllersFreshSessionWhoseStepMovesUnderItRestartsNoOtherAgentsStep(
 				if recorder.Code != http.StatusConflict {
 					t.Fatalf("the fresh session of a step that moved before its first act = %d (%s), want 409", recorder.Code, recorder.Body)
 				}
-				if after.State != supervise.StateSuspended || after.Session != "ses_keyed" {
-					t.Fatalf("key a's claim is %s recording %q, want it untouched: suspended on ses_keyed", after.State, after.Session)
+				if after.State != supervise.StateQueued || after.Session != "ses_keyed" {
+					t.Fatalf("key a's claim is %s recording %q, want it untouched: queued on ses_keyed", after.State, after.Session)
 				}
 				if len(starts) != 0 {
 					t.Fatalf("the tester's starts carry the entries %v, want none: the step is %s's at entry 3", starts, later)
@@ -266,8 +266,8 @@ func TestAControllersFreshSessionReachesTheClaimItNames(t *testing.T) {
 					t.Fatalf("spawn %s: %v", token, err)
 				}
 				h.ready(token, "ses_"+string(token), m.Claim().Generation)
-				if err := m.Handle(ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon, Reason: "its turn ended"}); err != nil {
-					t.Fatalf("suspend %s: %v", token, err)
+				if err := m.Handle(ctx, supervise.RequestEnd{Claim: token, Reason: "its turn ended"}); err != nil {
+					t.Fatalf("end the session of %s: %v", token, err)
 				}
 				machines[token] = m
 			}
@@ -297,8 +297,8 @@ func TestAControllersFreshSessionReachesTheClaimItNames(t *testing.T) {
 					}
 					continue
 				}
-				if c.State != supervise.StateSuspended || c.Session != "ses_"+string(token) {
-					t.Errorf("%s is %s recording %q, want it untouched: suspended on its session", token, c.State, c.Session)
+				if c.State != supervise.StateQueued || c.Session != "ses_"+string(token) {
+					t.Errorf("%s is %s recording %q, want it untouched: queued on its session", token, c.State, c.Session)
 				}
 			}
 			starts := testerStarts(t, h)

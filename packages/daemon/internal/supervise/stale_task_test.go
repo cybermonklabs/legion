@@ -1,11 +1,12 @@
 package supervise
 
 // A claim on an older plugin contract, in each state and at each event the machine decides: one
-// row for each machine row of the state table of the lazy relaunch. At a new contract the daemon
-// relaunches no idle claim at once. A task the daemon hands an idle stale claim relaunches it, and
-// the task reaches the new process in the same prompt as the relaunch's record; a claim in a turn
-// that began before this daemon started, or that carries a confirmed task, is relaunched at that
-// turn's end; and a turn a message starts on an idle stale claim runs on the old plugin.
+// row for each machine row of the state table of the lazy relaunch. A release alone relaunches no
+// claim. A task the daemon hands an idle claim registered below the task's minimum plugin contract
+// relaunches it once, and the task reaches the new process in the same prompt as the relaunch's
+// record; a claim in a turn with such a task queued behind it is relaunched at that turn's end,
+// and one working on a task it already confirmed is not; and a turn a message starts on an idle
+// stale claim runs on the old plugin.
 
 import (
 	"context"
@@ -25,7 +26,7 @@ const (
 	// staleHoldLine is the line a relaunch held for the claim's turn writes (holdStaleRelaunch).
 	staleHoldLine = "supervise: the process speaks another plugin contract; its relaunch waits for the agent's turn to end"
 	// staleDroppedLine is the line a stale-plugin relaunch's wake writes where its claim started a
-	// turn while it waited (runWake, refreshOverturned).
+	// turn while it waited (runWake).
 	staleDroppedLine = "supervise: this plugin refresh is dropped"
 	// owedWorkUnavailableLine is the line a ready writes where the work the claim owes needs a
 	// plugin contract its process cannot take and no relaunch can bring (finishReady).
@@ -396,7 +397,7 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 
 				h.wantState(StateWorking)
 				h.wantCalls("Resume", 0)
-				h.wantCalls("Suspend", 0)
+				h.wantCalls("Stop", 0)
 				if got := h.claim().Locator; got == nil || *got != kept {
 					t.Fatalf("the claim records %+v, want the process it is working on, %+v", got, kept)
 				}
@@ -456,9 +457,9 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 			},
 		},
 		{
-			// A post that crosses its turn's end: the claim was posted in a turn that began before
-			// the daemon started, and the turn ended and a message turn began before the machine
-			// took the post. The message turn holds no relaunch, and its end relaunches nothing.
+			// A post that crosses its turn's end: the claim was posted in a turn, and the turn
+			// ended and a message turn began before the machine took the post. The message turn
+			// holds no relaunch, and its end relaunches nothing.
 			name: "a post that crosses its turn's end into a message turn",
 			drive: func(t *testing.T) {
 				h := newHarness(t)
@@ -480,11 +481,11 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 			},
 		},
 		{
-			// Suspended, failed, launching, queued | any: nothing; the claim's next launch starts a
-			// process on this daemon's plugin by itself.
+			// Failed, launching, queued | any: nothing; the claim's next launch starts a process on
+			// this daemon's plugin by itself.
 			name: "no process, any event",
 			drive: func(t *testing.T) {
-				for _, state := range []ClaimState{StateSuspended, StateFailed, StateLaunching, StateQueued} {
+				for _, state := range []ClaimState{StateFailed, StateLaunching, StateQueued} {
 					t.Run(string(state), func(t *testing.T) {
 						h := newHarnessOf(t, fixture(state))
 						h.m.deps.PluginRelaunchable = true
@@ -522,8 +523,8 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 
 				err := h.handle(RequestDeliver{Claim: h.token, Task: next, MinPluginContract: refreshContract, ID: "outbox:42", Row: 42, Generation: 7})
 				var blocked *PluginContractUnavailable
-				if !errors.As(err, &blocked) || blocked.Required != refreshContract {
-					t.Fatalf("the marked task's refusal = %v, want required floor %d", err, refreshContract)
+				if !errors.As(err, &blocked) || blocked.Required != refreshContract || blocked.Delivery != "outbox:42" {
+					t.Fatalf("the marked task's refusal = %+v (%v), want required floor %d naming delivery outbox:42", blocked, err, refreshContract)
 				}
 				if read == nil || read.Err() != context.Canceled {
 					t.Fatalf("the task's install read kept its bound after returning: %v", read)

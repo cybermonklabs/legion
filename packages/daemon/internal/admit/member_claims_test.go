@@ -54,15 +54,15 @@ func TestAdmissionReadsTheClaimsOfTheMemberIssuesAlone(t *testing.T) {
 	put := func(c supervise.Claim) {
 		t.Helper()
 		c.Project, c.TreeEpoch, c.Generation = project, 1, 1
-		if err := records.PutClaim(ctx, c); err != nil {
+		if _, err := records.PutClaim(ctx, c); err != nil {
 			t.Fatalf("record the claim %s: %v", c.Token, err)
 		}
 	}
 	members := []claim.Token{awaitingArchitect(t, quietRoot), token(quietChild, claim.RoleImplementer)}
 	put(supervise.Claim{Token: members[0], Tree: quietRoot, Issue: quietRoot, Role: claim.RoleArchitect, State: supervise.StateIdle})
 	put(supervise.Claim{Token: members[1], Tree: quietRoot, Issue: quietChild, Role: claim.RoleImplementer, State: supervise.StateIdle})
-	put(supervise.Claim{Token: token(quietDone, claim.RoleImplementer), Tree: quietRoot, Issue: quietDone, Role: claim.RoleImplementer, State: supervise.StateRetired})
-	put(supervise.Claim{Token: token(quietDone, claim.RoleTester), Tree: quietRoot, Issue: quietDone, Role: claim.RoleTester, State: supervise.StateRetired})
+	put(supervise.Claim{Token: token(quietDone, claim.RoleImplementer), Tree: quietRoot, Issue: quietDone, Role: claim.RoleImplementer, State: supervise.StateQueued})
+	put(supervise.Claim{Token: token(quietDone, claim.RoleTester), Tree: quietRoot, Issue: quietDone, Role: claim.RoleTester, State: supervise.StateQueued})
 
 	var issues []record.Issue
 	var measured map[string]record.TreeQuiet

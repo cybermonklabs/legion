@@ -521,8 +521,8 @@ func (r *rigRuntime) Resume(ctx context.Context, prev *runtime.Locator, spec run
 	return r.launch(spec.Claim, rt, func() (runtime.Locator, error) { return rt.Resume(ctx, prev, spec) })
 }
 
-func (r *rigRuntime) Suspend(ctx context.Context, loc runtime.Locator) error {
-	return r.holder(loc.Claim).Suspend(ctx, loc)
+func (r *rigRuntime) Stop(ctx context.Context, loc runtime.Locator) error {
+	return r.holder(loc.Claim).Stop(ctx, loc)
 }
 
 func (r *rigRuntime) Release(ctx context.Context, k runtime.Known) error {

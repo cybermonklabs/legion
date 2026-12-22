@@ -149,7 +149,7 @@ func (rig *noReaderReholdRig) copies(t *testing.T) int {
 func (rig *noReaderReholdRig) stopArchitect(t *testing.T) {
 	t.Helper()
 	stopped, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaimOn(t, stopped, "LEGION-1", supervise.StateSuspended, "ses_arch")
+	architectClaimOn(t, stopped, "LEGION-1", supervise.StateQueued, "ses_arch")
 	rig.runner.supervisor = stopped
 }
 

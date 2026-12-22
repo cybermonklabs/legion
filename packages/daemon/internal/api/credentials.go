@@ -128,7 +128,7 @@ func (s *server) claimGrant(w http.ResponseWriter, r *http.Request, req GrantReq
 // claimForGrant finds the claim session, tree and issue name and authenticates it with secret, as
 // the claim form of the grants route does. It reads that one claim (Supervisor.GrantClaim), the
 // first in token order that matches, in any state: authentication checks the machine's current
-// capability, which a machine still retired does not hold.
+// capability, which a machine whose session has ended does not hold.
 func (s *server) claimForGrant(ctx context.Context, sessionID, secret, tree, issue string) (*supervise.Machine, bool, error) {
 	current, found, err := s.supervisor.GrantClaim(ctx, issue, tree, sessionID)
 	if err != nil || !found {

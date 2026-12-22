@@ -266,7 +266,6 @@ const STALL_STATE = {
   },
   pendingStatusWrites: [],
   heldOutboxRows: [],
-  strandedClaims: [],
   wakesWaiting: [],
   capabilities: [],
   repositories: {
@@ -1185,7 +1184,7 @@ test.skipIf(skip)(
 // reach: a 503 whose body is not the daemon's (`daemonUnreachable` in
 // packages/pi-shared/src/daemon-client.ts). The turn after that reminder arms the next reminder's
 // timer, whose read fails: the timer clears the wake it armed, and the session reports at once
-// that no reminder is due, so no wake past its time holds the pod from its idle release.
+// that no reminder is due.
 test.skipIf(skip)(
   "with the daemon unreachable when the reminder's timer is due, nothing more is sent and the session reports no reminder wake",
   async () => {
@@ -1297,14 +1296,11 @@ const UPDATE_ASK = [
   "The daemon starts your process again on the new pod, in this same session. The daemon holds your next task until your process runs again. Do not start new work now.",
 ].join("\n");
 
-/** The daemon's task for the implementer of STALL-2, released and woken by a message on its role
- * topic (`WakeTask` with `pods.WakeRoleMessage`, packages/daemon/internal/workflow/wake.go, which
- * names the role's claim): a start that names no phase, so it is no work of any phase. */
+/** The daemon's task for the implementer of STALL-2, woken by a message on its role topic: a start
+ * that names no phase, so it is no work of any phase. */
 const ROLE_MESSAGE_WAKE =
-  "Your issue's pod had been released while it was idle, and this wake brought it back. " +
-  "Your session, your workspace and any work you had not pushed are as you left them. " +
-  "The wake is a message somebody published to your role topic (legion-stall-stall-2-implementer) " +
-  "while your pod was gone. Envoy keeps a role message for one hour: a message kept for your role " +
+  "The wake is a message somebody published to your role topic (legion-stall-stall-2-implementer). " +
+  "Envoy keeps a role message for one hour: a message kept for your role " +
   "reaches this session as an Envoy card that shows kept_at, possibly before this task, unless its " +
   "hour ended before you came back, and Envoy tells its sender when it drops one. " +
   "A message sent with keep: false is not kept, and its sender sends it again.";
@@ -1665,7 +1661,7 @@ test.skipIf(skip)(
 );
 
 // INFRA-4567's implementer: its completion is taken and moves STALL-2 on to testing, and just
-// after it a message on its role topic wakes it, as a released role's pod is woken: the kept
+// after it a message on its role topic wakes it, as a stopped role is woken: the kept
 // message reaches the session as an Envoy card, and then the daemon's wake task arrives as a
 // user message, a task that names no phase.
 test.skipIf(skip)(

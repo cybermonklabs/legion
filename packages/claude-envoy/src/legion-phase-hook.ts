@@ -180,7 +180,7 @@ export interface PhaseHookDeps {
   readonly readOwed: (input: OwedInput, signal: AbortSignal) => Promise<LegionOwed>
   readonly reportNews: (input: WaitNewsInput, signal: AbortSignal) => Promise<LegionWaitNews>
   /** Sends this session's activity report to the daemon (`LegionDaemonClient.activity`), so the
-   * idle rule can decide whether the pane's pod may be released (INFRA-945). The endpoint sends one
+   * daemon can decide whether it may replace or close the pane's pod. The endpoint sends one
    * at each `Stop`, with the background work that `Stop`'s `${background_tasks}` shows, and one
    * when a timer clears the reminder wake, with the launch's reading of its background work
    * (`sendActivity`), since no other hook this host runs is shown the session's background tasks.
@@ -573,10 +573,11 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     reportNews: deps.reportNews,
     // A timer whose check decided not to remind has cleared the wake. This host otherwise reports
     // only at `Stop`, and no turn starts whose `Stop` would carry the change, so the report goes
-    // now: a reported wake that is due and past holds the pod from its idle release. It goes on a
-    // fresh launch too, before any `Stop`: the launch cleared the daemon's stored report, and a
-    // first turn that ended in `StopFailure` sent none, so without this one the idle release would
-    // hold the pod as unreported (`IdleHoldUnreported`) until a turn that may never come. Its
+    // now: a reported wake that is due and past is a reason for the quiet the silence sweep reads.
+    // It goes on a fresh launch too, before any `Stop`: the launch cleared the daemon's stored
+    // report, and a first turn that ended in `StopFailure` sent none, so without this one the
+    // daemon's pod rules would hold the pod as unreported (`IdleHoldUnreported`) until a turn that
+    // may never come. Its
     // background work is the launch's reading (`readingOf`). No handler waits for this report, so
     // it goes under the bound for a report between turns.
     wakeChanged: () => {
@@ -595,8 +596,8 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
   reminder.restore(restored.entry)
 
   /**
-   * INFRA-945: what this session is doing, reported to the daemon so the idle rule can decide
-   * whether the pane's pod may be released. Of the hooks this host runs, Claude Code shows the
+   * What this session is doing, reported to the daemon so it can decide whether it may replace
+   * or close the pane's pod. Of the hooks this host runs, Claude Code shows the
    * session's background tasks to `Stop` alone (`${background_tasks}`), so this host reports at
    * each `Stop`, saying what that `Stop` read, and between turns when a timer's check cleared the
    * reminder wake (`wakeChanged`) or a restored wait suppresses the boot timer. Those reports repeat
@@ -605,7 +606,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
    *
    * A report that does not reach the daemon is logged and dropped: the turn's reminder is what
    * the hook owes its worker, and a claim with no report after its last turn is held rather than
-   * released. The caller chooses the report's bound (`bounded`). The `Stop` report goes under
+   * closed. The caller chooses the report's bound (`bounded`). The `Stop` report goes under
    * `ACTIVITY_REPORT_BOUND_MS` (`reportActivityWithin`), because the `Stop` hook awaits it: a
    * daemon that does not answer holds the turn end here for at most 3 s. A report that bound cuts
    * off leaves the claim unreported until its next report. No handler waits for the report
@@ -849,7 +850,8 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
           // safety bound (`UNLISTED_TASK_SAFETY_BOUND_MS`, two hours), whichever comes first, and
           // past `worker_background_hours` the daemon tells the architect. A refused turn that
           // ran no tool started no task: its report repeats what the last turn end left running,
-          // and when that was nothing, as on a fresh launch, it lets the idle release take the pod.
+          // and when that was nothing, as on a fresh launch, it lets the daemon's pod rules take
+          // the pod.
           retainBackgroundReading(claim)
           await reminder.settle({ kind: "refused", message: event.lastAssistantMessage ?? "" })
           return {}

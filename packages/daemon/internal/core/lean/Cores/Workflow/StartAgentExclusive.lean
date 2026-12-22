@@ -11,8 +11,9 @@ live start is a task that runs at a step reserving an agent and either is not wa
 start at its place by the core (`LiveTask`, `Reserves`, `OneLiveStartPerAgent`).
 
 The core reads which agents are at work from one field, `State.runningAgents`, which the adapter loads at every
-fact from the record's running steps (`corerun/workflowcore/load.go:99-107`: one `AgentOccupant` per
-`record.RunningStep`, read by `record.Postgres.RunningSteps`, `record/store.go:1212`, from the plan rows alone:
+fact from the record's running steps (`Core.Load` in `corerun/workflowcore/load.go`: one `AgentOccupant` per
+`record.RunningStep`, its claim the one its open run of the generation stores, else its next start's
+(`occupantClaimAgent`), read by `record.Postgres.RunningSteps`, `record/store.go:1212`, from the plan rows alone:
 `pods.RunningColumn`, every task in the state running or held whose `step_wait` is empty, in task id order). The
 per-agent property holds only where that snapshot is whole, so the statement names it as a contract on the state
 (`RunningSnapshot`):
@@ -88,7 +89,7 @@ def Occupies (a : AgentOccupant) (i : AgentIdentity) : Prop := a.agent = i.plann
 
 instance (a : AgentOccupant) (i : AgentIdentity) : Decidable (Occupies a i) := by unfold Occupies; infer_instance
 
-/-- The loader's contract on the state (`corerun/workflowcore/load.go:99-107`, `record/store.go:1212`): the running
+/-- The loader's contract on the state (`Core.Load` in `corerun/workflowcore/load.go`, `record/store.go:1212`): the running
 agents are known, one occupant per task in ascending task order, and every live start that reserves an agent has an
 occupant of its task, not held by its children, holding the agent that start runs as. -/
 def RunningSnapshot (s : State) : Prop :=

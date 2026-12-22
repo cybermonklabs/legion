@@ -19,14 +19,16 @@ package daemon
 // (runtime.ActReader), and finishes a replacement whose suspension landed from the read made
 // before it, never from a new read, and never as a keep, or forgets one whose target is still in
 // use: a pod that still runs as the issue's own, or a Sandbox of the volume that runs a live pod on
-// it (finishReplacements).
+// it (finishStanding).
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -38,7 +40,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // replacementRecord is the daemon's encoding of a replacement's record (store.PodReplacement's
@@ -55,6 +56,9 @@ type replacementRecord struct {
 	Why     string      `json:"why,omitempty"`
 	Role    claim.Role  `json:"role,omitempty"`
 	At      time.Time   `json:"at"`
+	// Quiet is a quiet replacement's record (podquiet.go), which holds its issue's walk while it
+	// stands (holdsRound).
+	Quiet bool `json:"quiet,omitempty"`
 	heldRead
 }
 
@@ -115,7 +119,7 @@ func roundRecordOf(issue, pod string, read workspaceRead, reasons string) (store
 	held := heldReadOf(read.work, read.err, read.origin.StringOrEmpty())
 	held.Confirmed = read.confirmed
 	encoded, err := json.Marshal(replacementRecord{Round: read.round, Reasons: reasons, By: read.by.String(),
-		Role: read.role, At: read.at.UTC(), heldRead: held})
+		Role: read.role, At: read.at.UTC(), Quiet: read.quiet, heldRead: held})
 	if err != nil {
 		return store.PodReplacement{}, err
 	}
@@ -154,7 +158,7 @@ func (r replacementRecord) read(pod string) workspaceRead {
 	case viaLaunch.String():
 		by = viaLaunch
 	}
-	read := workspaceRead{round: r.Round, by: by, role: r.Role, at: r.At, confirmed: r.Confirmed}
+	read := workspaceRead{round: r.Round, by: by, role: r.Role, at: r.At, confirmed: r.Confirmed, quiet: r.Quiet}
 	if r.Repository != "" {
 		read.origin, _ = ghrepo.Parse("the repository the record's round's pod was built from", r.Repository)
 	}
@@ -303,7 +307,7 @@ func (s *supervision) recordedDue(recorded store.PodReplacement, asked *bool, du
 // forgetReplacement takes away the record recorded of a replacement the runtime did not make
 // (store.Store.ForgetPodReplacement): its last word refused it, or the call found the round's pod
 // replaced by a launch as the round's own replacement, whose record the walk finishes. A store
-// that refuses leaves it for a later sweep, which reads the act (finishReplacements).
+// that refuses leaves it for a later sweep, which reads the act (finishStanding).
 func (s *supervision) forgetReplacement(ctx context.Context, recorded store.PodReplacement) {
 	if err := s.supervisor.store.ForgetPodReplacement(ctx, s.plan.project, recorded.Issue, recorded.Operation); err != nil && ctx.Err() == nil {
 		s.log.Error("supervise: forget the record of a replacement that took nothing; it stands, and a later sweep reads whether its act was made",
@@ -323,12 +327,9 @@ func (s *supervision) forgetReplacement(ctx context.Context, recorded store.PodR
 // where it is the read that tells (movedRead), and this record goes, with nothing queued, so that
 // record alone tells the architect once its act is confirmed, and is forgotten alone where its act
 // is not made (roundReplaced; the Legion reviewer's Medium 1 on #5285 at 4b123279 and at 18d81dad).
-// Where the act took a pod a project's pause held, the finish ends that hold and, in the same
-// transaction, tells each wake of the issue still coming back in a release's words
-// (workflow.ReleasedWakeTask): a wake taken while the hold stood was told that the pause kept its
-// pod, which the act made false. It answers
+// It answers
 // what the finish did, and the store's error where it refused, which it logs: the records then stand
-// for a later sweep (finishReplacements). A record that the finish of another act took, or another
+// for a later sweep (finishStanding). A record that the finish of another act took, or another
 // finish of the same act, is finished already: the finish answers it not found
 // (store.PodReplacementFinish.Found) and no error, nothing is queued for it here (the Legion
 // reviewer's Important 1 on #5285 at 7da847c0), and the finish that took it ended its round
@@ -353,7 +354,7 @@ func (s *supervision) finishReplacement(ctx context.Context, operation, issue, p
 	if yield {
 		yielded = movedRead
 	}
-	finish, err := s.supervisor.store.FinishPodReplacement(ctx, s.plan.project, issue, operation, yielded, notice, workflow.ReleasedWakeTask)
+	finish, err := s.supervisor.store.FinishPodReplacement(ctx, s.plan.project, issue, operation, yielded, notice)
 	switch {
 	case err != nil:
 		if ctx.Err() == nil {
@@ -404,7 +405,7 @@ func (s *supervision) recordLaunchTakes(ctx context.Context, taken runtime.Taken
 // made and why (launchTakenMessage). A read that found nothing tells nobody. The record is the
 // launch's one write of it: a record a sweep finished already is not written again
 // (the Legion reviewer's points B and minor 7), and a store that refuses the finish leaves the
-// record for a later sweep (finishReplacements), so the launch, which is done, loses nothing of it.
+// record for a later sweep (finishStanding), so the launch, which is done, loses nothing of it.
 //
 // The finish takes every record of a target the act took (store.PodReplacement.Targets), a
 // round's record of the pod among them: a round's call that ran out of time on the pod's launch
@@ -429,7 +430,7 @@ func (s *supervision) tellLaunchTook(ctx context.Context, taken runtime.TakenPod
 }
 
 // endTakenRounds is the one end of the rounds a launch's finish took: right after each finish of a
-// launch's record whose act is made, its own (tellLaunchTook) or the sweep's (finishReplacements),
+// launch's record whose act is made, its own (tellLaunchTook) or the sweep's (finishStanding),
 // it ends the round of each round's record of the issue that the finish took with it (took,
 // store.PodReplacementFinish.Took), as the act that took its pod (endTakenRound), so one rule says
 // which taken records end a round (the Legion reviewer's finding on podreplace.go:351 on #5285 at
@@ -457,15 +458,19 @@ func (s *supervision) endTakenRounds(ctx context.Context, issue string, took []s
 // that no other finish took (rec is r as this daemon reads it), over group, the issue's claims as
 // their machines hold them, unmasked (noticeGroup): the sweep finishes r, and the round ends as the
 // replacement r records, from the read made before it (roundReplaced), with the members that had
-// not answered named. It answers what the finish of r did, and whether the round is over: false
-// where the store refused the finish, and the round stays open with r for a later sweep. Whom the
-// end names is read of each member as it stands now (lostClaims, workOnRoundPod), over the store's
+// not answered named. It answers what the finish of r did, and the store's refusal of that finish,
+// after which r stands and the round stays open for a later sweep. A finish that finds r taken by
+// the finish of another act refuses nothing: that finish ended the round as its act. Whom the end
+// names is read of each member as it stands now (lostClaims, workOnRoundPod), over the store's
 // record of the disk of the round's pod (roundPodHoldsEarlierWork), as every end of a round reads
 // it.
-func (s *supervision) endRecordedRound(ctx context.Context, group []supervise.Claim, r store.PodReplacement, rec replacementRecord) (store.PodReplacementFinish, bool) {
+func (s *supervision) endRecordedRound(ctx context.Context, group []supervise.Claim, r store.PodReplacement, rec replacementRecord) (store.PodReplacementFinish, error) {
 	earlierWork := s.roundPodHoldsEarlierWork(ctx, r.Issue, rec.Round)
 	lost := lostClaims(group, rec.Round, earlierWork)
-	return s.roundReplaced(ctx, r.Issue, rec.Round, r.PodUID, rec.Reasons, roundEnd{}, lost, lost, rec.read(r.PodUID), group, earlierWork, r, false)
+	read := rec.read(r.PodUID)
+	read.quiet = rec.Quiet
+	finish, _, err := s.roundReplaced(ctx, r.Issue, rec.Round, r.PodUID, rec.Reasons, roundEnd{}, lost, lost, read, group, earlierWork, r, false)
+	return finish, err
 }
 
 // endTakenRound ends the round of r, a round's record that the finish of another act took already,
@@ -476,7 +481,7 @@ func (s *supervision) endRecordedRound(ctx context.Context, group []supervise.Cl
 // round reads them), and with no notice of its own: that act's notice, told from the read of the
 // records it took that tells most, r's among them, is the one word of it. It is the end of a round
 // that a launch's finish took, whether the launch's own (tellLaunchTook; the Legion reviewer's
-// Medium 2 and fix 2 on #5285 at 4b123279) or the sweep's (finishReplacements). A round that is
+// Medium 2 and fix 2 on #5285 at 4b123279) or the sweep's (finishStanding). A round that is
 // over already (roundOver: no claim records it any more, or the sweep has ended it) is ended no
 // second time.
 func (s *supervision) endTakenRound(ctx context.Context, group []supervise.Claim, r store.PodReplacement, rec replacementRecord) {
@@ -491,43 +496,205 @@ func (s *supervision) endTakenRound(ctx context.Context, group []supervise.Claim
 	s.endPodUpdates(r.Issue, group, rec.Round)
 }
 
-// finishReplacements finishes, at the start of a sweep, every record of a replacement that a call
-// or a daemon left standing (store.Store.PodReplacements), from the runtime's read of the act
-// (runtime.ActReader), and answers the issues whose round's record still stands, which the walk
-// decides nothing of at this sweep: a round there must neither read a pod its replacement took
-// again, nor keep it, nor end as a pod that went without its round (GPT-6.1 Sol's point 1 at
-// 0259f8af). A round's record whose round is over holds nothing (roundOver): no claim of the issue
-// records that round any more, or the sweep has ended it, so no round is left to decide. claims is
-// the sweep's snapshot.
+// standingRecord is a record of a replacement that a call or a daemon left standing
+// (store.Store.PodReplacements), with rec, the record as this daemon reads it, which the walk
+// decodes once (issueStanding).
+type standingRecord struct {
+	store.PodReplacement
+	rec replacementRecord
+}
+
+// takes is whether the act r records takes pod (store.PodReplacement.Targets).
+func (r standingRecord) takes(pod string) bool {
+	return slices.Contains(r.Targets(), runtime.PodAct(pod))
+}
+
+// standingRecords is one issue's standing records in the order the walk decides them
+// (issueStanding), with the walk's claims of the issue, the pod of the round they record open (""
+// where none is open), and what the walk decided of the issue's targets before them
+// (standingReplacements). finishStanding finishes them.
+type standingRecords struct {
+	issue    string
+	records  []standingRecord
+	claims   []supervise.Claim
+	roundPod string
+	decided  map[actKey]targetDecided
+}
+
+// actReading is how decideStanding takes a record whose act must be read.
+type actReading int
+
+const (
+	// unread is the walk's: the record stands unread, and the walk hands it and every later record
+	// to a finish (handOn).
+	unread actReading = iota
+	// readActs is the finish's: the runtime reads the act, and the record is finished, forgotten
+	// or left standing as that read says.
+	readActs
+)
+
+// handOn is what the walk's pass of decideStanding (unread) leaves a finish: every record from the
+// first that needs a read of its act on, what the loop had decided of the issue's targets before
+// that record, and whether a record that takes the pod of the open round needs a read.
+type handOn struct {
+	records  []standingRecord
+	decided  map[actKey]targetDecided
+	roundPod bool
+}
+
+// standingWalk is what the walk takes from the standing records (standingReplacements): the
+// issues it decides nothing of at this walk (held), each issue's records it hands to a finish
+// (finishing), and the finishes' marks it read (marked), which it takes where it commits
+// (beginPodOperations).
+type standingWalk struct {
+	held      map[string]bool
+	finishing map[string]standingRecords
+	marked    map[string]bool
+}
+
+// standingReplacements reads, under the walk's turn and before its issues (walkPodUpdates), every
+// record of a replacement that a call or a daemon left standing (store.Store.PodReplacements),
+// and runs the one loop over each issue's records (decideStanding) with no read of an act: each
+// read is two API server reads of up to 30 seconds (the sandbox runtime's ReadAct, apiTimeout),
+// and this pass is the path that asks and decides every other issue. An issue with a record whose
+// act must be read hands that record and every later one, in their order, to a goroutine of its
+// own (finishStanding), so records of one target are still decided together. The walk registers
+// that goroutine active before it gives up its turn, so no walk decides the issue and the
+// controller's request opens no round over its pod until the finish returns.
+//
+// Where the issue records a round open, no record that takes the round's pod needs a read, and no
+// record holds the round, the walk decides the issue before that finish starts: the records of
+// other targets hold nothing of the round (decideStanding's rule), and their reads may not delay
+// its decision past two minutes after its bound (dispatch://INFRA-8862 R2). A record that takes
+// the round's pod is finished before the round is decided: where that act was made, by a launch's
+// delete of the issue's Sandbox over its live pod say, the finish ends the round as that act, with
+// that act's one notice (sweepOrder). An issue with no round open is decided only once its
+// records' finish has returned, so no round opens over a pod an act may have taken.
+//
+// An issue that a finish marked since the last walk (endPodOperation) is decided with its records
+// unread, as the walk decided an issue right after finishing its records itself, and the walk
+// after hands them on again. So the first record that needs a read is read again about once a
+// sweep; while a round is open, a later record that needs a read may wait for it until the round
+// is over (decideStanding's budget). claims is the sweep's snapshot.
+func (s *supervision) standingReplacements(ctx context.Context, claims []supervise.Claim) (standingWalk, error) {
+	// Take this snapshot before reading records. An operation can finish and post its end beside
+	// this pass; an issue active at this read stays excluded for the whole pass, even if its
+	// goroutine has returned by the time the pass reaches its record.
+	active, marked := s.podOperationMarks()
+	standing, err := s.supervisor.store.PodReplacements(ctx, s.plan.project)
+	if err != nil {
+		return standingWalk{}, err
+	}
+	walk := standingWalk{held: maps.Clone(active), finishing: map[string]standingRecords{}, marked: marked}
+	for _, f := range s.issueStanding(standing, claims) {
+		if active[f.issue] {
+			continue
+		}
+		h, holds := s.decideStanding(ctx, f, unread)
+		if marked[f.issue] || len(h.records) == 0 {
+			if holds {
+				walk.held[f.issue] = true
+			}
+			continue
+		}
+		f.records, f.decided = h.records, h.decided
+		walk.finishing[f.issue] = f
+		if holds || h.roundPod || f.roundPod == "" {
+			walk.held[f.issue] = true
+		}
+	}
+	return walk, nil
+}
+
+// issueStanding groups standing by issue, each issue's records in the order the walk decides them:
+// sweepOrder, with every record that takes the pod of the round the issue records open first
+// (openRoundPod), so decideStanding finishes those before the round is decided. Records whose
+// targets differ decide nothing of each other, so that order changes no record's outcome. It
+// decodes each record once; one this daemon cannot read stands and holds nothing.
+func (s *supervision) issueStanding(standing []store.PodReplacement, claims []supervise.Claim) []standingRecords {
+	var issues []standingRecords
+	at := map[string]int{}
+	for _, r := range sweepOrder(standing) {
+		var rec replacementRecord
+		if err := json.Unmarshal(r.Record, &rec); err != nil {
+			s.log.Error("supervise: the record of a replacement of an issue's pod is one this daemon cannot read; it stands",
+				"issue", r.Issue, "pod", r.PodUID, "operation", r.Operation, "error", err)
+			continue
+		}
+		i, ok := at[r.Issue]
+		if !ok {
+			i, at[r.Issue] = len(issues), len(issues)
+			group := claimsOf(claims, r.Issue)
+			issues = append(issues, standingRecords{issue: r.Issue, claims: group, roundPod: s.openRoundPod(r.Issue, group), decided: map[actKey]targetDecided{}})
+		}
+		issues[i].records = append(issues[i].records, standingRecord{PodReplacement: r, rec: rec})
+	}
+	for _, f := range issues {
+		if f.roundPod != "" {
+			slices.SortStableFunc(f.records, func(a, b standingRecord) int {
+				switch {
+				case a.takes(f.roundPod) == b.takes(f.roundPod):
+					return 0
+				case a.takes(f.roundPod):
+					return -1
+				}
+				return 1
+			})
+		}
+	}
+	return issues
+}
+
+// openRoundPod is the pod of the round group, the issue's claims, records open, and "" where the
+// claims record none or the round is over (roundOver).
+func (s *supervision) openRoundPod(issue string, group []supervise.Claim) string {
+	round := openPodRound(group)
+	if round == "" || s.roundOver(issue, group, round) {
+		return ""
+	}
+	return strings.TrimPrefix(round, supervise.PodRoundPrefix)
+}
+
+// decideStanding is the one loop over an issue's standing records (f.records, in their order):
+// the walk runs it with no read of an act, leaving unread each record that needs one and answering
+// what it hands a finish (unread, handOn), and the finish runs it reading each act (readActs). It
+// answers whether a record holds the issue's round, by the one rule of what holds: a record holds
+// where it stands or stands unread, records a round, is not the walk's, and that round is not over
+// over the walk's claims (roundOver). A record of no round, of a round that is over, or that this
+// daemon cannot read holds nothing, and neither does a record the walk ends itself with no read: a
+// round's record that a launch made as the round's own (viaLaunch) while this daemon remembers that
+// launch (launchReplaced, endRoundALaunchReplaced), and a later record of a target the walk owns
+// so.
 //
 // The runtime reads each act under the pod's launch turn, from the cluster's API (GPT-6.1 Sol's
 // point 2 on #5285 at fa9deb04, the Legion reviewer's point A). Every act a record names is made
 // under that turn: a launch's own replacement (recordLaunchTakes, then tellLaunchTook), a launch's
 // replacement as the round's own (roundPodEndsAtLaunch), and a round's replacement by the
 // runtime's call, whose last word comes under it (recordedDue). So a turn another holds is an act
-// that may be under way, and its record stands for a later sweep; a turn that is free is one under
-// which no act of the record's runs, and what the runtime reads then is how the act ended. A record
-// is forgotten under that turn, in a short write that waits for no turn.
+// that may be under way, and its record stands for a later walk. The walk also excludes the
+// scheduler's active operations before handing on any record: their calls can still be outside
+// the runtime's launch turn. Only an inactive record is recovered or forgotten under that turn.
 //
-//   - A round's record that a launch made as the round's own (viaLaunch) is the walk's to finish,
-//     while this daemon remembers that launch (launchReplaced, endRoundALaunchReplaced).
 //   - A turn another holds, a read that fails, and an act the runtime cannot say was made leave
 //     the record standing.
 //   - An act not made — its target still in use: the issue's Sandbox runs the pod as its own, or
 //     the Sandbox of the volume runs a live pod of its own on it — is forgotten, the holds a
 //     round's last word put on its members are released (releaseRoundMembers), and the round
-//     decides again in this sweep's walk, from a new read.
+//     decides again, from a new read, at the walk the finish asks for once no record it left
+//     standing holds the issue (finishStanding).
 //   - An act made was made by the recorded replacement: its suspension landed, whether or not the
 //     call answered so. The round ends as that replacement, from the read made before it
 //     (roundReplaced), with the members that had not answered named, and the architect is told
 //     what it took. A launch's record tells the architect in the launch's words. Each tells from
-//     the read that tells most of the records its finish takes (below).
+//     the read that tells most of the records its finish takes (below). A store that refuses the
+//     finish leaves the record standing, and so does a finish that finds the record taken by
+//     another act's finish, for this pass: that finish ends the round as its act, and until it has
+//     posted that end the walk must not decide the round.
 //
-// The sweep finishes each target once (the Legion reviewer's Important 3 on #5285 at acda4d1e). It
-// decides the records newest first, but every record of a launch's delete of the issue's Sandbox
-// over a live pod of it (store.PodReplacement.WithPod) before every other record, whatever their
-// ages (sweepOrder): such a record names that pod beside its own target, and the act that took the
-// pod is the launch's, so it decides the pod before a round's record of it does (the Legion
+// The loop decides each target once (the Legion reviewer's Important 3 on #5285 at acda4d1e), and
+// every record of a launch's delete of the issue's Sandbox over a live pod of it comes first
+// (sweepOrder): such a record names that pod beside its own target, and the act that took the pod
+// is the launch's, so it decides the pod before a round's record of it does (the Legion
 // reviewer's Important on #5285 at 69e00593). A target is taken once, so the finish of the record
 // that decides it takes every record of a target its act took (store.PodReplacement.Targets), with
 // one notice, in the deciding record's words, from the read of all the records it took that tells
@@ -536,7 +703,7 @@ func (s *supervision) endTakenRound(ctx context.Context, group []supervise.Claim
 // (tellingRecord; the Legion reviewer's item 2 on #5285 at 69e00593). The newest record is not
 // always the last read before the take: a replacement by issue reads outside the pod's launch turn
 // and records before it waits for that turn, so its record, over a read that failed, can be newer
-// than a launch's whose read named commits. A later record of a target this sweep has decided is
+// than a launch's whose read named commits. A later record of a target the loop has decided is
 // decided by what that deciding record did:
 //
 //   - Gone: the deciding record's finish took it. A launch's record, or a record of the round that
@@ -544,103 +711,157 @@ func (s *supervision) endTakenRound(ctx context.Context, group []supervise.Claim
 //     that took its pod, with no notice of its own, right after that finish (endTakenRounds, which
 //     a launch's own finish outside a sweep calls too): the launch's notice is the one notice of
 //     the act. A round that is over already is ended no second time, and the later record is only
-//     logged when the sweep reaches it.
+//     logged when the loop reaches it.
 //   - Stands: the deciding record stands (its turn is held, its read failed, the runtime cannot say
-//     whether its act was made, or the store refused its finish), so the later record stands with
-//     it, and holds its round while that round is not over.
+//     whether its act was made, the store refused its finish, or it stands unread), so the later
+//     record stands with it.
 //   - The walk's: the walk ends the target's round as a launch's replacement, so the later record
 //     is the walk's too.
 //
 // A later record that the deciding finish did not take, since it was gone already, is decided
-// alone, and so is a record whose deciding record's act was not made.
+// alone, and so is a record whose deciding record's act was not made. A runtime that reads no act
+// leaves every record standing; such a runtime replaces no pod.
 //
-// A runtime that reads no act leaves every record standing; such a runtime replaces no pod.
-func (s *supervision) finishReplacements(ctx context.Context, claims []supervise.Claim) (map[string]bool, error) {
-	standing, err := s.supervisor.store.PodReplacements(ctx, s.plan.project)
-	if err != nil {
-		return nil, err
-	}
-	held := map[string]bool{}
-	decided := map[actKey]targetDecided{}
-	// went is every record a finish at this sweep took, by operation; a launch's finish ended the
+// Where the issue records a round open, the round's decision waits for the finish, and each read
+// may take a minute (standingReplacements), so the finish spends a budget: it reads each record
+// that takes the round's pod whose act it has not read yet, and a record of another target only
+// where it read nothing before it, and then one. Every other record that needs a read stands
+// unread, and a later walk hands it on. So before the decision the finish reads the pod's own act
+// once, which delays the decision only where no record of the open round stands, since that
+// record's hold would delay it anyway, and the act of a launch's delete of the issue's Sandbox over
+// the pod once; one Sandbox runs the pod, so in practice that is one read of up to a minute that
+// holds nothing (dispatch://INFRA-8862 R2). A later record of an act already read is left unread
+// safely: a read that left the first record standing or finished it decides that act's target for
+// the later one (decidedOf), and a read that found the act not made found it so under the pod's
+// launch turn, so the later record's act, the same one, was not made either when it was read.
+func (s *supervision) decideStanding(ctx context.Context, f standingRecords, reading actReading) (handOn, bool) {
+	holds := false
+	var h handOn
+	// went is every record a finish of this loop took, by operation; a launch's finish ended the
 	// round of each round's record it took (endTakenRounds).
 	went := map[string]bool{}
-	for _, r := range sweepOrder(standing) {
+	// read is each act this finish has read.
+	read := map[runtime.RecordedAct]bool{}
+	for i, r := range f.records {
 		if ctx.Err() != nil {
-			return held, ctx.Err()
+			return handOn{}, true
 		}
-		var rec replacementRecord
-		if err := json.Unmarshal(r.Record, &rec); err != nil {
-			s.log.Error("supervise: the record of a replacement of an issue's pod is one this daemon cannot read; it stands",
-				"issue", r.Issue, "pod", r.PodUID, "operation", r.Operation, "error", err)
-			continue
-		}
-		ofRound := rec.Round != ""
-		// holds is whether the record holds its issue's rounds at this sweep while it stands: a
-		// record whose round is over holds nothing, since no round is left to decide (roundOver).
-		holds := ofRound && !s.roundOver(r.Issue, claimsOf(claims, r.Issue), rec.Round)
-		attrs := []any{"issue", r.Issue, "pod", r.PodUID, "operation", r.Operation, "round", rec.Round}
+		attrs := []any{"issue", r.Issue, "pod", r.PodUID, "operation", r.Operation, "round", r.rec.Round}
 		if went[r.Operation] {
 			s.log.Info("supervise: the finish of a record decided at this sweep took this record of a replacement of the issue's pod with it", attrs...)
 			continue
 		}
-		keys := targetKeys(r)
-		if was, ok := decidedOf(decided, keys); ok {
+		keys := targetKeys(r.PodReplacement)
+		if was, ok := decidedOf(f.decided, keys); ok {
 			switch {
 			case was.walk:
 				s.log.Info("supervise: the walk ends the round of a record of the same target decided at this sweep as a launch's replacement; this record of a replacement of the issue's pod is the walk's too", attrs...)
 				continue
 			case !was.finished:
 				s.log.Info("supervise: a record of the same target decided at this sweep stands; this record of a replacement of the issue's pod stands with it", attrs...)
-				held[r.Issue] = held[r.Issue] || holds
+				holds = holds || s.holdsRound(f, r)
 				continue
 			}
 		}
-		if ofRound && rec.By == viaLaunch.String() {
-			if _, replaced := s.launchReplaced(r.Issue, rec.Round); replaced {
-				decide(decided, keys, targetDecided{walk: true})
+		if r.rec.Round != "" && r.rec.By == viaLaunch.String() {
+			if _, replaced := s.launchReplaced(r.Issue, r.rec.Round); replaced {
+				decide(f.decided, keys, targetDecided{walk: true})
 				continue
 			}
 		}
-		state, err := s.readAct(ctx, r)
-		switch {
-		case errors.Is(err, runtime.ErrTurnBusy):
-			s.log.Info("supervise: an act on the issue's pod holds its launch turn; the record of a replacement of the pod stands for a later sweep", attrs...)
-			held[r.Issue] = held[r.Issue] || holds
-			decide(decided, keys, targetDecided{})
-		case err != nil:
-			if ctx.Err() == nil {
-				s.log.Error("supervise: read whether a recorded replacement took the issue's pod, or forget the record of one that took nothing; its record stands",
-					append(attrs, "error", err)...)
+		roundPod := f.roundPod != "" && r.takes(f.roundPod)
+		spent := f.roundPod != "" && (read[r.Act] || !roundPod && len(read) > 0)
+		if reading == unread || spent {
+			if reading == unread {
+				if h.records == nil {
+					h.records, h.decided = f.records[i:], maps.Clone(f.decided)
+				}
+				h.roundPod = h.roundPod || roundPod
+			} else {
+				s.log.Info("supervise: this finish has read the acts it may read before the issue's update round is decided; this record of a replacement of the issue's pod stands for a later walk", attrs...)
 			}
-			held[r.Issue] = held[r.Issue] || holds
-			decide(decided, keys, targetDecided{})
-		case state == runtime.ActUncertain:
-			s.log.Info("supervise: the runtime cannot say whether a recorded replacement took the issue's pod; its record stands", attrs...)
-			held[r.Issue] = held[r.Issue] || holds
-			decide(decided, keys, targetDecided{})
-		case state == runtime.ActNotMade:
-			s.log.Info("supervise: a recorded replacement of the issue's pod took nothing: its target is still in use, the pod running as the issue's own or the Sandbox of the volume running a pod on it; its record is forgotten", attrs...)
-		case !ofRound:
-			taken := rec.taken(r)
-			finish, err := s.finishReplacement(ctx, r.Operation, r.Issue, r.PodUID, false, launchMessage(taken), "claim", taken.Claim, "why", taken.Why)
-			decideFinish(decided, went, keys, targetDecided{finished: err == nil && finish.Found}, finish)
-			s.endTakenRounds(ctx, r.Issue, finish.Took)
-		default:
-			s.log.Info("supervise: a recorded replacement of the issue's pod took it: its call did not answer so, its daemon stopped, or the store refused the architect's workspace-taken notice; its round, where it is not over, ends as that replacement, from the read made before it",
-				attrs...)
-			finish, ended := s.endRecordedRound(ctx, s.noticeGroup(claimsOf(claims, r.Issue)), r, rec)
-			if !ended {
-				held[r.Issue] = held[r.Issue] || holds
-			}
-			decideFinish(decided, went, keys, targetDecided{finished: ended}, finish)
+			decide(f.decided, keys, targetDecided{})
+			holds = holds || s.holdsRound(f, r)
+			continue
+		}
+		read[r.Act] = true
+		ofRound := s.holdsRound(f, r)
+		if s.finishRecord(ctx, f, r, keys, went, attrs) {
+			holds = holds || ofRound
 		}
 	}
-	return held, nil
+	return h, holds
+}
+
+// finishRecord is decideStanding's read of r's act, and what that read decides of r and of each
+// record its finish takes: it answers whether r stands after it.
+func (s *supervision) finishRecord(ctx context.Context, f standingRecords, r standingRecord, keys []actKey, went map[string]bool, attrs []any) bool {
+	state, err := s.readAct(ctx, r.PodReplacement)
+	switch {
+	case errors.Is(err, runtime.ErrTurnBusy):
+		s.log.Info("supervise: an act on the issue's pod holds its launch turn; the record of a replacement of the pod stands for a later sweep", attrs...)
+	case err != nil:
+		if ctx.Err() == nil {
+			s.log.Error("supervise: read whether a recorded replacement took the issue's pod, or forget the record of one that took nothing; its record stands",
+				append(attrs, "error", err)...)
+		}
+	case state == runtime.ActUncertain:
+		s.log.Info("supervise: the runtime cannot say whether a recorded replacement took the issue's pod; its record stands", attrs...)
+	case state == runtime.ActNotMade:
+		s.log.Info("supervise: a recorded replacement of the issue's pod took nothing: its target is still in use, the pod running as the issue's own or the Sandbox of the volume running a pod on it; its record is forgotten", attrs...)
+		return false
+	case r.rec.Round == "":
+		taken := r.rec.taken(r.PodReplacement)
+		finish, err := s.finishReplacement(ctx, r.Operation, r.Issue, r.PodUID, false, launchMessage(taken), "claim", taken.Claim, "why", taken.Why)
+		finished := err == nil && finish.Found
+		decideFinish(f.decided, went, keys, targetDecided{finished: finished}, finish)
+		s.endTakenRounds(ctx, r.Issue, finish.Took)
+		return !finished
+	default:
+		s.log.Info("supervise: a recorded replacement of the issue's pod took it: its call did not answer so, its daemon stopped, or the store refused the architect's workspace-taken notice; its round, where it is not over, ends as that replacement, from the read made before it",
+			attrs...)
+		finish, err := s.endRecordedRound(ctx, s.noticeGroup(f.claims), r.PodReplacement, r.rec)
+		finished := err == nil && finish.Found
+		decideFinish(f.decided, went, keys, targetDecided{finished: finished}, finish)
+		return !finished
+	}
+	decide(f.decided, keys, targetDecided{})
+	return true
+}
+
+// holdsRound is decideStanding's rule for r, a record that stands or stands unread and is not the
+// walk's: whether it records a round of its issue that is not over over the walk's claims.
+func (s *supervision) holdsRound(f standingRecords, r standingRecord) bool {
+	return r.rec.Quiet || r.rec.Round != "" && !s.roundOver(f.issue, f.claims, r.rec.Round)
+}
+
+// finishStanding finishes one issue's standing records, reading each act (decideStanding), on a
+// goroutine of its own that the walk registered active, so no walk decides the issue and the
+// controller's request opens no round over its pod until it returns: a round there must neither
+// read a pod its replacement took again, nor keep it, nor end as a pod that went without its
+// round (GPT-6.1 Sol's point 1 at 0259f8af). Each finish logs how long it took, which is how long
+// the issue stayed out of the walk's decisions and the controller's requests.
+//
+// It answers whether a record it leaves standing holds the issue's round (decideStanding's rule),
+// from what it did to each record and with no new read of the store. Where none holds, the walk
+// decides the issue at once (endPodOperation), as it did when it finished the records itself
+// before deciding its issues, so a round whose failed call took nothing is tried again, and told
+// to the controller past its bound, at the walk after the finish and not a sweep later, and a
+// record of no round that the runtime cannot read keeps no round of the issue from opening or
+// being decided.
+func (s *supervision) finishStanding(ctx context.Context, f standingRecords) bool {
+	started := time.Now().UTC()
+	defer func() {
+		completed := time.Now().UTC()
+		s.log.Info("supervise: pod update standing records finish completed", "issue", f.issue, "records", len(f.records),
+			"startedAt", started, "completedAt", completed, "seconds", completed.Sub(started).Seconds())
+	}()
+	_, holds := s.decideStanding(ctx, f, readActs)
+	return holds
 }
 
 // sweepOrder is standing, which the store reads oldest first, in the order the sweep decides it
-// (finishReplacements): newest first, with every record of a launch's delete of the issue's Sandbox
+// (decideStanding): newest first, with every record of a launch's delete of the issue's Sandbox
 // over a live pod of it (store.PodReplacement.WithPod) before every other record, whatever their
 // ages.
 func sweepOrder(standing []store.PodReplacement) []store.PodReplacement {
@@ -665,7 +886,7 @@ type actKey struct {
 }
 
 // targetDecided is what a sweep decided of a target from the record that decided it
-// (finishReplacements): whether its finish committed, which is false for a record that stands, and
+// (finishStanding): whether its finish committed, which is false for a record that stands, and
 // whether the walk ends the round as a launch's replacement (walk).
 type targetDecided struct {
 	finished bool

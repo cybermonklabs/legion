@@ -73,14 +73,19 @@ type idleRigPods struct {
 	dirRoot string
 	dirNext int
 
-	// workspace is the issue workspace every launcher of the rig reads when the daemon asks
-	// (launcher.Config.Workspace): a jj workspace holding no work, of a shared clone, both where
-	// provisioning lays them out (workspace.Location), since the launcher's read runs the
-	// workspace guards, which derive the clone from that layout (workspace.GuardJJ). It is made once
-	// in newIdleRigPods, so the release of a pod no claim owns reads it clean through the pod's
-	// launcher (R6). The launcher's own working directory is the test package's, which is no jj
-	// workspace.
-	workspace string
+	// workspace is the workspace a launcher of a pod of no issue reads when the daemon asks
+	// (launcher.Config.Workspace), and workspaces is each issue's own, by issue key
+	// (addIssueWorkspace), which a launcher of the issue's pod reads instead: each a jj workspace
+	// holding no work, of one shared clone, where provisioning lays them out (workspace.Location),
+	// since the launcher's read runs the workspace guards, which derive the clone from that layout
+	// (workspace.GuardJJ). The default is made in newIdleRigPods, so the release of a pod no claim
+	// owns reads it clean through the pod's launcher (R6); an issue's own lets a test write work
+	// into that issue's workspace alone. The launcher's own working directory is the test
+	// package's, which is no jj workspace.
+	workspace     string
+	workspaces    map[string]string
+	workspaceRoot string
+	jj            fixturegit.Runner
 }
 
 // idleRigPodProcesses is one pod's launchers and what runs beside them (run): the worker stream
@@ -118,7 +123,8 @@ func newIdleRigPods(t *testing.T, launch func(pod, podUID string) (connect strin
 	// privateDir runs on the fake Kubernetes server's goroutine, where a t.Fatalf would stop
 	// that goroutine alone and leave the test to run to its deadline.
 	root := testtmp.Dir(t, filepath.Join("999", shimwire.GenerationDir(999), ompsessions.SocketName))
-	located, err := workspace.Location(t.TempDir(), ghrepo.MustParse("acme/widgets"), "legion-208")
+	workspaceRoot := t.TempDir()
+	located, err := workspace.Location(workspaceRoot, ghrepo.MustParse("acme/widgets"), "legion-208")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,23 +133,60 @@ func newIdleRigPods(t *testing.T, launch func(pod, podUID string) (connect strin
 			t.Fatal(err)
 		}
 	}
+	// The shared clone is colocated, as provisioning makes it (workspace's `jj git init
+	// --colocate`): a launcher's read of a workspace that holds work walks it in Git through the
+	// clone's own .git (workspace.ReadWork, gitReadOptions), which a clone with no .git refuses
+	// with "not a git repository".
 	jj := fixturegit.Isolated(t, t.TempDir())
-	jj.Run(filepath.Dir(located.Clone), fixturegit.JJInit(located.Clone, false)...)
+	jj.Run(filepath.Dir(located.Clone), fixturegit.JJInit(located.Clone, true)...)
 	jj.Run(located.Clone, "jj", "workspace", "add", located.Dir, "--name", "legion-208", "-R", located.Clone)
 	p := &idleRigPods{t: t, launch: launch, session: session, dial: dial,
 		running: map[string]*idleRigPodProcesses{}, logs: &syncBuffer{}, started: map[string]int{},
 		ghDirs:  map[string]map[string]string{},
-		dirRoot: root, workspace: located.Dir}
+		dirRoot: root, workspace: located.Dir, workspaces: map[string]string{}, workspaceRoot: workspaceRoot, jj: jj}
 	p.stopped = map[string]int{}
 	t.Cleanup(p.stopAll)
 	return p
 }
 
+// addIssueWorkspace lays out issue's own workspace in the shared clone, where provisioning lays out
+// the issue's (workspace.Location), for the launchers of the issue's pod to read (podReady). It
+// runs on the test's goroutine, before the issue's pod is first ready.
+func (p *idleRigPods) addIssueWorkspace(issue string) {
+	p.t.Helper()
+	located, err := workspace.Location(p.workspaceRoot, ghrepo.MustParse("acme/widgets"), issue)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(located.Dir), 0o755); err != nil {
+		p.t.Fatal(err)
+	}
+	p.jj.Run(located.Clone, "jj", "workspace", "add", located.Dir, "--name", strings.ToLower(issue), "-R", located.Clone)
+	p.mu.Lock()
+	p.workspaces[issue] = located.Dir
+	p.mu.Unlock()
+}
+
+// issueWorkspace is the workspace addIssueWorkspace laid out for issue, which the launchers of the
+// issue's pod read. An issue it laid none out for fails the test.
+func (p *idleRigPods) issueWorkspace(issue string) string {
+	p.t.Helper()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	dir, ok := p.workspaces[issue]
+	if !ok {
+		p.t.Fatalf("the rig laid out no workspace of %s", issue)
+	}
+	return dir
+}
+
 // podReady starts a launcher for each role of the pod, with that role's own launcher token and
 // the stream and MicroVM launch answers for the pod; a pod launch refuses gets no launcher and
-// counts no start. Before each launcher starts, record is handed its role, its private directory
-// and the pod's processes, beside which record may run its own (idleRigPodProcesses.run).
-func (p *idleRigPods) podReady(pod, podUID string, roles map[string]string, record func(role, dir string, processes *idleRigPodProcesses)) {
+// counts no start. Each launcher reads issue's own workspace, where addIssueWorkspace laid one out,
+// and the default workspace otherwise. Before each launcher starts, record is handed its role, its
+// private directory and the pod's processes, beside which record may run its own
+// (idleRigPodProcesses.run).
+func (p *idleRigPods) podReady(pod, podUID, issue string, roles map[string]string, record func(role, dir string, processes *idleRigPodProcesses)) {
 	connect, microVM, ok := p.launch(pod, podUID)
 	if !ok {
 		return
@@ -157,6 +200,10 @@ func (p *idleRigPods) podReady(pod, podUID string, roles map[string]string, reco
 	processes := &idleRigPodProcesses{connect: connect, ctx: ctx, cancel: cancel}
 	p.running[pod] = processes
 	p.started[pod]++
+	read := p.workspace
+	if own, ok := p.workspaces[issue]; ok {
+		read = own
+	}
 	p.mu.Unlock()
 	for role, token := range roles {
 		dir, err := p.privateDir()
@@ -174,7 +221,7 @@ func (p *idleRigPods) podReady(pod, podUID string, roles map[string]string, reco
 		cfg := launcher.Config{
 			Connect: connect, MicroVM: microVM, Token: token, Sandbox: pod, Role: role, PodUID: podUID, PrivateDir: dir,
 			Stdout: p.logs, Stderr: p.logs, StopGrace: 10 * time.Second,
-			SessionDatabase: p.session, SessionDialer: p.dial, Workspace: p.workspace, GHDir: gh,
+			SessionDatabase: p.session, SessionDialer: p.dial, Workspace: read, GHDir: gh,
 		}
 		processes.run(func(ctx context.Context) {
 			if err := launcher.Run(ctx, cfg); err != nil && ctx.Err() == nil {

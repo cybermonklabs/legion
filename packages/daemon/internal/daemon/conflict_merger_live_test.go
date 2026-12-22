@@ -136,11 +136,10 @@ func newConflictMergerLive(t *testing.T) *conflictMergerLive {
 // that requires ci, where ci passed (the record's CheckRuns, stamped with that head) and GitHub
 // last answered the head mergeable and clean. Its architect's claim is a launch a previous daemon
 // began and never recorded, which the boot relaunches. Its reviewer's claim, launched in reviewing,
-// whose review approved the head, stands as the release of its idle pod leaves it
-// (supervise.SuspendedByReleased) at launch 1, its session ses_reviewer kept, as production holds
-// it once the issue has passed its review: the boot's resume by rule resumes no such claim, and a
-// landed merge forward asks it for nothing, so nothing wakes it (step 5 reads that no
-// merge-forward message named it). Every other role is started by the
+// whose review approved the head, stands suspended by the daemon at launch 1, its session
+// ses_reviewer kept: the reviewer owns no phase of an issue in accepting, so the boot's resume by
+// rule resumes it not, and a landed merge forward asks it for nothing, so nothing starts it (step 5
+// reads that no merge-forward message named it). Every other role is started by the
 // daemon itself when the issue reaches the phase that needs it: the implementer by retro and the
 // merger by merging. The seed supplies prompt overrides for the architect, implementer and reviewer.
 func (r *conflictMergerLive) seed() {
@@ -176,11 +175,11 @@ func (r *conflictMergerLive) seed() {
 	}); err != nil {
 		t.Fatalf("record the architect's unfinished launch: %v", err)
 	}
-	r.admitReleased(r.token(claim.RoleReviewer), r.key, claim.RoleReviewer, "ses_reviewer")
+	r.admitSuspended(r.token(claim.RoleReviewer), r.key, claim.RoleReviewer, "ses_reviewer")
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleReviewer} {
 		writePrompt(t, r.cfg, r.token(role))
 	}
-	r.note("seeded: %s in accepting on pull request #%d at %s, base %s requiring [%s], %s passed there; its architect mid-launch, and its reviewer's claim released at launch 1 with session ses_reviewer kept",
+	r.note("seeded: %s in accepting on pull request #%d at %s, base %s requiring [%s], %s passed there; its architect mid-launch, and its reviewer's claim suspended by the daemon at launch 1 with session ses_reviewer kept",
 		r.key, r.number, mergerAcceptedHead, conflictBase, conflictRequiredCheck, conflictRequiredCheck)
 }
 
@@ -420,9 +419,10 @@ func (r *conflictMergerLive) redCheckReachesTheMerger() {
 	t := r.t
 	r.published(r.key)
 	r.heard, r.refused = r.heardOn(r.key), r.refusalsOn(r.key)
-	implementer := r.d.claim(r.imp.token)
-	if implementer.State != string(supervise.StateIdle) {
-		t.Fatalf("the implementer's claim is %s before the settlement, want idle: a released claim would end a message to it unpublished, and the read would see nothing either way", implementer.State)
+	implementer, stored := r.d.claim(r.imp.token), storedClaimState(t, r.st.Pool(), r.imp.token)
+	if !claimHeldIn(implementer, supervise.StateIdle, func() supervise.ClaimState { return stored }) {
+		t.Fatalf("the implementer's claim is %s (inTurn %t), %s in the store, before the settlement, want idle: a suspended claim would end a message to it unpublished, and the read would see nothing either way",
+			implementer.State, implementer.InTurn, stored)
 	}
 	r.note("read back: the implementer's claim is %s, so a message the daemon addressed to it would be published", implementer.State)
 	r.publishSettlementOf(r.number, mergerMergeHead, 1, nil, []string{conflictRequiredCheck})

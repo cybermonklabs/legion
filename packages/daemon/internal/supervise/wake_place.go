@@ -3,8 +3,8 @@ package supervise
 // A wake's place in the pacing's queues: the queue a paced wake of a claim waits in and the reason
 // it goes ahead there (WakeQueue, wakeReason), the place it takes there (placeFor), the moves a
 // message mark, a sign-off mark and a place the boot took earlier make it (markMessage,
-// markSignOff, takeEarlierPlace), the position a suspension or stop keeps for the claim's next
-// launch (keepWakePlace), and the binding of the machine's TimerWake to that place (bindWake,
+// markSignOff, takeEarlierPlace), the position a stop keeps for the claim's next launch
+// (keepWakePlace), and the binding of the machine's TimerWake to that place (bindWake,
 // placeTimer). Whether a launch waits for its place, runs at once or is held by the pause is the
 // wake gate's decision, in wake.go (reserveWake, wakeNow).
 
@@ -60,8 +60,9 @@ func (w *wake) leave() {
 // and the boot reads it for the places it takes (internal/daemon's placeRelaunches), so none of
 // them sorts a claim apart.
 //
-// A controller's or operator's suspension or stop keeps a waiting launch's position
-// (keepWakePlace). The claim's next launch takes it back ahead of later joins, including after a
+// A controller's or operator's stop of a claim whose launch waits keeps that launch's position
+// (keepWakePlace), and so does a fresh session one of them asks for (RequestFreshSession,
+// freshSessionOf). The claim's next launch takes it back ahead of later joins, including after a
 // daemon restart. The let-out counts its wait from the original join and its turns within the
 // current boot (wakepace.Pacer).
 func WakeQueue(c *Claim) wakepace.Queue {
@@ -102,9 +103,10 @@ func wakeReason(c *Claim) WakeReason {
 }
 
 // placeFor is the place a paced launch of this claim waits in. A saved position from an earlier
-// boot replaces a still-waiting carried place. Otherwise the caller's carried place wins, or a
-// kept position is rejoined when the caller carried none. The kept position returns in First where
-// it was kept there or the claim's current reason names First, and in Second otherwise. A position
+// boot replaces a still-waiting carried place. Otherwise the caller's carried place wins, or the
+// unspent position a stop or a fresh session kept (Machine.keptPlace, keepWakePlace) is rejoined when
+// the caller carried none. The kept position returns in First where it was kept there or the
+// claim's current reason names First, and in Second otherwise. A position
 // spent before Rejoin joins afresh, as does a launch with no position. A carried place that waits
 // in the second queue while the claim's current reason names the first moves there
 // (wakepace.Place.Mark), as a mark moves a waiting wake (markMessage, markSignOff). A carried
@@ -215,8 +217,7 @@ func (m *Machine) detachWake() {
 // (wakepace.Place.Joined): the line its run writes names that due time beside what moved carried
 // while it waited (wakeRan), all of one join.
 //
-// Nothing is told the daemon here: the wake still waits in a queue, which it was told at the end
-// of the decision that parked it (tellWakeQueue), and its let-out is told when it comes (wakeNow).
+// The wake still waits in its queue, and its let-out comes at its turn (wakeNow).
 func (m *Machine) takeEarlierPlace(carried *wakepace.Place) bool {
 	w := m.pacedWake()
 	if carried == nil || w == nil || w.place == nil || !m.placeBefore(carried, w.place) {
@@ -272,30 +273,24 @@ func messageMarked(m *Machine, ctx context.Context, ev Event) error {
 
 // markMessage takes the claim's message mark from the store (Claim.MessageMarkAt), where
 // store.MarkClaimMessageTx keeps the earlier of two standing marks, since it is the message that
-// has waited longest, and the first Envoy drops, and the claim's retirement clears it (the store's
-// PutClaim). A wake of the claim that waits in the pacing's second queue moves to the first once
-// the mark stands (wakepace.Place.Mark), its turns still counted from its join, so the class every
-// paced wake of the claim waits in stays the one WakeQueue names. It writes nothing to the store,
-// as MessageMarked states.
+// has waited longest, and the first Envoy drops. A wake of the claim that waits in the pacing's
+// second queue moves to the first once the mark stands (wakepace.Place.Mark), its turns still
+// counted from its join, so the class every paced wake of the claim waits in stays the one
+// WakeQueue names. It writes nothing to the store, as MessageMarked states.
 //
 // It reads the mark rather than taking marked.At, the mark the daemon's write answered: the event
-// reaches the machine after that write has committed, and can wait behind a write that has ended
-// the mark since, the claim's retirement and the start that then brings the claim back. A mark
-// taken from the event then would stand in memory alone and put the token's next run's first wake
-// in the message queue, late for a message Envoy dropped long before. A retired claim reads none
-// and takes none, as the store's mark takes none for it: the store's write of the retirement may
-// still be owed (repair), and the row then still holds the mark the retirement ended.
+// reaches the machine after that write has committed, and can wait behind a write that has changed
+// the mark since, an earlier mark the store keeps over it or a turn that ended it. A mark taken
+// from the event then would stand in memory alone and put the token's next run's first wake in the
+// message queue, late for a message Envoy dropped long before.
 //
 // A read that fails takes marked.At by the store's rule instead, and the decision goes on: the
 // event is the claim's one word of the mark, so a wake already waiting in the second queue would
 // otherwise wait there past the hour Envoy keeps the message. The event's mark has ended only
-// where the claim retired and a start brought it back since the mark was made, and then it costs
-// the next run's first wake a turn ahead in the first queue, not a message.
+// where a turn started since the mark was made, and then it costs the next run's first wake a turn
+// ahead in the first queue, not a message.
 func (m *Machine) markMessage(ctx context.Context, marked MessageMarked) error {
 	c := &m.claim
-	if c.State == StateRetired {
-		return nil
-	}
 	reading, cancel := m.bounded(ctx)
 	stored, found, err := m.deps.Store.ReadClaim(reading, c.Token)
 	cancel()
@@ -369,8 +364,9 @@ func (m *Machine) moveWakeToFirst(line string, markedAt time.Time) {
 }
 
 // keepWakePlace keeps a waiting launch's position before letGo disarms its timer, for the claim's
-// next launch (Machine.keptPlace, placeFor), at a controller's or operator's suspension or stop
-// (keepsWakePlace). Only a wake that starts a process holds one (StartsProcess). Keep and a racing
+// next launch (Machine.keptPlace, placeFor), at a controller's or operator's stop
+// (keepsWakePlace) and at a fresh session (RequestFreshSession, freshSessionOf). Only a
+// wake that starts a process holds one (StartsProcess). Keep and a racing
 // turn are decided under the pacer's lock: a returned place let out first has spent its position,
 // and Keep answers nothing (wakepace.Place.Keep).
 func (m *Machine) keepWakePlace() {

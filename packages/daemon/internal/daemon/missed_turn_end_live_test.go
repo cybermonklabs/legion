@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -91,7 +90,7 @@ func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 		var held api.OperatorClaim
 		if !testwait.Holds(time.Minute, 50*time.Millisecond, func() bool {
 			held, _ = r.heldClaim(tester)
-			return held.State == string(supervise.StateWorking) && held.LastTurnStart != nil
+			return held.InTurn && held.LastTurnStart != nil
 		}) {
 			r.fails("turn-start-read", "%s's turn is at the model, and the daemon holds it as %s", tester, missedEndClaimText(held))
 		}
@@ -128,7 +127,7 @@ func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 		}) {
 			r.fails("task-queued", "the tester holds %s, want testing's task", missedEndClaimText(held))
 		}
-		if held.State != string(supervise.StateWorking) || held.Pending.DeliveredAt != nil || held.Pending.ConfirmedAt != nil ||
+		if !held.InTurn || held.Pending.DeliveredAt != nil || held.Pending.ConfirmedAt != nil ||
 			held.LastTurnStart == nil || !held.LastTurnStart.Equal(turnStart) {
 			r.fails("task-held-behind-the-turn", "the tester is %s, want it working in the turn that began at %s with the task neither delivered nor confirmed",
 				missedEndClaimText(held), clockAt(turnStart))
@@ -152,7 +151,7 @@ func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 		if !testwait.Holds(3*time.Minute, 100*time.Millisecond, func() bool {
 			var found bool
 			implementerHeld, found = r.heldClaim(implementer)
-			return !found || implementerHeld.State != string(supervise.StateWorking)
+			return !found || !implementerHeld.InTurn
 		}) {
 			r.fails("implementer-turn-over", "the implementer is still %s", missedEndClaimText(implementerHeld))
 		}
@@ -367,10 +366,10 @@ func missedEndListed(r *rig, token claim.Token) string {
 	return fmt.Sprintf("unread: the command lists %d claims and none is %s", len(list.Claims), token)
 }
 
-// missedEndClaimText is a claim as a note prints it: its state, its last turn's start and end, and
-// its pending task's id, phase, delivery and confirmation.
+// missedEndClaimText is a claim as a note prints it: its state, whether it is in a turn, its last
+// turn's start and end, and its pending task's id, phase, delivery and confirmation.
 func missedEndClaimText(c api.OperatorClaim) string {
-	text := fmt.Sprintf("%s (last turn start %s, last turn end %s", c.State, missedEndClock(c.LastTurnStart), missedEndClock(c.LastTurnEnd))
+	text := fmt.Sprintf("%s (inTurn %t, last turn start %s, last turn end %s", c.State, c.InTurn, missedEndClock(c.LastTurnStart), missedEndClock(c.LastTurnEnd))
 	if c.Pending == nil {
 		return text + ", no pending task)"
 	}

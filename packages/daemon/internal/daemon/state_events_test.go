@@ -335,7 +335,7 @@ func decodeState(t *testing.T, topic, summary, key string, encoded []byte) publi
 		var whole bool
 		switch event.Kind {
 		case "change":
-			whole = claim.IsIssueKey(event.Issue) && len(event.Changes) > 0 && event.Admission == nil && event.Settings == nil && event.SchemaVersion == nil
+			whole = claim.IsIssueKey(event.Issue) && event.Changes != nil && event.Admission == nil && event.Settings == nil && event.SchemaVersion == nil
 		case "admission":
 			whole = isJSONObject(event.Admission) && event.Issue == "" && event.Changes == nil && event.Settings == nil && event.SchemaVersion == nil
 		case "boot":

@@ -142,12 +142,20 @@ func (p *deliveryRankProof) mixed() {
 	a.newWinner(high)
 	a.wait("base OMP stand-in registered and readied "+high.Key+"'s architect", func(s api.State) bool {
 		architect := s.Issues[high.Key].Architect
-		return architect != nil && architect.Session != "" && supervise.SaidReady(supervise.ClaimState(architect.State))
+		return architect != nil && architect.Session != "" && baseSaidReady(architect.State)
 	})
 	a.stored("base daemon's later state message", func(b rankStoredBlock) bool {
 		return b.Admission != nil && slices.Equal(b.Admission.Active, []string{high.Key}) && len(b.Admission.Rank) == 0
 	})
 	b.line()
+}
+
+// baseSaidReady is whether a claim the base daemon's state shows in state has an agent that said
+// it can be prompted. The base is by default a release from before the claim words, which serves
+// the stored state (supervise.SaidReady reads it); a base at or above them serves running from
+// the agent's ready on.
+func baseSaidReady(state string) bool {
+	return state == string(api.ClaimRunning) || supervise.SaidReady(supervise.ClaimState(state))
 }
 
 func (p *deliveryRankProof) firstRead() {

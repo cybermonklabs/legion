@@ -1,0 +1,14 @@
+kind: Removed
+body: >-
+  The claim answers no longer carry `suspendedBy`, `suspensionHeld` or `suspensionHeldBy`, and the
+  store no longer keeps `claims.suspended_by` or `claims.step_suspended`: migration
+  20261222043500 moves each suspended claim to queued with its session kept and drops both
+  columns. `legion claims forget-session` and its route are gone; the route, like the earlier
+  suspend and resume routes, answers 410 ROUTE_REMOVED for a released caller. A fresh session
+  (`legion claims retry --fresh-session`, the controller's fresh_session) is one decision of the
+  claim's machine, and the retry in a new session for a queued or failed claim. Contract entry
+  20261222043509 (claim-suspension-removed) records the change; a caller below it is still served
+  `strandedClaims: []`. The record of a pause's stops no longer says what a resume starts.
+time: 2026-12-15T19:42:14Z
+custom:
+    Issue: INFRA-3570

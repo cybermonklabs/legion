@@ -16,7 +16,7 @@
 // previous daemon began launching), and on five more children in their phases the implementer, the
 // tester, the reviewer, the merger and the implementer's retro; the daemon launches its controller
 // itself (`controller: daemon`). The proof holds each start row the outbox would run
-// (overrides.holdOutbox) and lets one through at a time, suspending each role through the
+// (overrides.holdOutbox) and lets one through at a time, stopping each role through the
 // operator's API once its first request is read, so at most three agents run at once on the
 // pod or the node: the controller, the role under read, and for a moment the one before it.
 //
@@ -1241,15 +1241,13 @@ func (l *roleProfileLeg) captureFresh() {
 	controller, sub := l.claim("controller"), l.claim("sub-architect")
 	r.check(name+"-the-controller-and-the-sub-architect-send-their-first-requests", func(c *roleProfileCheck) {
 		l.awaitFirst(c, controller, 0)
-		if l.awaitState(c, sub, "ready", "idle") {
+		if l.awaitState(c, sub, supervise.StateReady, supervise.StateIdle) {
 			mark := r.standin.last()
 			l.deliver(c, sub)
 			l.awaitFirst(c, sub, mark)
 		}
-		l.suspend(c, sub)
-		if !l.reads("root-architect") {
-			l.suspend(c, controller)
-		}
+		l.stopClaim(c, sub)
+		c.note("the controller runs on: the daemon's controller keeper starts the project's controller again after any stop")
 	})
 	if l.spec.readsSkills {
 		r.check(name+"-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference", l.controllerSkills)
@@ -1269,7 +1267,7 @@ func (l *roleProfileLeg) captureFresh() {
 		r.check(name+"-the-controller-hears-another-session-as-its-profile-says", func(c *roleProfileCheck) { l.switchMessage(c, controller, root) })
 	}
 	r.check(name+"-each-phase-worker-sends-its-first-request", func(c *roleProfileCheck) {
-		l.suspend(c, root)
+		c.note("the controller and the root architect run on beside the phase workers: the keeper starts the controller again after a stop, and a tree's root claim refuses the operator's stop")
 		for _, slug := range []string{"planner", "implementer", "tester", "reviewer", "merger", "retro"} {
 			if !l.reads(slug) {
 				continue
@@ -1280,9 +1278,8 @@ func (l *roleProfileLeg) captureFresh() {
 			if slug == "reviewer" && w.first() != nil && w.first().toolUse != "" {
 				l.awaitCount(c, w, 2)
 			}
-			l.suspend(c, w)
+			l.stopClaim(c, w)
 		}
-		l.suspend(c, controller)
 	})
 	if l.spec.loadSkill {
 		r.check(name+"-the-reviewer-loads-the-structure-audit-through-its-own-tool", l.reviewerLoad)
@@ -1317,7 +1314,7 @@ func (l *roleProfileLeg) awaitFirst(c *roleProfileCheck, w *roleProfileClaim, ma
 				w.slug, w.token, w.backend, first.seq, len(first.req.systemBlocks()), len(first.req.Tools), first.req.Model, first.file)
 			return
 		}
-		if held = l.listed(w.token); held != nil && held["state"] == string(supervise.StateFailed) {
+		if held = l.listed(w.token); held != nil && claimHeldIn(operatorClaimOf(held), supervise.StateFailed, nil) {
 			break
 		}
 		time.Sleep(time.Second)
@@ -1343,25 +1340,36 @@ func (l *roleProfileLeg) awaitCount(c *roleProfileCheck, w *roleProfileClaim, n 
 	}
 }
 
-// awaitState waits for the daemon to list c in one of states, and answers whether it did.
-func (l *roleProfileLeg) awaitState(c *roleProfileCheck, w *roleProfileClaim, states ...string) bool {
+// awaitState waits for the daemon to list c in one of states (claimHeldIn), and answers whether it
+// did.
+func (l *roleProfileLeg) awaitState(c *roleProfileCheck, w *roleProfileClaim, states ...supervise.ClaimState) bool {
 	bound := roleProfileFirstRequest[l.run.runtime]
 	deadline := time.Now().Add(bound)
 	var held map[string]any
 	for time.Now().Before(deadline) {
 		held = l.listed(w.token)
-		state, _ := held["state"].(string)
-		if slices.Contains(states, state) {
+		served := operatorClaimOf(held)
+		if slices.ContainsFunc(states, func(state supervise.ClaimState) bool { return claimHeldIn(served, state, nil) }) {
 			return true
 		}
-		if state == string(supervise.StateFailed) {
+		if claimHeldIn(served, supervise.StateFailed, nil) {
 			break
 		}
 		time.Sleep(time.Second)
 	}
 	shown, _ := json.Marshal(held)
-	c.failFor(w, "%s did not reach %s within %s; the daemon lists it %s", w.token, strings.Join(states, " or "), bound, shown)
+	c.failFor(w, "%s did not reach %v within %s; the daemon lists it %s", w.token, states, bound, shown)
 	return false
+}
+
+// operatorClaimOf is held, a claim of the operator's listing read as JSON, as the listing's own
+// type, so claimHeldIn reads its word and turn; nil is the zero claim, which no state matches.
+func operatorClaimOf(held map[string]any) api.OperatorClaim {
+	var served api.OperatorClaim
+	if body, err := json.Marshal(held); err == nil {
+		_ = json.Unmarshal(body, &served)
+	}
+	return served
 }
 
 // listed is token as the operator's claim listing shows it now, nil where it shows none.
@@ -1418,22 +1426,22 @@ func (l *roleProfileLeg) session(token claim.Token) string {
 	return session
 }
 
-// deliver gives c a task of the proof's own through the operator's API, the route that revives a
-// suspended claim (supervise's deliverResuming).
+// deliver gives c a task of the proof's own through the operator's API, the route that starts a
+// queued claim again.
 func (l *roleProfileLeg) deliver(c *roleProfileCheck, w *roleProfileClaim) {
 	l.operator(c, w, "deliver", api.DeliverRequest{Task: "Role profile proof " + randomSuffix(l.run.t) + ": end your turn."})
 }
 
-// suspend ends c's process through the operator's API and waits, bounded, for the daemon to list
-// it suspended, so the next launch runs alone.
-func (l *roleProfileLeg) suspend(c *roleProfileCheck, w *roleProfileClaim) {
-	if !l.operator(c, w, "suspend", nil) {
+// stopClaim ends c's process through the operator's API and waits, bounded, for the daemon to list
+// it retired, so the next launch runs alone.
+func (l *roleProfileLeg) stopClaim(c *roleProfileCheck, w *roleProfileClaim) {
+	if !l.operator(c, w, "stop", nil) {
 		return
 	}
 	deadline := time.Now().Add(3 * time.Minute)
 	for time.Now().Before(deadline) {
-		state, _ := l.listed(w.token)["state"].(string)
-		if state == string(supervise.StateSuspended) || state == string(supervise.StateFailed) || state == "" {
+		served := operatorClaimOf(l.listed(w.token))
+		if state := served.State; claimHeldIn(served, supervise.StateQueued, nil) || claimHeldIn(served, supervise.StateFailed, nil) || state == "" {
 			if state != "" {
 				l.releaseCapturedIssue(w)
 			}
@@ -1441,11 +1449,11 @@ func (l *roleProfileLeg) suspend(c *roleProfileCheck, w *roleProfileClaim) {
 		}
 		time.Sleep(time.Second)
 	}
-	c.note("%s was not listed suspended within 3m of the operator's suspend; the next launch runs beside it", w.token)
+	c.note("%s was not listed retired within 3m of the operator's stop; the next launch runs beside it", w.token)
 }
 
 // releaseCapturedIssue keeps a shared issue Sandbox until every selected role on it has finished
-// capture and suspension. Requests and prompt copies remain available for the later checks.
+// capture and its stop. Requests and prompt copies remain available for the later checks.
 func (l *roleProfileLeg) releaseCapturedIssue(w *roleProfileClaim) {
 	if l.run.runtime != "kubernetes" || w.issue == "" {
 		return

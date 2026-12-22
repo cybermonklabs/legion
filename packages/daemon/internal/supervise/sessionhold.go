@@ -311,11 +311,15 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 	// after a cut whose first try freed the names would free none and answer an empty Freed as a
 	// success, losing the names the first try freed. A refusal this section met stands for it
 	// too, and so does the window after a refused write's read, and the release reaches no store
-	// (withheld).
+	// (withheld). A release that lands takes the over mark its claim write left, as writeClaim does.
 	if err = m.withheld(); err == nil {
 		releasing, cancel := m.bounded(ctx)
-		released.Freed, err = m.deps.Store.ReleaseHolds(releasing, c, free)
+		var over bool
+		released.Freed, over, err = m.deps.Store.ReleaseHolds(releasing, c, free)
 		cancel()
+		if err == nil {
+			m.claim.Over = over
+		}
 	}
 	// The names leave the cache whatever the write answered (the doc above).
 	for _, h := range free {
@@ -327,13 +331,10 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 	}
 	m.confirmWork(c.WorkAdvance)
 	// The write was the claim as memory holds it, the mark aside, so it is also any claim write
-	// the machine owed (settleOwedWrite) — but for a pause's stop the mark holds, which only its
-	// own transaction records (putStops), so the mark stays for the repair to make.
+	// the machine owed (settleOwedWrite).
 	m.rowState = c.State
 	m.claim.Abandoned.Released = c.Abandoned.Released
-	if len(m.owedStops()) == 0 {
-		m.settleOwedWrite(ctx, "ReleaseHolds")
-	}
+	m.settleOwedWrite(ctx, "ReleaseHolds")
 	m.recorded(ctx, nil)
 	m.log.Info("supervise: released the names of a claim's other sessions",
 		"freed", len(released.Freed), "checked", released.Checked, "abandoned", released.Abandoned)
@@ -597,7 +598,7 @@ func checkSessionNames(session, sessionFile string, paneData []string) error {
 // UnholdableNames is every name of a claim's record of session and sessionFile that no hold can
 // cover (invalidSessionNames), which checkSessionNames refuses at registration, so only a daemon
 // from before the hold recorded one. Each is treated as held for no claim: holdRecorded refuses the
-// claim that records it, and the daemon's boot names it and suspends that claim
+// claim that records it, and the daemon's boot names it and ends that claim's session
 // (store.SessionConflicts).
 func UnholdableNames(session, sessionFile string) []Hold {
 	invalid := invalidSessionNames(session, sessionFile)
@@ -609,7 +610,7 @@ func UnholdableNames(session, sessionFile string) []Hold {
 }
 
 // holdRecorded holds every name a claim's record gives its session (RecordedHolds) to the claim,
-// whatever the claim holding one became since: queued, working, idle, suspended, failed or retired
+// whatever the claim holding one became since: queued, working, idle or failed
 // (plan E's t-e-54). The daemon enrolls the session a claim's agent reports
 // with the secrets broker, whose enrollment takes over the grants and pending requests of every
 // other enrollment of the same pod account and session, and a relaunch resumes the session the
@@ -771,7 +772,9 @@ func IsSessionHeldElsewhere(err error) bool {
 // daemon, since a pod or pane stopped by hand is relaunched under the same id (Machine.died).
 //
 // The lookup is one bounded call (Timeouts.RPC) inside the decision, on a claim with no process,
-// so nothing else of this claim waits behind it but whoever asked.
+// so nothing else of this claim waits behind it but whoever asked. Where the store does not answer
+// whether the claim holds its session, the failure is returned as one it did not answer
+// (storeUnanswered).
 func (m *Machine) mayForget(ctx context.Context, request string) error {
 	session := m.claim.Session
 	if session == "" {
@@ -783,7 +786,7 @@ func (m *Machine) mayForget(ctx context.Context, request string) error {
 	}
 	var refusal claim.Refusal
 	if !errors.As(err, &refusal) {
-		return fmt.Errorf("%s: ask whether %s holds session %s before clearing it: %w", request, m.claim.Token, session, err)
+		return storeUnanswered{fmt.Errorf("%s: ask whether %s holds session %s before clearing it: %w", request, m.claim.Token, session, err)}
 	}
 	if m.deps.RoleHolder == nil {
 		return nil
@@ -806,7 +809,7 @@ func (m *Machine) mayForget(ctx context.Context, request string) error {
 	if holder != session {
 		return nil
 	}
-	// The claim to suspend is the one holding the session id the listener names: a refusal of
+	// The claim to stop is the one holding the session id the listener names: a refusal of
 	// another name (the file's, or a transcript's id) is held by a claim whose process need not
 	// run under that id, and stopping it would change nothing at the listener.
 	whose := "the process registered under it"
@@ -814,10 +817,10 @@ func (m *Machine) mayForget(ctx context.Context, request string) error {
 	var held *heldElsewhereError
 	if errors.As(err, &held) && held.holder != "" && held.hold == (Hold{Kind: HoldSessionID, Name: session}) {
 		whose = fmt.Sprintf("the claim that holds it, %s", held.holder)
-		// A holder that is suspended, retired or failed runs no process under the session, so
-		// its suspend changes nothing: the process under it may be this claim's own, which only
+		// A holder that is queued or failed runs no process under the session, so
+		// its stop changes nothing: the process under it may be this claim's own, which only
 		// the wait ends (review round 16 of #4220, #61).
-		stop = fmt.Sprintf("first stop %s's process, through the daemon, if it runs (the operator's `legion claims suspend --claim %s`, or the `suspend` of the controller's `legion` tool; a pod or pane stopped by hand is relaunched under the same id); if %s is suspended, retired or failed, no process of it runs under %s, and the process under it may be this claim's own, which the wait below ends", held.holder, held.holder, held.holder, session)
+		stop = fmt.Sprintf("first stop %s's process, through the daemon, if it runs (the operator's `legion claims stop --claim %s`, or the `stop` of the controller's `legion` tool; a tree's root claim refuses that stop, so for a root move its issue to backlog in Dispatch; a pod or pane stopped by hand is relaunched under the same id); if %s is queued or failed, no process of it runs under %s, and the process under it may be this claim's own, which the wait below ends", held.holder, held.holder, held.holder, session)
 	}
 	return &RefusedError{State: m.claim.State, Request: request, Err: forgetWait{fmt.Errorf(
 		"%s records session %s, which it does not hold (%v), and the Envoy listener names %s (%s) as the holder of its role, so with the session cleared the role's messages would reach %s: %s; then ask again once GET /v1/roles/%s answers 404 with no holder (reason unclaimed) or names another session, at most %s after that process's last registration (ten minutes with the defaults, about 65 minutes where the session bucket keeps records past the gone horizon), longer across a listener restart or a reaper read that fails",
@@ -837,10 +840,11 @@ const roleFreedBound = "max(min(ENVOY_SESSION_MAX_AGE, ENVOY_SESSION_GONE_HORIZO
 // while the Envoy listener names that session as the claim's role holder, or could not be asked
 // who does. It is a wait (it matches wait.ErrWaiting too), which ends when the process under that
 // session stops and the listener frees the role: in the case it exists for, another claim's live
-// process runs under the session, and only an operator's suspend of that claim stops it, so a
-// caller that retries on a backoff of its own logs it where an operator sees it (the controller
-// keeper at Warn; settle raises a waiting row to Warn from waitWarnAttempts). A lookup the listener
-// refuses for good is no wait but a fault (notify.RoleLookupRefused).
+// process runs under the session, and only a stop of that claim (for a tree's root, a move of its
+// issue to backlog) stops it, so a caller that retries on a backoff of its own logs it where an
+// operator sees it (the controller keeper at Warn; settle raises a waiting row to Warn from
+// waitWarnAttempts). A lookup the listener refuses for good is no wait but a fault
+// (notify.RoleLookupRefused).
 var ErrForgetWaitsForRole = errors.New("the clear of the session waits for the Envoy listener to free the claim's role")
 
 // forgetWait is a mayForget refusal's sentence, which errors.Is reads as ErrForgetWaitsForRole
@@ -869,7 +873,7 @@ func (m *Machine) Admits(session, sessionFile string) bool {
 // HoldsItsSession is nil when every name of the session the claim records is held to it, or it
 // records none, and otherwise the hold's refusal (a claim.Refusal) or the store's error. The
 // daemon's outbox asks it before it publishes to the claim's Envoy role topic: a claim the boot
-// could not suspend keeps its process, and that process keeps the role its session claimed, so a
+// could not end keeps its process, and that process keeps the role its session claimed, so a
 // message to the role would reach a process working under another claim's session, or one no
 // claim holds (review round 13 of #4220).
 //

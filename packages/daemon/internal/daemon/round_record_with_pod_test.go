@@ -62,8 +62,8 @@ const launchWithPodSentence = "The Sandbox ran pod " + podUpdatePod + ", and the
 // nothing over a drift the roles can keep working under (R7 of #5285 makes no exception for it).
 func podlessKeptVolumeRound(t *testing.T) *podUpdateRig {
 	t.Helper()
-	rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateSuspended, session: true,
-		contract: api.DaemonAPIVersion(), suspendedBy: supervise.SuspendedByDaemon, round: podUpdateRound, reasons: roundBreakingDrift, unasked: true})
+	rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateQueued, session: true,
+		contract: api.DaemonAPIVersion(), round: podUpdateRound, reasons: roundBreakingDrift, unasked: true})
 	rig.drifts(roundBreakingDrift)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
@@ -172,10 +172,6 @@ func TestALaunchThatStoppedAfterItsDeleteTellsTheArchitectOnceAfterARestart(t *t
 	next.wantToldOnceByTheLaunch("after the restart")
 }
 
-// unfinishedHoldLine is the sweep's line for an issue it decides nothing of, since the record of a
-// replacement of the issue's pod stands for a round that is not over (reconcilePodUpdates).
-const unfinishedHoldLine = "supervise: the record of a replacement of this issue's pod stands unfinished; no update round of the issue is decided this sweep"
-
 func TestARoundsCallThatYieldedIsToldFromItsReadByTheLaunchsNotice(t *testing.T) {
 	t.Parallel()
 	rig := podlessKeptVolumeRound(t)
@@ -208,8 +204,22 @@ func TestARoundsCallThatYieldedIsToldFromItsReadByTheLaunchsNotice(t *testing.T)
 	if records := rig.replacementRecords(); records != 1 {
 		t.Errorf("the store holds %d records while the Sandbox and its kept volume stand, want the launch's alone, holding the round's read", records)
 	}
-	if held := loggedLines(t, rig.logs.String(), unfinishedHoldLine); len(held) != 0 {
-		t.Errorf("the sweep held the issue's rounds %d times for a standing record, want never: no record of the round stands", len(held))
+	// The launch's record, of no round, holds the issue only while its finish runs: a walk hands it
+	// to a finish, and the walk that finish asks for neither holds the issue nor hands the record on.
+	rewalk := make(chan struct{}, 1)
+	rig.s.walkAndStart(rig.ctx, rig.snapshot(), rewalk, func(op func()) { op() })
+	select {
+	case <-rewalk:
+	default:
+		t.Fatal("the finish of the launch's record asked for no walk, though that record holds no round")
+	}
+	standing, err := rig.s.standingReplacements(rig.ctx, rig.snapshot())
+	if err != nil {
+		t.Fatalf("read the standing records: %v", err)
+	}
+	if standing.held[podUpdateIssue] || len(standing.finishing) != 0 {
+		t.Errorf("after a finish left only the launch's record standing, the walk it asked for held the issue %t and handed on %+v, want neither: no record of the round stands",
+			standing.held[podUpdateIssue], standing.finishing)
 	}
 
 	rig.rt.ScriptSandboxGone(keptSandboxUID)
@@ -355,7 +365,7 @@ func TestTheSweepDecidesARecordOfATargetItDecidedByWhatThatRecordDid(t *testing.
 			rig := tc.rig(t)
 			tc.write(rig)
 			if !tc.open {
-				rig.awaitSwept(claim.RoleImplementer, "its round to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+				rig.awaitSweptWithin(claim.RoleImplementer, "its round to end", time.Minute, func(c supervise.Claim) bool { return c.UpdateRound == "" })
 			}
 			for range roundSweeps {
 				rig.tick()

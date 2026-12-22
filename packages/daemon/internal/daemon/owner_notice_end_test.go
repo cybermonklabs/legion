@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -122,7 +123,7 @@ func checkUnavailableEnvoyDoesNotHoldLaterNotices(t *testing.T, status int, repl
 			arrived++
 		}
 	}
-	if queued, _ := r.told(); queued != 1 || arrived != 1 {
+	if queued := r.told(); queued != 1 || arrived != 1 {
 		t.Errorf("the Envoy refusal left %d acceptances queued and allowed %d later design notices, want one of each", queued, arrived)
 	}
 	const warning = "outbox owner-step waits for unavailable Envoy delivery"
@@ -260,7 +261,7 @@ func TestAnUnheardTellingIsToldOnceMoreAfterTheBound(t *testing.T) {
 	start := func(t *testing.T) *acceptanceRig {
 		r := newOwnerRig(t, ownerAt{state: supervise.StateIdle, stepped: stepped, started: base.Add(-2 * time.Hour)})
 		r.sweep(base, stepped)
-		if told, _ := r.told(); told != 1 {
+		if told := r.told(); told != 1 {
 			t.Fatalf("the pass past the bound queued %d owner-steps, want one", told)
 		}
 		return r
@@ -273,16 +274,16 @@ func TestAnUnheardTellingIsToldOnceMoreAfterTheBound(t *testing.T) {
 			t.Fatalf("the run's notice ended at %s, want %s", got, ended)
 		}
 		r.sweep(ended.Add(ownerBound-time.Minute), stepped)
-		if told, _ := r.told(); told != 0 {
+		if told := r.told(); told != 0 {
 			t.Fatalf("the pass within the bound of the notice's end queued %d owner-steps, want none", told)
 		}
 		r.sweep(ended.Add(ownerBound+time.Minute), stepped)
-		if told, _ := r.told(); told != 1 || architectStarts(t, r.pool, r.issue.Key) != 0 {
+		if told := r.told(); told != 1 || architectStarts(t, r.pool, r.issue.Key) != 0 {
 			t.Fatalf("the pass past the bound of the notice's end queued %d owner-steps and %d starts, want one owner-step and no start",
 				told, architectStarts(t, r.pool, r.issue.Key))
 		}
 		r.sweep(ended.Add(ownerBound+2*time.Minute), stepped)
-		if told, _ := r.told(); told != 1 {
+		if told := r.told(); told != 1 {
 			t.Fatalf("the pass while the owner-step is queued left %d owner-steps, want the one", told)
 		}
 	}
@@ -291,7 +292,7 @@ func TestAnUnheardTellingIsToldOnceMoreAfterTheBound(t *testing.T) {
 		r := start(t)
 		at := base.Add(time.Minute)
 		r.deliver(at, &outboxPublisher{})
-		if told, _ := r.told(); told != 0 {
+		if told := r.told(); told != 0 {
 			t.Fatalf("%d owner-steps are queued after the publish, want none", told)
 		}
 		toldOnceAfter(t, r, at)
@@ -308,7 +309,7 @@ func TestAnUnheardTellingIsToldOnceMoreAfterTheBound(t *testing.T) {
 		}
 		finished := published.Add(ownerBound / 2)
 		r.sweep(published.Add(ownerBound), stepped)
-		if told, _ := r.told(); told != 0 {
+		if told := r.told(); told != 0 {
 			t.Fatalf("the pass at the publish plus the bound queued %d owner-steps, want none: the notice ended at its finish", told)
 		}
 		toldOnceAfter(t, r, finished)
@@ -319,7 +320,7 @@ func TestAnUnheardTellingIsToldOnceMoreAfterTheBound(t *testing.T) {
 		stalled := claimDueOutboxRow(t, r.pool, r.records, base.Add(time.Minute))
 		finished := stalled.LeaseUntil.Add(time.Second)
 		r.deliver(finished, &outboxPublisher{})
-		if told, _ := r.told(); told != 0 {
+		if told := r.told(); told != 0 {
 			t.Fatalf("%d owner-steps are queued after worker B's finish, want none", told)
 		}
 		if err := r.runner(&heldClock{at: finished.Add(ownerBound / 2)}, &outboxPublisher{}).finish(r.ctx, stalled); err != nil {
@@ -358,11 +359,11 @@ func TestASilenceSweptWhileItsAcceptanceNoticeWaitsIsToldOnceItLeaves(t *testing
 	toldOnceAfterTheEnd := func(t *testing.T, r *acceptanceRig) {
 		t.Helper()
 		r.sweep(left.Add(ownerBound-time.Minute), stepped)
-		if told, _ := r.told(); told != 0 {
+		if told := r.told(); told != 0 {
 			t.Fatalf("the pass within the bound of the notice's end queued %d owner-steps, want none", told)
 		}
 		r.sweep(left.Add(ownerBound+time.Minute), stepped)
-		if told, _ := r.told(); told != 1 || architectStarts(t, r.pool, r.issue.Key) != 0 {
+		if told := r.told(); told != 1 || architectStarts(t, r.pool, r.issue.Key) != 0 {
 			t.Fatalf("the pass past the bound of the notice's end queued %d owner-steps and %d starts, want one owner-step and no start",
 				told, architectStarts(t, r.pool, r.issue.Key))
 		}
@@ -371,11 +372,11 @@ func TestASilenceSweptWhileItsAcceptanceNoticeWaitsIsToldOnceItLeaves(t *testing
 		t.Parallel()
 		r := queued(t)
 		r.sweep(base, stepped)
-		if told, _ := r.told(); told != 1 {
+		if told := r.told(); told != 1 {
 			t.Fatalf("the pass while the first owner-step is queued left %d owner-steps, want that one alone", told)
 		}
 		r.deliver(left, &outboxPublisher{})
-		if told, _ := r.told(); told != 0 {
+		if told := r.told(); told != 0 {
 			t.Fatalf("%d owner-steps are queued after the first one left, want none", told)
 		}
 		toldOnceAfterTheEnd(t, r)
@@ -391,7 +392,7 @@ func TestASilenceSweptWhileItsAcceptanceNoticeWaitsIsToldOnceItLeaves(t *testing
 		if _, err := intake.ApplyFact(r.ctx, r.pool, "supervise", minted[0].ID, minted[0].Fact, ownerEngine(t, r.st, r.records, left.Add(time.Minute))); err != nil {
 			t.Fatalf("apply the delayed fact %s: %v", minted[0].ID, err)
 		}
-		if told, _ := r.told(); told != 0 {
+		if told := r.told(); told != 0 {
 			t.Fatalf("the fact minted before the notice ended and applied after it queued %d owner-steps, want none", told)
 		}
 		toldOnceAfterTheEnd(t, r)
@@ -428,7 +429,7 @@ func TestARefusedNoticeIsToldOnceMoreAfterTheBound(t *testing.T) {
 			publisher := &outboxPublisher{err: tc.refusal}
 			at := base.Add(time.Minute)
 			for attempt := 0; ; attempt++ {
-				if told, _ := r.told(); told == 0 {
+				if told := r.told(); told == 0 {
 					break
 				}
 				if attempt > len(noticeReholdDelays)+1 {
@@ -443,18 +444,18 @@ func TestARefusedNoticeIsToldOnceMoreAfterTheBound(t *testing.T) {
 			}
 			publisher.refuseWith(nil)
 			r.sweep(ended.Add(ownerBound-time.Minute), stepped)
-			if told, _ := r.told(); told != 0 {
+			if told := r.told(); told != 0 {
 				t.Fatalf("the pass within the bound of the refusal queued %d owner-steps, want none", told)
 			}
 			r.sweep(ended.Add(ownerBound+time.Minute), stepped)
-			if told, _ := r.told(); told != 1 || architectStarts(t, r.pool, r.issue.Key) != 0 {
+			if told := r.told(); told != 1 || architectStarts(t, r.pool, r.issue.Key) != 0 {
 				t.Fatalf("the pass past the bound of the refusal queued %d owner-steps and %d starts, want one owner-step and no start",
 					told, architectStarts(t, r.pool, r.issue.Key))
 			}
 			before := len(publisher.publishes())
 			r.deliver(ended.Add(ownerBound+2*time.Minute), publisher)
 			published := publisher.publishes()
-			if told, _ := r.told(); told != 0 || len(published) != before+1 || published[len(published)-1].message != "owner-step on LEGION-208" {
+			if told := r.told(); told != 0 || len(published) != before+1 || published[len(published)-1].message != "owner-step on LEGION-208" {
 				t.Fatalf("after the cause cleared %d owner-steps are queued and the publishes are %+v, want the owner-step published", told, published[before:])
 			}
 		})
@@ -526,9 +527,9 @@ func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts
 		seedAcceptanceRun(t, base.pool, key, "default", run, architect, status, base.at.Add(-time.Hour))
 	}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	if state == supervise.StateIdle {
+	if state == supervise.StateIdle || state == supervise.StateQueued {
 		st := outboxTreeStore(t, base.pool, root.Key)
-		putOwnerClaim(t, st, architect, root.Key, key, state, "", "ses-owner")
+		putOwnerClaim(t, st, architect, root.Key, key, state, "ses-owner")
 	}
 	if state != "" {
 		if _, _, err := createPinnedForTest(t, sup, base.ctx, supervise.Claim{Token: architect, Project: "legion", Tree: root.Key, Issue: key, Role: claim.RoleArchitect,
@@ -699,37 +700,45 @@ func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 	}
 }
 
-// backstop_minutes is below worker_silence_minutes, and the owner reported no wait. The backstop
-// the release of the owner's pod arms fires before the silence bound: no owner-step is queued, no
-// wake is spent, and the backstop is armed again where the bound ends. On a clock moved past the
-// bound, its fire queues exactly one owner-step and the wake of the owner's claim, with no act of
-// the operator.
-//
-// The control: a fire that does not read the silence bound tells the step and spends the wake at
-// its first fire, before the bound.
-func TestAReleasedOwnersBackstopWaitsOutTheSilenceBound(t *testing.T) {
+func TestAnOwnerStepWakesItsQueuedRootArchitect(t *testing.T) {
 	t.Parallel()
-	base := time.Now().UTC().Truncate(time.Second)
-	since := base.Add(-5 * time.Minute)
-	r := newOwnerRig(t, ownerAt{state: supervise.StateSuspended, by: supervise.SuspendedByReleased, stepped: since, started: since})
-	r.releaseWith(10 * time.Minute)
-	r.fire(base.Add(10 * time.Minute))
-	if told, wakes := r.told(); told != 0 || wakes != 0 {
-		t.Fatalf("the fire before the silence bound queued %d owner-steps and %d wakes, want none", told, wakes)
-	}
-	again := r.backstops()
-	if len(again) != 1 {
-		t.Fatalf("after the fire the owner has the open backstops %v, want the one armed again", again)
-	}
-	bound := since.Add(ownerBound)
-	for _, due := range again {
-		if !due.Equal(bound) {
-			t.Fatalf("the backstop is armed again for %s, want the end of the silence bound %s", due, bound)
-		}
-	}
-	r.fire(bound.Add(time.Minute))
-	if told, wakes := r.told(); told != 1 || wakes != 1 {
-		t.Fatalf("the fire past the silence bound queued %d owner-steps and %d wakes, want one of each", told, wakes)
+	for _, tc := range []struct {
+		name          string
+		latestAttempt int64
+		wake          bool
+	}{
+		{name: "open acceptance", latestAttempt: 1, wake: true},
+		{name: "superseded acceptance", latestAttempt: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := newEndCase(t, endAtOwn, supervise.StateQueued, tc.latestAttempt)
+			if starts := architectStartsOf(t, c.pool, c.key); len(starts) != 0 {
+				t.Fatalf("before the notice there should be no start queued, got %+v", starts)
+			}
+			enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, ownerStepOf("default", 1, 0), c.at.Add(-time.Minute)))
+			publisher := &outboxPublisher{}
+			if err := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now).RunOnce(c.ctx); err != nil {
+				t.Fatalf("run the owner-step: %v", err)
+			}
+			if calls := publisher.publishes(); len(calls) != 0 {
+				t.Fatalf("the owner has not registered a new launch, but the outbox published %+v", calls)
+			}
+			starts := architectStartsOf(t, c.pool, c.key)
+			left := outboxRows(t, c.pool)
+			if !tc.wake {
+				if len(starts) != 0 || left != 0 {
+					t.Fatalf("superseded acceptance left %d rows and starts %+v, want neither a notice nor a start", left, starts)
+				}
+				return
+			}
+			if len(starts) != 1 || starts[0].WakeKind != pods.WakeRoleMessage || starts[0].WakeDetail != string(c.architect) {
+				t.Fatalf("queued starts = %+v, want one role-message wake for %s", starts, c.architect)
+			}
+			if ended := noticeEndedOf(t, c.pool, c.key, 1); left != 2 || !ended.IsZero() {
+				t.Fatalf("outbox has %d rows and acceptance ended at %s, want the notice still queued alongside its start", left, ended)
+			}
+		})
 	}
 }
 
@@ -766,9 +775,11 @@ func newUpgradeRig(t *testing.T, state supervise.ClaimState, run record.StepRun,
 		upgradeChild, string(agent), string(run), r.at.Add(-time.Hour), workflow.StepID(upgradeChild, 1, place, 1)); err != nil {
 		t.Fatalf("seed the earlier writer's acceptance: %v", err)
 	}
-	migrateOwnerFixtureBeforeSignoff(t, old)
+	if _, err := old.Migrate(r.ctx); err != nil {
+		t.Fatalf("upgrade the store holding the earlier writer's acceptance: %v", err)
+	}
 	r.st = outboxTreeStore(t, r.pool, root.Key)
-	putOwnerClaim(t, r.st, r.own, root.Key, upgradeChild, state, "", "ses-child")
+	putOwnerClaim(t, r.st, r.own, root.Key, upgradeChild, state, "ses-child")
 	return r
 }
 
@@ -843,26 +854,23 @@ func (r *upgradeRig) stepRecords() map[string]record.StepRecord {
 
 // A store that the release before wrote holds a child at acceptance:owner whose open run's stored
 // agent is the root's architect, as that release's acceptingAgent named it, and the start record
-// of that run is in Dispatch already. The sign-off migration queues a notice of run 1, which
-// becomes stale when the boot repair ends that run as stopped. The repair starts run 2 under the
-// child's own architect and queues its notice with the task of the acceptance. The child's own
-// sign_off ends run 2. Dispatch keeps run 1, which names the root's architect and ended stopped,
-// and run 2, which names the child's own architect and ended passed. A later boot repairs nothing
-// more: processed_events holds one application under the project's one event id.
+// of that run is in Dispatch already. The shared schema upgrade queues no notices. An owner-step
+// already queued for run 1 becomes stale when the boot repair ends that run as stopped. The repair
+// starts run 2 under the child's own architect and queues its notice with the task of the acceptance.
+// The child's own sign_off ends run 2. Dispatch keeps run 1, which names the root's architect and
+// ended stopped, and run 2, which names the child's own architect and ended passed. A later boot
+// repairs nothing more: processed_events holds one application under the project's one event id.
 //
 // The control: the correction made in place, with the stored agent rewritten on the same run:
 // Dispatch then holds one run, which names the root's architect.
 func TestAnAcceptanceTheReleaseBeforeNamedForTheArchitectAboveIsTheOwnersAfterTheUpgrade(t *testing.T) {
 	t.Parallel()
 	r := newUpgradeRig(t, supervise.StateIdle, record.RunOpen, true)
-	if _, err := r.st.Migrate(r.ctx); err != nil {
-		t.Fatalf("upgrade the acceptance to commit-bound sign-off: %v", err)
+	if migrated := r.ownerSteps(); len(migrated) != 0 {
+		t.Fatalf("the schema upgrade queued owner-steps %+v, want none", migrated)
 	}
-	migrated := r.ownerSteps()
-	oneStep := *ownerStepOf("default", 1, 0).OwnerStep
-	if len(migrated) != 1 || migrated[0].OwnerStep == nil || *migrated[0].OwnerStep != oneStep || migrated[0].Reason != "" {
-		t.Fatalf("the migration queued owner-steps %+v, want one of the old run without task text", migrated)
-	}
+	previous := ownerStepOf("default", 1, 0)
+	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, upgradeChild, previous, r.at))
 	r.boot(r.at)
 	latest, err := func() (record.Run, error) {
 		var latest record.Run
@@ -877,14 +885,14 @@ func TestAnAcceptanceTheReleaseBeforeNamedForTheArchitectAboveIsTheOwnersAfterTh
 		t.Fatalf("after the boot the acceptance's latest run is %+v (%v), want run 2 open under %s", latest, err, r.own)
 	}
 	engine := ownerEngine(t, r.st, r.records, r.at)
-	if told := r.ownerSteps(); len(told) != 2 || told[0].OwnerStep == nil || *told[0].OwnerStep != oneStep ||
-		told[0].Reason != "" || told[1].OwnerStep == nil || told[1].OwnerStep.Starts != 2 ||
+	if told := r.ownerSteps(); len(told) != 2 || told[0].OwnerStep == nil || *told[0].OwnerStep != *previous.OwnerStep ||
+		told[0].Reason != previous.Reason || told[1].OwnerStep == nil || told[1].OwnerStep.Starts != 2 ||
 		told[1].Reason != resumeTaskOf(t, r.pool, engine, upgradeChild) {
-		t.Fatalf("the boot left owner-steps %+v, want the migration row and one notice of run 2 with the task of the acceptance", told)
+		t.Fatalf("the boot left owner-steps %+v, want the earlier notice and one notice of run 2 with the task of the acceptance", told)
 	}
 	r.boot(r.at.Add(time.Minute))
 	if told := r.ownerSteps(); len(told) != 2 {
-		t.Fatalf("a later boot's repair left owner-steps %+v, want the migration row and the single repair row", told)
+		t.Fatalf("a later boot's repair left owner-steps %+v, want the earlier notice and the single repair notice", told)
 	}
 	if applied := r.repairsApplied(); applied != 1 {
 		t.Fatalf("processed_events holds %d applications of the repair after two boots, want one: a later boot applies nothing", applied)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -283,7 +284,7 @@ func TestABootIntervalWithALiveProcessChangesNothing(t *testing.T) {
 			h.wantCalls("Probe", 2)
 			h.wantState(state)
 			h.wantBudgets(Budgets{})
-			h.wantCalls("Suspend", 0)
+			h.wantCalls("Stop", 0)
 		})
 	}
 }
@@ -298,7 +299,7 @@ func TestABootIntervalWithADeadProcessCountsOneLaunchFailure(t *testing.T) {
 
 	h.wantBudgets(Budgets{LaunchFailures: 1})
 	h.wantCalls("Spawn", 2)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	h.wantState(StateLaunching)
 	if h.generation() != 2 {
 		t.Errorf("generation %d, want the relaunch's 2", h.generation())
@@ -429,7 +430,7 @@ func TestAProbeTheRuntimeCannotAnswerIsRetriedWithoutAVerdict(t *testing.T) {
 	}
 }
 
-func TestSuspendKeepsTheSessionAndDropsTheLocator(t *testing.T) {
+func TestAnEndKeepsTheSessionAndDropsTheLocator(t *testing.T) {
 	t.Parallel()
 	for _, state := range []ClaimState{StateReady, StateWorking, StateIdle} {
 		t.Run(string(state), func(t *testing.T) {
@@ -437,28 +438,29 @@ func TestSuspendKeepsTheSessionAndDropsTheLocator(t *testing.T) {
 			h.reach(state)
 			loc := h.locator()
 
-			request := RequestSuspend{Claim: testToken, Reason: "LEGION-208 left implementing", By: SuspendedByDaemon}
+			request := RequestEnd{Claim: testToken, Reason: "LEGION-208 left implementing"}
 			if state != StateWorking {
 				h.must(request)
-			} else if err := h.handle(request); !errors.Is(err, ErrSuspendHeld) {
-				t.Fatalf("suspend mid-turn returned %v, want ErrSuspendHeld", err)
+			} else if err := h.handle(request); !errors.Is(err, ErrInTurn) {
+				t.Fatalf("an end mid-turn returned %v, want ErrInTurn", err)
 			} else {
 				h.must(StreamTurnEnd{Claim: testToken})
+				h.must(request)
 			}
 
-			if lines := h.logs.lines(`msg="supervise: suspended"`, "claim="+string(testToken), `reason="LEGION-208 left implementing"`); len(lines) != 1 {
-				t.Errorf("suspend lines %q, want one naming the claim and the reason", lines)
+			if lines := h.logs.lines(`msg="supervise: ending the claim's session"`, "claim="+string(testToken), `reason="LEGION-208 left implementing"`); len(lines) != 1 {
+				t.Errorf("end lines %q, want one naming the claim and the reason", lines)
 			}
-			if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != loc {
+			if suspend := h.wantCalls("Stop", 1)[0]; suspend.Locator != loc {
 				t.Errorf("suspended %+v, want %+v", suspend.Locator, loc)
 			}
-			h.wantState(StateSuspended)
+			h.wantState(StateQueued)
 			c := h.claim()
-			if c.Locator != nil || c.SessionFile != sessionFile || c.Session != session || c.SuspendedBy != SuspendedByDaemon {
-				t.Errorf("suspended claim %+v, want no locator, the session kept, and the daemon recorded as who suspended it", c)
+			if c.Locator != nil || c.SessionFile != sessionFile || c.Session != session {
+				t.Errorf("ended claim %+v, want no locator and the session kept", c)
 			}
-			if stored := h.store.load(testToken); stored.State != StateSuspended || stored.Locator != nil || stored.SuspendedBy != SuspendedByDaemon {
-				t.Errorf("stored %+v, want the suspension and its source persisted", stored)
+			if stored := h.store.load(testToken); stored.State != StateQueued || stored.Locator != nil {
+				t.Errorf("stored %+v, want the end persisted", stored)
 			}
 			if state == StateWorking && c.Pending != nil {
 				t.Errorf("pending %+v, want the turn's delivery retired", c.Pending)
@@ -467,41 +469,41 @@ func TestSuspendKeepsTheSessionAndDropsTheLocator(t *testing.T) {
 	}
 }
 
-func TestASuspendThatFailsChangesNothing(t *testing.T) {
+func TestAnEndThatFailsChangesNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	loc := h.locator()
-	h.rt.FailSuspend(errBoom)
+	h.rt.FailStop(errBoom)
 
-	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, errBoom) {
-		t.Fatalf("suspend returned %v, want the runtime's error", err)
+	if err := h.handle(RequestEnd{Claim: testToken}); !errors.Is(err, errBoom) {
+		t.Fatalf("end returned %v, want the runtime's error", err)
 	}
 	h.wantState(StateIdle)
-	if lines := h.logs.lines(`msg="supervise: suspended"`); len(lines) != 0 {
-		t.Errorf("a failed suspend logged %q", lines)
+	if lines := h.logs.lines(`msg="supervise: the claim's session ended; the claim is queued with its session kept"`); len(lines) != 0 {
+		t.Errorf("a failed end logged %q", lines)
 	}
 	if h.locator() != loc {
 		t.Errorf("locator %+v, want %+v", h.locator(), loc)
 	}
 }
 
-func TestSuspendingASuspendedClaimIsANoOp(t *testing.T) {
+func TestEndingAnEndedClaimIsANoOp(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.reach(StateSuspended)
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
-	h.wantCalls("Suspend", 1)
+	h.ended()
+	h.must(RequestEnd{Claim: testToken})
+	h.wantCalls("Stop", 1)
 }
 
-func TestResumeRelaunchesTheSameSessionAfterTheSuspendedIncarnation(t *testing.T) {
+func TestAStartRelaunchesTheSameSessionAfterTheEndedIncarnation(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	suspended := h.locator()
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
+	h.must(RequestEnd{Claim: testToken})
 
-	h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
+	h.must(RequestSpawn{Claim: testToken, Exempt: true})
 
 	resume := h.wantCalls("Resume", 1)[0]
 	if resume.Previous == nil || *resume.Previous != suspended || resume.Spec.ResumeSessionFile != sessionFile || resume.Spec.Generation != 2 {
@@ -513,15 +515,15 @@ func TestResumeRelaunchesTheSameSessionAfterTheSuspendedIncarnation(t *testing.T
 	h.wantState(StateReady)
 }
 
-// A restart forgets the suspended incarnation; by the time a claim is suspended its process was
-// stopped, so the resume has nothing to wait out and says so with no previous locator (nil).
-func TestResumeAfterARestartHasNoIncarnationToWaitOut(t *testing.T) {
+// A restart forgets the ended incarnation; by the time a claim's session is ended its process was
+// stopped, so the start has nothing to wait out and says so with no previous locator (nil).
+func TestAStartAfterARestartHasNoIncarnationToWaitOut(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.reach(StateSuspended)
+	h.ended()
 	h.restart()
 
-	h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
+	h.must(RequestSpawn{Claim: testToken, Exempt: true})
 
 	resume := h.wantCalls("Resume", 1)[0]
 	if resume.Previous != nil || resume.Spec.ResumeSessionFile != sessionFile {
@@ -529,19 +531,23 @@ func TestResumeAfterARestartHasNoIncarnationToWaitOut(t *testing.T) {
 	}
 }
 
-func TestADeliveryToASuspendedClaimResumesIt(t *testing.T) {
+// A delivery to a claim whose session the daemon ended queues the task and starts nothing: what
+// runs is the desired state's to say, and the start that brings the claim back sends the task.
+func TestADeliveryToAnEndedClaimWaitsForItsStart(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	// The agent's session reports at its turn's end that nothing of its own runs, as Oh My Pi's
-	// does, so the suspension ends no work and the task goes as it was queued (recordEnd).
+	// does, so the end ends no work and the task goes as it was queued (recordEnd).
 	h.reach(StateIdle)
 	h.reportActivity()
-	h.reach(StateSuspended)
+	h.ended()
 
 	h.must(RequestDeliver{Claim: testToken, Task: "answer the review"})
 
+	h.wantCalls("Resume", 0)
+	h.wantState(StateQueued)
+	h.must(RequestSpawn{Claim: testToken})
 	h.wantCalls("Resume", 1)
-	h.wantState(StateLaunching)
 	h.relaunched()
 	prompts := h.wantPrompts(2)
 	if prompts[1].Message != "answer the review" || prompts[1].DeliveryID != h.pending().ID {
@@ -560,24 +566,22 @@ func TestStopReleasesAndRetiresTheClaim(t *testing.T) {
 			h.reach(state)
 			loc := h.locator()
 
-			h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
+			h.must(RequestStop{Claim: testToken, By: AskedByOperator})
 
 			wantReleasedAt(t, h, testToken, loc)
-			h.wantState(StateRetired)
+			h.wantState(StateQueued)
 			if h.claim().Locator != nil || h.clock.Live() != 0 {
 				t.Errorf("retired claim %+v with %d timers armed, want no locator and no timers", h.claim(), h.clock.Live())
 			}
 		})
 	}
-	for _, state := range []ClaimState{StateQueued, StateSuspended} {
-		t.Run(string(state), func(t *testing.T) {
-			h := newHarness(t)
-			h.reach(state)
-			h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
-			wantReleasedWithNoLocator(t, h, testToken)
-			h.wantState(StateRetired)
-		})
-	}
+	t.Run(string(StateQueued), func(t *testing.T) {
+		h := newHarness(t)
+		h.reach(StateQueued)
+		h.must(RequestStop{Claim: testToken, By: AskedByOperator})
+		wantReleasedWithNoLocator(t, h, testToken)
+		h.wantState(StateQueued)
+	})
 	t.Run("failed", func(t *testing.T) {
 		h := newHarness(t)
 		h.specs.err = errBoom
@@ -585,16 +589,22 @@ func TestStopReleasesAndRetiresTheClaim(t *testing.T) {
 			t.Fatalf("spawn returned %v", err)
 		}
 		h.wantState(StateFailed)
-		h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
+		h.must(RequestStop{Claim: testToken, By: AskedByOperator})
 		wantReleasedWithNoLocator(t, h, testToken)
-		h.wantState(StateRetired)
+		h.wantState(StateQueued)
 	})
-	t.Run("retired", func(t *testing.T) {
+	// A second stop of a claim the first one ended releases again, the runtime's own no-op over a
+	// claim it has let go, and leaves the stored row as it was (the repeat close's rule).
+	t.Run("stopped twice", func(t *testing.T) {
 		h := newHarness(t)
-		h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
-		h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
-		h.wantCalls("Release", 1)
-		h.wantState(StateRetired)
+		h.must(RequestStop{Claim: testToken, By: AskedByOperator})
+		first := h.store.load(testToken)
+		h.must(RequestStop{Claim: testToken, By: AskedByOperator})
+		h.wantCalls("Release", 2)
+		h.wantState(StateQueued)
+		if second := h.store.load(testToken); !reflect.DeepEqual(second, first) {
+			t.Fatalf("stored %+v after the second stop, want the row the first left, %+v", second, first)
+		}
 	})
 }
 
@@ -621,7 +631,7 @@ func TestAStopThatFailsChangesNothing(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.rt.FailRelease(errBoom)
-	if err := h.handle(RequestStop{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, errBoom) {
+	if err := h.handle(RequestStop{Claim: testToken, By: AskedByOperator}); !errors.Is(err, errBoom) {
 		t.Fatalf("stop returned %v, want the runtime's error", err)
 	}
 	h.wantState(StateReady)
@@ -641,8 +651,8 @@ func TestAWorkerClaimsExitReleasesItAndRecordsWhy(t *testing.T) {
 			h.must(RequestExit{Claim: testToken, Generation: 1, Session: session, Reason: "phase complete"})
 
 			wantReleasedAt(t, h, testToken, loc)
-			h.wantCalls("Suspend", 0)
-			h.wantState(StateRetired)
+			h.wantCalls("Stop", 0)
+			h.wantState(StateQueued)
 			if h.claim().Locator != nil {
 				t.Error("a retired claim kept its locator")
 			}
@@ -666,7 +676,7 @@ func TestASuspensionWhoseTaskCannotBeRetiredStillRevokesTheCapability(t *testing
 		end     func(h *harness) Event
 		restart bool
 	}{
-		{"suspend", queuedClaim(), func(h *harness) Event { return RequestSuspend{Claim: testToken, By: SuspendedByDaemon} }, false},
+		{"suspend", queuedClaim(), func(h *harness) Event { return RequestEnd{Claim: testToken} }, false},
 		{"root exit", rootClaim(), func(h *harness) Event {
 			return RequestExit{Claim: rootToken, Generation: h.generation(), Session: session, Reason: "tree waiting"}
 		}, false},
@@ -685,11 +695,11 @@ func TestASuspensionWhoseTaskCannotBeRetiredStillRevokesTheCapability(t *testing
 				t.Fatalf("the suspension returned %v, want the store's failure reported", err)
 			}
 
-			h.wantState(StateSuspended)
+			h.wantState(StateQueued)
 			if c := h.claim(); c.CapabilityHash != nil || c.Locator != nil {
 				t.Errorf("claim %+v, want the capability revoked and no process recorded", c)
 			}
-			if stored := h.store.load(h.token); stored.State != StateSuspended || stored.CapabilityHash != nil || stored.Locator != nil {
+			if stored := h.store.load(h.token); stored.State != StateQueued || stored.CapabilityHash != nil || stored.Locator != nil {
 				t.Errorf("stored %+v, want the suspension persisted with the capability revoked", stored)
 			}
 
@@ -697,7 +707,7 @@ func TestASuspensionWhoseTaskCannotBeRetiredStillRevokesTheCapability(t *testing
 			if tc.restart {
 				h.restart()
 			}
-			h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+			h.must(RequestSpawn{Claim: h.token, Exempt: true})
 			if d, ok := h.store.delivery(h.token); ok {
 				t.Errorf("stored delivery %+v after the resume, want the finished phase's task retired", d)
 			}
@@ -718,8 +728,8 @@ func TestAWorkerExitWhoseReleaseFailsStillRetiresIt(t *testing.T) {
 
 	h.must(RequestExit{Claim: testToken, Generation: h.generation(), Session: session, Reason: "phase complete"})
 
-	h.wantState(StateRetired)
-	if stored := h.store.load(testToken); stored.State != StateRetired || stored.Locator != nil || stored.CapabilityHash != nil {
+	h.wantState(StateQueued)
+	if stored := h.store.load(testToken); stored.State != StateQueued || stored.Locator != nil || stored.CapabilityHash != nil {
 		t.Errorf("stored %+v, want the claim retired with no process and no capability", stored)
 	}
 	if lines := h.logs.lines("release", errBoom.Error()); len(lines) != 1 {
@@ -735,8 +745,8 @@ func TestAnExitAfterTheDaemonEndedTheProcessIsAccepted(t *testing.T) {
 		state ClaimState
 		ended func(*harness)
 	}{
-		{StateSuspended, func(h *harness) { h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator}) }},
-		{StateRetired, func(h *harness) { h.must(RequestStop{Claim: testToken, By: SuspendedByOperator}) }},
+		{StateQueued, func(h *harness) { h.must(RequestEnd{Claim: testToken}) }},
+		{StateQueued, func(h *harness) { h.must(RequestStop{Claim: testToken, By: AskedByOperator}) }},
 		{StateFailed, func(h *harness) {
 			for range 3 {
 				h.observe(runtime.Gone)
@@ -793,7 +803,7 @@ func TestAstraSuspensionNotYetComplete(t *testing.T) {
 	h := newBareHarness(t)
 	gated := &gatedRuntime{Runtime: h.rt, entered: make(chan struct{}, 1), release: make(chan struct{})}
 	h.deps.Runtime = gated
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
@@ -801,7 +811,7 @@ func TestAstraSuspensionNotYetComplete(t *testing.T) {
 	suspending := h.locator()
 
 	suspended := make(chan error, 1)
-	go func() { suspended <- h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByOperator}) }()
+	go func() { suspended <- h.m.Handle(h.ctx, RequestEnd{Claim: testToken}) }()
 	select {
 	case <-gated.entered:
 	case <-time.After(5 * time.Second):
@@ -820,9 +830,10 @@ func TestAstraSuspensionNotYetComplete(t *testing.T) {
 		}
 	}
 	h.m.Wait()
+	h.must(RequestSpawn{Claim: testToken})
 
 	methods := h.rt.Methods()
-	if slices.Index(methods, "Resume") < slices.Index(methods, "Suspend") {
+	if slices.Index(methods, "Resume") < slices.Index(methods, "Stop") {
 		t.Fatalf("runtime calls %v: the resume overlapped the suspension", methods)
 	}
 	if resume := h.wantCalls("Resume", 1)[0]; resume.Previous == nil || *resume.Previous != suspending {
@@ -964,7 +975,7 @@ func TestAstraAFailedClaimStaysFailedAcrossARestart(t *testing.T) {
 	}
 	for _, ev := range []Event{
 		RequestSpawn{Claim: testToken},
-		RequestResume{Claim: testToken, By: SuspendedByOperator},
+		RequestSpawn{Claim: testToken, Exempt: true},
 		RequestDeliver{Claim: testToken, Task: "try again"},
 		RequestRegister{Claim: testToken, Generation: h.generation(), Session: session, SessionFile: sessionFile},
 	} {

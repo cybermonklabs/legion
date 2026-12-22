@@ -351,7 +351,7 @@ func (f *reasonFixture) seed(made createdIssue, spec string, initial dispatch.Is
 		}
 		token := f.token(role)
 		if _, err := f.st.AdmitClaim(t.Context(), supervise.Claim{Token: token, Project: project, Tree: f.key, Issue: f.key, Role: role, Generation: 1, ServingGeneration: generation,
-			State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator, GivenEntry: entry, ServedEntry: entry, PluginContract: f.run.contract}); err != nil {
+			State: supervise.StateQueued, GivenEntry: entry, ServedEntry: entry, PluginContract: f.run.contract}); err != nil {
 			t.Fatal(err)
 		}
 		f.notices.holds(string(token), "ses_"+string(role))

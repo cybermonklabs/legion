@@ -128,7 +128,7 @@ func midPhaseChild(t *testing.T, pool *pgxpool.Pool, root, key string, stands ph
 			t.Fatalf("seed the %s's row of %s: %v", role, key, err)
 		}
 	})
-	putClaimRow(t, pool, root, key, "", role, 1, "suspended")
+	putClaimRow(t, pool, root, key, "", role, 1, "queued")
 	return token
 }
 
@@ -143,7 +143,7 @@ func midPhaseChild(t *testing.T, pool *pgxpool.Pool, root, key string, stands ph
 // so the sessions a member has are brought back and answer while its work waits. Each child of
 // this fixture has run one role, the one whose phase it stands in, so no task-less start is
 // written for either of them. Each child then has exactly one start, the phase worker's, which
-// carries that phase's task, and nothing names its worker as a claim nothing will wake.
+// carries that phase's task.
 //
 // Two assertions of the table in internal/workflow (owed_start_test.go) read differently here,
 // and the rule is the re-admission's. The re-admission cleared the work each role's entry named
@@ -166,8 +166,8 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 	// The root closed with no merge in its record: a person confirmed that its work never merged
 	// (D17), so its todo re-admits its tree as today.
 	confirmNeverMerged(t, pool, root)
-	tester := midPhaseChild(t, pool, root, testing_, phase.Testing, "in_progress")
-	implementer := midPhaseChild(t, pool, root, retro, phase.Retro, "retro")
+	midPhaseChild(t, pool, root, testing_, phase.Testing, "in_progress")
+	midPhaseChild(t, pool, root, retro, phase.Retro, "retro")
 
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 		Status: "todo", Title: "root", Rank: "A", HandedOver: handed}, engine)
@@ -224,7 +224,7 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 		}
 	}
 	for token, state := range claimStates(t, pool) {
-		if state != string(supervise.StateSuspended) {
+		if state != string(supervise.StateQueued) {
 			t.Fatalf("the claim %s is %s, want it as the tree's close left it: the promotion resumes nothing itself, its start rows do", token, state)
 		}
 	}
@@ -235,7 +235,6 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 	if pending != 0 {
 		t.Fatalf("%d deliveries are pending, want none: each child's task waits in the outbox", pending)
 	}
-	assertMidPhaseChildrenAreNotStranded(t, pool, root, map[string]claim.Token{testing_: tester, retro: implementer})
 
 	// The slot the testing child takes delivers that child's one task. The retro child's start
 	// waited for no row at all, so the slot of another issue neither frees it nor holds it.
@@ -245,33 +244,6 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 			t.Fatalf("the start %+v of %s is still held, want its slot to have freed it", row, testing_)
 		}
 	}
-}
-
-// assertMidPhaseChildrenAreNotStranded is A3's fourth assertion for the re-admission: nothing
-// names a mid-phase child's worker as a claim nothing will wake, whether it is live or suspended
-// next, because the start it waits for is queued and StartFor counts a row the slot holds.
-func assertMidPhaseChildrenAreNotStranded(t *testing.T, pool *pgxpool.Pool, root string, workers map[string]claim.Token) {
-	t.Helper()
-	project, err := claim.ProjectToken(testProject)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var claims []supervise.Claim
-	for child, token := range workers {
-		stands := issue(t, pool, child)
-		c := supervise.Claim{Token: token, Project: project, Tree: root, Issue: child, Role: recordtest.LineRole(stands.Phase),
-			Generation: 1, State: supervise.StateSuspended}
-		claims = append(claims, c)
-	}
-	inTx(t, pool, func(tx pgx.Tx) {
-		stranded, err := workflow.Stranded(context.Background(), tx, record.NewStore(), testProject, nil, claims, nil, time.Now().UTC())
-		if err != nil {
-			t.Fatalf("read the stranded claims: %v", err)
-		}
-		if len(stranded) != 0 {
-			t.Fatalf("Stranded names %+v, want nothing: each start is queued, held for its issue's slot", stranded)
-		}
-	})
 }
 
 // entryOf is the phase entry role of issue stands on and the work that entry names: a phase

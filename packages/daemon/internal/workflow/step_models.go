@@ -559,7 +559,7 @@ func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, run record.Run, bef
 
 // startingLaunch says whether the agent's generation now is a launch still starting at the end of a
 // step that began as began. Its claim records no process, and the store holds no row of that
-// launch. The claim is launching, or the boot found its launch unfinished (launch_uncertain). A try
+// launch. The claim is launching: a launch under way, or one the boot found unfinished. A try
 // of that launch was written, so its process may run before the store records it, and no read of it
 // exists. Only a generation at or past began.FromZero can be a launch of the step.
 func (e *Engine) startingLaunch(ctx context.Context, tx pgx.Tx, agent claim.Token, began record.StartTotals, now record.AgentLaunches) (bool, error) {
@@ -571,7 +571,7 @@ func (e *Engine) startingLaunch(ctx context.Context, tx pgx.Tx, agent claim.Toke
 		return false, err
 	}
 	held, ok := claims[agent]
-	return ok && (held.State == supervise.StateLaunching || held.State == supervise.StateLaunchUncertain), nil
+	return ok && held.State == supervise.StateLaunching, nil
 }
 
 // endedBy is who ended a step whose agent is agent, as the end's log line says it. It is agent

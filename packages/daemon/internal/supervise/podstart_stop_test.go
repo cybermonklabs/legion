@@ -78,12 +78,12 @@ func (h *harness) wantNoStartsAfter(roles ...*podRole) {
 // starts of second and third wait at the gate behind it, second's asked first.
 func (h *harness) waitingTrio() (first, second, third *podRole) {
 	h.t.Helper()
-	first, second, third = h.podRole(claim.RoleArchitect, StateSuspended), h.podRole(claim.RoleImplementer, StateSuspended),
-		h.podRole(claim.RoleTester, StateSuspended)
-	h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
+	first, second, third = h.endedPodRole(claim.RoleArchitect), h.endedPodRole(claim.RoleImplementer),
+		h.endedPodRole(claim.RoleTester)
+	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
 	h.wantStarts(first.token, 1)
 	for _, r := range []*podRole{second, third} {
-		h.parks(r, RequestResume{Claim: r.token, By: SuspendedByOperator}, 0)
+		h.parks(r, RequestSpawn{Claim: r.token, Exempt: true}, 0)
 	}
 	return first, second, third
 }
@@ -113,13 +113,13 @@ func (h *harness) stopsWithoutWaiting(second *podRole, ev Event, state ClaimStat
 	}
 }
 
-// aSuspensionOfTheWaitingClaim: a suspension of the waiting claim returns at once and cuts its
-// start short.
-func aSuspensionOfTheWaitingClaim(t *testing.T) {
+// anEndOfTheWaitingClaim: the daemon's end of the waiting claim's session returns at once and cuts
+// its start short.
+func anEndOfTheWaitingClaim(t *testing.T) {
 	h := podHarness(t, "")
 	first, second, third := h.waitingTrio()
 
-	h.stopsWithoutWaiting(second, RequestSuspend{Claim: second.token, By: SuspendedByOperator, Reason: "a person stops the role"}, StateSuspended)
+	h.stopsWithoutWaiting(second, RequestEnd{Claim: second.token, Reason: "a person stops the role"}, StateQueued)
 
 	// The start behind it is the next one the gate grants.
 	h.loadEnds(first)
@@ -134,12 +134,12 @@ func aRetirementOfTheWaitingClaim(t *testing.T) {
 	h := podHarness(t, "")
 	first, second, third := h.waitingTrio()
 
-	h.stopsWithoutWaiting(second, RequestStop{Claim: second.token, By: SuspendedByOperator}, StateRetired)
+	h.stopsWithoutWaiting(second, RequestStop{Claim: second.token, By: AskedByOperator}, StateQueued)
 
 	// Nothing waits on the retired claim to launch it again.
 	h.clock.Advance(testProbe)
 	second.m.Wait()
-	h.wantClaimState(second, StateRetired)
+	h.wantClaimState(second, StateQueued)
 	h.wantStarts(second.token, 0)
 	h.loadEnds(first)
 	h.wantGrantedStart(third, 1)
@@ -147,42 +147,28 @@ func aRetirementOfTheWaitingClaim(t *testing.T) {
 	h.wantStarts(second.token, 0)
 }
 
-// aReleaseOfThePodDuringAWait: a release of the pod during a wait does not wait.
+// aReleaseOfThePodDuringAWait: an end of every role of the pod during a wait does not wait.
 func aReleaseOfThePodDuringAWait(t *testing.T) {
 	h := podHarness(t, "")
 	first, second, third := h.waitingTrio()
 
-	// The idle release of the pod suspends every claim of the pod, one role stop at a time:
+	// The daemon's end of the issue's sessions ends every claim of the pod, one role at a time:
 	// the waiting one, then the loading one.
 	release := func(r *podRole) Event {
-		return RequestSuspend{Claim: r.token, By: SuspendedByReleased, Reason: "the issue's idle pod is released"}
+		return RequestEnd{Claim: r.token, Reason: "the issue left the workflow"}
 	}
-	h.stopsWithoutWaiting(second, release(second), StateSuspended)
+	h.stopsWithoutWaiting(second, release(second), StateQueued)
 
-	// The loading claim's agent has not registered, so its release is held until the agent is
-	// ready, as a suspension of a launch is: answered at once, without waiting for the load.
-	if err := promptly(t, "the loading claim's release", h.postAsync(first.m, release(first))); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("the loading claim's release answered %v, want %v", err, ErrSuspendHeld)
+	// The loading claim's agent has not registered, and its end lands at once all the same, as an
+	// end of a launch does: answered without waiting for the load, the load ends with the end, and
+	// the start behind the ended one is the next the gate grants.
+	if err := h.postPromptly(first, release(first)); err != nil {
+		t.Fatalf("the loading claim's end: %v", err)
 	}
-	h.wantClaimState(first, StateLaunching)
-	if waiting := h.podWaiting(); !slices.Equal(waiting, []claim.Token{third.token}) {
-		t.Fatalf("starts waiting for the pod = %v, want the third role's alone", waiting)
-	}
-
-	// Its agent comes up and the held release runs: the load ends with the suspension, and
-	// the start behind the released one is the next the gate grants.
-	h.registered(first)
-	h.mustPostTo(first.m, RequestReady{Claim: first.token, Generation: first.m.View().Claim.Generation, Session: first.session})
-	h.wantClaimState(first, StateSuspended)
-	h.wantLoadEndLine(first.token, podIssue, podLoadWant{endedBy: "suspension", registered: true})
+	h.wantClaimState(first, StateQueued)
+	h.wantLoadEndLine(first.token, podIssue, podLoadWant{endedBy: "end"})
 	h.wantGrantedStart(third, 1)
-	h.wantStartLine(third.token, podIssue, &podWait{claim: first.token, endedBy: "suspension"})
-	for _, r := range []*podRole{first, second} {
-		if by := r.m.View().Claim.SuspendedBy; by != SuspendedByReleased {
-			t.Fatalf("%s is suspended by %q, want %q", r.token, by, SuspendedByReleased)
-		}
-	}
-	h.wantNoStartsAfter(first, second)
+	h.wantStartLine(third.token, podIssue, &podWait{claim: first.token, endedBy: "end"})
 }
 
 // aDeletionOfThePodDuringAWait: a deletion of the pod during a wait does not wait.
@@ -193,19 +179,19 @@ func aDeletionOfThePodDuringAWait(t *testing.T) {
 	// An issue that closes has its pod deleted, and its close retires every claim of the pod,
 	// one row at a time: the waiting one, then the loading one.
 	closed := func(r *podRole) Event { return RequestIssueClose{Claim: r.token} }
-	h.stopsWithoutWaiting(second, closed(second), StateRetired)
+	h.stopsWithoutWaiting(second, closed(second), StateQueued)
 
 	if err := promptly(t, "the loading claim's close", h.postAsync(first.m, closed(first))); err != nil {
 		t.Fatalf("the loading claim's close: %v", err)
 	}
-	h.wantClaimState(first, StateRetired)
-	h.wantLoadEndLine(first.token, podIssue, podLoadWant{endedBy: "retirement"})
+	h.wantClaimState(first, StateQueued)
+	h.wantLoadEndLine(first.token, podIssue, podLoadWant{endedBy: "end"})
 	h.wantCalls("Release", 2)
 
 	// The start behind the closed one, whose own close has not come yet, is the next the gate
 	// grants.
 	h.wantGrantedStart(third, 1)
-	h.wantStartLine(third.token, podIssue, &podWait{claim: first.token, endedBy: "retirement"})
+	h.wantStartLine(third.token, podIssue, &podWait{claim: first.token, endedBy: "end"})
 
 	// A close keeps each claim's session whole, for a reopen to resume.
 	for _, r := range []*podRole{first, second} {
@@ -221,7 +207,7 @@ func aCloseOfTheTreeDuringAWait(t *testing.T) {
 	h := podHarness(t, "")
 	first, second, third := h.waitingTrio()
 
-	h.stopsWithoutWaiting(second, RequestTreeClose{Claim: second.token}, StateRetired)
+	h.stopsWithoutWaiting(second, RequestTreeClose{Claim: second.token}, StateQueued)
 
 	h.loadEnds(first)
 	h.wantGrantedStart(third, 1)
@@ -235,12 +221,12 @@ func aGrantAfterTheDaemonsStop(t *testing.T) {
 	h := podHarness(t, "")
 	stopping, stop := context.WithCancel(h.ctx)
 	t.Cleanup(stop)
-	first := h.podRole(claim.RoleArchitect, StateSuspended)
-	second := h.podRoleUnder(stopping, claim.RoleImplementer, StateSuspended)
-	third := h.podRole(claim.RoleTester, StateSuspended)
-	h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
+	first := h.endedPodRole(claim.RoleArchitect)
+	second := h.podRoleUnder(stopping, claim.RoleImplementer, StateQueued, true)
+	third := h.endedPodRole(claim.RoleTester)
+	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
 	for _, r := range []*podRole{second, third} {
-		h.parks(r, RequestResume{Claim: r.token, By: SuspendedByOperator}, 0)
+		h.parks(r, RequestSpawn{Claim: r.token, Exempt: true}, 0)
 	}
 
 	// The daemon stops the second's machine while its start waits: the start stays in the
@@ -269,7 +255,7 @@ func aGrantAfterTheDaemonsStop(t *testing.T) {
 // aGrantedStartCutBeforeItRan: a start granted and cut before it ran names what cut it to the
 // next start, for every end a cut passes but the daemon's stop's (aGrantAfterTheDaemonsStop) and
 // the pause's (aGrantWhileTheProjectIsPaused), as the end of the decision that dropped its wake
-// reads it from the claim (endPodPark): a suspension's and a retirement's own, the end of the
+// reads it from the claim (endPodPark): an end's and a retirement's own, the end of the
 // process the launch was to start where its claim failed, and a failed launch where another park
 // replaces this one or where a decision drops the wake and names nothing.
 func aGrantedStartCutBeforeItRan(t *testing.T) {
@@ -279,13 +265,13 @@ func aGrantedStartCutBeforeItRan(t *testing.T) {
 		state ClaimState
 		ended string
 	}{
-		{name: "a suspension", state: StateSuspended, ended: "suspension", cut: func(h *harness, r *podRole) error {
-			return h.postPromptly(r, RequestSuspend{Claim: r.token, By: SuspendedByOperator, Reason: "a person stops the role"})
+		{name: "the daemon's end", state: StateQueued, ended: "end", cut: func(h *harness, r *podRole) error {
+			return h.postPromptly(r, RequestEnd{Claim: r.token, Reason: "a person stops the role"})
 		}},
-		{name: "a retirement", state: StateRetired, ended: "retirement", cut: func(h *harness, r *podRole) error {
-			return h.postPromptly(r, RequestStop{Claim: r.token, By: SuspendedByOperator})
+		{name: "a stop", state: StateQueued, ended: "end", cut: func(h *harness, r *podRole) error {
+			return h.postPromptly(r, RequestStop{Claim: r.token, By: AskedByOperator})
 		}},
-		{name: "a close of the issue", state: StateRetired, ended: "retirement", cut: func(h *harness, r *podRole) error {
+		{name: "a close of the issue", state: StateQueued, ended: "end", cut: func(h *harness, r *podRole) error {
 			return h.postPromptly(r, RequestIssueClose{Claim: r.token})
 		}},
 		// A turn-outcome report, which every live state takes, of a turn that ran no prompt of
@@ -327,7 +313,7 @@ func aGrantedStartCutBeforeItRan(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := podHarness(t, "")
-			first := h.podRole(claim.RoleArchitect, StateSuspended)
+			first := h.endedPodRole(claim.RoleArchitect)
 			// The second's machine runs the decision its grant posts only once the test lets
 			// it, as a machine busy with another decision would: the grant stands, granted and
 			// not yet run, when the cut comes (Deps.Worker, fire).
@@ -335,12 +321,12 @@ func aGrantedStartCutBeforeItRan(t *testing.T) {
 			release := sync.OnceFunc(func() { close(held) })
 			t.Cleanup(release)
 			h.deps.Worker = func(ctx context.Context) context.Context { <-held; return ctx }
-			second := h.podRole(claim.RoleImplementer, StateSuspended)
+			second := h.endedPodRole(claim.RoleImplementer)
 			h.deps.Worker = nil
-			third := h.podRole(claim.RoleTester, StateSuspended)
-			h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
+			third := h.endedPodRole(claim.RoleTester)
+			h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
 			for _, r := range []*podRole{second, third} {
-				h.parks(r, RequestResume{Claim: r.token, By: SuspendedByOperator}, 0)
+				h.parks(r, RequestSpawn{Claim: r.token, Exempt: true}, 0)
 			}
 			// The generation the second's try wrote before it parked, which its cut-short line names.
 			parked := second.m.View().Claim.Generation
@@ -378,30 +364,30 @@ func aGrantedStartCutBeforeItRan(t *testing.T) {
 // park, so a cut of the park leaves nothing running.
 func aRelaunchThatWaitsStopsAtThePark(t *testing.T) {
 	h := podHarness(t, "")
-	first, second := h.podRole(claim.RoleArchitect, StateSuspended), h.podRole(claim.RoleImplementer, StateSuspended)
+	first, second := h.endedPodRole(claim.RoleArchitect), h.endedPodRole(claim.RoleImplementer)
 	h.runs(second)
 	replaced := *second.m.View().Claim.Locator
-	h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
+	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
 	h.wantStarts(first.token, 1)
 
 	// The runtime finds the second role's live process holding an address a process launched
 	// now is not handed: its relaunch lets it go and waits at the gate behind the first role's
 	// load, and the process is stopped there, before any grant.
 	h.parks(second, RuntimeObservation{Observation: runtime.Observation{Locator: replaced, Kind: runtime.StaleAddress, At: h.clock.Now()}}, 1)
-	if stops := h.calls("Suspend"); len(stops) != 1 || stops[0].Locator != replaced {
+	if stops := h.calls("Stop"); len(stops) != 1 || stops[0].Locator != replaced {
 		t.Fatalf("stops = %+v while the relaunch waits at the gate, want the one stop of the process it let go, %+v", stops, replaced)
 	}
 
-	// A suspension cuts the park. The one process the runtime started for the second role was
+	// The daemon's end cuts the park. The one process the runtime started for the second role was
 	// stopped at the park, and the relaunch started none, so nothing of the role runs.
-	if err := h.postPromptly(second, RequestSuspend{Claim: second.token, By: SuspendedByOperator, Reason: "a person stops the role"}); err != nil {
-		t.Fatalf("suspend the second, whose relaunch waits at the gate: %v", err)
+	if err := h.postPromptly(second, RequestEnd{Claim: second.token, Reason: "a person stops the role"}); err != nil {
+		t.Fatalf("end the second, whose relaunch waits at the gate: %v", err)
 	}
-	if c := h.claimPromptly(second); c.State != StateSuspended || c.Locator != nil {
-		t.Fatalf("the second is %s recording %+v after the suspension, want it suspended with no process", c.State, c.Locator)
+	if c := h.claimPromptly(second); c.State != StateQueued || c.Locator != nil {
+		t.Fatalf("the second is %s recording %+v after the end, want it queued with no process", c.State, c.Locator)
 	}
-	if stops := h.calls("Suspend"); len(stops) != 1 || stops[0].Locator != replaced {
-		t.Fatalf("stops = %+v after the suspension, want the stop the park made of the process the relaunch let go, %+v, and no other", stops, replaced)
+	if stops := h.calls("Stop"); len(stops) != 1 || stops[0].Locator != replaced {
+		t.Fatalf("stops = %+v after the end, want the stop the park made of the process the relaunch let go, %+v, and no other", stops, replaced)
 	}
 	h.wantStarts(second.token, 1)
 	h.wantNoStartsAfter(second)
@@ -414,21 +400,21 @@ func aRelaunchThatWaitsStopsAtThePark(t *testing.T) {
 // (stopUnconfirmed) and logged at Warn, and the grant starts the launch all the same.
 func aResumeParkedOverARefusedStop(t *testing.T) {
 	h := podHarness(t, "")
-	first, second := h.podRole(claim.RoleArchitect, StateSuspended), h.podRole(claim.RoleImplementer, StateSuspended)
+	first, second := h.endedPodRole(claim.RoleArchitect), h.endedPodRole(claim.RoleImplementer)
 	// The second role ran a process and was suspended over it: the claim keeps that process as
 	// the one its next launch lets go (letGo, previous).
 	h.runs(second)
 	ran := *second.m.View().Claim.Locator
-	h.mustPostTo(second.m, RequestSuspend{Claim: second.token, By: SuspendedByOperator, Reason: "a person stops the role"})
-	h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
+	h.mustPostTo(second.m, RequestEnd{Claim: second.token, Reason: "a person stops the role"})
+	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
 	h.wantStarts(first.token, 1)
-	h.rt.FailSuspend(errors.New("the runtime refused the stop"))
+	h.rt.FailStop(errors.New("the runtime refused the stop"))
 
-	if err := h.postPromptly(second, RequestResume{Claim: second.token, By: SuspendedByOperator}); err != nil {
+	if err := h.postPromptly(second, RequestSpawn{Claim: second.token, Exempt: true}); err != nil {
 		t.Fatalf("the operator's resume of the second, whose launch parks over a stop the runtime refused, answered %v, want no failure", err)
 	}
 	h.wantWaitsForPod(second, 1)
-	if stops := h.calls("Suspend"); len(stops) != 2 || stops[1].Locator != ran {
+	if stops := h.calls("Stop"); len(stops) != 2 || stops[1].Locator != ran {
 		t.Fatalf("stops = %+v, want the suspension's and then the park's of the process the launch let go, %+v", stops, ran)
 	}
 	second.m.mu.Lock()
@@ -442,7 +428,7 @@ func aResumeParkedOverARefusedStop(t *testing.T) {
 		t.Fatalf("the lines saying the runtime refused the park's stop = %+v, want one at Warn", lines)
 	}
 
-	h.rt.FailSuspend(nil)
+	h.rt.FailStop(nil)
 	h.loadEnds(first)
 	h.wantGrantedStart(second, 2)
 	h.wantClaimState(second, StateLaunching)
@@ -450,23 +436,26 @@ func aResumeParkedOverARefusedStop(t *testing.T) {
 
 // pausedPodWithAWaitingStart is a pod whose first role has started and loads, and whose second
 // role's start waits at the gate for that load, in a project that has just paused (pause 7): the
-// first role's load ending grants the second's start during the pause.
-func pausedPodWithAWaitingStart(t *testing.T) (h *harness, first, second *podRole, flag *pauseFlag, stops *stopTransaction) {
+// first role's load ending grants the second's start during the pause. secondWorker, when not nil,
+// is the second machine's Deps.Worker, through which each of its timers and its grant run (fire).
+func pausedPodWithAWaitingStart(t *testing.T, secondWorker func(context.Context) context.Context) (h *harness, first, second *podRole, flag *pauseFlag) {
 	t.Helper()
 	h = podHarness(t, "")
-	flag, stops = &pauseFlag{}, &stopTransaction{store: h.store}
-	h.deps.Paused, h.deps.PauseStopped = flag.Paused, stops.PauseStopped
-	first = h.podRole(claim.RoleArchitect, StateSuspended)
-	second = h.podRole(claim.RoleImplementer, StateSuspended)
-	h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
+	flag = &pauseFlag{}
+	h.deps.Paused = flag.Paused
+	first = h.endedPodRole(claim.RoleArchitect)
+	h.deps.Worker = secondWorker
+	second = h.endedPodRole(claim.RoleImplementer)
+	h.deps.Worker = nil
+	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
 	h.wantStarts(first.token, 1)
-	h.parks(second, RequestResume{Claim: second.token, By: SuspendedByOperator}, 0)
+	h.parks(second, RequestSpawn{Claim: second.token, Exempt: true}, 0)
 	flag.set(7)
-	return h, first, second, flag, stops
+	return h, first, second, flag
 }
 
-// pauseStopPosted is whether r's machine holds the pause gate's stop of its claim, posted and not
-// yet run (TimerPause, pauseGate).
+// pauseStopPosted is whether r's machine holds the pause gate's end of its claim's session, posted
+// and not yet run (TimerPause, pauseGate).
 func pauseStopPosted(r *podRole) bool {
 	r.m.mu.Lock()
 	defer r.m.mu.Unlock()
@@ -475,15 +464,16 @@ func pauseStopPosted(r *podRole) bool {
 }
 
 // grantedDuringAPause is a pod whose second role's start waited at the gate from before a project
-// pause and was granted while the pause stands, its pause's own stop row not having reached the
-// claim yet, as a stop row behind other rows has not: the grant starts no process, the pod's start
-// is free, and the pause's gate has posted the claim's stop for its next decision (podStartDue,
-// pauseGate; decision 7 of dispatch://INFRA-3759), which the harness's clock fires when it moves.
-func grantedDuringAPause(t *testing.T) (h *harness, second *podRole, flag *pauseFlag, stops *stopTransaction) {
+// pause and was granted while the pause stands, its pause's own end not having reached the claim
+// yet, as a pause row behind other rows has not: the grant starts no process, the pod's start is
+// free, and the pause's gate has posted the end of the claim's session for its next decision
+// (podStartDue, pauseGate; decision 7 of dispatch://INFRA-3759), which the harness's clock fires
+// when it moves.
+func grantedDuringAPause(t *testing.T) (h *harness, second *podRole, flag *pauseFlag) {
 	t.Helper()
-	h, first, second, flag, stops := pausedPodWithAWaitingStart(t)
+	h, first, second, flag := pausedPodWithAWaitingStart(t, nil)
 	h.loadEnds(first)
-	testwait.Eventually(t, "the second's grant, during the pause, to start its process or to post its stop for the pause", func() bool {
+	testwait.Eventually(t, "the second's grant, during the pause, to start its process or to post the end of its session for the pause", func() bool {
 		return h.starts(second.token) > 0 || pauseStopPosted(second)
 	})
 	second.m.Wait()
@@ -498,32 +488,31 @@ func grantedDuringAPause(t *testing.T) (h *harness, second *podRole, flag *pause
 	} else {
 		h.wantAttr(lines[0], "by", "failed launch")
 	}
-	return h, second, flag, stops
+	return h, second, flag
 }
 
 // aGrantWhileTheProjectIsPaused: a start granted while the project is paused starts nothing, and
-// the pause's gate stops its claim for the pause, a launch owed (pauseStopDue).
+// the pause's gate ends its claim's session for the pause (pauseStopDue).
 func aGrantWhileTheProjectIsPaused(t *testing.T) {
-	h, second, _, stops := grantedDuringAPause(t)
+	h, second, _ := grantedDuringAPause(t)
 
 	h.clock.Advance(0)
 	second.m.Wait()
-	if c := second.m.View().Claim; c.State != StateSuspended || c.SuspendedBy != SuspendedByReleased || c.Locator != nil {
-		t.Fatalf("the second is %s by %q recording %+v, want it stopped for the pause with no process", c.State, c.SuspendedBy, c.Locator)
+	if c := second.m.View().Claim; c.State != StateQueued || c.Locator != nil {
+		t.Fatalf("the second is %s recording %+v, want it queued for the pause with no process", c.State, c.Locator)
 	}
 	h.wantStarts(second.token, 0)
-	stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7, LaunchOwed: true}, landed: true})
 	if waiting := h.podWaiting(); len(waiting) != 0 {
 		t.Fatalf("starts waiting for the pod = %v, want none", waiting)
 	}
 }
 
 // aGrantWhoseLaunchThePauseLetsOut: a start granted during a pause whose pause ends before the
-// gate's stop runs goes back through the pod's gate as a fresh try, not on the grant the pause took
+// gate's end runs goes back through the pod's gate as a fresh try, not on the grant the pause took
 // (letOutHeldLaunch, the parked wake's run with no hold): its process starts as the pod's holder,
 // so the next role's start waits for its load.
 func aGrantWhoseLaunchThePauseLetsOut(t *testing.T) {
-	h, second, flag, stops := grantedDuringAPause(t)
+	h, second, flag := grantedDuringAPause(t)
 	parked := second.m.View().Claim.Generation
 
 	flag.set(0)
@@ -537,7 +526,9 @@ func aGrantWhoseLaunchThePauseLetsOut(t *testing.T) {
 		t.Fatalf("the pod's start is held by %q, want the second's load to hold it", holder)
 	}
 	h.wantStartLine(second.token, podIssue, nil)
-	stops.wantStops(t)
+	if c := second.m.View().Claim; c.State != StateLaunching {
+		t.Fatalf("the second is %s, want it launching: no end of its session ran", c.State)
+	}
 	// The launch passed the wake gate before it parked, so its let-out writes no second wake line
 	// (wake.ran).
 	if lines := h.podRecords(WakeRanMessage, second.token); len(lines) != 1 {

@@ -95,7 +95,7 @@ func TestDeliveryBudgets(t *testing.T) {
 	// Refused prompts spend that budget to its end rather than being re-sent for ever: with the
 	// shipped limits (prompt_failure_limit 3, prompt_retire_limit 2) three charges retire the
 	// process and relaunch the session, and the sixth consecutive charge fails the claim, which
-	// `legion state` and the stranded report then name. A failed claim is sent nothing more.
+	// `legion state` then names. A failed claim is sent nothing more.
 	t.Run("consecutive refused prompts end in a failed claim", func(t *testing.T) {
 		h := readyHarness(t)
 		h.conn.FailPrompt(promptRefusal(agentRefusal))
@@ -107,7 +107,7 @@ func TestDeliveryBudgets(t *testing.T) {
 
 		h.wantState(StateLaunching)
 		h.wantBudgets(Budgets{PromptRetires: 1})
-		h.wantCalls("Suspend", 1)
+		h.wantCalls("Stop", 1)
 		h.relaunched()           // the fourth charge, on the relaunched session's ready
 		h.observe(runtime.Alive) // the fifth
 		h.observe(runtime.Alive) // the sixth: the retirement that has none left
@@ -159,21 +159,19 @@ func TestDeliveryBudgets(t *testing.T) {
 		// reach: carrying the failed write past loses nothing, because settle writes the record
 		// again at the next decision. Reading the stored row after another sweep would prove
 		// none of it — that sweep's own send fails too, and its putPending writes the row — so
-		// the decision after the store recovers must be one that touches no delivery. An
-		// operator's suspension is that decision, and it retires nothing because an operator's
-		// suspension keeps the pending task whatever its phase (SuspendSource.RetiresPhaseTask,
-		// which settle's `suspended` branch reads), which is the one line this case depends on: a
-		// suspension by a source that retires the task leaves no delivery to read.
+		// the decision after the store recovers must be one that touches no delivery. A message
+		// mark is that decision: it changes nothing but a paced wake's queue, and settle runs
+		// after it as after every decision.
 		//
 		// The assertion is that the stored record equals the record memory holds, not that it
 		// holds some count, so it reads the same against whichever write settle makes
 		// (putClaimAndPending today) and fails if settle stops making one at all.
 		h.store.fail("PutDelivery", nil)
-		h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
+		h.must(MessageMarked{Claim: testToken, At: h.clock.Now()})
 
 		stored := h.store.load(testToken).Pending
 		if stored == nil {
-			t.Fatal("the store holds no delivery at all after the suspension settled")
+			t.Fatal("the store holds no delivery at all after the decision settled")
 		}
 		if mem := h.pending(); stored.SendFailures != mem.SendFailures || stored.LastSendError != mem.LastSendError {
 			t.Fatalf("the store holds %+v, want the record memory holds, %+v: the carried-past write is lost", stored, mem)

@@ -289,7 +289,7 @@ func (r *parentWaitsCloseLive) restart(between func()) {
 	r.arch.reconnect(false)
 	r.imp.reconnect(true)
 	testwait.Eventually(r.t, "the implementer's claim working again after the restart", func() bool {
-		return r.d.claim(r.imp.token).State == string(supervise.StateWorking)
+		return claimHeldIn(r.d.claim(r.imp.token), supervise.StateWorking, nil)
 	})
 }
 

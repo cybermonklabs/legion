@@ -109,12 +109,11 @@ func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 }
 
 // sendOwedEntry is the send SendOwedEntry makes before its hold, and the one the ready of a launch
-// (readyWorkerTask), which holds the worker itself, the builder of the boot's resume by rule and of
-// the cutover's repair of a merger the `awaiting_merge` cutover left released (resume.go's
-// startSuspendedOwner) and the silence repair (silence.go's repairSilence) share, with the marks
-// of the door the start comes through (startMarks). A mark names that door and not the task's
-// text, so what a claim behind its entry is sent is composed in one place however the start is
-// made, and the boot's resume of a claim the daemon suspended goes on telling the outbox whose
+// (readyWorkerTask), which holds the worker itself, the builder of the boot's or project's resume
+// by rule (resume.go's startQueuedOwner) and the silence repair (silence.go's repairSilence) share,
+// with the marks of the door the start comes through (startMarks). A mark names that door and not
+// the task's text, so what a claim behind its entry is sent is composed in one place however the
+// start is made, and a resume by rule of a queued owner tells the outbox whose
 // launch budget is at risk. run is the run whose entry the claim is behind. rows is the issue's
 // phases rows where the caller read them in this fact (the ready's), nil for none, which the resume
 // task of a run that stores no task is composed from (resumeTaskFrom), so the ready reads the rows
@@ -123,7 +122,7 @@ func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 // Every start it writes is a re-assertion (startMarks.reasserts), whichever door it came
 // through: the admission pass's sweep of the claims behind their entry, on every pass and on the
 // sweep of its own each minute, its repair of a slot whose worker has no task, readyWorkerTask,
-// the boot's resume by rule, the cutover's repair and the silence repair. Each of them sends work the record already
+// the boot's resume by rule and the silence repair. Each of them sends work the record already
 // owes the role — the entry and its task were written by the fact that raised the number, and
 // that fact marked the issue moved where it wrote them (enter's two callers, start and
 // StartPromotedWorker, both come through started as news of the issue) — so the movement is the

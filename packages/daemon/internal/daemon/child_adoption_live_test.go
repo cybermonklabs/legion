@@ -363,7 +363,7 @@ func (r *childAdoptionLive) stopped(issue string) []string {
 	var got []string
 	for _, call := range r.rt.Calls() {
 		switch {
-		case call.Method == "Suspend" && tokens[call.Locator.Claim],
+		case call.Method == "Stop" && tokens[call.Locator.Claim],
 			call.Method == "Release" && tokens[call.Released.Claim],
 			call.Method == "CleanupTree" && call.Tree == issue:
 			got = append(got, fmt.Sprintf("%s %s%s%s", call.Method, call.Locator.Claim, call.Released.Claim, call.Tree))

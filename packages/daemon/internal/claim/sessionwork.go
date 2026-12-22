@@ -28,15 +28,18 @@ const (
 //
 // Each caller passes its own moment and keeps its own rule for what it reads:
 //
-//   - The idle release and the close of a pod its issue left (workflow.IdleRelease,
-//     workflow.LeftPodClose and LeftPodCloseAfterCheck) pass pods.IdleClaim.LastTurnAt, the latest
-//     of the claim's pending task delivery's send acknowledgement and the confirmation of the turn
-//     that send started. Each holds the pod on WorkUnreported as it holds it on WorkRunning, so a
-//     host that cannot report loses no work it was still doing.
+//   - The close of a pod its issue left (workflow.LeftPodClose and LeftPodCloseAfterCheck) passes
+//     pods.IdleClaim.LastTurnAt, the latest of the claim's pending task delivery's send
+//     acknowledgement and the confirmation of the turn that send started. It holds the pod on
+//     WorkUnreported as it holds it on WorkRunning, so a host that cannot report loses no work it
+//     was still doing.
 //   - The pod update round's early end (internal/daemon's backgroundClaims) passes
 //     supervise.Claim.LastTurnStart, which every turn moves, a turn started by an Envoy message or
 //     by a job's result included: such a turn moves no delivery, and it can start background
 //     work. It holds the round on WorkUnreported as on WorkRunning, until the round's own bound.
+//   - The quiet replacement of a pod on an older image (internal/daemon's quietReading) reads the
+//     same through backgroundClaims, and holds the pod on WorkUnreported as on WorkRunning, with no
+//     bound.
 func ReadSessionWork(reportedAt, lastTurn time.Time, background bool) SessionWork {
 	switch {
 	case reportedAt.IsZero() || reportedAt.Before(lastTurn):

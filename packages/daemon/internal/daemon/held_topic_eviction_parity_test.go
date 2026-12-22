@@ -10,7 +10,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
@@ -29,30 +30,32 @@ func (unavailableHolds) HoldSessions(context.Context, string, claim.Token, []sup
 	return nil, errors.New("hold store unavailable")
 }
 
-func retiredHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string) heldTopicResult {
+// overHeldTopicOutcome is what two publishes, or two kept publishes (operation), to the role topic
+// of a tester's over claim of LEGION-209 (queued, LEGION-209 done) come to in scenario, with the
+// claim's machine kept in memory where keep holds and evicted otherwise: whether the gate refused
+// them, the error the publish answered, the listener's attempts, the session names the claim holds
+// after them and the outbox's log. The scenarios: no claim is stored (missing), the claim's session
+// is free, another claim holds it (held elsewhere), the session's name is no name a hold takes
+// (invalid), and the store answers no hold (store failure).
+func overHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string) heldTopicResult {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	st, err := store.Open(ctx, pool.Config().ConnString())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(st.Close)
+	st := openClaimsStore(t, pool)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	onTheClaimsStore(sup, st, keep)
 	if scenario == "store failure" {
 		sup.deps.Store = unavailableHolds{st}
 	}
+	putOutboxIssue(t, pool, record.NewStore(), runningRoot("LEGION-209", phase.Implementing))
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
 	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester,
-		State: supervise.StateRetired, Session: "ses-shared"}
+		Session: "ses-shared"}
 	if scenario == "invalid" {
 		c.Session = strings.Repeat("s", claim.MaxSessionNameBytes+1)
 	}
 	if scenario != "missing" {
-		if err := st.PutClaim(ctx, c); err != nil {
-			t.Fatal(err)
-		}
+		c = putOverClaim(t, st, pool, c)
 		if scenario == "held elsewhere" {
 			other := mustClaimToken(t, "LEGION-210", claim.RoleTester)
 			holders, err := st.HoldSessions(ctx, "legion", other, supervise.RecordedHolds(c.Session, c.SessionFile))
@@ -60,9 +63,9 @@ func retiredHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string
 				t.Fatalf("hold for another claim: %v %v", holders, err)
 			}
 		}
-		loadRetiredMachine(t, sup, token)
+		loadOverMachine(t, sup, token)
 	}
-	requireRetiredMachines(t, sup, keep && scenario != "missing")
+	requireOverMachines(t, sup, keep && scenario != "missing")
 	var logs testlog.Buffer
 	log := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
 		if a.Key == slog.TimeKey {
@@ -75,6 +78,7 @@ func retiredHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string
 	runner := &outbox{supervisor: sup, project: "legion", log: log, notices: publisher}
 	topic := notify.RoleTopicPrefix + string(token)
 	message := ""
+	var err error
 	for attempt := range 2 {
 		if operation == "publish" {
 			_, err = runner.publishTo(ctx, topic, "message", "payload", "dedupe")
@@ -101,13 +105,20 @@ func retiredHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string
 	return heldTopicResult{errors.Is(err, notify.ErrNoHolder), message, attempts, holds, logs.String()}
 }
 
-func TestRetiredHeldTopicMatchesBeforeAndAfterEviction(t *testing.T) {
+// A publish to an over claim's role topic, kept or not, is held to the session the claim records
+// (heldBack) as the claim's machine holds it, whether the daemon keeps that machine or evicted it
+// and reads the stored claim (holdsTopicSession): the same refusal, error, publishes, session holds
+// and log in each scenario. A session another claim holds, or one whose name no hold takes, is
+// refused before any publish with one warning; a store that answers no hold stops the publish with
+// its error; and a free session is held to the claim and both publishes go out, as they do where
+// no claim is stored.
+func TestOverHeldTopicMatchesBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []string{"missing", "free", "held elsewhere", "invalid", "store failure"} {
 		for _, operation := range []string{"publish", "publish kept"} {
 			t.Run(scenario+"/"+operation, func(t *testing.T) {
-				retained := retiredHeldTopicOutcome(t, true, scenario, operation)
-				evicted := retiredHeldTopicOutcome(t, false, scenario, operation)
+				retained := overHeldTopicOutcome(t, true, scenario, operation)
+				evicted := overHeldTopicOutcome(t, false, scenario, operation)
 				if !reflect.DeepEqual(retained, evicted) {
 					t.Fatalf("retained: %+v\nevicted: %+v", retained, evicted)
 				}

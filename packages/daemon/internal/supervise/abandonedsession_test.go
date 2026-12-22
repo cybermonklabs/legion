@@ -53,8 +53,8 @@ func (h *harness) wantAbandonedToldBy(by, when string) {
 func (h *harness) abandonSession() string {
 	h.t.Helper()
 	h.reach(StateIdle)
-	h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
-	h.wantState(StateRetired)
+	h.must(RequestStop{Claim: h.token, By: AskedByOperator})
+	h.wantState(StateQueued)
 	h.must(RequestRetry{Claim: h.token, FreshSession: true})
 	return "the retry asked for a new session"
 }
@@ -109,29 +109,33 @@ func TestTheFreshSessionsFirstTaskNamesTheSessionItReplacedAndWhatOutlivedIt(t *
 }
 
 // Whoever abandons a session, the claim records which one and why in that one's own words: an
-// operator's forget, from `legion claims forget-session` or its retry --fresh-session, the forget
-// of the controller's fresh session, which no operator asked for, and an operator's retry in a new
-// session, which fails nothing and so has no failure to name.
+// operator's fresh session of a running agent, the controller's fresh session, which no operator
+// asked for, and the workflow's retry in a new session of a stopped agent, which fails nothing and
+// so has no failure to name.
 //
 // The negative control is forgottenBy answering the operator's sentence for every asker: the
-// controller's row then records that an operator cleared the session.
+// controller's row then records that an operator asked.
 func TestEveryAbandonmentIsRecordedWithItsOwnReason(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		event Event
-		why   string
+		name    string
+		event   Event
+		why     string
+		stopped bool
 	}{
-		{"the operator forgetting the session", RequestForgetSession{Claim: testToken, Session: session, By: SuspendedByOperator}, "forget-session"},
-		{"the controller's fresh session", RequestForgetSession{Claim: testToken, Session: session, By: SuspendedByController},
-			"the project's controller asked for a fresh session of this agent"},
-		{"a retry asking for a new session", RequestRetry{Claim: testToken, FreshSession: true}, "the retry asked for a new session"},
+		{"the operator's fresh session", RequestFreshSession{Claim: testToken, By: AskedByOperator},
+			"an operator asked for a fresh session of this agent", false},
+		{"the controller's fresh session", RequestFreshSession{Claim: testToken, By: AskedByController},
+			"the project's controller asked for a fresh session of this agent", false},
+		{"a retry asking for a new session", RequestRetry{Claim: testToken, FreshSession: true}, "the retry asked for a new session", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.reach(StateIdle)
-			h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
-			h.wantState(StateRetired)
+			if tc.stopped {
+				h.must(RequestStop{Claim: h.token, By: AskedByOperator})
+				h.wantState(StateQueued)
+			}
 
 			h.must(tc.event)
 

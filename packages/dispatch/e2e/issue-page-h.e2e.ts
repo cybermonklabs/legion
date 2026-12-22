@@ -2278,7 +2278,7 @@ test("the Details panel holds the Legion block with the phase, every role and th
     await expect(phaseLine.locator("time")).toHaveAttribute("datetime", read.state.phase_since);
     await expect(block.getByRole("listitem")).toHaveText([
       roleLine("architect", "in_turn"),
-      roleLine("planner", "paused"),
+      roleLine("planner", "starting"),
       roleLine("implementer", "in_turn"),
       roleLine("tester", "idle"),
     ]);
@@ -2316,7 +2316,7 @@ test("the Details panel holds the Legion block with the phase, every role and th
       PHASE_WORDS.steps.implementing,
       LEGION.at_work,
       ROLE_STATE_WORDS.in_turn,
-      ROLE_STATE_WORDS.paused,
+      ROLE_STATE_WORDS.starting,
       LEGION.read_at,
     ]) {
       await expect(header, `the header says "${word}"`).not.toContainText(word);
@@ -2333,7 +2333,7 @@ test("the Details panel holds the Legion block with the phase, every role and th
     });
     await expect(block.getByRole("listitem")).toHaveText([
       roleLine("architect", "in_turn"),
-      roleLine("planner", "paused"),
+      roleLine("planner", "starting"),
       roleLine("implementer", "idle"),
       roleLine("tester", "idle"),
     ]);

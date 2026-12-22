@@ -947,28 +947,29 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 						waitChild, merged, path)
 				}
 			}
-			// suspends is the number of suspends queued on the child, of the checking role or of the rest.
-			suspends := func(checker bool) int {
+			// sessionEnds is the number of session ends queued on the child (record.SuperviseRequest's
+			// end_session), of the checking role or of the rest.
+			sessionEnds := func(checker bool) int {
 				count := 0
-				for _, row := range superviseRowsOf(t, rig.pool, waitChild, "suspend") {
+				for _, row := range superviseRowsOf(t, rig.pool, waitChild, "end_session") {
 					if (row.Role == claim.RoleTester) == checker {
 						count++
 					}
 				}
 				return count
 			}
-			checkers, others, pods := suspends(true), suspends(false), len(issueSuspensions(t, rig.pool, waitChild))
+			checkers, others, pods := sessionEnds(true), sessionEnds(false), len(issueSuspensions(t, rig.pool, waitChild))
 			backlog := closedBy("a-person", 2)
 			backlog.Status, backlog.Type = "backlog", "issue.updated"
 			rig.observe(backlog)
 			if got := rig.issue(waitChild); got.Phase != phase.Done || got.Status != "backlog" {
 				t.Fatalf("%s after a-person's backlog stands in %s with status %s, want it parked at done", waitChild, got.Phase, got.Status)
 			}
-			if got := suspends(true); got != checkers {
-				t.Errorf("the suspends of %s's checking role after a-person's backlog = %d, want %d: the park keeps its running check", waitChild, got, checkers)
+			if got := sessionEnds(true); got != checkers {
+				t.Errorf("the session ends of %s's checking role after a-person's backlog = %d, want %d: the park keeps its running check", waitChild, got, checkers)
 			}
-			if got := suspends(false); got <= others {
-				t.Errorf("the suspends of %s's other roles after a-person's backlog = %d, want more than %d: a park suspends them", waitChild, got, others)
+			if got := sessionEnds(false); got <= others {
+				t.Errorf("the session ends of %s's other roles after a-person's backlog = %d, want more than %d: a park ends their sessions", waitChild, got, others)
 			}
 			if got := len(issueSuspensions(t, rig.pool, waitChild)); got != pods {
 				t.Errorf("the issue suspensions of %s after a-person's backlog = %d, want %d: the running check keeps the pod", waitChild, got, pods)

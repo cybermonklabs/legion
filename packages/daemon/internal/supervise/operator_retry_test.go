@@ -33,10 +33,10 @@ func TestTheOperatorsRetryRelaunchesAStoppedClaim(t *testing.T) {
 			h.reach(StateIdle)
 			resumes := len(h.calls("Resume"))
 
-			h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
-			h.wantState(StateRetired)
+			h.must(RequestStop{Claim: h.token, By: AskedByOperator})
+			h.wantState(StateQueued)
 
-			h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByOperator})
+			h.must(RequestAskedRetry{Claim: h.token, By: AskedByOperator})
 
 			h.wantState(StateLaunching)
 			h.wantBudgets(Budgets{})
@@ -51,10 +51,9 @@ func TestTheOperatorsRetryRelaunchesAStoppedClaim(t *testing.T) {
 }
 
 // The operator's retry starts the session the claim records, and nothing else chooses that: a
-// claim that has forgotten its session first (RequestForgetSession, which `legion claims retry
-// --fresh-session` and the controller's fresh_session both send before this retry) is spawned a
-// new agent, which is what a claim whose provider refused its session needs, since resuming it
-// would be refused again.
+// retry that asks for a new session (`legion claims retry --fresh-session`, the controller's
+// fresh_session of a failed agent) spawns a new agent, which is what a claim whose provider
+// refused its session needs, since resuming it would be refused again.
 func TestTheOperatorsRetryStartsTheSessionTheClaimRecords(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -72,11 +71,7 @@ func TestTheOperatorsRetryStartsTheSessionTheClaimRecords(t *testing.T) {
 			}
 			h.wantState(StateFailed)
 			spawns, resumes := len(h.calls("Spawn")), len(h.calls("Resume"))
-			if tc.fresh {
-				h.must(RequestForgetSession{Claim: h.token, Session: session, By: SuspendedByOperator})
-			}
-
-			h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByOperator})
+			h.must(RequestAskedRetry{Claim: h.token, FreshSession: tc.fresh, By: AskedByOperator})
 
 			h.wantState(StateLaunching)
 			if !tc.fresh {

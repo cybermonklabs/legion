@@ -315,15 +315,9 @@ func TestStartAtBranchRefusesToLeaveWorkOnlyTheWorkingCopyReaches(t *testing.T) 
 	})
 }
 
-// A job can write in the working copy while a start runs: the role's own, which no longer holds its
-// next task, or another role's whose step has ended. An edit written after the start's first read,
-// here while its fetch runs, is read again right before the move, with a snapshot, and the start is
-// refused as it is for an edit made before the first read: the working copy does not move, and the
-// work the idle release and the pod update round count still holds the edit. The fault: the read
-// of the work a move would leave behind ran once, before the fetch, so a later snapshot (the
-// fetch's, while it took one, else `jj new`'s own) took the edit into the old working copy, and
-// `jj new` moved the working copy to the branch, whose tree does not hold it: the edit was left on
-// a change no working copy and no bookmark reaches.
+// A background job can write in the working copy while a start runs. The start
+// snapshots an edit made during its fetch before attempting the move and refuses to leave the
+// edit behind. The working copy does not move, and ReadWork still counts the edit.
 func TestStartAtBranchRefusesAnEditWrittenAfterItsFirstRead(t *testing.T) {
 	t.Parallel()
 	f := newBranchFixture(t)

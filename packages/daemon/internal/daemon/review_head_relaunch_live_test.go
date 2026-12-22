@@ -129,7 +129,9 @@ func (r *reviewHeadRelaunchLive) sendAtTheSameHead() {
 	reviewer.endTurn()
 	bound := testwait.Bounded(r.t, 2*time.Minute, time.Second)
 	testwait.WithinPolling(r.t, bound, testwait.Poll, "the reviewer of "+issue.key+" idle after its turn of round 2", func() bool {
-		return r.d.claim(reviewer.token).State == string(supervise.StateIdle)
+		return claimHeldIn(r.d.claim(reviewer.token), supervise.StateIdle, func() supervise.ClaimState {
+			return storedClaimState(r.t, r.st.Pool(), reviewer.token)
+		})
 	})
 	const task = "Read the pull request at its recorded head once more, then end your turn."
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(reviewer.token)+"/deliver", api.DeliverRequest{Task: task}, true); status != http.StatusOK {

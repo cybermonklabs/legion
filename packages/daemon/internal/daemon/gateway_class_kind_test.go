@@ -203,9 +203,6 @@ func TestGatewayClassKindProofsLegionYAMLLoadsAsADaemonLaunchedControllerOnKuber
 	if deadline := cfg.WorkerBootTimeout * time.Duration(cfg.WorkerBootRegistrationDeadlineIntervals); deadline < time.Hour {
 		t.Errorf("the registration deadline is %s, want at least an hour: no stub agent registers, and a deadline inside the run fails its launches", deadline)
 	}
-	if k.IdleRelease.Releases() {
-		t.Errorf("runtime.kubernetes.idle_release releases a pod idle %s: no stub takes a turn, so every pod of the proof would be released", k.IdleRelease.Idle())
-	}
 	leakCheck, err := liveLeakCheckSetting()
 	if err != nil {
 		t.Fatal(err)

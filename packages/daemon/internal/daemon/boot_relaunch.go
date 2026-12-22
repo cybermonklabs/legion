@@ -15,7 +15,7 @@ import (
 )
 
 // The boot's relaunch of the launches the previous daemon did not finish: the claims its restore
-// put back to launch_uncertain with no process (supervisor.restore), each released to queued once
+// restored launching with no process (supervisor.restore), each released to queued once
 // the boot's orphan reconciliation proves no predecessor runs, and launched again in the order its
 // work was owed — and of the ends that daemon recorded decided, whose relaunches it held in the
 // same pacing (supervise.RecordedDeath): a charged death's ahead of them in the pacing's first
@@ -41,9 +41,9 @@ type bootRelaunch struct {
 type releaseOutcome int
 
 const (
-	// releaseSettled is a claim that left launch_uncertain by another way, its old process's
+	// releaseSettled is a claim whose unfinished launch ended another way, its old process's
 	// hello or a stop, and is not relaunched; and a release the daemon's stop cut short
-	// (supervisor.decisionFailed answering false), whose claim is still launch_uncertain for the
+	// (supervisor.decisionFailed answering false), whose claim is still unfinished for the
 	// next boot to take up.
 	releaseSettled releaseOutcome = iota
 	// releaseQueued is a claim released to queued with no process, relaunched now.
@@ -67,7 +67,7 @@ func waitingLaunches(tokens []claim.Token) map[claim.Token]*wakepace.Place {
 // uncertain; its hello changes the state before a later retry, and it must never be joined by a
 // second pane. waiting is the claims to relaunch, each with the place a sweep before took for it,
 // nil for none. It returns the claims whose release the store did not take, outside the daemon's
-// stop, each with its place: each is still launch_uncertain, in memory as in the store, and
+// stop, each with its place: each is still unfinished, in memory as in the store, and
 // nothing else in this boot releases it, so the caller retries it with what it returned
 // (relaunchUnfinished). ctx is the relaunches' context; each relaunch derives a context of its own
 // from it.
@@ -155,7 +155,7 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 // releaseUnfinishedClaim releases one unfinished launch on ctx, and reports how the release ended
 // (launchUnfinished).
 func (s *supervision) releaseUnfinishedClaim(ctx context.Context, token claim.Token, m *supervise.Machine) releaseOutcome {
-	released, err := m.ReleaseUncertainLaunch(ctx)
+	released, err := m.ReleaseUnfinishedLaunch(ctx)
 	if err != nil {
 		if s.supervisor.decisionFailed(token, "release of an uncertain launch", err,
 			"supervise: release an uncertain launch; retrying at the next orphan sweep") {
@@ -196,8 +196,8 @@ func recordedDeaths(claims []supervise.Claim) []claim.Token {
 // recordedDeath is token's relaunch for the end its record decided, as the boot's pass takes it
 // (launchUnfinished), and false for a claim that no longer stands over that death as the machine
 // holds it now: a report of the death that came first and raised its relaunch already (a wake
-// waiting), a launch since, a report that found the process running, or a suspension held for the
-// claim, whose end the death's own report decides. The replay decides each of those nothing
+// waiting), a launch since, or a report that found the process running. The replay decides each
+// of those nothing
 // (supervise's relaunchRecordedDeath), so the pass takes such a claim no place, which the replay
 // would only give up again. A report of the death decided before this read keeps the place it
 // joined itself, in the queue the pass would have placed it in. One decided after this read and
@@ -212,7 +212,7 @@ func (s *supervision) recordedDeath(token claim.Token) (*bootRelaunch, bool) {
 	}
 	v := m.View()
 	c := v.Claim
-	if !c.DeathCharged || c.Locator == nil || !slices.Contains(supervise.LiveStates(), c.State) || c.SuspensionHeld || v.WakeWaiting != nil {
+	if !c.DeathCharged || c.Locator == nil || !slices.Contains(supervise.LiveStates(), c.State) || v.WakeWaiting != nil {
 		return nil, false
 	}
 	return &bootRelaunch{token: token, m: m, release: releaseQueued, death: true, generation: c.Generation}, true
@@ -361,7 +361,7 @@ func compareOwed(a, b time.Time) int {
 // whole launch budget, launch_failure_limit × worker_boot_timeout_seconds, with the API unanswered.
 //
 // The pre-restart process of such a launch, when one still runs, may now say hello before its
-// relaunch writes the next generation, and be admitted: its claim, launch_uncertain or queued until
+// relaunch writes the next generation, and be admitted: its claim, launching or queued until
 // then, ignores the hello and refuses its registration, and at the next generation the fence drops
 // it. Its connection holds the claim's stream slot only while that process lives, and the relaunch
 // ends it before it starts the next generation: a tmux boot's reconciliation kills every pane no

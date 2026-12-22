@@ -253,7 +253,7 @@ func TestTheDeduplicationMigrationRewritesNothingAndBlocksNoClaimWrite(t *testin
 	writerBackend := backendOf(t, ctx, writer.pool)
 	ready := tmuxClaim("legion-legion-legion-209-implementer")
 	ready.State = supervise.StateReady
-	if err := writer.PutClaim(ctx, ready); err != nil {
+	if _, err := writer.PutClaim(ctx, ready); err != nil {
 		t.Fatalf("put the ready claim: %v", err)
 	}
 	before := readClaimStorage(t, ctx, st.pool)
@@ -283,7 +283,7 @@ func TestTheDeduplicationMigrationRewritesNothingAndBlocksNoClaimWrite(t *testin
 		{"the insert of a claim", inserted},
 		{"the move of a claim from ready to working", working},
 	} {
-		queued, done := queuedBehind(t, ctx, watch, migration, writerBackend, write.what, func() error { return writer.PutClaim(ctx, write.claim) })
+		queued, done := queuedBehind(t, ctx, watch, migration, writerBackend, write.what, func() error { return claimWritten(writer.PutClaim(ctx, write.claim)) })
 		if queued {
 			_ = migrating.Rollback(ctx)
 			testwait.Receive(t, write.what, done)
@@ -328,7 +328,7 @@ func TestTheDeduplicationMigrationRewritesNothingAndBlocksNoClaimWrite(t *testin
 	another := tmuxClaim("legion-legion-legion-209-reviewer")
 	another.Role = claim.RoleReviewer
 	queued, done := queuedBehind(t, ctx, watch, backendOf(t, ctx, building), writerBackend, "an insert beside an open create index",
-		func() error { return writer.PutClaim(ctx, another) })
+		func() error { return claimWritten(writer.PutClaim(ctx, another)) })
 	_ = building.Rollback(ctx)
 	if err := testwait.Receive(t, "an insert beside an open create index", done); err != nil {
 		t.Fatalf("the insert of a claim after the create index rolled back: %v", err)
@@ -462,7 +462,7 @@ func TestTheClaimIndexBuildLetsClaimWritesCommitWhileItWaits(t *testing.T) {
 		inserted = append(inserted, claimOf(500+i, claim.RoleTester, supervise.StateIdle))
 	}
 	for _, c := range append(slices.Clone(held), ready...) {
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatalf("put %s: %v", c.Token, err)
 		}
 	}
@@ -506,7 +506,7 @@ func TestTheClaimIndexBuildLetsClaimWritesCommitWhileItWaits(t *testing.T) {
 			{"the insert of a claim while the build waits in the phase " + phase, inserted[i]},
 			{"the move of a claim from ready to working while the build waits in the phase " + phase, moved},
 		} {
-			queued, done := queuedBehind(t, ctx, watch, builder, writerBackend, write.what, func() error { return writer.PutClaim(ctx, write.claim) })
+			queued, done := queuedBehind(t, ctx, watch, builder, writerBackend, write.what, func() error { return claimWritten(writer.PutClaim(ctx, write.claim)) })
 			if queued {
 				_ = holding.Rollback(ctx)
 				testwait.Receive(t, write.what, done)
@@ -621,7 +621,7 @@ func TestBuildClaimIndexesDropsAnInvalidLeftoverAndBuildsItAgain(t *testing.T) {
 			held, ready := claimOf(700, claim.RoleImplementer, supervise.StateIdle), claimOf(701, claim.RoleImplementer, supervise.StateReady)
 			inserted := claimOf(702, claim.RoleTester, supervise.StateIdle)
 			for _, c := range []supervise.Claim{held, ready} {
-				if err := st.PutClaim(ctx, c); err != nil {
+				if _, err := st.PutClaim(ctx, c); err != nil {
 					t.Fatalf("put %s: %v", c.Token, err)
 				}
 			}
@@ -691,7 +691,7 @@ func TestBuildClaimIndexesDropsAnInvalidLeftoverAndBuildsItAgain(t *testing.T) {
 				{"the insert of a claim while the rebuild drops the leftover", inserted},
 				{"the move of a claim from ready to working while the rebuild drops the leftover", moved},
 			} {
-				queued, done := queuedBehind(t, ctx, watch, rebuilder, writerBackend, write.what, func() error { return writer.PutClaim(ctx, write.claim) })
+				queued, done := queuedBehind(t, ctx, watch, rebuilder, writerBackend, write.what, func() error { return claimWritten(writer.PutClaim(ctx, write.claim)) })
 				if queued {
 					_ = holding.Rollback(ctx)
 					testwait.Receive(t, write.what, done)
@@ -763,7 +763,7 @@ func TestBuildClaimIndexesKeepsAValidIndexAndRefusesAnotherRelationOfItsName(t *
 		t.Parallel()
 		ctx := context.Background()
 		_, st := claimIndexClone(t)
-		if _, err := st.pool.Exec(ctx, `create index claims_architect on claims (tree) with (deduplicate_items = off) where role = 'architect' and not retired`); err != nil {
+		if _, err := st.pool.Exec(ctx, `create index claims_architect on claims (tree) with (deduplicate_items = off) where role = 'architect' and not over`); err != nil {
 			t.Fatal(err)
 		}
 		before := requireClaimsArchitectBuilt(t, ctx, st)
@@ -781,10 +781,10 @@ func TestBuildClaimIndexesKeepsAValidIndexAndRefusesAnotherRelationOfItsName(t *
 	}{
 		{"a table of its name", "create table claims_architect (tree text)", "table"},
 		{"an index of its name on another table", "create index claims_architect on issues (tree)", "issues"},
-		{"an index of claims of another key", "create index claims_architect on claims (issue) with (deduplicate_items = off) where role = 'architect' and not retired", `"issue"`},
+		{"an index of claims of another key", "create index claims_architect on claims (issue) with (deduplicate_items = off) where role = 'architect' and not over", `"issue"`},
 		{"an index of claims with no predicate", "create index claims_architect on claims (tree) with (deduplicate_items = off)", "predicate"},
-		{"an index of claims that deduplicates", "create index claims_architect on claims (tree) where role = 'architect' and not retired", "options"},
-		{"a hash index of claims", "create index claims_architect on claims using hash (tree) where role = 'architect' and not retired", `"hash"`},
+		{"an index of claims that deduplicates", "create index claims_architect on claims (tree) where role = 'architect' and not over", "options"},
+		{"a hash index of claims", "create index claims_architect on claims using hash (tree) where role = 'architect' and not over", `"hash"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

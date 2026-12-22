@@ -102,15 +102,13 @@ func rootParks(t *testing.T, r *retroRig) int64 {
 	return mark
 }
 
-// assertSuspendedByTheLinger fails unless the rows newer than mark suspend every claim of
-// returnedMember once, its implementer among them, and take its pod with one IssueSuspend: what
-// the linger's start does for a member with no spared claim.
-func assertSuspendedByTheLinger(t *testing.T, r *retroRig, mark int64) {
+// An open retro spares its claim and pod; a member with no open work gets neither exception.
+func assertEndedByTheLinger(t *testing.T, r *retroRig, mark int64) {
 	t.Helper()
 	supervises := supervisesSince(t, r.pool, returnedMember, mark)
 	for _, role := range claim.Roles {
-		if stops := stopsOf(supervises, role); len(stops) != 1 || stops[0].Op != "suspend" {
-			t.Fatalf("stops of %s's %s at the linger's start = %+v, want the linger's one suspend", returnedMember, role, stops)
+		if stops := stopsOf(supervises, role); len(stops) != 1 || stops[0].Op != "end_session" {
+			t.Fatalf("stops of %s's %s at the linger's start = %+v, want one end_session", returnedMember, role, stops)
 		}
 	}
 	if suspends := rowsSince(t, r.pool, returnedMember, string(record.OutboxKindIssueSuspend), mark); len(suspends) != 1 {
@@ -164,12 +162,8 @@ var retroLines = []struct {
 	oldLine bool
 }{{"beside the merge", false}, {"the release before", true}}
 
-// With the retro-before-merge workflow, a member that the merger sent back has no open retro,
-// including when held for its children after the return. When a person moves the root to the
-// backlog, the start of linger suspends every claim of the member, including the implementer,
-// and takes its pod. The end of linger closes each role (tree_close) and removes the workspace
-// whether linger is longer or shorter than 24 hours. A retro beside the merge instead stays
-// open after the return (TestAMergersReturnInALingeringTreeKeepsItsRetroBesideTheMergeOpen).
+// The retro-before-merge workflow has no open retro to keep the member's implementer or pod
+// alive during linger. The retro beside the merge takes the opposite path.
 func TestAReturnedMemberInALingeringTreeHasNoOpenRetroAndClosesWithTheTree(t *testing.T) {
 	t.Parallel()
 	for _, member := range []struct {
@@ -187,7 +181,7 @@ func TestAReturnedMemberInALingeringTreeHasNoOpenRetroAndClosesWithTheTree(t *te
 			assertNoRetroOfTheRunOpen(t, r)
 
 			r.at(2 * time.Hour)
-			assertSuspendedByTheLinger(t, r, rootParks(t, r))
+			assertEndedByTheLinger(t, r, rootParks(t, r))
 
 			r.at(2*time.Hour + configLinger + time.Minute)
 			expired := lastOutboxID(t, r.pool)
@@ -206,7 +200,7 @@ func TestAReturnedMemberInALingeringTreeHasNoOpenRetroAndClosesWithTheTree(t *te
 		r := newRetroRig(t)
 		memberSentBack(t, r, true)
 		r.at(2 * time.Hour)
-		assertSuspendedByTheLinger(t, r, rootParks(t, r))
+		assertEndedByTheLinger(t, r, rootParks(t, r))
 
 		r.at(3*time.Hour + time.Minute)
 		expired := lastOutboxID(t, r.pool)
@@ -227,7 +221,7 @@ func TestAReturnedMemberOfALingeringTreeMovedDoneOwesNoRetro(t *testing.T) {
 	r.engine.cfg.Linger = configLinger
 	memberSentBack(t, r, true)
 	r.at(2 * time.Hour)
-	assertSuspendedByTheLinger(t, r, rootParks(t, r))
+	assertEndedByTheLinger(t, r, rootParks(t, r))
 
 	r.at(3 * time.Hour)
 	mark := lastOutboxID(t, r.pool)

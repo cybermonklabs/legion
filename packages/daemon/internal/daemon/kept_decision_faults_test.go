@@ -458,9 +458,9 @@ func (r *keptRun) isSoughtCatchUp(row record.OutboxRow) bool {
 
 // reachesItsPublish is whether a run of the catch-up now would publish it, read as the notice
 // executor reads it (deliverNotice): the row still stands under the lease it holds, a newer
-// catch-up does not supersede it, its architect did not stop with its finished tree, no wake of
-// that architect is to be made or awaited, and no earlier notice of that architect fences it. A
-// fenced row answers the fencing row, which a seek runs first (clearFence).
+// catch-up does not supersede it, its architect did not stop with its finished tree, no launch of
+// that architect is parked in the wake pacing, and no earlier notice of that architect fences it.
+// A fenced row answers the fencing row, which a seek runs first (clearFence).
 func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
 	issue, tree, _, err := r.runner.readNoticeTree(r.ctx, c.row, c.notice)
 	if errors.Is(err, errNoticeRowGone) || errors.Is(err, errNoticeUnroutable) {
@@ -469,7 +469,7 @@ func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
 	if err != nil {
 		r.fatalf("read the tree of catch-up row %d for a seek: %v", c.row.ID, err)
 	}
-	architect, err := noticeArchitect(tree.project, tree.issues, issue, c.notice, r.runner.holdsItsRole)
+	architect, err := noticeArchitect(tree.project, tree.issues, issue, c.notice, r.runner.ownerRuns(tree.coming))
 	if err != nil {
 		return false, 0
 	}
@@ -477,14 +477,10 @@ func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
 	if catchUpSuperseded(*c.notice.CatchUp, held.Claim, &issue) || stoppedWithTree(tree.root.Lingers(), held) {
 		return false, 0
 	}
-	wake, err := r.runner.claimWakeOf(r.ctx, architect)
-	if err != nil {
-		r.fatalf("read the wake of %s for a seek: %v", architect, err)
-	}
-	if wake.resume || wake.parked {
+	if r.runner.claimLaunchOf(architect).parked {
 		return false, 0
 	}
-	if earlier, _, _ := earlierNoticeFor(tree, architect, r.runner.holdsItsRole); earlier != 0 {
+	if earlier, _, _ := earlierNoticeFor(tree, architect, r.runner.ownerRuns(tree.coming)); earlier != 0 {
 		return false, earlier
 	}
 	return true, 0

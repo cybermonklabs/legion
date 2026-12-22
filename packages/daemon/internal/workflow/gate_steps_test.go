@@ -1117,7 +1117,7 @@ func TestANewVerificationVersionClosesTheGateAndHoldsAMergerThatHasNotStarted(t 
 		Key: gatedRoot, ArtifactID: criteriaDoc, Kind: intake.DispatchArtifactVersion, Version: 2})
 	closed := gateMovedBody(record.DesignStepCriteria, criteriaDoc, 2, false)
 	assertCloseLetsTheMergerGoOn(t, pool, closed)
-	if suspends := superviseRowsOf(t, pool, gatedRoot, "suspend"); len(suspends) != 0 {
+	if suspends := superviseRowsOf(t, pool, gatedRoot, "end_session"); len(suspends) != 0 {
 		t.Fatalf("the close wrote the suspends %+v, want none: a merger at work goes on", suspends)
 	}
 	if _, held := classify.StandingGate(engine.cfg.Steps, gatesOf(t, pool, gatedRoot)); !held {

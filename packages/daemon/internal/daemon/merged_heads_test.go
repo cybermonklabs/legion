@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -33,15 +32,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The heads the tests' records name: the merge snapshot's (snapshotHead), the one only a start
-// was written with (startHead), a task's merged pull request's (taskHead) and the head of a pull
-// request of the issue open now (openHead), which is no merged head.
-var (
-	snapshotHead = strings.Repeat("9", 40)
-	startHead    = strings.Repeat("1", 40)
-	taskHead     = strings.Repeat("3", 40)
-	openHead     = strings.Repeat("4", 40)
-)
+// snapshotHead is the head of the merge snapshot the tests' records name.
+var snapshotHead = strings.Repeat("9", 40)
 
 func recordMergeSnapshot(t *testing.T, pool *store.Pool, records record.Store, issue string, number int, head string) {
 	t.Helper()
@@ -64,115 +56,16 @@ func recordPullRequest(t *testing.T, pool *store.Pool, records record.Store, iss
 	}
 }
 
-// queueSlotWaitingStart queues a start of issue's implementer on a next change that waits for the
-// issue's admission slot (record.SuperviseRequest.NeedsSlot), written with head as the merged head
-// it starts the working copy past: a start that stays queued, and that holds neither the pod nor its
-// release while it waits (store's idleWaitingRow), so the release reads the workspace beside it.
-func queueSlotWaitingStart(t *testing.T, pool *store.Pool, records record.Store, issue, tree, head string) {
-	t.Helper()
-	row, err := record.NewOutboxRow(issue, record.SuperviseRequest{Op: "start", Tree: tree, Role: claim.RoleImplementer, Generation: 1,
-		Phase: phase.Implementing, Task: "Implement the next change.", NeedsSlot: true,
-		StartAt: &record.StartAt{Bookmark: "legion/" + issue, Base: "main", MergedHead: head}}, time.Now().UTC())
-	if err != nil {
-		t.Fatalf("encode the start of %s: %v", issue, err)
-	}
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.Enqueue(ctx, tx, row)
-	}); err != nil {
-		t.Fatalf("queue the start of %s: %v", issue, err)
-	}
-}
-
-// startsAt rewrites the pending task of the rig's implementer as the task of a next change that
-// starts the working copy at the issue's branch past head (supervise.Delivery.StartAt), which the
-// delivery keeps until the task ends.
-func (r *idleRig) startsAt(t *testing.T, head string) {
-	t.Helper()
-	pending := supervise.Delivery{ID: "outbox:7", Task: "implement it", Phase: phase.Implementing, Generation: r.issue.Generation,
-		QueuedAt: time.Now().UTC().Add(-time.Hour),
-		StartAt:  supervise.StartAt{Bookmark: "legion/" + r.issue.Key, Base: "main", MergedHead: head}}
-	if err := r.st.PutDelivery(context.Background(), r.token, pending); err != nil {
-		t.Fatalf("give the implementer the task of a next change: %v", err)
-	}
-}
-
-func mergedHeadsSent(rt *releaseRuntime, method string) [][]string {
-	var sent [][]string
-	for _, call := range rt.CallsOf(method) {
-		sent = append(sent, call.MergedHeads)
-	}
-	return sent
-}
-
-// The idle release's check reads the workspace through the open phase's worker, and sends that
-// read every merged head the issue's record names, sorted: the merge snapshot's head; the same
-// while a new pull request of the issue stands open on its branch, whose head is none; a head only
-// a queued start was written with, beside the snapshot's; a head only the implementer's pending task
-// delivery keeps, beside the snapshot's; and a task's merged pull request's head. A record that
-// names none sends none. Each case fails where the daemon sends no head, or drops the source the
-// case names.
-func TestTheIdleReleaseCheckSendsTheMergedHeadsTheRecordNames(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		seed func(t *testing.T, rig *idleRig)
-		want []string
-	}{
-		{name: "the merge snapshot's head", want: []string{snapshotHead},
-			seed: func(t *testing.T, rig *idleRig) {
-				recordMergeSnapshot(t, rig.pool, rig.issues, rig.issue.Key, 7, snapshotHead)
-			}},
-		{name: "the snapshot's head while a new pull request is open", want: []string{snapshotHead},
-			seed: func(t *testing.T, rig *idleRig) {
-				branch := "legion/" + rig.issue.Key
-				recordPullRequest(t, rig.pool, rig.issues, rig.issue.Key, branch, 7, snapshotHead, record.PullRequestMerged)
-				recordPullRequest(t, rig.pool, rig.issues, rig.issue.Key, branch, 8, openHead, record.PullRequestOpen)
-			}},
-		{name: "a head only a queued start names, beside the snapshot's", want: []string{startHead, snapshotHead},
-			seed: func(t *testing.T, rig *idleRig) {
-				recordMergeSnapshot(t, rig.pool, rig.issues, rig.issue.Key, 7, snapshotHead)
-				queueSlotWaitingStart(t, rig.pool, rig.issues, rig.issue.Key, rig.issue.Tree, startHead)
-			}},
-		{name: "a head only a pending delivery keeps, beside the snapshot's", want: []string{startHead, snapshotHead},
-			seed: func(t *testing.T, rig *idleRig) {
-				recordMergeSnapshot(t, rig.pool, rig.issues, rig.issue.Key, 7, snapshotHead)
-				rig.startsAt(t, startHead)
-			}},
-		{name: "a task's merged pull request's head", want: []string{taskHead},
-			seed: func(t *testing.T, rig *idleRig) {
-				recordPullRequest(t, rig.pool, rig.issues, rig.issue.Key, "legion/"+rig.issue.Key+"-t2", 9, taskHead, record.PullRequestMerged)
-			}},
-		{name: "none for a record that names no merged head", seed: func(*testing.T, *idleRig) {}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newIdleRig(t)
-			tc.seed(t, rig)
-
-			rig.w.releaseIdlePods(context.Background())
-			rig.drain(t)
-
-			sent := mergedHeadsSent(rig.rt, "WorkspaceWork")
-			if len(sent) != 1 || !slices.Equal(sent[0], tc.want) {
-				t.Fatalf("the check's reads were sent the merged heads %q, want one read sent %q", sent, tc.want)
-			}
-		})
-	}
-}
-
-// The release of a pod no claim owns reads the disk through the pod's launcher, and the read of
-// every head of a disk a pause held unused (record.IssueWorkspaceCheck.AllHeads) too: each sends the
-// merged heads the record names, the merge snapshot's head here, and none where the record names
-// none.
+// The release of a pod no claim owns reads the disk through the pod's launcher, and sends that
+// read the merged heads the record names, the merge snapshot's head here, and none where the
+// record names none.
 func TestALaunchersReadOfAPodSendsTheMergedHeadsTheRecordNames(t *testing.T) {
 	t.Parallel()
 	for _, read := range []struct {
-		name     string
-		allHeads bool
-		leave    func(t *testing.T, rig *idleRig)
+		name  string
+		leave func(t *testing.T, rig *idleRig)
 	}{
 		{name: "a pod no claim owns", leave: func(t *testing.T, rig *idleRig) { rig.stoppedImplementer(t, false) }},
-		{name: "a disk a pause held unused", allHeads: true, leave: pausedUnusedPod},
 	} {
 		for _, named := range []struct {
 			name string
@@ -193,8 +86,8 @@ func TestALaunchersReadOfAPodSendsTheMergedHeadsTheRecordNames(t *testing.T) {
 				rig.drain(t)
 
 				calls := rig.rt.CallsOf("PodWorkspaceWork")
-				if len(calls) != 1 || calls[0].AllHeads != read.allHeads || !slices.Equal(calls[0].MergedHeads, named.want) {
-					t.Fatalf("the launcher's reads = %+v, want one read (all heads %t) sent the merged heads %q", calls, read.allHeads, named.want)
+				if len(calls) != 1 || !slices.Equal(calls[0].MergedHeads, named.want) {
+					t.Fatalf("the launcher's reads = %+v, want one read sent the merged heads %q", calls, named.want)
 				}
 			})
 		}
@@ -210,20 +103,21 @@ func (mergedHeadsRefused) MergedHeads(context.Context, string, string) ([]string
 	return nil, errors.New("the store refused the read")
 }
 
-// A check whose read of the merged heads fails makes no read of the workspace — one without them
+// A release whose read of the merged heads fails makes no read of the workspace — one without them
 // could count a merged pull request's final head as work — and declines the release as a read
-// that could not be made: the pod stays, held under workspace_unread, and the hold record says the
-// merged heads could not be read.
+// that could not be made: the pod stays, held under unowned_workspace_unread, and the hold record
+// says the merged heads could not be read.
 func TestAFailedReadOfTheMergedHeadsKeepsThePodAsAnUnreadDecline(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newIdleRig(t)
+	rig.stoppedImplementer(t, false)
 	rig.runner.trees = mergedHeadsRefused{outboxTrees: rig.st}
 
-	rig.w.releaseIdlePods(ctx)
+	rig.w.releaseUnownedPods(ctx)
 	rig.drain(t)
 
-	if read, suspended := rig.rt.reads(); len(read) != 0 || suspended != 0 {
+	if read, suspended := rig.rt.CallsOf("PodWorkspaceWork"), suspendedPods(rig); len(read) != 0 || suspended != 0 {
 		t.Fatalf("the workspace was read %d times and %d pods were taken, want no read and the pod kept", len(read), suspended)
 	}
 	var reason string
@@ -232,9 +126,9 @@ func TestAFailedReadOfTheMergedHeadsKeepsThePodAsAnUnreadDecline(t *testing.T) {
 		t.Fatalf("the recorded decline = %q, %v; want %s", reason, err, pods.DeclineWorkspaceUnread)
 	}
 	holds := rig.records(t).Holds
-	if len(holds) != 1 || holds[0].Reason != workflow.IdleHoldWorkspaceUnread.String() ||
+	if len(holds) != 1 || holds[0].Reason != workflow.IdleHoldUnownedWorkspaceUnread.String() ||
 		!strings.Contains(holds[0].Detail, "merged heads") || !strings.Contains(holds[0].Detail, "the store refused the read") {
-		t.Fatalf("holds = %+v, want one %s whose detail says the merged heads could not be read, and why", holds, workflow.IdleHoldWorkspaceUnread)
+		t.Fatalf("holds = %+v, want one %s whose detail says the merged heads could not be read, and why", holds, workflow.IdleHoldUnownedWorkspaceUnread)
 	}
 }
 
@@ -256,6 +150,7 @@ func TestADeclinedReleaseNamesItsCommitsAndTheMergedHeadsItsReadWasSent(t *testi
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newIdleRig(t)
+			rig.stoppedImplementer(t, false)
 			var logs syncBuffer
 			rig.runner.log = slog.New(slog.NewJSONHandler(&logs, nil))
 			if tc.merged {
@@ -263,7 +158,7 @@ func TestADeclinedReleaseNamesItsCommitsAndTheMergedHeadsItsReadWasSent(t *testi
 			}
 			rig.rt.ScriptWorkspaceWork(rig.issue.Key, runtime.WorkspaceWork{Head: head, Commits: []string{first, second}, Count: 25})
 
-			rig.w.releaseIdlePods(context.Background())
+			rig.w.releaseUnownedPods(context.Background())
 			rig.drain(t)
 
 			want := fmt.Sprintf("25 commit(s) not on origin, working-copy change false, head %s, commits [%s %s], merged heads sent %s",
@@ -272,8 +167,8 @@ func TestADeclinedReleaseNamesItsCommitsAndTheMergedHeadsItsReadWasSent(t *testi
 			if len(lines) != 1 || lines[0]["reason"] != want {
 				t.Fatalf("the decline's lines = %v, want one whose reason is %q", lines, want)
 			}
-			if holds := rig.records(t).Holds; len(holds) != 1 || holds[0].Reason != workflow.IdleHoldUnpushedWork.String() || holds[0].Detail != want {
-				t.Fatalf("holds = %+v, want one %s whose detail is %q", holds, workflow.IdleHoldUnpushedWork, want)
+			if holds := rig.records(t).Holds; len(holds) != 1 || holds[0].Reason != workflow.IdleHoldUnownedUnpushedWork.String() || holds[0].Detail != want {
+				t.Fatalf("holds = %+v, want one %s whose detail is %q", holds, workflow.IdleHoldUnownedUnpushedWork, want)
 			}
 		})
 	}
@@ -321,55 +216,6 @@ func TestAPodUpdateRoundSendsTheMergedHeadsAndItsKeepNamesThem(t *testing.T) {
 			if !slices.Equal(commits, []any{first, second}) || line["workspaceCommitCount"] != float64(25) || len(heads) != len(tc.want) ||
 				(len(tc.want) == 1 && heads[0] != tc.want[0]) {
 				t.Fatalf("the keep's line = %v, want the commits %s and %s of 25, and the merged heads %q", line, first, second, tc.want)
-			}
-		})
-	}
-}
-
-// A pod update round whose read goes through the pod's launcher sends that read the merged heads
-// the record names too: here the round over a pod a project's pause held, whose one role the pause
-// stopped, which once the pause has ended reads every head of the disk through the launcher
-// (runtime.PodWorkspaceReader, AllHeads) before it replaces the pod by issue. Each such read is sent
-// the merge snapshot's head, and none where the record names none. The round is the one of
-// TestAPostPauseUpdateRoundReadsAnArchitectOnlyPodBeforeItReplacesIt over a clean disk.
-func TestAPodUpdateRoundsLauncherReadSendsTheMergedHeads(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		want []string
-	}{
-		{name: "a record whose merge snapshot names a head", want: []string{snapshotHead}},
-		{name: "a record that names no merged head"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newPodUpdateRig(t, readyWorker(claim.RoleArchitect))
-			if tc.want != nil {
-				recordMergeSnapshot(t, rig.pool, rig.records, podUpdateIssue, 7, snapshotHead)
-			}
-			rig.drifts(podUpdateDrift)
-			rig.tick()
-			rig.awaitRound(claim.RoleArchitect, podUpdateRound)
-			pause := openLegionPause(t, rig.pool, rig.clock.Now())
-			holdLegionPod(t, rig.st, pause, podUpdateIssue, rig.clock.Now())
-			rig.suspendBy(claim.RoleArchitect, supervise.SuspendedByReleased)
-			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
-			rig.clock.advance(2 * podUpdateGrace)
-			rig.tick()
-			endLegionPause(t, rig.pool, pause, rig.clock.Now())
-			rig.awaitSwept(claim.RoleArchitect, "the post-pause round to read its disk and end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-
-			calls := rig.rt.CallsOf("PodWorkspaceWork")
-			if len(calls) == 0 {
-				t.Fatal("the round ended without a read through the pod's launcher")
-			}
-			for _, call := range calls {
-				if !call.AllHeads || !slices.Equal(call.MergedHeads, tc.want) {
-					t.Fatalf("the round's launcher reads = %+v, want each an all-head read sent the merged heads %q", calls, tc.want)
-				}
-			}
-			if got := len(rig.rt.CallsOf("ReplaceIssuePod")); got != 1 {
-				t.Fatalf("replaced the issue pod %d times, want once over the clean read", got)
 			}
 		})
 	}

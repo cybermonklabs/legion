@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"maps"
-	"slices"
 	"testing"
 	"time"
 
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -130,7 +128,7 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 		if !ok {
 			t.Fatalf("no machine for %s", token)
 		}
-		if err := trees.PutClaim(ctx, machine.Claim()); err != nil {
+		if _, err := trees.PutClaim(ctx, machine.Claim()); err != nil {
 			t.Fatalf("persist %s: %v", token, err)
 		}
 	}
@@ -167,20 +165,19 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 	}
 	assertOpen := func(stage string) {
 		t.Helper()
-		if got := len(rt.CallsOf("Suspend")); got != 0 {
+		if got := len(rt.CallsOf("Stop")); got != 0 {
 			t.Fatalf("%s: runtime suspend calls = %d, want 0", stage, got)
 		}
 		for token := range claims {
 			machine, _ := sup.Machine(token)
 			got := machine.Claim()
-			byRule := got.SuspensionHeldBy.ByRule() || got.SuspensionHeldBy == supervise.SuspendedByReleased
-			if got.State == supervise.StateSuspended || got.SuspensionHeld && byRule {
-				t.Fatalf("%s: %s = %+v, want live without a suspension by any daemon rule", stage, token, got)
+			if got.State == supervise.StateQueued {
+				t.Fatalf("%s: %s = %+v, want live, its session never ended by a daemon rule", stage, token, got)
 			}
 		}
 		var stopping int
 		if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = any($1)
-			and (kind in ('issue_suspend', 'issue_release') or (kind = 'supervise' and payload->>'op' in ('suspend', 'step_stop', 'release')))`,
+			and (kind = 'issue_suspend' or (kind = 'supervise' and payload->>'op' in ('end_session', 'step_stop')))`,
 			[]string{root, forward, backward, running, checking}).Scan(&stopping); err != nil {
 			t.Fatalf("%s: count stopping rows: %v", stage, err)
 		}
@@ -263,43 +260,27 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 	}
 	assertOpen("boot, tick, and outbox drain")
 
-	// The idle release is the one exception that acts on an issue still in the workflow, so a
-	// pass of the tick with release on has to leave this tree as it found it: every pod here took
-	// a turn a moment ago, so none of them is idle. The inputs the rule reads outside the issue
-	// record are all given to it — the Envoy listener reporting itself ready, the pods on the
-	// configured image, and every claim on the daemon's plugin contract having reported what it
-	// is doing since its last turn — so what keeps these pods is the rule itself, not an input it
-	// could not read.
-	if _, err := pool.Exec(ctx, `insert into listener_reports (project, ready_at) values ($1, $2)
-		on conflict (project) do update set ready_at = excluded.ready_at`, "legion", time.Now().UTC()); err != nil {
-		t.Fatalf("seed the listener's report: %v", err)
-	}
+	// The pod pass acts only on a pod no claim owns or on the pod of a child that left the
+	// workflow, so a pass of it has to leave this tree as it found it: every claim here is live,
+	// and every issue is in the workflow. Every claim has reported what it is doing since its last
+	// turn, so what keeps these pods is the rule itself, not an input it could not read.
 	if _, err := pool.Exec(ctx, `update claims set plugin_contract = $1, activity_at = now(),
 		activity_background = false, activity_kinds = '', activity_next_reminder_at = null`, api.DaemonAPIVersion()); err != nil {
 		t.Fatalf("report what the pods are doing: %v", err)
 	}
-	idle := &workflowRuntime{pool: pool, projectID: "legion", log: quietLogger(), idleStore: trees,
-		idleRuntime: &releaseRuntime{Runtime: fake.NewRuntime(), image: runtime.PodImageConfigured}, idlePeriod: time.Minute}
-	if !idle.listenerLive(ctx) {
-		t.Fatal("the listener's report is not live, so the tick below would decide no pod at all")
-	}
-	pods, podsErr := trees.IdlePods(ctx, "legion")
-	if podsErr != nil || len(pods) == 0 {
-		t.Fatalf("the pods the tick decides = %v, %v; want this tree's live claims", pods, podsErr)
-	}
-	idle.releaseIdlePods(ctx)
-	assertOpen("a pass of the idle tick over working pods")
+	pass := &workflowRuntime{pool: pool, projectID: "legion", dispatchProject: "LEGION", log: quietLogger(), idleStore: trees,
+		idleRuntime: &releaseRuntime{Runtime: fake.NewRuntime()}}
+	pass.releaseUnownedPods(ctx)
+	pass.closeLeftPods(ctx)
+	assertOpen("a pass of the pod pass over working pods")
 }
 
 // TestOpenIssueSuspensionInvariantKeepsTheExceptions enumerates every stop an open issue's claims
 // may take: the tree move that carries a child, the three statuses that take an issue out of the
-// workflow, the owner's stop of a task, and the idle release (INFRA-945). The stop of a task and
-// the release leave the issue in the workflow: the release brings its pod back at the next wake
-// for one of its roles, and the stopped task's issue stays held until a later version of its plan
-// starts the task again. Each is told from the others by the kind and op it writes.
-// TestTheStoreRecordsWhoSuspendedAClaim covers the operator's real
-// POST /legion/v1/operator/claims/{token}/suspend route, and
-// TestAnOpenIssueThatIsWorkingHasNoClaimStopped that an open issue whose pod is working takes
+// workflow, and the owner's stop of a task. The stop of a task leaves the issue in the workflow:
+// the stopped task's issue stays held until a later version of its plan starts the task again.
+// Each is told from the others by the kind and op it writes.
+// TestAnOpenIssueThatIsWorkingHasNoClaimStopped shows that an open issue whose pod is working takes
 // none of these.
 func TestOpenIssueSuspensionInvariantKeepsTheExceptions(t *testing.T) {
 	t.Parallel()
@@ -307,7 +288,7 @@ func TestOpenIssueSuspensionInvariantKeepsTheExceptions(t *testing.T) {
 	t.Run("tree move", func(t *testing.T) {
 		carriedChildStops(t, "LEGION-811", "LEGION-812", false, func(apply func(string, intake.Fact)) {
 			apply("carry", intake.DispatchIssue{Key: "LEGION-812", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: "LEGION-811", Rank: "B", HandedOver: true})
-		}, false, turnEnds)
+		}, false)
 	})
 
 	for _, status := range []string{"done", "backlog", "icebox"} {
@@ -330,7 +311,7 @@ func TestOpenIssueSuspensionInvariantKeepsTheExceptions(t *testing.T) {
 				t.Fatalf("leave %s: %v", status, err)
 			}
 			var rows int
-			op := "suspend"
+			op := "end_session"
 			if status == "done" {
 				op = "issue_close"
 			}
@@ -417,33 +398,4 @@ func TestOpenIssueSuspensionInvariantKeepsTheExceptions(t *testing.T) {
 			}
 		})
 	}
-
-	// The idle release, the other exception that acts on an issue still in the workflow: its pod has
-	// had no turn in progress and no turn due for the idle period, so every live claim of it is
-	// suspended with the source `released` and its session kept. It writes neither the `suspend`
-	// op of a stop that ends a phase nor the `issue_close` of an issue that left the workflow,
-	// but its own: one `release` supervise row per live role, then the `issue_release` teardown.
-	t.Run("idle release", func(t *testing.T) {
-		ctx := context.Background()
-		rig := newIdleRig(t)
-		if record.OutOfWorkflow(rig.issue.Status) {
-			t.Fatalf("the rig's issue is %q, want one still in the workflow", rig.issue.Status)
-		}
-
-		queued := rig.queuedBy(t, func() { rig.w.releaseIdlePods(ctx) })
-		if want := []string{"issue_bundle", "supervise:release", "issue_release"}; !slices.Equal(queued, want) {
-			t.Fatalf("queued rows = %v, want the workspace check, the role stop and the teardown and nothing else", queued)
-		}
-		rig.drain(t)
-		if got := rig.machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByReleased {
-			t.Fatalf("the released claim = %s by %s, want suspended by released", got.State, got.SuspendedBy)
-		}
-		var status string
-		if err := rig.pool.QueryRow(ctx, `select status from issues where key = $1`, rig.issue.Key).Scan(&status); err != nil {
-			t.Fatalf("read the released issue: %v", err)
-		}
-		if record.OutOfWorkflow(status) {
-			t.Fatalf("the released issue is %q, want the release to have left it in the workflow", status)
-		}
-	})
 }

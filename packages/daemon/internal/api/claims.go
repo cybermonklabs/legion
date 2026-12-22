@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -37,7 +36,7 @@ type Supervisor interface {
 	MachineOf(ctx context.Context, token claim.Token) (*supervise.Machine, func(), bool, error)
 	// Create pins an existing claim or admits a new one. The caller releases the pin.
 	Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, func(), bool, error)
-	// ShownClaims is the live claims and retired claims of open or lingering trees.
+	// ShownClaims is the live claims and over claims of open or lingering trees.
 	ShownClaims(ctx context.Context) ([]supervise.Claim, error)
 	// ShownClaimsPage is a keyset page of the same claims.
 	ShownClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error)
@@ -47,8 +46,9 @@ type Supervisor interface {
 	// IssueClaims is every claim of issue, in any state: the operator's request for one issue, and
 	// the placement of a caller by its pod's issue.
 	IssueClaims(ctx context.Context, issue string) ([]supervise.Claim, error)
-	// TreeLiveClaims is every claim of tree that is not retired: what an operator's close of the
-	// tree stops.
+	// TreeLiveClaims is the claims of tree the store reads through its claims_live index, which
+	// leaves out every over claim (claims.over): what an operator's close of the tree reads, of
+	// which it stops each whose session has not ended (treeOthers).
 	TreeLiveClaims(ctx context.Context, tree string) ([]supervise.Claim, error)
 	// GrantClaim is the first claim, in token order, of issue that stands in tree and holds
 	// session: what a claim grant proves itself against.
@@ -105,7 +105,7 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 			s.refuse(w, r, http.StatusInternalServerError, "register failed: the daemon could not read the claim")
 			return
 		}
-		if found && c.State == supervise.StateRetired {
+		if found && c.State == supervise.StateQueued {
 			if c.Role == claim.RoleController && !s.controllerLaunched {
 				s.refuseOperatorControllerLaunch(w, r, launch, req.SessionID)
 				return
@@ -130,7 +130,7 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The answer's `role` is the claim's own role, and the role cannot be left out of it, as the
-	// state's band leaves out a stranded claim of a role the deployment defines. So a plugin that
+	// state's band leaves out a waiting wake of a role the deployment defines. So a plugin that
 	// cannot read such a role is refused here, before the machine is asked, so that a refused
 	// registration stores no capability and enrolls nothing (refusedDeploymentRole).
 	if s.refusedDeploymentRole(w, r, m.Claim(), launch, req.PluginContract) {
@@ -315,8 +315,8 @@ func (s *server) capabilityReport(c supervise.Claim, req claim.ReadyRequest) cap
 	}
 }
 
-// exit is the agent reporting its own end: a worker's claim is released and retires, the tree's
-// root claim is suspended until its tree closes, and the reason is logged.
+// exit is the agent reporting its own end: the claim's session ends, the claim is left queued with
+// its session kept and released, a tree root's architect's as a worker's, and the reason is logged.
 func (s *server) exit(w http.ResponseWriter, r *http.Request) {
 	var req claim.ExitRequest
 	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r,
@@ -403,8 +403,8 @@ func (s *server) turnOutcome(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		var refused *supervise.RefusedError
-		if errors.As(err, &refused) && refused.State == supervise.StateRetired {
-			s.refuseRetiredReport(w, r)
+		if errors.As(err, &refused) && refused.State == supervise.StateQueued {
+			s.writeFailure(w, r, http.StatusConflict, claimRetired, "the claim's session has ended; the report was not recorded")
 		} else {
 			s.claimFailure(w, r, "turn outcome", token, err)
 		}
@@ -439,14 +439,13 @@ func (s *server) turnOutcomeCaller(w http.ResponseWriter, r *http.Request, req c
 // container outlived its stop — would otherwise add its provider's refusals to the run the daemon
 // counts for the pane that replaced it, and its unprompted refusals to that claim's run of
 // provider-error turns, which a refusal that cannot clear fails the claim on (supervise's
-// turnOutcome). A retired claim's current boot token, reporting for that launch's generation, is
-// answered 409 CLAIM_RETIRED here, whether the daemon still holds the claim's machine (its
-// published claim is read) or not (the stored claim is read). A token of an earlier launch is refused
-// InvalidBootToken; a retired claim's report for another generation is refused StaleGeneration
-// whether the machine is held or not, as a live claim's is while its machine is held. The
-// visibility route uses the same check so a stale pane cannot read through the newer launch; its
-// retired claim's 409 says the read was refused rather than that a report was not recorded
-// (bootOperation.retiredRefusal).
+// turnOutcome). A queued claim whose session ended answers 409 CLAIM_RETIRED, the wire code, for
+// the ended launch's token and generation, whether the daemon still holds the claim's machine (its
+// published claim is read) or not (the stored claim is read). An earlier launch's token is refused
+// InvalidBootToken; such a claim's report for another generation is refused StaleGeneration
+// whether the machine is held or not, as a live claim's is while its machine is held. Repository
+// visibility uses the same identity checks: an ended session's 409 says the read was refused
+// rather than that a report was not recorded (bootOperation.endedRefusal).
 func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller claim.BootCaller, generation uint64, operation bootOperation) (claim.Token, *supervise.Machine, bool) {
 	name := string(operation)
 	launch, known, err := s.bootTokens.Resolve(r.Context(), caller.BootToken)
@@ -465,13 +464,13 @@ func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller
 		if !read {
 			return "", nil, false
 		}
-		if found && c.State == supervise.StateRetired {
+		if found && c.State == supervise.StateQueued {
 			if generation != launch.Generation {
 				s.refuseStaleGeneration(w, r, name, launch, generation)
 				return "", nil, false
 			}
 			if c.Generation == launch.Generation {
-				s.writeFailure(w, r, http.StatusConflict, claim.RetiredClaimCode, operation.retiredRefusal())
+				s.writeFailure(w, r, http.StatusConflict, claimRetired, operation.endedRefusal())
 				return "", nil, false
 			}
 		}
@@ -482,11 +481,12 @@ func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller
 		s.refuseStaleGeneration(w, r, name, launch, generation)
 		return "", nil, false
 	}
-	// A held retired machine is refused as its stored claim is once the machine is evicted (the
-	// branch above), so the answer does not depend on whether eviction has run.
-	if held := m.View(); held.State == supervise.StateRetired {
+	// A held machine whose claim is queued, its session ended, is refused as its stored claim is
+	// once the machine is evicted (the branch above), so the answer does not depend on whether
+	// eviction has run.
+	if held := m.View(); held.State == supervise.StateQueued {
 		if held.Generation == launch.Generation {
-			s.writeFailure(w, r, http.StatusConflict, claim.RetiredClaimCode, operation.retiredRefusal())
+			s.writeFailure(w, r, http.StatusConflict, claimRetired, operation.endedRefusal())
 		} else {
 			s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
 		}
@@ -518,27 +518,26 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 }
 
 // activity is a live role's session reporting what it is doing, after each of its turns and
-// whenever the report's content changes (INFRA-945), so the idle rule can decide whether the
-// session's pod may be released. It decides nothing about the claim, so it posts no request to
-// the claim's machine: the report is written onto the claim's row alone
+// whenever the report's content changes. It decides nothing about the claim, so it posts no
+// request to the claim's machine: the report is written onto the claim's row alone
 // (store.Store.PutClaimActivity, reached through Options.ClaimActivity), where a machine's own
 // write never carries it and a launch's write clears it, and where a report older than the one
 // recorded is dropped rather than written. It is written onto the launch whose secret
 // authenticated it — the generation read with the capability check — and nowhere else.
 //
-// A retired claim answers 409 CLAIM_RETIRED, even after its machine has left memory. Retirement
-// clears the capability, so after authentication fails the machine's state decides the refusal,
-// or the stored claim does when no machine exists. Other unknown claims and wrong secrets answer
-// claim.InvalidSecret. A successful report answers 204, as ready and exit do. A relaunch can move
-// the claim on after the check, while the report is on its way to the store, and what it is
-// answered then depends on when the store's statement began (store.Store.PutClaimActivity). One
-// that began after the launch's write committed finds no row at its launch and is refused with
+// A claim whose session has ended (queued) answers 409 CLAIM_RETIRED, the code's wire name, even
+// after its machine has left memory. The end clears the capability, so after authentication fails
+// the machine's state decides the refusal, or the stored claim does when no machine exists. Other
+// unknown claims and wrong secrets answer claim.InvalidSecret. A successful report answers 204, as
+// ready and exit do. A relaunch can move the claim on after the check, while the report is on its
+// way to the store, and what it is answered then depends on when the store's statement began
+// (store.Store.PutClaimActivity). One that began after the launch's write committed finds no row at
+// its launch and is refused with
 // claim.InvalidSecret too, since its secret was that launch's. One whose update waited behind the
 // row lock that write held writes nothing, since the update checks the generation again against
 // the row the launch committed, and answers 204, since the store answers from the row as the
 // statement found it. Neither is written onto the new launch. A report the daemon cannot write is
-// a 500 the session's next one replaces: a claim with no report after its last turn is never
-// released, so nothing lost here costs anything but a release.
+// a 500 the session's next one replaces.
 func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	var req claim.ActivityRequest
 	if !s.readBody(w, r, &req, nil) {
@@ -581,165 +580,40 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// ReleaseRecord is one release of an issue pod as a reader of the records sees it: the run it
-// released, the roles whose claims it suspended, when it completed, and how many bytes of
-// unpushed work it saved as a bundle (zero when the workspace held none).
-type ReleaseRecord struct {
-	ID          int64    `json:"id"`
-	Issue       string   `json:"issue"`
-	Generation  uint64   `json:"generation"`
-	Roles       []string `json:"roles"`
-	At          string   `json:"at"`
-	BundleBytes int      `json:"bundleBytes"`
+const claimRetired = "CLAIM_RETIRED"
+
+// refuseReportClaim names a claim whose session has ended (queued) after a report's
+// authentication fails. A live machine's state takes precedence over the row; a machine absent
+// from memory is read from the store. Neither report records anything on this path.
+func (s *server) refuseReportClaim(w http.ResponseWriter, r *http.Request, token claim.Token) string {
+	c, _, found, read := s.claimWithoutSecret(w, r, token, "a report", "the report")
+	if !read {
+		return "could not read the claim of the report"
+	}
+	if found && c.State == supervise.StateQueued {
+		reason := bootTurnOutcome.endedRefusal()
+		s.writeFailure(w, r, http.StatusConflict, claimRetired, reason)
+		return reason
+	}
+	s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
+	return claim.InvalidSecret.Message
 }
 
-// ResumeRecord is one wake of a released pod and what it cost: the release it ended (0 when no
-// release row is recorded for it), the role the wake was for and what woke it, when the daemon
-// took the wake, when the replacement pod was Ready and when the woken role took its first
-// turn — each absent until it is observed — and whether the wake went ten minutes with no turn.
-// Pause is the project pause that held the wake (store.PodResume.Pause), absent for a wake no
-// pause held: a held wake pairs with no release, and its wait to the first turn measures the
-// pause, so a reader of the release measurements counts it apart (decision 15 of
-// dispatch://INFRA-3759).
-type ResumeRecord struct {
-	ID          int64  `json:"id"`
-	Release     int64  `json:"release"`
-	Issue       string `json:"issue"`
-	Role        string `json:"role"`
-	Kind        string `json:"kind"`
-	At          string `json:"at"`
-	PodReadyAt  string `json:"podReadyAt,omitempty"`
-	FirstTurnAt string `json:"firstTurnAt,omitempty"`
-	Stuck       bool   `json:"stuck"`
-	Pause       int64  `json:"pause,omitempty"`
-}
-
-// HoldRecord is one streak of the idle rule keeping a pod past the idle period, with the rule's
-// own name for what held it (workflow.IdleHold's String) and the detail that word leaves out
-// (the kinds a background-work hold's session reported), absent where there is none. A streak
-// that the rule read again is one record, not one per pass: `firstAt` is its first pass, `at`
-// its newest, and `passes` how many it has made.
-type HoldRecord struct {
-	ID      int64  `json:"id"`
-	Issue   string `json:"issue"`
-	Reason  string `json:"reason"`
-	Detail  string `json:"detail,omitempty"`
-	FirstAt string `json:"firstAt"`
-	At      string `json:"at"`
-	Passes  int64  `json:"passes"`
-}
-
-// ReleaseRecordsRequest is the body of POST /legion/v1/claims/release-records: the claim the
-// reading pod holds, that claim's secret, and the start of the window it reads as an RFC 3339
-// instant.
-type ReleaseRecordsRequest struct {
-	ClaimToken claim.Token `json:"claimToken"`
-	Secret     string      `json:"secret"`
-	Since      string      `json:"since"`
-}
-
-// ReleaseRecordsResponse is the body POST /legion/v1/claims/release-records answers: every
-// release, resume and hold of the project recorded at or after the `since` the caller named,
-// oldest first. Each list is never null, so a window with nothing in it reads as three empty
-// lists rather than three absent ones.
-type ReleaseRecordsResponse struct {
-	Releases []ReleaseRecord `json:"releases"`
-	Resumes  []ResumeRecord  `json:"resumes"`
-	Holds    []HoldRecord    `json:"holds"`
-}
-
-// releaseRecords is a pod reading its deployment's idle-release records: what has been released,
-// what came back and how long it took, and every pod the rule kept with the reason it read. A pod
-// holds its claim credential and LEGION_DAEMON_URL and no operator token, so the route
-// authenticates by the claim exactly as ready, exit and activity do. It is a POST because the
-// claim's secret is the credential: in a query string it would reach every proxy and access log
-// between the pod and the daemon, so it rides in the body as its siblings' does.
-//
-// The caller is the plugin, not a role: the `legion` tool's read_release_records posts the claim
-// token and secret its registration left in the session's process
-// (packages/pi-shared/src/legion-phase-ops.ts), so no role handles that credential.
-//
-// It refuses a blank field by its name with 400, a claim this daemon does not hold and a wrong
-// secret with claim.InvalidSecret, and a stale plugin with the stale-contract 409, as its
-// siblings do. `since` is required and must be an RFC 3339 instant: a window nobody named is not
-// a window, and the whole table is not an answer.
-//
-// placedByPod places a caller that states no contract by its pod on the records: a resume's
-// `pause` leaves the body below pauseContract (shapeAnswer), and a plugin below
-// shapedAnswersContract states no contract, so its pod is what places it.
-func (s *server) releaseRecords(w http.ResponseWriter, r *http.Request) {
-	var req ReleaseRecordsRequest
-	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r,
-		field{"claimToken", string(req.ClaimToken)}, field{"secret", req.Secret}, field{"since", req.Since},
-	) {
-		return
-	}
-	token := req.ClaimToken
-	from, err := time.Parse(time.RFC3339, req.Since)
-	if err != nil {
-		s.refuse(w, r, http.StatusBadRequest, "since must be an RFC 3339 time: "+err.Error())
-		return
-	}
-	_, _, ok := s.authenticated(token, req.Secret)
-	if !ok {
-		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
-		return
-	}
-	if s.releaseRecordStore == nil {
-		s.refuse(w, r, http.StatusInternalServerError, "the daemon keeps no release records")
-		return
-	}
-	records, err := s.releaseRecordStore.PodReleaseRecords(r.Context(), s.project, from.UTC())
-	if err != nil {
-		s.logRequestFailure(r, err, "api: the release records could not be read", "claim", token)
-		s.refuse(w, r, http.StatusInternalServerError, "read the release records: "+err.Error())
-		return
-	}
-	s.writeAnswer(w, r, AnswerReleaseRecords, http.StatusOK, releaseRecordsBody(records))
-}
-
-// releaseRecordsBody is store.PodReleaseRecords on the wire: every time as RFC 3339 in UTC, an
-// unobserved one left out, and every list present.
-func releaseRecordsBody(records store.PodReleaseRecords) ReleaseRecordsResponse {
-	body := ReleaseRecordsResponse{
-		Releases: make([]ReleaseRecord, 0, len(records.Releases)),
-		Resumes:  make([]ResumeRecord, 0, len(records.Resumes)),
-		Holds:    make([]HoldRecord, 0, len(records.Holds)),
-	}
-	for _, release := range records.Releases {
-		roles := release.Roles
-		if roles == nil {
-			roles = []string{}
-		}
-		body.Releases = append(body.Releases, ReleaseRecord{ID: release.ID, Issue: release.Issue,
-			Generation: release.Generation, Roles: roles, At: recordedAt(release.At), BundleBytes: release.BundleBytes})
-	}
-	for _, resume := range records.Resumes {
-		body.Resumes = append(body.Resumes, ResumeRecord{ID: resume.ID, Release: resume.Release, Issue: resume.Issue,
-			Role: resume.Role, Kind: resume.Kind, At: recordedAt(resume.At), PodReadyAt: recordedAt(resume.PodReadyAt),
-			FirstTurnAt: recordedAt(resume.FirstTurnAt), Stuck: resume.Stuck, Pause: resume.Pause})
-	}
-	for _, hold := range records.Holds {
-		body.Holds = append(body.Holds, HoldRecord{ID: hold.ID, Issue: hold.Issue, Reason: hold.Reason,
-			Detail: hold.Detail, FirstAt: recordedAt(hold.FirstAt), At: recordedAt(hold.At), Passes: hold.Passes})
-	}
-	return body
-}
-
-// recordedAt is a recorded moment on the wire: RFC 3339 in UTC, and the empty string for one
-// nothing has observed, which the omitempty fields then leave out.
-func recordedAt(at time.Time) string {
-	if at.IsZero() {
-		return ""
-	}
-	return at.UTC().Format(time.RFC3339)
+// removedReleaseRecordsRoute answers an older plugin's read_release_records, which this daemon no
+// longer serves: it releases no issue pod that a claim holds, so it keeps no release records. So
+// the route reads no body and changes nothing, and answers 410 ROUTE_REMOVED with why, as
+// removedChildRoute does: an older plugin's tool gives its agent the code and the reason of any
+// 4xx as the result of the call.
+func (s *server) removedReleaseRecordsRoute(w http.ResponseWriter, r *http.Request) {
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED",
+		"This route is removed: the daemon releases no issue pod that a claim holds, so it keeps no release records to read.")
 }
 
 // authenticated is the claim's machine, with the claim as it stood when secret was checked
 // against it, when secret is the one its registration was issued. A claim the daemon does not
 // supervise, one no agent has registered on, and a wrong secret return false. Each route decides
-// what to answer: activity and turn outcome name a retired claim even without its secret, and
-// owed answers a retired claim's recorded session that it owes nothing.
+// what to answer: activity and turn outcome name a claim whose session ended even without its
+// secret, and owed answers such a claim's recorded session that it owes nothing.
 func (s *server) authenticated(token claim.Token, secret string) (*supervise.Machine, supervise.Claim, bool) {
 	m, ok := s.supervisor.Machine(token)
 	if !ok {

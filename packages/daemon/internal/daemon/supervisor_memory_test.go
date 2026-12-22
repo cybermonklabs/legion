@@ -12,13 +12,21 @@ import (
 	"go.uber.org/goleak"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
+// Over claims leave the supervisor, and the supervisor's memory does not grow with them: each
+// claim is created queued with a 4 KiB pending task on an issue in the workflow, its issue is then
+// done, and the operator stops it over HTTP, so the stop leaves it queued and over and its machine
+// leaves. After 1,000 such claims the supervisor holds the 50 live claims alone, whose issues stay
+// in the workflow, and its heap grew by at most what 50 machines take; once their issues are done
+// and they are stopped too it holds none, and no goroutine is left behind.
+//
 //nolint:paralleltest // runtime.GC, runtime.ReadMemStats and goleak inspect the whole process.
-func TestRetiredClaimsLeaveTheSupervisor(t *testing.T) {
+func TestOverClaimsLeaveTheSupervisor(t *testing.T) {
 	cfg := testConfig(t)
 	ready := make(chan *supervisor, 1)
 	o := fakeRuntime(memoryRuntime{fake.NewRuntime()}, &built{})
@@ -34,10 +42,15 @@ func TestRetiredClaimsLeaveTheSupervisor(t *testing.T) {
 	if _, err := sup.store.OpenTreeLifecycle(ctx, project, tree, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
+	// The issues rows are written through the daemon's own pool, which the baseline below already
+	// counts, so the test opens no pool whose goroutines goleak would see.
+	pool := sup.store.Pool()
 	baselineGoroutines := goleak.IgnoreCurrent()
+	issueOf := func(i int) string { return fmt.Sprintf("LEGION-%d", 10000+i) }
 	create := func(i int) claim.Token {
 		t.Helper()
-		issue := fmt.Sprintf("LEGION-%d", 10000+i)
+		issue := issueOf(i)
+		putIssueRow(t, pool, cfg.Project, tree, issue, "in_progress")
 		token, err := claim.NewToken(project, issue, claim.RoleTester)
 		if err != nil {
 			t.Fatal(err)
@@ -54,6 +67,12 @@ func TestRetiredClaimsLeaveTheSupervisor(t *testing.T) {
 		release()
 		return token
 	}
+	// leave takes issue i out of the workflow for good: the store marks its queued claim over, and
+	// the claim's machine learns it from the stop's write.
+	leave := func(i int) {
+		t.Helper()
+		moveIssueRow(t, pool, issueOf(i), record.DoneStatus)
+	}
 	stop := func(token claim.Token) {
 		t.Helper()
 		status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil, true)
@@ -67,7 +86,9 @@ func TestRetiredClaimsLeaveTheSupervisor(t *testing.T) {
 	}
 	// Warm the HTTP and Postgres paths before measuring supervisor growth.
 	for i := 1050; i < 2050; i++ {
-		stop(create(i))
+		token := create(i)
+		leave(i)
+		stop(token)
 	}
 	if got := sup.count(); got != len(live) {
 		t.Fatalf("after warmup the supervisor holds %d machines, want %d", got, len(live))
@@ -76,10 +97,12 @@ func TestRetiredClaimsLeaveTheSupervisor(t *testing.T) {
 	var before goruntime.MemStats
 	goruntime.ReadMemStats(&before)
 	for i := 50; i < 1050; i++ {
-		stop(create(i))
+		token := create(i)
+		leave(i)
+		stop(token)
 	}
 	if got := sup.count(); got != len(live) {
-		t.Fatalf("after 1,000 retirements the supervisor holds %d machines, want %d", got, len(live))
+		t.Fatalf("after 1,000 over claims the supervisor holds %d machines, want %d", got, len(live))
 	}
 	for _, token := range live {
 		if _, ok := sup.Machine(token); !ok {
@@ -98,13 +121,14 @@ func TestRetiredClaimsLeaveTheSupervisor(t *testing.T) {
 	t.Logf("heap allocated before %d, after %d; objects before %d, after %d",
 		before.HeapAlloc, after.HeapAlloc, before.HeapObjects, after.HeapObjects)
 	if growth > bound {
-		t.Errorf("heap grew %d bytes after retirement, want at most %d", growth, bound)
+		t.Errorf("heap grew %d bytes over 1,000 over claims, want at most %d", growth, bound)
 	}
-	for _, token := range live {
+	for i, token := range live {
+		leave(i)
 		stop(token)
 	}
 	if got := sup.count(); got != 0 {
-		t.Errorf("after retiring all claims the supervisor holds %d machines", got)
+		t.Errorf("after every claim is over the supervisor holds %d machines", got)
 	}
 	d.transport.CloseIdleConnections()
 	goleak.VerifyNone(t, baselineGoroutines)

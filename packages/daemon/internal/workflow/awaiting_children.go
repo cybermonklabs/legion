@@ -128,9 +128,6 @@ type childrenHold struct {
 //     at. The wait holds the start of its owner alone, so the return sends that one start
 //     (ReturnFromChildren);
 //   - marks the issue moved, since this is a phase write (the rule in dispatchIssue);
-//   - where the issue then stands in awaiting_children, cancels every open backstop of the
-//     parent's pod, since no role of it has a phase for one to wake it into (R11), where the engine
-//     holds the pod tables (Config.Pods); another task's work that runs keeps its backstops;
 //   - drops the merge forward the record holds on the pull request of each task of the issue where
 //     it then stands in awaiting_children, and on the owner's alone where another task runs
 //     (clearMergeForward, clearMergeForwardWhere), as a move into implementing drops its task's, so
@@ -151,9 +148,6 @@ type childrenHold struct {
 //     mergeForward addresses its ask: the recorded worker of that task's run. When the stopped
 //     worker holds that same claim, only the role message names the dropped merge forward.
 //     Otherwise its phase-ended message also tells it not to write in the shared workspace.
-//
-// A released role gets nothing of that role message, which the outbox ends with no publish and no
-// wake as it ends every role message to a released role (the daemon's outbox.roleMessage).
 //
 // A task that stands in awaiting_children already (from) is left as it stands and nothing is sent
 // again: its start is the one the wait holds. No door passes one — each moves a task standing in
@@ -246,11 +240,6 @@ func (e *Engine) holdChildrenWait(ctx context.Context, tx pgx.Tx, s TaskScope, f
 	issue = s.issue
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, now); err != nil {
 		return err
-	}
-	if waits && e.cfg.Pods != nil {
-		if err := e.cfg.Pods.CancelPodBackstops(ctx, tx, issue.Key); err != nil {
-			return err
-		}
 	}
 	// Nothing asks again during the wait (no merge forward stands in awaiting_children, which is on
 	// no task's line, classify.MergeForwardStands), and the return asks for none: a conflict still

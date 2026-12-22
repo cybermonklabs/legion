@@ -491,7 +491,7 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			r.rt.ScriptProbeOf(tester.token, fake.ProbeResult{Kind: runtime.Gone})
 			tester.closeConn()
 			testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the checking claim to fail", func() bool {
-				return r.d.claim(tester.token).State == string(supervise.StateFailed)
+				return claimHeldIn(r.d.claim(tester.token), supervise.StateFailed, nil)
 			})
 			testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "claim-failure look attribution", func() bool {
 				check := readProductionCheck(t, r.st.Pool(), r.records, r.key)
@@ -795,7 +795,7 @@ func TestAReassessmentDoesNotOwnItsTestersLaterPhaseFailure(t *testing.T) {
 		}
 		return attempted || len(r.launchesOfRole(claim.RoleTester)) > launches
 	})
-	if c := r.d.claim(tester.token); c.State != string(supervise.StateFailed) || c.Pending == nil ||
+	if c := r.d.claim(tester.token); !claimHeldIn(c, supervise.StateFailed, nil) || c.Pending == nil ||
 		c.Pending.Phase != phase.Testing || c.Pending.ID != phaseWork.ID || !reflect.DeepEqual(c.Pending, phaseWork) {
 		t.Fatalf("an assessment wake retried the failed phase worker: claim %+v, pending %+v, want %+v", c, c.Pending, phaseWork)
 	}

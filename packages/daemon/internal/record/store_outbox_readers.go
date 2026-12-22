@@ -17,42 +17,35 @@ import (
 )
 
 // ControllerNoticePending reads the project's unpublished notices of this kind, narrowed to one
-// issue when the caller named one and to one claim of that issue when it named a role or a claim
-// as well: a claim token to the rows that name it (Notice.Claim), and a role with no token to that
-// role's rows that name no claim, which are its own claim's, a row the release before wrote among
-// them. It is the same read every way, with the issue, the role and the claim as more terms that
-// an empty string leaves out, so a project-wide wake's answer is what it always was.
-func (s *Postgres) ControllerNoticePending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issue string, role claim.Role, token claim.Token) (bool, error) {
+// issue when the caller named one. It is the same read either way, with the issue as one more term
+// that an empty string leaves out, so a project-wide wake's answer is what it always was.
+func (s *Postgres) ControllerNoticePending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issue string) (bool, error) {
 	var pending bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox
 		where kind = '`+string(OutboxKindControllerNotice)+`' and project = $1 and payload->>'kind' = $2
-		and ($3 = '' or issue = $3) and ($4 = '' or payload->>'role' = $4)
-		and (($4 = '' and $5 = '') or coalesce(payload->>'claim', '') = $5))`,
-		project, string(kind), issue, string(role), string(token)).Scan(&pending); err != nil {
+		and ($3 = '' or issue = $3))`,
+		project, string(kind), issue).Scan(&pending); err != nil {
 		return false, fmt.Errorf("read whether %s has a %s controller notice pending: %w", project, kind, err)
 	}
 	return pending, nil
 }
 
 // ControllerNoticesPending reads that same row for many issues in one query: the statement above
-// with the issue term taken as a list rather than one key, and with the project and the role
-// terms exactly as they stand there, so each issue's answer is the answer the single read gives
-// it and a caller asking of a hundred roots makes one round trip instead of a hundred. It names
-// the issues a row was found for, which is the set a caller filtering its own roots asks for; an
-// issue with no unpublished notice is simply absent, and no issues at all reads nothing — the
-// query is not made.
+// with the issue term taken as a list rather than one key, and with the project term exactly as it
+// stands there, so each issue's answer is the answer the single read gives it and a caller asking
+// of a hundred roots makes one round trip instead of a hundred. It names the issues a row was
+// found for, which is the set a caller filtering its own roots asks for; an issue with no
+// unpublished notice is simply absent, and no issues at all reads nothing — the query is not made.
 //
-// Distinct, because a kind that stands per claim can have a row per role of one issue
-// (NoticePerClaim) and the caller asks about issues; a project-wide ask names no issue and is
-// ControllerNoticePending's, which this does not serve.
-func (s *Postgres) ControllerNoticesPending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issues []string, role claim.Role) (map[string]struct{}, error) {
+// Distinct, because the caller asks about issues and not rows; a project-wide ask names no issue
+// and is ControllerNoticePending's, which this does not serve.
+func (s *Postgres) ControllerNoticesPending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issues []string) (map[string]struct{}, error) {
 	if len(issues) == 0 {
 		return nil, nil
 	}
 	rows, err := tx.Query(ctx, `select distinct issue from outbox
-		where kind = $1 and project = $2 and payload->>'kind' = $3
-		and issue = any($4) and ($5 = '' or payload->>'role' = $5)`,
-		string(OutboxKindControllerNotice), project, string(kind), issues, string(role))
+		where kind = $1 and project = $2 and payload->>'kind' = $3 and issue = any($4)`,
+		string(OutboxKindControllerNotice), project, string(kind), issues)
 	if err != nil {
 		return nil, fmt.Errorf("read which of %v have a %s controller notice pending: %w", issues, kind, err)
 	}

@@ -65,7 +65,7 @@ var pauseQueue = []pauseQueued{
 		payload: AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer", Text: "user:person@example.com sent you, in a Dispatch message on LEGION-317:\nThanks."}},
 	{name: "the controller's notice", issue: "LEGION", payload: ControllerNotice{Kind: TickNotice}},
 	{name: "a suspend", issue: "LEGION-311",
-		payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-311", Role: claim.RoleImplementer, Generation: 1, Reason: "parked"}},
+		payload: SuperviseRequest{Op: "end_session", Tree: "LEGION-311", Role: claim.RoleImplementer, Generation: 1, Reason: "parked"}},
 	{name: "a pause's stop", issue: "LEGION-312",
 		payload: SuperviseRequest{Op: "pause_stop", Tree: "LEGION-312", Role: claim.RoleTester, Generation: 1, Pause: 1}},
 	{name: "another project's notice", issue: "INFRA-5",

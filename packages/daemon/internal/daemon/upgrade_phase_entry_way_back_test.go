@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,18 +27,46 @@ import (
 // of the migrations it goes past newest first.
 const reviewedHeadMigration = 20261116234034
 
-// coreRunnerMigration is the version of 20261217084903_core_runner, the oldest migration of the
-// composed workflow core. Its way back drops the runner's tables and takes the owedEffect,
-// obligation and obligationGeneration keys off every queued supervise start, which the release
-// before refuses to decode (SuperviseRequest.OwedEffect, Obligation and ObligationGeneration).
-const coreRunnerMigration = 20261217084903
+// rolledBackMigrations are the migrations whose ways back upgradeRecoveryReadsAnswer runs, each
+// named by the end of its file's name and listed oldest first. Each way back deletes its own
+// version row, so these are the migrations the recovery leaves unrecorded and the roll-forward
+// applies a second time (upgradeRollForwardSweepsTheLostTask).
+var rolledBackMigrations = []string{
+	"_phase_entry.up.sql", "_phase_reviewed_head.up.sql", "_claim_session_agent.up.sql", "_task_held.up.sql",
+	"_step_runs.up.sql", "_plan_run_generation_bounds.up.sql", "_phase_handoff_report.up.sql",
+	"_core_runner.up.sql", "_no_round_count.up.sql", "_claim_suspension_removed.up.sql",
+}
 
-// handoffReportMigration is the version of 20261217084902_phase_handoff_report. Its way back
-// re-adds phases.last_handoff and drops the two report columns, so the release before reads the
-// record it left. A rollback past the phase entry runs the ways back of the newer migrations first
-// (newest first); of those this fixture runs noRoundCountMigration's, which re-adds the round
-// counts the release before reads, then coreRunnerMigration's, then handoffReportMigration's.
-const handoffReportMigration = 20261217084902
+// unrecordedMigrations is the name of every embedded migration schema_version holds no row of,
+// oldest first: the migrations the next Migrate applies.
+func unrecordedMigrations(t *testing.T, pool *store.Pool) []string {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("list the embedded migrations: %v", err)
+	}
+	rows, err := pool.Query(context.Background(), "select version from schema_version")
+	if err != nil {
+		t.Fatalf("read the versions schema_version records: %v", err)
+	}
+	versions, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		t.Fatalf("read the versions schema_version records: %v", err)
+	}
+	var unrecorded []string
+	for _, migration := range all {
+		if !slices.Contains(versions, int64(migration.Version)) {
+			unrecorded = append(unrecorded, migration.Name)
+		}
+	}
+	return unrecorded
+}
+
+// namesRolledBack is whether names, oldest first, are the rolled-back migrations
+// (rolledBackMigrations) and no others.
+func namesRolledBack(names []string) bool {
+	return slices.EqualFunc(names, rolledBackMigrations, strings.HasSuffix)
+}
 
 // headerWayBack is the way back the header of migration version carries (migrations.WayBack): the
 // header's last paragraph, the one transaction an operator runs, read from the embedded migration,
@@ -132,12 +161,10 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 	if err != nil {
 		t.Fatalf("list the embedded migrations: %v", err)
 	}
-	for _, version := range []int{noRoundCountMigration, coreRunnerMigration, handoffReportMigration} {
-		if _, err := pool.Exec(ctx, headerWayBack(t, version), pgx.QueryExecModeSimpleProtocol); err != nil {
-			t.Fatalf("run the way back of migration %d as the one transaction an operator runs: %v", version, err)
-		}
-	}
-	for _, suffix := range []string{"_plan_run_generation_bounds.up.sql", "_step_runs.up.sql", "_task_held.up.sql", "_claim_session_agent.up.sql"} {
+	// Run the selected ways back newest first. The frozen readers below need suspended_by,
+	// round counts and last_handoff, and predate the core's queued start keys.
+	for i := len(rolledBackMigrations) - 1; i >= 2; i-- {
+		suffix := rolledBackMigrations[i]
 		var found string
 		for _, migration := range allMigrations {
 			if strings.HasSuffix(migration.Name, suffix) {
@@ -279,22 +306,18 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 				gone.table, gone.column)
 		}
 	}
-	var armed, recorded int
+	var armed int
 	if err := pool.QueryRow(ctx, "select count(*) from schema_version where version = $1::bigint", phaseEntryMigration).Scan(&armed); err != nil {
 		t.Fatalf("read whether the phase entry migration is still recorded: %v", err)
 	}
 	if armed != 0 {
 		t.Fatalf("schema_version holds %d rows of the phase entry migration after the recovery, want none: its row is what store.apply reads to decide the migration is taken, and the roll-forward has to run it again", armed)
 	}
-	if err := pool.QueryRow(ctx, "select count(*) from schema_version").Scan(&recorded); err != nil {
-		t.Fatalf("count the versions recorded after the recovery: %v", err)
-	}
-	// Each of no_round_count, core_runner, handoff_report, plan_run_generation_bounds, step_runs,
-	// task_held, claim_session_agent, reviewed_head and phase_entry deletes its own version, so the
-	// roll-forward must apply all nine again.
-	if recorded != len(allMigrations)-9 {
-		t.Fatalf("schema_version holds %d rows after the recovery, want the %d every other migration recorded: the nine ways back each delete one version",
-			recorded, len(allMigrations)-9)
+	// Each way back deletes its own version row and no other, so the migrations left unrecorded
+	// are exactly those whose ways back ran, and the roll-forward applies them all again.
+	if unrecorded := unrecordedMigrations(t, pool); !namesRolledBack(unrecorded) {
+		t.Fatalf("schema_version holds no row of %v after the recovery, want exactly the migrations whose ways back ran, %v: each way back deletes its own version row",
+			unrecorded, rolledBackMigrations)
 	}
 }
 
@@ -382,9 +405,11 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 	if err != nil {
 		t.Fatalf("roll forward onto the record the older daemon left: %v", err)
 	}
-	if applied != 9 {
-		t.Fatalf("the roll-forward applied %d migrations, want the nine rolled-back migrations run a second time: each way back deletes its version row",
-			applied)
+	// The recovery left exactly the rolled-back migrations unrecorded (upgradeRecoveryReadsAnswer),
+	// so the roll-forward applies those and leaves no migration unrecorded.
+	if unrecorded := unrecordedMigrations(t, pool); applied != len(rolledBackMigrations) || len(unrecorded) != 0 {
+		t.Fatalf("the roll-forward applied %d migrations and left %v unrecorded, want the %d rolled back, %v, run a second time and none left: each way back deletes its version row",
+			applied, unrecorded, len(rolledBackMigrations), rolledBackMigrations)
 	}
 	var entry int64
 	var entryTask string

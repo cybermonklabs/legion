@@ -223,18 +223,22 @@ func TestRegisterAnswers500AndNoSecretWhenTheStoreRefusesTheWrite(t *testing.T) 
 	}
 }
 
-// A request the claim's state does not allow is refused with the machine's reason: a retired
-// claim — here a root its tree's close retired — registers nothing.
-func TestRegisterOnARetiredClaimIsRefusedWithTheMachinesReason(t *testing.T) {
+// A request the claim's state does not allow is refused with the machine's reason: a claim whose
+// session its tree's close ended — here a root — stands queued, and the boot token of the launch it
+// had registers nothing, since no launch of the queued claim has minted one.
+func TestRegisterOnAClosedTreesClaimIsRefusedWithTheMachinesReason(t *testing.T) {
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleArchitect)
 	m, _ := h.supervisor.Machine(token)
 	if err := m.Handle(h.ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
-		t.Fatalf("stop: %v", err)
+		t.Fatalf("close: %v", err)
+	}
+	if state := h.stored(token).State; state != supervise.StateQueued {
+		t.Fatalf("the closed root is %s, want queued: the case's own premise", state)
 	}
 
 	wantRefusal(t, h.register(boot, "ses_architect"), http.StatusConflict,
-		"register refused: the claim is retired (the claim is retired)")
+		"register refused: the claim is queued (no launch has minted a boot token)")
 }
 
 func TestClaimRoutesRefuseABodyTheyDoNotRead(t *testing.T) {
@@ -573,7 +577,7 @@ func TestAWorkerExitReleasesAndRetiresTheClaim(t *testing.T) {
 	if recorder.Code != http.StatusNoContent {
 		t.Fatalf("exit = %d, want 204; body %s", recorder.Code, recorder.Body)
 	}
-	if stored := h.stored(token); stored.State != supervise.StateRetired || stored.Locator != nil {
+	if stored := h.stored(token); stored.State != supervise.StateQueued || stored.Locator != nil {
 		t.Fatalf("stored %+v, want the claim retired with no process", stored)
 	}
 	if releases := h.runtime.CallsOf("Release"); len(releases) != 1 || releases[0].Released.Claim != token ||

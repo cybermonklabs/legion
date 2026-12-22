@@ -96,8 +96,8 @@ type releaseStore struct {
 	err error
 }
 
-func (s releaseStore) ReleaseHolds(context.Context, supervise.Claim, []supervise.Hold) ([]supervise.Hold, error) {
-	return nil, s.err
+func (s releaseStore) ReleaseHolds(context.Context, supervise.Claim, []supervise.Hold) ([]supervise.Hold, bool, error) {
+	return nil, false, s.err
 }
 
 // An operator's release writes the claim (supervise.Store.ReleaseHolds) and so is one of the
@@ -118,7 +118,7 @@ func TestAReleaseOfAClaimWithNoProcessPrunesItsSecretFiles(t *testing.T) {
 	ctx := context.Background()
 
 	refused := pruningStore{Store: releaseStore{err: errors.New("the database refused the claim write")}, dir: runtime.SecretsDir(stateDir), log: quietLogger()}
-	if _, err := refused.ReleaseHolds(ctx, supervise.Claim{Token: ended}, nil); err == nil {
+	if _, _, err := refused.ReleaseHolds(ctx, supervise.Claim{Token: ended}, nil); err == nil {
 		t.Fatal("the refused release answered no error")
 	}
 	if got := secretEntries(t, stateDir); !slices.Equal(got, held) {
@@ -126,7 +126,7 @@ func TestAReleaseOfAClaimWithNoProcessPrunesItsSecretFiles(t *testing.T) {
 	}
 
 	taken := pruningStore{Store: releaseStore{}, dir: runtime.SecretsDir(stateDir), log: quietLogger()}
-	if _, err := taken.ReleaseHolds(ctx, supervise.Claim{Token: ended}, nil); err != nil {
+	if _, _, err := taken.ReleaseHolds(ctx, supervise.Claim{Token: ended}, nil); err != nil {
 		t.Fatalf("the release = %v", err)
 	}
 	if got := secretEntries(t, stateDir); len(got) != 0 {

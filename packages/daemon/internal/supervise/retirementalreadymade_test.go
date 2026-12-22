@@ -115,6 +115,60 @@ func TestAnOwedRetirementAlreadyMadeKeepsItsCompletedPhase(t *testing.T) {
 	}
 }
 
+// A retirement that carries a completion of its own and whose answer was lost is owed with that
+// completion (owedClaimWrite.completion). The store committed it meanwhile, so the repair finds the
+// delivery gone (ErrNoSuchDelivery) and makes the claim write alone: that write must leave the
+// completion the committed retirement wrote, and settle the mark.
+//
+// The negative control is repairWrite writing memory's completion over the row's (the claim write
+// made with CompletedPhase from memory rather than kept from the row): the stored completion then
+// differs from the one the retirement committed.
+func TestAnOwedRetirementWithItsOwnCompletionDoesNotEraseTheCommittedOne(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: h.token, Task: "test the change", Phase: "testing", Generation: 1,
+		Entry: 4, PhaseAssignment: true, PhaseAssignmentEntry: 4})
+	h.must(StreamTurnStart{Claim: h.token})
+	delivery := h.promptInTurn()
+	if delivery == "" {
+		t.Fatal("the assignment prompt is not outstanding")
+	}
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.store.fail("RetireDelivery", errBoom)
+	if err := h.handle(StreamPromptResult{Claim: h.token, DeliveryID: delivery, AgentInvoked: true, Status: "completed"}); !errors.Is(err, errBoom) {
+		t.Fatalf("the first retirement returned %v, want a lost answer", err)
+	}
+	h.store.fail("RetireDelivery", nil)
+	h.m.mu.Lock()
+	if h.m.owedWrite == nil || h.m.owedWrite.retire == "" {
+		h.m.mu.Unlock()
+		t.Fatal("the failed retirement left no retirement owed")
+	}
+	want := h.m.owedWrite.completion
+	h.m.mu.Unlock()
+	if want.Session == "" {
+		t.Fatal("the failed retirement has no completion to commit")
+	}
+	h.store.mu.Lock()
+	row := h.store.claims[testToken]
+	row.State, row.CompletedPhase = StateIdle, want
+	h.store.claims[testToken] = row
+	delete(h.store.deliveries, testToken)
+	h.store.mu.Unlock()
+
+	h.observe(runtime.Alive)
+
+	if got := h.store.load(testToken).CompletedPhase; got != want {
+		t.Fatalf("the repair overwrote the committed completion %+v with %+v", want, got)
+	}
+	h.m.mu.Lock()
+	owed := h.m.owedWrite
+	h.m.mu.Unlock()
+	if owed != nil {
+		t.Fatalf("the repair left %+v owed, want the mark settled", *owed)
+	}
+}
+
 // A cut retirement can have committed while another owed claim write holds its actions.
 func TestACommittedRetirementKeepsOwedActionsAndTheNextEvent(t *testing.T) {
 	t.Parallel()
@@ -137,91 +191,11 @@ func TestACommittedRetirementKeepsOwedActionsAndTheNextEvent(t *testing.T) {
 	}
 	h.m.mu.Unlock()
 	h.must(StreamTurnEnd{Claim: h.token})
-	h.wantCalls("Suspend", 1)
+	h.wantCalls("Stop", 1)
 	if got := broker.revocations(); !slices.Equal(got, []string{"owed-enrollment"}) {
 		t.Fatalf("revocations = %v, want the owed enrollment revoked", got)
 	}
 	h.wantState(StateIdle)
-}
-
-// A pause stop can be owed beside a retirement. It must not write an older completion over the
-// retirement that committed while its answer was lost.
-func TestAnOwedPauseDoesNotEraseACommittedRetirement(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: h.token, Task: "test the change", Phase: "testing", Generation: 1,
-		Entry: 4, PhaseAssignment: true, PhaseAssignmentEntry: 4})
-	h.must(StreamTurnStart{Claim: h.token})
-	delivery := h.promptInTurn()
-	if delivery == "" {
-		t.Fatal("the assignment prompt is not outstanding")
-	}
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
-	h.store.fail("RetireDelivery", errBoom)
-	if err := h.handle(StreamPromptResult{Claim: h.token, DeliveryID: delivery, AgentInvoked: true, Status: "completed"}); !errors.Is(err, errBoom) {
-		t.Fatalf("the first retirement returned %v, want a lost answer", err)
-	}
-	h.store.fail("RetireDelivery", nil)
-	stops := &stopTransaction{store: h.store}
-	h.m.mu.Lock()
-	if h.m.owedWrite == nil || h.m.owedWrite.retire == "" {
-		h.m.mu.Unlock()
-		t.Fatal("the failed retirement left no retirement owed")
-	}
-	want := h.m.owedWrite.completion
-	if want.Session == "" {
-		h.m.mu.Unlock()
-		t.Fatal("the failed retirement has no completion to commit")
-	}
-	h.m.deps.PauseStopped = stops.PauseStopped
-	h.m.owedWrite.stops = []PauseStop{{Pause: 7}}
-	h.m.mu.Unlock()
-	h.store.mu.Lock()
-	row := h.store.claims[testToken]
-	row.State, row.CompletedPhase = StateIdle, want
-	h.store.claims[testToken] = row
-	delete(h.store.deliveries, testToken)
-	h.store.mu.Unlock()
-	h.observe(runtime.Alive)
-	if got := h.store.load(testToken).CompletedPhase; got != want {
-		t.Fatalf("the pause repair overwrote the committed completion %+v with %+v", want, got)
-	}
-	stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7}, landed: true})
-}
-
-// A pause repair does not own completion fields even when the owed retirement had no new
-// completion evidence of its own. Another committed write's evidence stays in the row.
-func TestAnOwedPauseDoesNotEraseOtherStoredCompletion(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateWorking)
-	h.store.fail("RetireDelivery", errBoom)
-	if err := h.handle(StreamTurnEnd{Claim: testToken}); !errors.Is(err, errBoom) {
-		t.Fatalf("the first retirement returned %v, want a lost answer", err)
-	}
-	h.store.fail("RetireDelivery", nil)
-	stops := &stopTransaction{store: h.store}
-	h.m.mu.Lock()
-	if h.m.owedWrite == nil || h.m.owedWrite.retire == "" {
-		h.m.mu.Unlock()
-		t.Fatal("the failed retirement left no retirement owed")
-	}
-	h.m.deps.PauseStopped = stops.PauseStopped
-	h.m.owedWrite.stops = []PauseStop{{Pause: 7}}
-	h.m.mu.Unlock()
-	want := PhaseCompletion{Session: "ses-worker", Generation: 1, Phase: "testing", Entry: 4}
-	h.store.mu.Lock()
-	row := h.store.claims[testToken]
-	row.State, row.CompletedPhase = StateIdle, want
-	h.store.claims[testToken] = row
-	delete(h.store.deliveries, testToken)
-	h.store.mu.Unlock()
-	h.observe(runtime.Alive)
-	if got := h.store.load(testToken).CompletedPhase; got != want {
-		t.Fatalf("the pause repair overwrote the stored completion %+v with %+v", want, got)
-	}
-	stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7}, landed: true})
 }
 
 // The store's other refusal of a delete that removed no row is no retirement already made, and

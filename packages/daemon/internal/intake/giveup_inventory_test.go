@@ -71,7 +71,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 		}
 		return fields
 	}
-	wakeReport, err := json.Marshal(map[string]any{"kind": ListenerWakeReady, "at": time.Now().UnixMilli()})
+	wakeReport, err := json.Marshal(map[string]any{"kind": ListenerWakeAgent, "session": "session-inventory", "at": time.Now().UnixMilli()})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -88,11 +88,11 @@ const (
 	roleReviewer    = "reviewer"
 )
 
-// legionClaimStates are the states the daemon moves a role's claim through (packages/daemon's
-// supervise.ClaimState), in the order a claim takes them: its launch and the three steps that
-// bring the agent to ready, then work and suspension in turn, and the claim retired at its end
-// (claimState).
-var legionClaimStates = []string{"launching", "shim_connected", "registered", "ready", "working", "suspended", "retired"}
+// legionClaimWords are the words a daemon at or above the API's claim-words entry serves a role's
+// claim in, in the order a claim takes them: its start, its agent running from its ready on, in a
+// turn and out of one in turn (`in_turn.<role>`, which moves beside the word), and the claim queued
+// at its end, its session ended (claimObservation).
+var legionClaimWords = []string{"starting", "running", "queued"}
 
 // legionPhaseCycle is the phases an issue's `phase` observations take in turn, each a phase the
 // daemon reports (legion.Phase*), no two alike one after the other; a closed issue's last phase
@@ -451,9 +451,10 @@ func (r *seedRun) legionLife(w int) (time.Time, time.Time) {
 
 // legionObservationRows is every observation of worked issue w, each a value the daemon's state
 // moved to, at moments spread evenly over its life, to the second. legionClaimShare of them are
-// its roles' claim states, each role's claims in turn (claimState); the rest, spread evenly among
-// them, are its tree first, naming its tree's root, and then its phase, its slot, its phase again
-// and its wait in turn. Every legionLateEvery-th row is written before the one ahead of it.
+// its roles' claim words and whether each is in a turn, each role's in turn (claimObservation);
+// the rest, spread evenly among them, are its tree first, naming its tree's root, and then its
+// phase, its slot, its phase again and its wait in turn. Every legionLateEvery-th row is written
+// before the one ahead of it.
 func (r *seedRun) legionObservationRows(project string, w int) [][]any {
 	l := r.legion
 	key := r.plan.issues[l.first+w].Key
@@ -500,8 +501,7 @@ func (r *seedRun) legionObservationRows(project string, w int) [][]any {
 			role := claim * len(legionRoles) / claims
 			first := ceilDiv(role*claims, len(legionRoles))
 			last := ceilDiv((role+1)*claims, len(legionRoles))
-			field = legion.ClaimFieldPrefix + legionRoles[role]
-			value = strconv.Quote(claimState(claim-first, last-first))
+			field, value = claimObservation(legionRoles[role], claim-first, last-first)
 			claim++
 		}
 		rows = append(rows, []any{project, key, field, value, at})
@@ -512,20 +512,18 @@ func (r *seedRun) legionObservationRows(project string, w int) [][]any {
 	return rows
 }
 
-// claimState is the state of the at-th of a role's total claim observations: launching,
-// shim_connected, registered and ready, then working and suspended in turn, and retired last.
-// No two states one after the other are alike, as the sampler writes a row only where a value
-// moved.
-func claimState(at, total int) string {
+// claimObservation is the at-th of a role's total claim observations, its field and its value:
+// the claim starting, then running, then whether it is in a turn, true and false in turn, and the
+// claim queued last. No two values of one field one after the other are alike, as the sampler
+// writes a row only where a value moved.
+func claimObservation(role string, at, total int) (field, value string) {
 	switch {
 	case total > 1 && at == total-1:
-		return legionClaimStates[6]
-	case at < 4:
-		return legionClaimStates[at]
-	case (at-4)%2 == 0:
-		return legionClaimStates[4]
+		return legion.ClaimFieldPrefix + role, strconv.Quote(legionClaimWords[2])
+	case at < 2:
+		return legion.ClaimFieldPrefix + role, strconv.Quote(legionClaimWords[at])
 	default:
-		return legionClaimStates[5]
+		return legion.InTurnFieldPrefix + role, strconv.FormatBool((at-2)%2 == 0)
 	}
 }
 

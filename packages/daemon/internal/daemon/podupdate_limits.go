@@ -161,7 +161,7 @@ func (sweep *podUpdateSweep) reposts(issue, round string) (podUpdateOpening, boo
 }
 
 // held names every issue a limit held back at this sweep, with the limit that held it, for the
-// one line the sweep logs of them (reconcilePodUpdates).
+// one line the sweep logs of them (walkPodUpdates).
 func (sweep podUpdateSweep) held() []string {
 	named := make([]string, len(sweep.waiting))
 	for i, h := range sweep.waiting {
@@ -206,16 +206,16 @@ func (sweep podUpdateSweep) asEnded(issue string, group []supervise.Claim) []sup
 // This is the walk's reading, and the only one that prunes: the openings and the ended rounds its
 // claims no longer need go from this daemon's record of them (podUpdateOpenings, endedRounds).
 // The controller's request reads the same sweep and prunes nothing (readPodUpdateSweep). The walk
-// reads its claims before it takes the walk's turn — the sweep reads them (reconcileOrphans) and
-// runs the runtime's orphan reconcile and refreshStalePlugins first — and a request can take the
+// reads its claims before it takes the walk's turn — the scheduler's pass reads them
+// (schedulePodUpdates, sweepClaims) and groups them first — and a request can take the
 // turn in that window with claims read later. Pruned on those newer claims, an entry would be gone
 // from under the walk that follows, which decides from its older read. A round this daemon ended
 // whose end a relaunching member's machine took in that window is still on that member's claim in
 // the walk's read, so the walk would end the round again and write a second lost-work message on
 // the issue (podWentWithoutItsRound); and an opening a claim recorded in that window is no round
 // in the walk's read, so the walk would read the issue as unopened and charge the limits again.
-// The sweeps read their claims one after another, each after the walk before it has ended, so
-// every later walk decides from claims no older than the ones this walk prunes on.
+// The scheduler's passes read their claims one after another, each after the pass before it has
+// ended, so every later walk decides from claims no older than the ones this walk prunes on.
 func (s *supervision) beginPodUpdateSweep(now time.Time, byIssue map[string][]supervise.Claim) podUpdateSweep {
 	return s.podUpdateSweepOf(now, byIssue, true)
 }
@@ -270,7 +270,7 @@ func (s *supervision) podUpdateSweepOf(now time.Time, byIssue map[string][]super
 // opening of its own, charged like any other.
 //
 // The second case is what keeps a lost opening from holding its slot for ever. The post that
-// carries a round to a machine is asynchronous, and a machine whose claim has failed or retired
+// carries a round to a machine is asynchronous, and a machine whose claim has failed
 // ignores it (supervise's table), so where every claim the round asked fails before its machine
 // takes the post, no claim of that issue ever records the round. Read only as "a claim records a
 // pod", a sibling claim running in the pod that replaced the round's own would hold the entry —
@@ -318,7 +318,7 @@ func (s *supervision) recordPodUpdateOpening(sweep *podUpdateSweep, issue, round
 		s.podUpdateOpened = map[string]podUpdateOpening{}
 	}
 	s.podUpdateOpened[issue] = podUpdateOpening{round: round, reasons: reasons}
-	s.podUpdateOpenedAt = now
+	s.podUpdateOpenedAt, s.quietOpenings = now, 0
 }
 
 // recordPodUpdateSweep writes what this sweep decided under the project's two limits, whole and

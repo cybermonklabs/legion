@@ -26,14 +26,14 @@ func launchesSince(rt *fake.Runtime, token claim.Token, after int) []fake.Call {
 // A child's architect leaves the workflow with its child and comes back with it. The architect
 // above the child writes backlog on it in Dispatch, and the daemon takes that write's event, whose
 // actor is that architect's session, as it takes a person's move: the child leaves the workflow,
-// which suspends every claim of the child (the workflow's leave), the child's architect's among
-// them. The claim stays the child's, suspended by the daemon with the session its agent
+// which ends the session of every claim of the child (the workflow's leave), the child's
+// architect's among them. The claim stays the child's, queued with the session its agent
 // registered, and its process is stopped once. The rerun_child of the architect above (its own
 // write of todo on the child in backlog) starts the child's first phase again, and that start
 // resumes the child's architect's claim in its session: the runtime is asked to resume the
 // process from the session file the claim recorded, and no fresh one is spawned. Its ready tells
 // it the child at the generation the rerun opened.
-func TestAChildsArchitectIsSuspendedByTheOwnersBacklogAndItsRerunResumesItsSession(t *testing.T) {
+func TestAChildsArchitectsSessionEndsAtTheOwnersBacklogAndItsRerunResumesIt(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
 	rig.written("release", childAt("todo", 2))
@@ -55,19 +55,19 @@ func TestAChildsArchitectIsSuspendedByTheOwnersBacklogAndItsRerunResumesItsSessi
 	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Done || got.Status != "backlog" {
 		t.Fatalf("the child after its owning architect's backlog = %s, %s; want it out of the workflow, done and in backlog", got.Phase, got.Status)
 	}
-	suspended := rig.machine(doorChild, claim.RoleArchitect).Claim()
-	if suspended.State != supervise.StateSuspended || suspended.SuspendedBy != supervise.SuspendedByDaemon ||
-		suspended.Session != before.Session || suspended.SessionFile != before.SessionFile || suspended.Issue != doorChild {
-		t.Fatalf("the child's architect after the backlog = %+v, want it suspended by the daemon with its session %s kept", suspended, before.Session)
+	ended := rig.machine(doorChild, claim.RoleArchitect).Claim()
+	if ended.State != supervise.StateQueued ||
+		ended.Session != before.Session || ended.SessionFile != before.SessionFile || ended.Issue != doorChild {
+		t.Fatalf("the child's architect after the backlog = %+v, want it queued with its session %s kept", ended, before.Session)
 	}
-	suspends := 0
+	stops := 0
 	for _, call := range rig.rt.Calls() {
-		if call.Method == "Suspend" && call.Locator.Claim == token {
-			suspends++
+		if call.Method == "Stop" && call.Locator.Claim == token {
+			stops++
 		}
 	}
-	if suspends != 1 {
-		t.Fatalf("the backlog suspended the child's architect's process %d times, want once", suspends)
+	if stops != 1 {
+		t.Fatalf("the backlog stopped the child's architect's process %d times, want once", stops)
 	}
 
 	called := len(rig.rt.Calls())
@@ -78,14 +78,14 @@ func TestAChildsArchitectIsSuspendedByTheOwnersBacklogAndItsRerunResumesItsSessi
 		t.Fatalf("the rerun child = %s at generation %d, want planning at a generation past %d", child.Phase, child.Generation, started.Generation)
 	}
 	if again := rig.machine(doorChild, claim.RoleArchitect); again != machine {
-		t.Fatal("the rerun made the child's architect a new claim, want the claim the backlog suspended")
+		t.Fatal("the rerun made the child's architect a new claim, want the claim whose session the backlog ended")
 	}
 	launches := launchesSince(rig.rt, token, called)
 	if len(launches) != 1 || launches[0].Method != "Resume" || launches[0].Spec.ResumeSessionFile != before.SessionFile {
 		t.Fatalf("the rerun launched the child's architect %+v, want one resume of the session file %s", launches, before.SessionFile)
 	}
 	resumed := machine.Claim()
-	if resumed.Session != before.Session || resumed.SessionFile != before.SessionFile || resumed.State == supervise.StateSuspended {
+	if resumed.Session != before.Session || resumed.SessionFile != before.SessionFile || resumed.State == supervise.StateQueued {
 		t.Fatalf("the child's architect after the rerun = %+v, want it resumed on its session %s", resumed, before.Session)
 	}
 

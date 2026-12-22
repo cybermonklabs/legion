@@ -8,9 +8,9 @@
 # the named issues' claims), issue-architects (claims_issue, that issue's claims, and
 # claims_architect, the live architects of its tree), session (claims_session), tree (claims_tree),
 # tree-live and live (claims_live), shown (claims_live or claims_issue_lifecycle, claims_issue and
-# claims_tree, with indexed roots), project (claims_project, boot only), launch-replay (the boot's
-# replay of unapplied launches: claims_live, the project's live claims, and claims_pkey, each claim
-# an open run of the project's issues names), migration (the send of a migrations.Migration's SQL,
+# claims_tree, with indexed roots), launch-replay (the boot's replay of unapplied launches:
+# claims_live, the project's live claims, and claims_pkey, each claim an open run of the project's
+# issues names), migration (the send of a migrations.Migration's SQL,
 # which applies an embedded migration: no read at run time, so no plan row holds it, and migration
 # time and its tests prove it), and index-build (the daemon's build of an index of claims while it
 # serves, store.Store.BuildClaimIndexes: one create index concurrently, drop index concurrently or
@@ -60,33 +60,25 @@ internal/record agentNow 1 token
 internal/record parkedDecisions 1 token
 internal/record readRoleClaims 1 token
 internal/store ClaimTx 1 token
-internal/store IssueHasLiveRoleTx 1 issue
 internal/store MarkClaimMessageTx 1 token
 internal/store MarkClaimMessageTx 2 token
 internal/store PodRecords.ClaimBySession 1 session
 internal/store PodRecords.ClaimByToken 1 token
-internal/store PodRecords.ClaimInReleaseBySession 1 session
-internal/store PodRecords.ClaimInReleaseByToken 1 token
 internal/store ReadPhaseCompletion 1 token
-internal/store ReleasedClaimsOf 1 issue
-internal/store StoppingPauseTx 1 issue
 internal/store Store.BuildClaimIndexes 1 index-build
 internal/store Store.ClaimActivity 1 token
 internal/store Store.ClaimByBootTokenHash 1 boot-hash
 internal/store Store.ClaimIssue 1 token
+internal/store Store.ClaimLive 1 token
 internal/store Store.ClaimOfProjectTx 1 token
 internal/store Store.ClaimRole 1 token
 internal/store Store.ClaimStatesIn 1 issue
 internal/store Store.ClaimStep 1 token
-internal/store Store.ClaimUnretired 1 token
 internal/store Store.ConfirmPodRelease 1 issue
-internal/store Store.EndLivePausePodHold 1 issue
 internal/store Store.GrantClaim 1 issue
 internal/store Store.HasLegacySandboxClaims 1 live
 internal/store Store.HoldPodReplacement 1 token
-internal/store Store.IdlePods 1 live
 internal/store Store.IssueClaimsTx 1 issue
-internal/store Store.IssueReleaseStop 1 issue
 internal/store Store.IssueRunsElsewhere 1 issue
 internal/store Store.IssueSuspension 1 issue
 internal/store Store.IssueSuspension 2 issue
@@ -96,9 +88,6 @@ internal/store Store.LeftPods 1 issue-probe
 internal/store Store.LiveClaimsTx 1 live
 internal/store Store.LongClaimIssues 1 shown
 internal/store Store.MergedHeads 1 issue
-internal/store Store.OwedLaunchesWithNoIssueRecord 1 token
-internal/store Store.PausePodHoldOf 1 issue
-internal/store Store.PausePodHoldsSince 1 issue-probe
 internal/store Store.PlanAgents 1 token
 internal/store Store.PodKeepOf 1 token
 internal/store Store.PutClaimActivity 1 token
@@ -106,22 +95,18 @@ internal/store Store.PutClaimStep 1 token
 internal/store Store.ReadClaim 1 token
 internal/store Store.RecordClaimsTx 1 live
 internal/store Store.ReleasePodReplacement 1 token
-internal/store Store.ReleasedOwnersWithNoBackstop 1 live
 internal/store Store.ShownClaimsPage 1 shown
 internal/store Store.ShownClaimsTx 1 shown
 internal/store Store.StoredClaimMayRun 1 token
 internal/store Store.StoredClaimMayRunIn 1 token
-internal/store Store.TakeDeliveryWake 1 token
 internal/store Store.TreeLiveClaims 1 tree-live
 internal/store Store.UnownedPods 1 issue-probe
 internal/store Store.apply 1 migration
 internal/store Store.issueRelease 1 issue
-internal/store Store.issueRelease 2 issue
 internal/store UnappliedLaunchesTx 1 launch-replay
 internal/store advancePhaseWork 1 token
 internal/store advancePhaseWork 2 token
 internal/store confirmationHolds 1 issue
-internal/store endTreePausePodHoldsTx 1 tree
 internal/store foldDesignNews 1 token
 internal/store holdKeptDecisions 1 token
 internal/store holdKeptDecisions 2 token
@@ -137,15 +122,12 @@ internal/store putBackARetakenConfirmation 1 token
 internal/store readIdleView 1 issue
 internal/store readIdleView 2 issue
 internal/store readIdleView 3 issue
-internal/store readIdleView 4 issue
-internal/store readReleaseMark 1 token
 internal/store recordDecline 1 issue
 internal/store recordDecline 2 issue
 internal/store recordDecline 3 issue
 internal/store recordDecline 4 issue
 internal/store recordedNames 1 shown
 internal/store releaseOvertaken 1 issue
-internal/store stillReleasedClaims 1 issue
 internal/store tellKeptDecisions 1 token
 internal/store upsertClaim 1 upsert
 internal/store writePhaseCompletion 1 token

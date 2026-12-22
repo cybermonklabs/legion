@@ -43,9 +43,8 @@ import (
 // is gone from an agent that failed, and the next try forgets the session (resumeByID).
 //
 // The guards that are not outcome questions stay at their sites: the lifecycle
-// check before a relaunch and before a retirement (checkLaunch), an operator's suspension held
-// over a retirement (suspendHeld), the last retirement's fail, and the death budget's state guard
-// (chargeDeath).
+// check before a relaunch and before a retirement (checkLaunch), the last retirement's fail, and
+// the death budget's state guard (chargeDeath).
 func Charges(o runtime.Outcome) bool {
 	switch o {
 	case runtime.OutcomeAgentBusy:
@@ -65,8 +64,6 @@ func Charges(o runtime.Outcome) bool {
 	case runtime.OutcomeLaunchFailed:
 		return true
 	case runtime.OutcomeNeverRegistered:
-		return true
-	case runtime.OutcomeStalePlugin:
 		return true
 	case runtime.OutcomeEarlierReleaseProcessEnded:
 		return false
@@ -94,8 +91,6 @@ func failureCause(o runtime.Outcome) FailureCause {
 		return CauseLaunchRefused
 	case runtime.OutcomeNeverRegistered:
 		return CauseNeverRegistered
-	case runtime.OutcomeStalePlugin:
-		return CauseStalePlugin
 	case runtime.OutcomeProviderError:
 		return CauseProviderError
 	}

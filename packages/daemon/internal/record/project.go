@@ -66,6 +66,15 @@ func OutOfWorkflow(status string) bool {
 	return slices.Contains(OutOfWorkflowStatuses, status)
 }
 
+// LeftWorkflowForGood says whether a Dispatch status takes an issue out of the workflow for good:
+// done, triage or icebox, the out-of-workflow statuses (OutOfWorkflow) but backlog, which parks an
+// issue for a while. A queued claim of an issue in one of them is over (supervise.Claim.Over): the
+// store's issues_left_workflow spells the same three in SQL (migration
+// 20261222043505_claims_over), and its triggers mark the claims as the status moves.
+func LeftWorkflowForGood(status string) bool {
+	return status == DoneStatus || status == "triage" || status == "icebox"
+}
+
 // EndChildRule is how an architect ends a child, in the short form that the daemon's refusals
 // and notices carry (dispatch://INFRA-3178 R6). The daemon takes the owning architect's done,
 // backlog, icebox or triage on a child as it takes a person's move (workflow's
@@ -949,7 +958,7 @@ func treeRoots(issues []Issue) []string {
 
 // ReadLifecycles is the lifecycle of each tree root among issues, by root key, in one read
 // whatever the number of trees: ReadLineFacts's first read, and the whole of what a judgement
-// that asks only whether a tree runs needs (workflow.Stranded). project is the Dispatch project
+// that asks only whether a tree runs needs. project is the Dispatch project
 // key; the lifecycles are keyed by the claim project token the tree_lifecycles table uses
 // (claim.ProjectToken), which is derived here so no caller has to remember the difference.
 func ReadLifecycles(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue) (map[string]treelifecycle.Lifecycle, error) {
@@ -1170,7 +1179,7 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 // release, the line, the waits, the held words — reads the one rule its reader was given rather
 // than one of its own choosing. It is how each reader of the slot rule that reads its own facts
 // sets the rule: the admission pass with its engine's (workflow.Engine.SlotRule), the engine with
-// its own (workflow's suspendedPhaseOwners), and the state projection with the one it was handed
+// its own (workflow's queuedPhaseOwners), and the state projection with the one it was handed
 // (projection.Inputs.SlotRule), which for the daemon is its own.
 func ReadLineFactsUnder(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep,
 	rule SlotRule,
@@ -1522,7 +1531,7 @@ func KeepsSlot(issue Issue) bool {
 // the issue's tree root; live is whether the tree is live (LiveRoots). The design gate is read
 // by no part of this: a gate open or closed changes neither whether the tree runs nor whether
 // the issue keeps a row (KeepsSlot). The slot is accounting only: taking one away
-// suspends no claim, moves no phase and writes no Dispatch status.
+// ends no claim's session, moves no phase and writes no Dispatch status.
 //
 // It is the daemon's own rule's statement (MainRule.NeedsSlot), kept under this name for the
 // reason KeepsSlot is (20261111214351_issue_released_for_wait's header names it).
@@ -2063,7 +2072,7 @@ func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) b
 // ends any), whatever its lifecycle says. That change keeps the gate the generation before it
 // opened, so the gate says nothing of the change's own generation. A request inside the linger,
 // or after its expiry and before a tree_close row reserved the cleanup, finds the lifecycle open
-// and the root's architect suspended by the linger. Read as running, the tree would start the
+// and the root's architect's session ended by the linger. Read as running, the tree would start the
 // root's first phase and never that architect: only the promotion starts it
 // (workflow's StartPromotedArchitect). A re-admission inside the linger finds the lifecycle open,
 // and the opening of the gate it cleared is its new generation's own, so that opening makes the
@@ -2164,13 +2173,12 @@ func TreeLive(ctx context.Context, store Store, tx pgx.Tx, root Issue, steps []D
 // lifecycle stands open under the workflow's own authority, the root does not linger after its
 // close, and the root is not itself waiting in the line for that tree to be opened (QueuedRoot).
 //
-// It is the one statement of "the tree runs", and the three readers that must agree all call it:
-// the claims nothing will wake (workflow.Stranded), the boot's resume of a suspended phase
-// worker (workflow's booted) and the question whether a session's status write lands on a
-// running tree (workflow's sessionStatusWrite). Each of them acts on the tree as it stands
-// now, and a root waiting in the line runs nothing yet: its architect's first task comes with
-// its promotion, so a claim of it is not stranded, a suspended worker of it is not resumed, and
-// a status write on it is a person's move. The last clause is what a re-admission inside a
+// It is the one statement of "the tree runs", and the two readers that must agree both call it:
+// the boot's start of a queued phase worker (workflow's booted) and the question whether a
+// session's status write lands on a running tree (workflow's sessionStatusWrite). Each of them
+// acts on the tree as it stands now, and a root waiting in the line runs nothing yet: its
+// architect's first task comes with its promotion, so a queued worker of it is not started,
+// and a status write on it is a person's move. The last clause is what a re-admission inside a
 // linger needs: readmit clears the linger while the lifecycle of the run that ended still
 // stands open, so the lifecycle alone would call such a root running.
 func TreeRuns(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {

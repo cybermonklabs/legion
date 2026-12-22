@@ -115,9 +115,9 @@ type claimTarget struct {
 // hold one role (a second agent of the role runs its step on its own numbered claim), so a list of
 // roles names no claim the issue holds twice and none of them once. except is the claims left out,
 // none for none: the claims whose work goes on after a close, the claim of the worker on a merged
-// child's checking role's step (Engine.checkRole), whose claim the check's own close retires
-// (closeCheck), and the agent of a retro after the close (record.RunRetro.Agent), whose end retires
-// it (finishRetroAfterClose).
+// child's checking role's step (Engine.checkRole), whose claim's session the check's own close
+// ends (closeCheck), and the agent of a retro after the close (record.RunRetro.Agent), whose end
+// ends its session (finishRetroAfterClose).
 //
 // A claim can also come up after this read: a start already past its fences when the request's
 // fact commits brings its claim up later, with no row of its own. So each role the issue can hold

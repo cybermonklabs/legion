@@ -917,7 +917,7 @@ check_clean_stop_of_an_omp_role() {
   local token session killed
   token=$(ensure_tree_root) ||
     refuse "the architect claim could not be spawned: $(tail -c 300 "$evidence/logs/legion-cli.log")" || return 1
-  wait_until 420 "the architect claim $token to be ready" claim_is "$token" '.state == "ready"' || return 1
+  wait_until 420 "the architect claim $token to be running" claim_is "$token" '.state == "running"' || return 1
   session=$(claim_field "$token" .session)
   [ -n "$session" ] && [ "$session" != null ] || refuse "the ready claim $token records no session" || return 1
   wait_until 120 "the architect's session to read live" state_is "$session" live || return 1
@@ -945,7 +945,7 @@ check_clean_stop_of_a_claude_role() {
   note "the tree's root claim is $root"
   token=$(spawn_claim CSS-2 implementer) ||
     refuse "the implementer claim could not be spawned: $(tail -c 300 "$evidence/logs/legion-cli.log")" || return 1
-  wait_until 600 "the implementer claim $token to be ready" claim_is "$token" '.state == "ready"' || return 1
+  wait_until 600 "the implementer claim $token to be running" claim_is "$token" '.state == "running"' || return 1
   session=$(claim_field "$token" .session)
   [ -n "$session" ] && [ "$session" != null ] || refuse "the ready claim $token records no session" || return 1
   [ "$(claim_field "$token" .sessionFile)" != null ] ||

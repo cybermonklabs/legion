@@ -314,8 +314,10 @@ one. A premise built on this contract is of the state an event other than a deli
 `oneSink_two_sinks_at_merge`.
 
 The running agents are a whole snapshot (`RunningSnapshot`, [StartAgentExclusive.lean](StartAgentExclusive.lean)).
-The loader gives one `AgentOccupant` for each running step the record holds (`corerun/workflowcore/load.go:99-107`,
-from `record.Postgres.RunningSteps`, `record/store.go:1212`, which reads the plan rows: `pods.RunningColumn`).
+The loader gives one `AgentOccupant` for each running step the record holds (`Core.Load` in
+`corerun/workflowcore/load.go`, from `record.Postgres.RunningSteps`, `record/store.go:1212`, which reads the plan rows:
+`pods.RunningColumn`; each occupant's claim is the one its open run of the generation stores, else its next start's,
+`occupantClaimAgent`).
 `runningAgentsKnown` is set. The occupants come one per task, in strictly ascending task order (the column orders by
 `t.task`; the order must be byte order, as the copy's `compare` on `String`). Every task that runs at a step reserving
 an agent and does not wait for it, or that the core owes a start at its place, has an occupant with its agent's names.

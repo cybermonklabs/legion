@@ -182,7 +182,7 @@ func TestTheLeaveSparesTheClaimTheChecksLooksRunOn(t *testing.T) {
 		t.Fatalf("the check after the child's close = %+v, want it open on task a", check)
 	}
 	lookStartsOn(t, rig, waitChild, tester2)
-	for _, op := range []string{"issue_close", "suspend"} {
+	for _, op := range []string{"issue_close", "end_session"} {
 		for _, row := range superviseRowsOf(t, rig.pool, waitChild, op) {
 			if got, err := row.ClaimOf("legion", waitChild); err == nil && got == tester2 {
 				t.Fatalf("the child's close queued a %s of %s, the claim the check's looks run on", op, tester2)

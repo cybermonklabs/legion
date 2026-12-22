@@ -93,7 +93,7 @@ const renameKeptVolume = "the runtime keeps its volume for the issue's next pod"
 // holds its Sandbox, keeps its volume for the issue's next pod (IssueKeepsVolume, as podEndKeep
 // does), holds its pod, or cannot say whether it holds a pod of it: the Kubernetes runtime answers
 // each from its informers' stores, which sandbox.New syncs before it returns. The volume is asked
-// on its own, because the Kubernetes runtime answers the Sandbox an idle release keeps under
+// on its own, because the Kubernetes runtime answers the Sandbox a release keeps under
 // keep_volume absent (sandbox.Runtime.IssueSandbox), and that Sandbox holds no pod. Under tmux,
 // which runs no pod, it keeps an issue while a workspace directory of the issue is under the old
 // name (workspaceKeep, INFRA-4401 P2).
@@ -122,7 +122,7 @@ func bootKeep(rt runtime.Runtime, stateDir string) renameKeep {
 
 // podEndKeep is the live-pod rule at the end of an issue's pod. The hook that runs the pass is the
 // proof that no pod of the issue is live. A close's teardown (SuspendIssue) deletes the issue's
-// Sandbox, and so does a tree's cleanup, which waits until no Sandbox of the tree is left. An idle
+// Sandbox, and so does a tree's cleanup, which waits until no Sandbox of the tree is left. A
 // release's teardown (ReleaseIssue) deletes it too, but under keep_volume it keeps a Sandbox that
 // owns the issue's kept volume, Suspended, with that volume, for the issue's next pod. That pod
 // mounts the volume, and the workspace directory on it is under the name the record holds now

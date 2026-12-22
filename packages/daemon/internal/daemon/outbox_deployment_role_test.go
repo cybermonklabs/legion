@@ -18,7 +18,7 @@ import (
 // The claim of a role the deployment defines is one of the issue's claims wherever the daemon
 // walks them (claimsOfIssue, every claim of the issue it supervises): a carried child whose checker still runs in its old tree waits for that claim to stop
 // before its new tree starts (stopElsewhere), and a tmux workspace removal waits for the tree's
-// close to retire the checker's claim before it removes the workspace (removeWorkspace).
+// close to end the checker's session before it removes the workspace (removeWorkspace).
 func TestTheOldTreeAndTheWorkspaceTakeADeploymentRolesClaim(t *testing.T) {
 	t.Parallel()
 	t.Run("a carried child's old tree", func(t *testing.T) {
@@ -56,7 +56,8 @@ func TestTheOldTreeAndTheWorkspaceTakeADeploymentRolesClaim(t *testing.T) {
 		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 		checker := mustClaimToken(t, issue.Key, "checker")
 		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: checker, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: "checker",
-			Generation: 2, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon}, ""); err != nil {
+			Generation: 2, State: supervise.StateWorking, Session: "ses_checker", SessionFile: "/sessions/checker.jsonl",
+			Pending: &supervise.Delivery{ID: "outbox:1", Task: "Check it.", Generation: 2, Phase: phase.Step, ConfirmedAt: time.Now()}}, ""); err != nil {
 			t.Fatalf("create the checker's claim: %v", err)
 		}
 		removed := false

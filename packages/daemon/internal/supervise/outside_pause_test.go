@@ -32,7 +32,7 @@ func TestAPausesReleaseJoinsAnOutsideEndsRelaunchToTheSecondQueueAndADeathsToThe
 		{name: "an end from outside the pod", reading: runtime.PodEndNotOurs, queue: wakepace.Second, line: "queue=other"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			h, flag, stops := pauseHarness(t, queuedClaim(), pacedDeps(wakeRate))
+			h, flag := pauseHarness(t, queuedClaim(), pacedDeps(wakeRate))
 			h.reach(StateWorking)
 			flag.set(7)
 
@@ -70,7 +70,7 @@ func TestAPausesReleaseJoinsAnOutsideEndsRelaunchToTheSecondQueueAndADeathsToThe
 			if row.reading == runtime.PodEndNotOurs {
 				h.wantNothingCharged("the released relaunch")
 			}
-			stops.wantStops(t)
+			h.wantNoEnd()
 		})
 	}
 }

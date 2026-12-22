@@ -33,64 +33,6 @@ const DEFECT_RECORDED = { defect: "41", state: "recorded", nextChange: 4 }
  * head it was posted at. */
 const REVIEW_POSTED = { reviewId: 3021984, head: "b".repeat(40) }
 
-/** A window of release records as the daemon serves it: two releases, the first woken five
- * minutes later and the second two hours later, each with a first turn observed. */
-const RELEASE_RECORDS = {
-  releases: [
-    {
-      id: 1,
-      issue: "LEGION-208",
-      generation: 2,
-      roles: ["implementer"],
-      at: "2026-11-01T12:00:00Z",
-      bundleBytes: 2048,
-    },
-    {
-      id: 2,
-      issue: "LEGION-209",
-      generation: 1,
-      roles: ["tester"],
-      at: "2026-11-01T13:00:00Z",
-      bundleBytes: 0,
-    },
-  ],
-  resumes: [
-    {
-      id: 1,
-      release: 1,
-      issue: "LEGION-208",
-      role: "implementer",
-      kind: "task",
-      at: "2026-11-01T12:05:00Z",
-      podReadyAt: "2026-11-01T12:05:30Z",
-      firstTurnAt: "2026-11-01T12:06:00Z",
-      stuck: false,
-    },
-    {
-      id: 2,
-      release: 2,
-      issue: "LEGION-209",
-      role: "tester",
-      kind: "message",
-      at: "2026-11-01T15:00:00Z",
-      podReadyAt: "2026-11-01T15:01:00Z",
-      firstTurnAt: "2026-11-01T15:02:00Z",
-      stuck: false,
-    },
-  ],
-  holds: [
-    {
-      id: 1,
-      issue: "LEGION-210",
-      reason: "background_work",
-      detail: "async-job",
-      firstAt: "2026-11-01T12:50:00Z",
-      at: "2026-11-01T13:00:00Z",
-      passes: 11,
-    },
-  ],
-}
-
 interface Request {
   readonly method: string
   readonly path: string
@@ -113,7 +55,6 @@ async function daemon(
     "/legion/v1/phase/backward": {},
     "/legion/v1/defects/report": DEFECT_RECORDED,
     "/legion/v1/reviews/submit": REVIEW_POSTED,
-    "/legion/v1/claims/release-records": RELEASE_RECORDS,
   }
   const requests: Request[] = []
   const stub = (async (input, init) => {
@@ -780,67 +721,6 @@ test("request_backward_move sends task when given, sends none when omitted, and 
     "request_backward_move's task must be the non-blank id of a task of the issue's plan",
   )
   expect(requests).toHaveLength(before)
-})
-
-test("read_release_records posts the claim's own credential and counts the window; a refusal is the caller's", async () => {
-  const { client, requests } = await daemon()
-  const runtime = {
-    daemon: client,
-    claim: () => implementer,
-    handoffReport: async (): Promise<never> => {
-      throw new Error("no handoff report expected")
-    },
-    branchHead: noBranchHead,
-  }
-
-  await expect(
-    executeLegionTool(runtime, { op: "read_release_records", since: "2026-11-01T00:00:00Z" }),
-  ).resolves.toMatchObject({
-    since: "2026-11-01T00:00:00Z",
-    releases: RELEASE_RECORDS.releases,
-    counts: {
-      releases: 2,
-      resumes: 2,
-      resumesByKind: { task: 1, message: 1 },
-      holds: 1,
-      holdsByReason: { background_work: 1 },
-    },
-    podHoursReleased: 2.08,
-    wokenWithinTenMinutes: { releases: 1, share: 0.5 },
-    wakeToFirstTurnSeconds: { measured: 2, withoutFirstTurn: 0, median: 60, p90: 120, max: 120 },
-  })
-  expect(requests).toEqual([
-    {
-      method: "POST",
-      path: "/legion/v1/claims/release-records",
-      body: {
-        claimToken: "legion-legion-legion-208-implementer",
-        secret: "U2VjcmV0",
-        since: "2026-11-01T00:00:00Z",
-      },
-    },
-  ])
-
-  await expect(
-    executeLegionTool(runtime, { op: "read_release_records", since: "yesterday" }),
-  ).rejects.toThrow("read_release_records' since is an RFC 3339 time, as 2026-11-02T09:00:00Z is")
-  expect(requests).toHaveLength(1)
-  const refusing = createLegionDaemonClient("http://daemon.test", {
-    pluginContract: PLUGIN_CONTRACT,
-    fetch: (async (_input, _init) =>
-      Response.json(
-        { error: "the daemon keeps no release records" },
-        { status: 500 },
-      )) as typeof fetch,
-  })
-  await expect(
-    executeLegionTool(
-      { ...runtime, daemon: refusing },
-      { op: "read_release_records", since: "2026-11-01T00:00:00Z" },
-    ),
-  ).rejects.toThrow(
-    "POST /legion/v1/claims/release-records failed with 500: the daemon keeps no release records",
-  )
 })
 
 test("refuses before the claim registered, an operation a phase worker has not, and a field its operation does not take", async () => {

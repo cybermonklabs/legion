@@ -155,7 +155,7 @@ func newCheckWakeRig(t *testing.T) *checkWakeRig {
 		t.Fatalf("open the lifecycle of %s: %v", root, err)
 	}
 	if _, err := st.AdmitClaim(ctx, supervise.Claim{Token: implementer, Project: project, Tree: root, Issue: root, Role: claim.RoleImplementer, Generation: 1,
-		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_implementer", SessionFile: filepath.Join(cfg.StateDir, "implementer.jsonl")}); err != nil {
+		State: supervise.StateQueued, Session: "ses_implementer", SessionFile: filepath.Join(cfg.StateDir, "implementer.jsonl")}); err != nil {
 		t.Fatalf("record the suspended implementer: %v", err)
 	}
 	writePrompt(t, cfg, implementer)

@@ -491,7 +491,8 @@ func (c *computation) slotWaitHours(issue *Issue, sampled []PhaseSpan) float64 {
 // idleByRole is the issue's idle hours by role (dispatch://INFRA-2916, D3): for role R, "the hours
 // of the issue's worked spans (life − parked − queued) in which the issue holds its own slot, its
 // observed phase is in R's bar ..., and R's newest observed claim state is not `working` (no claim
-// counts as not working)". Each of the six roles has an entry, zero where no hour qualifies.
+// counts as not working)", where from the daemon API's claim-words entry R is in a turn by its
+// `in_turn.<R>` observations instead. Each of the six roles has an entry, zero where no hour qualifies.
 //
 // The worked spans are the ones the work time counts (workedSpansOf), which leave out the hours
 // out of the workflow before the close as well (outOfWorkflowSpans). The slot is the issue's own
@@ -500,9 +501,10 @@ func (c *computation) slotWaitHours(issue *Issue, sampled []PhaseSpan) float64 {
 // daemon's `admitted` while the issue holds a slot of its own, which is how the timeline names
 // that stretch (sampledPhases); the implementer's is `implementing` and `retro`; and the merger's
 // is `merging` and `awaiting_merge` (mergerPhases). The phase is the observed one alone
-// (sampledPhases), so an hour before Dispatch first observed the issue is in no bar. R's claim is
-// its `claim.<R>` observations: a stretch whose newest mark reads `working` is a turn, as the
-// in-a-turn segment reads the same field (claimWorking), and every other stretch, the one before
+// (sampledPhases), so an hour before Dispatch first observed the issue is in no bar. R's turns are
+// its `in_turn.<R>` and `claim.<R>` observations: a stretch whose newest in_turn mark reads true, or
+// whose newest claim mark reads `working` (a daemon before the claim-words entry), is a turn, as the
+// in-a-turn segment reads the same fields (turnReading), and every other stretch, the one before
 // the first mark included, is not.
 //
 // It is not phase time's idle segment, which is the hours of a bar no other segment claimed: an
@@ -516,7 +518,8 @@ func (c *computation) idleByRole(issue *Issue, sampled []PhaseSpan) map[string]f
 			continue
 		}
 		inBar := intersect(holding, phaseSpansOf(sampled, bar.Phases...))
-		working := markSpans(issue.Observed[legion.ClaimFieldPrefix+bar.Role], end, claimWorking)
+		in, claim := legion.InTurnFieldPrefix+bar.Role, legion.ClaimFieldPrefix+bar.Role
+		working := append(markSpans(issue.Observed[in], end, turnReading(in)), markSpans(issue.Observed[claim], end, turnReading(claim))...)
 		idle[bar.Role] = hours(totalOf(subtract(inBar, working)))
 	}
 	return idle

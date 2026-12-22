@@ -387,7 +387,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		}
 	}
 	if _, err := seed.Exec(ctx, `analyze outbox; analyze slots; analyze issues; analyze claims; analyze project_pauses;
-		analyze pod_resumes; analyze pending_task_deliveries; analyze issue_releases`); err != nil {
+		analyze pending_task_deliveries; analyze issue_releases`); err != nil {
 		seed.Close()
 		t.Fatal(err)
 	}
@@ -397,7 +397,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		t.Fatal(err)
 	}
 	capture := &outboxPlanCapture{version: version, fixtureSource: fixtureSource, rows: n + 3, singleProject: profile != nil, growth: growth}
-	for _, relation := range []string{"outbox", "issues", "slots", "claims", "project_pauses", "pod_resumes", "pending_task_deliveries", "issue_releases"} {
+	for _, relation := range []string{"outbox", "issues", "slots", "claims", "project_pauses", "pending_task_deliveries", "issue_releases"} {
 		var count int64
 		if err := seed.QueryRow(ctx, "select count(*) from "+pgx.Identifier{relation}.Sanitize()).Scan(&count); err != nil {
 			seed.Close()
@@ -416,7 +416,6 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 			(select count(*) from outbox where split_part(issue, '-', 1) <> $1) +
 			(select count(*) from issues where project <> $1) +
 			(select count(*) from claims where project <> lower($1)) +
-			(select count(*) from pod_resumes where project <> lower($1)) +
 			(select count(*) from project_pauses where project <> $1) +
 			(select count(*) from issue_releases where project <> lower($1))`, projectKey).Scan(&outside)
 		if err != nil || outside != 0 {
@@ -496,11 +495,11 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 			return err
 		}, []outboxStatementPlan{project}},
 		{"ControllerNoticePending", func(tx pgx.Tx) error {
-			_, e := s.ControllerNoticePending(ctx, tx, projectKey, TickNotice, "", "", "")
+			_, e := s.ControllerNoticePending(ctx, tx, projectKey, TickNotice, "")
 			return e
 		}, []outboxStatementPlan{project}},
 		{"ControllerNoticesPending", func(tx pgx.Tx) error {
-			_, e := s.ControllerNoticesPending(ctx, tx, projectKey, TickNotice, []string{issue}, "")
+			_, e := s.ControllerNoticesPending(ctx, tx, projectKey, TickNotice, []string{issue})
 			return e
 		}, []outboxStatementPlan{project}},
 		{"HeldTodoWake", func(tx pgx.Tx) error { _, _, e := HeldTodoWake(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},

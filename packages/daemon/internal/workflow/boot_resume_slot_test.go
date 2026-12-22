@@ -22,8 +22,8 @@ func seedRuleSuspendedOwner(t *testing.T, pool *pgxpool.Pool, project string, is
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-		values ($1, $2, $3, $3, $4, 1, 'ses', '/sessions/ses.jsonl', 'suspended', 0, 0, 0, 0, 'daemon')`,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, $2, $3, $3, $4, 1, 'ses', '/sessions/ses.jsonl', 'queued', 0, 0, 0, 0)`,
 		string(token), project, issue, string(role)); err != nil {
 		t.Fatalf("seed the suspended %s of %s: %v", role, issue, err)
 	}
@@ -100,7 +100,7 @@ func TestTheBootsResumeRunsPastAReviewAndWaitsWhereTheIssueHoldsNoRow(t *testing
 // the architect works both: admitted is its own, and accepting is the owner's acceptance, the step
 // its claim works (record.PlaceRole). The architect's claim
 // is started with its tree by admission and sent the work of its entry by admission's sweep, so
-// the phase owners the boot reads (suspendedPhaseOwners) name no architect, and the boot writes
+// the phase owners the boot reads (queuedPhaseOwners) name no architect, and the boot writes
 // no start for one whatever source suspended its claim. The control is a phase worker of a
 // running tree, which the same boot resumes.
 func TestTheBootsResumeStartsNoArchitectAtAdmittedOrAccepting(t *testing.T) {
@@ -182,12 +182,12 @@ func TestTheBootResumesEachTasksSuspendedClaimOfOneRole(t *testing.T) {
 				seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: task, Kind: record.PlaceStep, Place: 1}, token,
 					record.RunEntry{Entry: int64(i + 1), Task: "work of " + task}, stepClock, true)
 				if !slices.ContainsFunc(want, func(other resumed) bool { return other.token == token }) {
-					seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, tc.agents[i])
+					seedQueuedAgent(t, pool, root.Key, claim.RoleImplementer, tc.agents[i])
 					want = append(want, resumed{token: token, task: task})
 				}
 			}
-			// This suspended role-level claim works neither task.
-			seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, "implementer")
+			// This queued role-level claim works neither task.
+			seedQueuedAgent(t, pool, root.Key, claim.RoleImplementer, "implementer")
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			var got []resumed
 			for _, owner := range bootOwners(t, pool, engine) {

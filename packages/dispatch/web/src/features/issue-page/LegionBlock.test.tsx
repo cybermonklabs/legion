@@ -41,9 +41,9 @@ const IMPLEMENTING: LegionIssueState = {
   phase_since: "2026-11-20T18:35:00Z",
   phase_start_seen: true,
   roles: [
-    { role: "architect", state: "working" },
-    { role: "implementer", state: "working" },
-    { role: "tester", state: "idle" },
+    { role: "architect", state: "working", in_turn: true },
+    { role: "implementer", state: "working", in_turn: true },
+    { role: "tester", state: "idle", in_turn: false },
   ],
   slot: 0,
   waiting_line: null,
@@ -237,9 +237,9 @@ test("a delta of the live view changes the words", async () => {
     ...IMPLEMENTING,
     phase: "testing",
     roles: [
-      { role: "architect", state: "working" },
-      { role: "implementer", state: "idle" },
-      { role: "tester", state: "working" },
+      { role: "architect", state: "working", in_turn: true },
+      { role: "implementer", state: "idle", in_turn: false },
+      { role: "tester", state: "working", in_turn: true },
     ],
   };
   act(() =>

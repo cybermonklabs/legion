@@ -72,7 +72,6 @@ func TestLoadForValidationSettlesEveryMemberOfTheKubernetesBlock(t *testing.T) {
     kubeconfig: kube/legion-daemon
     context: legion-daemon@example
     setup: [/bin/sh, -c, 'omp plugin marketplace add acme/agent-skills']
-    idle_release: {idle_minutes: 20, backstop_minutes: 120}
     sandbox:
       type: microvm
       canary_issues: [LEGSMOKE-7]
@@ -190,7 +189,6 @@ provider_keys: {ANTHROPIC_API_KEY: anthropic_api_key}
 			Volume: "50Gi", RefreshMinutes: 5, RetainHours: 24,
 			Resources: Reservation{CPU: "2", CPURequest: "2", Memory: "4Gi", MemoryRequest: "4Gi", EphemeralStorage: "2Gi", EphemeralStorageRequest: "1Gi"},
 		},
-		IdleRelease: IdleReleaseConfig{IdleMinutes: 20, BackstopMinutes: 120},
 		// A microVM project whose one canary runs in gVisor. The microvm block names no storage
 		// class, so its pods' is runtime.kubernetes.storage_class, and names its own runtime class
 		// and guest memory.

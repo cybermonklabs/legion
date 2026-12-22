@@ -128,7 +128,7 @@ func TestAMachineBuiltOverAStoredClaimReadsTheSetOffIt(t *testing.T) {
 		}(), want: RegisteredPods{Unknown: true}},
 		"a session and no process": {claim: func() Claim {
 			c := queuedClaim()
-			c.State, c.SuspendedBy, c.Session, c.SessionFile = StateSuspended, SuspendedByOperator, session, sessionFile
+			c.State, c.Session, c.SessionFile = StateQueued, session, sessionFile
 			return c
 		}(), want: RegisteredPods{Unknown: true}},
 		"an abandoned session and none now": {claim: func() Claim {
@@ -180,15 +180,14 @@ func TestStoredClaimClearsEveryFieldTheMachineOverlays(t *testing.T) {
 	h.inPod(refusedPod)
 	awaited := podRoundWait{pod: podProcess(replacedPod, 2), since: h.clock.Now()}
 	h.m.mu.Lock()
-	h.m.held = &RequestSuspend{Claim: h.token, By: SuspendedByOperator}
 	h.m.compacting = &compacting{}
 	h.m.processGone = true
 	h.m.awaitsPod = &awaited
 	reported, held := h.m.current(), copyClaim(h.m.claim)
-	h.m.held, h.m.compacting, h.m.processGone, h.m.awaitsPod = nil, nil, false, nil
+	h.m.compacting, h.m.processGone, h.m.awaitsPod = nil, false, nil
 	h.m.mu.Unlock()
 
-	if !reported.SuspensionHeld || reported.SuspensionHeldBy != SuspendedByOperator || !reported.Compacting || !reported.ProcessGone ||
+	if !reported.Compacting || !reported.ProcessGone ||
 		reported.AwaitsPod == nil || reported.AwaitsPodSince.IsZero() || len(reported.RegisteredPods.Pods) == 0 {
 		t.Fatalf("the claim the machine reports carries %+v, want every overlay set", reported)
 	}

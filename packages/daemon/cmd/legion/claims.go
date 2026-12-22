@@ -20,7 +20,6 @@ import (
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // newClaimsCommand is the operator's hand on the daemon's claims, one command per operator route
@@ -34,12 +33,9 @@ func newClaimsCommand(stdout, stderr io.Writer) *cobra.Command {
 	return group(&cobra.Command{Use: "claims", Short: "the operator's hand on the daemon's claims"},
 		claimsCommand("spawn", "create a claim on a role of an issue and launch it", claimsSpawn, stdout, stderr),
 		claimsCommand("deliver", "give a claim a task", claimsDeliver, stdout, stderr),
-		claimsCommand("suspend", "suspend a claim, once the turn its agent is in ends", claimsSuspend, stdout, stderr),
-		claimsCommand("resume", "resume a suspended claim", claimRequest("resume"), stdout, stderr),
 		claimsCommand("stop", "stop a claim's agent", claimRequest("stop"), stdout, stderr),
 		claimsCommand("retry", "retry a failed claim, or every failed claim; a claim with no process whose launch waits its paced turn launches now", claimsRetry, stdout, stderr),
 		claimsCommand("compact", "compact a claim's Oh My Pi session and send it the task it owes again", claimsCompact, stdout, stderr),
-		claimsCommand("forget-session", "clear a stopped claim's recorded session", claimsForgetSession, stdout, stderr),
 		claimsCommand("release-names", "free the names of a claim's other sessions once the secrets broker carries nothing of them", claimsReleaseNames, stdout, stderr),
 		claimsCommand("close", "close a tree no workflow issue backs, through its root claim", claimRequest("close"), stdout, stderr),
 		claimsCommand("list", "print shown claims, or every claim of one issue", claimsList, stdout, stderr),
@@ -245,8 +241,8 @@ func decodeAnswer(answer []byte, into any) error {
 // A second line follows it when the answer says what the request did not do, which only `retry`
 // sets (api.OperatorClaim.PhaseNotRestarted). Both of its forms name a start that waits for its
 // issue's admission slot. `retry --fresh-session` also names a claim back in a new session owing
-// no task whose phase's restart the workflow refused, a start refused after the claim's session
-// was left behind, and a claim that was stopped and whose forget or start the machine refused.
+// no task whose phase's restart the workflow refused, and a claim whose agent the request let go
+// and whose start in a new session the machine then refused.
 // The line above reports the claim as it stands, which reads as a success or as a claim that
 // runs nothing with no reason given, and without this one an operator would read it as work
 // handed back or would not know what the claim waits for.
@@ -338,12 +334,7 @@ func issuesOrNone(name string, issues []string) string {
 // call its record holds open (openCallWord), and last the sentence its latest launch try was
 // refused with because the shared public leak check could not be installed in its pod, quoted so
 // the line stays one line per claim (`-` for a claim no leak check refused). This listing is
-// where the controller's cause is read, since its claim is on no claim view of the state. A
-// claim whose idle pod the daemon released prints `suspended:released` for its state
-// (claimStateWord): it is not a suspension anyone is waiting to lift — its next delivery resumes
-// its agent in a pod of its own — so an operator reading the list must not read it as one. A
-// claim whose agent the project's controller suspended prints `suspended:controller`, so the
-// operator tells it from a suspension of its own.
+// where the controller's cause is read, since its claim is on no claim view of the state.
 func writeClaimLine(w io.Writer, c api.OperatorClaim) {
 	fmt.Fprintf(w, "%s %s %s %s %s %d %d %s %s %s %s\n", c.Token, c.Role, c.Issue, claimStateWord(c), orNone(claimCauseWord(c)),
 		c.Generation, c.PluginContract,
@@ -352,7 +343,7 @@ func writeClaimLine(w io.Writer, c api.OperatorClaim) {
 
 // openCallWord is the call a claim's record holds open, whatever the claim's state, as the line
 // prints it: the tool, the call id the stream's start and end frames pair by, and when the daemon
-// received the start. Only a working claim's agent is in that call: a retired or suspended claim
+// received the start. Only a working claim's agent is in that call: a queued claim
 // keeps the step it was last in on its record. It is empty for a claim whose record holds no open
 // call — one whose last call ended, and one whose agent has not stepped at all — which the line
 // prints as `-`.
@@ -378,19 +369,8 @@ func openCallWord(step *api.StepView) string {
 	return fmt.Sprintf("%s %s since %s", step.Tool, step.CallID, step.StartedAt.UTC().Format(time.RFC3339))
 }
 
-// claimStateWord is the claim's state as the line prints it: `suspended:released` for a claim whose
-// agent the idle release suspended, `suspended:controller` for one whose agent the project's
-// controller suspended through its own tool, a suspension its `resume_agent` lifts as well as the
-// operator's, and the state itself for every other claim, whose suspendedBy the operator reads
-// with --json. A plain `suspended` is therefore the operator's own suspension, or the daemon's.
+// claimStateWord is the claim's state as the line prints it.
 func claimStateWord(c api.OperatorClaim) string {
-	if c.State != string(supervise.StateSuspended) {
-		return c.State
-	}
-	switch supervise.SuspendSource(c.SuspendedBy) {
-	case supervise.SuspendedByReleased, supervise.SuspendedByController:
-		return c.State + ":" + c.SuspendedBy
-	}
 	return c.State
 }
 
@@ -494,27 +474,9 @@ func claimRequest(request string) func(c *claimsCall) action {
 	}
 }
 
-// claimsForgetSession clears the recorded session of a stopped claim. The operator must name the
-// session being abandoned, so it cannot clear a newly registered session by mistake.
-func claimsForgetSession(c *claimsCall) action {
-	token := c.flags.String("claim", "", "the claim's token (required)")
-	session := c.flags.String("session", "", "the claim's recorded session to abandon (required)")
-	return func(ctx context.Context, _ []string) int {
-		if code, ok := c.check("claim", "session"); !ok {
-			return code
-		}
-		op, ok := c.connect()
-		if !ok {
-			return 1
-		}
-		return c.send(ctx, op, http.MethodPost, "/"+url.PathEscape(*token)+"/forget-session",
-			api.ForgetSessionRequest{Session: *session}, printClaim)
-	}
-}
-
 // claimsReleaseNames frees the names of --claim's other sessions once the secrets broker carries
 // nothing of them (api's releaseNames): what a claim refused a new session at the most names one
-// claim may hold needs, often right after a forget-session. A refusal names each enrollment the
+// claim may hold needs, often right after a fresh session. A refusal names each enrollment the
 // broker still carries and when it ends; nothing is freed then, and the operator runs it again.
 // Where the daemon registers pod sessions (exchange_audience), the broker releases the session
 // names among them first, and a broker that does not answer that release (503) or refuses it (502)
@@ -596,7 +558,7 @@ func printCompaction(w io.Writer, answer []byte) error {
 // the one it stands in, which is where an operator's stop leaves it — and the daemon refuses the
 // rest, naming why (api's retryClaim). Under --failed each retried claim prints its line as
 // --claim prints it, each refusal is reported naming its claim, and the command fails once any
-// was refused, having asked for every one. A claim an operator stopped is retired rather than
+// was refused, having asked for every one. A claim an operator stopped is queued rather than
 // failed, so --failed passes over it: name it with --claim.
 //
 // --fresh-session starts the claim's agent in a new session rather than resuming the recorded
@@ -634,15 +596,16 @@ func (c *claimsCall) retry(ctx context.Context, token string, failed, fresh bool
 	if !failed {
 		return c.send(ctx, op, http.MethodPost, "/"+url.PathEscape(token)+"/retry", retry, printClaim)
 	}
-	// Every failed claim of every page is retried: the tool reads the list to its end
-	// (everyClaim), as a daemon that pages its list serves it.
+	// Every claim that failed to start, of every page, is retried: the tool reads the list to its
+	// end (everyClaim), as a daemon that pages its list serves it. The operator's list serves each
+	// claim's word (api.ClaimWordOf).
 	list, ok := c.everyClaim(ctx, op)
 	if !ok {
 		return 1
 	}
 	code := 0
 	for _, held := range list.Claims {
-		if supervise.ClaimState(held.State) != supervise.StateFailed {
+		if held.State != string(api.ClaimFailedToStart) {
 			continue
 		}
 		if c.send(ctx, op, http.MethodPost, "/"+url.PathEscape(string(held.Token))+"/retry", retry, printClaim) != 0 {
@@ -653,105 +616,10 @@ func (c *claimsCall) retry(ctx context.Context, token string, failed, fresh bool
 	return code
 }
 
-// suspendPoll is how often claimsSuspend reads the claims while a suspension is held.
-const suspendPoll = 250 * time.Millisecond
-
-// claimsSuspend suspends --claim. The daemon suspends a claim whose agent is in no turn at once
-// (200), and holds the suspension of one in a turn (202; supervise's holdSuspension), which the
-// command then waits out (awaitSuspended) inside its --wait. It prints the claim as it ends,
-// suspended. A suspend of a worker whose start is still running is answered 200: the request
-// stops that start before it waits for the claim's decision (supervise's Handle), and the start
-// is charged nothing.
-func claimsSuspend(c *claimsCall) action {
-	token := c.flags.String("claim", "", "the claim's token (required)")
-	return func(ctx context.Context, _ []string) int { return c.suspend(ctx, *token) }
-}
-
-func (c *claimsCall) suspend(ctx context.Context, token string) int {
-	if code, ok := c.check("claim"); !ok {
-		return code
-	}
-	op, ok := c.connect()
-	if !ok {
-		return 1
-	}
-	path := claimsRoute + "/" + url.PathEscape(token) + "/suspend"
-	status, answer, ok := c.request(ctx, op, http.MethodPost, path, nil)
-	if !ok {
-		return 1
-	}
-	if status == http.StatusAccepted {
-		if answer, ok = c.awaitSuspended(ctx, op, legionclaim.Token(token)); !ok {
-			return 1
-		}
-		path = claimsRoute
-	}
-	return c.printAnswer(op, path, answer, c.printer(printClaim))
-}
-
-// awaitSuspended reads the claims until token is suspended, and answers the claim as the list
-// served it. Every other end stops the wait, reported as what it is and answering false: the claim
-// failed, retired, or left the daemon; the daemon holds its suspension no longer (a start run
-// against the claim dropped it, or the daemon restarted); or the command's --wait ran out while it
-// is still held. That bound is the call's own, fixed when check read the call and shared with
-// every request it makes (operatorCall.bound), so the suspend request and this wait together take
-// no longer than the operator asked for.
-func (c *claimsCall) awaitSuspended(ctx context.Context, op operator, token legionclaim.Token) ([]byte, bool) {
-	for {
-		// The claim's own answer (`token=`), and only it is kept from what comes back, so a daemon
-		// before the parameter, which answers every claim, is read the same.
-		path := claimsRoute + "?" + url.Values{"token": {string(token)}}.Encode()
-		_, answer, ok := c.request(ctx, op, http.MethodGet, path, nil)
-		if !ok {
-			return nil, false
-		}
-		var list api.OperatorClaims
-		if err := decodeAnswer(answer, &list); err != nil {
-			c.unreadList(op, err)
-			return nil, false
-		}
-		i := slices.IndexFunc(list.Claims, func(claim api.OperatorClaim) bool { return claim.Token == token })
-		if i < 0 {
-			fmt.Fprintf(c.stderr, "%s: the daemon no longer holds %s, which was not suspended\n", c.name(), token)
-			return nil, false
-		}
-		seen := list.Claims[i]
-		switch supervise.ClaimState(seen.State) {
-		case supervise.StateSuspended:
-			suspended, err := json.Marshal(seen)
-			if err != nil {
-				fmt.Fprintf(c.stderr, "%s: %v\n", c.name(), err)
-				return nil, false
-			}
-			// One line, as the daemon's own answers are.
-			return append(suspended, '\n'), true
-		case supervise.StateFailed, supervise.StateRetired:
-			fmt.Fprintf(c.stderr, "%s: %s is %s, so it will not be suspended\n", c.name(), token, seen.State)
-			return nil, false
-		}
-		if !seen.SuspensionHeld {
-			fmt.Fprintf(c.stderr, "%s: the daemon no longer holds the suspension of %s, which is %s: a start run against "+
-				"the claim dropped it, or the daemon restarted\n", c.name(), token, seen.State)
-			return nil, false
-		}
-		if !c.until.IsZero() && !time.Now().Add(suspendPoll).Before(c.until) {
-			fmt.Fprintf(c.stderr, "%s: %s is still %s after the --wait bound of %s, its suspension held: its agent's turn has not ended, or the "+
-				"runtime refused the stop, which is tried again every probe interval\n", c.name(), token, seen.State, c.waited)
-			return nil, false
-		}
-		select {
-		case <-ctx.Done():
-			fmt.Fprintf(c.stderr, "%s: %v\n", c.name(), ctx.Err())
-			return nil, false
-		case <-time.After(suspendPoll):
-		}
-	}
-}
-
 // claimsList prints the claims the daemon's operator list shows, in token order.
 // Under --json it joins the pages into one answer for `legion sessions import --claims`.
 func claimsList(c *claimsCall) action {
-	issue := c.flags.String("issue", "", "read every claim of this issue, including retired claims")
+	issue := c.flags.String("issue", "", "read every claim of this issue, including those of its closed tree, which the list leaves out")
 	return func(ctx context.Context, _ []string) int {
 		if code, ok := c.check(); !ok {
 			return code

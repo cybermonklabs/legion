@@ -340,7 +340,7 @@ var _ runtime.PodWorkspaceReader = (*Runtime)(nil)
 // with no connected, ready launcher, a connection that closes before the answer and a launcher
 // that refuses are each an ordinary error, which the caller reads as a read that could not be
 // made, never as no work.
-func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	pod, read := r.IssuePod(issue)
 	switch {
 	case !read:
@@ -348,33 +348,32 @@ func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, allHeads b
 	case pod == "":
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace: the runtime holds no pod of the issue", issue)
 	}
-	return r.launcherWorkspaceWork(ctx, issue, pod, allHeads, mergedHeads)
+	return r.launcherWorkspaceWork(ctx, issue, pod, mergedHeads)
 }
 
 // launcherWorkspaceWork is PodWorkspaceWork's read of pod, the issue's pod the caller chose, and
 // a launch's read of the pod it replaces: every answer, an error's included, names pod. It reads
-// through the pod's reading launcher (launcherWorkspaceRead), and weighs a read that lists work
-// against what origin holds now (leaveOutOriginHeld), which reads through the launcher again, in
-// the same scope, where origin holds a listed commit.
-func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	work, err := r.launcherWorkspaceRead(ctx, issue, pod, allHeads, mergedHeads)
+// through the pod's reading launcher (launcherWorkspaceRead). If origin holds a listed commit,
+// leaveOutOriginHeld repeats the read with that commit among the heads to leave out.
+func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	work, err := r.launcherWorkspaceRead(ctx, issue, pod, mergedHeads)
 	if err != nil {
 		return work, err
 	}
 	return r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, func(heads []string) (runtime.WorkspaceWork, error) {
-		return r.launcherWorkspaceRead(ctx, issue, pod, allHeads, heads)
+		return r.launcherWorkspaceRead(ctx, issue, pod, heads)
 	}), nil
 }
 
 // launcherWorkspaceRead is launcherWorkspaceWork's read through pod's reading launcher
 // (launchers.podLaunchers, launcherRead), and a pod with none is noLauncherRead's answer for it,
 // with no evidence of a shim and no shim left unasked.
-func (r *Runtime) launcherWorkspaceRead(ctx context.Context, issue, pod string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) launcherWorkspaceRead(ctx context.Context, issue, pod string, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	session, silent := r.launchers.podLaunchers(issue, pod)
 	if session == nil {
 		return runtime.WorkspaceWork{PodUID: pod}, noLauncherRead(issue, pod, silent, nil, nil)
 	}
-	return r.launcherRead(ctx, issue, pod, session, allHeads, mergedHeads)
+	return r.launcherRead(ctx, issue, pod, session, false, mergedHeads)
 }
 
 // noLauncherRead is the answer for issue's pod pod where no launcher of the pod reads a workspace
@@ -419,7 +418,11 @@ func noLauncherRead(issue, pod string, silent []claim.Token, shims []string, una
 // (launchers.podLaunchers), in a frame that carries mergedHeads (shimwire.WorkspaceWork.MergedHeads),
 // which the launcher's read leaves out with their ancestors, and allHeads, the scope. A frame the
 // wire refuses, more heads than shimwire.MaxWorkspaceWorkMergedHeads or a head that is not a commit
-// id among them, is the read's error and is not sent. Every answer, an error's included, names pod.
+// id among them, is the read's error and is not sent. A clean answer to the ordinary read from a
+// launcher that did not affirm it counted side heads, a launcher built before that read, is read
+// again as that launcher's all-head read (shimwire.WorkspaceWork.AllHeads), which counts them; an
+// answer to the all-head read that does not affirm that scope is the read's error, never an answer
+// of no work. Every answer, an error's included, names pod.
 func (r *Runtime) launcherRead(ctx context.Context, issue, pod string, session *launcherSession, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	none := runtime.WorkspaceWork{PodUID: pod}
 	id := rand.Text()
@@ -439,7 +442,7 @@ func (r *Runtime) launcherRead(ctx context.Context, issue, pod string, session *
 		return none, fmt.Errorf("read %s's workspace through launcher %s: answered by a %s frame", issue, session.token, answer.FrameType())
 	}
 	if result.OK && allHeads && !result.AllHeads {
-		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher did not make the all-head read a disk a pause holds needs: its reply did not affirm it (a launcher older than that read reads only the work under working copies and bookmarks)", issue, session.token)
+		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher answered clean without counting side heads and did not make the all-head read asked in its place: its reply did not affirm it (a launcher older than that read reads only the work under working copies and bookmarks)", issue, session.token)
 	}
 	work, refused, err := runtime.WorkspaceWorkOf(result)
 	switch {

@@ -349,7 +349,7 @@ type awaitDecision struct {
 // the root's own slot row
 // (awaitView.Slotted). A root still waiting in line for
 // its first slot holds none, so it starts no wait however its architect's hand-back stands —
-// a re-admitted root the old architect declared on again before the linger's suspend ran is
+// a re-admitted root the old architect declared on again before the linger's end_session ran is
 // kept out by this rule, not by rule 1. The boot's catch-up of the roots this pass can move
 // calls the same predicate (record.CatchesUp).
 //
@@ -515,7 +515,9 @@ func waitSubject(asks []record.RootAsk, steps []record.DesignStep, gates map[rec
 }
 
 // owed says whether the architect has not yet taken the work it was last given, and how: a start
-// still queued for it, no claim yet, a claim still starting, or a task it has not confirmed.
+// still queued for it, no claim yet, a claim still starting, or a task it has not confirmed. A
+// queued claim that has launched before (RoleClaim.Launch) is a session the daemon ended, no start
+// on its way: only a queued start, read above, brings it back.
 //
 // The daemon's own delivery of a relaunch's record is no work it was given (supervise.HoldsTask):
 // it names no person's decision, only the sentence of what the relaunch ended, which the
@@ -523,18 +525,20 @@ func waitSubject(asks []record.RootAsk, steps []record.DesignStep, gates map[rec
 // So it holds neither the wait nor the telling of a person's act, which would otherwise wait
 // behind that sentence for as long as the agent's own turns kept it unread
 // (dispatch://INFRA-3276 R3). Nor is news of the approved design alone, queued as a start
-// (startsWork) or held as a task (supervise.HoldsWork): it hands the architect no work of the
-// root's, and the start can wait on its backoff for as long as the architect's turn runs.
+// (record.SuperviseRequest.StartsWork) or held as a task (supervise.HoldsWork): it hands the
+// architect no work of the root's, and the start can wait on its backoff for as long as the
+// architect's turn runs.
 func owed(run record.RoleRun) (string, bool) {
-	if queuedStart(run) {
+	if run.StartQueued() {
 		return "has a start still queued", true
 	}
 	held := run.Claim
 	switch {
 	case held == nil:
 		return "has no claim yet", true
-	case slices.Contains([]supervise.ClaimState{supervise.StateQueued, supervise.StateLaunchUncertain, supervise.StateLaunching,
-		supervise.StateShimConnected, supervise.StateRegistered}, held.State):
+	case held.State == supervise.StateQueued && held.Launch == 0,
+		slices.Contains([]supervise.ClaimState{supervise.StateLaunching,
+			supervise.StateShimConnected, supervise.StateRegistered}, held.State):
 		return fmt.Sprintf("is still starting (%s)", held.State), true
 	case supervise.HoldsWork(held.Pending) && held.Pending.ConfirmedAt.IsZero():
 		return "has not taken its task yet", true

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -335,7 +336,8 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 			wantWorkers := 0
 			if tc.readyClaim {
 				wantWorkers = 1
-				if held := issue.Workers[claim.RoleImplementer].Claim; held.State != string(supervise.StateReady) || held.Session != kept.Session || held.ServingGeneration != kept.ServingGeneration {
+				if held := issue.Workers[claim.RoleImplementer].Claim; held.State != string(api.ClaimWordOf(supervise.StateReady)) || held.InTurn == nil || *held.InTurn ||
+					held.Session != kept.Session || held.ServingGeneration != kept.ServingGeneration {
 					t.Fatalf("the stopped issue shows implementer %+v, want the earlier ready claim serving generation %d in %s", held, kept.ServingGeneration, kept.Session)
 				}
 			}

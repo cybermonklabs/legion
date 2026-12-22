@@ -144,6 +144,15 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "A stopped claim's identity", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(claimIdentitiesContract)"),
 	}},
+	// The claim-words entry's row of shapeAnswer (contract_20261222043510_claim-words.go), which
+	// serves the agent actions' answer the stored state in place of its word below the entry, and
+	// its serving of the state lane's claim changes (StateChangesAt), which keeps a row's stored
+	// states for a reader below it. The claim views' word rides that entry's value strip, read from
+	// the declared table.
+	{row: "The claim words below their entry", compares: []comparisonSite{
+		comparedIn("internal/api/shaping.go", "shapeAnswer", "restore < entryNumber(claimWordsContract)"),
+		comparedIn("internal/api/contract_20261222043510_claim-words.go", "StateChangesAt", "contract < entryNumber(claimWordsContract)"),
+	}},
 	{row: "A plan rating is required", compares: []comparisonSite{
 		comparedIn("internal/api/handoff.go", "server.answerCompletion", "c.PluginContract >= PlanRatingContract"),
 	}},
@@ -206,7 +215,7 @@ var contractComparisonRows = []contractComparisonRow{
 	// and the delivery each keep it, refuse a negative one and store 0 as none, and the outbox and
 	// the boot ask whether a kept task still carries the floor it was queued with.
 	{row: "A work item's minimum plugin contract kept with the work", compares: []comparisonSite{
-		comparedIn("internal/daemon/outbox.go", "keptPluginBlockedTask", "pending.MinPluginContract == task.MinPluginContract"),
+		comparedIn("internal/daemon/outbox.go", "keptPluginBlockedTask", "blocked.Required == task.MinPluginContract"),
 		comparedIn("internal/daemon/supervisor.go", "supervisor.restore", "floor != p.MinPluginContract"),
 		comparedIn("internal/record/outbox_validate.go", "validateOutboxPayload", "value.MinPluginContract < 0", "value.MinPluginContract > 0"),
 		comparedIn("internal/store/claims.go", "upsertClaim", "c.Start.MinPluginContract < 0", "c.Start.MinPluginContract != 0"),

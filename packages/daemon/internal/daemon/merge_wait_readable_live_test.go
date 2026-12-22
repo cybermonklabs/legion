@@ -36,13 +36,11 @@
 // two Apps' tokens are workflowTokenRecorder's placeholders, which is also where the review App's
 // login comes from: appLoginsAtBoot asks the lease for it and gets `legion-review[bot]`, the
 // reviewAppLogin this package already spells (pull_request_reads_test.go). The fake runtime
-// launches whatever claim a move starts, and the proof acts as one role, the reviewer: the
-// operator resumes each released reviewer claim, the proof registers each launch of it under the
-// session the claim kept, as its pane does, and submits each review through the daemon's review
-// submission route with that claim's grant, which posts it as the review App on the stand-in's
-// reviews route (githubReviews) and records it as the reviewer's. The seeded reviewer runs retain
-// their entry tasks and step rows, so the review handler and the state projection read the same
-// round.
+// launches the queued reviewer on its retained session. The proof registers the reviewer and
+// submits each review through the daemon's review route with that claim's grant. The route
+// posts it as the review App on the stand-in's reviews route (githubReviews) and records it
+// against the reviewer. The reviewer runs retain their entry tasks and step rows, so the
+// review handler and state projection read the same round.
 package daemon
 
 import (
@@ -51,7 +49,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -262,11 +259,11 @@ func (r *mergeWaitReadableLive) seed() {
 		if key == r.closed {
 			continue
 		}
-		r.admitReleased(r.token(key, claim.RoleReviewer), key, claim.RoleReviewer, "ses-reviewer-"+strings.ToLower(key))
+		r.admitSuspended(r.token(key, claim.RoleReviewer), key, claim.RoleReviewer, "ses-reviewer-"+strings.ToLower(key))
 	}
-	r.note("seeded: %s in reviewing on open pull request #%d at %s, %s in reviewing on open #%d at %s, and %s in reviewing with #%d recorded closed at %s, its reviewer's approval standing there; each reviewer run holds entry 1 and its task; the reviewer's claim of %s and of %s released with distinct sessions kept; base %s, GitHub's clock %s",
+	r.note("seeded: %s in reviewing on open pull request #%d at %s, %s in reviewing on open #%d at %s, and %s in reviewing with #%d recorded closed at %s, its reviewer's approval standing there; each reviewer run holds entry 1 and its task; two reviewer claims are queued with distinct sessions kept; base %s, GitHub's clock %s",
 		r.stuck, r.stuckNumber, mergeWaitShort(mergeWaitFirstHead), r.moving, r.movingNumber, mergeWaitShort(mergeWaitMovingHead),
-		r.closed, r.closedNumber, mergeWaitShort(mergeWaitClosedHead), r.stuck, r.moving,
+		r.closed, r.closedNumber, mergeWaitShort(mergeWaitClosedHead),
 		mergeWaitBase, r.openedAt.Format(time.RFC3339))
 }
 
@@ -658,35 +655,21 @@ func (r *mergeWaitReadableLive) submitReview(key string, event record.ReviewEven
 	}
 }
 
-// reviewerGrant is a grant of key's reviewer claim, as its `legion` tool mints one per operation.
-// The claim the seed released is resumed by the operator while it stands suspended; a resume the
-// daemon's own launch has overtaken is refused "not suspended", which is that launch and no
-// failure. Each launch the fake runtime records is registered under the session the claim kept: a
-// head that moves starts the reviewer again (supervise's ReviewHeadMoved), and the registration of
-// the launch before it holds no capability of the new one.
+// reviewerGrant starts a queued reviewer if the workflow has not already started it. Each new
+// launch must register its retained session again before its agent can mint a grant (for example,
+// after a head change the earlier generation's grant cannot be used).
 func (r *mergeWaitReadableLive) reviewerGrant(key string) string {
 	t := r.t
 	t.Helper()
 	token := r.token(key, claim.RoleReviewer)
-	resumed := false
-	testwait.Eventually(t, "the launch of "+string(token), func() bool {
-		if r.launchedClaim(token) {
-			return true
+	if !r.launchedClaim(token) {
+		status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
+			api.DeliverRequest{Task: "Review the pull request at its recorded head."}, true)
+		if status != http.StatusOK && status != http.StatusAccepted {
+			t.Fatalf("start the queued reviewer %s = %d %s", token, status, body)
 		}
-		if !resumed && slices.ContainsFunc(r.d.claims(), func(c api.OperatorClaim) bool { return c.Token == token && c.State == "suspended" }) {
-			status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/resume", nil, true)
-			switch {
-			case status/100 == 2:
-				resumed = true
-			case status == http.StatusConflict && strings.Contains(string(body), "not suspended"):
-				// The daemon began the launch between the read of the claim and this resume.
-				resumed = true
-			default:
-				t.Fatalf("the operator's resume of %s = %d %s", token, status, body)
-			}
-		}
-		return false
-	})
+	}
+	testwait.Eventually(t, "the launch of "+string(token), func() bool { return r.launchedClaim(token) })
 	launch := lastLaunch(t, r.rt, token)
 	held := r.reviewers[key]
 	if held == nil || held.generation != launch.Generation {

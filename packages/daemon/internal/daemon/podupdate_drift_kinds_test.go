@@ -1,8 +1,10 @@
 package daemon
 
 // The round decision reads the kind of each reason a pod's drift gives (runtime.DriftKind), never
-// its phrase: a pod whose drift is only of kinds that drain and that no start waits on keeps
-// working on its old image and settings however long, and only a kind that breaks, or one a start
+// its phrase: a pod whose drift is only of kinds that drain and that no start waits on opens no
+// update round. A pod on an older image is then replaced only at a quiet moment
+// (podupdate_quiet_test.go), which these rigs never reach: no role in them reports that nothing of
+// its own runs. Only a kind that breaks, or one a start
 // waits on (podupdate_waiting_start_test.go), opens an update round (dispatch://INFRA-4754 R1, R3,
 // R4). A round still open at a boot over drift that only drains ends with no replacement.
 
@@ -159,7 +161,9 @@ func TestAMixedDriftOpensARoundWithEveryReason(t *testing.T) {
 // with no replacement at the first sweep that reads its pod's drift when that drift only drains:
 // each claim that answered it gets the task the round held back, and the pod keeps working. A
 // round whose claims record no pod ends the same way, its drift read by the issue. A round over a
-// pod whose drift holds a kind that breaks goes on.
+// pod whose drift holds a kind that breaks goes on. The case by claim reads the resources: its
+// answered workers report nothing running, so a pod on an older image would then be quiet and
+// replaced at a quiet moment (podupdate_quiet_test.go), which is not this test's subject.
 func TestARoundOpenAtBootOverDrainingDriftEnds(t *testing.T) {
 	t.Parallel()
 	const olderReasons = "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"
@@ -198,7 +202,7 @@ func TestARoundOpenAtBootOverDrainingDriftEnds(t *testing.T) {
 		for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 			tasks[role] = held(t, rig, role)
 		}
-		rig.driftsBy(driftOf(runtime.DriftImage))
+		rig.driftsBy(driftOf(runtime.DriftResources))
 		rig.tick()
 		for role, task := range tasks {
 			wantTaskSent(t, rig, role, task)
@@ -212,7 +216,7 @@ func TestARoundOpenAtBootOverDrainingDriftEnds(t *testing.T) {
 
 	t.Run("by issue", func(t *testing.T) {
 		t.Parallel()
-		rig := newPodUpdateRig(t, inRound(suspendedRole(claim.RoleImplementer, supervise.SuspendedByDaemon)))
+		rig := newPodUpdateRig(t, inRound(queuedRole(claim.RoleImplementer)))
 		rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 		rig.rt.ScriptIssuePodDrift(podUpdateIssue, driftOf(runtime.DriftImage))
 		rig.tick()
@@ -269,7 +273,7 @@ func TestABootRoundIsNotEndedWhileTheRecordCannotBeRead(t *testing.T) {
 		drift func(rig *podUpdateRig)
 	}{
 		{"by claim", readyWorker(claim.RoleImplementer), func(rig *podUpdateRig) { rig.driftsBy(driftOf(runtime.DriftImage)) }},
-		{"by issue", suspendedRole(claim.RoleImplementer, supervise.SuspendedByDaemon), func(rig *podUpdateRig) {
+		{"by issue", queuedRole(claim.RoleImplementer), func(rig *podUpdateRig) {
 			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 			rig.rt.ScriptIssuePodDrift(podUpdateIssue, driftOf(runtime.DriftImage))
 		}},
@@ -371,7 +375,8 @@ func TestAClaudeCodeClaimOnAnotherContractKeepsItsPod(t *testing.T) {
 }
 
 // Pods drifted on their image alone open no round however old they grow: at a sweep an hour, 25
-// hours and 30 days after the pods were launched.
+// hours and 30 days after the pods were launched. No role reports that nothing of its own runs,
+// so the pod is never quiet and is not replaced either (quietReading).
 func TestAnOldPodWithDrainingDriftOpensNoRoundAtAnyAge(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -443,7 +448,7 @@ func TestALaunchBeforeTheBootsFirstReadingKeepsTheRoundsPod(t *testing.T) {
 
 	token := rig.tokens[claim.RoleImplementer]
 	rig.intoPod(claim.RoleImplementer, podUpdatePod)
-	rig.sup.post(token, supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator})
+	rig.sup.post(token, supervise.RequestSpawn{Claim: token, Exempt: true})
 	c := rig.awaitClaim(claim.RoleImplementer, "its launch to record its process", func(c supervise.Claim) bool { return c.Locator != nil })
 	if pod := podOf(c.Locator); pod != podUpdatePod {
 		t.Fatalf("the implementer was launched into pod %s, want the round's pod %s kept: no sweep has read its drift since the boot", pod, podUpdatePod)
@@ -468,14 +473,14 @@ func TestALaunchBeforeTheBootsFirstReadingKeepsTheRoundsPod(t *testing.T) {
 func TestAPodlessRoundGoingOnAtTheBootIsReplacedWithTheMarkedReasons(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, answeredThenSuspended(claim.RoleTester),
-		podlessMember(claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByReleased, false))
+		podlessMember(claim.RoleReviewer, supervise.StateQueued, false))
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	claims := rig.snapshot()
 	rig.s.noteBootRounds(claims)
 	group := claimsOf(claims, podUpdateIssue)
 	now := rig.clock.Now()
 	sweep := rig.s.beginPodUpdateSweep(now, map[string][]supervise.Claim{podUpdateIssue: group})
-	replace := rig.s.reconcileIssuePodUpdate(rig.ctx, podUpdateIssue, group, nil, &sweep, rig.s.roundClockAt(now, nil))
+	replace := rig.s.reconcileIssuePodUpdate(rig.ctx, podUpdateIssue, group, nil, &sweep, rig.s.roundClockAt(now))
 	if replace == nil {
 		t.Fatal("the first sweep since the boot decided no replacement by issue of a round over drift that breaks its pod, which nothing holds")
 	}
@@ -494,7 +499,7 @@ func TestAPodlessRoundGoingOnAtTheBootIsReplacedWithTheMarkedReasons(t *testing.
 func TestAPodlessBootRoundOverALeftRepositoryGoesOn(t *testing.T) {
 	t.Parallel()
 	tester := answeredThenSuspended(claim.RoleTester)
-	reviewer := podlessMember(claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByReleased, false)
+	reviewer := podlessMember(claim.RoleReviewer, supervise.StateQueued, false)
 	tester.repository, reviewer.repository = podUpdateRepo, podUpdateRepo
 	rig := newPodUpdateRig(t, tester, reviewer)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
@@ -506,7 +511,7 @@ func TestAPodlessBootRoundOverALeftRepositoryGoesOn(t *testing.T) {
 	group := claimsOf(claims, podUpdateIssue)
 	now := rig.clock.Now()
 	sweep := rig.s.beginPodUpdateSweep(now, map[string][]supervise.Claim{podUpdateIssue: group})
-	replace := rig.s.reconcileIssuePodUpdate(rig.ctx, podUpdateIssue, group, nil, &sweep, rig.s.roundClockAt(now, nil))
+	replace := rig.s.reconcileIssuePodUpdate(rig.ctx, podUpdateIssue, group, nil, &sweep, rig.s.roundClockAt(now))
 	if replace == nil {
 		t.Fatal("the first sweep since the boot decided no replacement by issue of a round over a repository the issue's record has left, a drift that breaks the pod")
 	}
@@ -548,7 +553,7 @@ func TestARoundThisReleaseOpenedGoesOnAfterARestartOverMendedDrift(t *testing.T)
 func TestAFailedBootReadOfAPodlessRoundDecidesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, answeredThenSuspended(claim.RoleTester),
-		podlessMember(claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByReleased, false))
+		podlessMember(claim.RoleReviewer, supervise.StateQueued, false))
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	rig.rt.ScriptIssuePodDrift(podUpdateIssue, driftOf(runtime.DriftImage))
 	rig.rt.FailPodDrift(errors.New("the api server did not answer"))
@@ -642,7 +647,7 @@ func TestALaunchHeldWhileTheSweepEndsTheBootRoundKeepsThePod(t *testing.T) {
 
 	token := rig.tokens[claim.RoleImplementer]
 	holding, let := rig.holdNextResume(claim.RoleImplementer, podUpdatePod)
-	rig.sup.post(token, supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator})
+	rig.sup.post(token, supervise.RequestSpawn{Claim: token, Exempt: true})
 	select {
 	case <-holding:
 	case <-time.After(10 * time.Second):
@@ -670,7 +675,7 @@ func TestALaunchHeldWhileTheSweepEndsTheBootRoundKeepsThePod(t *testing.T) {
 func TestAPodlessBootRoundWhoseReadKeepsFailingIsToldPastItsBound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, answeredThenSuspended(claim.RoleTester),
-		podlessMember(claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByReleased, false))
+		podlessMember(claim.RoleReviewer, supervise.StateQueued, false))
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	rig.rt.FailPodDrift(errors.New("the api server did not answer"))
 	rig.clockAt(podUpdateBound.Add(time.Minute))
@@ -722,7 +727,7 @@ func TestALaunchBeforeTheFirstSweepWritesABreakingRoundsReasonsAgain(t *testing.
 			tc.read(rig)
 			token := rig.tokens[claim.RoleImplementer]
 			rig.intoPod(claim.RoleImplementer, podUpdatePod)
-			rig.sup.post(token, supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator})
+			rig.sup.post(token, supervise.RequestSpawn{Claim: token, Exempt: true})
 			rig.awaitClaim(claim.RoleImplementer, "its launch to record its process", func(c supervise.Claim) bool { return c.Locator != nil })
 			if got := len(rig.rt.CallsOf("ReplaceRoundPodAtLaunch")); got != tc.replaced {
 				t.Fatalf("the launch replaced the round's pod %d times, want %d", got, tc.replaced)
@@ -785,7 +790,7 @@ func TestALaunchDuringTheBootRoundsEndKeepsThePod(t *testing.T) {
 
 	token := rig.tokens[claim.RoleImplementer]
 	holding, letLaunch := rig.holdNextResume(claim.RoleImplementer, podUpdatePod)
-	rig.sup.post(token, supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator})
+	rig.sup.post(token, supervise.RequestSpawn{Claim: token, Exempt: true})
 	select {
 	case <-holding:
 	case <-time.After(10 * time.Second):

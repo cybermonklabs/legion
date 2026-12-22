@@ -12,25 +12,15 @@ import (
 // is the claim token, which the runner addresses as a role topic, and Body is the whole of what the
 // holder is told. It is how the daemon reaches a worker with something to read rather than a task
 // to do - a settled head's check results, which move nothing (workflow's tellChecks).
-// A role with no live holder and no wake coming is told nothing: the row finishes, since the
-// message is of a moment that has passed by the time anyone claims the role.
+// A role with no live holder is told nothing: the row finishes, since the message is of a moment
+// that has passed by the time anyone claims the role.
 //
-// A role whose claim is released is told nothing either, and is not woken for the message: the
-// row finishes without a publish. Before a release stopped its session cleanly, such a message to
-// a released role was dropped all the same once that session expired, and a wake for each message
-// would start a pod for every CI settlement and every gate move, once per released role.
-// Published, the message would meet a released role as one nobody holds: the listener answers
-// holder_lapsed, or unclaimed once the reaper has freed the claim, and raises the role's wake
-// beside either, so the pod would come back for a message the row had already dropped. The
-// exceptions are a row a project's pause held for a role a pause stopped, and a row whose role a
-// wake is already bringing back: without the pause the role would have had the message, and the
-// woken role reads only its wake's task, so the row is published to the role once its session is
-// back (internal/daemon's outbox.roleMessage, heldMessageOwed and wokenMessageOwed). The paused
-// row's publish wakes its role; the woken role's row publishes nothing while its claim is still
-// released, since its wake's queued start brings it back.
+// One exception is a row a project's pause held for a role the pause stopped: without the
+// pause the role would have had the message, so the row waits for the role to come back after the
+// resume and is published to it then (internal/daemon's outbox.roleMessage).
 // A conflict notice (Conflict set) describes an ongoing conflict, not a past event. Its row waits
-// for the recipient's session, wakes a released role, and is checked against the current issue,
-// pull request and the notice's owner on the record (PullRequest.ConflictNotice) at each attempt.
+// for the recipient's session, and is checked against the current issue, pull request and the
+// notice's owner on the record (PullRequest.ConflictNotice) at each attempt.
 type RoleMessage struct {
 	Role     string            `json:"role"`
 	Body     string            `json:"body"`
@@ -284,7 +274,7 @@ func (p UndeliveredHookPrompts) Message(issue string) MessagePost {
 //
 // The ask is best effort: the round ends at its bound whether or not the role reads it. So a
 // row whose role no live session holds finishes undelivered, and a row whose round the claim no
-// longer records, or whose claim the daemon suspended after the row was queued, finishes without
+// longer records, or whose claim's session the daemon ended after the row was queued, finishes without
 // a publish (the daemon's updateAsk). The daemon marks a claim asked only once its row's publish
 // reached a session, so an ask that finished undelivered is lost, not given, and the daemon's
 // sweep writes the claim a new row of this kind at a later tick.

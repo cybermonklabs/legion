@@ -373,10 +373,11 @@ export default function legionExtension(pi: PiApi): void {
     (await import("@oh-my-pi/pi-ai/error")).isCyberPolicyRefusal(message);
 
   /**
-   * INFRA-945: what this pane is doing, which the daemon reads to decide whether its issue pod
-   * may be released. A report is sent at every settle, change or no change — the daemon releases
-   * no claim whose last report predates its last turn, so a quiet turn that sent nothing would
-   * hold the pod for ever — and between turns only when the report's content changes.
+   * What this pane is doing, which the daemon reads to decide whether it may replace or close its
+   * issue pod. A report is sent at every settle, change or no change — the daemon closes no
+   * departed child's pod while a claim of it has no report after its last turn, so a quiet turn
+   * that sent nothing would hold that pod for ever — and between turns only when the report's
+   * content changes.
    *
    * Oh My Pi fires no event for background work, so what it is running is read rather than
    * waited for: `activityPeriodMs` apart, the host's own managed interval reads
@@ -384,7 +385,7 @@ export default function legionExtension(pi: PiApi): void {
    * and compares the report it builds with the last one sent. Nothing leaves the pane unless
    * that content changed, so the cost between turns is one object comparison, and the five
    * seconds every deployment reads on bound how stale the daemon's view of a job that just
-   * started can be against a release rule measured in minutes.
+   * started can be against pod rules measured in minutes.
    *
    * The turn-end report is sent under `ACTIVITY_REPORT_BOUND_MS` (`reportActivityWithin`), because
    * `session_stop` awaits it: a daemon that does not answer holds the turn end here for at most
@@ -943,7 +944,7 @@ export default function legionExtension(pi: PiApi): void {
           log: (message, fields) => logger.warn(message, fields),
         });
         // Not awaited: a measurement that runs for up to 10 s never delays the activity report
-        // the daemon reads to decide whether the pod may be released.
+        // the daemon reads to decide whether it may replace or close the pod.
         context.setInterval(() => {
           void capabilitySchedule.tick();
         }, CAPABILITY_TICK_MS);

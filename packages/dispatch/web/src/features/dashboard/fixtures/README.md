@@ -34,41 +34,40 @@ Every reference is a full `dispatch://<KEY>/spec#b-<id>`, of the issue's own spe
 ## `legion-issue/`
 
 The body of `GET /api/v1/issues/{key}/legion` for each case of the plan's phase table, which `phase-track.test.ts` and `role-words.test.ts` read.
-Production does not serve the route yet, so each body is the answer of the server at this branch's head: the end-to-end harness's stack, started with `bun e2e/harness-up.ts` from `packages/dispatch` with `DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin`, which builds the Go server of `packages/envoy` at that head and runs it on a Postgres of its own.
-Captured at 2026-11-25T14:04:59Z.
+Production does not serve the route yet, so each body is the answer of the server at this branch's head: the end-to-end harness's stack, started with `bun e2e/harness-up.ts` from `packages/dispatch` with `DISPATCH_E2E_PG_IMAGE` set to the CI image `.github/workflows/dispatch-browser.yaml` names (`ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6`), which builds the Go server of `packages/envoy` at that head and runs it on a Postgres of its own.
+Captured from 2026-12-19T05:53:58Z to 2026-12-19T05:54:21Z.
 
-Each case is one issue of the project `ACME` whose Legion state `seedLegionState` (`e2e/dashboard-seed.ts`) wrote as the sampler writes a read of the daemon that answered: the project's daemon setting, `legion_observations` rows for `phase` and for `claim.<role>` of each role, a `legion_reads` row, and the notification.
+Each case is one issue of the project `ACME` whose Legion state `seedLegionState` (`e2e/dashboard-seed.ts`) wrote as the sampler writes a read of the daemon that answered: the project's daemon setting, `legion_observations` rows for `phase`, for `claim.<role>` of each role and for `in_turn.<role>` of each role the seed says it of, a `legion_reads` row, and the notification.
 `configured-false` is captured first, before the daemon setting exists; every other case is configured.
 
 | File | `phase` | Claims |
 | --- | --- | --- |
-| `planning.json` | `planning` | one role per claim state of `LEGION_CLAIM_STATES`, and `role-unlisted` in `unknown_state` |
-| `awaiting_person.json`, `held.json`, `integrating.json`, `awaiting_merge.json` | the file's name | `architect` working, `planner` idle |
+| `planning.json` | `planning` | one role per claim state of `LEGION_CLAIM_STATES`, `role-running-in-turn` running in a turn, and `role-unlisted` in `unknown_state` |
+| `awaiting_person.json`, `held.json`, `integrating.json`, `awaiting_merge.json` | the file's name | `architect` working, `planner` idle, as a daemon before its claim-words entry serves them |
 | `another.json` | `unknown_state`, which no list holds | the same |
 | `admitted.json`, `implementing.json`, `testing.json`, `reviewing.json`, `accepting.json`, `retro.json`, `merging.json` | the file's name | the same |
 | `done.json`, `unrecorded.json` | the file's name | the same |
 | `state-null.json` | none written, so `state` is null | the same |
 | `configured-false.json` | `planning`, under a project with no daemon setting | the same |
 
-The commands, from `packages/dispatch`, with the harness's exports applied as its header says:
+Each case is a new issue of `ACME`, made with `createIssue` (`e2e/api.ts`) under a title no other issue's words match, so the server's duplicate check takes none for another, and seeded with `seedLegionState(key, {configured, phase, roles})`.
+Then, from `packages/dispatch`, with the harness's exports applied as its header says:
 
 ```sh
 COOKIE=$(mktemp)
 curl -sS -c "$COOKIE" -o /dev/null "http://127.0.0.1:$DISPATCH_E2E_PORT/auth/_dev/signin?login=alice"
-# For each case, an issue of ACME and `seedLegionState(key, {configured, phase, roles})`, then:
 curl -sS -b "$COOKIE" "http://127.0.0.1:$DISPATCH_E2E_PORT/api/v1/issues/<KEY>/legion" > legion-issue/<case>.json
 ```
 
-Each file is the answer as the server wrote it, formatted by `bunx biome format --write`, except for two values: the `phase` of `another.json` and the `state` of `role-unlisted` in `planning.json`.
-Each of the two is `unknown_state`, a word that only these tests and the seed's `UNLISTED` (`e2e/dashboard-seed.ts`) use for a value no list holds; it is not a phase or a role state that the daemon names.
-The two values were changed to `unknown_state` after the capture; the seed wrote another word for them then.
+Each file is the answer as the server wrote it, formatted by `bunx biome format --write`.
+The `phase` of `another.json` and the `state` of `role-unlisted` in `planning.json` are `unknown_state`, a word that only these tests and the seed's `UNLISTED` (`e2e/dashboard-seed.ts`) use for a value no list holds; it is not a phase or a role state that the daemon names.
 Every `read.ok` is true: no read of the sampler's own, which fails against the address nothing answers, came between a seed and its capture.
 
 ## The reads of one Dashboard seed
 
 `issue.json`, `asks-open.json`, `decisions.json`, `changes.json`, `coverage.json`, `results.json` and `my-replies.json` are reads Dashboard makes (R8), of the one issue that `seedDashboard` (`e2e/dashboard-seed.ts`) seeds, as the server at this branch's head answered the person the seed signs in as, `alice`.
 `tiles.test.ts` and `waiting-items.test.ts` read them.
-The stack is the end-to-end harness's, started as for `legion-issue/` above, at 2026-11-25T22:21Z.
+The stack is the end-to-end harness's, started with `bun e2e/harness-up.ts` from `packages/dispatch` with `DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin`, at 2026-11-25T22:21Z.
 
 The seed's fake GitHub helper calls Playwright's `test.skip`, so the seed runs inside a Playwright test: one spec file outside the repository whose one test calls `resetDatabase()` (`e2e/reset.ts`) and then `seedDashboard(await mainHolds())`, run with `bunx playwright test --config <its own config>` under the harness's exports, at 2026-11-25T22:24:55Z.
 The seed made the issue `ACME-1` on the path of a `main` without INFRA-1150 and INFRA-1253.

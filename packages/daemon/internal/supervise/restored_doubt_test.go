@@ -1059,18 +1059,12 @@ func wantTakeBackRefused(h *harness, doubt string, generation uint64) {
 //     (sendUnproven): no row, since that is a let-go's own write, made once the process is stopped
 //     or released, and the next observation recovers the claim (docs/rollbacks/20261116165926_role_holders_publish.md);
 //     TestALetGoTakesARestoredDoubtBack holds the let-go of a restored doubt.
-//   - interrupted from suspendAtTimeout (suspend.go), the held suspension's deadline in the turn:
-//     row "suspendAtTimeout".
 //   - interrupted from replaceNow (repoint.go), the first step of replaceProcess: for a stale
 //     address (repoint), row "replaceNow: a stale address"; for a stale plugin (relaunchMarked,
 //     from relaunchStale), from refreshPlugin, row "replaceNow: the controller's stale plugin",
 //     the controller's since refreshPlugin holds a worker's relaunch for its turn's end
-//     (holdStaleRelaunch), and from staleRegistration, row "replaceNow: a stale re-registration",
-//     the recorded session registering again in the turn on an older contract (reregister), whose
-//     task, once the turn is over, raises the claim's relaunch and goes to the relaunched process
-//     (sendPending, StaleTask), while register's call answers a process still coming up, in no
-//     turn; for the stall backstop
-//     (backstopStalledTurn), row "replaceNow: the stall backstop"; for a controller turn open past
+//     (holdStaleRelaunch); for the stall backstop (backstopStalledTurn), row "replaceNow: the stall
+//     backstop"; for a controller turn open past
 //     its bound (endTurnPastBound, sessionrun.go), row "replaceNow: a controller turn past its
 //     bound".
 //   - interrupted from replaceNow for the reviewer's head (relaunchAtReviewHead, reviewhead.go):
@@ -1089,7 +1083,7 @@ func wantTakeBackRefused(h *harness, doubt string, generation uint64) {
 //     that launch's turn: row "runWake".
 //   - interrupted from died (machine.go): no row, since the process is gone; the relaunch carries
 //     the task (TestALetGoTakesARestoredDoubtBack's death).
-//   - takeBackInterrupted from suspendOverADeadProcess (suspend.go): no row, since it suspends
+//   - takeBackInterrupted from endOverADeadProcess (end.go): no row, since it ends the session
 //     over a process a report found gone.
 //
 // Each row refuses the path's own write (refuseTheTakeBack, or refuseTheBusyTakeBack for the
@@ -1173,16 +1167,6 @@ func TestEveryTakeBackWhoseWriteIsRefusedLeavesTheTaskToGoOutAgain(t *testing.T)
 			})
 			return h, doubt
 		}},
-		{name: "suspendAtTimeout", drive: func(t *testing.T) (*harness, string) {
-			h, s := refusingHarness(t, queuedClaim())
-			doubt := h.workingOnATask(deliver.Task)
-			holdsTheSuspension(h)
-			refuseTheTakeBack(h, s, doubt, func() error {
-				h.advance(testStop) // the hold's deadline, with the turn still running (TimerSuspend)
-				return nil
-			})
-			return h, doubt
-		}},
 		{name: "replaceNow: a stale address", drive: func(t *testing.T) (*harness, string) {
 			h, s := refusingHarness(t, queuedClaim())
 			doubt := h.workingOnATask(deliver.Task)
@@ -1263,12 +1247,12 @@ func wantTaskSentToTheNextProcess(h *harness, doubt, task string, before int) {
 // A let-go takes back a confirmation in doubt after a rebuild before it forgets the send, as it
 // takes back a confirmation that rests on a send whose answer has not come (letGo, sendUnproven):
 // left standing, that confirmation would be retired as served by the settle after the let-go, and
-// a suspension that keeps the task would resume with nothing to send. Each row is a task in doubt
+// an end that keeps the task would start again with nothing to send. Each row is a task in doubt
 // after a daemon restart while its turn runs.
 //
-//   - operator suspension, then resume: the operator's suspension, held for the turn, lands at the
-//     turn's end; the suspended claim still holds the task, unconfirmed, and after the operator's
-//     resume one prompt of the task goes to the resumed process.
+//   - the daemon's end, then a start: the daemon's end answers ErrInTurn in the turn, and asked
+//     again after the turn's end it lands; the queued claim still holds the task, unconfirmed, and
+//     after the start one prompt of the task goes to the started process.
 //   - death: the process dies in the turn, and the death takes the task back first (died,
 //     interrupted), so the let-go's take-back changes nothing there: the relaunch's delivery
 //     carries the task.
@@ -1279,23 +1263,27 @@ func TestALetGoTakesARestoredDoubtBack(t *testing.T) {
 	t.Parallel()
 	deliver := RequestDeliver{Claim: testToken, Task: "implement the plan"}
 
-	t.Run("operator suspension, then resume", func(t *testing.T) {
+	t.Run("the daemon's end, then a start", func(t *testing.T) {
 		h := newHarness(t)
 		doubt := workingInDoubt(h, deliver)
-		holdsTheSuspension(h)
-		h.mustQuiet(StreamTurnEnd{Claim: h.token}) // the held suspension lands at the turn's end
-		h.wantState(StateSuspended)
+		end := RequestEnd{Claim: h.token, Reason: "the tree lingers"}
+		if err := h.handle(end); !errors.Is(err, ErrInTurn) {
+			t.Fatalf("the end of a claim in a turn answered %v, want ErrInTurn", err)
+		}
+		h.mustQuiet(StreamTurnEnd{Claim: h.token})
+		h.must(end)
+		h.wantState(StateQueued)
 
 		stored, ok := h.store.delivery(h.token)
 		if p := h.claim().Pending; !ok || p == nil || p.ID != stored.ID || deliveryRetired(h, doubt) {
-			t.Fatalf("after the suspension the claim holds %+v and the store %+v (held %t, delivery writes %v), want the task kept for the resume: the let-go takes a confirmation in doubt back rather than leave it to be retired as served",
+			t.Fatalf("after the end the claim holds %+v and the store %+v (held %t, delivery writes %v), want the task kept for the start: the let-go takes a confirmation in doubt back rather than leave it to be retired as served",
 				p, stored, ok, h.store.deliveryLog())
 		}
 		if !stored.ConfirmedAt.IsZero() {
-			t.Fatalf("after the suspension the store holds %+v, want the task unconfirmed: the let-go took the confirmation back", stored)
+			t.Fatalf("after the end the store holds %+v, want the task unconfirmed: the let-go took the confirmation back", stored)
 		}
 		before := len(h.prompts())
-		h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestSpawn{Claim: h.token, Exempt: true})
 		h.relaunched()
 
 		wantTaskSentToTheNextProcess(h, doubt, deliver.Task, before)
@@ -1810,25 +1798,23 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 		wantResentInDoubt(h, doubt, before, doubtByRefusedWrite)
 	})
 
-	t.Run("I/the bound under a project pause's held suspension", func(t *testing.T) {
-		h, flag, stops := pauseHarness(t, queuedClaim())
+	t.Run("I/the bound under a project pause", func(t *testing.T) {
+		h, flag := pauseHarness(t, queuedClaim())
 		doubt := workingInDoubt(h, deliver)
 		flag.set(7)
-		if err := h.handle(pauseStop(h.token, 7)); !errors.Is(err, ErrSuspendHeld) {
-			t.Fatalf("fixture: the pause's stop of a claim in a turn answered %v, want it held", err)
+		if err := h.handle(pauseEnd(h.token, 7)); !errors.Is(err, ErrInTurn) {
+			t.Fatalf("fixture: the pause's end of a claim in a turn answered %v, want ErrInTurn", err)
 		}
 		before := len(h.prompts())
 
-		// The turn ends with the task's result still to come, so the hold waits for it
-		// (stopWaitsForResult) rather than stopping the claim at the turn's end.
+		// The pause's end in the turn changed nothing, so the turn's end leaves the claim idle.
 		h.mustQuiet(StreamTurnEnd{Claim: h.token})
 		h.wantState(StateIdle)
-		stops.wantStops(t)
-		h.wantCalls("Suspend", 0)
-		wantStillInDoubt(h, doubt, "the turn's end under the pause's hold")
+		h.wantCalls("Stop", 0)
+		wantStillInDoubt(h, doubt, "the turn's end under the pause")
 
-		// At the bound the task is taken back and the resend line logged; nothing goes through the
-		// pause's hold.
+		// At the bound the task is taken back and the resend line logged; nothing is sent while
+		// the project is paused.
 		h.advance(pastARestartsBound)
 		stored, ok := h.store.delivery(h.token)
 		if !ok || stored.ID != doubt || !stored.ConfirmedAt.IsZero() || deliveryRetired(h, doubt) {
@@ -1839,15 +1825,14 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 		h.wantPrompts(before)
 		h.wantState(StateIdle)
 
-		// The pause's next stop stops the idle claim, owing the launch of the task it keeps.
-		h.must(pauseStop(h.token, 7))
-		h.wantState(StateSuspended)
-		stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7, LaunchOwed: true}, landed: true})
+		// The pause's end asked again ends the idle claim's session, keeping the task.
+		h.must(pauseEnd(h.token, 7))
+		h.wantSessionEnded(session)
 
 		// After the resume the task goes out under the stored id, with no second resend line.
 		flag.set(0)
 		h.must(ResumePause{Claim: h.token, Pause: 7})
-		h.must(RequestRuleResume{Claim: h.token, Reason: "the pause ended"})
+		h.must(RequestSpawn{Claim: h.token})
 		h.relaunched()
 
 		if sent := h.wantPrompts(before + 1)[before]; sent.DeliveryID != stored.ID || !strings.HasSuffix(sent.Message, deliver.Task) {
@@ -2303,19 +2288,21 @@ func TestARetirementOfADoubtfulConfirmationTellsTheEarlierEndAgain(t *testing.T)
 		wantNoLine(h, ResentInDoubtLine)
 	})
 
-	t.Run("daemon suspension at the end of a doubtful turn", func(t *testing.T) {
+	t.Run("daemon's end at the end of a doubtful turn", func(t *testing.T) {
 		h := newHarness(t)
 		doubt, ended := toldWhileTheSendWaits(h, stopped)
-		// The relaunched process reports in the turn that nothing runs, so the suspension's let-go,
+		// The relaunched process reports in the turn that nothing runs, so the end's let-go,
 		// which cuts off no turn, records no end of its own (recordEnd), and the record stands as
 		// the untelling leaves it.
 		h.reportActivity()
-		if err := h.handle(RequestSuspend{Claim: h.token, Reason: "LEGION-209 left implementing", By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
-			t.Fatalf("fixture: the daemon's suspension of a claim in a turn answered %v, want it held for the turn's end", err)
+		end := RequestEnd{Claim: h.token, Reason: "LEGION-209 left implementing"}
+		if err := h.handle(end); !errors.Is(err, ErrInTurn) {
+			t.Fatalf("fixture: the daemon's end of a claim in a turn answered %v, want ErrInTurn", err)
 		}
 
 		h.mustQuiet(StreamTurnEnd{Claim: h.token})
-		h.wantState(StateSuspended)
+		h.must(end)
+		h.wantState(StateQueued)
 		if !deliveryRetired(h, doubt) {
 			t.Fatalf("after the daemon's suspension the store has not retired %s (delivery writes %v), want the phase's task retired with its phase (settle)",
 				doubt, h.store.deliveryLog())
@@ -2324,6 +2311,7 @@ func TestARetirementOfADoubtfulConfirmationTellsTheEarlierEndAgain(t *testing.T)
 		before := len(h.prompts())
 		next := RequestDeliver{Claim: testToken, Task: "carry the implementation on", Phase: phase.Implementing, Generation: run + 1}
 		h.must(next)
+		h.must(RequestSpawn{Claim: testToken})
 		h.relaunched()
 
 		if sent, want := h.wantPrompts(before + 1)[before], relaunchSentence(ended.inFrontOf(Delivery{}), true)+"\n\n"+next.Task; sent.Message != want {
@@ -2353,14 +2341,14 @@ func TestAStoppedClaimDropsALeftPhaseTaskInDoubtForANewerStart(t *testing.T) {
 		t.Helper()
 		h := newBareHarness(t)
 		h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return holds.Load(), nil }
-		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 			t.Fatal(err)
 		}
 		h.start(queuedClaim())
 		h.reach(StateReady)
 		doubt := workingInDoubt(h, phaseTask)
-		h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
-		h.wantState(StateRetired)
+		h.must(RequestStop{Claim: h.token, By: AskedByOperator})
+		h.wantState(StateQueued)
 		stored, ok := h.store.delivery(h.token)
 		if p := h.claim().Pending; !ok || p == nil || p.ID != doubt || !stored.ConfirmedAt.IsZero() {
 			t.Fatalf("after RequestStop the claim holds %+v and store %+v (held %t), want %s kept unconfirmed", p, stored, ok, doubt)
@@ -2409,7 +2397,7 @@ func TestAStoppedClaimDropsALeftPhaseTaskInDoubtForANewerStart(t *testing.T) {
 		holds.Store(true)
 		h := newBareHarness(t)
 		h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return holds.Load(), nil }
-		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 			t.Fatal(err)
 		}
 		h.start(queuedClaim())

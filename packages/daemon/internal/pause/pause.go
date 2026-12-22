@@ -1,9 +1,9 @@
 // Package pause is a project's pause (dispatch://INFRA-3759): the daemon's flag that says whether
 // its project is paused, and the service that pauses and resumes it. The pause's records and its
 // two transactions are the store's (internal/store/pause.go, and the stop records' operations in
-// internal/store/pause_stops.go). This package refuses a pause the daemon cannot hold, builds the
-// rows those transactions queue, keeps the flag in step with the store, logs each act, and hands
-// what runs after each commit to the daemon (Effects).
+// internal/store/pause_stops.go). This package builds the rows those transactions queue, keeps the
+// flag in step with the store, logs each act, and hands what runs after each commit to the daemon
+// (Effects).
 package pause
 
 import (
@@ -20,7 +20,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -31,8 +30,8 @@ const (
 	// CodeReasonRequired is a pause whose reason is empty or white space alone
 	// (ErrReasonRequired), answered 400.
 	CodeReasonRequired = "PAUSE_REASON_REQUIRED"
-	// CodeUnavailable is a pause this daemon's configuration cannot hold (*UnavailableError, which
-	// names the setting), answered 409.
+	// CodeUnavailable is a pause or a resume asked of a daemon that runs no workflow, which keeps
+	// no pause service (the API's refuseWithoutPause), answered 409.
 	CodeUnavailable = "PAUSE_UNAVAILABLE"
 	// CodeAlreadyPaused is a pause while another stands (*store.AlreadyPausedError, which names the
 	// pause that stands), answered 409.
@@ -52,53 +51,9 @@ var ErrReasonRequired = errors.New("a pause needs a reason")
 // as well.
 const HeldRowReleasedMessage = "pause: a held row released"
 
-// Setting is a setting of legion.yaml under which a daemon cannot hold a pause, spelled as the
-// file spells it, with the path of its key as the config package's own errors name a key
-// (config's readIdleRelease).
-type Setting string
-
-// The two settings under which a daemon cannot hold a pause (decision 20).
-const (
-	// SettingTmux is the tmux runtime, which has no idle release.
-	SettingTmux Setting = "runtime: tmux"
-	// SettingIdleReleaseOff is the idle release turned off (config.IdleReleaseConfig.Releases).
-	SettingIdleReleaseOff Setting = "runtime.kubernetes.idle_release.idle_minutes: 0"
-)
-
-// Unavailable is the setting under which cfg's daemon cannot hold a pause, and false when it can.
-// A pause stops a role as the idle release does and brings it back through the released role's
-// wake path and the release's backstop, which run only under runtime: kubernetes with
-// idle_minutes above 0. The wake pacing is no such setting: the pause's gate is the supervisor's
-// own, so a daemon with no rate holds a pause too, and its resume lets the held work out at once.
-// `legion config check` names the same setting.
-func Unavailable(cfg config.Config) (Setting, bool) {
-	switch {
-	case cfg.Runtime.Kubernetes == nil:
-		return SettingTmux, true
-	case !cfg.Runtime.Kubernetes.IdleRelease.Releases():
-		return SettingIdleReleaseOff, true
-	}
-	return "", false
-}
-
-// UnavailableError is a pause refused because the daemon runs under Setting (Unavailable).
-type UnavailableError struct {
-	Setting Setting
-}
-
-// Error names the setting and why a pause cannot run under it: the tmux runtime has no idle
-// release, and idle_minutes: 0 turns it off.
-func (e *UnavailableError) Error() string {
-	why := "a pause stops and wakes roles through the idle release, which runs only under runtime: kubernetes"
-	if e.Setting == SettingIdleReleaseOff {
-		why = "a pause stops and wakes roles through the idle release, which this setting turns off"
-	}
-	return fmt.Sprintf("this daemon cannot pause its project under %s: %s", e.Setting, why)
-}
-
-// Effects is what the daemon does once a pause or a resume has committed: the machines, the pod
-// holds, the outbox lanes and the admission pass are the daemon's, so it supplies these steps, and
-// a test runs the service with a fake of them. Each runs after the flag is set or cleared, under
+// Effects is what the daemon does once a pause or a resume has committed: the machines, outbox
+// lanes and admission pass are the daemon's, so it supplies these steps. Each runs after the flag is
+// set or cleared, under
 // the service's lock, so the next act, Load and Refresh wait for it: it must call nothing of the
 // Service but Paused. The act's line is a hook of the act's commit, so it is written before them.
 // Its context is never cancelled, because the transaction it follows has committed.
@@ -132,9 +87,6 @@ type Options struct {
 	// Project is the project's Dispatch key ("LEGION"), the spelling of project_pauses and of the
 	// outbox (internal/store/pause.go). The project token is derived from it where one is read.
 	Project string
-	// Config is the daemon's settled configuration, which says whether it can hold a pause
-	// (Unavailable).
-	Config config.Config
 	// Effects runs after each commit; nil runs nothing.
 	Effects Effects
 	// Log takes the lines of decision 23 this package writes: the pause, the resume, and each held
@@ -146,13 +98,12 @@ type Options struct {
 
 // Service pauses and resumes the daemon's project and holds its flag.
 type Service struct {
-	store       *store.Store
-	records     *record.Postgres
-	project     string
-	unavailable Setting
-	effects     Effects
-	log         *slog.Logger
-	now         func() time.Time
+	store   *store.Store
+	records *record.Postgres
+	project string
+	effects Effects
+	log     *slog.Logger
+	now     func() time.Time
 
 	// mu serializes Pause, Resume, Load and Refresh, each from before its store read or write to
 	// after its set of the flag and the Effects that follow it, so a Refresh never writes a reading
@@ -160,6 +111,9 @@ type Service struct {
 	mu sync.Mutex
 	// paused is the open pause's id, 0 while the project runs. A pause's id is never 0 (bigserial).
 	paused atomic.Int64
+	// controller is the open pause's id where that pause holds the controller too
+	// (store.Pause.HoldsController), else 0 (ControllerPaused).
+	controller atomic.Int64
 	// owed is this daemon's own acts that committed and whose Effects have not run.
 	owed owedEffects
 }
@@ -244,8 +198,7 @@ func New(opts Options) (*Service, error) {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	unavailable, _ := Unavailable(opts.Config)
-	return &Service{store: opts.Store, records: opts.Records, project: opts.Project, unavailable: unavailable,
+	return &Service{store: opts.Store, records: opts.Records, project: opts.Project,
 		effects: opts.Effects, log: opts.Log, now: opts.Now}, nil
 }
 
@@ -257,8 +210,29 @@ func (s *Service) Paused() (int64, bool) {
 	return id, id != 0
 }
 
+// ControllerPaused is the open pause's id and true while the project is paused by a pause that
+// holds the controller too (store.Pause.HoldsController: an operator's), and 0 and false while it
+// runs or the controller's own pause stands (supervise's Deps.PausedController). The open pause
+// is read first, so a resume that cleared it, or a later pause whose id the controller's mark does
+// not hold, reads as none.
+func (s *Service) ControllerPaused() (int64, bool) {
+	id := s.paused.Load()
+	return id, id != 0 && s.controller.Load() == id
+}
+
+// hold sets the flag to pause: its id, and whether it holds the controller. The controller's mark
+// is set before the id, so no reader finds the id open with the mark of an earlier pause.
+func (s *Service) hold(pause store.Pause) {
+	if pause.HoldsController() {
+		s.controller.Store(pause.ID)
+	} else {
+		s.controller.Store(0)
+	}
+	s.paused.Store(pause.ID)
+}
+
 // Pause pauses the project for reason, by `by` (decisions 3, 20 and 24). It refuses a blank reason
-// (ErrReasonRequired) and a daemon that cannot hold a pause (*UnavailableError), then runs the
+// (ErrReasonRequired), then runs the
 // store's pause transaction, which refuses a second pause with the *store.AlreadyPausedError it
 // returns unchanged; the flag then holds the pause that stands. The pause's line is a hook of that
 // commit (logPaused). Once the commit returns, Pause sets the flag and runs Effects.Paused with the
@@ -269,9 +243,6 @@ func (s *Service) Paused() (int64, bool) {
 func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string) (store.Pause, error) {
 	if strings.TrimSpace(reason) == "" {
 		return store.Pause{}, ErrReasonRequired
-	}
-	if s.unavailable != "" {
-		return store.Pause{}, &UnavailableError{Setting: s.unavailable}
 	}
 	ctx = context.WithoutCancel(ctx)
 	s.mu.Lock()
@@ -305,13 +276,13 @@ func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string)
 		// during an upgrade (such a daemon takes no project hold) since this one's last Refresh, or
 		// this daemon's own pause whose outcome the store could not say: the flag holds it from now.
 		// Its owed Effects are the next Refresh's, which reads the store under the owed acts' lock.
-		s.paused.Store(standing.Standing.ID)
+		s.hold(standing.Standing)
 	}
 	if err != nil {
 		return store.Pause{}, err
 	}
 	s.owed.takePause(pause.ID)
-	s.paused.Store(pause.ID)
+	s.hold(pause)
 	if s.effects != nil {
 		s.effects.Paused(ctx, pause, asked)
 	}
@@ -332,8 +303,7 @@ func (s *Service) logPaused(pause store.Pause, asked []store.PauseStopClaim, tol
 
 // Resume ends the project's pause, by `by` (decisions 22 and 24). The store's resume transaction
 // marks each row the pause holds with the pause, and reads those rows, before it ends the pause
-// (record.Postgres.MarkPauseHeldRows), so a row that runs after the resume and wakes a released
-// role takes that pause's held wake; it refuses a project that is not paused with the
+// (record.Postgres.MarkPauseHeldRows). It refuses a project that is not paused with the
 // *store.NotPausedError it returns unchanged, and the flag then holds no pause. The resume's line,
 // and one line for each held row it released, are a hook of that commit (logResumed). Once the
 // commit returns, Resume clears the flag and runs Effects.Resumed. A resume whose outcome the store
@@ -379,14 +349,14 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 		// an upgrade since this one's last Refresh, or this daemon's own resume whose outcome the
 		// store could not say: the flag reads none from now. Its owed Effects are the next
 		// Refresh's, as for a refused pause.
-		s.paused.Store(0)
+		s.hold(store.Pause{})
 	}
 	if err != nil {
 		return store.Pause{}, nil, err
 	}
 	ended := resumed.Pause
 	s.owed.takeResume(ended.ID)
-	s.paused.Store(0)
+	s.hold(store.Pause{})
 	if s.effects != nil {
 		s.effects.Resumed(ctx, ended)
 	}
@@ -418,7 +388,7 @@ func (s *Service) Load(ctx context.Context) (store.Pause, bool, error) {
 	if err != nil {
 		return store.Pause{}, false, err
 	}
-	s.paused.Store(open.ID)
+	s.hold(open)
 	return open, found, nil
 }
 
@@ -447,7 +417,7 @@ func (s *Service) Refresh(ctx context.Context) error {
 	}
 	pauses, resumes := s.owed.due(open, found)
 	s.owed.mu.Unlock()
-	s.paused.Store(open.ID)
+	s.hold(open)
 	if s.effects == nil {
 		return nil
 	}

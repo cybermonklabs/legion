@@ -57,7 +57,7 @@ func TestThreeTasksOfOneRoleRunAtOneTime(t *testing.T) {
 		_, name, _ := c.token.Cut()
 		names = append(names, name)
 		held := r.d.claim(c.token)
-		if held.Role != claim.RoleImplementer || held.State != string(supervise.StateWorking) || held.Session != c.session {
+		if held.Role != claim.RoleImplementer || !claimHeldIn(held, supervise.StateWorking, nil) || held.Session != c.session {
 			t.Fatalf("the claim %s that took task %s's first step is held as %s, %s, in session %q: want an implementer's claim working in the session its agent registered, %q",
 				c.token, task, held.Role, held.State, held.Session, c.session)
 		}

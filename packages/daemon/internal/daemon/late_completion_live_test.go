@@ -881,14 +881,15 @@ func (r *lateCompletionLive) heldTurn(role claim.Role, p phase.Phase, call *pane
 // repeatCompletion waits for the finished role's last turn to end, gives it a second turn by the
 // operator's own task (`legion claims deliver`, lateRepeatTask), and has the stand-in's turn call
 // the `legion` tool with input. It answers the tool's answer, and the moment before the delivery,
-// after which every line of the daemon's for the role's claim is of that call.
+// after which every line of the daemon's for the role's claim is of that call. Under the two-tree
+// proof the daemon that serves can be a build from before the claim words (twoTreeClaimHeldIn).
 func (r *lateCompletionLive) repeatCompletion(role claim.Role, marker string, input map[string]any) (toolResult, time.Time) {
 	t := r.t
 	t.Helper()
 	token := r.token(role)
 	r.await(fmt.Sprintf("the %s's last turn to end", role), time.Minute, func() bool {
-		state := r.claim(token).State
-		return state == string(supervise.StateIdle) || state == string(supervise.StateReady)
+		held := r.claim(token)
+		return twoTreeClaimHeldIn(held, supervise.StateIdle) || twoTreeClaimHeldIn(held, supervise.StateReady)
 	})
 	call := r.panes[token].arm(marker, input, false)
 	task := lateRepeatTask(marker)

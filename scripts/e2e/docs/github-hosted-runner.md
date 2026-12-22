@@ -205,6 +205,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `POD_AIRLOCK_EVIDENCE`
 
+- `POD_UPDATE_SCHEDULING_EVIDENCE_DIR`
+
 - `PREPUSH_STRACE_EVIDENCE_DIR`
 
 - `PRODUCTION_CHECK_LOOK_ID_EVIDENCE_DIR`

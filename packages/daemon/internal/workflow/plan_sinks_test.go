@@ -393,7 +393,7 @@ func TestTheMergeOfTheOneTaskAtItsMergeMovesItsIssueOn(t *testing.T) {
 			place: record.TaskPlace{Kind: record.PlaceMerge}})
 	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().DeletePullRequest(t.Context(), tx, root.Repo, 42) })
 	seedTaskPRs(t, pool, root.Key, "a", "b")
-	merger := seedReleasedAgent(t, pool, root.Key, claim.RoleMerger, claim.NumberedAgentName(claim.RoleMerger, claim.FirstAgentNumber))
+	merger := seedQueuedAgent(t, pool, root.Key, claim.RoleMerger, claim.NumberedAgentName(claim.RoleMerger, claim.FirstAgentNumber))
 	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceMerge}, merger,
 		record.RunEntry{Entry: 1, Task: "Merge the pull request."}, stepClock, true)
 	mustSpend(t, "the merge of b's pull request", applyFacts(t, pool, engine)("merged-b",
@@ -444,7 +444,7 @@ func seedMergeShape(t *testing.T, shape mergeShape) (*pgxpool.Pool, *Engine, rec
 		if task.place.Kind != record.PlaceMerge || task.state != record.TaskRunning {
 			continue
 		}
-		mergers[task.id] = seedReleasedAgent(t, pool, root.Key, claim.RoleMerger, claim.NumberedAgentName(claim.RoleMerger, claim.FirstAgentNumber+i))
+		mergers[task.id] = seedQueuedAgent(t, pool, root.Key, claim.RoleMerger, claim.NumberedAgentName(claim.RoleMerger, claim.FirstAgentNumber+i))
 		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: task.id, Kind: record.PlaceMerge}, mergers[task.id],
 			record.RunEntry{Entry: 1, Task: "Merge the pull request."}, stepClock, true)
 	}

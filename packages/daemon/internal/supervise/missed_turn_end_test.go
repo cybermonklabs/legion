@@ -171,7 +171,7 @@ func TestAMissedEndAfterAnOwnStartRetriesThePhaseTaskWhenTheAgentIsIdle(t *testi
 		h.wantState(StateIdle)
 	})
 
-	t.Run("suspend and resume with a new connection racing an own turn", func(t *testing.T) {
+	t.Run("an operator's stop and retry with a new connection racing an own turn", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t)
 		h.reach(StateReady)
@@ -184,21 +184,21 @@ func TestAMissedEndAfterAnOwnStartRetriesThePhaseTaskWhenTheAgentIsIdle(t *testi
 		h.wantState(StateWorking)
 		task := h.pending().ID
 
-		// Suspension held for the turn's end.
-		if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-			t.Fatalf("suspend mid-turn returned %v, want ErrSuspendHeld", err)
-		}
-
 		// The agent's own start clears busyTurn.
 		h.must(StreamTurnStart{Claim: testToken})
 
-		// The turn ends — the held suspension takes effect.
+		// The operator stops the worker, cutting the turn off. A worker's stop keeps the task of its
+		// phase for the operator's retry (endKeepsTask); the daemon's own end would retire it, and
+		// the relaunch would send only the record of the ended session.
 		h.conn.SetStreaming(false)
-		h.mustQuiet(StreamTurnEnd{Claim: testToken})
-		h.wantState(StateSuspended)
+		h.must(RequestStop{Claim: testToken, By: AskedByOperator})
+		h.wantState(StateQueued)
+		if p := h.claim().Pending; p == nil || p.ID != task {
+			t.Fatalf("the stopped worker holds %+v, want the task %s kept for the retry", p, task)
+		}
 
-		// Resume with a new connection. The Envoy turn races: the agent is busy.
-		h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
+		// The operator's retry relaunches with a new connection. The Envoy turn races: the agent is busy.
+		h.must(RequestAskedRetry{Claim: testToken, By: AskedByOperator})
 		h.wantState(StateLaunching)
 		conn2 := fake.NewConn()
 		h.conns.Register(testToken, conn2)
@@ -311,31 +311,5 @@ func TestAMissedEndAfterAnOwnStartRetriesThePhaseTaskWhenTheAgentIsIdle(t *testi
 			t.Fatalf("sent delivery %s, want %s", sent[0].DeliveryID, task)
 		}
 		h.wantState(StateIdle)
-	})
-
-	t.Run("held suspension applied through the missed end", func(t *testing.T) {
-		t.Parallel()
-		h := newHarness(t)
-		h.reach(StateReady)
-		h.conn.SetStreaming(true)
-		h.conn.FailPrompt(busyRefusal())
-		h.must(RequestDeliver{Claim: testToken, Task: "the phase task", Phase: phase.Implementing, Generation: 7, Entry: 2})
-		h.wantPrompts(1)
-		h.wantState(StateWorking)
-
-		// The agent's own start clears busyTurn.
-		h.must(StreamTurnStart{Claim: testToken})
-
-		// Suspension held for the turn's end.
-		if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-			t.Fatalf("suspend mid-turn returned %v, want ErrSuspendHeld", err)
-		}
-
-		// The end is missed. The sweep finds the agent idle — turnEnded applies the held suspension.
-		h.conn.SetStreaming(false)
-		h.conn.FailPrompt(nil)
-		h.observe(runtime.Alive)
-		h.wantState(StateSuspended)
-		h.wantPrompts(1)
 	})
 }

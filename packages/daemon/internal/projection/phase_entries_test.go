@@ -91,11 +91,11 @@ func TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven(t *testing.T) {
 			Session: "ses_planner_20", GivenEntry: 1},
 		{Token: realToken("LEGION-20", claim.RoleImplementer), Issue: "LEGION-20", Role: claim.RoleImplementer, State: supervise.StateWorking,
 			Session: "ses_implementer_20", GivenEntry: 4},
-		{Token: realToken("LEGION-30", claim.RoleTester), Issue: "LEGION-30", Role: claim.RoleTester, State: supervise.StateSuspended,
+		{Token: realToken("LEGION-30", claim.RoleTester), Issue: "LEGION-30", Role: claim.RoleTester, State: supervise.StateQueued,
 			Session: "ses_tester_30", GivenEntry: 2},
-		{Token: realToken("LEGION-40", claim.RoleReviewer), Issue: "LEGION-40", Role: claim.RoleReviewer, State: supervise.StateRetired,
+		{Token: realToken("LEGION-40", claim.RoleReviewer), Issue: "LEGION-40", Role: claim.RoleReviewer, State: supervise.StateQueued,
 			Session: "ses_reviewer_40", GivenEntry: 1},
-		{Token: realToken("LEGION-60", claim.RoleImplementer), Issue: "LEGION-60", Role: claim.RoleImplementer, State: supervise.StateSuspended,
+		{Token: realToken("LEGION-60", claim.RoleImplementer), Issue: "LEGION-60", Role: claim.RoleImplementer, State: supervise.StateQueued,
 			Session: "ses_implementer_60", GivenEntry: 5},
 		{Token: realToken("LEGION-70", "checker"), Issue: "LEGION-70", Role: "checker", State: supervise.StateIdle,
 			Session: "ses_checker_70", GivenEntry: 1},
@@ -512,7 +512,7 @@ func TestAnIssueShowsTheEntryItsStepsWorkerWasGiven(t *testing.T) {
 	claims := []supervise.Claim{
 		{Token: keyed, Issue: "LEGION-20", Role: claim.RoleTester, State: supervise.StateWorking, Session: "ses_keyed",
 			GivenEntry: 5, Handshake: supervise.EntryHandshake{Entry: 5, Generation: 1, QueuedAt: queued, ConfirmedAt: confirmed}},
-		{Token: realToken("LEGION-20", claim.RoleTester), Issue: "LEGION-20", Role: claim.RoleTester, State: supervise.StateSuspended,
+		{Token: realToken("LEGION-20", claim.RoleTester), Issue: "LEGION-20", Role: claim.RoleTester, State: supervise.StateQueued,
 			Session: "ses_tester", GivenEntry: 2},
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: project, Claims: claims, Now: projectedAt})

@@ -23,8 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
-// claimWorking is the claim state of a role in a turn (the daemon's supervise.ClaimState), the one
-// state the board's cards show a role for.
+// claimWorking is the state a daemon of a release before the API's claim-words entry serves for a
+// claim in a turn (its supervise.ClaimState), beside no inTurn. From the entry on a claim's state is
+// one of the four claim words and never this, and `in_turn.<role>` says whether it is in a turn.
 const claimWorking = "working"
 
 // Label is the label that hands an issue's status to the Legion daemon. The daemon holds its own
@@ -59,24 +60,31 @@ type IssueState struct {
 	// claims is the state of each role's claim, by role: every role the daemon names a claim of,
 	// whatever its state, a `retired` claim and a role Dispatch does not know included.
 	claims map[string]string
+	// inTurn is whether each role's claim is in a turn as its newest `in_turn.<role>` observation
+	// says, by role, for each role a daemon at or above the claim-words entry said it of.
+	inTurn map[string]bool
 }
 
-// RoleClaim is one role with a claim on an issue, and where that claim is in its life (the
-// daemon's supervise.ClaimState: `working`, `idle`, `retired`, or whatever a later daemon names).
+// RoleClaim is one role with a claim on an issue, where that claim is in its life (the daemon's
+// claim word, `queued`, `starting`, `running` or `failed to start`, or from a daemon before the
+// claim-words entry its stored state, `working`, `idle`, `retired`, or whatever a later daemon
+// names), and whether it is in a turn (IssueState's inTurnOf).
 type RoleClaim struct {
-	Role  string `json:"role"`
-	State string `json:"state"`
+	Role   string `json:"role"`
+	State  string `json:"state"`
+	InTurn bool   `json:"in_turn"`
 }
 
 // Observe takes one newest observation into the issue, as legion_current holds it: the field, its
 // value as JSON and when it was recorded. A value that is not the shape the field is read as
 // leaves the field as it stands: the daemon owns the wire shape, and a reader of one names what it
 // expects rather than trusting it. A `null` is the intake's word for a field the newest good read
-// no longer carries (recordObservations), so it clears the slot, the wait and a role's claim; a
-// claim whose value is not a string names no state, and is no claim either. A field this does not
-// name, such as the issue's `tree`, is not part of its state. The slot is decoded by the one
-// decode of the field (ParseSlot), which the stored per-issue facts read it by too. The wait keeps
-// value's own bytes, so a caller hands value over and does not write to it again.
+// no longer carries (recordObservations), so it clears the slot, the wait, a role's claim and
+// whether it is in a turn; a claim whose value is not a string names no state, and is no claim
+// either. A field this does not name, such as the issue's `tree`, is not part of its state. The
+// slot is decoded by the one decode of the field (ParseSlot), which the stored per-issue facts read
+// it by too. The wait keeps value's own bytes, so a caller hands value over and does not write to
+// it again.
 func (s *IssueState) Observe(field string, value []byte, at time.Time) {
 	switch {
 	case field == FieldPhase:
@@ -102,15 +110,36 @@ func (s *IssueState) Observe(field string, value []byte, at time.Time) {
 			s.claims = map[string]string{}
 		}
 		s.claims[role] = state
+	case strings.HasPrefix(field, InTurnFieldPrefix):
+		var inTurn *bool
+		if err := json.Unmarshal(value, &inTurn); err != nil {
+			return
+		}
+		role := strings.TrimPrefix(field, InTurnFieldPrefix)
+		if inTurn == nil {
+			delete(s.inTurn, role)
+			return
+		}
+		if s.inTurn == nil {
+			s.inTurn = map[string]bool{}
+		}
+		s.inTurn[role] = *inTurn
 	}
 }
 
-// Working is the roles of the issue in a turn, their claim `working`, sorted by name: the roles a
-// board card shows. It is never nil, so a card with no role in a turn carries an empty list.
+// inTurnOf is whether role, whose claim is in state, is in a turn: its newest in_turn observation
+// is true, or, from a daemon before the claim-words entry, which says nothing of a turn but by the
+// state, its claim is `working` (WorkingObserved).
+func (s *IssueState) inTurnOf(role, state string) bool {
+	return s.inTurn[role] || state == claimWorking
+}
+
+// Working is the roles of the issue in a turn (inTurnOf), sorted by name: the roles a board card
+// shows. It is never nil, so a card with no role in a turn carries an empty list.
 func (s *IssueState) Working() []string {
 	working := []string{}
 	for role, state := range s.claims {
-		if state == claimWorking {
+		if s.inTurnOf(role, state) {
 			working = append(working, role)
 		}
 	}
@@ -118,21 +147,21 @@ func (s *IssueState) Working() []string {
 	return working
 }
 
-// Roles is every claim of the issue with its state: the roles legionclaim.Roles names first, in
-// that order, which is the order of the default steps and the one an issue's agents are listed in,
-// then every other role by name, so a role a later daemon adds is shown after the ones Dispatch
-// knows rather than dropped. It is never nil.
+// Roles is every claim of the issue with its state and whether it is in a turn (inTurnOf): the
+// roles legionclaim.Roles names first, in that order, which is the order of the default steps and
+// the one an issue's agents are listed in, then every other role by name, so a role a later daemon
+// adds is shown after the ones Dispatch knows rather than dropped. It is never nil.
 func (s *IssueState) Roles() []RoleClaim {
 	roles := make([]RoleClaim, 0, len(s.claims))
 	for _, role := range legionclaim.Roles {
 		if state, held := s.claims[role]; held {
-			roles = append(roles, RoleClaim{Role: role, State: state})
+			roles = append(roles, RoleClaim{Role: role, State: state, InTurn: s.inTurnOf(role, state)})
 		}
 	}
 	known := len(roles)
 	for role, state := range s.claims {
 		if !slices.Contains(legionclaim.Roles, role) {
-			roles = append(roles, RoleClaim{Role: role, State: state})
+			roles = append(roles, RoleClaim{Role: role, State: state, InTurn: s.inTurnOf(role, state)})
 		}
 	}
 	slices.SortFunc(roles[known:], func(a, b RoleClaim) int { return strings.Compare(a.Role, b.Role) })

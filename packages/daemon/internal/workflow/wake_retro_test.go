@@ -14,13 +14,12 @@ import (
 
 // A finding the agent of a retro after a close publishes to the role topic of its tree's root
 // architect, while no live session holds that role, reaches the daemon as the Envoy listener's
-// role_message wake (P6). The tree's close suspended that architect's claim as the daemon's own
-// (suspended_by daemon), which a wake of a released pod never takes; while a retro after a close
+// role_message wake (P6). The tree's close ended that architect's session and left its claim
+// queued, and a wake of an issue out of the workflow starts nothing; while a retro after a close
 // of the tree is open the daemon wakes that claim all the same: one start of the root's architect,
 // marked as that wake (record.SuperviseRequest.RetroWake), of the wake's kind, naming no phase and
 // no run, whose task names the topic the message was published to. Once no retro of the tree is
-// open the same message wakes nothing, as before (s19: TestAWakeDoesNothingOnceTheDaemonTookTheClaimOver
-// and TestAWakeDoesNothingOnceTheIssueHasLeftTheWorkflow). A root a person moved to backlog, which
+// open the same message wakes nothing, as before. A root a person moved to backlog, which
 // leaves the workflow and lingers as a close does but does not close, is woken the same way, and
 // the wake's task does not say that its tree closed.
 func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *testing.T) {
@@ -50,7 +49,7 @@ func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *test
 			r.person(t, "LEGION-209", "done")
 			r.person(t, "LEGION-208", tc.rootTo)
 			lingering(t, r.pool, "LEGION-208")
-			seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "suspended", "daemon", "session-architect")
+			seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "queued", "session-architect")
 
 			mark := lastOutboxID(t, r.pool)
 			token := treeRoleToken(t, "LEGION-208", claim.RoleArchitect)
@@ -112,7 +111,7 @@ func TestARetroWakeStandsForTheHourAfterTheTreesLastRetroEnded(t *testing.T) {
 			r.runTo(t, "LEGION-208", phase.Implementing)
 			r.person(t, "LEGION-208", "done")
 			lingering(t, r.pool, "LEGION-208")
-			seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "suspended", "daemon", "session-architect")
+			seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "queued", "session-architect")
 			if result := r.report(t, "LEGION-208", 1); result.Refusal != nil {
 				t.Fatalf("the report of the root's retro was refused: %+v", result.Refusal)
 			}

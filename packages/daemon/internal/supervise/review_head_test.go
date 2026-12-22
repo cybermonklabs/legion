@@ -60,7 +60,7 @@ func newReviewerHarness(t *testing.T, head string) (*harness, *recordedHead) {
 	c := queuedClaim()
 	c.Token, c.Role = "legion-LEGION-209-reviewer", claim.RoleReviewer
 	h.token = c.Token
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -171,7 +171,7 @@ func TestAReviewersTaskWaitsForAProcessWhoseHeadTheMachineKnows(t *testing.T) {
 		h.m.Wait()
 		earlier := h.store.load(h.token)
 		earlier.ReviewLaunchHead, earlier.ReviewLaunchGeneration = "", 0
-		if err := h.store.PutClaim(h.ctx, earlier); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, earlier); err != nil {
 			t.Fatal(err)
 		}
 		h.restart()
@@ -317,7 +317,7 @@ func TestOnlyAReviewersTaskReadsTheHead(t *testing.T) {
 	recorded := &recordedHead{head: "head-1"}
 	h.deps.ReviewHead = recorded.answer
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -426,7 +426,7 @@ func TestAnotherRolesTurnEndReadsNoReviewHead(t *testing.T) {
 	recorded := &recordedHead{head: "head-1"}
 	h.deps.ReviewHead = recorded.answer
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -459,7 +459,7 @@ func TestDeploymentReviewRolesRelaunchAtTheNewReviewHead(t *testing.T) {
 				t.Fatal(err)
 			}
 			c.Token, c.Role, h.token = token, role, token
-			if err := h.store.PutClaim(h.ctx, c); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			h.start(c)
@@ -570,21 +570,21 @@ func planCriticHarness(t *testing.T, deployment plan.Deployment, read func(conte
 		t.Fatal(err)
 	}
 	c.Token, c.Role, h.token = token, "critic", token
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
 	return h, head
 }
 
-// A later version of the issue's plan changes the type of a role only once the task whose steps
-// name it has stopped (plan.RunningChange), and the task's next start hands the role a phase task
-// of a new entry, which goes to the process its claim already runs: the critic's step reported
-// before the stop, so its process is idle, and nothing launches it again for the new version. That
-// task is decided by the type in force at its entry, not by the type the process was launched for,
-// both ways: changed from review to testing, the critic's next phase task goes to the process it
-// runs; changed from testing to review, the process is started again at the recorded head before
-// it is handed the task, as a review role's launch is.
+// A later version of the issue's plan changes the type of a role only for a step not yet started,
+// or for the next attempt of the running step after a return (plan.RunningChange), and that start
+// hands the role a phase task of a new entry, which goes to the process its claim already runs:
+// the critic's step reported, so its process is idle, and nothing launches it again for the new
+// version. That task is decided by the type in force at its entry, not by the type the process was
+// launched for, both ways: changed from review to testing, the critic's next phase task goes to the
+// process it runs; changed from testing to review, the process is started again at the recorded
+// head before it is handed the task, as a review role's launch is.
 func TestAPlanRolesNewTypeDecidesItsNextEntrysPhaseTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -635,23 +635,31 @@ func TestAPlanRolesNewTypeDecidesItsNextEntrysPhaseTask(t *testing.T) {
 	}
 }
 
-// After a restart, a phase task no prompt carried to an acknowledgement is taken for a turn the
-// agent started by itself only where the claim's role reviews no recorded head
-// (askFirstNeverTakes), by the definition the issue's plan gives the role: the turn is never the
-// task's for the plan's critic of type review; it is the task's, confirmed on the question's word,
-// for the plan's critic of type testing. Where the store does not say what the role is, the turn
-// is not taken, and the task goes again.
-func TestARestartTakesTheAgentsOwnTurnForAPlanRolesTaskOnlyWhereItReviewsNothing(t *testing.T) {
+// After a restart, a phase task is taken for a turn the agent started by itself only where a
+// prompt carried it to an acknowledgement (askFirstNeverTakes): whatever the issue's plan defines
+// the role as — the plan's critic of type review or of type testing — and where the store does not
+// say what the role is, a phase task no prompt carried to an acknowledgement is never the turn's,
+// and goes again. The acknowledged task is the rule's control: the question takes the turn for it,
+// confirmed on the question's word. So is an acknowledged task of a next change, whose prompt
+// carried its start line (unsentStart).
+func TestARestartTakesTheAgentsOwnTurnForAPlanRolesTaskOnlyWhereAPromptCarriedIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		typ   plan.Type
-		err   error
+		name string
+		typ  plan.Type
+		err  error
+		// acknowledged is a task a prompt carried to an acknowledgement (Delivery.DeliveredAt).
+		acknowledged bool
+		// start is a task of a next change, which opens with its start line (Delivery.StartAt,
+		// workingCopyLine).
+		start bool
 		taken bool
 	}{
 		{name: "the plan's critic of type review", typ: plan.TypeReview},
-		{name: "the plan's critic of type testing", typ: plan.TypeTesting, taken: true},
+		{name: "the plan's critic of type testing", typ: plan.TypeTesting},
 		{name: "the plan unread", typ: plan.TypeTesting, err: errors.New("the store did not answer")},
+		{name: "the plan's critic of type testing, whose task a prompt carried to an acknowledgement", typ: plan.TypeTesting, acknowledged: true, taken: true},
+		{name: "an acknowledged task of a next change, whose prompt carried its start line", typ: plan.TypeTesting, acknowledged: true, start: true, taken: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newBareHarness(t)
@@ -673,7 +681,13 @@ func TestARestartTakesTheAgentsOwnTurnForAPlanRolesTaskOnlyWhereItReviewsNothing
 			restored.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "4242:77",
 				Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
 			restored.Pending = &Delivery{ID: "outbox:48", Task: "check the change", Phase: phase.Step, Generation: 1, Entry: 1, QueuedAt: epoch}
-			if err := h.store.PutClaim(h.ctx, restored); err != nil {
+			if tc.acknowledged {
+				restored.Pending.DeliveredAt = epoch
+			}
+			if tc.start {
+				restored.Pending.StartAt = nextChangeAt
+			}
+			if _, err := h.store.PutClaim(h.ctx, restored); err != nil {
 				t.Fatal(err)
 			}
 			if err := h.store.PutDelivery(h.ctx, token, *restored.Pending); err != nil {

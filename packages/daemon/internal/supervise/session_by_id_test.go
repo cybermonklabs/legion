@@ -58,12 +58,17 @@ func byIDClaim(state ClaimState, generation uint64) Claim {
 			Incarnation: "4242:77",
 			Tmux:        &runtime.TmuxLocator{Window: "@1", Pane: "%1"},
 		}
-	case StateSuspended:
-		c.SuspendedBy = SuspendedByOperator
 	case StateFailed:
 		c.FailureCause, c.Failure, c.FailedAt = CauseLaunchRefused, "launch failures ran out", epoch
 		c.Budgets.LaunchFailures = testLimits().LaunchFailures
 	}
+	return c
+}
+
+// unfinishedLaunch is c as the boot restores a launch the previous daemon never finished: its
+// state a launch's, with no process recorded (Claim.UnfinishedLaunch).
+func unfinishedLaunch(c Claim) Claim {
+	c.Locator = nil
 	return c
 }
 
@@ -112,7 +117,7 @@ func newByIDRig(t *testing.T, c Claim, deps func(h *harness)) *byIDRig {
 		deps(h)
 	}
 	h.token = c.Token
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -142,10 +147,10 @@ type refusingLaunchWrites struct {
 	refuse int
 }
 
-func (s *refusingLaunchWrites) PutClaim(ctx context.Context, c Claim) error {
+func (s *refusingLaunchWrites) PutClaim(ctx context.Context, c Claim) (bool, error) {
 	if c.State == StateLaunching && s.refuse > 0 {
 		s.refuse--
-		return errBoom
+		return false, errBoom
 	}
 	return s.memStore.PutClaim(ctx, c)
 }
@@ -315,8 +320,7 @@ func TestEveryLaunchOfAClaimWithASessionAndNoFileNamesItsSession(t *testing.T) {
 		before  func(r *byIDRig)
 		trigger func(r *byIDRig)
 	}
-	suspendedByDaemon := byIDClaim(StateSuspended, 3)
-	suspendedByDaemon.SuspendedBy = SuspendedByDaemon
+	suspendedByDaemon := byIDClaim(StateQueued, 3)
 	spawn := func(r *byIDRig) { r.must(RequestSpawn{Claim: testToken}) }
 	run := func(t *testing.T, p path) {
 		r := newByIDRig(t, p.claim, p.deps)
@@ -336,33 +340,36 @@ func TestEveryLaunchOfAClaimWithASessionAndNoFileNamesItsSession(t *testing.T) {
 	}{
 		{"the operator's retry of a failed claim", []path{{
 			claim:   byIDClaim(StateFailed, 3),
-			trigger: func(r *byIDRig) { r.must(RequestAskedRetry{Claim: testToken, By: SuspendedByOperator}) },
+			trigger: func(r *byIDRig) { r.must(RequestAskedRetry{Claim: testToken, By: AskedByOperator}) },
 		}}},
 		{"the resume of a suspended claim", []path{
 			{
 				name:    "the operator's resume",
-				claim:   byIDClaim(StateSuspended, 3),
-				trigger: func(r *byIDRig) { r.must(RequestResume{Claim: testToken, By: SuspendedByOperator}) },
+				claim:   byIDClaim(StateQueued, 3),
+				trigger: func(r *byIDRig) { r.must(RequestSpawn{Claim: testToken, Exempt: true}) },
 			},
 			{
 				name:  "the resume by rule",
 				claim: suspendedByDaemon,
 				trigger: func(r *byIDRig) {
-					r.must(RequestRuleResume{Claim: testToken, Reason: "the outbox starts the claim's phase"})
+					r.must(RequestSpawn{Claim: testToken})
 				},
 			},
 		}},
-		{"the delivery of a task to a suspended claim", []path{{
-			claim:   byIDClaim(StateSuspended, 3),
-			trigger: func(r *byIDRig) { r.must(RequestDeliver{Claim: testToken, Task: "the next task"}) },
+		{"the start of an ended claim holding a delivered task", []path{{
+			claim: byIDClaim(StateQueued, 3),
+			trigger: func(r *byIDRig) {
+				r.must(RequestDeliver{Claim: testToken, Task: "the next task"})
+				r.must(RequestSpawn{Claim: testToken})
+			},
 		}}},
 		{"the spawn of a queued claim", []path{
 			{
-				name:  "a launch_uncertain claim released to queued",
-				claim: byIDClaim(StateLaunchUncertain, 2),
+				name:  "an unfinished launch released to queued",
+				claim: unfinishedLaunch(byIDClaim(StateLaunching, 2)),
 				before: func(r *byIDRig) {
-					if released, err := r.m.ReleaseUncertainLaunch(r.ctx); err != nil || !released {
-						r.t.Fatalf("release = %t, %v; want the uncertain launch released to queued", released, err)
+					if released, err := r.m.ReleaseUnfinishedLaunch(r.ctx); err != nil || !released {
+						r.t.Fatalf("release = %t, %v; want the unfinished launch released to queued", released, err)
 					}
 				},
 				trigger: spawn,
@@ -439,7 +446,7 @@ func TestEveryLaunchOfAClaimWithASessionAndNoFileNamesItsSession(t *testing.T) {
 // claim as every registration holds them (RecordedHolds).
 func TestAClaimWithASessionAndNoFileResumesTheSessionItsStoreHolds(t *testing.T) {
 	t.Parallel()
-	r := newByIDRig(t, byIDClaim(StateRetired, 3), nil)
+	r := newByIDRig(t, byIDClaim(StateQueued, 3), nil)
 
 	r.must(RequestRetry{Claim: testToken})
 
@@ -483,7 +490,7 @@ func TestAClaimWithASessionAndNoFileResumesTheSessionItsStoreHolds(t *testing.T)
 // claim records no session by then. No Spawn runs while the claim still records the session.
 func TestAClaimWithASessionAndNoFileWhoseStoreHoldsNoneForgetsItOnce(t *testing.T) {
 	t.Parallel()
-	r := newByIDRig(t, byIDClaim(StateRetired, 3), nil)
+	r := newByIDRig(t, byIDClaim(StateQueued, 3), nil)
 	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
 
 	r.must(RequestRetry{Claim: testToken})
@@ -562,7 +569,7 @@ func TestAForgottenSessionIsReportedOnceWhenTheFirstFreshSpawnFails(t *testing.T
 // that is no longer the one it replaces.
 func TestAnOperatorForgetBeforeTheFreshAgentIsReadyClearsTheForgetsCause(t *testing.T) {
 	t.Parallel()
-	r := newByIDRig(t, byIDClaim(StateRetired, 3), nil)
+	r := newByIDRig(t, byIDClaim(StateQueued, 3), nil)
 	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
 	r.must(RequestRetry{Claim: testToken})
 	if built := r.specs.last(t); built.SessionLost != SessionLossGone {
@@ -574,14 +581,13 @@ func TestAnOperatorForgetBeforeTheFreshAgentIsReadyClearsTheForgetsCause(t *test
 	}
 	r.wantState(StateRegistered)
 
-	r.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
-	r.must(RequestForgetSession{Claim: testToken, Session: newSession, By: SuspendedByOperator})
+	r.must(RequestEnd{Claim: testToken})
+	from := len(r.rt.Calls())
+	r.must(RequestFreshSession{Claim: testToken, By: AskedByOperator})
 	if c := r.claim(); c.Abandoned.Session != newSession || c.Session != "" || c.SessionFile != "" {
 		t.Fatalf("the claim abandoned %q and records session %q and file %q after the operator's forget; want %s abandoned and no session",
 			c.Abandoned.Session, c.Session, c.SessionFile, newSession)
 	}
-	from := len(r.rt.Calls())
-	r.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
 
 	starts := r.starts(from)
 	if len(starts) != 1 || starts[0].Method != "Spawn" {
@@ -604,7 +610,7 @@ func TestAnOperatorForgetBeforeTheFreshAgentIsReadyClearsTheForgetsCause(t *test
 // launches the claim at once.
 func TestAFreshSessionRetryBeforeTheFreshAgentRegistersKeepsTheForgetsCause(t *testing.T) {
 	t.Parallel()
-	r := newByIDRig(t, byIDClaim(StateRetired, 3), nil)
+	r := newByIDRig(t, byIDClaim(StateQueued, 3), nil)
 	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
 	r.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom})
 	if err := r.handle(RequestRetry{Claim: testToken}); !errors.Is(err, errBoom) {
@@ -617,7 +623,7 @@ func TestAFreshSessionRetryBeforeTheFreshAgentRegistersKeepsTheForgetsCause(t *t
 	}
 	from := len(r.rt.Calls())
 
-	r.must(RequestAskedRetry{Claim: testToken, FreshSession: true, By: SuspendedByOperator})
+	r.must(RequestAskedRetry{Claim: testToken, FreshSession: true, By: AskedByOperator})
 
 	starts := r.starts(from)
 	if len(starts) != 1 || starts[0].Method != "Spawn" {
@@ -665,11 +671,10 @@ func TestAClaudeCodeClaimWithASessionAndNoFileForgetsItWithoutALookup(t *testing
 // A resume by the session id runs under the id's names, so both are held to the claim before
 // anything starts, as a resume of a file holds the file's (holdRecorded): the session id, and the
 // id an Oh My Pi file `<timestamp>_<id>.jsonl` gives (HoldFileID), under which the lookup by the id
-// finds the file. Another claim holding the file-id name refuses the launch, charged as a hold
-// refusal of a file is, so the claim fails at its launch budget with no start reaching the runtime;
-// and the operator's resume of such a suspended claim is refused before anything changes
-// (resumeRefusal). The rows of a claim that records the file are today's, beside which the rows of
-// a claim that records the id alone are held.
+// finds the file. Another claim holding the file-id name refuses the start of the queued claim
+// before anything changes (spawn, resumeRefusal): no start reaches the runtime, nothing is charged
+// and the claim stays queued. The rows of a claim that records the file are today's, beside which
+// the rows of a claim that records the id alone are held.
 func TestAResumeByIDHoldsTheSessionAndItsFileID(t *testing.T) {
 	t.Parallel()
 	const other = claim.Token("legion-legion-LEGION-209-tester")
@@ -685,20 +690,15 @@ func TestAResumeByIDHoldsTheSessionAndItsFileID(t *testing.T) {
 				r := newByIDRig(t, c, nil)
 				r.store.setHold(Hold{Kind: HoldFileID, Name: idSession}, other)
 
-				if err := r.handle(RequestSpawn{Claim: testToken}); err != nil {
-					var refusal claim.Refusal
-					if !errors.As(err, &refusal) || refusal != claim.SessionHeldRefusal(idSession) {
-						t.Fatalf("the launch = %v; want nil or %v", err, claim.SessionHeldRefusal(idSession))
-					}
-				}
+				err := r.handle(RequestSpawn{Claim: testToken})
+				wantRefusedResume(t, r.harness, err)
 
 				if starts := r.starts(0); len(starts) != 0 {
 					t.Fatalf("the runtime was asked for %s; want no start under a name %s holds", startsText(starts), other)
 				}
-				limit := testLimits().LaunchFailures
-				if c := r.claim(); c.State != StateFailed || c.Budgets.LaunchFailures != limit || !strings.Contains(c.Failure, "recorded for another claim") {
-					t.Fatalf("the claim is %s with %d launch failures (%q); want it failed at its launch budget of %d by the hold's refusal",
-						c.State, c.Budgets.LaunchFailures, c.Failure, limit)
+				if c := r.claim(); c.State != StateQueued || c.Budgets.LaunchFailures != 0 {
+					t.Fatalf("the claim is %s with %d launch failures; want it queued with none: the start is refused before it launches",
+						c.State, c.Budgets.LaunchFailures)
 				}
 			})
 		}
@@ -706,15 +706,15 @@ func TestAResumeByIDHoldsTheSessionAndItsFileID(t *testing.T) {
 	t.Run("the operator's resume", func(t *testing.T) {
 		for _, rec := range records {
 			t.Run(rec.name, func(t *testing.T) {
-				c := byIDClaim(StateSuspended, 3)
+				c := byIDClaim(StateQueued, 3)
 				c.SessionFile = rec.file
 				r := newByIDRig(t, c, nil)
 				r.store.setHold(Hold{Kind: HoldFileID, Name: idSession}, other)
 
-				err := r.handle(RequestResume{Claim: testToken, By: SuspendedByOperator})
+				err := r.handle(RequestSpawn{Claim: testToken, Exempt: true})
 
 				wantRefusedResume(t, r.harness, err)
-				if want := "legion claims forget-session --claim " + string(testToken); !strings.Contains(err.Error(), want) {
+				if want := "ask a fresh session of the agent"; !strings.Contains(err.Error(), want) {
 					t.Errorf("the refusal %q does not name %q", err, want)
 				}
 				if starts := r.starts(0); len(starts) != 0 {

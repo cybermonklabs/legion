@@ -41,7 +41,7 @@ func TestARegistrationRecordsItsConversationAndNothingAClaimDoesDeletesIt(t *tes
 	s := migratedStore(t)
 	c := tmuxClaim(testerToken)
 	c.Role, c.Session = claim.RoleTester, "ses-tester"
-	if err := s.PutClaim(ctx, c); err != nil {
+	if _, err := s.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	first := testerConversation("ses-tester", at(1))
@@ -63,17 +63,17 @@ func TestARegistrationRecordsItsConversationAndNothingAClaimDoesDeletesIt(t *tes
 	}
 	sameConversation(t, got, want)
 
-	suspended := c
-	suspended.State, suspended.SuspendedBy, suspended.Locator = supervise.StateSuspended, supervise.SuspendedByDaemon, nil
-	closed := suspended
-	closed.State, closed.SuspendedBy, closed.Session, closed.SessionFile = supervise.StateRetired, "", "", ""
-	for _, put := range []supervise.Claim{suspended, closed} {
-		if err := s.PutClaim(ctx, put); err != nil {
+	ended := c
+	ended.State, ended.Locator = supervise.StateQueued, nil
+	fresh := ended
+	fresh.Session, fresh.SessionFile = "", ""
+	for _, put := range []supervise.Claim{ended, fresh} {
+		if _, err := s.PutClaim(ctx, put); err != nil {
 			t.Fatal(err)
 		}
 		got, ok, err := s.AgentConversation(ctx, "ses-tester")
 		if err != nil || !ok {
-			t.Fatalf("AgentConversation after the claim went %s = %t, %v; want the row kept", put.State, ok, err)
+			t.Fatalf("AgentConversation after the claim went %s with session %q = %t, %v; want the row kept", put.State, put.Session, ok, err)
 		}
 		sameConversation(t, got, want)
 	}

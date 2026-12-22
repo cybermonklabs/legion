@@ -79,7 +79,7 @@ func keyedReviewerAtADroppedStep(t *testing.T) rigOption {
 		t.Fatalf("retained/fresh names = %s/%s, want reviewer/implementer-2", next[0].Agent, next[1].Agent)
 	}
 	check := next[0]
-	if err := st.PutClaim(ctx, supervise.Claim{Token: reviewer, Project: testProject, Tree: testTree, Issue: testTree,
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: reviewer, Project: testProject, Tree: testTree, Issue: testTree,
 		Role: claim.Role(check.Role), Generation: 1, State: supervise.StateIdle, SessionAgent: check.PlanAgent().ID()}); err != nil {
 		t.Fatalf("store the reviewer's claim at the checker's step: %v", err)
 	}
@@ -358,7 +358,7 @@ func TestALauncherOfADroppedRoleCanReconnectAndStop(t *testing.T) {
 	}
 
 	launcher := redial(t, g, token, loc.Sandbox.Generation, false)
-	if err := restarted.Suspend(g.ctx, loc); err != nil {
+	if err := restarted.Stop(g.ctx, loc); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := launcher.commands(), fmt.Sprintf("stop %d", loc.Sandbox.Generation); got != want {

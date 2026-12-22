@@ -105,7 +105,8 @@
       "defaultBranch": "main",
       "architect": {
         "session": "ses_architect_208",
-        "state": "ready",
+        "state": "running",
+        "inTurn": false,
         "locator": {
           "runtime": "sandbox",
           "claim": "legion-legion-legion-208-architect",
@@ -159,7 +160,8 @@
           "role": "architect",
           "claim": {
             "session": "ses_architect_208",
-            "state": "ready",
+            "state": "running",
+            "inTurn": false,
             "locator": {
               "runtime": "sandbox",
               "claim": "legion-legion-legion-208-architect",
@@ -345,7 +347,6 @@
   },
   "pendingStatusWrites": [],
   "heldOutboxRows": [],
-  "strandedClaims": [],
   "wakesWaiting": [],
   "claimsToRefresh": 1,
   "controllerLocator": {
@@ -564,10 +565,6 @@
             "ephemeral_storage": "2Gi",
             "ephemeral_storage_request": "1Gi"
           }
-        },
-        "idle_release": {
-          "idle_minutes": 10,
-          "backstop_minutes": 60
         },
         "memory_guard": {
           "issue_pods": {

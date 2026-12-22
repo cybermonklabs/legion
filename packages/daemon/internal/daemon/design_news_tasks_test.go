@@ -67,7 +67,7 @@ func TestTheAcceptanceOfATaskAheadOfAnotherIsHeldByItsOwner(t *testing.T) {
 	r := newNewsReconcileRig(t)
 	root := r.member(reconcileRoot, "", phase.Implementing)
 	member := r.acceptingAheadOfB(reconcileChild)
-	own := r.holder(reconcileChild, claim.RoleArchitect, supervise.StateWorking, "", 0)
+	own := r.holder(reconcileChild, claim.RoleArchitect, supervise.StateWorking, 0)
 	var holder record.NewsHolder
 	var held bool
 	r.inTx(func(tx pgx.Tx) error {
@@ -93,7 +93,7 @@ func TestTheSummaryAnswersTheAcceptanceOfATaskAheadOfAnother(t *testing.T) {
 	r.acceptingAheadOfB(reconcileChild)
 	r.told(reconcileRoot, record.AudienceHolder, 5)
 	r.told(reconcileChild, record.AudienceHolder, 4)
-	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, "", 0)
+	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
 	var drafts []memberDraft
 	r.inTx(func(tx pgx.Tx) error {
 		root, err := r.records.Issue(r.ctx, tx, reconcileRoot)

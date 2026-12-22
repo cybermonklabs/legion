@@ -1,0 +1,21 @@
+kind: Changed
+body: |-
+  A new image now reaches a running issue's pod. A daemon start writes one quiet replacement row
+  for each issue with a live claim, and the daemon replaces a pod that runs an older image, with
+  no drift that breaks it, at the pod's next quiet moment: no turn of the issue runs, every role
+  in the pod reports nothing of its own running, no claim is in a decision, and none is in an
+  update round. The end of a turn and a session's report are each such a moment, so the daemon
+  waits on those events rather than on a sweep. Anything that holds the replacement back for a
+  reason time ends has the row judged again one minute on, and a row is deleted only where the
+  claims or the issue's Sandbox name another pod or none. The replacement saves nothing: each role
+  pushes its own work at the end of its turn, and a read of the workspace that finds work origin
+  does not hold keeps the pod and asks the worker of its open step to push it. Such a replacement
+  asks no role anything, opens no update round, logs its own line, and takes one of the openings
+  `pod_update_rounds_per_minute` allows, which it shares with the update rounds the sweep opens.
+  Other drift that drains still waits for the pod to be next made.
+
+  An architect silent over an open acceptance of any task of its plan is told that acceptance
+  again, each acceptance judged by its own run.
+time: 2026-12-15T19:25:15Z
+custom:
+  Issue: INFRA-3570

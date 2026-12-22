@@ -473,10 +473,8 @@ func mnwClosedRoot(t *testing.T, pool *pgxpool.Pool, lingers, members bool) {
 	t.Helper()
 	root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1)
 	root.LingerUntil = new(fixedNow.Add(-30 * time.Minute))
-	claimState := "retired"
 	if lingers {
 		root.LingerUntil = new(fixedNow.Add(30 * time.Minute))
-		claimState = "suspended"
 	}
 	putIssue(t, pool, root)
 	mnwSnapshot(t, pool, mnwRoot)
@@ -493,13 +491,13 @@ func mnwClosedRoot(t *testing.T, pool *pgxpool.Pool, lingers, members bool) {
 			}
 		})
 	}
-	putClaimRow(t, pool, mnwRoot, mnwRoot, "", claim.RoleArchitect, 1, claimState)
+	putClaimRow(t, pool, mnwRoot, mnwRoot, "", claim.RoleArchitect, 1, "queued")
 	switch {
 	case members && lingers:
 		midPhaseChild(t, pool, mnwRoot, mnwMember, phase.Implementing, "in_progress")
 	case members:
 		putIssue(t, pool, mnwIssue(mnwMember, mnwRoot, new(mnwRoot), phase.Done, "backlog", 1))
-		putClaimRow(t, pool, mnwRoot, mnwMember, "", claim.RoleImplementer, 1, "retired")
+		putClaimRow(t, pool, mnwRoot, mnwMember, "", claim.RoleImplementer, 1, "queued")
 	}
 }
 
@@ -598,7 +596,7 @@ func mnwPlacements() []mnwPlacement {
 				mnwSnapshot(t, pool, mnwChild)
 				mnwGate(t, pool, mnwChild)
 				seedLifecycle(t, pool, mnwChild)
-				putClaimRow(t, pool, mnwChild, mnwChild, "", claim.RoleArchitect, 2, "suspended")
+				putClaimRow(t, pool, mnwChild, mnwChild, "", claim.RoleArchitect, 2, "queued")
 				if members {
 					midPhaseChild(t, pool, mnwChild, mnwLeaf, phase.Implementing, "in_progress")
 				}
@@ -1303,10 +1301,10 @@ func TestAMergeDecisionRejectsPossibleRenameLoss(t *testing.T) {
 }
 
 // A lingering root whose tree holds an unfinished member and whose architect stands mid-task: the
-// member's queued idle release, its suspension and its design-news credit, the architect's phase
-// entry and its pending task, and a gate request in flight. A request starts the root's next change
-// in place of today's re-admission, and each stays valid under its own fence: the tree's run does
-// not rise, the architect's entry stands, and no start supersedes its task.
+// member's design-news credit, the architect's phase entry and its pending task, and a gate
+// request in flight. A request starts the root's next change in place of today's re-admission, and
+// each stays valid under its own fence: the tree's run does not rise, the architect's entry stands,
+// and no start supersedes its task.
 func TestARootContinuationKeepsMemberWorkAndArchitectTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1318,11 +1316,6 @@ func TestARootContinuationKeepsMemberWorkAndArchitectTask(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	if _, err := pool.Exec(context.Background(), `insert into issue_releases
-		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, suspended, marked_at)
-		values ('legion', $1, 1, 5, 6, 10, 0, 'implementer', '{}', now())`, mnwMember); err != nil {
-		t.Fatalf("mark the release of %s: %v", mnwMember, err)
-	}
 	before := issue(t, pool, mnwRoot)
 	member := mnwState(t, pool, mnwMember)
 
@@ -1334,13 +1327,6 @@ func TestARootContinuationKeepsMemberWorkAndArchitectTask(t *testing.T) {
 	}
 	if after := mnwState(t, pool, mnwMember); after != member {
 		t.Fatalf("%s after the request = %s, want %s", mnwMember, after, member)
-	}
-	var marked int
-	if err := pool.QueryRow(context.Background(), `select count(*) from issue_releases where issue = $1 and generation = 1`, mnwMember).Scan(&marked); err != nil {
-		t.Fatal(err)
-	}
-	if marked != 1 {
-		t.Fatalf("the idle release marks of %s = %d, want its one", mnwMember, marked)
 	}
 	var row record.PhaseRow
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -1375,11 +1361,11 @@ func TestARootContinuationKeepsMemberWorkAndArchitectTask(t *testing.T) {
 		t.Fatalf("read the architect starts of %s: %v", mnwRoot, err)
 	}
 	entries.Close()
-	// The architect's claim stands suspended with the work of entry 2 still to take, so the
-	// promotion resumes its standing run (workflow's startArchitect): one start that only launches
-	// the claim, with no task and no entry. While it is queued it holds the sweep's send
-	// of entry 2 back (workflow.ArchitectStartPending), and the pass after a lane runs it sends that
-	// entry's work.
+	// The architect's claim stands queued, its session ended by the linger and kept, with the work
+	// of entry 2 still to take, so the promotion resumes its standing run (workflow's
+	// startArchitect): one start that only launches the claim, with no task and no entry. While it
+	// is queued it holds the sweep's send of entry 2 back (workflow.ArchitectStartPending), and the
+	// pass after a lane runs it sends that entry's work.
 	var resumes int
 	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'supervise'
 		and payload->>'op' = 'start' and payload->>'role' = $2 and coalesce(payload->>'task', '') = ''
@@ -1388,7 +1374,7 @@ func TestARootContinuationKeepsMemberWorkAndArchitectTask(t *testing.T) {
 		t.Fatalf("read the architect starts of %s: %v", mnwRoot, err)
 	}
 	if resumes != 1 {
-		t.Fatalf("launch-only architect starts of %s after the request = %d, want one: the promotion resumes its suspended architect on its standing entry %d",
+		t.Fatalf("launch-only architect starts of %s after the request = %d, want one: the promotion resumes its queued architect on its standing entry %d",
 			mnwRoot, resumes, row.Entry)
 	}
 	for _, entry := range sent {
@@ -1863,7 +1849,7 @@ func TestANonMergedRerunAndAnUnfinishedCarryRunAsToday(t *testing.T) {
 		// The hand-over row stands only once the root's linger has ended, and the tree's close
 		// retired every claim of it, the child's own among them (mnwHandedChild).
 		mnwClosedRoot(t, pool, false, false)
-		putClaimRow(t, pool, mnwRoot, mnwChild, "", claim.RoleImplementer, 1, "retired")
+		putClaimRow(t, pool, mnwRoot, mnwChild, "", claim.RoleImplementer, 1, "queued")
 		midPhaseChild(t, pool, mnwRoot, mnwChild, phase.Implementing, "in_progress")
 		mnwSnapshot(t, pool, mnwChild)
 		inTx(t, pool, func(tx pgx.Tx) {

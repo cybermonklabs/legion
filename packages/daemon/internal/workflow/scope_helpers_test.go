@@ -61,10 +61,10 @@ func (e *Engine) repairSilenceOn(ctx context.Context, tx pgx.Tx, issue record.Is
 }
 
 // ownerOn is the suspended owner role of issue, its own root, whose claim's run is run, on the
-// scope of role's step's task (PromotedScope), as the boot reads it (suspendedPhaseOwners).
-func (e *Engine) ownerOn(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, run record.RoleRun) (suspendedOwner, error) {
+// scope of role's step's task (PromotedScope), as the boot reads it (queuedPhaseOwners).
+func (e *Engine) ownerOn(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, run record.RoleRun) (queuedOwner, error) {
 	s, err := e.PromotedScope(ctx, tx, issue, role)
-	return suspendedOwner{scope: s, root: issue, role: role, run: run}, err
+	return queuedOwner{scope: s, root: issue, role: role, run: run}, err
 }
 
 // agentClaim is the claim token of agent on key, in the project the workflow's tests run.

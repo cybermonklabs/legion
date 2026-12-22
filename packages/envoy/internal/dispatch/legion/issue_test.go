@@ -42,8 +42,9 @@ func TestAdmissionHoldSurvivesAStateEventWithoutChangingThePublicBlock(t *testin
 // state, a `retired` one and a role legionclaim.Roles does not name included, the known roles in
 // that list's order (planner before implementer, which no sort by name gives) and the rest after
 // them by name. A claim written `null`, the intake's word for a claim gone, and a claim whose
-// value is no string are no claim. Working is the roles whose claim is `working`, by name, which
-// is the board card's order.
+// value is no string are no claim. These claims are a daemon's before the claim-words entry, which
+// serves no inTurn: Working is the roles whose claim is `working`, by name, which is the board
+// card's order, and each of them is in a turn in Roles too.
 func TestAnIssuesRolesAreTheKnownRolesInTheirOrderThenTheRestByName(t *testing.T) {
 	t.Parallel()
 	var empty IssueState
@@ -68,14 +69,46 @@ func TestAnIssuesRolesAreTheKnownRolesInTheirOrderThenTheRestByName(t *testing.T
 		state.Observe(ClaimFieldPrefix+claim.role, []byte(claim.value), at)
 	}
 	wantRoles := []RoleClaim{
-		{"architect", "retired"}, {"planner", "working"}, {"implementer", "working"}, {"tester", "idle"},
-		{"merger", "idle"}, {"auditor", "working"}, {"zeta", "idle"},
+		{"architect", "retired", false}, {"planner", "working", true}, {"implementer", "working", true}, {"tester", "idle", false},
+		{"merger", "idle", false}, {"auditor", "working", true}, {"zeta", "idle", false},
 	}
 	if got := state.Roles(); !slices.Equal(got, wantRoles) {
 		t.Errorf("the roles are %v, want %v", got, wantRoles)
 	}
 	if got, want := state.Working(), []string{"auditor", "implementer", "planner"}; !slices.Equal(got, want) {
 		t.Errorf("the roles in a turn are %v, want %v", got, want)
+	}
+}
+
+// TestARoleIsInATurnByItsInTurnAndByAnOlderDaemonsWorking: from the daemon API's claim-words entry
+// a claim's word says where it is in its life, `running` for an agent in a turn and for one between
+// turns alike, and `in_turn.<role>` whether it is in a turn. A role is in a turn where its newest
+// in_turn observation is true, and in none where it is false, `null` (the intake's word for a field
+// gone) or no boolean. A daemon before the entry serves no inTurn, and a role whose claim it serves
+// as `working` is in a turn as before. Working and Roles answer the same roles.
+func TestARoleIsInATurnByItsInTurnAndByAnOlderDaemonsWorking(t *testing.T) {
+	t.Parallel()
+	var state IssueState
+	at := time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)
+	for _, observed := range []struct{ field, value string }{
+		{ClaimFieldPrefix + "implementer", `"running"`}, {InTurnFieldPrefix + "implementer", `true`},
+		{ClaimFieldPrefix + "reviewer", `"running"`}, {InTurnFieldPrefix + "reviewer", `false`},
+		{ClaimFieldPrefix + "tester", `"running"`}, {InTurnFieldPrefix + "tester", `true`}, {InTurnFieldPrefix + "tester", `null`},
+		{ClaimFieldPrefix + "architect", `"starting"`}, {InTurnFieldPrefix + "architect", `"true"`},
+		{ClaimFieldPrefix + "planner", `"working"`},
+		{ClaimFieldPrefix + "merger", `"failed to start"`}, {InTurnFieldPrefix + "merger", `false`},
+	} {
+		state.Observe(observed.field, []byte(observed.value), at)
+	}
+	if got, want := state.Working(), []string{"implementer", "planner"}; !slices.Equal(got, want) {
+		t.Errorf("the roles in a turn are %v, want %v: the implementer's in_turn is true and the planner's older claim is working", got, want)
+	}
+	wantRoles := []RoleClaim{
+		{"architect", "starting", false}, {"planner", "working", true}, {"implementer", "running", true},
+		{"tester", "running", false}, {"reviewer", "running", false}, {"merger", "failed to start", false},
+	}
+	if got := state.Roles(); !slices.Equal(got, wantRoles) {
+		t.Errorf("the roles are %v, want %v", got, wantRoles)
 	}
 }
 
@@ -187,7 +220,7 @@ func TestReadIssueReadsOneIssueItsProjectsAdmissionAndWhetherItsPhaseWasSeenToSt
 	if slot := first.State.Slot; slot == nil || *slot != 0 {
 		t.Errorf("INFRA-1's slot is %v, want 0", slot)
 	}
-	if got, want := first.State.Roles(), []RoleClaim{{"implementer", "idle"}}; !slices.Equal(got, want) {
+	if got, want := first.State.Roles(), []RoleClaim{{"implementer", "idle", false}}; !slices.Equal(got, want) {
 		t.Errorf("INFRA-1's roles are %v, want %v: the reviewer's claim is gone, and INFRA-2's tester is another issue's", got, want)
 	}
 	var gotWait, wantWait map[string]any

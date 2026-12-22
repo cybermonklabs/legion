@@ -2,7 +2,6 @@ package supervise
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -219,16 +218,14 @@ type EndedWork struct {
 	// one, which is a turn the stream showed begin, one an earlier daemon's process was in, or
 	// one the agent's busy answer said it was in (recordBusyTurn). A claim working for nothing
 	// that runs is in no turn (endState): one whose compaction has no turn under it (compactStart
-	// puts the claim in working in no turn), and one whose held suspension runs at the end of its
-	// turn or its compaction (suspendHeldAtEnd). TaskTurn is whether the pending task's turn was
+	// puts the claim in working in no turn). TaskTurn is whether the pending task's turn was
 	// cut off: the decision that let the process go took the task back from it (interrupted,
 	// Machine.cutTurnOf), whatever the claim's state, or a turn was running and had confirmed the
 	// task. So TaskTurn can stand without Turn: a turn that ended while its prompt's result was
 	// still to come leaves the claim idle with the task confirmed, and a death, a displacement, a
 	// repoint, a stale-plugin relaunch or a paced wake's turn takes that task back, to be sent
 	// again as interrupted (Delivery.message). A confirmed task no decision takes back is in no
-	// turn cut off: that of the held stop at a turn's end, which settle retires, and that of an
-	// idle claim whose let-go takes nothing back (suspendNow).
+	// turn cut off: that of an idle claim whose let-go takes nothing back (endNow).
 	Turn     bool `json:"turn,omitempty"`
 	TaskTurn bool `json:"taskTurn,omitempty"`
 	// Background is whether the process's own last activity report of its launch said background
@@ -330,15 +327,15 @@ type ActivityReport struct {
 // — a spawn, a resume, a retry, and every relaunch whose process an earlier step of the same
 // recovery already let go — the boot's relaunch of a death the daemon before it decided, whose
 // let-go records nothing over that decided end (relaunchRecordedDeath, recordEnd), and a
-// retirement that ends the claim's work on purpose, the tree's or the issue's close and the
-// agent's own exit (retire). endStopped is a stop's (RequestStop: `legion claims stop`, the
+// session end that ends the claim's work on purpose, the tree's or the issue's close and the
+// agent's own exit (end, exit). endStopped is a stop's (RequestStop: `legion claims stop`, the
 // operator's close of a tree stopping its other agents, and the daemon stopping a controller it
 // launched once the deployment leaves the controller to its operator), since every retry that
 // keeps the session relaunches a stopped agent on the session its claim records — the
 // operator's (`legion claims retry`: RequestAskedRetry for an architect or a worker whose issue
 // works no phase of its role, and the workflow's start of that phase, below, for a worker in its
-// phase), the controller keeper's retry of a retired controller (daemon's controllerKeeper.keep,
-// RequestRetry) and the workflow's start of a retired worker's phase (daemon's
+// phase), the controller keeper's retry of a failed controller (daemon's controllerKeeper.keep,
+// RequestRetry) and the workflow's start of a queued worker's phase (daemon's
 // outbox.supervise, RequestRetry) — and that session's next turn reads what the stop ended
 // (dispatch://INFRA-3276 R3). endDisplaced and endFromOutside are the two causes of a process
 // found gone through no fault of its own, which recordDisplaced records, and they say who ended
@@ -416,35 +413,30 @@ const (
 	pastBoundCause    = "its turn stayed open longer than "
 )
 
-// endSuspended is a suspension's cause, naming who suspended the claim.
-func endSuspended(by SuspendSource) string { return fmt.Sprintf("it was suspended (%s)", by) }
-
-// The suspension causes keepsWakePlace compares against, built once rather than at every let-go.
-var (
-	endSuspendedByController = endSuspended(SuspendedByController)
-	endSuspendedByOperator   = endSuspended(SuspendedByOperator)
-)
+// endEnded is the daemon's own end of a claim's session (RequestEnd, ended).
+const endEnded = "the daemon ended its session"
 
 // keepsWakePlace is whether a let-go under cause keeps a waiting launch's position for the claim's
-// next launch (Machine.keepWakePlace): the controller's or the operator's stop (endStopped) or
-// suspension. Any other end — a daemon's park or close, a pause, a retirement — keeps no position
-// of its own: the waiting launch gives its place up, and a position an earlier suspension or stop
-// kept stays as it stands unless the pacer let out a place it returned, which spends it, or the
-// claim's next let-out or ready agent ends it (Machine.letGo).
+// next launch (Machine.keepWakePlace): the controller's or the operator's stop (endStopped). A
+// fresh session keeps one too, by its request rather than its cause (freshSessionOf). Any other
+// end — the daemon's end of a session, a close, a pause, a retirement — keeps no position of its
+// own: the waiting launch gives its place up, and a position an earlier stop kept stays as it
+// stands unless the pacer let out a place it returned, which spends it, or the claim's next
+// let-out or ready agent ends it (Machine.letGo).
 func keepsWakePlace(cause string) bool {
-	return cause == endStopped || cause == endSuspendedByController || cause == endSuspendedByOperator
+	return cause == endStopped
 }
 
 // stopsFirst is whether a launch that lets the claim's process go under cause stops that process
 // before its start (launchTry.stopFirst, launchTries): every replacement of a process that still
-// runs and that nothing else asked to stop — a stale plugin (relaunchStale, staleRegistration), a
-// stale address (repoint), a reviewer's moved head (relaunchAtReviewHead), the stall backstop
+// runs and that nothing else asked to stop — a stale plugin (relaunchStale), a stale address
+// (repoint), a reviewer's moved head (relaunchAtReviewHead), the stall backstop
 // (backstopStalledTurn) and a controller turn past its bound (endTurnPastBound). The start waits
 // that process out (runtime.Runtime's Resume), and the tmux runtime waits its whole stop grace for
 // a pane nobody told to exit and then refuses the start, which the launch would charge as a launch
 // failure. A process found gone (died, displaced, endedFromOutside) has nothing to stop, and a
 // prompt retirement and a registration deadline stop their process before they relaunch
-// (suspendProcess), so neither kind is here.
+// (stopProcess), so neither kind is here.
 func stopsFirst(cause string) bool {
 	switch cause {
 	case endStalePlugin, endRepointed, endReviewHead, endReviewTurn:
@@ -473,8 +465,8 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // recorded already (EndedWork.Generation), and for a process whose end is decided
 // (Claim.DeathCharged): the decision recorded what that end ended before it decided it, died
 // and endedFromOutside alike, or found nothing worth recording, and that stands through every
-// let-go of that process — the relaunch's, run in the decision or at a wake's turn, a held
-// suspension's, a failure's — and every later report of it. Read again here, the launch's
+// let-go of that process — the relaunch's, run in the decision or at a wake's turn, an end of the
+// session's, a failure's — and every later report of it. Read again here, the launch's
 // activity could answer otherwise than it did for the decision, a store that refuses the read
 // among them, and a role whose death ended nothing worth telling would be told that its process
 // died (queueRelaunch). A verdict that finds the process running clears the decision
@@ -508,12 +500,10 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // (compactionLostProcess), until the let-go, which a parked relaunch makes a wake's turn after the
 // death or the displacement that calls this first, a turn's start or end over the claim
 // (turnStarted, turnStartedWhileBusy, turnEnded), or a running verdict that gives it back
-// (returnDroppedCompaction); and while a held suspension runs at the end of the turn or the
-// compaction the claim was working for (suspendHeldAtEnd). The let-go there cuts off no
-// turn: the record is not Turn, its task is in no turn cut off unless the let-go's own decision
-// takes it back (above), and whether the process ran a turn is read from the state that
-// compaction or that end gives the claim back in, ready or idle. A turn Oh My Pi started under
-// the compaction (compacting.inTurn) is a turn as any other.
+// (returnDroppedCompaction). The let-go there cuts off no turn: the record is not Turn, its task is
+// in no turn cut off unless the let-go's own decision takes it back (above), and whether the
+// process ran a turn is read from the state that compaction gives the claim back in, ready or
+// idle. A turn Oh My Pi started under the compaction (compacting.inTurn) is a turn as any other.
 //
 // A record written here is new words, so a prompt that carried the sentence of the record it
 // replaces carried none of this one: the mark of such a prompt goes (Machine.carried), and only a
@@ -528,7 +518,7 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // sentence, and letGo, which calls this first, ends the mark with the process.
 //
 // It writes nothing itself: the record is a field of the claim, and the let-go's own write — the
-// launch's, the suspension's, the failure's, the retirement's, the death's charge, or the decision
+// launch's, the end of the session's, the failure's, the retirement's, the death's charge, or the decision
 // of an end from outside the pod (endedFromOutside) — carries it, and the untelling with it. So it
 // costs the relaunch one read and waits for nothing else.
 //
@@ -575,8 +565,7 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 	// result came leaves the claim idle with the task confirmed, and a take-back from there sends
 	// it again as interrupted, behind this record's sentence (Delivery.message). Where a turn was
 	// running, a task it confirmed was in it. A confirmed task no decision takes back is in no
-	// turn cut off: the turn whose end runs a held suspension (suspendHeldAtEnd), whose task
-	// settle retires instead, and an idle claim's let-go that takes nothing back (suspendNow).
+	// turn cut off: an idle claim's let-go that takes nothing back (endNow).
 	if p := m.claim.Pending; p != nil {
 		taken := m.cutTurnOf != "" && p.ID == m.cutTurnOf
 		ended.TaskTurn = taken || (ended.Turn && !p.ConfirmedAt.IsZero())
@@ -648,8 +637,7 @@ func (m *Machine) recordGoneEnd(ctx context.Context, cause string, death runtime
 
 // endState is the claim's state as a let-go reads it for the turn it cuts off (recordEnd): the
 // claim's own, except for a claim stored working for nothing that runs, which reads as the state
-// it is given back in. That is the state a held suspension running at the end of the turn or the
-// compaction the claim was working for finds it in (Machine.heldStopBack); and, for a claim working
+// it is given back in: for a claim working
 // for a compaction with no turn started under it, the compaction in flight or the one a gone
 // verdict dropped with its process (Machine.compacting, Machine.lostCompaction), the state that
 // compaction took the claim from, or idle once a turn ended under it (compacting.back). A turn
@@ -659,9 +647,6 @@ func (m *Machine) recordGoneEnd(ctx context.Context, cause string, death runtime
 func (m *Machine) endState() ClaimState {
 	if m.claim.State != StateWorking {
 		return m.claim.State
-	}
-	if m.heldStopBack != "" {
-		return m.heldStopBack
 	}
 	run := m.compacting
 	if run == nil {

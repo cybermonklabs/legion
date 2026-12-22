@@ -27,49 +27,49 @@ func TestIssueSuspensionFencesReadmissionAndWaitsForAllStoredRoles(t *testing.T)
 		wantAct  bool
 		wantWait string
 	}{
-		{name: "every role stopped", state: supervise.StateSuspended, wantAct: true},
+		{name: "every role stopped", state: supervise.StateQueued, wantAct: true},
 		{name: "held turn", state: supervise.StateWorking, wantWait: "stored claim"},
 		{name: "initial launch", state: supervise.StateLaunching, wantWait: "stored claim"},
-		{name: "uncertain launch", state: supervise.StateLaunchUncertain, wantWait: "stored claim"},
-		{name: "root readmitted before a new claim", state: supervise.StateSuspended, change: "update issues set generation=2, linger_until=null where key='LEGION-208'"},
+		{name: "uncertain launch", state: supervise.StateLaunching, wantWait: "stored claim"},
+		{name: "root readmitted before a new claim", state: supervise.StateQueued, change: "update issues set generation=2, linger_until=null where key='LEGION-208'"},
 		{name: "newer start already ran", state: supervise.StateWorking, start: 11},
 		// A queued start row is not a start yet, and most such rows never become one: the outbox's
 		// own start fence declines a start of the run this close ended, and its lingering-tree guard
 		// declines one written while the tree lingers. Finishing the suspension on a row like that
 		// would release nothing and leave the Sandbox, the pod and its disk standing with no row
 		// left to try, so the close acts and the declined row costs the tree nothing.
-		{name: "a queued start the outbox will decline", state: supervise.StateSuspended, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-208','{"op":"start","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`, wantAct: true},
+		{name: "a queued start the outbox will decline", state: supervise.StateQueued, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-208','{"op":"start","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`, wantAct: true},
 		// A production check's look is the one start a lingering tree still runs, so this row will
 		// take the pod the close would delete under it. Its role is the implementer's because a
 		// look is only ever a role that works a check (record.SuperviseRequest's own validation
 		// refuses a checkLook on any other), where the declined row above it is a plain start of
 		// the architect; the fence reads the look and not the role.
-		{name: "a queued check look start", state: supervise.StateSuspended, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-208','{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"checkLook":1}',0,now(),'')`},
+		{name: "a queued check look start", state: supervise.StateQueued, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-208','{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"checkLook":1}',0,now(),'')`},
 		// The two starts of the retro Legion runs after a close run on an issue out of the workflow
 		// too, as a look does: the retro's own start of its agent, which resumes or launches in the
 		// pod the close would delete, and the root architect's wake for the finding that retro
 		// publishes to its role topic. The retro's own end queues the next close.
-		{name: "a queued retro start of the implementer", state: supervise.StateSuspended, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-208','{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"retroRun":1}',0,now(),'')`},
-		{name: "a queued wake of the root architect for an open retro", state: supervise.StateSuspended, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-208','{"op":"start","tree":"LEGION-208","role":"architect","generation":1,"retroWake":true,"wakeKind":"role_message"}',0,now(),'')`},
-		{name: "role stop still pending", state: supervise.StateSuspended, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (9,'supervise','LEGION-208','{"op":"suspend","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`, wantWait: "role stop effects"},
-		{name: "issue close still pending", state: supervise.StateRetired, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (9,'supervise','LEGION-208','{"op":"issue_close","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`, wantWait: "role stop effects"},
-		// A stopped task's step stop is a role stop like a suspend (workflow's stopTask), so a close
-		// waits for it too, rather than deleting the Sandbox under the stop.
-		{name: "a stopped task's step stop still pending", state: supervise.StateSuspended, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (9,'supervise','LEGION-208','{"op":"step_stop","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`, wantWait: "role stop effects"},
-		{name: "tree cleanup already reserved", state: supervise.StateSuspended, change: `update tree_lifecycles set cleanup_started = true where tree = 'LEGION-208'`},
+		{name: "a queued retro start of the implementer", state: supervise.StateQueued, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-208','{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"retroRun":1}',0,now(),'')`},
+		{name: "a queued wake of the root architect for an open retro", state: supervise.StateQueued, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-208','{"op":"start","tree":"LEGION-208","role":"architect","generation":1,"retroWake":true,"wakeKind":"role_message"}',0,now(),'')`},
+		{name: "role stop still pending", state: supervise.StateQueued, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (9,'supervise','LEGION-208','{"op":"end_session","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`, wantWait: "role stop effects"},
+		{name: "issue close still pending", state: supervise.StateQueued, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (9,'supervise','LEGION-208','{"op":"issue_close","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`, wantWait: "role stop effects"},
+		// A stopped task's step stop is a role stop like an end_session (workflow's stopTask), so a
+		// close waits for it too, rather than deleting the Sandbox under the stop.
+		{name: "a stopped task's step stop still pending", state: supervise.StateQueued, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (9,'supervise','LEGION-208','{"op":"step_stop","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`, wantWait: "role stop effects"},
+		{name: "tree cleanup already reserved", state: supervise.StateQueued, change: `update tree_lifecycles set cleanup_started = true where tree = 'LEGION-208'`},
 		// The close deletes the issue's Sandbox in every case, so the state a stop left a claim in
 		// decides nothing beyond whether it may still hold a process: the suspended claim of the
 		// first case, a failed one and a retired one each let the close through, since the Sandbox
 		// owns nothing any of them still needs — its disk went with the pod, and the issue's next
 		// launch writes the role Secrets again.
 		{name: "a failed claim does not hold the close", state: supervise.StateFailed, wantAct: true},
-		{name: "every claim retired", state: supervise.StateRetired, wantAct: true},
-		{name: "a close of a run a newer start superseded", state: supervise.StateRetired, start: 11},
+		{name: "every claim retired", state: supervise.StateQueued, wantAct: true},
+		{name: "a close of a run a newer start superseded", state: supervise.StateQueued, start: 11},
 		// A member closed under a lingering root keeps a status the workflow runs in, so the run is
 		// over by the root's lingering alone and the restart fence is the last thing between the
 		// close and the member's Sandbox: a queued start row the outbox will decline must not hold
 		// that Sandbox open either.
-		{name: "a member of a lingering tree", issue: childIssue, state: supervise.StateSuspended, seeds: []record.Issue{{Key: childIssue, Tree: rootIssue,
+		{name: "a member of a lingering tree", issue: childIssue, state: supervise.StateQueued, seeds: []record.Issue{{Key: childIssue, Tree: rootIssue,
 			Project: "LEGION", Title: "member", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}},
 			change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-209','{"op":"start","tree":"LEGION-208","role":"implementer","generation":1}',0,now(),'')`, wantAct: true},
 	} {
@@ -89,7 +89,7 @@ func TestIssueSuspensionFencesReadmissionAndWaitsForAllStoredRoles(t *testing.T)
 			}
 			c := supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: issue,
 				Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: tc.state, LastStartRow: tc.start}
-			if err := st.PutClaim(ctx, c); err != nil {
+			if _, err := st.PutClaim(ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			for _, seed := range tc.seeds {
@@ -131,19 +131,18 @@ func cleanupStarted(t *testing.T, st *Store) bool {
 // roles). When the check closes first, its close queues an issue_suspend for the child, and the
 // retro's agent still holds the pod: the suspension reads no retro, only the claims of the issue,
 // so it waits on the agent's claim for as long as that claim may run, working or idle, and acts
-// once the idle pass released the agent or the retro's end retired its claim, as it acts on any
-// issue whose claims all stand stopped. The test seeds two stored states for the tester's claim:
-// retired (the row "the check closes first") or suspended by the daemon (the row "the checker
-// suspended by the daemon"). Neither holds the pod, and neither changes what the agent's claim
-// decides.
+// once the agent's session has ended (queued) or the agent failed, as it acts on any issue whose
+// claims all run nothing. The test seeds two stored states for the tester's claim: queued (its
+// check closed, or the daemon ended its session; both leave it so) and failed. Neither holds the
+// pod, and neither changes what the agent's claim decides.
 func TestAnIssueSuspensionWaitsForAnOpenRetroAfterItsCheckCloses(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		checker supervise.Claim
 	}{
-		{name: "the check closes first", checker: supervise.Claim{State: supervise.StateRetired}},
-		{name: "the checker suspended by the daemon", checker: supervise.Claim{State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon}},
+		{name: "the checker's session ended", checker: supervise.Claim{State: supervise.StateQueued}},
+		{name: "the checker failed", checker: supervise.Claim{State: supervise.StateFailed}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)
@@ -162,7 +161,7 @@ func TestAnIssueSuspensionWaitsForAnOpenRetroAfterItsCheckCloses(t *testing.T) {
 			put := func(c supervise.Claim) {
 				t.Helper()
 				c.Project, c.Tree, c.Issue, c.TreeEpoch, c.Generation = "legion", rootIssue, childIssue, 1, 1
-				if err := st.PutClaim(ctx, c); err != nil {
+				if _, err := st.PutClaim(ctx, c); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -177,8 +176,8 @@ func TestAnIssueSuspensionWaitsForAnOpenRetroAfterItsCheckCloses(t *testing.T) {
 			}{
 				{name: "the retro's agent working", agent: supervise.Claim{State: supervise.StateWorking}, wantWait: true},
 				{name: "the retro's agent idle", agent: supervise.Claim{State: supervise.StateIdle}, wantWait: true},
-				{name: "the retro's agent released by the idle pass", agent: supervise.Claim{State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased}},
-				{name: "the retro's agent retired", agent: supervise.Claim{State: supervise.StateRetired}},
+				{name: "the retro's agent whose session ended", agent: supervise.Claim{State: supervise.StateQueued}},
+				{name: "the retro's agent failed", agent: supervise.Claim{State: supervise.StateFailed}},
 			} {
 				t.Run(step.name, func(t *testing.T) {
 					agent := step.agent

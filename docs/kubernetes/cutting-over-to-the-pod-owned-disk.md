@@ -46,7 +46,7 @@ The cutover, in this order:
 3. **Leave none running.**
    Step 1's listing prints no pod before the next step, unless it is the pod of an issue whose loss you have chosen to accept.
    An issue nobody stops still cuts over, and when depends on its claims.
-   One whose claims are suspended, stopped in step 2 or before the upgrade, cuts over at its next launch, whenever that launch comes, since any launch replaces a Sandbox of the previous shape.
+   One whose claims were stopped in step 2 or before the upgrade cuts over at its next launch, whenever that launch comes, since any launch replaces a Sandbox of the previous shape.
    One whose claims are live has no such grace:
    its launch is the boot itself, which replaces its Sandbox and deletes the volume, taking whatever was unpushed, before step 6's census can be read.
    The census logs before anything is relaunched, so it still names that Sandbox, as work to do, when the Sandbox and its disk are already gone;

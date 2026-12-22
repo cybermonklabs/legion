@@ -33,8 +33,8 @@ func (r *Runtime) SuspendIssue(ctx context.Context, issue, tree string, authoriz
 	return err
 }
 
-// ReleaseIssue is the teardown of a release, which leaves the issue in the workflow: the idle
-// release and the release of a pod no claim of the issue can use (runtime.IssueReleaser). It ends
+// ReleaseIssue is the teardown of a release, which leaves the issue in the workflow: the release
+// of a pod no claim of the issue can use (runtime.IssueReleaser). It ends
 // the pod as SuspendIssue does, under the same launch turn and after the same authorize. Then a
 // Sandbox that owns the issue's kept volume (ownsKeptVolume) is kept, Suspended, with its uid and
 // the claim of its volume, for the issue's next pod, which mounts that claim (issuePod.disk). The
@@ -151,7 +151,7 @@ func (r *Runtime) endIssuePod(ctx context.Context, issue, tree string, authorize
 	// The pod the suspension ends is ended by the daemon, and the suspension, naming nothing beside
 	// the mode, records that under daemonSuspendedAct before its patch is sent, the reset mark's
 	// merge patch as the JSON patch (daemonEnd, suspendOver), so the end reads as the daemon's
-	// own rather than as something outside the pod ending it. The idle release's teardown comes
+	// own rather than as something outside the pod ending it. A release's teardown comes
 	// through here too: both are this one effect on the issue's pod. A Sandbox a try of its own
 	// already suspended takes no second suspension, since that try made the record its patch
 	// needed.

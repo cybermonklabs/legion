@@ -51,7 +51,6 @@ func TestChargesDecidesEveryOutcome(t *testing.T) {
 		runtime.OutcomeProcessDied:                true,
 		runtime.OutcomeLaunchFailed:               true,
 		runtime.OutcomeNeverRegistered:            true,
-		runtime.OutcomeStalePlugin:                true,
 		runtime.OutcomeEarlierReleaseProcessEnded: false,
 		runtime.OutcomeResumeByAgentUnregistered:  false,
 	}
@@ -215,7 +214,7 @@ func TestABusyAnswerOnEachPromptPathKeepsTheClaimAndTheTaskWaitsUnread(t *testin
 			for answered := 1; answered <= testLimits().PromptFailures+1; answered++ {
 				path.answer(h)
 				h.wantBudgets(Budgets{})
-				h.wantCalls("Suspend", 0)
+				h.wantCalls("Stop", 0)
 				if p := h.pending(); !p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
 					t.Fatalf("after busy answer %d the task is %+v, want it waiting unread and unconfirmed", answered, p)
 				}

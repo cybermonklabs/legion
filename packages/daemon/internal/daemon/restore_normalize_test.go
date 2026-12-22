@@ -33,16 +33,16 @@ func TestABootWritesBackTheDeathChargeItsNormalizationClears(t *testing.T) {
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	suspended := earlierBootClaim(project, token, "LEGION-951", "ses_951", supervise.StateSuspended, 1)
-	suspended.Locator, suspended.CapabilityHash, suspended.SuspendedBy = nil, nil, supervise.SuspendedByOperator
+	suspended := earlierBootClaim(project, token, "LEGION-951", "ses_951", supervise.StateQueued, 1)
+	suspended.Locator, suspended.CapabilityHash = nil, nil
 	suspended.DeathCharged = true
-	if err := st.PutClaim(ctx, suspended); err != nil {
+	if _, err := st.PutClaim(ctx, suspended); err != nil {
 		t.Fatalf("record %s: %v", token, err)
 	}
 
 	d := startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 
-	if got := d.claim(token); got.State != string(supervise.StateSuspended) {
+	if got := d.claim(token); !claimHeldIn(got, supervise.StateQueued, nil) {
 		t.Fatalf("%s is %s after the boot, want suspended as it was stored", token, got.State)
 	}
 	var charged bool

@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -27,13 +26,13 @@ type releaseRefusingStore struct {
 	refuse map[claim.Token]bool
 }
 
-func (s *releaseRefusingStore) PutClaim(ctx context.Context, c supervise.Claim) error {
+func (s *releaseRefusingStore) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
 	s.mu.Lock()
 	refuse := c.State == supervise.StateQueued && s.refuse[c.Token]
 	delete(s.refuse, c.Token)
 	s.mu.Unlock()
 	if refuse {
-		return &pgconn.PgError{Code: "23514", Message: `new row for relation "claims" violates check constraint "claims_state_check"`,
+		return false, &pgconn.PgError{Code: "23514", Message: `new row for relation "claims" violates check constraint "claims_state_check"`,
 			Severity: "ERROR", ConstraintName: "claims_state_check"}
 	}
 	return s.outboxClaimStore.PutClaim(ctx, c)
@@ -91,7 +90,7 @@ func newBootRigEdited(t *testing.T, n int, store supervise.Store, edit func([]su
 	// The store holds each claim and its delivery as the boot reads them back, so a machine that
 	// reads its row again after a refused write (supervise's settleRefusal) finds the task it holds.
 	for _, c := range r.claims {
-		if err := store.PutClaim(context.Background(), supervise.StoredClaim(c)); err != nil {
+		if _, err := store.PutClaim(context.Background(), supervise.StoredClaim(c)); err != nil {
 			t.Fatal(err)
 		}
 		if c.Pending != nil {
@@ -219,37 +218,6 @@ func TestABootRelaunchesRecordedDeathsAheadOfTheUnfinishedLaunches(t *testing.T)
 	m, _ := r.sup.Machine(r.claims[dead].Token)
 	if got := m.View().Claim.Budgets; got.Deaths != 1 || got.LaunchFailures != 1 {
 		t.Fatalf("the recorded death's claim has budgets %+v, want the one death the previous daemon charged and its one launch failure", got)
-	}
-}
-
-// A recorded death whose claim holds a suspension is placed in no queue. The death's own report
-// ends that hold as a suspension, and the replay leaves it to that report (supervise's
-// relaunchRecordedDeath), so a place taken for it would be given up again, and one that went
-// unbound until its turn would let nothing out and put every wake behind it an interval late.
-func TestABootPlacesNoRelaunchForARecordedDeathWithAHeldSuspension(t *testing.T) {
-	t.Parallel()
-	const n = 4
-	r := newBootRig(t, n, &outboxClaimStore{}, recordedDeathOwed(t, time.Now().UTC().Add(-150*time.Second)))
-	dead := r.claims[n].Token
-	m, _ := r.sup.Machine(dead)
-	if err := m.Handle(context.Background(), supervise.RequestSuspend{Claim: dead, By: supervise.SuspendedByOperator}); err != nil && !errors.Is(err, supervise.ErrSuspendHeld) {
-		t.Fatal(err)
-	}
-	if !m.View().Claim.SuspensionHeld {
-		t.Fatalf("the operator's suspension of the restored working claim is not held, state %s", m.View().Claim.State)
-	}
-
-	if refused := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims[:n])), dead); len(refused) != 0 {
-		t.Fatalf("the relaunch refused %v", refused)
-	}
-
-	r.wantSpawned(n - 1)
-	for i := n - 2; i >= 0; i-- {
-		r.wantWaitingAt(i, n-1-i)
-	}
-	r.wantNextTurn(n)
-	if held := m.View().WakeWaiting; held != nil {
-		t.Fatalf("the suspended claim waits on wake %+v, want none: its death's report ends the hold", *held)
 	}
 }
 

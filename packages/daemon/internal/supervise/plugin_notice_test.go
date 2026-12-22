@@ -22,7 +22,7 @@ func TestAdmitNoticeKeepsAnOwnerWhosePluginMeetsTheFloor(t *testing.T) {
 		t.Fatalf("the compatible owner queued a wake: %+v", wake)
 	}
 	h.wantStarts(h.token, 1)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 }
 
 func TestAdmitNoticeRechecksTheNoticeAtThePacedTurn(t *testing.T) {
@@ -53,7 +53,7 @@ func TestAdmitNoticeRechecksTheNoticeAtThePacedTurn(t *testing.T) {
 			}
 			wake := h.wantWaitingWake(WakeLaunch)
 			h.wantStarts(h.token, 1)
-			h.wantCalls("Suspend", 0)
+			h.wantCalls("Stop", 0)
 			before := reads.Load()
 			if before == 0 {
 				t.Fatal("notice was not checked before queuing the replacement")
@@ -69,7 +69,7 @@ func TestAdmitNoticeRechecksTheNoticeAtThePacedTurn(t *testing.T) {
 
 			if tc.invalidated {
 				h.wantStarts(h.token, 1)
-				h.wantCalls("Suspend", 0)
+				h.wantCalls("Stop", 0)
 				if got := h.locator(); got != original {
 					t.Fatalf("the wake replaced %v with %v after the notice ended", original, got)
 				}

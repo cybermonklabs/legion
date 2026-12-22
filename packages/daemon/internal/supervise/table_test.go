@@ -51,16 +51,15 @@ func sealedSource(t *testing.T) sealedSets {
 }
 
 // sealedSets is what the compiler sees of this package: every type that implements Event, and the
-// value of every ClaimState, TimerKind and SuspendSource constant. It is read as the compiler
-// sees it rather than as the source spells it — a type that inherits isEvent by embedding, or
-// declares it on a pointer receiver, is an event a scan of isEvent declarations would not see,
-// and a state or timer whose value is not a plain literal is one a scan of literals would not
-// read. Either could be mapped onto an existing kind and inherit every row that kind has.
+// value of every ClaimState and TimerKind constant. It is read as the compiler sees it rather than
+// as the source spells it — a type that inherits isEvent by embedding, or declares it on a pointer
+// receiver, is an event a scan of isEvent declarations would not see, and a state or timer whose
+// value is not a plain literal is one a scan of literals would not read. Either could be mapped
+// onto an existing kind and inherit every row that kind has.
 type sealedSets struct {
-	events  []string
-	states  []string
-	timers  []string
-	sources []string
+	events []string
+	states []string
+	timers []string
 }
 
 // checkedSealedSet type-checks this package once per test binary — the check reads the standard
@@ -104,8 +103,6 @@ func readSealedSet() (sealedSets, error) {
 				set.states = append(set.states, value)
 			case "TimerKind":
 				set.timers = append(set.timers, value)
-			case "SuspendSource":
-				set.sources = append(set.sources, value)
 			}
 		}
 	}
@@ -142,9 +139,8 @@ func samples(t *testing.T) map[string][]Event {
 		"RequestSpawn":         {RequestSpawn{}},
 		"RequestRegister":      {RequestRegister{}},
 		"RequestReady":         {RequestReady{}},
-		"RequestSuspend":       {RequestSuspend{}},
-		"RequestResume":        {RequestResume{}},
-		"RequestRuleResume":    {RequestRuleResume{}},
+		"RequestEnd":           {RequestEnd{}},
+		"RequestFreshSession":  {RequestFreshSession{}},
 		"RequestStop":          {RequestStop{}},
 		"RequestTreeClose":     {RequestTreeClose{}},
 		"RequestSpawnRetire":   {RequestSpawnRetire{}},
@@ -152,7 +148,6 @@ func samples(t *testing.T) map[string][]Event {
 		"RequestOperatorClose": {RequestOperatorClose{}},
 		"RequestRetry":         {RequestRetry{}},
 		"RequestAskedRetry":    {RequestAskedRetry{}},
-		"RequestForgetSession": {RequestForgetSession{}},
 		"RequestDeliver":       {RequestDeliver{}},
 		"RequestExit":          {RequestExit{}},
 		"RequestTurnOutcome":   {RequestTurnOutcome{}},
@@ -160,8 +155,10 @@ func samples(t *testing.T) map[string][]Event {
 		"ResumePause":          {ResumePause{}},
 		"CompactEnded":         {CompactEnded{}},
 		"MessageMarked":        {MessageMarked{}},
+		"OverMoved":            {OverMoved{}},
 		"SignOffMarked":        {SignOffMarked{}},
 		"PodSessionTaken":      {PodSessionTaken{}},
+		"SessionConflict":      {SessionConflict{}},
 	}
 	for _, kind := range timers {
 		byType["Timer"] = append(byType["Timer"], Timer{Kind: kind})
@@ -202,9 +199,9 @@ func TestASpawnRetireReleasesOnlyAQueuedClaimWithoutALocator(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				h.wantState(StateRetired)
+				h.wantState(StateQueued)
 				wantReleasedWithNoLocator(t, h, c.Token)
-				if got := h.store.load(c.Token).State; got != StateRetired {
+				if got := h.store.load(c.Token).State; got != StateQueued {
 					t.Fatalf("stored state = %s, want retired", got)
 				}
 				return
@@ -294,29 +291,6 @@ func TestStatesIsEveryDeclaredStateOnce(t *testing.T) {
 	}
 }
 
-// SuspendSources is the one list of every suspension source that a test outside this package
-// walks, such as internal/daemon's test that every claim shape is in both sets of an update round
-// or in neither. That test cannot read this package's source, so this test holds the list to the
-// SuspendSource constants the compiler sees here (sealedSource), as
-// TestStatesIsEveryDeclaredStateOnce holds States: a source added to the const block and left out
-// of the list fails here, rather than passing every walk of the list. Each source is in the list
-// once.
-func TestSuspendSourcesIsEveryDeclaredSourceOnce(t *testing.T) {
-	t.Parallel()
-	declared := sealedSource(t).sources
-	if len(declared) == 0 {
-		t.Fatal("read no SuspendSource constant from the source")
-	}
-	listed := SuspendSources()
-	got := make([]string, len(listed))
-	for i, source := range listed {
-		got[i] = string(source)
-	}
-	if got, want := slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(declared)); !slices.Equal(got, want) {
-		t.Fatalf("SuspendSources() = %v, want each declared SuspendSource once: %v", listed, want)
-	}
-}
-
 // fixture is a claim restored in state with everything an event needs to pass its fences: the
 // generation, a recorded session, a locator for the states that have a process, and a pending
 // delivery (confirmed while working, as a delivered turn leaves it).
@@ -337,7 +311,7 @@ func fixture(state ClaimState) Claim {
 		}
 	}
 	switch state {
-	case StateRegistered, StateReady, StateWorking, StateIdle, StateSuspended, StateFailed, StateRetired:
+	case StateRegistered, StateReady, StateWorking, StateIdle, StateQueued, StateFailed:
 		c.Session, c.SessionFile = session, sessionFile
 	}
 	if state == StateWorking {
@@ -410,20 +384,16 @@ func fenced(ev Event, c Claim) Event {
 		return RequestRegister{Claim: c.Token, Generation: c.Generation, Session: session, SessionFile: sessionFile}
 	case RequestReady:
 		return RequestReady{Claim: c.Token, Generation: c.Generation, Session: session}
-	case RequestSuspend:
-		return RequestSuspend{Claim: c.Token, By: SuspendedByOperator}
-	case RequestResume:
-		return RequestResume{Claim: c.Token, By: SuspendedByOperator}
-	case RequestRuleResume:
-		return RequestRuleResume{Claim: c.Token, Reason: "it owns its issue's phase"}
+	case RequestEnd:
+		return RequestEnd{Claim: c.Token}
+	case RequestFreshSession:
+		return RequestFreshSession{Claim: c.Token, By: AskedByOperator}
 	case RequestStop:
-		return RequestStop{Claim: c.Token, By: SuspendedByOperator}
+		return RequestStop{Claim: c.Token, By: AskedByOperator}
 	case RequestRetry:
 		return RequestRetry{Claim: c.Token}
 	case RequestAskedRetry:
-		return RequestAskedRetry{Claim: c.Token, By: SuspendedByOperator}
-	case RequestForgetSession:
-		return RequestForgetSession{Claim: c.Token, Session: c.Session, By: SuspendedByOperator}
+		return RequestAskedRetry{Claim: c.Token, By: AskedByOperator}
 	case RequestDeliver:
 		return RequestDeliver{Claim: c.Token, Task: "another task"}
 	case RequestExit:
@@ -436,6 +406,8 @@ func fenced(ev Event, c Claim) Event {
 		return RequestCompact{Claim: c.Token}
 	case CompactEnded:
 		return CompactEnded{Claim: c.Token, Generation: c.Generation, Compacted: true}
+	case SessionConflict:
+		return SessionConflict{Claim: c.Token, Reason: "the session name is another claim's"}
 	}
 	panic("unhandled sample")
 }
@@ -456,7 +428,7 @@ func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
 				t.Run(string(state)+"/"+string(kindOf(sample)), func(t *testing.T) {
 					h := newBareHarness(t)
 					c := fixture(state)
-					if err := h.store.PutClaim(h.ctx, c); err != nil {
+					if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 						t.Fatal(err)
 					}
 					if err := h.store.PutDelivery(h.ctx, c.Token, *c.Pending); err != nil {
@@ -557,10 +529,10 @@ func TestAnEventForAnotherClaimIsAnError(t *testing.T) {
 // wantsRefusal is whether an ignored event is a request, which its caller is told was refused.
 func wantsRefusal(ev Event) bool {
 	switch ev.(type) {
-	case RequestSpawn, RequestRegister, RequestReady, RequestSuspend, RequestResume, RequestStop,
-		RequestRetry, RequestAskedRetry, RequestForgetSession, RequestDeliver, RequestExit, RequestCompact,
+	case RequestSpawn, RequestRegister, RequestReady, RequestEnd, RequestFreshSession, RequestStop,
+		RequestRetry, RequestAskedRetry, RequestDeliver, RequestExit, RequestCompact,
 		RequestSpawnRetire,
-		RequestTurnOutcome, PodUpdateSignalled:
+		RequestTurnOutcome, PodUpdateSignalled, SessionConflict:
 		return true
 	}
 	return false

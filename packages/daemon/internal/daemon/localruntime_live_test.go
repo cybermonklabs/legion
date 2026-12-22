@@ -642,7 +642,7 @@ func (r *localRuntime) paneEnvironment(token claim.Token, variables []string, is
 	return append(env, variables...)
 }
 
-func (r *localRuntime) Suspend(ctx context.Context, loc runtime.Locator) error {
+func (r *localRuntime) Stop(ctx context.Context, loc runtime.Locator) error {
 	return r.stop(ctx, loc)
 }
 

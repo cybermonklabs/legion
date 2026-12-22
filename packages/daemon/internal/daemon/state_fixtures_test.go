@@ -218,10 +218,12 @@ type composition struct {
 	// consumers is the durable consumers' lag as NATS answers it after the state's commit
 	// (api.Options.ConsumerLag); nil is a daemon with no workflow, which serves none.
 	consumers []intake.ConsumerLag
-	// armed restores each claim's machine with the read's clock and a fake runtime, as the boot
-	// restores one (supervisorOn): a claim restored not yet ready arms its boot and registration
-	// timers on them. false restores each with neither (supervisorOf), which every fixture's claims
-	// allow.
+	// armed restores each claim's machine with the clock held at the daemon's start (startedAt), a
+	// fake runtime and the
+	// deployment's own limits and bounds, as the boot restores one (armedStateFixtureMachines): a
+	// claim restored not yet ready arms its boot and registration timers on them, and the state
+	// shows the registration deadline it watches. false restores each with neither
+	// (supervisorOf), which every fixture's claims allow.
 	armed bool
 }
 
@@ -253,7 +255,14 @@ func (s *seeding) served(c composition) []byte {
 	// token counts by hand. The image probe's report is set after, as run sets it.
 	var machines *supervisor
 	if c.armed {
-		machines = supervisorOn(s.t, supervise.Deps{Clock: clock, Runtime: fake.NewRuntime()}, claims...)
+		// The boot restores each claim at its start, so a restored claim's timers, its
+		// registration deadline among them, run from c.startedAt, not from the read: two reads of
+		// one daemon show one deadline. The clock then stands at the read again.
+		if !c.startedAt.IsZero() {
+			clock.at = c.startedAt
+		}
+		machines = armedStateFixtureMachines(s.t, cfg, clock, claims)
+		clock.at = c.now
 	} else {
 		machines = supervisorOf(s.t, claims...)
 	}
@@ -299,6 +308,31 @@ func (s *seeding) served(c composition) []byte {
 		s.t.Fatalf("GET /legion/v1/state = %d %s, want 200", recorder.Code, recorder.Body)
 	}
 	return recorder.Body.Bytes()
+}
+
+// armedStateFixtureMachines restores claims as the boot restores them, with the clock, a fake
+// runtime and cfg's own launch-failure limit and boot and registration bounds, so the registration
+// deadline and limit the state shows beside a seeded claim agree with the settings the same
+// fixture serves.
+func armedStateFixtureMachines(t *testing.T, cfg config.Config, clock *heldClock, claims []supervise.Claim) *supervisor {
+	t.Helper()
+	deps := supervise.Deps{
+		Clock: clock, Runtime: fake.NewRuntime(), PluginContract: api.DaemonAPIVersion(),
+		Limits: supervise.Limits{LaunchFailures: cfg.LaunchFailureLimit, PromptFailures: cfg.PromptFailureLimit, PromptRetires: cfg.PromptRetireLimit},
+		Timeouts: supervise.Timeouts{Boot: cfg.WorkerBootTimeout, RegistrationIntervals: cfg.WorkerBootRegistrationDeadlineIntervals,
+			RPC: cfg.WorkerRPCTimeout, Probe: cfg.ProbeInterval, Stop: cfg.WorkerStopTimeout, LaunchBackoff: time.Millisecond},
+	}
+	all := make([]*supervise.Machine, 0, len(claims))
+	for _, c := range claims {
+		m, err := supervise.NewMachine(context.Background(), deps, c)
+		if err != nil {
+			t.Fatalf("restore the state fixture's claim %s: %v", c.Token, err)
+		}
+		all = append(all, m)
+	}
+	sup := &supervisor{}
+	sup.all.Store(&all)
+	return sup
 }
 
 // withNoSchemaVersion is body, the state route's answer, with 0 written where it names the
@@ -492,13 +526,14 @@ func (s *seeding) openTrees(project string, trees ...string) {
 }
 
 // claimAs admits c's claim to its tree's open lifecycle (store.Store.AdmitClaim, the one way a
-// claim enters the store) and then writes it as its machine last persisted it (store.Store.PutClaim,
-// or PutClaimAndDelivery where it holds a pending task), with the step the stream last reported
-// (store.Store.PutClaimStep).
+// claim enters the store) as the new claim it was before any launch, at generation 0, so it keeps
+// the tree it was given, and then writes it as its machine last persisted it, at its own generation
+// (store.Store.PutClaim, or PutClaimAndDelivery where it holds a pending task), with the step the
+// stream last reported (store.Store.PutClaimStep).
 func (s *seeding) claimAs(c supervise.Claim) supervise.Claim {
 	s.t.Helper()
 	admitted, err := s.st.AdmitClaim(s.ctx, supervise.Claim{Token: c.Token, Project: c.Project, Tree: c.Tree, Issue: c.Issue,
-		Role: c.Role, Generation: c.Generation, State: supervise.StateQueued})
+		Role: c.Role, State: supervise.StateQueued})
 	s.must("the admission of claim "+string(c.Token), err)
 	c.TreeEpoch = admitted.TreeEpoch
 	return s.writeAdmitted(c)
@@ -529,10 +564,12 @@ func (s *seeding) writeAdmitted(c supervise.Claim) supervise.Claim {
 	s.t.Helper()
 	if pending := c.Pending; pending != nil {
 		c.Pending = nil
-		s.must("the claim "+string(c.Token)+" and its task", s.st.PutClaimAndDelivery(s.ctx, c, *pending))
+		_, err := s.st.PutClaimAndDelivery(s.ctx, c, *pending)
+		s.must("the claim "+string(c.Token)+" and its task", err)
 		c.Pending = pending
 	} else {
-		s.must("the claim "+string(c.Token), s.st.PutClaim(s.ctx, c))
+		_, err := s.st.PutClaim(s.ctx, c)
+		s.must("the claim "+string(c.Token), err)
 	}
 	if !c.Step.At.IsZero() {
 		known, err := s.st.PutClaimStep(s.ctx, c.Token, c.Step)
@@ -545,11 +582,9 @@ func (s *seeding) writeAdmitted(c supervise.Claim) supervise.Claim {
 }
 
 // claimAt is claimAs with the claim's row then dated at at: the moment the claim's machine last
-// persisted it (updated_at), and, for a claim the write left suspended or retired, the moment it
-// stopped (the claim store's stopped_at, which the write stamps with Postgres's now()), which the
-// state dates a slot holder's `stopped` by (record.Store.HolderClaims), and for a claim the write
-// left in a start that has not reached its agent's ready, the moment its start began (the claim
-// store's starting_since, stamped the same way), which the state dates such a claim's `working` by
+// persisted it (updated_at), and, for a claim the write left in a start that has not reached its
+// agent's ready, the moment its start began (the claim store's starting_since, which the write
+// stamps with Postgres's now()), which the state dates such a claim's `working` by
 // alongside any pending task, start row or wake of its role. A zero at leaves the row as claimAs
 // wrote it, at the wall clock.
 func (s *seeding) claimAt(at time.Time, c supervise.Claim) supervise.Claim {
@@ -559,7 +594,6 @@ func (s *seeding) claimAt(at time.Time, c supervise.Claim) supervise.Claim {
 		return c
 	}
 	if _, err := s.st.Pool().Exec(s.ctx, `update claims set updated_at = $2::timestamptz,
-		stopped_at = case when stopped_at is null then null else $2::timestamptz end,
 		starting_since = case when starting_since is null then null else $2::timestamptz end where token = $1`, string(c.Token), at); err != nil {
 		s.t.Fatalf("date the claim %s at %s: %v", c.Token, at, err)
 	}

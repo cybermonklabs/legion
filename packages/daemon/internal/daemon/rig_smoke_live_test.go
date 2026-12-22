@@ -247,10 +247,10 @@ func (r *rig) smokeReady(token claim.Token) {
 	var held api.OperatorClaim
 	if !testwait.Holds(paneReady, time.Second, func() bool {
 		held = r.claim(token)
-		return held.Session != "" && (held.State == string(supervise.StateReady) || held.State == string(supervise.StateIdle))
+		return held.Session != "" && (claimHeldIn(held, supervise.StateReady, nil) || claimHeldIn(held, supervise.StateIdle, nil))
 	}) {
-		r.fails("ready", "%s is %s in session %q after %s, want ready or idle with its session; its workers' output is under %s",
-			token, held.State, held.Session, paneReady, r.rt.paneLogs)
+		r.fails("ready", "%s is %s (inTurn %t) in session %q after %s, want ready or idle with its session; its workers' output is under %s",
+			token, held.State, held.InTurn, held.Session, paneReady, r.rt.paneLogs)
 	}
 	launch := r.rt.current(token)
 	if launch == nil {
@@ -403,12 +403,12 @@ func (r *rig) smokeDaemonRestart(token claim.Token) {
 		r.fails("rebind", "no connection of %s's launch (generation %d) opened after the stop at %s has a hello_ack within 2m",
 			token, launch.spec.Generation, clockAt(stopped))
 	}
-	var state string
+	var held api.OperatorClaim
 	if !testwait.Holds(2*time.Minute, time.Second, func() bool {
-		state = r.claim(token).State
-		return state == string(supervise.StateReady) || state == string(supervise.StateIdle)
+		held = r.claim(token)
+		return claimHeldIn(held, supervise.StateReady, nil) || claimHeldIn(held, supervise.StateIdle, nil)
 	}) {
-		r.fails("ready", "%s is %s 2m after the restart, want ready or idle", token, state)
+		r.fails("ready", "%s is %s (inTurn %t) 2m after the restart, want ready or idle", token, held.State, held.InTurn)
 	}
 	conn, ok := r.conn(token)
 	if !ok {
@@ -422,7 +422,7 @@ func (r *rig) smokeDaemonRestart(token claim.Token) {
 	}
 	r.note("the daemon stopped at %s and served again at %s on port %d; %s's shim (generation %d, pid %d) bound it again as %s, acknowledged at %s",
 		clockAt(stopped), clockAt(serving), r.cfg.Port, token, launch.spec.Generation, launch.pid, bound.label(), clockAt(bound.ackAt))
-	r.note("the claim is %s, and GetState answered streaming=%v", state, got.IsStreaming)
+	r.note("the claim is %s (inTurn %t), and GetState answered streaming=%v", held.State, held.InTurn, got.IsStreaming)
 }
 
 // smokeFront stops the session's registrations at the front, reads that the front refused one,

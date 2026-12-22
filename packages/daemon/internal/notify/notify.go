@@ -235,9 +235,8 @@ func (p *HTTPPublisher) PublishRegistered(ctx context.Context, topic, message st
 //     listener of cybermonklabs/legion#4079 keeps it whether nobody claims the role (kept_reason
 //     unclaimed) or its claim's holder is not live (holder_lapsed); a listener before #4079 keeps
 //     it only for a role nobody claims, the kept lane sjawhar/legion#2588 shipped.
-//   - 404 holder_lapsed is what a listener before #4079 answers a claim whose holder is not live
-//     — the claim a released role leaves standing until the listener's reaper frees it — keeping
-//     nothing, as it answers keep: false: ErrHolderUnresponsive for a holder_state of
+//   - 404 holder_lapsed is what an older listener answers a claim whose holder is not live,
+//     keeping nothing, as it answers keep: false: ErrHolderUnresponsive for a holder_state of
 //     unresponsive, and ErrNoHolder for any other state, gone among them.
 //   - 404 unclaimed or holder_lapsed is also what a listener that keeps nothing for a publish
 //     naming no source session answers a role no live session holds, since no notice of an expired
@@ -613,18 +612,18 @@ func unreadAnswer(what, status string, err error) error {
 }
 
 // DeleteConditions is what one clean stop of the session of a role whose process has ended — a
-// death a probe judged, or a suspension's stop — holds under, and where this daemon's code argues
-// the rule in full: its other comments point here.
+// death a probe judged, or the daemon's stop of the process — holds under, and where this daemon's
+// code argues the rule in full: its other comments point here.
 //
 // The delete must take the ended process's registration and never the registration a relaunch of
 // the same claim writes under the same session id — the relaunch of a death in the same decision,
-// or a later wake's resume of a suspended claim — so it carries both conditions at once. The
+// or a later start of a queued claim on the session it kept — so it carries both conditions at once. The
 // listener keeps the entry when either refuses it (session.DeleteConditions.keeps,
 // packages/envoy/internal/session/delete.go), so neither widens what the other admits; each is
 // there to make the other's weakness bearable.
 //
 // NotRegisteredAfter is the moment the machine told the daemon the process had ended — its probe
-// judged it gone, or the runtime's stop of a suspension returned — and rides as
+// judged it gone, or the runtime's stop of it returned — and rides as
 // if_not_registered_after with nothing subtracted from it. Either comes after the process's last
 // heartbeat, so on clocks that agree the listener stamped that heartbeat at or before this moment
 // and the registration goes; a listener clock ahead of this daemon's by more than the time between
@@ -655,7 +654,7 @@ type DeleteConditions struct {
 
 // DeleteSession removes session's registration from the listener's registry (DELETE
 // /v1/sessions/<session>), the clean stop the daemon sends for a Legion role whose agent process
-// has ended, found dead or stopped by a suspension. The listener then reads the session `gone` at
+// has ended, found dead or stopped. The listener then reads the session `gone` at
 // once rather than at the end of its live window, so its issue claims are free without the wait a
 // stopped process would otherwise cost (dispatch://INFRA-392), and a message to it raises the wake
 // rather than being stored for a session nothing reads. The role claim it held stays until the listener's role claim reaper

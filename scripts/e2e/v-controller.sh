@@ -1,28 +1,26 @@
 #!/usr/bin/env bash
-# Run the whole-daemon v-controller proofs off this machine through daemon-go-job.sh.
-# With --control, run one mutated proof first, then both unmodified proofs.
-# See scripts/e2e/docs/v-controller.md.
+# Run the whole-daemon v-controller proof off this machine through daemon-go-job.sh.
+# With --control, run one mutated proof first, then the unmodified proof.
+# See scripts/e2e/docs/v-controller.md. The backlog and todo points and the registry proof
+# (TestTheDaemonKeepsOpenStepsWhenADeploymentDropsARoleOrModel) are Agents B's (#11585).
 #
 #   LEGION_BUILD_JOB_SETTINGS=<settings.json> \
-#     bash scripts/e2e/v-controller.sh --ref <commit> [--control idle-release|hand-over-gate|stored-suspension|registry-boot-refusal] [--out <dir>]
+#     bash scripts/e2e/v-controller.sh --ref <commit> [--control idle-release|hand-over-gate|stored-suspension] [--out <dir>]
 #
 # Its last line is PASS, `control bites at <point>`, or `FAIL ...`; it exits 0 for the first two, 1
 # for a FAIL, 2 for an input it refuses and 3 when a Job gave no evidence.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-usage="usage: scripts/e2e/v-controller.sh --ref <commit> [--control idle-release|hand-over-gate|stored-suspension|registry-boot-refusal] [--out <dir>]"
+usage="usage: scripts/e2e/v-controller.sh --ref <commit> [--control idle-release|hand-over-gate|stored-suspension] [--out <dir>]"
 refuse() {
   echo "v-controller: $*" >&2
   exit 2
 }
 test_name=TestTheDaemonKeepsOneSessionOnEachOpenStep
-registry_test=TestTheDaemonKeepsOpenStepsWhenADeploymentDropsARoleOrModel
-control_test=$test_name control_log=v-controller-daemon.log
+control_log=v-controller-daemon.log
 points=("two tasks at one time" "kill" "start again" "quiet past the old sleep" "quiet past the old backstop"
-  "ready task in another agent's turn" "backlog" "todo")
-registry_points=("boot with missing role" "step due with missing role" "repair missing role"
-  "boot with missing model" "step due with missing model" "repair missing model")
+  "ready task in another agent's turn")
 ref='' control='' out=''
 while [ "$#" -gt 0 ]; do
   case $1 in
@@ -52,11 +50,6 @@ case $control in
   stored-suspension)
     point="kill"
     sentence="kill: the daemon made no start of .* within 2m0s after its process died on the open step of task a"
-    ;;
-  registry-boot-refusal)
-    control_test=$registry_test control_log=v-controller-registry-daemon.log
-    point="boot with missing role"
-    sentence="boot with missing role: the daemon refused to boot with two registered open steps"
     ;;
   *) refuse "no control is named $control; $usage" ;;
 esac
@@ -90,13 +83,12 @@ echo "commit $commit, evidence $out"
 # run_job DIR [PATCH] runs the test in one Job, its evidence in DIR and the client's own output in
 # DIR.client.log, and writes the client's exit status to DIR.status.
 run_job() {
-  local dir=$1 status=0 selector="$test_name,$registry_test"
+  local dir=$1 status=0
   local -a patched=()
   if [ -n "${2:-}" ]; then
     patched=(--patch "$2")
-    selector=$control_test
   fi
-  bash "$root/scripts/e2e/daemon-go-job.sh" --ref "$commit" --step "packages/daemon:./internal/daemon:$selector" \
+  bash "$root/scripts/e2e/daemon-go-job.sh" --ref "$commit" --step "packages/daemon:./internal/daemon:$test_name" \
     --timeout 20m "${patched[@]}" --out "$dir" >"$dir.client.log" 2>&1 || status=$?
   echo "$status" >"$dir.status"
 }
@@ -111,8 +103,8 @@ test_output() {
 # name or UNKNOWN, which tells them from the lines the test only logs.
 failures() {
   local alternatives='UNKNOWN ' point
-  for point in "${points[@]}" "${registry_points[@]}"; do alternatives+="|$point: "; done
-  grep -E "^ +open_step_(sessions|registry)_test\.go:[0-9]+: ($alternatives)" "$1/test.txt" | sed -E 's/^ +//' || true
+  for point in "${points[@]}"; do alternatives+="|$point: "; done
+  grep -E "^ +open_step_sessions_test\.go:[0-9]+: ($alternatives)" "$1/test.txt" | sed -E 's/^ +//' || true
 }
 
 # passed DIR says why the run in DIR is no pass, on stdout, and returns 1; it returns 0, printing
@@ -120,22 +112,18 @@ failures() {
 # the `ok` line of every point. A -run that matched nothing, or a test that skipped, prints no
 # `--- PASS` line and no point.
 passed() {
-  local dir=$1 status missing point test log
+  local dir=$1 status missing point
   status=$(cat "$dir.status")
-  for test in "$test_name" "$registry_test"; do
-    [ "$status" -eq 0 ] && grep -qE "^RESULT $test pass packages=" "$dir.client.log" ||
-      { echo "its Job's verdict is not a pass of $test (exit $status; $dir.client.log)"; return 1; }
-  done
+  [ "$status" -eq 0 ] && grep -qE "^RESULT $test_name pass packages=" "$dir.client.log" ||
+    { echo "its Job's verdict is not a pass of $test_name (exit $status; $dir.client.log)"; return 1; }
   test_output "$dir" || { echo "its step log could not be decoded ($dir/step-1.log)"; return 1; }
-  missing=$(go_tests_passed "$dir/test.txt" "$test_name" "$registry_test") || { echo "no --- PASS line for $missing"; return 1; }
-  for point in "${points[@]}" "${registry_points[@]}"; do
+  missing=$(go_tests_passed "$dir/test.txt" "$test_name") || { echo "no --- PASS line for $missing"; return 1; }
+  for point in "${points[@]}"; do
     grep -qE "^ok $point \([0-9]+s\)$" "$dir/test.txt" || { echo "no ok line for the point $point"; return 1; }
   done
-  for log in v-controller-daemon.log v-controller-registry-daemon.log; do
-    [ -s "$dir/artifacts/$log" ] || { echo "its daemon log $log was not collected"; return 1; }
-    ! grep -q 'v-controller mutation:' "$dir/artifacts/$log" ||
-      { echo "its daemon logged a mutation in $log"; return 1; }
-  done
+  [ -s "$dir/artifacts/$control_log" ] || { echo "its daemon log $control_log was not collected"; return 1; }
+  ! grep -q 'v-controller mutation:' "$dir/artifacts/$control_log" ||
+    { echo "its daemon logged a mutation in $control_log"; return 1; }
 }
 
 # bites DIR says, on stdout, why the control's run in DIR is no bite and returns 1, or prints its
@@ -144,19 +132,15 @@ passed() {
 # the control's own sentence.
 bites() {
   local dir=$1 status before failure
-  local -a control_points=("${points[@]}")
-  if [ "$control_test" = "$registry_test" ]; then
-    control_points=("${registry_points[@]}")
-  fi
   status=$(cat "$dir.status")
-  if [ "$status" -ne 1 ] || ! grep -qE "^RESULT $control_test fail packages=" "$dir.client.log"; then
-    echo "its Job did not fail $control_test (exit $status; $dir.client.log)"
+  if [ "$status" -ne 1 ] || ! grep -qE "^RESULT $test_name fail packages=" "$dir.client.log"; then
+    echo "its Job did not fail $test_name (exit $status; $dir.client.log)"
     return 1
   fi
   test_output "$dir" || { echo "its step log could not be decoded ($dir/step-1.log)"; return 1; }
   grep -q 'v-controller mutation:' "$dir/artifacts/$control_log" 2>/dev/null ||
     { echo "its daemon logged no line of the mutation, so the mutated code did not run"; return 1; }
-  for before in "${control_points[@]}"; do
+  for before in "${points[@]}"; do
     [ "$before" != "$point" ] || break
     grep -qE "^ok $before \([0-9]+s\)$" "$dir/test.txt" || { echo "it failed before $point: no ok line for $before"; return 1; }
   done

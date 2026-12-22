@@ -208,7 +208,7 @@ func seedBaseMergedRecords(t *testing.T, pool *pgxpool.Pool, at phase.Phase, chi
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			return record.NewStore().PutSlot(t.Context(), tx, record.Slot{Issue: bmZ, Index: 2})
 		})
-		seedArchitectClaimIn(t, pool, bmY, bmZ, 3, supervise.StateWorking, "")
+		seedArchitectClaimIn(t, pool, bmY, bmZ, 3, supervise.StateWorking)
 		seedPR(t, pool, pullRequest(bmZ, 13, bmBranch))
 	}
 }

@@ -32,7 +32,7 @@ type OwedRequest struct {
 // Architect is the architect claim that owns the claim now (owningArchitect): the issue's own
 // architect while its claim holds its role, else the nearest one above it whose claim does, else
 // the tree root's. It is named for a phase worker whose issue the workflow records, whether or not
-// the claim owes, and left out for an architect, the controller, a failed claim, a retired claim
+// the claim owes, and left out for an architect, the controller, a failed claim, a queued claim
 // and an issue the workflow does not record. The reminder's architect notice goes to it
 // (`tellArchitect` in packages/pi-shared/src/phase-reminder.ts), and so does the stall watch's
 // notice of a stuck call (packages/pi-legion/src/stall-evidence.ts), so both reach the architect
@@ -58,9 +58,9 @@ type OwedResponse struct {
 // so an unknown claim is still refused claim.InvalidSecret, but a store read that fails answers 500
 // where it answered 403; the plugins treat the two alike.
 //
-// A retired claim answers its recorded session that it owes nothing without checking the secret,
-// even when the daemon has dropped its machine. An unregistered retired claim answers no such
-// request. A failed claim in memory gives the same answer to its recorded session, or to any
+// A claim whose session ended (queued, its session kept) answers that session that it owes nothing
+// without checking the secret, even when the daemon has dropped its machine.
+// A failed claim in memory gives the same answer to its recorded session, or to any
 // session when it records none.
 //
 // The failed claim's answer ends reminders that can no longer reach a running worker.
@@ -100,8 +100,8 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		failed := held && c.State == supervise.StateFailed && (c.Session == "" || c.HoldsSession(req.SessionID))
-		retired := found && c.State == supervise.StateRetired && c.Session != "" && c.HoldsSession(req.SessionID)
-		if failed || retired {
+		ended := found && c.State == supervise.StateQueued && c.Session != "" && c.HoldsSession(req.SessionID)
+		if failed || ended {
 			s.writeAnswer(w, r, AnswerOwed, http.StatusOK, OwedResponse{})
 			return
 		}
@@ -242,19 +242,16 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //
 // A claim that owes neither a look nor that retro owes its phase while the five terms of R1 all
 // hold, and nothing otherwise. The second term is this function's own but for its last clause;
-// that clause and the other four are record.PhaseOwed, the one rule the idle release's reminder
-// hold and the idle backstop read too (workflow's IdleRelease, internal/daemon's getsBackstop), so
-// a pod is held for a reminder only of a claim this route tells it owes its phase:
+// that clause and the other four are record.PhaseOwed:
 //
 //   - The claim serves a run, and that run is the issue's current generation. The run and the
 //     entry are claimServes's, the one function the completion route (answerCompletion) reads for
 //     the run and the entry its completion names to the workflow core, and for its own
-//     HANDOFF_STALE_GENERATION refusal, so the two routes read one rule; it reads them as the
-//     reminder hold and the backstop read them too
-//     (supervise.Claim.ServingAt). The daemon's own delivery of a relaunch's record
-//     (supervise.HoldsTask) carries no run, no entry and no look, so a claim that holds it and was
-//     left serving no run serves none, confirmed or not; and a wake's task names no phase, so a
-//     claim that holds one unconfirmed and has served no run serves none either.
+//     HANDOFF_STALE_GENERATION refusal, so the two routes read one rule (supervise.Claim.ServingAt).
+//     The daemon's own delivery of a relaunch's record (supervise.HoldsTask) carries no run, no
+//     entry and no look, so a claim that holds it and was left serving no run serves none,
+//     confirmed or not; and a wake's task names no phase, so a claim that holds one unconfirmed
+//     and has served no run serves none either.
 //   - The claim's role works the phase the issue stands on (a running step of the role there,
 //     record.Issue.RunningAt, which at step is the role the plan names), the tree does not linger,
 //     where a completion moves nothing, and the phase is not merging with its pull request merged

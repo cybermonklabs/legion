@@ -309,7 +309,7 @@ func TestARetryResumesTheRecordedSessionUnlessItAsksForANewOne(t *testing.T) {
 	}
 	byOperator := func(fresh bool) func(claim.Token) Event {
 		return func(token claim.Token) Event {
-			return RequestAskedRetry{Claim: token, FreshSession: fresh, By: SuspendedByOperator}
+			return RequestAskedRetry{Claim: token, FreshSession: fresh, By: AskedByOperator}
 		}
 	}
 

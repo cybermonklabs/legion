@@ -62,7 +62,7 @@ func TestAnInFlightChildSetBackToTodoKeepsThePreviousRunsWorkerLive(t *testing.T
 				if err := rows.Scan(&op, &role, &generation); err != nil {
 					t.Fatalf("scan a supervise row: %v", err)
 				}
-				if op == "suspend" {
+				if op == "end_session" {
 					suspends++
 				}
 			}

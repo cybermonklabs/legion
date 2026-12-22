@@ -90,8 +90,8 @@ func TestRoleRunsNeverReportsARetiredClaimBesideAStartItsOwnRunHasTakenAway(t *t
 	const issue = "LEGION-208"
 	token := claim.Token("legion-legion-legion-208-implementer")
 	stopped := supervise.Claim{Token: token, Project: "LEGION", Tree: issue, Issue: issue, Role: claim.RoleImplementer,
-		Generation: 1, State: supervise.StateRetired, Session: "ses_implementer", SessionFile: "/tmp/implementer.jsonl"}
-	if err := st.PutClaim(ctx, stopped); err != nil {
+		Generation: 1, State: supervise.StateQueued, Session: "ses_implementer", SessionFile: "/tmp/implementer.jsonl"}
+	if _, err := st.PutClaim(ctx, stopped); err != nil {
 		t.Fatalf("record the stopped claim: %v", err)
 	}
 	records := NewStore()
@@ -150,7 +150,7 @@ func TestRoleRunsNeverReportsARetiredClaimBesideAStartItsOwnRunHasTakenAway(t *t
 			queuedStart = true
 		}
 	}
-	if run.Claim.State == supervise.StateRetired && !queuedStart {
+	if run.Claim.State == supervise.StateQueued && !queuedStart {
 		t.Fatalf("the run of %s reads retired with no queued start, while the run of its own start was committing: that pair is a claim read before the rows, and a caller weighs the claim against the rows beside it (workflow.StartFor). The claim and the rows must be read in an order that cannot report it (record's RoleRuns)",
 			token)
 	}

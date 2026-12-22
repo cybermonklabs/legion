@@ -112,8 +112,11 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}
-	if err := st.BuildClaimIndexes(ctx); err != nil {
-		t.Fatalf("build the claims' indexes: %v", err)
+	// The release before builds this index while it serves, not in its migrations.
+	// Its predicate uses retired; the current builder requires the later over column.
+	if _, err := st.Pool().Exec(ctx, `create index claims_architect on claims (tree)
+		with (deduplicate_items = off) where role = 'architect' and not retired`); err != nil {
+		t.Fatalf("build the release-before claims_architect index: %v", err)
 	}
 	config, err := pg.PoolConfig(url)
 	if err != nil {
@@ -227,4 +230,63 @@ func TestATaskThatWaitsForItsAgentIsLoadedWithItsOwnHeldStart(t *testing.T) {
 			t.Fatalf("after the deploy: %s", strings.Join(missing, "; "))
 		}
 	})
+}
+
+// A deploy converts a descendant's legacy wait under its non-root architect. A root
+// waiter would bypass the migration's read of the old claim columns.
+func TestADeployConvertsANonRootAgentWaitToAHeldStart(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool, st := poolBeforeTheLegacyWaitConversion(t)
+	engine, _ := waitEngine()
+	stepRoot(t, pool, phase.Implementing)
+	owner := stepChildRecord("LEGION-209", phase.Implementing, nil)
+	seedIssue(t, pool, owner)
+	seedWakeClaimOf(t, pool, owner.Key, claim.RoleArchitect, "session-owner", 0)
+	architectLive(t, pool, owner.Key)
+	child := stepChildRecord("LEGION-210", phase.Testing, nil)
+	child.Parent = &owner.Key
+	seedIssue(t, pool, child)
+	seedKeyed(t, pool, child.Key, child.Generation,
+		keyedTask{id: "x", steps: []string{"tester:k"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "y", steps: []string{"implementer", "tester:k"}, state: record.TaskRunning, place: stepPlace(2)},
+		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return engine.store.SetStepWait(ctx, tx, child.Key, child.Generation, "y", record.StepWaitAgent, &stepClock)
+	})
+
+	var legacyMark int64
+	if err := pool.QueryRow(ctx, `select agent_wait_effect from plan_tasks
+		where issue = $1 and generation = $2 and task = 'y' and state = 'running'
+			and running_kind = 'step' and position = 2 and step_wait = 'agent' and step_wait_since is not null`,
+		child.Key, int64(child.Generation)).Scan(&legacyMark); err != nil || legacyMark != 0 {
+		t.Fatalf("the old wait at %s/y/2 has mark %d (%v), want a registered wait with mark 0", child.Key, legacyMark, err)
+	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("deploy over the non-root wait: %v", err)
+	}
+
+	s := committedCoreState(t, pool, engine, child.Key)
+	if waiting := waitingTasks(s); !slices.Equal(waiting, []string{"y"}) {
+		t.Fatalf("the deployed state's tasks waiting for an agent are %v, want y", waiting)
+	}
+	waiters := s.AgentWaiters
+	if len(waiters) != 1 || waiters[0].Task != "y" || waiters[0].Place != 2 || waiters[0].Role != string(claim.RoleTester) ||
+		waiters[0].Generation != int64(child.Generation) || waiters[0].Episode == 0 {
+		t.Fatalf("the deployed state's waits are %+v, want one held start at %s/y/2 for its tester", waiters, child.Key)
+	}
+
+	const subject = "LEGION-210/y/2/tester/agent-wait"
+	var count int
+	var gotOwner string
+	if err := pool.QueryRow(ctx, `select count(*), coalesce(max(e->>'Owner'), '')
+		from core_obligation_tables t, jsonb_array_elements(t.state->'Table'->'Entries') e
+		where t.core = $1 and t.project = $2 and e->'ID'->>'Kind' = 'start'
+			and e->'ID'->>'Subject' = $3 and (e->'ID'->>'Episode')::bigint = $4`,
+		workflowcore.Name, child.Project, subject, int64(waiters[0].Episode)).Scan(&count, &gotOwner); err != nil {
+		t.Fatalf("read the deployed start obligation: %v", err)
+	}
+	if wantOwner := treeRoleToken(t, owner.Key, claim.RoleArchitect); count != 1 || gotOwner != wantOwner {
+		t.Fatalf("the obligation table holds %d starts of %s with owner %q, want one with owner %q", count, subject, gotOwner, wantOwner)
+	}
 }

@@ -201,7 +201,7 @@ type Options struct {
 	Stopping context.Context
 	// Drained is done once the daemon's stop has drained the API, or the drain ran out, and ends
 	// every decision a route asked of a machine (decision). A decision in flight at the stop's
-	// start gets the drain to finish, so an operator's suspension whose process is already exiting
+	// start gets the drain to finish, so an operator's stop whose process is already exiting
 	// is recorded. Nil is never.
 	Drained context.Context
 	// Decisions is where the routes record the claims whose decisions they are running, for the
@@ -329,10 +329,6 @@ type Options struct {
 	// with 503: the machine has not taken it, no task goes, and the plugin tries the ready again.
 	// Nil queues nothing.
 	RoleHoldersChanged func(ctx context.Context, c supervise.Claim) error
-	// ReleaseRecords is the store's record of what the idle release has done (store.Store), which
-	// the claim route `POST /legion/v1/claims/release-records` serves a pod. Nil answers that route
-	// 500 and changes nothing else.
-	ReleaseRecords ReleaseRecordStore
 	// ClaimActivity records what a claim's session reports it is doing (store.Store), which the
 	// claim route `POST /legion/v1/claims/activity` writes. Nil answers that route 500 and
 	// changes nothing else.
@@ -402,7 +398,7 @@ type Options struct {
 
 // TreeLifecycles is the store's durable tree barrier (store.Store) as the operator routes use it:
 // an operator root opens its tree's lifecycle before its claim is stored, and the tree's close
-// reserves the tree's cleanup, then finishes it once every claim of the tree has retired. The
+// reserves the tree's cleanup, then finishes it once every claim of the tree has ended. The
 // open's created runs in the open's own transaction where it created the tree's row, and is where
 // the tree's experiments are drawn (store.Store.OpenOperatorTreeLifecycle).
 type TreeLifecycles interface {
@@ -410,12 +406,6 @@ type TreeLifecycles interface {
 		created func(ctx context.Context, tx pgx.Tx) error) (treelifecycle.Lifecycle, error)
 	ReserveOperatorTreeCleanup(ctx context.Context, project, tree string) (treelifecycle.Lifecycle, bool, error)
 	CleanupReservedTree(ctx context.Context, project, tree string, epoch uint64, releaser store.TreeReleaser) error
-}
-
-// ReleaseRecordStore is the store's idle-release records (store.Store) as the claim route reads
-// them: every release, resume and hold of the project recorded at or after a time.
-type ReleaseRecordStore interface {
-	PodReleaseRecords(ctx context.Context, project string, since time.Time) (store.PodReleaseRecords, error)
 }
 
 // ClaimActivityStore is the store's write of a session's activity report (store.Store) as the
@@ -520,12 +510,11 @@ type server struct {
 	// "$LEGION_WORKSPACE" for every branch where the caller hands none.
 	workingCopyArg func(issue record.Issue, branch string) string
 	// promptAgents and capabilityReported are Options.PromptAgents and Options.CapabilityReported,
-	// releaseRecordStore Options.ReleaseRecords and claimActivity Options.ClaimActivity.
+	// claimActivity Options.ClaimActivity.
 	promptAgents       []string
 	capabilityReported func(ctx context.Context, c supervise.Claim, report capabilities.Report)
 	// roleHoldersChanged is Options.RoleHoldersChanged.
 	roleHoldersChanged func(ctx context.Context, c supervise.Claim) error
-	releaseRecordStore ReleaseRecordStore
 	claimActivity      ClaimActivityStore
 	// gateRead is Options.GateRegistrationRead, statusWriteRead Options.StatusWriteRead, and
 	// signOffWritten Options.AfterSignOffStatusWrite.
@@ -561,15 +550,6 @@ type server struct {
 	// otherViews spaces the warning for a state request whose `view` is other than exactly one
 	// `observed` (otherViewWarnings).
 	otherViews otherViewWarnings
-	// beforeForgetSessionHandle is a seam a test runs code in just before a forget's decision of
-	// the machine — the concurrency regression tests post a suspension there — on the operator's
-	// forget-session route (after its preflight) and in the fresh session's forget
-	// (forgetRecordedSession, after the suspension it ran). Nil outside those tests.
-	beforeForgetSessionHandle func()
-	// beforeFreshSessionResume pauses a fresh session after its forget dropped the recorded
-	// session and before its resume, in the regression test of a suspension above the caller
-	// that takes the agent over in that window (freshSession, sessionLeftBehind).
-	beforeFreshSessionResume func()
 }
 
 // NewServer builds the daemon's HTTP server on bind:port, the configured address: every interface
@@ -646,7 +626,6 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		promptAgents:             opts.PromptAgents,
 		capabilityReported:       opts.CapabilityReported,
 		roleHoldersChanged:       opts.RoleHoldersChanged,
-		releaseRecordStore:       opts.ReleaseRecords,
 		claimActivity:            opts.ClaimActivity,
 		gateRead:                 opts.GateRegistrationRead,
 		signOffWritten:           opts.AfterSignOffStatusWrite,
@@ -769,7 +748,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/claims/owed", s.claimOwed},
 		{"POST /legion/v1/claims/wait", s.wait},
 		{"POST /legion/v1/claims/wait-news", s.waitNews},
-		{"POST /legion/v1/claims/release-records", s.releaseRecords},
+		{"POST /legion/v1/claims/release-records", s.removedReleaseRecordsRoute},
 		{"POST /legion/v1/repositories/visibility", s.repositoryVisibility},
 		{"POST /legion/v1/grants", s.grant},
 		{"POST /legion/v1/controller/secret", s.controllerSecret},
@@ -783,8 +762,8 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/claims/compact", s.claimCompact},
 		{"POST /legion/v1/agents/stop", s.stopAgent},
 		{"POST /legion/v1/agents/retry", s.retryAgent},
-		{"POST /legion/v1/agents/suspend", s.suspendAgent},
-		{"POST /legion/v1/agents/resume", s.resumeAgent},
+		{"POST /legion/v1/agents/suspend", s.removedSuspensionRoute},
+		{"POST /legion/v1/agents/resume", s.removedSuspensionRoute},
 		{"POST /legion/v1/gates/register", s.gateRegister},
 		{"POST /legion/v1/plans/register", s.registerPlan},
 		{"POST /legion/v1/tasks/stop", s.stopTask},
@@ -812,12 +791,12 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/operator/claims", s.operator(s.spawn)},
 		{"GET /legion/v1/operator/claims", s.operator(s.list)},
 		{"POST /legion/v1/operator/claims/{token}/deliver", s.operator(s.claimRequest("deliver", s.deliverEvent, s.startedStatus))},
-		{"POST /legion/v1/operator/claims/{token}/suspend", s.operator(s.claimRequest("suspend", suspendEvent, s.answeredStatus))},
-		{"POST /legion/v1/operator/claims/{token}/resume", s.operator(s.claimRequest("resume", s.resumeEvent, s.startedStatus))},
+		{"POST /legion/v1/operator/claims/{token}/suspend", s.removedSuspensionRoute},
+		{"POST /legion/v1/operator/claims/{token}/resume", s.removedSuspensionRoute},
 		{"POST /legion/v1/operator/claims/{token}/stop", s.operator(s.claimRequest("stop", stopEvent, s.answeredStatus))},
 		{"POST /legion/v1/operator/claims/{token}/retry", s.operator(s.retryClaim)},
 		{"POST /legion/v1/operator/claims/{token}/compact", s.operator(s.compactClaim)},
-		{"POST /legion/v1/operator/claims/{token}/forget-session", s.operator(s.forgetSession)},
+		{"POST /legion/v1/operator/claims/{token}/forget-session", s.removedSuspensionRoute},
 		{"POST /legion/v1/operator/claims/{token}/release-names", s.operator(s.releaseNames)},
 		{"POST /legion/v1/operator/claims/{token}/close", s.operator(s.closeTree)},
 		{"POST /legion/v1/operator/intake/replay", s.operator(s.operatorIntakeReplay)},
@@ -900,7 +879,7 @@ func (s *server) decision(r *http.Request, token claim.Token) (context.Context, 
 
 // RouteDecisions is the claims whose decisions an API route is running now (server.decision).
 // The daemon's stop keeps the worker stream connections of these claims open through the API's
-// drain and closes every other one: a route's suspension or stop sends its process the shutdown
+// drain and closes every other one: a route's stop or fresh session sends its process the shutdown
 // frame over that connection.
 type RouteDecisions struct {
 	mu     sync.Mutex
@@ -999,14 +978,13 @@ func (s *server) stopRefusal(request string) string {
 
 // refusedWhilePaused refuses request for c's agent, answering PROJECT_PAUSED, while the project is
 // paused and c is not the controller's claim (decision 20): a turn a paused project's role would
-// start — a compaction, a fresh session, a resume or a retry the controller asks for, the
-// operator's resume, retry, compaction, spawn or delivery — waits for the resume, and nothing of
-// the claim changes. The pause flag decides (pause.Service.Paused), as it decides every launch the
-// machines hold; the refusal names the standing pause when the store's read finds it. A stop, a
-// suspension, an issue's status and the daemon's own status are not turns, and no caller of this
-// asks of them. A claim of another project's issue, which the operator's spawn makes under the
-// daemon's own project token, is refused as every other claim is, its spawn included: the daemon
-// runs it.
+// start — a compaction, a fresh session or a retry the controller asks for, the operator's retry,
+// compaction, spawn or delivery — waits for the resume, and nothing of the claim changes. The
+// pause flag decides (pause.Service.Paused), as it decides every launch the machines hold; the
+// refusal names the standing pause when the store's read finds it. A stop, an end of a session,
+// an issue's status and the daemon's own status are not turns, and no caller of this asks of
+// them. A claim of another project's issue, which the operator's spawn makes under the daemon's
+// own project token, is refused as every other claim is, its spawn included: the daemon runs it.
 func (s *server) refusedWhilePaused(w http.ResponseWriter, r *http.Request, request string, c supervise.Claim) bool {
 	if claim.IsController(c.Role, c.Issue, c.Tree) {
 		return false

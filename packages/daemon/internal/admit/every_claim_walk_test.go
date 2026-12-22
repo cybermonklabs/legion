@@ -161,9 +161,9 @@ func admissionStartsSecondClaim(t *testing.T) {
 	// The implementer's step runs on the second claim: the step's open run is that claim's.
 	startRoleStep(t, pool, member, claim.RoleImplementer, second, 1)
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
-		putClaimRow(t, pool, rmRoot, member, "", role, 1, "suspended")
+		putClaimRow(t, pool, rmRoot, member, "", role, 1, "queued")
 	}
-	putClaimRow(t, pool, rmRoot, member, second, claim.RoleImplementer, 1, "suspended")
+	putClaimRow(t, pool, rmRoot, member, second, claim.RoleImplementer, 1, "queued")
 	root := issue(t, pool, rmRoot)
 	promoteMembers(t, pool, admission, root)
 	starts := memberStartRequests(t, pool, member)
@@ -229,8 +229,8 @@ func entryRepairStartsSecondClaim(t *testing.T) {
 				row.Claim, record.RunEntry{Entry: row.Entry, Task: row.EntryTask}, fixedNow)
 		}
 	})
-	seedStoredClaim(t, pool, key, key, own, claim.RoleImplementer, "ready", "")
-	seedStoredClaim(t, pool, key, key, second, claim.RoleImplementer, "ready", "")
+	seedStoredClaim(t, pool, key, key, own, claim.RoleImplementer, "ready")
+	seedStoredClaim(t, pool, key, key, second, claim.RoleImplementer, "ready")
 	markGivenEntry(t, pool, own, 4)
 	markGivenEntry(t, pool, second, 2)
 	if starts := agentStartsOf(t, pool, key, claim.RoleImplementer); len(starts) != 0 {

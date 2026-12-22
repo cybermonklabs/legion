@@ -342,7 +342,7 @@ func (h *twoTreeHarness) restartPane(token claim.Token) twoTreePane {
 	h.await("the real replacement of the killed pane", func() bool {
 		for _, c := range h.daemon.claims() {
 			if c.Token == token && c.Locator != nil && c.Locator.Incarnation != before.Claim.Locator.Incarnation && c.Session != "" &&
-				(c.State == string(supervise.StateWorking) || c.State == string(supervise.StateReady) || c.State == string(supervise.StateIdle)) {
+				(twoTreeClaimHeldIn(c, supervise.StateWorking) || twoTreeClaimHeldIn(c, supervise.StateReady) || twoTreeClaimHeldIn(c, supervise.StateIdle)) {
 				return true
 			}
 		}
@@ -444,7 +444,7 @@ func (h *twoTreeHarness) observeRegistration(token claim.Token, contract int) {
 					refusal, c.Generation, c.Locator, h.currentServer.Commit, h.currentServer.Contract, h.helper.Commit, h.helper.Contract)
 			}
 			if c.PluginContract == contract && c.Session != "" &&
-				(c.State == string(supervise.StateWorking) || c.State == string(supervise.StateReady) || c.State == string(supervise.StateIdle)) {
+				(twoTreeClaimHeldIn(c, supervise.StateWorking) || twoTreeClaimHeldIn(c, supervise.StateReady) || twoTreeClaimHeldIn(c, supervise.StateIdle)) {
 				if refusal != nil {
 					h.captureServerObservations()
 					h.t.Fatalf("fresh-registration-pairing: a refused/relaunched registration is not acceptance: %v", refusal)

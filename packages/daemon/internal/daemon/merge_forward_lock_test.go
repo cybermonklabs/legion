@@ -39,7 +39,8 @@ func (s *admitBehindTheFactLock) AdmitClaim(ctx context.Context, c supervise.Cla
 	if err != nil {
 		return supervise.Claim{}, err
 	}
-	return admitted, s.Store.PutClaim(ctx, admitted)
+	_, err = s.Store.PutClaim(ctx, admitted)
+	return admitted, err
 }
 
 // endEntered is a record.Store that runs entered once, inside the transaction that ends the outbox
@@ -150,7 +151,7 @@ func createDuringEnd(t *testing.T, runner *outbox, pool *store.Pool, row int64, 
 	}
 }
 
-// The implementer's woken launch has registered its session, and the ask's row reaches it. While
+// The implementer's resumed launch has registered its session, and the ask's row reaches it. While
 // the row's end holds the fact lock, the workflow's start of the tester comes: supervisor.Create
 // takes the supervisor's lock and waits in Store.AdmitClaim for the fact lock. The end reads the
 // implementer's claim under the fact lock without the supervisor's lock, so it commits within
@@ -159,7 +160,7 @@ func createDuringEnd(t *testing.T, runner *outbox, pool *store.Pool, row int64, 
 // supervisor's lock would leave the row queued to tell the implementer the ask a second time.
 func TestAnAsksEndDoesNotWaitOnACreateWaitingForItsFactLock(t *testing.T) {
 	t.Parallel()
-	runner, pool, publisher, machine := wokenByTheAsk(t)
+	runner, pool, publisher, machine := resumedWithTheAsk(t)
 	comesUp(t, machine, false)
 	publisher.setAbsent()
 	var row int64

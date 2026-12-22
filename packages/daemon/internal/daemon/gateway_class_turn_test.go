@@ -87,9 +87,9 @@ func TestAMarkWrittenMidTurnEndsNoTurn(t *testing.T) {
 			t.Fatalf("after %s the claim's turn started %s, want the turn of %s", after, now.LastTurnStart, turn.LastTurnStart)
 		case !now.LastTurnEnd.Equal(turn.LastTurnEnd):
 			t.Fatalf("after %s the claim's last turn ended %s, want no end since %s", after, now.LastTurnEnd, turn.LastTurnEnd)
-		case now.Generation != turn.Generation || now.SuspendedBy != turn.SuspendedBy:
-			t.Fatalf("after %s the claim is at generation %d suspended by %q, want generation %d as the turn opened it", after,
-				now.Generation, now.SuspendedBy, turn.Generation)
+		case now.Generation != turn.Generation:
+			t.Fatalf("after %s the claim is at generation %d, want generation %d as the turn opened it", after,
+				now.Generation, turn.Generation)
 		case len(rig.agents.prompts(issue.key, role)) != prompts:
 			t.Fatalf("after %s the role was given %d more tasks, want none", after, len(rig.agents.prompts(issue.key, role))-prompts)
 		case rig.agents.heldTurns(issue.key, role) != 1:

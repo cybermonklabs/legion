@@ -70,8 +70,8 @@ const startFetchKeeps = "--config=git.abandon-unreachable-commits=false"
 //     is a fresh workspace, which provisioning starts at the bookmark, and a second call.
 //  5. Where step 1 read any work, it is refused with those commits and its ways out. After a move
 //     the old working copy is a side head that no working copy and no bookmark reaches, where a
-//     role no longer sees its work. The idle release and the pod update round count it only through
-//     the operation that made it (ReadWork, ownSideHeads).
+//     role no longer sees its work. A pod replacement, release or close counts it only through the
+//     operation that made it (ReadWork, ownSideHeads).
 //  6. It reads the work a move would leave behind again, right before the move, with a snapshot of
 //     its own, less the ancestry of the parents step 1 read, and refuses as step 5 does where it
 //     names any. Another process can write in the working copy while a start runs: a job of the

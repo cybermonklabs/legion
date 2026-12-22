@@ -753,8 +753,8 @@ func (s *server) supersededApprovalAdvice(
 //
 // The issue must not be done, since the approved requirement says "A gate is live for this
 // sentence while the issue holding it is not `done` in Dispatch". Nothing clears a parked
-// issue's gate rows - the daemon suspends its claims and deletes none, and its boot republishes
-// them for as long as it stays parked - so its rows stand until the re-admission that brings the
+// issue's gate rows - the daemon deletes none, and its boot republishes them for as long as it
+// stays parked - so its rows stand until the re-admission that brings the
 // tree back clears them, and the clause names them until then.
 //
 // The row must hold its tree, and the daemon that published it says whether it does

@@ -54,8 +54,6 @@ import {
   type LegionReadyRequest,
   LegionRegisterResponse,
   type LegionRegistration,
-  LegionReleaseRecordsRequest,
-  LegionReleaseRecordsResponse,
   LegionReviewAssignRequest,
   LegionReviewSubmitRequest,
   LegionReviewSubmitResponse,
@@ -126,7 +124,8 @@ export interface ExitInput {
 }
 
 /** `claim.ActivityRequest`: what a live role's session is doing, which the daemon writes onto its
- * claim and the idle rule reads (`src/session-activity.ts` builds it). */
+ * claim and reads before it replaces or closes the pod the session runs in
+ * (`src/session-activity.ts` builds it). */
 export type ActivityInput = z.input<typeof LegionActivityRequest>;
 
 /** `api.OwedRequest`: the claim, the session it records and the registration's secret, asking what
@@ -191,12 +190,12 @@ export interface LegionDaemonClient {
   ) => Promise<z.output<typeof LegionWaitNewsResponse>>;
   readonly exit: (input: ExitInput) => Promise<void>;
   /** The turn's outcome and the run of refused turns the daemon derived, or undefined when the
-   * claim retired before it could record the report. */
+   * claim's session ended before it could record the report. */
   readonly turnOutcome: (
     input: z.input<typeof LegionTurnOutcomeRequest>
   ) => Promise<z.output<typeof LegionTurnOutcomeResponse> | undefined>;
   /** The session's activity, reported after each turn and on changes. The route answers 204
-   * when it records the report and 409 CLAIM_RETIRED when the claim has retired; both are normal.
+   * when it records the report and 409 CLAIM_RETIRED when the claim's session has ended; both are normal.
    * `signal` aborts the request and its body at the host's turn-end or between-turns bound. */
   readonly activity: (
     input: ActivityInput,
@@ -210,13 +209,6 @@ export interface LegionDaemonClient {
     input: OwedInput,
     options?: { readonly signal?: AbortSignal }
   ) => Promise<LegionOwed>;
-  /** The deployment's idle-release records of one window: every release, resume and hold the
-   * daemon recorded at or after `since`, oldest first. It is authenticated by the claim, as
-   * `activity` is, and the claim's secret rides in the body rather than a query string, which
-   * would carry it into every proxy and access log between the pod and the daemon. */
-  readonly releaseRecords: (
-    input: z.input<typeof LegionReleaseRecordsRequest>
-  ) => Promise<z.output<typeof LegionReleaseRecordsResponse>>;
   readonly grant: (
     input: z.input<typeof LegionGrantRequest>
   ) => Promise<z.output<typeof LegionGrantResponse>>;
@@ -242,13 +234,11 @@ export interface LegionDaemonClient {
    * `legion claims retry --fresh-session` runs for an operator. The answer comes once the start is
    * under way or queued, never once it ended: the claim written `launching`, or its phase's start
    * queued, which runs at once while the issue holds its admission slot; it is empty then, and
-   * `read_state` shows how the start ended. `phaseNotRestarted` carries one of four sentences: the
+   * `read_state` shows how the start ended. `phaseNotRestarted` carries one of three sentences: the
    * workflow's refusal of the phase restart, where the agent came back owing no task; a start
-   * that waits for an admission slot its issue does not hold, naming the issues it waits on; a
-   * start refused after the recorded session was already left behind, with the state that leaves
-   * the claim in; or the machine's refusal of a step that would have started the agent again,
-   * where this request stopped it. Read the state it names in `read_state`, and ask for a fresh
-   * session again only where the claim is suspended. */
+   * that waits for an admission slot its issue does not hold, naming the issues it waits on; or a
+   * start in a new session refused after this request let the agent go, with the state that
+   * leaves the claim in. Read the state it names in `read_state`. */
   readonly freshSession: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionFreshSessionResponse>>;
@@ -265,41 +255,20 @@ export interface LegionDaemonClient {
   readonly compact: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionCompactResponse>>;
-  /** The controller's `stop`: the agent on `role` of `issue` is stopped and
-   * retired, the effect `legion claims stop` runs for an operator; a turn it is in is cut off with
-   * it. Refused for an agent the operator's own suspension holds (`SUSPENDED_BY_OPERATOR`). The
-   * answer is the claim's state after the stop. */
+  /** The controller's `stop`: the agent on `role` of `issue` is stopped and its
+   * claim left queued with its session kept, the effect `legion claims stop` runs for an operator; a turn it is in is cut off with
+   * it. The answer is the claim's state after the stop. */
   readonly stopAgent: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionAgentActionResponse>>;
-  /** The controller's `retry`: an agent that failed, or that a stop retired,
+  /** The controller's `retry`: an agent that failed, or that a stop left queued,
    * starts again in the session its claim recorded, the effect a plain `legion claims retry` runs
    * for an operator; a phase worker is started through its issue's phase. Refused for an agent
-   * whose claim is stored working (`CLAIM_IN_A_TURN`), for an agent the operator's own suspension
-   * holds (`SUSPENDED_BY_OPERATOR`), and for every agent while the project is paused
-   * (`PROJECT_PAUSED`, with the pause that stands; its resume lifts that refusal). The answer is
-   * the claim's state after the retry, with `phaseNotRestarted` where a phase worker's start waits
-   * for an admission slot its issue does not hold, which names the wait. */
+   * whose claim is stored working (`CLAIM_IN_A_TURN`), and for every agent while the project is
+   * paused (`PROJECT_PAUSED`, with the pause that stands; its resume lifts that refusal). The
+   * answer is the claim's state after the retry, with `phaseNotRestarted` where a phase worker's
+   * start waits for an admission slot its issue does not hold, which names the wait. */
   readonly retryAgent: (
-    input: z.input<typeof LegionClaimRequest>
-  ) => Promise<z.output<typeof LegionAgentActionResponse>>;
-  /** The controller's `suspend`: the agent's process stops and its session is kept, the effect
-   * `legion claims suspend` runs for an operator, held for a turn's end; the suspension is the
-   * controller's own (`controller`), which holds against the daemon's rules and which its own
-   * `resume_agent` lifts. Refused for an agent the operator's own suspension holds
-   * (`SUSPENDED_BY_OPERATOR`). The answer is the claim's state after the suspension, with who
-   * holds the suspension. */
-  readonly suspendAgent: (
-    input: z.input<typeof LegionClaimRequest>
-  ) => Promise<z.output<typeof LegionAgentActionResponse>>;
-  /** The controller's `resume_agent`: a suspended agent's session is relaunched, the effect
-   * `legion claims resume` runs for an operator, but never over the operator's own suspension
-   * (`SUSPENDED_BY_OPERATOR`); an agent whose claim is stored working is refused
-   * (`CLAIM_IN_A_TURN`), and so is every agent while the project is paused (`PROJECT_PAUSED`): an
-   * agent the pause stopped is the project's resume's to bring back. A stop and a suspension still
-   * run while the project is paused. The answer comes once the start is under way, never once it
-   * ended: 202 with the claim `launching`, and `read_state` shows how the start ended. */
-  readonly resumeAgent: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionAgentActionResponse>>;
   /** The controller's `replace_pod`: the daemon opens its update round over the pod `issue` runs
@@ -320,8 +289,8 @@ export interface LegionDaemonClient {
    * that waits more than the daemon's bound (30 s) for a sweep's walk over the project's issues
    * opens nothing (`POD_UPDATE_BUSY`, 503), and its sentence names when to ask again; this client
    * reads no response header. While the project is paused it is refused (`PROJECT_PAUSED`, with
-   * the pause that stands); `LegionPodUpdateRequest` says which pod a pause's hold refuses
-   * (`POD_HELD_BY_PAUSE` or `NO_POD`), and which it does not. */
+   * the pause that stands), and so is a request the project was paused after the daemon read it
+   * as running (`POD_HELD_BY_PAUSE`): no update round opens while the project is paused. */
   readonly issuePodUpdate: (
     input: z.input<typeof LegionPodUpdateRequest>
   ) => Promise<z.output<typeof LegionPodUpdateResponse>>;
@@ -519,17 +488,18 @@ function retiredClaimRefusal(error: unknown): boolean {
 
 /** Which of the two builds is behind, for the refusals of an answer this build cannot read (the
  * success `LegionDaemonContractError` names, and the non-success `LegionDaemonApiError` that is
- * not the daemon's refusal shape): this build's contract and the one the daemon stated. A process
- * whose contract differs from the daemon's, above it or below it, is replaced. The daemon
- * relaunches its managed Oh My Pi controller, and an Oh My Pi role registered and not yet ready,
- * onto its own plugin at once. For other Oh My Pi roles, a turn that began before this daemon
- * started or carries a confirmed task is kept until its end, when the role is relaunched. An idle
- * role moves with its next task (`refreshPlugin` and `sendPending` in the daemon's
+ * not the daemon's refusal shape): this build's contract and the one the daemon stated. A new
+ * daemon release alone relaunches no process, the daemon-managed Oh My Pi controller included:
+ * the daemon serves a process on the contract it registered. An Oh My Pi role whose owed,
+ * unconfirmed work names a newer minimum plugin contract than the one it registered is
+ * relaunched once onto the daemon's plugin with that work: at once when it is idle or ready, at
+ * its turn's end when it is in a turn (`refreshPlugin` and `sendPending` in the daemon's
  * `internal/supervise/`). A Claude Code role in a pod installs
  * no plugin (`NoPluginInstall`): its plugin is its image's own claude-envoy, so a pod update
- * round or the pod after its idle release replaces it. A process below the daemon waits for that
- * replacement. A process above it is told that the daemon is older and nothing of a cure: an
- * Oh My Pi process is relaunched onto the daemon's plugin even where it is older than this build. */
+ * round or the issue's next pod replaces it. A process below the daemon waits for one of those
+ * replacements. A process above it is told that the daemon is older and nothing of a
+ * cure: an Oh My Pi process the daemon relaunches goes onto the daemon's plugin even where that
+ * plugin is older than this build. */
 function contractStanding(mine: number, daemon: number | undefined): string {
   if (daemon === undefined) {
     return `This build speaks daemon API contract ${mine}. The daemon stated no contract, so this build cannot say which side is behind.`;
@@ -1123,13 +1093,6 @@ export function createLegionDaemonClient(
         input,
         options?.signal
       ),
-    releaseRecords: (input) =>
-      post(
-        "/legion/v1/claims/release-records",
-        LegionReleaseRecordsRequest,
-        LegionReleaseRecordsResponse,
-        input
-      ),
     grant: (input) => post("/legion/v1/grants", LegionGrantRequest, LegionGrantResponse, input),
     controllerGrant: (input) =>
       post("/legion/v1/grants", LegionControllerGrantRequest, LegionGrantResponse, input),
@@ -1162,10 +1125,6 @@ export function createLegionDaemonClient(
       post("/legion/v1/agents/stop", LegionClaimRequest, LegionAgentActionResponse, input),
     retryAgent: (input) =>
       post("/legion/v1/agents/retry", LegionClaimRequest, LegionAgentActionResponse, input),
-    suspendAgent: (input) =>
-      post("/legion/v1/agents/suspend", LegionClaimRequest, LegionAgentActionResponse, input),
-    resumeAgent: (input) =>
-      post("/legion/v1/agents/resume", LegionClaimRequest, LegionAgentActionResponse, input),
     issuePodUpdate: (input) =>
       post("/legion/v1/issues/pod-update", LegionPodUpdateRequest, LegionPodUpdateResponse, input),
     controllerNotice: (input) =>

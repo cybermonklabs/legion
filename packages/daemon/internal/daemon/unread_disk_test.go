@@ -44,16 +44,16 @@ func noRoleRig(t *testing.T, parked bool) (*idleRig, *outboxPublisher) {
 	rig := newLeftPodRig(t, parked)
 	publisher := &outboxPublisher{}
 	rig.runner.notices = publisher
-	if _, err := rig.pool.Exec(ctx, `update claims set state = 'failed', suspended_by = '', locator = null
+	if _, err := rig.pool.Exec(ctx, `update claims set state = 'failed', locator = null
 		where token = $1`, string(rig.token)); err != nil {
 		t.Fatalf("fail the planner: %v", err)
 	}
 	implementer := supervise.Claim{Token: mustClaimToken(t, rig.issue.Key, claim.RoleImplementer), Project: "legion",
 		Tree: rig.issue.Tree, Issue: rig.issue.Key, Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1,
-		ServingGeneration: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
+		ServingGeneration: 1, State: supervise.StateQueued,
 		Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl", PluginContract: api.DaemonAPIVersion()}
-	if err := rig.st.PutClaim(ctx, implementer); err != nil {
-		t.Fatalf("seed the child's released implementer: %v", err)
+	if _, err := rig.st.PutClaim(ctx, implementer); err != nil {
+		t.Fatalf("seed the child's suspended implementer: %v", err)
 	}
 	quietPod(t, rig)
 	if _, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: mustClaimToken(t, rig.issue.Tree, claim.RoleArchitect),
@@ -131,7 +131,7 @@ func keptOverPasses(t *testing.T, rig *idleRig, publisher *outboxPublisher, pass
 	if len(notices) != 1 {
 		t.Fatalf("%s notices to the architect of %s = %d, want one for the kept pod", record.WorkspaceKeptNotice, rig.issue.Tree, len(notices))
 	}
-	for _, want := range append([]string{"planner=failed", "implementer=suspended"}, found...) {
+	for _, want := range append([]string{"planner=failed", "implementer=queued"}, found...) {
 		if !strings.Contains(notices[0].Reason, want) {
 			t.Fatalf("the notice says %q, want it to name %q", notices[0].Reason, want)
 		}

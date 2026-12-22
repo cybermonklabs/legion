@@ -796,8 +796,9 @@ func (s specs) otherAppIdentity(ctx context.Context, app appauth.AppRole, role c
 // for a claim on its tree's root, whatever its role, the tree's architect, which is the root's
 // own; for a claim on any other issue, the end of the owner walk over the claims the store
 // records now (owner), so a planner launched while its child's own architect holds its role is
-// told that architect, and one launched while that architect does not hold its role (it failed,
-// for example) is told the architect above it. A specs with no owner reader addresses every claim
+// told that architect, and one launched while that architect does not hold its role for the walk
+// (it failed, or its session ended while no start that brings it work is queued: record.WalkHolds)
+// is told the architect above it. A specs with no owner reader addresses every claim
 // to its tree's architect. A read that fails fails the launch, as a repository read does.
 func (s specs) ownerOf(ctx context.Context, c supervise.Claim) (claim.Token, error) {
 	if s.owner == nil || claim.IsTreeRoot(c.Issue, c.Tree) {

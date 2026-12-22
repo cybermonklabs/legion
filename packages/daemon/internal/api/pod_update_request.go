@@ -23,11 +23,7 @@ import (
 // the read finds such work, or fails, the round keeps the pod and ends with no replacement, and
 // the open phase's worker or the issue's architect is told (the daemon's roundKeeps). The request
 // opens its round over a pod an earlier round kept as well, over which the daemon's sweep opens
-// none. A suspension by the operator or the controller over a role the round asks keeps the pod
-// past the bound until a resume lifts it (the daemon's heldClaims).
-// The controller's own suspension counts too, so a controller that suspended a role and then asks
-// for the replacement waits on itself, and the round comes back as update-stalled. It is the one
-// way the controller removes an issue pod whose workspace may hold work.
+// none. It is the one way the controller removes an issue pod whose workspace may hold work.
 type PodUpdateRequest struct {
 	GrantID string `json:"grantId"`
 	Issue   string `json:"issue"`
@@ -48,19 +44,17 @@ type PodUpdateResponse struct {
 type PodUpdateRefusal int
 
 const (
-	// PodUpdateNoClaim: this daemon supervises no claim of the issue that has not retired — an
-	// issue it never ran, one whose every claim retired, or an issue of another project. 404
+	// PodUpdateNoClaim: this daemon supervises no claim of the issue that is not over — an
+	// issue it never ran, one whose every claim is over, or an issue of another project. 404
 	// NO_CLAIM, the code the agent actions give a claim this daemon does not supervise, which is
 	// the form another project's claim takes there (agentDoor).
 	PodUpdateNoClaim PodUpdateRefusal = iota + 1
 	// PodUpdateNoPod: the issue's claims run no worker in a pod a round could ask, in either of two
-	// ways: no claim records a process in a pod (each is suspended or between launches, or the
-	// runtime runs no pods), and no hold of a pause stands unused over the runtime's pod of the
-	// issue (the daemon's podHolds.unused, for which the request takes that pod); or the claims
-	// record a pod and none of them is a worker the round could ask (none has a session or waits
-	// on that pod for its launch, or each one that does has failed), so no claim would record the
-	// round. 404 NO_POD: the claims are there, and a worker in the pod the round is opened over is
-	// what is missing.
+	// ways: no claim records a process in a pod (each is queued or between launches, or the
+	// runtime runs no pods); or the claims record a pod and none of them is a worker the round
+	// could ask (none has a session or waits on that pod for its launch, or each one that does has
+	// failed), so no claim would record the round. 404 NO_POD: the claims are there, and a worker
+	// in the pod the round is opened over is what is missing.
 	PodUpdateNoPod
 	// PodUpdatePodChanging: the issue's pod is changing under the request — its claims record two
 	// pods, a replacement in flight, or a round over the pod before this one is still ending — and
@@ -76,16 +70,18 @@ const (
 	// find. 503 POD_UPDATE_NOT_RECORDED: the post may still land, and a later request answers the
 	// round once a claim records it. A 200 is only ever a round a claim records.
 	PodUpdateNotRecorded
-	// PodUpdateBusy: a sweep's walk over the project's issues held the turn the request waits for
-	// until the request's own context ended, or for the whole of the daemon's bound on that wait,
-	// the bound of its wait for a claim's record of the round (30 seconds), so it read nothing and
-	// opened nothing; its sentence names which of the two ended the wait, and the bound. 503
-	// POD_UPDATE_BUSY, with a Retry-After of the sweep's interval (PodUpdateRefused.RetryAfter).
+	// PodUpdateBusy: a sweep's walk over the project's issues held the turn the request waits for,
+	// or a replacement of the issue's pod or the finish of its standing replacement records stayed
+	// in flight, until the request's own context ended, or for the whole of the daemon's bound on
+	// those waits, the bound of its wait for a claim's record of the round (30 seconds), so it
+	// opened nothing; its sentence names what it waited for, which of the two ended the wait, and
+	// the bound. 503 POD_UPDATE_BUSY, with a Retry-After of the sweep's interval
+	// (PodUpdateRefused.RetryAfter).
 	PodUpdateBusy
-	// PodUpdatePauseHeld: a project's pause holds the pod that a claim of the issue records, and
-	// the hold is still needed (the daemon's podHolds.held). No update round opens over such a pod,
-	// whoever asks for it. 409 POD_HELD_BY_PAUSE. The daemon's postRequestedPodUpdate says which
-	// holds come this far, and which refuse nothing.
+	// PodUpdatePauseHeld: the project is paused, so no update round opens over a claim's pod
+	// (roundClock.held), whoever asks for it. 409 POD_HELD_BY_PAUSE. The route refuses a request
+	// PROJECT_PAUSED before it reaches the daemon, so this answers a pause that began after the
+	// route read the project as running (postRequestedPodUpdate).
 	PodUpdatePauseHeld
 )
 
@@ -192,7 +188,7 @@ func (s *server) issuePodUpdate(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusInternalServerError, "POD_UPDATE_FAILED", err.Error())
 		return
 	}
-	s.log.Info("api: "+callerName(supervise.SuspendedByController)+" asked for the replacement of an issue's pod",
+	s.log.Info("api: "+callerName(supervise.AskedByController)+" asked for the replacement of an issue's pod",
 		"issue", req.Issue, "round", answer.Round, "opened", answer.Opened, "reasons", answer.Reasons, "status", http.StatusOK)
 	s.writeAnswer(w, r, AnswerPodUpdate, http.StatusOK, answer)
 }

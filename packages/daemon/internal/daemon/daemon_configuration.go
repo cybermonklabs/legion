@@ -91,9 +91,9 @@ type overrides struct {
 	// minute's ticker: a whole-daemon test sends one to run a pass on the daemon's clock (clock).
 	// nil, in production, is the ticker.
 	keptSweepTicks <-chan time.Time
-	// idleTick is how often the daemon decides every pod of its project and fires the backstops
-	// that came due (workflowRuntime.idleTick, both ticks); zero is the production minute. A test
-	// of release and wake shortens it, so it waits out its own period rather than the daemon's.
+	// idleTick is how often the daemon decides every pod of its project (workflowRuntime.idleTick);
+	// zero is the production minute. A test of the pod pass shortens it, so it waits out its own
+	// period rather than the daemon's.
 	idleTick time.Duration
 	// mergeStateRetry is how long the merge-state ladder, the merge-queue read and the second read
 	// of a conflicting head wait between two reads of GitHub, and the unit the reads after a
@@ -152,11 +152,16 @@ type overrides struct {
 	// gate stands in for the plugin gate when runtime is replaced: nil is none, since a replaced
 	// runtime launches no Oh My Pi to gate. With the tmux runtime, the gate is always the real one.
 	gate func(ctx context.Context) error
-	// probe stands in for the worker image probe under kubernetes: when runtime is replaced, nil is
-	// none; with the Agent Sandbox runtime, nil is the real probe, and a probe set here runs in its
-	// place, as the live proof of the gateway-class mark sets one, since its kind cluster has no
-	// route for the agents' models, whose resolution the real probe holds the image to.
+	// probe replaces the image probe in a test. A Sandbox test still receives the real runtime;
+	// nil leaves its probe unchanged.
 	probe func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error)
+	// sandboxOptions adjusts a test's configured Sandbox runtime before boot builds it. Nil
+	// leaves the production options unchanged, including its launch hooks.
+	sandboxOptions func(*sandbox.Options)
+	// wrapRuntime decorates a test's runtime after the worker-image probe of its concrete runtime,
+	// real or stood in for (probe), before any claim is restored. Nil keeps the configured runtime
+	// throughout supervision.
+	wrapRuntime func(runtime.Runtime) runtime.Runtime
 	// storeOpenRetry is the policy of the boot's attempts to open the store; nil is the production
 	// storeOpenRetry. A test of the ten attempts shortens the waits between them to milliseconds.
 	storeOpenRetry *bootprobe.Retry
@@ -219,12 +224,6 @@ type overrides struct {
 	// fleetAlerts is set only by a test. It receives the loaded writer once per boot.
 	// In production it is nil and does nothing.
 	fleetAlerts func(*fleetalert.Writer)
-	// strandedReported runs once the boot's report of the claims nothing will wake has finished,
-	// whether it logged or not (reportStranded); nil, in production, is nothing. The report runs
-	// beside the API, so a test that asserts on its line waits for this rather than for /healthz.
-	strandedReported func()
-	// strandedReportContext tags the advisory report's context for tests; nil leaves it unchanged.
-	strandedReportContext func(context.Context) context.Context
 	// beforeServingLatched runs once the goroutine that serves the API has begun and before the
 	// daemon's readiness latch is set (serve, servingLatch), on a context that ends when serving
 	// does, so a hook that waits never outlives the daemon's stop; nil, in production, is nothing.
@@ -300,8 +299,8 @@ type overrides struct {
 	supervising func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
 	// bootSupervisor exposes the boot's supervisor to tests, including without a workflow.
 	bootSupervisor func(*supervisor)
-	// keepRetiredMachines disables eviction for parity tests.
-	keepRetiredMachines bool
+	// keepOverMachines disables eviction for parity tests.
+	keepOverMachines bool
 	// streamWaitBegan runs, naming the claim, once an agent's request has queued its mark on the
 	// worker stream and begins to wait for the claim's machine to handle what the stream read
 	// before it (supervision.awaitStreamWithin); nil, in production, is nothing. It is the seam a
@@ -369,7 +368,6 @@ type overrides struct {
 
 // plan is what the daemon resolved from its configuration before touching anything.
 type plan struct {
-	started time.Time
 	// identityAs is the bot identity of the App a launch resolved its role to act as, for the owner
 	// whose installation holds the repository it works, from the workflow's token source
 	// (workflowRuntime.identityAs, which maps the record's repository to the one GitHub serves,
@@ -396,9 +394,8 @@ type plan struct {
 	// for an issue no record holds (recordedRepositoryOf, over workflowRuntime.recordedIssue);
 	// nil without a workflow, which records no issue's repository and so has nothing a pod could
 	// disagree with. It is the whole of the record the update-round sweep needs to read a pod
-	// built from the repository the issue has left (supervision.repositoryDrift, groupDrift) and
-	// the idle rule's repository hold reads it through that same comparison
-	// (supervision.podRepositoryDrifted). A function for the reason enqueue is one: threading
+	// built from the repository the issue has left (supervision.repositoryDrift, groupDrift). A
+	// function for the reason enqueue is one: threading
 	// the workflow's record store into supervision to read one column would tie every claim
 	// decision to the workflow. A nil field adds no reason, as an issue the record does not hold
 	// adds none.
@@ -473,10 +470,10 @@ type plan struct {
 	// launch's addressing (appOwners, over sandbox.PodAppRoles) and role identities
 	// (specs.deployed).
 	deploymentApps appauth.DeploymentApps
-	// stepStands, lookHolds, retroWakeHolds, retroAfterCloseHolds, rootHears, rootTask, designNews,
-	// taskText, workingCopy and treeClosable are the workflow's answers to the supervisor's
-	// predicates; nil without a workflow, where every delivery is sent as it was queued and every
-	// tree closes.
+	// stepStands, lookHolds, retroWakeHolds, retroAfterCloseHolds, rootHears, rootRunHears,
+	// rootTask, designNews, taskText, workingCopy and treeClosable are the workflow's answers to the
+	// supervisor's predicates; nil without a workflow, where every delivery is sent as it was queued
+	// and every tree closes.
 	stepStands           func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
 	recordStartFailure   func(context.Context, claim.Token, supervise.StartObligation, uint64, string) (bool, error)
 	waitHolds            func(context.Context, supervise.Claim, supervise.Delivery) (bool, error)
@@ -485,6 +482,7 @@ type plan struct {
 	retroWakeHolds       func(ctx context.Context, issue string) (bool, error)
 	retroAfterCloseHolds func(ctx context.Context, issue string, run supervise.RetroRun) (bool, error)
 	rootHears            func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
+	rootRunHears         func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
 	rootTask             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)
 	designNews           func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	taskText             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
@@ -648,9 +646,6 @@ type plan struct {
 	// current status (source.State, cipher.Client.LoginStatus); nil when the deployment
 	// enrolls no pod.
 	secretsLogin *cipher.Client
-	// strandedReported is overrides.strandedReported; nil runs nothing.
-	strandedReported      func()
-	strandedReportContext func(context.Context) context.Context
 	// beforeServingLatched is overrides.beforeServingLatched; nil runs nothing.
 	beforeServingLatched func(ctx context.Context)
 	// checkLaunch is overrides.checkLaunch; nil wraps the store with nothing, so every launch
@@ -659,8 +654,8 @@ type plan struct {
 	// enqueue writes outbox rows of an issue, all of them in one transaction, the workflow's own
 	// enqueue (workflowRuntime.enqueueOutbox); nil in a deployment with no workflow, which has no
 	// outbox to write to and no Dispatch issue to write on. run fills it beside repository, before
-	// the workflow attaches. Supervision reads it through the plan it holds: the update-round sweep's
-	// notices, asks and issue message (reconcilePodUpdates) and the stall backstop's owner notices
+	// the workflow attaches. Supervision reads it through the plan it holds: the update-round walk's
+	// notices, asks and issue message (walkPodUpdates) and the stall backstop's owner notices
 	// (tellStallBackstopped). Rows that must land together go in one call, since a stall told the
 	// controller but not the issue would be told again at every tick (tellUpdateStalled). It
 	// answers whether it wrote them: it writes none of a claim of another project's issue, whose
@@ -793,10 +788,9 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop,
 		bootCall: o.bootCall, bootCallBegan: o.bootCallBegan,
-		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
-		strandedReportContext: o.strandedReportContext,
-		beforeServingLatched:  o.beforeServingLatched,
-		pluginRelaunchable:    pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
+		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin,
+		beforeServingLatched: o.beforeServingLatched,
+		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
 		outboxLaneCount:         o.outboxLaneCount,
 		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,

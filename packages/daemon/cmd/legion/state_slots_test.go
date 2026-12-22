@@ -39,8 +39,7 @@ const slotsProject = "ACME"
 
 // slotsStateSource is the state route's source for that test's daemon: the daemon's own
 // projection (projection.Project) over the test's database, read in the transaction the route
-// opens, with the admission cap the daemon's own source writes beside it. No claim of the test's
-// project is stopped, so it hands the projection no stranded claims.
+// opens, with the admission cap the daemon's own source writes beside it.
 type slotsStateSource struct {
 	store *store.Store
 	steps []record.DesignStep
@@ -202,7 +201,7 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: projectToken, Tree: key, Issue: key, Role: role,
+		if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: projectToken, Tree: key, Issue: key, Role: role,
 			TreeEpoch: 1, Generation: 1, State: state, Session: "ses_" + string(token), LastTurnStart: start, LastTurnEnd: end}); err != nil {
 			t.Fatalf("record the %s claim of %s: %v", role, key, err)
 		}

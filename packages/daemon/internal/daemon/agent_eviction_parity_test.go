@@ -53,14 +53,11 @@ func agentEvictionOutcome(t *testing.T, keep bool, route string) agentEvictionRe
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, issue, claim.RoleTester)
-	c := supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleTester,
-		TreeEpoch: life.Epoch, Generation: 1, State: supervise.StateRetired, Session: "ses-fixed", SessionFile: "/sessions/fixed.jsonl",
-		Failure: "fixed failure", FailureCause: supervise.CauseDied}
-	if err := st.PutClaim(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	loadRetiredMachine(t, sup, token)
-	requireRetiredMachines(t, sup, keep)
+	putOverClaim(t, st, pool, supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleTester,
+		TreeEpoch: life.Epoch, Generation: 1, Session: "ses-fixed", SessionFile: "/sessions/fixed.jsonl",
+		Failure: "fixed failure", FailureCause: supervise.CauseDied})
+	loadOverMachine(t, sup, token)
+	requireOverMachines(t, sup, keep)
 	gate := make(chan struct{})
 	var gateOnce sync.Once
 	rt.HoldResume(func() { <-gate })
@@ -101,11 +98,14 @@ func agentEvictionOutcome(t *testing.T, keep bool, route string) agentEvictionRe
 	return result
 }
 
+// Each of the controller's agent actions on an over claim (queued, its issue done) answers the
+// same, logs the same and leaves the same stored claim whether the daemon still holds the claim's
+// machine or has evicted it. The controller's suspend and resume are not asked: this daemon
+// answers them 410 ROUTE_REMOVED without reading the body or the claim (removedSuspensionRoute).
 func TestControllerAgentActionsMatchBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	for _, route := range []string{
-		"/legion/v1/agents/stop", "/legion/v1/agents/suspend", "/legion/v1/agents/resume", "/legion/v1/agents/retry",
-		"/legion/v1/claims/compact", "/legion/v1/claims/fresh-session",
+		"/legion/v1/agents/stop", "/legion/v1/agents/retry", "/legion/v1/claims/compact", "/legion/v1/claims/fresh-session",
 	} {
 		t.Run(route, func(t *testing.T) {
 			retained := agentEvictionOutcome(t, true, route)
@@ -136,17 +136,14 @@ func operatorListEvictionOutcome(t *testing.T, keep bool, query string) agentEvi
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, issue, claim.RoleTester)
-	c := supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleTester,
-		TreeEpoch: life.Epoch, Generation: 1, State: supervise.StateRetired, Session: "ses-fixed", SessionFile: "/sessions/fixed.jsonl",
-		Failure: "fixed failure", FailureCause: supervise.CauseDied}
-	if err := st.PutClaim(ctx, c); err != nil {
-		t.Fatal(err)
-	}
+	c := putOverClaim(t, st, pool, supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleTester,
+		TreeEpoch: life.Epoch, Generation: 1, Session: "ses-fixed", SessionFile: "/sessions/fixed.jsonl",
+		Failure: "fixed failure", FailureCause: supervise.CauseDied})
 	if err := st.PutDelivery(ctx, token, supervise.Delivery{ID: "delivery-fixed", Task: "kept task", Phase: phase.Testing, QueuedAt: time.Unix(100, 0).UTC()}); err != nil {
 		t.Fatal(err)
 	}
-	loadRetiredMachine(t, sup, token)
-	requireRetiredMachines(t, sup, keep)
+	loadOverMachine(t, sup, token)
+	requireOverMachines(t, sup, keep)
 	var logs testlog.Buffer
 	log := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
 		if a.Key == slog.TimeKey {
@@ -168,12 +165,15 @@ func operatorListEvictionOutcome(t *testing.T, keep bool, query string) agentEvi
 		t.Fatal(err)
 	}
 	if len(answer.Claims) != 1 || answer.Claims[0].Token != token || answer.Claims[0].Session != c.Session ||
-		answer.Claims[0].State != string(supervise.StateRetired) || answer.Claims[0].Failure == nil || answer.Claims[0].Pending == nil {
-		t.Fatalf("keep=%t: list %q = %+v, want the retired claim with its session, failure and pending task", keep, query, answer)
+		answer.Claims[0].State != string(api.ClaimQueued) || answer.Claims[0].Failure == nil || answer.Claims[0].Pending == nil {
+		t.Fatalf("keep=%t: list %q = %+v, want the over claim, queued, with its session, failure and pending task", keep, query, answer)
 	}
 	return agentEvictionResult{status: response.Code, body: response.Body.String(), log: logs.String()}
 }
 
+// The operator's list of claims shows an over claim of a shown tree (its root's status is done and
+// its phase is not, storetext.ShownRoots) the same, unfiltered, by page, by issue and by token,
+// whether the daemon still holds the claim's machine or has evicted it.
 func TestOperatorClaimListsMatchBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, query string }{
@@ -192,7 +192,10 @@ func TestOperatorClaimListsMatchBeforeAndAfterEviction(t *testing.T) {
 	}
 }
 
-func retiredWorkerGrantOutcome(t *testing.T, keep bool) (int, string) {
+// overWorkerGrantOutcome mints a worker grant for the tester's claim while it is ready, then stores
+// the claim over (its session ended, the capability and the locator gone, its issue done), loads
+// its machine kept or evicted, and asks the controller's stop with the worker's grant.
+func overWorkerGrantOutcome(t *testing.T, keep bool) (int, string) {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -201,6 +204,7 @@ func retiredWorkerGrantOutcome(t *testing.T, keep bool) (int, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
+	putOutboxIssue(t, pool, record.NewStore(), runningRoot("LEGION-209", phase.Testing))
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
@@ -213,12 +217,10 @@ func retiredWorkerGrantOutcome(t *testing.T, keep bool) (int, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.State, c.CapabilityHash, c.Locator = supervise.StateRetired, nil, nil
-	if err := st.PutClaim(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	loadRetiredMachine(t, sup, token)
-	requireRetiredMachines(t, sup, keep)
+	c.CapabilityHash, c.Locator = nil, nil
+	putOverClaim(t, st, pool, c)
+	loadOverMachine(t, sup, token)
+	requireOverMachines(t, sup, keep)
 	server := api.NewServer("127.0.0.1", 0, api.Options{Supervisor: sup, Project: "legion", DispatchProject: "LEGION",
 		Grants: grants, Pool: pool, Record: record.NewStore(), Trees: st, Log: quietLogger()})
 	body, err := json.Marshal(api.ClaimRequest{GrantID: grant.ID, Issue: "LEGION-209", Role: string(claim.RoleTester)})
@@ -231,19 +233,25 @@ func retiredWorkerGrantOutcome(t *testing.T, keep bool) (int, string) {
 	return response.Code, response.Body.String()
 }
 
-func TestRetiredWorkerGrantIsRevokedWhetherMachineIsEvicted(t *testing.T) {
+// A worker grant minted before its claim's session ended is revoked once the claim is over, the
+// same whether the daemon still holds the claim's machine or has evicted it.
+func TestAnOverClaimsWorkerGrantIsRevokedWhetherItsMachineIsEvicted(t *testing.T) {
 	t.Parallel()
-	retainedStatus, retainedBody := retiredWorkerGrantOutcome(t, true)
-	evictedStatus, evictedBody := retiredWorkerGrantOutcome(t, false)
+	retainedStatus, retainedBody := overWorkerGrantOutcome(t, true)
+	evictedStatus, evictedBody := overWorkerGrantOutcome(t, false)
 	if retainedStatus != evictedStatus || retainedBody != evictedBody {
 		t.Fatalf("retained: %d %s; evicted: %d %s", retainedStatus, retainedBody, evictedStatus, evictedBody)
 	}
 	if evictedStatus != http.StatusForbidden || !strings.Contains(evictedBody, "GRANT_REVOKED") {
-		t.Fatalf("retired worker grant = %d %s, want GRANT_REVOKED", evictedStatus, evictedBody)
+		t.Fatalf("over claim's worker grant = %d %s, want GRANT_REVOKED", evictedStatus, evictedBody)
 	}
 }
 
-func retiredRegistrationOutcome(t *testing.T, keep bool, session string) (int, string) {
+// overRegistrationOutcome stores the tester's claim over (queued, session ses-fixed kept, its last
+// launch at generation 1 on a boot token, its issue done), loads its machine kept or evicted, and
+// registers on that boot token as session. An evicted run makes one token-scoped read of the claim
+// and builds no machine.
+func overRegistrationOutcome(t *testing.T, keep bool, session string) (int, string) {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -253,17 +261,15 @@ func retiredRegistrationOutcome(t *testing.T, keep bool, session string) (int, s
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
+	putOutboxIssue(t, pool, record.NewStore(), runningRoot("LEGION-209", phase.Testing))
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
 	const bootToken = "old-boot-token"
-	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester,
-		State: supervise.StateRetired, Session: "ses-fixed", Generation: 1, BootTokenHash: supervise.HashBootToken(bootToken)}
-	if err := st.PutClaim(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	loadRetiredMachine(t, sup, token)
-	requireRetiredMachines(t, sup, keep)
+	c := putOverClaim(t, st, pool, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester,
+		Session: "ses-fixed", Generation: 1, BootTokenHash: supervise.HashBootToken(bootToken)})
+	loadOverMachine(t, sup, token)
+	requireOverMachines(t, sup, keep)
 	server := api.NewServer("127.0.0.1", 0, api.Options{Supervisor: sup, Project: "legion", DispatchProject: "LEGION",
 		BootTokens: api.NewBootTokens(st), Pool: pool, Record: record.NewStore(), Trees: st, Log: quietLogger()})
 	body, err := json.Marshal(claim.RegisterRequest{BootToken: bootToken, SessionID: session,
@@ -286,34 +292,42 @@ func retiredRegistrationOutcome(t *testing.T, keep bool, session string) (int, s
 		}
 	}
 	stored, found, err := st.ClaimOfProject(ctx, "legion", token)
-	if err != nil || !found || stored.State != supervise.StateRetired || stored.Session != c.Session {
-		t.Fatalf("after stale registration: found=%t claim=%+v err=%v", found, stored, err)
+	if err != nil || !found || !supervise.ClaimOver(&stored) || stored.Session != c.Session {
+		t.Fatalf("after stale registration: found=%t claim=%+v err=%v; want it queued and over with its session", found, stored, err)
 	}
 	return response.Code, response.Body.String()
 }
 
-func TestRetiredRegistrationMatchesBeforeAndAfterEviction(t *testing.T) {
+// A registration on the boot token of an over claim's last launch is refused the same whether the
+// daemon still holds the claim's machine or has evicted it: as another session than the claim
+// records, by the same-agent rule, and as that session, by the transition table's refusal of a
+// queued claim's registration (supervise.RetiredRegistrationRefusal once evicted).
+func TestAnOverClaimsRegistrationMatchesBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, session, message string
 	}{
 		{"different session", "ses-stale", claim.SameAgentRefusal.Message},
-		{"same session", "ses-fixed", "register refused: the claim is retired (the claim is retired)"},
+		{"same session", "ses-fixed", "register refused: the claim is queued (no launch has minted a boot token)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			retainedStatus, retainedBody := retiredRegistrationOutcome(t, true, tc.session)
-			evictedStatus, evictedBody := retiredRegistrationOutcome(t, false, tc.session)
+			retainedStatus, retainedBody := overRegistrationOutcome(t, true, tc.session)
+			evictedStatus, evictedBody := overRegistrationOutcome(t, false, tc.session)
 			if retainedStatus != evictedStatus || retainedBody != evictedBody {
 				t.Fatalf("retained: %d %s; evicted: %d %s", retainedStatus, retainedBody, evictedStatus, evictedBody)
 			}
 			if evictedStatus != http.StatusConflict || !strings.Contains(evictedBody, tc.message) {
-				t.Fatalf("retired registration = %d %s, want 409 naming %q", evictedStatus, evictedBody, tc.message)
+				t.Fatalf("over claim's registration = %d %s, want 409 naming %q", evictedStatus, evictedBody, tc.message)
 			}
 		})
 	}
 }
 
-func retiredTurnOutcome(t *testing.T, keep bool, generation uint64) (int, string) {
+// overTurnOutcome stores the tester's claim over (queued, session ses-fixed kept, its last launch
+// at generation 1 on a boot token, its issue done), loads its machine kept or evicted, and reports
+// a clean turn on that boot token for generation. An evicted run makes one token-scoped read of
+// the claim and builds no machine.
+func overTurnOutcome(t *testing.T, keep bool, generation uint64) (int, string) {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -323,17 +337,15 @@ func retiredTurnOutcome(t *testing.T, keep bool, generation uint64) (int, string
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
+	putOutboxIssue(t, pool, record.NewStore(), runningRoot("LEGION-209", phase.Testing))
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
 	const bootToken = "old-turn-boot-token"
-	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester,
-		State: supervise.StateRetired, Session: "ses-fixed", Generation: 1, BootTokenHash: supervise.HashBootToken(bootToken)}
-	if err := st.PutClaim(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	loadRetiredMachine(t, sup, token)
-	requireRetiredMachines(t, sup, keep)
+	c := putOverClaim(t, st, pool, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester,
+		Session: "ses-fixed", Generation: 1, BootTokenHash: supervise.HashBootToken(bootToken)})
+	loadOverMachine(t, sup, token)
+	requireOverMachines(t, sup, keep)
 	server := api.NewServer("127.0.0.1", 0, api.Options{Supervisor: sup, Project: "legion", DispatchProject: "LEGION",
 		BootTokens: api.NewBootTokens(st), Pool: pool, Record: record.NewStore(), Trees: st, Log: quietLogger()})
 	body, err := json.Marshal(claim.TurnOutcomeRequest{BootCaller: claim.BootCaller{BootToken: bootToken},
@@ -355,30 +367,34 @@ func retiredTurnOutcome(t *testing.T, keep bool, generation uint64) (int, string
 		}
 	}
 	stored, found, err := st.ClaimOfProject(ctx, "legion", token)
-	if err != nil || !found || stored.State != supervise.StateRetired || stored.Session != c.Session || stored.Generation != c.Generation {
-		t.Fatalf("after retired turn outcome: found=%t claim=%+v err=%v", found, stored, err)
+	if err != nil || !found || !supervise.ClaimOver(&stored) || stored.Session != c.Session || stored.Generation != c.Generation {
+		t.Fatalf("after the over claim's turn outcome: found=%t claim=%+v err=%v; want it queued and over with its session and generation", found, stored, err)
 	}
 	return response.Code, response.Body.String()
 }
 
-func TestRetiredTurnOutcomeMatchesBeforeAndAfterEviction(t *testing.T) {
+// A turn outcome reported on the boot token of an over claim's last launch is refused the same
+// whether the daemon still holds the claim's machine or has evicted it: for that launch's
+// generation 409 CLAIM_RETIRED, its session having ended, and for another generation as stale
+// (claimByBootToken).
+func TestAnOverClaimsTurnOutcomeMatchesBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		generation uint64
 		message    string
 	}{
-		{"current generation", 1, "the claim is retired; the report was not recorded"},
+		{"current generation", 1, "the claim's session has ended; the report was not recorded"},
 		{"stale generation", 2, claim.StaleGeneration.Message},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			retainedStatus, retainedBody := retiredTurnOutcome(t, true, tc.generation)
-			evictedStatus, evictedBody := retiredTurnOutcome(t, false, tc.generation)
+			retainedStatus, retainedBody := overTurnOutcome(t, true, tc.generation)
+			evictedStatus, evictedBody := overTurnOutcome(t, false, tc.generation)
 			if retainedStatus != evictedStatus || retainedBody != evictedBody {
 				t.Fatalf("retained: %d %s; evicted: %d %s", retainedStatus, retainedBody, evictedStatus, evictedBody)
 			}
 			if evictedStatus != http.StatusConflict || !strings.Contains(evictedBody, tc.message) {
-				t.Fatalf("retired turn outcome = %d %s, want 409 naming %q", evictedStatus, evictedBody, tc.message)
+				t.Fatalf("over claim's turn outcome = %d %s, want 409 naming %q", evictedStatus, evictedBody, tc.message)
 			}
 		})
 	}

@@ -61,12 +61,12 @@ func ksParkedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 			t.Fatalf("confirm the cleanup of %s's tree: %v", mnwRoot, err)
 		}
 	})
-	putClaimRow(t, pool, mnwRoot, mnwRoot, "", claim.RoleArchitect, 1, "retired")
+	putClaimRow(t, pool, mnwRoot, mnwRoot, "", claim.RoleArchitect, 1, "queued")
 	child := mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Verifying, "testing", 1)
 	child.HandedOver = false
 	putIssue(t, pool, child)
-	putClaimRow(t, pool, mnwRoot, mnwChild, "", claim.RoleArchitect, 1, "retired")
-	putClaimRow(t, pool, mnwRoot, mnwChild, "", claim.RoleReviewer, 1, "retired")
+	putClaimRow(t, pool, mnwRoot, mnwChild, "", claim.RoleArchitect, 1, "queued")
+	putClaimRow(t, pool, mnwRoot, mnwChild, "", claim.RoleReviewer, 1, "queued")
 	mnwSnapshot(t, pool, mnwChild)
 	seedOwnersPlan(t, pool, mnwChild, mnwRoot, 1, record.PlanTask{State: record.TaskDone, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}})
 	rcRead(t, pool, admission, mnwChild, 1, -time.Hour, dispatch.CheckBlock{BlockID: "c-after", ArtifactID: "verification-" + mnwChild,

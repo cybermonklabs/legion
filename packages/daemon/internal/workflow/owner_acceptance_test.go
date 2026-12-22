@@ -31,7 +31,6 @@ func owedIdleSince() time.Time { return stepClock.Add(-time.Hour) }
 func engineAt(now time.Time) *Engine {
 	engine := stepEngine(nil)
 	engine.cfg.Clock = func() time.Time { return now }
-	engine.cfg.WorkerSilence = owedBound
 	return engine
 }
 
@@ -384,7 +383,7 @@ func failedOwnerChild(t *testing.T, pool *pgxpool.Pool, session string, planned 
 	}
 	seedAt(t, pool, child, phase.Accepting)
 	seedChildPR(t, pool, record.PullRequestOpen)
-	seedArchitectClaimIn(t, pool, "LEGION-208", "LEGION-209", 1, supervise.StateFailed, "")
+	seedArchitectClaimIn(t, pool, "LEGION-208", "LEGION-209", 1, supervise.StateFailed)
 	execSQL(t, pool, `update claims set session = $1 where issue = 'LEGION-209' and role = 'architect'`, session)
 }
 

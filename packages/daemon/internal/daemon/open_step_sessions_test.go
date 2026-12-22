@@ -43,11 +43,15 @@ var errOneRefusal = errors.New("v-controller refuses this one start")
 // Check v-controller (amendment R42). A whole daemon under the Kubernetes runtime's fake, over a
 // real Dispatch, runs the example plan, whose tasks a and b run at one time. The test kills the
 // process of a's open step and has the pod's launcher refuse the next start once; it leaves every
-// agent quiet past the idle release's old sleep and then its old backstop; it has b's implementer
-// complete inside a turn of its own, so b's review is ready while that turn is open; and a person
-// moves the issue to backlog and back to todo in Dispatch. At each point it reads the issue's
-// Dispatch status and the daemon's record of every claim of the issue (`legion claims list`), and
-// each open step must have its one agent running.
+// agent quiet past the idle release's old sleep and then its old backstop; and it has b's
+// implementer complete inside a turn of its own, so b's review is ready while that turn is open. At
+// each point it reads the issue's Dispatch status and the daemon's record of every claim of the
+// issue (`legion claims list`), and each open step must have its one agent running.
+//
+// A person's move of the issue to backlog and back to todo is not walked here. That return at the
+// same generation, with the agents of the open steps back on their sessions, is Agents B's
+// (#11585), and B's tests carry those two points: this test's base re-admits such a root as a new
+// generation (workflow's leave, admit's readmit).
 //
 // Its controls, each one patch of scripts/e2e/v-controller.sh: the pod release after the old idle
 // minutes put back fails `quiet past the old sleep`; the hand-over gate put back fails `ready task
@@ -87,6 +91,12 @@ func TestTheDaemonKeepsOneSessionOnEachOpenStep(t *testing.T) {
 		bBefore := w.d.claim(b)
 		launchesBefore = w.launchCount(a, "Resume")
 		mark := len(w.rt.Calls())
+		// The retry of the refused start waits its backoff on the daemon's clock (supervise's
+		// backOff), whose Sleep returns at once. The test holds each sleep that begins after the
+		// refusal until it has read the failure that refusal recorded, so the retry cannot replace
+		// that failure before the read.
+		release := w.clock.holdSleepsAfter(func() bool { return w.refusedStartOf(a) })
+		defer release()
 		w.pod.refuseNextStart(a, errOneRefusal)
 		w.ended[a] = true
 		w.claims[a].closeConn()
@@ -102,6 +112,9 @@ func TestTheDaemonKeepsOneSessionOnEachOpenStep(t *testing.T) {
 				(held.State == "starting" || held.State == "failed to start")
 		}) {
 			t.Fatalf("kill: the daemon records %s once the pod refused its start, want that failure recorded: %s", a, recordText(held))
+		}
+		if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool { return w.clock.sleepsHeld() > 0 }) {
+			t.Fatalf("UNKNOWN kill: the retry of the refused start of %s waited no backoff on the daemon's clock within %s, so the test held nothing and the failure read above could have raced the retry", a, stepRecordsWait)
 		}
 		if now := w.d.claim(b); now.Locator == nil || bBefore.Locator == nil || now.Locator.Incarnation != bBefore.Locator.Incarnation {
 			t.Fatalf("kill: %s on the open step of task b left its process %s: the daemon records it %s", b, incarnationOf(bBefore), recordText(now))
@@ -139,7 +152,8 @@ func TestTheDaemonKeepsOneSessionOnEachOpenStep(t *testing.T) {
 	w.point("quiet past the old sleep", "in_progress", func() {
 		mark := len(w.rt.Calls())
 		w.quietUntil("quiet past the old sleep", quietSince, oldSleep+time.Minute)
-		w.watch(func() { w.keptRunning("quiet past the old sleep", incarnations) })
+		until, done := w.passesRun()
+		w.watch("quiet past the old sleep", until, done, func() { w.keptRunning("quiet past the old sleep", incarnations) })
 		if stops := w.stopsAndStarts(mark, "Stop", "Release", "Spawn", "Resume"); len(stops) > 0 {
 			t.Fatalf("quiet past the old sleep: the runtime stopped or started claims of %s once the clock passed the old sleep: %v", w.key, stops)
 		}
@@ -150,7 +164,8 @@ func TestTheDaemonKeepsOneSessionOnEachOpenStep(t *testing.T) {
 		mark := len(w.rt.Calls())
 		w.quietUntil("quiet past the old backstop", quietSince, oldSleep+oldBackstop+time.Minute)
 		w.settle("quiet past the old backstop")
-		w.watch(func() { w.keptRunning("quiet past the old backstop", incarnations) })
+		until, done := w.passesRun()
+		w.watch("quiet past the old backstop", until, done, func() { w.keptRunning("quiet past the old backstop", incarnations) })
 		if starts := w.stopsAndStarts(mark, "Spawn", "Resume"); len(starts) > 0 {
 			t.Fatalf("quiet past the old backstop: the runtime started claims of %s once the clock passed the old backstop: %v", w.key, starts)
 		}
@@ -188,79 +203,6 @@ func TestTheDaemonKeepsOneSessionOnEachOpenStep(t *testing.T) {
 		w.open["b"] = reviewer
 		w.settle("ready task in another agent's turn")
 		w.eachOpenStepHasItsAgent("ready task in another agent's turn", true)
-	})
-
-	var paused map[claim.Token]string
-	var generation uint64
-	w.point("backlog", "backlog", func() {
-		paused = w.sessions()
-		generation = readIssue(t, w.st.Pool(), w.key).Generation
-		mark := len(w.rt.Calls())
-		movedByPerson(t, w.dispatch.base, w.key, "backlog")
-		var issue *record.Issue
-		if !testwait.Holds(stepRecordsWait, 200*time.Millisecond, func() bool {
-			issue = readIssue(t, w.st.Pool(), w.key)
-			return issue.Status == "backlog" && !w.anyProcess()
-		}) {
-			t.Fatalf("backlog: within %s of the person's move the daemon records status %s and the claims %v, want backlog and no process of %s",
-				stepRecordsWait, issue.Status, w.recordTexts(), w.key)
-		}
-		if !testwait.Holds(stepRecordsWait, 200*time.Millisecond, func() bool { return !slotHeld(t, w.st.Pool(), w.key) }) {
-			t.Fatalf("backlog: %s still holds its admission slot %s after the move", w.key, stepRecordsWait)
-		}
-		w.watch(func() {
-			if w.anyProcess() {
-				t.Fatalf("backlog: a claim of %s in backlog records a process: %v", w.key, w.recordTexts())
-			}
-		})
-		if starts := w.stopsAndStarts(mark, "Spawn", "Resume"); len(starts) > 0 {
-			t.Fatalf("backlog: the runtime started claims of %s in backlog: %v", w.key, starts)
-		}
-		for _, c := range w.records() {
-			if c.Session != paused[c.Token] {
-				t.Fatalf("backlog: %s left its session %s: the daemon records it %s", c.Token, paused[c.Token], recordText(c))
-			}
-			if c.State != "queued" {
-				t.Fatalf("backlog: the daemon records %s, want queued with the session kept", recordText(c))
-			}
-		}
-	})
-
-	w.point("todo", "in_progress", func() {
-		mark := len(w.rt.Calls())
-		for token, c := range w.claims {
-			if c.issue == w.key {
-				w.ended[token] = true
-			}
-		}
-		movedByPerson(t, w.dispatch.base, w.key, "todo")
-		if !testwait.Holds(stepRecordsWait, 200*time.Millisecond, func() bool {
-			w.attach()
-			w.passOverPrompts("todo")
-			return scratchIssueOf(t, w.dispatch.base, w.key).Status == "in_progress" && w.openStepsRun()
-		}) {
-			t.Fatalf("todo: within %s of the person's move Dispatch shows %s and the daemon records %v, want in_progress and the agent of each open step running",
-				stepRecordsWait, scratchIssueOf(t, w.dispatch.base, w.key).Status, w.recordTexts())
-		}
-		w.settle("todo")
-		for _, token := range w.launchedSince(mark) {
-			if _, known := paused[token]; !known {
-				t.Fatalf("todo: the daemon launched a new claim %s of %s, want the paused claims back", token, w.key)
-			}
-		}
-		for _, task := range []string{"a", "b"} {
-			token := w.open[task]
-			if resumed := resumedSession(lastLaunch(t, w.rt, token)); resumed != paused[token] {
-				t.Fatalf("todo: the daemon started %s on the open step of task %s in session %q, want its session %s", token, task, resumed, paused[token])
-			}
-		}
-		if got := readIssue(t, w.st.Pool(), w.key).Generation; got != generation {
-			t.Fatalf("todo: %s stands at generation %d, want %d, the generation it was paused at", w.key, got, generation)
-		}
-		if !slotHeld(t, w.st.Pool(), w.key) {
-			t.Fatalf("todo: %s holds no admission slot once it is back", w.key)
-		}
-		w.eachOpenStepHasItsAgent("todo", true)
 	})
 }
 
@@ -386,22 +328,6 @@ func (w *openStepWalk) eachOpenStepHasItsAgent(name string, run bool) {
 	}
 }
 
-// openStepsRun is eachOpenStepHasItsAgent's rule as a reading, for a wait.
-func (w *openStepWalk) openStepsRun() bool {
-	w.t.Helper()
-	records := w.records()
-	for _, task := range []string{"a", "b"} {
-		i := slices.IndexFunc(records, func(c api.OperatorClaim) bool { return c.Token == w.open[task] })
-		if i < 0 {
-			return false
-		}
-		if records[i].State != wordRunning || records[i].Locator == nil {
-			return false
-		}
-	}
-	return true
-}
-
 // keptRunning holds that each claim of incarnations still runs in its process, the open steps' agents
 // first, so the sentence of a fault that stops every claim names an open step.
 func (w *openStepWalk) keptRunning(name string, incarnations map[claim.Token]string) {
@@ -455,12 +381,6 @@ func (w *openStepWalk) sessions() map[claim.Token]string {
 	return held
 }
 
-// anyProcess says whether a claim of the issue records a process.
-func (w *openStepWalk) anyProcess() bool {
-	w.t.Helper()
-	return slices.ContainsFunc(w.records(), func(c api.OperatorClaim) bool { return c.Locator != nil })
-}
-
 // quietSince is the latest moment a claim of the issue began or ended a turn or said it was ready,
 // on the daemon's clock: the start of the quiet the old idle release measured.
 func (w *openStepWalk) quietSince() time.Time {
@@ -496,14 +416,31 @@ func (w *openStepWalk) quietUntil(name string, since time.Time, quiet time.Durat
 		at.Format(time.RFC3339), quiet, w.passes.count()-passes, len(w.rt.CallsOf("ReconcileOrphans"))-sweeps)
 }
 
-// watch runs check for liveSettle: what a point must not see can land after the read that would
-// otherwise end it. check fails the point itself, so the condition never holds: Holds asks it at
-// each poll until liveSettle has passed, and once more after.
-func (w *openStepWalk) watch(check func()) {
-	testwait.Holds(liveSettle, 200*time.Millisecond, func() bool {
+// watch runs check until done answers true, at each poll and once after: what a point must not see
+// can land after the read that would otherwise end it, so the point watches until the work that
+// could make it has run, counted by done rather than timed. check fails the point itself. A done
+// that never answers true within 30s is no clean window, and fails the point as unknown; until
+// names what done waits for, for that failure.
+func (w *openStepWalk) watch(name, until string, done func() bool, check func()) {
+	w.t.Helper()
+	if !testwait.Holds(30*time.Second, 50*time.Millisecond, func() bool {
 		check()
-		return false
-	})
+		return done()
+	}) {
+		w.t.Fatalf("UNKNOWN %s: %s did not happen within 30s, so the check watched nothing that could act", name, until)
+	}
+	check()
+}
+
+// passesRun is a done for watch: one whole pod pass and one whole orphan sweep that both began
+// after this call, which are what act on a quiet claim. Each loop runs one pass or sweep at a
+// time, so the second start after the call ends the first one that began after it.
+func (w *openStepWalk) passesRun() (until string, done func() bool) {
+	passes, sweeps := w.passes.count(), len(w.rt.CallsOf("ReconcileOrphans"))
+	until = fmt.Sprintf("a whole pod pass and orphan sweep after pod pass %d and sweep %d", passes, sweeps)
+	return until, func() bool {
+		return w.passes.count() >= passes+2 && len(w.rt.CallsOf("ReconcileOrphans")) >= sweeps+2
+	}
 }
 
 // stopsAndStarts is each call of methods the runtime recorded, after the first mark, of a claim of
@@ -538,17 +475,6 @@ func (w *openStepWalk) launchesOf(mark int, token claim.Token) []string {
 	for _, call := range w.rt.Calls()[mark:] {
 		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token {
 			launched = append(launched, fmt.Sprintf("%s generation %d", call.Method, call.Spec.Generation))
-		}
-	}
-	return launched
-}
-
-// launchedSince is each claim of the issue the runtime launched after its first mark calls.
-func (w *openStepWalk) launchedSince(mark int) []claim.Token {
-	var launched []claim.Token
-	for _, call := range w.rt.Calls()[mark:] {
-		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == w.key && !slices.Contains(launched, call.Spec.Claim) {
-			launched = append(launched, call.Spec.Claim)
 		}
 	}
 	return launched
@@ -603,21 +529,92 @@ func (w *openStepWalk) closeOwnTurn(c *stepClaimant) {
 	c.waitState(supervise.StateIdle)
 }
 
-// settle passes over every prompt an agent of the issue holds, and returns once for liveSettle no
-// prompt came and no claim of the issue but one the test holds was working: an agent in a turn
-// makes a quiet check meaningless. A prompt that tells a step of a task must tell that agent's own
-// open step again; the daemon sends a quiet worker its task again past the silence bound.
+// settle is the walk's barrier before a point reads what the daemon did. It passes over every
+// prompt an agent of the issue holds, and returns once, with no prompt passed over and no claim of
+// the issue but one the test holds in a turn since, the work that could send a prompt has run:
+// a whole pod pass and a whole orphan sweep that both began after the last prompt (passesRun; the
+// sweep is where the daemon tells the workflow of a worker nothing will prompt, which sends a
+// quiet worker its task again past the silence bound, tellSilentPhaseWorkers), and then the
+// outbox holds no row of the issue and no claim of the issue holds a pending delivery, so nothing
+// the daemon queued is still on its way to an agent (deliveriesOwed). A prompt or a turn met
+// meanwhile starts the barrier again from the passes, and so does a prompt waiting for the walk
+// at its end (promptWaiting). An agent in a turn makes a quiet check meaningless. A prompt that
+// tells a step of a task must tell that agent's own open step (passOverOne). Nothing here is
+// timed: a barrier that does not complete within stepRecordsWait proves nothing settled, and
+// fails as unknown, naming what it still waited for.
 func (w *openStepWalk) settle(name string) {
 	w.t.Helper()
-	quietFrom := time.Now()
+	until, done := w.passesRun()
+	waiting := until
 	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
 		if w.passOverPrompts(name) || w.working() {
-			quietFrom = time.Now()
+			until, done = w.passesRun()
+			waiting = until + ", with no prompt and no turn of an agent the test does not hold between"
+			return false
 		}
-		return time.Since(quietFrom) >= liveSettle
+		if !done() {
+			waiting = until
+			return false
+		}
+		if owed := w.deliveriesOwed(); len(owed) > 0 {
+			waiting = "an empty outbox and no pending delivery of " + w.key + "; it still holds " + strings.Join(owed, "; ")
+			return false
+		}
+		return !w.promptWaiting()
 	}) {
-		w.t.Fatalf("%s: the agents of %s did not settle within %s: %v", name, w.key, stepRecordsWait, w.recordTexts())
+		w.t.Fatalf("UNKNOWN %s: the agents of %s did not settle within %s: it waited for %s; the daemon records %v",
+			name, w.key, stepRecordsWait, waiting, w.recordTexts())
 	}
+}
+
+// deliveriesOwed is each row of the issue the daemon's outbox holds and each pending delivery a
+// claim of the issue holds, as a line of what it is: what the daemon has queued and not yet
+// finished, which may still send an agent a prompt.
+func (w *openStepWalk) deliveriesOwed() []string {
+	w.t.Helper()
+	rows, err := w.st.Pool().Query(w.t.Context(), `select id, kind, coalesce(payload->>'op', ''), attempts, next_at, last_error
+		from outbox where issue = $1 order by id`, w.key)
+	if err != nil {
+		w.t.Fatalf("read the outbox rows of %s: %v", w.key, err)
+	}
+	var owed []string
+	for rows.Next() {
+		var (
+			id                int64
+			kind, op, lastErr string
+			attempts          int
+			nextAt            time.Time
+		)
+		if err := rows.Scan(&id, &kind, &op, &attempts, &nextAt, &lastErr); err != nil {
+			rows.Close()
+			w.t.Fatalf("read the outbox rows of %s: %v", w.key, err)
+		}
+		owed = append(owed, fmt.Sprintf("outbox row %d %s %s (attempts %d, next %s, last error %q)", id, kind, op, attempts, nextAt.Format(time.RFC3339), lastErr))
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		w.t.Fatalf("read the outbox rows of %s: %v", w.key, err)
+	}
+	for _, c := range w.records() {
+		if p := c.Pending; p != nil {
+			owed = append(owed, fmt.Sprintf("pending delivery %s of %s (delivered %t, confirmed %t)", p.ID, c.Token, p.DeliveredAt != nil, p.ConfirmedAt != nil))
+		}
+	}
+	return owed
+}
+
+// promptWaiting says whether a prompt waits for the walk: one it held back (queue), or one an
+// agent of the issue has received and the walk has not passed over.
+func (w *openStepWalk) promptWaiting() bool {
+	if len(w.queue) > 0 {
+		return true
+	}
+	for _, c := range w.claims {
+		if len(c.prompts) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // passOverPrompts passes over each prompt waiting for the walk, and says whether there was one.
@@ -716,13 +713,18 @@ func (w *openStepWalk) anyClaimInTurn(wants func(claim.Token) bool) bool {
 // a jump moves. It starts behind by more than the two jumps together: the engine stamps the rows
 // it queues on this clock, and the outbox judges a row due by the wall clock, so a clock ahead of
 // the wall would leave each row queued after a jump waiting that far. Its timers fire on their own
-// at their moment, since the pod's start gate and a relaunch's backoff wait on them, and a jump
-// fires every timer it passes.
+// at their moment, since the pod's start gate waits on them, and a jump fires every timer it
+// passes. Its Sleep returns at once, unless the test holds it (holdSleepsAfter).
 type openStepClock struct {
 	t      *testing.T
 	mu     sync.Mutex
 	shift  time.Duration
 	timers map[*openStepTimer]bool
+	// holdAfter, while the test holds sleeps, says whether a Sleep that begins now waits for gate;
+	// held counts the sleeps that waited (holdSleepsAfter, sleepsHeld).
+	holdAfter func() bool
+	gate      chan struct{}
+	held      int
 }
 
 type openStepTimer struct {
@@ -756,15 +758,52 @@ func (c *openStepClock) At(due time.Time, f func()) supervise.Cancel {
 	return timer
 }
 
-func (c *openStepClock) Sleep(ctx context.Context, d time.Duration) error {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return nil
-	case <-ctx.Done():
+// Sleep returns at once, as heldClock's and waveClock's do, so no wait of the daemon runs on the
+// wall clock: a launch's backoff (supervise's backOff) and a session hold's release attempts.
+// While the test holds sleeps, a sleep that begins once the test's condition holds waits instead
+// for the test to let it go, or for ctx's end (holdSleepsAfter).
+func (c *openStepClock) Sleep(ctx context.Context, _ time.Duration) error {
+	c.mu.Lock()
+	holdAfter, gate := c.holdAfter, c.gate
+	c.mu.Unlock()
+	if holdAfter == nil || !holdAfter() {
 		return ctx.Err()
 	}
+	c.mu.Lock()
+	c.held++
+	c.mu.Unlock()
+	select {
+	case <-gate:
+	case <-ctx.Done():
+	}
+	return ctx.Err()
+}
+
+// holdSleepsAfter holds each Sleep that begins once after answers true, until the release it
+// answers runs, so the test reads what the daemon recorded before the try that sleep stands in
+// front of while that try cannot run. after runs outside the clock's lock. The release may run
+// more than once.
+func (c *openStepClock) holdSleepsAfter(after func() bool) (release func()) {
+	gate := make(chan struct{})
+	c.mu.Lock()
+	c.holdAfter, c.gate = after, gate
+	c.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			c.mu.Lock()
+			c.holdAfter, c.gate = nil, nil
+			c.mu.Unlock()
+			close(gate)
+		})
+	}
+}
+
+// sleepsHeld is how many sleeps the test has held (holdSleepsAfter).
+func (c *openStepClock) sleepsHeld() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.held
 }
 
 // jumpTo moves the clock to at, fires each timer due by then and moves the wall timer of each

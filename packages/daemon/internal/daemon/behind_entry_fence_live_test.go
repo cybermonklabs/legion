@@ -206,8 +206,8 @@ func (r *behindEntryFenceLive) testerWorksItsEntry() {
 	r.test = r.claimant(claim.RoleTester, "ses_tester")
 	prompt := r.test.takeTask("Phase: testing")
 	working := r.d.claim(r.test.token)
-	if working.State != string(supervise.StateWorking) || working.Pending == nil || working.Pending.ConfirmedAt == nil {
-		t.Fatalf("the tester is %s holding %+v, want working on a confirmed delivery of its testing task", working.State, working.Pending)
+	if !claimHeldIn(working, supervise.StateWorking, nil) || working.Pending == nil || working.Pending.ConfirmedAt == nil {
+		t.Fatalf("the tester is %s (inTurn %t) holding %+v, want working on a confirmed delivery of its testing task", working.State, working.InTurn, working.Pending)
 	}
 	r.served, r.entry, r.delivery = got.PhaseEntry, got.PhaseEntry, working.Pending.ID
 	r.note("read back: %s is in %s on entry %d at head %s, and the tester is %s on the delivery %s of that entry's task (%s)",
@@ -469,9 +469,9 @@ func (r *behindEntryFenceLive) heldOn() {
 	t := r.t
 	t.Helper()
 	held := r.d.claim(r.test.token)
-	if held.State != string(supervise.StateWorking) || (held.Pending != nil && (held.Pending.ConfirmedAt != nil || held.Pending.DeliveredAt != nil)) {
-		t.Fatalf("the tester is %s holding %+v, want it in a turn of its own with no later task delivered: its claim serves entry %d",
-			held.State, held.Pending, r.served)
+	if !claimHeldIn(held, supervise.StateWorking, nil) || (held.Pending != nil && (held.Pending.ConfirmedAt != nil || held.Pending.DeliveredAt != nil)) {
+		t.Fatalf("the tester is %s (inTurn %t) holding %+v, want it in a turn of its own with no later task delivered: its claim serves entry %d",
+			held.State, held.InTurn, held.Pending, r.served)
 	}
 	waiting := "no task"
 	if held.Pending != nil {

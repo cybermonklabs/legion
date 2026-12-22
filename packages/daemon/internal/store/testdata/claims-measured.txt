@@ -14,4 +14,3 @@ problem	internal/store readIdleView 2	internal/store readIdleView 2	pg_stat_stat
 problem	internal/record Postgres.RoleHolders 1	internal/record Postgres.RoleHolders 1	pg_stat_statements 4177907504417738789
 problem	internal/record Postgres.HolderClaims 1	internal/record Postgres.HolderClaims 1	pg_stat_statements -7370851940219361051
 problem	internal/record Postgres.StepAgentClaims 1	internal/record Postgres.StepAgentClaims 1	pg_stat_statements -6829529945453213513, Query Insights 14472854203231443478
-moved	internal/store Store.IdlePods 1	internal/store Store.IdlePods 1	Query Insights 9999958406425664616

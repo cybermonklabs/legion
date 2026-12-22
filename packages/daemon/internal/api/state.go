@@ -53,10 +53,6 @@ type State struct {
 	// row (record.Store.HeldRows), in the order the store lists them: next_at, then id. Never null;
 	// empty while every due lifecycle row runs (contract 28).
 	HeldOutboxRows []HeldOutboxRow `json:"heldOutboxRows"`
-	// StrandedClaims is every claim nothing will wake (workflow.Stranded), by issue and then
-	// role: the trees that will not move again until someone acts. Never null; empty while every
-	// claim is running or waits on something that will wake it.
-	StrandedClaims []StrandedClaim `json:"strandedClaims"`
 	// WakesWaiting is every wake the daemon's pacing holds until its turn
 	// (worker_wakes_per_minute), in claim order: the wave a restart, a re-admission or a
 	// stale-plugin refresh raised, as far as it has not gone out. It is the two places a wake
@@ -120,9 +116,9 @@ type State struct {
 	//
 	// It is the number that says which shapes the serving-down must still cover, and the one to
 	// read before the floor this daemon shapes an answer from (ServingFloor) is raised: no claim
-	// holding a process reads below it. A claim that is suspended, failed or retired gave its
-	// locator up with its process and lowers it by nothing, however old the plugin it last
-	// recorded (contract 193).
+	// holding a process reads below it. A claim that is queued or failed gave its locator up with
+	// its process and lowers it by nothing, however old the plugin it last recorded (contract
+	// 193).
 	LowestPluginContract *int `json:"lowestPluginContract,omitempty"`
 	// IntakeGiveUps is the intake's open give-ups: the messages it gave up on that no replay or
 	// discard has closed, counted per consumer with the newest stream sequence among each
@@ -147,6 +143,10 @@ type State struct {
 	// intakeGiveUpsHidden is the same for IntakeGiveUps, set on the copy the route serves a caller
 	// below shaping.go's intakeGiveUpsContract (api's withoutIntakeGiveUps).
 	intakeGiveUpsHidden bool
+	// strandedClaimsShown is set on the copy the route serves a caller below the contract that
+	// removed `strandedClaims` (api's withStrandedClaimsStandIn): that reader requires the key, so
+	// MarshalJSON writes it there, always empty, and on no other body.
+	strandedClaimsShown bool
 }
 
 // ClaimsToRefreshField is the name ClaimsToRefresh carries on the wire, read from here by the
@@ -540,7 +540,7 @@ type DispatchCredentialView struct {
 }
 
 // MarshalJSON keeps `issues` an object and `pendingStatusWrites`, `heldOutboxRows`,
-// `strandedClaims`, `wakesWaiting`, `capabilities` and `consumers` arrays on the wire: a nil Go map
+// `wakesWaiting`, `capabilities` and `consumers` arrays on the wire: a nil Go map
 // or slice is `null`, which the plugin's reader refuses. The exceptions are the three keys a
 // contract band hides from a caller below it, `wakesWaiting`, `claimsToRefresh` and
 // `intakeGiveUps`: such a body carries no key of that name at all, and is marshaled through a
@@ -560,11 +560,15 @@ type DispatchCredentialView struct {
 // wakesWaitingContract (53) is below claimsToRefreshContract (73) and intakeGiveUpsContract (228)
 // as well and is served none of the three.
 //
-// A body that hides none of them is marshaled through the embedded value alone. The shadow's own
-// fields are declared after the embedded one, so encoding/json writes a key that comes from them
-// after every other key of the body, and the fixtures under `packages/contracts/fixtures/daemon-api`
-// pin bodies that hide nothing: marshaling those through the shadow would move those keys to the
-// end of each pinned body.
+// The same shadow writes one key the state no longer holds: `strandedClaims`, always `[]`, on
+// the body of a caller below the contract that removed it (strandedClaimsShown), whose reader
+// requires the key.
+//
+// A body that hides none of them and needs no stand-in is marshaled through the embedded value
+// alone. The shadow's own fields are declared after the embedded one, so encoding/json writes a
+// key that comes from them after every other key of the body, and the fixtures under
+// `packages/contracts/fixtures/daemon-api` pin bodies that hide nothing: marshaling those through
+// the shadow would move those keys to the end of each pinned body.
 func (s State) MarshalJSON() ([]byte, error) {
 	type wire State
 	out := wire(s)
@@ -577,9 +581,6 @@ func (s State) MarshalJSON() ([]byte, error) {
 	if out.HeldOutboxRows == nil {
 		out.HeldOutboxRows = []HeldOutboxRow{}
 	}
-	if out.StrandedClaims == nil {
-		out.StrandedClaims = []StrandedClaim{}
-	}
 	if out.Capabilities == nil {
 		out.Capabilities = []CapabilityState{}
 	}
@@ -589,7 +590,7 @@ func (s State) MarshalJSON() ([]byte, error) {
 	if out.WakesWaiting == nil {
 		out.WakesWaiting = []WakeWaiting{}
 	}
-	if !s.wakesWaitingHidden && !s.claimsToRefreshHidden && !s.intakeGiveUpsHidden {
+	if !s.wakesWaitingHidden && !s.claimsToRefreshHidden && !s.intakeGiveUpsHidden && !s.strandedClaimsShown {
 		return json.Marshal(out)
 	}
 	shadow := struct {
@@ -597,6 +598,7 @@ func (s State) MarshalJSON() ([]byte, error) {
 		WakesWaiting    *[]WakeWaiting     `json:"wakesWaiting,omitempty"`
 		ClaimsToRefresh *int               `json:"claimsToRefresh,omitempty"`
 		IntakeGiveUps   *IntakeGiveUpsView `json:"intakeGiveUps,omitempty"`
+		StrandedClaims  *[]struct{}        `json:"strandedClaims,omitempty"`
 	}{wire: out}
 	if !s.wakesWaitingHidden {
 		shadow.WakesWaiting = &shadow.wire.WakesWaiting
@@ -606,6 +608,9 @@ func (s State) MarshalJSON() ([]byte, error) {
 	}
 	if !s.intakeGiveUpsHidden {
 		shadow.IntakeGiveUps = &shadow.wire.IntakeGiveUps
+	}
+	if s.strandedClaimsShown {
+		shadow.StrandedClaims = &[]struct{}{}
 	}
 	return json.Marshal(shadow)
 }
@@ -972,10 +977,8 @@ type Issue struct {
 	// absent for every other issue.
 	WaitingLine *WaitingLineView `json:"waitingLine,omitempty"`
 	// Why is the one rendered answer for an issue that is not working now (WhyView). It sits
-	// here beside `waitingLine` and never inside it, because an issue whose claim has stopped
-	// can stand in the line or outside it — such a member carries this key and its
-	// `waitingLine` both, and reads `claim_stopped`, the state that wins where both hold
-	// (projection's whyStates) — and it is the same answer for every issue that carries one.
+	// here beside `waitingLine` and never inside it, because it is the same answer for every
+	// issue that carries one, in the line or outside it (projection's whyStates).
 	// The projection decides each issue's state and renders its sentence; an issue that is
 	// working, and one the record does not hold in the workflow, carries no such key.
 	Why *WhyView `json:"why,omitempty"`
@@ -1498,7 +1501,8 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 }
 
 // ClaimView is one role claim as the record holds it: the session its agent registered as, where
-// it is in its life (`supervise.ClaimState`), its locator, and the capability report its session
+// it is in its life (State, one of the claim words; InTurn, whether its agent is in a turn), its
+// locator, and the capability report its session
 // sent on a `claims/ready` of its own while it ran (LEGION-663, INFRA-927). The locator is the
 // runtime's own nested shape —
 // `{"runtime":"tmux","claim":…,"incarnation":…,"tmux":{"window":…,"pane":…}}` or the `sandbox`
@@ -1506,13 +1510,23 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 // incarnation lives there and in the capability report's `incarnation`, which is the reporting
 // process's: a reader compares it with `locator.incarnation` to tell the running process's report
 // from a predecessor's. A socket path never appears in the view. A claim with no process (queued,
-// suspended, failed, retired) has no locator; a claim whose session has not reported, or whose
+// failed to start) has no locator; a claim whose session has not reported, or whose
 // role never reports (the controller), has no capabilities. A claim whose agent has stepped —
 // begun a turn, or made a call the daemon's stream saw — carries that step too (StepView), and a
 // claim the daemon holds a failure record for carries why it failed (ClaimFailureView).
 type ClaimView struct {
-	Session      string                `json:"session"`
-	State        string                `json:"state"`
+	Session string `json:"session"`
+	// State is the claim's word (ClaimWordOf): queued, starting, running or failed to start. A
+	// caller below the claim-words entry is served the stored state the word was read from
+	// instead (withStoredClaimStates), which is why the view keeps that state beside it (stored).
+	State string `json:"state"`
+	// InTurn is whether the claim's agent is in a turn, true exactly while the stored state is
+	// working: the one fact of the stored state the word `running` does not say. It is absent for a
+	// caller below the claim-words entry (withoutInTurn), which reads the stored state itself.
+	InTurn *bool `json:"inTurn,omitempty"`
+	// stored is the state the claim is stored in (supervise.ClaimState), which no reader at or
+	// above the claim-words entry is served and every reader below it is.
+	stored       supervise.ClaimState
 	Locator      *runtime.Locator      `json:"locator,omitempty"`
 	Capabilities *CapabilityReportView `json:"capabilities,omitempty"`
 	// ServingGeneration is the issue generation of the last confirmed delivery this claim
@@ -1616,6 +1630,22 @@ type ClaimView struct {
 	// session on the role catalog it was started on, the root architect's and the controller's
 	// among them, whose runs no step record covers.
 	LaunchProfile string `json:"launchProfile,omitempty"`
+	// RegistrationDeadline is when the daemon retires and relaunches the claim's process if its
+	// agent has not registered and said it is ready by then: the deadline its machine watches that
+	// process by (supervise.RegistrationWatch), from the launch with the runtime's provisioning
+	// bound beside the base bound, from the shim's first hello on the base bound alone, and from
+	// the agent's registration. LaunchFailures is the stored claim's count of failed launches since
+	// its agent was last ready or the claim was last retried (supervise.Budgets.LaunchFailures),
+	// zero included, except that a production check's retry of a claim whose launches ran out
+	// keeps it one short of the limit (supervise.Budgets.OneAttemptLeft), and LaunchFailureLimit
+	// the count at which the claim fails (`launch_failure_limit`, supervise.Limits.LaunchFailures).
+	// All three are absent while no
+	// machine watches the process this claim records, which includes a launch that waits in the
+	// pacing or for its pod's start, and an agent that said it is ready (WithRegistration). The
+	// store keeps no deadline, so the view takes it from the machine's memory.
+	RegistrationDeadline *time.Time `json:"registrationDeadline,omitempty"`
+	LaunchFailures       *int       `json:"launchFailures,omitempty"`
+	LaunchFailureLimit   int        `json:"launchFailureLimit,omitempty"`
 }
 
 // ClaimFailureView is the failure record a claim carries as a claim view shows it: Cause is the
@@ -1627,8 +1657,8 @@ type ClaimView struct {
 //
 // A claim carries the record until it is given another run, because that is what clears it: the
 // retry clears the cause with the counts it names and the launch of that run clears it again
-// (supervise's retry and launchNow). A claim an operator retired after it failed carries it
-// still, which is what lets an agent reading a retired claim say why it is there, and a claim
+// (supervise's retry and launchNow). A claim an operator stopped after it failed carries it
+// still, which is what lets an agent reading a queued claim say why it is there, and a claim
 // that never failed carries none of it.
 type ClaimFailureView struct {
 	Cause    supervise.FailureCause `json:"cause"`
@@ -1640,7 +1670,7 @@ type ClaimFailureView struct {
 // FailureViewOf is c's failure record as a claim view shows it, and nil for a claim the daemon
 // holds no cause and sentence for, so no such claim carries the key. It is keyed on the record
 // rather than on the claim's state: the state says where the claim is now, and the record says
-// what the daemon last recorded about it, which outlives a retirement.
+// what the daemon last recorded about it, which outlives the end of a session.
 //
 // Both the cause and the sentence are read, because an image rolled back and forward again can
 // leave the one without the other. The release before this one clears `failure` at every launch
@@ -1703,7 +1733,9 @@ func PendingTaskViewOf(d *supervise.Delivery) *PendingTaskView {
 func ClaimViewOf(c supervise.Claim) ClaimView {
 	return ClaimView{
 		Session:           c.Session,
-		State:             string(c.State),
+		State:             string(ClaimWordOf(c.State)),
+		InTurn:            new(InTurn(c.State)),
+		stored:            c.State,
 		Locator:           c.Locator,
 		ServingGeneration: c.ServingGeneration,
 		PluginContract:    c.PluginContract,
@@ -1728,13 +1760,131 @@ func ClaimViewOf(c supervise.Claim) ClaimView {
 		LastStartFailure:   c.LastStartFailure,
 		LastStartFailureAt: instant(c.LastStartFailureAt),
 		// Why the claim failed, for as long as the daemon holds a record of it: a claim an
-		// operator retired after it failed carries the record still, since nothing but the launch
+		// operator stopped after it failed carries the record still, since nothing but the launch
 		// that runs it again clears it (FailureViewOf). It is keyed on the stored record rather
 		// than on the claim's state for exactly that reason.
 		Failure:        FailureViewOf(c),
 		PendingCause:   c.PendingCause,
 		LeakCheckCause: c.LeakCheckCause,
 	}
+}
+
+// ClaimWord is a claim's state as a reader at or above the claim-words entry reads it: one of
+// four words of a session's start and run (dispatch://SAMI-1, amendment v10 R42), which the claim
+// view, the observed view, the state lane, the operator's claim view and the agent actions' answer
+// serve in place of the state the claim is stored in.
+type ClaimWord string
+
+// The four claim words. A claim is queued when no session of it runs, starting while a launch of
+// it has not reached its agent's ready, running from that ready on, and failed to start when it
+// failed, its cause beside it (the claim view's `failure`, `lastStartFailure`, `lastDeathCause`).
+const (
+	ClaimQueued        ClaimWord = "queued"
+	ClaimStarting      ClaimWord = "starting"
+	ClaimRunning       ClaimWord = "running"
+	ClaimFailedToStart ClaimWord = "failed to start"
+)
+
+// ClaimWordOf is the word of a claim stored in state. A state no case names is a state the
+// supervise package added without its word, which no reader admits, so it panics rather than
+// serve it (TestEveryClaimSurfaceServesTheClaimWordsFromTheEntryAndTheStoredStateBelowIt reads
+// every state that package declares).
+func ClaimWordOf(state supervise.ClaimState) ClaimWord {
+	switch state {
+	case supervise.StateQueued:
+		return ClaimQueued
+	case supervise.StateLaunching, supervise.StateShimConnected, supervise.StateRegistered:
+		return ClaimStarting
+	case supervise.StateReady, supervise.StateWorking, supervise.StateIdle:
+		return ClaimRunning
+	case supervise.StateFailed:
+		return ClaimFailedToStart
+	default:
+		panic(fmt.Sprintf("api: the claim state %q has no claim word", state))
+	}
+}
+
+// InTurn is whether a claim stored in state is in a turn: its agent's turn, or a compaction, is
+// under way (supervise.StateWorking). It is the `inTurn` the claim views serve beside the word.
+func InTurn(state supervise.ClaimState) bool { return state == supervise.StateWorking }
+
+// WithRegistration lays watch, a machine's armed registration deadline, over v, the view of the
+// stored claim c, only when the watch names c and the incarnation c's locator records, which is
+// the locator v shows. The failed-launch count is c's, the stored count, zero included, and not a
+// later machine reading's. A deadline of an earlier or a later launch adds nothing, and neither
+// does one over a claim that records no process. It reads c and writes nothing into it.
+func (v ClaimView) WithRegistration(c *supervise.Claim, watch supervise.RegistrationWatch) ClaimView {
+	if c == nil || c.Locator == nil || c.Token != watch.Claim || c.Locator.Incarnation != watch.Incarnation ||
+		v.Locator == nil || v.Locator.Claim != c.Token || v.Locator.Incarnation != watch.Incarnation {
+		return v
+	}
+	deadline, failures := watch.Deadline.UTC(), c.Budgets.LaunchFailures
+	v.RegistrationDeadline, v.LaunchFailures, v.LaunchFailureLimit = &deadline, &failures, watch.LaunchFailureLimit
+	return v
+}
+
+// WithRegistrations lays the machines' armed registration deadlines over the claim views of
+// state, a fresh projection of claims, the stored claims it was projected from (WithRegistration),
+// on every architect, worker and claim-map view that names a watched claim. It writes into
+// state's issue maps, which its caller owns and has not published, and gives each architect view
+// it changes a new pointer, so a view the projection shares stays as it was. Its one index is by
+// the claim each deadline names, and points into claims rather than copying a claim.
+func WithRegistrations(state State, claims []supervise.Claim, watches []supervise.RegistrationWatch) State {
+	if len(watches) == 0 {
+		return state
+	}
+	type armed struct {
+		watch  supervise.RegistrationWatch
+		stored *supervise.Claim
+	}
+	watched := make(map[claim.Token]armed, len(watches))
+	for _, watch := range watches {
+		watched[watch.Claim] = armed{watch: watch}
+	}
+	found := false
+	for i := range claims {
+		if at, ok := watched[claims[i].Token]; ok {
+			at.stored = &claims[i]
+			watched[claims[i].Token] = at
+			found = true
+		}
+	}
+	if !found {
+		return state
+	}
+	overlay := func(view ClaimView) ClaimView {
+		if view.Locator == nil {
+			return view
+		}
+		if at, ok := watched[view.Locator.Claim]; ok {
+			return view.WithRegistration(at.stored, at.watch)
+		}
+		return view
+	}
+	for key, issue := range state.Issues {
+		moved := false
+		if issue.Architect != nil {
+			if view := overlay(*issue.Architect); view != *issue.Architect {
+				issue.Architect, moved = &view, true
+			}
+		}
+		for role, worker := range issue.Workers {
+			if view := overlay(worker.Claim); view != worker.Claim {
+				worker.Claim = view
+				issue.Workers[role], moved = worker, true
+			}
+		}
+		for token, entry := range issue.Claims {
+			if view := overlay(entry.Claim); view != entry.Claim {
+				entry.Claim = view
+				issue.Claims[token], moved = entry, true
+			}
+		}
+		if moved {
+			state.Issues[key] = issue
+		}
+	}
+	return state
 }
 
 // StepView is the claim's step record as a claim view shows it (supervise.StepRecord): when the
@@ -2249,8 +2399,8 @@ func (v WaitingLineView) MarshalJSON() ([]byte, error) {
 	}{wire(v), v.LegacyRootRank})
 }
 
-// WhyView is one rendered answer for an issue that is not working now: State, one of the four
-// words below, and Reason, the sentence that says why. The projection reads the four states in
+// WhyView is one rendered answer for an issue that is not working now: State, one of the three
+// words below, and Reason, the sentence that says why. The projection reads the three states in
 // one order over the facts the pass already holds and renders the sentence of whichever holds
 // the issue (projection's whyStates), so an issue carries one answer and never two.
 type WhyView struct {
@@ -2261,20 +2411,18 @@ type WhyView struct {
 // WhyState is the word WhyView.State carries, a closed set a reader branches on, so it is a type
 // of its own as GatedStepStatus is: a word no daemon writes cannot be put in the field by
 // mistake. A word added to it is a change of the wire that the daemon's own contract number
-// covers (version.go), since a reader before it parses the four with a strict enum.
+// covers (version.go), since a reader before it parses the words with a strict enum.
 type WhyState string
 
-// The four states WhyView.State carries: the issue's claim has stopped (WhyClaimStopped); it waits
-// (WhyWaiting): in the admission line, as a merged issue in verifying whose close waits, or as an
-// issue of `admission.active` whose next change's start waits for the head of the merge that
-// change starts from, the newest merge of the run in the issue's own repository; something holds
-// it where it stands (WhyBlocked); or it stands in neither the line nor the work at all
-// (WhyUnlisted).
+// The three states WhyView.State carries: the issue waits (WhyWaiting): in the admission line,
+// as a merged issue in verifying whose close waits, or as an issue of `admission.active` whose
+// next change's start waits for the head of the merge that change starts from, the newest merge
+// of the run in the issue's own repository; something holds it where it stands (WhyBlocked); or
+// it stands in neither the line nor the work at all (WhyUnlisted).
 const (
-	WhyClaimStopped WhyState = "claim_stopped"
-	WhyWaiting      WhyState = "waiting"
-	WhyBlocked      WhyState = "blocked"
-	WhyUnlisted     WhyState = "unlisted"
+	WhyWaiting  WhyState = "waiting"
+	WhyBlocked  WhyState = "blocked"
+	WhyUnlisted WhyState = "unlisted"
 )
 
 // TreeMovedAtField and QuietHoursField are the names `treeMovedAt` and `quietHours` carry on the
@@ -2415,11 +2563,11 @@ type PendingStatusWrite struct {
 
 // HeldOutboxRow is a due lifecycle effect its issue's lifecycle lane cannot run yet, because
 // another lifecycle row of the issue is running: the lane runs an issue's lifecycle rows one at a
-// time, in the order they were queued, so a start, a suspend or a workspace removal waits while an
-// earlier one of its issue is under a live lease. WaitedSeconds counts from the moment the row
-// became due (its next_at), so a retried row's earlier backoffs are not counted as waiting on its
-// sibling; WaitsOn is the id of the running row — or, for a role's start fenced behind its issue's
-// branch row, that branch row while it runs.
+// time, in the order they were queued, so a start, an end_session or a workspace removal waits
+// while an earlier one of its issue is under a live lease. WaitedSeconds counts from the moment the
+// row became due (its next_at), so a retried row's earlier backoffs are not counted as waiting on
+// its sibling; WaitsOn is the id of the running row — or, for a role's start fenced behind its
+// issue's branch row, that branch row while it runs.
 type HeldOutboxRow struct {
 	ID            int64  `json:"id"`
 	Kind          string `json:"kind"`
@@ -2428,164 +2576,15 @@ type HeldOutboxRow struct {
 	WaitsOn       int64  `json:"waitsOn"`
 }
 
-// StrandedClaim is one claim nothing will wake — a worker of its issue's phase, or its tree's
-// architect, in a tree that runs — named by its issue, its role and its state; the issue's own
-// entry under `issues` carries the rest. Its state, its role and who suspended it say the move
-// that brings it back (Move), and that suspender is no field of it: every plugin parses this
-// body with the schema of the contract it was built at, and a session whose plugin predates
-// INFRA-1048 refuses the whole state over a key it does not know — a daemon that relaunches no
-// stale session (spec R10) would break every such pod the moment a claim is stranded. A plugin
-// built after it strips the key instead, which loses the field rather than the state, and the
-// drift gate in packages/contracts names it at the next golden write. It is served on the
-// operator claim routes, which no plugin calls (OperatorClaim.SuspendedBy), so a reader hands
-// Move the suspender it holds: the daemon's own boot the claim's (SuspendersOf), `legion state`
-// the operator claim list's.
-type StrandedClaim struct {
-	Issue string     `json:"issue"`
-	Role  claim.Role `json:"role"`
-	State string     `json:"state"`
-}
-
-// Suspenders is who suspended each claim, by the key its issue and role make: the fact a
-// stranded claim's move turns on, which the state body does not carry.
-type Suspenders map[string]string
-
-// SuspendersOf is who suspended each suspended claim of stranded, as the daemon's own boot reads
-// it from the claims themselves. A failed claim carries no suspension.
-func SuspendersOf(stranded []supervise.Claim) Suspenders {
-	by := make(Suspenders, len(stranded))
-	for _, c := range stranded {
-		if c.State == supervise.StateSuspended {
-			by[strandedKey(c.Issue, c.Role)] = string(c.SuspendedBy)
-		}
-	}
-	return by
-}
-
-// SuspendersOfOperatorClaims is who suspended each claim of the operator claim list, the one
-// surface that serves it (OperatorClaim.SuspendedBy): how a reader off the daemon, `legion
-// state`, names the move of a stranded claim.
-func SuspendersOfOperatorClaims(claims []OperatorClaim) Suspenders {
-	by := make(Suspenders, len(claims))
-	for _, c := range claims {
-		by[strandedKey(c.Issue, c.Role)] = c.SuspendedBy
-	}
-	return by
-}
-
-// Of is who suspended c, "" when nobody did or when this lookup does not name it.
-func (s Suspenders) Of(c StrandedClaim) string {
-	return s[strandedKey(c.Issue, c.Role)]
-}
-
-// strandedKey names one claim of a tree in both lookups: an issue runs one claim of a role.
-func strandedKey(issue string, role claim.Role) string {
-	return issue + " " + string(role)
-}
-
-// StrandedMove is the move that brings a stranded claim back (StrandedClaim.Move). Its value is the
-// key the boot's `claims nothing will wake` log line lists the claim under.
-type StrandedMove string
-
-const (
-	StrandedResume           StrandedMove = "resume"
-	StrandedSuspendedWorkers StrandedMove = "suspendedWorkers"
-	StrandedReleasedNoResume StrandedMove = "releasedNoResume"
-	StrandedRetry            StrandedMove = "retry"
-	StrandedWorkflowStart    StrandedMove = "needsWorkflowStart"
-)
-
-// StrandedMoves is every move, in the order the boot's log line and `legion state` list them.
-func StrandedMoves() []StrandedMove {
-	return []StrandedMove{StrandedResume, StrandedSuspendedWorkers, StrandedReleasedNoResume, StrandedRetry, StrandedWorkflowStart}
-}
-
-// Move is the move that brings c back, given who suspended it (Suspenders.Of, "" for a claim
-// nobody suspended or whose suspender the caller cannot read): the one statement of it that the
-// boot's log line and `legion state` both group by:
-//
-//   - StrandedReleasedNoResume, a claim whose idle pod the daemon released and whose wake never
-//     brought it back (workflow.Stranded's ten-minute rule): the pod and its disk are gone, so
-//     the move is the operator's reading of why the replacement pod never took a turn, not a
-//     resume of the claim — a released claim resumes on its next delivery, and the wake that
-//     should have resumed it has already been taken.
-//   - StrandedResume, a suspended architect: the operator's resume (`legion claims resume`), which
-//     a catch-up follows.
-//   - StrandedSuspendedWorkers, a suspended phase worker: the move its claim's suspendedBy calls
-//     for (the operator claim view): the boot's start once it is marked the daemon's when it was
-//     suspended before 0038, the operator's resume when an operator suspended it and it kept its
-//     task or its phase start waits, otherwise the operator's delivery of its phase's resume task.
-//   - StrandedRetry, a failed architect: the operator's retry (`legion claims retry`), which
-//     relaunches its session with fresh budgets, or a new one once supervise's
-//     Machine.forgetSession has dropped it, and a catch-up follows.
-//   - StrandedWorkflowStart, a failed phase worker: the retry of its held phase — its architect's
-//     retry_or_escalate, or the operator's retry (`legion claims retry`, which applies the same
-//     retry) — since a failed claim ignores resume and deliver.
-//   - StrandedWorkflowStart, a retired claim, whatever its role: its machine ignores resume and
-//     deliver, and the operator's retry (`legion claims retry`) reaches its agent as it reaches a
-//     failed one (supervise's askedRetry), but the move named is a workflow start. A start of
-//     its phase sends it the retry the daemon's own start executor makes of a retired claim, so
-//     the move is the act that queues such a start: the architect's retry_or_escalate of a held
-//     phase, a transition into the phase, or the tree's close and re-admission for an architect,
-//     whose tree's admission is the only workflow start of it.
-//
-// The retired case is read before every other, because a claim released and then retired keeps
-// `suspendedBy: released` on its row and SuspendersOfOperatorClaims copies that value whatever the
-// state: read as released, it would name a pod coming back from a wake, and nothing is coming
-// back. For the same reason the released case asks for the suspended state itself rather than for
-// anything that has not failed.
-func (c StrandedClaim) Move(suspendedBy string) StrandedMove {
-	state := supervise.ClaimState(c.State)
-	switch {
-	case state == supervise.StateRetired:
-		return StrandedWorkflowStart
-	case state == supervise.StateSuspended && suspendedBy == string(supervise.SuspendedByReleased):
-		return StrandedReleasedNoResume
-	case state == supervise.StateFailed && c.Role == claim.RoleArchitect:
-		return StrandedRetry
-	case state == supervise.StateFailed:
-		return StrandedWorkflowStart
-	case c.Role == claim.RoleArchitect:
-		return StrandedResume
-	default:
-		return StrandedSuspendedWorkers
-	}
-}
-
-// StrandedClaimsOf is stranded as the state shows it, claim for claim.
-func StrandedClaimsOf(stranded []supervise.Claim) []StrandedClaim {
-	claims := make([]StrandedClaim, len(stranded))
-	for i, c := range stranded {
-		claims[i] = StrandedClaim{Issue: c.Issue, Role: c.Role, State: string(c.State)}
-	}
-	return claims
-}
-
-// StrandedByMove is each stranded claim named `<issue> <role>`, grouped by its Move under
-// suspended, each group in stranded's order; every move has a group, empty when no claim takes
-// it.
-func StrandedByMove(stranded []StrandedClaim, suspended Suspenders) map[StrandedMove][]string {
-	grouped := make(map[StrandedMove][]string, len(StrandedMoves()))
-	for _, move := range StrandedMoves() {
-		grouped[move] = []string{}
-	}
-	for _, c := range stranded {
-		move := c.Move(suspended.Of(c))
-		grouped[move] = append(grouped[move], strandedKey(c.Issue, c.Role))
-	}
-	return grouped
-}
-
 // ClaimName is a claim of issue on role whose token is token as `legion state`'s pause line names it
 // (cmd/legion's pausedSummary, its one caller): the issue, then the claim as a line that has named
-// the issue already names it (ClaimNameInIssue). The boot's line and the stranded summary name a
-// claim by its issue and role alone (StrandedByMove, which carries no token).
+// the issue already names it (ClaimNameInIssue).
 func ClaimName(issue string, role claim.Role, token claim.Token) string {
 	return issue + " " + ClaimNameInIssue(role, token)
 }
 
 // ClaimNameInIssue is a claim on role whose token is token as a line that has named the claim's issue
-// already names it, the rule `legion state`'s pause line and the `why` at claim_stopped name a claim
+// already names it, the rule `legion state`'s pause line names a claim
 // by: `<role>` where the token's agent is the role (and for a token no agent spells), and
 // `<role> (claim <token>)` for every other claim — the agent of another role's name that holds the
 // role for a step, or a second agent of the role such as `implementer-2`. It reads the token's agent
@@ -2678,8 +2677,8 @@ func PacedWakes(wakes []WakeWaiting) []WakeWaiting {
 // same kind of repeatable-read snapshot: the same DaemonInfo, stateSeq, stateId and stateRun
 // included, the same settings, and the same admission block, unfiltered and in the same order, but
 // for one key: `slots`, the slots reading (Admission.Slots), which only the full state serves,
-// since it is for `legion state` alone and reading it costs the holders' claims and the stranded
-// judgement. Issues lists every issue the full state lists, and each carries only the members
+// since it is for `legion state` alone and reading it costs the holders' claims. Issues lists
+// every issue the full state lists, and each carries only the members
 // Dispatch observes (ObservedIssue). The route serves it at the caller's contract (shaping.go's
 // observedFor).
 type ObservedState struct {
@@ -2722,9 +2721,15 @@ type ObservedSlot struct {
 }
 
 // ObservedClaim is a claim as the observed view shows it: the state of the full view's claim
-// (ClaimView.State) and nothing else.
+// (ClaimView.State) and whether it is in a turn (ClaimView.InTurn), and nothing else.
 type ObservedClaim struct {
-	State string `json:"state"`
+	State  string `json:"state"`
+	InTurn *bool  `json:"inTurn,omitempty"`
+}
+
+// observedClaimOf is view as the observed view shows a claim.
+func observedClaimOf(view ClaimView) ObservedClaim {
+	return ObservedClaim{State: view.State, InTurn: view.InTurn}
 }
 
 // ObservedWorker is one entry of an observed issue's `workers`: the claim of the full view's entry
@@ -2750,12 +2755,12 @@ func observedOf(state State) ObservedState {
 			view.Slot = &ObservedSlot{Index: issue.Slot.Index}
 		}
 		if issue.Architect != nil {
-			view.Architect = &ObservedClaim{State: issue.Architect.State}
+			view.Architect = new(observedClaimOf(*issue.Architect))
 		}
 		if len(issue.Workers) > 0 {
 			view.Workers = make(map[claim.Role]ObservedWorker, len(issue.Workers))
 			for role, worker := range issue.Workers {
-				view.Workers[role] = ObservedWorker{Claim: ObservedClaim{State: worker.Claim.State}}
+				view.Workers[role] = ObservedWorker{Claim: observedClaimOf(worker.Claim)}
 			}
 		}
 		observed.Issues[key] = view
@@ -2770,7 +2775,7 @@ func observedOf(state State) ObservedState {
 // state's own `wakesWaiting` row (WakeWaiting) and reports the same wake. For a launch held out of
 // the pacing for the claim's failed launches, kind `launch-held`, it is the moment the hold ends,
 // and no row of `wakesWaiting` names it (PacedWakes). A claim view that carries this and whose
-// state is `queued` or `suspended` is a process the daemon has still to start, which is the
+// state is `queued` is a process the daemon has still to start, which is the
 // reading a reader of `updateState` alone cannot reach.
 type WakeView struct {
 	Kind  supervise.WakeKind `json:"kind"`

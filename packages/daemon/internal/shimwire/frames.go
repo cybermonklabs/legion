@@ -459,8 +459,7 @@ type LauncherVolumeTrim struct {
 // hour taken off as well (launcher's goCacheMtimeSlack), the cutoff is about 6.1e14 nanoseconds
 // back, against an int64 limit of 9.2e18. The daemon bounds its other keys written in minutes for
 // the same overflow (config's maxTimerMinutes). The bound says nothing about how long a pod
-// lives, which configuration decides (`idle_release`'s `idle_minutes: 0` turns release off and a
-// pod then lives as long as its issue runs), and a trimmer is switched off with `enabled: false`,
+// lives, and a trimmer is switched off with `enabled: false`,
 // never with an age. The minima are what a trimmer can be armed with at all: time.NewTicker
 // panics on a non-positive period, so a trimmer armed with an interval of 0 would fault each time
 // its interval loop started, and three of those in a row would switch it off for the life of its
@@ -1015,13 +1014,16 @@ type WorkspaceWork struct {
 	ID        string `json:"id"`
 	Issue     string `json:"issue"`
 	TimeoutMs int    `json:"timeoutMs"`
-	// AllHeads asks for the read of a disk a project's pause holds unused (workspace.ReadAllWork,
-	// which says what it counts) in place of the ordinary one. Only a pod's launcher makes this
-	// read, and its result affirms it (WorkspaceWorkResult.AllHeads).
+	// AllHeads asks a pod's launcher built before WorkspaceWorkResult.SideHeads for its all-head
+	// read in place of the ordinary one: every visible commit that origin's branches and tags do
+	// not reach, side heads and commits a fetch left visible among them. The daemon sends it only
+	// to a launcher that answered the ordinary read clean without affirming side heads
+	// (internal/runtime/sandbox's launcherRead), and that launcher's result affirms the read
+	// (WorkspaceWorkResult.AllHeads). A launcher or shim of this release makes only the ordinary
+	// read, whose result affirms side heads, so it is never sent AllHeads.
 	AllHeads bool `json:"allHeads,omitempty"`
-	// MergedHeads are the final heads of the issue's merged pull requests, which the read, the
-	// ordinary one and the all-head one alike, leaves out with their ancestors (workspace.ReadWork,
-	// workspace.ReadAllWork): a squash merge leaves a pull request's final head on no branch of
+	// MergedHeads are the final heads of the issue's merged pull requests, which the read
+	// leaves out with their ancestors (workspace.ReadWork): a squash merge leaves a pull request's final head on no branch of
 	// origin once GitHub deletes the branch, while the pod's clone keeps it visible, and a working
 	// copy left on it would otherwise read as work origin does not hold and keep the pod for ever.
 	// Each is a commit id, at most MaxWorkspaceWorkMergedHeads of them. A frame with none leaves
@@ -1359,9 +1361,8 @@ func (f Handoff) Validate() error {
 var issueKeyShape = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]+$`)
 
 // Validate refuses a workspace read the shim would refuse. The daemon is its only sender. A merged
-// head is put into the read's jj revset and git command line (workspace.ReadWork,
-// workspace.ReadAllWork), so a frame carries only commit ids there (commitIDShape), and at most
-// MaxWorkspaceWorkMergedHeads of them.
+// head is put into the read's jj revset (workspace.ReadWork), so a frame carries only commit ids
+// there (commitIDShape), and at most MaxWorkspaceWorkMergedHeads of them.
 func (f WorkspaceWork) Validate() error {
 	switch {
 	case f.ID == "":

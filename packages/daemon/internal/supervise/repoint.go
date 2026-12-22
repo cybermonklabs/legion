@@ -17,9 +17,8 @@ import (
 // and `worker_stream_port`. The process keeps what it holds for as long as it runs, and what it
 // holds may never reach the daemon or the service again, so there is nothing to wait out. A task
 // whose turn the process was running goes back to waiting first (interrupted), the same recovery a
-// death in a turn gets: that turn used the addresses the process holds, and the relaunch ends it. A
-// held suspension ends here as it does for a death (endHeld): the claim is suspended, not
-// relaunched. Otherwise the claim is relaunched at once through the launch path a death uses
+// death in a turn gets: that turn used the addresses the process holds, and the relaunch ends it.
+// The claim is relaunched at once through the launch path a death uses
 // (launch): a Resume of its recorded session, or a Spawn over the claim's existing Sandbox when it
 // has not registered yet, onto a process handed the current addresses. The stale observation is
 // never charged, unlike a death (chargeDeath, relaunchAfterFailure): the process did nothing wrong.
@@ -75,8 +74,8 @@ func (m *Machine) holdRepoint(observation runtime.Observation) {
 // charged, neither a launch failure nor a
 // death with work outstanding, and the claim's session is relaunched at once (replaceProcess). A
 // turn the process was in is lost, and its task goes back to waiting, sent again once the session
-// resumes; a held suspension ends in a suspension. The process is gone, so a compaction running
-// over it is dropped before this runs and its end gives the claim back nothing (judge,
+// resumes. The process is gone, so a compaction running over it is dropped before this runs and
+// its end gives the claim back nothing (judge,
 // compactionLostProcess). It and endedFromOutside are the recoveries that carry an out-of-memory
 // end's note (runtime.Observation.OutOfMemory), since a pod the daemon replaced can also have run
 // out of memory before the replacement landed, and the role whose turn that end cut off is told
@@ -89,8 +88,7 @@ func (m *Machine) holdRepoint(observation runtime.Observation) {
 // whatever the replacement goes on to do, and the take-back it begins with changes the task the
 // record reads (recordGoneEnd). That take-back comes whatever the claim's state, so a confirmed
 // task is marked as taken by this decision before the record is read (Machine.cutTurnOf), and
-// the record says its turn was cut off. A held suspension's stop then finds that record standing
-// and records no suspension in its place (endHeld), so the next process is told what ended it.
+// the record says its turn was cut off.
 // The record is typed as displaced's (EndedWork.Displaced), and it is left whatever the end ended
 // but over an end already decided (markDisplaced), so a later report of the same launch finds
 // this judgement standing.
@@ -581,10 +579,10 @@ const (
 	// EndRelaunchParked is the turn's task taken back (interrupted) and the launch that replaces
 	// the process parked by the wake pacing until its turn (reserveWake, waitOnMachine). The claim
 	// still records the process and still runs it until that turn, which is where the launch
-	// stops it and brings the session back (wakeNow, launchNow) — unless a suspension held
-	// meanwhile ends the claim there instead (endHeld), the lifecycle recheck that turn makes
-	// first refuses the launch and leaves the process as it is (runWake, relaunchRefused), or the
-	// tree's close has dropped the wake with the process (letGo). It is an end of its own because
+	// stops it and brings the session back (wakeNow, launchNow) — unless the lifecycle recheck
+	// that turn makes first refuses the launch and leaves the process as it is (runWake,
+	// relaunchRefused), or the tree's close has dropped the wake with the process (letGo). It is
+	// an end of its own because
 	// something has happened to this worker — the task it was serving is owed to it
 	// again — while nothing has been relaunched yet, and the two sentences are not the same news.
 	EndRelaunchParked ProcessEnd = "relaunch parked"
@@ -596,7 +594,7 @@ const (
 	// start of the role working the issue's current phase and, unless this launch is that role's,
 	// one of a role before its own in claim.Roles. It may wait out more than one load. The claim
 	// is written launching and records no process, and the gate's grant of its start starts the
-	// replacement (podStartDue) — unless a suspension or a retirement of the claim takes the
+	// replacement (podStartDue) — unless an end of the claim's session takes the
 	// launch out of the gate first (endPodPark), the start the grant makes is refused until the
 	// claim's launch budget runs out (launchTries, fail), a project pause holds it at the grant
 	// (pauseGate), or the daemon's stop leaves the launch
@@ -606,12 +604,10 @@ const (
 	EndRelaunchWaitsForPod ProcessEnd = "relaunch waits for its pod"
 	// EndRelaunchPending is the process let go and stopped with nothing in its place: the
 	// launch's own write was refused and the same launch waits on the probe interval
-	// (relaunchLater), or the daemon's stop cut it short and the next boot makes it. The claim
-	// records no process either way.
+	// (relaunchLater), the daemon's stop cut it short and the next boot makes it, or the tree's
+	// lifecycle refused it and the claim's session ended, queued for the desired state's next
+	// start (relaunchRefused). The claim records no process either way.
 	EndRelaunchPending ProcessEnd = "relaunch pending"
-	// EndSuspended is a suspension held for the turn ending the process rather than replacing it
-	// (endHeld): nothing runs for the claim until it is resumed.
-	EndSuspended ProcessEnd = "suspended"
 	// EndFailed is every try at the replacement failing until the claim's launch budget is gone
 	// (launchTries, fail): nothing runs for the claim and nothing relaunches it.
 	EndFailed ProcessEnd = "failed"
@@ -623,7 +619,7 @@ const (
 // list (the daemon's TestTheNoticeHasWordsForEveryEndThatTellsItsOwner). A fresh slice is returned
 // so that no caller can edit the one the next reads.
 func ProcessEnds() []ProcessEnd {
-	return []ProcessEnd{EndNotMade, EndRelaunched, EndRelaunchParked, EndRelaunchWaitsForPod, EndRelaunchPending, EndSuspended, EndFailed}
+	return []ProcessEnd{EndNotMade, EndRelaunched, EndRelaunchParked, EndRelaunchWaitsForPod, EndRelaunchPending, EndFailed}
 }
 
 // TellsOwner is whether this end is news for the claim's owner, which is the one thing the
@@ -648,22 +644,19 @@ func (e ProcessEnd) TellsOwner() bool { return e != EndNotMade }
 // (repoint's stale address, refreshPlugin's stale plugin contract, displaced's pod replaced, and
 // endedFromOutside's pod ended from outside it, whose take-back comes before this) shares once
 // logged: a task whose turn the process was running goes back to waiting first (interrupted),
-// the same recovery a death in a turn gets; a held suspension ends here as it does for a death
-// (endHeld), suspended rather than relaunched; otherwise the claim is relaunched at once through
-// the launch path a death uses (launch), a Resume of its recorded session or a Spawn over its
+// the same recovery a death in a turn gets; then the claim is relaunched at once through the
+// launch path a death uses (launch), a Resume of its recorded session or a Spawn over its
 // existing Sandbox when it has not registered yet. interruption is the sentence the turn's
 // recovery is logged with, and outOfMemory says whether the end that cut that turn off was the
 // pod running out of memory: only an end of a pod can carry one, since the other callers replace
 // a process that is still running. ending is why the process is let go, in the daemon's words,
 // which the launch records with what that process ended (launch, letGo), and by which it decides
-// whether it stops that process before its start (stopsFirst); a held suspension's stop records
-// its own (endHeld).
+// whether it stops that process before its start (stopsFirst).
 //
 // It answers the end it reached beside its error, for the caller that has somebody to tell
 // (ProcessEnd): every one of these recoveries can end the process and still fail — the launch's
-// write is refused, its tries run the launch budget out, the held suspension's write is refused
-// — and the end is what happened to the worker, which is decided here, once, rather than at each
-// call site.
+// write is refused, its tries run the launch budget out — and the end is what happened to the
+// worker, which is decided here, once, rather than at each call site.
 func (m *Machine) replaceProcess(ctx context.Context, interruption string, outOfMemory bool, ending string) (ProcessEnd, error) {
 	found := ""
 	if loc := m.claim.Locator; loc != nil {
@@ -683,17 +676,14 @@ func (m *Machine) replaceProcess(ctx context.Context, interruption string, outOf
 // Its first step can end the replacement where it stands: a take-back the store refuses returns
 // here with the claim's process kept, nothing relaunched and no wake raised (interrupted). A
 // stale-plugin relaunch that ends there is raised again by what raised it, which reads the claim as
-// stale as it left it: for an idle claim's task, the next send of that task (sendPending,
-// StaleTask); for the controller and a registered claim, the next pass (refreshStalePlugins in
-// internal/daemon); for a claim whose turn has ended, its next task. A take-back that lands marks
-// the task as taken from that process's turn, which the let-go that follows records
-// (Machine.cutTurnOf), here or at the parked launch's turn.
+// stale as it left it: for the relaunch a task raised for an idle or ready claim, the next send of
+// that task (sendPending, StaleTask); for the lane's relaunch of a claim whose owed work needs a
+// newer plugin contract, raised at once or at its turn's end, the next pass (refreshStalePlugins
+// in internal/daemon). A take-back that lands marks the task as taken from that process's turn,
+// which the let-go that follows records (Machine.cutTurnOf), here or at the parked launch's turn.
 func (m *Machine) replaceNow(ctx context.Context, interruption string, outOfMemory bool, ending string) error {
 	if err := m.interrupted(ctx, interruption, outOfMemory); err != nil {
 		return err
-	}
-	if m.held != nil {
-		return m.endHeld(ctx, false, stopOwed)
 	}
 	return m.launch(ctx, ending)
 }
@@ -703,8 +693,8 @@ func (m *Machine) replaceNow(ctx context.Context, interruption string, outOfMemo
 // held before it. The claim says it whole: a claim whose launch the pacing has just parked waits
 // for that wake's turn, one whose launch waits at its issue pod's gate waits for that gate's
 // grant, one still recording that incarnation was never let go of, one recording another is
-// relaunched, and a claim recording none was let go and is where the let-go left it — suspended,
-// failed, or launching with the launch still to make, since every caller of letGo writes the
+// relaunched, and a claim recording none was let go and is where the let-go left it — failed,
+// queued, or launching with the launch still to make, since every caller of letGo writes the
 // claim's state in the same step.
 //
 // The wake is read first and by identity, because it is the one end the claim alone cannot show:
@@ -726,10 +716,7 @@ func (m *Machine) endReached(found string, parked *wake) ProcessEnd {
 		}
 		return EndRelaunched
 	}
-	switch m.claim.State {
-	case StateSuspended:
-		return EndSuspended
-	case StateFailed:
+	if m.claim.State == StateFailed {
 		return EndFailed
 	}
 	return EndRelaunchPending

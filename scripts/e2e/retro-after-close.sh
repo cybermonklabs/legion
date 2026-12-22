@@ -46,18 +46,18 @@
 #      T's close for step 21.
 #  11. root-closed: once all children close, T starts its own first phase and a person closes T ->
 #      one retro task to T's retro agent; a finding published through the real Envoy listener wakes
-#      and resumes T's suspended architect in its kept session and is delivered to it; T's retro
+#      and resumes T's architect, whose session the close ended, in its kept session and is delivered to it; T's retro
 #      completes.
 #  10. member-open-at-root-close: step 3's open retro survived T's close and completes with rating.
 #  21. todo-ends-lingering-trees-last-retro: T's woken architect ends its turn, and step 20's
 #      child, the last open retro of T's lingering tree, takes a person's backlog and then todo
-#      (row ends stopped) -> T's architect suspended, and its stop for the hour after queued
+#      (row ends stopped) -> T's architect's session ended, and its stop for the hour after queued
 #      (linger_close retrosEnded).
 #  12. root-closed-in-linger: root R2 run into implementing, parked in icebox, closed done inside
 #      its default linger -> implementer resumed in its kept session, retro completes; R2's
 #      architect woken for the finding.
 #  22. woken-root-stops: R2's woken architect ends its turn, the hour after R2's last retro made to
-#      pass and its linger_close retrosEnded row brought due -> R2's architect suspended.
+#      pass and its linger_close retrosEnded row brought due -> R2's architect's session ended.
 #  13. expired-root-closed: root R3 run into implementing, parked in triage, its linger end brought
 #      forward so its claims retire, then closed done -> implementer relaunched in its kept session
 #      in a reopened tree lifecycle, retro completes.

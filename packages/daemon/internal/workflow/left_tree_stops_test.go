@@ -16,11 +16,12 @@ import (
 
 // An adoption moves a member of a closed tree into a live one. The move queues the old tree's
 // suspend of every stored claim of the member at its old generation, one row for each claim
-// (everyClaim), whatever tree or state it holds, first in the order of their tokens, and one row
-// for each role whose step's claim is none of those, which reaches a claim that comes up after the
-// move. Each stored claim here is its role's own token, so no row names a claim: a row of a role's
-// own claim carries none (record.SuperviseClaimNamed). The outbox decides whether each claim still
-// stands in that tree when its row runs.
+// (everyClaim), whatever tree or state it holds — at work, its session ended and kept (queued), or
+// failed, a claim that never holds its role again (record.ClaimEnded) — first in the order of their
+// tokens, and one row for each role whose step's claim is none of those, which reaches a claim that
+// comes up after the move. Each stored claim here is its role's own token, so no row names a claim:
+// a row of a role's own claim carries none (record.SuperviseClaimNamed). The outbox decides whether
+// each claim still stands in that tree when its row runs.
 func TestAnAdoptionQueuesTheOldTreesStopOfEachClaimItLeavesThere(t *testing.T) {
 	t.Parallel()
 	const closedRoot, member, liveRoot = "LEGION-207", "LEGION-208", "LEGION-300"
@@ -38,8 +39,8 @@ func TestAnAdoptionQueuesTheOldTreesStopOfEachClaimItLeavesThere(t *testing.T) {
 		tree, state string
 	}{
 		{claim.RoleTester, closedRoot, "working"},
-		{claim.RoleArchitect, closedRoot, "suspended"},
-		{claim.RoleImplementer, closedRoot, "retired"},
+		{claim.RoleArchitect, closedRoot, "queued"},
+		{claim.RoleImplementer, closedRoot, "failed"},
 		{claim.RoleReviewer, "LEGION-999", "ready"},
 	} {
 		token, err := claim.NewToken("legion", member, seeded.role)
@@ -69,12 +70,12 @@ func TestAnAdoptionQueuesTheOldTreesStopOfEachClaimItLeavesThere(t *testing.T) {
 	}
 	reason := member + " left tree " + closedRoot
 	want := []record.SuperviseRequest{
-		{Op: "suspend", Tree: closedRoot, Role: claim.RoleArchitect, Generation: 3, Reason: reason},
-		{Op: "suspend", Tree: closedRoot, Role: claim.RoleImplementer, Generation: 3, Reason: reason},
-		{Op: "suspend", Tree: closedRoot, Role: claim.RoleReviewer, Generation: 3, Reason: reason},
-		{Op: "suspend", Tree: closedRoot, Role: claim.RoleTester, Generation: 3, Reason: reason},
-		{Op: "suspend", Tree: closedRoot, Role: claim.RolePlanner, Generation: 3, Reason: reason},
-		{Op: "suspend", Tree: closedRoot, Role: claim.RoleMerger, Generation: 3, Reason: reason},
+		{Op: "end_session", Tree: closedRoot, Role: claim.RoleArchitect, Generation: 3, Reason: reason},
+		{Op: "end_session", Tree: closedRoot, Role: claim.RoleImplementer, Generation: 3, Reason: reason},
+		{Op: "end_session", Tree: closedRoot, Role: claim.RoleReviewer, Generation: 3, Reason: reason},
+		{Op: "end_session", Tree: closedRoot, Role: claim.RoleTester, Generation: 3, Reason: reason},
+		{Op: "end_session", Tree: closedRoot, Role: claim.RolePlanner, Generation: 3, Reason: reason},
+		{Op: "end_session", Tree: closedRoot, Role: claim.RoleMerger, Generation: 3, Reason: reason},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the adoption queued supervise rows %+v for %s; want the old tree's suspend of every stored claim, the reviewer already in another tree included, and of each other role: %+v",

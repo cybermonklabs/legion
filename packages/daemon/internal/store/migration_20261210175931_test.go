@@ -70,7 +70,7 @@ func TestTheClaimPodSessionRegisteredWayBackLeavesTheStoreAsBeforeTheMigration(t
 	const writtenToken = "legion-LEGION-209-implementer"
 	written := tmuxClaim(writtenToken)
 	written.PodSessionRegistered = "pod-uid-9/1"
-	if err := store.PutClaim(ctx, written); err != nil {
+	if _, err := store.PutClaim(ctx, written); err != nil {
 		t.Fatalf("put claim with registration marker: %v", err)
 	}
 	if got := rowsAsText(t, store, markerQuery); !reflect.DeepEqual(got, []string{

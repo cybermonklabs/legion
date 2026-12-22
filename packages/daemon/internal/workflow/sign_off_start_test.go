@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -525,30 +524,6 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 					t.Fatalf("the merger's start the held merge's retry wrote = %+v, want the entry sent again and no afterSignOff", start)
 				}
 			})
-
-			t.Run("a CI settlement's wake marks nothing", func(t *testing.T) {
-				t.Parallel()
-				pool, engine, clock := signedOffLast(t)
-				outboxRan(t, pool)
-				seedReleasedClaimOf(t, pool, "LEGION-208", claim.RoleMerger, "session-merger", 1)
-				engine.cfg.Pods = wakePods(t, pool)
-				clock.now = clock.now.Add(time.Second)
-				applyFacts(t, pool, engine)("settled", settlement("head", "build"))
-				if start := oneWakeOf(t, pool, "LEGION-208", claim.RoleMerger, pods.WakeChecks, "head"); start.AfterSignOff {
-					t.Fatalf("the merger's wake on a CI settlement = %+v, want no afterSignOff", start)
-				}
-			})
 		})
 	}
-
-	t.Run("a CI settlement's wake of the released merger marks nothing", func(t *testing.T) {
-		t.Parallel()
-		rig := newWakeRig(t)
-		setWakeIssuePhase(t, rig.pool, phase.Merging)
-		seedReleasedClaim(t, rig.pool, claim.RoleMerger, "session-merger")
-		rig.apply("settled", settlement("head1", "build"))
-		if start := oneWakeOf(t, rig.pool, "LEGION-208", claim.RoleMerger, pods.WakeChecks, "head1"); start.AfterSignOff {
-			t.Fatalf("the merger's wake on a CI settlement = %+v, want no afterSignOff", start)
-		}
-	})
 }

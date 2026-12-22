@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
 func runFixtureTx(t *testing.T) pgx.Tx {
@@ -216,12 +215,8 @@ func (phaseRowsStore) MergeRunPullRequestRow(context.Context, pgx.Tx, string) (*
 	return nil, nil
 }
 
-// The idle view reads each claim's role off its row now (RoleRowNowRun, the row of the step of its
-// run of the highest entry) and that run (RoleEntryRun): its entry, and whether its row records a
-// completion, whatever another row of the role holds. Here the tester's run of step 3 raised entry
-// 3, and that step's row records none, between two rows of steps whose runs raised lower entries
-// that do.
-func TestTheIdleClaimsReadTheRolesRowNow(t *testing.T) {
+// The role's current row and entry come from its latest run, not another step's completed row.
+func TestTheRolesRowNowFollowsItsLatestRun(t *testing.T) {
 	t.Parallel()
 	tx := runFixtureTx(t)
 	store := phaseRowsStore{rows: []PhaseRow{
@@ -233,12 +228,9 @@ func TestTheIdleClaimsReadTheRolesRowNow(t *testing.T) {
 		entryRun(t, tx, "INFRA-12", 3, claim.RoleTester, 3),
 		entryRun(t, tx, "INFRA-12", 2, claim.RoleTester, 2),
 	}}
-	claims := []pods.IdleClaim{{Token: "legion-legion-infra-12-tester", Role: claim.RoleTester}}
-	if err := FillIdleClaims(context.Background(), store, nil, "INFRA-12", 1, pods.StepStanding{Phase: phase.Testing}, claims); err != nil {
-		t.Fatalf("FillIdleClaims: %v", err)
-	}
-	if got := claims[0]; got.RowEntry != 3 || got.RowCompleted {
-		t.Fatalf("the tester's claim reads entry %d, completed %t; want entry 3, not completed: its row now", got.RowEntry, got.RowCompleted)
+	row, run, found := RoleRowNowRun(store.rows, store.runs, "INFRA-12", claim.RoleTester)
+	if !found || run.Entry.Entry != 3 || row.Completed() {
+		t.Fatalf("the tester's row = %+v, run = %+v, found %t; want entry 3, not completed", row, run, found)
 	}
 }
 
@@ -246,8 +238,8 @@ func TestTheIdleClaimsReadTheRolesRowNow(t *testing.T) {
 // carries none: each payload that names a claim decodes both, the claim it names kept and none
 // read as "", which its reader takes as its role's own token (ClaimOrOwn), and the claim an
 // encoded row names comes back from its decode. The notice is the controller's provider-errors
-// notice, the one kind that speaks for one claim of its role (NoticePerClaim), and the workspace
-// check is a role's, which a claim's shim reads.
+// notice, the one kind that speaks for one claim of its role, and the workspace check is a role's,
+// which a claim's shim reads.
 func TestAPayloadNamesTheClaimItsProducerHolds(t *testing.T) {
 	t.Parallel()
 	const keyed claim.Token = "legion-legion-legion-208-implementer"
@@ -267,7 +259,7 @@ func TestAPayloadNamesTheClaimItsProducerHolds(t *testing.T) {
 			named:     `{"op":"start","tree":"LEGION-208","role":"tester","generation":1,"phase":"testing","entry":2,"claim":"` + string(keyed) + `"}`,
 			unnamed:   `{"op":"start","tree":"LEGION-208","role":"tester","generation":1,"phase":"testing","entry":2}`,
 			claimOf:   func(p OutboxPayload) claim.Token { return p.(SuperviseRequest).Claim },
-			roundTrip: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Claim: keyed},
+			roundTrip: SuperviseRequest{Op: "end_session", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Claim: keyed},
 		},
 		{
 			name:      "a release's workspace check",
@@ -343,7 +335,7 @@ func TestAPayloadRefusesAClaimThatIsNoClaimToken(t *testing.T) {
 		naming func(claim.Token) OutboxPayload
 	}{
 		{"a supervise request", func(named claim.Token) OutboxPayload {
-			return SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Claim: named}
+			return SuperviseRequest{Op: "end_session", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Claim: named}
 		}},
 		{"a release's workspace check", func(named claim.Token) OutboxPayload {
 			return IssueWorkspaceCheck{Tree: "LEGION-208", Generation: 1, TreeGeneration: 1, Role: claim.RoleTester, Claim: named}
@@ -380,10 +372,9 @@ func TestAPayloadRefusesAClaimThatIsNoClaimToken(t *testing.T) {
 // Three rows speak for no one claim of a role, and refuse a claim though it is a claim token: an
 // architect's notice of any kind, provider-errors among them, since only the controller's copy of
 // that notice speaks for one claim of its role; a controller notice of any kind but
-// provider-errors, the one kind that stands per claim of a role (NoticePerClaim; the other kind
-// it answers for, tree-stalled, names a root and no role); and a workspace check the pod's
-// launcher reads, which no claim's shim reads. Each is written where it names no claim, so the
-// refusal is of the claim.
+// provider-errors, the one kind that speaks for one claim of a role (tree-stalled names a root and
+// no role); and a workspace check the pod's launcher reads, which no claim's shim reads. Each is
+// written where it names no claim, so the refusal is of the claim.
 func TestARowThatSpeaksForNoClaimOfARoleRefusesAClaim(t *testing.T) {
 	t.Parallel()
 	const keyed claim.Token = "legion-legion-legion-208-implementer"

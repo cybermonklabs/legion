@@ -1,12 +1,8 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -80,21 +76,18 @@ func (w *workflowRuntime) applySweepFacts(ctx context.Context, facts []sweptFact
 	return first
 }
 
-// openRuns is, for each of issues that holds one, the run of a step that started and has not
-// ended whose start wrote the latest moment, read in one read-only transaction: what the silence
-// sweep keys an idle owner's fact on (supervision.openRuns, ownersSilent).
-func (w *workflowRuntime) openRuns(ctx context.Context, issues []string) (map[string]record.Run, error) {
-	open := make(map[string]record.Run, len(issues))
+// openRuns is, for each of issues that holds one, every run of a step that started and has not
+// ended, read in one read-only transaction: what the silence sweep keys an idle owner's facts on,
+// one for each run of the owner's (supervision.openRuns, ownersSilent).
+func (w *workflowRuntime) openRuns(ctx context.Context, issues []string) (map[string][]record.Run, error) {
+	open := make(map[string][]record.Run, len(issues))
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		runs, err := w.records.OpenRuns(ctx, tx, issues)
 		if err != nil {
 			return err
 		}
 		for _, run := range runs {
-			issue := run.Ref.Issue()
-			if kept, ok := open[issue]; !ok || run.StartedAt.After(kept.StartedAt) {
-				open[issue] = run
-			}
+			open[run.Ref.Issue()] = append(open[run.Ref.Issue()], run)
 		}
 		return nil
 	})
@@ -110,6 +103,21 @@ func (w *workflowRuntime) messageMarked(token claim.Token, mark time.Time) {
 	if r := w.outboxWake.Load(); r != nil {
 		r.supervisor.post(token, supervise.MessageMarked{Claim: token, At: mark})
 	}
+}
+
+// bootRelaunches is workflow.Config.BootRelaunches: whether the boot's own relaunch takes the launch
+// of token's claim up (supervise.Machine.BootRelaunchOwed), read from the claim's machine without
+// the supervisor's lock (supervisedMachine), since the engine asks it inside the boot fact's
+// transaction, which holds the fact lock that a Create holding that lock waits on. It reaches the
+// supervisor through the outbox attach stored; the boot's fact applies after attach (serve), and a
+// claim this daemon does not supervise is taken up by no relaunch of its.
+func (w *workflowRuntime) bootRelaunches(token claim.Token) bool {
+	r := w.outboxWake.Load()
+	if r == nil || r.supervisor == nil {
+		return false
+	}
+	machine, ok := r.supervisor.supervisedMachine(token)
+	return ok && machine.BootRelaunchOwed()
 }
 
 // terminal applies a claim's ready or failure as it happens, on a context the daemon's stop does
@@ -154,11 +162,8 @@ func (w *workflowRuntime) terminal(c supervise.Claim, state supervise.ClaimState
 }
 
 // claimDurableState is the daemon's one durable-state callback, because a supervisor keeps one
-// (supervisor.OnDurableState): a claim's ready and its failure are workflow facts (terminal), and
-// the same transitions measure a released pod's resume — its replacement pod is up at the first
-// ready, and the woken role took its work at the first turn (podResume).
+// (supervisor.OnDurableState): a claim's ready and its failure are workflow facts (terminal).
 func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.ClaimState) {
-	w.podResume(c, state)
 	if state == supervise.StateReady || state == supervise.StateFailed {
 		w.terminal(c, state)
 	}
@@ -378,10 +383,11 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 	}()
 }
 
-// collectProviderErrors adds a member to a project row that has not reached its first due time.
-// The fact serializer orders callbacks, including the empty lookup before the first insert. The
-// row lock orders an append against the outbox's lease. A batch that can already be published or
-// is waiting for a retry is closed: changing its payload would change a published outbox key.
+// collectProviderErrors names c in the project's controller notice of provider errors, which
+// collects the claims reported within one outbox sweep interval (record.Store's
+// CollectProviderError, which holds the batch's lookup and its locked rewrite). It tells nothing
+// while no controller is registered. The fact serializer orders the callbacks, so two of them
+// never both find no notice and each open one.
 func (w *workflowRuntime) collectProviderErrors(ctx context.Context, tx pgx.Tx, c supervise.Claim, notice record.Notice) error {
 	session, err := w.records.ControllerSession(ctx, tx, w.dispatchProject)
 	if err != nil || session == "" {
@@ -394,45 +400,10 @@ func (w *workflowRuntime) collectProviderErrors(ctx context.Context, tx pgx.Tx, 
 		}
 		interval = w.outbox.sweepInterval()
 	}
-	at := now().UTC()
-	member := record.ProviderErrorMember{Claim: c.Token, Reason: notice.Reason}
-	var id int64
-	var raw []byte
-	err = tx.QueryRow(ctx, `select id, payload from outbox
-		where project = $1 and kind = 'controller_notice' and payload->>'kind' = 'provider-errors'
-		and payload ? 'provider_errors' and attempts = 0 and lease_token = '' and next_at > $2
-		order by next_at, id limit 1 for update`, w.dispatchProject, at).Scan(&id, &raw)
-	if errors.Is(err, pgx.ErrNoRows) {
-		told := record.ControllerNotice(notice)
-		told.Claim = intake.NamedClaim(c)
-		told.ProviderErrors = []record.ProviderErrorMember{member}
-		row, err := record.NewOutboxRow(c.Issue, told, at.Add(interval))
-		if err != nil {
-			return err
-		}
-		return w.records.Enqueue(ctx, tx, row)
-	}
-	if err != nil {
-		return fmt.Errorf("read pending provider error notice: %w", err)
-	}
-	var told record.ControllerNotice
-	if err := json.Unmarshal(raw, &told); err != nil {
-		return fmt.Errorf("read membership of provider error notice %d: %w", id, err)
-	}
-	index, already := slices.BinarySearchFunc(told.ProviderErrors, member.Claim, func(held record.ProviderErrorMember, token claim.Token) int {
-		return cmp.Compare(held.Claim, token)
-	})
-	if already {
-		return nil
-	}
-	told.ProviderErrors = slices.Insert(told.ProviderErrors, index, member)
-	told.Claim, told.Role = "", ""
-	told.Reason = "These agents each reached the provider-error notice threshold during one reporting interval."
-	raw, err = json.Marshal(told)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, `update outbox set payload = $2::jsonb where id = $1`, id, string(raw))
+	first := record.ControllerNotice(notice)
+	first.Claim = intake.NamedClaim(c)
+	first.ProviderErrors = []record.ProviderErrorMember{{Claim: c.Token, Reason: notice.Reason}}
+	_, err = w.records.CollectProviderError(ctx, tx, w.dispatchProject, c.Issue, first, now().UTC(), interval)
 	return err
 }
 

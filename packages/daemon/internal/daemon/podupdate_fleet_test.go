@@ -110,7 +110,7 @@ type fleetRig struct {
 	grants  *credential.Grants
 	// api is the daemon's own HTTP handler over the same store: the completion route under test.
 	api http.Handler
-	// handoffs is the Dispatch that route reads a completion's handoff record back from.
+	// handoffs is the Dispatch to which the completion route writes the worker's report.
 	handoffs *fleetHandoffs
 	tokens   map[fleetClaim]claim.Token
 	// workers is the connection each claim's agent is reached over, which records every prompt
@@ -230,22 +230,21 @@ func (r *fleetRig) driftsBy(issue string, reasons ...runtime.DriftReason) {
 	}
 }
 
-// tick is one orphan sweep over every claim the store holds, which is what the daemon's own tick
-// puts to the round. The claims of an issue podless says records no pod are read with none, as
-// every sweep between an operator's suspension and the next launch reads them (supervise's
-// letGo).
+// tick runs a full scheduler walk over all claims and waits for its operations.
 func (r *fleetRig) tick() {
 	r.t.Helper()
-	claims, err := r.sup.EveryClaimOfProject(r.ctx)
-	if err != nil {
-		r.t.Fatalf("read the claims for the sweep: %v", err)
-	}
-	for i := range claims {
-		if r.noPod[claims[i].Issue] {
-			claims[i].Locator = nil
+	r.s.walkFrom(r.ctx, func() []supervise.Claim {
+		claims, err := r.sup.EveryClaimOfProject(r.ctx)
+		if err != nil {
+			r.t.Fatalf("read the claims for the sweep: %v", err)
 		}
-	}
-	r.s.reconcilePodUpdates(r.ctx, claims)
+		for i := range claims {
+			if r.noPod[claims[i].Issue] {
+				claims[i].Locator = nil
+			}
+		}
+		return claims
+	})
 }
 
 // podless makes every later sweep read the claims of issue as recording no pod, which is what a
@@ -594,9 +593,8 @@ func (r *fleetRig) assertNoRootLeftTheWorkflow(issues ...string) {
 			r.t.Errorf("the round queued the Dispatch status %q for %s; it parks no issue", status, issue)
 		}
 		architect := r.claimOf(issue, claim.RoleArchitect)
-		if architect.State == supervise.StateSuspended || architect.SuspendedBy != "" || architect.SuspensionHeld {
-			r.t.Errorf("%s's architect is %s, suspended by %q (held %t); the round suspends no root",
-				issue, architect.State, architect.SuspendedBy, architect.SuspensionHeld)
+		if architect.State == supervise.StateQueued {
+			r.t.Errorf("%s's architect is %s; the round ends no root's session", issue, architect.State)
 		}
 	}
 }
@@ -726,7 +724,7 @@ func TestPodUpdateRoundServesAWorkerOnItsPreviousContract(t *testing.T) {
 	// ready when this daemon started over it.
 	registered := rig.claimOf(fleetIssueB, claim.RolePlanner)
 	registered.State, registered.PluginContract = supervise.StateRegistered, api.DaemonAPIVersion()-1
-	if err := rig.sup.store.PutClaim(rig.ctx, registered); err != nil {
+	if _, err := rig.sup.store.PutClaim(rig.ctx, registered); err != nil {
 		t.Fatalf("record the planner registered on the previous contract: %v", err)
 	}
 	rig = rig.restart()

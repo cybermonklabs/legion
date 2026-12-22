@@ -153,13 +153,12 @@ func droppedAt(t *testing.T, contract int) string {
 // Whether a value strip takes something turns on the values state carries as well as on
 // restore, so the strips are read from what the shaping itself reports it took off state
 // (tookOff), the one place their conditions are written, in the order of their table. The
-// fixture carries a retired stranded entry, no wait answered by a value younger than the floor,
-// and the repository-cache-room row of the source `caches`, and narrowingState adds a member of
+// fixture carries no wait answered by a value younger than the floor, and the
+// repository-cache-room row of the source `caches`, and narrowingState adds a member of
 // the kind `waiting_on_issue` and an issue held for `task-stopped` with its held row under
-// `task_stopped`. So a caller below 56 is expected the stranded entries' line, a caller from
-// whyAndLineFieldsContract up to below waitingOnIssueContract the line of the waiting line's
-// `kind`, and no caller both: below whyAndLineFieldsContract the band of that contract takes
-// `kind` first, and the strip finds nothing left to take. Every caller a pod places is below
+// `task_stopped`. So a caller from whyAndLineFieldsContract up to below waitingOnIssueContract is
+// expected the line of the waiting line's `kind`; below whyAndLineFieldsContract the band of that
+// contract takes `kind` first, and the strip finds nothing left to take. Every caller a pod places is below
 // cachesSourceContract, so each is expected the caches source's line as well. Every caller below
 // OwnerPlanContract is expected the line of `holdReason`, and one from heldContract up the line
 // of the held words: below heldContract the band of that contract takes `admission.held` whole
@@ -323,9 +322,9 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 
 	// The wait strip, read on the fixture that carries what it takes: a pod at 64 is served the
 	// wait of a root a person declined without its answered pair, and one line says so, naming
-	// the pod's lowest contract as the number that strip followed. The report of claims nothing
-	// will wake is empty in this state and no issue of it stands in the waiting line, so no other
-	// value strip writes anything and this is the one value line of the request.
+	// the pod's lowest contract as the number that strip followed. No issue of this state stands
+	// in the waiting line, so no other value strip writes anything and this is the one value line
+	// of the request.
 	t.Run("a value the caller does not admit is recorded as dropped", func(t *testing.T) {
 		const behind = 64
 		body, narrowings := stateNarrowed(t, stateCarryingTheRestOfTheShape(t), statePodAddr+":41000", podClaims(behind))
@@ -337,9 +336,6 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 		for _, line := range narrowings {
 			if line.Dropped == droppedWaitAnswer {
 				written = append(written, line)
-			}
-			if line.Dropped == droppedStrandedState {
-				t.Errorf("the daemon says it dropped %q from a state whose report of claims nothing will wake is empty", line.Dropped)
 			}
 		}
 		if len(written) != 1 {
@@ -648,8 +644,9 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 
 	// Every narrowing says what it dropped, not only the mark's own: a caller below every row of
 	// stateNarrowings is served one line per row that finds something of its own, each naming its
-	// own keys, and three more for the value strips that took the retired entries out of its body,
-	// LEGION-230's `holdReason` and the `caches` source off the repository-cache-room row; a caller
+	// own keys, and three more for the value strips that took childrenIssue's `holdReason` and the
+	// `caches` source off the repository-cache-room row and served each claim view's stored state in
+	// place of its claim word; a caller
 	// at quietTimeContract is served the line of every row above it, the line of the value strip
 	// that took LEGION-213's `kind`, the `waiting_on_issue` the first caller's body no longer
 	// carries, since a band below it has taken `kind` already, the lines of the strips of
@@ -673,7 +670,8 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 	t.Run("each narrowing names its own keys", func(t *testing.T) {
 		// Below assignmentsContract, both assignment child bands find no assignment. Below
 		// slotsReadingContract, the working-holder times band finds no reading, and below
-		// whyAndLineFieldsContract, the declared wait band finds no waitingOn.
+		// whyAndLineFieldsContract, the declared wait band finds no waitingOn. The value strips are
+		// the hold reason's, the caches source's and the claim word's.
 		const shadowed, valueStrips = 4, 3
 		if want := narrowingsExpected(narrowingState(t), supervise.PodUpdateContract-1); len(want) != len(stateNarrowings())-shadowed+valueStrips {
 			t.Fatalf("a caller below every row expects %d lines, want %d band lines after parent removals and %d value strips: %v",
@@ -718,8 +716,8 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 		// workingHolderTimesContract's band finds no reading left, so a caller at
 		// slotsReadingContract, which states it as every plugin from shapedAnswersContract on does,
 		// is the one that band's line reaches. It is held to its lines as the three are, outside
-		// their loop: no value strip stands above that contract, so its last line is a band's and
-		// the loop's check of a value strip's line does not apply to it.
+		// their loop, which holds the line of a pod's value strip to the pod's lowest contract: this
+		// caller states its contract and is in no pod's reckoning.
 		readingCaller := entryNumber(slotsReadingContract)
 		readingState := narrowingState(t)
 		_, readingNarrowings := stateNarrowedStating(t, readingState, statePodAddr+":41000", podClaims(0), readingCaller)
@@ -732,7 +730,7 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 				t.Errorf("no caller was told the row of contract %d dropped %q", narrowing.contract, narrowing.dropped)
 			}
 		}
-		for _, value := range []string{droppedStrandedState, droppedLineKind, droppedCapabilitySource, droppedHoldReason, droppedHeldWord} {
+		for _, value := range []string{droppedLineKind, droppedCapabilitySource, droppedHoldReason, droppedHeldWord, droppedClaimWord} {
 			if !told[value] {
 				t.Errorf("no caller was told the value strip dropped %q", value)
 			}

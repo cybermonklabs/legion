@@ -101,7 +101,8 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // the ServiceAccount it runs as, the role's overlays, the secrets broker's enrollment,
 // its leak check digest or the GitHub owners its gh volume projects a directory for
 // (PodDrift) — is kept, whatever its age, and this role is started in it. Such a pod keeps working
-// until a release of it where its drift only drains, and is replaced by an update round where the
+// until it is next made where its drift only drains (the daemon replaces one on an older image at
+// a quiet moment, internal/daemon's replaceQuietPod), and is replaced by an update round where the
 // drift is of a kind that breaks it; the round first asks every role in it to do the steps of its
 // update message (supervise.UpdateTask) and answer, and then ends the pod (ReplacePod): replacing
 // it at a launch would end every role's turn in it and delete the issue's disk with everything
@@ -138,8 +139,8 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 //
 // Such a pod is kept unless the update round over it is over by the daemon's rule for a round with
 // no process in its pod (Options.RoundPodEnds, dispatch://INFRA-4109 R7): no role process runs in
-// it, and nothing holds it — no suspension that holds (the operator's or the controller's), no
-// project pause, and, before the round's bound, no role that holds the round's ask it has not
+// it, and nothing holds it — no project pause, and, before the round's bound, no role that holds
+// the round's ask it has not
 // answered. The round would replace such a pod a moment later, so a role started
 // in it would have its first turn ended and be launched a second time, as INFRA-4455's tester was
 // on 2026-11-19. The daemon is asked under the pod's launch
@@ -922,7 +923,7 @@ func (r *Runtime) launchTaken(ctx context.Context, l launch, s *sandbox, pod *co
 		taken.Err = errors.New("the pod is not live, so no process in it can read the workspace")
 		return taken
 	}
-	taken.Work, taken.Err = r.launcherWorkspaceWork(ctx, l.spec.Issue, string(pod.UID), false, l.spec.MergedHeads)
+	taken.Work, taken.Err = r.launcherWorkspaceWork(ctx, l.spec.Issue, string(pod.UID), l.spec.MergedHeads)
 	return taken
 }
 
@@ -2554,7 +2555,7 @@ func suspensionObserved(s *unstructured.Unstructured, generation int64) bool {
 // and is not being deleted: the pod the Running patch made. s is the Sandbox as that patch left
 // it, and the wait also holds until the Sandbox store has reached its generation (the API server
 // bumps it on every spec write) and shows it Running, so nothing that reads the stores right
-// after the launch — a Probe, a Suspend — sees its pod and not its Sandbox, or any copy from before
+// after the launch — a Probe, a Stop — sees its pod and not its Sandbox, or any copy from before
 // the patch: the Suspended one it was created as, or, for a relaunch over a Running Sandbox, the
 // Running one from before the relaunch. The store can still hold a pod that the API server has
 // deleted or is deleting. So the wait reads the pod from the API server once before it takes it,

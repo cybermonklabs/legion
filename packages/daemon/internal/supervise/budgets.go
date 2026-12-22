@@ -117,8 +117,11 @@ const (
 	// never said it was ready, until the launch budget ran out (registrationDeadline). The one
 	// word covers both, which is what the deadline itself does.
 	CauseNeverRegistered FailureCause = "never_registered"
-	// CauseStalePlugin: a relaunch onto the daemon's own plugin contract that ran out
-	// (staleRegistration).
+	// CauseStalePlugin: no live path writes it. A daemon before R43 failed a claim under it when
+	// the relaunch onto its own plugin contract came back registered on an older one; a daemon
+	// of R43 accepts that registration and charges nothing for it (register). A failure an
+	// earlier daemon stored still reads back under it, and the word stays in the API's closed set
+	// of causes (internal/api's failureCauses), which plugins of that contract read.
 	CauseStalePlugin FailureCause = "stale_plugin"
 	// CausePromptRetiresExhausted: the prompt retirements ran out (chargePrompt).
 	CausePromptRetiresExhausted FailureCause = "prompt_retires_exhausted"
@@ -414,8 +417,8 @@ func (c *Claim) lastLaunchFailureCause() string {
 // due at until (WakeLaunchHeld, publish), so the state read shows when the claim runs again.
 //
 // What can end the hold first: a retry a person or the controller asks, which starts the count over
-// and launches the claim at once (retryHeldLaunch), a suspension, which is decided where it
-// arrives (holdSuspendUntilReady), and a stop or a close, whose let-go takes the retry with it
+// and launches the claim at once (retryHeldLaunch), an end of its session, which is decided where
+// it arrives (endSession), and a stop or a close, whose let-go takes the retry with it
 // (letGo). A restart forgets the retry, and the boot's launch of the claim it finds launching with
 // no process meets the window again, which the store keeps.
 func (m *Machine) waitOutLaunchFailures(ctx context.Context, until time.Time, cause string, charged, exempt bool) error {
@@ -447,7 +450,7 @@ func (m *Machine) waitsOutLaunchFailures() bool {
 // held for its failed launches over no process (waitOutLaunchFailures): one a person or the
 // controller asks (RequestAskedRetry), and the start of a person's re-admission
 // (RequestRetry.Readmission), which reaches a held claim where the re-admission fenced off the old
-// generation's suspends of its park (internal/daemon's outbox). The table answers a launching
+// generation's end_session rows of its park (internal/daemon's outbox). The table answers a launching
 // claim's retry "the claim has not failed", but this claim launches nothing only because its
 // launches failed, and such a retry is the reset of that count: so it is made here
 // as it is made of a failed claim (askedRetry, retry), which starts the budget and the window over
@@ -497,7 +500,7 @@ func (m *Machine) retryHeldLaunch(ctx context.Context, ev Event) (bool, error) {
 
 // clearLaunchFailures empties the claim's window of failed launches (Claim.LaunchFailureTimes):
 // the agent's ready (ready, and the drop of a relaunch that stands in for one,
-// dropOutlivedRelaunch), a retry a person or the controller asks (retry, ForgetLaunchFailures)
+// dropOutlivedRelaunch), a retry a person or the controller asks (retry, PrepareAskedRetry)
 // and a re-admission the claim has not taken (takeReadmission) end the episode it counts.
 func (m *Machine) clearLaunchFailures() { m.claim.LaunchFailureTimes = nil }
 
@@ -553,7 +556,7 @@ func (m *Machine) readmissionNew(r Readmission) bool {
 // phase's start and a start of an older re-admission of the same issue carry r or an older one
 // again, or carry none, and leave the failures counted since the reset in place, whatever
 // re-admission of another issue the claim took between. revive's admitted runs it where the
-// admission has bound the claim and before the launch reads the hour (spawn, resumeByRule, retry),
+// admission has bound the claim and before the launch reads the hour (spawn, retry),
 // and TakeReadmission runs it for every other start that carries r — one that brings the claim
 // back by no decision, and one whose decision was refused — so r is taken at the first start of it
 // that reaches the claim, whatever the claim's state.
@@ -605,7 +608,7 @@ func (m *Machine) TakeReadmission(ctx context.Context, r Readmission) error {
 }
 
 // endLaunchFailureHold ends the hold of the claim's launch for its failed launches
-// (waitOutLaunchFailures) once its window is emptied outside a retry (ForgetLaunchFailures,
+// (waitOutLaunchFailures) once its window is emptied outside a retry (PrepareAskedRetry,
 // TakeReadmission): the held retry is raised now, and launches the claim at its turn of the pacing,
 // as at the hour's end. A launch that is not held is left as it stands. The caller holds mu.
 func (m *Machine) endLaunchFailureHold() {
@@ -617,35 +620,66 @@ func (m *Machine) endLaunchFailureHold() {
 	m.arm(TimerRelaunch, 0, "")
 }
 
-// ForgetLaunchFailures empties the claim's window of failed launches (Claim.LaunchFailureTimes)
-// for a retry asked outside the workflow that reaches the machine as the workflow's own: the API's
-// retry of a failed or retired phase worker by a person or the controller starts the issue's phase
-// again (internal/api's retryStart), and an architect's assignment of a review retries its failed
-// reviewer (internal/api's reviewAssign); each reaches the claim as a RequestRetry, which leaves
-// the window, so without this the retry asked would wait out the hour of the claim's failed
-// launches. The caller runs it before the retry, so the start finds the window empty whenever it
-// comes. by is who asked, the source of a person's or the controller's retry or the architect's
-// claim, which the line names.
+// PrepareAskedRetry is what a retry asked outside the workflow does to the claim before it reaches
+// the machine as the workflow's own: the API's retry of a phase worker that runs nothing by a
+// person or the controller starts the issue's phase again (internal/api's retryStart), and an
+// architect's assignment of a review retries its failed reviewer (internal/api's reviewAssign);
+// each reaches the claim as a RequestRetry. It is one locked, persisted decision, run before the
+// retry is written, so the start finds both halves made whenever it comes:
 //
-// A claim that counts no failed launch is left as it stands and written nowhere. Where the
-// workflow's retry has held the claim's launch for the window since the caller read the claim
-// failed (waitOutLaunchFailures), the hold ends with the window (endLaunchFailureHold). It is a
-// locked section of its own and ends in unlock, as Retree is.
-func (m *Machine) ForgetLaunchFailures(ctx context.Context, by string) error {
+//   - it empties the claim's window of failed launches (Claim.LaunchFailureTimes), which the
+//     workflow's retry leaves, so without this the retry asked would wait out the hour of the
+//     claim's failed launches. Where the workflow's retry has held the claim's launch for the
+//     window since the caller read the claim (waitOutLaunchFailures), the hold ends with the window
+//     (endLaunchFailureHold);
+//   - where fresh asks a new session, it leaves the recorded session behind (forgetSession, the
+//     claim's abandoned record naming by), so no start of the claim — the restart's, or any other
+//     the lane the restart's fact wakes would run — finds that session still recorded and resumes
+//     it. It answers the session it left, "" where the claim recorded none. The claim must run
+//     nothing then (RunsNothingState, no process recorded): one that started between the caller's
+//     read and this lock is refused (RefusedError), with nothing changed.
+//
+// A claim with no failed launch counted and no session to leave is written nowhere. by is who
+// asked, the source of a person's or the controller's retry or the architect's claim, which the
+// lines and the abandoned record name. It is a locked section of its own and ends in unlock, as
+// Retree is.
+func (m *Machine) PrepareAskedRetry(ctx context.Context, by Asker, fresh bool) (forgot string, err error) {
 	m.mu.Lock()
 	defer m.unlock()
-	m.section = "ForgetLaunchFailures"
+	m.section = "PrepareAskedRetry"
 	if err := m.rereadWait(); err != nil {
-		return err
+		return "", err
 	}
-	if len(m.claim.LaunchFailureTimes) == 0 {
-		return nil
+	if fresh && (!RunsNothingState(m.claim.State) || m.claim.Locator != nil) {
+		return "", &RefusedError{State: m.claim.State, Request: "retry in a new session",
+			Reason: "the claim runs a process now, so its session is not left behind before a retry"}
 	}
-	m.log.Info("supervise: a retry asked outside the workflow starts the hour of the claim's failed launches over before the workflow's start reaches the claim",
-		"by", by, "failedLaunches", len(m.claim.LaunchFailureTimes), "state", m.claim.State)
-	m.clearLaunchFailures()
-	m.endLaunchFailureHold()
-	return m.persist(ctx)
+	changed := false
+	if len(m.claim.LaunchFailureTimes) > 0 {
+		m.log.Info("supervise: a retry a person or the controller asked starts the hour of the claim's failed launches over before the workflow's start reaches the claim",
+			"by", string(by), "failedLaunches", len(m.claim.LaunchFailureTimes), "state", m.claim.State)
+		m.clearLaunchFailures()
+		m.endLaunchFailureHold()
+		changed = true
+	}
+	if fresh && m.claim.Session != "" {
+		why, err := forgottenBy(by)
+		if err != nil {
+			return "", err
+		}
+		forgot = m.claim.Session
+		m.log.Info("supervise: a retry in a new session leaves the claim's recorded session behind before the workflow's start reaches the claim",
+			"by", string(by), "session", forgot, "state", m.claim.State)
+		m.forgetSession(why)
+		changed = true
+	}
+	if !changed {
+		return "", nil
+	}
+	if err := m.persist(ctx); err != nil {
+		return "", err
+	}
+	return forgot, nil
 }
 
 func (m *Machine) launchBudgetSpent() bool {
@@ -663,7 +697,7 @@ func (m *Machine) launchBudgetSpentAt(failures int) bool {
 // deadline reads it before it stops anything: a deadline whose count fails the claim writes that
 // failure before its process is stopped, as every failure does, and one that relaunches stops its
 // process first, the relaunch's claim write being its record (registrationDeadline,
-// suspendProcess).
+// stopProcess).
 func (m *Machine) relaunchSpends(o runtime.Outcome) bool {
 	if !Charges(o) {
 		return false
@@ -731,18 +765,16 @@ func (m *Machine) turnOpen() bool {
 }
 
 // chargePrompt counts one prompt failure where the policy charges o (Charges), and charges
-// nothing where it does not. At the limit the process is retired — suspended, the session kept —
+// nothing where it does not. At the limit the process is retired — stopped, the session kept —
 // and the same session relaunched, or, once retirements run out too, the claim fails with its
 // prompt count left at the limit, under the prompt budget's own word: what ran out is the
 // retirements, whichever event spent the last of them (CausePromptRetiresExhausted).
 //
-// Three guards here are not outcome questions, and stay this function's. A
-// relaunch the tree lifecycle refuses is checked before the suspension so the process is kept
-// (checkLaunch): it asks whether the tree may launch at all. A retirement while an operator's
-// suspension is held is that suspension's stop instead, charged nothing (suspendHeld): the
-// operator decided what becomes of the process. And the last retirement fails the claim (fail)
+// Two guards here are not outcome questions, and stay this function's. A
+// relaunch the tree lifecycle refuses is checked before the retirement so the process is kept
+// (checkLaunch): it asks whether the tree may launch at all. And the last retirement fails the claim (fail)
 // rather than relaunching it, which is the budget running out, not an event's charge. A retirement
-// that relaunches and whose suspension fails charges nothing: the next failure reaches the limit
+// that relaunches and whose stop fails charges nothing: the next failure reaches the limit
 // again and tries the retirement again. The last retirement writes the claim failed first, and a
 // stop the runtime then refuses is logged at Error (stopRefusedLine) and sets stopUnconfirmed: the
 // claim stays failed, and nothing tries the stop again (stopRecorded).
@@ -750,7 +782,7 @@ func (m *Machine) turnOpen() bool {
 // The retirement's stop is where the process is let go, so that is where what it ended is
 // recorded, under the retirement's own cause (endRetired, letGo). A retirement that relaunches
 // stops its process first and relaunches it in the same decision, the relaunch's claim write being
-// its record, whichever write that is (suspendProcess): the revocation of the process's capability
+// its record, whichever write that is (stopProcess): the revocation of the process's capability
 // and the stop of its session's registration follow that write once it lands or fails owed, and a
 // write the store refuses makes neither. The launch that follows lets nothing go. The last
 // retirement ends the process rather than replacing it, so it stops nothing first: it records the
@@ -768,9 +800,6 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 			"limit", m.deps.Limits.PromptFailures)
 		return m.persist(ctx)
 	}
-	if m.held != nil {
-		return m.suspendHeld(ctx)
-	}
 	retires := m.claim.Budgets.PromptRetires + 1
 	last := retires >= m.deps.Limits.PromptRetires
 	if last {
@@ -779,7 +808,7 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 		if err := m.checkLaunch(ctx); err != nil {
 			return fmt.Errorf("retire %s after %d prompt failures: %w", m.claim.Token, failures, err)
 		}
-		if err := m.suspendProcess(ctx, endRetired); err != nil {
+		if err := m.stopProcess(ctx, endRetired); err != nil {
 			return fmt.Errorf("retire %s after %d prompt failures: suspend: %w", m.claim.Token, failures, err)
 		}
 	}

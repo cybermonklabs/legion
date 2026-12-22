@@ -51,9 +51,14 @@ const PHASE_READINGS: Readonly<Record<string, string>> = {
   awaiting_merge: "Merging",
 };
 
-/** The word of each claim state, as the parent's "Words for the state" gives it. */
+/** The word of each claim state out of a turn, as the parent's "Words for the state" gives it, and
+ *  of the claim words the daemon serves from its claim-words entry: `running` reads idle out of a
+ *  turn and "in a turn" in one, as every state does in one. */
 const CLAIM_STATE_READINGS: Readonly<Record<string, string>> = {
   queued: "starting",
+  starting: "starting",
+  running: "idle",
+  "failed to start": "failed",
   launch_uncertain: "starting",
   launching: "starting",
   shim_connected: "starting",
@@ -87,19 +92,20 @@ test("every claim state the contract lists has one word, and retired has none", 
   const stateWords = phrasesOf(ROLE_STATE_WORDS);
   for (const state of LEGION_CLAIM_STATES) {
     if (state === "retired") {
-      expect(roleStateWord(state), state).toBeUndefined();
+      expect(roleStateWord(state, false), state).toBeUndefined();
       continue;
     }
-    const word = roleStateWord(state) ?? `no word for ${state}`;
+    const word = roleStateWord(state, false) ?? `no word for ${state}`;
     expect(word, state).toBe(CLAIM_STATE_READINGS[state]);
     expect(stateWords, state).toContain(word);
     expect(word, `${state} reads as a state the page does not know`).not.toBe(
       ROLE_STATE_WORDS.another
     );
     expect(undeclared(word), state).toEqual([]);
+    expect(roleStateWord(state, true), `${state} in a turn`).toBe(ROLE_STATE_WORDS.in_turn);
   }
   for (const state of ["hibernating", "constructor", ""]) {
-    expect(roleStateWord(state), state).toBe("in another state");
+    expect(roleStateWord(state, false), state).toBe("in another state");
   }
 });
 

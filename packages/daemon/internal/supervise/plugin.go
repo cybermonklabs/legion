@@ -64,7 +64,7 @@ type NoticeRegistration struct {
 }
 
 // AdmitNotice leaves publication and receipts to the caller. A parked replacement still
-// checks stands before it starts, since the notice's run can end during the wait.
+// checks stands before it stops the current process, since the notice can end during the wait.
 func (m *Machine) AdmitNotice(ctx context.Context, floor int, stands func(context.Context) (bool, error)) (NoticeRegistration, bool, error) {
 	m.mu.Lock()
 	defer m.unlock()
@@ -88,7 +88,7 @@ func (m *Machine) RefreshNoticeEnvoy(ctx context.Context, checked NoticeRegistra
 	m.mu.Lock()
 	defer m.unlock()
 	m.section = "RefreshNoticeEnvoy"
-	if m.noticeRegistration() != checked || m.claim.EnvoyNoticeRelaunched {
+	if checked == (NoticeRegistration{}) || !m.canRepairNoticeEnvoy(checked) {
 		return nil
 	}
 	return m.refreshForNotice(ctx, &noticePluginRefresh{floor: floor, stands: stands, envoy: checked})
@@ -98,7 +98,9 @@ func (m *Machine) refreshForNotice(ctx context.Context, notice *noticePluginRefr
 	if err := m.rereadWait(); err != nil {
 		return err
 	}
-	m.dropEndedPauseHold()
+	if notice.envoy != (NoticeRegistration{}) && !m.canRepairNoticeEnvoy(notice.envoy) {
+		return nil
+	}
 	if m.wake != nil || !m.canRefreshForNotice() {
 		return nil
 	}
@@ -115,8 +117,12 @@ func (m *Machine) refreshForNotice(ctx context.Context, notice *noticePluginRefr
 }
 
 func (m *Machine) canRefreshForNotice() bool {
-	return m.claim.Locator != nil && m.held == nil && !m.processGone && SaidReady(m.claim.State) &&
+	return m.claim.Locator != nil && !m.processGone && SaidReady(m.claim.State) &&
 		m.claim.State != StateWorking && m.send == nil && !m.awaitsResult()
+}
+
+func (m *Machine) canRepairNoticeEnvoy(checked NoticeRegistration) bool {
+	return m.noticeRegistration() == checked && !m.claim.EnvoyNoticeRelaunched
 }
 
 type noticePluginRefresh struct {
@@ -159,9 +165,13 @@ func (c Claim) PluginRelaunchSpent(daemonContract int) bool {
 	return c.PluginRelaunchFor == daemonContract && c.PluginContract < daemonContract
 }
 
-// PluginContractUnavailable refuses a send without taking its pending work away.
+// PluginContractUnavailable refuses a send without taking its pending work away. Delivery is the
+// id of the pending delivery the refusal keeps owed, set where the machine decides it under its
+// lock (gatePluginTask), so a caller matches its own request against it rather than reading the
+// claim again; it is empty for a refusal of no one delivery.
 type PluginContractUnavailable struct {
 	Registered, Required int
+	Delivery             string
 	Cause                error
 	// InstallUnknown means a failed read did not establish whether the launcher can install.
 	InstallUnknown bool
@@ -207,12 +217,8 @@ func (m *Machine) relaunchStale(ctx context.Context, kind WakeKind, trigger stri
 }
 
 func (m *Machine) relaunchPlugin(ctx context.Context, kind WakeKind, trigger string, notice *noticePluginRefresh) error {
-	if m.held == nil {
-		if err := m.checkLaunch(ctx); err != nil {
-			// The relaunch reserves nothing: this return is as far as it gets, and the claim's
-			// next post, turn's end or task raises it again.
-			return err
-		}
+	if err := m.checkLaunch(ctx); err != nil {
+		return err
 	}
 	m.log.Warn("supervise: the process speaks another plugin contract; relaunching it onto the current plugin",
 		"incarnation", m.claim.Locator.Incarnation, "pluginContract", m.claim.PluginContract,
@@ -232,12 +238,11 @@ func (m *Machine) relaunchPlugin(ctx context.Context, kind WakeKind, trigger str
 // lets a replacement that still registers below the work's floor be read as a relaunch already
 // spent on that work (Claim.PluginRelaunchSpent). That is why nothing of the claim is written here.
 // This call can end with no launch at all — the take-back the replacement makes first can fail
-// (interrupted), the lifecycle recheck every launch makes can refuse it (launchAfter's
-// checkLaunch), and a held suspension ends it in a suspension instead (endHeld) — and the launch
-// it does raise can wait tens of minutes for its turn in the wake pacing and be abandoned at
-// that turn (reserveWake, runWake). Each of those leaves the claim's process where it was, or
-// suspended, with nothing relaunched and the mark exactly as it found it, and the claim's next
-// post, turn's end or task raises the relaunch again (refreshPlugin, sendPending).
+// (interrupted), and the lifecycle recheck every launch makes can refuse it (launchAfter's
+// checkLaunch) — and the launch it does raise can wait tens of minutes for its turn in the wake
+// pacing and be abandoned at that turn (reserveWake, runWake). Each of those leaves the claim's
+// process where it was, with nothing relaunched and the mark exactly as it found it, and the
+// claim's next post, turn's end or task raises the relaunch again (refreshPlugin, sendPending).
 // The mark costs no write of its own either: the launch that commits it writes the claim as it
 // starts (commitPluginRelaunch, launchTries).
 //
@@ -246,14 +251,6 @@ func (m *Machine) relaunchPlugin(ctx context.Context, kind WakeKind, trigger str
 // takes it onto the wake it parks, and launchNow consumes it where no gate held it
 // (takePluginRelaunch) — and an intent no launch took is dropped where every decision ends, so
 // this function drops none of its own (dropPluginIntent).
-//
-// One relaunch ends with no mark: the one a held suspension ends in a suspension (endHeld). The
-// resume of that claim raises a launch of its own from the top, where the operator or the rule
-// asks for it (revive, launchAfter), rather than carrying this one on, and it can come hours
-// later or after a restart, which no intent of this machine outlives. So that claim comes back
-// unmarked, and a resumed process that still speaks another contract is relaunched once more
-// uncharged. That is one relaunch, not a loop: the relaunch that follows marks the claim where
-// it starts its process, and the registration after it is the second in a row.
 //
 // The launch it raises lets the stale process go as one that ran an older plugin
 // (endStalePlugin), and records what that process ended where it lets it go: here, or at the
@@ -275,9 +272,8 @@ func (m *Machine) relaunchMarked(ctx context.Context, kind WakeKind, interruptio
 // (commitPluginRelaunch), and the wake kind that launch is reserved under, which is the lane
 // that raised it (relaunchStale, reserveWake). That kind is also the one a held try of the launch
 // waits under, and the one the retries relaunchAtProbe and relaunchRefused arm wait under, since
-// each restores the intent where it runs (waitsUnder, retryHolding). The retries of a start that
-// waits for the session store or for its pod's update round are the exception: they restore no
-// intent, so they wait under the launch kind (startWaitsForStore, startWaitsForPodRound).
+// each restores the intent where it runs (waitsUnder, retryHolding). A wait for the session store
+// or the pod update retries under WakeLaunch, with the intent only if a notice raised it.
 //
 // The two are one value rather than two fields of the machine because they are one fact — this
 // launch is a stale-plugin relaunch of this lane, for this contract — and because they travel
@@ -308,7 +304,7 @@ func (i *pluginIntent) waitsUnder() WakeKind {
 // PluginRelaunchFor is written where that launch starts the process the stale one is replaced
 // with (launchNow, commitPluginRelaunch), so the mark names a relaunch that has run rather than
 // one that was decided. That is what leaves nothing to put back when a relaunch is abandoned —
-// by a refusal at its turn, by a take-back the store refused, by a suspension that ended it, or
+// by a refusal at its turn, by a take-back the store refused, by a session's end that ended it, or
 // by a second relaunch raised over the wake it parked.
 func (m *Machine) markPluginRelaunch(kind WakeKind) {
 	m.pluginRelaunch = &pluginIntent{contract: m.deps.PluginContract, kind: kind}
@@ -379,6 +375,9 @@ func (m *Machine) gatePluginTask(ctx context.Context, p Delivery) (bool, error) 
 	if canRefresh && err == nil {
 		m.raiseStaleTaskRelaunch()
 	}
+	if unavailable := (*PluginContractUnavailable)(nil); errors.As(err, &unavailable) {
+		unavailable.Delivery = p.ID
+	}
 	return true, err
 }
 
@@ -432,12 +431,11 @@ func (m *Machine) raiseStaleTaskRelaunch() {
 // "task"), as one claim's own launch rather than the lane's work through a fleet. The task stays
 // pending: the wait the launch takes holds it (launchWaits), and the new process's ready sends it
 // with the relaunch's record in front, in one prompt (finishReady, sendPending). It decides
-// nothing where what the send found has changed since: a launch since, a held suspension, a launch
-// already waiting, a process reported gone, a pause, a send in flight, no task waiting, or a
-// plugin no longer stale.
+// nothing where what the send found has changed since: a launch since, a launch already waiting, a
+// process reported gone, a pause, a send in flight, no task waiting, or a plugin no longer stale.
 func relaunchForStaleTask(m *Machine, ctx context.Context, ev Event) error {
 	p := m.claim.Pending
-	if ev.(StaleTask).Generation != m.claim.Generation || m.held != nil || m.launchWaits() || m.processGone ||
+	if ev.(StaleTask).Generation != m.claim.Generation || m.launchWaits() || m.processGone ||
 		m.send != nil || p == nil || !p.ConfirmedAt.IsZero() || !m.claim.NeedsPluginContract(p.MinPluginContract) {
 		return nil
 	}
@@ -454,18 +452,20 @@ func relaunchForStaleTask(m *Machine, ctx context.Context, ev Event) error {
 	return m.relaunchStale(ctx, WakeLaunch, "task")
 }
 
-// pluginRefreshAtWake rechecks the work which reserved the turn before ending a process.
+// pluginRefreshAtWake checks the work and registration before stopping a live process.
 func (m *Machine) pluginRefreshAtWake(ctx context.Context, intent *pluginIntent) (string, error) {
-	// A retry of this launch can hold a wake with no process yet to register.
-	retrying := m.launchRecordsNoProcess()
+	if m.claim.Locator == nil {
+		// Once the old process is gone, dropping the retry would leave the claim without a process.
+		return "", nil
+	}
 	var floor int
 	if notice := intent.notice; notice != nil {
 		floor = notice.floor
 		needsRefresh := m.claim.NeedsPluginContract(floor)
 		if notice.envoy != (NoticeRegistration{}) {
-			needsRefresh = retrying || m.noticeRegistration() == notice.envoy
+			needsRefresh = m.canRepairNoticeEnvoy(notice.envoy)
 		}
-		if (!retrying && !m.canRefreshForNotice()) || !needsRefresh {
+		if !m.canRefreshForNotice() || !needsRefresh {
 			return "supervise: this plugin refresh is dropped: the claim is busy or its registration no longer needs a replacement", nil
 		}
 		holds, err := notice.stands(ctx)
@@ -476,7 +476,7 @@ func (m *Machine) pluginRefreshAtWake(ctx context.Context, intent *pluginIntent)
 			return "supervise: this plugin refresh is dropped: its notice is no longer owed", nil
 		}
 	} else {
-		if !m.claim.pluginWorkNeedsRefresh() || (m.claim.State != StateReady && m.claim.State != StateIdle && !retrying) {
+		if !m.claim.PluginRefreshWanted() || m.claim.State == StateWorking {
 			return "supervise: this plugin refresh is dropped: the claim is in a turn or no longer needs a replacement for its work", nil
 		}
 		holds, err := m.pendingWorkHolds(ctx)

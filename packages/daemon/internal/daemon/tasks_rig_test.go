@@ -248,7 +248,10 @@ func newTasksRigWith(t *testing.T, options tasksRigOptions) *tasksRig {
 		dispatch.natsURL = natsURL
 	}
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, dispatch), 1, config.Project{}, nil)
-	r.logs = options.logs
+	// The tasks rig stores its log on the embedded owner's rig.
+	if options.logs != nil {
+		r.logs = options.logs
+	}
 	r.boot()
 	r.registerArchitects()
 	architect := r.worker(claim.RoleArchitect)

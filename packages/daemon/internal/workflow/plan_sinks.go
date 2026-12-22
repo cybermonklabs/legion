@@ -251,23 +251,12 @@ func (e *Engine) takeHeldTaskMerge(ctx context.Context, tx pgx.Tx, s TaskScope, 
 // task, so the version ends the hold (derivedStanding), and the line says so. An issue the version
 // found held for no such plan is written by what the version starts (afterVersion), as before.
 //
-// It then starts what the hold deferred. While the issue was held, a fact other than an agent's
-// call could move a task to a step and hand its start to the core, which refused it for the hold
-// (giveStarts, sinksDeferredStartLine): the task stands running at that step, waiting for nothing,
-// with no run of it open. Nothing else starts such a task: afterVersion starts the tasks that wait
-// at no act whose needs are done (startReady) and hands back the starts a lost role refused
-// (CoreEvents.HandBack), and the boot starts suspended claims and opens run rows, never a start
-// (booted, OpenUncountedRuns). So each task the version leaves standing at a step (standingStep)
-// with no open run of the issue's at that place is started here, as the step it stands at, once:
-// the workflow core decides each start at the fact's settle, owing it, holding it for its agent, or
-// answering nothing where it owes that start or holds it already (its guard: handedStartRefusedLine).
+// A fact that moved a task during the hold could not hand off its start (giveStarts). Neither
+// afterVersion nor the boot (which starts queued owners, not new steps) starts a task already
+// standing at a step without an open run. The workflow core decides those starts here.
 //
-// Last it gives the workflow core each worker lost while the issue was held (giveHeldLostWorkers).
-// The hold kept each such failure and told the core nothing (holdLostWorker), so the core owed no
-// entry and opened no obligation for it while the hold stood; now the core counts the failure and
-// owes the lost worker's entry again, and the owe's carrier sends that entry in this fact, so the
-// owe's obligation opens with the start it owes. The lost worker's run stays open, so the start
-// above passes over its task.
+// The core does not see a worker failure while the hold stands. Replay it once the hold ends.
+// Its run remains open, so startDeferredSteps skips it rather than sending a separate start.
 func (e *Engine) endSinksHold(ctx context.Context, tx pgx.Tx, held record.Issue, version int) error {
 	if !record.HeldFor(held, record.HoldPlanSinks) {
 		return nil

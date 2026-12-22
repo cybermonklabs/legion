@@ -10,12 +10,11 @@ import (
 )
 
 // cleanSessionStop is what a machine calls once a claim's agent process has ended — a probe
-// judged it gone, or a suspension's stop returned (supervise.Deps.SessionGone): it deletes that
-// session's registration from the Envoy listener, so the listener reads the session `gone` at
-// once instead of holding its issue claims for the whole live window, and
-// a message to a released role raises the wake that brings it back rather than being stored for
-// a session nothing reads (the role claim stays until the listener's reaper frees it,
-// notify.HTTPPublisher.DeleteSession). It runs on the same client the daemon's notices go through
+// judged it gone, or the stop that ended its session returned (supervise.Deps.SessionGone): it
+// deletes that session's registration from the Envoy listener, so the listener reads the session
+// `gone` at once instead of holding its issue claims for the whole live window (the role claim
+// stays until the listener's reaper frees it, notify.HTTPPublisher.DeleteSession). It runs on the
+// same client the daemon's notices go through
 // (listenerCredential.publisher), beside controllerProber, on the same base URL and credential: the
 // bearer, or the daemon's own broker token, which the listener takes for this stop of another
 // session's registration because it is a Legion daemon's (its daemonCaller).
@@ -26,17 +25,17 @@ import (
 // supervision's, which the halt cancels. inFlight is told when the stop starts and, if it counted
 // it, when it ends (sessionStopsInFlight says which stops the daemon's stop waits for).
 // goneAt, the moment the stop belongs to, is read here, inside the decision, where no lock is
-// waited on: for a death before any relaunch (Machine.died calls sessionGone first), and for a
-// suspension once the runtime's stop has returned, which both runtimes do only when the process
-// has ended, so the process's last heartbeat lands before it.
+// waited on: for a death before any relaunch (Machine.died calls sessionGone first), and for an
+// end of its session once the runtime's stop has returned, which both runtimes do only when the
+// process has ended, so the process's last heartbeat lands before it.
 //
 // That delete must never take the registration of the process that replaced the ended one. For
 // a death the very decision that asks for the stop goes on to relaunch the claim under the same
-// session id (Machine.died); for a suspension a later wake resumes it under that id, which can
-// register before the stop's read is answered. Either relaunch registers that id again. So the
-// stop names the ended process's own registration — its client instance id, read from the
-// listener first (send) — and carries goneAt beside it, and the listener deletes only under
-// both. What each condition is for, and why neither alone would do, is on
+// session id (Machine.died); for an end of its session the claim's next start resumes it under
+// that id, which can register before the stop's read is answered. Either relaunch registers that
+// id again. So the stop names the ended process's own registration — its client instance id,
+// read from the listener first (send) — and carries goneAt beside it, and the listener deletes
+// only under both. What each condition is for, and why neither alone would do, is on
 // notify.DeleteConditions.
 //
 // The listener keeps the entry when either condition refuses it, so the id rescues no
@@ -155,9 +154,9 @@ type sessionStop struct {
 }
 
 // send is the work of the goroutine cleanSessionStop starts, with goneAt the moment the machine
-// told it the process had ended: a probe's judgement of a death, or the return of a suspension's
-// stop. It reads what the listener holds for the session and then deletes that registration by
-// name: one read, one delete, one answer, and nothing is sent twice.
+// told it the process had ended: a probe's judgement of a death, or the return of the stop that
+// ended its session. It reads what the listener holds for the session and then deletes that
+// registration by name: one read, one delete, one answer, and nothing is sent twice.
 //
 // A read the listener does not answer sends no delete at all. The moment is this daemon's own,
 // but the instance id is not: a failed read leaves unknown whether the entry names a client
@@ -180,10 +179,9 @@ type sessionStop struct {
 //
 // Nothing but its budget ends it: not the decision that sent it, and not the daemon's stop, which
 // waits for it or leaves it running (sessionStopsInFlight). The halt ends the machines' context,
-// but a decision can return just before the halt with its stop still in flight — an idle release
-// the workflow's outbox decided on serve's context, not the machines', or an operator's
-// suspension a route decided — and a released claim is the one a message's wake acts on. Cut
-// short there, its stop would leave the registration standing, and a message to the role would
+// but a decision can return just before the halt with its stop still in flight, such as an
+// operator's stop decided on a route. Cut short there, its stop would leave the registration
+// standing, and a message to the role would
 // be stored for a session that reads nothing, with no wake raised, until the registration's
 // record expires.
 func (s sessionStop) send(session string, goneAt time.Time) {

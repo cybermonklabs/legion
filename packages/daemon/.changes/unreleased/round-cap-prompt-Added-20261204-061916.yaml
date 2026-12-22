@@ -1,9 +1,9 @@
 kind: Added
 body: |-
-  The new outbox kind `cap_prompt` carries a kept prompt to one agent of a task, published to its
-  agent's role topic as a hook prompt is: with keep, waking a role whose pod an idle release took
-  and waiting for the woken session; a prompt no session took once an hour has passed since it was
-  queued or its role's last ready, whichever is later, ends with the log line
+  The new outbox kind `cap_prompt` carries a kept prompt to one agent of a task. Like a hook
+  prompt, it is published to the agent's role topic and waits for a session holding the role.
+  A prompt no session took once an hour has passed since it was queued or its role's last ready,
+  whichever is later, ends with the log line
   `outbox cap prompt finished undelivered: no live session holds the role`.
   The `cap_prompt` kind is declared in `record.OutboxKind`.
   An earlier release runs no `cap_prompt` row.

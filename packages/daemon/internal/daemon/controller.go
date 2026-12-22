@@ -36,7 +36,7 @@ const ControllerStartMessage = "Legion controller start: read your open records 
 // the controller role's lane could start its own turn first.
 const ControllerStartCommand = "/legion-controller-start"
 
-// The waits before a failed or retired controller is retried: the first (plan.controllerRetry,
+// The waits before a failed controller is retried: the first (plan.controllerRetry,
 // controllerRetryFirst unless a test replaces it), then doubled at each retry that fails again, up
 // to the last. A controller that reaches ready resets them.
 const (
@@ -51,8 +51,8 @@ const (
 // SessionRun, dispatch://INFRA-2045 R1), and a daemon-driven relaunch of a session older than
 // `controller_session_max_age_hours` starts a fresh one too (supervise's replaceAgedSession, R3).
 // What the machine leaves to its caller is the keeper's: the claim is created when the store holds
-// none, launched while queued, resumed when suspended, and, when its budget ran out (failed) or its
-// agent ended it (retired), retried with fresh budgets after a wait that doubles while it keeps
+// none, launched while queued, as it stands once its agent ended its session, and, when its
+// budget ran out (failed), retried with fresh budgets after a wait that doubles while it keeps
 // failing, whatever failed it. At each ready it sends ControllerStartMessage and confirms the
 // record of the generation whose ready it was (confirm).
 // At each look of a working controller it ends a turn open longer than turnBound (TurnPastBound,
@@ -72,9 +72,9 @@ type controllerKeeper struct {
 	ctx context.Context
 	log *slog.Logger
 	now func() time.Time
-	// retryFirst is the first wait before a failed or retired controller is retried.
+	// retryFirst is the first wait before a failed controller is retried.
 	retryFirst time.Duration
-	// retryAt is when a failed or retired controller is next retried, zero while none is waiting,
+	// retryAt is when a failed controller is next retried, zero while none is waiting,
 	// and backoff the wait that set it.
 	retryAt time.Time
 	backoff time.Duration
@@ -171,7 +171,7 @@ func (k *controllerKeeper) keep() error {
 	}
 	var request supervise.Event
 	state := m.Claim().State
-	if state != supervise.StateFailed && state != supervise.StateRetired {
+	if state != supervise.StateFailed {
 		// The claim left the state a refused retry holds it in, whatever it moved to.
 		k.leaveHeld()
 	}
@@ -184,11 +184,7 @@ func (k *controllerKeeper) keep() error {
 		// it comes up ahead of the queue it is reading: holding it behind a wave of workers
 		// would leave nobody able to say what that wave is doing.
 		request = supervise.RequestSpawn{Claim: token}
-	case supervise.StateSuspended:
-		// The daemon keeps its controller running by rule, which holds an operator's suspension:
-		// only the operator's resume runs a controller the operator suspended.
-		request = supervise.RequestRuleResume{Claim: token, Reason: "the daemon keeps its controller running"}
-	case supervise.StateFailed, supervise.StateRetired:
+	case supervise.StateFailed:
 		now := k.now()
 		if k.retryAt.IsZero() {
 			k.backoff = k.retryFirst
@@ -273,7 +269,7 @@ func (k *controllerKeeper) held(level slog.Level, msg string, token claim.Token,
 
 // leaveHeld ends a held episode (keep, held): the one reset of what a refused retry recorded,
 // called at each way out of it — a request admitted, a refusal of another cause, and the claim in
-// any state but failed or retired, running or not — so the next refused retry is written again,
+// any state but failed, running or not — so the next refused retry is written again,
 // and no later retry's Warn names a reason that is no longer the claim's.
 func (k *controllerKeeper) leaveHeld() { k.heldLogged, k.heldReason = "", "" }
 
@@ -281,10 +277,9 @@ func (k *controllerKeeper) leaveHeld() { k.heldLogged, k.heldReason = "", "" }
 // each one runs its controller start step before any wake (ControllerStartMessage).
 // A start message still pending from an
 // earlier launch — its turn interrupted by the death this launch replaced — is sent on this ready
-// instead, so none is queued behind it. The message is the daemon's own and resumes nothing
-// (RequestDeliver.ResumesNothing): a claim an operator suspended at or after this ready — between
-// the ready and the message, or while it was launching, the suspension held until this ready and
-// ended there — refuses it and stays suspended, and the next launch's ready sends it again.
+// instead, so none is queued behind it. A claim whose session an end let go at or after this ready
+// is queued, and the delivery queues the message on it and launches nothing
+// (supervise.RequestDeliver): its next launch's ready sends it.
 //
 // First it confirms the record of the generation whose ready the machine took (confirmLaunch),
 // which a deployment reads as the profile its controller came up on.
@@ -296,7 +291,7 @@ func (k *controllerKeeper) ready(c supervise.Claim) {
 	k.confirmLaunch(c)
 	// The ready route calls this on its own goroutine, beside the keeper's loop, so the decision
 	// takes a fresh hold mark at the call.
-	err := m.Handle(pg.Worker(k.ctx, pg.ClassSupervise), supervise.RequestDeliver{Claim: c.Token, Task: ControllerStartMessage, ResumesNothing: true})
+	err := m.Handle(pg.Worker(k.ctx, pg.ClassSupervise), supervise.RequestDeliver{Claim: c.Token, Task: ControllerStartMessage})
 	var refused *supervise.RefusedError
 	switch {
 	case err == nil:
@@ -337,29 +332,26 @@ func (k *controllerKeeper) confirmLaunch(c supervise.Claim) {
 }
 
 // startMessageRefusedLine is the keeper's Info line for a start message the machine refused with a
-// *RefusedError (ready): a controller that left its ready before the message — suspended, by an
-// operator at or after this ready or by anyone else (supervise.RequestDeliver.ResumesNothing), or
-// failed, retired or launch-uncertain, each of which ignores a delivery. The next launch's ready
-// sends the message again.
+// *RefusedError (ready): a controller that left its ready before the message — failed, which
+// ignores a delivery. The next launch's ready sends the message
+// again.
 const startMessageRefusedLine = "controller: the start message is not sent: the controller left its ready before it"
 
 // stopLaunchedController ends the daemon's own controller on a daemon that leaves the controller to
 // its operator (`controller: operator`). A claim an earlier boot under `controller: daemon` stored
 // would otherwise be re-adopted and relaunched at every death, its pod contending with the
 // operator's `legion controller start` for the one controller record, which the register route
-// refuses it on this daemon. First it stops the claim, unless it is retired already: the stop
-// releases its process (its Sandbox, under the Sandbox runtime) and retires it before anything
-// relaunches it. Then it ends the claim's registration (endLaunchedRegistration), for a claim
-// retired before this boot too. The stop comes first: a stop that fails refuses the boot with the
+// refuses it on this daemon. First it stops the claim, unless it runs nothing already: the stop
+// releases its process (its Sandbox, under the Sandbox runtime) and leaves the claim queued before
+// anything relaunches it. Then it ends the claim's registration (endLaunchedRegistration), for a
+// claim stopped before this boot too. The stop comes first: a stop that fails refuses the boot with the
 // record untouched, so a daemon switched to `controller: daemon` again re-adopts a controller whose
 // registration, grants and wakes still work, where a record ended ahead of a pod that kept running
 // would leave that pod unable to act until it died. Each step reads the state it repairs at every
 // boot, so a boot that fails partway leaves nothing the next one does not finish: a registration
-// ending that fails after the stop is retried, since the retired claim still names its session.
+// ending that fails after the stop is retried, since the stopped claim still names its session.
 // Either failure refuses the boot, naming the claim, rather than leave this daemon supervising a
-// controller it does not run. When it returns nil the controller's claim is absent or retired. The
-// boot builds no machine for a retired claim, so the claim is read through Supervisor.MachineOf,
-// which builds its machine from the row for as long as this decision holds it.
+// controller it does not run. When it returns nil the controller's claim is absent or runs nothing.
 func (s *supervision) stopLaunchedController(ctx context.Context) error {
 	token := claim.ControllerToken(s.plan.project)
 	reading, endReading := s.plan.claimCall(ctx, readControllerClaimCall)
@@ -372,11 +364,12 @@ func (s *supervision) stopLaunchedController(ctx context.Context) error {
 		return nil
 	}
 	defer release()
-	if state := m.Claim().State; state != supervise.StateRetired {
+	if c := m.Claim(); !c.RunsNothing() {
+		state := c.State
 		s.log.Warn("controller: stopping the controller an earlier boot under controller: daemon launched; this daemon leaves the controller to its operator",
 			"claim", token, "state", state)
 		stopping, endStopping := s.plan.claimCall(ctx, stopControllerCall(token))
-		err := m.Handle(stopping, supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator})
+		err := m.Handle(stopping, supervise.RequestStop{Claim: token, By: supervise.AskedByDaemon})
 		endStopping()
 		if err != nil {
 			return fmt.Errorf("stop %s, the controller an earlier boot under controller: daemon launched, since this daemon leaves the controller to its operator (controller: operator): %w", token, err)

@@ -61,11 +61,6 @@ const (
 	// its own, beside OutcomeLaunchFailed, because the cause a claim fails under tells the two
 	// apart (CauseNeverRegistered, CauseLaunchRefused).
 	OutcomeNeverRegistered Outcome = "never_registered"
-	// OutcomeStalePlugin is a registration on a plugin contract other than the daemon's own from
-	// a process a relaunch onto that contract already started (supervise's staleRegistration). A
-	// registration no relaunch was made for is no failure and names no outcome: it is the
-	// stale-plugin lane's uncharged relaunch (relaunchStale).
-	OutcomeStalePlugin Outcome = "stale_plugin"
 	// OutcomeEarlierReleaseProcessEnded is the end of a process an earlier release started for a
 	// claim that records a session and no file, whose registration the fence refused: the
 	// process died, or its registration deadline passed (the roll edge, supervise's endOutcome).
@@ -87,7 +82,7 @@ const (
 func Outcomes() []Outcome {
 	return []Outcome{OutcomeUnrecognised, OutcomeAgentBusy, OutcomePromptRefused,
 		OutcomeTransportLost, OutcomeNoTurnStarted, OutcomeNoTurnRun, OutcomeProviderError,
-		OutcomeProcessDied, OutcomeLaunchFailed, OutcomeNeverRegistered, OutcomeStalePlugin,
+		OutcomeProcessDied, OutcomeLaunchFailed, OutcomeNeverRegistered,
 		OutcomeEarlierReleaseProcessEnded, OutcomeResumeByAgentUnregistered}
 }
 

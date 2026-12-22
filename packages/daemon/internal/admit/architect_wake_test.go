@@ -24,14 +24,14 @@ const architectWakeGeneration = 2
 
 // pastTheHandshake is how long ago a fixture queues a task or raises an entry when the case is
 // about an architect that has had the work long enough: one minute past the bound the two
-// handshake arms read (workflow.StrandedReleaseWake). insideTheHandshake is the other side of
+// handshake arms read (workflow.NoTurnBound). insideTheHandshake is the other side of
 // that bound, and pastTheGate and insideTheGate the two sides of the gate arm's own
-// (workflow.ArchitectGateWake).
+// (architectGateWake).
 var (
-	pastTheHandshake   = workflow.StrandedReleaseWake + time.Minute
-	insideTheHandshake = workflow.StrandedReleaseWake - time.Minute
-	pastTheGate        = workflow.ArchitectGateWake + 30*time.Minute
-	insideTheGate      = workflow.ArchitectGateWake - 30*time.Minute
+	pastTheHandshake   = workflow.NoTurnBound + time.Minute
+	insideTheHandshake = workflow.NoTurnBound - time.Minute
+	pastTheGate        = architectGateWake + 30*time.Minute
+	insideTheGate      = architectGateWake - 30*time.Minute
 )
 
 // architectWakeFixture is one root the stall reading is asked about. The base shape
@@ -118,7 +118,7 @@ func seedArchitectWakeRoot(t *testing.T, pool *pgxpool.Pool, f architectWakeFixt
 	if !f.claimed {
 		return
 	}
-	token := putWorkerClaim(t, pool, f.key, f.key, claim.RoleArchitect, f.generation, f.state, "")
+	token := putWorkerClaim(t, pool, f.key, f.key, claim.RoleArchitect, f.generation, f.state)
 	if f.given != 0 {
 		markGivenEntry(t, pool, token, f.given)
 	}
@@ -692,37 +692,26 @@ func TestTheTookNothingArchitectWakeCountsFromTheEntrysFirstQueueing(t *testing.
 	}
 }
 
-// The second arm wakes the controller for a failed or a retired architect claim only while no
-// start of the root's run is the daemon's next move for it (workflow.ArchitectRelaunchOf): a start
-// a lane holds under a live lease is, and so is a start queued in the last ten minutes unless it
-// has already run against the claim and a run of it ended without success. A lapsed lease, which a
-// lane that died mid-run leaves on the row until the outbox's sweep runs the row again, holds
-// nothing, as the store's own due predicate reads it (record.QueuedSupervise.Running). A queued
-// start is the daemon's own next move: the outbox's start of a failed or a retired claim
-// relaunches it, on its kept session, or a new one once supervise's Machine.forgetSession has
-// dropped that (an architect's start asks for no new session), and a controller woken now would
-// take `fresh_session`, which discards that session. Every re-admission of a closed tree makes this
-// shape: the linger's end retires the architect's claim, and the promotion queues the architect's
-// start in the same pass that reads the arms. A start in its run against the claim is still the
-// next move: the outbox records the start on the claim (claims.last_start_row) before it
-// relaunches the claim, so a pass that reads the record in that moment reads the claim failed or
-// retired beside the start that is relaunching it, whatever an earlier run of that start that
-// waited added to its attempts.
+// The second arm wakes the controller for a failed architect claim only while no start of the
+// root's run is the daemon's next move for it (workflow.ArchitectRelaunchOf): a start a lane holds
+// under a live lease is, and so is a start queued in the last ten minutes unless it has already run
+// against the claim and a run of it ended without success. A lapsed lease, which a lane that died
+// mid-run leaves on the row until the outbox's sweep runs the row again, holds nothing, as the
+// store's own due predicate reads it (record.QueuedSupervise.Running). A queued start is the
+// daemon's own next move: the outbox's start of a failed or a queued claim relaunches it, on its
+// kept session, or a new one once supervise's Machine.forgetSession has dropped that (an
+// architect's start asks for no new session), and a controller woken now would take
+// `fresh_session`, which discards that session.
 //
-// workflow.Stranded is asked here too, of the claims the store holds for the very fixture the
-// pass then reads, and the two readings answer different questions. Stranded asks whether nothing
-// will start the claim again, and a start that has run against it and left it failed will, since
-// the outbox runs it again on its backoff. The arm asks whether a start can still cure the claim,
-// and that start cannot. So on these cases the two agree on every one but the failed claims whose
-// own start has run against them and left them failed, under no lease or a lapsed one, which the
-// arm wakes the controller for and Stranded leaves out. A start of an earlier run reaches no claim
-// of this one, so it quiets neither.
+// A queued claim — its session ended, kept, still holding its role — is reachable: a message to
+// it, the start the daemon sends it, wakes it (Main's ruling on INFRA-3570, 2026-12-18). So the arm
+// names a queued claim only once that wake has failed: a start of its run has run against it and
+// ended without success, refused or failed to start (workflow.RelaunchFailing). A queued claim
+// with no start queued, or only a start of an earlier run, wakes nobody.
 //
-// A root waiting on a person is in the workflow, so a failed or a retired claim of it with no
-// start queued is a claim the arm names, and the reason says the root waits: the daemon queues
-// the next start of its architect only when that wait is answered
-// (workflow.Engine.ResumeAwaitedRoot). Stranded leaves such a root out, which is a different
-// question again: the answer will start the claim, so something will.
+// A root waiting on a person is in the workflow, so a failed claim of it with no start queued is a
+// claim the arm names, and the reason says the root waits: the daemon queues the next start of its
+// architect only when that wait is answered (workflow.Engine.ResumeAwaitedRoot).
 func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunchesTheClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -745,34 +734,32 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunche
 		awaiting *record.Awaiting
 		woken    bool
 		// says is what the wake's reason states of the queue, where the arm wakes the controller.
-		says     string
-		stranded bool
-		why      string
+		says string
+		why  string
 	}{
-		{name: "a retired claim with a start of its run queued", state: supervise.StateRetired, queued: architectWakeGeneration,
-			why: "the queued start relaunches the retired claim on its kept session"},
-		{name: "a retired claim with no start queued", state: supervise.StateRetired, woken: true, stranded: true,
-			says: "no start of its run queued in the last 10m0s waits to relaunch it",
-			why:  "nothing the daemon has queued will relaunch the retired claim"},
-		{name: "a retired claim with a start of an earlier run queued", state: supervise.StateRetired, queued: architectWakeGeneration - 1,
-			woken: true, stranded: true, says: "no start of its run queued in the last 10m0s waits to relaunch it",
-			why: "a start of the run before reaches no claim of this run"},
+		{name: "a queued claim with a start of its run queued", state: supervise.StateQueued, queued: architectWakeGeneration,
+			why: "the queued start relaunches the queued claim on its kept session"},
+		{name: "a queued claim with no start queued", state: supervise.StateQueued,
+			why: "a message wakes a queued claim, which holds its role: only a wake that failed tells the controller"},
+		{name: "a queued claim with a start of an earlier run queued", state: supervise.StateQueued, queued: architectWakeGeneration - 1,
+			why: "a message wakes a queued claim, which holds its role: only a wake that failed tells the controller"},
+		{name: "a queued claim whose own start has run against it and ended without success", state: supervise.StateQueued,
+			queued: architectWakeGeneration, ran: true, attempts: 3, woken: true,
+			says: "The start of its run has run against it and left it queued",
+			why:  "the wake failed: the start ran against the claim and ended without success, refused or failed to start"},
 		{name: "a failed claim with a start of its run queued", state: supervise.StateFailed, queued: architectWakeGeneration,
 			why: "the queued start relaunches the failed claim on its kept session"},
-		{name: "a failed claim with no start queued", state: supervise.StateFailed, woken: true, stranded: true,
+		{name: "a failed claim with no start queued", state: supervise.StateFailed, woken: true,
 			says: "no start of its run queued in the last 10m0s waits to relaunch it",
 			why:  "nothing the daemon has queued will relaunch the failed claim"},
-		{name: "a retired claim of a root waiting on a person", state: supervise.StateRetired,
-			awaiting: &record.Awaiting{Ask: "ask-q", Since: seqMark(10)}, woken: true,
-			says: "The root waits on a person, and the daemon queues the next start of its architect when that wait is answered.",
-			why: "the root is in the workflow and no start the daemon has queued relaunches the retired claim, while workflow.Stranded " +
-				"leaves the claim out because the answer to the wait will start it"},
+		{name: "a queued claim of a root waiting on a person", state: supervise.StateQueued,
+			awaiting: &record.Awaiting{Ask: "ask-q", Since: seqMark(10)},
+			why:      "the answer to the wait sends the queued claim a start, which wakes it: no wake has failed"},
 		{name: "a failed claim of a root waiting on a person", state: supervise.StateFailed,
 			awaiting: &record.Awaiting{Ask: "ask-q", Since: seqMark(10)}, woken: true,
 			says: "The root waits on a person, and the daemon queues the next start of its architect when that wait is answered.",
-			why: "the root is in the workflow and no start the daemon has queued relaunches the failed claim, while workflow.Stranded " +
-				"leaves the claim out because the answer to the wait will start it"},
-		{name: "a retired claim whose start is in its first run against it", state: supervise.StateRetired,
+			why:  "the root is in the workflow and no start the daemon has queued relaunches the failed claim"},
+		{name: "a queued claim whose start is in its first run against it", state: supervise.StateQueued,
 			queued: architectWakeGeneration, ran: true, lease: time.Minute,
 			why: "the outbox records the start on the claim before it relaunches the claim, so that start is still the daemon's next move"},
 		{name: "a failed claim whose start is in its first run against it", state: supervise.StateFailed,
@@ -781,19 +768,18 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunche
 		{name: "a failed claim whose start no run has ended yet, though it stands as the claim's last start", state: supervise.StateFailed,
 			queued: architectWakeGeneration, ran: true,
 			why: "no run of the start has ended without success, so nothing says it failed against the claim, and it was queued inside the bound"},
-		{name: "a retired claim whose start the outbox is running now, after an earlier run of it waited", state: supervise.StateRetired,
+		{name: "a queued claim whose start the outbox is running now, after an earlier run of it waited", state: supervise.StateQueued,
 			queued: architectWakeGeneration, ran: true, attempts: 1, lease: time.Minute,
 			why: "a lane holds the start under a live lease, so the outbox is relaunching the claim now, whatever the earlier run that waited added to its attempts"},
 		{name: "a failed claim whose own start has run against it and left it failed", state: supervise.StateFailed,
 			queued: architectWakeGeneration, ran: true, attempts: 3, woken: true,
 			says: "The start of its run has run against it and left it failed",
-			why: "the outbox only runs that start again on its backoff, which cures nothing, so the arm wakes the controller, " +
-				"while Stranded leaves the claim out because that start will run again"},
+			why:  "the outbox only runs that start again on its backoff, which cures nothing, so the arm wakes the controller"},
 		{name: "a failed claim whose own start left it failed, under the lapsed lease of a lane that died", state: supervise.StateFailed,
 			queued: architectWakeGeneration, ran: true, attempts: 3, lease: -5 * time.Minute, woken: true,
 			says: "The start of its run has run against it and left it failed",
 			why: "a lapsed lease holds nothing, as the outbox's own due predicate reads it, so that start is one the outbox only runs " +
-				"again on its backoff, which cures nothing; Stranded leaves the claim out because that start will run again"},
+				"again on its backoff, which cures nothing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -840,19 +826,6 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunche
 				})
 			}
 
-			claims := storedClaims(t, pool)
-			var named []supervise.Claim
-			inTx(t, pool, func(tx pgx.Tx) {
-				var err error
-				named, err = workflow.Stranded(ctx, tx, record.NewStore(), testProject, nil, claims, nil, fixedNow)
-				if err != nil {
-					t.Fatalf("read the stranded claims: %v", err)
-				}
-			})
-			stranded := len(named) == 1 && named[0].Token == token
-			if stranded != tc.stranded || (!stranded && len(named) != 0) {
-				t.Fatalf("the stranded claims = %+v, want the %s architect claim of %s named = %t: %s", named, tc.state, root, tc.stranded, tc.why)
-			}
 			var want []record.ArchitectStallArm
 			if tc.woken {
 				want = []record.ArchitectStallArm{record.ArchitectClaimUnreachable}
@@ -882,7 +855,7 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunche
 }
 
 // A queued start no lane holds that has not run against the claim is the daemon's next move only
-// for the bound the second arm reads (workflow.StrandedReleaseWake, ten minutes): a start of the
+// for the bound the second arm reads (workflow.NoTurnBound, ten minutes): a start of the
 // run that has stood owed longer than that is no next move, and the arm names the failed claim,
 // once (the architect's reading of R7 at dispatch://INFRA-2614). The control is the same start
 // queued inside the bound, which the arm waits for. Each row is dated by its age in the store's own

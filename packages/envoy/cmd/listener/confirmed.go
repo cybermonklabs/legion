@@ -450,9 +450,9 @@ func (s *roleSend) matchesRegistration(resolved roles.Resolution) bool {
 // noHolder answers a role with no live holder. A connected-only request is refused without
 // handing off, keeping or waking the role. Otherwise a Legion role whose newest session's daemon
 // answers for it takes the message through that daemon (handOffForRequest), whether the role's
-// issue has left the workflow or not: that agent has stopped, failed or been suspended with the
-// role unclaimed, the daemon's idle release among what suspends it, and the daemon answers this
-// message now from its own conversation, or wakes the agent for it. It is answered 200 with the
+// issue has left the workflow or not: that agent has stopped or failed with the role unclaimed,
+// and the daemon answers this message now from its own conversation, or wakes the agent for it.
+// It is answered 200 with the
 // envelope, the stopped agent's session as recipient and no holder: recipient takes the place of
 // the holder a delivered send names (listenerwire.PublishResponse.Recipient). A repeat under one
 // dedupe key whose hand-off the stream already held is answered that hand-off's envelope, read

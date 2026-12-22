@@ -158,8 +158,13 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 	assertLegacyHold(t, pool, stopped, record.Hold{Reason: record.HoldTaskStopped}, phase.Held, record.TaskStopped, true)
 
-	// Both columns added to step_sign_offs go back before the step-run migration drops the table.
-	wayBacks := []int{signOffReadCommitMigration, noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
+	// The claims-over migration replaces the claim-state check that the suspension rollback
+	// restores. Reapply both so the roll-forward does not admit retired or uncertain claims.
+	// The suspension rollback restores claims.suspended_by for idle release, which in turn
+	// restores pod_resumes for the step-wait rollback.
+	wayBacks := []int{claimEndKeptTaskMigration, claimsOverMigration, claimSuspensionRemovedMigration,
+		idleReleaseRemovedMigration, signOffReadCommitMigration, noRoundCountMigration, signOffTimeMigration,
+		generationBoundsMigration, legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
 	for _, version := range wayBacks {
 		wayBack, err := migrations.WayBack(version)
 		if err != nil {
@@ -296,11 +301,11 @@ func TestTheUnknownOriginOfALegacyHoldLivesAsLongAsItsHold(t *testing.T) {
 	}
 }
 
-// stepRunWaitsMigration and childrenWaitOwnerMigration are the versions of the migrations above the
-// step runs that a declared wait and an issue's wait on its open children stand on
-// (20261208231848_step_run_waits.up.sql, 20261209072212_children_wait_owner.up.sql): a rollback runs
-// their ways back, newest first, before the step runs'.
 const (
-	stepRunWaitsMigration      = 20261208231848
-	childrenWaitOwnerMigration = 20261209072212
+	stepRunWaitsMigration           = 20261208231848
+	childrenWaitOwnerMigration      = 20261209072212
+	idleReleaseRemovedMigration     = 20261222043457
+	claimSuspensionRemovedMigration = 20261222043500
+	claimsOverMigration             = 20261222043505
+	claimEndKeptTaskMigration        = 20261222043506
 )

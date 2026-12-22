@@ -118,7 +118,7 @@ type Options struct {
 	// a spec whose backend (runtime.Of) has none is refused. At least one, and only backends the
 	// tmux runtime launches (runtime.Backends).
 	Launchers map[runtime.Backend]Launcher
-	// StopGrace is how long Suspend and Release wait for a process to end itself after its
+	// StopGrace is how long Stop and Release wait for a process to end itself after its
 	// shutdown frame, and how long Resume waits for a previous incarnation to be gone
 	// (worker_stop_timeout_seconds).
 	StopGrace time.Duration
@@ -535,7 +535,7 @@ func (r *Runtime) PodDrift(context.Context, runtime.Known) (runtime.DriftReasons
 func (r *Runtime) PodRepository(context.Context, runtime.Known) (string, error) { return "", nil }
 
 // ReplacePod does nothing and returns nil: this runtime has no pod to replace, and a pane is
-// ended by the claim's own Suspend and Release. due is never asked, because nothing here waits
+// ended by the claim's own Stop and Release. due is never asked, because nothing here waits
 // and nothing here is ended: there is no write for a caller's re-read to come one statement
 // before.
 func (r *Runtime) ReplacePod(context.Context, runtime.Known, func(context.Context) error) error {
@@ -713,18 +713,18 @@ func (r *Runtime) displacedObservation(loc runtime.Locator) runtime.Observation 
 	}
 }
 
-// Suspend stops the process within the configured stop grace; the claim's session file is the
+// Stop stops the process within the configured stop grace; the claim's session file is the
 // caller's to keep, and a later Resume continues from it.
-func (r *Runtime) Suspend(ctx context.Context, loc runtime.Locator) error {
+func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
 	return r.stop(ctx, loc)
 }
 
 // Release ends the claim. A pane holds nothing of a claim but its process, so a claim with no
-// locator — suspended, failed, never launched — has no process to stop, and one with a locator is
+// locator — its session ended, failed, never launched — has no process to stop, and one with a locator is
 // released by stopping that process within the stop grace. What the runtime holds for the claim
 // is its watch, and Release lets go of all of it whether or not the stop succeeds: a pane Release
-// could not stop, or one a failed Suspend left running before the claim's Release with no locator,
-// is then the orphan sweep's once the daemon retires the claim, never protected by the watch until
+// could not stop, or one a failed Stop left running before the claim's Release with no locator,
+// is then the orphan sweep's once the daemon knows the claim with no locator, never protected by the watch until
 // it ends itself. A claim the daemon still knows with its locator — a stop the operator will ask
 // again — is watched again at the next sweep, which adopts exactly the located known claims.
 func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {

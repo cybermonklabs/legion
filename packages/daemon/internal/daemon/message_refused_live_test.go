@@ -210,9 +210,9 @@ func (p *refusalProof) rolesHeld() {
 		var held api.OperatorClaim
 		if !testwait.Holds(paneReady, time.Second, func() bool {
 			held = p.claim(token)
-			return held.State == string(supervise.StateReady) || held.State == string(supervise.StateIdle)
+			return claimHeldIn(held, supervise.StateReady, nil) || claimHeldIn(held, supervise.StateIdle, nil)
 		}) {
-			p.fails("ready", "%s is %s after %s, want ready or idle; its workers' output is under %s", token, held.State, paneReady, p.rt.paneLogs)
+			p.fails("ready", "%s is %s (inTurn %t) after %s, want ready or idle; its workers' output is under %s", token, held.State, held.InTurn, paneReady, p.rt.paneLogs)
 		}
 		p.note("%s is %s in session %s", token, held.State, held.Session)
 	}

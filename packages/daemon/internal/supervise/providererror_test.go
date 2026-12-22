@@ -41,7 +41,7 @@ func workingClaimOf(t *testing.T, c Claim, set ...func(*Deps)) *harness {
 	for _, change := range set {
 		change(&h.deps)
 	}
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -527,7 +527,7 @@ func TestAQuestionTheLadderKeptForAnOlderDaemonIsDroppedRatherThanSentAgain(t *t
 	t.Parallel()
 	h := newBareHarness(t)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -578,7 +578,7 @@ func TestAQuestionWhoseTurnEndedInAProviderErrorIsDroppedWhenTheLaddersWaitPasse
 	t.Parallel()
 	h := newBareHarness(t)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -627,9 +627,9 @@ func TestThePhaseRestartsTaskWaitsBehindTheTaskTheLadderKept(t *testing.T) {
 	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
 	owed := h.pending()
 
-	h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
-	h.wantState(StateRetired)
-	h.must(RequestAskedRetry{Claim: testToken, By: SuspendedByOperator})
+	h.must(RequestStop{Claim: testToken, By: AskedByOperator})
+	h.wantState(StateQueued)
+	h.must(RequestAskedRetry{Claim: testToken, By: AskedByOperator})
 
 	err := h.handle(RequestDeliver{Claim: testToken, Task: "Continue the issue whose provider is overloaded.",
 		Phase: phase.Implementing, Generation: 8, Entry: 2})
@@ -643,6 +643,30 @@ func TestThePhaseRestartsTaskWaitsBehindTheTaskTheLadderKept(t *testing.T) {
 	}
 	if p.ProviderErrorRetries != owed.ProviderErrorRetries {
 		t.Errorf("the owed task counts %d sends, want the %d its ladder had", p.ProviderErrorRetries, owed.ProviderErrorRetries)
+	}
+}
+
+// R3 across a daemon restart: the task the ladder kept is still the stopped claim's once the daemon
+// restarts between the stop and the operator's retry, so the retry sends it and the phase restart's
+// own task waits behind it, as it does with no restart between them.
+func TestAStoppedClaimKeepsTheTaskTheLadderKeptAcrossARestart(t *testing.T) {
+	t.Parallel()
+	h := workingClaim(t)
+	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+	owed := h.pending()
+
+	h.must(RequestStop{Claim: testToken, By: AskedByOperator})
+	h.restart()
+	h.must(RequestAskedRetry{Claim: testToken, By: AskedByOperator})
+
+	err := h.handle(RequestDeliver{Claim: testToken, Task: "Continue the issue whose provider is overloaded.",
+		Phase: phase.Implementing, Generation: 8, Entry: 2})
+
+	if !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("the phase restart's task after a restart was answered %v, want it to wait behind the task the ladder kept", err)
+	}
+	if p := h.pending(); p.ID != owed.ID || p.Task != owed.Task {
+		t.Fatalf("pending %+v after a restart, want the task the ladder kept, %s: the retried session is sent that task", p, owed.ID)
 	}
 }
 
@@ -752,9 +776,9 @@ func TestForgettingTheSessionStartsTheRunOfProviderErrorsAgain(t *testing.T) {
 	// The claim is in the turn the last send started, as a claim climbing the ladder is; the
 	// fresh session the controller asks for comes between turns, which is where this one is.
 	h.mustQuiet(StreamTurnEnd{Claim: testToken})
-	h.must(RequestSuspend{Claim: testToken, Reason: "a fresh session was asked for", By: SuspendedByOperator})
+	h.must(RequestEnd{Claim: testToken, Reason: "a fresh session was asked for"})
 
-	h.must(RequestForgetSession{Claim: testToken, Session: session, By: SuspendedByOperator})
+	h.must(RequestFreshSession{Claim: testToken, By: AskedByOperator})
 
 	if got := h.claim().ProviderErrorRun; got != 0 {
 		t.Errorf("the run of provider errors is %d after the session was forgotten, want 0", got)
@@ -820,9 +844,9 @@ func TestAnArchitectsStopKeepsTheTaskTheLadderKeptAndTheRetrySendsIt(t *testing.
 	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
 	owed := h.pending()
 
-	h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 
-	h.wantState(StateRetired)
+	h.wantState(StateQueued)
 	p := h.pending()
 	if p.ID != owed.ID || p.Task != owed.Task {
 		t.Fatalf("the stopped architect holds %+v, want the task %s it owes: no retry of its outbox row gives it again", p, owed.ID)
@@ -835,7 +859,7 @@ func TestAnArchitectsStopKeepsTheTaskTheLadderKeptAndTheRetrySendsIt(t *testing.
 	}
 	h.wantPrompts(1)
 
-	h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestAskedRetry{Claim: h.token, By: AskedByOperator})
 	h.relaunched()
 
 	again := h.wantPrompts(2)[1]
@@ -844,21 +868,18 @@ func TestAnArchitectsStopKeepsTheTaskTheLadderKeptAndTheRetrySendsIt(t *testing.
 	}
 }
 
-// What the claim keeps is its own work, not the round's question. A round's ask an older daemon
-// queued as a task, whose turn ended in a provider error, is a question the claim owes, waiting
-// on the ladder, and this daemon restores the claim holding it; the stop retires the claim and
-// the round goes with it (clearUpdate), so nothing of this claim will ever answer that question,
-// and no send of this daemon would carry it (sendPending drops it). It is retired with the round
-// (dropsUpdateTask).
-//
-// The stop is one write of the retired claim, carrying the delete of that question: the round
-// goes before the write rather than after it, so no store ever holds a retired claim that
-// still records a round, which is the state a crash between two writes would leave behind.
-func TestAStopRetiresTheRoundsQuestionTheLadderKept(t *testing.T) {
+// What the claim keeps is its own work, and the round's question goes with the round. A round's
+// ask an older daemon queued as a task, whose turn ended in a provider error, is a question the
+// claim owes, waiting on the ladder, and this daemon restores the claim holding it. The stop ends
+// the claim's session and leaves the round, and the question with it, to the round's end (ended):
+// its one write records the claim queued and still in the round, holding the question. The
+// round's end takes the question back (dropUpdateTask), since nothing of this claim will ever
+// answer it and no send of this daemon would carry it (sendPending drops it).
+func TestAStopLeavesTheRoundsQuestionTheLadderKeptToTheRoundsEnd(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -869,26 +890,34 @@ func TestAStopRetiresTheRoundsQuestionTheLadderKept(t *testing.T) {
 		t.Fatalf("pending %+v, want the round's question unconfirmed and waiting on the ladder", p)
 	}
 
-	h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
+	before := len(h.store.history())
+	h.must(RequestStop{Claim: testToken, By: AskedByOperator})
 
-	h.wantState(StateRetired)
-	if p := h.claim().Pending; p != nil {
-		t.Errorf("the stopped claim holds %+v, want nothing: the question %s went with the round", *p, owed.ID)
+	h.wantState(StateQueued)
+	if p := h.claim().Pending; p == nil || p.ID != owed.ID {
+		t.Errorf("the stopped claim holds %+v, want the question %s, which goes with the round", p, owed.ID)
 	}
-	if d, ok := h.store.delivery(testToken); ok {
-		t.Errorf("the store holds %+v for the stopped claim, want no delivery", d)
-	}
+	// The stop's own writes: the claim was written queued before it launched, too.
 	var stopped []Claim
-	for _, written := range h.store.history() {
-		if written.State == StateRetired {
+	for _, written := range h.store.history()[before:] {
+		if written.State == StateQueued {
 			stopped = append(stopped, written)
 		}
 	}
 	if len(stopped) != 1 {
-		t.Fatalf("the store saw %d writes of the retired claim, want one", len(stopped))
+		t.Fatalf("the stop made %d writes of the stopped claim, want one", len(stopped))
 	}
-	if round := stopped[0].UpdateRound; round != "" {
-		t.Errorf("the one write of the retired claim records round %q, want none", round)
+	if round := stopped[0].UpdateRound; round != testRound {
+		t.Errorf("the one write of the stopped claim records round %q, want %q: only the round's end forgets it", round, testRound)
+	}
+
+	h.must(PodUpdateEnded{Claim: testToken, Round: testRound})
+
+	if p := h.claim().Pending; p != nil {
+		t.Errorf("the claim after the round's end holds %+v, want nothing: the question %s went with the round", *p, owed.ID)
+	}
+	if d, ok := h.store.delivery(testToken); ok {
+		t.Errorf("the store holds %+v after the round's end, want no delivery", d)
 	}
 }
 

@@ -193,10 +193,11 @@ func (r *ownerStepsRig) waitBoots(count int) {
 	})
 }
 
-// The real boot: a task stopped at testing, whose tester the outbox has suspended
-// (step_stop), and a parent held before its retro for the child beneath it. The daemon stops and a
-// second one boots on the same store: once its boot has applied its resume by rule, neither issue
-// has a start queued or a launch, the tester is still suspended by the daemon, and each hold stands.
+// The real boot: a task stopped at testing, whose tester's session the outbox's step_stop ended
+// with its claim queued, and a parent held before its retro for the child beneath it. The daemon
+// stops and a second one boots on the same store: once its boot has applied its resume by rule,
+// neither issue has a start queued or a launch, the tester's claim is still queued, and each hold
+// stands.
 // The control clears the stop before the second boot as the workflow writes and clears it together
 // (stopTask, startAtFirstStep), the issue's hold and its task's stopped state: task a running at
 // testing again, the issue standing in testing on it (seedIssueAt), where a stopped task's step is
@@ -223,8 +224,8 @@ func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 		}
 		r.holds(stopped, record.HoldTaskStopped)
 		r.holds(parent, record.HoldForChildren)
-		if tester := r.d.claim(r.tokenOf(stopped, claim.RoleTester)); tester.State != string(supervise.StateSuspended) || tester.SuspendedBy != string(supervise.SuspendedByDaemon) {
-			t.Fatalf("after the second boot %s's tester is %s by %q, want suspended by the daemon", stopped, tester.State, tester.SuspendedBy)
+		if tester := r.d.claim(r.tokenOf(stopped, claim.RoleTester)); !claimHeldIn(tester, supervise.StateQueued, nil) {
+			t.Fatalf("after the second boot %s's tester is %s, want its session ended and the claim queued", stopped, tester.State)
 		}
 	})
 
@@ -251,8 +252,9 @@ func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 
 // stopAtTesting walks the walk's issue on the plan `implementer tester` to testing, has its tester
 // take its task, and has its owner stop task a there (stop_task). Once the tester's turn ends, the
-// outbox's step_stop suspends it, by the daemon, and the issue stands held from testing. The
-// tester's pane has stopped, so the walk forgets its claimant. It answers the issue's key.
+// outbox's step_stop ends its session and holds its claim queued, and the issue stands held from
+// testing. The tester's pane has stopped, so the walk forgets its claimant. It answers the issue's
+// key.
 func (r *ownerStepsRig) stopAtTesting() string {
 	t := r.t
 	t.Helper()
@@ -270,7 +272,7 @@ func (r *ownerStepsRig) stopAtTesting() string {
 	var last api.OperatorClaim
 	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the step_stop of "+r.key+"'s tester", func() bool {
 		last = r.d.claim(tester.token)
-		return last.State == string(supervise.StateSuspended) && last.SuspendedBy == string(supervise.SuspendedByDaemon)
+		return claimHeldIn(last, supervise.StateQueued, nil)
 	})
 	r.holds(r.key, record.HoldTaskStopped)
 	delete(r.claims, tester.token)
@@ -404,17 +406,16 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 					t.Fatalf("stop task %s = %d %s, want 200", task, status, body)
 				}
 			}
-			suspended := func(worker *stepClaimant) {
+			sessionEnded := func(worker *stepClaimant) {
 				t.Helper()
 				worker.endTurn()
-				testwait.Eventually(t, "the stopped "+string(worker.role)+" to be suspended by the daemon", func() bool {
-					got := r.d.claim(worker.token)
-					return got.State == string(supervise.StateSuspended) && got.SuspendedBy == string(supervise.SuspendedByDaemon)
+				testwait.Eventually(t, "the stopped "+string(worker.role)+" to have its session ended", func() bool {
+					return claimHeldIn(r.d.claim(worker.token), supervise.StateQueued, nil)
 				})
 				r.holds(r.key, record.HoldTaskStopped)
 			}
 			stopTask("a")
-			suspended(merger)
+			sessionEnded(merger)
 			mergerLaunches := len(r.launchesOfRole(claim.RoleMerger))
 			// A report's line names its id beside its kind and text (workflow's reasonLines); the id
 			// alone, here a single digit, would match the task's other numbers.
@@ -504,7 +505,7 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 					stopTask("a")
 					r.heldOutbox.releaseKind(r.key, record.OutboxKindSupervise)
 				}
-				suspended(implementer)
+				sessionEnded(implementer)
 				testwait.Eventually(t, "the first restart's start to leave the outbox", func() bool { return implementerStarts() == 0 })
 				if !row.taken && len(implementer.prompts) != 0 {
 					t.Fatalf("the implementer holds %d prompts after the second stop, want the first restart's start never sent", len(implementer.prompts))

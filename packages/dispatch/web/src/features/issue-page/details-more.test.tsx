@@ -2288,7 +2288,7 @@ function legionAnswer(revision: number): LegionIssueResponse {
       phase: "implementing",
       phase_since: "2026-11-19T10:00:00Z",
       phase_start_seen: true,
-      roles: [{ role: "implementer", state: "working" }],
+      roles: [{ role: "implementer", state: "working", in_turn: true }],
       slot: 0,
       waiting_line: null,
       waiting_on: null,

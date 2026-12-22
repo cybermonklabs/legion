@@ -264,7 +264,7 @@ func TestControllerStatusParksTheRecordWithoutWaitingForItsDispatchEvent(t *test
 	if parked == nil || parked.Phase != phase.Done || parked.Status != "backlog" || parked.LastDispatchSeq != 5 {
 		t.Fatalf("the child's record once set_status answered = %#v, want it parked at its write's sequence 5", parked)
 	}
-	if got := superviseRows(t, h, "suspend", claim.RolePlanner); got != 1 {
+	if got := superviseRows(t, h, "end_session", claim.RolePlanner); got != 1 {
 		t.Fatalf("planner suspend rows = %d, want the move to stop the planner once", got)
 	}
 

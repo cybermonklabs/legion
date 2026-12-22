@@ -30,9 +30,7 @@ func TestMessageWakePacingUpgradeAndWayBack(t *testing.T) {
 		'session', '/session.jsonl', 'suspended', 0, 0, 0, 0)`)
 	exec(`insert into pod_resumes (project, issue, role, kind, at)
 		values ('legion', 'LEGION-208', 'implementer', 'delivery', now())`)
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, st, version)
 	read := func(query string) bool {
 		t.Helper()
 		var got bool

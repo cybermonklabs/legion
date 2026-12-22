@@ -174,10 +174,10 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 	if !launched {
 		t.Fatalf("the new tree's architect never launched: the outbox did not run the hand-over's promotion, so this proves nothing of it")
 	}
-	if got := machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByDaemon ||
+	if got := machine.Claim(); got.State != supervise.StateQueued ||
 		got.Session != "ses-implementer" || got.SessionFile != "/tmp/implementer.jsonl" {
-		t.Fatalf("the implementer after the outbox ran = %s by %q on %q (%q); want its process stopped, suspended by the daemon with its session kept",
-			got.State, got.SuspendedBy, got.Session, got.SessionFile)
+		t.Fatalf("the implementer after the outbox ran = %s on %q (%q); want its process stopped and the claim queued with its session kept",
+			got.State, got.Session, got.SessionFile)
 	}
 	if resumes := resumesOf(rt, implementer); len(resumes) != 0 {
 		t.Fatalf("the implementer of the stopped task was resumed %d times (%+v); want none: its task stays stopped", len(resumes), resumes)

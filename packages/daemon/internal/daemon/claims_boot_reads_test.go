@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/http"
 	"reflect"
 	"strings"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -65,101 +63,35 @@ func countReads(reads []claimsRead, key string) int {
 	return n
 }
 
-// The stranded report reads shown claims once, not the project's retired history.
-func TestTheStrandedReportReadsTheProjectsClaimsInOneStatement(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	cfg := workflowConfig(t, workflowNATS(t))
-	key := func(n string) string { return cfg.Project + "-" + n }
-	implementing, reviewing, tested, planning, retired := key("1"), key("2"), key("3"), key("6"), key("7")
-	queuedStart, err := record.NewOutboxRow(tested, record.SuperviseRequest{Op: "start", Tree: tested, Role: claim.RoleTester, Generation: 1, Phase: phase.Testing, Task: "Test it."}, time.Now().Add(time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
-	queuedPlan, err := record.NewOutboxRow(planning, record.SuperviseRequest{Op: "start", Tree: planning, Role: claim.RolePlanner, Generation: 1, Phase: phase.Planning, Task: "Plan it."}, time.Now().Add(time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
-	putPreviousRun(t, cfg, previousRun{
-		issues: []record.Issue{runningRoot(implementing, phase.Implementing), runningRoot(reviewing, phase.Reviewing), runningRoot(tested, phase.Testing), runningRoot(planning, phase.Planning), runningRoot(retired, phase.Testing)},
-		slots:  []string{implementing, reviewing, tested, planning, retired},
-		claims: []supervise.Claim{
-			previousClaim(t, cfg, implementing, implementing, claim.RoleArchitect, supervise.StateSuspended),
-			previousClaim(t, cfg, implementing, implementing, claim.RolePlanner, supervise.StateSuspended),
-			holdingTask(previousClaim(t, cfg, implementing, implementing, claim.RoleImplementer, supervise.StateSuspended), phase.Implementing, "Implement it."),
-			holdingTask(previousClaim(t, cfg, reviewing, reviewing, claim.RoleReviewer, supervise.StateFailed), phase.Reviewing, "Review it."),
-			operatorHeld(previousClaim(t, cfg, tested, tested, claim.RoleTester, supervise.StateSuspended)),
-			previousClaim(t, cfg, planning, planning, claim.RoleArchitect, supervise.StateFailed),
-			holdingTask(previousClaim(t, cfg, retired, retired, claim.RoleTester, supervise.StateRetired), phase.Testing, "Test it."),
-		},
-		rows: []record.OutboxRow{queuedStart, queuedPlan},
-	})
-	seedProjectHistory(t, cfg, false)
-	project, err := claim.ProjectToken(cfg.Project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	trace := &claimsTrace{}
-	st := tracedStore(t, cfg.PostgresDSN, trace)
-	var logs syncBuffer
-	reportAt := time.Now().UTC()
-	reportStranded(ctx, st, projectRecords{Store: record.NewStore(), project: cfg.Project}, cfg.Project, project,
-		cfg.Gates.Steps(), func() time.Time { return reportAt }, slog.New(slog.NewJSONHandler(&logs, nil)))
-
-	lines := loggedLines(t, logs.String(), strandedLine)
-	if len(lines) != 1 {
-		t.Fatalf("the report logged %d lines %q, want one; log:\n%s", len(lines), strandedLine, logs.String())
-	}
-	listed := func(attribute string) []string {
-		named := []string{}
-		values, _ := lines[0][attribute].([]any)
-		for _, value := range values {
-			named = append(named, value.(string))
-		}
-		return named
-	}
-	for attribute, want := range map[string][]string{
-		"resume":             {implementing + " architect"},
-		"suspendedWorkers":   {implementing + " implementer", tested + " tester"},
-		"retry":              {planning + " architect"},
-		"needsWorkflowStart": {reviewing + " reviewer", retired + " tester"},
-	} {
-		if got := listed(attribute); !reflect.DeepEqual(got, want) {
-			t.Errorf("the report's %s = %q, want %q, what main names", attribute, got, want)
-		}
-	}
-	reads := claimsReads(t, trace.since(0))
-	if shown := countReads(reads, "internal/store Store.ShownClaimsTx 1"); shown != 1 {
-		t.Errorf("the report read shown claims in %d statements, want one", shown)
-	}
-	for _, read := range reads {
-		if read.is("internal/store Store.ShownClaimsTx 1") {
-			if len(read.Args) < 3 {
-				t.Fatalf("shown claims read has arguments %v, want snapshot time", read.Args)
-			}
-			at, ok := read.Args[2].(time.Time)
-			if !ok || !at.Equal(reportAt) {
-				t.Errorf("stranded report's shown-claims time = %v, want %s", read.Args[2], reportAt)
-			}
-		}
-	}
-	if project := projectReads(reads); len(project) != 0 {
-		t.Errorf("the report made whole-project claims reads: %v", project)
-	}
-}
-
 // The minute sweep's reconciliation reads the live claims alone (store.LiveClaims) and the
-// supervisor's machines: over a booted daemon whose project's history of 10,000 retired claims of
+// supervisor's machines: over a booted daemon whose project's history of 10,000 over claims of
 // other issues and trees, poisoned, is written after the boot, the sweep keeps the resources of a
-// suspended and a failed claim and drops a retired one's, as TestRunKnowsEverySuspendedClaimToTheOrphanSweep
-// holds, so no read of the sweep returned a poisoned row; and a live claim with a recorded locator,
-// written straight to the store with no machine in the supervisor (the window Create leaves
-// between its store write and supervisor.add), reaches ReconcileOrphans with that locator.
+// queued and a failed claim and drops an over one's (a claim stopped, whose issue is then done), as
+// TestRunKnowsEverySuspendedClaimToTheOrphanSweep holds, so no read of the sweep returned a
+// poisoned row; and a live claim with a recorded locator, written straight to the store with no
+// machine in the supervisor (the window Create leaves between its store write and supervisor.add),
+// reaches ReconcileOrphans with that locator. The queued claim is one whose session the daemon
+// ended before this boot, restored from the store.
 func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	cfg := testConfig(t)
 	cfg.LaunchFailureLimit = 1
+	project, _ := claim.ProjectToken(cfg.Project)
+	st, err := store.Open(ctx, cfg.PostgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	suspended, _ := claim.NewToken(project, "LEGION-2", claim.RoleImplementer)
+	stored := earlierBootClaim(project, suspended, "LEGION-2", "ses_suspended", supervise.StateQueued, 2)
+	stored.Locator = nil
+	if _, err := st.PutClaim(ctx, stored); err != nil {
+		t.Fatalf("store the suspended claim: %v", err)
+	}
 	rt := fake.NewRuntime()
 	o := fakeRuntime(rt, &built{})
 	o.orphanSweep = 20 * time.Millisecond
@@ -171,47 +103,39 @@ func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) 
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", planner, true); status != http.StatusInternalServerError {
 		t.Fatalf("spawn of the claim meant to fail = %d; body %s", status, body)
 	}
-	project, _ := claim.ProjectToken(cfg.Project)
 	failed, _ := claim.NewToken(project, "LEGION-4", claim.RolePlanner)
-	worker := architect()
-	worker.Issue, worker.Role = "LEGION-2", claim.RoleImplementer
-	suspended := d.spawn(worker)
 	reviewer := architect()
 	reviewer.Issue, reviewer.Role = "LEGION-3", claim.RoleReviewer
 	retired := d.spawn(reviewer)
 	readyClaim(t, d, rt, root)
-	readyClaim(t, d, rt, suspended)
-	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(suspended)+"/suspend", nil, true); status != http.StatusOK {
-		t.Fatalf("suspend = %d; body %s", status, body)
-	}
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(retired)+"/stop", nil, true); status != http.StatusOK {
 		t.Fatalf("stop = %d; body %s", status, body)
 	}
-	for token, want := range map[claim.Token]supervise.ClaimState{suspended: supervise.StateSuspended, failed: supervise.StateFailed, retired: supervise.StateRetired} {
-		if c := d.claim(token); c.State != string(want) {
+	for token, want := range map[claim.Token]supervise.ClaimState{suspended: supervise.StateQueued, failed: supervise.StateFailed, retired: supervise.StateQueued} {
+		if c := d.claim(token); !claimHeldIn(c, want, nil) {
 			t.Fatalf("%s is %s, want %s", token, c.State, want)
 		}
+	}
+	// The stopped reviewer's issue is done: the claim is over, and no live read names it.
+	if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-3', 'LEGION-1', 'LEGION', 'a closed child', 'done', 1, 'done', 'C', 1)`); err != nil {
+		t.Fatalf("close the stopped reviewer's issue: %v", err)
 	}
 	seedProjectHistory(t, cfg, true)
 
 	// A live claim the store holds and no machine does: its row is written straight to the store.
-	st, err := store.Open(ctx, cfg.PostgresDSN)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
 	unadded, _ := claim.NewToken(project, "LEGION-6", claim.RoleImplementer)
 	locator, err := rt.Spawn(ctx, runtime.SpawnSpec{Claim: unadded, Role: claim.RoleImplementer})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutClaim(ctx, supervise.Claim{Token: unadded, Project: project, Tree: "LEGION-1", Issue: "LEGION-6",
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: unadded, Project: project, Tree: "LEGION-1", Issue: "LEGION-6",
 		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle, Locator: &locator,
 		Session: "ses-unadded", SessionFile: "/tmp/unadded.jsonl"}); err != nil {
 		t.Fatalf("write the claim no machine holds: %v", err)
 	}
 	sweeps := len(rt.CallsOf("ReconcileOrphans"))
-	testwait.Eventually(t, "a sweep over the poisoned history that knows the suspended, the failed and the unadded claims and not the retired one", func() bool {
+	testwait.Eventually(t, "a sweep over the poisoned history that knows the queued, the failed and the unadded claims and not the over one", func() bool {
 		for _, call := range rt.CallsOf("ReconcileOrphans")[sweeps:] {
 			known := map[claim.Token]*runtime.Locator{}
 			for _, k := range call.Known {
@@ -230,26 +154,37 @@ func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) 
 	})
 }
 
-// A retry after restart loads the retired claim on demand and resumes its recorded session.
+// A stopped claim whose issue is then done is over: a restart builds no machine of it and reads the
+// live claims in one statement (store.LiveClaims), and the operator's repeated stop and retry after
+// the restart load the claim from the store on demand (supervisor.MachineOf). The repeated stop
+// answers, and the retry resumes the claim's recorded session.
 func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 	t.Parallel()
+	ctx := context.Background()
 	cfg := testConfig(t)
 	rt := fake.NewRuntime()
 	d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
 	root := d.spawn(architect())
 	reviewer := architect()
 	reviewer.Issue, reviewer.Role = "LEGION-3", claim.RoleReviewer
-	retired := d.spawn(reviewer)
+	over := d.spawn(reviewer)
 	readyClaim(t, d, rt, root)
-	readyClaim(t, d, rt, retired)
-	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(retired)+"/stop", nil, true); status != http.StatusOK {
+	readyClaim(t, d, rt, over)
+	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(over)+"/stop", nil, true); status != http.StatusOK {
 		t.Fatalf("stop = %d; body %s", status, body)
 	}
-	stopped := d.claim(retired)
-	if stopped.State != string(supervise.StateRetired) || stopped.Session == "" {
-		t.Fatalf("the stopped reviewer is %s on session %q, want it retired with its session recorded", stopped.State, stopped.Session)
+	stopped := d.claim(over)
+	if !claimHeldIn(stopped, supervise.StateQueued, nil) || stopped.Session == "" {
+		t.Fatalf("the stopped reviewer is %s on session %q, want it queued with its session recorded", stopped.State, stopped.Session)
 	}
 	d.stop()
+	// The stopped reviewer's issue is done while no daemon runs: the store marks the claim over.
+	st := openTestStore(t, cfg)
+	putIssueRow(t, st.Pool(), cfg.Project, "LEGION-1", "LEGION-3", record.DoneStatus)
+	if c, found, err := st.ClaimOfProject(ctx, claimProjectOf(t, cfg), over); err != nil || !found || !supervise.ClaimOver(&c) {
+		t.Fatalf("UNKNOWN: the stopped reviewer reads state %s, over %t (found %t, %v) once its issue is done, want it queued and over",
+			c.State, c.Over, found, err)
+	}
 	rebindHeldPorts(t, &cfg)
 	seedProjectHistory(t, cfg, false)
 
@@ -266,20 +201,20 @@ func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 	}
 	restarted := startDaemon(t, cfg, o)
 	boot := <-booted
-	if _, ok := boot.supervisor.Machine(retired); ok {
-		t.Fatalf("boot restored retired claim %s", retired)
+	if _, ok := boot.supervisor.Machine(over); ok {
+		t.Fatalf("boot restored over claim %s", over)
 	}
 	if live := countReads(claimsReads(t, boot.reads), "internal/store Store.LiveClaimsTx 1"); live != 1 {
 		t.Errorf("boot read live claims in %d statements, want one", live)
 	}
-	if status, body := restarted.request(http.MethodPost, "/legion/v1/operator/claims/"+string(retired)+"/stop", nil, true); status != http.StatusOK {
-		t.Fatalf("the repeated stop of the retired reviewer after restart = %d; body %s", status, body)
+	if status, body := restarted.request(http.MethodPost, "/legion/v1/operator/claims/"+string(over)+"/stop", nil, true); status != http.StatusOK {
+		t.Fatalf("the repeated stop of the stopped reviewer after the restart = %d; body %s", status, body)
 	}
-	if status, body := restarted.request(http.MethodPost, "/legion/v1/operator/claims/"+string(retired)+"/retry", nil, true); status/100 != 2 {
-		t.Fatalf("the retry of the retired reviewer after the restart = %d; body %s", status, body)
+	if status, body := restarted.request(http.MethodPost, "/legion/v1/operator/claims/"+string(over)+"/retry", nil, true); status/100 != 2 {
+		t.Fatalf("the retry of the over reviewer after the restart = %d; body %s", status, body)
 	}
-	retried := restarted.claim(retired)
-	if retried.State == string(supervise.StateRetired) || retried.Session != stopped.Session {
+	retried := restarted.claim(over)
+	if claimHeldIn(retried, supervise.StateQueued, nil) || retried.Session != stopped.Session {
 		t.Errorf("the retried reviewer is %s on session %q, want it brought back on its recorded session %q", retried.State, retried.Session, stopped.Session)
 	}
 }
@@ -306,8 +241,8 @@ func TestTheControllerWatchReadsItsOwnClaimAmongTenThousandRetired(t *testing.T)
 		t.Fatal(err)
 	}
 	token := claim.ControllerToken(project)
-	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: project, Role: claim.RoleController,
-		Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: project, Role: claim.RoleController,
+		Generation: 1, State: supervise.StateQueued,
 		Session: "ses_controller", SessionFile: "/tmp/controller.jsonl"}); err != nil {
 		t.Fatalf("store the controller's claim: %v", err)
 	}
@@ -317,7 +252,7 @@ func TestTheControllerWatchReadsItsOwnClaimAmongTenThousandRetired(t *testing.T)
 	if err != nil {
 		t.Fatalf("the watch's read of its controller = %v, want the claim", err)
 	}
-	if held.Token != token || held.State != supervise.StateSuspended {
+	if held.Token != token || held.State != supervise.StateQueued {
 		t.Errorf("the watch read %s in %s, want %s suspended", held.Token, held.State, token)
 	}
 	reads := claimsReads(t, trace.since(0))

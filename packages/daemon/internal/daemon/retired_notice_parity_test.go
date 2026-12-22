@@ -22,32 +22,32 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-type retiredNoticeResult struct {
+type overNoticeResult struct {
 	queued    []string
 	remaining int
 	delivered int
 	log       string
 }
 
-func retiredNoticeOutcome(t *testing.T, keep bool) retiredNoticeResult {
+// overNoticeOutcome is what a notice to the root architect of LEGION-1 comes to once its tree
+// lingers, LEGION-1 done, and the architect's claim is over (queued, its issue out of the workflow
+// for good), with the claim's machine kept in memory where keep holds and evicted otherwise: the
+// listener's report that it could not forward the notice re-holds nothing, and a copy of it the
+// outbox already holds is drained. It answers the notices the report queued, the rows left, the
+// listener's deliveries and the outbox's log.
+func overNoticeOutcome(t *testing.T, keep bool) overNoticeResult {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, true)
-	st, err := store.Open(ctx, pool.Config().ConnString())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(st.Close)
+	st := openClaimsStore(t, pool)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-1", claim.RoleArchitect)
-	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect, State: supervise.StateRetired, Session: "ses_arch"}); err != nil {
-		t.Fatal(err)
-	}
-	loadRetiredMachine(t, sup, token)
-	requireRetiredMachines(t, sup, keep)
+	putOverClaim(t, st, pool, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect, Session: "ses_arch"})
+	loadOverMachine(t, sup, token)
+	requireOverMachines(t, sup, keep)
 	var logged bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
 		if a.Key == slog.TimeKey {
@@ -72,40 +72,41 @@ func retiredNoticeOutcome(t *testing.T, keep bool) retiredNoticeResult {
 		t.Fatal(err)
 	}
 	_, delivered := publisher.snapshot()
-	return retiredNoticeResult{queued: queued, remaining: outboxRows(t, pool), delivered: len(delivered), log: logged.String()}
+	return overNoticeResult{queued: queued, remaining: outboxRows(t, pool), delivered: len(delivered), log: logged.String()}
 }
 
+// A notice to a root architect whose claim is over, in a tree that lingers, is neither re-held
+// nor delivered: its architect stopped with its finished tree (stoppedWithTree). The re-hold and
+// the drain read the architect's claim from its machine where the daemon keeps it and from the
+// store where it evicted it, and both come to the same rows, deliveries and log.
 func TestEvictedArchitectNoticesMatchRetained(t *testing.T) {
 	t.Parallel()
-	retained := retiredNoticeOutcome(t, true)
-	evicted := retiredNoticeOutcome(t, false)
+	retained := overNoticeOutcome(t, true)
+	evicted := overNoticeOutcome(t, false)
 	if !reflect.DeepEqual(retained, evicted) {
 		t.Fatalf("retained: %+v\nevicted: %+v", retained, evicted)
 	}
 	if len(evicted.queued) != 0 || evicted.remaining != 0 || evicted.delivered != 0 {
-		t.Fatalf("the retired architect's notice was not ended undelivered: %+v", evicted)
+		t.Fatalf("the over architect's notice was not ended undelivered: %+v", evicted)
 	}
 }
 
-func retiredUpdateAskOutcome(t *testing.T, keep bool) (string, int) {
+// overUpdateAskOutcome is the log and the publishes of an update round's ask, of round-new, to a
+// tester's over claim of LEGION-209 that records round-old, with the claim's machine kept in memory
+// where keep holds and evicted otherwise.
+func overUpdateAskOutcome(t *testing.T, keep bool) (string, int) {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	st, err := store.Open(ctx, pool.Config().ConnString())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(st.Close)
+	st := openClaimsStore(t, pool)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	onTheClaimsStore(sup, st, keep)
+	putOutboxIssue(t, pool, record.NewStore(), runningRoot("LEGION-209", phase.Implementing))
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
-	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester,
-		State: supervise.StateRetired, Session: "ses_fixed", UpdateRound: "round-old"}
-	if err := st.PutClaim(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	loadRetiredMachine(t, sup, token)
-	requireRetiredMachines(t, sup, keep)
+	putOverClaim(t, st, pool, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester,
+		Session: "ses_fixed", UpdateRound: "round-old"})
+	loadOverMachine(t, sup, token)
+	requireOverMachines(t, sup, keep)
 	var logged bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
 		if a.Key == slog.TimeKey {
@@ -124,51 +125,51 @@ func retiredUpdateAskOutcome(t *testing.T, keep bool) (string, int) {
 	return logged.String(), attempts
 }
 
+// An update round's ask to an over claim that records another round finishes with nothing
+// published, on the line that names the round the claim records, which it reads from the claim's
+// machine where the daemon keeps it and from the store where it evicted it.
 func TestEvictedUpdateAskMatchesRetained(t *testing.T) {
 	t.Parallel()
-	retained, retainedAttempts := retiredUpdateAskOutcome(t, true)
-	evicted, evictedAttempts := retiredUpdateAskOutcome(t, false)
+	retained, retainedAttempts := overUpdateAskOutcome(t, true)
+	evicted, evictedAttempts := overUpdateAskOutcome(t, false)
 	if retained != evicted || retainedAttempts != evictedAttempts {
 		t.Fatalf("retained: %q, %d publishes; evicted: %q, %d publishes", retained, retainedAttempts, evicted, evictedAttempts)
 	}
 	if evictedAttempts != 0 || !strings.Contains(evicted, "current=round-old") {
-		t.Fatalf("retired ask: %q, %d publishes; want the stored round and no publish", evicted, evictedAttempts)
+		t.Fatalf("over ask: %q, %d publishes; want the stored round and no publish", evicted, evictedAttempts)
 	}
 }
 
-type retiredMergeForwardResult struct {
+type overMergeForwardResult struct {
 	attempts   int
 	remaining  int
 	sentLaunch uint64
-	logState   string
+	why        string
 }
 
-func retiredMergeForwardOutcome(t *testing.T, keep bool) retiredMergeForwardResult {
+// overMergeForwardOutcome is what the merge-forward ask to the implementer of LEGION-208 comes to
+// once the implementer's claim, at generation 2, is over (queued, LEGION-208 done), with the
+// claim's machine kept in memory where keep holds and evicted otherwise: the publishes, the rows
+// left, the launch the record's ask credits, and why the row's end line says it ended.
+func overMergeForwardOutcome(t *testing.T, keep bool) overMergeForwardResult {
 	t.Helper()
 	ctx := context.Background()
 	asked := &record.MergeForward{Head: "sha-1", Base: "main", Phase: phase.Testing, Why: record.ConflictCheckNotGreen, AskedAt: time.Now()}
 	publisher := &holderPublisher{}
 	runner, sup, pool, logs := mergeForwardRunner(t, publisher, asked)
-	st, err := store.Open(ctx, pool.Config().ConnString())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(st.Close)
+	st := openClaimsStore(t, pool)
 	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer,
-		State: supervise.StateRetired, Session: "ses_fixed", Generation: 2}
-	if err := st.PutClaim(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	loadRetiredMachine(t, sup, token)
-	requireRetiredMachines(t, sup, keep)
+	putOverClaim(t, st, pool, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer,
+		Session: "ses_fixed", Generation: 2})
+	loadOverMachine(t, sup, token)
+	requireOverMachines(t, sup, keep)
 	ask := record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: "sha-1", Base: "main",
 		Phase: phase.Testing, PullRequest: 86, Why: record.ConflictCheckNotGreen}
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", ask, time.Now().Add(-time.Minute)))
-	drainAt(t, runner, 0, "the retired implementer's ask")
+	drainAt(t, runner, 0, "the over implementer's ask")
 	attempts, _ := publisher.snapshot()
-	lines := loggedLines(t, logs.String(), mergeForwardEnded)
+	lines := loggedLines(t, logs.String(), mergeForwardLeftLine)
 	if len(lines) != 1 {
 		t.Fatalf("keep=%t: merge-forward end lines = %v, want one", keep, lines)
 	}
@@ -186,48 +187,48 @@ func retiredMergeForwardOutcome(t *testing.T, keep bool) retiredMergeForwardResu
 	}); err != nil {
 		t.Fatal(err)
 	}
-	state, _ := lines[0]["state"].(string)
-	return retiredMergeForwardResult{attempts: attempts, remaining: outboxRows(t, pool), sentLaunch: sent, logState: state}
+	why, _ := lines[0]["why"].(string)
+	return overMergeForwardResult{attempts: attempts, remaining: outboxRows(t, pool), sentLaunch: sent, why: why}
 }
 
+// A merge-forward ask to an over implementer ends undelivered with nothing published and no launch
+// credited. A claim is over only once its issue left the workflow for good, so the workflow's own
+// rule for these rows ends it (workflow.MergeForwardAt) before the delivery reads the claim, and
+// the end then reads the claim in its own transaction (endMergeForwardAsk): from its machine where
+// the daemon keeps it, and from the store where it evicted it. Both come to the same end.
 func TestEvictedMergeForwardMatchesRetained(t *testing.T) {
 	t.Parallel()
-	retained := retiredMergeForwardOutcome(t, true)
-	evicted := retiredMergeForwardOutcome(t, false)
+	retained := overMergeForwardOutcome(t, true)
+	evicted := overMergeForwardOutcome(t, false)
 	if retained != evicted {
 		t.Fatalf("retained: %+v; evicted: %+v", retained, evicted)
 	}
-	if evicted.attempts != 0 || evicted.remaining != 0 || evicted.sentLaunch != 0 || evicted.logState != string(supervise.StateRetired) {
-		t.Fatalf("retired merge-forward ask = %+v, want no publish, no row, no credited launch and the retired log", evicted)
+	if evicted.attempts != 0 || evicted.remaining != 0 || evicted.sentLaunch != 0 || !strings.Contains(evicted.why, "left the workflow") {
+		t.Fatalf("over merge-forward ask = %+v, want no publish, no row, no credited launch and the end of an issue that left the workflow", evicted)
 	}
 }
 
-type retiredConflictResult struct {
+type overConflictResult struct {
 	attempts  int
 	remaining int
 	notice    record.ConflictNoticeState
-	logState  string
+	role      string
 }
 
-func retiredConflictOutcome(t *testing.T, keep bool) retiredConflictResult {
+// overConflictOutcome is what the conflict notice to the tester of LEGION-208 comes to once the
+// tester's claim, at generation 2, is over (queued, LEGION-208 done), with the claim's machine kept
+// in memory where keep holds and evicted otherwise. The conflict is confirmed while LEGION-208 is
+// still in testing, which queues the notice, and the claim is over before the notice runs. It
+// answers the publishes, the rows left, the record's conflict notice and the role the row's end
+// line names.
+func overConflictOutcome(t *testing.T, keep bool) overConflictResult {
 	t.Helper()
 	ctx := context.Background()
 	publisher := &holderPublisher{}
 	runner, sup, pool, logs := mergeForwardRunner(t, publisher, nil)
-	st, err := store.Open(ctx, pool.Config().ConnString())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(st.Close)
+	st := openClaimsStore(t, pool)
 	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleTester)
-	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester,
-		State: supervise.StateRetired, Session: "ses_fixed", Generation: 2}
-	if err := st.PutClaim(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	loadRetiredMachine(t, sup, token)
-	requireRetiredMachines(t, sup, keep)
 	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
@@ -235,9 +236,13 @@ func retiredConflictOutcome(t *testing.T, keep bool) retiredConflictResult {
 	applyFact(t, pool, "github", "conflict-first", read, engine)
 	read.ReadAt = read.ReadAt.Add(time.Minute)
 	applyFact(t, pool, "github", "conflict-second", read, engine)
-	drainAt(t, runner, 0, "the retired tester's conflict notice")
+	putOverClaim(t, st, pool, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester,
+		Session: "ses_fixed", Generation: 2})
+	loadOverMachine(t, sup, token)
+	requireOverMachines(t, sup, keep)
+	drainAt(t, runner, 0, "the over tester's conflict notice")
 	attempts, _ := publisher.snapshot()
-	lines := loggedLines(t, logs.String(), "outbox conflict notice finished undelivered: the role's claim has failed or retired")
+	lines := loggedLines(t, logs.String(), "outbox conflict notice finished undelivered: the workflow no longer owes it")
 	if len(lines) != 1 {
 		t.Fatalf("keep=%t: conflict end lines = %v, want one", keep, lines)
 	}
@@ -255,40 +260,45 @@ func retiredConflictOutcome(t *testing.T, keep bool) retiredConflictResult {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	state, _ := lines[0]["state"].(string)
-	return retiredConflictResult{attempts: attempts, remaining: outboxRows(t, pool), notice: notice, logState: state}
+	role, _ := lines[0]["role"].(string)
+	return overConflictResult{attempts: attempts, remaining: outboxRows(t, pool), notice: notice, role: role}
 }
 
+// A conflict notice to an over tester ends undelivered with nothing published and no launch
+// credited. A claim is over only once its issue left the workflow for good, so the workflow no
+// longer owes the notice (workflow.ConflictNoticeAt), and the row's end names the role the
+// recipient's claim records (recipientRole): read from its machine where the daemon keeps it, and
+// from the store where it evicted it. Both come to the same end.
 func TestEvictedConflictNoticeMatchesRetained(t *testing.T) {
 	t.Parallel()
-	retained := retiredConflictOutcome(t, true)
-	evicted := retiredConflictOutcome(t, false)
+	retained := overConflictOutcome(t, true)
+	evicted := overConflictOutcome(t, false)
 	if retained != evicted {
 		t.Fatalf("retained: %+v; evicted: %+v", retained, evicted)
 	}
-	if evicted.attempts != 0 || evicted.notice.Delivered || evicted.notice.SentLaunch != 0 || evicted.logState != string(supervise.StateRetired) {
-		t.Fatalf("retired conflict notice = %+v, want no publish, no credited launch and the retired log", evicted)
+	if evicted.attempts != 0 || evicted.notice.Delivered || evicted.notice.SentLaunch != 0 || evicted.role != string(claim.RoleTester) {
+		t.Fatalf("over conflict notice = %+v, want no publish, no credited launch and the tester's role on the end", evicted)
 	}
 }
 
-// retiredNumberedConflictRole is the role the conflict notice's row executor names for a retired
-// claim of a numbered agent, reviewer-2, whose slot names no role, with the claim's machine kept in
+// overNumberedConflictRole is the role the conflict notice's row executor names for an over claim
+// of a numbered agent, reviewer-2, whose slot names no role, with the claim's machine kept in
 // memory where keep holds and evicted otherwise. The row's notice is one the workflow no longer
-// owes (no record holds its issue), so the executor ends it at once, naming the recipient's role.
-func retiredNumberedConflictRole(t *testing.T, keep bool) string {
+// owes (no record holds its pull request, and its issue is done), so the executor ends it at once,
+// naming the recipient's role.
+func overNumberedConflictRole(t *testing.T, keep bool) string {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	st := openClaimsStore(t, pool)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	onTheClaimsStore(sup, st, keep)
+	putOutboxIssue(t, pool, record.NewStore(), runningRoot("LEGION-208", phase.Implementing))
 	token := agentClaimToken(t, "LEGION-208", "reviewer-2")
-	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-		Role: claim.RoleReviewer, State: supervise.StateRetired, Session: "ses_reviewer_2", Generation: 2}); err != nil {
-		t.Fatal(err)
-	}
-	loadRetiredMachine(t, sup, token)
-	requireRetiredMachines(t, sup, keep)
+	putOverClaim(t, st, pool, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+		Role: claim.RoleReviewer, Session: "ses_reviewer_2", Generation: 2})
+	loadOverMachine(t, sup, token)
+	requireOverMachines(t, sup, keep)
 	logs := &syncBuffer{}
 	runner := &outbox{log: slog.New(slog.NewJSONHandler(logs, nil)), pool: pool, records: record.NewStore(), supervisor: sup,
 		project: "legion", now: time.Now}
@@ -311,8 +321,8 @@ func retiredNumberedConflictRole(t *testing.T, keep bool) string {
 // memory would name the role reviewer-2.
 func TestANumberedAgentsConflictNoticeNamesItsRoleHeldOrEvicted(t *testing.T) {
 	t.Parallel()
-	held := retiredNumberedConflictRole(t, true)
-	evicted := retiredNumberedConflictRole(t, false)
+	held := overNumberedConflictRole(t, true)
+	evicted := overNumberedConflictRole(t, false)
 	if held != string(claim.RoleReviewer) || evicted != string(claim.RoleReviewer) {
 		t.Fatalf("the numbered reviewer's conflict notice names role %q held and %q evicted, want %q both", held, evicted, claim.RoleReviewer)
 	}

@@ -656,16 +656,13 @@ func retryOf(passes []loadPass, failedAt time.Time) *loadPass {
 	return nil
 }
 
-// launchesUnsettled is why something the daemon's own launches bring may still pay an owe before
-// the timer, "" for nothing: a claim of the project mid-launch (queued, launching, launch
-// uncertain, its shim connected or its agent registered but not yet ready); a claim the seed
-// starts, each completion root's planner, whose current task's confirmation (TaskConfirmed, a fact
-// that owes a pass) neither committed, in processed_events, nor failed since the last boot, in the
-// daemon's log (confirmationsSettled); or a task confirmation of any claim, such as the architect
-// of a root a step admitted, whose processed_at falls in, or that failed in, the last 5 s. A
-// planner's confirmation is read under the daemon's own event id,
-// task-confirmed:<claim>:<the id of its pending delivery> or, with no pending delivery,
-// :<the claim's generation> (workflow_supervision.go's taskConfirmed),
+// launchesUnsettled says why a launch could still pay the owe before the timer, or returns "".
+// A queued claim counts only if it has a start row: the seed also keeps queued claims with no
+// process and no start due. A completion root's planner counts until its current confirmation
+// commits or fails. A confirmation anywhere in the project also counts while its processed_at,
+// or its failure, falls in the last five seconds. A planner's confirmation is read
+// under the daemon's own event id, task-confirmed:<claim>:<the id of its pending delivery> or,
+// with no pending delivery, :<the claim's generation> (workflow_supervision.go's taskConfirmed),
 // whenever it committed: a restart sends a task whose confirmation it holds in doubt again under
 // the same delivery id, and that confirmation is then the row an earlier boot committed. A failed
 // confirmation is dropped for the next tick to decide (taskConfirmed), and at INFRA's hourly wake
@@ -686,8 +683,13 @@ func (r *loadRig) launchesUnsettled() string {
 			select * from planner where not exists (select 1 from processed_events p
 				where p.source = 'supervise' and p.event_id = planner.event_id))
 		select
-		array(select token || ' ' || state::text from claims where project = $1
-			and state in ('queued', 'launching', 'launch_uncertain', 'shim_connected', 'registered') order by token),
+		array(select c.token || ' ' || c.state::text from claims c where c.project = $1
+			and (c.state in ('launching', 'shim_connected', 'registered') or (c.state = 'queued' and exists (
+				select 1 from outbox o where o.issue = c.issue and lower(o.project) = c.project
+				and o.kind = 'supervise' and o.payload->>'op' = 'start'
+				and coalesce(nullif(o.payload->>'claim', ''), 'legion-' || lower(o.project) || '-' ||
+					lower(o.issue) || '-' || (o.payload->>'role')) = c.token)))
+			order by c.token),
 		array(select token from unconfirmed order by n),
 		array(select coalesce(event_id, token || ' (no claim)') from unconfirmed order by n),
 		(select count(*) from processed_events where source = 'supervise' and event_id like 'task-confirmed:%'

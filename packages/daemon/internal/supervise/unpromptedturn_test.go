@@ -43,7 +43,7 @@ func idleClaim(t *testing.T, set ...func(*Deps)) *harness {
 	for _, change := range set {
 		change(&h.deps)
 	}
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -559,7 +559,7 @@ func TestTheTurnOutcomeAnswerSaysWhetherThisReportFailedTheClaim(t *testing.T) {
 
 // A report the table ignores runs no judgment, so it failed nothing, and its answer says so. The
 // report of a plugin turn refused with a 400 fails the claim and answers that it did; the claim
-// is failed then (and a failed claim takes no suspension, table.go's onSuspend), so the next
+// is failed then, so the next
 // report reaches a state whose row ignores it (onTurnOutcome, failedClaim): it is refused and
 // turnOutcome does not run for it. That report's answer must not be the earlier report's, since
 // HandleTurnOutcome's caller reads Failed as "this report failed the claim".

@@ -416,18 +416,7 @@ func TestANewsTaskWhoseTurnEndsBeforeItsSendIsAcknowledgedIsToldOnce(t *testing.
 			r.sup.deps.Timeouts.RPC = testwait.Remaining(t)
 			flag := &orderPause{}
 			if tc.pause {
-				st := r.sup.deps.Store.(*store.Store)
-				pods, err := st.PodRecordsOf("LEGION")
-				if err != nil {
-					t.Fatal(err)
-				}
-				pauses := &projectPause{
-					store: st, records: projectRecords{Store: r.records, project: "LEGION"},
-					pods: pods, project: "LEGION", token: "legion", now: time.Now,
-					log: quietLogger(), workflow: &workflowRuntime{},
-				}
 				r.sup.deps.Paused = flag.Paused
-				r.sup.deps.PauseStopped = pauses.stopped
 			}
 			r.told(pathRoot, record.AudienceHolder, 3)
 			r.told(pathRoot, record.AudienceArchitect, 4)
@@ -446,8 +435,8 @@ func TestANewsTaskWhoseTurnEndsBeforeItsSendIsAcknowledgedIsToldOnce(t *testing.
 			if tc.pause {
 				id := openLegionPause(t, r.pool, time.Now())
 				flag.id.Store(id)
-				err := reviewer.Handle(r.ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByReleased, Pause: id})
-				if !errors.Is(err, supervise.ErrSuspendHeld) {
+				err := reviewer.Handle(r.ctx, supervise.RequestEnd{Claim: token})
+				if !errors.Is(err, supervise.ErrInTurn) {
 					t.Fatalf("pause stop during the news task's turn = %v, want it held", err)
 				}
 			}
@@ -478,8 +467,13 @@ func TestANewsTaskWhoseTurnEndsBeforeItsSendIsAcknowledgedIsToldOnce(t *testing.
 				t.Fatalf("the reviewer holds %+v after its news task's result and acknowledgement, want nothing", held)
 			}
 			if tc.pause {
-				if state := reviewer.Claim().State; state != supervise.StateSuspended {
-					t.Fatalf("reviewer state after the result = %s, want suspended by the held pause stop", state)
+				// The pause's end answered ErrInTurn in the turn and changed nothing; its row asks
+				// again once the turn is over, which ends the session now that the result is in.
+				if err := reviewer.Handle(r.ctx, supervise.RequestEnd{Claim: token}); err != nil {
+					t.Fatalf("the pause's end asked again after the result: %v", err)
+				}
+				if state := reviewer.Claim().State; state != supervise.StateQueued {
+					t.Fatalf("reviewer state after the pause's end = %s, want queued with its session kept", state)
 				}
 				var pending bool
 				if err := r.pool.QueryRow(r.ctx, `select exists (select 1 from pending_task_deliveries where claim_token = $1)`, token).Scan(&pending); err != nil {

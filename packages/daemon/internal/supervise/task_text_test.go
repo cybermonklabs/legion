@@ -36,7 +36,7 @@ func taskTextHarness(t *testing.T, answer *taskTextAnswer) *harness {
 	h := newBareHarness(t)
 	h.deps.TaskText = answer.answer
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -141,16 +141,14 @@ func replacingStart() RequestDeliver {
 }
 
 // The owner stops task t-pr-b while the implementer's claim holds a task of it that no turn has
-// taken, and a later version replaces t-pr-b with t-mechanism, whose step's start reaches the
-// claim as the daemon's outbox runs a start: the start recorded against the claim (StartedBy),
-// which drops the stop's suspension held for the agent's ready, then its task. The start takes the
-// held task's place, so the relaunch of the claim sends the agent t-mechanism's task, its Task line
-// and its text, and nothing of t-pr-b's. The held task carries no entry, as the resume task a ready
-// gives a worker does, so the step test the daemon answers (Deps.StepStands, here with the
-// implementer's run at entry 2) keeps it. Each row is one way the claim comes to hold that task
-// and one relaunch: the process died in the turn of the task, which took the task back, and the
-// relaunch of that process comes up; and the task was queued while the claim's launch ran, the
-// controller suspended the claim at its agent's ready, and the controller's resume brings it up.
+// taken: the stop ends the claim's session at once, since its relaunch has not come ready. A later
+// version replaces t-pr-b with t-mechanism, whose step's start reaches the claim as the daemon's
+// outbox runs a start: the start recorded against the claim (StartedBy), then its task, then the
+// spawn. The start takes the held task's place, so the launch of the claim sends the agent
+// t-mechanism's task, its Task line and its text, and nothing of t-pr-b's. The held task carries no
+// entry, as the resume task a ready gives a worker does, so the step test the daemon answers
+// (Deps.StepStands, here with the implementer's run at entry 2) keeps it. The claim comes to hold
+// that task in the turn of the task, which the process's death took back.
 //
 // The fault it catches is a start of another plan task refused behind the held task: the relaunch
 // then sends the removed task, and the replacing start waits until a turn has worked it.
@@ -170,20 +168,6 @@ func TestARelaunchSendsTheStartOfTheTaskThatReplacedAStoppedTask(t *testing.T) {
 				h.t.Fatalf("the relaunching claim holds %+v, want t-pr-b's task taken back from its turn", p)
 			}
 		}, func(h *harness) { h.relaunched() }},
-		{"the controller's resume of the claim it suspended at its launch's ready", func(h *harness) {
-			h.launch()
-			h.must(removedTaskResume())
-		}, func(h *harness) {
-			if err := h.handle(RequestSuspend{Claim: testToken, Reason: "the controller suspended it", By: SuspendedByController}); !errors.Is(err, ErrSuspendHeld) {
-				h.t.Fatalf("the controller's suspension of the launching claim = %v, want it held for the agent's ready", err)
-			}
-			h.connect()
-			h.register()
-			h.ready()
-			h.wantState(StateSuspended)
-			h.must(RequestResume{Claim: testToken, By: SuspendedByController})
-			h.relaunched()
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newBareHarness(t)
@@ -191,21 +175,21 @@ func TestARelaunchSendsTheStartOfTheTaskThatReplacedAStoppedTask(t *testing.T) {
 				return d.Phase == phase.Implementing && d.Generation == 7 && (d.Entry == 0 || d.Entry >= 2), nil
 			}
 			c := queuedClaim()
-			if err := h.store.PutClaim(h.ctx, c); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			h.start(c)
 			tc.hold(h)
 			sent := len(h.prompts())
-			if err := h.handle(RequestSuspend{Claim: testToken, Reason: "task t-pr-b of LEGION-209 was stopped by its owner", By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
-				t.Fatalf("the stop's suspension of the launching claim = %v, want it held for the agent's ready", err)
-			}
+			h.must(RequestEnd{Claim: testToken, Reason: "task t-pr-b of LEGION-209 was stopped by its owner"})
+			h.wantState(StateQueued)
 
 			start := replacingStart()
 			if err := h.m.StartedBy(h.ctx, start.Row, &start); err != nil {
 				t.Fatalf("the replacing start's record against the claim: %v", err)
 			}
 			refused := h.handle(start)
+			h.must(RequestSpawn{Claim: testToken})
 			tc.bringUpOf(h)
 
 			prompts := h.prompts()[sent:]
@@ -378,7 +362,7 @@ func TestAHeldTaskWithNewsTakesALaterTextOnlyWithItsRender(t *testing.T) {
 				return "rendered from " + string(d.News), d.News, nil
 			}
 			c := queuedClaim()
-			if err := h.store.PutClaim(h.ctx, c); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			h.start(c)

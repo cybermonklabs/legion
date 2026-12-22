@@ -71,7 +71,7 @@ func promptRetryDelay(attempt int) time.Duration {
 // decision: it goes back unconfirmed under its id, keeping its read mark, because the turn ran
 // and the agent read it. The error result ended the shim's record of the id (shimwire's Dedupe),
 // so the retry reaches Oh My Pi as a real prompt. No prompt budget is charged — the policy waives
-// OutcomeProviderError (Charges), since chargePrompt retires and then fails a claim past
+// OutcomeProviderError (Charges), since chargePrompt retires the process of, and then fails, a claim past
 // Limits.PromptFailures, which would fail every claim at once in a provider outage, and R2 forbids
 // an attempt limit — so the claim counts its own run of such turns instead, and a turn that ends
 // with no error puts that run back to zero, unless the newest report the claim holds is a refused

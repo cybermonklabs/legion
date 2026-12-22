@@ -168,7 +168,7 @@ func (a *operation) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.Ow
 // find none. CreatedAt is the event's clock, not the database's insertion clock: the paying pass
 // makes the row due todoWakeDelay after this event even across a stop.
 func (a *Admission) holdTodoWake(ctx context.Context, tx pgx.Tx, issue string, now time.Time) error {
-	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, record.TodoNotice, "", "", "")
+	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, record.TodoNotice, "")
 	if err != nil || pending {
 		return err
 	}

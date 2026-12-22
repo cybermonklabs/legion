@@ -25,12 +25,12 @@ import (
 // nothing writes, to the reviewer (payload.MessageOf, with the repository of the pull request as
 // this attempt reads it). It stops nothing it reaches.
 //
-// The row is held as a merge-queue removal's is (mergeQueueRemoval), not ended as a plain role
-// message to a released claim is (roleMessage): the issue keeps its phase while the merge runs and
-// no phase start carries the ask, so a released role that is not told - the agent of the
-// implementation step, or the merger - never merges, and the conflicting head stands with no CI
-// and nobody at work on it. So the row is delivered as deliverHeld delivers a held message: a
-// released role is woken, and the row waits until a session holds the role.
+// The row is held as a merge-queue removal's is (mergeQueueRemoval), not ended as a role message
+// to a role no session holds is (roleMessage): the issue keeps its phase while the merge runs and
+// no phase start carries the ask, so a role that is not told - the agent of the implementation
+// step, or the merger - never merges, and the conflicting head stands with no CI and nobody at
+// work on it. So the row is delivered as deliverHeld delivers a held message: it waits until a
+// session holds the role.
 //
 // Each attempt first reads the issue, its pull request and whether its tree lingers in one
 // transaction, and finishes the row undelivered, with one log line naming why, once the message is
@@ -38,11 +38,10 @@ import (
 // leftMergeForwardAt and withdrawalLeft list each case). The rule reads the roles the deployment
 // this daemon booted with defines (r.deployment) and the roles the issue's stored plan defines: a
 // row to a role neither defines, one a restart since it was queued dropped among them, is no
-// longer delivered, since a wake would resume a claim whose launch then fails. Role-message rows
-// run in no order of the issue's, so a hold still queued behind its landed would otherwise tell
-// the worker to wait for a head that already came.
-// What follows - a claim that failed or retired, the design gate, the wake and the publish - is
-// deliverHeld's, as it is a merge-queue removal's.
+// longer delivered. Role-message rows run in no order of the issue's, so a hold still queued
+// behind its landed would otherwise tell the worker to wait for a head that already came.
+// What follows - a claim that failed, the launch and the publish - is deliverHeld's, as
+// it is a merge-queue removal's.
 //
 // An ask tells no launch below the one the row was sent at (record.MergeForwardMessage.SentLaunch).
 // The row ends undelivered at a launch below that number. The workflow knows no live launch of
@@ -110,10 +109,10 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 		return fmt.Errorf("the merge-forward %s of %s: read whether its %s reviews a recorded head: %w", payload.Step, row.Issue, payload.Role, err)
 	}
 	message := payload.MessageOf(row.Issue, *pr, reviews)
-	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, phase: payload.Phase, token: token, role: payload.Role,
+	return r.deliverHeld(ctx, row, heldMessage{token: token, role: payload.Role,
 		what: fmt.Sprintf("the merge-forward %s of %s", payload.Step, row.Issue), message: message,
 		attributes: attributes,
-		claimEnded: "outbox merge-forward message finished undelivered: the role's claim has failed or retired",
+		claimEnded: "outbox merge-forward message finished undelivered: the role's claim has failed",
 		delivered:  "outbox merge-forward message delivered", end: end, sentLaunch: payload.SentLaunch,
 		creditUnnamedHolder: ask, reviews: reviews,
 		toldAlready: "outbox merge-forward ask finished undelivered: the launch that holds the role was told it already"})
@@ -124,7 +123,7 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 // (record.Store.FinishLeasedOutbox), reads there the claim of token, the claim the row reached,
 // and hands the workflow the row's payload, token, whether the row was delivered, told, the launch
 // the delivery reached (0 for a row that ends undelivered), and the claim's launch as read under
-// the lock, 0 where the claim has failed or retired or the daemon supervises none
+// the lock, 0 where the claim has failed or the daemon supervises none
 // (workflow.MergeForwardAskEnded). A ready applied before the lock was taken is one the claim read
 // shows the launch of, since a launch's ready comes after the decision that relaunched the claim
 // published that launch (supervise.Machine.View); one applied after it finds the row gone. The

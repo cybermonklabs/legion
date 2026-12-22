@@ -12,28 +12,26 @@
 // Part 1 is the ordinary automatic upgrade: the daemon stops and boots again on a configuration
 // whose worker image is another (the script builds it from the first and loads it into the kind
 // node), as a deployment's upgrade moves both. An image change drains (runtime.driftDeclarations),
-// so no update round opens: the pod keeps working on the old image until its idle release. That
-// release reads the workspace, finds the unpushed work and is refused (the decline, which keeps
-// the pod); the role, told so, pushes in the turn that message opens; the next release reads a
-// clean workspace and takes the pod; the released worker's backstop brings the implementer back,
-// in a pod built from the new image, in its own session, and its workspace holds the work.
+// so no update round opens, and no pod is released for idle time: the pod keeps working on the old
+// image, with the implementer's session and its unpushed work, until the pod is next made.
 //
-// Part 2 is the rounds the daemon opens itself. The implementer commits new work it does not
-// push. The owner's plan holds two tasks from the seed on: task a, whose implementer runs, and
-// task b, which needs a and so is the one task that merges, waiting with a step of the reviewer.
-// The driver then gives version 2 of that plan through register_plan's own checks and fact
-// (plan.Refusals, intake.PlanGiven, which the workflow judges, attestation among it): a as it was, waiting
-// b changed to a step of the implementer's role under a key of its own, whose agent the workflow
-// names `implementer-2` (record.NameAgents), and a new task c, which needs a and b and reviews
-// both. The pod was built without that slot: the daemon's runtime reads it as drift of the kind a
-// start waits on (runtime.DriftRoles), which drains, and the walk opens an update round over the
-// pod at once (planSlotsDrift), while b and c still wait for a. From that version on, every act is the
-// daemon's own. The first round's read finds the unpushed work and keeps the pod (roundKeeps,
+// Part 2 is the rounds the daemon opens itself, which make the pod again. The owner's plan holds
+// two tasks from the seed on: task a, whose implementer runs, and task b, which needs a and so is
+// the one task that merges, waiting with a step of the reviewer. The driver gives version 2 of
+// that plan through register_plan's own checks and fact (plan.Refusals, intake.PlanGiven, which the
+// workflow judges, attestation among it): a as it was, waiting b changed to a step of the
+// implementer's role under a key of its own, whose agent the workflow names `implementer-2`
+// (record.NameAgents), and a new task c, which needs a and b and reviews both. The pod was built
+// without that slot: the daemon's runtime reads it as drift of the kind a start waits on
+// (runtime.DriftRoles), which drains, and the walk opens an update round over the pod at once
+// (planSlotsDrift), while b and c still wait for a. From that version on, every act is the daemon's
+// own. The first round's read finds the unpushed work and keeps the pod (roundKeeps,
 // keepPodForRound): the round ends with no replacement. The role pushes in a later turn, which the
-// stand-in holds open after the push; the slot still lacking opens a second round, whose clean
-// read lets it replace the pod at its bound, in the middle of that turn. The daemon takes back the
-// task whose turn the replacement cut off (supervise's displaced) and sends it again to the
-// implementer, resumed in its session in the new pod, which holds both works.
+// stand-in holds open after the push; the slot still lacking opens a second round, whose clean read
+// lets it replace the pod at its bound, in the middle of that turn, by a pod built with the slot
+// from the new image. The daemon takes back the task whose turn the replacement cut off
+// (supervise's displaced) and sends it again to the implementer, resumed in its session in the new
+// pod, which holds the work.
 //
 // Each part records the task, the session, the pod and the open request before and after
 // (report.json in the evidence). Every step prints `== <name>`, what it read, and `ok <name>` or
@@ -41,12 +39,12 @@
 // negative control of the check, and a run of it must fail at the step upgradeControls names:
 //   - controller-minute: the upgrade waits for the project's controller to agree its minute,
 //     which no controller of this run ever does;
-//   - replace-unsafe: the pod the refused release keeps is deleted behind the daemon's back
-//     before the refusal is read, a worker replaced silently while its work is not safe;
-//   - discard-task: the operator forgets the implementer's session while it is released, so the
-//     task comes back with nothing of what it did;
-//   - discard-work: origin's issue branch is set back to the default branch while the pod is
-//     released, so the replacement's workspace does not hold the work.
+//   - replace-unsafe: the pod the first round keeps is deleted behind the daemon's back once the
+//     keep is read, a worker replaced silently while its work is not safe;
+//   - discard-task: the operator asks a fresh session of the implementer (`retry --fresh-session`)
+//     while its pod stands on the first image, so the task comes back with nothing of what it did;
+//   - discard-work: origin's issue branch is set back to the default branch as soon as the second
+//     round takes the pod, so the replacement's workspace does not hold the work.
 package daemon
 
 import (
@@ -100,13 +98,17 @@ const (
 // fail at. scripts/e2e/automatic-upgrade-kind.sh holds the same table.
 var upgradeControls = map[string]string{
 	"controller-minute": "part1-the-controller-agrees-the-upgrade-minute",
-	"replace-unsafe":    "part1-the-unsafe-release-is-refused-and-the-pod-kept",
-	"discard-task":      "part1-the-task-resumes-in-its-session",
-	"discard-work":      "part1-the-work-is-recovered-after-the-release",
+	"replace-unsafe":    "part2-the-first-round-keeps-the-pod-with-unpushed-work",
+	"discard-task":      "part2-the-task-resumes-in-its-session-with-its-work",
+	"discard-work":      "part2-the-task-resumes-in-its-session-with-its-work",
 }
 
-// upgradeTick is how often the proof's daemon decides every pod, fires its due backstops and
-// sweeps its claims (overrides.idleTick and orphanSweep), so the run waits out its own clocks
+// upgradeStand is how long part 1 reads the pod after the upgrade, with the implementer quiet:
+// eighteen of the daemon's passes over every pod (upgradeTick).
+const upgradeStand = 3 * time.Minute
+
+// upgradeTick is how often the proof's daemon decides every pod and sweeps its claims
+// (overrides.idleTick and orphanSweep), so the run waits out its own clocks
 // (automatic_upgrade_config_test.go) rather than the production minute between two reads.
 const upgradeTick = 10 * time.Second
 
@@ -133,11 +135,7 @@ func TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive(t *testing.T) {
 		r.step(upgradeControls["controller-minute"], r.awaitControllerMinute)
 	}
 	r.step("part1-the-daemon-and-worker-image-upgrade-drains-the-pod", r.upgrade)
-	r.step("part1-the-unsafe-release-is-refused-and-the-pod-kept", r.refusedRelease)
-	r.step("part1-the-role-pushes-the-work-in-the-turn-the-refusal-opens", r.pushAfterRefusal)
-	r.step("part1-the-release-takes-the-pod-after-the-push", r.released)
-	r.step("part1-the-task-resumes-in-its-session", r.resumedAfterRelease)
-	r.step("part1-the-work-is-recovered-after-the-release", r.recoveredAfterRelease)
+	r.step("part1-the-task-stays-in-its-pod-on-the-first-image", r.stands)
 	r.step("part2-the-plan-names-a-slot-the-pod-was-built-without", r.planSlot)
 	r.step("part2-the-first-round-keeps-the-pod-with-unpushed-work", r.firstRoundKeeps)
 	r.step("part2-the-role-pushes-the-work-in-a-later-turn", r.pushAfterKeep)
@@ -193,18 +191,16 @@ type upgradeRun struct {
 	boots                                 int
 
 	// What the run read, in the order it read it.
-	work1, work2     string
-	commit1Call      string
-	session          string
-	generation       uint64
-	pod1, pod2, pod3 upgradePod
-	part1Since       time.Time
-	part2Since       time.Time
-	releaseMark      int
-	keepMark         int
-	replacedMark     int
-	round1           upgradeRound
-	report           upgradeReport
+	work1        string
+	commit1Call  string
+	session      string
+	generation   uint64
+	pod1, pod2   upgradePod
+	part2Since   time.Time
+	keepMark     int
+	replacedMark int
+	round1       upgradeRound
+	report       upgradeReport
 }
 
 // upgradeReport is report.json: the run's record of every step, every snapshot and every person's
@@ -261,8 +257,7 @@ type upgradePod struct {
 	spec corev1.PodSpec
 }
 
-// upgradeDecline is the issue's row of idle_release_declines: the idle release's refusal, or an
-// update round's keep of the pod, which is the same row.
+// upgradeDecline is the issue's row of idle_release_declines: an update round's keep of the pod.
 type upgradeDecline struct {
 	DeclinedAt time.Time `json:"declinedAt"`
 	CheckedAt  time.Time `json:"checkedAt"`
@@ -386,7 +381,7 @@ func newUpgradeRun(t *testing.T) *upgradeRun {
 	r.apiSocket, r.apiPort = r.holdSocket()
 	r.streamSocket, r.streamPort = r.holdSocket()
 	// The implementer's first turn commits work 1 and stays in its turn until the driver has
-	// upgraded the daemon, so no release reads the pod before the upgrade.
+	// upgraded the daemon, so the upgrade meets the role in a turn.
 	r.model.enqueue(upgradeAction{kind: "commit", n: 1, holdEnd: true})
 	return r
 }
@@ -526,9 +521,8 @@ func (r *upgradeRun) boot(s *upgradeStep, image string) {
 // is. Task a takes its branch as a task's first start gives it (record.Store.AssignTaskBranch):
 // the issue's own, which the pull request is on and every push of the run goes to. The issue
 // stands in implementing on the rows the daemon computes it from (seedIssueAt), and the
-// implementer starts on the issue the store reads back: a release rereads that standing to find
-// the step that takes work, and arms the claim's backstop only for such a step
-// (outbox.armBackstops).
+// implementer starts on the issue the store reads back: a round's keep reads that standing to find
+// the open phase's worker it tells (openPhaseWorker).
 func (r *upgradeRun) seed(s *upgradeStep) {
 	t := r.t
 	ctx := context.Background()
@@ -697,7 +691,7 @@ func (r *upgradeRun) awaitControllerMinute(s *upgradeStep) {
 // only now, under the upgraded daemon.
 func (r *upgradeRun) upgrade(s *upgradeStep) {
 	if r.model.holding() == 0 {
-		s.fail("the implementer's first turn ended before the upgrade, so a release of the old daemon may have read the pod")
+		s.fail("the implementer's first turn ended before the upgrade, so the upgrade did not meet the role in a turn")
 	}
 	r.d.stop()
 	s.note("the daemon of boot %d stopped; the pod %s keeps running", r.boots, r.pod1.UID)
@@ -707,151 +701,56 @@ func (r *upgradeRun) upgrade(s *upgradeStep) {
 		s.fail("after the upgrade the task runs in %+v, where the pod %s on %s is wanted", pods, r.pod1.UID, r.images[0])
 	}
 	r.noRound(s)
-	r.part1Since = time.Now()
-	// The push answers only the turn that opens once the refusal is on record, and that turn is
-	// held until the driver has read the refusal.
-	r.model.enqueue(upgradeAction{kind: "push", gate: r.declinedIn(r.pod1.UID, &r.part1Since), holdTurn: true})
 	r.model.let()
 	r.snapshot(s, "after-the-upgrade")
 	s.note("the pod %s runs on %s under a daemon configured with %s, and no round is open; the implementer's first turn ends now",
 		r.pod1.UID, r.images[0], r.images[1])
 }
 
-// refusedRelease waits for the idle release's read of the quiet pod, which finds work 1 and is
-// refused, and reads that the pod and its work are kept.
-func (r *upgradeRun) refusedRelease(s *upgradeStep) {
-	read := s.await(10*time.Minute, "the idle release's refusal of the pod, whose workspace holds work origin does not", func() (bool, string) {
+// stands reads the task for upgradeStand once the implementer's first turn has ended: it stays in
+// the pod built from the old image, its implementer is neither queued nor failed and keeps its
+// session, origin does not hold work 1, and no round opens. No pod is released for idle time, so
+// the quiet pod is the old image's until something makes it again. The control discard-task then
+// asks a fresh session of the implementer, which leaves its session behind, in that pod.
+func (r *upgradeRun) stands(s *upgradeStep) {
+	began := time.Now()
+	// Each read is one of the daemon's ticks apart, and the stand ends once upgradeStand has passed
+	// with every read holding; a read that does not hold fails the step at once.
+	if !testwait.Holds(upgradeStand+upgradeTick, upgradeTick, func() bool {
 		r.noRound(s)
-		decline := r.decline()
-		return decline.keeps(r.pod1.UID, r.part1Since), fmt.Sprintf("%+v", decline)
-	})
-	s.note("the release is refused: %s", read)
-	r.awaitHeldTurn(s, "the turn the refusal's message opens")
-	if r.control == "replace-unsafe" {
-		zero := int64(0)
-		err := r.kube.CoreV1().Pods(roleProfileNamespace).Delete(context.Background(), r.pod1.Name, metav1.DeleteOptions{GracePeriodSeconds: &zero})
-		s.note("control replace-unsafe: deleted the pod %s behind the daemon's back (%v)", r.pod1.Name, err)
+		pods := r.livePods(s)
+		if len(pods) != 1 || pods[0].UID != r.pod1.UID || !slices.Contains(pods[0].Images, r.images[0]) {
+			s.fail("%s after the upgrade the task runs in %+v, where the pod %s on %s is wanted",
+				time.Since(began).Round(time.Second), pods, r.pod1.UID, r.images[0])
+		}
+		listed := r.listed(r.implementer)
+		if served := operatorClaimOf(listed); claimHeldIn(served, supervise.StateQueued, nil) || claimHeldIn(served, supervise.StateFailed, nil) {
+			s.fail("%s after the upgrade the daemon lists the implementer %s, where it stays in its pod",
+				time.Since(began).Round(time.Second), upgradeClaimLine(listed))
+		}
+		return time.Since(began) >= upgradeStand
+	}) {
+		s.fail("the stand of %s after the upgrade did not end within %s", upgradeStand, upgradeStand+upgradeTick)
 	}
-	time.Sleep(15 * time.Second)
-	pods := r.livePods(s)
-	if len(pods) != 1 || pods[0].UID != r.pod1.UID {
-		s.fail("the refused release did not keep the pod %s: the task runs in %+v", r.pod1.UID, pods)
+	if session, _ := r.listed(r.implementer)["session"].(string); session != r.session {
+		s.fail("the daemon lists the implementer's session %q after the upgrade, where it was %q", session, r.session)
 	}
 	if held := r.origin.holds(r.work1); len(held) > 0 {
 		s.fail("origin holds work 1 on %v before the role pushed it", held)
 	}
-	r.noRound(s)
-	r.snapshot(s, "the-release-is-refused")
-	s.note("the pod %s stays with work 1 in its workspace, origin does not hold it, and no round is open", r.pod1.UID)
-}
-
-// awaitHeldTurn waits for the stand-in to hold a turn of the implementer that opened once the
-// refusal was on record. A turn the daemon's own message does not open within three minutes is
-// opened by a task the operator delivers, which the report records as a person's act.
-func (r *upgradeRun) awaitHeldTurn(s *upgradeStep, what string) {
-	if !testwait.Holds(3*time.Minute, 2*time.Second, func() bool { return r.model.holding() != 0 }) {
-		r.deliver(s, "Automatic upgrade proof: push the work your workspace holds to your issue's branch.")
-	}
-	s.await(5*time.Minute, what, func() (bool, string) {
-		return r.model.holding() != 0, fmt.Sprintf("the daemon lists the implementer %s", r.claimLine())
-	})
-	s.note("%s is held at request #%d", what, r.model.holding())
-}
-
-// pushAfterRefusal lets the held turn push work 1 to the issue's branch and reads origin.
-func (r *upgradeRun) pushAfterRefusal(s *upgradeStep) {
-	seq := r.model.holding()
-	r.model.let()
-	out := r.awaitOutput(s, seq, "the push of work 1")
-	if pushed := upgradePushedLine.FindStringSubmatch(out); pushed == nil || pushed[1] != r.work1 {
-		s.fail("the push did not leave origin's issue branch at work 1: %q", out)
-	}
-	branch := "refs/heads/" + claim.IssueBranch(r.issue)
-	if !slices.Contains(r.origin.holds(r.work1), branch) {
-		s.fail("origin's %s does not reach work 1 after the push; origin holds it on %v", branch, r.origin.holds(r.work1))
-	}
-	r.noRound(s)
-	s.note("the implementer pushed work 1 to origin's %s in the turn the refusal opened", branch)
-}
-
-// released waits for the next release, whose read finds the workspace clean, to take the pod and
-// release the implementer, and then runs a control that discards the task or the work while the
-// pod is gone.
-func (r *upgradeRun) released(s *upgradeStep) {
-	s.await(10*time.Minute, "the release of the pod once its work is on origin", func() (bool, string) {
-		r.noRound(s)
-		pods := r.livePods(s)
-		gone := !slices.ContainsFunc(pods, func(p upgradePod) bool { return p.UID == r.pod1.UID })
-		listed := r.listed(r.implementer)
-		state, _ := listed["state"].(string)
-		return gone && state == string(supervise.StateSuspended), fmt.Sprintf("pods %+v, implementer %s", pods, upgradeClaimLine(listed))
-	})
-	r.releaseMark = r.model.last()
-	// Part 2's reads of the decline count from here, before the implementer's first turn back
-	// opens: that turn runs at the first round's read, and the round's keep dates its decline a
-	// microsecond before the turn's start (keptMoment), so a moment taken once the turn is open
-	// is later than the keep's.
-	r.part2Since = time.Now()
-	released := r.snapshot(s, "released")
-	s.note("the pod %s is gone and the implementer is released: %s", r.pod1.UID, upgradeClaimLine(released.Claim))
-	switch r.control {
-	case "discard-work":
-		r.origin.setBranch(claim.IssueBranch(r.issue), r.origin.head(r.origin.branch))
-		s.note("control discard-work: origin's %s is set back to %s, discarding work 1", claim.IssueBranch(r.issue), r.origin.branch)
-	case "discard-task":
-		r.operator(s, "forget-session", api.ForgetSessionRequest{Session: r.session})
-		s.note("control discard-task: the operator forgot the implementer's session %s", r.session)
-	}
-	// The implementer's first turn back reads whether its workspace holds work 1, then commits
-	// work 2, and stays in that turn until the driver has opened part 2's round.
-	r.model.enqueue(upgradeAction{kind: "commit", n: 2, held: []string{r.work1}, holdEnd: true})
-}
-
-// resumedAfterRelease waits for the released implementer's first turn back, which its backstop
-// brings in a pod built from the new image, and reads that the turn is of the session it had.
-func (r *upgradeRun) resumedAfterRelease(s *upgradeStep) {
-	var first *upgradeRequest
-	s.await(20*time.Minute, "the implementer's first turn after the release", func() (bool, string) {
-		for _, req := range r.model.since(r.releaseMark, "implementer") {
-			if req.opensTurn() {
-				first = req
-				return true, req.file
-			}
-		}
-		return false, fmt.Sprintf("pods %+v, implementer %s", r.livePods(s), r.claimLine())
-	})
-	if !first.carries(r.commit1Call) {
-		s.fail("the implementer's turn after the release (%s) carries none of its turns before it: the task did not resume in its session", first.file)
-	}
-	if session, _ := r.listed(r.implementer)["session"].(string); session != r.session {
-		s.fail("the daemon lists the implementer's session %q after the release, where it was %q", session, r.session)
-	}
-	pods := r.livePods(s)
-	if len(pods) != 1 || pods[0].UID == r.pod1.UID || !slices.Contains(pods[0].Images, r.images[1]) || slices.Contains(pods[0].Images, r.images[0]) {
-		s.fail("the implementer came back in %+v, where one new pod on %s alone is wanted", pods, r.images[1])
-	}
-	r.pod2 = pods[0]
-	s.note("the implementer came back in its session %s, at request #%d, in the pod %s on %s", r.session, first.seq, r.pod2.UID, r.images[1])
-	out := r.awaitOutput(s, first.seq, "the commit of work 2")
-	if r.work2 = workOf(out, 2); r.work2 == "" {
-		s.fail("the implementer's commit printed no commit of work 2: %q", out)
-	}
-	r.report.Work["2"] = r.work2
-	r.report.Work["afterRelease"] = out
-}
-
-// recoveredAfterRelease reads that the new pod's workspace holds work 1, that origin does, and
-// that the task, its claim and the person's open question are as they were.
-func (r *upgradeRun) recoveredAfterRelease(s *upgradeStep) {
-	if !outputHolds(r.report.Work["afterRelease"], r.work1) {
-		s.fail("the pod %s built after the release does not hold work 1 in its workspace: %q", r.pod2.UID, r.report.Work["afterRelease"])
-	}
-	if len(r.origin.holds(r.work1)) == 0 {
-		s.fail("origin holds work 1 on no branch after the release")
-	}
 	r.taskKept(s)
 	r.snapshot(s, "part1-after")
-	s.note("the new pod's workspace holds work 1, origin holds it, and the task, its claim and the open question are kept; work 2, %s, is unpushed", r.work2)
+	s.note("for %s the task stayed in the pod %s on %s, its implementer in session %s with work 1 unpushed, and no round opened",
+		upgradeStand, r.pod1.UID, r.images[0], r.session)
+	if r.control == "discard-task" {
+		r.operator(s, "retry", api.RetryRequest{FreshSession: true})
+		s.await(3*time.Minute, "the operator's fresh session of the implementer", func() (bool, string) {
+			listed := r.listed(r.implementer)
+			fresh, _ := listed["session"].(string)
+			return fresh != r.session, upgradeClaimLine(listed)
+		})
+		s.note("control discard-task: the operator asked a fresh session of the implementer, leaving session %s behind", r.session)
+	}
 }
 
 // taskKept reads that the task stands in implementing at its generation, its implementer is the
@@ -862,7 +761,7 @@ func (r *upgradeRun) taskKept(s *upgradeStep) {
 		s.fail("the task's record reads %+v (%v), where %s in implementing at generation %d is wanted", issue, err, r.issue, r.generation)
 	}
 	listed := r.listed(r.implementer)
-	if listed == nil || listed["state"] == string(supervise.StateFailed) {
+	if listed == nil || claimHeldIn(operatorClaimOf(listed), supervise.StateFailed, nil) {
 		s.fail("the daemon lists the implementer %v", listed)
 	}
 	ask, err := r.rootAsk()
@@ -875,16 +774,17 @@ func (r *upgradeRun) taskKept(s *upgradeStep) {
 // implementer agent, a slot the pod was built without, and waits for the update round the walk
 // opens over the pod for it.
 func (r *upgradeRun) planSlot(s *upgradeStep) {
-	if r.model.holding() == 0 {
-		s.fail("the implementer's turn of work 2 ended before the plan names the slot, so a release may have read the pod first")
-	}
+	// Part 2's reads of the decline count from here, before any turn the round opens: the round's
+	// keep dates its decline a microsecond before the start of a turn that runs at its read
+	// (keptMoment), so a moment taken once such a turn is open is later than the keep's.
+	r.part2Since = time.Now()
 	agent := r.nameSecondImplementer(s)
 	// The push answers only a turn that opens once the first round's keep is on record. That turn
 	// stays open after the push, so the second round's bound replaces the pod in the middle of it.
-	r.model.enqueue(upgradeAction{kind: "push", gate: r.declinedIn(r.pod2.UID, &r.part2Since), holdEnd: true})
+	r.model.enqueue(upgradeAction{kind: "push", gate: r.declinedIn(r.pod1.UID, &r.part2Since), holdEnd: true})
 	read := s.await(5*time.Minute, "the update round the plan's slot opens over the pod", func() (bool, string) {
 		round := r.round()
-		return round.Round == "pod:"+r.pod2.UID && round.OpenedAt != nil, fmt.Sprintf("%+v", round)
+		return round.Round == "pod:"+r.pod1.UID && round.OpenedAt != nil, fmt.Sprintf("%+v", round)
 	})
 	r.round1 = r.round()
 	r.report.Rounds = append(r.report.Rounds, r.round1)
@@ -940,32 +840,37 @@ func (r *upgradeRun) nameSecondImplementer(s *upgradeStep) claim.Agent {
 	return agent
 }
 
-// firstRoundKeeps waits for the first round's read, which finds work 2, keeps the pod and ends the
-// round with no replacement, and then lets the implementer's turn end.
+// firstRoundKeeps waits for the first round's read, which finds work 1, keeps the pod and ends the
+// round with no replacement. The control replace-unsafe then deletes the kept pod behind the
+// daemon's back.
 func (r *upgradeRun) firstRoundKeeps(s *upgradeStep) {
 	read := s.await(8*time.Minute, "the first round's read and its keep of the pod", func() (bool, string) {
 		decline, round := r.decline(), r.round()
-		kept := decline.keeps(r.pod2.UID, r.part2Since)
+		kept := decline.keeps(r.pod1.UID, r.part2Since)
 		return kept && round.Round == "", fmt.Sprintf("decline %+v, round %+v", decline, round)
 	})
-	pods := r.livePods(s)
-	if len(pods) != 1 || pods[0].UID != r.pod2.UID {
-		s.fail("the round that kept the pod %s did not keep it: the task runs in %+v", r.pod2.UID, pods)
+	if r.control == "replace-unsafe" {
+		zero := int64(0)
+		err := r.kube.CoreV1().Pods(roleProfileNamespace).Delete(context.Background(), r.pod1.Name, metav1.DeleteOptions{GracePeriodSeconds: &zero})
+		s.note("control replace-unsafe: deleted the pod %s behind the daemon's back (%v)", r.pod1.Name, err)
 	}
-	if held := r.origin.holds(r.work2); len(held) > 0 {
-		s.fail("origin holds work 2 on %v before the role pushed it", held)
+	time.Sleep(15 * time.Second)
+	pods := r.livePods(s)
+	if len(pods) != 1 || pods[0].UID != r.pod1.UID {
+		s.fail("the round that kept the pod %s did not keep it: the task runs in %+v", r.pod1.UID, pods)
+	}
+	if held := r.origin.holds(r.work1); len(held) > 0 {
+		s.fail("origin holds work 1 on %v before the role pushed it", held)
 	}
 	r.snapshot(s, "the-first-round-keeps-the-pod")
-	s.note("the round %s ended with no replacement and the pod %s stays with work 2 unpushed: %s", r.round1.Round, r.pod2.UID, read)
+	s.note("the round %s ended with no replacement and the pod %s stays with work 1 unpushed: %s", r.round1.Round, r.pod1.UID, read)
 	r.keepMark = r.model.last()
-	r.model.let()
-	s.note("the implementer's turn of work 2 ends now")
 }
 
-// pushAfterKeep waits for the implementer's push of work 2 in a turn that opened after the keep.
+// pushAfterKeep waits for the implementer's push of work 1 in a turn that opened after the keep.
 func (r *upgradeRun) pushAfterKeep(s *upgradeStep) {
 	var push *upgradeRequest
-	s.await(8*time.Minute, "the implementer's turn after the keep that pushes work 2", func() (bool, string) {
+	s.await(8*time.Minute, "the implementer's turn after the keep that pushes work 1", func() (bool, string) {
 		for _, req := range r.model.since(r.keepMark, "implementer") {
 			if req.opensTurn() && strings.HasPrefix(req.toolUse, "upgrade_push_") {
 				push = req
@@ -974,50 +879,61 @@ func (r *upgradeRun) pushAfterKeep(s *upgradeStep) {
 		}
 		return false, fmt.Sprintf("implementer %s", r.claimLine())
 	})
-	out := r.awaitOutput(s, push.seq, "the push of work 2")
+	out := r.awaitOutput(s, push.seq, "the push of work 1")
 	branch := "refs/heads/" + claim.IssueBranch(r.issue)
-	if pushed := upgradePushedLine.FindStringSubmatch(out); pushed == nil || pushed[1] != r.work2 || !slices.Contains(r.origin.holds(r.work2), branch) {
-		s.fail("the push did not leave origin's %s at work 2: %q; origin holds it on %v", branch, out, r.origin.holds(r.work2))
+	if pushed := upgradePushedLine.FindStringSubmatch(out); pushed == nil || pushed[1] != r.work1 || !slices.Contains(r.origin.holds(r.work1), branch) {
+		s.fail("the push did not leave origin's %s at work 1: %q; origin holds it on %v", branch, out, r.origin.holds(r.work1))
 	}
-	s.note("the implementer pushed work 2 to origin's %s at request #%d, a turn that opened after the keep", branch, push.seq)
+	s.note("the implementer pushed work 1 to origin's %s at request #%d, a turn that opened after the keep", branch, push.seq)
 }
 
 // secondRoundReplaces waits for the round the slot opens again once the keep has ended, and for
-// its replacement of the pod by one built with the slot, which cuts off the push's turn.
+// its replacement of the pod by one built with the slot from the new image, which cuts off the
+// push's turn. The control discard-work sets origin's issue branch back as soon as the old pod
+// goes, before the replacement's workspace is made.
 func (r *upgradeRun) secondRoundReplaces(s *upgradeStep) {
 	var second upgradeRound
 	var replacement upgradePod
+	discarded := false
 	s.await(15*time.Minute, "a second round over the pod and its replacement", func() (bool, string) {
 		round := r.round()
-		if round.Round == "pod:"+r.pod2.UID && round.OpenedAt != nil && round.OpenedAt.After(*r.round1.OpenedAt) && second.OpenedAt == nil {
+		if round.Round == "pod:"+r.pod1.UID && round.OpenedAt != nil && round.OpenedAt.After(*r.round1.OpenedAt) && second.OpenedAt == nil {
 			second = round
 		}
 		pods := r.livePods(s)
-		gone := !slices.ContainsFunc(pods, func(p upgradePod) bool { return p.UID == r.pod2.UID })
+		gone := !slices.ContainsFunc(pods, func(p upgradePod) bool { return p.UID == r.pod1.UID })
+		if gone && r.control == "discard-work" && !discarded {
+			r.origin.setBranch(claim.IssueBranch(r.issue), r.origin.head(r.origin.branch))
+			discarded = true
+			s.note("control discard-work: origin's %s is set back to %s, discarding work 1", claim.IssueBranch(r.issue), r.origin.branch)
+		}
 		for _, p := range pods {
-			if p.UID != r.pod1.UID && p.UID != r.pod2.UID {
+			if p.UID != r.pod1.UID {
 				replacement = p
 			}
 		}
 		return second.OpenedAt != nil && gone && replacement.UID != "", fmt.Sprintf("round %+v, pods %+v", round, pods)
 	})
 	r.replacedMark = r.model.last()
-	r.pod3 = replacement
+	r.pod2 = replacement
 	r.report.Rounds = append(r.report.Rounds, second)
 	agent := claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber)
-	spec, _ := json.Marshal(r.pod3.spec)
+	spec, _ := json.Marshal(r.pod2.spec)
 	if !strings.Contains(string(spec), string(agent)) {
-		s.fail("the pod %s that replaced %s is built without the slot %s", r.pod3.UID, r.pod2.UID, agent)
+		s.fail("the pod %s that replaced %s is built without the slot %s", r.pod2.UID, r.pod1.UID, agent)
+	}
+	if !slices.Contains(r.pod2.Images, r.images[1]) || slices.Contains(r.pod2.Images, r.images[0]) {
+		s.fail("the pod %s that replaced %s runs %v, where %s alone is wanted", r.pod2.UID, r.pod1.UID, r.pod2.Images, r.images[1])
 	}
 	r.snapshot(s, "the-second-round-replaces-the-pod")
-	s.note("the second round, opened %s, replaced the pod %s by %s, which is built with the slot %s",
-		second.OpenedAt.UTC().Format(time.RFC3339), r.pod2.UID, r.pod3.UID, agent)
-	r.model.enqueue(upgradeAction{kind: "verify", held: []string{r.work1, r.work2}})
+	s.note("the second round, opened %s, replaced the pod %s by %s, which is built with the slot %s from %s",
+		second.OpenedAt.UTC().Format(time.RFC3339), r.pod1.UID, r.pod2.UID, agent, r.images[1])
+	r.model.enqueue(upgradeAction{kind: "verify", held: []string{r.work1}})
 }
 
 // resumedAfterRound waits for the implementer's first turn in the replacement pod, which the task
 // the replacement took back opens, and reads that it is of the session it had and that the pod's
-// workspace holds both works. A turn the daemon's own send does not open within eight minutes is
+// workspace holds the work. A turn the daemon's own send does not open within eight minutes is
 // opened by a task the operator delivers, which the report records as a person's act letting the
 // task continue.
 func (r *upgradeRun) resumedAfterRound(s *upgradeStep) {
@@ -1048,17 +964,17 @@ func (r *upgradeRun) resumedAfterRound(s *upgradeStep) {
 	}
 	out := r.awaitOutput(s, turn.seq, "the read of the replacement pod's workspace")
 	r.report.Work["afterRound"] = out
-	if !outputHolds(out, r.work1) || !outputHolds(out, r.work2) {
-		s.fail("the replacement pod's workspace does not hold both works: %q", out)
+	if !outputHolds(out, r.work1) {
+		s.fail("the replacement pod's workspace does not hold work 1: %q", out)
 	}
 	pods := r.livePods(s)
-	if len(pods) != 1 || pods[0].UID != r.pod3.UID {
-		s.fail("the task runs in %+v, where the replacement pod %s alone is wanted", pods, r.pod3.UID)
+	if len(pods) != 1 || pods[0].UID != r.pod2.UID {
+		s.fail("the task runs in %+v, where the replacement pod %s alone is wanted", pods, r.pod2.UID)
 	}
 	r.taskKept(s)
 	r.snapshot(s, "part2-after")
-	s.note("the implementer resumed in its session %s in the pod %s, whose workspace holds work 1 and work 2; the task and the open question are kept",
-		r.session, r.pod3.UID)
+	s.note("the implementer resumed in its session %s in the pod %s, whose workspace holds work 1; the task and the open question are kept",
+		r.session, r.pod2.UID)
 }
 
 // noController reads that the project's controller took no turn and was never launched.
@@ -1083,10 +999,9 @@ func (r *upgradeRun) noRound(s *upgradeStep) {
 
 // declinedIn is the gate of a push: the issue's decline on record is of the pod uid, names work,
 // and was checked at or after *since. A decline that names new work writes its moment as both
-// declined_at and checked_at (store's recordDecline). An idle release's refusal takes the moment
-// its read of the quiet pod began, but a round's keep takes a microsecond before the start of the
-// turn that ran at its read (keptMoment), so for a keep *since is a moment before that turn
-// opened (released).
+// declined_at and checked_at (store's recordDecline). A round's keep takes its read's moment, or a
+// microsecond before the start of a turn that ran at its read (keptMoment), so *since is a moment
+// before any such turn opened (planSlot).
 func (r *upgradeRun) declinedIn(uid string, since *time.Time) func() bool {
 	return func() bool {
 		return r.decline().keeps(uid, *since)

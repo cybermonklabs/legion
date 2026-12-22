@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // deploymentChecker is a role the deployment defines: no phase of Legion's is its, so a step of
@@ -53,13 +52,10 @@ func checkerRunning(issue record.Issue) []record.RunningStep {
 // An issue whose running step is of a role the deployment defines stands at step, which no role
 // of Legion's works, so each path that brings a worker back to its work reads the role of the
 // running step with the issue (OpenStepsOf, Issue.Running): the ready of a claim
-// (readyWorkerTask), the boot's resume by rule (booted, through suspendedPhaseOwners), the silence
-// repair (workerSilent, through phaseWorkerRecord and unpromptedPhaseWorker) and the CI
-// settlement's wake of a released pod
-// (wakeOnSettlement) each give the checker its work. Held from step, the issue stands in held,
-// which no role works, so none of them gives the checker anything. Stranded reads the phase the
-// hold took the issue from, so it names a failed checker on a held issue as on one at step: only
-// its architect's retry starts it again.
+// (readyWorkerTask), the boot's resume by rule (booted, through queuedPhaseOwners) and the
+// silence repair (workerSilent, through phaseWorkerRecord and unpromptedPhaseWorker) each give the
+// checker its work. Held from step, the issue stands in held, which no role works, so none of them
+// gives the checker anything.
 func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 	t.Parallel()
 	for _, held := range []bool{false, true} {
@@ -132,49 +128,8 @@ func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 						silenceIssue, rows, len(notices), workerSilentNotice)
 				}
 			})
-
-			t.Run("the CI settlement's wake of a released pod", func(t *testing.T) {
-				rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {
-					standAtStep(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-						Tree: "LEGION-208", Project: "LEGION", Title: "root", Generation: wakeIssueGeneration, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, held)
-				})
-				seedReleasedClaim(t, rig.pool, deploymentChecker, "session-checker")
-
-				rig.apply("settled", settlement("head1", "build"))
-				if !held {
-					oneWake(t, rig.pool, deploymentChecker, pods.WakeChecks, "head1", "build")
-					return
-				}
-				if starts, resumes := wakeStarts(t, rig.pool), wakeResumes(t, rig.pool); len(starts) != 0 || len(resumes) != 0 {
-					t.Fatalf("the settlement wrote starts %+v and resumes %v, want no wake", starts, resumes)
-				}
-			})
 		})
 	}
-
-	t.Run("Stranded", func(t *testing.T) {
-		atStep := strandedIssue("LEGION-30", "LEGION-30", phase.Step)
-		atStep.Running = checkerRunning(atStep)
-		heldFromStep := strandedIssue("LEGION-31", "LEGION-31", phase.Held)
-		heldFromStep.Hold = &record.Hold{From: phase.Step}
-		heldFromStep.Running = checkerRunning(heldFromStep)
-		failedAtStep := strandedClaim(t, "LEGION-30", "LEGION-30", deploymentChecker, supervise.StateFailed)
-		failedHeld := strandedClaim(t, "LEGION-31", "LEGION-31", deploymentChecker, supervise.StateFailed)
-		claims := []supervise.Claim{failedAtStep, failedHeld}
-		stored := map[claim.Token]supervise.Claim{}
-		for _, c := range claims {
-			stored[c.Token] = c
-		}
-		s := &strandedStore{issues: []record.Issue{atStep, heldFromStep}, slots: slotsOf("LEGION-30", "LEGION-31"), claims: stored}
-
-		got, err := Stranded(t.Context(), nil, s, "LEGION", nil, claims, nil, strandedNow)
-		if err != nil {
-			t.Fatalf("Stranded: %v", err)
-		}
-		if want := claims; !reflect.DeepEqual(got, want) {
-			t.Fatalf("stranded = %v, want the failed checker of the issue at step and of the issue held from it, %v", names(got), names(want))
-		}
-	})
 }
 
 // Each other reader of the workflow that names the worker of an issue's phase reads the role

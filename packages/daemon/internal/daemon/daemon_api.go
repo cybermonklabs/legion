@@ -198,7 +198,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		PromptAgents:         promptAgents(p.roleReferences),
 		CapabilityReported:   s.capabilityReported,
 		RoleHoldersChanged:   roleHoldersChanged,
-		ReleaseRecords:       st,
 		ClaimActivity:        st,
 		// Three test seams alone (overrides.gateRegistrationRead, overrides.statusWriteRead,
 		// overrides.afterSignOffStatusWrite); nil in production.
@@ -238,29 +237,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 			p.beforeServingLatched(serving)
 		}
 		ready.reach()
-		return nil
-	})
-	// The report is advisory: its transaction must never sit in the path from restored claims to a
-	// serving API. Start it only after the server goroutine has begun and bound its store read; a
-	// lock or unavailable connection is a report error, not a failed or unhealthy boot.
-	group.Go(func() error {
-		select {
-		case <-serverStarted:
-		case <-serving.Done():
-			return nil
-		}
-		// The report runs beside every other goroutine of this group for as long as it takes, so
-		// it reads under a hold mark of its own (pg.Worker) and its one
-		// transaction refuses nothing but itself a second connection.
-		report, cancel := context.WithTimeout(pg.Worker(serving, pg.ClassSupervise), strandedReportTimeout)
-		defer cancel()
-		if p.strandedReportContext != nil {
-			report = p.strandedReportContext(report)
-		}
-		reportStranded(report, st, projectRecords{Store: record.NewStore(), project: cfg.Project}, cfg.Project, p.project, cfg.Gates.Steps(), p.clock.Now, s.log)
-		if p.strandedReported != nil {
-			p.strandedReported()
-		}
 		return nil
 	})
 	// The indexes of claims build beside the serving API, on a connection of their own

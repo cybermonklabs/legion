@@ -206,23 +206,33 @@ func answeredWithin(answered []time.Time, turn Span) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// inATurnSpans is segment 2: "a role of the issue had claim state `working`".
+// inATurnSpans is segment 2: "a role of the issue had claim state `working`", which from the daemon
+// API's claim-words entry the role's in_turn says in place of its claim state, each role's
+// observation holding from its mark to its next (turnReading).
 func inATurnSpans(view *issueView) []Span {
 	var spans []Span
 	for field, marks := range view.issue.Observed {
-		if !strings.HasPrefix(field, legion.ClaimFieldPrefix) {
-			continue
+		if reads := turnReading(field); reads != nil {
+			spans = append(spans, markSpans(marks, view.end, reads)...)
 		}
-		spans = append(spans, markSpans(marks, view.end, claimWorking)...)
 	}
 	return spans
 }
 
-// claimWorking is whether a `claim.<role>` observation reads `working`: the role is in a turn.
-// It is the one reading of that field, which the in-a-turn segment and the idle hours by role
-// (idleByRole) both take.
-func claimWorking(value string) bool {
-	return legion.JSONString([]byte(value)) == "working"
+// turnReading is the reading of field by which a mark of it says its role is in a turn, and nil for
+// a field that says nothing of a turn: an `in_turn.<role>` mark that reads true, which a daemon at
+// or above the API's claim-words entry serves, and a `claim.<role>` mark that reads `working`,
+// which a daemon before that entry serves in place of an inTurn (legion.InTurnObserved,
+// legion.WorkingObserved). It is the one reading of those fields, which the in-a-turn segment and
+// the idle hours by role (idleByRole) both take.
+func turnReading(field string) func(value string) bool {
+	switch {
+	case strings.HasPrefix(field, legion.InTurnFieldPrefix):
+		return func(value string) bool { return legion.InTurnObserved([]byte(value)) }
+	case strings.HasPrefix(field, legion.ClaimFieldPrefix):
+		return func(value string) bool { return legion.WorkingObserved([]byte(value)) }
+	}
+	return nil
 }
 
 // waitingOnChildrenSpans is segment 4: "the issue is a root with a child in a phase from planning

@@ -141,10 +141,12 @@
 //     it even if the record has already cleared StepWait, so withdrawal cannot orphan the wait.
 //   - RunningAgents, by Task, and RunningAgentsKnown: the current record's running-step snapshot,
 //     including held steps, with each step's Place on its task's line (its own place, else the
-//     task's), planned Agent, actual ClaimAgent and ChildrenHeld
-//     (record.RunningSteps, record.StartHeldByChildren). Known distinguishes a read that found none
-//     from a pure caller that did not supply this snapshot; the latter derives reservations from
-//     Tasks. Each move updates this derived snapshot inside the step; the runner reloads it.
+//     task's), planned Agent, actual ClaimAgent (the agent of the claim its open run of the
+//     generation stores, else of the claim its next start takes) and ChildrenHeld
+//     (record.RunningSteps, record.Store.OpenRuns, record.StartHeldByChildren). Known
+//     distinguishes a read that found none from a pure caller that did not supply this snapshot;
+//     the latter derives reservations from Tasks. Each move updates this derived snapshot inside
+//     the step; the runner reloads it.
 //   - LastEffect.
 //   - PlanRoles: the roles the plan in force defines (record.StoredPlan.Roles), sorted.
 //   - Linked: each pull request the issue links, its link not refused, whose row is the issue's,

@@ -34,7 +34,6 @@ func TestTheRecordSaysWhichRolesAreOwedWorkWithEveryOutboxRowDeleted(t *testing.
 		given   int64
 		claimed bool
 		state   supervise.ClaimState
-		by      supervise.SuspendSource
 		owed    bool
 	}{
 		{
@@ -47,8 +46,8 @@ func TestTheRecordSaysWhichRolesAreOwedWorkWithEveryOutboxRowDeleted(t *testing.
 		},
 		{
 			role: claim.RoleReviewer, token: "legion-legion-288-reviewer",
-			task: "Review it.", entry: 1, claimed: true, state: supervise.StateSuspended,
-			by: supervise.SuspendedByDaemon, owed: true,
+			task: "Review it.", entry: 1, claimed: true, state: supervise.StateQueued,
+			owed: true,
 		},
 		{role: claim.RoleMerger, token: "legion-legion-288-merger", task: "Merge it.", entry: 1, owed: true},
 	}
@@ -70,9 +69,9 @@ func TestTheRecordSaysWhichRolesAreOwedWorkWithEveryOutboxRowDeleted(t *testing.
 		if !r.claimed {
 			continue
 		}
-		must(t, st.PutClaim(ctx, supervise.Claim{Token: r.token, Project: issue.Project, Tree: issue.Tree,
-			Issue: issue.Key, Role: r.role, Generation: issue.Generation, State: r.state, SuspendedBy: r.by,
-			GivenEntry: r.given}))
+		must(t, claimWritten(st.PutClaim(ctx, supervise.Claim{Token: r.token, Project: issue.Project, Tree: issue.Tree,
+			Issue: issue.Key, Role: r.role, Generation: issue.Generation, State: r.state,
+			GivenEntry: r.given})))
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		if _, err := tx.Exec(ctx, `delete from outbox where issue = $1`, issue.Key); err != nil {

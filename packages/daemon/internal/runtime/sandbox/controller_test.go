@@ -830,7 +830,7 @@ func TestTheOrphanSweepKeepsAKnownControllersSandboxAndDeletesAnUnknownOnes(t *t
 	if g.sandbox(name) == nil {
 		t.Fatal("the sweep deleted the Sandbox of a running controller")
 	}
-	if err := g.r.Suspend(g.ctx, loc); err != nil {
+	if err := g.r.Stop(g.ctx, loc); err != nil {
 		t.Fatal(err)
 	}
 	if err := g.r.ReconcileOrphans(g.ctx, []runtime.Known{{Claim: controllerToken}, {Claim: workerToken, Locator: &worker}}, 0); err != nil {
@@ -929,9 +929,9 @@ func TestReconcileOrphansRetiresProjectRulesFromTheHeldControllerTemplate(t *tes
 // The daemon reads its claims before it sweeps, and a boot reconciliation it retries sweeps at a
 // grace of 0 while its keeper launches the controller, so a controller launched after that read is
 // missing from known, every write of its launch to the Sandbox done and the pod's launch turn given
-// back. The store holds the claim unretired from before that launch began (the supervisor writes it
+// back. The store holds the claim live from before that launch began (the supervisor writes it
 // launching first), and the sweep reads it again under the turn: the Sandbox, its volume and saved
-// session with it, stays. Once the claim is retired, the next sweep deletes it.
+// session with it, stays. Once the claim is gone from the store, the next sweep deletes it.
 func TestTheOrphanSweepKeepsTheSandboxOfAControllerLaunchedSinceItsClaimsWereRead(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -954,7 +954,7 @@ func TestTheOrphanSweepKeepsTheSandboxOfAControllerLaunchedSinceItsClaimsWereRea
 		t.Fatalf("the Sandbox of a controller launched after the claims were read is %+v; want its launch's Sandbox %s kept, its volume and session with it", s, launched.UID)
 	}
 
-	g.store.retire(controllerToken)
+	g.store.forget(controllerToken)
 	if err := g.r.ReconcileOrphans(g.ctx, known, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -962,8 +962,8 @@ func TestTheOrphanSweepKeepsTheSandboxOfAControllerLaunchedSinceItsClaimsWereRea
 }
 
 // The sweep's read of the controller's claim before the pod's launch turn is only its fast path, as
-// the issue path's first TreeLive is: a claim stored unretired while the sweep waits for the turn —
-// the keeper's retry of a retired controller, written launching before its launch begins — is read
+// the issue path's first TreeLive is: a claim stored live while the sweep waits for the turn —
+// the keeper's retry of a controller, written launching before its launch begins — is read
 // again under the turn, and the Sandbox stays though nothing has written it since the listing.
 func TestTheOrphanSweepReadsTheControllersClaimAgainUnderThePodsLaunchTurn(t *testing.T) {
 	t.Parallel()
@@ -999,18 +999,18 @@ func TestTheOrphanSweepReadsTheControllersClaimAgainUnderThePodsLaunchTurn(t *te
 	}
 }
 
-// answeringStore is the rig's store whose first ClaimUnretired closes answered once that read has
-// its answer.
+// answeringStore is the rig's store whose first ClaimLive closes answered once that read has its
+// answer.
 type answeringStore struct {
 	*fakeStore
 	answered chan struct{}
 	once     sync.Once
 }
 
-func (s *answeringStore) ClaimUnretired(ctx context.Context, token claim.Token) (bool, error) {
-	unretired, err := s.fakeStore.ClaimUnretired(ctx, token)
+func (s *answeringStore) ClaimLive(ctx context.Context, token claim.Token) (bool, error) {
+	live, err := s.fakeStore.ClaimLive(ctx, token)
 	s.once.Do(func() { close(s.answered) })
-	return unretired, err
+	return live, err
 }
 
 // Releasing the controller deletes its Sandbox under the pod's launch turn, as every relaunch, issue

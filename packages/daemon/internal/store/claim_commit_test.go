@@ -40,7 +40,7 @@ func TestAClaimWriteWhoseCommitReplyIsLostWakesItsRoleHolders(t *testing.T) {
 	defer cancel()
 	fired := fault.HoldReply("insert into outbox", 300*time.Millisecond)
 	done := make(chan error, 1)
-	go func() { done <- faulted.PutClaim(ctx, holderClaim(supervise.StateRegistered, "ses-1")) }()
+	go func() { done <- claimWritten(faulted.PutClaim(ctx, holderClaim(supervise.StateRegistered, "ses-1"))) }()
 	testdb.Met(t, fired)
 	testwait.Eventually(t, "the claim's role-holder publication to be visible", func() bool {
 		return slices.Equal(queuedRoleHolders(t, st), []string{holderIssue})

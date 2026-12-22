@@ -41,15 +41,15 @@ func TestAReturnWhileTheRetroRunsKeepsItOpenAndTakesItsReport(t *testing.T) {
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
 	r.runStep("tester", answerPass, phase.Accepting)
 
-	// Keep the retro unsent until the merger takes its phase task: the implementer's pod is
-	// released, so the retro waits for the implementer's relaunch.
-	r.releaseIdlePod(implementer)
+	// Keep the retro unsent until the merger takes its phase task: the implementer's claim is
+	// queued with no process, so the retro waits for the implementer's relaunch.
+	r.endIdleWorker(implementer)
 
 	if into := r.signOff(r.key); into != phase.Merging {
 		t.Fatalf("the owner's sign-off of %s moved it into %s, want merging", r.key, into)
 	}
 
-	// The merger takes its phase task while the implementer waits for ready after release.
+	// The merger takes its phase task while the implementer waits for ready after its relaunch.
 	// Reattach the implementer only then, so the retro runs beside the merger's turn.
 	merger := r.worker(claim.RoleMerger)
 	takeText(merger)

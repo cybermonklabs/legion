@@ -263,7 +263,7 @@ func (m *Machine) ensureEnrolled(ctx context.Context) error {
 	}
 	// An enrollment this claim already holds is kept only while the claim holds its session: one a
 	// daemon from before the hold enrolled under a name another claim holds, or no claim does, is
-	// revoked at the broker, since its process, which the boot could not suspend, keeps that
+	// revoked at the broker, since its process, which the boot could not stop, keeps that
 	// enrollment's file and renewer across connections and would go on reading what it adopted
 	// (review rounds 12 to 14 of #4220, revokeUnheld). The hold is asked once per session when held
 	// (Machine.heldNames), so a claim holding its session pays nothing here. A store that does not

@@ -1,0 +1,42 @@
+kind: Fixed
+body: |-
+    A restarted daemon relaunches each launch the previous daemon began and never finished. Where
+    the database did not answer one of that relaunch's calls, the role stayed queued with no
+    process until its next start or the next restart. The calls are the relaunch's admission and
+    the write of a taken-back task that goes with it, the tree lifecycle check, the read of whether
+    the role holds its session where the relaunch leaves that session, and the read of the
+    production check look that the role's task names or the retirement of that task. The daemon
+    now tries the relaunch again every `probe_interval_seconds` until the database answers, with the
+    role waiting `launching` meanwhile, and writes no start of its own for it. The same holds for a
+    launch that the window after a refused claim write held back to its end, whatever asked for it:
+    a workflow start, a person's or the controller's retry, or the boot's relaunch. Such a request
+    was already answered, so where the database did not answer the launch at the window's end, the
+    role stayed queued or failed as the request found it; the daemon now settles the role again
+    there and tries the launch again every `probe_interval_seconds`. One exception to both: where
+    the database refuses a claim write of another decision while such a retry waits, such as a task
+    delivered with its row, the daemon rebuilds the role from its row, which still holds the queued
+    or failed state the launch found, and the retry is dropped until the role's next start or the
+    next restart. A restart cannot take the in-memory wait for an unfinished launch of the session
+    the request is leaving. A refusal is still not retried, even when a later call of the same
+    launch gets no answer, such as retiring the refused start's old task. A relaunch waiting with no
+    process that the tree's lifecycle refuses — a stale epoch, a closed or an absent lifecycle — now
+    ends the role's session and leaves it queued, as a reserved cleanup already did, instead of
+    retrying every `probe_interval_seconds` without end. Where the tree reopened at a later epoch
+    and a start of the reopened run left its task on the waiting role — a task of the reopened run's
+    work that the issue's record still holds — the role is admitted at the open epoch and launched
+    for that task instead, for the task's own agent and with its budgets started afresh; where that
+    admission waits for the database or for the role's session to be freed, it is tried again every
+    `probe_interval_seconds`, and a cleanup of the tree reserved meanwhile ends the role's session.
+    An admission that moves a role into `queued` from another state now also ends, in the daemon's
+    memory, the Envoy message mark that the row's write ends, so the role's next wake is no longer
+    paced as a message's while its row holds no mark. New
+    log lines: `supervise: the store did not answer the boot's relaunch of a launch the previous
+    daemon left; trying it again at the probe interval`, `supervise: the store did not answer the
+    launch made at the window's end; trying it again at the probe interval`, `supervise: the tree's
+    lifecycle refuses the relaunch of a claim whose process is let go; ending the claim's session`,
+    `supervise: the tree reopened at a later epoch while the claim's launch waited, and the claim
+    holds a task of the open run; admitting it at the open epoch for that task`, and `supervise: the
+    admission at the open epoch waits; trying the relaunch again at the probe interval`.
+time: 2026-12-19T18:45:52Z
+custom:
+    Issue: INFRA-3570

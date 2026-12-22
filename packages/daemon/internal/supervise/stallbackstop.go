@@ -25,7 +25,7 @@ func (s StepRecord) LastStep() time.Time {
 // once the machine has done it (Deps.StallBackstopped, the daemon's stallBackstopped): the
 // record the request carried, the moment the machine judged from, the bound it passed, the
 // end the machine reached — relaunched, the relaunch parked on the wake pacing, the relaunch
-// waiting at its issue pod's gate, the relaunch still to make, suspended, or the claim failed
+// waiting at its issue pod's gate, the relaunch still to make, or the claim failed to start
 // (ProcessEnd) — the moment a parked launch's turn comes, whether the process that end let go was
 // left possibly running, and what the replacement charged the claim on its way to that end. The
 // owner's notice is written from this and not from what the sweep asked for, because the sweep
@@ -82,16 +82,16 @@ type StallBackstopStop struct {
 // wake with a launch that does what the parked one was already going to do. A relaunch parked on
 // the pacing leaves the claim working, so without this guard every sweep of a wave would raise
 // another. Nothing is lost by returning, and nothing is owed to this request: the wake standing
-// over the claim is what decides the turn — its own turn replaces the stalled process, unless a
-// suspension already waiting or the tree's close ends the claim there instead (wakeNow, letGo) —
+// over the claim is what decides the turn — its own turn replaces the stalled process, unless
+// the tree's close ends the claim there instead (wakeNow, letGo) —
 // and a claim that turn leaves working — a relaunch its own lifecycle recheck refused, which
 // keeps the process it found — is swept again at the next tick, since this pass posts over
 // every claim still in a turn past its bound.
 //
 // What it does when it does act is exactly what a daemon-made replacement does (replaceProcess):
 // the turn in flight is interrupted, so the task it was serving goes back to waiting and the
-// relaunched agent is sent it again; a held suspension ends in a suspension (endHeld); and
-// otherwise the recorded session is resumed on a new process. The stop itself charges nothing —
+// relaunched agent is sent it again, and the recorded session is resumed on a new process. The
+// stop itself charges nothing —
 // not a launch failure, and not a death with work outstanding (chargeDeath) — which is the whole
 // reason this path is replaceProcess and not the death path: the worker's own ladder already
 // ends its process twice before the daemon is reached (the plugin's stall watch), so a stall
@@ -108,9 +108,9 @@ type StallBackstopStop struct {
 // the turn's task taken back with the relaunch parked on the pacing, and the turn ended — are
 // not the same news. What is told is the end the machine reached and never whether the writes
 // that end needed all landed (replaceProcess, ProcessEnd): a launch whose write the store
-// refused, a launch that ran the claim's budget out, and a held suspension whose write failed
-// have each ended the worker's turn, and the one thing the owner must not be left with is a
-// worker that stopped and nobody told. The one end told to nobody is the replacement that
+// refused and a launch that ran the claim's budget out have each ended the worker's turn, and the
+// one thing the owner must not be left with is a worker that stopped and nobody told. The one end
+// told to nobody is the replacement that
 // changed nothing — the take-back refused or the lifecycle recheck refused (EndNotMade) — which
 // leaves the record as it found it, so the next sweep posts over it again.
 //
@@ -128,10 +128,9 @@ type StallBackstopStop struct {
 // went through it, so steppedAt covers exactly what the stored record holds beyond the claim's
 // own copy.
 //
-// It never waits for the turn to end. A suspension that arrives mid-turn is held for that turn
-// and bounded by a deadline (holdSuspension, whose deadline only moves earlier); this request
-// carries its deadline already passed — the recorded last step plus the role's bound — because
-// the turn it exists for is one that never ends, and a request held for it would wait for ever.
+// It never waits for the turn to end: this request carries its deadline already passed — the
+// recorded last step plus the role's bound — because the turn it exists for is one that never
+// ends, and a request held for it would wait for ever.
 //
 // The launch lets the stalled process go as one whose turn showed no progress for the role's
 // bound, or whose claim did where this decision finds the claim working for a compaction with no
@@ -153,7 +152,6 @@ func (m *Machine) backstopStalledTurn(ctx context.Context, ev StallBackstop) err
 			"kind", m.wake.kind, "due", m.wake.due(), "bound", ev.Bound, "deadline", ev.Deadline, "lastStep", last)
 		return nil
 	}
-	suspended := m.held != nil
 	// The claim's process is read through a guard, and the two reads this recovery's own other
 	// entries make are too (repoint, displaced, noProcessRecorded). No live path reaches any of
 	// the three with no process recorded: the sweep posts this event only over a claim in
@@ -175,7 +173,7 @@ func (m *Machine) backstopStalledTurn(ctx context.Context, ev StallBackstop) err
 	m.log.Warn("supervise: the daemon's stall backstop ends a turn whose agent stopped stepping; the task it was serving stays owed",
 		"incarnation", incarnation, "bound", ev.Bound, "deadline", ev.Deadline,
 		"lastStep", last, "turnStartedAt", ev.Step.TurnStartedAt, "tool", ev.Step.Tool, "callId", ev.Step.CallID,
-		"callStartedAt", ev.Step.StartedAt, "heldSuspension", suspended)
+		"callStartedAt", ev.Step.StartedAt)
 	// What this replacement charges is read across it: the claim's budget holds every launch
 	// failure of the claim's life, and the owner of a stalled worker is told what this one
 	// replacement took out of it (StallBackstopStop.LaunchFailures).

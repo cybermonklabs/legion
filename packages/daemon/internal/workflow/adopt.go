@@ -354,7 +354,7 @@ func reparentedWords(issue, parent, tree, ran string, version int) string {
 // adopted record is (moveIntoTree): it takes its next generation, with no linger, hold or Dispatch
 // chain (record.Issue.Ancestry: a member waits in no line), no hand-over fence and its generation's
 // facts cleared. That generation fences each row of the old tree that compares the issue's
-// generation, but for the old tree's suspend and tree-close rows, which still stop a claim standing
+// generation, but for the old tree's end_session and tree-close rows, which still stop a claim standing
 // in that tree (the daemon outbox's stopInLeftTree); the old tree's workspace removal is fenced by
 // its tree and linger instead (record.WorkspaceRemove). A todo record enters the tree's run
 // admitted, as an unrecorded todo child does
@@ -393,10 +393,10 @@ func (e *Engine) Adopt(ctx context.Context, tx pgx.Tx, issue, root record.Issue,
 //
 // The record takes its next generation, with its hand-over fence deleted and its generation's facts
 // cleared. That generation fences each row of the old tree that compares the issue's generation,
-// but for the old tree's suspend and tree-close rows, which still stop a claim standing in that tree
+// but for the old tree's end_session and tree-close rows, which still stop a claim standing in that tree
 // (the daemon outbox's stopInLeftTree); the old tree's workspace removal is fenced by its tree and
 // linger instead (record.WorkspaceRemove). Before
-// that generation is written, StopLeftTree queues the old tree's suspend for every role. A prior
+// that generation is written, StopLeftTree queues the old tree's end_session for every role. A prior
 // old-tree stop can finish without acting, and the new generation can fence an old issue close.
 // A todo record enters the tree admitted on the repository it was first recorded with (enterChild,
 // RecordedFact, recordedResolution), as an unrecorded todo child does. It starts its first phase at
@@ -454,13 +454,13 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 	return e.WriteIssue(ctx, tx, member)
 }
 
-// StopLeftTree queues the old tree's suspend of every role left can hold. Every request names
+// StopLeftTree queues the old tree's end_session of every role left can hold. Every request names
 // left's tree and generation, so a run of the tree it enters does not read it. The rows remain
 // necessary because the new tree can be held before its first start while a prior old-tree stop
 // already finished without acting. The outbox decides whether a claim still stands in the old tree
 // when it executes the request.
 func (e *Engine) StopLeftTree(ctx context.Context, tx pgx.Tx, left record.Issue) error {
-	return e.everyClaim(ctx, tx, left, "suspend", fmt.Sprintf("%s left tree %s", left.Key, left.Tree))
+	return e.everyClaim(ctx, tx, left, "end_session", fmt.Sprintf("%s left tree %s", left.Key, left.Tree))
 }
 
 // joinedTheTree is the child-status notice an adoption sends about an issue a tree takes: the owner

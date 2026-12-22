@@ -79,7 +79,7 @@ func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
 	approvedGate(t, pool, "ACME-6")
 	turnStart := fixedNow.Add(-30 * time.Minute)
 	records := claimStore(t, pool)
-	if err := records.PutClaim(context.Background(), supervise.Claim{Token: acmeToken(t, "ACME-5", claim.RoleImplementer),
+	if _, err := records.PutClaim(context.Background(), supervise.Claim{Token: acmeToken(t, "ACME-5", claim.RoleImplementer),
 		Project: acmeProjectToken(t), Tree: "ACME-5", Issue: "ACME-5", Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1,
 		State: supervise.StateWorking, Session: "ses_implementer_5", LastTurnStart: turnStart}); err != nil {
 		t.Fatalf("record the implementer's claim of ACME-5: %v", err)

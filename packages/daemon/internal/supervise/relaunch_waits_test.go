@@ -136,7 +136,7 @@ func TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath
 		})
 	}
 	t.Run("the death's take-back landed; the pause's gate holds the relaunch, and the pause ends", func(t *testing.T) {
-		h, flag, stops := pauseHarness(t, queuedClaim(), pacedDeps(wakeRate))
+		h, flag := pauseHarness(t, queuedClaim(), pacedDeps(wakeRate))
 		h.reach(StateWorking)
 		flag.set(7)
 		h.observe(runtime.Gone)
@@ -144,12 +144,12 @@ func TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath
 		gated := h.m.wake != nil && h.m.wake.pause == 7
 		h.m.mu.Unlock()
 		if !gated || !h.armed(TimerPause) {
-			t.Fatal("the death's relaunch is not held by the pause's gate with the gate's stop posted, want both")
+			t.Fatal("the death's relaunch is not held by the pause's gate with the gate's end posted, want both")
 		}
 		starts := h.starts(h.token)
 		report(t, h, 0)
 		if h.armed(TimerPause) {
-			t.Fatal("the gate's stop of the claim is still posted, want it given up with the dropped relaunch")
+			t.Fatal("the gate's end of the claim is still posted, want it given up with the dropped relaunch")
 		}
 		sentAgain(t, h)
 		flag.set(0)
@@ -157,7 +157,7 @@ func TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath
 		h.advance(testProbe)
 		h.wantStarts(h.token, starts)
 		h.wantState(StateWorking)
-		stops.wantStops(t)
+		h.wantNoEnd()
 		sendsWhole(t, h, sentAgainTask+task, StreamTurnEnd{Claim: h.token})
 		sendsWhole(t, h, next, StreamTurnStart{Claim: h.token}, StreamTurnEnd{Claim: h.token}, RequestDeliver{Claim: h.token, Task: next})
 	})
@@ -245,25 +245,20 @@ func TestASweepReportThatFindsTheProcessRunningKeepsALaunchNoDeathRaised(t *test
 }
 
 // A relaunch the pause's gate held that a running report dropped (dropOutlivedRelaunch) takes the
-// gate's own stop of the claim with it, so the live claim is the pause's own stop's to end: the
-// request the daemon's pause_stop row sends, and sends again while the claim holds it (By
-// released, the pause's id, no deadline). That request stops the claim through the pause's stop
-// transaction: an idle claim at once, and a claim in a turn at that turn's end, whether the stop
-// came after the report or was held before it, since the drop leaves a held stop standing. The
-// claim holds no task, so the stop owes the role no launch: none is owed for the relaunch the
-// report dropped, and no launch starts while the pause stands. (A claim that still holds the task
-// a death took back is owed a launch for that task at the resume, decision 6: holdsTask.)
+// gate's own end of the claim with it, so the live claim is the pause's own end's to end: the
+// request the daemon's pause row sends, and sends again while the claim answers ErrInTurn. That
+// request ends the idle claim's session at once; a claim in a turn answers ErrInTurn and is ended
+// once its turn is over. The claim holds no task, and no launch starts while the pause stands.
 //
-// The negative controls: dropOutlivedRelaunch leaving the relaunch on the machine fails every row,
-// the stop owing the role that launch; and dropOutlivedRelaunch dropping a held suspension with
-// the relaunch fails the row whose stop was held before the report, the claim left running.
-func TestAPausesOwnStopEndsTheLiveClaimWhoseGateHeldRelaunchARunningReportDropped(t *testing.T) {
+// The negative control: dropOutlivedRelaunch leaving the relaunch on the machine fails every row,
+// the gate's end ending the claim before the pause's own.
+func TestAPausesOwnEndEndsTheLiveClaimWhoseGateHeldRelaunchARunningReportDropped(t *testing.T) {
 	t.Parallel()
 	// gated stands the claim idle, or in a turn of its own over no task, while the project is
 	// paused: its process is reported gone, and the pause's gate holds the death's relaunch.
-	gated := func(t *testing.T, inTurn bool) (*harness, *stopTransaction) {
+	gated := func(t *testing.T, inTurn bool) *harness {
 		t.Helper()
-		h, flag, stops := pauseHarness(t, queuedClaim(), pacedDeps(wakeRate))
+		h, flag := pauseHarness(t, queuedClaim(), pacedDeps(wakeRate))
 		h.reach(StateIdle)
 		h.reportActivity()
 		if inTurn {
@@ -275,75 +270,56 @@ func TestAPausesOwnStopEndsTheLiveClaimWhoseGateHeldRelaunchARunningReportDroppe
 		held := h.m.wake != nil && h.m.wake.pause == 7
 		h.m.mu.Unlock()
 		if !held || !h.armed(TimerPause) || !h.claim().DeathCharged || h.claim().Pending != nil {
-			t.Fatalf("the death left the claim holding %+v, want its relaunch held by the pause's gate with that gate's stop posted, the death charged and no task held",
+			t.Fatalf("the death left the claim holding %+v, want its relaunch held by the pause's gate with that gate's end posted, the death charged and no task held",
 				h.claim())
 		}
-		return h, stops
+		return h
 	}
 	// running is the sweep's report of the process running, which ends the death and drops the
-	// relaunch with the gate's stop.
+	// relaunch with the gate's end.
 	running := func(t *testing.T, h *harness) {
 		t.Helper()
 		h.conn.SetStreaming(true)
 		h.observe(runtime.Alive)
 		h.conn.SetStreaming(false)
 		if h.claim().DeathCharged || h.armed(TimerPause) {
-			t.Fatal("the report left the death charged or the gate's stop posted, want both gone with the dropped relaunch")
+			t.Fatal("the report left the death charged or the gate's end posted, want both gone with the dropped relaunch")
 		}
+		h.wantNoEnd()
 	}
-	// held is the pause's own stop meeting the claim in its turn: held for the turn's end.
-	held := func(t *testing.T, h *harness) {
+	// ended fails unless the claim's session is ended, kept, and nothing starts once the probe
+	// interval has passed.
+	ended := func(t *testing.T, h *harness, starts int) {
 		t.Helper()
-		if err := h.handle(pauseStop(h.token, 7)); !errors.Is(err, ErrSuspendHeld) {
-			t.Fatalf("the pause's stop of the claim in its turn answered %v, want it held for the turn's end", err)
-		}
-	}
-	// stopped fails unless the claim is suspended for the pause through its stop transaction,
-	// owing no launch, and nothing starts once the probe interval has passed.
-	stopped := func(t *testing.T, h *harness, stops *stopTransaction, starts int) {
-		t.Helper()
-		h.wantState(StateSuspended)
-		if by := h.claim().SuspendedBy; by != SuspendedByReleased {
-			t.Fatalf("the claim is suspended by %q, want released", by)
-		}
-		stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7, LaunchOwed: false}, landed: true})
+		h.wantSessionEnded(session)
 		h.advance(testProbe)
 		h.wantStarts(h.token, starts)
 	}
-	t.Run("idle: the pause's stop after the report stops the claim at once", func(t *testing.T) {
-		h, stops := gated(t, false)
+	t.Run("idle: the pause's end after the report ends the session at once", func(t *testing.T) {
+		h := gated(t, false)
 		starts := h.starts(h.token)
 		running(t, h)
-		h.must(pauseStop(h.token, 7))
-		stopped(t, h, stops, starts)
+		h.must(pauseEnd(h.token, 7))
+		ended(t, h, starts)
 	})
-	t.Run("in a turn: the pause's stop after the report stops the claim at the turn's end", func(t *testing.T) {
-		h, stops := gated(t, true)
+	t.Run("in a turn: the pause's end after the report waits out the turn", func(t *testing.T) {
+		h := gated(t, true)
 		starts := h.starts(h.token)
 		running(t, h)
-		held(t, h)
-		h.wantState(StateWorking)
-		stops.wantStops(t)
-		h.must(StreamTurnEnd{Claim: h.token})
-		stopped(t, h, stops, starts)
-	})
-	t.Run("in a turn: the pause's stop held before the report stops the claim at the turn's end", func(t *testing.T) {
-		h, stops := gated(t, true)
-		starts := h.starts(h.token)
-		held(t, h)
-		running(t, h)
-		if pause, holds := h.heldPause(); !holds || pause != 7 {
-			t.Fatalf("the report left held pause %d (held %v), want the pause's stop still held for the turn", pause, holds)
+		if err := h.handle(pauseEnd(h.token, 7)); !errors.Is(err, ErrInTurn) {
+			t.Fatalf("the pause's end of the claim in its turn answered %v, want ErrInTurn", err)
 		}
+		h.wantState(StateWorking)
 		h.must(StreamTurnEnd{Claim: h.token})
-		stopped(t, h, stops, starts)
+		h.wantState(StateIdle)
+		h.must(pauseEnd(h.token, 7))
+		ended(t, h, starts)
 	})
 }
 
 // A task a false death took back goes to the process a read found running behind the one
 // sentence of a task sent again (EndedWork.SentAgain), and it keeps that sentence until a turn
-// runs it to its result, the process is let go or the task retires
-// (dispatch://INFRA-1117/comment/71ee0bb6-4a7e-4e7c-839e-43bf45039938). The mark names the task's
+// runs it to its result, the process is let go or the task retires. The mark names the task's
 // id, which the task keeps: a provider error that ends the turn of the task sent again takes the
 // task back (takeBackPending), so the ladder's send carries the sentence, then the provider's,
 // and a send that rewrites the task for news of the approved design the record no longer reads as
@@ -865,10 +841,10 @@ func TestTheBootsReplayOfAnEndFromOutsideThePodMarksNoDeathsRelaunch(t *testing.
 func TestADeathsRelaunchParkedAtItsPodsGateIsDroppedByNoReport(t *testing.T) {
 	t.Parallel()
 	h := podHarness(t, "")
-	first, second := h.podRole(claim.RoleArchitect, StateSuspended), h.podRole(claim.RoleImplementer, StateSuspended)
+	first, second := h.endedPodRole(claim.RoleArchitect), h.endedPodRole(claim.RoleImplementer)
 	h.runs(second)
 	dead := *second.m.View().Claim.Locator
-	h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
+	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
 	h.wantStarts(first.token, 1)
 	h.parks(second, RuntimeObservation{Observation: runtime.Observation{Locator: dead, Kind: runtime.Gone, At: h.clock.Now()}}, 1)
 	// parked is whether the second's machine holds a start parked at the gate.

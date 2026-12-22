@@ -24,20 +24,6 @@ type owedClaimWrite struct {
 	// first is still owed adds its report here instead of replacing it, since the two name
 	// different transitions and the daemon acts on each.
 	reports []owedReport
-	// stops are the project pause's stops whose transaction did not land (Deps.PauseStopped,
-	// decision 6 of dispatch://INFRA-3759's plan), oldest first and one per pause, each with the
-	// pause's id and whether the role is owed a launch. While any is owed, every claim write the
-	// machine makes is that transaction (putStops): the repair, and each write that settles this
-	// mark when it lands — putClaim, putClaimAndPending, and retirePending, which writes them
-	// before its retirement — so no write of a stopped claim lands without the pause's records,
-	// and the one that lands is the repair, as this mark's rule is. A write that settles no mark
-	// leaves them where they are: queue, takeBackPending, interrupted and providerErrorClears
-	// write the claim beside a delivery and settle nothing, and an admission (revive) and a
-	// release of names (ReleaseNames) that land while a stop is owed leave the mark standing, so
-	// the stop stays owed and the next repair makes it. Each goes off the mark as its own
-	// transaction lands, so a stop of one pause is never written twice for a later one that
-	// fails.
-	stops []PauseStop
 	// retire is the id of the delivery a retirement whose write was owed dropped from memory
 	// (retirePending), "" for none. Memory holds the claim retired from that task, so the repair
 	// makes the retirement itself (Store.RetireDelivery, repairRetirement), which deletes the
@@ -119,7 +105,7 @@ const claimWriteAgainLine = "supervise: a claim write the bound cut short; makin
 // alone, and each failure's line carries its own.
 //
 // It is split out of claimWriteFailed for callers that put the failure to the rule and keep an
-// owed failure in their own way (repair, retirePending, suspendOverADeadProcess).
+// owed failure in their own way (repair, retirePending, endOverADeadProcess).
 //
 // A write the daemon's own stop cut short is logged at Info instead. The stop cancels the context
 // the machine was built with (supervision.halt in internal/daemon), and the context of each
@@ -151,7 +137,7 @@ func (m *Machine) oweWrite(method string, err error) {
 // over the claim's row (settleRefusal). A nil err is no failure, and is returned nil.
 //
 // It is the rule's form for a write whose failure leaves memory ahead of the row and nothing else
-// to say so: persist, persistStop, a confirmation (confirmCarrying), a provider error's note
+// to say so: persist, a confirmation (confirmCarrying), a provider error's note
 // (providerErrorClears) and a running verdict's write of what it cleared with the delivery whose
 // marks it changed (writeCleared), whose claim and delivery memory both changed first, and a
 // project pause's stop that a retirement writes first (retirePending). A write whose owed failure
@@ -175,13 +161,43 @@ func (m *Machine) claimWriteFailed(method string, err error) error {
 // the next claim write must carry keeps that obligation (writeCarried, carryPending); and an
 // admission (revive) and a release of names (ReleaseNames) write a claim to which nothing of their
 // decision has been added yet, since each joins memory only once its transaction lands, so a write
-// that failed owed leaves memory as the row holds it and nothing to make again.
+// that failed owed leaves memory as the row holds it and nothing to make again. The take-back and
+// the admission, two writes on the road of a launch, put it through writeUnanswered.
 func (m *Machine) writeFailed(method string, err error) error {
 	if err != nil {
 		m.sortWriteFailure(method, err)
 	}
 	return err
 }
+
+// writeUnanswered is writeFailed for a write on the road of a launch, before the launch is written:
+// a failure the rule owes is returned as one the store did not answer (storeUnanswered).
+func (m *Machine) writeUnanswered(method string, err error) error {
+	if err != nil && m.sortWriteFailure(method, err) == WriteOwed {
+		return storeUnanswered{err}
+	}
+	return err
+}
+
+// storeUnanswered is err, the failure of a store call on the road of a launch that the store did
+// not answer: a claim write the rule owes (writeUnanswered: the admission, and the take-back
+// written before it, which a release of names writes too), a retirement of a task the rule owes
+// (retirePending: in the settle at the head of a decision, after its row, and before a retry of the
+// boot's relaunch or a revive at the window's end after a refused claim write launches, which
+// retires the task an end of the session leaves, a refusal's end among them, and wherever else a
+// decision retires one), or a read that failed — the launch's lifecycle check (relaunchRefused),
+// the read of the session a forget asks (mayForget) and the read of a production check look
+// (settle, at each of its runs). It reads as err does, its text and every error it wraps, so a
+// caller that reads err finds what it found before. errors.As finds it anywhere in a decision's
+// answer, a join with a refusal included, so a reader that tells a launch the store left unmade
+// from one an answer decided reads the refusals too (launchUnmade): the boot's relaunch of a
+// launch it released (relaunchUnmade) and a request's revive at the window's end after a refused
+// claim write (reviveAfterWindow), each of which makes the unmade launch again. It is made by value
+// over a non-nil err: an errors.As target of this type does not find a *storeUnanswered, and the
+// zero value's Error panics.
+type storeUnanswered struct{ error }
+
+func (e storeUnanswered) Unwrap() error { return e.error }
 
 // sortWriteFailure is the rule applied to err, a failure of the claim write method: the kind it
 // is under fault.ClaimWrite, with a refusal logged and told once (refusedWrite). refusedWrite is
@@ -278,8 +294,8 @@ func (m *Machine) oweDurableState(state ClaimState) {
 // A failure the rule refuses drops the mark: the store, the server or the driver judged the row
 // memory holds, and would refuse the same write again, so keeping the mark would only buy the same
 // refusal at every decision from here on. The reports the mark held go with it, and the refusal's
-// line carries how many of them there were (droppedReports) and how many of the pause's stops
-// (droppedStops), because that line is the whole record of what was lost: a line naming only the
+// line carries how many of them there were (droppedReports), because that line is the whole
+// record of what was lost: a line naming only the
 // write would leave no trace that anything went with it — the states and the generations those
 // reports carried are gone from the daemon the moment the mark is. Memory does not stay ahead of
 // the row: the refusal stands for the rest of the decision (Machine.refusal), its caller decides
@@ -290,7 +306,7 @@ func (m *Machine) repair(ctx context.Context) {
 	if m.owedWrite == nil {
 		return
 	}
-	if m.owedWrite.retire == "" || len(m.owedWrite.stops) > 0 {
+	if m.owedWrite.retire == "" {
 		if !m.repairWrite(ctx) {
 			return
 		}
@@ -339,7 +355,7 @@ func (m *Machine) repairRetirement(ctx context.Context) {
 		c.CompletedPhase = completion
 		c.CompletionWrite = completion
 	}
-	err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.RetireDelivery(ctx, c, id) })
+	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) { return m.deps.Store.RetireDelivery(ctx, c, id) })
 	switch {
 	case err == nil:
 		m.confirmWork(c.WorkAdvance)
@@ -373,7 +389,7 @@ func (m *Machine) repairFailed(method string, err error) {
 // dropOwedWrite is a repair the store refused: the refusal logged and told once (refusedWrite),
 // with what the dropped mark held on its line, and the mark dropped.
 func (m *Machine) dropOwedWrite(method string, err error) {
-	m.refusedWrite(method, err, "droppedReports", len(m.owedWrite.reports), "droppedStops", len(m.owedWrite.stops))
+	m.refusedWrite(method, err, "droppedReports", len(m.owedWrite.reports))
 	m.owedWrite = nil
 }
 
@@ -514,9 +530,8 @@ const (
 	RuleJSONEncode = "json-encode"
 	// RuleWorkRevision is a work operation or completion that no longer matches the stored revision.
 	RuleWorkRevision = "work-revision"
-	// RulePauseStop is a project pause's stop whose records the store does not take
-	// (Deps.PauseStopped): a stop that names no claim, a backstop of another issue or role, a
-	// lock of no issue key, a pause no row holds.
+	// RulePauseStop is a project pause's records the store does not take: a stop that names no
+	// claim, a lock of no issue key, a pause no row holds.
 	RulePauseStop = "pause-stop"
 	// RuleOtherDelivery is a retirement the store refused because the claim's row holds another
 	// delivery than the one the retirement deletes (ErrOtherDelivery), which a repair's retirement
@@ -540,7 +555,7 @@ type WriteRefusal struct {
 	// Claim is the claim as memory held it at the refusal: the claim the write tried to record.
 	Claim Claim
 	// Store is the store call that was refused (PutClaim, PutDelivery, PutClaimAndDelivery,
-	// RetireDelivery, MarkDeliveryRan, AdmitClaim, ReleaseHolds, PauseStopped).
+	// RetireDelivery, MarkDeliveryRan, AdmitClaim, ReleaseHolds).
 	Store string
 	// Stored is the state the claim's row last held (Machine.rowState).
 	Stored ClaimState

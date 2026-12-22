@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"slices"
 	"testing"
 	"time"
 
@@ -54,118 +53,35 @@ func queueTriedStartNaming(t *testing.T, st *Store, id int64, role claim.Role, n
 	}
 }
 
-// suspendedImplementer stores the root issue's implementer claim suspended by suspendedBy.
-func suspendedImplementer(t *testing.T, st *Store, suspendedBy supervise.SuspendSource) {
+// endedImplementer stores the root issue's implementer claim queued: its session ended.
+func endedImplementer(t *testing.T, st *Store) {
 	t.Helper()
-	if err := st.PutClaim(context.Background(), supervise.Claim{Token: claim.Token("legion-legion-legion-208-implementer"),
+	if _, err := st.PutClaim(context.Background(), supervise.Claim{Token: claim.Token("legion-legion-legion-208-implementer"),
 		Project: "legion", Tree: rootIssue, Issue: rootIssue, Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1,
-		State: supervise.StateSuspended, SuspendedBy: suspendedBy}); err != nil {
+		State: supervise.StateQueued}); err != nil {
 		t.Fatal(err)
 	}
 }
 
 // A start that waits because the issue's pod was built before its role is no delivery the pod
 // waits for: the pod cannot run it, and only its round or its release lets it start, so the idle
-// rule for a pod with no live claim must not wait on it. The view names such a start's role, and
-// the reason of the pod's running hold streak. The wait is the row's awaits_pod_since alone
-// (pods.StartWaitsForPodSQL): a start of the tester whose last error reads as the same wait, but
-// whose try did not record one, waits for its delivery as any start does, and the view names no
-// wait of it. The control is the readers testing the text again, which reads the tester's row as a
-// wait for the pod.
+// rule for a pod with no live claim must not wait on it. The wait is the row's awaits_pod_since
+// alone (pods.StartWaitsForPodSQL): a start of the tester whose last error reads as the same wait,
+// but whose try did not record one, waits for its delivery as any start does. The control is the
+// readers testing the text again, which reads the tester's row as a wait for the pod.
 func TestTheIdleViewCountsAStartThatWaitsForItsPodAsNoDelivery(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
-	ctx := context.Background()
 	openRunningTree(t, st)
-	suspendedImplementer(t, st, supervise.SuspendedByOperator)
+	endedImplementer(t, st)
 	queueTriedStart(t, st, 31, "checker", waitText("checker"), true)
 
-	view := idleViewOf(t, st, rootIssue)
-	if view.Waiting {
+	if view := idleViewOf(t, st, rootIssue); view.Waiting {
 		t.Errorf("the view reads a delivery waiting, want none: the one start waits for its pod")
-	}
-	if want := []pods.PodWaitingStart{{Role: "checker", Slot: "checker"}}; !slices.Equal(view.WaitingStarts, want) {
-		t.Errorf("the view's starts waiting for the pod = %+v, want %+v", view.WaitingStarts, want)
-	}
-	if view.HeldFor != "" {
-		t.Errorf("the view's hold = %q, want none", view.HeldFor)
 	}
 
 	queueTriedStart(t, st, 32, claim.RoleTester, waitText(claim.RoleTester), false)
-	view = idleViewOf(t, st, rootIssue)
-	if !view.Waiting {
+	if view := idleViewOf(t, st, rootIssue); !view.Waiting {
 		t.Errorf("the view reads no delivery waiting, want the tester's start, whose try recorded no wait for the pod")
-	}
-	if want := []pods.PodWaitingStart{{Role: "checker", Slot: "checker"}}; !slices.Equal(view.WaitingStarts, want) {
-		t.Errorf("the view's starts waiting for the pod = %+v, want %+v: the tester's last error is no wait", view.WaitingStarts, want)
-	}
-
-	if err := st.RecordPodHold(ctx, PodHold{Project: "legion", Issue: rootIssue, Reason: "unowned_operator_suspended", At: time.Now().UTC()}); err != nil {
-		t.Fatal(err)
-	}
-	if view := idleViewOf(t, st, rootIssue); view.HeldFor != "unowned_operator_suspended" {
-		t.Errorf("the view's hold = %q, want unowned_operator_suspended", view.HeldFor)
-	}
-}
-
-// The view reads the slot each start that waits for the pod runs in: the slot of the claim its
-// row names (claim.Token.Slot), which can be no role's (`implementer-2`), and its role's own where
-// the row names none. It lists each role and slot once, in the order of their rows, so two starts
-// of the implementer in two slots are two, and two of one slot are one.
-func TestTheIdleViewReadsTheSlotOfEachStartThatWaitsForItsPod(t *testing.T) {
-	t.Parallel()
-	st := migratedStore(t)
-	openRunningTree(t, st)
-	suspendedImplementer(t, st, supervise.SuspendedByOperator)
-	second := claim.Token("legion-legion-legion-208-implementer-2")
-	queueTriedStart(t, st, 31, "checker", waitText("checker"), true)
-	queueTriedStartNaming(t, st, 32, claim.RoleImplementer, second, waitText(claim.RoleImplementer), true)
-	queueTriedStartNaming(t, st, 33, claim.RoleImplementer, second, waitText(claim.RoleImplementer), true)
-	queueTriedStart(t, st, 34, claim.RoleImplementer, waitText(claim.RoleImplementer), true)
-
-	view := idleViewOf(t, st, rootIssue)
-	want := []pods.PodWaitingStart{{Role: "checker", Slot: "checker"}, {Role: claim.RoleImplementer, Slot: "implementer-2"},
-		{Role: claim.RoleImplementer, Slot: claim.Agent(claim.RoleImplementer)}}
-	if !slices.Equal(view.WaitingStarts, want) {
-		t.Errorf("the view's waiting starts = %+v, want %+v", view.WaitingStarts, want)
-	}
-}
-
-// The release reads the same set at its boundary as the rule that holds a pod: a start that
-// waits for the pod, queued before the mark, does not overtake the release, where any other start
-// queued before it does, one whose last error reads as the wait but whose try recorded none among
-// them.
-func TestAReleaseIsNotOvertakenByAStartThatWaitsForItsPod(t *testing.T) {
-	t.Parallel()
-	const first, boundary, last = 18, 20, 22
-	for _, tc := range []struct {
-		name      string
-		other     string
-		want      ReleaseAct
-		wantCause ReleaseCause
-	}{
-		{name: "the start waits for its pod", want: ReleaseActs},
-		{name: "and another start waits on Dispatch", other: "Dispatch is down", want: ReleaseCancel, wantCause: ReleaseCauseOvertaken},
-		{name: "and another start's last error reads as the wait, with none recorded", other: waitText(claim.RoleTester),
-			want: ReleaseCancel, wantCause: ReleaseCauseOvertaken},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			st := migratedStore(t)
-			ctx := context.Background()
-			openRunningTree(t, st)
-			suspendedImplementer(t, st, supervise.SuspendedByReleased)
-			queueTriedStart(t, st, first-2, "checker", waitText("checker"), true)
-			if tc.other != "" {
-				queueTriedStart(t, st, first-1, claim.RoleTester, tc.other, false)
-			}
-			markRelease(t, st, first, boundary, last, 0, claim.RoleImplementer)
-			decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if decision.Act != tc.want || decision.Cause != tc.wantCause {
-				t.Errorf("the boundary = %s for %s, want %s for %s", decision.Act, decision.Cause, tc.want, tc.wantCause)
-			}
-		})
 	}
 }

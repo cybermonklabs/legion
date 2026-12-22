@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The tester and reviewer register in P0. An idle release suspends them and keeps the volume,
-// and the tester wakes and registers in P, the next pod of that volume. The tester answers the
+// The tester and reviewer register in P0. The daemon suspends them and the release of P0 keeps the
+// volume, and the tester wakes and registers in P, the next pod of that volume. The tester answers the
 // round. The implementer's first launch is refused for P. After the daemon restarts, P is
 // recreated, and the implementer's retry registers in the pod in P's place.
 //
@@ -79,7 +79,7 @@ func TestARestartBetweenTheKeptPodRecordAndTheRoundsEndStillNamesTheRoles(t *tes
 		t.Fatalf("the issue was written %q, want one message that its pod went", messages)
 	}
 	for _, want := range []string{"The pod that ran this issue's roles is gone",
-		holdName(t, implementer) + " (ready)", holdName(t, reviewer) + " (suspended)"} {
+		holdName(t, implementer) + " (ready)", holdName(t, reviewer) + " (queued)"} {
 		if !strings.Contains(messages[0], want) {
 			t.Errorf("the message does not say %q:\n%s", want, messages[0])
 		}
@@ -90,7 +90,7 @@ func TestARestartBetweenTheKeptPodRecordAndTheRoundsEndStillNamesTheRoles(t *tes
 }
 
 // Parking one role keeps the pod disk records because the issue can come back.
-// Closing the issue deletes both the marked and unmarked rows (forgetIdleRelease).
+// Closing the issue deletes both the marked and unmarked rows.
 func TestTheKeptPodRecordsGoWithTheIssuesWork(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -99,8 +99,8 @@ func TestTheKeptPodRecordsGoWithTheIssuesWork(t *testing.T) {
 	if !ok {
 		t.Fatalf("the runner's tree store is %T, want the store", runner.trees)
 	}
-	releasedClaim(t, sup, claim.RoleImplementer)
-	releasedClaim(t, sup, claim.RoleArchitect)
+	queuedClaim(t, sup, claim.RoleImplementer)
+	queuedClaim(t, sup, claim.RoleArchitect)
 	const first, later = "first-kept-pod", "later-kept-pod"
 	keptSince := time.Now().Add(-time.Hour)
 	for _, pod := range []string{first, later} {
@@ -121,7 +121,7 @@ func TestTheKeptPodRecordsGoWithTheIssuesWork(t *testing.T) {
 		t.Fatalf("later pod holds earlier work = %t (%v), want true", holds, err)
 	}
 
-	if err := runner.execute(ctx, mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "suspend", Tree: pauseIssue,
+	if err := runner.execute(ctx, mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "end_session", Tree: pauseIssue,
 		Role: claim.RoleArchitect, Generation: 1, Reason: "the tree was parked"}, time.Now())); err != nil {
 		t.Fatalf("the architect's suspend: %v", err)
 	}

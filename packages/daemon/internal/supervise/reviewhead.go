@@ -24,8 +24,8 @@ import (
 // turn left nothing running, so that process does at the recorded head what the turn left undone.
 //
 // The relaunch goes through the launch path every replacement takes (replaceProcess): it is paced
-// as every launch is (reserveWake), a held suspension ends it in a suspension, and the process it
-// lets go records what that ended (endReviewHead, endReviewTurn), which the next process is told.
+// as every launch is (reserveWake), and the process it lets go records what that ended
+// (endReviewHead, endReviewTurn), which the next process is told.
 //
 // The claim stores the head and generation of its launch. A restarter can
 // adopt a recorded process at the same head. A process with no recorded

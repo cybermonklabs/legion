@@ -350,7 +350,9 @@ func (c *convergeClaimant) endTurn() {
 		c.send(shimwire.PromptResult{ID: prompt, AgentInvoked: true})
 	}
 	testwait.Eventually(t, fmt.Sprintf("the %s out of its turn", c.role), func() bool {
-		return c.p.d.claim(c.token).State == string(supervise.StateIdle)
+		return claimHeldIn(c.p.d.claim(c.token), supervise.StateIdle, func() supervise.ClaimState {
+			return storedClaimState(t, c.p.st.Pool(), c.token)
+		})
 	})
 }
 
@@ -466,7 +468,7 @@ func (r *phaseEntryConvergeLive) theBackwardMoveQueuesTheImplementingEntry() {
 	r.test = r.servedClaimant(claim.RoleTester, "ses_tester", true)
 	testwait.Eventually(t, "the tester's agent answered its entry-1 task busy", func() bool {
 		c := r.d.claim(tester)
-		return c.State == string(supervise.StateWorking) && c.Pending != nil && c.Pending.ID == r.queued && c.Pending.DeliveredAt == nil
+		return c.InTurn && c.Pending != nil && c.Pending.ID == r.queued && c.Pending.DeliveredAt == nil
 	})
 	if sent := r.test.drainPrompts(); len(sent) != 0 {
 		t.Fatalf("the tester took %s, want its agent's busy answer: it is in a turn of its own", sent[0].DeliveryID)
@@ -693,10 +695,10 @@ func (r *phaseEntryConvergeLive) aDeletedStartRowLosesNoWork() {
 	t := r.t
 	ctx := context.Background()
 	implementer := r.token(claim.RoleImplementer)
-	before := r.d.claim(implementer)
-	if before.State != string(supervise.StateIdle) || before.Pending != nil {
-		t.Fatalf("the implementer is %s holding %+v, want it idle with no task: the row this step deletes is the only work owed to it",
-			before.State, before.Pending)
+	before, stored := r.d.claim(implementer), storedClaimState(t, r.st.Pool(), implementer)
+	if !claimHeldIn(before, supervise.StateIdle, func() supervise.ClaimState { return stored }) || before.Pending != nil {
+		t.Fatalf("the implementer is %s (inTurn %t), %s in the store, holding %+v, want it idle with no task: the row this step deletes is the only work owed to it",
+			before.State, before.InTurn, stored, before.Pending)
 	}
 
 	// The reviewer, on the start the move to reviewing wrote. Its own backward move is what

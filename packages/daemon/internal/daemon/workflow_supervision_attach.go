@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -23,6 +22,15 @@ func (w *workflowRuntime) wakeOutbox(issue string, kind record.OutboxKind) {
 	}
 	if r := w.outboxWake.Load(); r != nil {
 		r.wake(issue, kind)
+	}
+}
+
+// overMoved is the records' word that a write of issue's standing moved the over mark of its
+// claims (projectRecords.overMoved): it reaches the supervisor the boot stored (overSupervisor),
+// and nothing before then.
+func (w *workflowRuntime) overMoved(issue string, left bool) {
+	if sup := w.overSupervisor.Load(); sup != nil {
+		sup.overMoved(issue, left)
 	}
 }
 
@@ -145,52 +153,17 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		// daemon's machines within one sweep.
 		w.outbox.refreshPause = w.pauses.service.Refresh
 	}
-	w.attachIdleRelease(supervision)
+	w.attachPodPass(supervision)
 	w.workspaceHeld = workspaceHeldBy(supervision.supervisor.deps.Runtime, w.stateDir)
 }
 
-// idleRelease is the deployment's idle release, and whether the deployment releases pods at all:
-// `runtime: kubernetes` with a non-zero idle_minutes. The idle tick (attachIdleRelease) and the
-// backstop a pause's stop arms (releaseBackstop) both read it.
-func idleRelease(cfg config.Config) (config.IdleReleaseConfig, bool) {
-	k := cfg.Runtime.Kubernetes
-	if cfg.Runtime.Name != "kubernetes" || k == nil || !k.IdleRelease.Releases() {
-		return config.IdleReleaseConfig{}, false
-	}
-	return k.IdleRelease, true
-}
-
-// attachIdleRelease wires the idle tick, and leaves it off unless the deployment releases pods
-// (idleRelease), over a runtime that can say whether an issue's pod runs the image the
-// configuration names and whether it still holds the issue's Sandbox (issuePods).
-//
-// The repository reading the rule's repository hold rests on is supervision's
-// (podRepositoryDrifted), which reads the pod through the runtime and the record through the
-// plan's own reader (plan.recordedRepository), set before supervision was built, so the hold is
-// never left reading an issue whose record nothing can answer for.
-//
-// The idle view's record half — what the record holds of each claim's role, which the reminder
-// hold asks of a claim that works the open phase (record.PhaseOwed) — is the workflow's record
-// read in the view's own transaction (record.FillIdleClaims), handed to the store here since the
-// store cannot import record (store.IdleRecords). The issue it reads is the one the view read,
-// with its running steps (record.IssueStanding of its pods.StepStanding), so no read is added.
-func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
-	release, ok := idleRelease(supervision.cfg)
-	if !ok {
-		return
-	}
+// attachPodPass wires the pod pass (tickIdle) over a runtime that runs a pod per issue and can say
+// whether it still holds the issue's Sandbox (issuePods). On any other runtime there is no pod to
+// release or close, and the pass stays off.
+func (w *workflowRuntime) attachPodPass(supervision *supervision) {
 	podRuntime, ok := supervision.supervisor.deps.Runtime.(issuePods)
 	if !ok {
-		w.log.Warn("idle release: the runtime reads no issue pod, so no pod is released")
 		return
 	}
-	w.idlePeriod, w.idleStore, w.idleRuntime = release.Idle(), supervision.supervisor.store, podRuntime
-	w.idleStore.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error {
-		return record.FillIdleClaims(ctx, w.records, tx, issue, generation, standing, claims)
-	})
-	w.idleRepositoryDrifted = supervision.podRepositoryDrifted
-	w.outbox.backstop = releaseBackstop(supervision.cfg)
-	// The idle rule for a pod with no live claim runs, so it ends a start's wait for a pod built
-	// before the start's role (outbox.idleReleases).
-	w.outbox.idleReleases = true
+	w.idleStore, w.idleRuntime = supervision.supervisor.store, podRuntime
 }

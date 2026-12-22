@@ -87,30 +87,6 @@ func TestReplacementsMidTurnInterruptTheTaskWithoutEverFailingTheClaim(t *testin
 	}
 }
 
-// A held suspension is not waited out for a process that ended with its pod: there is no turn left
-// to end. The replacement ends the hold as a death does (endHeld): the claim is suspended at once,
-// charged nothing, and nothing is launched only to be suspended again.
-func TestAReplacementWithAHeldSuspensionSuspendsTheClaimChargingNothing(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
-	h.must(StreamTurnStart{Claim: testToken})
-	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
-	}
-
-	h.observeDisplaced(runtime.Gone)
-
-	h.wantState(StateSuspended)
-	h.wantBudgets(Budgets{})
-	h.wantCalls("Spawn", 1)
-	h.wantCalls("Resume", 0)
-	if claim := h.claim(); claim.SuspensionHeld {
-		t.Fatalf("claim %+v after the replacement, want the held suspension ended", claim)
-	}
-}
-
 // An update round's replacement ends its pod's processes with a signal, and the dying agent
 // reports the end of the turn it was in, and the result of that turn's prompt, before the runtime
 // reports its process gone. The hold the replacement's last word put on the process

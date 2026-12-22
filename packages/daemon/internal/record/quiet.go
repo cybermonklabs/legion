@@ -30,22 +30,20 @@ type TreeClaim struct {
 	TurnStartedAt time.Time
 }
 
-// restingStates are the four claim states that are no work under way: an idle agent has finished
-// its turn and waits to be prompted, a suspended one was stopped with its session kept, a failed
-// one ran out of a budget, and a retired one is over. A claim in any one of the other seven
-// states supervise.ClaimState names — queued, launch_uncertain, launching, shim_connected,
-// registered, ready, working — is work under way, whether its process is still coming up or its
-// agent is in a turn.
+// restingStates are the three claim states that are no work under way: an idle agent has finished
+// its turn and waits to be prompted, a queued one has no process and no launch under way (its
+// session ended with the session kept, or nothing has launched it yet), and a failed one ran out
+// of a budget. A claim in any one of the other states supervise.ClaimState names — launching,
+// shim_connected, registered, ready, working — is work under way, whether its process is still
+// coming up or its agent is in a turn.
 //
 // This is not pods.IdleClaim.Live, and the two must not be merged. That cut asks whether a claim
-// still holds its place in a pod: it names three states (suspended, failed, retired) and keeps an
-// idle claim live on purpose, because the pod is that agent's and it waits there to be prompted
-// again. A tree all of whose agents sit idle with nobody about to prompt them is exactly the tree
-// this measure exists to find, so a reader that took the pod rule for this one would never find a
+// still holds its place in a pod: it names two states (queued, failed) and keeps an idle claim
+// live on purpose, because the pod is that agent's and it waits there to be prompted again. A
+// tree all of whose agents sit idle with nobody about to prompt them is exactly the tree this
+// measure exists to find, so a reader that took the pod rule for this one would never find a
 // stopped tree at all. Merging them would carry that exception into a cut it is wrong for.
-var restingStates = []supervise.ClaimState{
-	supervise.StateIdle, supervise.StateSuspended, supervise.StateFailed, supervise.StateRetired,
-}
+var restingStates = []supervise.ClaimState{supervise.StateIdle, supervise.StateQueued, supervise.StateFailed}
 
 // AtWork is whether this one claim is work under way (restingStates).
 func (c TreeClaim) AtWork() bool { return !slices.Contains(restingStates, c.State) }
@@ -135,7 +133,7 @@ func TreeMember(issue Issue) bool {
 // and a tree that has just moved is quiet for no time rather than for a negative one.
 //
 // AtWork is true while any claim of the tree is in a state that is work under way (restingStates
-// names the four that are not). It is the second question because the first cannot answer it: an
+// names the three that are not). It is the second question because the first cannot answer it: an
 // agent in a long turn that makes no tool call steps nothing, and its tree's quiet time grows
 // while the work is going on.
 func QuietTrees(issues []Issue, claims []TreeClaim, now time.Time) map[string]TreeQuiet {

@@ -21,7 +21,7 @@ func TestViewAnswersWhileARelaunchWaitsInTheRuntime(t *testing.T) {
 	h := newBareHarness(t)
 	gated := &gatedResume{Runtime: h.rt, entered: make(chan struct{}, 1), release: make(chan struct{})}
 	h.deps.Runtime = gated
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
@@ -72,7 +72,7 @@ func TestHoldsItsSessionAnswersWhileARelaunchWaitsInTheRuntime(t *testing.T) {
 	h := newBareHarness(t)
 	gated := &gatedResume{Runtime: h.rt, entered: make(chan struct{}, 1), release: make(chan struct{})}
 	h.deps.Runtime = gated
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
@@ -113,7 +113,7 @@ func TestHoldsItsSessionAnswersWhileARelaunchWaitsInTheRuntime(t *testing.T) {
 }
 
 // View says a claim's process is being stopped (ClaimView.Stopping) only while the decision that
-// stops it ends the claim's run, as the operator's suspension does. A process the registration
+// stops it ends the claim's run, as the daemon's suspension does. A process the registration
 // deadline retires is relaunched in the same decision, so its claim keeps its role throughout and
 // View does not say it is stopping: notice routing reads Stopping, and a sub-architect being
 // relaunched would otherwise lose its notices to the architect above it (LEGION-650).
@@ -125,8 +125,8 @@ func TestViewSaysAProcessIsStoppingOnlyWhenItsClaimDoesNotRunAgain(t *testing.T)
 		stop     func(h *harness)
 		stopping bool
 	}{
-		{name: "the operator's suspension", reach: StateIdle, stopping: true,
-			stop: func(h *harness) { _ = h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByOperator}) }},
+		{name: "the daemon's suspension", reach: StateIdle, stopping: true,
+			stop: func(h *harness) { _ = h.m.Handle(h.ctx, RequestEnd{Claim: testToken}) }},
 		{name: "the registration deadline's retirement and relaunch", reach: StateLaunching,
 			stop: func(h *harness) { h.clock.Advance(deadline) }},
 	} {
@@ -134,7 +134,7 @@ func TestViewSaysAProcessIsStoppingOnlyWhenItsClaimDoesNotRunAgain(t *testing.T)
 			h := newBareHarness(t)
 			gated := &gatedRuntime{Runtime: h.rt, entered: make(chan struct{}, 1), release: make(chan struct{})}
 			h.deps.Runtime = gated
-			if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 				t.Fatal(err)
 			}
 			h.start(queuedClaim())
@@ -181,7 +181,7 @@ func TestATurnsStartIsPublishedAsItIsWrittenWithTheTaskItCarries(t *testing.T) {
 	reached := make(chan string, 2)
 	held := &stepHeldStore{memStore: h.store, reached: reached, release: make(chan struct{})}
 	h.deps.Store = held
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
@@ -244,12 +244,11 @@ func (s *stepHeldStore) PutClaimStep(ctx context.Context, token claim.Token, ste
 
 // The claim the joint write publishes is the claim it writes: normalized, as the store takes it
 // (stored, NormalizeClaim). A publish made before that call would show a reader state a claim may
-// hold only while it records a compatible running process — a suspension source on a claim that
-// is not suspended, a death charged against a process that is gone — where the store holds
-// neither. The daemon's refresh pass reads the published claim and decides the lane's terms from
-// it (internal/daemon's refreshStalePlugins).
+// hold only while it records a compatible running process — a death charged against a process
+// that is gone — where the store holds none. The daemon's refresh pass reads the published claim
+// and decides the lane's terms from it (internal/daemon's refreshStalePlugins).
 //
-// The claim is given both of those to hold and the write is made under the machine's lock,
+// The claim is given that to hold and the write is made under the machine's lock,
 // which is where every caller makes it (confirmCarrying, settle, repair, retirePending): the
 // published claim is read inside that section, before the decision's end publishes again. The
 // control is the publish put back before the stored call: each field then reads as the claim held
@@ -257,7 +256,7 @@ func (s *stepHeldStore) PutClaimStep(ctx context.Context, token claim.Token, ste
 func TestTheJointWriteOfAClaimAndItsTaskPublishesTheClaimTheStoreTakes(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
@@ -265,9 +264,9 @@ func TestTheJointWriteOfAClaimAndItsTaskPublishesTheClaimTheStoreTakes(t *testin
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 
 	// What only a claim recording a compatible running process may hold, on a claim that is ready
-	// and records none: the write takes neither, so neither may the publish.
+	// and records none: the write does not take it, so neither may the publish.
 	h.m.mu.Lock()
-	h.m.claim.Locator, h.m.claim.SuspendedBy, h.m.claim.DeathCharged = nil, SuspendedByOperator, true
+	h.m.claim.Locator, h.m.claim.DeathCharged = nil, true
 	err := h.m.putClaimAndPending(h.ctx)
 	published := h.m.Published()
 	h.m.mu.Unlock()
@@ -279,7 +278,6 @@ func TestTheJointWriteOfAClaimAndItsTaskPublishesTheClaimTheStoreTakes(t *testin
 		what             string
 		published, store bool
 	}{
-		{"a suspension source", published.SuspendedBy != "", stored.SuspendedBy != ""},
 		{"a death charged", published.DeathCharged, stored.DeathCharged},
 	} {
 		if held.store {

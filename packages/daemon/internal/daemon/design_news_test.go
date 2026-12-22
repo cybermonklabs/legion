@@ -192,9 +192,9 @@ func (r *newsReconcileRig) owesOpening(issue string, audience record.DesignAudie
 }
 
 // holder records role as the holder of issue's phase at entry 1, a phase worker's raised on the
-// run of its phase (seedEntryRun), and its claim as the record holds it: in state, suspended by by
-// when it is suspended, and given entry given.
-func (r *newsReconcileRig) holder(issue string, role claim.Role, state supervise.ClaimState, by supervise.SuspendSource, given int64) claim.Token {
+// run of its phase (seedEntryRun), and its claim as the record holds it: in state, and given
+// entry given.
+func (r *newsReconcileRig) holder(issue string, role claim.Role, state supervise.ClaimState, given int64) claim.Token {
 	r.t.Helper()
 	token := mustClaimToken(r.t, issue, role)
 	r.inTx(func(tx pgx.Tx) error {
@@ -204,9 +204,9 @@ func (r *newsReconcileRig) holder(issue string, role claim.Role, state supervise
 			}
 		}
 		_, err := tx.Exec(r.ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry, suspended_by)
-			values ($1, 'legion', $2, $3, $4, 1, 'ses', '/sessions/ses.jsonl', $5, 1, 0, 0, 0, 0, $6, $7)`,
-			string(token), reconcileRoot, issue, string(role), string(state), given, string(by))
+			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry)
+			values ($1, 'legion', $2, $3, $4, 1, 'ses', '/sessions/ses.jsonl', $5, 1, 0, 0, 0, 0, $6)`,
+			string(token), reconcileRoot, issue, string(role), string(state), given)
 		if err != nil {
 			return err
 		}
@@ -218,13 +218,13 @@ func (r *newsReconcileRig) holder(issue string, role claim.Role, state supervise
 	return token
 }
 
-// machine is the claim of issue's role as its machine holds it: in state, suspended by by, and
-// given entry given, with a session to resume.
-func (r *newsReconcileRig) machine(issue string, role claim.Role, state supervise.ClaimState, by supervise.SuspendSource, given int64) *supervise.Machine {
+// machine is the claim of issue's role as its machine holds it: in state, and given entry given,
+// with a session to resume.
+func (r *newsReconcileRig) machine(issue string, role claim.Role, state supervise.ClaimState, given int64) *supervise.Machine {
 	r.t.Helper()
 	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: mustClaimToken(r.t, issue, role), Project: "legion", Tree: reconcileRoot,
 		Issue: issue, Role: role, State: state, Generation: 1, Session: "ses-" + string(role), SessionFile: "/tmp/" + string(role) + ".jsonl",
-		SuspendedBy: by, GivenEntry: given}, "")
+		GivenEntry: given}, "")
 	if err != nil {
 		r.t.Fatalf("create the %s claim of %s: %v", role, issue, err)
 	}
@@ -370,8 +370,8 @@ func TestAChangeSetIsReadOnceAndReusedByTwoMembers(t *testing.T) {
 	r.member(reconcileChild, reconcileRoot, phase.Implementing)
 	r.told(reconcileRoot, record.AudienceHolder, 4)
 	r.told(reconcileChild, record.AudienceHolder, 4)
-	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
-	r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, "", 1)
+	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
+	r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, 1)
 
 	if err := r.reconcile(0); err != nil {
 		t.Fatalf("reconcile the tree's news: %v", err)
@@ -410,7 +410,7 @@ func TestAPairADispatchWithoutTheChangesRouteRefusesIsRetriedWithinTheRowsAttemp
 			r := newNewsReconcileRig(t)
 			r.member(reconcileRoot, "", phase.Reviewing)
 			r.told(reconcileRoot, record.AudienceHolder, 4)
-			r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
+			r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
 			// The build with the route answers from the attempt after the refused ones; each call
 			// is counted in changes before it is answered.
 			r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
@@ -463,7 +463,7 @@ func TestAPairOfADocumentDispatchNoLongerHoldsIsRecordedUnavailableWithNoRetry(t
 	r := newNewsReconcileRig(t)
 	r.member(reconcileRoot, "", phase.Reviewing)
 	r.told(reconcileRoot, record.AudienceHolder, 4)
-	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
+	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
 	r.client.answer = func(record.VersionPair) (dispatch.ArtifactChanges, error) {
 		return dispatch.ArtifactChanges{}, fmt.Errorf("%w: GET /api/v1/artifacts/%s/changes: 404 ARTIFACT_NOT_FOUND: artifact not found",
 			dispatch.ErrDocumentNotFound, reconcileDoc)
@@ -495,7 +495,7 @@ func TestAReviewHistoryOfADocumentDispatchNoLongerHoldsIsRecordedUnreadWithNoRet
 	r := newNewsReconcileRig(t)
 	r.member(reconcileRoot, "", phase.Reviewing)
 	r.told(reconcileRoot, record.AudienceHolder, -1)
-	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
+	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
 	r.client.before = func(string, int) (int, error) {
 		return 0, fmt.Errorf("%w: ARTIFACT_NOT_FOUND: artifact not found", dispatch.ErrDocumentNotFound)
 	}
@@ -527,7 +527,7 @@ func TestARunOfFailedReadsIsRetriedThenRecordedUnavailable(t *testing.T) {
 	r := newNewsReconcileRig(t)
 	r.member(reconcileRoot, "", phase.Reviewing)
 	r.told(reconcileRoot, record.AudienceHolder, 4)
-	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
+	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
 	r.client.answer = func(record.VersionPair) (dispatch.ArtifactChanges, error) {
 		return dispatch.ArtifactChanges{}, errors.New("dispatch: 500 INTERNAL: the database is restarting")
 	}
@@ -574,9 +574,9 @@ func TestADecisionOnlyChangeRaisesWhatEachHolderTookAndSendsNothing(t *testing.T
 	r.told(reconcileChild, record.AudienceHolder, 4)
 	r.told(reconcileRoot, record.AudienceArchitect, 4)
 	r.owesOpening(reconcileChild, record.AudienceHolder)
-	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
-	r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, "", 1)
-	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, "", 0)
+	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
+	r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, 1)
+	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
 	r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
 		return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
 	}
@@ -598,7 +598,7 @@ func TestADecisionOnlyChangeRaisesWhatEachHolderTookAndSendsNothing(t *testing.T
 		t.Fatalf("the news-only starts = %v, want the one to the holder owed the opening", got)
 	}
 
-	machine := r.machine(reconcileChild, claim.RoleImplementer, supervise.StateIdle, "", 1)
+	machine := r.machine(reconcileChild, claim.RoleImplementer, supervise.StateIdle, 1)
 	if err := r.runner.execute(r.ctx, starts[0].row); err != nil {
 		t.Fatalf("run the news-only start: %v", err)
 	}
@@ -638,9 +638,9 @@ func TestAnUnchangedVersionRaisesWhatEachWorkingHolderTookAndSendsNoNews(t *test
 			r.told(reconcileRoot, record.AudienceHolder, 4)
 			r.told(reconcileChild, record.AudienceHolder, 4)
 			r.told(reconcileRoot, record.AudienceArchitect, 4)
-			r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateWorking, "", 1)
-			r.holder(reconcileChild, claim.RoleImplementer, supervise.StateWorking, "", 1)
-			r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, "", 0)
+			r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateWorking, 1)
+			r.holder(reconcileChild, claim.RoleImplementer, supervise.StateWorking, 1)
+			r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
 			r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
 				answer := tc.answer
 				answer.ArtifactID, answer.From, answer.To = pair.ArtifactID, pair.From, pair.To
@@ -691,7 +691,7 @@ func TestAnUnknownBaselineIsReadFromTheReviewHistoryIntoTheToldRow(t *testing.T)
 			r := newNewsReconcileRig(t)
 			r.member(reconcileRoot, "", phase.Reviewing)
 			r.told(reconcileRoot, record.AudienceHolder, -1)
-			r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
+			r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
 			r.client.before = func(artifact string, version int) (int, error) {
 				if artifact != reconcileDoc || version != 5 {
 					return 0, fmt.Errorf("asked the history of %s before %d, want %s before 5", artifact, version, reconcileDoc)
@@ -736,8 +736,8 @@ func TestAnUnknownBaselineIsReadFromTheReviewHistoryIntoTheToldRow(t *testing.T)
 		r.member(reconcileChild, reconcileRoot, phase.Implementing)
 		r.told(reconcileRoot, record.AudienceHolder, 4)
 		r.told(reconcileChild, record.AudienceHolder, -1)
-		r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
-		r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, "", 1)
+		r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
+		r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, 1)
 		r.client.before = func(artifact string, version int) (int, error) {
 			if artifact != reconcileDoc || version != 5 {
 				return 0, fmt.Errorf("asked the history of %s before %d, want %s before 5", artifact, version, reconcileDoc)
@@ -789,7 +789,7 @@ func TestAPhaseStartIntoReviewingCarriesTheNewsTheTesterNeverTook(t *testing.T) 
 			r := newNewsReconcileRig(t)
 			r.member(reconcileRoot, "", phase.Reviewing)
 			r.told(reconcileRoot, record.AudienceHolder, 4)
-			r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateQueued, "", 0)
+			r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateQueued, 0)
 			if tc.recorded {
 				r.record(reconcilePair, "")
 			}
@@ -829,11 +829,11 @@ func TestAHeldRestartsTaskCarriesTheNews(t *testing.T) {
 	r := newNewsReconcileRig(t)
 	r.member(reconcileRoot, "", phase.Implementing)
 	r.told(reconcileRoot, record.AudienceHolder, 4)
-	r.holder(reconcileRoot, claim.RoleImplementer, supervise.StateIdle, "", 1)
+	r.holder(reconcileRoot, claim.RoleImplementer, supervise.StateIdle, 1)
 	r.record(reconcilePair, "")
 	// The worker confirmed the entry's last task and its turn ended: it holds that entry as given
 	// and no task, which is what the retry's mark is for.
-	machine := r.machine(reconcileRoot, claim.RoleImplementer, supervise.StateIdle, "", 1)
+	machine := r.machine(reconcileRoot, claim.RoleImplementer, supervise.StateIdle, 1)
 	const retry = "Retry the phase. Reason: the operator retried it."
 	row := mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleImplementer,
 		Generation: 1, Phase: phase.Implementing, Entry: 1, ResendEntry: true, Task: retry}, time.Now())
@@ -859,9 +859,9 @@ func TestANewsOnlyStartForAMemberWhosePhaseMovedFinishesWithoutActing(t *testing
 	r := newNewsReconcileRig(t)
 	root := r.member(reconcileRoot, "", phase.Testing)
 	r.told(reconcileRoot, record.AudienceHolder, 4)
-	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
+	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
 	r.record(reconcilePair, "")
-	machine := r.machine(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
+	machine := r.machine(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
 	row := mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleReviewer,
 		Generation: 1, Phase: phase.Reviewing, News: true}, time.Now())
 
@@ -898,7 +898,7 @@ func TestANewsOnlyStartForAnAcceptingMemberReachesItsOwningArchitectInTheHolderF
 	r.member(reconcileChild, reconcileRoot, phase.Accepting)
 	r.told(reconcileRoot, record.AudienceHolder, 5)
 	r.told(reconcileChild, record.AudienceHolder, 4)
-	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, "", 0)
+	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
 
 	if err := r.reconcile(0); err != nil {
 		t.Fatalf("reconcile the tree's news: %v", err)
@@ -908,7 +908,7 @@ func TestANewsOnlyStartForAnAcceptingMemberReachesItsOwningArchitectInTheHolderF
 		t.Fatalf("the news-only starts = %v, want the owning root architect's alone", got)
 	}
 
-	machine := r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, "", 0)
+	machine := r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, 0)
 	if err := r.runner.execute(r.ctx, starts[0].row); err != nil {
 		t.Fatalf("run the architect's news-only start: %v", err)
 	}

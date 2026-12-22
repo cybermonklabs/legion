@@ -183,24 +183,25 @@ type Store interface {
 	// lingers after its own close. The orphan sweep keeps a Sandbox whose home is the tree it is
 	// labelled with (sweep); the tree cleanup deletes every Sandbox of the tree it cleans.
 	IssueSandboxHome(ctx context.Context, project, issue string) (string, error)
-	// ClaimUnretired is whether the store holds token's claim in any state but retired: a claim the
-	// daemon's orphan sweep still knows, suspended and failed ones included. The sweep reads it under
-	// the controller's pod turn, since the known set it was handed was read before it listed.
-	ClaimUnretired(ctx context.Context, token claim.Token) (bool, error)
-	// IssueClaims is every stored claim of issue in project, in any state: retired claims whose
+	// ClaimLive is whether the store holds token's claim live (store.claimLive): a claim the
+	// daemon's orphan sweep still knows, queued and failed ones included, and never an over claim.
+	// The sweep reads it under the controller's pod turn, since the known set it was handed was
+	// read before it listed.
+	ClaimLive(ctx context.Context, token claim.Token) (bool, error)
+	// IssueClaims is every stored claim of issue in project, in any state: over claims whose
 	// session files can remain on a Sandbox-owned volume until its cleanup reaps it included
 	// (guardSessionVolumeReap).
 	IssueClaims(ctx context.Context, project, issue string) ([]supervise.Claim, error)
 	// IssuesClaims is every stored claim of the named issues in project, in any state: the slot
-	// holders of the issue pods a GitHub credential refresh reads (slotHolders), whose retired
-	// holder's stored role and generation still decide its slot's credential.
+	// holders of the issue pods a GitHub credential refresh reads (slotHolders), where the stored
+	// role and generation of a holder whose claim is over still decide its slot's credential.
 	IssuesClaims(ctx context.Context, project string, issues []string) ([]supervise.Claim, error)
 	// ReadClaim is the stored claim of token in any state, and false where no claim holds it: the
 	// claim whose process a workspace read asks (runningClaimConn) and the controller's claim, whose
 	// session guards the controller's volume.
 	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
 	// LongClaimIssues is each distinct issue key, at least atLeast bytes long, of a shown claim of
-	// project at now (a live claim, or a retired claim of a tree that is open, lingers, or is an
+	// project at now (a live claim, or an over claim of a tree that is open, lingers, or is an
 	// open operator tree; dispatchProject names the issues' project), in byte order: the keys a
 	// hashed legion.dev/issue label of the project's issue Sandbox can stand for, which the
 	// gateway-class mark's mapping of such a label reads after the project's records
@@ -455,7 +456,7 @@ type Options struct {
 	// requests' configuration and so its limiter (markClient); a test hands one over a transport of
 	// its own.
 	MarkClient rest.Interface
-	// TerminationGrace is the pods' terminationGracePeriodSeconds, and how long Suspend and Release
+	// TerminationGrace is the pods' terminationGracePeriodSeconds, and how long Stop and Release
 	// wait for a process to end itself after its shutdown frame (worker_stop_timeout_seconds).
 	TerminationGrace time.Duration
 	// ProbeInterval is how often every watched claim is evaluated again, beyond the evaluation
@@ -510,7 +511,7 @@ type Options struct {
 	// rewritten by each refresh that finds it stale, and its gh volume projects it read-only as
 	// ghconfig.PrepushRepositoriesFile. Empty trusts none: the key holds an empty file.
 	PrepushRepositories []string
-	// Conns is the worker stream listener: Suspend's and Release's shutdown frames, and the
+	// Conns is the worker stream listener: Stop's and Release's shutdown frames, and the
 	// workspace read through a role's shim, go through it.
 	Conns runtime.Conns
 	// RepositoryCache is how the runtime makes each repository's cache (runtime.kubernetes

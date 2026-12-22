@@ -15,7 +15,7 @@ import (
 // update round (issue_pod_disks), in a transaction of its own.
 //
 // A kept volume outlives its pod: an eviction, a launch's replacement, an update round's
-// replacement and an idle release keep it for the issue's next pod, until a reset mark or a change
+// replacement and a release keep it for the issue's next pod, until a reset mark or a change
 // of the disk's shape replaces the Sandbox with its volume. So a pod that mounts a kept volume an
 // earlier pod of the issue mounted holds what the roles of that earlier pod left unpushed, and the
 // record marks the pod as holding work from before it (holds_earlier_work) where another pod of
@@ -90,7 +90,7 @@ func (s *Store) PodHoldsEarlierWork(ctx context.Context, issue, podUID string) (
 }
 
 // DeleteIssuePodDisks drops the record of the disk of every pod of issue (issue_pod_disks): the
-// issue's work is over, so no round of its pods is left to read it (outbox's forgetIdleRelease).
+// issue's work is over, so no round of its pods is left to read it (outbox's forgetIssuePods).
 // Deleting rows the table does not hold is success, so a retried delete finishes.
 func (s *Store) DeleteIssuePodDisks(ctx context.Context, issue string) error {
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {

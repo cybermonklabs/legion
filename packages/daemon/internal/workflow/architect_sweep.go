@@ -11,6 +11,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// NoTurnBound is how long work sent to a role may stand with no turn of that role taking it
+// before the daemon reads the role as not moving: a start queued for a root's architect is the
+// next move for this long (ArchitectRelaunchOf), the two stall arms that read a handshake count
+// to it (admit's architectTookNothing and its sibling).
+const NoTurnBound = 10 * time.Minute
+
 // ArchitectAtWork says whether a root's own architect is the role at work where that root stands.
 // It is the entry sweep's reach over the architect, where record.AtWork is every other role's
 // (admit's owedEntryRoles), and it is wider than record.AtWork deliberately. It answers true for
@@ -152,15 +158,15 @@ func ArchitectCarried(ctx context.Context, tx pgx.Tx, store record.Store, root r
 // machine refuses the start's task behind each such task and sends it first, so it holds
 // the row back as owed answers. owed's other arms hold as they are: a start still queued, and a
 // claim still starting. A start still queued is any start row of the architect at the root's
-// generation that brings it work (startsWork), a wake's and the resume of a cancelled idle release
-// (the daemon's releaseResume) among them, though neither carries an entry: it holds the row back
-// until a lane has run it, and the passes after that read the claim it brought back by the arms
-// above. A start queued for news alone is no such row, and holds nothing back. owed itself answers
-// as it did for its other reader, the awaiting sweep (decideAwait), which asks whether the
-// architect has taken whatever it was last given.
+// generation that brings it work (record.RoleRun.StartQueued), a wake's among them, though it
+// carries no entry: it holds the row back until a lane has run it, and the passes after that read
+// the claim it brought back by the arms above. A start queued for news alone is no such row, and
+// holds nothing back.
+// owed itself answers as it did for its other reader, the awaiting sweep (decideAwait), which asks
+// whether the architect has taken whatever it was last given.
 func ArchitectStartPending(root record.Issue, entry int64, run record.RoleRun) (string, bool) {
 	if run.Claim == nil {
-		if queuedStart(run) {
+		if run.StartQueued() {
 			return "has a start still queued", true
 		}
 		return "", false
@@ -190,14 +196,14 @@ const (
 
 // ArchitectRelaunchOf says whether a start queued for root's architect is the daemon's next move
 // for its claim, which is what the second arm of admit's architect-stalled reading asks before it
-// wakes the controller for a failed or a retired claim, or for a root with no claim. A start of
+// wakes the controller for a failed or a queued claim, or for a root with no claim. A start of
 // the run is one startActs counts for the architect, whose start names no phase: one above the
 // newest stop that still acts (actingStop).
 //
 // A start a lane holds under a live lease (record.QueuedSupervise.Running) is the next move,
 // whatever else the record says of it: the outbox is running it now. The outbox writes
 // LastStartRow when a run begins (internal/daemon's outbox, supervise's Machine.StartedBy) and only
-// then relaunches the claim, so for that moment the record shows the claim still failed or retired
+// then relaunches the claim, so for that moment the record shows the claim still failed or queued
 // beside the start that is relaunching it, and the start's Attempts may be above zero from an
 // earlier run that waited. A lapsed lease holds nothing, and record.QueuedSupervise.Running says
 // why and which clock it reads, so a start under a lapsed lease is read below as one no lane
@@ -208,7 +214,7 @@ const (
 // without success and left it queued, a failure or a wait (record.QueuedSupervise.Attempts). The
 // outbox only runs it again on its backoff, so a failing start is never the next move, however
 // recently it was queued. Any other start is the next move while it was queued at most
-// StrandedReleaseWake ago (record.QueuedSupervise.Age, in the store's own clock); one queued
+// NoTurnBound ago (record.QueuedSupervise.Age, in the store's own clock); one queued
 // earlier is neither the next move nor failing. That is why the floor is the acting stop alone and
 // not the later of it and LastStartRow: a start at or below LastStartRow can still be the next
 // move. A next move wins over a failing start, so RelaunchFailing means that no start is the next
@@ -223,14 +229,9 @@ const (
 // each duration is taken in one clock: Age in the store's, and now less floor in the daemon's,
 // which is the clock now is read in and the clock the resume wrote the pause's end in
 // (internal/pause's Service.Resume). A project no pause has ended passes the zero floor, and now
-// less the zero time is the largest duration (time.Time.Sub), so that floor bounds no age.
-//
-// Stranded reads the same claim through StartFor, which counts every start above the acting stop
-// whatever its age, its lease and its attempts, and the two readings answer different questions.
-// Stranded asks whether nothing will start the claim again, and a failing start will, since the
-// outbox runs it again on its backoff, so Stranded leaves such a claim out. The arm asks whether a
-// start can still cure the claim, and a start that has run against it and left it as it was cannot
-// (the architect's reading of R7 at dispatch://INFRA-2614).
+// less the zero time is the largest duration (time.Time.Sub), so that floor bounds no age. A start
+// that has run against the claim and left it as it was cannot cure it, which is why a failing
+// start is no next move.
 func ArchitectRelaunchOf(run record.RoleRun, root record.Issue, floor, now time.Time) ArchitectRelaunch {
 	stop := actingStop(run, root)
 	lastStart := lastStartRow(run)
@@ -246,7 +247,7 @@ func ArchitectRelaunchOf(run record.RoleRun, root record.Issue, floor, now time.
 			relaunch = RelaunchFailing
 			continue
 		}
-		if min(queued.Age, now.Sub(floor)) <= StrandedReleaseWake {
+		if min(queued.Age, now.Sub(floor)) <= NoTurnBound {
 			return RelaunchNext
 		}
 	}

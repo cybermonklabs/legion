@@ -139,7 +139,7 @@ func (r *recordFirst) wantMemoryIsTheRow() {
 
 func (r *recordFirst) acted() acted {
 	_, stopped := r.registrar.counts()
-	return acted{suspends: len(r.rt.CallsOf("Suspend")), releases: len(r.rt.CallsOf("Release")),
+	return acted{suspends: len(r.rt.CallsOf("Stop")), releases: len(r.rt.CallsOf("Release")),
 		revocations: len(r.broker.revocations()), registrationStops: stopped, cleanStops: r.cleanStops.told()}
 }
 
@@ -188,19 +188,15 @@ func daemonDecisions() []daemonDecision {
 	died := acted{cleanStops: 1}
 	stoppedAfter := acted{suspends: 1, revocations: 1, registrationStops: 1}
 	stoppedAndToldAfter := acted{suspends: 1, revocations: 1, registrationStops: 1, cleanStops: 1}
-	releasedAfter := acted{releases: 1, revocations: 1, registrationStops: 1}
+	// An end of a session that releases the claim — an exit, a stop, a close, a tree root's as a
+	// worker's — stops its Envoy session cleanly after (ended).
+	releasedAndToldAfter := acted{releases: 1, revocations: 1, registrationStops: 1, cleanStops: 1}
 	suspendedFirst, releasedFirst := acted{suspends: 1}, acted{releases: 1}
 	// A relaunch whose launching write fails owed stops the process it let go once more, since no
 	// start is coming to wait it out (writeTry).
 	relaunchOwed := acted{suspends: 2, revocations: 1, registrationStops: 1}
-	refuseSuspend := func(h *harness, err error) { h.rt.FailSuspend(err) }
+	refuseSuspend := func(h *harness, err error) { h.rt.FailStop(err) }
 	refuseRelease := func(h *harness, err error) { h.rt.FailRelease(err) }
-	heldOverATurn := func(r *recordFirst) {
-		r.reachEnrolled(StateWorking)
-		if err := r.handle(RequestSuspend{Claim: r.token, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-			r.t.Fatalf("control: the suspension of a working claim answered %v, want it held", err)
-		}
-	}
 	return []daemonDecision{
 		{
 			name: "a failure: the death that spends the deaths", claim: withBudgets(Budgets{Deaths: 2}),
@@ -235,35 +231,26 @@ func daemonDecisions() []daemonDecision {
 		{
 			name: "a tree root's exit", claim: rootClaim,
 			before: func(r *recordFirst) { r.reachEnrolled(StateReady) },
-			record: writesState(StateSuspended),
+			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error {
 				return r.handle(RequestExit{Claim: r.token, Generation: r.generation(), Session: session, Reason: "done"})
 			},
-			to: StateSuspended, acts: stoppedAndToldAfter,
+			to: StateQueued, acts: releasedAndToldAfter,
 		},
 		{
 			name: "a worker's exit", claim: queuedClaim,
 			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
-			record: writesState(StateRetired),
+			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error {
 				return r.handle(RequestExit{Claim: r.token, Generation: r.generation(), Session: session, Reason: "done"})
 			},
-			to: StateRetired, acts: releasedAfter,
-		},
-		{
-			name: "the suspension over a process found gone: a death under a held suspension", claim: queuedClaim,
-			before: heldOverATurn,
-			record: writesState(StateSuspended),
-			decide: func(r *recordFirst) error {
-				return r.handle(RuntimeObservation{Observation: runtime.Observation{Locator: r.locator(), Kind: runtime.Gone, At: r.clock.Now()}})
-			},
-			to: StateSuspended, first: died, acts: stoppedAndToldAfter,
+			to: StateQueued, acts: releasedAndToldAfter,
 		},
 		{
 			// The read of the process is the first report of its death, so no death was judged
 			// and the suspension sends the dead session's clean stop itself, once its record is
 			// written: before the runtime's stop of the dead process, whatever that stop answers
-			// (suspendOverADeadProcess). The take-back of the dead turn's task is written before
+			// (endOverADeadProcess). The take-back of the dead turn's task is written before
 			// the record, and lands. The control: the clean stop sent once the take-back has
 			// landed, before the suspension's record, records that stop in the refused row.
 			name: "the suspension over a process found gone: a suspension over a process the read found gone", claim: queuedClaim,
@@ -274,84 +261,65 @@ func daemonDecisions() []daemonDecision {
 					r.t.Fatalf("control: the read of the claim's process answered %q, want %q", got, ProcessGone)
 				}
 			},
-			record: writesState(StateSuspended),
+			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error {
-				return r.handle(RequestSuspend{Claim: r.token, Reason: "a fresh session was asked for", By: SuspendedByOperator, NeverHold: true})
+				return r.handle(RequestEnd{Claim: r.token, Reason: "a fresh session was asked for"})
 			},
-			to: StateSuspended, acts: stoppedAndToldAfter,
+			to: StateQueued, acts: stoppedAndToldAfter,
 		},
 		{
-			name: "the suspension with no process: a waiting relaunch that a held suspension ends", claim: queuedClaim,
-			before: func(r *recordFirst) {
-				r.s.failWith(brokenConnection())
-				r.s.refuseWhere(writesState(StateLaunching))
-				_ = r.handle(RequestSpawn{Claim: r.token})
-				r.wantState(StateLaunching)
-				if err := r.handle(RequestSuspend{Claim: r.token, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-					r.t.Fatalf("control: the suspension of a launch waiting with no process answered %v, want it held", err)
-				}
-				r.s.refuseWhere(nil)
-				r.staleTimer()
-			},
-			record: writesState(StateSuspended),
-			decide: func(r *recordFirst) error { return r.fireNow(TimerRelaunch) },
-			to:     StateSuspended,
-		},
-		{
-			name: "the suspension of a live process: an operator's suspension of an idle claim", claim: queuedClaim,
+			name: "the end of a live process: the daemon's end of an idle claim", claim: queuedClaim,
 			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
-			record: writesState(StateSuspended),
+			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error {
-				return r.handle(RequestSuspend{Claim: r.token, By: SuspendedByOperator})
+				return r.handle(RequestEnd{Claim: r.token})
 			},
-			to: StateSuspended, first: suspendedFirst, acts: stoppedAndToldAfter, refuse: refuseSuspend,
+			to: StateQueued, first: suspendedFirst, acts: stoppedAndToldAfter, refuse: refuseSuspend,
 		},
 		{
-			name: "the suspension of a live process: a held suspension at its turn's end", claim: queuedClaim,
-			before: heldOverATurn,
-			record: writesState(StateSuspended),
-			decide: func(r *recordFirst) error { return r.handleQuiet(StreamTurnEnd{Claim: r.token}) },
-			to:     StateSuspended, first: suspendedFirst, acts: stoppedAndToldAfter, refuse: refuseSuspend,
-			// The turn's end is recorded all the same, and the hold stays for its retry.
-			runtimeRefused: StateIdle,
-		},
-		{
-			name: "the suspension of a live process: a project pause's stop of an idle claim", claim: queuedClaim,
+			name: "the end of a live process: a project pause's end of an idle claim", claim: queuedClaim,
 			before: func(r *recordFirst) {
 				r.reachEnrolled(StateIdle)
 				r.pause.set(7)
 			},
-			record: func(method string, c Claim) bool { return method == "PauseStopped" },
-			decide: func(r *recordFirst) error { return r.handle(pauseStop(r.token, 7)) },
-			to:     StateSuspended, first: suspendedFirst, acts: stoppedAndToldAfter, refuse: refuseSuspend,
+			record: writesState(StateQueued),
+			decide: func(r *recordFirst) error { return r.handle(pauseEnd(r.token, 7)) },
+			to:     StateQueued, first: suspendedFirst, acts: stoppedAndToldAfter, refuse: refuseSuspend,
 		},
 		{
 			name: "a stop: the operator's stop of an idle claim", claim: queuedClaim,
 			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
-			record: writesState(StateRetired),
-			decide: func(r *recordFirst) error { return r.handle(RequestStop{Claim: r.token, By: SuspendedByOperator}) },
-			to:     StateRetired, first: releasedFirst, acts: releasedAfter, refuse: refuseRelease,
+			record: writesState(StateQueued),
+			decide: func(r *recordFirst) error { return r.handle(RequestStop{Claim: r.token, By: AskedByOperator}) },
+			to:     StateQueued, first: releasedFirst, acts: releasedAndToldAfter, refuse: refuseRelease,
+		},
+		{
+			name: "a stop: the controller's stop of a tree root's idle architect", claim: rootClaim,
+			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
+			record: writesState(StateQueued),
+			decide: func(r *recordFirst) error { return r.handle(RequestStop{Claim: r.token, By: AskedByController}) },
+			to:     StateQueued, first: releasedFirst, acts: releasedAndToldAfter, refuse: refuseRelease,
 		},
 		{
 			name: "a close: the workflow's close of the tree", claim: queuedClaim,
 			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
-			record: writesState(StateRetired),
+			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error { return r.handle(RequestTreeClose{Claim: r.token}) },
-			to:     StateRetired, first: releasedFirst, acts: releasedAfter, refuse: refuseRelease,
+			to:     StateQueued, first: releasedFirst, acts: releasedAndToldAfter, refuse: refuseRelease,
 		},
 		{
 			name: "a close: the workflow's close of an issue as done", claim: queuedClaim,
 			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
-			record: writesState(StateRetired),
+			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error { return r.handle(RequestIssueClose{Claim: r.token}) },
-			to:     StateRetired, first: releasedFirst, acts: releasedAfter, refuse: refuseRelease,
+			to:     StateQueued, first: releasedFirst, acts: releasedAndToldAfter, refuse: refuseRelease,
 		},
 		{
 			name: "a close: the operator's close of a tree no workflow issue backs", claim: rootClaim,
 			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
-			record: writesState(StateRetired),
+			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error { return r.handle(RequestOperatorClose{Claim: r.token}) },
-			to:     StateRetired, first: releasedFirst, acts: releasedAfter, refuse: refuseRelease,
+			to:     StateQueued, first: releasedFirst, acts: releasedAndToldAfter, refuse: refuseRelease,
 		},
 		{
 			name: "a relaunch: a prompt retirement that is not the last", claim: withBudgets(Budgets{PromptFailures: 2}),
@@ -556,10 +524,10 @@ func TestASuspendWhoseWriteIsRefusedLeavesTheClaimAsStored(t *testing.T) {
 	}
 	process := h.locator()
 
-	refusal := &pgconn.PgError{Code: "23514", Message: `new row for relation "claims" violates check constraint "claims_suspended_by_check"`,
-		Severity: "ERROR", ConstraintName: "claims_suspended_by_check"}
+	refusal := &pgconn.PgError{Code: "23514", Message: `new row for relation "claims" violates check constraint "claims_state_check"`,
+		Severity: "ERROR", ConstraintName: "claims_state_check"}
 	h.store.fail("PutClaim", refusal)
-	err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+	err := h.handle(RequestEnd{Claim: h.token})
 	if !errors.Is(err, refusal) {
 		t.Fatalf("the refused suspension answered %v, want the server's refusal", err)
 	}
@@ -582,15 +550,19 @@ func TestASuspendWhoseWriteIsRefusedLeavesTheClaimAsStored(t *testing.T) {
 
 	h.store.fail("PutClaim", nil)
 	h.advance(testProbe)
-	if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}); err != nil {
+	if err := h.handle(RequestEnd{Claim: h.token}); err != nil {
 		t.Fatalf("the second suspension answered %v", err)
 	}
-	if got, stored := h.state(), h.store.load(h.token).State; got != StateSuspended || stored != StateSuspended {
+	if got, stored := h.state(), h.store.load(h.token).State; got != StateQueued || stored != StateQueued {
 		t.Fatalf("after the second suspension memory reads %s and the row %s, want both suspended", got, stored)
 	}
 }
 
-func TestAStopWhoseRetireWriteFailsLeavesTheClaimAsStored(t *testing.T) {
+// A stop whose one write the store fails leaves the claim as the row holds it: an owed write stands
+// as the decision, released once, and the claim's next decision makes it; a refused write builds
+// the claim again over its row, idle with the round's ask, and revokes nothing. The stop's write
+// keeps the round and its ask for the round's end (ended), in memory and in the row.
+func TestAStopWhoseWriteFailsLeavesTheClaimAsStored(t *testing.T) {
 	t.Parallel()
 	stopped := func(t *testing.T, fail error) (*harness, *fakeEnroller, Delivery, error) {
 		t.Helper()
@@ -605,40 +577,44 @@ func TestAStopWhoseRetireWriteFailsLeavesTheClaimAsStored(t *testing.T) {
 		h.openUpdate(testRound, testReasons)
 		ask := h.unsentAsk(testRound)
 		h.reportActivity()
-		h.store.fail("RetireDelivery", fail)
-		err := h.handle(RequestStop{Claim: h.token, By: SuspendedByOperator})
+		h.store.fail("PutClaim", fail)
+		err := h.handle(RequestStop{Claim: h.token, By: AskedByOperator})
 		return h, broker, ask, err
 	}
 	t.Run("owed", func(t *testing.T) {
 		owed := brokenConnection()
-		h, _, _, err := stopped(t, owed)
+		h, _, ask, err := stopped(t, owed)
 		if !errors.Is(err, owed) {
 			t.Fatalf("the stop answered %v, want the store's failure", err)
 		}
-		h.wantState(StateRetired)
+		h.wantState(StateQueued)
 		if releases := h.rt.CallsOf("Release"); len(releases) != 1 {
 			t.Fatalf("the runtime released %+v, want the process released once", releases)
 		}
 		h.m.mu.Lock()
-		owing := h.m.owedWrite != nil && h.m.owedWrite.retire != ""
+		owing := h.m.owedWrite != nil
 		h.m.mu.Unlock()
 		if !owing {
-			t.Fatal("the retirement is not owed")
+			t.Fatal("the stop's write is not owed")
 		}
 		if row := h.store.load(h.token); row.State != StateIdle {
 			t.Fatalf("control: the failed write left the row %s, want idle", row.State)
 		}
 
-		h.store.fail("RetireDelivery", nil)
-		if err := h.handle(RequestStop{Claim: h.token, By: SuspendedByOperator}); err != nil {
+		h.store.fail("PutClaim", nil)
+		if err := h.handle(RequestStop{Claim: h.token, By: AskedByOperator}); err != nil {
 			t.Fatalf("the claim's next decision answered %v", err)
 		}
 		row := h.store.load(h.token)
-		if row.State != StateRetired || row.Pending != nil {
-			t.Fatalf("after the claim's next decision the row reads %s holding %+v, want retired with no delivery", row.State, row.Pending)
+		if row.State != StateQueued || row.UpdateRound != testRound || row.Pending == nil || row.Pending.ID != ask.ID {
+			t.Fatalf("after the claim's next decision the row reads %s in round %q holding %+v, want queued in round %q holding its ask %s",
+				row.State, row.UpdateRound, row.Pending, testRound, ask.ID)
 		}
-		if releases := h.rt.CallsOf("Release"); len(releases) != 1 {
-			t.Fatalf("the runtime released %+v, want the one release", releases)
+		// The next decision is a second stop of the claim the first one ended, which asks the
+		// runtime's release again: the runtime's own no-op over a claim it has let go (the repeat
+		// close's rule, TestStopReleasesAndRetiresTheClaim/stopped_twice).
+		if releases := h.rt.CallsOf("Release"); len(releases) != 2 {
+			t.Fatalf("the runtime released %+v, want the first stop's release and the second's", releases)
 		}
 	})
 	t.Run("refused", func(t *testing.T) {
@@ -690,16 +666,16 @@ func TestADecisionInTheWindowAfterARefusalActsOnlyOnceItsRecordIsWritten(t *test
 		reports     []ClaimState
 	}{
 		{
-			name:   "an operator's suspension of the live process",
-			decide: func(r *recordFirst) error { return r.handle(RequestSuspend{Claim: r.token, By: SuspendedByOperator}) },
-			to:     StateSuspended, first: acted{suspends: 1}, acts: acted{suspends: 1, revocations: 1, registrationStops: 1, cleanStops: 1},
+			name:   "a daemon suspension of the live process",
+			decide: func(r *recordFirst) error { return r.handle(RequestEnd{Claim: r.token}) },
+			to:     StateQueued, first: acted{suspends: 1}, acts: acted{suspends: 1, revocations: 1, registrationStops: 1, cleanStops: 1},
 		},
 		{
 			name: "a worker's exit",
 			decide: func(r *recordFirst) error {
 				return r.handle(RequestExit{Claim: r.token, Generation: r.generation(), Session: session, Reason: "done"})
 			},
-			to: StateRetired, acts: acted{releases: 1, revocations: 1, registrationStops: 1},
+			to: StateQueued, acts: acted{releases: 1, revocations: 1, registrationStops: 1, cleanStops: 1},
 		},
 		{
 			name: "a failure from a provider error that cannot clear",
@@ -762,10 +738,10 @@ func TestADecisionInTheWindowAfterARefusalActsOnlyOnceItsRecordIsWritten(t *test
 	t.Run("the write after the window is refused, and nothing is ever revoked", func(t *testing.T) {
 		r := inTheWindow(t)
 		before := r.acted()
-		if err := r.handle(RequestSuspend{Claim: r.token, By: SuspendedByOperator}); !errors.Is(err, errWritesWait) {
+		if err := r.handle(RequestEnd{Claim: r.token}); !errors.Is(err, errWritesWait) {
 			t.Fatalf("the suspension in the window answered %v, want its write held", err)
 		}
-		r.s.refuseWhere(writesState(StateSuspended))
+		r.s.refuseWhere(writesState(StateQueued))
 		for range 3 {
 			r.advance(testProbe)
 			_ = r.staleTimer()

@@ -87,7 +87,7 @@ func TestTheEntrySweepStartsNoRoleOfAWaitingParent(t *testing.T) {
 					issue.ChildrenWaitedAt = &waited
 				}
 			})
-			token := putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateIdle, "")
+			token := putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateIdle)
 			markGivenEntry(t, pool, token, seededEntry-1)
 			seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: token},
 				seededEntry, seededEntryTask(spParent), fixedNow.Add(-time.Hour))

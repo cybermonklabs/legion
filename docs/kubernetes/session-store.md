@@ -57,7 +57,7 @@ That launch installs the current plugin pair into the kept pod, as a stale-plugi
 The issue and its architect are told in a `session-forgotten` notice that names the session and says why it was not resumed.
 The saved session stays in the session store, and the workspace's files stay where they are.
 Only the agent's conversation starts again, and any task the claim holds goes to the fresh agent.
-So each resume of an Oh My Pi role in such a pod starts a fresh session, until the pod's idle release or update round replaces the pod.
+So each resume of an Oh My Pi role in such a pod starts a fresh session, until an update round or another end of the pod replaces the pod ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 No launch waits for that replacement.
 
 ## Refusals

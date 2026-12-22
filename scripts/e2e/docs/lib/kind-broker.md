@@ -1,7 +1,7 @@
 # lib/kind-broker.sh
 
 The secrets broker of a kind proof, run in the proof's kind cluster over https under a CA the run makes: `packages/dispatch/e2e/fake-broker.ts` (`kind_broker_start`), or the real broker, `packages/envoy`'s `cmd/cipherd` (`kind_broker_start_cipherd`).
-`role-profile-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh`, `first-message-pod-kind.sh` and `gateway-class-kind.sh` source it for the fake, and `issue-create-production-kind.sh` for the real broker, each after [`lib/kind-sandbox.sh`](./kind-sandbox.md#libkind-sandboxsh).
+`role-profile-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh`, `first-message-pod-kind.sh`, `gateway-class-kind.sh` and `pod-update-scheduling-kind.sh` source it for the fake, and `issue-create-production-kind.sh` for the real broker, each after [`lib/kind-sandbox.sh`](./kind-sandbox.md#libkind-sandboxsh).
 
 ```sh
 . "$root/scripts/e2e/lib/kind-broker.sh"     # sourced, never run
@@ -40,7 +40,7 @@ The broker lets `system:serviceaccount:legion:legion-daemon` log in as `legion-d
 Every pod of the proofs runs as `legion-worker` (`kindBrokerPodAccount`).
 A namespace's `default` account would not do: the broker refuses it in every setting, since every pod of the namespace that names no account runs as it.
 Each of those accounts has one exchange entry, naming the project `KIND`, and no Dispatch of these proofs reads a token a pod trades for its project:
-the scratch Dispatch of `first-message-pod-kind.sh` reads broker tokens back only at the driver's own broker, and the Dispatch front of the other four proofs answers no pane's call.
+the scratch Dispatch of `first-message-pod-kind.sh` reads broker tokens back only at the driver's own broker, and the Dispatch front of the other five proofs answers no pane's call.
 
 ## The real broker
 
@@ -71,5 +71,6 @@ the scratch Dispatch of `first-message-pod-kind.sh` reads broker tokens back onl
 `kind_broker_logs FILE` writes the broker's log to `FILE`, the real broker's with each line naming its container;
 each script calls it from its `EXIT` trap before the teardown, so the evidence holds the broker's log.
 `kind_broker_registrations` prints how many registrations the broker wrote, read from its log;
-each script fails the run when it is zero, since then the proof did not go through the broker.
+each script but `pod-update-scheduling-kind.sh` fails the run when it is zero, since then the proof did not go through the broker.
 `first-message-pod-kind.sh` and `issue-create-production-kind.sh` make that check their last step; the other four name it `broker-registrations`.
+`pod-update-scheduling-kind.sh` makes no such check: it needs the broker only so its head and hold-gate daemons boot, and its base and standing controls' daemons do not use it.

@@ -16,10 +16,7 @@ import (
 
 // A hook prompt past its hour, or to a role whose claim failed, is never published, even to a role
 // a live session holds: the row ends undelivered with the message on the issue before anything
-// wakes or publishes. The control is a row one minute old to a held role, which is delivered once.
-// A released role whose wake is coming holds the row past its hour
-// (TestAKeptRoleMessageToAReleasedRoleWaitsPastItsHourOnlyWhileAWakeCanCome), and so does a launch
-// the wake pacing parked two hours out (TestAHookPromptWaitsOutTheParkedWakeOfItsReleasedPod).
+// publishes. The control is a row one minute old to a held role, which is delivered once.
 func TestAHookPromptPastItsHourOrToARoleNotComingIsNeverPublished(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -31,7 +28,7 @@ func TestAHookPromptPastItsHourOrToARoleNotComingIsNeverPublished(t *testing.T) 
 	}{
 		{name: "control: a held role inside the hour", age: time.Minute, delivered: 1},
 		{name: "a held role past the hour", age: 2 * time.Hour, says: "the hour after the hook fired passed and no session of the implementer took it"},
-		{name: "a held role whose claim failed", age: time.Minute, failed: true, says: "the implementer's claim is failed, so no session of it will hold the role again"},
+		{name: "a held role whose claim failed", age: time.Minute, failed: true, says: "the implementer's claim failed to start, so no session of it will hold the role again"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

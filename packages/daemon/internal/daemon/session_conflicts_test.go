@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // conflictRow is one claim an earlier boot left, for the session-conflict boot tests to seed.
@@ -48,7 +49,7 @@ func seedConflicts(t *testing.T, dsn, project string, rows []conflictRow, holds 
 			c.Generation = 0 // This claim has not launched, rather than having been released for relaunch.
 			c.Locator = nil
 		}
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatalf("record %s: %v", row.token, err)
 		}
 	}
@@ -91,20 +92,20 @@ func projectTokens(t *testing.T, project string) func(issue string, role claim.R
 
 // A session name two claims recorded before the daemon held sessions is held for neither (the
 // claim_sessions migration), so each is refused its registration, its resume and its enrollment
-// under it; relaunched, either would be refused again and again. So the boot suspends each through
-// the operator's suspend, once whatever number of names it shares, before anything relaunches
-// them, and names each name, its claims and the statement that settles it at Error; a claim of the
-// same boot holding its own session is left as it was, and no launch is made for any claim of the
-// names. A claim in a turn holds the suspension for that turn's end (it stops the process at the
-// operator's stop timeout), which is no failure of the boot. A queued claim recording one is in no
-// state a suspension reaches: it is left queued, and its launch is refused before anything starts,
-// so it ends failed within its launch budget. A name is an agent's own text, so the statement
-// carries it as an escape string literal, its backslashes and quotes doubled.
+// under it; relaunched, either would be refused again and again. So the boot fails each, once
+// whatever number of names it shares, before anything relaunches them: a launch failure whose
+// sentence names the name, its process stopped, and the boot names each name, its claims and the
+// statement that settles it at Error. A claim in a turn fails too. A claim of the same boot
+// holding its own session is left as it was, and no launch is made for any claim of the names. A
+// queued claim recording one has no process to stop: it is left queued, and its launch is refused
+// before anything starts, so it ends failed within its launch budget. A name is an agent's own
+// text, so the statement carries it as an escape string literal, its backslashes and quotes
+// doubled. Once the statement records a claim as the rightful holder, the operator's retry starts
+// that claim again in its own session.
 //
-// The control: drop the boot step (start's call of suspendSessionConflicts); the claims are
-// re-adopted live, each a relaunch away from the refusal, and the test fails naming them (the pull
-// request records the run).
-func TestAClaimWhoseIdIsHeldTwiceIsSuspendedAtBoot(t *testing.T) {
+// The control: drop the boot step (start's call of failSessionConflicts); the claims are
+// re-adopted live, each a relaunch away from the refusal, and the test fails naming them.
+func TestAClaimWhoseIdIsHeldTwiceFailsAtBoot(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	cfg.LaunchFailureLimit = 1
@@ -135,28 +136,30 @@ func TestAClaimWhoseIdIsHeldTwiceIsSuspendedAtBoot(t *testing.T) {
 	logs := &syncBuffer{}
 	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), slog.New(slog.NewJSONHandler(logs, nil)))
 
-	for _, tok := range []claim.Token{first, second} {
-		if got := d.claim(tok); got.State != string(supervise.StateSuspended) || got.SuspendedBy != string(supervise.SuspendedByOperator) {
-			t.Errorf("%s, whose session is held for no claim, is %s suspended by %q after the boot; want it suspended by the operator's suspend",
-				tok, got.State, got.SuspendedBy)
+	named := map[string]bool{"session name not its own: session " + twice: true, "session name not its own: file-name shared.jsonl": true}
+	for _, tok := range []claim.Token{first, second, busy} {
+		got := d.claim(tok)
+		if !claimHeldIn(got, supervise.StateFailed, nil) || got.Failure == nil || got.Failure.Cause != supervise.CauseLaunchRefused {
+			t.Errorf("%s, whose session is held for no claim, is %s with the failure %+v after the boot; want it failed, launch_refused",
+				tok, got.State, got.Failure)
+			continue
+		}
+		if !named[got.Failure.Detail] {
+			t.Errorf("%s failed saying %q, want the conflict that failed it, one of %v", tok, got.Failure.Detail, named)
 		}
 	}
-	if got := d.claim(busy); got.State != string(supervise.StateWorking) || !got.SuspensionHeld {
-		t.Errorf("%s, in a turn with its session held for no claim, is %s holding a suspension %t after the boot; want the boot to have served with its suspension held for the turn",
-			busy, got.State, got.SuspensionHeld)
-	}
-	// The boot restores the queued claim, a launch at generation 1 with no process, as
-	// launch_uncertain (supervisor.restore, supervise.Claim.ReleasedLaunch), and its relaunch pass
-	// puts it back to queued on a goroutine of its own once the daemon serves (relaunchUnfinished),
-	// so the read waits for that release rather than race it.
-	released := testwait.Until(t, string(queued)+" released from launch_uncertain by the boot's relaunch pass", func() (string, bool) {
-		state := d.claim(queued).State
-		return state, state != string(supervise.StateLaunchUncertain)
+	// The boot restores the queued claim, a launch at generation 1 with no process, as launching
+	// (supervisor.restore), and its relaunch pass puts it back to queued on a goroutine of its own
+	// once the daemon serves (relaunchUnfinished), so the read waits for that release rather than
+	// race it. No process of it runs, so it is starting only while it is launching.
+	released := testwait.Until(t, string(queued)+" released from launching by the boot's relaunch pass", func() (api.OperatorClaim, bool) {
+		c := d.claim(queued)
+		return c, !claimHeldIn(c, supervise.StateLaunching, nil)
 	})
-	if released != string(supervise.StateQueued) {
-		t.Errorf("%s, queued with its session held for no claim, is %s after the boot; want it left queued, in no state a suspension reaches", queued, released)
+	if !claimHeldIn(released, supervise.StateQueued, nil) {
+		t.Errorf("%s, queued with its session held for no claim, is %s after the boot; want it left queued, with no process to stop", queued, released.State)
 	}
-	if got := d.claim(own); got.State != string(supervise.StateIdle) {
+	if got := d.claim(own); !claimHeldIn(got, supervise.StateIdle, d.stored(own)) {
 		t.Errorf("%s, which holds its own session, is %s after the boot, want it idle as it was", own, got.State)
 	}
 	for _, call := range rt.Calls() {
@@ -165,26 +168,12 @@ func TestAClaimWhoseIdIsHeldTwiceIsSuspendedAtBoot(t *testing.T) {
 		}
 	}
 	stops := map[claim.Token]int{}
-	for _, call := range rt.CallsOf("Suspend") {
+	for _, call := range rt.CallsOf("Stop") {
 		stops[call.Locator.Claim]++
 	}
-	if stops[first] != 1 || stops[second] != 1 || stops[own] != 0 {
-		t.Errorf("the boot stopped the processes %v, want %s's and %s's once each, though they share two names, and not %s's", stops, first, second, own)
+	if stops[first] != 1 || stops[second] != 1 || stops[busy] != 1 || stops[own] != 0 {
+		t.Errorf("the boot stopped the processes %v, want %s's, %s's and %s's once each, though they share two names, and not %s's", stops, first, second, busy, own)
 	}
-	// Each suspension's reason names the name it is for, which the claim row does not keep, so the
-	// log line is where an operator reads it (acceptance of #4220, row 8a): one line for each of
-	// the two claims suspended at once, each naming one of the names they share.
-	var reasons []string
-	for _, l := range loggedLines(t, logs.String(), "supervise: suspended") {
-		if reason, _ := l["reason"].(string); strings.HasPrefix(reason, "session name not its own: ") {
-			reasons = append(reasons, reason)
-		}
-	}
-	named := map[string]bool{"session name not its own: session " + twice: true, "session name not its own: file-name shared.jsonl": true}
-	if len(reasons) != 2 || !named[reasons[0]] || !named[reasons[1]] {
-		t.Errorf("the boot's suspensions gave the reasons %q, want one for each of %s and %s, naming a name they share", reasons, first, second)
-	}
-
 	lines := loggedLines(t, logs.String(), "recorded by claims that do not hold it")
 	if len(lines) != 2 {
 		t.Fatalf("the boot logged %d lines naming a name held for none, want 2: %v", len(lines), lines)
@@ -213,7 +202,7 @@ func TestAClaimWhoseIdIsHeldTwiceIsSuspendedAtBoot(t *testing.T) {
 	// The queued claim's launch is refused before anything starts, and its one try is its budget.
 	launches := len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume"))
 	status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: "LEGION-904", Issue: "LEGION-904", Role: claim.RoleArchitect}, true)
-	if got := d.claim(queued); got.State != string(supervise.StateFailed) {
+	if got := d.claim(queued); !claimHeldIn(got, supervise.StateFailed, nil) {
 		t.Errorf("%s, launched with its session held for no claim, is %s (the spawn answered %d %s); want it failed at its launch budget", queued, got.State, status, body)
 	}
 	// Its failure names the refusal, so an operator reads why it cannot start (acceptance of #4220,
@@ -246,18 +235,40 @@ func TestAClaimWhoseIdIsHeldTwiceIsSuspendedAtBoot(t *testing.T) {
 	if holder, ok := heldFor(t, cfg.PostgresDSN, project, supervise.HoldSessionID, twice); !ok || holder != first {
 		t.Errorf("after both runs of the settle statement %q is held for %q, want %s, the claim the first run recorded", twice, holder, first)
 	}
+
+	// first records the shared file name as well, which its own line settles the same way. Once
+	// both of its names are its own, the operator's retry starts it again in its own session; a
+	// retry admits the claim into its tree, so the tree an earlier boot left open is open here.
+	fileSettle, _ := byName["shared.jsonl"]["settle"].(string)
+	if tag, err := st.Pool().Exec(context.Background(), strings.ReplaceAll(fileSettle, "<token>", string(first))); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("the file name's settle statement run for %s moved %d rows (%v), want 1", first, tag.RowsAffected(), err)
+	}
+	if _, err := st.OpenTreeLifecycle(context.Background(), project, "LEGION-901", treelifecycle.AuthorityOperator); err != nil {
+		t.Fatalf("open the lifecycle of LEGION-901: %v", err)
+	}
+	resumes := len(rt.CallsOf("Resume"))
+	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(first)+"/retry", nil, true); status/100 != 2 {
+		t.Fatalf("the operator's retry of %s answered %d %s, want it started", first, status, body)
+	}
+	retried := testwait.Until(t, string(first)+" resumed by the operator's retry", func() ([]fake.Call, bool) {
+		calls := rt.CallsOf("Resume")[resumes:]
+		return calls, len(calls) > 0
+	})
+	if retried[0].Spec.Claim != first || retried[0].Spec.ResumeSessionFile != "/sessions/a/shared.jsonl" {
+		t.Errorf("the retry resumed %s from %q, want %s from its own session file", retried[0].Spec.Claim, retried[0].Spec.ResumeSessionFile, first)
+	}
 }
 
 // A claim a daemon from before the hold recorded under a name no row can hold — a session id past
 // claim.MaxSessionNameBytes, or a session file that is not a clean path — is named at boot and
-// suspended by the operator's suspend, as a claim whose name is held for no claim is, but with no
+// failed with the conflict as its cause, as a claim whose name is held for no claim is, but with no
 // statement to settle it: no row can hold the name, so the claim is given a new session
 // (store.SessionConflict.Unholdable, review round 11 of #4220). A claim of the same boot holding
 // its own session is left as it was.
 //
 // The control (the pull request records the run): SessionConflicts without its unholdable names;
 // both claims are re-adopted live, and the test fails naming them.
-func TestABootSuspendsAClaimRecordingANameNoRowCanHold(t *testing.T) {
+func TestABootFailsAClaimRecordingANameNoRowCanHold(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	project, err := claim.ProjectToken(cfg.Project)
@@ -279,12 +290,12 @@ func TestABootSuspendsAClaimRecordingANameNoRowCanHold(t *testing.T) {
 	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), slog.New(slog.NewJSONHandler(logs, nil)))
 
 	for _, tok := range []claim.Token{longID, unclean} {
-		if got := d.claim(tok); got.State != string(supervise.StateSuspended) || got.SuspendedBy != string(supervise.SuspendedByOperator) {
-			t.Errorf("%s, which records a name no row can hold, is %s suspended by %q after the boot; want it suspended by the operator's suspend",
-				tok, got.State, got.SuspendedBy)
+		if got := d.claim(tok); !failedForItsName(got) {
+			t.Errorf("%s, which records a name no row can hold, is %s suspended with the failure %+v after the boot; want it failed, launch_refused, naming its name",
+				tok, got.State, got.Failure)
 		}
 	}
-	if got := d.claim(own); got.State != string(supervise.StateIdle) {
+	if got := d.claim(own); !claimHeldIn(got, supervise.StateIdle, d.stored(own)) {
 		t.Errorf("%s, which holds its own session, is %s after the boot, want it idle as it was", own, got.State)
 	}
 	lines := loggedLines(t, logs.String(), "a session name this daemon cannot hold")
@@ -302,10 +313,11 @@ func TestABootSuspendsAClaimRecordingANameNoRowCanHold(t *testing.T) {
 	}
 }
 
-// A suspension that fails at boot for a reason no state explains — here a stop the runtime refuses
-// for every claim — is logged at Error naming the claim, and the boot goes on: the claim is left as
-// it was, its hold refuses every relaunch of it, and the daemon serves, so the operator's steps,
-// which need a serving daemon, can run (review round 11 of #4220). Nothing is launched for it.
+// A stop that fails at boot for a reason no state explains — here a stop the runtime refuses
+// for every claim — is logged at Error naming the claim, and the boot goes on: the claim's failure
+// is written before its process is stopped, so the claim stands failed for its name, its hold
+// refuses every relaunch of it, and the daemon serves, so the operator's steps, which need a
+// serving daemon, can run. Nothing is launched for it.
 //
 // The control (the pull request records the run): the boot failing on that error, as before; the
 // daemon never answers, and the test fails at its start.
@@ -325,22 +337,22 @@ func TestABootThatCannotStopAClaimStillServes(t *testing.T) {
 	}, `($1, 'session', $2, '')`, project, twice)
 
 	rt := fake.NewRuntime()
-	rt.FailSuspend(errors.New("the pod's container cannot be reached"))
+	rt.FailStop(errors.New("the pod's container cannot be reached"))
 	logs := &syncBuffer{}
 	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), slog.New(slog.NewJSONHandler(logs, nil)))
 
-	failed := map[string]bool{}
-	for _, line := range loggedLines(t, logs.String(), "does not hold failed; it is left as it is") {
+	refused := map[string]bool{}
+	for _, line := range loggedLines(t, logs.String(), "the runtime refused the suspend or the release of a process whose claim's record is written; the record stands") {
 		if line["level"] == "ERROR" {
-			failed[line["claim"].(string)] = true
+			refused[line["claim"].(string)] = true
 		}
 	}
 	for _, tok := range []claim.Token{first, second} {
-		if !failed[string(tok)] {
+		if !refused[string(tok)] {
 			t.Errorf("the boot logged no Error naming %s, whose stop the runtime refused", tok)
 		}
-		if got := d.claim(tok); got.State != string(supervise.StateIdle) {
-			t.Errorf("%s, whose stop the runtime refused, is %s after the boot, want it left idle as it was", tok, got.State)
+		if got := d.claim(tok); !failedForItsName(got) {
+			t.Errorf("%s, whose stop the runtime refused, is %s with the failure %+v after the boot; want it failed, launch_refused, naming its name", tok, got.State, got.Failure)
 		}
 	}
 	for _, call := range rt.Calls() {
@@ -360,8 +372,8 @@ func TestABootThatCannotStopAClaimStillServes(t *testing.T) {
 // inserted any name of the other two. Once PostgreSQL shows a statement of the boot waiting on
 // that row (pg_blocking_pids), the registered claim's deadline is fired if one is armed, its
 // relaunch given time to reach the runtime, and then the row is let go. No machine exists to fire,
-// the backfill holds the session for no claim, both claims are suspended by the operator's
-// suspend, and nothing resumes the session. A boot that never waits on the row fails the test,
+// the backfill holds the session for no claim, both claims are failed for the name they share,
+// and nothing resumes the session. A boot that never waits on the row fails the test,
 // since then it could not see the order it checks.
 //
 // The control: today's order, the hold after restore (start calling holdRecordedSessions after
@@ -451,8 +463,9 @@ func TestARestoredClaimTakesNoSessionBeforeTheBootHoldsIt(t *testing.T) {
 		t.Fatalf("no statement of the boot waited on the held row within a minute (the last probe's error: %v), so the test could not see whether a restored timer runs before the backfill", w.probe)
 	}
 	whileWaiting := w.fired
-	t.Logf("deadlines armed while the backfill waited: %d, of which fired: %d; the runtime was asked Suspend %d, Resume %d and Spawn %d times; %s is %s",
-		w.armed, whileWaiting, len(rt.CallsOf("Suspend")), len(rt.CallsOf("Resume")), len(rt.CallsOf("Spawn")), registered, d.claim(registered).State)
+	served := d.claim(registered)
+	t.Logf("deadlines armed while the backfill waited: %d, of which fired: %d; the runtime was asked Stop %d, Resume %d and Spawn %d times; %s is %s",
+		w.armed, whileWaiting, len(rt.CallsOf("Stop")), len(rt.CallsOf("Resume")), len(rt.CallsOf("Spawn")), registered, served.State)
 	if w.armed != 0 {
 		t.Errorf("%d registration deadlines were armed while the backfill waited on its first name, want none: no machine may exist before the recorded names are held", w.armed)
 	}
@@ -468,28 +481,35 @@ func TestARestoredClaimTakesNoSessionBeforeTheBootHoldsIt(t *testing.T) {
 		t.Errorf("%s is held for %q (a row holds it: %t) after the boot, want it held for no claim: two claims record it", shared, holder, ok)
 	}
 	for _, tok := range []claim.Token{registered, idle} {
-		if got := d.claim(tok); got.State != string(supervise.StateSuspended) || got.SuspendedBy != string(supervise.SuspendedByOperator) {
-			t.Errorf("%s, whose session %s two claims record, is %s suspended by %q after the boot; want it suspended by the operator's suspend",
-				tok, shared, got.State, got.SuspendedBy)
+		if got := d.claim(tok); !failedForItsName(got) {
+			t.Errorf("%s, whose session %s two claims record, is %s suspended with the failure %+v after the boot; want it failed, launch_refused, naming its name",
+				tok, shared, got.State, got.Failure)
 		}
 	}
+}
+
+// failedForItsName says whether c is a claim the boot failed for a session name it records but
+// does not hold: failed, its cause a refused launch whose sentence names the name.
+func failedForItsName(c api.OperatorClaim) bool {
+	return claimHeldIn(c, supervise.StateFailed, nil) && c.Failure != nil &&
+		c.Failure.Cause == supervise.CauseLaunchRefused && strings.HasPrefix(c.Failure.Detail, "session name not its own: ")
 }
 
 // A daemon rolled back to a release before the hold runs on the claim_sessions table without
 // writing it, and the migration's backfill does not run again on the roll forward: so the boot
 // holds every name a claim records that no row holds (store.HoldRecordedSessions), for the one claim
-// recording it, and suspends a claim whose current session records a name another claim holds,
+// recording it, and fails a claim whose current session records a name another claim holds,
 // which the rolled-back daemon let it register (store.SessionConflicts). The claim it took the name
 // from, and a claim whose name was merely left unheld, are left as they were. So is a claim that
 // lost a conflict and was given a new session: the lost name is in its abandoned session now, which
-// nothing resumes or enrolls, so the boot logs it at Warn and suspends nothing (review R2-2). The
+// nothing resumes or enrolls, so the boot logs it at Warn and fails nothing (review R2-2). The
 // line for a name held for another claim gives no settle statement, since that name stays its
 // holder's (review N6).
 //
 // The controls (the pull request records each run): the boot without HoldRecordedSessions leaves
 // the window's name unheld, so the next claim to register it takes it; the boot without the
 // conflict read leaves the taker idle on the other claim's session; counting the abandoned
-// session's names as the current session's suspends the claim that lost the conflict again.
+// session's names as the current session's fails the claim that lost the conflict again.
 func TestABootHoldsWhatARolledBackDaemonRecorded(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -526,11 +546,11 @@ func TestABootHoldsWhatARolledBackDaemonRecorded(t *testing.T) {
 	if got, _ := heldFor(t, cfg.PostgresDSN, project, supervise.HoldSessionID, "ses_taken"); got != holder {
 		t.Errorf("ses_taken is held for %q after the boot; want it still %s's", got, holder)
 	}
-	if got := d.claim(taker); got.State != string(supervise.StateSuspended) || got.SuspendedBy != string(supervise.SuspendedByOperator) {
-		t.Errorf("%s, which records %s's session, is %s suspended by %q after the boot; want it suspended by the operator's suspend", taker, holder, got.State, got.SuspendedBy)
+	if got := d.claim(taker); !failedForItsName(got) {
+		t.Errorf("%s, which records %s's session, is %s suspended with the failure %+v after the boot; want it failed, launch_refused, naming its name", taker, holder, got.State, got.Failure)
 	}
 	for _, tok := range []claim.Token{window, holder, loser} {
-		if got := d.claim(tok); got.State != string(supervise.StateIdle) {
+		if got := d.claim(tok); !claimHeldIn(got, supervise.StateIdle, d.stored(tok)) {
 			t.Errorf("%s is %s after the boot, want it idle as it was", tok, got.State)
 		}
 	}

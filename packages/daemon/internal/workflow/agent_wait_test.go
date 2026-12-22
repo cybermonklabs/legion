@@ -466,52 +466,41 @@ func aWaitsWhileMWorks(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	return pool, engine, root
 }
 
-// seedSuspendedAgent records the claim of agent on key, a root, as a claim of role the daemon's own
-// rule suspended at launch 1, the one state the boot's resume acts on (booted), and answers its
-// token (agentClaim).
-func seedSuspendedAgent(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, agent claim.Agent) claim.Token {
+func seedQueuedAgent(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, agent claim.Agent) claim.Token {
 	t.Helper()
 	token := agentClaim(t, key, agent)
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-		values ($1, 'legion', $2, $2, $3, 1, 'ses', '/sessions/ses.jsonl', 'suspended', 0, 0, 0, 0, 'daemon')`,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'legion', $2, $2, $3, 1, 'ses', '/sessions/ses.jsonl', 'queued', 0, 0, 0, 0)`,
 		string(token), key, string(role)); err != nil {
-		t.Fatalf("seed the suspended claim of %s on %s: %v", agent, key, err)
+		t.Fatalf("seed the queued claim of %s on %s: %v", agent, key, err)
 	}
 	return token
 }
 
-// bootOwners is the suspended phase owners the boot's resume reads now (suspendedPhaseOwners).
-func bootOwners(t *testing.T, pool *pgxpool.Pool, engine *Engine) []suspendedOwner {
+func bootOwners(t *testing.T, pool *pgxpool.Pool, engine *Engine) []queuedOwner {
 	t.Helper()
 	var owners phaseOwners
 	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
 		var err error
-		owners, err = engine.suspendedPhaseOwners(t.Context(), tx)
+		owners, err = engine.queuedPhaseOwners(t.Context(), tx)
 		return err
 	}); err != nil {
 		t.Fatalf("read the boot's owners: %v", err)
 	}
-	return owners.suspended
+	return owners.queued
 }
 
 // A step that waits is no running step, so no reader that gives work reaches it: task m does its
 // step of agent k, x, a tester's that needs p, an implementation task already done, passes, and a,
 // `implementer:k`, which needs x and comes before m in task id order, waits for k. The issue's
-// running steps hold m's and not a's; of k's claim and the implementer's own, both suspended, the
-// boot's resume names k's, the agent the plan names for m's step, once, at m's phase; and a failed
-// claim of k (failedClaimOf) is m's lost worker: worker_lost holds nothing. m stays running on
-// its queued start, and a still waits without a start.
-// A completion of k that names no task, which the engine reads as the task of the step k runs, is
-// m's: m is done, and a is not. Its stored run names k's full claim, which the completion must
-// name too.
+// running steps hold m's and not a's. Of k's claim and the implementer's own, both queued, the
+// boot resumes k's alone, at m's phase. Losing k's worker leaves m running on its queued start;
+// a still waits without a start. A completion of k that names no task completes m, not a.
 //
-// The fault it catches is a reader that gives a step that never started the work of its agent (its
-// control: the issue's read of its running steps without the filter of the wait, so a's step is
-// read as k's: the lost worker owes a's entry, whose step never started, and k's completion
-// makes a done and leaves m at work), and a boot that reads the owner of a step of one of several
-// tasks from the role's phases row (its control: suspendedPhaseOwners reading workers.of(step.Role),
-// under which the boot names the implementer's own claim, which works no step).
+// The two controls are reading running steps without filtering waits (which gives a's unstarted
+// step k's work), and reading owners from the role's phases row rather than the step's run
+// (which names the implementer's own claim even though it works no step).
 func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 	t.Parallel()
 	t.Run("its reads, the boot's resume and a failed claim of the implementer", func(t *testing.T) {
@@ -521,8 +510,8 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 			t.Fatalf("the running steps of %s = %+v, want m's alone, of agent k: a's step waits", root.Key, issue.Running)
 		}
 
-		k := seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, "k")
-		seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, "implementer")
+		k := seedQueuedAgent(t, pool, root.Key, claim.RoleImplementer, "k")
+		seedQueuedAgent(t, pool, root.Key, claim.RoleImplementer, "implementer")
 		if owners := bootOwners(t, pool, engine); len(owners) != 1 || owners[0].token != k || owners[0].scope.issue.Phase != phase.Implementing {
 			t.Fatalf("the boot's owners of %s = %+v, want k's claim once, at m's implementing: the agent of m's step", root.Key, owners)
 		}
@@ -557,9 +546,7 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 	})
 }
 
-// The boot reads a one-task plan's owner from its stored run, as it does for several tasks. The
-// step names keyed agent k. Both k and the role's own claim are suspended, but only k's claim
-// works the run, so only that claim is resumed.
+// In a one-task plan too, the boot must use the claim stored on the run, not the role's claim.
 func TestTheBootsOwnerOfAPlanOfOneTaskIsItsStoredRunClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -568,8 +555,8 @@ func TestTheBootsOwnerOfAPlanOfOneTaskIsItsStoredRunClaim(t *testing.T) {
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedKeyed(t, pool, root.Key, root.Generation, keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskWaiting})
 	firstStep(t, pool, engine, root.Key)
-	k := seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, "k")
-	seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, "implementer")
+	k := seedQueuedAgent(t, pool, root.Key, claim.RoleImplementer, "k")
+	seedQueuedAgent(t, pool, root.Key, claim.RoleImplementer, "implementer")
 
 	if owners := bootOwners(t, pool, engine); len(owners) != 1 || owners[0].token != k || owners[0].scope.placedAt() != phase.Implementing {
 		t.Fatalf("the boot's owners of %s = %+v, want k's stored run claim once, at implementing", root.Key, owners)

@@ -46,13 +46,9 @@ func runningReport(c supervise.Claim, kinds ...string) supervise.Claim {
 	return c
 }
 
-// inState is c in state; a suspended claim is the daemon's suspension, which is no hold
-// (supervise.SuspendSource.Holds).
+// inState is c in state.
 func inState(c supervise.Claim, state supervise.ClaimState) supervise.Claim {
 	c.State = state
-	if state == supervise.StateSuspended {
-		c.SuspendedBy = supervise.SuspendedByDaemon
-	}
 	return c
 }
 
@@ -68,10 +64,9 @@ func holdName(t *testing.T, role claim.Role) string {
 }
 
 // Each row is one group of the round podUpdateRound and one moment. Every claim the round asks
-// has answered and no suspension that holds is over any claim, so the rows read R1's hold beside
-// the holds of today. named and unreported are the hold as the round's end reads it, at the bound
-// too, which is what the bound's line names; wait is the walk's reading; bounded is whether the
-// bound is what let a replacement through.
+// has answered, so the rows read R1's hold beside the holds of today. named and unreported are the
+// hold as the round's end reads it, at the bound too, which is what the bound's line names; wait
+// is the walk's reading; bounded is whether the bound is what let a replacement through.
 func TestPodUpdateBackgroundReadingOfEachClaimOfTheRound(t *testing.T) {
 	t.Parallel()
 	before := podUpdateStart.Add(time.Minute)
@@ -120,22 +115,11 @@ func TestPodUpdateBackgroundReadingOfEachClaimOfTheRound(t *testing.T) {
 			unreported: []string{holdName(t, claim.RoleImplementer)},
 		},
 		{
-			name: "a suspended claim that still records the round's pod holds nothing, whatever its report says",
+			name: "a queued claim, whose session ended, holds nothing, whatever its report says",
 			group: func(t *testing.T) []supervise.Claim {
 				return []supervise.Claim{
 					roundMember(t, claim.RoleImplementer, podUpdatePod),
-					inState(runningReport(roundMember(t, claim.RoleTester, podUpdatePod), "subagent"), supervise.StateSuspended),
-				}
-			},
-			now:  before,
-			wait: replacementReady,
-		},
-		{
-			name: "a retired claim holds nothing, whatever its report says",
-			group: func(t *testing.T) []supervise.Claim {
-				return []supervise.Claim{
-					roundMember(t, claim.RoleImplementer, podUpdatePod),
-					inState(runningReport(roundMember(t, claim.RoleTester, podUpdatePod), "subagent"), supervise.StateRetired),
+					inState(runningReport(roundMember(t, claim.RoleTester, podUpdatePod), "subagent"), supervise.StateQueued),
 				}
 			},
 			now:  before,

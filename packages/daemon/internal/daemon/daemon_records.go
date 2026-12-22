@@ -45,10 +45,10 @@ import (
 // Its writes take the same rule from the other side: no row is written into the outbox keyed by
 // another project's issue (ownsKey, claim.KeyOfProject). Every write of record.Store that inserts,
 // upserts, expedites or deletes outbox rows by a key — Enqueue, EnqueueID, EnqueueStart,
-// NameUndeliveredHookPrompt, ExpediteOutbox, EnqueueDesignGates, EnqueueGatedSteps,
-// EnqueueProjectController, DropCatchUps, DropUnfencedCheckWakes, DropStatusWrites and
-// DropSetBacksOver — refuses a key of another project. EnqueueID refuses it with
-// claim.ErrKeyOfAnotherProject. ClearGeneration and
+// NameUndeliveredHookPrompt, CollectProviderError, ExpediteOutbox, EnqueueDesignGates,
+// EnqueueGatedSteps, EnqueueProjectController, DropCatchUps, DropUnfencedCheckWakes,
+// DropStatusWrites and DropSetBacksOver — refuses a key of another project. EnqueueID refuses it
+// with claim.ErrKeyOfAnotherProject. ClearGeneration and
 // ClearTreeGeneration refuse one too: they write no outbox row, since their caller queues the
 // publication of the gates they empty (workflow's Engine.ClearGeneration, through
 // EnqueueDesignGates). The facts they delete belong to that project's daemon, as do the rows
@@ -62,19 +62,16 @@ import (
 // FinishOutbox, FinishLeasedOutbox, RetryOutbox), and need no rule here.
 //
 // It is also where the outbox learns of its rows: every write that makes a row due — Enqueue,
-// NameUndeliveredHookPrompt where it opens a message, and ExpediteOutbox — wakes the row's lane
-// (outbox.wake) once the transaction has committed, through the transaction's commit hooks
-// (pg.OnCommit), so no lane runs a row it cannot yet read, and no lane polls for one. A state
-// row the store queues itself — the write of an issue, a slot, a design gate or the admission
-// block that moved what the state lane carries (record.Postgres.PublishState lists them) — wakes
-// the project's state lane the same way, through the call the store
+// NameUndeliveredHookPrompt and CollectProviderError where each opens a row, and ExpediteOutbox —
+// wakes the row's lane (outbox.wake) once the transaction has committed, through the transaction's
+// commit hooks (pg.OnCommit), so no lane runs a row it cannot yet read, and no lane polls for one.
+// A state row the store queues itself — the write of an issue, a slot, a design gate or the
+// admission block that moved what the state lane carries (record.Postgres.PublishState lists
+// them) — wakes the project's state lane the same way, through the call the store
 // makes once it has queued the row (publishRecordStates). wake is nil where there is no workflow
 // to wake, or where the writer wakes its own lanes once it commits: the API-only daemon, the state
-// route's reads, the stranded report and the project's pause (projectPause.stopped).
-// A gateway_class row that record.Postgres.PutStanding queues when a write moves an issue's gateway
-// class wakes that key's LaneGatewayClass on commit here too (PutStanding and
-// PutStandingNotingGatewayClass, which answers the row's key), only when the write actually queued
-// a row, so no other issue write wakes a lane.
+// route's reads and the project's pause. A standing change wakes the gateway-class lane
+// on commit only when it queued a gateway-class row.
 //
 // And it is where the refresher learns that the live records may have changed: each write that can
 // add a record to the live set or take one out of it — PutStanding, which writes an issue's status
@@ -92,11 +89,18 @@ import (
 // comes back from done, and a new root's publication for each unfinished member already recorded
 // under it: the merge bot reads that verdict, and only a change of the rows or of the tree moves
 // it. gateSteps is the deployment's gated steps that verdict is evaluated over.
+//
+// And it is where the supervisor learns that the over mark of an issue's claims moved: a
+// PutStanding that moves the issue's status into or out of the statuses that take it out of the
+// workflow for good (record.StandingWrite.OverMoved), whose own statement moves the mark, tells
+// overMoved the issue and whether it left once its transaction commits (the workflow's
+// overMoved, supervisor.overMoved). overMoved is nil where no supervisor runs.
 type projectRecords struct {
 	record.Store
 	project      string
 	wake         func(issue string, kind record.OutboxKind)
 	live         func()
+	overMoved    func(issue string, left bool)
 	catchUps     *catchUpPacing
 	gateSteps    []record.DesignStep
 	publishGates bool
@@ -119,44 +123,49 @@ func (s projectRecords) PutStanding(ctx context.Context, tx pgx.Tx, issue record
 }
 
 // PutStandingNotingGatewayClass writes issue through the records it wraps and, once tx commits,
-// wakes the lane of the gateway_class row the write queued, where it queued one, and asks for a
-// read of the live records. PutStanding writes through it, so a caller of either method runs both.
-func (s projectRecords) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue record.Issue, stands record.PhaseCopy) (string, error) {
+// wakes the lane of the gateway_class row the write queued, where it queued one, tells the
+// supervisor of a move of the over mark of the issue's claims, where the write moved it, and asks
+// for a read of the live records. PutStanding writes through it, so a caller of either method runs
+// all three.
+func (s projectRecords) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue record.Issue, stands record.PhaseCopy) (record.StandingWrite, error) {
 	var before *record.Issue
 	if s.publishGates {
 		var err error
 		if before, err = s.Store.Issue(ctx, tx, issue.Key); err != nil {
-			return "", err
+			return record.StandingWrite{}, err
 		}
 	}
-	gatewayKey, err := s.Store.PutStandingNotingGatewayClass(ctx, tx, issue, stands)
+	written, err := s.Store.PutStandingNotingGatewayClass(ctx, tx, issue, stands)
 	if err != nil {
-		return "", err
+		return record.StandingWrite{}, err
 	}
-	if gatewayKey != "" {
-		s.wakeOnCommit(ctx, record.OutboxRow{Issue: gatewayKey, Kind: record.OutboxKindGatewayClass})
+	if written.GatewayKey != "" {
+		s.wakeOnCommit(ctx, record.OutboxRow{Issue: written.GatewayKey, Kind: record.OutboxKindGatewayClass})
 	}
 	if s.publishGates && issue.Project == s.project && issue.DispatchStatus != record.DoneStatus &&
 		(before == nil || before.Tree != issue.Tree || before.DispatchStatus == record.DoneStatus) {
 		if err := record.QueueGatePublication(ctx, s, tx, s.gateSteps, issue, time.Now().UTC()); err != nil {
-			return "", err
+			return record.StandingWrite{}, err
 		}
 	}
 	if s.publishGates && before == nil && issue.Project == s.project && issue.Tree == issue.Key {
 		members, err := s.Store.TreeIssues(ctx, tx, issue.Key)
 		if err != nil {
-			return "", err
+			return record.StandingWrite{}, err
 		}
 		for _, member := range members {
 			if member.Key != issue.Key && member.DispatchStatus != record.DoneStatus {
 				if err := record.QueueGatePublication(ctx, s, tx, s.gateSteps, member, time.Now().UTC()); err != nil {
-					return "", err
+					return record.StandingWrite{}, err
 				}
 			}
 		}
 	}
+	if written.OverMoved {
+		s.overMovedOnCommit(ctx, issue.Key, record.LeftWorkflowForGood(issue.Status))
+	}
 	s.liveOnCommit(ctx)
-	return gatewayKey, nil
+	return written, nil
 }
 
 func (s projectRecords) ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) error {
@@ -210,6 +219,22 @@ func (s projectRecords) liveOnCommit(ctx context.Context) {
 		return
 	}
 	s.live()
+}
+
+// overMovedOnCommit tells overMoved issue, and whether it left the workflow for good, once the
+// transaction whose write moved the over mark of its claims commits (pg.OnCommit), so the
+// supervisor reads each mark as the store holds it; and at once for a write outside a commit
+// scope. A transaction that rolls back tells nothing, since it moved nothing.
+func (s projectRecords) overMovedOnCommit(ctx context.Context, issue string, left bool) {
+	if s.overMoved == nil {
+		return
+	}
+	tell := func() { s.overMoved(issue, left) }
+	if pg.CommitScoped(ctx) {
+		pg.OnCommit(ctx, tell)
+		return
+	}
+	tell()
 }
 
 // Issue is the record of key where it is a record of the daemon's project, and nil otherwise.
@@ -344,6 +369,23 @@ func (s projectRecords) NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx
 		s.wakeOnCommit(ctx, record.OutboxRow{Kind: record.OutboxKindDispatchMessage, Issue: issue})
 	}
 	return posts, opened, nil
+}
+
+// CollectProviderError refuses a key of another project and wakes the controller-notice lane of
+// the notice it opens, as Enqueue does. A claim it names in a notice already open writes no new
+// row, and that row's lane already waits for it.
+func (s projectRecords) CollectProviderError(ctx context.Context, tx pgx.Tx, project, issue string, first record.ControllerNotice, now time.Time, window time.Duration) (bool, error) {
+	if !s.ownsKey(record.OutboxKindControllerNotice, issue) {
+		return false, nil
+	}
+	opened, err := s.Store.CollectProviderError(ctx, tx, project, issue, first, now, window)
+	if err != nil {
+		return false, err
+	}
+	if opened {
+		s.wakeOnCommit(ctx, record.OutboxRow{Kind: record.OutboxKindControllerNotice, Issue: issue})
+	}
+	return opened, nil
 }
 
 // EnqueueID wakes the row's lane as Enqueue does: a start or catch-up naming kept decisions is

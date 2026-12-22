@@ -1,0 +1,30 @@
+-- A work item's minimum plugin contract belongs to its delivery ID. An older
+-- daemon can replace the delivery in this row without writing this column.
+-- The read ignores a floor whose delivery ID does not match the row.
+-- A NULL column represents work with no minimum contract.
+--
+-- Stop the daemons before running the way back. Do not roll back while a
+-- start or pending delivery requires this release's plugin contract gate.
+-- The way back also takes off the two outbox keys this release adds, which
+-- the release before refuses at every attempt (DisallowUnknownFields): a
+-- start's minPluginContract, and a provider-errors controller notice's
+-- provider_errors batch. A batch of more than one claim keeps each member in
+-- the notice's reason, as "<claim>: <reason>" after the batch's sentence, so
+-- the release before publishes one notice that still names every claim. A
+-- batch of one claim already carries that claim's role, claim and reason.
+--
+-- begin;
+-- alter table pending_task_deliveries drop column if exists plugin_contract_floor;
+-- update claims set start_obligation = start_obligation - 'minPluginContract'
+-- where start_obligation ? 'minPluginContract';
+-- update outbox set payload = payload - 'minPluginContract'
+-- where kind = 'supervise' and payload ? 'minPluginContract';
+-- update outbox set payload = (payload - 'provider_errors') || jsonb_build_object('reason',
+-- concat_ws(' ', nullif(payload->>'reason', ''), (select string_agg(concat(item->>'claim', ': ', item->>'reason'), '; ' order by n)
+-- from jsonb_array_elements(payload->'provider_errors') with ordinality as batch(item, n))))
+-- where kind = 'controller_notice' and payload ? 'provider_errors' and jsonb_array_length(payload->'provider_errors') > 1;
+-- update outbox set payload = payload - 'provider_errors'
+-- where kind = 'controller_notice' and payload ? 'provider_errors';
+-- delete from schema_version where version=20261222171433;
+-- commit;
+alter table pending_task_deliveries add column plugin_contract_floor jsonb;

@@ -177,10 +177,15 @@ type Slot struct {
 	Index int `json:"index"`
 }
 
-// Claim is one role's claim, in the one field Dispatch observes: where it is in its life
-// (supervise.ClaimState).
+// Claim is one role's claim, in the two fields Dispatch observes. State is where it is in its life:
+// from the daemon API's claim-words entry one of the four claim words (`queued`, `starting`,
+// `running`, `failed to start`), and from a daemon of a release before it the state the claim is
+// stored in (supervise.ClaimState). InTurn is whether its agent is in a turn, which the entry added
+// beside the word, and nil from a daemon before it, whose `working` says the same
+// (InTurnObserved, WorkingObserved).
 type Claim struct {
-	State string `json:"state"`
+	State  string `json:"state"`
+	InTurn *bool  `json:"inTurn,omitempty"`
 }
 
 // Worker is one phase worker of an issue, keyed by its role in Issue.Workers.
@@ -212,6 +217,10 @@ const (
 	// ClaimFieldPrefix starts the field of one role's claim state: `claim.architect`,
 	// `claim.implementer`.
 	ClaimFieldPrefix = "claim."
+	// InTurnFieldPrefix starts the field of whether one role's claim is in a turn
+	// (`in_turn.implementer`): true or false as the daemon's `inTurn` says, observed only for a
+	// claim that carries one, so a daemon before the claim-words entry writes none.
+	InTurnFieldPrefix = "in_turn."
 )
 
 // The phases the daemon reports, which is what a FieldPhase observation holds
@@ -255,6 +264,20 @@ func JSONString(raw []byte) string {
 	return value
 }
 
+// InTurnObserved is whether one `in_turn.<role>` observation says its role is in a turn: the JSON
+// true the daemon's `inTurn` serves from its claim-words entry on. False, `null` and a value of
+// another shape say it is in none.
+func InTurnObserved(value []byte) bool {
+	var inTurn bool
+	return json.Unmarshal(value, &inTurn) == nil && inTurn
+}
+
+// WorkingObserved is whether one `claim.<role>` observation is `working`, the state a daemon of a
+// release before the claim-words entry serves, with no inTurn, for a claim in a turn. A role is in
+// a turn where either of its two observations says so: from the entry on its claim is a word and
+// never `working`, and before it the daemon serves no inTurn, so the two never both speak.
+func WorkingObserved(value []byte) bool { return JSONString(value) == claimWorking }
+
 // AdmissionKey is the issue key every project-level observation is written under — the admission
 // block and the settings: the empty string, which no issue key can be
 // (legion_observations.issue_key is free text with no foreign key, so the rows cost no issue).
@@ -275,8 +298,9 @@ type Observation struct {
 //
 // Phase, the step role, slot and the wait are observed on every issue, `null` where the issue
 // carries none, so a slot released, a wait answered or a step's role left is a change like any
-// other; a first `null` writes no row (store.go's insert). A claim is observed for each role the read names — the architect and each
-// worker — and a tree only for an issue the daemon named one for. A field this list does not
+// other; a first `null` writes no row (store.go's insert). A claim is observed for each role the
+// read names — the architect and each worker — and whether it is in a turn for each claim that
+// says (Claim.InTurn), and a tree only for an issue the daemon named one for. A field this list does not
 // carry is one the read no longer holds — an issue gone from the daemon's state, a role's claim
 // gone from an issue, a tree the daemon stopped naming — and the store writes it `null` where its
 // newest row holds a value (recordObservations), so the newest rows are this read's and nothing
@@ -306,11 +330,17 @@ func (s State) Observations() []Observation {
 		}
 		add(FieldSlot, slotValue(issue.Slot))
 		add(FieldWaitingOn, waitingOnValue(issue.WaitingOn))
+		addClaim := func(role string, claim Claim) {
+			add(ClaimFieldPrefix+role, claimValue(claim.State))
+			if claim.InTurn != nil {
+				add(InTurnFieldPrefix+role, inTurnValue(claim.InTurn))
+			}
+		}
 		if issue.Architect != nil {
-			add(ClaimFieldPrefix+"architect", claimValue(issue.Architect.State))
+			addClaim("architect", *issue.Architect)
 		}
 		for _, role := range slices.Sorted(maps.Keys(issue.Workers)) {
-			add(ClaimFieldPrefix+role, claimValue(issue.Workers[role].Claim.State))
+			addClaim(role, issue.Workers[role].Claim)
 		}
 	}
 	return observations
@@ -352,6 +382,9 @@ func waitingOnValue(waitingOn json.RawMessage) json.RawMessage {
 
 // claimValue is one role's claim state, `null` for a claim that names none.
 func claimValue(state string) json.RawMessage { return encodeValue(optional(state)) }
+
+// inTurnValue is whether one role's claim is in a turn, `null` for a claim that says nothing of it.
+func inTurnValue(inTurn *bool) json.RawMessage { return encodeValue(inTurn) }
 
 // admissionValue is the admission block in the members Dispatch records (Admission), `null` for
 // none.

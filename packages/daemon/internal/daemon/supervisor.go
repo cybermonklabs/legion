@@ -74,10 +74,10 @@ type supervisor struct {
 	// fact to its bound.
 	pumping atomic.Bool
 
-	mu                  sync.RWMutex
-	stopped             bool
-	keepRetiredMachines bool // parity tests only; set before supervision starts
-	feeding             sync.WaitGroup
+	mu               sync.RWMutex
+	stopped          bool
+	keepOverMachines bool // parity tests only; set before supervision starts
+	feeding          sync.WaitGroup
 	// members contains only machines still supervised.
 	members sync.Map
 	// all is a copy-on-write snapshot of supervised machines, in creation order.
@@ -249,7 +249,7 @@ func (s *supervisor) evict(machine *supervise.Machine) {
 }
 
 func (s *supervisor) evictLocked(token claim.Token, held *member) {
-	if s.keepRetiredMachines || held.pins != 0 || !held.machine.Evict() {
+	if s.keepOverMachines || held.pins != 0 || !held.machine.Evict() {
 		return
 	}
 	s.members.Delete(token)
@@ -265,12 +265,94 @@ func (s *supervisor) evictLocked(token claim.Token, held *member) {
 	held.inbox.close()
 }
 
+// overMoved is the records' word, once a write of issue's standing committed, that the write moved
+// the issue into or out of the statuses that take it out of the workflow for good, and with them
+// the over mark of each queued claim of it (record.StandingWrite.OverMoved; the store's
+// issues_status_moves_claims_over): left is whether it left. It runs takeOverMove on a goroutine
+// of its own once the boot has restored its claims (restored), so a move the boot's listing
+// applies reaches the machines the restore built, and the writer's commit waits on no read.
+func (s *supervisor) overMoved(issue string, left bool) {
+	go func() {
+		select {
+		case <-s.restored:
+		case <-s.ctx.Done():
+			return
+		}
+		s.takeOverMove(pg.Worker(s.ctx, pg.ClassSupervise), issue, left)
+	}()
+}
+
+// takeOverMove has the machines of issue take the over mark its move left on each claim's row.
+//
+// Where the issue left, each machine of it the supervisor holds is posted supervise.OverMoved: it
+// rereads its row's mark, and one that is over leaves the supervisor once it is idle (evict). The
+// issue's machines are found by the claim each publishes (Published), which takes no machine's lock
+// and copies nothing, over every member: a move of an issue into or out of the workflow is rare
+// beside the claims held.
+//
+// Where the issue came back, no claim of it is over, and each gets its machine as the boot builds
+// one for every live claim (superviseLiveClaimsOf).
+func (s *supervisor) takeOverMove(ctx context.Context, issue string, left bool) {
+	if !left {
+		s.superviseLiveClaimsOf(ctx, issue)
+		return
+	}
+	s.everyMember(func(token claim.Token, held *member) bool {
+		if held.machine.Published().Issue == issue {
+			s.post(token, supervise.OverMoved{Claim: token})
+		}
+		return true
+	})
+}
+
+// superviseLiveClaimsOf pins the machine of each live claim of issue (not over; MachineOf), which
+// builds the machine of one the supervisor holds none of, evicted or never built while the claim was
+// over, as the boot would build it; has that machine decide supervise.OverMoved, so it takes the
+// mark its row holds; and only then releases the pin.
+//
+// A machine the supervisor still holds from while its claim was over, kept by a request's pin or a
+// decision under way, holds that stale mark until it decides the reread. Posted, the reread would
+// wait in the machine's queue, and the release of the request's last pin, or the end of the
+// decision, would evict the machine first and close the queue with the reread in it, leaving the
+// live claim with no machine. The pin this holds through the decision keeps the machine supervised
+// until its mark is the row's, after which it is no longer over and stays.
+//
+// A failed read, build or reread is logged, and that claim's machine is built, or takes its mark,
+// on demand, as an over claim's is.
+func (s *supervisor) superviseLiveClaimsOf(ctx context.Context, issue string) {
+	claims, err := s.store.IssueClaims(ctx, s.project, issue)
+	if err != nil {
+		s.log.Warn("supervise: the claims of an issue that came back into the workflow could not be read; each is supervised on demand",
+			"issue", issue, "error", err)
+		return
+	}
+	for _, c := range claims {
+		if c.Over {
+			continue
+		}
+		machine, release, found, err := s.MachineOf(ctx, c.Token)
+		if err != nil {
+			s.log.Warn("supervise: a live claim of an issue that came back into the workflow could not be supervised; it is supervised on demand",
+				"claim", c.Token, "issue", issue, "error", err)
+			continue
+		}
+		if !found {
+			continue
+		}
+		if err := machine.Handle(ctx, supervise.OverMoved{Claim: c.Token}); err != nil {
+			s.log.Warn("supervise: a live claim of an issue that came back into the workflow could not reread its over mark; it is supervised on demand",
+				"claim", c.Token, "issue", issue, "error", err)
+		}
+		release()
+	}
+}
+
 // ShownClaims is the set shown by the operator's unfiltered list.
 func (s *supervisor) ShownClaims(ctx context.Context) ([]supervise.Claim, error) {
 	return s.store.ShownClaims(ctx, s.project, s.dispatchProject, time.Now().UTC())
 }
 
-// LiveClaims is every claim of this daemon's project that is not retired (store.LiveClaims).
+// LiveClaims is every claim of this daemon's project that is not over (store.LiveClaims).
 func (s *supervisor) LiveClaims(ctx context.Context) ([]supervise.Claim, error) {
 	return s.store.LiveClaims(ctx, s.project)
 }
@@ -281,7 +363,7 @@ func (s *supervisor) IssueClaims(ctx context.Context, issue string) ([]supervise
 	return s.store.IssueClaims(ctx, s.project, issue)
 }
 
-// TreeLiveClaims is every claim of tree under this daemon's project that is not retired
+// TreeLiveClaims is every claim of tree under this daemon's project that is not over
 // (store.TreeLiveClaims).
 func (s *supervisor) TreeLiveClaims(ctx context.Context, tree string) ([]supervise.Claim, error) {
 	return s.store.TreeLiveClaims(ctx, s.project, tree)
@@ -320,10 +402,10 @@ func (s *supervisor) Step(ctx context.Context, token claim.Token) (supervise.Ste
 // restore builds the machine of every claim the store held at boot, and reports the claims whose
 // launch the last daemon began and never finished: live with no locator — launching, its process,
 // if one opened at all, never recorded, or in any later live state a daemon wrote with no process
-// recorded — or a launch it released at boot and stopped before the relaunch wrote its next
-// generation (supervise.Claim.ReleasedLaunch); supervise.Claim.UnfinishedLaunch reads both. Each
-// is put back to launch_uncertain, which is what it is: the daemon cannot yet say whether a
-// process runs for it. Every boot claim is normalized before the store and NewMachine see it, so
+// recorded (supervise.Claim.UnfinishedLaunch). Each is restored launching, a starting state: the
+// daemon cannot yet say whether a process runs for it, and the boot's pass over unfinished launches
+// (launchUnfinished) reads the runtime for it and either records it running or relaunches it.
+// Every boot claim is normalized before the store and NewMachine see it, so
 // state a claim holds only with a recorded process cannot survive a repair. Each repair is logged
 // with the state it was stored in, and written back into claims, so the boot's later passes over
 // them (refreshStalePlugins, replayTerminal) read it as restored rather than as a live claim with
@@ -342,24 +424,28 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		// Before the repair below moves a ready, working or idle claim to launch_uncertain: the
+		// Before the repair below moves a ready, working or idle claim back to launching: the
 		// start failure goes by the state the claim's agent last reached.
 		dropped := supervise.DropStaleStartFailure(&c)
-		repaired := c.UnfinishedLaunch()
+		unfinishedLaunch := c.UnfinishedLaunch()
+		repaired := unfinishedLaunch && c.State != supervise.StateLaunching
 		if repaired {
-			s.log.Warn("supervise: restoring a launch the previous daemon did not finish as launch_uncertain; no process is recorded for it",
+			s.log.Warn("supervise: restoring a launch the previous daemon did not finish as launching; no process is recorded for it",
 				"claim", c.Token, "stored", c.State, "generation", c.Generation)
-			c.State = supervise.StateLaunchUncertain
+			c.State = supervise.StateLaunching
 		}
 		enrollment, normalized := supervise.NormalizeClaim(&c)
 		normalized = normalized || repaired || dropped
 		if normalized {
 			writing, endWriting := s.claimCall(ctx, restoreWriteCall(c.Token))
-			err := s.deps.Store.PutClaim(writing, supervise.StoredClaim(c))
+			over, err := s.deps.Store.PutClaim(writing, supervise.StoredClaim(c))
 			endWriting()
 			if err != nil {
 				return nil, err
 			}
+			// The machine is built over the mark the repair's write left, as every claim write's
+			// answer leaves it (supervise.Store).
+			c.Over = over
 			claims[i] = c
 		}
 		if p := c.Pending; p != nil && p.ConfirmedAt.IsZero() {
@@ -381,7 +467,7 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 		if enrollment != nil {
 			go supervise.RevokeEnrollment(s.ctx, s.deps, s.log.With("claim", string(c.Token)), *enrollment)
 		}
-		if c.State == supervise.StateLaunchUncertain {
+		if unfinishedLaunch {
 			unfinished = append(unfinished, c.Token)
 		}
 		m, err := supervise.NewMachine(s.ctx, s.deps, c)
@@ -442,7 +528,7 @@ func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 // machine handled, or the release of an uncertain launch), as failed says: at Error, unless the
 // daemon's stop ended it, which is no fault, since the next boot takes the claim up, or unless it
 // answers only that the launch it ran was of a start whose work its issue left
-// (supervise.StartLeftAlone), which suspended the claim with no process started and is no fault
+// (supervise.StartLeftAlone), which left the claim queued with no process started and is no fault
 // either: the machine wrote its own line (the boot's relaunch of a launch the previous daemon left,
 // a project's resume letting out a launch its pause held), or unless an operator's or the
 // controller's stop cut its launch short (supervise.ErrStartStopped), a request a person made. It
@@ -931,13 +1017,15 @@ func claimOf(ev supervise.Event) claim.Token {
 	return ""
 }
 
-// knownClaims is what the orphan sweep is told of: every claim that is not retired, with its
-// process when one runs. A suspended or failed claim is known with no locator, so a runtime that
-// deletes what belongs to no known claim leaves what such a claim still holds.
-func knownClaims(claims []supervise.Claim) []runtime.Known {
-	var known []runtime.Known
+// knownClaims is what the orphan sweep is told of: every claim of claims whose token is not unread,
+// with its process when one runs. A queued or failed claim is known with no locator, so a runtime
+// that deletes what belongs to no known claim leaves what such a claim still holds. unread is the
+// tokens of the sweep list's machine-only entries (sweepClaims), which the live read did not hold:
+// an over claim's, whose resources go, or a claim's made after the read, which the next sweep knows.
+func knownClaims(claims []supervise.Claim, unread map[claim.Token]bool) []runtime.Known {
+	known := make([]runtime.Known, 0, max(0, len(claims)-len(unread)))
 	for _, c := range claims {
-		if c.State != supervise.StateRetired {
+		if !unread[c.Token] {
 			known = append(known, runtime.Known{Claim: c.Token, Locator: c.Locator})
 		}
 	}

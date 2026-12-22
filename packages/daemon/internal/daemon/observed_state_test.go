@@ -316,24 +316,24 @@ func (r *observedRig) seedObserved(t *testing.T) {
 	for _, c := range []supervise.Claim{
 		observedClaim(t, "LEGION-300", "LEGION-300", claim.RoleArchitect, supervise.StateIdle),
 		observedClaim(t, "LEGION-300", "LEGION-300", claim.RoleImplementer, supervise.StateWorking),
-		observedClaim(t, "LEGION-300", "LEGION-300", claim.RolePlanner, supervise.StateRetired),
+		observedClaim(t, "LEGION-300", "LEGION-300", claim.RolePlanner, supervise.StateQueued),
 		observedClaim(t, "LEGION-301", "LEGION-300", claim.RolePlanner, supervise.StateLaunching),
 		// LEGION-302's tester and LEGION-190's architect stand with no phases row naming them.
 		observedClaim(t, "LEGION-302", "LEGION-300", claim.RoleTester, supervise.StateWorking),
 		observedClaim(t, "LEGION-303", "LEGION-300", claim.RoleImplementer, supervise.StateIdle),
 		observedClaim(t, "LEGION-303", "LEGION-300", claim.RoleReviewer, supervise.StateReady),
 		observedClaim(t, "LEGION-150", "LEGION-150", claim.RoleArchitect, supervise.StateIdle),
-		observedClaim(t, "LEGION-190", "LEGION-190", claim.RoleArchitect, supervise.StateSuspended),
+		observedClaim(t, "LEGION-190", "LEGION-190", claim.RoleArchitect, supervise.StateQueued),
 		observedClaim(t, "LEGION-175", "LEGION-170", claim.RoleImplementer, supervise.StateWorking),
 		observedClaim(t, "LEGION-175", "LEGION-170", claim.RolePlanner, supervise.StateFailed),
-		observedClaim(t, "LEGION-306", "LEGION-300", claim.RoleImplementer, supervise.StateSuspended),
+		observedClaim(t, "LEGION-306", "LEGION-300", claim.RoleImplementer, supervise.StateQueued),
 		// Two claims on issues the workflow does not record, an operator's spawns.
 		observedClaim(t, "LEGION-7", "LEGION-7", claim.RoleArchitect, supervise.StateLaunching),
 		observedClaim(t, "LEGION-8", "LEGION-8", claim.RoleImplementer, supervise.StateWorking),
 		// The daemon's own controller, which holds a claim on no issue.
 		{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, Generation: 1, State: supervise.StateReady},
 	} {
-		if err := r.claims.PutClaim(ctx, c); err != nil {
+		if _, err := r.claims.PutClaim(ctx, c); err != nil {
 			t.Fatalf("write the claim %s: %v", c.Token, err)
 		}
 	}
@@ -500,7 +500,7 @@ func listedPhases(rows []record.PhaseRow) []record.PhaseRow {
 // block are the full state's own, the admission block byte for byte but for one key, since a
 // reader takes an issue's place in the line from its index in `admission.waiting`. The one key is
 // `admission.slots`, the slots reading, which only the full state serves: it is for `legion state`
-// alone, and reading it costs the holders' claims and the stranded judgement, which the observed
+// alone, and reading it costs the holders' claims, which the observed
 // read leaves out on purpose since Dispatch reads the view often. So the full block is compared
 // with its `slots` taken off. Both reads answer the same claims beside their view, which the route
 // places its caller by.

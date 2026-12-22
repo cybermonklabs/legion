@@ -26,9 +26,9 @@ import (
 // (record.ProductionCheck.Role) runs each look of the check — and a task written for the first is
 // not the work of the third; two tasks of one plan stand at two phases at once, each of its own
 // run. The run is compared too, against the issue's, because a re-admission can restart the
-// issue in the phase it stood in: an operator suspension keeps a claim's queued task (supervise's
-// settle), so without it the operator's resume would send the run that is over's task into the
-// new run, ahead of the new run's own. A task of no run (generation 0) is read at the issue's run.
+// issue in the phase it stood in: an end of a claim's session that keeps its queued task (supervise's
+// settle) would, without it, send the run that is over's task into the new run at the claim's next
+// start, ahead of the new run's own. A task of no run (generation 0) is read at the issue's run.
 // A task that carries a phase entry (Delivery.Entry) is held to it as well: one of an entry below
 // the one its claim's run stands on now (record.Store.RunOfClaim, the run the claim runs or last ran
 // at the task's generation, as the outbox's start fence reads it, startEntry) is work a later entry
@@ -36,13 +36,18 @@ import (
 // the delivery. Such a task, and one that names a plan task (Delivery.PlanTask), is dropped too
 // where the claim ran no run at that generation, or that run is of another task or role than the
 // task names.
+// A task that names no plan task, as a release before deliveries named one queued it, is held to
+// the run it is provably of (unnamedTaskOf): the run its entry raised for its role where it keeps
+// an entry, else the one task whose steps its claim ran at the generation. A keyed agent's claim
+// that ran several tasks binds it to none, and it is dropped rather than sent to the task its
+// claim runs now: neither the issue's phase nor the role's newest run says whose work it was.
 //
 // A delivery of no phase holds here. Only the workflow names one, so an operator's delivery made
 // by hand through the API is not dropped for the step its issue stands at: the operator asked for
 // it, was answered 200, and dropping it would make the work silently not happen. An architect's
 // task belongs to no phase and names none for the same reason. This predicate is not the only
-// way a delivery ends: a suspension retires an unconfirmed one that names a phase, the phase it
-// is ending (supervise's settle).
+// way a delivery ends: an end of the claim's session retires an unconfirmed one that names a
+// phase, the phase it is ending (supervise's settle).
 //
 // Nothing else on the delivery would answer this: the id names the task entry and nothing of the
 // step, and the task text is the workflow's prose. The phase is typed data, persisted with the
@@ -86,6 +91,14 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		if err != nil || !stands {
 			return err
 		}
+		if d.ID != "" && d.Phase != "" && d.PlanTask == "" {
+			task, bound, err := w.unnamedTaskOf(ctx, tx, c, d, generation)
+			if err != nil || !bound {
+				stands = false
+				return err
+			}
+			d.PlanTask = task
+		}
 		// A task of an entry its claim's run has left is dropped rather than sent, the rule the
 		// outbox's start fence judges a start of that entry by (entryHolds), under the same guard the
 		// fence reads it at (the outbox's start): only a task that carries an entry or a plan task and
@@ -116,6 +129,29 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		return false, fmt.Errorf("read %s for the step of its task: %w", c.Issue, err)
 	}
 	return stands, nil
+}
+
+// unnamedTaskOf is the plan task a task d that names none is of, read in tx, and true: the task of
+// the run of c's claim whose start raised d's entry for d's role (c's where d names none) at
+// generation, where d keeps an entry and that run is stored (record.Store.RunOfEntry), else the
+// one task whose steps c's claim ran at generation (record.Store.TasksOfClaim). It is "" and false
+// where neither binds d: the claim ran the steps of several tasks, or of none.
+func (w *workflowRuntime) unnamedTaskOf(ctx context.Context, tx pgx.Tx, c supervise.Claim, d supervise.Delivery, generation uint64) (string, bool, error) {
+	if d.Entry > 0 {
+		role := d.Role
+		if role == "" {
+			role = c.Role
+		}
+		run, found, err := w.records.RunOfEntry(ctx, tx, c.Issue, generation, c.Token, role, d.Entry)
+		if err != nil || found {
+			return run.Ref.Task().String(), found, err
+		}
+	}
+	tasks, err := w.records.TasksOfClaim(ctx, tx, c.Issue, generation, c.Token)
+	if err != nil || len(tasks) != 1 {
+		return "", false, err
+	}
+	return tasks[0], true, nil
 }
 
 // reportedJoinedStartStands preserves a start that brings a reported joined worker back while its
@@ -168,7 +204,7 @@ func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.St
 
 // stepStandsIn is the one rule of whether the step a task or a start of token's claim was queued
 // for, at phase at on run generation of issue, still stands, read in tx: the claim runs an open
-// run there whose task is neither held nor stopped (record.Store.StepStands). Its two judges are
+// run there whose task is not held or stopped (record.Store.StepStands). Its two judges are
 // the supervisor's, of a delivery and of a start under the machine's lock (workflowRuntime's
 // stepStands, supervise.Deps.StepStands), and the outbox's, of a start row before it acts
 // (outbox's supervise).
@@ -302,6 +338,32 @@ func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ su
 		return false, fmt.Errorf("read whether the root of %s has an architect to hear its task: %w", c.Tree, err)
 	}
 	return hears, nil
+}
+
+// rootRunHears answers supervise's Deps.RootRunHears from one read of the root issue's record, in
+// a read-only transaction of its own: whether d, a root architect's task held by a launch that
+// waited across its tree's close and reopen, is of the run the root's architect of c's tree runs
+// on, the tree's run (record.Issue.ArchitectGeneration), which is the run such a task is stamped
+// with (the workflow's start of it, record.Issue.GenerationOf) and which a root's next change
+// leaves, and whether that root has an architect to hear it (workflow.ArchitectHears, as
+// rootHears reads it). The run and the answer come from the same read: a re-admission that commits
+// between two reads raises the tree's run and can give the root its slot, so a run read before it
+// and an answer read after it would launch an earlier run's task. A tree no issue backs stands in
+// no run, and answers false.
+func (w *workflowRuntime) rootRunHears(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
+	var holds bool
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		holds = false
+		root, err := w.records.Issue(ctx, tx, c.Tree)
+		if err != nil || root == nil || root.ArchitectGeneration() != d.Generation {
+			return err
+		}
+		holds, err = workflow.ArchitectHears(ctx, tx, w.records, *root, w.gatedSteps)
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("read whether the root of %s stands in run %d and has an architect to hear its task: %w", c.Tree, d.Generation, err)
+	}
+	return holds, nil
 }
 
 // treeClosable answers supervise's Deps.TreeClosable: a tree a workflow issue backs closes when

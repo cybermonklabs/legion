@@ -327,7 +327,7 @@ func TestAMarkedLaunchAcceptsRegistrationBelowItsFloor(t *testing.T) {
 	if n := launchesOf(h); n != 1 {
 		t.Fatalf("the runtime was asked for %d launches of %s, want the one launch that registered", n, token)
 	}
-	if stops := len(h.runtime.CallsOf("Suspend")) + len(h.runtime.CallsOf("Release")); stops != 0 {
+	if stops := len(h.runtime.CallsOf("Stop")) + len(h.runtime.CallsOf("Release")); stops != 0 {
 		t.Fatalf("the runtime was asked to stop %d processes, want none: the process that registered keeps running", stops)
 	}
 	if c := h.stored(token); c.State != supervise.StateReady || c.Generation != launched.Generation || c.PluginContract != old || c.FailureCause != "" {
@@ -367,10 +367,10 @@ func newIdleStale(t *testing.T, h *harness, issue string, role claim.Role) idleS
 // An idle claim on an older plugin contract is relaunched by nothing until the daemon's next task
 // to it, so each call its process makes in the meantime is served as a current claim's is, on
 // every route that refuses a stale caller while its relaunch is under way. Refused, it would fail
-// its phase reminder, hold its pod from the idle release, and leave the silence sweep to task
-// every idle stale worker again. ready_for_update from a claim in no round is refused as a
-// current claim's is, by the round it names (supervise.ErrForeignUpdateRound), and an undecodable
-// body gets the 400 naming its field that a current claim's gets.
+// its phase reminder and leave the silence sweep to task every idle stale worker again.
+// ready_for_update from a claim in no round is refused as a current claim's is, by the round it
+// names (supervise.ErrForeignUpdateRound), and an undecodable body gets the 400 naming its field
+// that a current claim's gets.
 //
 // The same process can register again, once or twice, on its older contract (R43): it keeps its
 // session, its process and its generation, and no launch is raised for it. A launch's registration
@@ -421,9 +421,6 @@ func TestAnIdleStaleSessionsCallsAndRegistrationRetryAreServed(t *testing.T) {
 			return h.request(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
 				ClaimToken: c.token, SessionID: c.session, Secret: c.secret, Activity: claim.SessionActivity{At: time.Now().UTC()},
 			}, nil)
-		}},
-		{name: "POST /claims/release-records", want: ok(&ReleaseRecordsResponse{}), call: func(_ *testing.T, h *harness, c idleStale) *httptest.ResponseRecorder {
-			return h.request(http.MethodPost, releaseRecordsRoute, readRecords(c.token, c.secret, "2026-11-01T00:00:00Z"), nil)
 		}},
 		{name: "POST /claims/owed", want: ok(&OwedResponse{}), call: func(_ *testing.T, h *harness, c idleStale) *httptest.ResponseRecorder {
 			return h.request(http.MethodPost, "/legion/v1/claims/owed", OwedRequest{ClaimToken: c.token, SessionID: c.session, Secret: c.secret}, nil)

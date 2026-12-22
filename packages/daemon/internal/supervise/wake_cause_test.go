@@ -167,7 +167,7 @@ func (h *harness) wantJoinLine(m *Machine, queue string, turnsAhead, passes, mes
 // The negative control is the join line removed (wakeQueued), or the pass or leave count dropped
 // from the wake ran line (WakeRanFields): the test fails on the missing line or field. A drop
 // line's cause named by the Go type of its event (fmt's %T) fails on the pause's stop, which then
-// names supervise.RequestSuspend rather than request_suspend.
+// names supervise.RequestEnd rather than request_end.
 func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	t.Parallel()
 	const (
@@ -195,16 +195,16 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	h.must(RequestSpawn{Claim: h.token})
 	h.wantStarts(h.token, 1)
 
-	// A waiting launch the project pause's stop drops.
+	// A waiting launch the project pause's end drops.
 	paused := h.machineFor(wakeClaim(pausedToken, StateQueued))
 	h.mustPostTo(paused, RequestSpawn{Claim: pausedToken})
 	pausedJoin := h.wantJoinLine(paused, "other", 0, 0, 0, 1)
 	flag.set(pause)
-	h.mustPostTo(paused, pauseStop(pausedToken, pause))
+	h.mustPostTo(paused, pauseEnd(pausedToken, pause))
 	flag.set(0)
-	dropped := h.oneLineOf(pausedToken, "the drop line of the pause's stop", dropFields...)
+	dropped := h.oneLineOf(pausedToken, "the drop line of the pause's end", dropFields...)
 	wantTime(t, dropped, "due", field(t, pausedJoin, "due").Time())
-	wantCause(t, dropped, string(onSuspend))
+	wantCause(t, dropped, string(onEnd))
 
 	// A waiting launch whose turn meets a refusal of the tree's lifecycle.
 	refused := h.machineFor(wakeClaim(refusedToken, StateQueued))
@@ -226,9 +226,9 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	h.mustPostTo(other, RequestSpawn{Claim: otherToken})
 	otherJoin := h.wantJoinLine(other, "other", 0, 0, 0, 1)
 	messageWake := func(token claim.Token) *Machine {
-		m := h.machineFor(wakeClaim(token, StateSuspended))
+		m := h.machineFor(endedClaim(token))
 		h.markMessage(m, h.clock.Now())
-		h.mustPostTo(m, RequestRuleResume{Claim: token, Reason: "an Envoy message waits for its role"})
+		h.mustPostTo(m, RequestSpawn{Claim: token})
 		return m
 	}
 	first := messageWake(firstMessage)
@@ -240,7 +240,7 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	h.wantJoinLine(behind, "other", 3, 0, 2, 2)
 
 	// The first message wake, ahead of the other queue's under the share rule, leaves.
-	h.mustPostTo(first, RequestSuspend{Claim: firstMessage, Reason: "the operator drains it", By: SuspendedByOperator})
+	h.mustPostTo(first, RequestEnd{Claim: firstMessage, Reason: "the daemon drains it"})
 
 	// The next turn is the second message wake's, and the one after it the other queue's, whose
 	// timer arms the turn behind it held back.
@@ -401,7 +401,7 @@ func TestAWakeRanLineReadsWhenItsWorkStarted(t *testing.T) {
 	h.mustPostTo(pulled, RequestSpawn{Claim: pulledToken})
 	pulledDue := field(t, h.wantJoinLine(pulled, "other", 0, 0, 0, 1), "due").Time()
 	h.clock.Advance(wakeInterval / 4)
-	h.mustPostTo(pulled, RequestAskedRetry{Claim: pulledToken, By: SuspendedByOperator})
+	h.mustPostTo(pulled, RequestAskedRetry{Claim: pulledToken, By: AskedByOperator})
 	h.wantStarts(pulledToken, 1)
 	ran := h.ranLineOf(pulledToken)
 	wantTime(t, ran, "dueAtJoin", pulledDue)
@@ -446,11 +446,8 @@ func TestAWakeRanLineReadsWhenItsWorkStarted(t *testing.T) {
 //     the write: the section ends by building the machine again over the claim's row, which holds
 //     no wake. The section decides no event, and the cause is its name, EntryGiven.
 //
-// The negative control is the drop line written only where the daemon was told the launch waits
-// (Machine.queueTold): the turn tells the daemon the wait ended before the pause's
-// gate holds the launch, and a refused park ends its decision before the daemon is told of the
-// wait, so neither writes a drop line. A record of the join that the second join overwrites
-// writes none for the first. A cause named by the Go type of the event in flight (fmt's %T) names
+// The negative controls: a record of the join that the second join overwrites writes no drop line
+// for the first, and a cause named by the Go type of the event in flight (fmt's %T) names
 // supervise.Timer for the pause's stop, and <nil> for the two drops outside Handle.
 func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 	t.Parallel()
@@ -475,11 +472,11 @@ func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 	held.Wait()
 	flag.set(0)
 	h.wantStarts(heldToken, 0)
-	if got := held.Claim(); got.State != StateSuspended || held.View().WakeWaiting != nil {
-		t.Fatalf("the launch the pause met at its turn left its claim %s with wake %+v, want it suspended by the gate's stop with no wake",
+	if got := held.Claim(); got.State != StateQueued || held.View().WakeWaiting != nil {
+		t.Fatalf("the launch the pause met at its turn left its claim %s with wake %+v, want it queued by the gate's end with no wake",
 			got.State, held.View().WakeWaiting)
 	}
-	dropped := h.oneLineOf(heldToken, "the drop line of the launch the pause's stop abandoned", dropFields...)
+	dropped := h.oneLineOf(heldToken, "the drop line of the launch the pause's end abandoned", dropFields...)
 	wantTime(t, dropped, "due", field(t, heldJoin, "due").Time())
 	wantCause(t, dropped, string(onPauseTimer))
 
@@ -559,8 +556,8 @@ func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 // time its join was given. The record of the join (Machine.parkedWake) names the wake by its
 // pointer, and each of these keeps it:
 //
-//   - an operator's forget-session takes the waiting launch off the machine and parks it again at
-//     its place (dropWakeFor, reparkWake);
+//   - an operator's task takes the waiting launch off the machine, is queued, and parks the launch
+//     again at its place (dropWakeFor, deliverLater, reparkWake);
 //   - the pause meets the launch at its turn, and the gate's own stop finds the pause over and lets
 //     the launch out (pauseGate, letOutHeldLaunch);
 //   - the pause's gate holds a launch at the wake gate, before it has a place, the resume lets it
@@ -571,7 +568,7 @@ func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 func TestAWakeTakenUpAgainAtItsPlaceWritesNoDropLine(t *testing.T) {
 	t.Parallel()
 	const (
-		forgotToken claim.Token = "legion-LEGION-209-forgot"
+		taskedToken claim.Token = "legion-LEGION-209-tasked"
 		heldToken   claim.Token = "legion-LEGION-209-held-then-let-out"
 		gatedToken  claim.Token = "legion-LEGION-209-gated-then-paced"
 	)
@@ -589,13 +586,13 @@ func TestAWakeTakenUpAgainAtItsPlaceWritesNoDropLine(t *testing.T) {
 		wantTime(t, h.ranLineOf(token), "dueAtJoin", field(t, join, "due").Time())
 	}
 
-	forgot := h.machineFor(wakeClaim(forgotToken, StateSuspended))
-	h.mustPostTo(forgot, RequestRuleResume{Claim: forgotToken, Reason: "it owns its issue's phase"})
-	forgotJoin := h.wantJoinLine(forgot, "other", 0, 0, 0, 1)
-	h.mustPostTo(forgot, RequestForgetSession{Claim: forgotToken, Session: forgot.Claim().Session, By: SuspendedByOperator})
-	h.clock.Advance(waitingAt(t, forgot).Sub(h.clock.Now()))
-	forgot.Wait()
-	ranOnce(forgotToken, forgotJoin)
+	tasked := h.machineFor(wakeClaim(taskedToken, StateQueued))
+	h.mustPostTo(tasked, RequestSpawn{Claim: taskedToken})
+	taskedJoin := h.wantJoinLine(tasked, "other", 0, 0, 0, 1)
+	h.mustPostTo(tasked, RequestDeliver{Claim: taskedToken, Task: "look at the production check"})
+	h.clock.Advance(waitingAt(t, tasked).Sub(h.clock.Now()))
+	tasked.Wait()
+	ranOnce(taskedToken, taskedJoin)
 
 	held := h.machineFor(wakeClaim(heldToken, StateQueued))
 	h.mustPostTo(held, RequestSpawn{Claim: heldToken})

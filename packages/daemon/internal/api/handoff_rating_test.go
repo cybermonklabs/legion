@@ -314,7 +314,7 @@ func TestAnEmptyPlanReasonIsAReasonNamed(t *testing.T) {
 			implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 			// The harness registers each claim at this daemon's own contract, DaemonAPIVersion, so a
 			// band at any other is put there as a stale claim, which is served in its turn
-			// (staleClaim), and its grants are minted first, as
+			// (R43), and its grants are minted first, as
 			// TestAnOldPluginRetroStillCompletesWhereItIsServed mints its one.
 			grants := []string{implementer.grant(t), implementer.grant(t), implementer.grant(t)}
 			if band.contract != DaemonAPIVersion() {
@@ -412,7 +412,7 @@ func TestANewPluginMustRate(t *testing.T) {
 
 // "PlanRatingContract or later" holds above the contract too, where TestANewPluginMustRate's claim
 // cannot reach: every claim the harness registers declares this daemon's own contract. The claim
-// here records a later one and the daemon still serves it, a claim in its turn (staleClaim), as
+// here records a later one and the daemon still serves it, a claim in its turn (R43), as
 // after a later release rolled back to this daemon while its worker was in the retro's turn. Its
 // retro's completion with no rating is refused PLAN_RATING_REQUIRED with nothing recorded, and
 // the same completion with a rating is taken (mustRate).
@@ -436,7 +436,7 @@ func TestAPluginAboveTheRatingContractMustRateToo(t *testing.T) {
 // PlanRatingContract, no other case here posts at it: the harness's claims declare the daemon's
 // contract (TestANewPluginMustRate) and the case above records the one after. The claim here
 // records PlanRatingContract itself, which a daemon of a later contract serves in its turn
-// (staleClaim). Its retro's completion with no rating is refused PLAN_RATING_REQUIRED with nothing
+// (R43). Its retro's completion with no rating is refused PLAN_RATING_REQUIRED with nothing
 // recorded, and the same completion with a rating is taken (mustRate); the rule read as `>` fails
 // it.
 func TestAPluginAtTheRatingContractMustRate(t *testing.T) {
@@ -525,9 +525,9 @@ func TestARatedRetroSentAgainKeepsItsFirstRating(t *testing.T) {
 
 // A plugin of the release before PlanRatingContract never sends a rating. Where the daemon serves
 // its claim — a claim in a turn, which the stale-caller rule serves so the turn can push what it
-// holds, and an idle one, which it serves until its next task relaunches it (staleClaim) — its
-// retro's completion is taken with no rating, and the fact carries none and says the claim need
-// not rate, which is what lets the workflow end its retro unrated.
+// holds, and an idle one, which it serves until work that needs a newer contract relaunches it
+// (R43) — its retro's completion is taken with no rating, and the fact carries none and says the
+// claim need not rate, which is what lets the workflow end its retro unrated.
 func TestAnOldPluginRetroStillCompletesWhereItIsServed(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -807,7 +807,7 @@ func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
 			implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
 			// The harness registers each claim at this daemon's own contract, DaemonAPIVersion, so a
 			// row at any other is put there as a stale claim, which is served in its turn
-			// (staleClaim), and its grant is minted first, as
+			// (R43), and its grant is minted first, as
 			// TestAnOldPluginRetroStillCompletesWhereItIsServed mints its one.
 			req := row.request(implementer)
 			req.GrantID = implementer.grant(t)

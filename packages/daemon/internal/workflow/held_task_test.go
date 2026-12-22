@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // failedClaimOf is the failure of the claim of agent on key, whose role is role, as the daemon
@@ -318,13 +317,10 @@ func heldReview(t *testing.T, pool *pgxpool.Pool, key string, generation uint64)
 // reader of the steps that take work reads it (OpenStepsOf): task a runs at its implementer's step
 // and task b stands held at its reviewer's, each step its own agent's, and c, which needs both,
 // waits (heldReview). The ready of the reviewer's claim, up between turns with nothing pending, is
-// given no task, since no open step is the reviewer's (readyStep); and a CI settlement of the
-// issue's pull request wakes a's released implementer and not b's released reviewer
-// (settlementWakeRoles).
+// given no task, since no open step is the reviewer's (readyStep).
 //
 // The fault it catches is a held step read as one that takes work (its control: OpenStepsOf keeping
-// held steps, under which the ready queues the reviewer's start and the settlement wakes the
-// reviewer).
+// held steps, under which the ready queues the reviewer's start).
 func TestAHeldTasksStepTakesNoWork(t *testing.T) {
 	t.Parallel()
 	t.Run("the ready of its worker is given no task", func(t *testing.T) {
@@ -347,22 +343,6 @@ func TestAHeldTasksStepTakesNoWork(t *testing.T) {
 
 		if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 0 {
 			t.Fatalf("the ready of the reviewer queued the starts %+v, want none: b's step is held", starts)
-		}
-	})
-
-	t.Run("a CI settlement wakes the running task's agent alone", func(t *testing.T) {
-		rig := newWakeRigOn(t, func(pool *pgxpool.Pool) { heldReview(t, pool, "LEGION-208", wakeIssueGeneration) })
-		seedReleasedClaim(t, rig.pool, claim.RoleReviewer, "session-reviewer")
-		var woke []claim.Token
-		if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			woke, err = rig.engine.wakeOnSettlement(ctx, tx, settlement("head1", "build"))
-			return err
-		}); err != nil {
-			t.Fatalf("wake on the settlement: %v", err)
-		}
-		if want := []claim.Token{wakeToken(t, claim.RoleImplementer)}; !slices.Equal(woke, want) {
-			t.Fatalf("the settlement woke %v, want %v: a's implementer, and not b's reviewer, whose step is held", woke, want)
 		}
 	})
 }

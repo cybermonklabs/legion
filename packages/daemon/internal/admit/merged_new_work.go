@@ -143,8 +143,8 @@ func (a *Admission) continueChange(ctx context.Context, tx pgx.Tx, stored record
 }
 
 // leaveTree takes stored, a member leaving its tree to become a root of its own, out of that tree
-// before its new generation is written: the old tree's suspend of each of its roles is queued
-// (workflow's StopLeftTree), and the outbox decides whether each claim still stands there. The
+// before its new generation is written: the old tree's end of each of its roles' sessions is
+// queued (workflow's StopLeftTree), and the outbox decides whether each claim still stands there. The
 // record names the tree it left (record.Issue.HandedOverFrom), so it stays a tree of its own and
 // nothing adopts it back (workflow's RanAsRoot). With carryGate it answers the design gate of the
 // root it leaves, which its new tree takes (carryGateTo). It moves no tree and writes no record:

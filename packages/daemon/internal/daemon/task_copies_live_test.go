@@ -163,8 +163,8 @@ func (l *taskCopiesLive) twoTasksTwoCopies() {
 	l.tasksNow("once the first steps of a and b were both taken")
 	for _, task := range []string{"a", "b"} {
 		agent := starts[task].agent
-		if state := l.d.claim(agent.token).State; state != string(supervise.StateWorking) {
-			l.t.Fatalf("%s, which took task %s's first step, is %s, want working: a's and b's agents each in a turn at one time", agent.token, task, state)
+		if held := l.d.claim(agent.token); !claimHeldIn(held, supervise.StateWorking, nil) {
+			l.t.Fatalf("%s, which took task %s's first step, is %s (inTurn %t), want working: a's and b's agents each in a turn at one time", agent.token, task, held.State, held.InTurn)
 		}
 	}
 	a, b := l.told["a"], l.told["b"]

@@ -7,45 +7,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
-
-func seedSecondIdleClaim(t *testing.T, rig *idleRig, role claim.Role) *supervise.Machine {
-	t.Helper()
-	ctx := t.Context()
-	second := mustClaimToken(t, rig.issue.Key, claim.RoleTester)
-	locator, err := rig.rt.Spawn(ctx, runtime.SpawnSpec{Claim: second, Role: role})
-	if err != nil {
-		t.Fatal(err)
-	}
-	stored := supervise.Claim{Token: second, Project: "legion", Tree: rig.issue.Tree, Issue: rig.issue.Key,
-		Role: role, TreeEpoch: 1, Generation: 1, ServingGeneration: 1,
-		State: supervise.StateIdle, Locator: &locator, Session: "ses-second", SessionFile: t.TempDir() + "/session.jsonl",
-		PluginContract: api.DaemonAPIVersion()}
-	if err := rig.st.PutClaim(ctx, stored); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rig.sup.restore(ctx, []supervise.Claim{stored}); err != nil {
-		t.Fatal(err)
-	}
-	machine, ok := rig.sup.Machine(second)
-	if !ok {
-		t.Fatalf("no machine for %s", second)
-	}
-	if _, err := rig.pool.Exec(ctx, `update claims set updated_at = now() - interval '30 minutes',
-		activity_at = now() - interval '25 minutes', activity_background = false,
-		activity_kinds = '', activity_next_reminder_at = null where issue = $1`, rig.issue.Key); err != nil {
-		t.Fatal(err)
-	}
-	return machine
-}
 
 func outboxClaimRequests(t *testing.T, pool *store.Pool, key string, op record.SuperviseOp) []record.SuperviseRequest {
 	t.Helper()
@@ -82,40 +50,6 @@ func assertClaimTarget(t *testing.T, issue string, row record.SuperviseRequest, 
 	}
 }
 
-func TestTheReleaseRowsNameEachLiveClaimAndSuspendIt(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		role claim.Role
-	}{
-		{"two claims of one role", claim.RoleImplementer},
-		{"both stops suspend their claim", claim.RoleTester},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rig := newIdleRig(t)
-			second := seedSecondIdleClaim(t, rig, tc.role)
-			rig.w.releaseIdlePod(t.Context(), rig.issue.Key)
-			stops := outboxClaimRequests(t, rig.pool, rig.issue.Key, "release")
-			if len(stops) != 2 {
-				t.Fatalf("release queued %d stops, want two", len(stops))
-			}
-			secondToken := second.Claim().Token
-			var secondNamed claim.Token
-			if tc.role == claim.RoleImplementer {
-				secondNamed = secondToken
-			}
-			assertClaimTarget(t, rig.issue.Key, stops[0], "", rig.token)
-			assertClaimTarget(t, rig.issue.Key, stops[1], secondNamed, secondToken)
-			rig.drain(t)
-			for _, m := range []*supervise.Machine{rig.machine, second} {
-				if c := m.Claim(); !c.Released() {
-					t.Errorf("claim %s = %s by %s, want released", c.Token, c.State, c.SuspendedBy)
-				}
-			}
-		})
-	}
-}
-
 func TestTheLeftPodStopRowsNameEachLiveClaim(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-209"
@@ -137,43 +71,11 @@ func TestTheLeftPodStopRowsNameEachLiveClaim(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, ok := decoded.(record.SuperviseRequest)
-		if !ok || got.Op != "suspend" {
+		if !ok || got.Op != "end_session" {
 			t.Fatalf("left pod stop %d = %+v, want suspend of claim %s", i, decoded, want.token)
 		}
 		assertClaimTarget(t, key, got, want.named, want.token)
 	}
-}
-
-func TestACancelledReleaseResumesEachClaimByItsToken(t *testing.T) {
-	t.Parallel()
-	rig := newIdleRig(t)
-	second := seedSecondIdleClaim(t, rig, claim.RoleImplementer)
-	ctx := t.Context()
-	rig.w.releaseIdlePod(ctx, rig.issue.Key)
-	var boundary int64
-	if err := rig.pool.QueryRow(ctx, `select boundary_row from issue_releases where issue = $1`, rig.issue.Key).Scan(&boundary); err != nil {
-		t.Fatal(err)
-	}
-	for _, m := range []*supervise.Machine{rig.machine, second} {
-		c := m.Claim()
-		c.State, c.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByReleased
-		if err := rig.st.PutClaim(ctx, c); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := rig.st.ReleaseSuspendedClaim(ctx, "legion", rig.issue.Key, rig.token, boundary); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rig.st.CancelIssueRelease(ctx, "legion", rig.issue.Key, rig.runner.releaseResume(rig.issue.Key, rig.issue.Tree),
-		record.OutOfWorkflow, store.ReleaseCancelPause{At: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
-	starts := outboxClaimRequests(t, rig.pool, rig.issue.Key, "start")
-	if len(starts) != 2 {
-		t.Fatalf("cancel queued %d resumes, want two", len(starts))
-	}
-	assertClaimTarget(t, rig.issue.Key, starts[0], "", rig.token)
-	assertClaimTarget(t, rig.issue.Key, starts[1], second.Claim().Token, second.Claim().Token)
 }
 
 func TestTheSameWorkspaceWorkIsNewsToAnotherClaimOfTheSameRole(t *testing.T) {

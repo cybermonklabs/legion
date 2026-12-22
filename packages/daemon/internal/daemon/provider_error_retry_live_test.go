@@ -460,7 +460,7 @@ func (r *providerErrorLive) ladderWalks() {
 	if held.Pending == nil || held.Pending.Task != task {
 		t.Fatalf("%s holds pending %+v, want the task it was given", token, held.Pending)
 	}
-	if held.State == string(supervise.StateFailed) {
+	if claimHeldIn(held, supervise.StateFailed, nil) {
 		t.Fatalf("%s failed while the ladder ran: %+v", token, held)
 	}
 	if issue := r.issue(r.ladder); issue.Phase == phase.Held {
@@ -629,7 +629,7 @@ func (r *providerErrorLive) cannotClearFails() {
 	var failed api.OperatorClaim
 	r.await("the claim to fail", 4*time.Minute, func() bool {
 		failed = r.claim(token)
-		return failed.State == string(supervise.StateFailed)
+		return claimHeldIn(failed, supervise.StateFailed, nil)
 	})
 	if failed.Failure == nil || failed.Failure.Cause != supervise.CauseProviderError ||
 		failed.Pending == nil || failed.Pending.ID != errored.Attrs["delivery"] || failed.Pending.Task != task {
@@ -705,7 +705,7 @@ func (r *providerErrorLive) operatorDrivesTheClaims() {
 	r.note("`legion claims stop` on %s, which is %s in session %s", planner, before.State, before.Session)
 	r.note("%s", r.legionClaims("stop", "--claim", string(planner)))
 	r.await(string(planner)+" to retire", 2*time.Minute, func() bool {
-		return r.claim(planner).State == string(supervise.StateRetired)
+		return claimHeldIn(r.claim(planner), supervise.StateQueued, nil)
 	})
 	r.note("`legion claims list` now reads:\n%s", indentOutput(r.legionClaims("list")))
 
@@ -757,8 +757,8 @@ func (r *providerErrorLive) awaitFreshSession(token claim.Token, old string) {
 	r.await(string(token)+" to run in a session of its own", paneReady, func() bool {
 		now = r.claim(token)
 		return now.Session != "" && now.Session != old &&
-			(now.State == string(supervise.StateReady) || now.State == string(supervise.StateIdle) ||
-				now.State == string(supervise.StateWorking))
+			(claimHeldIn(now, supervise.StateReady, nil) || claimHeldIn(now, supervise.StateIdle, nil) ||
+				claimHeldIn(now, supervise.StateWorking, nil))
 	})
 	launches := r.rt.LaunchesOf(token)
 	last := launches[len(launches)-1]
@@ -798,7 +798,7 @@ func (r *providerErrorLive) awaitWarmedUp(issue string) {
 	token := r.token(seeded.key, seeded.role)
 	r.await(string(token)+" to answer the warm-up task its start left pending", paneReady, func() bool {
 		held := r.claim(token)
-		return held.Pending == nil && held.State != string(supervise.StateWorking)
+		return held.Pending == nil && !held.InTurn
 	})
 	if got := r.stands[seeded.provider].requestsHolding(seeded.marker); got == 0 {
 		r.t.Fatalf("the %s stand-in answered no request carrying %s's warm-up task", seeded.provider, token)

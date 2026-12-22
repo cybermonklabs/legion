@@ -9,7 +9,7 @@ import (
 // role and claim view, and names the stopped claim in the controller's stop answer.
 // Older callers receive neither new field.
 // At every contract, an agent action with neither claim nor planTask returns 409 CLAIM_REQUIRED
-// when multiple non-retired claims hold the role, listing their tokens. The operator's spawn
+// when multiple claims that are not over hold the role, listing their tokens. The operator's spawn
 // refuses the same ambiguity with 409 and lists the tokens; without claim, planTask selects the
 // task's agent.
 const claimIdentitiesContract = 20261220155657

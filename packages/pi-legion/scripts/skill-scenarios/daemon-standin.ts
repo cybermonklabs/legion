@@ -421,12 +421,11 @@ if (
 /** `GET /legion/v1/state`: the issues the daemon records, each admitted in its phase, in its tree,
  * on the repository and default branch the command line names; the claim's in PHASE (the phase
  * its role works, `rolePhases` through runDaemonPane, or the ninth argument's).
- * `capabilities` is the deployment's capability report, `strandedClaims` the claims nothing will
- * wake, `heldOutboxRows` the lifecycle rows held behind their issues' running ones, `consumers`
- * the lag of the daemon's durable consumers and `repositories` the repositories the live records
- * name, each of which the reader requires;
- * the rig has no deployment to report on, its one claim runs, it has no outbox and no NATS, so
- * the first four are the empty lists the daemon's MarshalJSON emits when there is none.
+ * `capabilities` is the deployment's capability report, `heldOutboxRows` the lifecycle rows held
+ * behind their issues' running ones, `consumers` the lag of the daemon's durable consumers and
+ * `repositories` the repositories the live records name, each of which the reader requires;
+ * the rig has no deployment to report on, it has no outbox and no NATS, so the first three are
+ * the empty lists the daemon's MarshalJSON emits when there is none.
  * `wakesWaiting`, the wakes the pacing holds until their turn, is optional to the reader; the rig
  * carries it empty, as a daemon at this contract serves a caller in no pod holding no wake.
  * `settings` is the daemon's resolved legion.yaml with no credential in it, also required; the rig

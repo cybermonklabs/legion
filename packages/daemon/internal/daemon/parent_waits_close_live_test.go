@@ -396,7 +396,7 @@ func (r *parentWaitsCloseLive) noParentEffects(mark int64) {
 				r.t.Fatal(err)
 			}
 			forbidden = request.Op == "retire_task" || request.Op == "issue_close" || request.Op == "tree_close" ||
-				request.Op == "suspend" || request.Op == "step_stop" || request.Op == "start" && request.Role == claim.RoleImplementer
+				request.Op == "end_session" || request.Op == "step_stop" || request.Op == "start" && request.Role == claim.RoleImplementer
 		case record.OutboxKindNotice:
 			var notice record.Notice
 			if err := json.Unmarshal(payload, &notice); err != nil {

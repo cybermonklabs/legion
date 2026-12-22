@@ -64,7 +64,7 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 		t.Helper()
 		tokens := make([]claim.Token, 0, len(roles))
 		for _, role := range roles {
-			tokens = append(tokens, putWorkerClaim(t, pool, root, key, role, 1, supervise.StateSuspended, supervise.SuspendedByDaemon))
+			tokens = append(tokens, putWorkerClaim(t, pool, root, key, role, 1, supervise.StateQueued))
 		}
 		return tokens
 	}
@@ -76,7 +76,7 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 		states := claimStates(t, pool)
 		for _, token := range tokens {
 			state, kept := states[string(token)]
-			if !kept || state != string(supervise.StateSuspended) {
+			if !kept || state != string(supervise.StateQueued) {
 				t.Fatalf("the claim %s reads %q, kept=%v after the re-admission; want the suspended row seeded before it, which no generation clears", token, state, kept)
 			}
 		}

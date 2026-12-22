@@ -296,7 +296,8 @@ type shim struct {
 	warm     context.Context
 	stopWarm context.CancelFunc
 	// started is when Run began: the launch the warm-up's success line reports its build against
-	// (Config.WarmCodegraph's launched).
+	// (Config.WarmCodegraph's launched), and the origin of the monotonic offsets commandsEnded
+	// counts in.
 	started time.Time
 
 	// commands is what every jj the shim starts builds its budget on (readWorkspaceWork), each

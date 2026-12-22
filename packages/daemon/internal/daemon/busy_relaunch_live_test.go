@@ -776,11 +776,11 @@ func (r *busyRelaunchLive) quietWithin(token claim.Token, within time.Duration) 
 	var since time.Time
 	for {
 		held := r.claim(token)
-		if held.State == string(supervise.StateFailed) {
+		if claimHeldIn(held, supervise.StateFailed, nil) {
 			r.t.Fatalf("%s failed; its workers' output is under %s", token, r.rt.paneLogs)
 		}
 		switch {
-		case held.Pending != nil || (held.State != string(supervise.StateReady) && held.State != string(supervise.StateIdle)):
+		case held.Pending != nil || !(claimHeldIn(held, supervise.StateReady, nil) || claimHeldIn(held, supervise.StateIdle, nil)):
 			since = time.Time{}
 		case since.IsZero():
 			since = time.Now()
@@ -849,11 +849,11 @@ func (r *busyRelaunchLive) killAndRelaunch(pane *busyPane) (killed, ready time.T
 	var now api.OperatorClaim
 	r.await(string(pane.token)+" to be relaunched and report ready", paneReady, func() bool {
 		now = r.claim(pane.token)
-		if now.State == string(supervise.StateFailed) {
+		if claimHeldIn(now, supervise.StateFailed, nil) {
 			r.t.Fatalf("%s failed after its process was killed; its workers' output is under %s", pane.token, r.rt.paneLogs)
 		}
-		return now.Generation > was.Generation && (now.State == string(supervise.StateReady) ||
-			now.State == string(supervise.StateIdle) || now.State == string(supervise.StateWorking))
+		return now.Generation > was.Generation && (claimHeldIn(now, supervise.StateReady, nil) ||
+			claimHeldIn(now, supervise.StateIdle, nil) || claimHeldIn(now, supervise.StateWorking, nil))
 	})
 	ready = time.Now()
 	r.note("killed %s's process group %d (generation %d); the daemon relaunched it as generation %d, ready %s later",

@@ -391,7 +391,7 @@ func TestOwedStartsProjectsItsRunFenceWithoutLosingStaleRowsOrQueueMetadata(t *t
 	inTx(t, st, func(tx pgx.Tx) {
 		issue := seedAt(t, tx, issueFixture(key), phase.Testing)
 		base := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Hour)
-		var ids, marks []int64
+		var ids []int64
 		var times []time.Time
 		for i, tc := range []struct {
 			name       string
@@ -412,19 +412,18 @@ func TestOwedStartsProjectsItsRunFenceWithoutLosingStaleRowsOrQueueMetadata(t *t
 			id, err := records.EnqueueID(ctx, tx, row)
 			must(t, err)
 			// EnqueueID stamps created_at itself, so the row's stored time is read back here.
-			var mark int64
 			var created time.Time
 			must(t, tx.QueryRow(ctx, `update outbox set lease_token = 'expired-lane', lease_until = now() - interval '1 hour'
-				where id = $1 returning write_mark, created_at`, id).Scan(&mark, &created))
-			ids, marks, times = append(ids, id), append(marks, mark), append(times, created)
+				where id = $1 returning created_at`, id).Scan(&created))
+			ids, times = append(ids, id), append(times, created)
 			owed, err := records.OwedStarts(ctx, tx, "LEGION")
 			must(t, err)
 			if len(owed) != i+1 {
 				t.Fatalf("OwedStarts dropped a stale row: %+v, want all %d queued rows", owed, i+1)
 			}
 			for j, got := range owed {
-				if got.ID != ids[j] || got.WriteMark != marks[j] || !got.CreatedAt.Equal(times[j]) || got.LeaseToken != "expired-lane" {
-					t.Fatalf("row %d projects %+v, want FIFO id %d, write mark %d, created %s and its expired lease", j, got, ids[j], marks[j], times[j])
+				if got.ID != ids[j] || !got.CreatedAt.Equal(times[j]) || got.LeaseToken != "expired-lane" {
+					t.Fatalf("row %d projects %+v, want FIFO id %d, created %s and its expired lease", j, got, ids[j], times[j])
 				}
 			}
 			got := owed[i]

@@ -29,13 +29,9 @@ import (
 // life, and its working directory is the issue's workspace (internal/runtime/sandbox's
 // rolesDirLauncher, WorkingDir). It makes the read a shim makes, the working copy of each task of
 // the issue recorded first (workspace.SnapshotTaskWorkingCopies) and then workspace.ReadWork, so
-// the two count the same work, or, where the request asks for AllHeads, the read of a disk a
-// project's pause holds unused (workspace.ReadAllWork, which says what that read counts), after the
-// same record of each task's working copy, which no shim makes. It answers on the connection of
-// the role the daemon asked through. Its hello says it answers (shimwire.LauncherHello's
-// ReadsWorkspace), since a launcher before it closes its connection on the frame; an older
-// launcher answers the ordinary read alone, so a reply to AllHeads must affirm it
-// (shimwire.WorkspaceWorkResult.AllHeads, readWorkspace).
+// the two count the same work. It answers on the connection of the role the daemon asked through.
+// Its hello says it answers (shimwire.LauncherHello's ReadsWorkspace), since a launcher before it
+// closes its connection on the frame.
 
 // The read snapshots each working copy it reads, the issue's and each task's, which writes a
 // commit, and every jj command reads the user's, the repository's and the workspace's
@@ -95,25 +91,13 @@ const workspaceReadSetup = 15 * time.Second
 // fill. A longer answer is a read gone wrong, and refused.
 const workspaceReadAnswerBytes = 1 << 20
 
-// The read of a pause-held disk runs git too (workspace.ReadAllWork), over the Git directory of the
-// shared clone the guards hold to the layout, never a .git a role wrote in the workspace. Git reads
-// no system and no user configuration (launcherReadEnv), but it reads the clone's own .git/config,
-// every file that configuration includes and the rest of the clone's .git, which a role can write.
-// The read runs plumbing alone, with the options of workspace's gitReadOptions and under a graft
-// file that does not exist (launcherReadEnv). So no program that the clone's configuration names
-// runs as the launcher, and no replace ref, graft, shallow entry or commit-graph file changes
-// which parents Git walks. The read trusts the rest of what the clone holds, which a role can
-// also write: its objects, its refs under refs/remotes/origin and jj's own view of the commits
-// (workspace.ReadAllWork says what each could hide). A read that fails keeps the pod, as a read
-// that cannot be made does.
-
 // launcherReadEnv is the whole environment of the read's jj and git: the launcher's PATH; a home of
 // the read's own, home, for every place jj reads a configuration or a state from; no system and
 // no user Git configuration (GIT_CONFIG_NOSYSTEM, GIT_CONFIG_GLOBAL=/dev/null), so Git reads the
 // clone's repository configuration alone; and a graft file in that home that does not exist
 // (GIT_GRAFT_FILE), so the entries of the clone's .git/info/grafts, which Git would read as each
-// commit's parents and which no option of Git's turns off, change no commit's parents in the read
-// (TestTheAllHeadReadCountsACommitTheClonesGitFilesHide). A file that exists, even an empty one
+// commit's parents and which no option of Git's turns off, change no commit's parents in the read.
+// A file that exists, even an empty one
 // such as /dev/null, has git 2.47.3 print its graft deprecation hint on every walk, which would
 // open the reason every failed read gives. No other variable of the launcher's reaches jj or git.
 func launcherReadEnv(home string) []string {
@@ -157,7 +141,6 @@ func (m *manager) readWorkspace(ctx context.Context, writer *shimwire.Writer, re
 		m.logf("launcher: refusing a workspace-work frame: %v", refused)
 		return
 	}
-	result.AllHeads = request.AllHeads && result.OK
 	if err := writer.WriteFrame(result); err != nil {
 		m.logf("launcher: answer the workspace read %s: %v", request.ID, err)
 	}
@@ -168,10 +151,8 @@ func (m *manager) readWorkspace(ctx context.Context, writer *shimwire.Writer, re
 // working directory, which the pod sets to the issue's workspace. An issue pod's launcher, which
 // runs a roles directory and starts each role in namespaces of its own, makes it in the read's own
 // namespace (workspaceReadInNamespace), over the cover a role's namespace is built over, so no
-// program jj or git runs sees what no role may; what the request asks for, the all-head read of a
-// disk a pause holds unused and the merged heads the read leaves out included, crosses to that
-// process on its command line (workspaceReadLaunch, WorkspaceRead), and an answer that does not
-// affirm the scope that was asked for is no read. A launcher in its single-role form runs its one
+// program jj runs sees what no role may; the merged heads the read leaves out cross to that
+// process on its command line (workspaceReadLaunch, WorkspaceRead). A launcher in its single-role form runs its one
 // role in its own namespace, where that role already reaches whatever the launcher does, so a
 // namespace for the read would hide nothing from it: that launcher reads in its own process, each
 // command started through its pid guard, so PID 1's reaper leaves its exit to the command's own
@@ -185,25 +166,24 @@ func (m *manager) workspaceWork(ctx context.Context, request shimwire.WorkspaceW
 	}
 	budget := time.Duration(request.TimeoutMs) * time.Millisecond
 	if m.cfg.RolesDir != "" {
-		return workspaceReadInNamespace(ctx, m.guard, m.cfg.MicroVM, roleCoverFor(m.cfg.RolesDir), dir, request.Issue, budget, request.AllHeads, request.MergedHeads)
+		return workspaceReadInNamespace(ctx, m.guard, m.cfg.MicroVM, roleCoverFor(m.cfg.RolesDir), dir, request.Issue, budget, request.MergedHeads)
 	}
 	home, err := os.MkdirTemp("", "legion-workspace-read-")
 	if err != nil {
 		return "", false, nil, fmt.Errorf("launcher: make the read's own home: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(home) }()
-	return readWith(ctx, m.guard.starter(), dir, request.Issue, home, budget, request.AllHeads, request.MergedHeads)
+	return readWith(ctx, m.guard.starter(), dir, request.Issue, home, budget, request.MergedHeads)
 }
 
 // workspaceReadLaunch is the command line and the extra environment that run one read in its own
 // namespace: this binary's own hidden subcommand, with the cover on the command line from the one
 // table role-init's and the deleter's are written from (RoleCover.flags), MicroVMFlag where
-// microVM says the pod runs in a GKE Sandbox microVM, --all-heads where the read is the all-head
-// read of a disk a pause holds unused, one --merged-head for each of mergedHeads, the final heads
+// microVM says the pod runs in a GKE Sandbox microVM, one --merged-head for each of mergedHeads, the final heads
 // of the issue's merged pull requests that the read leaves out, the issue whose tasks' working
 // copies the read records, the workspace and the budget. A test replaces it with its re-entrant
 // helper, since a test binary is not `legion`.
-var workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) (argv, env []string, err error) {
+var workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, mergedHeads []string) (argv, env []string, err error) {
 	self, err := os.Executable()
 	if err != nil {
 		return nil, nil, fmt.Errorf("find this binary: %w", err)
@@ -211,9 +191,6 @@ var workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string,
 	argv = append([]string{self, "launcher", WorkspaceReadSubcommand}, cover.flags()...)
 	if microVM {
 		argv = append(argv, "--"+MicroVMFlag)
-	}
-	if allHeads {
-		argv = append(argv, "--all-heads")
 	}
 	for _, head := range mergedHeads {
 		argv = append(argv, "--"+MergedHeadFlag, head)
@@ -229,32 +206,26 @@ const MergedHeadFlag = "merged-head"
 // WorkspaceReadArgv is the command line workspaceReadLaunch runs one read with, which the test of
 // `legion launcher workspace-read` runs through that command (cmd/legion): a flag written here that
 // the command does not register would end every read with its usage.
-func WorkspaceReadArgv(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) ([]string, error) {
-	argv, _, err := workspaceReadLaunch(cover, microVM, dir, issue, budget, allHeads, mergedHeads)
+func WorkspaceReadArgv(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, mergedHeads []string) ([]string, error) {
+	argv, _, err := workspaceReadLaunch(cover, microVM, dir, issue, budget, mergedHeads)
 	return argv, err
 }
 
 // workspaceReadAnswer is what the read's own process writes on its standard output, one JSON
-// object: what the read found, with the scope it was made in (AllHeads, which the caller holds to
-// what it asked for), or why it was not made.
+// object: what the read found, or why it was not made.
 type workspaceReadAnswer struct {
-	Head     string   `json:"head"`
-	Changed  bool     `json:"changed"`
-	Work     []string `json:"work"`
-	AllHeads bool     `json:"allHeads,omitempty"`
-	Error    string   `json:"error,omitempty"`
+	Head    string   `json:"head"`
+	Changed bool     `json:"changed"`
+	Work    []string `json:"work"`
+	Error   string   `json:"error,omitempty"`
 }
 
 // workspaceReadInNamespace makes the read of dir, with the working copies of issue's tasks, in its
 // own process and namespaces (WorkspaceRead), the launcher's own child started through guard, so
 // PID 1's reaper leaves its exit to this wait, and answers what that process found. microVM is the
 // launcher's own Config.MicroVM, which decides the read's namespaces as it decides a role-init's.
-// allHeads is the scope the daemon asked for, which the read's own process is told on its command
-// line and affirms in its answer: an answer that does not affirm it is no read, so a binary that
-// makes the ordinary read in place of the all-head read of a disk a pause holds unused keeps the
-// pod rather than passing for that read (the daemon's unusedDiskRefusal). mergedHeads, the final
-// heads of the issue's merged pull requests that the read leaves out, cross on the same command
-// line (workspaceReadLaunch). The process is bounded by the budget and the setup's own margin
+// mergedHeads, the final heads of the issue's merged pull requests that the read leaves out, cross
+// on its command line (workspaceReadLaunch). The process is bounded by the budget and the setup's own margin
 // (workspaceReadSetup). In a gVisor pod its end ends every process of its PID namespace, so a jj or
 // a program jj started goes with it. A microVM pod's read has no PID namespace of its own, so the
 // launcher holds its user namespace from the start, as it holds a microVM role-init's, and once the
@@ -262,12 +233,12 @@ type workspaceReadAnswer struct {
 // (sweepUserNamespace) before it answers: a read whose namespace cannot be held is ended with what
 // it started and refused, and one whose processes cannot all be ended is refused, which keeps the
 // pod as any read that cannot be made does.
-func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool, cover RoleCover, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) (string, bool, []string, error) {
+func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool, cover RoleCover, dir, issue string, budget time.Duration, mergedHeads []string) (string, bool, []string, error) {
 	attr, err := roleNamespaceAttr(microVM)
 	if err != nil {
 		return "", false, nil, fmt.Errorf("launcher: the workspace read's own namespace: %w", err)
 	}
-	argv, extra, err := workspaceReadLaunch(cover, microVM, dir, issue, budget, allHeads, mergedHeads)
+	argv, extra, err := workspaceReadLaunch(cover, microVM, dir, issue, budget, mergedHeads)
 	if err != nil {
 		return "", false, nil, fmt.Errorf("launcher: the workspace read's own process: %w", err)
 	}
@@ -317,9 +288,6 @@ func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool
 	if answer.Error != "" {
 		return "", false, nil, errors.New(answer.Error)
 	}
-	if answer.AllHeads != allHeads {
-		return "", false, nil, fmt.Errorf("launcher: the workspace read answered the read of scope allHeads=%t, not the allHeads=%t this read asked for", answer.AllHeads, allHeads)
-	}
 	return answer.Head, answer.Changed, answer.Work, nil
 }
 
@@ -347,17 +315,16 @@ func (b *answerBuffer) Write(p []byte) (int, error) {
 func (b *answerBuffer) over() bool { return b.written > b.limit }
 
 // WorkspaceRead is `legion launcher workspace-read`'s body: the read's namespace, then the read of
-// dir, with the working copies of issue's tasks, within budget, in the scope allHeads names and
-// less mergedHeads, the final heads of the issue's merged pull requests, and their ancestors
-// (readWith), whose answer it writes to out as one workspaceReadAnswer, the scope it read in among
-// it, which the launcher holds to the scope it asked for (workspaceReadInNamespace). It refuses a
+// dir, with the working copies of issue's tasks, within budget, less mergedHeads, the final heads
+// of the issue's merged pull requests, and their ancestors (readWith), whose answer it writes to
+// out as one workspaceReadAnswer. It refuses a
 // merged head that is not a commit id (workspace.CheckMergedHeads), as it refuses a workspace that
 // is no absolute path, before it reads anything. It refuses to run anywhere but where the launcher
 // starts it (requireLaunched, told it runs in a microVM pod by microVM): the init of a PID
 // namespace of its own, or in a microVM pod a process of the one-uid user namespace the launcher's
 // clone makes. Run by hand it would read the workspace with nothing covered. A read that could not
 // be made is an answer, the refusal in its Error; a returned error is a process that made no read.
-func WorkspaceRead(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string, out io.Writer) error {
+func WorkspaceRead(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, mergedHeads []string, out io.Writer) error {
 	if err := cover.validate("workspace-read"); err != nil {
 		return err
 	}
@@ -378,8 +345,8 @@ func WorkspaceRead(cover RoleCover, microVM bool, dir, issue string, budget time
 		return fmt.Errorf("workspace-read: %w", err)
 	}
 	defer release()
-	answer := workspaceReadAnswer{AllHeads: allHeads}
-	answer.Head, answer.Changed, answer.Work, err = readWith(context.Background(), nestedReadStarter, dir, issue, home, budget, allHeads, mergedHeads)
+	var answer workspaceReadAnswer
+	answer.Head, answer.Changed, answer.Work, err = readWith(context.Background(), nestedReadStarter, dir, issue, home, budget, mergedHeads)
 	if err != nil {
 		answer = workspaceReadAnswer{Error: err.Error()}
 	}
@@ -392,13 +359,11 @@ func WorkspaceRead(cover RoleCover, microVM bool, dir, issue string, budget time
 // home, within budget. home also holds the read's empty jj configuration and, while each command
 // that takes its revision set from a file runs, that private file (workspace.ReadWork's tempDir),
 // so a growing revision set fills the home's own filesystem rather than the small one that covers
-// the role's temporary directory. Where allHeads, it is the read of every head of a disk a
-// project's pause holds unused (workspace.ReadAllWork, which runs the image's git too and says what
-// it counts), and otherwise the read a role's shim makes (workspace.ReadWork); either leaves out
-// mergedHeads, the final heads of the issue's merged pull requests, and their ancestors. The read's
-// own namespace starts each command in the role's own unprivileged user namespace
+// the role's temporary directory. It is the read a role's shim makes (workspace.ReadWork), which
+// leaves out mergedHeads, the final heads of the issue's merged pull requests, and their ancestors.
+// The read's own namespace starts each command in the role's own unprivileged user namespace
 // (nestedReadStarter, in WorkspaceRead); a single-role launcher through its pid guard.
-func readWith(ctx context.Context, start procgroup.Starter, dir, issue, home string, budget time.Duration, allHeads bool, mergedHeads []string) (string, bool, []string, error) {
+func readWith(ctx context.Context, start procgroup.Starter, dir, issue, home string, budget time.Duration, mergedHeads []string) (string, bool, []string, error) {
 	jj, err := exec.LookPath("jj")
 	if err != nil {
 		return "", false, nil, fmt.Errorf("launcher: jj is not on PATH (%s); no jj to read the workspace with", os.Getenv("PATH"))
@@ -419,9 +384,6 @@ func readWith(ctx context.Context, start procgroup.Starter, dir, issue, home str
 		return "", false, nil, err
 	}
 	run := func(args ...string) (string, error) { return runIn(dir, args...) }
-	if allHeads {
-		return workspace.ReadAllWork(run, jj, dir, home, mergedHeads, launcherReadConfig...)
-	}
 	return workspace.ReadWork(run, jj, dir, home, mergedHeads, launcherReadConfig...)
 }
 

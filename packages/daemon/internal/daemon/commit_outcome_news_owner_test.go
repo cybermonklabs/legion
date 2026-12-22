@@ -43,9 +43,9 @@ func newNewsSettleRig(t *testing.T) *newsSettleRig {
 	r.told(reconcileChild, record.AudienceHolder, 4)
 	r.told(reconcileRoot, record.AudienceArchitect, 4)
 	r.owesOpening(reconcileChild, record.AudienceHolder)
-	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
-	r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, "", 1)
-	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, "", 0)
+	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
+	r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, 1)
+	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
 	r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
 		return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
 	}

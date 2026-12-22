@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
@@ -62,21 +61,18 @@ func firstMessageIssue(t *testing.T, r *rig, title string, legion bool) string {
 	return created.Key
 }
 
-// firstMessagePauseRuntime gives r the Kubernetes runtime the operator's pause needs, while the
-// rig's workers still run as local processes, at the shipped wake pacing of eight a minute in
-// bursts of one, and fails t when the pause is still unavailable on it.
+// firstMessagePauseRuntime gives r the Kubernetes runtime the pause proofs run on, while the rig's
+// workers still run as local processes, at the shipped wake pacing of eight a minute in bursts of
+// one. The pause itself asks nothing of the configuration (pause.Service), so no setting can make
+// it unavailable here.
 func firstMessagePauseRuntime(t *testing.T, r *rig) {
 	t.Helper()
 	r.cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
 		Namespace: "legion", Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
 		Kubeconfig: writeKubeconfig(t, "https://127.0.0.1:1", "test"), Resources: config.DefaultResources(),
 		RepositoryCache: config.DefaultRepositoryCache(),
-		IdleRelease:     config.IdleReleaseConfig{IdleMinutes: pauseRigIdleMinutes, BackstopMinutes: pauseRigBackstopMinutes},
 	}}
 	r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = 8, 1
-	if setting, unavailable := pause.Unavailable(r.cfg); unavailable {
-		t.Fatalf("the proof's pause configuration is unavailable: %s", setting)
-	}
 }
 
 const firstMessageDispatchPrincipal = "system:serviceaccount:dispatch:first-message"

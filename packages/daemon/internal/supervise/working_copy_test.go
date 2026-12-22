@@ -79,7 +79,7 @@ func TestEverySendOfAPhaseTaskNamesTheWorkingCopyTheAnswerGivesAtThatSend(t *tes
 	ready := func(t *testing.T, answer *workingCopyAnswer) *harness {
 		h := newBareHarness(t)
 		h.deps.WorkingCopy = answer.answer
-		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 			t.Fatal(err)
 		}
 		h.start(queuedClaim())
@@ -196,7 +196,7 @@ func TestALaunchRecordsTheRepositoryItsProcessWorks(t *testing.T) {
 		t.Helper()
 		h := newBareHarness(t)
 		h.specs.names(repository)
-		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 			t.Fatal(err)
 		}
 		place(h)
@@ -249,15 +249,15 @@ func TestALaunchRecordsTheRepositoryItsProcessWorks(t *testing.T) {
 		h.reach(StateReady)
 		wantWorking(t, h, &acme)
 
-		h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-		h.wantState(StateSuspended)
+		h.must(RequestEnd{Claim: h.token})
+		h.wantState(StateQueued)
 		if loc := h.claim().Locator; loc != nil {
 			t.Fatalf("the suspended claim records the process %+v, want none: the case's own premise", loc)
 		}
 		wantWorking(t, h, nil)
 
 		h.specs.names(zeta)
-		h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestSpawn{Claim: h.token, Exempt: true})
 		h.wantState(StateLaunching)
 		wantWorking(t, h, &zeta)
 	})

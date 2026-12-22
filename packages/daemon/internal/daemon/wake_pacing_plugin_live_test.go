@@ -88,10 +88,9 @@ func wakePluginRig(t *testing.T, name string) *rig {
 		Namespace: "legion", Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
 		Kubeconfig: writeKubeconfig(t, "https://127.0.0.1:1", "test"), Resources: config.DefaultResources(),
 		RepositoryCache: config.DefaultRepositoryCache(),
-		IdleRelease:     config.IdleReleaseConfig{IdleMinutes: 1440, BackstopMinutes: 1440},
 	}}
 	r.rt.environment = append(r.rt.environment, "LEGION_STALL_WAITING_MS=3600000")
-	r.note("boundary: Kubernetes configuration enables daemon pause; the external localRuntime runs real process groups, shims and OMP, but performs no Kubernetes operation and never executes SpawnSpec.Plugins")
+	r.note("boundary: the configuration names the Kubernetes runtime, as production's does; the external localRuntime runs real process groups, shims and OMP, but performs no Kubernetes operation and never executes SpawnSpec.Plugins")
 	return r
 }
 
@@ -148,7 +147,7 @@ func wakePluginNoRate(t *testing.T) {
 		wakePluginEvidence(r, "pause.json", json.RawMessage(body))
 		wakePluginAwait(r, "real-processes-stopped", paneReady, func() bool {
 			for _, token := range tokens {
-				if before[token].running() || r.claim(token).State != "suspended" {
+				if before[token].running() || r.claim(token).State != string(api.ClaimQueued) {
 					return false
 				}
 			}

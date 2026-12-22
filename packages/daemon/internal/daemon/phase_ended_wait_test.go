@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -114,157 +113,92 @@ func TestAPhaseEndedMessagePastItsHourEndsWithItsLogLine(t *testing.T) {
 	}
 }
 
-// keptReleasedRows are two of the three kinds of kept role message, as a released-role test
-// enqueues and reads them: a hook prompt to the implementer of an issue in implementing, which ends
-// with the message on the issue, and a phase-ended message to the tester of an issue in testing,
-// which ends with its log line and no message on the issue. The third, the review round cap's
-// prompt, takes the same flow to a released role (TestTheCapPromptReachesAReleasedRole).
-var keptReleasedRows = []struct {
-	kind    string
-	role    claim.Role
-	at      phase.Phase
-	rows    record.OutboxKind
-	enqueue func(t *testing.T, runner *outbox, pool *store.Pool, made time.Time)
-	// ended fails unless the row's end was told as its kind tells it; waiting fails unless no end
-	// was told.
-	ended, waiting func(t *testing.T, pool *store.Pool, logs *syncBuffer)
-}{
-	{
-		kind: "a hook prompt", role: claim.RoleImplementer, at: phase.Implementing, rows: record.OutboxKindHookPrompt,
-		enqueue: func(t *testing.T, runner *outbox, pool *store.Pool, made time.Time) {
-			hookRowMadeAt(t, runner, pool, firedHook, made)
-		},
-		ended: func(t *testing.T, pool *store.Pool, _ *syncBuffer) {
-			held := heldMessages(t, pool)
-			if len(held) != 1 {
-				t.Fatalf("messages on the issue = %+v, want one naming the prompt", held)
-			}
-			requireSays(t, held[0].body, "the hour after the hook fired passed and no session of the implementer took it", firedHook.Prompt)
-		},
-		waiting: func(t *testing.T, pool *store.Pool, _ *syncBuffer) {
-			if held := heldMessages(t, pool); len(held) != 0 {
-				t.Fatalf("messages on the issue = %+v, want none while the role's wake is under way", held)
-			}
-		},
-	},
-	{
-		kind: "a phase-ended message", role: claim.RoleTester, at: phase.Testing, rows: record.OutboxKindPhaseEnded,
-		enqueue: phaseEndedRowMadeAt,
-		ended: func(t *testing.T, _ *store.Pool, logs *syncBuffer) {
-			if ended := endedLines(logs); len(ended) != 1 {
-				t.Fatalf("the row's end lines are %q, want one", ended)
-			}
-		},
-		waiting: func(t *testing.T, _ *store.Pool, logs *syncBuffer) {
-			if ended := endedLines(logs); len(ended) != 0 {
-				t.Fatalf("the row logged its end %q, want none while the role's wake is under way", ended)
-			}
-		},
-	},
-}
-
-// A kept role message to a released role waits past its hour only while a wake of that role can
-// come or is under way (wakeComing). While the issue is in the workflow and its tree does not
-// linger, the row's attempt wakes the role (deliveryWake), and the row waits for the woken session,
-// also past its hour, through the launch the wake's resume opened. An issue that has left the
-// workflow gets no wake, so its row is held to the hour as any other: past it, the row ends as its
-// kind ends, publishes nothing and wakes nothing. Each row is the other's control: a rule that let
-// every released role wait would fail the second, and one that ended every row past its hour would
-// fail the first.
-func TestAKeptRoleMessageToAReleasedRoleWaitsPastItsHourOnlyWhileAWakeCanCome(t *testing.T) {
-	t.Parallel()
-	for _, message := range keptReleasedRows {
-		for _, tc := range []struct {
-			name   string
-			status string
-			ends   bool
-		}{
-			{name: "the workflow still wakes the role", status: "in_progress"},
-			{name: "the issue has left the workflow", status: "backlog", ends: true},
-		} {
-			t.Run(message.kind+": "+tc.name, func(t *testing.T) {
-				t.Parallel()
-				publisher := &holderPublisher{}
-				logs := &syncBuffer{}
-				runner, _, pool := runnerIn(t, message.at, tc.status, publisher, slog.New(slog.NewJSONHandler(logs, nil)))
-				holdSlot(t, pool, "LEGION-208")
-				publisher.setAbsent(notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", message.role)))
-				machine := recordedReleasedClaim(t, runner, message.role)
-				message.enqueue(t, runner, pool, time.Now().Add(-2*time.Hour))
-
-				drainAt(t, runner, 0, "the row's first attempt, past its hour")
-				if tc.ends {
-					if left := rowsOf(t, pool, message.rows); left != 0 {
-						t.Fatalf("%s rows left = %d, want the row ended at its hour: no wake comes to a role of an issue out of the workflow", message.rows, left)
-					}
-					if attempts, _ := publisher.snapshot(); attempts != 0 {
-						t.Fatalf("publish attempts = %d, want none for a message past its hour", attempts)
-					}
-					if held := machine.Claim(); !held.Released() {
-						t.Fatalf("the %s is %s by %s, want it left released: the issue is out of the workflow", message.role, held.State, held.SuspendedBy)
-					}
-					message.ended(t, pool, logs)
-					return
-				}
-				if left := rowsOf(t, pool, message.rows); left != 1 {
-					t.Fatalf("%s rows left = %d after the first attempt, want the row waiting while its released role is woken, past its hour", message.rows, left)
-				}
-				if held := machine.Claim(); held.Released() {
-					t.Fatalf("UNKNOWN: the %s is still %s by %s after the first attempt, so the row woke nothing and the wait tests nothing", message.role, held.State, held.SuspendedBy)
-				}
-				drainAt(t, runner, 2*time.Minute, "the row's attempt while the woken role launches")
-				t.Logf("the woken %s is %s at the row's second attempt", message.role, machine.View().State)
-				if left := rowsOf(t, pool, message.rows); left != 1 {
-					t.Fatalf("%s rows left = %d, want the row waiting for the woken session past its hour", message.rows, left)
-				}
-				message.waiting(t, pool, logs)
-			})
-		}
-	}
-}
-
-// A role whose claim failed or was retired has no session coming back for it, so its phase-ended
-// row ends at once, inside the hour, before anything publishes, with its log line naming that end.
-// A retired claim's row ends so whether the daemon still holds the claim's machine or evicted it
-// and reads the stored claim. At the head before this end the row publishes to the role once first.
+// A role whose claim failed, or whose claim is over (queued on an issue that left the workflow for
+// good, the store's mark claims.over), has no session coming back for it, so its phase-ended row
+// ends at once, inside the hour, before anything publishes, with its log line naming that end. An
+// over claim's row ends so whether the daemon holds the claim's machine or holds none and reads the
+// stored claim (keptRoleMessageEnded). A queued claim of an issue in the workflow holds its role and
+// its next start comes back to it, so its row publishes and waits for a session to hold the role.
+// Each row is the others' control: a rule that ended no queued claim's row fails the over rows, and
+// one that ended every queued claim's row fails the queued row.
 func TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		state   supervise.ClaimState
-		evicted bool
+		name string
+		// claim makes the tester's claim on the runner's issue.
+		claim func(t *testing.T, runner *outbox, sup *supervisor, pool *store.Pool)
+		// ended is what the row's end line says of the claim, "" for a row that waits.
+		ended string
 	}{
-		{state: supervise.StateFailed},
-		{state: supervise.StateRetired},
-		{state: supervise.StateRetired, evicted: true},
+		{name: "failed", ended: "failed to start", claim: func(t *testing.T, _ *outbox, sup *supervisor, _ *store.Pool) {
+			if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleTester),
+				Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1, ServingGeneration: 1,
+				State: supervise.StateFailed}, ""); err != nil {
+				t.Fatalf("create the failed tester's claim: %v", err)
+			}
+		}},
+		{name: "over", ended: "is over", claim: func(t *testing.T, runner *outbox, _ *supervisor, pool *store.Pool) {
+			recordedQueuedClaim(t, runner, claim.RoleTester)
+			if _, err := pool.Exec(context.Background(), `update issues set status = 'done' where key = 'LEGION-208'`); err != nil {
+				t.Fatalf("close LEGION-208: %v", err)
+			}
+			var over bool
+			if err := pool.QueryRow(context.Background(), `select over from claims where token = $1`,
+				string(mustClaimToken(t, "LEGION-208", claim.RoleTester))).Scan(&over); err != nil || !over {
+				t.Fatalf("the tester's claim reads over = %t (%v) once LEGION-208 is done, want it over", over, err)
+			}
+		}},
+		{name: "over, its machine not held", ended: "is over", claim: func(t *testing.T, runner *outbox, sup *supervisor, pool *store.Pool) {
+			st, ok := runner.trees.(*store.Store)
+			if !ok {
+				t.Fatalf("the runner's trees are a %T, want the store that holds the claim's row", runner.trees)
+			}
+			sup.store = st
+			token := mustClaimToken(t, "LEGION-208", claim.RoleTester)
+			if _, err := st.PutClaim(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+				Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1, ServingGeneration: 1, State: supervise.StateQueued}); err != nil {
+				t.Fatalf("store the queued tester's claim: %v", err)
+			}
+			if _, err := pool.Exec(context.Background(), `update issues set status = 'done' where key = 'LEGION-208'`); err != nil {
+				t.Fatalf("close LEGION-208: %v", err)
+			}
+			var over bool
+			if err := pool.QueryRow(context.Background(), `select over from claims where token = $1`, string(token)).Scan(&over); err != nil || !over {
+				t.Fatalf("the tester's claim reads over = %t (%v) once LEGION-208 is done, want it over", over, err)
+			}
+			if _, held := sup.Machine(token); held {
+				t.Fatalf("the supervisor holds a machine of %s, want none: the row must read the stored claim", token)
+			}
+		}},
+		{name: "queued, its issue in the workflow", claim: func(t *testing.T, runner *outbox, _ *supervisor, _ *store.Pool) {
+			recordedQueuedClaim(t, runner, claim.RoleTester)
+		}},
 	} {
-		state := tc.state
-		name := string(state)
-		if tc.evicted {
-			name += " and evicted"
-		}
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			runner, sup, pool, publisher, _, logs := unheldTesterRunner(t)
-			token := mustClaimToken(t, "LEGION-208", claim.RoleTester)
-			if tc.evicted {
-				evictedRetiredClaim(t, sup, pool, token, claim.RoleTester)
-			} else if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token,
-				Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1, ServingGeneration: 1,
-				State: state}, ""); err != nil {
-				t.Fatalf("create the %s tester's claim: %v", state, err)
-			}
+			tc.claim(t, runner, sup, pool)
 			phaseEndedRowMadeAt(t, runner, pool, time.Now().Add(-time.Minute))
 
 			drainAt(t, runner, 0, "the row's first attempt")
-			if attempts, _ := publisher.snapshot(); attempts != 0 {
-				t.Fatalf("publish attempts = %d, want none to a role whose claim is %s", attempts, state)
+			attempts, _ := publisher.snapshot()
+			left := rowsOf(t, pool, record.OutboxKindPhaseEnded)
+			ended := endedLines(logs)
+			if tc.ended == "" {
+				if attempts != 1 || left != 1 || len(ended) != 0 {
+					t.Fatalf("publish attempts = %d, rows left = %d, end lines %q; want one publish and the row waiting for a session to hold the role",
+						attempts, left, ended)
+				}
+				return
 			}
-			if left := rowsOf(t, pool, record.OutboxKindPhaseEnded); left != 0 {
+			if attempts != 0 {
+				t.Fatalf("publish attempts = %d, want none to a role whose claim is %s", attempts, tc.ended)
+			}
+			if left != 0 {
 				t.Fatalf("phase-ended rows left = %d, want the row ended at once", left)
 			}
-			ended := endedLines(logs)
-			if len(ended) != 1 || !strings.Contains(ended[0], "the role's claim is "+string(state)) {
-				t.Fatalf("the row's end lines are %q, want one naming the %s claim", ended, state)
+			if len(ended) != 1 || !strings.Contains(ended[0], "the role's claim "+tc.ended) {
+				t.Fatalf("the row's end lines are %q, want one saying the role's claim %s", ended, tc.ended)
 			}
 		})
 	}

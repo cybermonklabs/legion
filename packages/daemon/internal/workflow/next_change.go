@@ -52,9 +52,9 @@ func ChangeInPlace(issue record.Issue) ChangePlace {
 // of a request for new work, through StartRequestedChange, each of which decides place first.
 //
 // In order: each open production check of a run before the change is closed as not run
-// (closeOpenChecksBefore), with no claim retirement and no IssueSuspend, since the change's own
-// roles work in that pod. A closed check of the issue's merge that names no generation, as one that
-// closed under an older binary does, stays as it is: it counts for no generation
+// (closeOpenChecksBefore), with no end of a claim's session and no IssueSuspend, since the change's
+// own roles work in that pod. A closed check of the issue's merge that names no generation, as one
+// that closed under an older binary does, stays as it is: it counts for no generation
 // (record.ProductionCheck.CountsFor), so the change's end with no pull request still opens the
 // check of the change's own generation (endChange). Then the reasons are marked as carried by the
 // new generation, so the merge of this change ends them and no later reason starts a second change
@@ -80,7 +80,7 @@ func ChangeInPlace(issue record.Issue) ChangePlace {
 // ended before the start.
 //
 // It raises the issue's own generation and never its tree's, so a root's next change keeps each
-// member's queued idle release, its suspension and its design-news credits, and leaves the tree's
+// member's queued pod release, its suspension and its design-news credits, and leaves the tree's
 // architect's run standing. It touches no other issue's record, phase row, pull request, gate or
 // claim.
 //

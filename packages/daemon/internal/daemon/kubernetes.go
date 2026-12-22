@@ -229,6 +229,9 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	// the plan by pointer as the three holders above are.
 	p.pauseFlag = &pauseFlag{}
 	opts := reads.opts
+	if o.sandboxOptions != nil {
+		o.sandboxOptions(&opts)
+	}
 	opts.RoundPodEnds = p.launchRounds.ends
 	opts.LaunchTakes = p.launchRounds.takes
 	opts.LaunchTook = p.launchRounds.took
@@ -258,7 +261,6 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 		}
 		return sandboxed.ProbeImage(ctx, boot.probe)
 	}
-	// A test's own stand-in for the probe (overrides.probe), none in production.
 	if o.probe != nil {
 		p.probe = o.probe
 	}

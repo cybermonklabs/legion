@@ -330,12 +330,11 @@ func TestTheRenamePassAndTheEventAfterItNamingTheOldNameCorrectNothingAndReplace
 }
 
 // The pod of an issue is asked its repository through one claim, the one that records a process
-// and has the lowest token (podRepository), whatever order the claims come in. The idle rule
-// reads them in the order the daemon supervises them (issuePodRepository) and the update-round
-// sweep in the order the store answered them (supervision.groupDrift), and the two must ask the
-// same claim: a release that held a pod read through one claim, and a sweep that replaced it
-// read through another, would disagree whenever the two answers differ. The two claims here
-// answer two repositories so that a read through the wrong one shows.
+// and has the lowest token (podRepository), whatever order the claims come in. The update-round
+// sweep reads them in the order the store answered them (supervision.groupDrift), and every read
+// must ask the same claim: two reads of one pod through two claims would disagree whenever the
+// two answers differ. The two claims here answer two repositories so that a read through the
+// wrong one shows.
 func TestThePodsRepositoryIsReadThroughTheSameClaimInAnyOrder(t *testing.T) {
 	t.Parallel()
 	rt := fake.NewRuntime()
@@ -576,7 +575,7 @@ func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved
 			ofThePods + " is lost.", pushedMovedTo(podUpdateCorrectedRepo)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), suspendedRole(claim.RolePlanner, supervise.SuspendedByDaemon))
+			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), queuedRole(claim.RolePlanner))
 			read := "Before the replacement, the daemon read the issue workspace. " +
 				"The read found work that " + tc.held + ". " +
 				"The workspace held one commit that " + tc.held + ": " + passedOverCommit + "."
@@ -603,7 +602,7 @@ func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved
 			rig.settleAll()
 			rig.awaitReplacement(1, "once the implementer answered")
 
-			planner := holdName(t, claim.RolePlanner) + " (suspended)"
+			planner := holdName(t, claim.RolePlanner) + " (queued)"
 			notice := wantToldTaken(t, rig, planner)
 			want := "The daemon replaced the pod of " + podUpdateIssue + " (pod " + podUpdatePod + ") for the update round " + podUpdateRound + ". " +
 				"The reasons were: " + roundBreakingDrift + ". " +
@@ -692,7 +691,7 @@ func TestAPodGoneWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing.T) 
 func TestAReplacementWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing.T) {
 	t.Parallel()
 	const held = "no branch or tag of the repository `" + podUpdateRepo + "` holds"
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), suspendedRole(claim.RolePlanner, supervise.SuspendedByDaemon))
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), queuedRole(claim.RolePlanner))
 	rig.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1})
 	rig.drifts(roundBreakingDrift)
 
@@ -706,7 +705,7 @@ func TestAReplacementWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing
 	rig.settleAll()
 	rig.awaitReplacement(1, "once the implementer answered")
 
-	planner := holdName(t, claim.RolePlanner) + " (suspended)"
+	planner := holdName(t, claim.RolePlanner) + " (queued)"
 	notice := wantToldTaken(t, rig, planner)
 	want := "The daemon replaced the pod of " + podUpdateIssue + " (pod " + podUpdatePod + ") for the update round " + podUpdateRound + ". " +
 		"The reasons were: " + roundBreakingDrift + ". " +
@@ -812,7 +811,7 @@ func TestARepositoryCorrectionReplacesThePodWhateverItsReadFinds(t *testing.T) {
 // queues the architect's notice (roundMove). Here the call's suspension lands and the call fails,
 // so the record stands; Dispatch moves the issue on again, to a third repository; and a restarted
 // daemon, whose runtime answers no repository for the pod, finishes the replacement from the
-// record (finishReplacements). Its notice names the work by podUpdateRepo, the repository the
+// record (finishStanding). Its notice names the work by podUpdateRepo, the repository the
 // record holds, and names the third repository as the new pod's origin, as the record stands at
 // the finish.
 func TestARepositoryCorrectionsReplacementFinishedAfterARestartNamesTheRecordedRepository(t *testing.T) {

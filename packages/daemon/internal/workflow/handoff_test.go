@@ -644,7 +644,7 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 			if tc.child {
 				key = reviveChild
 				seedReviveTree(t, pool, phase.Implementing)
-				seedIssuesArchitect(t, pool, key, "failed", "")
+				seedIssuesArchitect(t, pool, key, "failed")
 			}
 			token := wakeTokenOf(t, key, tc.role)
 			if tc.held || tc.busy {

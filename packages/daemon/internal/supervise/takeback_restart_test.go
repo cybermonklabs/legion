@@ -220,14 +220,14 @@ func TestABusyRefusalsTakeBackTheStoreRefusedSurvivesARestart(t *testing.T) {
 	}
 }
 
-// A refused prompt finds the task unconfirmed. When its delivery write fails owed, the operator's
-// suspension can still write the claim alone and leave the task pending. There is no
-// confirmation in the store to take back. The negative control sets the carry anyway: the
-// suspension's write then carries the delivery and fails, leaving the stored claim ready.
+// A refused prompt finds the task unconfirmed. When its delivery write fails owed, the daemon's
+// suspension can still write the claim alone. There is no confirmation in the store to take back.
+// The negative control sets the carry anyway: the suspension's write then carries the delivery
+// and fails, leaving the stored claim ready.
 func TestARefusalsTakeBackOfAnUnconfirmedTaskCarriesNothing(t *testing.T) {
 	t.Parallel()
-	h := readyHarness(t)
-	h.conn.FailPrompt(promptRefusal(agentRefusal))
+	h := readyPhaseHarness(t)
+	h.conn.RefusePrompt(providerRefusal)
 	const task = "the task"
 	h.must(RequestDeliver{Claim: h.token, Task: task, Phase: phase.Implementing})
 	wantTakeBackPending(h, task)
@@ -241,14 +241,14 @@ func TestARefusalsTakeBackOfAnUnconfirmedTaskCarriesNothing(t *testing.T) {
 	if p := h.store.load(h.token).Pending; p == nil || p.SendFailures != 1 {
 		t.Fatalf("after the re-send, stored pending = %+v, want only the first refusal recorded", p)
 	}
-	wantSuspensionWritesTheClaimAlone(h, task)
+	wantSuspensionWritesTheClaimAlone(h)
 }
 
 // A late refusal of an acknowledged prompt that started no turn is takeBackPending's take-back of a
 // task no turn confirmed, the other caller's half of the row above. When its delivery write fails
-// owed, the operator's suspension still writes the claim alone and leaves the task pending. The
-// negative control sets the carry anyway: the suspension's write then carries the delivery and
-// fails, leaving the stored claim ready.
+// owed, the daemon's suspension still writes the claim alone. The negative control sets the carry
+// anyway: the suspension's write then carries the delivery and fails, leaving the stored claim
+// ready.
 func TestALateRefusalsTakeBackOfAnUnconfirmedTaskCarriesNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -265,7 +265,7 @@ func TestALateRefusalsTakeBackOfAnUnconfirmedTaskCarriesNothing(t *testing.T) {
 		t.Fatalf("late refusal returned %v, want its take-back's write to fail with %v", err, errBoom)
 	}
 	wantTakeBackPending(h, task)
-	wantSuspensionWritesTheClaimAlone(h, task)
+	wantSuspensionWritesTheClaimAlone(h)
 }
 
 // workingClaimBeforeTakeBack returns the working claim after one death and a relaunch. Its
@@ -309,15 +309,14 @@ func wantTakeBackPending(h *harness, task string) {
 	}
 }
 
-// wantSuspensionWritesTheClaimAlone is the operator's suspension written with the claim alone: the
-// store holds the claim suspended beside the task still pending and unconfirmed, and no carry
-// stands.
-func wantSuspensionWritesTheClaimAlone(h *harness, task string) {
+// wantSuspensionWritesTheClaimAlone is the daemon's suspension written with the claim alone: the
+// store holds the claim suspended, and no carry stands.
+func wantSuspensionWritesTheClaimAlone(h *harness) {
 	h.t.Helper()
-	err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+	err := h.handle(RequestEnd{Claim: h.token})
 	stored := h.store.load(h.token)
-	if stored.State != StateSuspended || err != nil {
-		h.t.Errorf("suspension returned %v and stored state %s, want nil and %s", err, stored.State, StateSuspended)
+	if stored.State != StateQueued || err != nil {
+		h.t.Errorf("suspension returned %v and stored state %s, want nil and %s", err, stored.State, StateQueued)
 	}
 	h.m.mu.Lock()
 	carry := h.m.carriesPending()
@@ -325,10 +324,6 @@ func wantSuspensionWritesTheClaimAlone(h *harness, task string) {
 	if carry {
 		h.t.Error("the claim still carries a delivery that was never confirmed")
 	}
-	if stored.Pending == nil || stored.Pending.Task != task || !stored.Pending.ConfirmedAt.IsZero() {
-		h.t.Errorf("stored pending = %+v, want task %q pending and unconfirmed", stored.Pending, task)
-	}
-	wantTakeBackPending(h, task)
 }
 
 // wantNoTakeBackRetirement is a delivery log with no retirement: no task was retired as served.

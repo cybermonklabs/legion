@@ -37,10 +37,10 @@ const (
 //   - Control: the root is not reset. The closed row stands, the architect is told, and the member
 //     stays at its merge.
 //   - The reset: a person moves the root to backlog, so its tree lingers (workflow's beginLinger
-//     queues the suspend of the member's claims, which the outbox runs), and back to todo inside the
-//     linger. Admission re-admits the root (admit's readmit), whose ClearTreeGeneration keeps #42
-//     closed, the own pull request of a member standing at its merge (record's keptAtMerge), and
-//     empties each phases row's completion.
+//     queues the end of the member's claims' sessions, which the outbox runs), and back to todo
+//     inside the linger. Admission re-admits the root (admit's readmit), whose ClearTreeGeneration
+//     keeps #42 closed, the own pull request of a member standing at its merge (record's
+//     keptAtMerge), and empties each phases row's completion.
 //
 // After the reset the member must have a next move: a merger start queued, a notice, or the root's
 // mark that its members are still owed their return (record.Issue.MembersOwed). A member standing
@@ -110,10 +110,11 @@ func TestAMemberAtItsMergeWhoseOwnPullRequestClosedHasANextMoveAfterItsRootsRese
 			if root := issue(t, pool, tcRoot); !root.Lingers() || root.Status != "backlog" {
 				t.Fatalf("premise: the parked %s = %+v, want it lingering in backlog", tcRoot, root)
 			}
-			// The outbox runs the suspend the linger queued for the member's merger.
-			if _, err := pool.Exec(context.Background(), `update claims set state = 'suspended', suspended_by = 'daemon' where token = $1`,
+			// The outbox runs the end of the merger's session the linger queued: the claim is queued
+			// with its session kept.
+			if _, err := pool.Exec(context.Background(), `update claims set state = 'queued' where token = $1`,
 				string(roleToken(t, tcMember, claim.RoleMerger))); err != nil {
-				t.Fatalf("suspend the merger's claim of %s as the outbox does: %v", tcMember, err)
+				t.Fatalf("end the merger's session of %s as the outbox does: %v", tcMember, err)
 			}
 			top := treeClearOutboxTop(t, pool)
 			mergerStartsBefore := treeClearMergerStarts(t, pool, 0)
@@ -314,7 +315,7 @@ func treeClearRestart(t *testing.T, pool *pgxpool.Pool, admission *Admission, si
 	if _, err := pool.Exec(ctx, "delete from outbox where id = $1", id); err != nil {
 		t.Fatalf("run the merger start %d of %s: %v", id, tcMember, err)
 	}
-	if _, err := pool.Exec(ctx, `update claims set state = 'working', suspended_by = '', given_entry = $2, last_start_row = $3 where token = $1`,
+	if _, err := pool.Exec(ctx, `update claims set state = 'working', given_entry = $2, last_start_row = $3 where token = $1`,
 		string(token), start.Entry, id); err != nil {
 		t.Fatalf("resume the merger's claim of %s as the start does: %v", tcMember, err)
 	}

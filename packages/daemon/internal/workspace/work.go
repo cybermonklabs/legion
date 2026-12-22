@@ -16,11 +16,9 @@ import (
 // branch or tag on origin holds. A role's shim makes it in the workspace it works in, and the
 // issue pod's launcher makes it where no role process runs (R6 of #5285). A pod
 // update round that replaces the pod without waiting for every role reads it to name what goes
-// with the pod, and the idle release, the release of a pod no claim owns and the close of a left
-// pod read it to take the pod only when it holds no work. Each reader records the working copy
-// of each task of the issue first (SnapshotTaskWorkingCopies) and then runs ReadWork, except that
-// a disk a project's pause holds unused takes ReadAllWork, which reads more of jj's and Git's
-// commits.
+// with the pod, and the release of a pod no claim owns and the close of a left pod read it to take
+// the pod only when it holds no work. Each reader records the working copy of each task of the
+// issue first (SnapshotTaskWorkingCopies) and then runs ReadWork.
 
 // WorkRevset is the work the read counts where its caller names no merged head: every commit
 // under a workspace's working copy, a local bookmark or a local tag, less commits that origin's
@@ -47,9 +45,6 @@ import (
 // `jj git fetch` the old commits of a branch origin deleted or rewrote stay visible with no
 // bookmark. Origin held such a commit when the fetch brought it in, and it may be another issue's
 // or person's work. WorkRevset alone counts neither kind.
-//
-// This is the ordinary round and release read. A disk retained by a project
-// pause uses ReadAllWork until a role runs again.
 const WorkRevset = workRevsetPrefix + workRevsetRoots + workRevsetFilter
 
 const (
@@ -208,8 +203,8 @@ func ownSideHeads(r jjRead, mergedHeads []string) ([]string, error) {
 // writes a new commit on the base rather than taking the pull request's own: once GitHub deletes the
 // pull request's branch, its final head is on no branch of origin, while Legion's clones keep it
 // visible (git.abandon-unreachable-commits = false, ensureFetchConfiguration), and a working copy a
-// role left on it, or on an empty commit over it, reaches it. Without the heads, the idle release
-// and the update round would read that commit as work origin does not hold and keep the pod for
+// role left on it, or on an empty commit over it, reaches it. Without the heads, the release of a
+// pod no claim owns and the update round would read that commit as work origin does not hold and keep the pod for
 // ever. A commit over a merged head is still work, as is a change in a working copy over one.
 func lessMerged(revset string, mergedHeads []string) string {
 	if len(mergedHeads) == 0 {
@@ -225,10 +220,7 @@ func lessMerged(revset string, mergedHeads []string) string {
 // ::<head> would be the ancestry of that bookmark's commit and subtract the work under it.
 // commit_id() names the commit alone. present() answers none for a commit the clone does not hold,
 // as a fresh pod's clone lacks a head its fetch found on no branch after a squash merge deleted the
-// branch, where jj would answer `Revision "<id>" doesn't exist` and the read fail. A head jj holds
-// hidden still names its commit, and jj takes that commit and its ancestors as visible in the one
-// revset that names it, all() included, where the subtraction takes them out again
-// (TestTheAllHeadReadLeavesOutAMergedHeadOnlyGitHolds).
+// branch, where jj would answer `Revision "<id>" doesn't exist` and the read fail.
 func mergedAncestry(mergedHeads []string) string {
 	named := make([]string, len(mergedHeads))
 	for i, head := range mergedHeads {
@@ -238,8 +230,8 @@ func mergedAncestry(mergedHeads []string) string {
 }
 
 // CheckMergedHeads refuses a merged head that is not a commit id, 40 lowercase hexadecimal digits
-// (commitID), naming it. ReadWork and ReadAllWork run it before any command (readWork), since each
-// head goes into a jj revset and a git command line, so a value of any other shape is never put
+// (commitID), naming it. ReadWork runs it before any command (readWork), since each head goes
+// into a jj revset and a git command line, so a value of any other shape is never put
 // into either: a revset such as `all()` in a head's place would subtract every commit and read a
 // workspace full of work as none. The daemon's frame is held to the same shape
 // (shimwire.WorkspaceWork.Validate); this is the read's own guard, which the launcher's read in a
@@ -315,8 +307,8 @@ func leftBehindRevset(mergedHead string) string {
 // reaches in Git is left out. Where the clone has a .git/shallow and work is still listed, the
 // read also walks every commit origin's refs reach (historyWhole). If Git lacks one, it cannot tell
 // whether origin holds a listed commit, so the read fails and names the fetch that brings the
-// history in. It answers no commit as held by origin that Git did not reach. Every git the read
-// runs is ReadAllWork's: plumbing over the Git directory of the clone that the layout derives,
+// history in. It answers no commit as held by origin that Git did not reach. The Git commands run
+// only plumbing over the Git directory of the clone that the layout derives,
 // with gitReadOptions. In a role's shim the environment names no graft file, so a graft a role
 // writes into the clone can change the parents that read walks, as a ref the role writes under
 // refs/remotes/origin can change what the read knows of origin.
@@ -352,138 +344,10 @@ func ReadWork(run func(args ...string) (string, error), jj, dir, tempDir string,
 	return head, changed, work, nil
 }
 
-// allWorkRevset is the jj half of ReadAllWork: every visible commit, less what origin's branches
-// and tags reach and less each commit with neither a change nor a description. ReadAllWork reads it
-// through lessMerged, less each merged head it is given and that head's ancestors.
-const allWorkRevset = `(all() ~ ::(remote_bookmarks(remote=exact:"origin") | remote_tags(remote=exact:"origin"))) & (~empty() | ~description(exact:""))`
-
-// ReadAllWork is the read of a disk a project's pause holds unused: ReadWork's head and change, and
-// as work every commit that origin's branches and tags do not reach and that has a change or a
-// description, wherever jj or Git keeps it. It reads, in the workspace dir and the shared clone the
-// layout puts beside it:
-//   - every commit jj lists as visible (all()): a working copy's, a bookmark's, a side head that
-//     no working copy or bookmark reaches, and a commit a fetch left visible;
-//   - every commit Git reaches from a ref other than refs/jj/* (a branch, a local tag, refs/stash,
-//     refs/notes/*, a ref of any other name) or from the HEAD of any of the clone's Git
-//     worktrees;
-//   - every commit Git reaches from an entry of refs/stash's reflog, where `git stash` keeps
-//     stash@{1} and older.
-//
-// It leaves out jj's hidden commits and refs/jj/*, where jj keeps the commits a rewrite hid: those
-// are earlier states of visible commits, not unpublished work. jj lists the commits it holds, and
-// Git decides each commit only Git holds (gitCommitIsWork). Git then leaves out each commit jj
-// listed that origin's branches and tags reach in Git, and fails a read that still lists work on a
-// shallow clone whose Git lacks history origin's refs reach, as ReadWork does (lessGitReaches,
-// historyWhole): jj records a commit it read while .git/shallow listed it with no parent.
-//
-// A commit an origin fetch left visible with no working copy, bookmark or tag reaching it counts
-// here, though the ordinary read leaves it out: after origin rewrote or deleted a branch and a
-// role fetched, jj keeps the branch's old commits visible with no bookmark
-// (git.abandon-unreachable-commits = false), and this read does not distinguish them from a side
-// head a role made. A pod whose disk holds such commits is kept until a role runs again and the
-// ordinary read applies.
-//
-// mergedHeads, refused before any command as ReadWork refuses them (CheckMergedHeads), are left out
-// with their ancestors from both halves, for the reason lessMerged gives: from jj's (allWorkRevset
-// through lessMerged), and from Git's walk, which subtracts each head beside origin's branches and
-// tags. A head the clone's Git does not hold leaves nothing out and fails nothing: the walk would
-// fail on it (`fatal: bad object`), so where heads are given the read first lists those Git holds
-// (heldHeads) and hands the walk them alone, and the walk still fails on any other object the clone
-// lacks. The working copy's change is ReadWork's: a working copy whose commit is a merged head or an
-// ancestor of one holds none.
-//
-// Every git the read runs is plumbing over the guarded clone's Git directory, never a .git a role
-// wrote in the workspace, with the options gitReadOptions gives. One more file of the clone's .git
-// has no option: info/grafts, whose entries change a commit's parents, so run's environment must
-// name a graft file that does not exist (internal/launcher's launcherReadEnv). With both, no program
-// that the clone's configuration names runs, and no replace ref, graft, shallow entry or
-// commit-graph file changes which parents Git walks. The read trusts the rest of the clone, which a
-// role can also write, and each of these could hide a work commit from it:
-//   - its refs under refs/remotes/origin, which the walk subtracts as what origin holds;
-//   - its objects, and any object store objects/info/alternates names: plumbing does not check
-//     that an object's content matches its id, so a forged object can give a commit other parents;
-//   - jj's own view of the commits, which jj keeps from the clone and which a role can rebuild.
-//
-// Each of them takes a deliberate write by a role that could delete the work as easily. A git that
-// fails fails the read, and so does a git that does not know an option of gitReadOptions.
-func ReadAllWork(run func(args ...string) (string, error), jj, dir, tempDir string, mergedHeads []string, global ...string) (head string, changed bool, work []string, err error) {
-	r := jjRead{run: run, jj: jj, dir: dir, tempDir: tempDir, global: global}
-	head, changed, listed, work, err := readWork(r, func() (string, error) {
-		return allWorkRevset, nil
-	}, mergedHeads)
-	if err != nil {
-		return "", false, nil, err
-	}
-	located, err := layoutWorkspace(dir)
-	if err != nil {
-		return "", false, nil, err
-	}
-	git := readGit(run, located.Clone)
-	tags, err := originTagHeads(r)
-	if err != nil {
-		return "", false, nil, err
-	}
-	stashes, err := stashReflog(git)
-	if err != nil {
-		return "", false, nil, err
-	}
-	held, err := heldHeads(git, mergedHeads)
-	if err != nil {
-		return "", false, nil, err
-	}
-	origin := slices.Concat([]string{"--remotes=origin"}, tags, held)
-	if len(work) > 0 {
-		if work, err = lessGitReaches(r, git, listed, work, origin); err != nil {
-			return "", false, nil, err
-		}
-	}
-	args := slices.Concat([]string{"rev-list", "--exclude=refs/jj/*", "--all"}, stashes, []string{"--not"}, origin)
-	refs, err := git(args...)
-	if err != nil {
-		return "", false, nil, fmt.Errorf("read Git refs: %w", err)
-	}
-	for _, id := range OutputLines(refs) {
-		if slices.Contains(work, id) {
-			continue
-		}
-		holds, err := gitCommitIsWork(git, id)
-		if err != nil {
-			return "", false, nil, err
-		}
-		if holds {
-			work = append(work, id)
-		}
-	}
-	if err := historyWhole(git, located.Clone, work, origin); err != nil {
-		return "", false, nil, err
-	}
-	return head, changed, work, nil
-}
-
-// gitReadOptions are the options before the subcommand of every git ReadWork and ReadAllWork run
-// (readGit). The clone's .git and every file its configuration includes are a role's to write, and
-// each option keeps one of them from running a program as the reader or from changing which
-// parents Git walks (ReadAllWork says what the read still trusts):
-//
-//   - --no-pager: no pager (core.pager, pager.<command>) runs.
-//   - --no-lazy-fetch: an object the clone lacks fails the read, rather than being fetched from a
-//     promisor remote by the transport program (core.sshCommand, remote.<name>.uploadpack) or the
-//     credential helper that configuration names. git 2.44 and later take the option, and a git
-//     that does not know it fails the read. The worker image's git is Debian trixie's 2.47.3.
-//   - --no-replace-objects: a ref under refs/replace does not put another commit in the place of
-//     one, which would change its description, its change and its parents.
-//   - --shallow-file "": no entry of .git/shallow cuts a commit's parents, which would hide every
-//     commit behind it. The daemon's clones are whole: ensureRepoClone and its fetches ask for no
-//     depth, so such an entry is a role's, written by a fetch with a depth (ReadWork).
-//   - --git-dir: the Git directory of clone, the shared clone the guards hold to the layout.
-//   - three settings that outrank the clone's own configuration: no signature verification
-//     (log.showSignature), no file monitor (core.fsmonitor), and no commit-graph file
-//     (core.commitGraph), from which Git would read each commit's parents in place of the commit's
-//     own object.
-//
-// TestTheAllHeadReadRunsNoSignatureProgramTheClonesConfigurationNames,
-// TestTheAllHeadReadMakesNoLazyFetchThroughAPromisorTheClonesConfigurationNames and
-// TestTheAllHeadReadCountsACommitTheClonesGitFilesHide, in internal/launcher, hold each of them.
+// gitReadOptions are the options before the subcommand of every git ReadWork runs. They keep
+// the clone's configuration from running a pager, verifier, file monitor or lazy fetch, and
+// force Git to read each commit's own parents rather than replacement objects, the shallow file
+// or the commit graph. The workspace layout fixes the Git directory to the shared clone.
 func gitReadOptions(clone string) []string {
 	return []string{"--no-pager", "--no-lazy-fetch", "--no-replace-objects", "--shallow-file", "",
 		"--git-dir=" + filepath.Join(clone, ".git"),
@@ -509,13 +373,9 @@ func originTagHeads(r jjRead) ([]string, error) {
 }
 
 // lessGitReaches is listed, the work jj listed under revset in the workspace of r, the read's jj,
-// newest first, less each commit Git reaches from origin: the refs and commits a `git rev-list`
-// after --not takes as what origin holds. Git walks from the heads of that work, which jj answers
-// (heads()), and reads each commit's parents from its own object (git, readGit). jj's parents of a
-// commit are Git's, or none where jj read the commit while .git/shallow listed it (ReadWork), so
-// every listed commit is under one of those heads in Git too. An answer of no head, or of a head
-// that is not a listed commit, fails the read: a walk from no head would leave out every listed
-// commit.
+// newest first, less each commit Git reaches from origin. Git walks from the heads of that work,
+// which jj answers, and reads each commit's parents from its own object. Every listed commit is
+// under one of those heads in Git too. A missing head or one not listed as work fails the read.
 func lessGitReaches(r jjRead, git func(args ...string) (string, error), revset string, listed, origin []string) ([]string, error) {
 	answered, err := r.withRevset("log", "heads("+revset+")", `commit_id ++ "\n"`)
 	if err != nil {
@@ -536,14 +396,9 @@ func lessGitReaches(r jjRead, git func(args ...string) (string, error), revset s
 	return slices.DeleteFunc(listed, func(id string) bool { return !kept[id] }), nil
 }
 
-// historyWhole fails where a read lists work, clone has a .git/shallow, and Git lacks a commit of
-// the history that origin reaches (origin as lessGitReaches takes it). lessGitReaches leaves
-// .git/shallow out, but on its walk from origin Git passes over a commit it lacks without a word,
-// so a listed commit that only the missing history reaches would read as one origin does not hold.
-// `git rev-list --quiet` over every commit origin reaches stops at the first one Git lacks, and the
-// error names the fetch that brings the history in. Only the path's presence is read, never the
-// file, which a role can make a fifo: a clone with no .git/shallow holds the history its refs reach,
-// and the walk is not made.
+// historyWhole refuses a read that still lists work when a shallow clone lacks a commit reachable
+// from origin. A negative walk in lessGitReaches can skip a missing commit silently; a positive
+// `git rev-list --quiet` walk fails on it. Check only the existence of .git/shallow, not its contents.
 func historyWhole(git func(args ...string) (string, error), clone string, work, origin []string) error {
 	if len(work) == 0 {
 		return nil
@@ -557,32 +412,8 @@ func historyWhole(git func(args ...string) (string, error), clone string, work, 
 	return nil
 }
 
-// stashReflog is the commit of every entry of refs/stash's reflog, newest first, through git, which
-// runs one git of ReadAllWork's: `git stash` keeps stash@{1} and older there alone. A clone with no
-// refs/stash has none, which is no error.
-func stashReflog(git func(args ...string) (string, error)) ([]string, error) {
-	refs, err := git("for-each-ref", "--format=%(refname)", "refs/stash")
-	if err != nil {
-		return nil, fmt.Errorf("read whether refs/stash exists: %w", err)
-	}
-	if !slices.Contains(OutputLines(refs), "refs/stash") {
-		return nil, nil
-	}
-	entries, err := git("rev-list", "--walk-reflogs", "refs/stash")
-	if err != nil {
-		return nil, fmt.Errorf("read refs/stash's reflog: %w", err)
-	}
-	return OutputLines(entries), nil
-}
-
-// heldHeads is each of mergedHeads that the clone's Git holds as a commit, through git, which runs
-// one git of a read's (readGit), and none without running git where no head is given. `git
-// rev-list --no-walk --ignore-missing` prints each named commit and skips a name Git does not hold,
-// where the walks ReadWork and ReadAllWork make would fail on it (`fatal: bad object`): a clone
-// lacks a merged head its fetch found on no branch, as mergedAncestry says. An object that is no
-// commit prints nothing either, so the walk is handed commits alone. Git takes 40 hexadecimal
-// digits as an object id before any ref, so here and in the walk a head named bare is its commit,
-// whatever ref a role named with its id.
+// heldHeads returns the merged heads that the clone's Git holds as commits. --ignore-missing
+// leaves out a head the clone lacks, which would otherwise make the walk fail.
 func heldHeads(git func(args ...string) (string, error), mergedHeads []string) ([]string, error) {
 	if len(mergedHeads) == 0 {
 		return nil, nil
@@ -594,32 +425,11 @@ func heldHeads(git func(args ...string) (string, error), mergedHeads []string) (
 	return OutputLines(held), nil
 }
 
-// gitCommitIsWork decides commit id, which only Git holds, as WorkRevset decides a jj commit,
-// through git: it is work where it has a description or a change. The description is the text
-// after the first blank line of the commit object (git cat-file): a header's continuation line,
-// such as a signature's, starts with a space, so no header holds a blank line. A change is a
-// difference from any parent's tree, and a root commit's is its whole tree (git diff-tree --root -m).
-func gitCommitIsWork(git func(args ...string) (string, error), id string) (bool, error) {
-	object, err := git("cat-file", "commit", id)
-	if err != nil {
-		return false, fmt.Errorf("read Git commit %s: %w", id, err)
-	}
-	if _, description, _ := strings.Cut(object, "\n\n"); strings.TrimSpace(description) != "" {
-		return true, nil
-	}
-	changes, err := git("diff-tree", "--no-commit-id", "--root", "-m", "-r", "--raw", "--no-renames", id)
-	if err != nil {
-		return false, fmt.Errorf("read Git commit %s's change: %w", id, err)
-	}
-	return changes != "", nil
-}
-
-// readWork is the jj read ReadWork and ReadAllWork share, through r, the read's jj; ReadWork says
-// which commands it runs. revset answers the work to list after the read's one snapshot; readWork
-// lists it less the merged heads and their ancestors and answers that revset as listed. A check of
-// the working copy against the merged heads that answers anything but the working copy's commit
-// leaves the change counted, so a reading jj does not answer as expected keeps the pod rather than
-// taking it.
+// readWork is the jj read of ReadWork, through r, the read's jj; ReadWork says which commands it
+// runs. revset answers the work to list after the read's one snapshot; readWork lists it less the
+// merged heads and their ancestors and answers that revset as listed. A check of the working copy
+// against the merged heads that answers anything but the working copy's commit leaves the change
+// counted, so a reading jj does not answer as expected keeps the pod rather than taking it.
 func readWork(r jjRead, revset func() (string, error), mergedHeads []string) (head string, changed bool, listed string, work []string, err error) {
 	if err := CheckMergedHeads(mergedHeads); err != nil {
 		return "", false, "", nil, err

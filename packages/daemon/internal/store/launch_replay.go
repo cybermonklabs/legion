@@ -25,28 +25,28 @@ type UnappliedLaunch struct {
 // launches a stop left (internal/daemon's replayLaunches). A launch's fact keeps its row, which
 // stands already, and splits the open run of its claim at a changed profile (workflow's
 // splitAtProfile, which reads OpenRuns: run = 'open'); nothing else. So it reads a live claim's
-// rows, through claims_live, and a retired claim's only where an open run of one of project's
-// issues names the claim, by its token: an operator's stop retires a worker without ending its
-// step's run. The open runs are read through step_starts_running_claim, each kept only where its
-// issue key's project is project (claim.ProjectToken of a Dispatch key, as idle.go reads an outbox
-// row's), so no claim another project's run names is read. An uncounted run is not read: the boot
-// opens every uncounted place of a live issue before any fact applies (internal/daemon's
-// openUncountedRuns, before this replay), and the boot never opens one of a closed tree, whose
-// fact could split nothing. A retired claim that no open run names has no run its fact could
-// split, so its rows are not read, and the read is bounded by the live claims and the project's
-// open runs, not by every claim that ever launched. Each claim's rows are probed by its token
-// (claim_launches' key) and each row's fact by its event (processed_events' key). It plans as
-// LiveClaims plans (storetext.LiveRead).
+// rows, through claims_live, and an over claim's (claims.over: queued, of an issue that left the
+// workflow for good) only where an open run of one of project's issues names the claim, by its
+// token: the mark ends no run, so the step its claim worked can still hold an open run. The open
+// runs are read through step_starts_running_claim, each kept only where its issue key's project is
+// project (claim.ProjectToken of a Dispatch key, as idle.go reads an outbox row's), so no claim
+// another project's run names is read. An uncounted run is not read: the boot opens every uncounted
+// place of a live issue before any fact applies (internal/daemon's openUncountedRuns, before this
+// replay), and the boot never opens one of a closed tree, whose fact could split nothing. An over
+// claim that no open run names has no run its fact could split, so its rows are not read, and the
+// read is bounded by the live claims and the project's open runs, not by every claim that ever
+// launched. Each claim's rows are probed by its token (claim_launches' key) and each row's fact by
+// its event (processed_events' key). It plans as LiveClaims plans (storetext.LiveRead).
 func UnappliedLaunchesTx(ctx context.Context, tx pgx.Tx, project, source string) ([]UnappliedLaunch, error) {
 	return storetext.LiveRead(ctx, tx, func() ([]UnappliedLaunch, error) {
 		rows, err := tx.Query(ctx, `with replayed as materialized (
-				select token, issue from claims where project = $1 and not retired and role <> 'controller'
+				select token, issue from claims where project = $1 and not over and role <> 'controller'
 				union all
 				select c.token, c.issue from (
 					select distinct claim from step_starts where run = 'open' and lower(split_part(issue, '-', 1)) = $1
 				) r cross join lateral (
-					select token, issue, project, role, retired from claims where token = r.claim offset 0
-				) c where c.project = $1 and c.retired and c.role <> 'controller'
+					select token, issue, project, role, over from claims where token = r.claim offset 0
+				) c where c.project = $1 and c.over and c.role <> 'controller'
 			)
 			select r.issue, l.claim, l.generation, coalesce(l.role_profile, '')
 			from replayed r cross join lateral (

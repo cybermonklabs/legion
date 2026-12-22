@@ -3,8 +3,10 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
-	"slices"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,144 +17,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
-
-func TestADeclaredWaitCancelsOlderBackstopsBeforeTheNextRelease(t *testing.T) {
-	t.Parallel()
-	r := newPauseRig(t)
-	c := r.claim(claim.RoleImplementer, supervise.StateSuspended)
-	var run record.Run
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var found bool
-		var err error
-		run, found, err = r.pauses.records.RunOfClaim(ctx, tx, pauseIssue, 1, c.Token)
-		if err == nil && !found {
-			t.Fatal("the fixture has no stored implementer run")
-		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	c.GivenEntry, c.ServedEntry = run.Entry.Entry, run.Entry.Entry
-	r.putClaim(c)
-	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion",
-		backstop: time.Hour, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	issue, err := runner.issue(r.ctx, pauseIssue)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{string(c.Token)}
-	if err := runner.armBackstops(r.ctx, issue); err != nil {
-		t.Fatal(err)
-	}
-	if got := openBackstopTokens(t, r.pool, pauseIssue); !slices.Equal(got, want) {
-		t.Fatalf("the first release armed %v, want %v", got, want)
-	}
-	at := time.Now().UTC()
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.pauses.records.PutRunWait(ctx, tx, run.Ref, c.Token, record.RunWait{
-			ID: "wait-a", WaitingOn: "the check result", Session: c.Session, TakenEntry: run.Entry.Entry,
-			DeclaredAt: at, WakeAt: at.Add(time.Hour),
-		})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := runner.armBackstops(r.ctx, issue); err != nil {
-		t.Fatal(err)
-	}
-	if got := openBackstopTokens(t, r.pool, pauseIssue); len(got) != 0 {
-		t.Fatalf("the waiting worker retained or rearmed backstops: %v", got)
-	}
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := r.pauses.records.EndRunWait(ctx, tx, run.Ref, "wait-a", "news", "test-news", at.Add(time.Minute))
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := runner.armBackstops(r.ctx, issue); err != nil {
-		t.Fatal(err)
-	}
-	if got := openBackstopTokens(t, r.pool, pauseIssue); !slices.Equal(got, want) {
-		t.Fatalf("the ended wait still blocked backstops: %v, want %v", got, want)
-	}
-}
-
-// The idle release reads a declared wait through FillIdleClaims, not only FillIdleClaimsAt.
-// The child keeps its own open run while its root closes and lingers, so judging the child as its
-// own root would retain a wait that ended. A fresh session cannot keep the old session's wait.
-func TestTheIdleViewJudgesADeclaredWaitOnItsIssueTreeAndSession(t *testing.T) {
-	t.Parallel()
-	r := newPauseRig(t)
-	root := podIssueRecord()
-	root.Key, root.Tree = "LEGION-207", "LEGION-207"
-	putOutboxIssue(t, r.pool, r.pauses.records, root)
-	child := podIssueRecord()
-	child.Tree, child.Parent = root.Key, &root.Key
-	putOutboxIssue(t, r.pool, r.pauses.records, child)
-	c := r.claim(claim.RoleImplementer, supervise.StateIdle)
-	c.Tree = root.Key
-	var run record.Run
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var found bool
-		var err error
-		run, found, err = r.pauses.records.RunOfClaim(ctx, tx, pauseIssue, 1, c.Token)
-		if err == nil && !found {
-			t.Fatal("the fixture has no stored implementer run")
-		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	c.GivenEntry, c.ServedEntry = run.Entry.Entry, run.Entry.Entry
-	r.putClaim(c)
-	at := time.Now().UTC()
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.pauses.records.PutRunWait(ctx, tx, run.Ref, c.Token, record.RunWait{
-			ID: "idle-wait", WaitingOn: "the check result", Session: c.Session, TakenEntry: run.Entry.Entry,
-			DeclaredAt: at, WakeAt: at.Add(time.Hour),
-		})
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	decision, read := r.idleDecisionWithPastDueReminder(c)
-	if !read.WaitStanding {
-		t.Fatalf("the idle view lost the standing wait on %v under root %s: %+v", run.Ref, root.Key, read)
-	}
-	if !decision.Release {
-		t.Fatalf("the standing wait left the pod held by %s, want released despite the past-due reminder", decision.Hold)
-	}
-
-	if _, err := r.pool.Exec(r.ctx, `update issues set phase = 'done', status = 'done',
-		linger_until = now() + interval '1 hour' where key = $1`, root.Key); err != nil {
-		t.Fatal(err)
-	}
-	if _, read := r.idleDecisionWithPastDueReminder(c); read.WaitStanding {
-		t.Fatalf("the idle view retained the child's wait after root %s closed and lingered", root.Key)
-	}
-	if _, err := r.pool.Exec(r.ctx, `update issues set phase = 'implementing', status = 'in_progress',
-		linger_until = null where key = $1`, root.Key); err != nil {
-		t.Fatal(err)
-	}
-	if _, read := r.idleDecisionWithPastDueReminder(c); !read.WaitStanding {
-		t.Fatal("the idle view lost the unchanged wait after its root returned")
-	}
-
-	c.Session = "fresh-implementer-session"
-	r.putClaim(c)
-	decision, read = r.idleDecisionWithPastDueReminder(c)
-	if read.WaitStanding {
-		t.Fatal("the idle view retained a wait declared by the replaced session")
-	}
-	if decision.Hold != workflow.IdleHoldReminder {
-		t.Fatalf("the fresh session's pod is held by %s, want %s: the old session's wait no longer suppresses its reminder",
-			decision.Hold, workflow.IdleHoldReminder)
-	}
-}
 
 // mergeWindow is the hold a merger of these cases waits on: a hold it cannot move, named in its
 // declaration's text alone. Nothing of the daemon's records it, so the issue and its task stand
@@ -223,6 +92,50 @@ func (r *leftRig) registersThroughTheAPI(token claim.Token, session string) stri
 		r.t.Fatalf("%s after its ready is %s on %q, want a claim that can be prompted on %s", token, got.State, got.Session, session)
 	}
 	return answer.Secret
+}
+
+// A declared wait of a claim that was never released or suspended reaches its worker at its time.
+// The implementer stands idle in its live session after the turn that declared the wait a minute
+// ago; the wait's timer row comes due, the daemon applies its time (workflow's waitDue), and the
+// start that time queues reaches the running session as a prompt naming the wait, with no launch
+// of any kind. Idle pod release and its backstop are gone (plan p-agents), so this is what wakes a
+// live worker whose wait heard no news.
+func TestADeclaredWaitOfALiveClaimSendsItsTimeTaskToTheRunningSession(t *testing.T) {
+	t.Parallel()
+	const waitingOn = "the remote check"
+	r := newPauseDaemonRig(t, nil)
+	issue := r.issue(1)
+	implementer := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
+	r.seed(r.root(issue, phase.Implementing), implementer, r.running(issue, claim.RoleArchitect, supervise.StateIdle))
+	r.boot()
+	sh := r.dialShim(pauseRigBootToken(implementer.Token))
+	var run record.Run
+	if err := store.TransactWith(t.Context(), r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var found bool
+		var err error
+		run, found, err = r.records.RunOfClaim(ctx, tx, issue, 1, implementer.Token)
+		if err == nil && !found {
+			t.Fatalf("%s works no stored run of %s", implementer.Token, issue)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	declared := r.clock.Now().UTC().Add(-workflow.MinWaitAhead)
+	r.applyFact("api", "wait-declared:live-wait", intake.WaitDeclared{Run: run.Ref, Claim: implementer.Token, Session: implementer.Session,
+		ID: "live-wait", WaitingOn: waitingOn, At: declared, WakeAt: declared.Add(workflow.MinWaitAhead), TakenEntry: run.Entry.Entry})
+
+	prompt := promptWithin(t, sh, 10*time.Second)
+
+	if !strings.Contains(prompt.Message, "The time of your wait live-wait came.") || !strings.Contains(prompt.Message, waitingOn) {
+		t.Fatalf("the live implementer was prompted %q, want its wait's time task naming live-wait and %q", prompt.Message, waitingOn)
+	}
+	if launched := r.rt.launchesOf(implementer.Token); len(launched) != 0 {
+		t.Fatalf("the implementer was launched %+v, want its time task sent to the session that stood idle", launched)
+	}
+	if held := r.claim(implementer.Token); held.Pending == nil || held.Pending.WaitID != "live-wait" {
+		t.Fatalf("the implementer holds the task %+v, want the time task of wait live-wait", held.Pending)
+	}
 }
 
 // A merger in merging that waits on a hold it cannot move declares its wait through the daemon's
@@ -353,129 +266,35 @@ func TestAMergersDeclaredWaitKeepsTheSilenceSweepQuietUntilItEnds(t *testing.T) 
 	}
 }
 
-// The release of a merger's pod arms no backstop for it while its declared wait stands on its
-// merge run, and cancels the backstop the release before it armed, as for a step's worker
-// (TestADeclaredWaitCancelsOlderBackstopsBeforeTheNextRelease). With no wait, and again once the
-// wait has ended, the release arms the merger's backstop.
-func TestAMergersDeclaredWaitCancelsItsBackstopAndArmsNoneUntilItEnds(t *testing.T) {
-	t.Parallel()
-	r := newPauseRig(t)
-	r.standAt(phase.Merging)
-	records := record.NewStore()
-	recordPullRequest(t, r.pool, records, pauseIssue, "legion/"+pauseIssue, 42, "head", record.PullRequestOpen)
-	c := r.claim(claim.RoleMerger, supervise.StateSuspended)
-	run := mergeRunOf(t, r.pool, records, pauseIssue, c.Token)
-	c.GivenEntry, c.ServedEntry = run.Entry.Entry, run.Entry.Entry
-	r.putClaim(c)
-	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion",
-		backstop: time.Hour, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	issue, err := runner.issue(r.ctx, pauseIssue)
-	if err != nil {
-		t.Fatal(err)
+// promptWithin is the prompt the daemon sends sh's agent within d, answering each negotiation and
+// each question of whether the agent is in a turn before it, as Oh My Pi answers them out of a
+// turn. It fails the test where none comes.
+func promptWithin(t *testing.T, sh *shim, d time.Duration) shimwire.Prompt {
+	t.Helper()
+	if err := sh.conn.SetReadDeadline(time.Now().Add(d)); err != nil {
+		t.Fatalf("set the read deadline: %v", err)
 	}
-	want := []string{string(c.Token)}
-	if err := runner.armBackstops(r.ctx, issue); err != nil {
-		t.Fatal(err)
-	}
-	if got := openBackstopTokens(t, r.pool, pauseIssue); !slices.Equal(got, want) {
-		t.Fatalf("the release of the merger with no wait armed %v, want %v", got, want)
-	}
-	at := time.Now().UTC()
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutRunWait(ctx, tx, run.Ref, c.Token, record.RunWait{
-			ID: "merge-window", WaitingOn: mergeWindow, Session: c.Session, TakenEntry: run.Entry.Entry,
-			DeclaredAt: at, WakeAt: at.Add(time.Hour),
-		})
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := runner.armBackstops(r.ctx, issue); err != nil {
-		t.Fatal(err)
-	}
-
-	if got := openBackstopTokens(t, r.pool, pauseIssue); len(got) != 0 {
-		t.Fatalf("the release of the waiting merger kept or armed the backstops %v, want none", got)
-	}
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := records.EndRunWait(ctx, tx, run.Ref, "merge-window", "news", "test-news", at.Add(time.Minute))
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := runner.armBackstops(r.ctx, issue); err != nil {
-		t.Fatal(err)
-	}
-	if got := openBackstopTokens(t, r.pool, pauseIssue); !slices.Equal(got, want) {
-		t.Fatalf("the release after the merger's wait ended armed %v, want %v", got, want)
-	}
-}
-
-// A backstop armed for a merger's released pod before the merger declared its wait, and due while
-// that wait stands on its merge run, fires nothing and wakes nobody: the pass leaves its fact
-// unspent, the row stays armed and no start row is queued. Once the merger's session hears news
-// that ends the wait, the next pass fires the same row and wakes the merger, as it wakes a merger
-// with no wait.
-func TestADueBackstopWakesNoMergerWhileItsDeclaredWaitStands(t *testing.T) {
-	t.Parallel()
-	const session = "ses-merger"
-	w, pool, _ := wakeRuntime(t)
-	ctx := context.Background()
-	records := record.NewStore()
-	merging := podIssueRecord()
-	merging.Phase = phase.Merging
-	putOutboxIssue(t, pool, records, merging)
-	recordPullRequest(t, pool, records, pauseIssue, "legion/"+pauseIssue, 42, "head", record.PullRequestOpen)
-	merger := mustClaimToken(t, pauseIssue, claim.RoleMerger)
-	if err := w.idleStore.PutClaim(ctx, supervise.Claim{Token: merger, Project: "legion", Tree: pauseIssue, Issue: pauseIssue,
-		Role: claim.RoleMerger, Generation: 1, ServingGeneration: 1, State: supervise.StateSuspended,
-		SuspendedBy: supervise.SuspendedByReleased, Session: session}); err != nil {
-		t.Fatalf("store the released merger: %v", err)
-	}
-	run := mergeRunOf(t, pool, records, pauseIssue, merger)
-	released := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
-	if _, _, err := w.idleStore.RecordPodRelease(ctx, store.PodRelease{Project: "legion", Issue: pauseIssue, Generation: 1,
-		Roles: []string{string(claim.RoleMerger)}, At: released}); err != nil {
-		t.Fatalf("record the pod's release: %v", err)
-	}
-	if err := w.idleStore.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: "legion", Issue: pauseIssue, Claim: merger,
-		Role: claim.RoleMerger, ArmedAt: released, DueAt: time.Now().UTC().Add(-time.Minute)}); err != nil {
-		t.Fatalf("arm the backstop: %v", err)
-	}
-	podRecords, err := w.idleStore.PodRecordsOf("LEGION")
-	if err != nil {
-		t.Fatal(err)
-	}
-	engine := workflow.New(projectRecords{Store: records, project: "LEGION", wake: w.wakeOutbox, log: quietLogger()},
-		workflow.Config{Project: "LEGION", Pods: podRecords, Linger: time.Hour}, quietLogger(), workflowtest.Core)
-	w.handlers = []intake.Handler{engine}
-	declared := time.Now().UTC().Truncate(time.Microsecond)
-	applyFact(t, pool, "api", "wait-declared:merge-window", intake.WaitDeclared{Run: run.Ref, Claim: merger, Session: session,
-		ID: "merge-window", WaitingOn: mergeWindow, At: declared, WakeAt: declared.Add(time.Hour), TakenEntry: run.Entry.Entry}, engine)
-	starts := func() int {
-		t.Helper()
-		var queued int
-		if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = 'supervise' and issue = $1 and payload->>'op' = 'start'`,
-			pauseIssue).Scan(&queued); err != nil {
-			t.Fatalf("count the start rows of %s: %v", pauseIssue, err)
+	for {
+		line, err := sh.lines.ReadBytes('\n')
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("the daemon sent the agent no prompt within %s", d)
 		}
-		return queued
-	}
-
-	w.fireDueBackstops(ctx, time.Now().UTC())
-
-	if got := openBackstopTokens(t, pool, pauseIssue); !slices.Equal(got, []string{string(merger)}) {
-		t.Fatalf("the backstops of %s after a pass during the merger's wait = %v, want the merger's still armed", pauseIssue, got)
-	}
-	if queued := starts(); queued != 0 {
-		t.Fatalf("a pass during the merger's wait queued %d start rows, want none: no backstop wakes a merger whose wait stands", queued)
-	}
-	applyFact(t, pool, "api", "wait-news:merge-window", intake.WaitNews{Issue: pauseIssue, Claim: merger, Session: session,
-		ID: "merge-window"}, engine)
-
-	w.fireDueBackstops(ctx, time.Now().UTC())
-
-	if woken := backstopWokeClaim(t, pool); woken != merger {
-		t.Fatalf("the backstop's wake after the wait ended queued a start for %s, want the merger %s", woken, merger)
+		if err != nil {
+			t.Fatalf("read a frame from the daemon: %v", err)
+		}
+		frame, err := shimwire.Decode(line)
+		if err != nil {
+			t.Fatalf("decode %q: %v", line, err)
+		}
+		switch f := frame.(type) {
+		case shimwire.NegotiateProtocol:
+			sh.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+		case shimwire.GetState:
+			sh.answerState(f.ID, false)
+		case shimwire.Prompt:
+			return f
+		default:
+			t.Fatalf("the daemon sent %#v, want the prompt", f)
+		}
 	}
 }

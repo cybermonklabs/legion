@@ -117,15 +117,6 @@ func (r *roleHoldersRig) moveClaim(token claim.Token, state supervise.ClaimState
 	}
 }
 
-// suspendedBy records by as the source that suspended the claim, with a statement of its own that
-// leaves the claim's updated_at as it stands, so a seed changed long ago stays so.
-func (r *roleHoldersRig) suspendedBy(token claim.Token, by supervise.SuspendSource) {
-	r.t.Helper()
-	if _, err := r.pool.Exec(r.ctx, `update claims set suspended_by = $2 where token = $1`, string(token), string(by)); err != nil {
-		r.t.Fatalf("record %s's suspension by %s: %v", token, by, err)
-	}
-}
-
 func (r *roleHoldersRig) enqueue(issue string) {
 	r.t.Helper()
 	r.enqueueAt(issue, r.clock())
@@ -181,28 +172,30 @@ func heldClaim(t *testing.T, issue string, role claim.Role) string {
 }
 
 // The executor reads the issue's set from the claims at run time and sends it whole: a claim
-// counts while it holds its role (supervise.HoldsRole) and records a session. A retired, a
-// failed and a suspended claim whose suspension is not the idle release's leave the set, and so
-// does a claim with no session yet. The set is read when the row runs, not when it is queued, so a
-// claim that ended between the two is gone.
+// counts while it holds its role (supervise.HoldsRole) and records a session. A claim whose
+// session the daemon ended stands queued and still holds its role, so it counts; a failed claim
+// leaves the set, and so does a claim with no session yet. The set is read when the row runs, not
+// when it is queued, so a claim that failed between the two is gone.
 func TestTheExecutorPublishesTheHeldSetAtRunTime(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
 	r := newRoleHoldersRig(t)
 	tester := r.seedClaim(issue, claim.RoleTester, "ses-1", supervise.StateReady, time.Minute)
-	r.seedClaim(issue, claim.RoleImplementer, "ses-2", supervise.StateRetired, time.Minute)
-	r.seedClaim(issue, claim.RoleReviewer, "ses-3", supervise.StateSuspended, time.Minute)
+	r.seedClaim(issue, claim.RoleImplementer, "ses-2", supervise.StateFailed, time.Minute)
+	r.seedClaim(issue, claim.RoleReviewer, "ses-3", supervise.StateQueued, time.Minute)
 	r.seedClaim(issue, claim.RolePlanner, "", supervise.StateQueued, time.Minute)
+	reviewer := dispatch.RoleHolder{Role: "reviewer", Session: "ses-3", Claim: heldClaim(t, issue, claim.RoleReviewer), WorksStep: true}
 
 	r.enqueue(issue)
-	want := []roleHoldersPublished{{Issue: issue, Holders: []dispatch.RoleHolder{{Role: "tester", Session: "ses-1", Claim: heldClaim(t, issue, claim.RoleTester), WorksStep: true}}}}
+	want := []roleHoldersPublished{{Issue: issue, Holders: []dispatch.RoleHolder{reviewer,
+		{Role: "tester", Session: "ses-1", Claim: heldClaim(t, issue, claim.RoleTester), WorksStep: true}}}}
 	if got := r.published(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("published %+v, want %+v", got, want)
 	}
 
 	r.enqueue(issue)
 	r.moveClaim(tester, supervise.StateFailed)
-	want = []roleHoldersPublished{{Issue: issue, Holders: []dispatch.RoleHolder{}}}
+	want = []roleHoldersPublished{{Issue: issue, Holders: []dispatch.RoleHolder{reviewer}}}
 	if got := r.published(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the tester failed, published %+v, want %+v", got, want)
 	}
@@ -210,16 +203,16 @@ func TestTheExecutorPublishesTheHeldSetAtRunTime(t *testing.T) {
 
 // A live claim of a role the deployment defines is published beside Legion's six: the checker's
 // session is in the set the daemon sends, with the tester's, in the order of the claims' roles.
-// The control is a retired claim of another role of the deployment, the linter's, which leaves the
-// set as a retired claim of one of Legion's roles does: the set is the live claims, whatever their
-// role.
+// The control is a failed claim of another role of the deployment, the linter's, which leaves the
+// set as a failed claim of one of Legion's roles does: the set is the claims that hold their role,
+// whatever their role.
 func TestTheExecutorPublishesTheSessionOfARoleTheDeploymentDefines(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
 	r := newRoleHoldersRig(t)
 	r.seedClaim(issue, claim.RoleTester, "ses-t", supervise.StateWorking, time.Minute)
 	r.seedClaim(issue, "checker", "ses-c", supervise.StateReady, time.Minute)
-	r.seedClaim(issue, "linter", "ses-l", supervise.StateRetired, time.Minute)
+	r.seedClaim(issue, "linter", "ses-l", supervise.StateFailed, time.Minute)
 
 	r.enqueue(issue)
 	want := []roleHoldersPublished{{Issue: issue, Holders: []dispatch.RoleHolder{
@@ -417,31 +410,39 @@ func TestTheReadyOfAClaimOfAnotherProjectsIssueQueuesNoRolePublication(t *testin
 	}
 }
 
-// The boot publishes role-holding live claims and recent retired claims whose trees remain shown.
-// A recent retired claim without an issue record is excluded; a lingering tree remains included.
+// Each boot queues the publication of every issue of the project that has a claim that holds its
+// role, or a recent over claim whose tree is still shown: a daemon that upgrades from a release
+// that published nothing starts over sessions Dispatch has never been told of, and a roll forward
+// finds the claims that release ended. A queued claim whose session the daemon ended long ago
+// holds its role (supervise.HoldsRole), so its issue is read whatever its age. An over claim holds
+// no role: a recent one of a lingering tree is read (LEGION-6), and one of a tree no longer shown
+// (LEGION-2) or an older one (LEGION-3) is left out, as is a claim of another project.
 func TestBootQueuesEveryRecentIssue(t *testing.T) {
 	t.Parallel()
 	r := newRoleHoldersRig(t)
-	r.seedClaim("LEGION-1", claim.RoleTester, "ses-1", supervise.StateIdle, 30*24*time.Hour)
-	r.seedClaim("LEGION-2", claim.RoleTester, "ses-2", supervise.StateRetired, 24*time.Hour)
-	r.seedClaim("LEGION-6", claim.RoleTester, "ses-6", supervise.StateRetired, 24*time.Hour)
-	if _, err := r.pool.Exec(r.ctx, `insert into issues
-		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until)
-		values ('LEGION-6', 'LEGION-6', $1, 'lingering', 'done', 0, 'done', '6', 0, $2)`,
-		gatePublishProject, r.clock().Add(time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	r.seedClaim("LEGION-3", claim.RoleTester, "ses-3", supervise.StateRetired, 10*24*time.Hour)
-	r.seedClaim("OTHER-1", claim.RoleTester, "ses-4", supervise.StateReady, time.Minute)
-	r.seedClaim("LEGIONX-1", claim.RoleTester, "ses-5", supervise.StateReady, time.Minute)
-	want := []string{"LEGION-1", "LEGION-6"}
-	for i, tc := range suspensionsKeepTheirRole {
-		issue := fmt.Sprintf("LEGION-%d", 40+i)
-		r.suspendedBy(r.seedClaim(issue, claim.RoleArchitect, "ses-"+string(tc.by), supervise.StateSuspended, 30*24*time.Hour), tc.by)
-		if tc.keeps {
-			want = append(want, issue)
+	for _, issue := range []struct {
+		key    string
+		linger any
+	}{{"LEGION-2", nil}, {"LEGION-3", nil}, {"LEGION-6", r.clock().Add(time.Hour)}} {
+		if _, err := r.pool.Exec(r.ctx, `insert into issues
+			(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until)
+			values ($1, $1, $2, 'done', 'done', 0, 'done', $1, 0, $3)`, issue.key, gatePublishProject, issue.linger); err != nil {
+			t.Fatal(err)
 		}
 	}
+	r.seedClaim("LEGION-1", claim.RoleTester, "ses-1", supervise.StateIdle, 30*24*time.Hour)
+	r.seedClaim("LEGION-2", claim.RoleTester, "ses-2", supervise.StateQueued, 24*time.Hour)
+	r.seedClaim("LEGION-6", claim.RoleTester, "ses-6", supervise.StateQueued, 24*time.Hour)
+	r.seedClaim("LEGION-3", claim.RoleTester, "ses-3", supervise.StateQueued, 10*24*time.Hour)
+	r.seedClaim("OTHER-1", claim.RoleTester, "ses-4", supervise.StateReady, time.Minute)
+	r.seedClaim("LEGIONX-1", claim.RoleTester, "ses-5", supervise.StateReady, time.Minute)
+	r.seedClaim("LEGION-40", claim.RoleArchitect, "ses-ended", supervise.StateQueued, 30*24*time.Hour)
+	var over int
+	if err := r.pool.QueryRow(r.ctx, `select count(*) from claims where over and issue = any($1)`,
+		[]string{"LEGION-2", "LEGION-3", "LEGION-6"}).Scan(&over); err != nil || over != 3 {
+		t.Fatalf("the seeded claims of the three done issues are over: %d of 3 (%v)", over, err)
+	}
+	want := []string{"LEGION-1", "LEGION-40", "LEGION-6"}
 	slices.Sort(want)
 	w := &workflowRuntime{pool: r.pool, records: r.records, dispatchProject: gatePublishProject, log: quietLogger()}
 
@@ -458,39 +459,6 @@ func TestBootQueuesEveryRecentIssue(t *testing.T) {
 	}
 	if issues, rows := queuedRoleHolders(t, r.pool); rows != len(want) {
 		t.Fatalf("after a second boot the outbox holds %v, want the same %d rows", issues, len(want))
-	}
-}
-
-// suspensionsKeepTheirRole is whether a claim suspended by each source holds its role, which is
-// whether Dispatch's set keeps naming its session (supervise.HoldsRole): the idle release's
-// suspension, which a project pause's stop makes too, keeps the session, the phase and the task,
-// and the next wake resumes the same session, so the role is still the claim's; every other source
-// stops the agent until a rule or a resume starts it again, and the role with it. One row for each
-// source, so a change of what a source does is one row's edit;
-// TestEverySuspensionSourceHasARowOfItsOwn holds the table to the sources supervise declares.
-var suspensionsKeepTheirRole = []struct {
-	by    supervise.SuspendSource
-	keeps bool
-}{
-	{supervise.SuspendedByReleased, true},
-	{supervise.SuspendedByOperator, false},
-	{supervise.SuspendedByController, false},
-	{supervise.SuspendedByDaemon, false},
-	{supervise.SuspendedByExit, false},
-	{supervise.SuspendedByUnknown, false},
-}
-
-func TestEverySuspensionSourceHasARowOfItsOwn(t *testing.T) {
-	t.Parallel()
-	var rows []supervise.SuspendSource
-	for _, tc := range suspensionsKeepTheirRole {
-		rows = append(rows, tc.by)
-	}
-	declared := supervise.SuspendSources()
-	slices.Sort(rows)
-	slices.Sort(declared)
-	if !slices.Equal(rows, declared) {
-		t.Fatalf("suspensionsKeepTheirRole has rows for %v, want one for each source supervise declares, %v", rows, declared)
 	}
 }
 
@@ -527,16 +495,16 @@ func newHeldRoleRig(t *testing.T) *heldRoleRig {
 	return r
 }
 
-// step writes the architect's claim in state, suspended by by, recording session, as a machine's
-// claim write does (store.PutClaim), and holds what follows to the step's want: whether the write
-// queued the issue's publication (moves), and the session the set Dispatch is then sent names as
-// the architect ("" for none). A write that queues nothing is read through a publication queued
-// by hand, as the ready of a resumed claim queues one (roleHoldersChanged), so every step reads the
+// step writes the architect's claim in state, recording session, as a machine's claim write does
+// (store.PutClaim), and holds what follows to the step's want: whether the write queued the
+// issue's publication (moves), and the session the set Dispatch is then sent names as the
+// architect ("" for none). A write that queues nothing is read through a publication queued by
+// hand, as the ready of a started claim queues one (roleHoldersChanged), so every step reads the
 // set the claims hold at that step, and not only the sets a claim write sent.
-func (r *heldRoleRig) step(name string, state supervise.ClaimState, by supervise.SuspendSource, session string, moves bool, architect string) {
+func (r *heldRoleRig) step(name string, state supervise.ClaimState, session string, moves bool, architect string) {
 	r.t.Helper()
-	if err := r.st.PutClaim(r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: heldRoleIssue, Issue: heldRoleIssue,
-		Role: claim.RoleArchitect, Generation: 1, State: state, Session: session, SuspendedBy: by}); err != nil {
+	if _, err := r.st.PutClaim(r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: heldRoleIssue, Issue: heldRoleIssue,
+		Role: claim.RoleArchitect, Generation: 1, State: state, Session: session}); err != nil {
 		r.t.Fatalf("%s: write the claim: %v", name, err)
 	}
 	if _, rows := queuedRoleHolders(r.t, r.pool); (rows == 1) != moves {
@@ -554,148 +522,19 @@ func (r *heldRoleRig) step(name string, state supervise.ClaimState, by supervise
 	}
 }
 
-// A suspension keeps its claim's role in the set Dispatch is sent only where its source does
-// (suspensionsKeepTheirRole). The idle release's changes no holder, so it queues nothing, and the
-// set names the session through the suspension and through the resume over the kept session —
-// queued, launching, the agent's hello and its registration: an idle release is not the loss of a
-// role, and the set does not empty and fill again around it. Every other source ends the role: the
-// suspension queues the set without the session, and the first step of the resume over the session
-// the claim kept, a queued claim or a launching one, queues the set with it again, before the agent
-// registers, since a claim queued or launched over its session holds its role
-// (supervise.HoldsRole). Each source is resumed both ways: through the queue, and straight into the
-// launch.
-//
-// The control is the code before this change, which read a role as held only while a process ran
-// (supervise.HoldsCapability): there the idle release queues the empty set, and neither a queued
-// nor a launching claim queues the set back, so every row fails there.
-func TestASuspensionKeepsItsClaimsRoleOnlyWhereItsSourceDoes(t *testing.T) {
+// The daemon's end of a session keeps its claim's role in the set Dispatch is sent: the claim is
+// queued over the session it kept, which holds its role (supervise.HoldsRole), so the end changes
+// no holder and queues no publication, and neither does the next start's launch, hello or
+// registration over that session.
+func TestASessionEndKeepsItsClaimsRole(t *testing.T) {
 	t.Parallel()
-	for _, tc := range suspensionsKeepTheirRole {
-		for _, resume := range []supervise.ClaimState{supervise.StateQueued, supervise.StateLaunching} {
-			t.Run(string(tc.by)+" resumed from "+string(resume), func(t *testing.T) {
-				t.Parallel()
-				r := newHeldRoleRig(t)
-				r.step("the registration", supervise.StateRegistered, "", "ses-1", true, "ses-1")
-				r.step("a turn's end", supervise.StateIdle, "", "ses-1", false, "ses-1")
-				suspended := ""
-				if tc.keeps {
-					suspended = "ses-1"
-				}
-				r.step("the suspension", supervise.StateSuspended, tc.by, "ses-1", !tc.keeps, suspended)
-				r.step("the resume's first step, "+string(resume)+" over the kept session", resume, "", "ses-1", !tc.keeps, "ses-1")
-				if resume == supervise.StateQueued {
-					r.step("the launch that runs the queued resume", supervise.StateLaunching, "", "ses-1", false, "ses-1")
-				}
-				r.step("the resumed agent's hello", supervise.StateShimConnected, "", "ses-1", false, "ses-1")
-				r.step("the resumed agent's registration", supervise.StateRegistered, "", "ses-1", false, "ses-1")
-			})
-		}
-	}
-}
-
-// A claim the idle release suspended holds its role until the claim ends or its role moves to
-// another session, and each of those changes queues its publication: a failure and a retirement
-// send the set without the session; a suspension by any other source over the released claim,
-// which changes its source alone (supervise's suspendedAgain: a linger, a leave, a park, an
-// operator's or the controller's suspend), sends the set without it too, one row for each such
-// source (suspensionsKeepTheirRole); a session the claim forgot, as a fresh start forgets it,
-// sends the set without it; and a resume whose agent registers under another session sends the
-// set naming the new session in the old one's place, with no empty set between them.
-//
-// The control is the code before this change, under which the release had already sent the empty
-// set: there no end of a released claim queues a publication, and the resume names no session
-// until the new one registers, so every row fails there.
-func TestAReleasedClaimKeepsItsRoleUntilItEndsOrMoves(t *testing.T) {
-	t.Parallel()
-	type write struct {
-		name      string
-		state     supervise.ClaimState
-		by        supervise.SuspendSource
-		session   string
-		moves     bool
-		architect string
-	}
-	type change struct {
-		name   string
-		writes []write
-	}
-	changes := []change{
-		{"failed", []write{{"the failure", supervise.StateFailed, "", "ses-1", true, ""}}},
-		{"retired", []write{{"the retirement", supervise.StateRetired, "", "ses-1", true, ""}}},
-		{"session forgotten", []write{{"the fresh start that forgets the session", supervise.StateQueued, "", "", true, ""}}},
-		{"another session", []write{
-			{"the launch that resumes the kept session", supervise.StateLaunching, "", "ses-1", false, "ses-1"},
-			{"the registration under another session", supervise.StateRegistered, "", "ses-2", true, "ses-2"},
-		}},
-	}
-	for _, source := range suspensionsKeepTheirRole {
-		if source.keeps {
-			continue
-		}
-		changes = append(changes, change{"suspended again by " + string(source.by), []write{
-			{"the suspension by " + string(source.by) + " over the released claim", supervise.StateSuspended, source.by, "ses-1", true, ""},
-		}})
-	}
-	for _, tc := range changes {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r := newHeldRoleRig(t)
-			r.released()
-			for _, w := range tc.writes {
-				r.step(w.name, w.state, w.by, w.session, w.moves, w.architect)
-			}
-		})
-	}
-}
-
-// released puts the rig's architect where the idle release leaves it: registered under ses-1,
-// idle, then suspended by the release, with whatever those writes queued sent, so each write after
-// it is read on its own. It holds the release itself to nothing
-// (TestASuspensionKeepsItsClaimsRoleOnlyWhereItsSourceDoes does), so a test that starts from it
-// fails on its own write and not on the release.
-func (r *heldRoleRig) released() {
-	r.t.Helper()
-	r.step("the registration", supervise.StateRegistered, "", "ses-1", true, "ses-1")
-	r.step("a turn's end", supervise.StateIdle, "", "ses-1", false, "ses-1")
-	if err := r.st.PutClaim(r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: heldRoleIssue, Issue: heldRoleIssue,
-		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateSuspended, Session: "ses-1",
-		SuspendedBy: supervise.SuspendedByReleased}); err != nil {
-		r.t.Fatalf("the idle release's suspension: %v", err)
-	}
-	r.published()
-}
-
-// The resume of a released claim brings back the session the claim kept, and the claim holds its
-// role in every state the resume passes through (supervise.HoldsRole): queued; launch_uncertain,
-// which a launch a crash cut short leaves; launching; shim_connected, the state the shim's hello
-// writes (supervise's helloed); registered, the state the agent's registration writes; and ready.
-// So no write of the resume queues a publication, and the set Dispatch is sent names the kept
-// session after each. One row per state, each written over the released claim on its own.
-//
-// The control is the code before this change, which read a role as held only while a process ran
-// (supervise.HoldsCapability): there the release had already sent the empty set, so the four
-// states before the registration leave it empty, and the registration and the ready each queue the
-// set back, so every row fails there.
-func TestAResumeOfTheKeptSessionKeepsTheRoleInEveryStateOfIt(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		state supervise.ClaimState
-	}{
-		{"queued", supervise.StateQueued},
-		{"launch_uncertain", supervise.StateLaunchUncertain},
-		{"launching", supervise.StateLaunching},
-		{"the hello, shim_connected", supervise.StateShimConnected},
-		{"the registration, registered", supervise.StateRegistered},
-		{"ready", supervise.StateReady},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r := newHeldRoleRig(t)
-			r.released()
-			r.step("the resume's write of "+string(tc.state)+" over the kept session", tc.state, "", "ses-1", false, "ses-1")
-		})
-	}
+	r := newHeldRoleRig(t)
+	r.step("the registration", supervise.StateRegistered, "ses-1", true, "ses-1")
+	r.step("a turn's end", supervise.StateIdle, "ses-1", false, "ses-1")
+	r.step("the daemon's end of the session", supervise.StateQueued, "ses-1", false, "ses-1")
+	r.step("the launch of the next start", supervise.StateLaunching, "ses-1", false, "ses-1")
+	r.step("the started agent's hello", supervise.StateShimConnected, "ses-1", false, "ses-1")
+	r.step("the started agent's registration", supervise.StateRegistered, "ses-1", false, "ses-1")
 }
 
 // The boot itself runs the pass: a daemon that starts over a running session queues the
@@ -718,22 +557,25 @@ func TestTheWorkflowsBootQueuesTheRolePublicationOfALiveClaim(t *testing.T) {
 
 // An end whose claim write failed with an error the daemon owes (here a broken connection,
 // fault.ClaimWrite) is not lost: the claim's next decision makes the write, and that
-// write queues the issue's publication in its own transaction (store's putClaim), so the ended
-// session leaves Dispatch's set at the repair, with no restart and no other claim's change. Until
-// then the store holds the claim live, so nothing is queued, and nothing should be: a publication
-// would read the session as holding its role. Each end is driven from an idle claim through its
-// machine over the real store: a stop and a suspension.
+// write queues the issue's publication in its own transaction (store's putClaim) where it changes
+// who holds the role, so Dispatch's set follows the repair, with no restart and no other claim's
+// change. Until then the store holds the claim live, so nothing is queued. A stop retires the claim,
+// which holds its role no longer: the repair publishes no holder. The daemon's end leaves the claim
+// queued with its session, which still holds its role (Main's ruling of 2026-12-16): the repair
+// changes no holder, so it queues nothing, and a publication of the issue names the queued tester
+// as the holder Dispatch already has. Each end is driven from an idle claim through its machine
+// over the real store.
 func TestARepairedEndIsPublishedWhenItsWriteLands(t *testing.T) {
 	t.Parallel()
 	for _, end := range []struct {
 		state supervise.ClaimState
 		event func(claim.Token) supervise.Event
 	}{
-		{supervise.StateRetired, func(token claim.Token) supervise.Event {
-			return supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator}
+		{supervise.StateQueued, func(token claim.Token) supervise.Event {
+			return supervise.RequestStop{Claim: token, By: supervise.AskedByOperator}
 		}},
-		{supervise.StateSuspended, func(token claim.Token) supervise.Event {
-			return supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator}
+		{supervise.StateQueued, func(token claim.Token) supervise.Event {
+			return supervise.RequestEnd{Claim: token}
 		}},
 	} {
 		t.Run(string(end.state), func(t *testing.T) {
@@ -778,9 +620,24 @@ func TestARepairedEndIsPublishedWhenItsWriteLands(t *testing.T) {
 			if stored := rig.stored(claim.RoleTester); stored != end.state {
 				t.Fatalf("the repair left the row %s, want %s", stored, end.state)
 			}
+			if end.state == supervise.StateQueued {
+				if got := published(); len(got) != 0 {
+					t.Fatalf("after the repair of the end the lane published %+v, want nothing: the queued tester still holds its role", got)
+				}
+				if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := store.EnqueueRoleHolders(ctx, tx, gatePublishProject, owedIssue, time.Now().UTC())
+					return err
+				}); err != nil {
+					t.Fatalf("queue a publication of %s: %v", owedIssue, err)
+				}
+				if got := published(); !reflect.DeepEqual(got, live) {
+					t.Fatalf("a publication after the end published %+v, want %+v: the queued tester holds its role", got, live)
+				}
+				return
+			}
 			ended := []roleHoldersPublished{{Issue: owedIssue, Holders: []dispatch.RoleHolder{}}}
 			if got := published(); !reflect.DeepEqual(got, ended) {
-				t.Fatalf("after the repair landed the lane published %+v, want %+v: the ended tester holds no role", got, ended)
+				t.Fatalf("after the repair landed the lane published %+v, want %+v: the stopped tester holds no role", got, ended)
 			}
 		})
 	}
@@ -1021,12 +878,12 @@ func (d *heldSendDispatch) PutRoleHolders(ctx context.Context, _ string, holders
 
 // Two changes of one issue's role holders fall inside one send: the architect's registration
 // queues the publication, and while the lane's PUT of that set is in flight the architect's claim
-// retires, which marks the lease of the run that sends it queued again (store.EnqueueRoleHolders).
+// fails, which marks the lease of the run that sends it queued again (store.EnqueueRoleHolders).
 // Once that PUT answers, the run's finish frees the row (record's finishLease) and the lane runs it
 // again at once with the newer set: Dispatch is sent the empty set within one second of the first
 // answer. Dispatch takes the role of each check result from the set it holds, so until the newer
-// set lands the ended session still records as the architect. The lanes run as the daemon runs
-// them (outbox.Run), and the store wakes the issue's board lane for each publication its claim
+// set lands the failed claim's session still records as the architect. The lanes run as the daemon
+// runs them (outbox.Run), and the store wakes the issue's board lane for each publication its claim
 // writes queue, as the daemon's workflow does (workflowRuntime.wakeRoleHolders).
 func TestARoleChangeDuringASendIsPublishedWhenTheSendEnds(t *testing.T) {
 	t.Parallel()
@@ -1047,7 +904,7 @@ func TestARoleChangeDuringASendIsPublishedWhenTheSendEnds(t *testing.T) {
 
 	write := func(what string, state supervise.ClaimState) {
 		t.Helper()
-		if err := r.st.PutClaim(r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: heldRoleIssue, Issue: heldRoleIssue,
+		if _, err := r.st.PutClaim(r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: heldRoleIssue, Issue: heldRoleIssue,
 			Role: claim.RoleArchitect, Generation: 1, State: state, Session: "ses-1"}); err != nil {
 			t.Fatalf("%s: write the claim: %v", what, err)
 		}
@@ -1057,15 +914,15 @@ func TestARoleChangeDuringASendIsPublishedWhenTheSendEnds(t *testing.T) {
 	if want := []dispatch.RoleHolder{{Role: "architect", Session: "ses-1", Claim: string(r.token), WorksStep: true}}; !reflect.DeepEqual(first.holders, want) {
 		t.Fatalf("the first PUT carried %+v, want %+v", first.holders, want)
 	}
-	// The fake holds that PUT, so the retirement is queued while the run that sends it is in its
-	// send; the PUT answers only once the retirement has committed.
-	write("the retirement", supervise.StateRetired)
+	// The fake holds that PUT, so the failure is queued while the run that sends it is in its
+	// send; the PUT answers only once the failure has committed.
+	write("the failure", supervise.StateFailed)
 	close(d.release)
 	answered := testwait.Receive(t, "the answer to the first PUT", d.answered)
-	second := testwait.ReceiveWithin(t, time.Second, "the PUT of the retirement's set",
+	second := testwait.ReceiveWithin(t, time.Second, "the PUT of the failure's set",
 		"the row waits for the lease of the first send to lapse", d.arrived)
 	if len(second.holders) != 0 {
-		t.Fatalf("the second PUT carried %+v, want the empty set: the architect's claim retired", second.holders)
+		t.Fatalf("the second PUT carried %+v, want the empty set: the architect's claim failed", second.holders)
 	}
 	if gap := second.at.Sub(answered); gap >= time.Second {
 		t.Fatalf("the second PUT came %s after the first one answered, want less than a second", gap)

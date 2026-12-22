@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+    A person stops the project's controller by pausing its project: an operator's pause asks the
+    controller's live claim to stop as it asks every other role's, ends its session at the end of
+    the turn it is in (a pause cuts no running turn), and holds its start until the resume, when
+    the pause's notice reaches it. The controller's own pause leaves it running, so it can resume
+    the project. Migration 20261222043503 lets a pause record its stop of the controller, whose
+    claim names no issue; its way back deletes those stops.
+time: 2026-12-17T07:36:52Z
+custom:
+    Issue: INFRA-3570

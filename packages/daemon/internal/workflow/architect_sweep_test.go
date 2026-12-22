@@ -217,8 +217,9 @@ func TestArchitectSweepStartPendingHoldsTheRowBackWhileOneIsOnItsWay(t *testing.
 			pending: true, why: "a task of the root's own run at no entry is below no entry the row names",
 		},
 		{
-			name: "a claim that has not confirmed the task of the run before", entry: rowEntry,
-			run: record.RoleRun{Claim: holding(supervise.StateSuspended, supervise.Delivery{Task: "take the tree up", Generation: 1, Entry: 1})},
+			name: "a claim whose session ended holding the task of the run before", entry: rowEntry,
+			run: record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateQueued, Launch: 1,
+				Pending: &supervise.Delivery{Task: "take the tree up", Generation: 1, Entry: 1}}},
 			why: "re-admission ended that run, so its task is no start on its way: the start of the row's entry takes its place in the claim's hands",
 		},
 		{
@@ -239,7 +240,7 @@ func TestArchitectSweepStartPendingHoldsTheRowBackWhileOneIsOnItsWay(t *testing.
 		{
 			name: "a start still queued beside the claim's task of the run before", entry: rowEntry,
 			run: record.RoleRun{Queued: queued,
-				Claim: holding(supervise.StateSuspended, supervise.Delivery{Task: "take the tree up", Generation: 1, Entry: 1})},
+				Claim: holding(supervise.StateQueued, supervise.Delivery{Task: "take the tree up", Generation: 1, Entry: 1})},
 			pending: true, why: "that row is the start of the row's entry, already on its way",
 		},
 		{

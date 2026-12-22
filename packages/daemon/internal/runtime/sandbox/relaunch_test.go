@@ -367,9 +367,9 @@ func TestRetryWaitsForThePreviousTreesSandboxWithoutCharging(t *testing.T) {
 	spec := testSpec(t, reviewer, claim.RoleReviewer, issue)
 	spec.Tree = issue
 	c := supervise.Claim{Token: reviewer, Project: testProject, Issue: issue, Tree: issue,
-		Role: claim.RoleReviewer, State: supervise.StateRetired, Generation: 1}
+		Role: claim.RoleReviewer, State: supervise.StateQueued, Generation: 1}
 	machine, clock := sandboxRelaunchMachine(t, g, spec, c, probe)
-	err := machine.Handle(g.ctx, supervise.RequestAskedRetry{Claim: reviewer, By: supervise.SuspendedByOperator})
+	err := machine.Handle(g.ctx, supervise.RequestAskedRetry{Claim: reviewer, By: supervise.AskedByOperator})
 	wantWaiting := func() {
 		t.Helper()
 		after := machine.Claim()
@@ -403,7 +403,17 @@ func TestRetryWaitsForThePreviousTreesSandboxWithoutCharging(t *testing.T) {
 	}
 }
 
-func TestStaleTreeResumeDoesNotWaitToRelabelTheCurrentSandbox(t *testing.T) {
+// A start of a claim whose tree is not its issue's current home (IssueSandboxHome) is refused and
+// charged: the issue's Sandbox, labelled for the current tree, still runs that tree's roles, and
+// no end of the stale tree's roles frees it, so the uncharged wait for the previous tree's Sandbox
+// (ErrPreviousTreeInUse, TestRetryWaitsForThePreviousTreesSandboxWithoutCharging) would wait for
+// nothing. The current tree's Sandbox keeps its label and its mode, and its pod is not replaced.
+//
+// The claim is queued and was never launched (Generation 0), the claim the store's admission
+// leaves on the tree it was given (store's AdmitClaim moves only a failed claim, or a queued one
+// that launched before, to its issue's current tree), which is how a start of a tree that is no
+// longer its issue's home reaches the runtime. The operator's spawn starts it.
+func TestStaleTreeStartDoesNotWaitToRelabelTheCurrentSandbox(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-209"
 	const reviewer = claim.Token("legion-legion-legion-209-reviewer")
@@ -419,14 +429,18 @@ func TestStaleTreeResumeDoesNotWaitToRelabelTheCurrentSandbox(t *testing.T) {
 	g.launcher(reviewer)
 	spec := testSpec(t, reviewer, claim.RoleReviewer, issue)
 	c := supervise.Claim{Token: reviewer, Project: testProject, Issue: issue, Tree: testTree,
-		Role: claim.RoleReviewer, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased, Generation: 1}
+		Role: claim.RoleReviewer, State: supervise.StateQueued}
+	if c.Launched() || spec.Tree == issue {
+		t.Fatalf("premise: the claim is launched (%t) or its launch is of the issue's current tree %s (%s): the store would not leave it on a stale tree",
+			c.Launched(), issue, spec.Tree)
+	}
 	machine, clock := sandboxRelaunchMachine(t, g, spec, c, time.Minute)
 
-	err := machine.Handle(g.ctx, supervise.RequestRuleResume{Claim: reviewer, Reason: "a kept delivery woke the role"})
+	err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: reviewer, Exempt: true})
 	after := machine.Claim()
 	if err == nil || !strings.Contains(after.LastStartFailure, "still runs roles") ||
 		after.State != supervise.StateFailed || after.Budgets.LaunchFailures != 3 || clock.fire != nil {
-		t.Errorf("stale resume = %v; state = %s, launch failures = %d, probe armed = %t, last failure = %q; want a charged refusal and no launch probe",
+		t.Errorf("stale start = %v; state = %s, launch failures = %d, probe armed = %t, last failure = %q; want a charged refusal and no launch probe",
 			err, after.State, after.Budgets.LaunchFailures, clock.fire != nil, after.LastStartFailure)
 	}
 
@@ -438,10 +452,10 @@ func TestStaleTreeResumeDoesNotWaitToRelabelTheCurrentSandbox(t *testing.T) {
 	}
 	s, pod := g.sandbox(name), g.pod(name)
 	if s == nil || pod == nil {
-		t.Fatalf("after stale resume: Sandbox present = %t, pod present = %t", s != nil, pod != nil)
+		t.Fatalf("after stale start: Sandbox present = %t, pod present = %t", s != nil, pod != nil)
 	}
 	if s.Labels[labelTree] != labelValue(issue) || s.mode() != modeRunning || pod.UID != currentPod {
-		t.Fatalf("after stale resume: Sandbox tree = %s, mode = %s, pod = %s; want tree %s, running pod %s",
+		t.Fatalf("after stale start: Sandbox tree = %s, mode = %s, pod = %s; want tree %s, running pod %s",
 			s.Labels[labelTree], s.mode(), pod.UID, issue, currentPod)
 	}
 }
@@ -455,7 +469,7 @@ func sandboxRelaunchMachine(t *testing.T, g *rig, spec runtime.SpawnSpec, c supe
 		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 1, PromptRetires: 1},
 		Timeouts: supervise.Timeouts{Boot: time.Hour, RegistrationIntervals: 1, RPC: time.Hour,
 			Probe: probe, Stop: time.Hour, LaunchBackoff: time.Millisecond},
-		PluginContract: 24, RefreshGate: supervise.NewRefreshGate(0),
+		PluginContract: 24,
 	}, c)
 	if err != nil {
 		t.Fatal(err)
@@ -1319,7 +1333,7 @@ func TestTheSecretsHoldTheLaunchsCredentialsWhenRunningIsPatched(t *testing.T) {
 	spec := workerSpec(t)
 	firstToken := spec.BootToken
 	first := g.spawn(spec)
-	if err := g.r.Suspend(g.ctx, first); err != nil {
+	if err := g.r.Stop(g.ctx, first); err != nil {
 		t.Fatal(err)
 	}
 	spec.Generation, spec.BootToken = 2, "boot-g2"
@@ -1443,7 +1457,7 @@ func TestAPatchIsFencedToTheSandboxItRead(t *testing.T) {
 // would otherwise see no Sandbox (a Probe answering Gone), the Suspended copy a first launch creates,
 // or, for a relaunch over a Sandbox already Running (a Resume after a death, the
 // registration-deadline relaunch, a retry), the Running copy from before the relaunch, which the
-// store then replaces with the relaunch's Suspended patch — and a Suspend that found the pod gone
+// store then replaces with the relaunch's Suspended patch — and a Stop that found the pod gone
 // would read that as already Suspended and write nothing.
 func TestALaunchReturnsOnlyOnceTheSandboxStoreHoldsItsRunningPatch(t *testing.T) {
 	t.Parallel()
@@ -2464,8 +2478,13 @@ type supervisedSandboxStore struct {
 	supervisetest.Holds
 }
 
-func (s *supervisedSandboxStore) AdmitClaim(_ context.Context, c supervise.Claim) (supervise.Claim, error) {
-	s.claim = c
+// AdmitClaim writes c and answers it with the message mark its row holds after the write, as the
+// store does (store.AdmitClaim).
+func (s *supervisedSandboxStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
+	if _, err := s.PutClaim(ctx, c); err != nil {
+		return supervise.Claim{}, err
+	}
+	c.MessageMarkAt = s.claim.MessageMarkAt
 	return c, nil
 }
 
@@ -2489,17 +2508,21 @@ func (s *supervisedSandboxStore) ReleasePodReplacement(_ context.Context, token 
 	return nil
 }
 
-func (s *supervisedSandboxStore) PutClaim(_ context.Context, c supervise.Claim) error {
+// PutClaim writes c as the store does (store.PutClaim): it keeps the row's pod replacement hold
+// only for the locator it was taken for, and keeps or ends the row's message mark by the store's
+// rule, never setting it from c (supervisetest.WrittenMark).
+func (s *supervisedSandboxStore) PutClaim(_ context.Context, c supervise.Claim) (bool, error) {
 	held := s.claim.PodReplacement
 	c.PodReplacement = supervise.PodReplacementHold{}
 	if held.Matches(c.Locator) {
 		c.PodReplacement = held
 	}
+	c.MessageMarkAt = supervisetest.WrittenMark(s.claim, s.claim.Token == c.Token, c)
 	s.claim = c
-	return nil
+	return c.Over, nil
 }
 
-func (s *supervisedSandboxStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {
+func (s *supervisedSandboxStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, bool, error) {
 	return s.Holds.ReleaseWith(ctx, s.PutClaim, c, holds)
 }
 
@@ -2507,11 +2530,11 @@ func (*supervisedSandboxStore) PutDelivery(context.Context, claim.Token, supervi
 	return nil
 }
 
-func (s *supervisedSandboxStore) PutClaimAndDelivery(_ context.Context, c supervise.Claim, _ supervise.Delivery) error {
+func (s *supervisedSandboxStore) PutClaimAndDelivery(_ context.Context, c supervise.Claim, _ supervise.Delivery) (bool, error) {
 	return s.PutClaim(context.Background(), c)
 }
 
-func (s *supervisedSandboxStore) RetireDelivery(_ context.Context, c supervise.Claim, _ string) error {
+func (s *supervisedSandboxStore) RetireDelivery(_ context.Context, c supervise.Claim, _ string) (bool, error) {
 	return s.PutClaim(context.Background(), c)
 }
 

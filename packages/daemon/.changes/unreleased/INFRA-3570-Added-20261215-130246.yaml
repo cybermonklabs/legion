@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  A claim view in `GET /legion/v1/state` and `GET /legion/v1/issues/{key}/record` shows an agent that is coming up: `registrationDeadline`, when the daemon retires and relaunches the agent if it has not registered and said it is ready by then; `launchFailures`, the claim's failed launches since its agent was last ready or the claim was last retried (a production check's retry of a claim whose launches ran out keeps it one short of the limit); and `launchFailureLimit`, the `launch_failure_limit` at which the claim fails (daemon API contract entry `20261222043508`, `claim-registration-view`). The three keys are present only while the claim's machine watches the process the stored claim records, so a launch that waits in the pacing or for its pod's start, and an agent that said it is ready, carry none. A caller below the entry is served none of them.
+time: 2026-12-15T13:02:46Z
+custom:
+  Issue: INFRA-3570

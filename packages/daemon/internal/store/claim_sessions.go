@@ -119,13 +119,15 @@ func (s *Store) ClaimHolds(ctx context.Context, project string, token claim.Toke
 // claim write, by a daemon that stopped between them, would free names other claims may then
 // take, while the next boot takes back for this claim every one nobody took: a release undone with
 // no line that says so (review of #4355). A claim write the store refuses rolls the delete back
-// with it, so every name stays held, and the operator runs the release again.
-func (s *Store) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {
+// with it, so every name stays held, and the operator runs the release again. Where the release
+// lands it answers the over mark its claim write left (putClaim).
+func (s *Store) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, bool, error) {
 	kinds, names := make([]string, len(holds)), make([]string, len(holds))
 	for i, h := range holds {
 		kinds[i], names[i] = string(h.Kind), h.Name
 	}
 	var freed []supervise.Hold
+	var over bool
 	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `delete from claim_sessions h
 			using unnest($3::text[], $4::text[]) as f(kind, name)
@@ -137,12 +139,15 @@ func (s *Store) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []sup
 		if freed, err = pgx.CollectRows(rows, scanHold); err != nil {
 			return err
 		}
-		return s.putClaim(ctx, tx, c)
+		var written rowWritten
+		written, err = s.putClaim(ctx, tx, c)
+		over = written.over
+		return err
 	}); err != nil {
-		return nil, fmt.Errorf("release the names of %s: %w", c.Token, err)
+		return nil, false, fmt.Errorf("release the names of %s: %w", c.Token, err)
 	}
 	slices.SortFunc(freed, supervise.CompareHolds)
-	return freed, nil
+	return freed, over, nil
 }
 
 // scanHold reads a row of kind and name as a supervise.Hold.
@@ -155,8 +160,8 @@ func scanHold(row pgx.CollectableRow) (supervise.Hold, error) {
 // SessionConflict is one name of a session (supervise.Hold) that claims of a project record without
 // holding it: a name the table holds for no claim (Holder empty), or one it holds for another claim,
 // Holder. Claims is every claim not holding it whose current session records it, which the daemon
-// suspends at boot; Abandoned is every claim not holding it that records it only in the session it
-// last abandoned, which nothing resumes or enrolls, so the boot suspends none of them. Unholdable
+// fails at boot; Abandoned is every claim not holding it that records it only in the session it
+// last abandoned, which nothing resumes or enrolls, so the boot fails none of them. Unholdable
 // marks a name no row can hold (supervise.UnholdableNames: longer than claim.MaxSessionNameBytes,
 // or a session file that is not a clean path), which only a daemon from before the hold recorded:
 // Holder is empty, as for a name held for no claim, and Claims is every claim whose current session
@@ -180,14 +185,14 @@ type SessionConflict struct {
 // enrolls it.
 func recordedNames(ctx context.Context, q pgx.Tx, project, dispatchProject string, now time.Time) (current, abandoned, unholdable map[supervise.Hold][]claim.Token, err error) {
 	_, err = storetext.LiveRead(ctx, q, func() (struct{}, error) {
-		rows, err := q.Query(ctx, `with retired_tokens as materialized (`+storetext.ShownRetiredTokens+`)
+		rows, err := q.Query(ctx, `with over_tokens as materialized (`+storetext.ShownOverTokens+`)
 			select token, session, session_file,
 				case when coalesce(abandoned_session ->> 'released', '') = '' then coalesce(abandoned_session ->> 'session', '') else '' end,
 				case when coalesce(abandoned_session ->> 'released', '') = '' then coalesce(abandoned_session ->> 'sessionFile', '') else '' end
 			from (
-				select c.token, c.session, c.session_file, c.abandoned_session from claims c where c.project = $1 and not c.retired
+				select c.token, c.session, c.session_file, c.abandoned_session from claims c where c.project = $1 and not c.over
 				union all
-				select c.token, c.session, c.session_file, c.abandoned_session from retired_tokens r
+				select c.token, c.session, c.session_file, c.abandoned_session from over_tokens r
 				cross join lateral (select token, session, session_file, abandoned_session from claims where token = r.token offset 0) c
 			) shown order by token collate "C"`, project, dispatchProject, now)
 		if err != nil {
@@ -312,7 +317,7 @@ const conflictHoldersQuery = `select r.kind, r.name, h.claim
 // daemon from before the hold let a claim record; and one no row can hold (Unholdable), which such
 // a daemon recorded past the bound or as a path that is not clean. A name no row holds and a row
 // could is not one, since HoldRecordedSessions holds it first. The daemon logs each at boot and
-// suspends the claims whose current session records it, for an operator to settle by hand (the
+// fails the claims whose current session records it, for an operator to settle by hand (the
 // claim_sessions migration gives the steps).
 //
 // It is two reads whatever the project's size: the claims, and the holders of the names they

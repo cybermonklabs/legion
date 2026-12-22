@@ -1139,7 +1139,7 @@ func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T)
 	records := record.NewStore()
 	held := runningRoot(issue, phase.Held)
 	held.Hold = &record.Hold{From: phase.Implementing}
-	suspend, err := record.NewOutboxRow(issue, record.SuperviseRequest{Op: "suspend", Tree: issue, Role: claim.RolePlanner, Generation: 1}, time.Now().UTC())
+	suspend, err := record.NewOutboxRow(issue, record.SuperviseRequest{Op: "end_session", Tree: issue, Role: claim.RolePlanner, Generation: 1}, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1473,6 +1473,9 @@ type daemon struct {
 	// a goroutine that answers the daemon over a worker stream reads it (stepClaimant.serve) to
 	// tell a write the test's own stop failed from one the daemon failed.
 	stopped atomic.Bool
+	// storeOnce opens st, the store stored reads this run's claims from, at stored's first read.
+	storeOnce sync.Once
+	st        *store.Store
 }
 
 // testOwedPassRest is the floor of the rest the owed admission pass keeps in a test's daemon
@@ -1852,9 +1855,9 @@ func (d *daemon) state() api.State {
 	return state
 }
 
-// claims reads the operator's inventory in one request, so the release wave needs no separate
-// database read for each claim on every poll. The inventory omits retired claims from closed trees.
-// Use claim to read those claims by token.
+// claims reads the operator's inventory in one request, so the rig's release waves
+// (idleWakeRig.awaitUnownedReleased) need no separate database read for each claim on every poll.
+// The inventory omits over claims from closed trees. Use claim to read those claims by token.
 func (d *daemon) claims() []api.OperatorClaim {
 	d.t.Helper()
 	status, body := d.request(http.MethodGet, "/legion/v1/operator/claims", nil, true)
@@ -1868,7 +1871,7 @@ func (d *daemon) claims() []api.OperatorClaim {
 	return list.Claims
 }
 
-// claim is the operator's exact-token view, including a retired claim from an ended tree.
+// claim is the operator's exact-token view, including an over claim from an ended tree.
 func (d *daemon) claim(token claim.Token) api.OperatorClaim {
 	d.t.Helper()
 	status, body := d.request(http.MethodGet, "/legion/v1/operator/claims?token="+url.QueryEscape(string(token)), nil, true)
@@ -1882,12 +1885,56 @@ func (d *daemon) claim(token claim.Token) api.OperatorClaim {
 	return listedClaim(d.t, list.Claims, token)
 }
 
+// claimHeldIn is whether the daemon holds a claim in the stored state want, read from served, the
+// claim as the operator's view serves it, and from stored, the state the store holds. The view
+// serves a word, not the stored state: a claim stored in want is served want's word
+// (api.ClaimWordOf) and is in a turn exactly when want is working (api.InTurn). One word stands for
+// more than one stored state (starting for launching, shim_connected and registered; running for
+// ready and idle out of a turn), so a check whose subject is the exact state passes stored, which
+// reads the store (storedClaimState) and must answer want as well; a check that needs only the word
+// and the turn passes nil. The machine publishes a claim once its write has answered, a write the
+// store did not take among them (supervise's publishAnswered), so a check that reads both passes
+// once the store holds want too.
+func claimHeldIn(served api.OperatorClaim, want supervise.ClaimState, stored func() supervise.ClaimState) bool {
+	if served.State != string(api.ClaimWordOf(want)) || served.InTurn != api.InTurn(want) {
+		return false
+	}
+	return stored == nil || stored() == want
+}
+
+// stored is a reader of token's state as this run's database holds it (storedClaimState over
+// storePool), the stored argument of claimHeldIn.
+func (d *daemon) stored(token claim.Token) func() supervise.ClaimState {
+	return func() supervise.ClaimState {
+		d.t.Helper()
+		return storedClaimState(d.t, d.storePool(), token)
+	}
+}
+
+// storePool is a pool of the test's own on this run's database, opened at its first use and closed
+// when the test ends, so a wait that polls the store opens no pool per poll.
+func (d *daemon) storePool() *store.Pool {
+	d.t.Helper()
+	d.storeOnce.Do(func() {
+		st, err := store.Open(context.Background(), d.cfg.PostgresDSN)
+		if err != nil {
+			d.t.Fatalf("open a store on the daemon's database: %v", err)
+		}
+		d.t.Cleanup(st.Close)
+		d.st = st
+	})
+	if d.st == nil {
+		d.t.Fatal("the store on the daemon's database did not open")
+	}
+	return d.st.Pool()
+}
+
 func TestTheClaimHelperReadsOneTokenAndTheInventoryStillReadsAll(t *testing.T) {
 	t.Parallel()
 	const token claim.Token = "legion-legion-legion-3-reviewer"
 	claims := []api.OperatorClaim{
-		{Token: token, State: string(supervise.StateWorking), Session: "kept-session"},
-		{Token: "legion-legion-legion-4-planner", State: string(supervise.StateRetired)},
+		{Token: token, State: string(api.ClaimWordOf(supervise.StateWorking)), InTurn: true, Session: "kept-session"},
+		{Token: "legion-legion-legion-4-planner", State: string(api.ClaimWordOf(supervise.StateQueued))},
 	}
 	for _, single := range []bool{true, false} {
 		t.Run(strconv.FormatBool(single), func(t *testing.T) {
@@ -1912,11 +1959,11 @@ func TestTheClaimHelperReadsOneTokenAndTheInventoryStillReadsAll(t *testing.T) {
 			defer server.Close()
 			d := &daemon{t: t, client: server.Client(), base: server.URL}
 			if single {
-				if got := d.claim(token); got.Token != token || got.State != "working" || got.Session != "kept-session" {
+				if got := d.claim(token); got.Token != token || !claimHeldIn(got, supervise.StateWorking, nil) || got.Session != "kept-session" {
 					t.Fatalf("single claim = %+v, want the requested working claim on its kept session", got)
 				}
-			} else if got := d.claims(); len(got) != 2 || got[0].Token != token || got[1].State != "retired" {
-				t.Fatalf("inventory = %+v, want both working and retired claims", got)
+			} else if got := d.claims(); len(got) != 2 || got[0].Token != token || !claimHeldIn(got[1], supervise.StateQueued, nil) {
+				t.Fatalf("inventory = %+v, want both working and queued claims", got)
 			}
 		})
 	}

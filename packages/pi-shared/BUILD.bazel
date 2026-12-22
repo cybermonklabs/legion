@@ -20,7 +20,6 @@ _LANE_DATA = glob(["**"]) + [
     "//packages/claude-envoy:reads_pi_shared_community",
     "//packages/contracts:daemon_api_fixtures",
     "//packages/daemon/internal/prompts:markdown",
-    "//packages/daemon/internal/workflow:reads_pi_shared",
     "//packages/daemon/internal/workspace:reads_pi_shared",
     "//packages/envoy-client:test_support",
     "//packages/pi-legion:reads_pi_shared",

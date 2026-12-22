@@ -33,7 +33,7 @@ func TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore(t *test
 	if retry.Entry != 3 || !retry.ResendEntry {
 		t.Fatalf("the start after the implementer's failed claim = %+v; want entry 3 owed again", retry)
 	}
-	putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateIdle, "")
+	putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateIdle)
 	pwDeliver(t, pool, spParent, token, retry)
 
 	pwApplied(t, pool, admission, "api", "implemented", intake.HandoffComplete{Generation: 1, Issue: spParent,
@@ -43,7 +43,7 @@ func TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore(t *test
 		t.Fatalf("the parent after the implementer's completion = phase %s, want testing", got.Phase)
 	}
 	tester := pwRoleToken(t, spParent, claim.RoleTester)
-	putWorkerClaim(t, pool, spParent, spParent, claim.RoleTester, 1, supervise.StateIdle, "")
+	putWorkerClaim(t, pool, spParent, spParent, claim.RoleTester, 1, supervise.StateIdle)
 	pwDeliver(t, pool, spParent, tester, pnWorkerStart(t, pool, spParent, claim.RoleTester))
 	pwApplied(t, pool, admission, "api", "failed", intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester,
 		Claim: tester, Summary: "a check failed", Verdict: "fail", Commit: "head-42",

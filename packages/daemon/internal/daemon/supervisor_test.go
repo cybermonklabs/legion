@@ -223,25 +223,37 @@ func (s *relaunchingStore) ClaimByBootTokenHash(_ context.Context, hash []byte) 
 	return supervise.Claim{}, false, nil
 }
 
-func (s *relaunchingStore) PutClaim(_ context.Context, c supervise.Claim) error {
+// PutClaim writes c as the store does (store.PutClaim): it keeps the row's pod replacement hold
+// only for the locator it was taken for, and keeps or ends the row's message mark by the store's
+// rule, never setting it from c (supervisetest.WrittenMark).
+func (s *relaunchingStore) PutClaim(_ context.Context, c supervise.Claim) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	held := s.current.PodReplacement
+	row := s.current
 	c.PodReplacement = supervise.PodReplacementHold{}
-	if held.Matches(c.Locator) {
-		c.PodReplacement = held
+	if row.PodReplacement.Matches(c.Locator) {
+		c.PodReplacement = row.PodReplacement
 	}
+	c.MessageMarkAt = supervisetest.WrittenMark(row, row.Token == c.Token, c)
 	s.currentHash = c.BootTokenHash
 	s.current = c
-	return nil
+	return c.Over, nil
 }
 
-func (s *relaunchingStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {
+func (s *relaunchingStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, bool, error) {
 	return s.Holds.ReleaseWith(ctx, s.PutClaim, c, holds)
 }
 
+// AdmitClaim writes c and answers it with the message mark its row holds after the write, as the
+// store does (store.AdmitClaim).
 func (s *relaunchingStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
-	return c, s.PutClaim(ctx, c)
+	if _, err := s.PutClaim(ctx, c); err != nil {
+		return supervise.Claim{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c.MessageMarkAt = s.current.MessageMarkAt
+	return c, nil
 }
 
 func (s *relaunchingStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
@@ -272,11 +284,11 @@ func (s *relaunchingStore) PutDelivery(context.Context, claim.Token, supervise.D
 	return nil
 }
 
-func (s *relaunchingStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, _ supervise.Delivery) error {
+func (s *relaunchingStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, _ supervise.Delivery) (bool, error) {
 	return s.PutClaim(ctx, c)
 }
 
-func (s *relaunchingStore) RetireDelivery(ctx context.Context, c supervise.Claim, _ string) error {
+func (s *relaunchingStore) RetireDelivery(ctx context.Context, c supervise.Claim, _ string) (bool, error) {
 	return s.PutClaim(ctx, c)
 }
 
@@ -313,8 +325,8 @@ func (s *relaunchingStore) ReadClaim(_ context.Context, token claim.Token) (supe
 // once restoration ends and judges generation 1's hello by that second resolve. This process
 // writes generation 1's claim before generation 2's however the claim reaches the restart:
 // supervisor.restore rewrites one stored launching, or queued after a release, to
-// StateLaunchUncertain, and one already stored StateLaunchUncertain is written by its release
-// (supervise's ReleaseUncertainLaunch), before the launch writes generation 2. Every write goes
+// StateLaunching, and one already stored StateLaunching is written by its release
+// (supervise's ReleaseUnfinishedLaunch), before the launch writes generation 2. Every write goes
 // through the Recording-wrapped store, which records generation 1's hash in this process's own
 // BootTokens though it never minted it, so the second resolve comes back Stale, refused as "stale
 // worker generation", and generation 2's own, freshly minted hello is accepted.
@@ -326,12 +338,14 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 		err   error
 	}
 	rewrite := func(ctx context.Context, recording supervise.Store, c supervise.Claim) error {
-		c.State = supervise.StateLaunchUncertain
-		return recording.PutClaim(ctx, c)
+		c.State = supervise.StateLaunching
+		_, err := recording.PutClaim(ctx, c)
+		return err
 	}
 	release := func(ctx context.Context, recording supervise.Store, c supervise.Claim) error {
 		c.State = supervise.StateQueued
-		return recording.PutClaim(ctx, c)
+		_, err := recording.PutClaim(ctx, c)
+		return err
 	}
 
 	for _, tc := range []struct {
@@ -343,7 +357,7 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 	}{
 		{name: "generation 1 stored launching: restore's rewrite records it", seeded: supervise.StateLaunching, first: rewrite},
 		{name: "generation 1 stored queued after a release: restore's rewrite records it", seeded: supervise.StateQueued, first: rewrite},
-		{name: "generation 1 stored launch_uncertain: its release records it", seeded: supervise.StateLaunchUncertain, first: release},
+		{name: "generation 1 stored launching with no process: its release records it", seeded: supervise.StateLaunching, first: release},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &relaunchingStore{}
@@ -359,7 +373,7 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 				Token: claim.Token("a-claim"), Generation: 1, BootTokenHash: supervise.HashBootToken(boot1),
 				State: tc.seeded,
 			}
-			if err := store.PutClaim(ctx, generation1); err != nil {
+			if _, err := store.PutClaim(ctx, generation1); err != nil {
 				t.Fatalf("write generation 1's claim: %v", err)
 			}
 
@@ -386,7 +400,7 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 			if err := tc.first(ctx, recording, generation1); err != nil {
 				t.Fatalf("write generation 1's claim: %v", err)
 			}
-			if err := recording.PutClaim(ctx, supervise.Claim{
+			if _, err := recording.PutClaim(ctx, supervise.Claim{
 				Token: claim.Token("a-claim"), Generation: 2, BootTokenHash: supervise.HashBootToken(boot2),
 			}); err != nil {
 				t.Fatalf("write generation 2's claim: %v", err)
@@ -468,8 +482,8 @@ func TestHelloResolverHoldsAShimThePaneUserRuntimeHasNotConfirmed(t *testing.T) 
 // A registration in flight when the daemon's stop cuts its launch short — the process the launch
 // started registered while the launch still waited on the runtime — is refused, and the claim is
 // stored as the launch left it: launching at that generation with no process, no session and no
-// capability. The next boot's restore finds it an unfinished launch, puts it back to
-// launch_uncertain and relaunches it once its orphan reconciliation has run. A registration recorded
+// capability. The next boot's restore finds it an unfinished launch, keeps it launching with no
+// process and relaunches it once its orphan reconciliation has run. A registration recorded
 // instead would store the claim registered with no process, which restore keeps as it is, arming
 // a registration deadline that has no process to probe or retire.
 func TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinishedLaunch(t *testing.T) {
@@ -539,15 +553,15 @@ func TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinis
 	if len(unfinished) != 1 || unfinished[0] != token {
 		t.Fatalf("the next boot's unfinished launches = %v, want %s", unfinished, token)
 	}
-	if restored, _ := next.Machine(token); restored.Claim().State != supervise.StateLaunchUncertain || restored.Claim().Locator != nil {
-		t.Fatalf("the next boot restored %+v, want launch_uncertain with no process", restored.Claim())
+	if restored, _ := next.Machine(token); restored.Claim().State != supervise.StateLaunching || restored.Claim().Locator != nil {
+		t.Fatalf("the next boot restored %+v, want launching with no process", restored.Claim())
 	}
 }
 
 // A claim a daemon stored live past launching with no process recorded — registered, say, by a
 // daemon whose fence let a registration through at a launch that recorded none — is an unfinished
 // launch too: no process is known for it, so nothing could probe, retire or relaunch it. The boot's
-// restore puts it back to launch_uncertain, in the store and in the claims the boot's later passes
+// restore puts it back to launching with no process, in the store and in the claims the boot's later passes
 // read, logs it with the state it was stored in, and the boot relaunches its session once its
 // orphan reconciliation has run.
 func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunched(t *testing.T) {
@@ -585,23 +599,23 @@ func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunche
 				t.Fatalf("the unfinished launches = %v, want %s", unfinished, token)
 			}
 			m, _ := sup.Machine(token)
-			if c := m.Claim(); c.State != supervise.StateLaunchUncertain || c.Locator != nil || len(c.CapabilityHash) != 0 || c.Enrollment != nil {
-				t.Fatalf("restored %+v, want launch_uncertain with no process, capability or enrollment", c)
+			if c := m.Claim(); c.State != supervise.StateLaunching || c.Locator != nil || len(c.CapabilityHash) != 0 || c.Enrollment != nil {
+				t.Fatalf("restored %+v, want launching with no process, capability or enrollment", c)
 			}
 			store.mu.Lock()
 			written := store.claims[token]
 			store.mu.Unlock()
-			if written.State != supervise.StateLaunchUncertain || len(written.CapabilityHash) != 0 || written.Enrollment != nil {
-				t.Fatalf("the store holds %+v, want launch_uncertain with no capability or enrollment", written)
+			if written.State != supervise.StateLaunching || len(written.CapabilityHash) != 0 || written.Enrollment != nil {
+				t.Fatalf("the store holds %+v, want launching with no capability or enrollment", written)
 			}
-			if claims[0].State != supervise.StateLaunchUncertain || len(claims[0].CapabilityHash) != 0 || claims[0].Enrollment != nil {
-				t.Fatalf("the boot's claims hold %+v, want launch_uncertain with no capability or enrollment for its later passes", claims[0])
+			if claims[0].State != supervise.StateLaunching || len(claims[0].CapabilityHash) != 0 || claims[0].Enrollment != nil {
+				t.Fatalf("the boot's claims hold %+v, want launching with no capability or enrollment for its later passes", claims[0])
 			}
 
 			testwait.Eventually(t, "the stale enrollment to be revoked", func() bool {
 				return slices.Equal(enroller.revocations(), []string{enrollment.ID})
 			})
-			if got := logs.String(); !strings.Contains(got, "restoring a launch the previous daemon did not finish as launch_uncertain") ||
+			if got := logs.String(); !strings.Contains(got, "restoring a launch the previous daemon did not finish as launching") ||
 				!strings.Contains(got, "stored="+string(state)) {
 				t.Errorf("logged %q, want the repair named with the state it was stored in", got)
 			}
@@ -623,7 +637,7 @@ func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunche
 }
 
 // recordingEnroller makes restore prove that it revokes an enrollment belonging to a process it
-// can no longer record before it makes that claim launch_uncertain.
+// can no longer record before it stores that claim launching with no process.
 type recordingEnroller struct {
 	mu      sync.Mutex
 	revoked []string

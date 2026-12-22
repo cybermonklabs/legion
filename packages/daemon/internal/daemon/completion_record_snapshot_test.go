@@ -54,7 +54,7 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 	const key = "LEGION-390"
 	const token claim.Token = "legion-legion-legion-390-implementer"
 	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-300", Issue: key,
-		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateRetired}
+		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateQueued}
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		if err := records.PutStanding(ctx, tx, observedIssue(key, "LEGION-300", "LEGION-300", "testing", phase.Testing),
 			record.PhaseCopy{Phase: phase.Testing}); err != nil {
@@ -79,16 +79,17 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 			StepTask: "a", StepPlace: 2, Entry: 1, EntryRaisedAt: observedAt}); err != nil {
 			return err
 		}
-		if _, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"),
+		_, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"),
 			record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.RunStart{Claim: token, StartedAt: observedAt,
 				Entry: record.RunEntry{Entry: 1}, Record: func(record.StepRef) record.StepRecord {
 					return record.StepRecord{Task: "a", Step: 2, Kind: record.PlaceStep, Role: string(claim.RoleTester),
 						Agent: string(token), Generation: 1, StartedAt: &observedAt}
-				}}); err != nil {
-			return err
-		}
-		return r.claims.PutClaimTx(ctx, tx, c)
+				}})
+		return err
 	})
+	if _, err := r.claims.PutClaim(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
 
 	held := &completionHeldSource{StateSource: r.src, read: make(chan struct{}), release: make(chan struct{}, 1)}
 	t.Cleanup(func() { close(held.release) })
@@ -104,9 +105,13 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 	go func() { answered <- request() }()
 	testwait.Receive(t, "the real state source to read its claims and issue", held.read)
 
-	// The issue, retained claim entry, latest phases row, task places and stored run change in one
-	// transaction, without changing the claim's immutable primary role. The retained snapshot must
-	// still name the testing run; a retro read outside it also changes false to true.
+	// The retained claim entry changes, then the issue, latest phases row, task places and stored run
+	// change in one transaction, without changing the claim's immutable primary role. The retained
+	// snapshot must still name the testing run; a retro read outside it also changes false to true.
+	c.ServingGeneration, c.ServedEntry = 1, 2
+	if _, err := r.claims.PutClaim(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
 	r.commit(t, r.scoped, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 		issue, err := records.Issue(ctx, tx, key)
 		if err != nil {
@@ -114,10 +119,6 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 		}
 		issue.Phase = phase.Merging
 		if err := records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.Merging}); err != nil {
-			return err
-		}
-		c.ServingGeneration, c.ServedEntry = 1, 2
-		if err := r.claims.PutClaimTx(ctx, tx, c); err != nil {
 			return err
 		}
 		prior, found, err := records.RunOfClaim(ctx, tx, key, 1, token)

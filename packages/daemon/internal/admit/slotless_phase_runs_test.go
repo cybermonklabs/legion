@@ -357,7 +357,7 @@ func TestTheRepairReachesAWorkerInASlotlessPhase(t *testing.T) {
 		seedTreeAndMember(t, pool, row.root, row.key, row.stands, 1, false)
 		// A worker the daemon suspended holds no task it still works, and its claim was queued no
 		// task of the entry its run stands on, which is the state this repair exists for.
-		token := putWorkerClaim(t, pool, row.root, row.key, row.role, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
+		token := putWorkerClaim(t, pool, row.root, row.key, row.role, 1, supervise.StateQueued)
 		seedStandingEntry(t, pool, record.PhaseRow{Issue: row.key, Role: row.role, Claim: token}, seededEntry, seededEntryTask(row.key), fixedNow)
 		if starts := startsOf(t, pool, row.key); len(starts) != 0 {
 			t.Fatalf("the starts of %s before the pass = %+v, want none: the row's own premise", row.key, starts)

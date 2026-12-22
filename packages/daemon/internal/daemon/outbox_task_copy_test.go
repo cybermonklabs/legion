@@ -183,13 +183,16 @@ func TestTheRemovalOfAWorkingCopyFinishesWithoutActingWhereALiveTaskHoldsItOrAPo
 
 // A removal waits while the process that worked in the working copy may still run: while an older
 // step_stop row of the issue, the stop of the removed task's step, is still queued; and while a
-// claim of the issue holds a pending delivery on the branch, whose turn works in that copy and whose
-// send would make it again. A step_stop queued after the removal, one of another issue and a
-// suspend hold nothing back. Once the claim's delivery is retired, the copy goes.
+// claim of the issue that is not over (claims.over) holds a pending delivery on the branch, whose
+// turn works in that copy and whose send would make it again. A queued claim whose issue is still
+// in the workflow is not over: its next start delivers on that branch, so it holds the removal back
+// too. A step_stop queued after the removal, one of another issue and an end_session of another
+// role hold nothing back. Once the claim is over, its tree closed, the copy goes.
 //
 // The fault it catches is a working copy removed under the agent that works in it (its controls:
 // the executor without the step_stop's read, and without the read of the claims' deliveries; each
-// removes legion-208.b while the test expects a wait).
+// removes legion-208.b while the test expects a wait), and a removal that waits for ever on a
+// claim the desired state can no longer start.
 func TestTheRemovalOfAWorkingCopyWaitsForTheStopOfItsStepAndForAnyDeliveryOnItsBranch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -197,7 +200,7 @@ func TestTheRemovalOfAWorkingCopyWaitsForTheStopOfItsStepAndForAnyDeliveryOnItsB
 	stop := record.SuperviseRequest{Op: "step_stop", Tree: copyIssue.Tree, Role: claim.RoleImplementer, Generation: 1, Reason: "task b was stopped"}
 	older := rig.enqueue(t, copyIssue.Key, stop)
 	rig.enqueue(t, "LEGION-209", stop)
-	rig.enqueue(t, copyIssue.Key, record.SuperviseRequest{Op: "suspend", Tree: copyIssue.Tree, Role: claim.RoleTester, Generation: 1})
+	rig.enqueue(t, copyIssue.Key, record.SuperviseRequest{Op: "end_session", Tree: copyIssue.Tree, Role: claim.RoleTester, Generation: 1})
 	row := rig.enqueue(t, copyIssue.Key, record.TaskCopyRemove{Task: "b", Branch: "legion/LEGION-208.b"})
 	rig.enqueue(t, copyIssue.Key, stop)
 	if err := rig.runner.execute(ctx, row); !errors.Is(err, wait.ErrWaiting) || len(rig.removed) != 0 {
@@ -225,7 +228,31 @@ func TestTheRemovalOfAWorkingCopyWaitsForTheStopOfItsStepAndForAnyDeliveryOnItsB
 		t.Fatalf("the removal with a delivery pending on b's branch = %v (removed %+v), want a wait and nothing removed", err, rig.removed)
 	}
 
-	// The claim's process goes with its tree's close, the expiry of the tree's linger.
+	// The implementer's session ends while its issue stays in the workflow: the claim is queued
+	// with its delivery kept, as the store records it, and is not over, so it still holds the
+	// removal back.
+	if err := rig.runner.execute(ctx, mustOutboxRow(t, copyIssue.Key, record.SuperviseRequest{Op: "end_session", Tree: copyIssue.Tree,
+		Role: claim.RoleImplementer, Generation: 1, Reason: "the implementer's session ends"}, time.Now())); err != nil {
+		t.Fatalf("end the implementer's session: %v", err)
+	}
+	if held := machine.Claim(); held.State != supervise.StateQueued || held.Pending == nil || held.Pending.Branch != "legion/LEGION-208.b" {
+		t.Fatalf("premise: the implementer's claim is queued with its delivery on legion/LEGION-208.b kept, claim %+v", held)
+	}
+	st, err := store.Open(ctx, rig.pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	if _, err := st.PutClaim(ctx, machine.Claim()); err != nil {
+		t.Fatalf("record the implementer's claim: %v", err)
+	}
+	if err := rig.runner.execute(ctx, row); !errors.Is(err, wait.ErrWaiting) || len(rig.removed) != 0 {
+		t.Fatalf("the removal with a delivery pending on b's branch of a queued claim that is not over = %v (removed %+v), want a wait and nothing removed",
+			err, rig.removed)
+	}
+
+	// The tree closes at the expiry of its linger: the issue leaves the workflow for good, so the
+	// store marks the queued claim over, and the close ends nothing more of it.
 	until := time.Now().Add(-time.Minute)
 	closing := copyIssue
 	closing.Phase, closing.Status, closing.LingerUntil = phase.Done, "done", &until
@@ -234,11 +261,15 @@ func TestTheRemovalOfAWorkingCopyWaitsForTheStopOfItsStepAndForAnyDeliveryOnItsB
 		Role: claim.RoleImplementer, Generation: 1, Linger: 1}, time.Now())); err != nil {
 		t.Fatalf("close the implementer's claim: %v", err)
 	}
-	if held := machine.Claim(); held.State != supervise.StateRetired {
-		t.Fatalf("premise: the implementer's claim is retired by its tree's close, claim %+v", held)
+	if held := machine.Claim(); held.State != supervise.StateQueued {
+		t.Fatalf("premise: the implementer's claim is queued, its session ended by its tree's close, claim %+v", held)
+	}
+	var over bool
+	if err := rig.pool.QueryRow(ctx, `select over from claims where token = $1`, string(token)).Scan(&over); err != nil || !over {
+		t.Fatalf("premise: the store marks the implementer's claim over once its tree closed: over %t, %v", over, err)
 	}
 	if err := rig.runner.execute(ctx, row); err != nil {
-		t.Fatalf("the removal once the delivery is retired: %v", err)
+		t.Fatalf("the removal once the claim is over: %v", err)
 	}
 	if want := []workspace.Workspace{rig.taskCopy(t, "legion/LEGION-208.b")}; !reflect.DeepEqual(rig.removed, want) {
 		t.Fatalf("the working copies removed = %+v, want b's, %+v", rig.removed, want)

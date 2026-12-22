@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -142,7 +143,7 @@ func otherProjectsStep(t *testing.T, h *harness) supervise.Claim {
 	}); err != nil {
 		t.Fatalf("seed the implementer's row of ACME-7: %v", err)
 	}
-	if err := h.store.PutClaim(h.ctx, supervise.Claim{Token: acmeImplementer, Project: "acme", Tree: "ACME-7", Issue: "ACME-7",
+	if _, err := h.store.PutClaim(h.ctx, supervise.Claim{Token: acmeImplementer, Project: "acme", Tree: "ACME-7", Issue: "ACME-7",
 		Role: claim.RoleImplementer, Generation: 1, Session: "ses-acme", State: supervise.StateIdle}); err != nil {
 		t.Fatalf("put ACME's claim: %v", err)
 	}
@@ -260,11 +261,12 @@ func (p runsReadTwice) OpenRuns(ctx context.Context, tx pgx.Tx, issues []string)
 // An operator's spawn of (LEGION-209, tester) acts on the claim that works the tester's step, and
 // a later entry of that step that commits for another agent after the route read the claim and
 // before it launched it moves the step from under the request: the spawn is refused 409, launches
-// nothing and gives the operator's task to no one, and the claim it had just created is retired,
-// so no tree waits on it. The route reads the step's claim again once it holds the claim's machine
-// (supervise.Standing), and the refusal is that judgment's: the record here answers no read after
-// it, and a route that read the step again to word its answer would answer 500. The control is
-// the same spawn with nothing moving: it launches key a's agent as the tester.
+// nothing and gives the operator's task to no one, and the claim it had just created is released
+// and stays queued, running nothing, so no tree waits on it; the refusal says so. The route reads
+// the step's claim again once it holds the claim's machine (supervise.Standing), and the refusal
+// is that judgment's: the record here answers no read after it, and a route that read the step
+// again to word its answer would answer 500. The control is the same spawn with nothing moving: it
+// launches key a's agent as the tester.
 func TestAnOperatorsSpawnWhoseStepMovesUnderItLaunchesNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -306,11 +308,14 @@ func TestAnOperatorsSpawnWhoseStepMovesUnderItLaunchesNothing(t *testing.T) {
 			if recorder.Code != http.StatusConflict {
 				t.Fatalf("the spawn = %d; body %s; want 409 on the machine's refusal alone: the step moved to %s", recorder.Code, recorder.Body, later)
 			}
+			if want := "It released the claim it stored, which stays queued."; !strings.Contains(recorder.Body.String(), want) {
+				t.Errorf("the refusal %s does not say %q", recorder.Body, want)
+			}
 			if len(launched) != 0 || len(h.runtime.CallsOf("Resume")) != 0 {
 				t.Fatalf("the spawn launched %+v and resumed %+v, want nothing: the step it was for moved to %s", launched, h.runtime.CallsOf("Resume"), later)
 			}
-			if m, ok := h.supervisor.Machine(keyed); ok && (m.Claim().State != supervise.StateRetired || m.Claim().Pending != nil) {
-				t.Fatalf("the claim the spawn created is %s holding %+v, want it retired holding no task", m.Claim().State, m.Claim().Pending)
+			if m, ok := h.supervisor.Machine(keyed); ok && (m.Claim().State != supervise.StateQueued || m.Claim().Pending != nil) {
+				t.Fatalf("the claim the spawn created is %s holding %+v, want it queued holding no task", m.Claim().State, m.Claim().Pending)
 			}
 		})
 	}

@@ -72,7 +72,7 @@ func TestTheClaimsPodEndArrivesWith20261111091500(t *testing.T) {
 	// between the pod's death and the moment the relaunch budget runs out.
 	const evicted = "Evicted: The node was low on resource: ephemeral-storage. Container roles was using 48Gi, which exceeds its request of 0."
 	migrated.PodEnd = evicted
-	if err := store.PutClaim(ctx, *migrated); err != nil {
+	if _, err := store.PutClaim(ctx, *migrated); err != nil {
 		t.Fatalf("write the claim with its pod end: %v", err)
 	}
 	again, err := everyStoredClaim(ctx, store)

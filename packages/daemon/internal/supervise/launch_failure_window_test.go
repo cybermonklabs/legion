@@ -43,7 +43,7 @@ func windowHarnessOf(t *testing.T, c Claim, paced bool) *harness {
 	}
 	windowLimits(&h.deps)
 	h.token = c.Token
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -143,7 +143,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		h.wantState(StateFailed)
 
 		h.advance(time.Minute)
-		h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByController})
+		h.must(RequestAskedRetry{Claim: h.token, By: AskedByController})
 
 		h.wantStarts(h.token, failureLimit+1)
 		h.wantBudgets(Budgets{})
@@ -159,7 +159,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		h.must(RequestRetry{Claim: h.token})
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
 
-		h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByController})
+		h.must(RequestAskedRetry{Claim: h.token, By: AskedByController})
 
 		h.wantStarts(h.token, 1)
 		h.wantState(StateLaunching)
@@ -180,7 +180,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		h.must(RequestRetry{Claim: h.token})
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
 
-		if err := h.m.ForgetLaunchFailures(h.ctx, string(SuspendedByOperator)); err != nil {
+		if _, err := h.m.PrepareAskedRetry(h.ctx, AskedByOperator, false); err != nil {
 			t.Fatalf("empty the window: %v", err)
 		}
 		h.advance(0)
@@ -197,7 +197,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 
 	t.Run("a person's retry that empties the window of a failed claim lets the workflow's retry launch it", func(t *testing.T) {
 		h := windowHarnessOf(t, failedWithinTheHour(failureLimit), true)
-		if err := h.m.ForgetLaunchFailures(h.ctx, string(SuspendedByOperator)); err != nil {
+		if _, err := h.m.PrepareAskedRetry(h.ctx, AskedByOperator, false); err != nil {
 			t.Fatalf("empty the window: %v", err)
 		}
 		h.wantState(StateFailed)
@@ -226,7 +226,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
 		h.wantBudgets(Budgets{})
 
-		h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestAskedRetry{Claim: h.token, By: AskedByOperator})
 
 		h.wantStarts(h.token, 1)
 		h.wantState(StateLaunching)
@@ -418,15 +418,15 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		h := windowHarnessOf(t, held, true)
 		h.must(RequestRetry{Claim: h.token})
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
-		h.must(RequestSuspend{Claim: h.token, Reason: "the tree of LEGION-209 is parked", By: SuspendedByDaemon})
-		h.wantState(StateSuspended)
+		h.must(RequestEnd{Claim: h.token, Reason: "the tree of LEGION-209 is parked"})
+		h.wantState(StateQueued)
 		return h
 	}
 
 	t.Run("a re-admission's resume of a claim its tree's park suspended while it waited out the hour launches it at once", func(t *testing.T) {
 		h := parkedWhileHeld(t, nil)
 
-		h.must(RequestRuleResume{Claim: h.token, Reason: "the re-admission's start", Readmission: readmitted})
+		h.must(RequestSpawn{Claim: h.token, Readmission: readmitted})
 
 		h.wantStarts(h.token, 1)
 		h.wantState(StateLaunching)
@@ -438,13 +438,13 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 	t.Run("a resume by rule of a re-admission the claim took waits out the hour, and a later one launches it", func(t *testing.T) {
 		h := parkedWhileHeld(t, took(readmitted))
 
-		h.must(RequestRuleResume{Claim: h.token, Reason: "the re-admission's start again", Readmission: readmitted})
+		h.must(RequestSpawn{Claim: h.token, Readmission: readmitted})
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
 
-		h.must(RequestSuspend{Claim: h.token, Reason: "the tree of LEGION-209 is parked again", By: SuspendedByDaemon})
-		h.wantState(StateSuspended)
+		h.must(RequestEnd{Claim: h.token, Reason: "the tree of LEGION-209 is parked again"})
+		h.wantState(StateQueued)
 		later := Readmission{Issue: "LEGION-209", Seq: 15}
-		h.must(RequestRuleResume{Claim: h.token, Reason: "the later re-admission's start", Readmission: later})
+		h.must(RequestSpawn{Claim: h.token, Readmission: later})
 
 		h.wantStarts(h.token, 1)
 		h.wantState(StateLaunching)
@@ -456,7 +456,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 	t.Run("a resume by rule no re-admission wrote waits out the hour", func(t *testing.T) {
 		h := parkedWhileHeld(t, nil)
 
-		h.must(RequestRuleResume{Claim: h.token, Reason: "a phase start"})
+		h.must(RequestSpawn{Claim: h.token})
 
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
 	})
@@ -493,10 +493,10 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		h.must(RequestRetry{Claim: h.token})
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
 
-		h.must(RequestSuspend{Claim: h.token, Reason: "the operator drains the issue", By: SuspendedByOperator})
+		h.must(RequestEnd{Claim: h.token, Reason: "the daemon drains the issue"})
 
-		h.wantState(StateSuspended)
-		if stored := h.store.load(h.token); stored.State != StateSuspended {
+		h.wantState(StateQueued)
+		if stored := h.store.load(h.token); stored.State != StateQueued {
 			t.Fatalf("the store holds the claim %s, want it suspended", stored.State)
 		}
 		h.advance(time.Hour)
@@ -565,7 +565,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		<-started
 		suspended := make(chan error, 1)
 		go func() {
-			suspended <- h.handle(RequestSuspend{Claim: h.token, Reason: "the operator suspended it", By: SuspendedByOperator})
+			suspended <- h.handle(RequestEnd{Claim: h.token, Reason: "the daemon suspended it"})
 		}()
 		if err := <-cut; err == nil {
 			t.Fatal("the relaunch ran to completion, want it cut short by the suspension")
@@ -576,7 +576,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		}
 		h.rt.OnSpawn = nil
 
-		h.wantState(StateSuspended)
+		h.wantState(StateQueued)
 		h.wantBudgets(Budgets{LaunchFailures: 1})
 		if times := h.claim().LaunchFailureTimes; len(times) != 1 {
 			t.Fatalf("the claim counts the failed launches %v, want the one death and not the relaunch the suspension cut short", times)

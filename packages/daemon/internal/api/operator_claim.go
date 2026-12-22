@@ -25,29 +25,29 @@ import (
 // carries and no claim's; the table's withheld column reaches no surface at all,
 // the claim's two hashes among it. Two fields stand here whole where a claim view reduces them:
 // the four counts, under `budgets` and again inside `failure`, and the pending task with its
-// text, under `pending`, where a look's task has its look id withheld (DeliveryView.Task). Three
-// keys below are no field of the claim record and stand on the answer of the one route that
-// writes them rather than on every claim: ForgottenSession, ForgottenSessionFile and
-// PhaseNotRestarted.
+// text, under `pending`, where a look's task has its look id withheld (DeliveryView.Task). One
+// key below is no field of the claim record and stands on the answer of the one route that
+// writes it rather than on every claim: PhaseNotRestarted.
 type OperatorClaim struct {
-	Token                claim.Token `json:"token"`
-	Tree                 string      `json:"tree"`
-	Issue                string      `json:"issue"`
-	Role                 claim.Role  `json:"role"`
-	Generation           uint64      `json:"generation"`
-	State                string      `json:"state"`
-	Session              string      `json:"session"`
-	SessionFile          string      `json:"sessionFile"`
-	ForgottenSession     string      `json:"forgottenSession,omitempty"`
-	ForgottenSessionFile string      `json:"forgottenSessionFile,omitempty"`
+	Token      claim.Token `json:"token"`
+	Tree       string      `json:"tree"`
+	Issue      string      `json:"issue"`
+	Role       claim.Role  `json:"role"`
+	Generation uint64      `json:"generation"`
+	// State is the claim's word (ClaimWordOf) and InTurn whether its agent is in a turn (InTurn),
+	// as a claim view serves them from the claim-words entry on. No contract shapes this answer
+	// (writeUnparsedAnswer): the `legion` command reads it, built from the daemon's own commit.
+	State       string `json:"state"`
+	InTurn      bool   `json:"inTurn"`
+	Session     string `json:"session"`
+	SessionFile string `json:"sessionFile"`
 	// PhaseNotRestarted is what the request did to the claim that the claim itself does not
 	// record, which only the retry sets (retryClaim). Both of its forms name a start that waits
 	// for its issue's admission slot (slotWait). The retry with `--fresh-session` also names
 	// what FreshSessionResponse.PhaseNotRestarted names (freshSession): the claim came back
-	// owing no task and the workflow refused that phase's restart, a start refused after the
-	// claim's session was left behind (refusedAfterTheForget), or this request stopped the claim
-	// and the machine refused the forget or the start that would have brought it back
-	// (notStartedAgain). It is absent everywhere else, a refused retry included, since that
+	// owing no task and the workflow refused that phase's restart, or this request let the
+	// claim's agent go and the start of it in a new session failed (notStartedAgain). It is
+	// absent everywhere else, a refused retry included, since that
 	// answer is the refusal itself and nothing of the claim changed.
 	PhaseNotRestarted string `json:"phaseNotRestarted,omitempty"`
 	// Locator is the claim's process, the runtime's nested shape; none while nothing runs.
@@ -56,28 +56,15 @@ type OperatorClaim struct {
 	UncertainStreak int              `json:"uncertainStreak"`
 	// Pending is the task the claim holds, until the turn it started ends.
 	Pending *DeliveryView `json:"pending,omitempty"`
-	// SuspendedBy is who suspended the agent while its claim is suspended: operator, controller,
-	// daemon, exit, released (its idle pod was released), or unknown (a suspension recorded before
-	// migration 0038), supervise.SuspendSource's values; absent otherwise. These routes are the one
-	// surface that serves it: a session parses every body it reads with the schema of its own
-	// contract, so a key an older contract does not know refuses the whole body at a plugin whose
-	// answer side predates the reader that drops an unknown key, and is dropped at every plugin
-	// after it (api.StrandedClaim).
-	SuspendedBy string `json:"suspendedBy,omitempty"`
-	// SuspensionHeld is a suspension the machine holds for the agent's turn (supervise's
-	// holdSuspension); absent when none is.
-	SuspensionHeld bool `json:"suspensionHeld,omitempty"`
-	// SuspensionHeldBy is who asked for the suspension the machine holds, absent when none is
-	// held, and Compacting is whether the claim is working because its session is being
-	// compacted rather than because a turn is. ProcessGone is whether the runtime's last report
-	// of the process this claim still records found it gone, absent for a claim whose last
-	// report found it running and for one that records no process. The three are memory only,
-	// as SuspensionHeld is: the store writes none of them, so the state route, which reads
-	// claims from the store, would serve a constant for each, and these routes, which read the
-	// live machine, are the one surface that carries them (internal/api's recordfields.go).
-	SuspensionHeldBy string `json:"suspensionHeldBy,omitempty"`
-	Compacting       bool   `json:"compacting,omitempty"`
-	ProcessGone      bool   `json:"processGone,omitempty"`
+	// Compacting is whether the claim is working because its session is being compacted rather
+	// than because a turn is. ProcessGone is whether the runtime's last report of the process this
+	// claim still records found it gone, absent for a claim whose last report found it running and
+	// for one that records no process. The two are memory only: the store writes neither, so the
+	// state route, which reads claims from the store, would serve a constant for each, and these
+	// routes, which read the live machine, are the one surface that carries them (internal/api's
+	// recordfields.go).
+	Compacting  bool `json:"compacting,omitempty"`
+	ProcessGone bool `json:"processGone,omitempty"`
 	// PluginContract is the contract the claim's current registration declared, 0 when none
 	// recorded, always emitted.
 	PluginContract int `json:"pluginContract"`
@@ -121,7 +108,7 @@ type OperatorClaim struct {
 	// (ClaimFailureView, FailureViewOf). It is absent for a claim the daemon holds no cause and
 	// sentence for — one that never failed, and one that has been given another run since, which
 	// is what clears the record (supervise's retry and launchNow) — and stands on a claim an
-	// operator retired after it failed, which is what lets the seat reading it say why that
+	// operator stopped after it failed, which is what lets the seat reading it say why that
 	// worker is gone.
 	Failure *ClaimFailureView `json:"failure,omitempty"`
 	// LeakCheckCause is the sentence the claim's latest launch try was refused with because the
@@ -285,15 +272,13 @@ func operatorView(c supervise.Claim, step supervise.StepRecord) OperatorClaim {
 		Issue:              c.Issue,
 		Role:               c.Role,
 		Generation:         c.Generation,
-		State:              string(c.State),
+		State:              string(ClaimWordOf(c.State)),
+		InTurn:             InTurn(c.State),
 		Session:            c.Session,
 		SessionFile:        c.SessionFile,
 		Locator:            c.Locator,
 		Budgets:            BudgetsViewOf(c.Budgets),
 		UncertainStreak:    c.UncertainStreak,
-		SuspendedBy:        string(c.SuspendedBy),
-		SuspensionHeld:     c.SuspensionHeld,
-		SuspensionHeldBy:   string(c.SuspensionHeldBy),
 		Compacting:         c.Compacting,
 		ProcessGone:        c.ProcessGone,
 		PluginContract:     c.PluginContract,

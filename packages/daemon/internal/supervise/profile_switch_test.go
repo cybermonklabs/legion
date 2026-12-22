@@ -101,19 +101,20 @@ var (
 		bring: func(r *profileRig) { r.reach(StateWorking) },
 		raise: func(r *profileRig) { r.dies() },
 	}
-	// deliveredAfterARestart is the role-profile proof's relaunch: the operator suspends the claim,
-	// the daemon restarts on the new setting and reads the claim back, and the operator's delivery
-	// to the suspended claim revives it (deliverResuming).
+	// deliveredAfterARestart is the role-profile proof's relaunch: the daemon ends the claim's
+	// session, the daemon restarts on the new setting and reads the claim back, the operator's
+	// delivery to the ended claim waits for its start, and the start launches it.
 	deliveredAfterARestart = profileRelaunch{
-		name: "an operator's delivery to a claim suspended across a daemon restart", task: proofTask,
+		name: "an operator's delivery to a claim ended across a daemon restart, then its start", task: proofTask,
 		bring: func(r *profileRig) {
 			r.reach(StateReady)
-			r.must(RequestSuspend{Claim: r.token, By: SuspendedByOperator})
-			r.wantState(StateSuspended)
+			r.must(RequestEnd{Claim: r.token})
+			r.wantState(StateQueued)
 		},
 		raise: func(r *profileRig) {
 			r.restart()
 			r.must(RequestDeliver{Claim: r.token, Task: proofTask})
+			r.must(RequestSpawn{Claim: r.token})
 		},
 	}
 )
@@ -147,7 +148,7 @@ func (r *profileRig) run(tc profileCase) int {
 	if tc.unrecorded {
 		stored := r.store.load(r.token)
 		stored.LaunchProfile = ""
-		if err := r.store.PutClaim(r.ctx, stored); err != nil {
+		if _, err := r.store.PutClaim(r.ctx, stored); err != nil {
 			r.t.Fatal(err)
 		}
 	}
@@ -314,7 +315,7 @@ func TestAClaudeCodeRelaunchAfterAnUnansweredHoldStillStartsAFreshSession(t *tes
 	r.store.fail("HoldSessions", errors.New("connection refused"))
 	from := len(r.rt.Calls())
 
-	if err := r.handle(RequestResume{Claim: r.token, By: SuspendedByOperator}); !errors.Is(err, errHoldUnanswered) {
+	if err := r.handle(RequestSpawn{Claim: r.token, Exempt: true}); !errors.Is(err, errHoldUnanswered) {
 		t.Fatalf("the resume with the store not answering the hold = %v, want errHoldUnanswered", err)
 	}
 	if starts := r.starts(from); len(starts) != 0 {
@@ -377,7 +378,7 @@ func TestAClaudeCodeProfileSwitchKeepsItsForgetAcrossAnEarlyLaunchRow(t *testing
 				r.store.fail("PutClaim", tc.err)
 				return nil
 			}
-			if err := r.handle(RequestResume{Claim: r.token, By: SuspendedByOperator}); !errors.Is(err, tc.err) {
+			if err := r.handle(RequestSpawn{Claim: r.token, Exempt: true}); !errors.Is(err, tc.err) {
 				t.Fatalf("the locator write = %v, want %v", err, tc.err)
 			}
 			if atSpawn.Session != "" || atSpawn.SessionFile != "" || atSpawn.Abandoned.Session != session ||
@@ -401,13 +402,13 @@ func TestAClaudeCodeProfileSwitchKeepsItsForgetAcrossAnEarlyLaunchRow(t *testing
 				if !stored.UnfinishedLaunch() {
 					t.Fatalf("the crash left %+v, want an unfinished launch", stored)
 				}
-				stored.State = StateLaunchUncertain
+				stored.State = StateLaunching
 				NormalizeClaim(&stored)
-				if err := r.store.PutClaim(r.ctx, StoredClaim(stored)); err != nil {
+				if _, err := r.store.PutClaim(r.ctx, StoredClaim(stored)); err != nil {
 					t.Fatal(err)
 				}
 				r.restart()
-				if released, err := r.m.ReleaseUncertainLaunch(r.ctx); err != nil || !released {
+				if released, err := r.m.ReleaseUnfinishedLaunch(r.ctx); err != nil || !released {
 					t.Fatalf("release after the crash = %t, %v; want the unfinished launch released", released, err)
 				}
 				r.must(RequestSpawn{Claim: r.token})
@@ -454,7 +455,7 @@ func TestAClaudeCodeProfileSwitchWaitsForItsForgetWrite(t *testing.T) {
 			r.deps.Store = store
 			r.restart()
 			from := len(r.rt.Calls())
-			if err := r.handle(RequestResume{Claim: r.token, By: SuspendedByOperator}); !errors.Is(err, tc.err) {
+			if err := r.handle(RequestSpawn{Claim: r.token, Exempt: true}); !errors.Is(err, tc.err) {
 				t.Fatalf("the forget write = %v, want %v", err, tc.err)
 			}
 			if starts := r.starts(from); len(starts) != 0 {

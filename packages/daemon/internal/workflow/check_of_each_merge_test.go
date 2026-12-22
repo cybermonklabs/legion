@@ -376,7 +376,7 @@ func TestTheLastActiveLookKeepsItsRoleLiveIfAnotherCheckStillNeedsIt(t *testing.
 				rig.fact(intake.CheckReport{Issue: waitRoot, OpenedAt: first.OpenedAt, Look: 1, Verdict: "pending", Summary: "waiting for deployment"})
 				pending := readNamedCheck(t, rig, first)
 				rig.fact(intake.CheckReport{Issue: waitRoot, OpenedAt: second.OpenedAt, Look: 1, Verdict: verdict, Summary: "the second merge was checked"})
-				if got := superviseRowsOf(t, rig.pool, waitRoot, "suspend"); len(got) != 0 {
+				if got := superviseRowsOf(t, rig.pool, waitRoot, "end_session"); len(got) != 0 {
 					t.Fatalf("suspensions after last active look %s = %+v, want the pending checker's live session kept", verdict, got)
 				}
 				if got := rig.rows(waitRoot, "issue_suspend"); got != 0 {

@@ -251,10 +251,9 @@ func TestARoundOpenAtBootThatAStartWaitsOnGoesOnByIssueAndAtALaunch(t *testing.T
 		member podUpdateRole
 		read   func(*podUpdateRig)
 	}{
-		// The operator's suspension holds the pod (roundPodEnds), so the sweep does not replace the
-		// pod by issue and end the round in the same tick after podlessBootReading writes its
-		// reasons again.
-		{name: "by the issue", member: suspendedRole(claim.RoleImplementer, supervise.SuspendedByOperator),
+		// The implementer is suspended and records no pod, so the boot's reading is the issue's
+		// (podlessBootReading).
+		{name: "by the issue", member: queuedRole(claim.RoleImplementer),
 			read: func(r *podUpdateRig) { r.tick() }},
 		{name: "at a launch", member: releasedUnasked(claim.RoleImplementer), read: func(r *podUpdateRig) {
 			if _, err := r.s.roundPodEndsAtLaunch(r.ctx, r.tokens[claim.RoleImplementer], podUpdatePod); err != nil {
@@ -478,13 +477,13 @@ func TestSlotAndRoleWaitsAreDatedAndNamed(t *testing.T) {
 // bootIssuePodDrift, the boot reading by the issue where no claim records a pod (podlessBootReading),
 // reads the plan's slot drift (planSlotsDrift) and a persisted slot wait (startsWaitingForPod,
 // waitingStartDrift) over the pod of a round found open, so a slot-only round resumes across a
-// restart rather than ending. An operator's suspension holds the pod so the sweep does not end and
-// replace the round in the same tick, and the rig's seeded breaking drift is cleared before the
+// restart rather than ending. The implementer is suspended and records no pod, and the rig's
+// seeded breaking drift is cleared before the
 // tick so the slot drift and the slot wait, which only drain, keep the round alone (no Breaks). The
 // control is bootIssuePodDrift dropping its planSlotsDrift call, which loses the plan's slot reason.
 func TestABootReadingByIssueReadsThePlansSlotDriftAndAPersistedSlotWait(t *testing.T) {
 	t.Parallel()
-	member := suspendedRole(claim.RoleImplementer, supervise.SuspendedByOperator)
+	member := queuedRole(claim.RoleImplementer)
 	member.round, member.reasons = podUpdateRound, "slots architect, now architect"
 	second := agentClaimToken(t, podUpdateIssue, "implementer-2")
 	slot := runtime.DriftReason{Kind: runtime.DriftRoles, Text: "slots architect, now architect, implementer-2"}
@@ -511,25 +510,25 @@ func TestABootReadingByIssueReadsThePlansSlotDriftAndAPersistedSlotWait(t *testi
 
 // The boot reading by the issue (bootIssuePodDrift) gives a claim of a review role, judged by its
 // role and the plan in force, the reason of the recorded review commits the issue's live pod lacks
-// (reviewCommitsDrift), so a round found open over that reason alone resumes across a restart
-// rather than ending. The control is bootIssuePodDrift dropping its reviewCommitsDrift call, which
-// leaves the round no reason, and the sweep ends it.
+// (reviewCommitsDrift), so a round found open over that reason alone goes on across a restart
+// rather than ending over drift that drains: the claim is stopped by the daemon and holds the pod
+// for nothing, so the round ends by its replacement by issue, before the claim's next start. The
+// control is bootIssuePodDrift dropping its reviewCommitsDrift call, which leaves the round no
+// reason, and the sweep ends it with no replacement (endRoundOverDrainingDrift).
 func TestABootReadingByIssueGivesAReviewRoleItsReviewCommitsReason(t *testing.T) {
 	t.Parallel()
 	const critic = claim.Role("critic")
 	made := belowReviewCommits(podUpdatePod)
 	reason, _ := sandboxContracts().ReviewRolesGap(made, critic)
-	member := suspendedRole(critic, supervise.SuspendedByOperator)
+	member := queuedRole(critic)
 	member.round, member.reasons = podUpdateRound, reason.Text
 	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: made}}, member)
 	_, rig.s.planRole = planRolesFixture(podUpdateIssue, nil, map[claim.Role]stepplan.Type{critic: stepplan.TypeReview}, nil)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	rig.rt.ScriptIssuePodDrift(podUpdateIssue)
 	rig.tick()
-	rig.awaitPosted(critic)
-	if c := rig.claimOf(critic); c.UpdateRound != podUpdateRound || c.UpdateReasons != reason.Text {
-		t.Errorf("the round after the boot reading = %q reasons %q, want it kept open %q over %q", c.UpdateRound, c.UpdateReasons, podUpdateRound, reason.Text)
-	}
+	rig.awaitIssueReplacement("the review role's round found open at the boot")
+	rig.awaitRound(critic, "")
 }
 
 // A decline read before a review-only claim wait began must not hold back the round that ends
@@ -797,9 +796,9 @@ func TestEachReviewHoldEndsWithItsOwnDelivery(t *testing.T) {
 	}
 
 	// A claim the sweep's groups no longer hold live keeps no hold of any source.
-	rig.s.reviewRolePods.keepOnly(map[string][]supervise.Claim{podUpdateIssue: {{Token: critic.Token, State: supervise.StateRetired}}})
+	rig.s.reviewRolePods.keepOnly(map[string][]supervise.Claim{podUpdateIssue: {{Token: critic.Token, State: supervise.StateQueued}}})
 	if holds := rig.s.reviewRolePods.held(podUpdateIssue, podUpdatePod); holds != nil {
-		t.Fatalf("after the claim retired the holds are %+v, want none", holds)
+		t.Fatalf("after the claim's session ended the holds are %+v, want none", holds)
 	}
 }
 
@@ -821,4 +820,21 @@ func TestAPodWaitNoticeNamesTheAgentWhereOneRoleWaitsBothWays(t *testing.T) {
 			t.Errorf("the notice opens %q, want it to name %q", lead, want)
 		}
 	}
+}
+
+// launchKeptLine is what the launch hook logs where it keeps the pod of a round for a launch
+// (keepAtLaunch), with the reason it keeps it.
+const launchKeptLine = "supervise: a launch goes into the pod of an update round that keeps its pod"
+
+// launchKeptBecause is each reason the launch hook logged for keeping the round's pod for role's
+// launch (launchKeptLine), oldest first.
+func (r *podUpdateRig) launchKeptBecause(role claim.Role) []string {
+	r.t.Helper()
+	var reasons []string
+	for _, line := range loggedLines(r.t, r.logs.String(), launchKeptLine) {
+		if line["claim"] == string(r.tokens[role]) {
+			reasons = append(reasons, fmt.Sprint(line["reason"]))
+		}
+	}
+	return reasons
 }

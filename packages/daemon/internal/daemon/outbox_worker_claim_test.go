@@ -27,7 +27,7 @@ import (
 // reaches the tester's own token (record.ClaimOrOwn): a fresh tester an earlier version of the plan
 // started still holds its claim in the pod, and its ask must not reach key a's agent, which the
 // round asks on its own row. The asks run while key a's agent is ready, before the step's stop: a
-// claim the daemon suspended is published no ask (supervise's UpdateAskSuspended).
+// claim whose session ended is published no ask (supervise's UpdateAskSessionEnded).
 func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -146,8 +146,8 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 	if err := runner.execute(ctx, stop); err != nil {
 		t.Fatalf("the tester's step stop: %v", err)
 	}
-	if got := machine.Claim().State; got != supervise.StateSuspended {
-		t.Fatalf("key a's claim after the tester's step stop = %s, want suspended", got)
+	if got := machine.Claim().State; got != supervise.StateQueued {
+		t.Fatalf("key a's claim after the tester's step stop = %s, want queued, its session ended", got)
 	}
 }
 
@@ -190,7 +190,7 @@ func TestASuspendOfALeftTreeStopsTheClaimItReaches(t *testing.T) {
 				trees: outboxTreeStore(t, pool, oldTree, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 				now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
-			request := record.SuperviseRequest{Op: "suspend", Tree: oldTree, Role: claim.RoleTester, Generation: 1,
+			request := record.SuperviseRequest{Op: "end_session", Tree: oldTree, Role: claim.RoleTester, Generation: 1,
 				Reason: "the tree of LEGION-207 lingers"}
 			stopped, runs := own, keyed
 			if tc.names {
@@ -200,7 +200,7 @@ func TestASuspendOfALeftTreeStopsTheClaimItReaches(t *testing.T) {
 			if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, request, time.Now())); err != nil {
 				t.Fatalf("the old tree's suspend of the tester: %v", err)
 			}
-			for token, want := range map[claim.Token]supervise.ClaimState{stopped: supervise.StateSuspended, runs: supervise.StateReady} {
+			for token, want := range map[claim.Token]supervise.ClaimState{stopped: supervise.StateQueued, runs: supervise.StateReady} {
 				machine, _ := sup.Machine(token)
 				if got := machine.Claim().State; got != want {
 					t.Fatalf("%s after the old tree's suspend of the tester = %s, want %s: the suspend reaches %s alone", token, got, want, stopped)
@@ -240,13 +240,13 @@ func TestAWholeIssueStopReachesTheClaimsItsRowsNameAndSparesAnExceptedOne(t *tes
 		trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 	for _, named := range []claim.Token{"", other} {
-		request := record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: claim.RoleTester, Claim: named, Generation: 1,
+		request := record.SuperviseRequest{Op: "end_session", Tree: issue.Tree, Role: claim.RoleTester, Claim: named, Generation: 1,
 			Reason: "LEGION-208 is parked"}
 		if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, request, time.Now())); err != nil {
 			t.Fatalf("the suspend of the tester naming %q: %v", named, err)
 		}
 	}
-	for token, want := range map[claim.Token]supervise.ClaimState{own: supervise.StateSuspended, other: supervise.StateSuspended,
+	for token, want := range map[claim.Token]supervise.ClaimState{own: supervise.StateQueued, other: supervise.StateQueued,
 		excepted: supervise.StateReady} {
 		machine, _ := sup.Machine(token)
 		if got := machine.Claim().State; got != want {

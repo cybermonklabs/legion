@@ -1,12 +1,11 @@
 kind: Changed
 body: |-
-  The pause tool's description says a resume starts held roles through the wake pacing where
-  a rate is set, and at once where none is set. The bundled pi-shared daemon client's
-  `contractStanding` explanation describes when a process on another plugin contract moves:
-  the daemon-managed controller and a role registered and not yet ready at once, a session in a
-  turn at its turn's end, and an idle session with the next task the daemon hands it. A Claude
-  Code role in a pod keeps its image's plugin until a pod update round or the pod after its idle
-  release replaces it.
+  The bundled pi-shared daemon client's `contractStanding` explanation describes when a process
+  on another plugin contract moves: a release alone moves no process, the daemon-managed
+  controller included, and a session whose owed, unconfirmed work names a newer minimum plugin
+  contract than the one it registered is relaunched once with that work, at once when idle or
+  ready and at its turn's end when in a turn. A Claude Code role in a pod keeps its image's
+  plugin until a pod update round or the issue's next pod replaces it.
 time: 2026-12-12T23:01:59Z
 custom:
   Issue: INFRA-9062

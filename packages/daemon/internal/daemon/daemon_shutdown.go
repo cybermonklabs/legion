@@ -130,8 +130,8 @@ func closeStore(st *store.Store, log *slog.Logger) {
 //     those of the claims an API route is deciding (stream.Listener.Narrow), so every other shim
 //     keeps what its agent says in its backlog for the next daemon rather than hand it to one that
 //     no longer acts on it. A kept connection carries its process's shutdown frame; what else it
-//     carries until the drain ends (endDrain) is not acted on, since its claim is being suspended
-//     or stopped, or is registering an agent the next boot re-adopts.
+//     carries until the drain ends (endDrain) is not acted on, since its claim's session is being
+//     ended, or its claim is registering an agent the next boot re-adopts.
 //  3. The machines' context is cancelled. Every decision the daemon makes itself runs on it — the
 //     machines' own events, the controller keeper, the boot's relaunches — or on serve's context,
 //     which ends at the same moment (the workflow's outbox), so it ends now rather than when its
@@ -180,9 +180,8 @@ func drainOf(budget time.Duration) time.Duration {
 // drain (endDrain: the routes' decisions and the worker stream), then waits until every decision
 // in flight has returned and every send already out has its outcome handled, so nothing writes to
 // the store once it closes. It also waits for the clean stops of session registrations, which the
-// halt does not end (sessionStopsInFlight says which it waits for and what becomes of the rest):
-// an idle release decided on serve's context can return just before the halt with its stop in
-// flight, and a released claim is the one a wake acts on (sessionStop.send). A runtime that queues
+// halt does not end (sessionStopsInFlight says which it waits for and what becomes of the rest).
+// A runtime that queues
 // memory kill reports is joined too, including each pending report's loss warning, whether or not
 // Observe began before boot failed. Last it waits for the writer's records of open fleet alert
 // lines, so the next boot reads them as open and writes none of them again. The panes and pods keep

@@ -371,7 +371,7 @@ func (firstLaunchStore) IssueSandboxHome(_ context.Context, _, issue string) (st
 	return issue, nil
 }
 
-func (firstLaunchStore) ClaimUnretired(context.Context, claim.Token) (bool, error) { return false, nil }
+func (firstLaunchStore) ClaimLive(context.Context, claim.Token) (bool, error) { return false, nil }
 func (firstLaunchStore) IssueClaims(context.Context, string, string) ([]supervise.Claim, error) {
 	return nil, nil
 }

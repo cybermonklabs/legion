@@ -99,14 +99,14 @@ func TestAHeadlessCallerIsPlacedByItsPodsIssue(t *testing.T) {
 	controllerLocator.Sandbox.Container = runtime.ControllerPodContainer
 	for _, c := range []supervise.Claim{
 		claimOfPod(t, long, claim.RolePlanner, longPod, supervise.StateReady, processReadContract),
-		claimOfPod(t, long, claim.RoleImplementer, longPod, supervise.StateRetired, 103),
+		claimOfPod(t, long, claim.RoleImplementer, longPod, supervise.StateQueued, 103),
 		// Another issue's claim whose stale locator names the same pod: a read of the pod's issue
 		// does not reach it.
-		claimOfPod(t, "LEGION-44", claim.RoleImplementer, longPod, supervise.StateRetired, ServingFloor),
+		claimOfPod(t, "LEGION-44", claim.RoleImplementer, longPod, supervise.StateQueued, ServingFloor),
 		{Token: controller, Project: testProject, Role: claim.RoleController, Generation: 1, State: supervise.StateReady,
 			PluginContract: processReadContract, Locator: controllerLocator},
 	} {
-		if err := h.store.PutClaim(h.ctx, c); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 			t.Fatalf("put %s: %v", c.Token, err)
 		}
 	}
@@ -166,7 +166,7 @@ func TestAHeadlessCallerIsPlacedByItsPodsIssue(t *testing.T) {
 func TestAHeadlessCallerGetsItsRecordShapedAsItsWholeState(t *testing.T) {
 	const other = "LEGION-210"
 	retired := claimInPod("legion-legion-legion-208-implementer", statePodUID, ServingFloor)
-	retired.State = supervise.StateRetired
+	retired.State = supervise.StateQueued
 	handler := stateServer(t, populatedState(t), []supervise.Claim{retired})
 	inState := issuesOf(t, stateAsked(t, handler, statePodAddr+":41000"))[other]
 	if inState == nil {

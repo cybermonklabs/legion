@@ -163,7 +163,7 @@ func TestAKeptPodIsRecordedOnlyForAnIssueItsProjectRecords(t *testing.T) {
 
 // The record of the disks of an issue's pods stands until the issue's work is over. The issue's
 // close deletes the record of every pod of that issue, marked or not, and of that issue alone
-// (DeleteIssuePodDisks, which the outbox's forgetIdleRelease runs), and a delete that finds nothing
+// (DeleteIssuePodDisks), and a delete that finds nothing
 // finishes.
 func TestTheDisksOfAnIssuesPodsStayRecordedUntilTheIssuesWorkIsOver(t *testing.T) {
 	t.Parallel()

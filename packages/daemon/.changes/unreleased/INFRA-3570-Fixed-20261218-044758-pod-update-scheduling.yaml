@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+    The update rounds of issue pods run on a goroutine of their own, apart from the orphan sweep,
+    so neither a slow orphan reconcile or stale-plugin refresh nor another issue's replacement
+    holds back a round's ask or its decision at the bound (INFRA-8862, which folds
+    cybermonklabs/legion#8914). The full walk keeps its one-minute pace and limits; a half-minute
+    ask-only pass between two walks asks a claim that became ready late, also while its issue's
+    replacement runs, and never opens a round. Each replacement, a round's or a quiet one, runs on
+    a goroutine of its own and is registered as running until its last end post, so the finish of
+    standing records does not forget a record whose call has not yet taken the pod's launch turn.
+    New log lines: `supervise: pod update ask enqueued` (one for each claim asked),
+    `supervise: pod update replacement decided` (before the workspace read),
+    `supervise: pod update replacement operation completed` (with its outcome),
+    `supervise: pod update scheduling pass completed` and `supervise: orphan sweep completed`
+    (with each step's duration). They replace the line
+    `supervise: the update round's ask is enqueued for each role of the pod`.
+time: 2026-12-18T04:47:58Z
+custom:
+    Issue: INFRA-3570

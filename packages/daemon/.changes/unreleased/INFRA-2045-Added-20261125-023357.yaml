@@ -3,8 +3,8 @@ body: |-
     The daemon replaces its own controller's session when the session keeps failing. After two
     launches of one controller session in a row end before the session finishes a turn, the next
     launch starts a fresh session in its place. An end is a death the machine charges, before or
-    after the controller says ready; an operator's suspension, the stale-plugin relaunch and a
-    start the runtime refuses are not counted. A finished turn resets the count, and the claim
+    after the controller says ready; a stale-plugin relaunch and a start the runtime refuses are
+    not counted. A finished turn resets the count, and the claim
     stores the count and whether its session has finished a turn (`claims.session_run`, store
     migration `20261125021636_claim_session_run`), so a daemon restart keeps both. A session that
     has never finished a turn, the controller's first or a fresh one, is not replaced: the keeper

@@ -44,11 +44,9 @@ type Config struct {
 	// Project is the project key, which is what the record's own tables hold: an issue's
 	// `project`, a production check's, the Dispatch mirror's.
 	Project string
-	// Pods is the daemon's record of the project's released pods, which the wakes read and write
+	// Pods is the daemon's project-scoped record of claim message marks and pod volume notices
 	// (Pods, wake.go). It holds the project as the claim-keyed tables spell it, derived from
-	// Project once where it is built (store.Store.PodRecordsOf), so this configuration carries
-	// one spelling of the project and a wake can file no row under another. Nil, as in every
-	// engine built without the pod tables, wakes nothing and records no listener report.
+	// Project once where it is built (store.Store.PodRecordsOf). Nil records no listener report.
 	Pods Pods
 	// IssueLocks is the daemon's one coordination of the writers of an issue's Dispatch status
 	// (issuelock.Locks), which the API's sign_off and close_root hold from their read of Dispatch
@@ -61,12 +59,7 @@ type Config struct {
 	// (classify.DesignGatesOpen), and the empty list gates no step, which is `gates.design: off`.
 	Steps  []record.DesignStep
 	Linger time.Duration
-	// WorkerSilence is the deployment's `worker_silence_minutes` (config.Config.WorkerSilence):
-	// the bound the fire of an owner's backstop judges the owner silent against, as the periodic
-	// pass judges it with the bound its fact carries (ownerBackstopFired, ownerSilent). Zero, as
-	// in an engine built without it, judges every owner whose report explains no wait silent at
-	// the fire.
-	WorkerSilence            time.Duration
+	// AcceptancePluginContract is the minimum plugin contract an owner-step notice can reach.
 	AcceptancePluginContract int
 	// LaunchFailureLimit is the deployment's `launch_failure_limit` (config.Config.LaunchFailureLimit):
 	// the number of times the sessions of one run of a step may end, whenever each ended, before the
@@ -198,6 +191,16 @@ type Config struct {
 	// (supervise.MessageMarked). nil tells nobody, and the mark still stands in the store for the
 	// next launch and the next boot to read.
 	MessageMarked func(token claim.Token, mark time.Time)
+	// BootRelaunches is whether the boot's own relaunch takes the launch of token's claim up: the
+	// daemon reads the claim's machine without waiting on a decision in flight
+	// (supervise.Machine.BootRelaunchOwed), which holds from the boot's restore of a launch the
+	// previous daemon left unfinished until the boot's relaunch of it is decided, and while a
+	// relaunch the store did not answer waits for its retry at the probe interval. The boot releases
+	// such a launch to queued before it relaunches it, so the start of the queued owners
+	// (startQueuedOwners) passes such a claim over rather than write a second start of that one
+	// launch. Nil reads nothing and passes no claim over: every engine built without the daemon's
+	// supervisor, and every test that boots none.
+	BootRelaunches func(token claim.Token) bool
 	// PublishRoleHolders queues the role-holder publication of issue, due at nextAt, and wakes the
 	// issue's board lane once the fact's transaction commits: the one queue-and-wake path, which the
 	// daemon wires to workflowRuntime.enqueueRoleHolders (store.EnqueueRoleHolders, then the board
@@ -435,16 +438,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.BasePush:
 		return e.basePush(ctx, tx, fact)
 	case intake.PullRequestChecks:
-		// A settlement on the head of a released pod's pull request wakes that pod before the
-		// settlement is applied, so the woken role's task names the settlement this very
-		// transaction records (wakeOnSettlement).
-		// The claims it woke are told no role message of that settlement: their wake tasks already
-		// name it (tellChecks).
-		woken, err := e.wakeOnSettlement(ctx, tx, fact)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		return e.checks(ctx, tx, fact, woken)
+		return e.checks(ctx, tx, fact)
 	case intake.PullRequestMergeability:
 		return e.mergeability(ctx, tx, fact)
 	case intake.PullRequestReview:
@@ -530,8 +524,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.lingerExpired(ctx, tx, fact)
 	case intake.DaemonBooted:
 		return e.booted(ctx, tx, fact)
-	case intake.CutoverMergerRepair:
-		return e.cutoverMergerRepair(ctx, tx, fact)
+	case intake.ProjectResumed:
+		return e.projectResumed(ctx, tx, fact)
 	case intake.OwnersAcceptanceRepair:
 		return intake.Result{}, e.ownersAcceptanceRepair(ctx, tx)
 	case intake.OwnerSignOffUpgrade:
@@ -556,8 +550,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.waitNews(ctx, tx, fact)
 	case intake.WaitDue:
 		return e.waitDue(ctx, tx, fact)
-	case intake.PodBackstopDue:
-		return e.podBackstopDue(ctx, tx, fact)
 	case intake.VolumeNearFull:
 		return e.volumeNearFull(ctx, tx, fact)
 	case intake.WorkerSilent:

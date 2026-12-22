@@ -75,8 +75,8 @@ func roleToken(t *testing.T, key string, role claim.Role) claim.Token {
 func seedWokenArchitect(t *testing.T, pool *pgxpool.Pool, root string) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-		suspended_by, serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'legion', $2, $2, 'architect', 1, 'ses-architect', '', 'working', '', 1, 0, 0, 0, 0)`,
+		serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'legion', $2, $2, 'architect', 1, 'ses-architect', '', 'working', 1, 0, 0, 0, 0)`,
 		string(roleToken(t, root, claim.RoleArchitect)), root); err != nil {
 		t.Fatalf("seed the woken architect of %s: %v", root, err)
 	}
@@ -98,7 +98,7 @@ func architectSuspendsSince(t *testing.T, pool *pgxpool.Pool, key string, mark i
 	t.Helper()
 	var suspends int
 	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and id > $2 and kind = $3
-		and payload->>'op' = 'suspend' and payload->>'role' = 'architect'`, key, mark, string(record.OutboxKindSupervise)).Scan(&suspends); err != nil {
+		and payload->>'op' = 'end_session' and payload->>'role' = 'architect'`, key, mark, string(record.OutboxKindSupervise)).Scan(&suspends); err != nil {
 		t.Fatalf("count the suspends of %s's architect: %v", key, err)
 	}
 	return suspends

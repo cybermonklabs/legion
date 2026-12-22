@@ -210,7 +210,7 @@ func TestAStopFirstRelaunchOfARoleOnAMovedStreamIsRefusedItsStopAndReplacesThePo
 	stops := stopsSent(g, workerToken)
 
 	began := time.Now()
-	err := r2.Suspend(g.ctx, testerLoc)
+	err := r2.Stop(g.ctx, testerLoc)
 	took := time.Since(began)
 	if moved := (movedAddress{connectFlag, testOptions().StreamURL, movedStreamURL}).String(); err == nil || !strings.Contains(err.Error(), moved) {
 		t.Fatalf("the relaunch's stop of the tester = %v after %s, want a refusal naming %q", err, took, moved)

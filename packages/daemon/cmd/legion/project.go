@@ -16,13 +16,13 @@ import (
 
 // newProjectCommand is the operator's hand on the daemon's project as a whole, one command per
 // operator project route (internal/api/pause.go and internal/api/p0_bound.go). pause stops every
-// role of the project but the controller and holds every launch, task and admission until resume
-// lets the held work out through the wake pacing (dispatch://INFRA-3759); set-p0-bound and
+// role of the project, the controller's included, and holds every launch, task and admission until
+// resume lets the held work out through the wake pacing (dispatch://INFRA-3759); set-p0-bound and
 // clear-p0-bound change how many P0 issues may hold a slot outside the admission cap while the
 // daemon runs (dispatch://INFRA-5636). The daemon acts on its own project, so none names one.
 func newProjectCommand(stdout, stderr io.Writer) *cobra.Command {
 	return group(&cobra.Command{Use: "project", Short: "pause or resume the daemon's project, or change its P0 bound"},
-		projectCommand("pause", "pause the project: stop every role but the controller and hold their work", projectPause, stdout, stderr),
+		projectCommand("pause", "pause the project: stop every role, the controller included, and hold their work", projectPause, stdout, stderr),
 		projectCommand("resume", "end the project's pause and let the held work out through the wake pacing", projectResume, stdout, stderr),
 		projectCommand("set-p0-bound", "set how many P0 issues may hold a slot outside the cap, or none, with no restart",
 			projectSetP0Bound, stdout, stderr),
@@ -69,8 +69,9 @@ func (c *projectCall) send(ctx context.Context, path string, body any, print fun
 }
 
 // projectPause is `legion project pause --reason <text>`: the daemon stops every role of its
-// project but the controller and holds their work, records the operator as who paused and why,
-// and tells the controller. The daemon refuses a second pause, naming the one that stands, and a
+// project, the controller's included, and holds their work, records the operator as who paused and
+// why, and tells the controller, which reads that notice when the resume starts it again. The
+// daemon refuses a second pause, naming the one that stands, and a
 // configuration that cannot hold a pause, naming the setting (`legion config check` names it
 // too).
 func projectPause(c *projectCall) action {

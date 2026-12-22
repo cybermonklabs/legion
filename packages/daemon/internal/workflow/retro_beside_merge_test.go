@@ -283,7 +283,7 @@ func TestRetroBesideTheMerge(t *testing.T) {
 			r.root(t, phase.Implementing)
 			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 			r.runTo(t, "LEGION-209", phase.Merging)
-			seedRunClaim(t, r.pool, "LEGION-209", claim.RoleImplementer, 3, "working", "", "ses-implementer-LEGION-209")
+			seedRunClaim(t, r.pool, "LEGION-209", claim.RoleImplementer, 3, "working", "ses-implementer-LEGION-209")
 			if row, found := runRetroOf(t, r.pool, "LEGION-209", 3); !found || !row.open() {
 				t.Fatalf("the run_retros row of the child in merging = %+v (found %t), want its retro open", row, found)
 			}

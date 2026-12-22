@@ -41,7 +41,7 @@ func newsHarness(t *testing.T, answer *designNewsAnswer) *harness {
 	h := newBareHarness(t)
 	h.deps.DesignNews = answer.answer
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -157,7 +157,7 @@ func TestANewsOnlyTaskARestartRetiresAnswersTheQuestionTheRestartLeft(t *testing
 	answer := &designNewsAnswer{}
 	h := newBareHarness(t)
 	h.deps.DesignNews = answer.answer
-	if err := h.store.PutClaim(h.ctx, restored); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, restored); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {
@@ -197,7 +197,7 @@ func restoredUnsentNews(t *testing.T, answer *designNewsAnswer, prompted bool) *
 		News: []byte(queuedNews), Prompted: prompted}
 	h := newBareHarness(t)
 	h.deps.DesignNews = answer.answer
-	if err := h.store.PutClaim(h.ctx, restored); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, restored); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {

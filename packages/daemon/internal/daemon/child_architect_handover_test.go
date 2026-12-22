@@ -45,7 +45,7 @@ func TestAHandedOverChildKeepsItsArchitectsSession(t *testing.T) {
 	rig.apply("root-done", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed", Status: "done",
 		Title: "root", Rank: "U", HandedOver: true})
 	rig.drain()
-	if got := machine.Claim(); got.State != supervise.StateSuspended || got.Session != before.Session {
+	if got := machine.Claim(); got.State != supervise.StateQueued || got.Session != before.Session {
 		t.Fatalf("the child's architect while its tree lingers = %+v, want it suspended with its session", got)
 	}
 
