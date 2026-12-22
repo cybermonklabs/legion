@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -367,7 +368,7 @@ func TestControllerReplacementDoesNotDiscardRateLimit(t *testing.T) {
 			marked = true
 			return nil
 		})
-		recordErr = limits.Record(ctx, "controller-replacement-test", time.Minute)
+		_, recordErr = limits.Record(ctx, "controller-replacement-test", time.Minute, githubrate.CauseSecondaryLimit)
 	}
 	refused := rig.send(t, "controller", http.MethodPut, "/api/v1/projects/"+brokerTestProject+"/default-assignee", map[string]any{"assignee": "bob"})
 	rig.served.afterControllerAdmitted = nil
