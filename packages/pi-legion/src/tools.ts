@@ -385,7 +385,11 @@ const SUMMARY_LEGEND =
   "p0 holders <count> [bound <n|none> [set <n|none> by <who> at <time>: <reason>]], " +
   "the P0 issues holding a slot outside the cap and the P0 bound in force, with the value set " +
   "while the daemon runs that stands; active/waiting/trees/blocked/held, trees <root>... naming the root of every " +
-  "live tree and held <issue> <reason> [by <issue>...] one per issue the workflow holds that is " +
+  "live tree, blocked <issue> on <issue>... [cycle <issue>] one per issue a Dispatch link " +
+  "or an open child holds, cycle naming the issue above it that its own blocked_by link " +
+  "names while that issue waits for it, which no wait ends by itself: a person ends it by " +
+  "removing that link, by closing, icing or moving the child, or by finishing the issue above, " +
+  "and held <issue> <reason> [by <issue>...] one per issue the workflow holds that is " +
   "neither active nor waiting; wakes waiting <count> [next <earliest due time>], the " +
   "wakes the daemon's pacing holds until their turn, 0 outside a wave, or wakes waiting " +
   "unknown: where the daemon served no count; " +
@@ -452,7 +456,10 @@ function stateSummary(state: LegionState): string {
       lines.push(`trees ${admission.trees.join(" ") || "(none)"}`);
     }
     for (const blocked of admission.blocked ?? []) {
-      lines.push(`blocked ${blocked.issue} on ${blocked.blockedBy?.join(" ") ?? "(none)"}`);
+      // A cycle is named after the blockers: no wait of the two ends it by itself, only a person's
+      // act (the daemon's `cycle`, which a body below its contract leaves out).
+      const cycle = blocked.cycle === undefined ? "" : ` cycle ${blocked.cycle}`;
+      lines.push(`blocked ${blocked.issue} on ${blocked.blockedBy?.join(" ") ?? "(none)"}${cycle}`);
     }
     for (const held of admission.held ?? []) {
       const by = held.heldBy === undefined ? "" : ` by ${held.heldBy.join(" ")}`;
@@ -1192,11 +1199,6 @@ export function createLegionTool(deps: {
         "and records nothing where that write is refused or not made: 409 SIGNOFF_CHILD_OPEN, 409 ISSUE_CHANGED, " +
         "500 RECORD_UNAVAILABLE, or a 502 that carries DISPATCH_FAILED or Dispatch's own code. " +
         "Do what the refusal's own message says. " +
-        "release_children and rerun_child are refused for a child whose ancestor is in retro or merging " +
-        "(CHILD_UNDER_ACCEPTED_PARENT, naming the ancestor), since the head that ancestor's last step passed cannot carry work released " +
-        "under it now. Unless the ancestor's pull request has merged, ask the merger, which works its phase merging, " +
-        "to take it back with request_backward_move. An ancestor in retro, or held before it, waits for its merger. " +
-        "Or, where the ancestor is not the tree's root, call the same operation again once it has closed. " +
         "A release_children that names a child of another Dispatch project is refused whole and writes nothing " +
         "(ISSUE_OF_ANOTHER_PROJECT, naming both projects): release the rest without it. " +
         "The daemon writes each child's status at its own reading of that child, and a release whose child moved in Dispatch " +

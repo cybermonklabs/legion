@@ -235,7 +235,7 @@ var readOnlyAt = time.Date(2026, 11, 27, 11, 0, 0, 0, time.UTC).UnixMilli()
 
 // prepareLeftServer makes, as the test's superuser, what the cases need: the client's login, to
 // which the role without rights (noRightsRole) is granted, so that SET ROLE of it is allowed; the
-// login locked out of every table; and the two databases, each made as docs/testing.md asks
+// login locked out of every table; and the two databases, each made as docs/testing/a-database-a-go-test-creates.md asks
 // (strategy file_copy, then testdb.WithoutJIT). In each, public grants nothing to PUBLIC and USAGE
 // and CREATE to the client's login, so that the client makes and owns the tables in names.database,
 // as a pod's agent login may, and neither the login locked out nor the role without rights reaches a

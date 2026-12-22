@@ -1843,11 +1843,19 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// of the envelope and the payload, source "envoy" included, so a session that could publish
 		// here — a prompt-injected one among them — could wake pods at will and keep that gate open
 		// with a report dated in the future. Only the listener publishes one, and it does so
-		// directly (wake.go), so each is refused in each form the stream stores.
+		// directly (wake.go), so each is refused in each form the stream stores. A project's report
+		// subject is refused the same way: a Legion daemon's notice core ends a notice at a receipt
+		// it reads there and moves one on at a dead letter (bus.LegionReportSubject), and only the
+		// listener stores a report, directly (keptRoleReceipt, keptRoleDeadLetter).
 		for _, form := range contracts.TopicForms(strings.TrimSpace(request.Topic)) {
 			if bus.IsLegionWakeSubject(form) {
 				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
 					"cannot publish to "+form+"; the listener alone reports a Legion pod wake", "topic")
+				return
+			}
+			if bus.IsLegionReportSubject(form) {
+				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
+					"cannot publish to "+form+"; the listener alone reports a Legion daemon's message", "topic")
 				return
 			}
 		}
@@ -1972,8 +1980,11 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// route's give-up (roleSend.noHolder) rather than to the envelope, which travels on to
 			// the holder and back in this route's own answer. No flag at all means keep, so every
 			// publisher that sets none is unchanged. The keep time travels on the frames and the
-			// kept copy the send stores, in headers, never on the envelope.
+			// kept copy the send stores, in headers, never on the envelope, and so does a Legion
+			// daemon's ask for receipts, which its publish under its own session alone makes
+			// (daemonSendsAsItself, bus.Keep.Receipts).
 			keep := bus.KeepFor(keepFor, item.DedupeKey)
+			keep.Receipts = daemonSendsAsItself(r, item)
 			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), request, role, arrived, warnings, keep)
 			return
 		}
@@ -2174,6 +2185,12 @@ func listedSessions(registry *store.Registry, sessions *session.SessionRegistry,
 	return list(include...)
 }
 
+// sessionsListing is the options GET /v1/sessions lists with and listedSessionCount counts with, so
+// the route and its gauge judge each session alike: at the moment the session copy stopped
+// following its bucket while the copy is served unfollowed (session.AtStaleEpisodeStart), so a
+// re-read or a disconnect does not drop a working session whose renewals the copy cannot see.
+var sessionsListing = []session.ListOption{session.AtStaleEpisodeStart()}
+
 // listedSessionCount is how many live rows listedSessions would answer, counted under the session
 // copy's shared lock with no list built: the gauge wants the number alone (registerListGauges),
 // and it counts the sessions that are answering, never the stalled ones a caller may still
@@ -2186,7 +2203,7 @@ func listedSessionCount(registry *store.Registry, sessions *session.SessionRegis
 	if err := sessions.Servable(); err != nil {
 		return 0, err
 	}
-	return sessions.LiveCount(), nil
+	return sessions.LiveCount(sessionsListing...), nil
 }
 
 // includes reports whether the include selector both session routes take names value. The
@@ -2265,9 +2282,9 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 			}
 			readRoles = func() (map[string][]string, error) { return registry.RolesOf(ids) }
 		}
-		var include []session.ListOption
+		include := sessionsListing
 		if includes(query.Get("include"), string(session.Unresponsive)) {
-			include = append(include, session.IncludeUnresponsive())
+			include = append(slices.Clip(include), session.IncludeUnresponsive())
 		}
 		entries, err := listedSessions(registry, sessions, list, include...)
 		if errors.Is(err, kvwatch.ErrRefilling) {
@@ -3724,7 +3741,7 @@ func (m *sessionDelivery) uncapturedTopics(ctx context.Context, requested []stri
 // captures (uncapturedTopics only warns), so a requested pair of wildcard topics that would merge
 // so is left out here as surely as a row an earlier build stored.
 func planWithoutLeftOut(sessionID string, plan store.InterestPlan) (store.InterestPlan, []filterLeftOut) {
-	_, leftOut := sessionFilter(sessionID, plan.Topics)
+	leftOut := sessionFilterLeftOut(sessionID, plan.Topics)
 	if len(leftOut) == 0 {
 		return plan, nil
 	}

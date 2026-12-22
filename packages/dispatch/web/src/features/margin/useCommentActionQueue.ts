@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 
 import {
   api,
@@ -134,12 +134,19 @@ export function useCommentActionQueue<TContext = undefined>({
   const activeId = action.isPending ? action.variables?.id : undefined;
   const pendingActionIds =
     activeId === undefined ? queuedIds : new Set<string>([activeId, ...queuedIds]);
+  const failedId = action.isError ? action.variables?.id : undefined;
+  const { error, method } = action;
+  // The tab compares turn props to keep unchanged cards from drawing on unrelated reads.
+  const failure = useMemo(
+    () =>
+      failedId === undefined || error === null
+        ? undefined
+        : actionFailure(failedId, { error, method }),
+    [error, failedId, method]
+  );
 
   return {
-    actionFailure:
-      action.isError && action.variables !== undefined
-        ? actionFailure(action.variables.id, action)
-        : undefined,
+    actionFailure: failure,
     mutateItem: (input: CommentActionInput) => {
       if (start(input)) return;
       const current = inFlight.current;
