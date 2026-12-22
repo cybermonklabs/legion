@@ -141,7 +141,7 @@ export const coverage: readonly CoverageEntry[] = [
     away(MARGIN_CARD),
     onScreen(MARGIN_CARD)
   ),
-  ...answers("DrawnTurns | ConversationTurn | key | <HeldUntilNear key={item.id}>", {
+  ...answers("DrawnTurns | ConversationTurn | key | <ConversationTurn key={item.id}>", {
     reason: REASONS[2],
   }),
   ...answers("ConversationTab | CommentTurn | conditional | !(loading) ? …", {

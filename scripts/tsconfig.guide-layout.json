@@ -12,8 +12,7 @@
   "include": [
     "semantic-line-breaks.ts",
     "semantic-line-breaks.*.ts",
-    "kubernetes-guide-*.ts",
     "markdown-tree.ts",
-    "frozen-indexes.test.ts"
+    "e2e-guide-links.test.ts"
   ]
 }

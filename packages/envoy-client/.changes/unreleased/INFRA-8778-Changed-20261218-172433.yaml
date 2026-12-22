@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `dispatch result` and its `--dry-run` print the line Dispatch writes for a record under
+  `Result line:`, where they printed `Pull request body line:`, and then say that the pull request
+  body holds no result line: its one `Checks:` line names `dispatch results --issue <issue>` and the
+  head, and the role that owns the body writes it at its handoff.
+time: 2026-12-18T17:24:33Z
+custom:
+  Issue: INFRA-8778

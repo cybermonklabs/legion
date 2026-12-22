@@ -942,6 +942,10 @@ func (r *failNthCIRecorder) RecordSuite(ctx context.Context, o contracts.CIObser
 	return r.Record(ctx, o)
 }
 
+func (r *failNthCIRecorder) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
+	return nil, nil
+}
+
 func TestGitHubCIOutcomeCountsOnlySuccessfulStores(t *testing.T) {
 	for _, tc := range []struct {
 		name                 string
@@ -991,17 +995,23 @@ func TestGitHubCIOutcomeCountsOnlySuccessfulStores(t *testing.T) {
 	}
 }
 
+// A delivery's outcome line follows what the route did with it. A failed delivery logs no outcome,
+// which agent-infra's webhook overlap reader (legion/checks/webhook-overlap.py) takes as an attempt
+// that failed; its failure line names the delivery, its event and, for a publish, the topic that
+// failed instead.
 func TestGitHubDeliveryOutcomeFollowsProcessing(t *testing.T) {
 	for _, tc := range []struct {
-		name, event, fixture, effect                    string
+		name, event, fixture, effect, failure           string
 		publisherError, recorderError, untrustedVerdict bool
 	}{
 		{name: "published", event: "push", fixture: "push", effect: "published"},
 		{name: "CI recorded", event: "check_run", fixture: "check-run-first", effect: "ci-recorded"},
 		{name: "ignored", event: "unknown", fixture: "push", effect: "ignored"},
 		{name: "CI ignored", event: "check_run", fixture: "check-run-first", effect: "ignored", untrustedVerdict: true},
-		{name: "publish failed", event: "push", fixture: "push", publisherError: true},
-		{name: "CI failed", event: "check_run", fixture: "check-run-first", recorderError: true},
+		{name: "publish failed", event: "push", fixture: "push", publisherError: true,
+			failure: `github publish failed: refused delivery="outcome-delivery" event="push" topic=notifications.github.example-org.example-repo.push.branch.main`},
+		{name: "CI failed", event: "check_run", fixture: "check-run-first", recorderError: true,
+			failure: `github ci record failed: refused delivery="outcome-delivery" event="check_run"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logged := captureLog(t)
@@ -1039,6 +1049,9 @@ func TestGitHubDeliveryOutcomeFollowsProcessing(t *testing.T) {
 			if tc.effect == "" {
 				if len(lines) != 0 {
 					t.Fatalf("failed delivery logged outcome %q", lines)
+				}
+				if got := linesStarting(logged.String(), "github "); !slices.Contains(got, tc.failure) {
+					t.Fatalf("failed delivery logged %q, want the failure line %q", got, tc.failure)
 				}
 				return
 			}

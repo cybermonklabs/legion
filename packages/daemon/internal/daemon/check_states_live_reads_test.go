@@ -52,6 +52,8 @@ type statesSettlement struct {
 	at      time.Time
 	subject string
 	number  int
+	// sha is the head the settlement's payload names, "" where its envelope does not decode.
+	sha string
 }
 
 // statesBus is what the driver read off the run's broker, from before the first case on: every
@@ -135,7 +137,8 @@ func (b *statesBus) takeEvent(message *nats.Msg) {
 		ciCase: event.Payload.CICase, serial: event.Payload.Serial})
 }
 
-// takeGitHub keeps one settlement of a pull request's checks.
+// takeGitHub keeps one settlement of a pull request's checks, with the head its payload names: the
+// envelope's payload is the settlement's JSON in a string (cistore.Summary's sha).
 func (b *statesBus) takeGitHub(message *nats.Msg) {
 	rest, ok := strings.CutSuffix(message.Subject, ".checks")
 	if !ok {
@@ -149,9 +152,18 @@ func (b *statesBus) takeGitHub(message *nats.Msg) {
 	if err != nil {
 		return
 	}
+	var envelope struct {
+		Payload string `json:"payload"`
+	}
+	var summary struct {
+		SHA string `json:"sha"`
+	}
+	if json.Unmarshal(message.Data, &envelope) == nil {
+		_ = json.Unmarshal([]byte(envelope.Payload), &summary)
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.settlements = append(b.settlements, statesSettlement{at: time.Now(), subject: message.Subject, number: number})
+	b.settlements = append(b.settlements, statesSettlement{at: time.Now(), subject: message.Subject, number: number, sha: summary.SHA})
 }
 
 // statesOf is each event of check at head of issue the bus carried at or after from, in the order
@@ -175,6 +187,20 @@ func (b *statesBus) settlementsOf(number int, from time.Time) []statesSettlement
 	var out []statesSettlement
 	for _, settlement := range b.settlements {
 		if settlement.number == number && !settlement.at.Before(from) {
+			out = append(out, settlement)
+		}
+	}
+	return out
+}
+
+// settlementsAt is each settlement of any pull request naming head that the bus carried at or
+// after from.
+func (b *statesBus) settlementsAt(head string, from time.Time) []statesSettlement {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []statesSettlement
+	for _, settlement := range b.settlements {
+		if settlement.sha == head && !settlement.at.Before(from) {
 			out = append(out, settlement)
 		}
 	}

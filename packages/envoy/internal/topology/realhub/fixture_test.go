@@ -39,9 +39,10 @@ import (
 
 // Binary paths are rootpaths from the target's data, not programs from PATH.
 var (
-	serverPath  = flag.String("nats-server", "", "Bazel data path of nats-server 2.15.4")
-	infraPath   = flag.String("envoy-infra", "", "Bazel data path of envoy-infra")
-	calloutPath = flag.String("calloutd", "", "Bazel data path of calloutd")
+	serverPath   = flag.String("nats-server", "", "Bazel data path of nats-server 2.15.4")
+	infraPath    = flag.String("envoy-infra", "", "Bazel data path of envoy-infra")
+	calloutPath  = flag.String("calloutd", "", "Bazel data path of calloutd")
+	receiverPath = flag.String("envoy-intake-receiver", "", "Bazel data path of envoy-intake-receiver")
 )
 
 // binaries are the three programs supplied by the Bazel target.

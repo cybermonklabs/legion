@@ -2,7 +2,9 @@ package workflow
 
 import (
 	"context"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -62,10 +64,13 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 		rows []string
 	}{
 		{
+			// Task z, needing a and b and never started, is the plan's one task that no task needs,
+			// as intake requires (record.HoldPlanSinks): without it the plan holds its issue, and
+			// the workflow core refuses the start of a (Events.Start answers the hold).
 			name:     "the second task takes the first give of its slug and queues its row",
-			needs:    map[string][]string{"a": nil, "b": nil},
+			needs:    map[string][]string{"a": nil, "b": nil, "z": {"a", "b"}},
 			starts:   []string{"a", "b"},
-			branches: map[string]string{"a": "legion/LEGION-208", "b": "legion/LEGION-208.b"},
+			branches: map[string]string{"a": "legion/LEGION-208", "b": "legion/LEGION-208.b", "z": ""},
 			rows:     []string{"b"},
 		},
 		{
@@ -96,7 +101,7 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 			tasks := map[string]record.PlanTask{}
 			var rows []record.PlanTask
 			var steps []record.PlanStep
-			for _, id := range []string{"a", "b"} {
+			for _, id := range slices.Sorted(maps.Keys(tc.needs)) {
 				tasks[id] = record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: id, PlanVersion: 1,
 					BlockText: "Build part " + id + ".", Needs: tc.needs[id], State: record.TaskWaiting}
 				rows = append(rows, tasks[id])

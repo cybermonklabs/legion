@@ -99,7 +99,7 @@ func readBlobs(repository string, ids []string) ([][]byte, error) {
 // git runs git with args in repository, with stdin on its standard input where it is not nil, and
 // answers its standard output, or an error carrying its standard error. The child stands in
 // repository (cmd.Dir), so no caller's working directory, a test's among them, decides where it
-// stands (docs/testing.md, "A test that starts jj or git names a working directory"). repository
+// stands (docs/testing/a-test-that-starts-jj-or-git-names-a-working-directory.md, "A test that starts jj or git names a working directory"). repository
 // is named there alone: a -C beside it would resolve a relative repository again from inside it.
 func git(repository string, stdin io.Reader, args ...string) ([]byte, error) {
 	var stderr bytes.Buffer
