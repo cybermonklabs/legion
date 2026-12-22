@@ -166,7 +166,7 @@ func TestBacklogFreezeSingleNode(t *testing.T) {
 	)
 	if realAgents {
 		inTurnTask, backgroundMessage = freezeInTurnTask(marker), freezeBackgroundMessage(marker)
-		writeProofFile(t, filepath.Join(r.evidence, "agent-briefs.txt"), "the implementer's task:\n"+inTurnTask+"\n\nthe tester's role message:\n"+backgroundMessage+"\n")
+		writeProofFile(t, filepath.Join(r.evidence, "agent-briefs.txt"), "the implementer's task:\n"+inTurnTask+"\n\nthe tester's task:\n"+backgroundMessage+"\n")
 	} else {
 		inTurnTask = "Backlog freeze proof " + marker + "-IN-TURN: run the in-turn writer."
 		backgroundMessage = "Backlog freeze proof " + marker + "-BACKGROUND: start the background writer."
