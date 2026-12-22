@@ -211,7 +211,7 @@ bun_test(
         "//packages/envoy/internal/dispatch/pmdoc/gen:tsconfig.json",
     ],
     deadline = 1620,
-    git_index = True,
+    git_index = "objects",
     overlay = API_GENERATED,
     script = "test:harness",
     services = ["postgres_bun"],
@@ -489,7 +489,7 @@ bun_script_test(
         "**/*.test.ts",
         "**/*.test.tsx",
     ]) + ["//packages/proof-editor:all_files"],
-    git_index = True,
+    git_index = "objects",
     script = "check:programs",
 )
 
@@ -512,7 +512,13 @@ bun_script_test(
 # for the package's old name, since a file anywhere in the repository can break two of its rules;
 # the scripts group reads workflows, guides and both packages. Keep the whole tree and its index,
 # as the native census does, with the install, whose typescript the names group parses imports
-# with, in this test's private copy.
+# with, in this test's private copy. It reads the index (ls-files, a work-tree grep) and commits
+# nothing, so the index holds object ids alone (git_index = "ids"): git add's compressed object of
+# each of the tree's 36,836 files took 232 s of a CPU-starved run where the ids took 21 s. A copy of
+# the tree and three groups that read all of it are the check's own work, and they grow with a leg's
+# load (a loaded arm64 leg ran out of 300 s in the scripts group, INFRA-7852), so it has the 900 s
+# deadline of the other tests that walk the whole tree: textcheck's walks, the api repository walk,
+# the daemon's api census and the models runner.
 bun_script_test(
     name = "census_structure",
     bun_args = [
@@ -524,7 +530,8 @@ bun_script_test(
         "scripts",
     ],
     data = ["//:tree"],
-    git_index = True,
+    deadline = 900,
+    git_index = "ids",
     script = "census:structure",
 )
 
@@ -544,7 +551,7 @@ bun_script_test(
         "//packages/design:srcs",
         "//packages/proof-editor:srcs",
     ],
-    git_index = True,
+    git_index = "objects",
     script = "census:ui",
     tags = ["resources:memory:1200"],
 )
@@ -624,7 +631,10 @@ bun_script_test(
 bun_build(
     name = "web_dist",
     srcs = _BUILD_DATA,
-    env = {"DISPATCH_BUILD": "bazel"},
+    env = {
+        "DISPATCH_BUILD": "bazel",
+        "DISPATCH_TEST_HOOKS": "1",
+    },
     memory = 5600,
     out_dir = "web/dist",
     script = "build:web",
@@ -1163,7 +1173,10 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
         data = [":e2e_%s_closure" % group["id"]] + (
             glob(
                 [
-                    "e2e/__recordings__/%s/%s/**" % (project, spec[4:-len(".stub.e2e.ts")])
+                    "e2e/__recordings__/%s/%s/**" % (
+                        project,
+                        spec[4:-len(".stub.e2e.ts")],
+                    )
                     for project in FULL_STUB_PROJECTS
                     for spec in group["specs"]
                 ],
@@ -1530,43 +1543,60 @@ step_test(
 
 _LAYOUT_PROJECT = "chromium-layout"
 
-# The layout job (the full lane): the complete nesting-layout specs (E2E_LAYOUT_SPECS) in the
-# chromium-layout project (e2e/configurations.ts's nestingLayoutProjectName) on four real-stack
-# workers, apart from the spec groups, which leave those files out (E2E_OTHER_STEP_SPECS). The
-# alone suite runs it with a worker count of 4. browser: the browser image the alone targets run
-# in. e2e-project: the identity ci-ok's browser row reader owes its blob report and row count
-# under. exclusive-if-local runs it alone in its leg.
-# deadline: its one measured attempt, times 1.15, in whole minutes.
-# why: .github/ci-notes/dispatch-browser.md#layout-budget
-step_test(
+# Every part sees the same layout specs; the shard reporter divides their rows.
+_LAYOUT_PARTS = 2
+
+[
+    with_tools_test(
+        name = "e2e_layout_shard_%d" % part,
+        size = "medium",
+        args = [shell.quote(word) for word in [
+            "--in",
+            "packages/dispatch",
+            "--",
+            _RUN_IDENTITY,
+        ] + _BUILT + [
+            "e2e/layout-shard-run.sh",
+            "--shard=%d/%d" % (part, _LAYOUT_PARTS),
+            "--project=" + _LAYOUT_PROJECT,
+        ] + E2E_LAYOUT_SPECS],
+        cacheable = True,
+        data = _BUILT_DATA + [
+            _RUN_IDENTITY_DATA,
+            "e2e/layout-shard-run.sh",
+            ":e2e_harness_data",
+            "//:bazel_pins",
+        ] + E2E_LAYOUT_SPECS,
+        env_inherit = _CI_IDENTITY + [
+            "LANG",
+            "LC_ALL",
+        ],
+        tags = [
+            "browser",
+            "cpu:16",
+            "e2e-lane:layout",
+            "e2e-shard:%d" % part,
+            "exclusive-if-local",
+            "no-sandbox",
+        ],
+        test = "//bazel/sh:checkout.sh",
+        tools = [
+            "bun",
+            "bun_checkout",
+        ] + _HOST_BROWSER_TOOLS,
+    )
+    for part in range(
+        1,
+        _LAYOUT_PARTS + 1,
+    )
+]
+
+test_suite(
     name = "e2e_layout",
-    command = [_RUN_IDENTITY] + _BUILT + [
-        "../../.github/scripts/dispatch-browser-alone-suite.sh",
-        _LAYOUT_PROJECT,
-        "4",
-    ],
-    data = _BUILT_DATA + [
-        _RUN_IDENTITY_DATA,
-        ":e2e_harness_data",
-        "//.github/scripts:dispatch-browser-alone-record.sh",
-        "//.github/scripts:dispatch-browser-alone-suite.sh",
-        "//.github/scripts:dispatch-browser-samples.sh",
-    ] + E2E_LAYOUT_SPECS,
-    deadline = 840,
-    directory = "packages/dispatch",
-    env_inherit = _CI_IDENTITY + [
-        "DISPATCH_E2E_PG_CONNECTIONS",
-        "LANG",
-        "LC_ALL",
-        "PLAYWRIGHT_BROWSERS_PATH",
-    ],
-    tags = [
-        "browser",
-        "cpu:16",
-        "e2e-project:" + _LAYOUT_PROJECT,
-        "exclusive-if-local",
-        "no-sandbox",
-    ],
+    tests = [":e2e_layout_shard_%d" % part for part in range(
+        1,
+        _LAYOUT_PARTS + 1,
+    )],
 )
 
 # The e2e harness and the API modules it imports, which the typechecks of the docs site and of
