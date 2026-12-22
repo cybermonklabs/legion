@@ -1421,8 +1421,9 @@ func OpenStepsOf(issue record.Issue) []record.RunningStep {
 
 // RetroWakeOf answers which work holds a claim's pod for a wake. The worker must own an open
 // retro in its physical tree. A root's own architect can wake for findings addressed to that
-// root by an open or recently ended retro (TreeTakesRetroWake). This shared rule is used for
-// released claims, root-architect role messages and outbox deliveries.
+// root by an open or recently ended retro (TreeTakesRetroWake). The listener, role-message
+// and outbox wake paths and the project release's boot restart (OutOfWorkflowStartOf) share
+// this rule.
 func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, now time.Time) (run uint64, architect bool, err error) {
 	open, err := records.OpenRetroOfIssue(ctx, tx, issue.Key)
 	if err != nil {

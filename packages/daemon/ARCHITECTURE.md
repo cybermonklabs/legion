@@ -63,6 +63,13 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - The daemon imports Envoy packages only from outside Envoy's `internal/`, which Go bars to another module.
 
+- The daemon reads the typed blocks of a stored Dispatch document only from Dispatch's own reads of them, the version read with its blocks (`dispatch.Client.VersionBlocks`), the changes read (`ArtifactChanges`) and the results read (`IssueResults`), never by parsing the document's Markdown.
+  The daemon and Dispatch deploy apart, so Dispatch's build can be newer than the daemon's, and a Markdown reader older than the Dispatch that wrote a version drops each block it cannot read and reports nothing.
+
+- The daemon declares its contract number to Dispatch on each request it sends (`dispatch.New`), at boot and every 5 minutes after, paused or idle (`declareContract`), with the boot's credential.
+  Dispatch's list gate reads the contract it last recorded of each daemon, so a declaration lost to a Dispatch that recorded none, or a record a rollback of Dispatch left, is set right without a request that a paused daemon would never send.
+  The period is a fixed constant of the build, because Dispatch holds that record as a lease of two such periods.
+
 ## Decisions
 
 ### The workflow
@@ -72,8 +79,11 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A worker asks for a phase move through `handoff_complete` or `request_backward_move`.
   An architect moves phases too, through `sign_off`, `retry_or_escalate`, `release_children`, `rerun_child`, `close_root` and, from accepting, `request_backward_move`; so do a person's Dispatch status write and the controller's `set_status`, and the workflow acts on GitHub's review and merge events.
 
-- A Dispatch status write by a tree session, or by any other session on a running root, is set back, apart from an owning architect's narrow exceptions on its own children (`sessionStatusWrite`, `internal/workflow/engine_dispatch.go`); a person's write and the daemon's own take effect.
-  The daemon uses the managing root for that authority check, so a former root cannot bypass verification by keeping its old environment.
+- The daemon sets back a session's Dispatch status write on a running root, and a tree session's write on its issue apart from an owning architect's narrow exceptions on a child (`sessionStatusWrite`, `internal/workflow/engine_dispatch.go`).
+  This authority follows the managing root, not the physical environment that still runs the child's work.
+  A controller may park merged verification and resume it without dropping checks.
+  Neither a session nor a controller can close it with a status write.
+  A person's manual close does not record a check pass.
 
 - Only an architect grant may `release_children`, `take_in`, `rerun_child`, `sign_off` or `close_root`; the first three require the architect to own the part of the tree where they act.
   Only an architect who currently manages the issue may `acknowledge_takeover`.
@@ -132,6 +142,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.
 
 - The daemon submits no merge and changes no merge setting: the merger merges its issue's pull requests at the head it read, under the repository's own rules.
+  A merger report is a request to read GitHub, not merge evidence on its own.
+  The read and GitHub's delivery apply the same merge fact.
+  The controller's existing wake names overdue merge tasks from the daemon's record, so the controller can ask the merger to check GitHub when neither delivery arrived.
 
 ### The pure cores and their runner
 

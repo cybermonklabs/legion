@@ -191,9 +191,9 @@ func Open(ctx context.Context, tx pgx.Tx, project, tree string, authority Author
 	return lifecycle, nil
 }
 
-// BindWork rejects absent, reserved and confirmed lifecycles before a runnable row commits,
-// and waits while a take-in of the issue is pending. The caller must hold the project barrier
-// (treelock) before choosing the tree to bind.
+// BindWork rejects absent, reserved and confirmed lifecycles before a runnable row commits.
+// It also waits for a pending take-in and fences a superseded start. The caller must hold
+// the project barrier (treelock) before choosing the tree to bind.
 func BindWork(ctx context.Context, tx pgx.Tx, project, tree, issue string) (uint64, error) {
 	if err := treelock.RequireTrees(ctx, tx, tree); err != nil {
 		return 0, fmt.Errorf("bind work of tree %s: %w", tree, err)

@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -415,14 +416,48 @@ func TestRefusedTakeInNotifiesTheTakingArchitect(t *testing.T) {
 
 func TestStopTaskDoesNotChangeATakenInIssueAwaitingItsPlan(t *testing.T) {
 	t.Parallel()
-	r := newTakeInRig(t, 1, nil)
+	stopBeforeTakenInPlan(t, false)
+}
+
+func TestATakenInIssueKeepsItsOwnersPlanInTheDefaultExperimentArm(t *testing.T) {
+	t.Parallel()
+	stopBeforeTakenInPlan(t, true)
+}
+
+func stopBeforeTakenInPlan(t *testing.T, defaultArm bool) {
+	t.Helper()
+	r := newTakeInRig(t, 1, nil, func(r *tasksRig) {
+		if defaultArm {
+			project := r.cfg.Projects[r.cfg.Project]
+			project.Experiments = []config.Experiment{planningExperiment(config.ExperimentOn, "b")}
+			r.cfg.Projects[r.cfg.Project] = project
+		}
+	})
 	root, child := r.key, newTakeInChild(r)
 	r.openGate(phase.Planning)
+	defaultAssignment := func() (api.AssignmentView, bool) {
+		for _, row := range r.d.state().Issues[child].Assignments {
+			if row.Experiment == "planning" && row.Variant == "b" && row.Plan == string(config.PlanGroupDefault) && row.DrawnAt != nil {
+				return row, true
+			}
+		}
+		return api.AssignmentView{}, false
+	}
+	if defaultArm {
+		holdTakeInRootStarts(r)
+		queueTakeInRoot(r, child)
+		awaitTakeInSlot(r, child)
+		if row, ok := defaultAssignment(); !ok || row.OwnerPlanSelected {
+			t.Fatalf("before take-in, %s has assignment %+v, want a default draw with no owner plan selected", child, row)
+		}
+	}
 	awaitTakeInOutcome(r, takeInOperation(r, child, false), "taken")
-	var shown createdIssue
 	path := "/api/v1/issues/" + child
-	r.person(http.MethodPatch, path, map[string]string{"status": "todo"}, http.StatusOK, &shown)
-	awaitTakeInObservation(r, child, shown.LastSeq)
+	if !defaultArm {
+		var shown createdIssue
+		r.person(http.MethodPatch, path, map[string]string{"status": "todo"}, http.StatusOK, &shown)
+		awaitTakeInObservation(r, child, shown.LastSeq)
+	}
 	assertAwaitingPlan := func() {
 		t.Helper()
 		state := r.d.state()
@@ -456,17 +491,19 @@ func TestStopTaskDoesNotChangeATakenInIssueAwaitingItsPlan(t *testing.T) {
 		t.Fatalf("stop_task = %d %s, want 200 explaining that there is no task to stop", status, body)
 	}
 	assertAwaitingPlan()
-	var plans, tasks, outbox, processed int
+	var plans, tasks, outbox, processed, selections int
 	if err := pool.QueryRow(t.Context(), `select
 		(select count(*) from issue_plans where issue = $1),
 		(select count(*) from plan_tasks where issue = $1),
 		(select count(*) from stop_task_outbox_writes where issue = $1),
-		(select count(*) from processed_events where source = 'api' and event_id like 'api:tasks/stop:%')`,
-		child).Scan(&plans, &tasks, &outbox, &processed); err != nil {
+		(select count(*) from processed_events where source = 'api' and event_id like 'api:tasks/stop:%'),
+		(select count(*) from experiment_owner_plan_selections where issue_key = $1)`,
+		child).Scan(&plans, &tasks, &outbox, &processed, &selections); err != nil {
 		t.Fatal(err)
 	}
-	if plans != 0 || tasks != 0 || outbox != 0 || processed != 0 {
-		t.Fatalf("stop_task recorded %d plans, %d tasks, %d outbox rows and %d fact receipts", plans, tasks, outbox, processed)
+	if plans != 0 || tasks != 0 || outbox != 0 || processed != 0 || selections != 0 {
+		t.Fatalf("stop_task recorded %d plans, %d tasks, %d outbox rows, %d fact receipts and %d owner plan selections",
+			plans, tasks, outbox, processed, selections)
 	}
 
 	artifact := r.documentOf(child, "plan.md", planOf("implementer", "tester", "acceptance:owner"))
@@ -478,6 +515,13 @@ func TestStopTaskDoesNotChangeATakenInIssueAwaitingItsPlan(t *testing.T) {
 	if worker.issue != child || worker.tree != root || worker.role != claim.RoleImplementer ||
 		step.task != "a" || step.place != 1 || step.phase != string(phase.Implementing) {
 		t.Fatalf("first work was %+v on %s in %s as %s", step, worker.issue, worker.tree, worker.role)
+	}
+	if defaultArm {
+		testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the default draw to report ownerPlanSelected", func() bool {
+			row, ok := defaultAssignment()
+			return ok && row.OwnerPlanSelected
+		})
+		return
 	}
 	r.workStep(worker, step)
 	tester, attestation := r.nextStep("the selected task's attestation")

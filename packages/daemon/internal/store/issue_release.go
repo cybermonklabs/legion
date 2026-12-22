@@ -74,9 +74,8 @@ const (
 	// the pod while a pause's hold stands on it (the controller's request, postRequestedPodUpdate
 	// and openPodUpdateUnderLimits in internal/daemon).
 	ReleaseCauseOvertaken
-	// ReleaseCauseUnauthorized: the run the release was taken against has moved on, the issue has
-	// left the workflow, its tree lingers, or its cleanup is reserved. None of those is a
-	// release's business, and each of them is a close's.
+	// ReleaseCauseUnauthorized: the issue started verifying, left the workflow, its run moved
+	// on, its tree lingers, or its cleanup is reserved.
 	ReleaseCauseUnauthorized
 	// ReleaseCausePaused: the project is paused at the release's workspace check. The pause deletes
 	// no pod, so the release is cancelled before any role stops (IssueReleaseCheck).
@@ -516,15 +515,14 @@ func (s *Store) IssueReleaseCheck(ctx context.Context, project, issue string, ro
 // not hold, which is a teardown of a release that is over: one a role stop cancelled, having
 // already resumed what it suspended, and one that finished, whose pod is gone.
 //
-// It cancels the release — the pod stays and the claims it suspended are resumed — when the run
-// it released has moved on, when the issue has left the workflow or its tree lingers and no open
-// production check or retro after a close uses its pod (a close's business, not a release's), when
-// the tree's cleanup is reserved, which deletes the Sandbox this release would, or when the pod went
-// on working after the mark: a claim started, resumed or holding a process now. A wake of a role
-// this release has recorded as `released`, and the start that wake queued, are not such work: the
-// teardown runs to its end, and the start waits for it (releaseOvertaken). It waits while the
-// release's own workspace check or one of its role stops is unfinished, or a stored claim of the
-// issue may still hold a process. outOfWorkflow is the workflow's rule for a status that takes an
+// Before teardown commits, it cancels the release and resumes the claims it suspended when
+// the issue starts verifying, the run has moved on, the issue has left the workflow or its tree
+// lingers and no production check or retro uses its pod, or the tree's cleanup is reserved.
+// It also cancels when the pod went on working after the mark: a claim started, resumed or
+// holding a process now. Waking a role that this release recorded as `released` is not such
+// work. Its start waits for the teardown to finish (releaseOvertaken). The release waits for
+// its own workspace check or role stops to finish, or while a stored claim may still hold a
+// process. outOfWorkflow is the workflow's rule for a status that takes an
 // issue out of it (record.OutOfWorkflow), which the store does not restate; the gate itself is the
 // one every other path that acts on a released pod reads (pods.InWorkflowNotLingering), down to
 // the issue's own linger, which this read missed, and to a pod an open production check or a retro
@@ -546,9 +544,10 @@ func (s *Store) IssueReleaseCheck(ctx context.Context, project, issue string, ro
 //
 // This is IssueSuspension's shape with its authorization inverted: a close acts only once its
 // issue has left the workflow or its tree lingers, and a release acts only while the issue is
-// still in the workflow and its tree is live, or while an open production check or a retro after a
-// close uses its pod. The two order against each other because each waits on the other's role
-// stops: both read the same `suspend`, `issue_close` and `release` ops.
+// in the workflow, not verifying, and its tree is live, or while an open production check or a
+// retro after a close uses the pod of an issue that left the workflow. The two order against
+// each other because each waits on the other's role stops: both read the same `suspend`,
+// `issue_close` and `release` ops.
 func (s *Store) IssueRelease(ctx context.Context, project string, release IssueReleased, outOfWorkflow func(status string) bool) (ReleaseDecision, error) {
 	return s.issueRelease(ctx, project, release, outOfWorkflow, false)
 }
@@ -604,6 +603,9 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		}
 		if err != nil {
 			return err
+		}
+		if phase.Phase(issuePhase) == phase.Verifying {
+			return nil
 		}
 		live := pods.InWorkflowNotLingering(
 			pods.Standing{Phase: phase.Phase(issuePhase), Status: status, Lingers: lingering, RetroHolds: retroHolds, CheckOpen: checkOpen},

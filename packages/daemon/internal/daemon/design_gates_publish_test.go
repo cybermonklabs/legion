@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
@@ -629,7 +630,7 @@ func TestGateApprovalReachesDispatchHTTP(t *testing.T) {
 	}))
 	defer server.Close()
 	r := newGatePublishRig(t, 1, []record.DesignStep{record.DesignStepSpec})
-	r.runner.dispatch = dispatch.New(server.URL, nil)
+	r.runner.dispatch = dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
 	r.seedRoot(root, phase.Admitted, "A")
 	r.apply("register", intake.GateRegistered{Issue: root, Step: record.DesignStepSpec, ArtifactID: spec, Version: 1, DispatchVersion: 1})
 	if drained, _ := r.runner.drain(r.ctx, "", []record.OutboxKind{record.OutboxKindDesignGatesPublish}); !drained {

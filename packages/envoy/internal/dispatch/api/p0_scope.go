@@ -409,7 +409,7 @@ func refuseNewChildP0WithoutScope(ctx context.Context, q queryer, writer issueWr
 	if err != nil || !found {
 		return "", err
 	}
-	if writer.callerProject != "" && !access.CredentialCovers(access.Credential{Listed: []string{writer.callerProject}}, standing.project, standing.private) {
+	if writer.callerProject != "" && !access.CredentialCovers(listedCredential(ctx, writer.callerProject), standing.project, standing.private) {
 		return "", nil
 	}
 	if !isPriorityZero(standing.resolved) {

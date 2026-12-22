@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // toldRig is a store holding one tree, its root and a child the root's reviewer works, the told
@@ -336,7 +337,7 @@ func TestAFoldKeepsAWriteOfTheSameRowThatCommitsWhileItWaits(t *testing.T) {
 	if err := fill.Commit(r.ctx); err != nil {
 		t.Fatalf("commit the fill: %v", err)
 	}
-	if err := <-folded; err != nil {
+	if err := testwait.Receive(t, "the fold to commit once the fill committed", folded); err != nil {
 		t.Fatalf("make the credit final: %v", err)
 	}
 	if err := r.store.RetireDelivery(r.ctx, r.reviewer, final.ID); err != nil {

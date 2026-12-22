@@ -11,6 +11,7 @@ const issueTakeoverPattern = "/issues/{key}/takeovers"
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: issueTakeoverPattern, Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "Transfer management of an existing workflow to a Legion tree in the same project. Only the project's proven Legion daemon can call this route. " +
 			"Omit parent, send null, or name the current parent to keep the link; the session must then hold architect on the receiving root. " +
 			"For a new parent the session must hold architect on the new parent's authority chain, and the issue retains its resolved repository if it had one. " +

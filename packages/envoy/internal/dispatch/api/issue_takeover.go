@@ -260,7 +260,7 @@ func (take issueTakeoverWrite) writeManagers(ctx context.Context, tx pgx.Tx, rea
 }
 
 func (take issueTakeoverWrite) refuseHolder(ctx context.Context, q queryer, read issueTransferRead) error {
-	return refuseTransferHolder(q.QueryRow(ctx, `
+	return refuseTransferHolder(ctx, q.QueryRow(ctx, `
 		select h.issue_key, h.role, h.session, h.claimed_by, p.key, p.visibility = 'private'
 		from (
 			select h.issue_key, h.role, h.session, null::jsonb as claimed_by, i.project_key

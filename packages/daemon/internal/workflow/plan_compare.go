@@ -57,7 +57,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 			return nil, err
 		}
 		if earlier && given.recorded {
-			choice, err := e.selectFirstPlan(ctx, tx, judged, false, &work)
+			choice, err := e.selectFirstPlan(ctx, tx, judged, firstPlanCurrent, &work)
 			if err != nil {
 				return nil, err
 			}

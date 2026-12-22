@@ -59,8 +59,9 @@ const stepEventText = "A closed issue takes a write too, and a write that sets a
 
 // planEventText is stepEventText for the two rows that write a plan, which append plan.recorded.
 const planEventText = "A closed issue takes a write too, and a write that sets a field appends one plan.recorded, " +
-	"carrying the plan as this route answers it and changed, the fields that write set; a write that sets no " +
-	"field, one sent again or one at or below the version the plan holds, appends none. The event is published on " +
+	"carrying the plan as this route answers it and changed, the fields that write set. A write at the version the " +
+	"plan holds that fills missing attesters or block identities sets version and tasks. A write that sets no " +
+	"field, one sent again or one below the version the plan holds, appends none. The event is published on " +
 	"notifications.dispatch.record.<PROJECT>.<KEY>.plan.recorded, with issue_key and project in the event: no issue " +
 	"owns it, so no issue event list holds it and the write never moves the issue's sequence. It is quiet and " +
 	"notifies nobody."
@@ -585,7 +586,7 @@ type issueChecksV2Query struct {
 // (R3).
 type checkV2 struct {
 	displaymodel.CheckBlock
-	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches,not_yet_due"`
+	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches"`
 }
 
 // issueChecksV2 is GET /api/v2/issues/{key}/checks's answer: the envelope of checks, the issue and

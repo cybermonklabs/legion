@@ -37,13 +37,11 @@ const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's 
 // on step_starts, so it cannot apply before this one; 20261217084900_step_sign_off_time, which
 // adds a column to step_sign_offs, a table this one makes; 20261217084908_no_round_count, which
 // drops the round columns of plan_tasks that this one copies, so it cannot apply before this one
-// either; 20261221115720_experiment_owner_plan_selections, which reads each run's generation
-// and plan version, columns this one adds to step_starts, so it cannot apply before this one
-// either; and 20261221211005_attestation_block_identity, whose backfill of each verdict's step
-// record reads step_starts.generation too. A test of main's order migrates every other embedded
-// migration first, and the upgrade then applies these, as the daemon that merges them does.
+// either; 20261221115720_experiment_owner_plan_selections and 20261221211005_attestation_block_identity,
+// whose backfills read columns the step runs add; and the tree fence, which protects the tables.
+// A test of main's order migrates every other embedded migration first, then applies these.
 var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion, ownerPlanSelectionVersion,
-	AttestationBlockIdentityVersion}
+	AttestationBlockIdentityVersion, treeFenceVersion}
 
 // notOnMain says whether migration is one a database main migrated never ran (notOnMainVersions).
 func notOnMain(migration migrations.Migration) bool {
@@ -199,7 +197,7 @@ func stepRunsMigrated(t *testing.T, seeds ...string) *Store {
 	return store
 }
 
-// migrateStepRuns is Migrate over the embedded migrations through this one alone (Store.migrate),
+// migrateStepRuns is Migrate over the embedded migrations through this one alone (pg.Pool.Migrate),
 // the set the release that ships it deploys, and answers how many it applied. A migration a later
 // release adds is never applied here, so each count this file checks is of this migration alone,
 // whatever lands above it.
@@ -476,8 +474,6 @@ func TestTheStepRunMigrationNamesEachRunsTaskOwnPullRequest(t *testing.T) {
 			if _, err := store.migrate(ctx, mains); err != nil {
 				t.Fatalf("migrate as main did, every migration but %v: %v", notOnMainVersions, err)
 			}
-			// This one, the legacy reviewer runs, which read its rows, and the generation bounds,
-			// which replace its check (notOnMainVersions).
 			return len(notOnMainVersions)
 		}},
 	} {

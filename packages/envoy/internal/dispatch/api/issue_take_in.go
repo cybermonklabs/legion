@@ -245,7 +245,7 @@ func takeInClaimRefusal(issue, key string, claimant model.Actor) error {
 }
 
 func refuseTakeInHolder(ctx context.Context, q queryer, read issueTransferRead) error {
-	return refuseTransferHolder(q.QueryRow(ctx, `
+	return refuseTransferHolder(ctx, q.QueryRow(ctx, `
 		select h.issue_key, h.role, h.session, h.claimed_by, p.key, p.visibility = 'private'
 		from (
 			select h.issue_key, h.role, h.session, null::jsonb as claimed_by, i.project_key
@@ -267,7 +267,7 @@ func refuseTakeInHolder(ctx context.Context, q queryer, read issueTransferRead) 
 	`, read.issue.Key, read.descendants, read.oldChain, specWriterArchitectRole), read)
 }
 
-func refuseTransferHolder(row pgx.Row, read issueTransferRead) error {
+func refuseTransferHolder(ctx context.Context, row pgx.Row, read issueTransferRead) error {
 	var key, role, session, project string
 	var claimant *model.Actor
 	var private bool
@@ -278,7 +278,7 @@ func refuseTransferHolder(row pgx.Row, read issueTransferRead) error {
 	if err != nil {
 		return fmt.Errorf("read the transfer holders of %s: %w", read.issue.Key, err)
 	}
-	if !seesAnswerProject(read.writer.callerProject, project, private) {
+	if !seesAnswerProject(ctx, read.writer.callerProject, project, private) {
 		return errorf(apicode.TakeInHeld, "%s stays where it is because an issue not visible to this credential has a holder", read.issue.Key)
 	}
 	if claimant != nil {
@@ -313,7 +313,8 @@ func refuseTakeInChildren(ctx context.Context, q queryer, caller string, issue m
 	if len(open) == 0 {
 		return nil
 	}
-	seen := seenBy(caller, open, func(child takeInChild) (string, bool) { return child.project, child.private })
+	projectOf := func(child takeInChild) (string, bool) { return child.project, child.private }
+	seen := seenByViewer(ctx, seenBy(ctx, caller, open, projectOf), projectOf)
 	if len(seen) == 0 {
 		return errorf(apicode.TakeInChildren, "%s has open descendants not visible to this credential. Send include_children to take them with it.", issue.Key)
 	}

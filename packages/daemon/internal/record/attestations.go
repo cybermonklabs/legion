@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // AttestingStep is plan.StepAttests at the step's stored type: sign-off must not depend on itself.
@@ -286,10 +287,13 @@ type Attestation struct {
 	Report          string
 }
 
-// NeededAttestationHeads is the second ancestry fence: the needing task's own head must hold
-// the heads at which its inputs were attested, not merely their implementation SHAs. Only an
-// attester that does not read task counts: task's own step, and a task that needs task directly or
-// through another task, read task's head itself, so task's head can never hold theirs.
+// NeededAttestationHeads is the heads at which task's inputs were attested, beside their
+// implementation SHAs: the heads a read of task's own head compares besides its join's inputs
+// (ReadInputs). The workflow core holds a task that implements or merges to them (core/workflow
+// containsAttestationHeads); a task that does neither is not held to them, as the first task that
+// implements or merges after it is held to each of them. Only an attester that does not read task
+// counts: task's own step, and a task that needs task directly or through another task, read task's
+// head itself, so task's head can never hold theirs.
 func (p *StoredPlan) NeededAttestationHeads(task string, evidence []Attestation) map[string]string {
 	heads := map[string]string{}
 	inputs := p.ImplementationInputs(task)
@@ -473,6 +477,9 @@ func (s *Postgres) bindLegacyAttestationBlocks(ctx context.Context, tx pgx.Tx, i
 // the key (outboxInOrder). A row an earlier release wrote names no step record, which Dispatch
 // cannot take, so it stays local and is not queued.
 func (s *Postgres) QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project string) (int, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return 0, err
+	}
 	rows, err := tx.Query(ctx, `select a.issue, a.generation, a.task, a.attester, a.position, a.entry, a.attempt,
 			a.source_head, a.read_head, a.verdict, a.report, a.task_block_id, a.attester_block_id, a.step_id
 		from task_attestations a join issues i on i.key = a.issue and i.generation = a.generation`+currentAttestationTasks+`

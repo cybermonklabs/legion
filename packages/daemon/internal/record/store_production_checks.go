@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // productionCheckColumns reads the look id's three columns and opened_generation, which an older
@@ -138,6 +139,9 @@ func (s *Postgres) CarryProductionChecks(ctx context.Context, tx pgx.Tx, issue, 
 }
 
 func (s *Postgres) OpenProductionChecks(ctx context.Context, tx pgx.Tx) ([]ProductionCheck, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	return listProductionChecks(ctx, tx, `where closed_at is null order by opened_at, issue`, "list the open production checks")
 }
 

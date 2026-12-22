@@ -46,7 +46,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -290,7 +289,7 @@ func (run *statusChangeRun) steps(ctx context.Context, steps []statusChangeStep)
 			}
 		}
 		ran = append(ran, answeredStatusChangeEntry(written.issue, written.previousLastSeq))
-		ran = written.reopenedAbove.appendEntries(ran, run.writer.callerProject, nil)
+		ran = written.reopenedAbove.appendEntries(ctx, ran, run.writer.callerProject, nil)
 		if written.moved != nil {
 			run.moved = append(run.moved, *written.moved)
 		}
@@ -436,7 +435,7 @@ func (run *statusChangeRun) namedComment() string {
 			options = append(options, move.Option)
 		}
 	}
-	room := itemblocks.Units16("\n" + movesLeftOutLine(len(moves)))
+	room := text.Units16("\n" + movesLeftOutLine(len(moves)))
 	var lines strings.Builder
 	units, left := 0, 0
 	for index, move := range moves {
@@ -445,7 +444,7 @@ func (run *statusChangeRun) namedComment() string {
 		if index < len(moves)-1 {
 			bound -= room
 		}
-		if units += itemblocks.Units16(line); units > bound {
+		if units += text.Units16(line); units > bound {
 			left = len(moves) - index
 			break
 		}

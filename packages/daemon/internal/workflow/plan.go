@@ -90,35 +90,37 @@ func (e *Engine) groupOf(ctx context.Context, tx pgx.Tx, issue string) (record.A
 	return experiment.GroupOf(rows[issue]), nil
 }
 
-// takesNoPlan says whether group, an issue's row of groupOf, sets how the issue is done: the arm
-// runs the project's default steps, and the issue takes from its owner no plan but a version that
-// changes nothing but the text of its running task default (versionRefusal). It is the one answer
-// the three readers of the group read — the first step (planFirstStep), register_plan (planGiven)
-// and stop_task (taskStopped) —
-// and it holds only the word this release carries out: the loader refuses `owner-alone`
-// (config's readVariants), so no draw of this release writes it.
-func takesNoPlan(group record.Assignment) bool {
-	return config.PlanGroup(group.Plan) == config.PlanGroupDefault
+type planArm struct {
+	drawn   record.Assignment
+	takenIn bool
+}
+
+// planArmOf reads the immutable draw and the take-in exception. Selecting a first plan needs
+// the exception in every arm; permission for owner commands needs it only for a default draw.
+func (e *Engine) planArmOf(ctx context.Context, tx pgx.Tx, issue record.Issue, selecting bool) (planArm, error) {
+	drawn, err := e.groupOf(ctx, tx, issue.Key)
+	arm := planArm{drawn: drawn}
+	if err != nil || !selecting && !arm.defaultDraw() {
+		return arm, err
+	}
+	arm.takenIn, err = e.store.TakenIn(ctx, tx, issue)
+	return arm, err
+}
+
+func (arm planArm) defaultDraw() bool {
+	return config.PlanGroup(arm.drawn.Plan) == config.PlanGroupDefault
+}
+
+// takesNoPlan reports that the default arm restricts owner plans and stops. A take-in
+// suspends that restriction without changing the draw.
+func (arm planArm) takesNoPlan() bool {
+	return arm.defaultDraw() && !arm.takenIn
 }
 
 // planFirstStep settles the chosen plan before the gate starts its workers.
 func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	taken, err := e.store.TakenIn(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
-	if taken {
-		selected, err := record.OwnersNewestPlan(ctx, e.store, tx, issue)
-		if err != nil {
-			return err
-		}
-		if selected == nil {
-			return fmt.Errorf("%s cannot start without a plan selected by its new tree", issue.Key)
-		}
-		return e.takeFirstPlan(ctx, tx, issue, selected, nil)
-	}
 	var work issueWork
-	choice, err := e.selectFirstPlan(ctx, tx, &issue, false, &work)
+	choice, err := e.selectFirstPlan(ctx, tx, &issue, firstPlanCurrent, &work)
 	if err != nil {
 		return err
 	}
@@ -126,8 +128,17 @@ func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issu
 }
 
 func (e *Engine) applyFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issue, choice firstPlanChoice) error {
+	if choice.awaitingPlan {
+		return fmt.Errorf("%s cannot start without a plan selected by its new tree", issue.Key)
+	}
 	if err := e.passOverPlans(ctx, tx, issue.Key, choice.passed); err != nil {
 		return err
+	}
+	overridesDefault := choice.arm.defaultDraw() && choice.plan != nil && choice.plan.Version.Source == record.PlanSourceOwner
+	if overridesDefault {
+		if err := e.store.MarkOwnerPlanSelected(ctx, tx, issue.Key, issue.Generation); err != nil {
+			return err
+		}
 	}
 	if len(choice.kept) != 0 {
 		if choice.current != nil && choice.current.Version.Generation != choice.plan.Version.Generation &&
@@ -145,10 +156,7 @@ func (e *Engine) applyFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Iss
 			reasons = append(reasons, reason.Reason)
 		}
 		why := "Legion did not pass over the earlier owner's plan."
-		if takesNoPlan(choice.group) && choice.plan.Version.Source == record.PlanSourceOwner {
-			if err := e.store.MarkOwnerPlanSelected(ctx, tx, issue.Key, issue.Generation); err != nil {
-				return err
-			}
+		if overridesDefault {
 			why = "Legion kept the owner plan instead of taking the experiment's default steps."
 		}
 		if len(choice.passed) != 0 {
@@ -157,11 +165,11 @@ func (e *Engine) applyFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "plan-not-taken", Role: claim.RoleArchitect,
 			Reason: why + " " + strings.Join(reasons, " ")})
 	}
-	if takesNoPlan(choice.group) {
+	if choice.arm.takesNoPlan() {
 		if err := e.takeFirstPlan(ctx, tx, issue, choice.plan, nil); err != nil {
 			return err
 		}
-		return e.tellNotTaken(ctx, tx, issue, choice.group, choice.passed)
+		return e.tellNotTaken(ctx, tx, issue, choice.arm.drawn, choice.passed)
 	}
 	return e.takeFirstPlan(ctx, tx, issue, choice.plan, choice.passed)
 }

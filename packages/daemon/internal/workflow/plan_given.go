@@ -252,21 +252,13 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return givenVersion{}, nil, err
 	}
 	if issue != nil && !given.unread {
-		group, err := e.groupOf(ctx, tx, issue.Key)
+		arm, err := e.planArmOf(ctx, tx, *issue, false)
 		if err != nil {
 			return givenVersion{}, nil, err
 		}
-		noPlan := takesNoPlan(group)
-		if noPlan {
-			taken, err := e.store.TakenIn(ctx, tx, *issue)
-			if err != nil {
-				return givenVersion{}, nil, err
-			}
-			noPlan = !taken
-		}
-		if noPlan {
+		if arm.takesNoPlan() {
 			if refusal != nil || !(given.retextsAlone() || given.retakesDefault()) {
-				return givenVersion{}, intake.PlanNotTaken(issue.Key, group), nil
+				return givenVersion{}, intake.PlanNotTaken(issue.Key, arm.drawn), nil
 			}
 			given.source = given.stored.Version.Source
 		}

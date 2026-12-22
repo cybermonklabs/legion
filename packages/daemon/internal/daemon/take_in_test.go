@@ -307,8 +307,9 @@ func TestTakeInAndIndependentAdmissionHaveOneReservation(t *testing.T) {
 			answers <- answer{parent, status, body}
 		}()
 	}
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "admission or take-in to wait at the fact lock", func() bool {
-		_, waiting, err := waiterOn(t.Context(), r.st.Pool(), "%pg_advisory_xact_lock%", barrier)
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "a fact to wait at the transaction barrier", func() bool {
+		// PostgreSQL reports the outer function call, not the advisory lock inside it.
+		_, waiting, err := waiterOn(t.Context(), r.st.Pool(), "%legion_take_exclusive%", barrier)
 		return err == nil && waiting
 	})
 	barrier.commit(t)

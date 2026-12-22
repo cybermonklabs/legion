@@ -96,12 +96,15 @@ func composedUnplannedTakeover(t *testing.T) {
 		and o.lease_token = ''`, promoted).Scan(&oldStart, &oldEpoch, &oldGeneration); err != nil {
 		t.Fatalf("promotion did not queue an unacted independent start: %v", err)
 	}
+	// Returning to todo can reserve an independent start. Keep it from
+	// acting before take-in decides who owns the released work.
+	r.starts.hold(released, record.OutboxKindSupervise)
 	r.moveByPerson(released, "todo")
-	r.waitForCapacity(released)
 	r.take(tree, released)
 	if got := r.adopted(released, tree); got <= releasedBefore {
 		t.Fatalf("released row did not move to a new generation: %d -> %d", releasedBefore, got)
 	}
+	r.starts.release(released)
 	r.awaitPlan(released)
 	r.take(tree, promoted)
 	if current := r.adopted(promoted, tree); current <= oldGeneration {

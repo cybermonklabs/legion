@@ -11,18 +11,20 @@ const issueTakeInPattern = "/issues/{key}/take-ins"
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: issueTakeInPattern, Auth: authAny, Versions: onlyV2,
-		Description: "Take work into a Legion tree in its project. Only the project's proven Legion daemon can call this route. " +
-			"Name the new parent and the current architect's session on that parent's authority chain. " +
-			"If the issue already has that parent in the reserved tree, Dispatch returns changed: false and writes nothing, even if the architect changed. " +
-			"A role holder on the issue or an open descendant, or an architect holder on the old authority chain, returns 409 TAKE_IN_HELD. " +
-			"Send tree as the reserved Legion root; a mismatched root, a parent outside the project or a Legion tree, " +
-			"or a session without the required role returns 403 TAKE_IN_NOT_PERMITTED. " +
-			"Send expected_parent as the parent you read, or null if there was none. A changed parent returns 409 ISSUE_CHANGED. " +
-			"A Dispatch claim on the issue or an open descendant returns 409 TAKE_IN_HELD. " +
-			"Any open descendant without include_children returns 409 TAKE_IN_CHILDREN. " +
+		Sight: sightPath,
+		Description: "Take an issue into a Legion tree in its project. Only the project's proven Legion daemon can call this route. " +
+			"Name the new parent and the current architect's session on that parent's authority chain. A parent outside the project or a Legion tree, " +
+			"or a session without the current role, returns 403 TAKE_IN_NOT_PERMITTED. " +
+			"Send tree as the root the daemon reserved. If the parent is under another Legion root, Dispatch refuses with 403 TAKE_IN_NOT_PERMITTED and names both roots. " +
+			"Send expected_parent as the parent you read, or null if there was none. A different parent returns 409 ISSUE_CHANGED. " +
+			"If the issue already has the requested parent in the reserved tree, Dispatch returns changed: false and the receipt, and writes nothing even if the architect changed. " +
+			"A Dispatch claim or role holder on the issue or an open descendant returns 409 TAKE_IN_HELD. " +
+			"An architect holder on the old authority chain also returns 409 TAKE_IN_HELD. " +
+			"Open descendants without include_children return 409 TAKE_IN_CHILDREN. " +
 			"A closed issue or receiving tree returns 409 ISSUE_CLOSED. Ordinary parent and priority rules still apply. " +
 			"Send operation as a UUID and Idempotency-Key. block_id names the taking task's plan block, or is empty. " +
-			"A successful move includes the taken_in receipt in its issue.updated event. Moving work does not discharge its checks.",
+			"A successful move includes the taken_in receipt in its issue.updated event. The 200 answer gives the issue, the receipt and whether it changed. " +
+			"A replay returns the stored result. Moving the issue does not discharge its checks.",
 		Handler:  s.takeInIssue,
 		Resource: "take-ins", Kind: kindCollection,
 		Body: requestBody{Kind: bodyJSON, Type: issueTakeInInput{}},
