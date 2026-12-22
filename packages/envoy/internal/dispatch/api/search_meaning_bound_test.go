@@ -698,10 +698,12 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 	srv.meaningBound, srv.suggestionTimeout = pastTheRun, pastTheRun
 
 	// The check searched by meaning on this server, before the bound on its statement was
-	// shortened.
+	// shortened. It runs past every route, so its context is given the viewer its transactions
+	// read (snapshotViewerOf), held for no credential.
+	checked := withHeldViewer(context.Background(), everyProjectViewer)
 	var healthy *displaymodel.Suggestions
 	testwait.Returns(t, "the check before the bound was shortened", func() {
-		healthy = srv.relatedCheck(context.Background(), relatedInput{project: "MBOUND", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})
+		healthy = srv.relatedCheck(checked, relatedInput{project: "MBOUND", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})
 	})
 	if healthy.Search != "meaning_and_keywords" || healthy.SearchNote != "" {
 		t.Fatalf("suggestions = %+v before the bound was shortened, want found by meaning and keywords", healthy)
@@ -711,7 +713,7 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 	release := holdMeaningStatements(t, database)
 	var suggestions *displaymodel.Suggestions
 	testwait.Returns(t, "the check whose meaning statement the server ends", func() {
-		suggestions = srv.relatedCheck(context.Background(), relatedInput{project: "MBOUND", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})
+		suggestions = srv.relatedCheck(checked, relatedInput{project: "MBOUND", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})
 	})
 	release()
 	if suggestions.Outcome != "found" || suggestions.Search != "keywords_only" ||
@@ -1014,7 +1016,8 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 
 	// over is a search the route serves, on path with query, as alice. direct is a search of
 	// parameters through runSearch, the route's own entry point, which is how a set no request
-	// names is run.
+	// names is run, on a context that holds the viewer its parameters name for its transaction to
+	// read (snapshotViewerOf).
 	over := func(path string, query url.Values) func(*testing.T) displaymodel.SearchResponse {
 		return func(t *testing.T) displaymodel.SearchResponse {
 			t.Helper()
@@ -1025,7 +1028,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		return func(t *testing.T) displaymodel.SearchResponse {
 			t.Helper()
 			served := directServer(deps)
-			response, err := served.runSearch(context.Background(), directSearchOrigin(), parameters)
+			response, err := served.runSearch(withHeldViewer(context.Background(), parameters.viewer), directSearchOrigin(), parameters)
 			// The search's record is stored on the direct server's own background work, which no
 			// cleanup waits for, so the run waits for it before the database it writes can close.
 			served.detached.Wait()
@@ -1722,7 +1725,7 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 			t.Helper()
 			parameters.versions = &versions
 			served := directServer(deps)
-			response, err := served.runSearch(asof.WithCut(context.Background(), cut), directSearchOrigin(), parameters)
+			response, err := served.runSearch(asof.WithCut(withHeldViewer(context.Background(), parameters.viewer), cut), directSearchOrigin(), parameters)
 			// The search's record is stored on the direct server's own background work, which no
 			// cleanup waits for, so the run waits for it before the database it writes can close.
 			served.detached.Wait()

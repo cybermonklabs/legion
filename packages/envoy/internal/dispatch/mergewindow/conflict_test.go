@@ -45,47 +45,60 @@ func TestConflictWorkerMatchesTheScript(t *testing.T) {
 	if len(rows) != 216 {
 		t.Fatalf("read %d script verdicts, want 216", len(rows))
 	}
-	// ask asks one parity row with head, and holds the answer to the script's.
-	ask := func(t *testing.T, head string, row scriptVerdict) {
+	// Compare every row, using the client batch size so the worker can prepare
+	// the commits and run its comparison commands in batches.
+	askAll := func(t *testing.T, head func(string) string) {
 		t.Helper()
-		q := conflicts.Question{Head: head, Protected: origin.SHA(row.Protected)}
-		response, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: origin.SHA("main"), Questions: []conflicts.Question{q}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		a := response.Answers[0]
-		if string(a.Verdict) != row.Verdict || !slices.Equal(a.Files, row.Files) || a.FileCount != len(row.Files) {
-			t.Fatalf("got %s %q of %d (%s), script says %s %q", a.Verdict, a.Files, a.FileCount, a.Error, row.Verdict, row.Files)
-		}
-		if a.Question != q {
-			t.Fatalf("answer question = %+v, want %+v", a.Question, q)
+		for batch := range slices.Chunk(rows, 64) {
+			questions := make([]conflicts.Question, len(batch))
+			for i, row := range batch {
+				questions[i] = conflicts.Question{Head: head(row.Case), Protected: origin.SHA(row.Protected)}
+			}
+			response, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: origin.SHA("main"), Questions: questions})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, row := range batch {
+				t.Run(row.Case+"/"+row.Protected, func(t *testing.T) {
+					a := response.Answers[i]
+					if string(a.Verdict) != row.Verdict || !slices.Equal(a.Files, row.Files) || a.FileCount != len(row.Files) {
+						t.Fatalf("got %s %q of %d (%s), script says %s %q", a.Verdict, a.Files, a.FileCount, a.Error, row.Verdict, row.Files)
+					}
+					if a.Question != questions[i] {
+						t.Fatalf("answer question = %+v, want %+v", a.Question, questions[i])
+					}
+				})
+			}
 		}
 	}
-	t.Run("script verdicts", func(t *testing.T) {
-		for _, row := range rows {
-			t.Run(row.Case+"/"+row.Protected, func(t *testing.T) {
-				t.Parallel()
-				ask(t, origin.SHA(row.Case), row)
-			})
-		}
-	})
+	t.Run("script verdicts", func(t *testing.T) { askAll(t, origin.SHA) })
 	// Each case's commit is GitHub's test merge of a pull request's head into main, which is what
 	// the script reads; Dispatch asks with the head itself, the test merge's second parent. The
 	// worker lands the head on main as the queue's squash does, so the script's verdict holds.
 	t.Run("pull request heads", func(t *testing.T) {
-		work := origin.Clone(t)
-		heads := map[string]string{}
+		args := []string{"rev-list", "--no-walk", "--parents"}
+		merges := make(map[string]bool)
 		for _, row := range rows {
-			if heads[row.Case] == "" {
-				heads[row.Case] = origin.Git(t, work, "rev-parse", origin.SHA(row.Case)+"^2")
+			sha := origin.SHA(row.Case)
+			if !merges[sha] {
+				merges[sha] = true
+				args = append(args, sha)
 			}
 		}
-		for _, row := range rows {
-			t.Run(row.Case+"/"+row.Protected, func(t *testing.T) {
-				t.Parallel()
-				ask(t, heads[row.Case], row)
-			})
+		heads := make(map[string]string, len(merges))
+		for line := range strings.SplitSeq(origin.Git(t, origin.Repository(), args...), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) != 3 {
+				t.Fatalf("wanted a test merge with two parents; git reported %q", line)
+			}
+			heads[fields[0]] = fields[2]
 		}
+		for sha := range merges {
+			if heads[sha] == "" {
+				t.Fatalf("git did not report both parents of %s", sha)
+			}
+		}
+		askAll(t, func(name string) string { return heads[origin.SHA(name)] })
 	})
 	t.Run("the method version is in every answer", func(t *testing.T) {
 		r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: origin.SHA("main"), Questions: []conflicts.Question{{Head: origin.SHA("m_conflict"), Protected: origin.SHA("p11")}, {Head: origin.SHA("m_new"), Protected: origin.SHA("p11")}}})
