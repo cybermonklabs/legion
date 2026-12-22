@@ -11,7 +11,8 @@ import (
 
 // Placed is a statement as ReadPlaced reads it in its text, with its place: InBody says that a do
 // body, or the body of a function or procedure the text defines, holds it, Function that the body
-// is a function's or a procedure's, and Template that an execute's format template gave it. At is
+// is a function's or a procedure's, Template that an execute's format template gave it, and
+// NameTemplate that the template holds a %I, which stands for a name. At is
 // the byte offset, in the text ReadPlaced read, of the first token of the statement that runs it:
 // the statement itself at top level, the PL/pgSQL statement itself, at its own nesting, in a do
 // body written in a dollar quote (a label before a block or a loop is that statement's), and the
@@ -28,6 +29,7 @@ type Placed struct {
 	InBody         bool
 	Function       bool
 	Template       bool
+	NameTemplate   bool
 	At             int
 	ValueArgs      bool
 	Using          bool
@@ -53,7 +55,8 @@ func (r *statementReader) placed(offset int) []Placed {
 			at -= offset
 		}
 		placed[i] = Placed{Statement: st, InBody: within(r.bodies, i), Function: within(r.functions, i), Template: r.templated(i),
-			At: at, ValueArgs: within(r.valued, i), Using: within(r.usings, i), Handled: within(r.handled, i), NamedFunctions: r.named[i]}
+			NameTemplate: within(r.nameTemplates, i), At: at, ValueArgs: within(r.valued, i), Using: within(r.usings, i),
+			Handled: within(r.handled, i), NamedFunctions: r.named[i]}
 	}
 	return placed
 }
@@ -108,13 +111,16 @@ func BodyDDL(p Placed) bool {
 
 // liftable says whether p is DDL of a do body, written out or given by a format template in the
 // plain shape whose relation and object names are literal, that AnySizeRefusal refuses for its
-// place alone. A function's or a procedure's body, which a trigger or a default can run at any
-// later time, is never lifted.
+// place alone. A template that holds a %I is never lifted, wherever the %I stands: a name it gives
+// can be the relation a foreign key references or the index a constraint takes, which the guard,
+// CI and the later-migrations rule then could not read, so a %L or a %s stands only for a value. A
+// function's or a procedure's body, which a trigger or a default can run at any later time, is
+// never lifted.
 func liftable(p Placed) bool {
 	if !p.InBody || p.Function || dataStatement(p.Statement) {
 		return false
 	}
-	if p.Template && placeholderName(p.Statement) {
+	if p.Template && (p.NameTemplate || placeholderName(p.Statement)) {
 		return false
 	}
 	return AnySizeRefusal(Placed{Statement: p.Statement}) == ""

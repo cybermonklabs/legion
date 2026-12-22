@@ -1007,17 +1007,19 @@ type statementReader struct {
 	// template is set while the reader reads the SQL of a format template, whose placeholders it
 	// wrote as quoted names (templatePlaceholder).
 	template bool
-	// templates holds the statements each execute's format template gave, valued those of each
-	// template whose format call's arguments are each a variable or a literal (valueArguments),
-	// usings those of each template whose execute has a using clause, bodies those each do body or
-	// body of a function or procedure the text defines gave, functions those of a function's or
-	// procedure's body alone, and handled those of each PL/pgSQL block with an exception clause.
-	templates []statementRange
-	valued    []statementRange
-	usings    []statementRange
-	bodies    []statementRange
-	functions []statementRange
-	handled   []statementRange
+	// templates holds the statements each execute's format template gave, nameTemplates those of
+	// each template that holds a %I, valued those of each template whose format call's arguments are
+	// each a variable or a literal (valueArguments), usings those of each template whose execute
+	// has a using clause, bodies those each do body or body of a function or procedure the text
+	// defines gave, functions those of a function's or procedure's body alone, and handled those of
+	// each PL/pgSQL block with an exception clause.
+	templates     []statementRange
+	nameTemplates []statementRange
+	valued        []statementRange
+	usings        []statementRange
+	bodies        []statementRange
+	functions     []statementRange
+	handled       []statementRange
 	// at holds the Placed.At of each statement the reader has placed (settle), current the At of
 	// the statement it reads now, and offset where the text it reads starts in the text it read
 	// first, or -1 where no offset of that text maps there.
@@ -1211,6 +1213,9 @@ func (r *statementReader) readTemplate(text string, values, using bool) error {
 	defer func() {
 		held := statementRange{from: from, to: len(r.statements)}
 		r.templates = append(r.templates, held)
+		if strings.Contains(text, templatePlaceholder("%I")) {
+			r.nameTemplates = append(r.nameTemplates, held)
+		}
 		if values {
 			r.valued = append(r.valued, held)
 		}

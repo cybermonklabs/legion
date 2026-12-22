@@ -430,6 +430,36 @@ func TestReadPlacedPlacesBodiesAndTemplates(t *testing.T) {
 	})
 }
 
+// BodyDDL lifts a template's DDL only where the template holds no %I: a name a placeholder gives
+// can stand for the relation a foreign key references or the index a constraint takes, which no
+// reader of the text can resolve, so a %L or a %s stands only for a value.
+func TestBodyDDLLiftsATemplateOnlyWhereItsNamesAreLiteral(t *testing.T) {
+	t.Parallel()
+	body := func(statement string) string { return "do $$ begin " + statement + "; end $$" }
+	for _, row := range []struct {
+		sql  string
+		lift bool
+	}{
+		{body("execute format('alter table t add constraint k foreign key (c) references %I (id)', 'u')"), false},
+		{body("execute format('alter table t add constraint k unique using index %I', 'i')"), false},
+		{body("execute format('alter table %I add constraint k check (c <> 0)', 't')"), false},
+		{body("execute format('alter table t add constraint k check (c <> %L)', 'x')"), true},
+		{body("alter table t add constraint k foreign key (c) references u (id)"), true},
+	} {
+		t.Run(row.sql, func(t *testing.T) {
+			t.Parallel()
+			placed, _, err := ReadPlaced(row.sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lifted := slices.ContainsFunc(placed, BodyDDL)
+			if lifted != row.lift {
+				t.Errorf("BodyDDL lifts a statement of %q: %t, want %t (%#v)", row.sql, lifted, row.lift, placed)
+			}
+		})
+	}
+}
+
 // StatementTexts gives each top-level statement's text as the reader splits it, a begin atomic
 // body and a do body's semicolons kept inside their statement, and the texts joined with ";\n"
 // run as the text runs.
