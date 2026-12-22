@@ -25,7 +25,8 @@ The Job exports the database URL that `ci.yaml` exports as `LEGION_TEST_PG_DSN`,
 The Job also runs CI's pg_stat server, `//bazel/postgres:server_pg_stat`: the same settings plus the arguments that target adds in `bazel/postgres/BUILD.bazel`, on port 5433, exported as `DISPATCH_PG_STAT_DATABASE_URL`.
 The client selects the database or login that each step needs.
 A test runs on the pg_stat server where a `go_test_part` target of its package's `BUILD.bazel` in the tested tree sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
-The client splits a step that names tests of both servers into two steps, the pg_stat tests second, and `config.json` marks the second step with `"database": "pg_stat"`.
+If all packages in a named step declare the same login and pg_stat test names, the client splits a step that needs both servers into two steps.
+`config.json` marks the second step with `"database": "pg_stat"`.
 For a whole-package step, the Job runs the two sets on their respective servers and reports their results under the same step number.
 Both forms read the service declarations from the tested tree, including `--patch`.
 The client refuses a step when such a target names no list it can read.
@@ -33,7 +34,8 @@ If the tested package's Bazel target declares `services = ["postgres_bun"]`, bot
 That login uses 4,096 SCRAM iterations for Bun's SQL client, including Oh My Pi's session store.
 In a named step with several packages, the Job selects the login and server for each package separately.
 Packages without a `postgres_bun` target keep the default login, and each package's `postgres_pg_stat` tests still use port 5433.
-The verdict combines the runs of the named step: a test is missing only if no listed package ran it.
+When packages declare different database requirements, `config.json` keeps one step and lists each package's invocations in `runs`.
+The Job combines these invocations under that step number: a test is missing only if no listed package ran it.
 The Job runs the worker image, whose `/var/run/legion/private` is the root-owned, empty mount point an issue pod binds each role's own private directory over.
 The Job mounts an empty directory of its own there, which its user can write, as a pod does: the leak guard of `legion gh`, of the relay and of the push step copies its check into that directory whenever it is there, and refuses where it cannot write it.
 The runner sets `LEGION_PREPUSH_STRACE`, the strace recorder of the leak guard's push tests, to the build that `.github/actions/install-strace/install.sh` makes, as CI does.
