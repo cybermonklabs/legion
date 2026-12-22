@@ -420,16 +420,22 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 				}
 			}
 			if err := readStale(unread); err != nil {
-				if !errors.As(err, &pendingRepair) {
-					return nil, err
-				}
+				incomplete := errors.As(err, &pendingRepair)
 				if staleProbe {
-					// This extra turn cannot make an older missing object
-					// necessary. Its usual turn can still request repair.
-					skippedStaleProbe = visit[0].id
-					heap.Push(&stale, visit[0])
-					pendingRepair = nil
-					continue
+					if ctxErr := ctx.Err(); ctxErr != nil {
+						return nil, ctxErr
+					}
+					var refused *reviewObjectError
+					if incomplete || (errors.As(err, &refused) && refused.oid == visit[0].id) {
+						// The ordinary walk still checks this object if needed.
+						skippedStaleProbe = visit[0].id
+						heap.Push(&stale, visit[0])
+						pendingRepair = nil
+						continue
+					}
+				}
+				if !incomplete {
+					return nil, err
 				}
 				restoreLaterDates(&stale, pendingRepair)
 				if len(pendingRepair.ids) == 0 {

@@ -681,6 +681,44 @@ func TestReviewMergeBaseDoesNotScanHistoryBehindABackdatedBase(t *testing.T) {
 	}
 }
 
+func TestReviewStaleProbeDoesNotRequireAnOversizeAncestor(t *testing.T) {
+	// Not parallel: sets the package's object limit.
+	f := newReviewFixture(t)
+	const limit = 1024
+	old := f.at(1).commit(strings.Repeat("x", 2*limit), map[string]string{"notes.txt": "root\n"})
+	tree := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", old+"^{tree}")
+	fork := reviewFixtureCommitTree(f.at(5), tree, "backdated fork", old)
+	rejoin := reviewFixtureCommitTree(f.at(100), tree, "rejoin", fork)
+	side := reviewFixtureCommitTree(f.at(200), tree, "side", rejoin)
+	base := reviewFixtureCommitTree(f.at(300), tree, "base", fork, side)
+	head := reviewFixtureCommitTree(f.at(301), tree, "head", fork)
+	f.checkout(head)
+	setReviewLimits(t, func(limits *reviewBounds) { limits.objectBytes = limit })
+	run, err := reviewReaderRunner(procgroup.NoReaper, f.git)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("required_object", func(t *testing.T) {
+		err := PrepareReviewObjects(t.Context(), run, f.ws.Dir, old, head, ReviewOrigin{})
+		if !errors.Is(err, errReviewTooLarge) || !strings.Contains(err.Error(), old) {
+			t.Errorf("prepare = %v; want the required oversize commit %s refused", err, old)
+		}
+		_, err = ReadReviewPullDiff(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, old, head, "")
+		if !errors.Is(err, errReviewTooLarge) || !strings.Contains(err.Error(), old) {
+			t.Errorf("diff = %v; want the required oversize commit %s refused", err, old)
+		}
+	})
+	t.Run("optional_object", func(t *testing.T) {
+		if err := PrepareReviewObjects(t.Context(), run, f.ws.Dir, base, head, ReviewOrigin{}); err != nil {
+			t.Errorf("prepare with only an older commit over the object limit: %v", err)
+		}
+		if diff, err := ReadReviewPullDiff(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, base, head, ""); err != nil || diff.From != fork {
+			t.Errorf("review diff = %+v, %v; want the verified base %s", diff, err, fork)
+		}
+	})
+}
+
 func TestReviewProvesMissingCommitIsDominatedBeforeRequestingIt(t *testing.T) {
 	t.Parallel()
 	f := newReviewFixture(t)
