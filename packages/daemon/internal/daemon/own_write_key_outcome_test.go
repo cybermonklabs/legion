@@ -671,8 +671,21 @@ func (d *lateCloseRefusal) SetStatusAtKeyed(ctx context.Context, read dispatch.I
 // keeps no row of its own status write that the child's next event would take as the daemon's.
 func TestARefusedCloseRootReopensItsDispatchChild(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"direct undo", "queued set-back", "person closes parent before direct undo", "person closes parent before set-back"} {
-		t.Run(name, func(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		// direct has the route's write back reach Dispatch. Without it the stand-in fails that write
+		// in transport, and the outbox's queued set-back makes the undo.
+		direct bool
+		// personClosesParent has a person close the parent after the daemon's close and before its
+		// undo: Dispatch keeps both closes, and the undo writes nothing.
+		personClosesParent bool
+	}{
+		{name: "direct undo", direct: true},
+		{name: "queued set-back"},
+		{name: "person closes parent before direct undo", direct: true, personClosesParent: true},
+		{name: "person closes parent before set-back", personClosesParent: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
 			board := startScratchDispatchOn(t, scratchDispatchOptions{})
 			dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": mnwProject, "name": "Refused close"}, nil)
 			dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/"+mnwProject+"/default-repository", map[string]string{"repo": liveRepo}, nil)
@@ -700,8 +713,7 @@ func TestARefusedCloseRootReopensItsDispatchChild(t *testing.T) {
 			client := daemonDispatchClient(cfg, transport, "", quietLogger())
 			r := newAdmittedCloseRootRig(t, &mnwDispatch{t: t, server: board, root: createdIssue{Key: child.Key, LastSeq: opened.LastSeq}}, client, opened.LastSeq)
 			running := r.issue(child.Key)
-			direct := name == "direct undo" || name == "person closes parent before direct undo"
-			closesParent := strings.HasPrefix(name, "person closes parent")
+			direct, closesParent := c.direct, c.personClosesParent
 			remote := &lateCloseRefusal{Client: client, deferUndo: !direct}
 			// The person's close before the direct undo is made in the close's own answer, before the
 			// route judges the close and writes it back; its status is checked once the route answers.
