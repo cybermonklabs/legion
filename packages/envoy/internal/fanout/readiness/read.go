@@ -28,6 +28,9 @@ const (
 	// partition 0's five-minute puts, so one missed put does not read as not owned, plus the bound on
 	// the skew between the reader's clock and the server's that stored it.
 	Freshness = 10*time.Minute + contracts.ClockSkewBound
+	// maxPartitions is the largest partition count fan-out runs: an entry that carries more names a
+	// layout no fan-out runs, so its list proves no ownership.
+	maxPartitions = 256
 )
 
 // Ownership is a read's answer: whether fan-out owns its partitions, and where it does not, why.
@@ -43,11 +46,11 @@ type Ownership struct {
 // Partitions P and lists in OwnerPhases each partition's slot, "0" to P-1, with every slot it lists,
 // the router's included, in phase listenerwire.FanoutReadinessActive. Every other entry is not
 // owned, with the reason: a missing key, an older entry, a bucket that does not exist, any other
-// answer the server gives, a body that does not decode or names another service, no partition count,
-// no slot list, a slot in any other phase, whether fan-out names that phase or not, a partition
-// missing from the list, a slot listed twice, and a slot that is neither a partition of 0 to P-1 nor
-// the router. Only a read the connection itself failed, with no answer from the server, is an
-// error.
+// answer the server gives, a body that does not decode or names another service, no partition count
+// or one above maxPartitions, no slot list, a slot in any other phase, whether fan-out names that
+// phase or not, a partition missing from the list, a slot listed twice, and a slot that is neither a
+// partition of 0 to P-1 nor the router. Only a read the connection itself failed, with no answer from
+// the server, is an error.
 func Read(ctx context.Context, conn *bus.Client, now time.Time) (Ownership, error) {
 	subject := "$KV." + Bucket + "." + Key
 	entry, err := conn.LastBySubject(ctx, "KV_"+Bucket, subject)
@@ -74,6 +77,9 @@ func Read(ctx context.Context, conn *bus.Client, now time.Time) (Ownership, erro
 	}
 	if body.Partitions < 1 {
 		return notOwned("fan-out's readiness entry at %d carries no partition count", entry.Sequence)
+	}
+	if body.Partitions > maxPartitions {
+		return notOwned("fan-out's readiness entry at %d carries %d partitions, above the %d fan-out runs", entry.Sequence, body.Partitions, maxPartitions)
 	}
 	if len(body.OwnerPhases) == 0 {
 		return notOwned("fan-out's readiness entry at %d lists no slot's owner phase", entry.Sequence)
