@@ -42,7 +42,7 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     let (word, writer) := handoffOf step.phase
     let word := if writer != row.role then "" else word
     let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
-    let (ended, worked) := endingOf st.s t step.phase row entry
+    let (ended, worked) := moveEnding st.s t step.phase row entry
     st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
                          verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return st

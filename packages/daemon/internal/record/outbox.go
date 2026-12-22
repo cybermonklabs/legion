@@ -117,6 +117,8 @@ const (
 	// OutboxKindPlanRecord writes the plan one run of the issue carries out onto Dispatch
 	// (PlanRecord).
 	OutboxKindPlanRecord OutboxKind = "plan_record"
+	// OutboxKindAttestationRecord carries a task verdict to Dispatch (AttestationRecord).
+	OutboxKindAttestationRecord OutboxKind = "attestation_record"
 	// OutboxKindCloseRead reads Dispatch's states of an issue's checks, and its children, for the
 	// judge of its close (CloseRead), and OutboxKindCloseWaitPublish writes the issue's stored wait
 	// onto its document close-wait.md (CloseWaitPublish).
@@ -256,7 +258,7 @@ var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
 	LaneClaim:        {OutboxKindClaimRelease},
 	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
-	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord},
+	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord},
 	LaneState:        {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
 	LaneCorePoint:    {OutboxKindCorePoint},
 	LaneGatewayClass: {OutboxKindGatewayClass},
@@ -695,6 +697,12 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // `pr-link-refused` is a link of the issue that the daemon took into no set (LinkRefusal): a pull
 // request whose head is in a fork, or that the record holds for another issue (workflow's
 // refuseLink).
+//
+// `worker-restarts-stopped` tells the architect that the workflow core owes no more the entry of a
+// step whose worker's sessions ended launch_failure_limit times at that run, whenever each fell
+// (the core's workerLostJudge): the reason names the claim, the run and the way on. No earlier
+// release decodes it, so the way back of the start_fresh migration deletes its unsent
+// rows.
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
 	"pr-merged", PRMergedIntoBaseNotice, "pr-closed-unmerged", "pull-request-missing", "message-refused",
@@ -707,7 +715,7 @@ var validNoticeKinds = []NoticeKind{
 	ClaimWriteRefusedNotice,
 	"task-stopped", "plan-not-taken", "retro-held",
 	"pr-closed-others-open", "pr-holds-close", "pr-link-refused",
-	"next-change-workspace",
+	"next-change-workspace", "worker-restarts-stopped",
 	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", CloseWaitNoResultNotice,
 	CloseWaitStandingNotice, "checks-unapproved",
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
@@ -1110,6 +1118,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindPlanRecord:
 		value := PlanRecord{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindAttestationRecord:
+		value := AttestationRecord{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

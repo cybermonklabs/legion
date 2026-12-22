@@ -292,7 +292,16 @@ first reasons of each kind of cause, and one more reason for each kind with more
 rest of it. Each reason quotes the plan's words and lists its task ids within a bound of bytes,
 and a task id outside the form Dispatch records a step's task under (lowercase letters, digits and
 hyphens, starting with a letter or a digit, at most 64 bytes) is refused, so the answer has a bound in bytes
-whatever the plan holds. An issue whose owner gives it no plan, or a task with
+whatever the plan holds.
+Each task with a step of the type implementation needs a step that attests its work: a step of the type testing or review after its last step of the type implementation, such as `tester` or `reviewer` but never `acceptance:owner`, or such a step of a task that needs it and has no step of the type implementation, directly or through tasks with none.
+Legion refuses a new plan that leaves a task with neither, and a later version that adds such a task, changes one (its steps, text, needs or merges, or a role its steps name), or takes away the step or task that attested an existing task, naming the task and how to attest it (`task <id> has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, …`); the daemon logs one line of each such refusal, event `plan_refused_unattested`, naming the issue, the version, each such task and its reason.
+Legion judges this rule when it records the version, against the plan in force then, after the checks above: a plan that both breaks one of those checks and leaves a task unattested is refused for the first, and for the second when it is given again.
+A step the version keeps as Legion stored it is judged at the type its role had when it was stored, as the work is judged when it runs, so a role whose type the deployment changed since attests only where its stored type does; a step the version writes takes its role's type now.
+For an issue whose experiment group runs the project's default steps, the version is refused `PLAN_NOT_TAKEN`, as any version that changes more than the text of the task `default` is.
+A plan given before the issue's work starts, over a plan in force that only earlier owners gave, is a new plan, since the issue's first step passes that plan over.
+A give again of the version in force, and a later version that leaves such a task of the plan in force as it was (a task the version does not change, unattested there too), are taken, and the daemon logs one warning, event `plan_would_refuse`, naming the issue, the version, the task and the same reason; a later release refuses them too.
+A project's `default_steps` that leave the task `default` with neither load, and boot and `legion config check` warn of them; Legion's own default steps pass the rule.
+An issue whose owner gives it no plan, or a task with
 no steps, runs the project's default steps, `projects.<KEY>.default_steps` in `legion.yaml`,
 which are `planner implementer tester reviewer acceptance:owner` unless the project sets others;
 so does an issue whose work started before its owner gave it a plan, until the owner stops that
@@ -1392,14 +1401,14 @@ closes one hour later, so that a finding the retro sent at its end still wakes t
 
 The daemon counts what goes wrong with each agent: launches that fail, deaths while it had work
 outstanding, prompts it acknowledged without taking a turn, and the times it was relaunched for
-that. When a budget runs out (`launch_failure_limit`, `prompt_failure_limit` and
-`prompt_retire_limit` in the configuration) the daemon stops relaunching that agent and **holds**
-the issue. A held phase worker is its architect's to retry or escalate to the controller. A root's
-architect that runs out goes to the controller, which restarts a running tree when it finds no
-cause or the cause is gone, and otherwise asks a person whether to park it. A child's architect
-that runs out holds nothing: the architect above it is told and takes the child's notices, and
-the daemon starts the child's architect again, with fresh budgets, at the child's next phase
-start.
+that. When a phase worker runs out of a budget, its claim fails without holding its task.
+The workflow core owes the worker another start until `launch_failure_limit` failed attempts of
+the same run. At the limit, the architect receives `worker-restarts-stopped` and can escalate to
+the controller for a retry. A root's architect that runs out goes to the controller. The controller
+restarts the tree if it finds no cause or the cause is gone. Otherwise it asks whether to park the
+tree. A child's architect that runs out holds nothing. The architect above it is told and takes
+the child's notices. The daemon starts the child's architect again, with fresh budgets, at the
+child's next phase start.
 [Troubleshooting](/legion/legion/troubleshooting/) shows how to see each of these.
 
 **A claim whose launches keep failing waits out the hour.** The daemon also keeps the moment of

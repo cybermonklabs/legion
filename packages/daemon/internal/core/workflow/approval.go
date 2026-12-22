@@ -7,10 +7,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// rerunWaits keeps the agent wait on the stale step, not on the merge that the task stands at.
+// rerunWaits keeps the agent wait on the stale step, not on the merge that the task stands at, while
+// the task runs there or is held there: a hold keeps the rerun's held start as it keeps a step's
+// (invalidAgentWait), and agentWaitReady starts it only once the task runs again.
 func rerunWaits(t Task, place int64) bool {
 	step, _ := stepAt(t, t.At)
-	return t.State == TaskRunning && t.Wait == "" && step.Phase == Merging && len(t.Reruns) > 0 && t.Reruns[0] == place
+	return (t.State == TaskRunning || t.State == TaskHeld) && t.Wait == "" && step.Phase == Merging && len(t.Reruns) > 0 && t.Reruns[0] == place
 }
 
 // placesFrom is the places of line whose step keep takes, in line order.
@@ -103,7 +105,7 @@ func (st *stepping) rerunStart(view Task, step LineStep, claim, reason string) {
 		st.holdRerun(view, step, claim, reason)
 		return
 	}
-	st.enterReady(view, step, claim, false, Handoff{}, reason, Notice{}, false, FailedInput{})
+	st.enterReady(view, step, claim, false, Handoff{}, reason, Notice{}, false, FailedInput{}, false)
 }
 
 // Only the rerun's start uses the stale step's place. The task stays at the merge
@@ -182,12 +184,24 @@ func (st *stepping) tellMerger(ti int) {
 	st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: merger, Role: Merger, Body: words}})
 }
 
-// A pass can go stale before a task enters its merge.
+// A pass can go stale before a task enters its merge: reruns a reset bound at the merge, or a reset
+// recorded before the merge (an approval that reads no with its reason, resetOn) whose stale steps
+// run again here, as a reset at the merge runs them (rerunAgain), or the merger holds with nothing to
+// lift it: no round stands at the merge to set the approval yes again. The core keeps no cause of an
+// earlier reset, so the testing steps run again too, as for a new commit.
 func (st *stepping) afterEntry(t Task, step LineStep) {
-	if step.Phase != Merging || len(t.Reruns) == 0 {
+	if step.Phase != Merging {
 		return
 	}
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
+	if len(t.Reruns) == 0 {
+		pr := st.s.PullRequest
+		if rolePlace(t, Reviewer) == 0 || pr.State != PullRequestOpen || pr.Approval.Yes || pr.ResetWhy == "" {
+			return
+		}
+		st.rerunAgain(ti, pr.ResetWhy, stalePlaces(st.s, t, true), true)
+		return
+	}
 	st.oweRerun(ti)
 	st.tellMerger(ti)
 }
@@ -317,14 +331,16 @@ func ReplacedAtMerge(t Task) bool {
 // resetForReplacement is the one rule for a replacement pull request at the task's merge
 // (ReplacedAtMerge), which the settle (oweCarriedReruns) and each pull request event of the task
 // (pullRequestStep) apply: the replacement is a reset of its own. It inherits neither the approval
-// nor the reruns of the pull request it replaced, and holds no approval of its own, so its approval
-// reads no, told why (replacedWhy), the merger is told to hold while it stands open, and the task is
-// bound to it. What it owes in place is joined with the stale steps the replaced one still owed
-// (bindReruns):
+// nor the reruns of the pull request it replaced, nor the reviewer's decision, a review of the
+// replaced one, which is taken back (takenBack), so no rerun of its review round passes on it; it
+// holds no approval of its own, so its approval reads no, told why (replacedWhy), the merger is told
+// to hold while it stands open, and the task is bound to it. What it owes in place is joined with
+// the stale steps the replaced one still owed (bindReruns):
 //
 //   - at the head the replaced pull request last stood at (MergePullHead), the same code, its own
 //     review round alone (stalePlaces without testing, as a dismissal leaves the code unchanged), and
-//     a delivered start of the first stays, since it reads that head;
+//     a delivered start of the first stays, since it reads that head, but passes only on a decision
+//     of a review of the replacement;
 //   - at any other head, or where the record holds no row of the replaced one, nothing proves its head
 //     was tested, so it owes what a new commit owes (stalePlaces with testing), and the first starts
 //     again even where an earlier start of it was delivered.
@@ -334,19 +350,27 @@ func ReplacedAtMerge(t Task) bool {
 // of a bound pull request that merges while its reruns run is. The bind, the reset and the merger's
 // word happen together, and only where the state's pull request is the task's own, the
 // replacement's row (the loader selects it, workflowcore's pullRequestRow): with another one loaded
-// nothing changes, and the rule applies again at the next settle or event.
-func (st *stepping) resetForReplacement(ti int) {
+// nothing changes, and the rule applies again at the next settle or event. It says whether it reset
+// the task.
+func (st *stepping) resetForReplacement(ti int) bool {
 	t := st.s.Tasks[ti]
 	pr := st.s.PullRequest
 	if !ReplacedAtMerge(t) || pr.State == "" || pr.Repo != t.PullRepo || pr.Number != t.PullNumber {
-		return
+		return false
 	}
 	why := replacedWhy(t)
 	newCode := t.MergePullHead == "" || t.MergePullHead != pr.Head
 	st.s.Tasks = putTask(st.s.Tasks, ti, boundToOwn(t))
 	st.s.PullRequest.Approval, st.s.PullRequest.ResetWhy = Approval{}, why
+	if place := rolePlace(t, Reviewer); place != 0 {
+		if row, ok := rowOf(st.s.Rows, t.ID, place, Reviewer); ok && row.Decision.State != "" {
+			row.Decision = takenBack(row.Decision)
+			st.s.Rows = putRow(st.s.Rows, row)
+		}
+	}
 	st.bindReruns(ti, why, stalePlaces(st.s, t, newCode), newCode)
 	st.tellMerger(ti)
+	return true
 }
 
 // A later owe or a held start means the latest run is not the start that stands.
@@ -393,14 +417,18 @@ func (st *stepping) supersedeReruns(t Task) {
 // already lack an approval. A dismissal without an approval has nothing to reset.
 // Each reset that applies names its own cause: the approval's reason and the reruns it owes are
 // told why this reset happened, never an earlier reset's reason (a dismissal's where a head move
-// now makes the testing passes stale too).
+// now makes the testing passes stale too). A task held at its merge (a hold keeps the task's place)
+// stands at it again once released, so its reruns are bound here too; their first start waits for
+// the release (oweRerun owes none while it is held, and the release's settle starts it,
+// oweCarriedReruns).
 func (st *stepping) resetOn(ti int, e ownEvent) {
 	why, testing, ok := resetBy(e)
 	if !ok {
 		return
 	}
 	t := st.s.Tasks[ti]
-	atMerge := standing(t) == Merging
+	step, _ := stepAt(t, t.At)
+	atMerge := standing(t) == Merging || t.State == TaskHeld && step.Phase == Merging
 	if st.s.PullRequest.Approval.Yes {
 		st.s.PullRequest.Approval = Approval{}
 	} else if !testing || !atMerge {
@@ -560,8 +588,13 @@ func (st *stepping) reviewOn(ti int, rv Review) {
 	// An App review of the reviewer's rerun at the merge names the rerun's entry: one that names
 	// none, as a claim serving no task of the rerun or a replay of its submission does, cannot
 	// decide it, nor can one of the run before the rerun while the rerun's start waits for its agent
-	// or a later entry is owed and not raised (rerunEntryRaised).
-	if rv.ByApp && reviewRerun(t) && (rv.Entry == 0 || !ran || !rerunEntryRaised(st.s, t, place, entry)) {
+	// or a later entry is owed and not raised (rerunEntryRaised). A task held at its merge is read as
+	// running there, since the review of its held round reaches here too (roundEvent, roundHeld).
+	rerunning := t
+	if t.State == TaskHeld {
+		rerunning.State = TaskRunning
+	}
+	if rv.ByApp && reviewRerun(rerunning) && (rv.Entry == 0 || !ran || !rerunEntryRaised(st.s, t, place, entry)) {
 		return
 	}
 	if !rv.ByApp && rv.Submitted != 0 && entry.RaisedAt != 0 && rv.Submitted+answerSkew < entry.RaisedAt {
@@ -689,21 +722,30 @@ func RoundOnly(cause string) bool {
 
 // Settle the round from the updated record. A round waiting on GitHub does not
 // retain a round obligation. A task whose step waits for a verifying runs no round (reviewOn): no
-// fact settles one.
-func (st *stepping) roundAfter(ti int, by string) {
-	if t := st.s.Tasks[ti]; roundStands(t) && !st.s.Lingers && t.Wait != WaitVerifying {
+// fact settles one. A merge-state read that ended the task's deferred read (answerTechnicalRead,
+// readEnded) still tells why the round stands stuck while the task waits for a verifying, as the
+// read's expiry does (technicalReadPoint) and as main's engine does on that read
+// (finishDeferredReview, which the guard of #11141 in settleReview does not reach).
+func (st *stepping) roundAfter(ti int, by string, readEnded bool) {
+	if t := st.s.Tasks[ti]; roundStands(t) && !st.s.Lingers {
 		place := rolePlace(t, Reviewer)
 		row := rowAt(st.s.Rows, t.ID, place, Reviewer)
-		word, writer := handoffOf(Reviewing)
-		if writer != row.Role {
-			word = ""
+		if t.Wait == WaitVerifying {
+			if r := reviewRound(st.s, t, row, st.at); readEnded && r.outcome == roundStuck {
+				st.tellStuck(t, row, r, summaryOf(by))
+			}
+		} else {
+			word, writer := handoffOf(Reviewing)
+			if writer != row.Role {
+				word = ""
+			}
+			entry, _ := entryRun(st.s.Runs, t.ID, place, Reviewer)
+			view := t
+			view.At = place
+			ended, worked := endingOf(st.s, view, Reviewing, row, entry)
+			st.settleRound(ti, row, summaryOf(by), st.at, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session,
+				Head: row.Commit, Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked)
 		}
-		entry, _ := entryRun(st.s.Runs, t.ID, place, Reviewer)
-		view := t
-		view.At = place
-		ended, worked := endingOf(st.s, view, Reviewing, row, entry)
-		st.settleRound(ti, row, summaryOf(by), st.at, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session,
-			Head: row.Commit, Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked)
 	}
 	st.endRound(ti)
 }
@@ -717,8 +759,9 @@ func roundEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	}
 	t := s.Tasks[ti]
 	st := &stepping{s: s, at: at}
+	readEnded := false
 	if p.Cause == CauseMergeState {
-		st.answerTechnicalRead(t.ID, p.PullRequest)
+		readEnded = st.answerTechnicalRead(t.ID, p.PullRequest)
 	}
 	if (p.Cause == CauseReview || RoundOnly(p.Cause)) && !roundStands(t) && !roundHeld(t) {
 		return st.s, st.effects
@@ -744,7 +787,7 @@ func roundEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	if onMain(t) && stepsPassed(t) {
 		return st.s, st.effects
 	}
-	st.roundAfter(ti, by)
+	st.roundAfter(ti, by, readEnded)
 	return st.s, st.effects
 }
 

@@ -87,7 +87,7 @@ func TestTheMergeStandsOnItsBoundPullRequestThroughItsTake(t *testing.T) {
 				mustSpend(t, "GitHub's clean read of #43", r.apply("clean-43", intake.PullRequestMergeability{Repo: repo, Number: 43, Base: "main",
 					HeadSHA: headOne, Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: r.engine.Now()}))
 			}
-			mustSpend(t, "the review App's approval of #43", r.apply("app-approval-43", msAppApproval(t, key, 43, headOne, r.engine.Now())))
+			mustSpend(t, "the review App's approval of #43", r.apply("app-approval-43", msAppApproval(t, r, key, 43, headOne, r.engine.Now())))
 			issueStandsIn(t, r.pool, key, phase.Merging)
 			approved, pr43 := taskOf(t, r.pool, r.engine, key), msPull(t, r, 43)
 			if (len(approved.Reruns) == 0) != c.passFirst || approved.MergePull != 43 ||
@@ -145,7 +145,7 @@ func TestTheMergeStandsOnItsBoundPullRequestThroughItsTake(t *testing.T) {
 		r.at(3 * time.Hour)
 		mustSpend(t, "GitHub's clean read of #42", r.apply("clean-42", intake.PullRequestMergeability{Repo: repo, Number: 42, Base: "release/v1",
 			HeadSHA: headTwo, Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: r.engine.Now()}))
-		mustSpend(t, "the review App's approval of #42", r.apply("app-approval-42", msAppApproval(t, key, 42, headTwo, r.engine.Now())))
+		mustSpend(t, "the review App's approval of #42", r.apply("app-approval-42", msAppApproval(t, r, key, 42, headTwo, r.engine.Now())))
 		issueStandsIn(t, r.pool, key, phase.Merging)
 		passed, pr42 := taskOf(t, r.pool, r.engine, key), msPull(t, r, 42)
 		if len(passed.Reruns) != 0 || passed.MergePull != 42 || pr42.Approval == nil || !pr42.Approval.Yes || pr42.Approval.Head != headTwo ||
@@ -185,9 +185,11 @@ func msPull(t *testing.T, r *retroRig, number int) record.PullRequest {
 }
 
 // msAppApproval is the review App's approval of number at head, posted for key's reviewer at head
-// (record.SubmittedReview) and submitted at at.
-func msAppApproval(t *testing.T, key string, number int, head string, at time.Time) intake.PullRequestReview {
+// while it served the entry its rerun's start raised (record.SubmittedReview, as roundSubmitted
+// names it), and submitted at at: an App review of the reviewer's rerun at the merge decides only
+// where it names the rerun's own entry (the workflow core's reviewOn).
+func msAppApproval(t *testing.T, r *retroRig, key string, number int, head string, at time.Time) intake.PullRequestReview {
 	return intake.PullRequestReview{Repo: "sjawhar/legion", Number: number, ID: approvalReviewID.Add(1), State: "approved",
 		CommitID: head, HeadSHA: head, Author: testReviewApp, Body: "ship it",
-		Submitted: submittedAt(wakeTokenOf(t, key, claim.RoleReviewer), head, 0), SubmittedAt: at}
+		Submitted: submittedAt(wakeTokenOf(t, key, claim.RoleReviewer), head, entryOf(t, r.pool, key, claim.RoleReviewer).Entry.Entry), SubmittedAt: at}
 }

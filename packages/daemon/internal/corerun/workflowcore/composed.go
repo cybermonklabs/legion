@@ -209,6 +209,9 @@ func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject strin
 	if err := c.bindOwedIdentities(ctx, tx, subject, state, next, effects); err != nil {
 		return composed.WorkflowState{}, nil, err
 	}
+	if err := c.keepAcceptedRows(ctx, tx, subject, effects); err != nil {
+		return composed.WorkflowState{}, nil, err
+	}
 	return next, effects, nil
 }
 

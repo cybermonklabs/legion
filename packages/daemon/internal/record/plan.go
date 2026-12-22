@@ -377,7 +377,9 @@ type PlanTask struct {
 // after the wait (SetStepWait to none) clears it. AgentWaitSince is the moment that await_agent
 // holds the start from (its AgentWait.Since), which the start writes as the wait's moment
 // (step_wait_since) where its move ended the wait the core's save wrote, so the core's next load
-// orders its waiters as it decided them.
+// orders its waiters as it decided them. StartFresh says a retry asked the held start to begin its
+// claim in a session of its own (the workflow core's Owe.Fresh, plan_tasks.start_fresh): the core
+// reads it as its wait's start, and the start after the wait asks for that session.
 type WaitedStart struct {
 	StepWaitFrom   phase.Phase
 	StartReport    string
@@ -386,6 +388,7 @@ type WaitedStart struct {
 	StartPull      PullRequestSnapshot `json:"-"`
 	StartFirst     bool                `json:"-"`
 	StartMovedBack bool
+	StartFresh     bool `json:",omitempty"`
 	Readmission    *Readmission
 	// AgentWaitEffect and AgentWaitSince are not read back with the kept start; they write the
 	// marker column and the wait's moment alone.
@@ -1439,7 +1442,7 @@ const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.tas
 	plan_tasks.start_pull_known, plan_tasks.start_pull_repo, plan_tasks.start_pull_number, plan_tasks.start_first,
 	plan_tasks.join_unmerged, plan_tasks.join_attempt, plan_tasks.passed_head, plan_tasks.joined_head, plan_tasks.joined_inputs,
 	plan_tasks.join_reported, plan_tasks.join_return_to, plan_tasks.agent_wait_effect, plan_tasks.reruns,
-	plan_tasks.rerun_why, plan_tasks.merge_pull`
+	plan_tasks.rerun_why, plan_tasks.merge_pull, plan_tasks.start_fresh`
 
 // scanPlanTasks reads every row of a query of planTaskColumns and closes rows.
 func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
@@ -1483,7 +1486,7 @@ func (s *planTaskScan) targets() []any {
 		&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack, &s.startReadmission,
 		&task.StartPull.Known, &task.StartPull.Repo, &task.StartPull.Number, &task.StartFirst,
 		&task.JoinUnmerged, &task.JoinAttempt, &task.PassedHead, &task.JoinedHead, &s.inputs,
-		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect, &task.Reruns, &s.rerunWhy, &s.mergePull}
+		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect, &task.Reruns, &s.rerunWhy, &s.mergePull, &task.StartFresh}
 }
 
 func (s *planTaskScan) task() (PlanTask, error) {
@@ -1696,14 +1699,14 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
 			steps_by_default, state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
 			backward_moves, branch, join_conflicts,
-			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
+			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
 			join_reported, join_return_to, reruns, rerun_why, merge_pull)
 			select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default,
 			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
 			backward_moves, branch, join_conflicts,
-			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
+			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
 			join_reported, join_return_to, reruns, rerun_why, merge_pull
@@ -1737,6 +1740,17 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	if carried {
 		if err := keepOpenReruns(ctx, tx, issue, to); err != nil {
 			return fmt.Errorf("%s: %w", describe, err)
+		}
+		// Each carried attestation is a row of the new generation, which Dispatch keys by its
+		// generation: its write is queued as each write of the row is (PutAttestation).
+		carriedEvidence, err := s.Attestations(ctx, tx, issue, to)
+		if err != nil {
+			return fmt.Errorf("%s: %w", describe, err)
+		}
+		for _, a := range carriedEvidence {
+			if err := s.queueAttestationRecord(ctx, tx, a); err != nil {
+				return fmt.Errorf("%s: %w", describe, err)
+			}
 		}
 	}
 	noteRecordWrite(ctx)
@@ -1925,7 +1939,7 @@ func (s *Postgres) StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason 
 // grows (WaitForJoin): the task_branch row of a join that a stop replaced is told from the join
 // that came after it by it.
 const endsStepWait = `step_wait = '', step_wait_since = null, start_reason = '',
-	step_wait_from = '', start_report = '', start_task = '', start_moved_back = false, start_readmission = null,
+	step_wait_from = '', start_report = '', start_task = '', start_moved_back = false, start_fresh = false, start_readmission = null,
 	start_pull_known = false, start_pull_repo = '', start_pull_number = 0, start_first = false`
 
 // endsJoin is the assignments of an update of plan_tasks that end what a task keeps of the reports
@@ -2172,4 +2186,18 @@ func (s *planRolesScan) roles(issue string, generation uint64) []PlanRole {
 			Type: plan.Type(s.types[i]), Model: s.models[i], Prompt: s.prompts[i]}
 	}
 	return roles
+}
+
+// StepTypes is the type stored with each step of p, by task in step order (plan.StepTypes): the type
+// the engine judges the step's attestation at (AttestingStep), which the workflow judges a version
+// at for each step it keeps.
+func (p *StoredPlan) StepTypes() plan.StepTypes {
+	types := make(plan.StepTypes, len(p.Steps))
+	for task, steps := range p.Steps {
+		types[task] = make([]plan.Type, len(steps))
+		for i, step := range steps {
+			types[task][i] = step.Type
+		}
+	}
+	return types
 }

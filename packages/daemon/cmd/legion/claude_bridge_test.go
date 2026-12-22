@@ -104,7 +104,7 @@ func TestClaudeBridgeOutlivesTheShimItsPaneTookWithIt(t *testing.T) {
 }
 
 // The real child reports the grace it used after SIGTERM. A finite budget below the product grace
-// takes programbound's margin back as the budget startClaudeBridge gives from the test's deadline
+// takes programbound's margin back as the budget startClaudeBridge gives from testwait.Remaining
 // does, so the grace is that budget less the time the bridge took to arm its kill wait.
 func TestClaudeBridgeChildBudgetUsesProgramboundMargin(t *testing.T) {
 	t.Parallel()
@@ -371,18 +371,18 @@ func (p *claudeBridgeProcess) logged() string {
 	return string(raw)
 }
 
-// await waits until ok holds, failing the test if the bridge exits first. Its one bound is the
-// test binary's deadline less 30 s, so a step a loaded machine makes slow passes and an ok that
-// never holds still fails, naming what it waited for, before go test's -timeout panics.
+// await waits until ok holds, failing the test if the bridge exits first. Its one bound is
+// testwait.Remaining, so a step a loaded machine makes slow passes and an ok that never holds still
+// fails, naming what it waited for, before go test's -timeout panics.
 func (p *claudeBridgeProcess) await(what string, ok func() bool) {
 	p.t.Helper()
-	deadline := time.After(testwait.Bounded(p.t, 1<<60, 30*time.Second))
+	deadline := time.After(testwait.Remaining(p.t))
 	for !ok() {
 		select {
 		case <-p.exited:
 			p.t.Fatalf("the bridge exited (%v) before %s:\n%s", p.cmd.ProcessState, what, p.logged())
 		case <-deadline:
-			p.t.Fatalf("not %s by 30s before the test binary's deadline:\n%s", what, p.logged())
+			p.t.Fatalf("not %s before its testwait bound expired:\n%s", what, p.logged())
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
@@ -409,14 +409,14 @@ func (p *claudeBridgeProcess) hangUp() (*os.ProcessState, []string) {
 	return p.exit("SIGHUP")
 }
 
-// exit waits for the bridge to exit after what ended it, with the test binary's deadline less 30 s
-// as its one bound; it answers how the bridge exited and what it left of its inbox in TMPDIR.
+// exit waits, under testwait.Remaining, for the bridge to exit after what ended it; it answers how
+// the bridge exited and what it left of its inbox in TMPDIR.
 func (p *claudeBridgeProcess) exit(after string) (*os.ProcessState, []string) {
 	p.t.Helper()
 	select {
 	case <-p.exited:
-	case <-time.After(testwait.Bounded(p.t, 1<<60, 30*time.Second)):
-		p.t.Fatalf("the bridge did not exit after %s by 30s before the test binary's deadline:\n%s", after, p.logged())
+	case <-time.After(testwait.Remaining(p.t)):
+		p.t.Fatalf("the bridge did not exit after %s before its testwait bound expired:\n%s", after, p.logged())
 	}
 	entries, err := os.ReadDir(p.tmp)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {

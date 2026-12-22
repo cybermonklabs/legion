@@ -1,4 +1,6 @@
 import Cores.Workflow.StartAgentMove
+import Cores.Workflow.AcceptedMark
+import Cores.Workflow.SignOffRest
 
 /-!
 # The per-agent invariant through a settle
@@ -112,11 +114,12 @@ theorem endOverRuns_keeps (st : Stepping) (starting : Option StartPlace) (h : Ag
 /-! ## A move's entry from a state the invariant holds of -/
 
 /-- An entry of the task at index `i`, put as `T'` with its id, from a stepping the invariant holds of, keeps the
-invariant and every task's id. -/
+invariant and every task's id, its start fresh or not. -/
 theorem enter_keeps {B : Stepping} {i : Nat} {T' : Task} (hidB : (B.s.tasks.getD i default).id = T'.id)
-    (hlt : i < B.s.tasks.length) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) (h : AgentInv B.s) :
-    AgentInv (enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended).s ∧
-      (enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended).s.tasks.map (·.id) =
+    (hlt : i < B.s.tasks.length) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) (h : AgentInv B.s)
+    (fresh : Bool := false) :
+    AgentInv (enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended fresh).s ∧
+      (enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended fresh).s.tasks.map (·.id) =
         B.s.tasks.map (·.id) := by
   have hti0 : taskIndex B.s.tasks T'.id = (i, true) := by
     rw [← hidB]; exact SettleFrame.taskIndex_nodup h.2.2 hlt
@@ -126,16 +129,23 @@ theorem enter_keeps {B : Stepping} {i : Nat} {T' : Task} (hidB : (B.s.tasks.getD
     show taskIndex (B.s.tasks.set i T') T'.id = _
     rw [taskIndex_set hidB, hti0]
   have hF := SettleFrame.frame_enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended
-    (by rw [htiX]) (by rw [hX]; exact h.2.2)
-  exact ⟨StartAgentMove.move_entry_inv B i T' hlt hidB (h.but _) mb c reason ended, hF.1.2.2.1.trans hX⟩
+    (by rw [htiX]) (by rw [hX]; exact h.2.2) fresh
+  have hids := hF.1.2.2.1.trans hX
+  have hB := h.but T'.id
+  obtain ⟨h1, h2⟩ := move_entry_keeps hidB (by rw [hti0]) hlt mb c reason ended hB.2.2 hB.1 hB.2.1 fresh
+  refine ⟨⟨h1, h2, ?_⟩, hids⟩
+  unfold C5Frames.DistinctTasks
+  rw [hids]
+  exact h.2.2
 
 /-- `enter_keeps` at a stepping named by an equation, so a caller matches its goal's stepping by `rfl` alone. -/
 theorem enter_keeps' {X B : Stepping} {i : Nat} {T' : Task} (hX : X = { B with s.tasks := B.s.tasks.set i T' })
     (hidB : (B.s.tasks.getD i default).id = T'.id) (hlt : i < B.s.tasks.length) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) (h : AgentInv B.s) {M : List String} (hM : B.s.tasks.map (·.id) = M) :
-    AgentInv (enter X T' mb c reason ended).s ∧ (enter X T' mb c reason ended).s.tasks.map (·.id) = M := by
+    (reason : String) (ended : Notice) (h : AgentInv B.s) {M : List String} (hM : B.s.tasks.map (·.id) = M)
+    {fresh : Bool} :
+    AgentInv (enter X T' mb c reason ended fresh).s ∧ (enter X T' mb c reason ended fresh).s.tasks.map (·.id) = M := by
   subst hX
-  obtain ⟨h1, h2⟩ := enter_keeps hidB hlt mb c reason ended h
+  obtain ⟨h1, h2⟩ := enter_keeps hidB hlt mb c reason ended h fresh
   exact ⟨h1, h2.trans hM⟩
 
 /-! ## The release of a held retro -/
@@ -156,6 +166,22 @@ theorem holdRetro_calm (x : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (
     intro _ hl _
     exact absurd (hs ▸ hl.1) heldForChildren_ne_running
   split <;> (unfold tellEnded; split) <;> exact hq _ _ rfl rfl rfl rfl rfl rfl rfl
+
+/-- A start held for the children (`awaitChildren`) is no live start: the task awaits its children, so it runs not. -/
+theorem awaitChildren_calm (x : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice)
+    (reason : String) (hid : (x.s.tasks.getD ti default).id = t.id) :
+    Calm x.s (awaitChildren x ti t mb c n reason).s := by
+  have hq : ∀ y : Stepping, y.s.tasks = x.s.tasks.set ti { t with state := TaskAwaitingChildren } →
+      y.s.runningAgentsKnown = x.s.runningAgentsKnown → y.s.ownArchitect = x.s.ownArchitect →
+      y.s.runningAgents = x.s.runningAgents → y.s.owed = x.s.owed → Calm x.s y.s := by
+    intro y ht hk ha hr ho
+    refine calm_set ht hid hk ha hr (fun o h => by rw [ho] at h; exact h) ?_
+    intro _ hl _
+    exact absurd hl.1 awaitingChildren_ne_running
+  unfold awaitChildren
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals exact hq _ rfl rfl rfl rfl rfl
 
 theorem range_lt {ti n : Nat} (h : ti ∈ List.range' [0:n].start [0:n].size [0:n].step) : ti < n := by
   simp [Std.Legacy.Range.size, List.mem_range'] at h
@@ -187,7 +213,8 @@ theorem releaseHeldRetro_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (r
         calm_keeps (calm_of_tasks rfl rfl rfl rfl (fun _ h => h)) hx.1
       dsimp only [Id.run, ForInStep.value]
       exact enter_keeps' (B := { x with s.movedAt := x.«at» }) (i := ti)
-        (T' := { x.s.tasks.getD ti default with state := TaskRunning }) rfl rfl hlt _ _ _ _ hB hx.2
+        (T' := { x.s.tasks.getD ti default with state := TaskRunning, retroHeldMovedBack := false }) rfl rfl hlt _ _ _ _
+        hB hx.2
 
 /-! ## The join of the carried joins -/
 
@@ -314,13 +341,40 @@ theorem settlePass_keeps_of
       | with_reducible exact hx
       | with_reducible exact hrej _
       | with_reducible exact hmv _ _ _
+      | (rw [acceptedMove_s]; exact hmv _ _ _)
 
-/-- The settle of the attestations, its pass repeated, keeps the invariant, where every move on keeps it. -/
+/-! ## The sign-off pass -/
+
+/-- A task the sign-off pass reads signed off stands at an index of the list: past the list, the default task stands at
+no step. -/
+theorem index_lt_of_signedOff {s : State} {l : List Task} {i : Nat} (h : signedOff s (l.getD i default) = true) :
+    i < l.length := by
+  refine Classical.byContradiction fun hge => ?_
+  have hd : l.getD i default = default := by
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega), Option.getD_none]
+  rw [hd] at h
+  unfold signedOff at h
+  rw [show (stepAt (default : Task) (default : Task).«at») = ((stepAt (default : Task) (default : Task).«at»).1, false)
+    from Prod.ext rfl (stepAt_nil rfl)] at h
+  simp at h
+
+/-- The sign-off pass keeps the invariant, where every move on keeps it: each task signed off at its acceptance moves
+on (`moveOn`), and the pass changes nothing else (INFRA-6532 S4). -/
+theorem settleSignOffs_keeps_of
+    (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
+      ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
+    (st : Stepping) (h : AgentInv st.s) : AgentInv (settleSignOffs st).s :=
+  SignOffRest.settleSignOffs_signed (fun b => AgentInv b.s)
+    (fun b ti t hb hlt _ _ _ => by rw [acceptedMove_s]; exact hmove b ti _ _ _ hlt hb) st h.2.2 h
+
+/-- The settle of the attestations, its round (the sign-off pass, then the attestation pass) repeated, keeps the
+invariant, where every move on keeps it. -/
 theorem settleAttestations_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
     (st : Stepping) (h : AgentInv st.s) : AgentInv (settleAttestations st).s :=
-  SettleRepeat.settle_inv (fun x => AgentInv x.s) (fun x hx => settlePass_keeps_of hmove x hx) st h
+  SettleRepeat.settle_inv_of (fun x => AgentInv x.s) (fun x hx => settlePass_keeps_of hmove x hx)
+    (fun x hx => settleSignOffs_keeps_of hmove x hx) st h
 
 /-! ## The return pass -/
 
@@ -357,8 +411,9 @@ theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (retu
       · exact calm_keeps (rejoin_calm q _) hq
       · exact hq
 
-/-- A whole `Settle` keeps the invariant, where every move on keeps it: the attestations' settle, the run end, the
-release of held retros, the join of the carried joins and the return pass, in that order. -/
+/-- A whole `Settle` keeps the invariant, where every move on keeps it: the attestations' settle, each of whose rounds
+runs the owner's sign-offs, the run end, the release of held retros, the join of the carried joins and the return
+pass, in that order. -/
 theorem settle_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
@@ -387,11 +442,25 @@ theorem settleStart_keeps (s : State) (at_ : Core.Time) (p : StartPlace) (h : Ag
   show AgentInv (endOverRuns { s, effects := [], «at» := at_ } (some p)).s
   exact endOverRuns_keeps _ _ h
 
+/-- The owner's sign-off keeps the per-agent invariant: a refusal changes no task and no occupant; otherwise the
+acceptance's row is written, which no reserve reads, and the settle of the attestations runs, each of whose rounds runs
+the sign-off pass (`settleAttestations_keeps_of`, `moveOn_keeps`). -/
+theorem signOff_keeps (s : State) (at_ : Core.Time) (task : String) (h : AgentInv s) :
+    AgentInv (signOff s at_ task).1 := by
+  unfold signOff
+  dsimp only
+  split
+  · exact StartAgentMove.keeps_refuse _ _ _ _ h
+  · refine settleAttestations_keeps_of (fun x ti c n w hti hx => moveOn_keeps x ti c n w hti hx) _ ?_
+    exact calm_keeps (calm_of_tasks rfl rfl rfl rfl fun o ho => ho) h
+
 /-- info: 'Workflow.settleAttestations_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settleAttestations_keeps
 /-- info: 'Workflow.settle_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settle_keeps
 /-- info: 'Workflow.settleStart_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settleStart_keeps
+/-- info: 'Workflow.signOff_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms signOff_keeps
 
 end Workflow

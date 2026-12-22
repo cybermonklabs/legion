@@ -139,40 +139,47 @@ theorem take_unrelated_to_waiting_settle :
 
 theorem unchanged_take_emits_no_moot :
     (Workflow.step auditStateTake auditEvent).2.all (fun f => f.kind != EffectMoot) = true := by
-  decide
+  decide +kernel
 
 theorem take_mutant_appends :
     (stepWithTake auditStateTake auditEvent).2 =
       (Workflow.step auditStateTake auditEvent).2 ++ [auditMootTake, auditTake] := by
-  decide
+  decide +kernel
 
 /-- The take-merge cause the statement accepted alone before it asked the event to enter the task: a take-merge of
 `a`'s merging step, of that step's role. -/
 theorem old_accepts_take : MergeTakeCause auditStateTake (stepWithTake auditStateTake auditEvent).2 auditOwed := by
   refine ⟨⟨auditTake, ?_, ?_, ?_, ?_, ?_⟩, { auditTask with pullMergedIntoIssueBase := false }, ?_, ?_, ?_, ?_⟩ <;>
-    decide
+    decide +kernel
 
 theorem unchanged_emits_no_moot :
     (Workflow.step auditState auditEvent).2.all (fun f => f.kind != EffectMoot) = true := by
-  decide
+  decide +kernel
 
 theorem mutant_appends :
     (step auditState auditEvent).2 = (Workflow.step auditState auditEvent).2 ++ [auditMoot] := by
-  decide
+  decide +kernel
 
 /-- The merged-into-base cause the statement accepted alone before it asked the event to enter the task. -/
 theorem old_accepts_fabricated : MergeBaseCause auditState auditEvent auditOwed :=
   ⟨auditTask, by decide, by decide, by decide, by decide, by decide, by decide⟩
 
-/-- The auditor's report enters only its own task `b`: not task `a` at its merge place. -/
+/-- The auditor's report enters only its own task `b`, and the tasks its settle signs off: not task `a` at its merge
+place, where `a` is at no place after an acceptance (INFRA-6532 S4: a report's settle runs the sign-off pass). -/
 theorem not_entered (s : State) (ha : s.attests = false) (hb : (Case.task s auditEvent.report).id ≠ "a")
-    (place : Int64 := 1) : ¬ C5Frames.EnteredByEvent s auditEvent "a" place := by
-  rintro (⟨-, -, ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
+    (place : Int64 := 1) (hso : ¬ C5Frames.SignOffEntry s "a" place) :
+    ¬ C5Frames.EnteredByEvent s auditEvent "a" place := by
+  rintro (⟨-, -, ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩ | h⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ |
+    ⟨hk, -⟩)
   · exact hb h.symm
   · rw [ha] at h; contradiction
   · rw [ha] at h; contradiction
+  · exact hso h
   · exact absurd hk (by decide)
   · rcases hk with hk | ⟨hk, -⟩ <;> exact absurd hk (by decide)
+  · exact absurd hk (by decide)
+  · exact absurd hk (by decide)
+  · exact absurd hk (by decide)
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
 
@@ -183,7 +190,8 @@ theorem fabricated_not_ok (st : State) (effs : List Effect) (f : Effect) (hs : s
     (hkind : f.moot.kind = ObligationStep) (hd : C5Frames.DistinctTasks st)
     (hown : ∀ g ∈ effs, (g.kind = EffectOweTask ∨ g.kind = EffectOweEntry) → g.id ≠ auditOwed.effect)
     (hnone : ∀ g ∈ effs, ¬ (((g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∧ g.owe.task = "a" ∧
-      g.owe.place = 1 ∧ g.owe.role = Merger) ∨ g.kind = EffectJoin ∧ g.join.task = "a")) :
+      g.owe.place = 1 ∧ g.owe.role = Merger) ∨ g.kind = EffectJoin ∧ g.join.task = "a"))
+    (hso : ¬ C5Frames.SignOffEntry st "a" auditOwed.place ∧ ¬ C5Frames.SignOffEntry st "a" (auditOwed.place + 1)) :
     ¬ MootOK st auditEvent effs f := by
   rintro (⟨o, ho, hm, hc⟩ | ⟨hk, -⟩)
   · have hoe : o.effect = auditOwed.effect := (congrArg Core.Moot.episode hm).symm.trans hep
@@ -194,9 +202,9 @@ theorem fabricated_not_ok (st : State) (effs : List Effect) (f : Effect) (hs : s
     subst ho'
     rcases hc with ⟨-, ⟨g, hg, hr⟩ | ⟨-, hen⟩ | ⟨-, hen⟩ | ⟨hen, -⟩⟩ | ⟨h1, -⟩ | ⟨h1, -⟩
     · exact hnone g hg (hr.imp (fun h => ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩) (fun h => ⟨h.1, h.2.1⟩))
-    · exact not_entered st ha hb _ (hen hd)
-    · exact not_entered st ha hb _ (hen hd)
-    · exact not_entered st ha hb _ (hen hd)
+    · exact not_entered st ha hb _ hso.1 (hen hd)
+    · exact not_entered st ha hb _ hso.1 (hen hd)
+    · exact not_entered st ha hb _ hso.2 (hen hd)
     · rw [hby] at h1; exact absurd h1 (by decide)
     · rw [hby] at h1; exact absurd h1 (by decide)
   · rw [hkind] at hk; exact absurd hk (by decide)
@@ -207,8 +215,9 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
   intro h
   have hf : auditMoot ∈ (step auditState auditEvent).2 := by rw [mutant_appends]; simp
   obtain ⟨-, hok⟩ := h auditState auditEvent auditMoot hf (by decide)
-  refine fabricated_not_ok auditState _ auditMoot rfl (by decide) (by decide) rfl rfl rfl ?_ (by decide)
-    (by decide) hok
+  refine fabricated_not_ok auditState _ auditMoot rfl (by decide) (by decide) rfl rfl rfl ?_ (by decide +kernel)
+    (by decide +kernel)
+    ⟨by unfold C5Frames.SignOffEntry; decide +kernel, by unfold C5Frames.SignOffEntry; decide +kernel⟩ hok
   unfold C5Frames.DistinctTasks
   decide
 
@@ -217,8 +226,9 @@ theorem refutes_take : ¬ MootOnlyAtWithdrawal stepWithTake := by
   intro h
   have hf : auditMootTake ∈ (stepWithTake auditStateTake auditEvent).2 := by rw [take_mutant_appends]; simp
   obtain ⟨-, hok⟩ := h auditStateTake auditEvent auditMootTake hf (by decide)
-  refine fabricated_not_ok auditStateTake _ auditMootTake rfl (by decide) (by decide) rfl rfl rfl ?_ (by decide)
-    (by decide) hok
+  refine fabricated_not_ok auditStateTake _ auditMootTake rfl (by decide) (by decide) rfl rfl rfl ?_ (by decide +kernel)
+    (by decide +kernel)
+    ⟨by unfold C5Frames.SignOffEntry; decide +kernel, by unfold C5Frames.SignOffEntry; decide +kernel⟩ hok
   unfold C5Frames.DistinctTasks
   decide
 
@@ -270,7 +280,7 @@ theorem settlement_entry_coverage :
     (Workflow.step settleState (NewReport 200 settleReport)).2.any
       (fun f => f.kind == EffectMoot && f.moot.subject == "L-7/b/2/merger/1" &&
         f.moot.by_ == Core.EntrySuperseded) = true := by
-  refine ⟨by decide, ?_, by decide⟩
+  refine ⟨by decide, ?_, by decide +kernel⟩
   unfold C5Frames.DistinctTasks
   decide
 

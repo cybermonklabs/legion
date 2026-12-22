@@ -175,10 +175,107 @@ func PutState(w *leancodec.Writer, s workflow.State) {
 	PutPullRequestKey(w, s.PullRequestReadTarget)
 	leancodec.List(w, s.TechnicalReads, PutWorkPoint)
 	PutPullRequest(w, s.TechnicalReadPull)
+	w.Bool(s.AwaitingPerson)
+	w.String(s.OwnState)
+	PutStepEntry(w, s.OpenStep)
+	leancodec.List(w, s.LostWorkers, PutLostWorker)
+}
+
+func PutLostWorker(w *leancodec.Writer, l workflow.LostWorker) {
+	w.String(l.Claim)
+	w.String(l.Task)
+	w.Int64(l.Place)
+	w.Int64(l.Entry)
+	w.Int64(int64(l.At))
+	w.Int64(l.N)
+}
+
+func GetLostWorker(r *leancodec.Reader) workflow.LostWorker {
+	return workflow.LostWorker{Claim: r.String(), Task: r.String(), Place: r.Int64(), Entry: r.Int64(), At: core.Time(r.Int64()), N: r.Int64()}
+}
+
+func MarkLostWorker(at int64, l workflow.LostWorker) workflow.LostWorker {
+	return workflow.LostWorker{Claim: leancodec.MarkString(at+1, l.Claim), Task: leancodec.MarkString(at+2, l.Task),
+		Place: leancodec.MarkInt64(at+3, l.Place), Entry: leancodec.MarkInt64(at+4, l.Entry),
+		At: core.Time(leancodec.MarkInt64(at+5, int64(l.At))), N: leancodec.MarkInt64(at+6, l.N)}
+}
+
+func PutStepEntry(w *leancodec.Writer, e workflow.StepEntry) {
+	w.String(e.Task)
+	w.String(e.Kind)
+	w.Int64(e.Place)
+	w.Int64(e.Starts)
+}
+
+func GetStepEntry(r *leancodec.Reader) workflow.StepEntry {
+	return workflow.StepEntry{Task: r.String(), Kind: r.String(), Place: r.Int64(), Starts: r.Int64()}
+}
+
+func MarkStepEntry(at int64, e workflow.StepEntry) workflow.StepEntry {
+	return workflow.StepEntry{Task: leancodec.MarkString(at+1, e.Task), Kind: leancodec.MarkString(at+2, e.Kind),
+		Place: leancodec.MarkInt64(at+3, e.Place), Starts: leancodec.MarkInt64(at+4, e.Starts)}
+}
+
+func PutBackward(w *leancodec.Writer, b workflow.Backward) {
+	w.String(b.Task)
+	w.String(b.Role)
+	w.String(string(b.To))
+	w.Int64(b.ReturnTo)
+	w.String(b.Reason)
+	w.String(b.By)
+	w.Int64(b.Entry)
+	w.Int64(b.Generation)
+	PutStepEntry(w, b.Run)
+}
+
+func GetBackward(r *leancodec.Reader) workflow.Backward {
+	return workflow.Backward{Task: r.String(), Role: r.String(), To: workflow.Phase(r.String()), ReturnTo: r.Int64(),
+		Reason: r.String(), By: r.String(), Entry: r.Int64(), Generation: r.Int64(), Run: GetStepEntry(r)}
+}
+
+func MarkBackward(at int64, b workflow.Backward) workflow.Backward {
+	return workflow.Backward{Task: leancodec.MarkString(at+1, b.Task), Role: leancodec.MarkString(at+2, b.Role),
+		To: workflow.Phase(leancodec.MarkString(at+3, string(b.To))), ReturnTo: leancodec.MarkInt64(at+4, b.ReturnTo),
+		Reason: leancodec.MarkString(at+5, b.Reason), By: leancodec.MarkString(at+6, b.By),
+		Entry: leancodec.MarkInt64(at+7, b.Entry), Generation: leancodec.MarkInt64(at+8, b.Generation),
+		Run: MarkStepEntry(at+9, b.Run)}
+}
+
+func PutRetry(w *leancodec.Writer, r workflow.Retry) {
+	w.String(r.Task)
+	w.String(r.Role)
+	w.String(r.Claim)
+	w.Bool(r.Fresh)
+	w.String(r.Reason)
+}
+
+func GetRetry(r *leancodec.Reader) workflow.Retry {
+	return workflow.Retry{Task: r.String(), Role: r.String(), Claim: r.String(), Fresh: r.Bool(), Reason: r.String()}
+}
+
+func MarkRetry(at int64, r workflow.Retry) workflow.Retry {
+	return workflow.Retry{Task: leancodec.MarkString(at+1, r.Task), Role: leancodec.MarkString(at+2, r.Role),
+		Claim: leancodec.MarkString(at+3, r.Claim), Fresh: leancodec.MarkBool(at+4, r.Fresh),
+		Reason: leancodec.MarkString(at+5, r.Reason)}
+}
+
+func PutWorkerLost(w *leancodec.Writer, l workflow.WorkerLost) {
+	w.String(l.Claim)
+	w.String(l.Role)
+	w.Int64(l.Limit)
+}
+
+func GetWorkerLost(r *leancodec.Reader) workflow.WorkerLost {
+	return workflow.WorkerLost{Claim: r.String(), Role: r.String(), Limit: r.Int64()}
+}
+
+func MarkWorkerLost(at int64, l workflow.WorkerLost) workflow.WorkerLost {
+	return workflow.WorkerLost{Claim: leancodec.MarkString(at+1, l.Claim), Role: leancodec.MarkString(at+2, l.Role),
+		Limit: leancodec.MarkInt64(at+3, l.Limit)}
 }
 
 func GetState(r *leancodec.Reader) workflow.State {
-	return workflow.State{Issue: r.String(), Tree: r.String(), Generation: r.Int64(), Owner: r.String(),
+	s := workflow.State{Issue: r.String(), Tree: r.String(), Generation: r.Int64(), Owner: r.String(),
 		Lingers: r.Bool(), MergerOwed: r.Bool(), Receipts: leancodec.ReadList(r, GetMergerReceipt),
 		Attests: r.Bool(), Evidence: leancodec.ReadList(r, GetAttestation), Told: leancodec.ReadList(r, GetTold),
 		PullRequest: GetPullRequest(r), Implementer: r.String(), MovedAt: core.Time(r.Int64()),
@@ -195,7 +292,9 @@ func GetState(r *leancodec.Reader) workflow.State {
 		TreeWaits: r.Bool(), MergeCannotLand: r.Bool(),
 		PullRequestBefore:     workflow.PullRequestSnapshot{Head: r.String(), State: r.String()},
 		PullRequestReadTarget: GetPullRequestKey(r), TechnicalReads: leancodec.ReadList(r, GetWorkPoint),
-		TechnicalReadPull: GetPullRequest(r)}
+		TechnicalReadPull: GetPullRequest(r), AwaitingPerson: r.Bool(), OwnState: r.String(),
+		OpenStep: GetStepEntry(r), LostWorkers: leancodec.ReadList(r, GetLostWorker)}
+	return s
 }
 
 func MarkState(at int64, s workflow.State) workflow.State {
@@ -227,7 +326,10 @@ func MarkState(at int64, s workflow.State) workflow.State {
 			Head: leancodec.MarkString(at+37, s.PullRequestBefore.Head), State: leancodec.MarkString(at+38, s.PullRequestBefore.State)},
 		PullRequestReadTarget: MarkPullRequestKey(at+39, s.PullRequestReadTarget),
 		TechnicalReads:        leancodec.MarkList(at+40, s.TechnicalReads, MarkWorkPoint),
-		TechnicalReadPull:     MarkPullRequest(at+41, s.TechnicalReadPull)}
+		TechnicalReadPull:     MarkPullRequest(at+41, s.TechnicalReadPull),
+		AwaitingPerson:        leancodec.MarkBool(at+42, s.AwaitingPerson),
+		OwnState:              leancodec.MarkString(at+43, s.OwnState), OpenStep: MarkStepEntry(at+44, s.OpenStep),
+		LostWorkers: leancodec.MarkList(at+45, s.LostWorkers, MarkLostWorker)}
 }
 
 func PutOpenRun(w *leancodec.Writer, o workflow.OpenRun) {
@@ -561,8 +663,9 @@ func MarkRestingRoot(at int64, o workflow.RestingRoot) workflow.RestingRoot {
 
 // PutTask writes t as the copy reads it. Task.PassedHeadOnMain (INFRA-6532 item 6, LEGION's decisions of 2026-12-18
 // 00:51Z and 03:00Z: R7's second way onto main, a person's merge outside the task's own pull request) goes after
-// AgentHeldByChildren, at the copy's Mark p+21 (Codec.lean). The agreed order after it is pullRepo (p+22) and
-// pullNumber (p+23), which another slice adds.
+// AgentHeldByChildren and S6's RetroHeldMovedBack (Mark p+20, p+21), at the copy's Mark p+22 (Codec.lean). S3's
+// Reruns (p+23) and Round (p+24) follow it, then readCompared (p+25), readComparedKnown (p+26), pullRepo (p+27) and
+// pullNumber (p+28).
 func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.String(t.ID)
 	leancodec.List(w, t.Line, PutLineStep)
@@ -584,6 +687,7 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	PutMergeForward(w, t.PullMergeForward)
 	w.Bool(t.PullMergedIntoIssueBase)
 	w.Bool(t.AgentHeldByChildren)
+	w.Bool(t.RetroHeldMovedBack)
 	w.Bool(t.PassedHeadOnMain)
 	leancodec.List(w, t.Reruns, (*leancodec.Writer).Int64)
 	w.Int64(t.Round)
@@ -601,8 +705,8 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		JoinedInputs: leancodec.ReadList(r, GetInput), JoinAttempt: r.Int64(), Wait: r.String(), JoinBlocked: r.Bool(),
 		JoinUnqueued: r.Bool(),
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
-		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool(), PassedHeadOnMain: r.Bool(),
-		Reruns: leancodec.ReadList(r, (*leancodec.Reader).Int64), Round: r.Int64(),
+		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool(), RetroHeldMovedBack: r.Bool(),
+		PassedHeadOnMain: r.Bool(), Reruns: leancodec.ReadList(r, (*leancodec.Reader).Int64), Round: r.Int64(),
 		ReadCompared: leancodec.ReadList(r, GetInput), ReadComparedKnown: r.Bool(), PullRepo: r.String(), PullNumber: r.Int64()}
 	return t
 }
@@ -622,13 +726,14 @@ func MarkTask(at int64, t workflow.Task) workflow.Task {
 		PullMergeForward:        MarkMergeForward(at+18, t.PullMergeForward),
 		PullMergedIntoIssueBase: leancodec.MarkBool(at+19, t.PullMergedIntoIssueBase),
 		AgentHeldByChildren:     leancodec.MarkBool(at+20, t.AgentHeldByChildren),
-		PassedHeadOnMain:        leancodec.MarkBool(at+21, t.PassedHeadOnMain),
-		Reruns:                  leancodec.MarkList(at+22, t.Reruns, leancodec.MarkInt64),
-		Round:                   leancodec.MarkInt64(at+23, t.Round),
-		ReadCompared:            leancodec.MarkList(at+24, t.ReadCompared, MarkInput),
-		ReadComparedKnown:       leancodec.MarkBool(at+25, t.ReadComparedKnown),
-		PullRepo:                leancodec.MarkString(at+26, t.PullRepo),
-		PullNumber:              leancodec.MarkInt64(at+27, t.PullNumber)}
+		RetroHeldMovedBack:      leancodec.MarkBool(at+21, t.RetroHeldMovedBack),
+		PassedHeadOnMain:        leancodec.MarkBool(at+22, t.PassedHeadOnMain),
+		Reruns:                  leancodec.MarkList(at+23, t.Reruns, leancodec.MarkInt64),
+		Round:                   leancodec.MarkInt64(at+24, t.Round),
+		ReadCompared:            leancodec.MarkList(at+25, t.ReadCompared, MarkInput),
+		ReadComparedKnown:       leancodec.MarkBool(at+26, t.ReadComparedKnown),
+		PullRepo:                leancodec.MarkString(at+27, t.PullRepo),
+		PullNumber:              leancodec.MarkInt64(at+28, t.PullNumber)}
 }
 
 func PutInput(w *leancodec.Writer, i workflow.Input) {
@@ -655,12 +760,13 @@ func PutLineStep(w *leancodec.Writer, l workflow.LineStep) {
 	w.String(l.Agent)
 	w.String(l.ClaimAgent)
 	w.Bool(l.Together)
+	w.String(l.Key)
 }
 
 func GetLineStep(r *leancodec.Reader) workflow.LineStep {
 	return workflow.LineStep{Phase: workflow.Phase(r.String()), Role: r.String(), Claim: r.String(),
 		Implements: r.Bool(), Attests: r.Bool(), Type: r.String(), Owner: r.Bool(), Agent: r.String(), ClaimAgent: r.String(),
-		Together: r.Bool()}
+		Together: r.Bool(), Key: r.String()}
 }
 
 func MarkLineStep(at int64, l workflow.LineStep) workflow.LineStep {
@@ -668,7 +774,8 @@ func MarkLineStep(at int64, l workflow.LineStep) workflow.LineStep {
 		Role: leancodec.MarkString(at+2, l.Role), Claim: leancodec.MarkString(at+3, l.Claim),
 		Implements: leancodec.MarkBool(at+4, l.Implements), Attests: leancodec.MarkBool(at+5, l.Attests),
 		Type: leancodec.MarkString(at+6, l.Type), Owner: leancodec.MarkBool(at+7, l.Owner), Agent: leancodec.MarkString(at+8, l.Agent),
-		ClaimAgent: leancodec.MarkString(at+9, l.ClaimAgent), Together: leancodec.MarkBool(at+10, l.Together)}
+		ClaimAgent: leancodec.MarkString(at+9, l.ClaimAgent), Together: leancodec.MarkBool(at+10, l.Together),
+		Key: leancodec.MarkString(at+11, l.Key)}
 }
 
 func PutRun(w *leancodec.Writer, u workflow.Run) {
@@ -808,13 +915,19 @@ func PutEvent(w *leancodec.Writer, e workflow.Event) {
 	w.Int64(e.Starting.Place)
 	w.Int64(e.Starting.Entry)
 	w.String(e.Starting.Role)
+	w.String(e.SignOffTask)
+	PutBackward(w, e.Backward)
+	PutRetry(w, e.Retry)
+	PutWorkerLost(w, e.WorkerLost)
 }
 
 func GetEvent(r *leancodec.Reader) workflow.Event {
-	return workflow.Event{Kind: workflow.EventKind(r.String()), At: core.Time(r.Int64()), Report: GetReport(r),
+	e := workflow.Event{Kind: workflow.EventKind(r.String()), At: core.Time(r.Int64()), Report: GetReport(r),
 		Effect: core.EffectID(r.Int64()), Point: GetWorkPoint(r), PullRequest: GetPullRequestEvent(r),
 		AgentGeneration: r.Int64(), AgentStart: GetOwe(r),
-		Starting: workflow.StartPlace{Task: r.String(), Place: r.Int64(), Entry: r.Int64(), Role: r.String()}}
+		Starting:    workflow.StartPlace{Task: r.String(), Place: r.Int64(), Entry: r.Int64(), Role: r.String()},
+		SignOffTask: r.String(), Backward: GetBackward(r), Retry: GetRetry(r), WorkerLost: GetWorkerLost(r)}
+	return e
 }
 
 func MarkEvent(at int64, e workflow.Event) workflow.Event {
@@ -825,7 +938,9 @@ func MarkEvent(at int64, e workflow.Event) workflow.Event {
 		AgentStart: MarkOwe(at+8, e.AgentStart),
 		Starting: workflow.StartPlace{Task: leancodec.MarkString(at+10, e.Starting.Task),
 			Place: leancodec.MarkInt64(at+11, e.Starting.Place), Entry: leancodec.MarkInt64(at+12, e.Starting.Entry),
-			Role: leancodec.MarkString(at+13, e.Starting.Role)}}
+			Role: leancodec.MarkString(at+13, e.Starting.Role)},
+		SignOffTask: leancodec.MarkString(at+10, e.SignOffTask), Backward: MarkBackward(at+11, e.Backward),
+		Retry: MarkRetry(at+12, e.Retry), WorkerLost: MarkWorkerLost(at+13, e.WorkerLost)}
 }
 
 func PutWorkPoint(w *leancodec.Writer, p workflow.WorkPoint) {
@@ -1134,12 +1249,15 @@ func PutOwe(w *leancodec.Writer, o workflow.Owe) {
 	PutFailedInput(w, o.Failed)
 	w.Bool(o.Resent)
 	w.Bool(o.FromAgentWait)
+	w.Int64(o.Accepted)
+	w.Bool(o.Fresh)
 }
 
 func GetOwe(r *leancodec.Reader) workflow.Owe {
 	return workflow.Owe{Claim: r.String(), Role: r.String(), Task: r.String(), Place: r.Int64(),
 		Phase: workflow.Phase(r.String()), Entry: r.Int64(), MovedBack: r.Bool(), Report: GetHandoff(r),
-		Reason: r.String(), Failed: GetFailedInput(r), Resent: r.Bool(), FromAgentWait: r.Bool()}
+		Reason: r.String(), Failed: GetFailedInput(r), Resent: r.Bool(), FromAgentWait: r.Bool(), Accepted: r.Int64(),
+		Fresh: r.Bool()}
 }
 
 func MarkOwe(at int64, o workflow.Owe) workflow.Owe {
@@ -1148,7 +1266,8 @@ func MarkOwe(at int64, o workflow.Owe) workflow.Owe {
 		Phase: workflow.Phase(leancodec.MarkString(at+5, string(o.Phase))), Entry: leancodec.MarkInt64(at+6, o.Entry),
 		MovedBack: leancodec.MarkBool(at+7, o.MovedBack), Report: MarkHandoff(at+8, o.Report),
 		Reason: leancodec.MarkString(at+9, o.Reason), Failed: MarkFailedInput(at+10, o.Failed), Resent: leancodec.MarkBool(at+11, o.Resent),
-		FromAgentWait: leancodec.MarkBool(at+12, o.FromAgentWait)}
+		FromAgentWait: leancodec.MarkBool(at+12, o.FromAgentWait), Accepted: leancodec.MarkInt64(at+13, o.Accepted),
+		Fresh: leancodec.MarkBool(at+14, o.Fresh)}
 }
 
 func PutFailedInput(w *leancodec.Writer, f workflow.FailedInput) {
@@ -1228,15 +1347,16 @@ func PutRefusal(w *leancodec.Writer, f workflow.Refusal) {
 	w.Int64(f.Status)
 	w.String(f.Code)
 	w.String(f.Words)
+	w.Bool(f.Unspent)
 }
 
 func GetRefusal(r *leancodec.Reader) workflow.Refusal {
-	return workflow.Refusal{Status: r.Int64(), Code: r.String(), Words: r.String()}
+	return workflow.Refusal{Status: r.Int64(), Code: r.String(), Words: r.String(), Unspent: r.Bool()}
 }
 
 func MarkRefusal(at int64, f workflow.Refusal) workflow.Refusal {
 	return workflow.Refusal{Status: leancodec.MarkInt64(at+1, f.Status), Code: leancodec.MarkString(at+2, f.Code),
-		Words: leancodec.MarkString(at+3, f.Words)}
+		Words: leancodec.MarkString(at+3, f.Words), Unspent: leancodec.MarkBool(at+4, f.Unspent)}
 }
 
 // PutAgentOccupant writes a as the copy's AgentOccupant: Task, Place, Agent, ClaimAgent and

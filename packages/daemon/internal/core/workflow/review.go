@@ -400,7 +400,10 @@ func reviewedConflictingHead(row Row, pr PullRequest) bool {
 // passes" means that run passes, so the rerun is read before the work on main (LEGION 2026-12-18
 // 15:32Z): the rejected rerun on work already on main is rerunPassed, the reviewer is still told
 // once that the failure is main's, the next stale step runs, and the merger is told only once every
-// stale step passed again (R24's order; A8).
+// stale step passed again (R24's order; A8). A request for changes on a fact of GitHub that holds a
+// passed input for a verifying (returnInput) holds the attester too, waiting for that verifying
+// (heldInput, waitVerifying), as main's engine returnAttested does (#11141); at the reviewer's
+// completion it waits for its attestation, as main's core does there.
 func (st *stepping) settleRound(ti int, row Row, by string, at core.Time, carried Handoff, ended Notice, worked StepRecord) {
 	t := st.s.Tasks[ti]
 	r := reviewRound(st.s, t, row, at)
@@ -438,6 +441,9 @@ func (st *stepping) settleRound(ti int, row Row, by string, at core.Time, carrie
 			carried = Handoff{}
 		}
 		st.returnWork(ti, 0, carried, r.body, ended, worked)
+		if by != byCompletion && heldInput(st.s, ti) {
+			st.waitVerifying(ti)
+		}
 	case roundApproved:
 		if reviewRerun(t) {
 			st.rerunPassed(ti, rolePlace(t, Reviewer), worked)
@@ -454,6 +460,22 @@ func (st *stepping) settleRound(ti int, row Row, by string, at core.Time, carrie
 	default:
 		st.roundOpens(ti, by)
 	}
+}
+
+// heldInput says whether an input the step of the task at index ti failed at its entry and join
+// attempt (failedInputs) stands passed and waits for a verifying while a task verifies: the hold
+// returnInput puts on each input it would return then.
+func heldInput(s State, ti int) bool {
+	t := s.Tasks[ti]
+	step, ok := stepAt(t, t.At)
+	if !ok || !aTaskVerifies(s.Tasks) {
+		return false
+	}
+	entry, _ := entryRun(s.Runs, t.ID, t.At, step.Role)
+	return slices.ContainsFunc(failedInputs(s, t, t.At, entry.Entry), func(id string) bool {
+		input, _ := taskOf(s.Tasks, id)
+		return input.State == TaskPassed && input.Wait == WaitVerifying
+	})
 }
 
 // Only a completion can open a round; other events settle the episode it opened.
@@ -1054,17 +1076,23 @@ func enteredRow(s State, t Task, step LineStep) (Row, bool) {
 	return row, kept || row.ReviewedHead != "" || len(row.Reviews) != 0
 }
 
-// rejoinedRow is row, the row of the step a rejoin enters (rejoinAttester), as the rejoin leaves it:
-// as an entry leaves it (enteredRow), its completion and decision cleared and its claim and review
-// history kept, but for the completion's time and verdict, the report's two fields the settle's
-// rejoin of a waiting task reads (settleAttestations). The kept report so serves only as that rejoin's
-// trigger: no round reads it as a report on the new join, and no decision from before the rejoin
-// stays to decide that round. One decision stays: a person's approval on a row that holds only a
-// kept completion (unreported), which waited for a report on the join this rejoin replaces; it stays
-// held for the report of the new join.
-func rejoinedRow(row Row) Row {
+// rejoinedRow is row, the row of the step of phase p a rejoin enters (rejoinAttester), as the rejoin
+// leaves it: as an entry leaves it (enteredRow), its completion and decision cleared and its claim
+// and review history kept, but for the completion's time and verdict, the report's two fields the
+// settle's rejoin of a waiting task reads (settleAttestations). The kept report so serves only as
+// that rejoin's trigger: no round reads it as a report on the new join, and no decision from before
+// the rejoin stays to decide that round. One decision stays: a person's approval on a row that holds
+// only a kept completion (unreported), which waited for a report on the join this rejoin replaces;
+// it stays held for the report of the new join. The owner's acceptance keeps no completion: its
+// completion is the owner's sign-off of the visit before the rejoin, and a sign-off is of one visit,
+// as the entry into the acceptance clears it (enter), so no settle reads it as the new visit's
+// (SignedOff).
+func rejoinedRow(row Row, p Phase) Row {
 	out := Row{Task: row.Task, Place: row.Place, Role: row.Role, Claim: row.Claim, Verdict: row.Verdict, Completed: row.Completed,
 		ReviewedHead: row.ReviewedHead, Reviews: row.Reviews}
+	if p == Accepting {
+		out.Completed = 0
+	}
 	if unreported(row) && row.Decision.State == DecisionApproved {
 		out.Decision = row.Decision
 	}
@@ -1106,7 +1134,7 @@ func (st *stepping) clearRejoinedRound(t Task, place int64, step LineStep) {
 			if !cloned {
 				rows, cloned = slices.Clone(st.s.Rows), true
 			}
-			rows[i] = rejoinedRow(row)
+			rows[i] = rejoinedRow(row, step.Phase)
 		}
 	}
 	st.s.Rows = rows

@@ -48,16 +48,21 @@ func (st *stepping) closeTechnicalRead(row Row) {
 	}
 }
 
-func (st *stepping) answerTechnicalRead(task string, observed PullRequest) {
+// answerTechnicalRead ends each deferred read of task that GitHub's decisive answer about observed
+// answers, and says whether it ended one (roundAfter's readEnded).
+func (st *stepping) answerTechnicalRead(task string, observed PullRequest) bool {
 	if observed.Mergeability != MergeabilityMergeable &&
 		!(conflictRound(observed) && observed.Mergeability == MergeabilityConflicting && observed.HeadChecks == HeadChecksConcluded) {
-		return
+		return false
 	}
+	ended := false
 	for _, row := range st.s.Rows {
 		if row.Task == task && row.Role == Reviewer && row.Decision.Deferred != (DeferredStuck{}) && deferredFor(row, observed) {
 			st.closeTechnicalRead(row)
+			ended = true
 		}
 	}
+	return ended
 }
 
 func (st *stepping) mootTechnicalRead(ref WorkPoint) {

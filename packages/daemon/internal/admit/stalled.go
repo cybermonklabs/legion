@@ -492,7 +492,7 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 // one walk of the record package (record.Waiting) and a second derivation is the fault
 // dispatch://INFRA-2560 was filed for.
 //
-// Six words silence. Five are R5's waits by design as the ladder names them: a tree whose
+// Seven words silence. Five are R5's waits by design as the ladder names them: a tree whose
 // root waits on a person, which only a person's act moves (root_awaiting_person); a parent that
 // held a phase start because a child of it is still open, which its children's finishing moves
 // (awaiting_children, dispatch://INFRA-3320); a tree whose design gate is closed, whose architect
@@ -500,7 +500,10 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 // holds (dispatch_blocker); and an issue the children-first rule holds (children_first). The sixth
 // is a merged issue whose close waits in verifying, for its checks, its production check, a defect
 // or an issue beneath it, which the daemon closes once that wait ends and so is a wait by design
-// (close_waits). R5's
+// (close_waits). The seventh is an issue of a tree whose root's request for new work waits for
+// the daemon's read of its earlier merge (root_merge_read): the read's answer ends that wait, or,
+// where the read ended unread or stopped, a person's act ends it, which merge-unread tells the
+// controller. R5's
 // fourth wait, "an issue that needs a slot and holds none, whatever holds its start", is no word
 // of the ladder's, because the ladder speaks only of the issues the line left behind: it is the
 // line's own membership, an entry holding no slot (record.LineEntry.Holds), and
@@ -548,6 +551,7 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 // this table would otherwise be ignored quietly, which is the fault rather than a new place to
 // hide it.
 var silencedTree = map[record.HeldReason]bool{
+	record.HeldRootMergeRead:       true,
 	record.HeldTreeClosed:          false,
 	record.HeldTreeParked:          false,
 	record.HeldLabelOff:            false,
@@ -785,7 +789,7 @@ func (h lineHolds) waitsForItsChecks(issue record.Issue) bool {
 // so it is answered true where it has an open child and every one is released or of another
 // project, and false where any is a child of its own project nobody released, which leaves it to
 // waitsByDesign. One whose last open child has gone waits on nothing here: the pass takes it back
-// to the step its return takes (workflow's ReturnFromChildren, record.ReturnStep).
+// to the step its return takes (workflow's ReturnFromChildren and Walk.returnPlace).
 func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 	var open []record.OpenChild
 	if issue.Phase == phase.AwaitingChildren {

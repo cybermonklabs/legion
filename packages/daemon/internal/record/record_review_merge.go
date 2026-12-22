@@ -64,6 +64,16 @@ type ReviewDecision struct {
 	Entry  int64    `json:"entry,omitempty"`
 	Base   string   `json:"base,omitempty"`
 	Stuck  []string `json:"stuck,omitempty"`
+	// PullRequest names the pull request the reviewer row's decision read at Head.
+	PullRequest *StepPullRequest `json:"pullRequest,omitempty"`
+}
+
+// PullRequestAt returns the recorded provenance for head, if the decision names it.
+func (d *ReviewDecision) PullRequestAt(head string) *StepPullRequest {
+	if d == nil || head == "" || d.Head != head {
+		return nil
+	}
+	return d.PullRequest
 }
 
 // Approval is written by the workflow core, not by the handlers that record GitHub facts.
