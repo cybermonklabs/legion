@@ -54,6 +54,7 @@ func TestANodeWrittenFromAStructReadsBackEqual(t *testing.T) {
 }
 
 func TestAgentInteractionProjectsOnlySourceAndConversation(t *testing.T) {
+	t.Parallel()
 	const runID = "58e54d37-5a7b-467a-92dd-d6df1b6db60d"
 	const conversation = "3269d4ab-7ecf-4eaf-95bb-b0afc82062cb"
 	at := time.Unix(1700000000, 0)

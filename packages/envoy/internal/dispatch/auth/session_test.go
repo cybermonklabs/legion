@@ -51,6 +51,7 @@ func TestIssueAndVerifySessionCookie(t *testing.T) {
 }
 
 func TestVerifySessionReturnsTheSignedExpiry(t *testing.T) {
+	t.Parallel()
 	expiry := time.Now().Add(time.Hour).Truncate(time.Millisecond)
 	value := signedCookie("sami@example.com", 7, expiry.UnixMilli(), "signing-key")
 	session, ok := VerifySession(value, testKeys)
