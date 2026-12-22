@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // holdingBroker is POST /v1/oauth/exchange/pod-sessions as a server serves it, with the pod
@@ -223,7 +224,7 @@ func TestANewIncarnationsFirstWriteFollowsTheOldOnesLastWrite(t *testing.T) {
 	broker.holdNext = true
 	broker.mu.Unlock()
 	go timers.fire()
-	<-broker.held
+	testwait.Receive(t, "the old incarnation's renewal write at the broker", broker.held)
 
 	h.rt.ScriptResume(inPod(2))
 	relaunched := make(chan error, 1)
@@ -244,7 +245,7 @@ func TestANewIncarnationsFirstWriteFollowsTheOldOnesLastWrite(t *testing.T) {
 		}
 	}
 	released()
-	if err := <-relaunched; err != nil {
+	if err := testwait.Receive(t, "the relaunch's answer", relaunched); err != nil {
 		t.Fatalf("the relaunch: %v", err)
 	}
 	<-broker.committed

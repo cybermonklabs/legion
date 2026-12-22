@@ -63,6 +63,7 @@ export type { RawHtml, SoftBreaks };
  */
 export interface MarkdownEngine {
   readonly serializer: DOMSerializer;
+  readonly heldSerializer: DOMSerializer;
   /** `DOMSerializer.renderSpec` opens a node in `MarkdownBody`'s `appendNode`, called by
    *  `buildBlockInSlices`, where the serializer would write it whole. The static method comes
    *  from the engine chunk so the first route does not parse prosemirror-model's classes

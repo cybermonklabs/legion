@@ -85,8 +85,8 @@ const BEDROCK_FILTER_TEXTS = [
 
 /** What the host puts in front of the provider's own error text when it names why it walked the
  * fallback chain: ``this.#lastFailureReason = `Request failed: ${failed.errorMessage ?? "provider
- * returned an error without details"}` `` (`packages/coding-agent/src/session/turn-recovery.ts:3840`
- * at the pinned tag, and `:3141` with `message` for `failed`). It is taken off before the texts
+ * returned an error without details"}` `` (`packages/coding-agent/src/session/turn-recovery.ts:3843`
+ * at the pinned tag, and `:3144` with `message` for `failed`). It is taken off before the texts
  * above are read, so one list of patterns reads both a message's own error text and that reason. */
 const REQUEST_FAILED = /^Request failed: /;
 
@@ -94,7 +94,7 @@ const REQUEST_FAILED = /^Request failed: /;
  * host held is a provider error whatever its text names: the host sent no request for it, so no
  * provider judged it, and its error is the guard's reason, which can name a refusal (the cooldown
  * guard's names the failure its route cools for). The host marks such a reply
- * (`AssistantMessage.heldByModelCallGuard`, `packages/ai/src/types.ts:1605-1613` at the pinned
+ * (`AssistantMessage.heldByModelCallGuard`, `packages/ai/src/types.ts:1621-1629` at the pinned
  * tag) and reads that mark, not the text (`isHeldModelCall`, `packages/ai/src/error/flags.ts`). */
 export function classifyProviderTurn(message: unknown): ProviderTurnOutcome {
   if (typeof message !== "object" || message === null) return { kind: "clean" };
