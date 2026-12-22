@@ -5,6 +5,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
+  Suspense,
   useCallback,
   useContext,
   useId,
@@ -149,14 +150,16 @@ export function ControlPopover({
           badged(glyph, count)
         )}
       </PopoverTrigger>
-      <PopoverPopup
-        align={align === "left" ? "start" : "end"}
-        aria-label={name}
-        className={`overflow-visible! ${panelClassName ?? ""}`}
-        ref={attachPopup}
-      >
-        {open ? children(() => onOpenChange(false), popup) : null}
-      </PopoverPopup>
+      <Suspense fallback={null}>
+        <PopoverPopup
+          align={align === "left" ? "start" : "end"}
+          aria-label={name}
+          className={`overflow-visible! ${panelClassName ?? ""}`}
+          ref={attachPopup}
+        >
+          {open ? children(() => onOpenChange(false), popup) : null}
+        </PopoverPopup>
+      </Suspense>
     </Popover>
   );
 }

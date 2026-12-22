@@ -14,46 +14,22 @@ import {
   MenuRadioItem,
   MenuTrigger,
 } from "@legion/design/ui";
-import {
-  createContext,
-  type KeyboardEvent,
-  type ReactNode,
-  type RefObject,
-  useContext,
-  useId,
-  useRef,
-  useState,
-} from "react";
+import { type KeyboardEvent, type ReactNode, useContext, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { ControlPopover } from "../../components/ControlRow";
-import { CONTROL } from "../../components/control-names";
-import type { DisplayMenuProps, DisplayMenuSection } from "../../components/DisplayMenu";
-import type { ViewPanelProps } from "../../components/ViewPanel";
+import type { DisplayMenuSection } from "../../components/DisplayMenu";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { buildAgentLivePath } from "../refs/page-routes";
 
-const Container = createContext<RefObject<HTMLDivElement | null> | undefined>(undefined);
+import { INBOX_PANEL_SCROLL, InboxPanelContainer } from "./InboxPanelTriggers";
+
 const FIELD_ROW = "h-7! pointer-coarse:h-9!";
 const FIELD_BUTTON = `${FIELD_ROW} w-full min-w-0 justify-between! px-2!`;
-const PANEL_SCROLL = "max-h-[max(0px,calc(var(--available-height)_-_10px))] overflow-y-auto";
 
 function opensField(event: KeyboardEvent): boolean {
   if (event.key !== "ArrowRight" || inputMethodKey(event)) return false;
   event.preventDefault();
   event.stopPropagation();
   return true;
-}
-
-export function renderInboxPanel(props: ViewPanelProps): ReactNode {
-  return (
-    <ControlPopover {...props} openOnArrow panelClassName="w-[294px]">
-      {(close, container) => (
-        <Container.Provider value={container}>
-          <div className={PANEL_SCROLL}>{props.children(close)}</div>
-        </Container.Provider>
-      )}
-    </ControlPopover>
-  );
 }
 
 interface InboxFilterPanelProps {
@@ -156,7 +132,7 @@ export function InboxFilterField({
   selected,
   triggerAriaLabel,
 }: InboxFilterFieldProps): ReactNode {
-  const container = useContext(Container);
+  const container = useContext(InboxPanelContainer);
   const popupId = useId();
   const errorId = useId();
   const input = useRef<HTMLInputElement>(null);
@@ -274,7 +250,7 @@ function ViewField({
   readonly onOpenChange: (open: boolean) => void;
   readonly section: DisplayMenuSection;
 }): ReactNode {
-  const container = useContext(Container);
+  const container = useContext(InboxPanelContainer);
   const selected = useRef<HTMLElement>(null);
   const current = section.options.find((option) => option.value === section.value);
   return (
@@ -357,10 +333,14 @@ function ViewField({
   );
 }
 
-function InboxViewFields({ sections }: { readonly sections: readonly DisplayMenuSection[] }) {
+export function InboxViewFields({
+  sections,
+}: {
+  readonly sections: readonly DisplayMenuSection[];
+}) {
   const [active, setActive] = useState<string | null>(null);
   return (
-    <div className={PANEL_SCROLL}>
+    <div className={INBOX_PANEL_SCROLL}>
       {["List", "Threads"].map((group) => (
         <fieldset aria-label={group} className="grid min-w-0 gap-1 px-1 pb-1" key={group}>
           <span className="px-2 pt-1 text-xs font-semibold text-text-muted">{group}</span>
@@ -383,36 +363,5 @@ function InboxViewFields({ sections }: { readonly sections: readonly DisplayMenu
         </fieldset>
       ))}
     </div>
-  );
-}
-
-export function renderInboxView({
-  appearance,
-  label,
-  onOpenChange,
-  open,
-  role,
-  sections,
-  size,
-}: Omit<DisplayMenuProps, "renderPanel">): ReactNode {
-  return (
-    <ControlPopover
-      align={role === undefined ? "left" : "right"}
-      appearance={appearance}
-      control={CONTROL.displayMenu}
-      label={label}
-      onOpenChange={onOpenChange}
-      open={open}
-      openOnArrow={role === undefined}
-      panelClassName="w-64"
-      role={role}
-      size={size}
-    >
-      {(_, container) => (
-        <Container.Provider value={container}>
-          <InboxViewFields sections={sections} />
-        </Container.Provider>
-      )}
-    </ControlPopover>
   );
 }

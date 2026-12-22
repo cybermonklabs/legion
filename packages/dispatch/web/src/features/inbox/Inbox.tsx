@@ -175,11 +175,11 @@ import {
 } from "./grouping";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
 import {
-  InboxFilterField as InboxFieldControl,
+  InboxFieldControl,
   InboxFilterPanel,
   renderInboxPanel,
   renderInboxView,
-} from "./InboxPanels";
+} from "./InboxPanelTriggers";
 import { InboxRowShell } from "./InboxRowShell";
 import { useInboxOpenTiming } from "./inbox-open-timing";
 import { buildInboxPath, type InboxRoute, useInboxRoute } from "./inbox-route";
