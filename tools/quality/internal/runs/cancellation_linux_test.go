@@ -12,9 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/tools/quality/internal/process"
 	"github.com/sjawhar/legion/tools/quality/internal/processtest"
 )
+
+func TestMain(m *testing.M) {
+	os.Exit(testwait.Run(m))
+}
 
 func TestRunsCancellationHelper(t *testing.T) {
 	processtest.Helper(t)
