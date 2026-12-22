@@ -860,8 +860,8 @@ func (s *textScan) add(inner textScan, line int) {
 	}
 }
 
-// token is a significant token of a text: neither space nor a comment.
-type token struct {
+// mentionToken is a significant token of a text: neither space nor a comment.
+type mentionToken struct {
 	kind       pg_query.Token
 	word       string // a name as Postgres reads it, a keyword in lower case, else the token's text
 	keyword    bool   // an unquoted keyword
@@ -870,12 +870,12 @@ type token struct {
 	line       int // counted from 0 at the text's first line
 }
 
-func tokensOf(sql string) ([]token, error) {
+func tokensOf(sql string) ([]mentionToken, error) {
 	scanned, err := pgmigrate.ScanSQL(sql)
 	if err != nil {
 		return nil, err
 	}
-	var tokens []token
+	var tokens []mentionToken
 	line, at := 0, 0
 	for _, st := range scanned.GetTokens() {
 		kind := st.GetToken()
@@ -888,7 +888,7 @@ func tokensOf(sql string) ([]token, error) {
 		}
 		line += strings.Count(sql[at:start], "\n")
 		at = start
-		t := token{kind: kind, start: start, end: end, line: line, word: sql[start:end]}
+		t := mentionToken{kind: kind, start: start, end: end, line: line, word: sql[start:end]}
 		switch {
 		case kind == pg_query.Token_IDENT:
 			t.word, t.name = identifierValue(t.word), true
@@ -942,7 +942,7 @@ func stringValue(text string) string {
 
 // readsAgain says whether tokens[i] is a string whose value is SQL the rules read: a do body, a
 // function body, an execute's literal, or an execute format's template.
-func readsAgain(tokens []token, i int) bool {
+func readsAgain(tokens []mentionToken, i int) bool {
 	if tokens[i].kind != pg_query.Token_SCONST {
 		return false
 	}
@@ -957,7 +957,7 @@ func readsAgain(tokens []token, i int) bool {
 	return false
 }
 
-func isKeyword(tokens []token, i int, words ...string) bool {
+func isKeyword(tokens []mentionToken, i int, words ...string) bool {
 	for k, word := range words {
 		if i+k < 0 || i+k >= len(tokens) || !tokens[i+k].keyword || tokens[i+k].word != word {
 			return false
@@ -966,23 +966,23 @@ func isKeyword(tokens []token, i int, words ...string) bool {
 	return true
 }
 
-func isName(tokens []token, i int, word string) bool {
+func isName(tokens []mentionToken, i int, word string) bool {
 	return i >= 0 && i < len(tokens) && tokens[i].name && tokens[i].word == word
 }
 
-func isPunct(tokens []token, i int, mark string) bool {
+func isPunct(tokens []mentionToken, i int, mark string) bool {
 	return i >= 0 && i < len(tokens) && !tokens[i].name && tokens[i].word == mark
 }
 
 // isPlaceholder says whether tokens[i] is the % of an execute template's placeholder.
-func isPlaceholder(tokens []token, i int) bool {
+func isPlaceholder(tokens []mentionToken, i int) bool {
 	return i >= 0 && i < len(tokens) && tokens[i].kind == pg_query.Token_ASCII_37
 }
 
 // relationAt reads the qualified name at tokens[i] as the statement reader keeps one
 // (pgmigrate.RelationName): a name of three parts keeps the last two, and a schema written public
 // reads as empty. ok is false where no name, or a placeholder, stands there.
-func relationAt(tokens []token, i int) (name pgmigrate.RelationName, next int, ok bool) {
+func relationAt(tokens []mentionToken, i int) (name pgmigrate.RelationName, next int, ok bool) {
 	var parts []string
 	j := i
 	for j < len(tokens) && tokens[j].name {
@@ -1004,7 +1004,7 @@ func relationAt(tokens []token, i int) (name pgmigrate.RelationName, next int, o
 }
 
 // columnAt reads the column named at tokens[i], or whether a placeholder names it.
-func columnAt(tokens []token, i int) (column string, placeholder bool) {
+func columnAt(tokens []mentionToken, i int) (column string, placeholder bool) {
 	switch {
 	case isPlaceholder(tokens, i):
 		return "", true
@@ -1015,7 +1015,7 @@ func columnAt(tokens []token, i int) (column string, placeholder bool) {
 }
 
 // formsAt reads the forms of the statement whose head stands at tokens[i].
-func formsAt(tokens []token, i int) []form {
+func formsAt(tokens []mentionToken, i int) []form {
 	switch {
 	case isKeyword(tokens, i, "alter"):
 		return alterForms(tokens, i)
@@ -1037,7 +1037,7 @@ func formsAt(tokens []token, i int) []form {
 // alterForms reads an alter table, index, view, materialized view, foreign table or sequence: a
 // rename or a set schema of the relation, a rename of a column, and each drop of a column among its
 // subcommands. PostgreSQL renames a table and its columns whatever the statement calls the relation.
-func alterForms(tokens []token, i int) []form {
+func alterForms(tokens []mentionToken, i int) []form {
 	j := i + 1
 	switch {
 	case isKeyword(tokens, j, "table"), isKeyword(tokens, j, "index"), isKeyword(tokens, j, "view"), isKeyword(tokens, j, "sequence"):
@@ -1101,7 +1101,7 @@ func alterForms(tokens []token, i int) []form {
 
 // subcommandStarts is the index of the first token of each comma-separated item from tokens[from]
 // to the end of its statement.
-func subcommandStarts(tokens []token, from int) []int {
+func subcommandStarts(tokens []mentionToken, from int) []int {
 	starts := []int{from}
 	depth := 0
 	for k := from; k < len(tokens); k++ {
@@ -1122,7 +1122,7 @@ func subcommandStarts(tokens []token, from int) []int {
 }
 
 // dropTableForms reads a drop table or drop foreign table of each table it names.
-func dropTableForms(tokens []token, i int) []form {
+func dropTableForms(tokens []mentionToken, i int) []form {
 	j := i + 1
 	switch {
 	case isKeyword(tokens, j, "table"):
@@ -1150,7 +1150,7 @@ func dropTableForms(tokens []token, i int) []form {
 }
 
 // createTableForms reads a create [global | local] [temporary | temp | unlogged] [foreign] table.
-func createTableForms(tokens []token, i int) []form {
+func createTableForms(tokens []mentionToken, i int) []form {
 	j := i + 1
 	if isKeyword(tokens, j, "global") || isKeyword(tokens, j, "local") {
 		j++
@@ -1178,7 +1178,7 @@ func createTableForms(tokens []token, i int) []form {
 // upsertForms reads the on conflict of an insert into, outside parentheses, to its statement's end:
 // its target's names, or that it names none; on constraint names a constraint, never a marked
 // build's index.
-func upsertForms(tokens []token, i int) []form {
+func upsertForms(tokens []mentionToken, i int) []form {
 	relation, j, ok := relationAt(tokens, i+2)
 	if !ok {
 		return nil
@@ -1211,7 +1211,7 @@ func upsertForms(tokens []token, i int) []form {
 }
 
 // namesWithin is each name inside the parentheses that open at tokens[open] but a function's.
-func namesWithin(tokens []token, open int) []string {
+func namesWithin(tokens []mentionToken, open int) []string {
 	var names []string
 	depth := 0
 	for k := open; k < len(tokens); k++ {
