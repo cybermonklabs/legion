@@ -20,14 +20,15 @@ A server gets its address in one of three ways, by what it is:
   Each port is bound on loopback first and held, and the server binds beside it, so the kernel chose the port.
   Where no such server is given, nothing starts a container in its place:
   a test that needs it fails by name, or skips by name outside CI, and a live proof refuses by name.
-  Each message names the route: `bazel test <the test's target>`, whose service starts the server and sets the variable, and in a Legion pod `legion-testpg` for Postgres.
+  A test's message names the route: `bazel test <the test's target>`, whose service starts the server and sets the variable.
+  A live proof's refusal names its own route.
 
 - A server that binds port 0 and logs its port runs on the host's network, where Docker publishes nothing and the kernel chooses the port at the server's own bind.
   The start tells the server to bind port 0 on a loopback address (nats-server's `-a <loopback> -p -1`) and reads the address from the line the server logs once it listens (`Listening for client connections on <addr>:<port>`).
   On the host network testcontainers-go's `MappedPort` answers the container's own port, so `PortEndpoint`, `ConnectionString` and `wait.ForListeningPort` name that port and not the port the server took:
   the start waits on the log (`wait.ForLog`) and reads the address from it.
   It then dials that address and fails by name where it cannot, as on a Docker whose network is not the test's (a rootless Docker, Docker Desktop, a remote `DOCKER_HOST`).
-  A live proof runs such a server as a process of its own, not a container, and reads its port from its log the same way (`lib/rig.sh`'s `report_port`).
+  A live proof starts such a server as a process of its own or as a container on the host's network, and reads its port from its log the same way.
 
 - A container with fixed ports of its own runs on a Docker network, in a network namespace of its own where no other program holds those ports, and publishes nothing.
   `testbridge.NoPublish()` (`packages/envoy/internal/testbridge`) is the request option that makes it so:

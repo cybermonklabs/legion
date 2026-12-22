@@ -121,8 +121,8 @@ func startRelease(ctx context.Context, args helper.StartArgs, log *os.File) (hel
 // /varz there: a daemon whose network is not this process's (a DOCKER_HOST on another machine,
 // Docker Desktop's machine, a rootless Docker) runs the server where this process does not reach,
 // and the start names that rather than each test. The read waits until deadline, the caller's
-// test's own, or with none until ctx ends, since how long a loaded machine takes to answer is not
-// what the start measures.
+// test's deadline less its margin, or with none until ctx ends, since how long a loaded machine
+// takes to answer is not what the start measures.
 func reached(ctx context.Context, ctr testcontainers.Container, deadline time.Time) (string, string, error) {
 	logs, err := ctr.Logs(ctx)
 	if err != nil {
