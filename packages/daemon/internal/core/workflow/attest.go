@@ -1537,6 +1537,7 @@ func approvedOnReport(row Row) bool {
 // that need each passed implementation its attested heads, and asks the ancestry read each passed
 // task waits for.
 func (st *stepping) finishAttested() {
+	before := doneTasks(st.s.Tasks)
 	for {
 		round := st.s
 		for _, t := range round.Tasks {
@@ -1566,6 +1567,11 @@ func (st *stepping) finishAttested() {
 			st.s.Tasks = putTask(st.s.Tasks, i, done)
 		}
 		if doneTasks(st.s.Tasks) == doneTasks(round.Tasks) {
+			// A task made done here may be the last that kept the issue running: the issue's final
+			// move is judged again (issueFinalDecision), with no other merge.
+			if doneTasks(st.s.Tasks) > before {
+				st.issueFinalDecision()
+			}
 			return
 		}
 	}
