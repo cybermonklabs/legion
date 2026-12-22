@@ -17,7 +17,7 @@ with a control or a planted fault, so that each check is one that can fail.
    `await_agent` effect opens (`waiterOfAwait`), with its start whole, and the loader reads a member's waiter back from
    that kept effect. `waitMember_reloads` holds for a queue of member waits, each the image of a kept `await_agent`; a
    step of its own waits on the record's row instead, which the loader reads apart. The wait is valid
-   (`invalidAgentWait` is "") while its member stands, with any queue beside it.
+   (`invalidAgentWait` is "") while its member stands and has not reported, with any queue beside it.
 2. **One return, to the earliest step the reports name, carrying every report** (`settleGroup_stale`,
    `rerunsOf_namesReturn`, `rerunTask_clears`, `settleGroup_return`, `returnGroup_once`, `groupReturnTarget_least`,
    `groupReturnTarget_named`). Where a report is stale, the settle runs again every stale member and, where a stale one
@@ -233,11 +233,12 @@ theorem invalidAgentWait_fields {s s' : State} (h1 : s.generation = s'.generatio
   rw [h1, h2, h3]
 
 /-- A wait of a member is valid where its task, found by the wait's task, stands at a group with the wait's place an
-active member (`memberStanding`), runs, and works that place with the wait's role and claim, and the wait names its
-agents and its start as that step does. -/
+active member (`memberStanding`) whose report has not been taken, runs, and works that place with the wait's role
+and claim, and the wait names its agents and its start as that step does. -/
 theorem memberWait_valid (s : State) (w : AgentWaiter) (step : LineStep) {j : Nat}
     (hgen : w.generation = s.generation) (hti : taskIndex s.tasks w.task = (j, true))
     (hstand : memberStanding (s.tasks.getD j default) w.place = true)
+    (hnotTaken : tookReport (s.tasks.getD j default) w.place = false)
     (hrun : (s.tasks.getD j default).state = TaskRunning)
     (hstep : stepAt (s.tasks.getD j default) w.place = (step, true)) (hrole : step.role = w.role)
     (hclaim : claimOf s (s.tasks.getD j default) w.place = w.claim)
@@ -246,19 +247,19 @@ theorem memberWait_valid (s : State) (w : AgentWaiter) (step : LineStep) {j : Na
     (hsc : w.start.claim = w.claim) (hsph : w.start.phase = step.phase) :
     invalidAgentWait s w = "" := by
   unfold invalidAgentWait
-  simp only [hgen, hti, hstand, hrun, hstep, hrole, hclaim, hagent, hca, hst, hsp, hsr, hsc, hsph, bne_self_eq_false,
-    Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Bool.false_or, Bool.or_false, Bool.or_self,
-    Bool.false_eq_true, ↓reduceIte, ite_self, Id.run_pure, Id.run_bind]
-  try rfl
+  simp only [hgen, hti, hstand, hnotTaken, hrun, hstep, hrole, hclaim, hagent, hca, hst, hsp, hsr, hsc, hsph,
+    bne_self_eq_false, Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Bool.false_or, Bool.or_false,
+    Bool.or_self, Bool.false_eq_true, ↓reduceIte, ite_self, Id.run_pure, Id.run_bind] <;> rfl
 
 /-- Rule 1, the wait's validity: where `t` is found running at a group of more than one step, waiting for nothing, with
-`place` an active member of that group whose step and claim the start names, the wait `waitMember` opens is valid in
-the state it leaves with any queue beside it, as the state a reload taken right after the wait holds. -/
+`place` an active member whose report has not been taken and whose step and claim the start names, the wait
+`waitMember` opens is valid in the state it leaves with any queue beside it, as a reload of that state shows. -/
 theorem waitMember_valid (st : Stepping) (t : Task) (place : Int64) (step : LineStep) (start : Owe)
     (since : Core.Time) (ws : List AgentWaiter) {j : Nat} (hti : taskIndex st.s.tasks t.id = (j, true))
     (hrun : (st.s.tasks.getD j default).state = TaskRunning) (hwait : (st.s.tasks.getD j default).wait = "")
     (hgrp : grouped (st.s.tasks.getD j default) = true)
     (hmem : (groupOf (st.s.tasks.getD j default)).contains place = true)
+    (hnotTaken : tookReport (st.s.tasks.getD j default) place = false)
     (hstep : stepAt (st.s.tasks.getD j default) place = (step, true))
     (hclaim : claimOf st.s (st.s.tasks.getD j default) place = start.claim) :
     invalidAgentWait { (waitMember st t place step start since).s with agentWaiters := ws }
@@ -274,9 +275,9 @@ theorem waitMember_valid (st : Stepping) (t : Task) (place : Int64) (step : Line
       Bool.and_self]
   rw [invalidAgentWait_fields (s := { (waitMember st t place step start since).s with agentWaiters := ws })
     (s' := st.s) (hg.trans hq2) (ht.trans hq1) (ho.trans hq3)]
-  exact memberWait_valid st.s _ step (hgen := hq2) (hti := hti) (hstand := hstand) (hrun := hrun) (hstep := hstep)
-    (hrole := rfl) (hclaim := hclaim) (hagent := rfl) (hca := rfl) (hst := rfl) (hsp := rfl) (hsr := rfl)
-    (hsc := rfl) (hsph := rfl)
+  exact memberWait_valid st.s _ step (hgen := hq2) (hti := hti) (hstand := hstand) (hnotTaken := hnotTaken)
+    (hrun := hrun) (hstep := hstep) (hrole := rfl) (hclaim := hclaim) (hagent := rfl) (hca := rfl) (hst := rfl)
+    (hsp := rfl) (hsr := rfl) (hsc := rfl) (hsph := rfl)
 
 /-! ## 2. One return, to the earliest step the reports name -/
 
@@ -1191,5 +1192,82 @@ info: 'Workflow.JoinRules.JoinedLateReview.refutesLateMemberRefused' depends on 
 #guard_msgs in #print axioms serialControl
 
 end JoinedLateReview
+
+namespace TakenMemberWait
+
+private def tester : LineStep :=
+  { (default : LineStep) with phase := Testing, role := Tester, claim := "t", agent := "test" }
+
+private def reviewer : LineStep :=
+  { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "r", agent := "review", together := true }
+
+private def task (taken : Bool) : Task :=
+  { (default : Task) with
+    id := "a", «at» := 1, state := TaskRunning, line := [tester, reviewer]
+    groupTaken := if taken then [2] else [] }
+
+private def before (t : Task) : Stepping :=
+  { s := { (default : State) with issue := "L-1", generation := 1, tasks := [t] }, effects := [], «at» := 100 }
+
+private def start (s : State) (t : Task) (p : Int64) : Owe :=
+  { (default : Owe) with claim := claimOf s t p }
+
+private def held (taken : Bool) : Stepping :=
+  let T := task taken
+  let B := before T
+  waitMember B T 2 reviewer (start B.s T 2) 100
+
+private def loadedWait (taken : Bool) : AgentWaiter :=
+  waiterOfAwait ((held taken).effects.getD 0 default)
+
+set_option maxRecDepth 1024 in
+/-- A standing member can already have a taken report. All the other validity premises still hold. -/
+theorem taken_refutes :
+    let T := task true
+    let B := before T
+    let w := loadedWait true
+    let out := held true
+    w = out.s.agentWaiters.getD 0 default ∧ out.effects.map (·.kind) = [EffectAwaitAgent, EffectOpen] ∧
+    w.generation = B.s.generation ∧ taskIndex B.s.tasks w.task = (0, true) ∧
+    memberStanding (B.s.tasks.getD 0 default) w.place = true ∧ (B.s.tasks.getD 0 default).state = TaskRunning ∧
+    grouped (B.s.tasks.getD 0 default) = true ∧ (B.s.tasks.getD 0 default).wait = "" ∧
+    (groupOf (B.s.tasks.getD 0 default)).contains 2 = true ∧ tookReport (B.s.tasks.getD 0 default) 2 = true ∧
+    stepAt (B.s.tasks.getD 0 default) w.place = (reviewer, true) ∧ reviewer.role = w.role ∧
+    claimOf B.s (B.s.tasks.getD 0 default) w.place = w.claim ∧
+    w.agent = (agentOfStep reviewer w.claim).planned ∧ w.claimAgent = (agentOfStep reviewer w.claim).claim ∧
+    w.start.task = w.task ∧ w.start.place = w.place ∧ w.start.role = w.role ∧ w.start.claim = w.claim ∧
+    w.start.phase = reviewer.phase ∧ w.place = 2 ∧ w.episode ≠ 0 ∧
+    invalidAgentWait B.s w = Core.EntrySuperseded ∧
+    invalidAgentWait { out.s with agentWaiters := [] } w = Core.EntrySuperseded := by
+  decide +kernel
+
+/-- Removing only the taken report keeps the same member and makes the wait valid. -/
+theorem untaken_control :
+    let T := task false
+    let out := held false
+    let w := loadedWait false
+    w = loadedWait true ∧ memberStanding T w.place = true ∧ tookReport T w.place = false ∧
+    invalidAgentWait { out.s with agentWaiters := [] } w = "" := by
+  decide +kernel
+
+/-- A held start at a step outside a group remains valid. -/
+theorem serial_control :
+    let step := { reviewer with together := false }
+    let T := { task false with line := [step] }
+    let B := before T
+    let out := waitAgent B T step (start B.s T 1) 100
+    let w := out.s.agentWaiters.getD 0 default
+    grouped T = false ∧ out.effects.map (·.kind) = [EffectAwaitAgent, EffectOpen] ∧ w.episode ≠ 0 ∧
+    invalidAgentWait out.s w = "" := by
+  decide +kernel
+
+/-- info: 'Workflow.JoinRules.TakenMemberWait.taken_refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms taken_refutes
+/-- info: 'Workflow.JoinRules.TakenMemberWait.untaken_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms untaken_control
+/-- info: 'Workflow.JoinRules.TakenMemberWait.serial_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms serial_control
+
+end TakenMemberWait
 
 end Workflow.JoinRules
