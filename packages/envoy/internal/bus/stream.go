@@ -262,12 +262,12 @@ const NotificationTopicPrefix = "notifications."
 const ExceptionTopicPrefix = NotificationTopicPrefix + "envoy.exceptions."
 
 // DispatchTopicPrefix begins Dispatch's lane: every topic Dispatch publishes an issue's, a
-// document's or a project's events on, and its own announcements. Only Dispatch's NATS user may
-// publish directly under it, since the Legion daemon trusts an event there as Dispatch's
-// (packages/envoy/natsgrant, listenerGrant's publish deny, which a hub's users and the auth
-// service's answers both carry). A session on a host user it shares with the host's listener can
-// still have a message stored under it, by a stream update that adds a subject transform, until
-// the host's sessions connect through the auth service.
+// document's or a project's events on, the Legion records of a run of an issue, and its own
+// announcements. Only Dispatch's NATS user may publish directly under it, since the Legion daemon
+// trusts an event there as Dispatch's (packages/envoy/natsgrant, listenerGrant's publish deny,
+// which a hub's users and the auth service's answers both carry). A session on a host user it
+// shares with the host's listener can still have a message stored under it, by a stream update
+// that adds a subject transform, until the host's sessions connect through the auth service.
 const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 
 // LegionWakeTopic is the shared topic the listener reports a wake of a released Legion issue pod
@@ -298,6 +298,32 @@ func IsLegionWakeSubject(topic string) bool {
 	return legion && wake && token != "" && !strings.Contains(token, ".")
 }
 
+// LegionReportSubject is where the listener stores its reports to a Legion daemon of project about
+// the daemon's own role messages, notifications.legion.<project>.reports: the receipt that a
+// holder's session took one, and the dead letter of a kept copy of one no session took. Only a
+// message whose keep asks for receipts is reported there (Keep.Receipts, which the publish route
+// sets for a daemon's publish under its own session, legion-daemon:<project>); every other
+// sender's dead letter stays on its agent subject. It is a leaf under notifications.legion.>,
+// which the stream already carries. A shared listener's grant publishes every project's report
+// subject, an edge listener's only the report subjects of the projects it serves (natsgrant.Edge),
+// and no session's grant any (natsgrant.Session), so a report there was stored by a listener user:
+// a shared listener's, an edge's of a project it serves, or a host user its sessions share, which
+// reaches every wake subject today too. The listener's publish route refuses it to every caller
+// (IsLegionReportSubject). The daemon's notice core reads it alone.
+func LegionReportSubject(project string) string {
+	return contracts.LegionNoticeTopicPrefix + project + ".reports"
+}
+
+// IsLegionReportSubject reports whether topic is a project's report subject,
+// notifications.legion.<token>.reports for exactly one token, which is not empty, whatever the
+// token, a wildcard included, as IsLegionWakeSubject reads the wake subjects: a Legion daemon acts
+// on a report it reads there, so the listener's publish route refuses each to every caller.
+func IsLegionReportSubject(topic string) bool {
+	rest, legion := strings.CutPrefix(topic, contracts.LegionNoticeTopicPrefix)
+	token, report := strings.CutSuffix(rest, ".reports")
+	return legion && report && token != "" && !strings.Contains(token, ".")
+}
+
 // DispatchDeliveryDurable is the stream's durable consumer Dispatch's delivery intake binds, over
 // every GitHub notification (internal/dispatch/delivery): the family table's
 // (consumernames.DispatchDeliveryDurable), one of the two keys of Dispatch's selection store.
@@ -312,6 +338,9 @@ const DispatchJobDurable = consumernames.DispatchJobDurable
 // over every Legion daemon's state lane, notifications.legion.*.state
 // (internal/dispatch/legion, intake.go).
 const DispatchLegionStateDurable = "legion-state-events"
+
+// DispatchMergeBotRunnerDurable is the merge bot's pull consumer of the runner's run events.
+const DispatchMergeBotRunnerDurable = "merge-bot-runner-events"
 
 // ClickHouseDurable is the stream's durable pull consumer the event store's reader, Redpanda
 // Connect, reads (natsgrant.ClickHouse), over the subjects whose owners publish their own facts

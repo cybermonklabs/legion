@@ -342,7 +342,9 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // boot has not yet taken the running issues' links (AwaitBoot), and then the move starts the
 // merger (retroClosePlan.linkHolds, retroBesideMergeTask); one that merged into another issue's
 // branch starts no merger and takes nothing, and the issue stays in merging until a person for a
-// root, or a person or its architect for a child, writes done (retroStackedMergeTask). A start
+// root, or a person or its architect for a child, writes done, or, after a merge into a join
+// branch, whose change is on no base, until a later merge of the task's branch
+// (retroStackedMergeTask). A start
 // names the run and no phase, at the issue's generation, as a production check's look names its
 // check, the claim of the retro's agent where it is not the role's own token
 // (record.SuperviseClaimNamed, record.SuperviseRequest.Claim), and the agent of the retro's place
@@ -355,13 +357,13 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // never launched. The start of the retro beside the merge of a run with plan rows names, as the
 // merger's start beside it does, the task that merges (record.SuperviseRequest.PlanTask), whose
 // text the send reads by it (the daemon's taskText, SentTask), and that task's branch where it is
-// not the issue's own (record.SuperviseRequest.Branch). The retro is a task of no phase, so its delivery
-// adopts no working copy (supervise's adopts reads the delivery's phase): the start names the
-// task's branch for what its delivery says of the branch it works on (supervise.Delivery.BranchOf),
-// and the working copy line of the retro's text comes from rs.walk.Branch (taskWorkingCopy, through
-// standingPart). A start of a phase names both through nameStartBranch, which reads the one rule
-// this reads (record.PlanTask.BranchOf, Walk.Branch), and its delivery adopts that branch's working
-// copy.
+// not the issue's own (record.SuperviseRequest.Branch). The retro is a task of no phase: the start
+// names the task's branch for what its delivery says of the branch it works on
+// (supervise.Delivery.BranchOf), and the working copy line of the retro's text comes from
+// rs.walk.Branch (taskWorkingCopy, through standingPart), with the offer of `legion working-copy`
+// after it where that branch is the task's own (workingCopyOffer). A start of a phase names both
+// through nameStartBranch, which reads the one rule this reads (record.PlanTask.BranchOf,
+// Walk.Branch).
 func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issue, plan retroClosePlan, rs TaskScope, pr *record.PullRequest) error {
 	stood := rs.issue
 	rs.walk = retroWalk(rs.walk)
@@ -394,7 +396,7 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 		if err != nil {
 			return err
 		}
-		text = retroStackedMergeTask(stood, at, topic)
+		text = retroStackedMergeTask(stood, at, topic, pr.Base)
 	default:
 		text = retroBesideMergeTask(stood, at)
 	}
@@ -577,14 +579,19 @@ func retroMergedTask(stood record.Issue, at Standing) string {
 }
 
 // retroStackedMergeTask is the task of the retro beside the merge of stood's issue (retroTask)
-// where its pull request already merged into another Legion issue's branch
+// where its pull request already merged, into base, another Legion issue's branch or a join branch
 // (record.MergedInMerging, record.PullRequest.MergedIntoIssueBase): no merger starts, the issue is
 // not closed and stays in merging until a person writes done, for a root (claim.IsTreeRoot), whose
 // close `close_root` refuses once its phase has started, as otherIssueBaseReason tells its
 // architect, or until a person or its architect writes done, for a child; and the retro moves it
-// nowhere. The issue never reaches a next change, so the retro sends its findings to the tree's
-// root architect on topic (findingsClause).
-func retroStackedMergeTask(stood record.Issue, at Standing, topic string) string {
+// nowhere. After a merge into a join branch the change is on no base, so the retro tells no one to
+// write done and says so instead (joinMergeWords). The issue never reaches a next change, so the
+// retro sends its findings to the tree's root architect on topic (findingsClause).
+func retroStackedMergeTask(stood record.Issue, at Standing, topic, base string) string {
+	if claim.JoinedBranch(base) != base {
+		return retroTask(stood, at, findingsClause(topic), " This issue is not closed: its pull request merged into the join branch `"+base+"`. "+
+			joinMergeWords+" The retro moves the issue nowhere.")
+	}
 	closer := "a person or its architect writes done."
 	if claim.IsTreeRoot(stood.Key, stood.Tree) {
 		closer = "a person writes done: `close_root` refuses it once its phase has started."

@@ -1021,8 +1021,9 @@ func (rig *gateRig) registerTitled(t *testing.T, token, sessionID, title string)
 // and writes the handover record, whose passes copy nothing until the session's next registration
 // records its principal; the case fails where the interest change creates a record that names no
 // principal, which a claim would read as a refusal, or the claim is refused its handover.
+//
+//nolint:paralleltest // it resets and backdates knownBucketNotOpenWarnings, the one package-level memory of when the listener last warned that the known-session bucket is not open, which every registration through such a listener reads and writes (warnKnownBucketNotOpen).
 func TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmittedWithAWarning(t *testing.T) {
-	// Not parallel: it resets and backdates knownBucketNotOpenWarnings, the one package-level memory of when the listener last warned that the known-session bucket is not open, which every registration through such a listener reads and writes (warnKnownBucketNotOpen).
 	const line = "listener registered a session with no principal recorded"
 	rig := newGateRig(t)
 	// The routes weigh the line's minute on their clock (d.clk()), which the row moves a minute on
@@ -1181,9 +1182,9 @@ func TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmitted
 // registration and claim cases fail where either is answered 503 - a deleted bucket read as a
 // principal nobody can confirm (session.ErrPrincipalUnrecorded, errHandoverUnjudged) - or the claim
 // writes a handover record; the role cases fail where two sessions hold the role at once.
+//
+//nolint:paralleltest // warnKnownBucketNotOpen updates the package's knownBucketNotOpenWarnings, which another test resets and checks.
 func TestAListenerWhoseKnownSessionBucketWasDeletedUnderItServesAndHandsNothingOver(t *testing.T) {
-	// Not parallel: warnKnownBucketNotOpen updates the package's knownBucketNotOpenWarnings,
-	// which another test resets and checks.
 	rig := newGateRig(t)
 	replacedToken := rig.personToken(gateReplaced, gatePerson)
 	token := rig.personToken(gateClaimant, gatePerson)

@@ -759,6 +759,10 @@ theorem KeepsMerged.queueAttestationRead {a x : Stepping} {s' : State} {t : Task
   ok_unfold [Workflow.queueAttestationRead]
   repeat' km_step
 
+theorem KeepsMerged.readForward {a x : Stepping} {t : Task} {head : String} (h : KeepsMerged a x) :
+    KeepsMerged a (readForward x t head) :=
+  readForward_of (P := KeepsMerged a) h (fun _ _ => KeepsMerged.emit h) t head
+
 theorem KeepsMerged.waitAttestation {a x : Stepping} {ti : Nat} (h : KeepsMerged a x) :
     KeepsMerged a (waitAttestation x ti) := by
   ok_unfold [Workflow.waitAttestation]
@@ -908,7 +912,7 @@ theorem MergedNeverBack.passRecorded_core (st : Stepping) (ti : Nat) :
   unfold SettleFrame.passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> rfl
   · rfl
 
 /-- The pass recorded keeps the ancestry fact only at the passed head it was about (ProgressProof's
@@ -920,7 +924,7 @@ theorem MergedNeverBack.passRecorded_flag (st : Stepping) (ti : Nat) :
   unfold SettleFrame.passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> intro h <;>
+  · split <;> intro h <;>
       first
         | exact ⟨h, rfl⟩
         | (simp only [Bool.and_eq_true, beq_iff_eq] at h; exact ⟨h.1, h.2⟩)
@@ -935,7 +939,7 @@ theorem MergedNeverBack.passRecorded_kept (st : Stepping) (ti : Nat) :
   unfold SettleFrame.passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> exact ⟨rfl, rfl, rfl⟩
+  · split <;> exact ⟨rfl, rfl, rfl⟩
   · exact ⟨rfl, rfl, rfl⟩
 
 /-- `passAttested`'s second part: it writes only its task, which keeps what `TaskOK` reads, and calls the merge's
@@ -1128,12 +1132,17 @@ theorem KeepsMerged.returnLacking {a x : Stepping} (h : KeepsMerged a x) : Keeps
     · split
       · rename_i _ hc
         have hm : onMain t = false := by
-          unfold rejoinsUnread at hc
-          simp only [Bool.and_eq_true, Bool.not_eq_true'] at hc
-          exact hc.1.1.1.2
+          have hu : rejoinsUnread x.s t = true := by
+            simp only [Bool.and_eq_true] at hc
+            exact hc.1
+          unfold rejoinsUnread at hu
+          simp only [Bool.and_eq_true, Bool.not_eq_true'] at hu
+          exact hu.1.1.1.2
         have hm' := MergedNeverBack.onMain_at hq ht hm
         exact ⟨KeepsMerged.rejoinAttester hp hm', KeepsMerged.rejoinAttester hq hm'⟩
-      · exact ⟨hp, hq⟩
+      · split
+        · exact ⟨KeepsMerged.readForward hp, KeepsMerged.readForward hq⟩
+        · exact ⟨hp, hq⟩
 
 /-- The return of attested work, through its trace: the attester waits, each revocable failed input returns. -/
 theorem KeepsMerged.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : KeepsMerged a x) :
@@ -1383,7 +1392,7 @@ def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id
   if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
     return .yield (rejoinAttester st ti)
   if step.phase == Reviewing && !onMain t &&
-      !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
+      !(row.decision.state == DecisionApproved && carriedTo t row.decision.head &&
         (!row.decision.person || row.commit != "" || row.record != "")) then
     return .yield st
   let (word, writer) := handoffOf step.phase
@@ -1392,7 +1401,7 @@ def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id
   let (ended, worked) := endingOf st.s t step.phase row entry
   return .yield (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
                                 head := row.commit, verdict := row.verdict, summary := row.summary,
-                                body := row.report } ended worked)
+                                body := row.report, record := row.record } ended worked)
 
 theorem MergedNeverBack.settlePass_eq (st : Stepping) :
     settlePass st = if (!st.s.attests || st.s.lingers) = true then st
