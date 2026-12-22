@@ -23,7 +23,7 @@ import (
 // authority. The refusal cases commit the close after the boot has passed its early checks.
 func TestBootRecoveryFencesTheContinuedPhaseRetro(t *testing.T) {
 	t.Parallel()
-	const entry = int64(7)
+	const entry = startedRetroEntry
 	for _, tc := range []struct {
 		name               string
 		startEntry, opened int64
@@ -36,78 +36,12 @@ func TestBootRecoveryFencesTheContinuedPhaseRetro(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			at := time.Now().UTC().Truncate(time.Microsecond)
-			started := at.Add(-time.Minute)
-			pool, records := isolatedOutboxPool(t), record.NewStore()
-			root, issue := retroRunningTree(), retroClosedChild()
-			issue.Phase, issue.Status = phase.Retro, "in_progress"
-			putOutboxIssue(t, pool, records, root)
-			st := outboxTreeStore(t, pool, root.Tree)
-			token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
+			f := newStartedPhaseRetro(t, tc.startEntry)
+			pool, records, st, issue, token := f.pool, f.records, f.st, f.issue, f.token
+			at, started, original, work, openPhase := f.at, f.started, f.original, f.work, f.openPhase
 			retroAgent := token
 			if tc.otherClaim {
 				retroAgent = mustClaimToken(t, issue.Key, "other-implementer")
-			}
-			const task = "default"
-			place := record.TaskPlace{Kind: record.PlaceRetro}
-			var taskID record.TaskID
-			openPhase := func(ctx context.Context, tx pgx.Tx, who claim.Token, n int64, when time.Time) (record.Run, error) {
-				return records.StartRun(ctx, tx, taskID, place, record.RunStart{
-					Claim: who, StartedAt: when, Entry: record.RunEntry{Entry: n},
-					Record: func(ref record.StepRef) record.StepRecord {
-						return record.StepRecord{ID: workflow.StepID(issue.Key, issue.Generation, ref.Place(), ref.Starts()), Task: task,
-							Kind: record.PlaceRetro, Role: string(claim.RoleImplementer), Agent: string(who),
-							Generation: issue.Generation, StartedAt: &when}
-					},
-				})
-			}
-			var original record.Run
-			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Retro}); err != nil {
-					return err
-				}
-				v := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "retro-launch-plan",
-					Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, root.Key, claim.RoleArchitect), GivenAt: started}
-				tasks := []record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, PlanVersion: 1, Task: task,
-					BlockText: "Finish the work", Place: place, State: record.TaskRunning}}
-				steps := []record.PlanStep{{Issue: issue.Key, Generation: issue.Generation, Task: task, Position: 1,
-					Role: string(claim.RoleImplementer), Type: "implementation", Agent: claim.Agent(claim.RoleImplementer)}}
-				if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
-					return err
-				}
-				taskID = storedTaskID(t, tx, records, issue.Key, issue.Generation, task)
-				if err := records.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, started, false); err != nil {
-					return err
-				}
-				if err := records.MarkRetroStarted(ctx, tx, issue.Key, issue.Generation, started); err != nil {
-					return err
-				}
-				var err error
-				original, err = openPhase(ctx, tx, token, entry, started)
-				return err
-			}); err != nil {
-				t.Fatalf("record the already-started phase retro: %v", err)
-			}
-
-			enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{
-				Op: "start", Tree: issue.Tree, Claim: token, Role: claim.RoleImplementer, Phase: phase.Retro,
-				Generation: issue.Generation, Entry: tc.startEntry, Task: "Continue the phase retro.",
-			}, at))
-			rows := roleStartRows(t, pool, issue.Key, claim.RoleImplementer)
-			if len(rows) != 1 {
-				t.Fatalf("want one legacy phase start row, got %v", rows)
-			}
-			row := rows[0].row.ID
-			work := supervise.StartWork{Phase: phase.Retro, Generation: issue.Generation}
-			if tc.startEntry != 0 {
-				work.Fence = supervise.StartFence{Entry: tc.startEntry, Role: claim.RoleImplementer}
-			}
-			if _, err := st.AdmitClaim(ctx, supervise.Claim{
-				Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
-				State: supervise.StateLaunching, Generation: 3, LastStartRow: row, LaunchFrom: supervise.WorkflowLaunch(row), Start: work,
-				Session: retroAgentSession, SessionFile: retroAgentSessionFile,
-			}); err != nil {
-				t.Fatalf("write the previous daemon's unfinished launch for the retro's session: %v", err)
 			}
 
 			closeIssue := func(ctx context.Context) error {
@@ -218,4 +152,112 @@ func TestBootRecoveryFencesTheContinuedPhaseRetro(t *testing.T) {
 			}
 		})
 	}
+}
+
+// startedRetroEntry is the phase entry of the run a startedPhaseRetro's retro started on.
+const startedRetroEntry = int64(7)
+
+// startedPhaseRetro is a phase retro of retroClosedChild, still in the workflow, that already
+// started on its implementer's claim, on a run of its own at startedRetroEntry, and the previous
+// daemon's unfinished launch of that claim for the retro's start row: what the boot's recovery of a
+// continued phase retro reads (TestBootRecoveryFencesTheContinuedPhaseRetro,
+// TestARestartBetweenTheBootsReleaseAndItsRelaunchRelaunchesTheContinuedRetro).
+type startedPhaseRetro struct {
+	pool    *store.Pool
+	records *record.Postgres
+	st      *store.Store
+	// issue is the retro's issue as recorded, in retro and in_progress; token is its implementer's
+	// claim, which the launch names.
+	issue record.Issue
+	token claim.Token
+	// at is when the start row was written, started a minute before it, when the run started.
+	at, started time.Time
+	// original is the retro's run on token at startedRetroEntry; work is the start the unfinished
+	// launch is of.
+	original record.Run
+	work     supervise.StartWork
+	taskID   record.TaskID
+}
+
+// newStartedPhaseRetro records the started phase retro and a start row of it naming startEntry,
+// where 0 is a legacy row that names no entry, and writes the claim launching at generation 3 on
+// the retro's session, launched from that row, with no process recorded.
+func newStartedPhaseRetro(t *testing.T, startEntry int64) *startedPhaseRetro {
+	t.Helper()
+	ctx := t.Context()
+	f := &startedPhaseRetro{pool: isolatedOutboxPool(t), records: record.NewStore()}
+	f.at = time.Now().UTC().Truncate(time.Microsecond)
+	f.started = f.at.Add(-time.Minute)
+	root, issue := retroRunningTree(), retroClosedChild()
+	issue.Phase, issue.Status = phase.Retro, "in_progress"
+	f.issue = issue
+	putOutboxIssue(t, f.pool, f.records, root)
+	f.st = outboxTreeStore(t, f.pool, root.Tree)
+	f.token = mustClaimToken(t, issue.Key, claim.RoleImplementer)
+	if err := store.Transact(ctx, f.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := f.records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Retro}); err != nil {
+			return err
+		}
+		v := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "retro-launch-plan",
+			Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, root.Key, claim.RoleArchitect), GivenAt: f.started}
+		tasks := []record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, PlanVersion: 1, Task: startedRetroTask,
+			BlockText: "Finish the work", Place: startedRetroPlace, State: record.TaskRunning}}
+		steps := []record.PlanStep{{Issue: issue.Key, Generation: issue.Generation, Task: startedRetroTask, Position: 1,
+			Role: string(claim.RoleImplementer), Type: "implementation", Agent: claim.Agent(claim.RoleImplementer)}}
+		if err := f.records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+			return err
+		}
+		f.taskID = storedTaskID(t, tx, f.records, issue.Key, issue.Generation, startedRetroTask)
+		if err := f.records.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, f.started, false); err != nil {
+			return err
+		}
+		if err := f.records.MarkRetroStarted(ctx, tx, issue.Key, issue.Generation, f.started); err != nil {
+			return err
+		}
+		var err error
+		f.original, err = f.openPhase(ctx, tx, f.token, startedRetroEntry, f.started)
+		return err
+	}); err != nil {
+		t.Fatalf("record the already-started phase retro: %v", err)
+	}
+
+	enqueueOutbox(t, f.pool, f.records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{
+		Op: "start", Tree: issue.Tree, Claim: f.token, Role: claim.RoleImplementer, Phase: phase.Retro,
+		Generation: issue.Generation, Entry: startEntry, Task: "Continue the phase retro.",
+	}, f.at))
+	rows := roleStartRows(t, f.pool, issue.Key, claim.RoleImplementer)
+	if len(rows) != 1 {
+		t.Fatalf("want one phase start row, got %v", rows)
+	}
+	row := rows[0].row.ID
+	f.work = supervise.StartWork{Phase: phase.Retro, Generation: issue.Generation}
+	if startEntry != 0 {
+		f.work.Fence = supervise.StartFence{Entry: startEntry, Role: claim.RoleImplementer}
+	}
+	if _, err := f.st.AdmitClaim(ctx, supervise.Claim{
+		Token: f.token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
+		State: supervise.StateLaunching, Generation: 3, LastStartRow: row, LaunchFrom: supervise.WorkflowLaunch(row), Start: f.work,
+		Session: retroAgentSession, SessionFile: retroAgentSessionFile,
+	}); err != nil {
+		t.Fatalf("write the previous daemon's unfinished launch for the retro's session: %v", err)
+	}
+	return f
+}
+
+// startedRetroTask and startedRetroPlace are the plan task and the place of a startedPhaseRetro's
+// runs.
+const startedRetroTask = "default"
+
+var startedRetroPlace = record.TaskPlace{Kind: record.PlaceRetro}
+
+// openPhase opens a run of the retro's task on who's claim at entry n, started at when.
+func (f *startedPhaseRetro) openPhase(ctx context.Context, tx pgx.Tx, who claim.Token, n int64, when time.Time) (record.Run, error) {
+	return f.records.StartRun(ctx, tx, f.taskID, startedRetroPlace, record.RunStart{
+		Claim: who, StartedAt: when, Entry: record.RunEntry{Entry: n},
+		Record: func(ref record.StepRef) record.StepRecord {
+			return record.StepRecord{ID: workflow.StepID(f.issue.Key, f.issue.Generation, ref.Place(), ref.Starts()), Task: startedRetroTask,
+				Kind: record.PlaceRetro, Role: string(claim.RoleImplementer), Agent: string(who),
+				Generation: f.issue.Generation, StartedAt: &when}
+		},
+	})
 }

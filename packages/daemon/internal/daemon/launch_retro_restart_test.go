@@ -21,11 +21,12 @@ import (
 // A daemon that restarts between the boot's release of a launch the daemon before it left
 // unfinished and the relaunch of that launch relaunches it at its own boot, though the claim is
 // over. The launch is of a phase retro that runs on after its issue's close, on the claim and entry
-// of its own run (TestBootRecoveryFencesTheContinuedPhaseRetro): its issue closed while the daemon
-// was down, so the release's write leaves the claim queued, over, and with the boot's relaunch owed
-// (supervise.Claim.OwedBootRelaunch). The first boot stops there. The second boot reads the claims it
-// restores (bootClaims), relaunches the unfinished launches as the boot does (launchUnfinished), and
-// resumes the retro's exact session once.
+// of its own run, the fixture TestBootRecoveryFencesTheContinuedPhaseRetro starts from
+// (startedPhaseRetro): its issue closed while the daemon was down, so the release's write leaves
+// the claim queued, over, and with the boot's relaunch owed (supervise.Claim.OwedBootRelaunch).
+// The first boot stops there. The second boot reads the claims it restores (bootClaims),
+// relaunches the unfinished launches as the boot does (launchUnfinished), and resumes the retro's
+// exact session once.
 //
 // The control is an over claim that owes no relaunch, the tester of the same closed issue, queued
 // with a session kept: the second boot reads it not, builds no machine of it and launches nothing
@@ -34,71 +35,10 @@ import (
 func TestARestartBetweenTheBootsReleaseAndItsRelaunchRelaunchesTheContinuedRetro(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	const entry = int64(7)
-	at := time.Now().UTC().Truncate(time.Microsecond)
-	started := at.Add(-time.Minute)
-	pool, records := isolatedOutboxPool(t), record.NewStore()
-	root, issue := retroRunningTree(), retroClosedChild()
-	issue.Phase, issue.Status = phase.Retro, "in_progress"
-	putOutboxIssue(t, pool, records, root)
-	st := outboxTreeStore(t, pool, root.Tree)
-	token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
+	const entry = startedRetroEntry
+	f := newStartedPhaseRetro(t, entry)
+	pool, records, st, issue, token, at, started := f.pool, f.records, f.st, f.issue, f.token, f.at, f.started
 	tester := mustClaimToken(t, issue.Key, claim.RoleTester)
-	const task = "default"
-	place := record.TaskPlace{Kind: record.PlaceRetro}
-	var original record.Run
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Retro}); err != nil {
-			return err
-		}
-		v := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "retro-launch-plan",
-			Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, root.Key, claim.RoleArchitect), GivenAt: started}
-		tasks := []record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, PlanVersion: 1, Task: task,
-			BlockText: "Finish the work", Place: place, State: record.TaskRunning}}
-		steps := []record.PlanStep{{Issue: issue.Key, Generation: issue.Generation, Task: task, Position: 1,
-			Role: string(claim.RoleImplementer), Type: "implementation", Agent: claim.Agent(claim.RoleImplementer)}}
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
-			return err
-		}
-		taskID := storedTaskID(t, tx, records, issue.Key, issue.Generation, task)
-		if err := records.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, started, false); err != nil {
-			return err
-		}
-		if err := records.MarkRetroStarted(ctx, tx, issue.Key, issue.Generation, started); err != nil {
-			return err
-		}
-		var err error
-		original, err = records.StartRun(ctx, tx, taskID, place, record.RunStart{
-			Claim: token, StartedAt: started, Entry: record.RunEntry{Entry: entry},
-			Record: func(ref record.StepRef) record.StepRecord {
-				return record.StepRecord{ID: workflow.StepID(issue.Key, issue.Generation, ref.Place(), ref.Starts()), Task: task,
-					Kind: record.PlaceRetro, Role: string(claim.RoleImplementer), Agent: string(token),
-					Generation: issue.Generation, StartedAt: &started}
-			},
-		})
-		return err
-	}); err != nil {
-		t.Fatalf("record the already-started phase retro: %v", err)
-	}
-
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{
-		Op: "start", Tree: issue.Tree, Claim: token, Role: claim.RoleImplementer, Phase: phase.Retro,
-		Generation: issue.Generation, Entry: entry, Task: "Continue the phase retro.",
-	}, at))
-	rows := roleStartRows(t, pool, issue.Key, claim.RoleImplementer)
-	if len(rows) != 1 {
-		t.Fatalf("want one phase start row, got %v", rows)
-	}
-	row := rows[0].row.ID
-	work := supervise.StartWork{Phase: phase.Retro, Generation: issue.Generation,
-		Fence: supervise.StartFence{Entry: entry, Role: claim.RoleImplementer}}
-	if _, err := st.AdmitClaim(ctx, supervise.Claim{
-		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
-		State: supervise.StateLaunching, Generation: 3, LastStartRow: row, LaunchFrom: supervise.WorkflowLaunch(row), Start: work,
-		Session: retroAgentSession, SessionFile: retroAgentSessionFile,
-	}); err != nil {
-		t.Fatalf("write the previous daemon's unfinished launch for the retro's session: %v", err)
-	}
 	if _, err := st.AdmitClaim(ctx, supervise.Claim{
 		Token: tester, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleTester,
 		State: supervise.StateQueued, Generation: 2, Session: "ses-tester", SessionFile: "/sessions/tester.jsonl",
@@ -108,7 +48,7 @@ func TestARestartBetweenTheBootsReleaseAndItsRelaunchRelaunchesTheContinuedRetro
 
 	// The issue closes while the daemon is down; its retro runs on, on the claim and entry of its run.
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, changed, err := records.EndRun(ctx, tx, original.Ref, ""); err != nil || !changed {
+		if _, changed, err := records.EndRun(ctx, tx, f.original.Ref, ""); err != nil || !changed {
 			return fmt.Errorf("end the phase retro's run: changed %t, %v", changed, err)
 		}
 		closed := issue
