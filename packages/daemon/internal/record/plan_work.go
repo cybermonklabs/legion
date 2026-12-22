@@ -1,6 +1,9 @@
 package record
 
-import "github.com/sjawhar/legion/daemon/internal/core/taskwork"
+import (
+	"github.com/sjawhar/legion/daemon/internal/core/taskwork"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+)
 
 // Readers that need branch ownership but not the step line ask for the same own-work fact.
 // A record without steps may be a legacy task whose default implementation was not stored.
@@ -55,20 +58,45 @@ func (p *StoredPlan) workGraph() taskwork.Graph[PlanTask] {
 
 // NoWork reports that the selected plan holds a task with no implementation or input work.
 func (p *StoredPlan) NoWork(id string) bool {
-	task, ok := p.TaskOf(id)
-	if !ok {
+	task := p.taskRow(id)
+	if task == nil {
 		return false
 	}
 	work := p.workGraph()
-	return !work.HasWork(&task)
+	return !work.HasWork(task)
 }
 
-// CanReviewWithoutPullRequest is used only when the review has no real pull request.
-func (p *StoredPlan) CanReviewWithoutPullRequest(id string) bool {
-	task, ok := p.TaskOf(id)
-	if !ok {
-		return false
+// joinNeed classifies a direct or transitive need using the same graph as its siblings.
+func joinNeed(work *taskwork.Graph[PlanTask], need *PlanTask) (empty, merges bool) {
+	if need.CarriedUnmerged() {
+		return true, false
+	}
+	hasWork := work.HasWork(need)
+	// This task has a needer even when the join reads it through an intermediate task.
+	return !hasWork && need.State.StepsPassed(), plan.TaskMerges(need.Block(), true, hasWork)
+}
+
+type ReviewMode uint8
+
+const (
+	ReviewNeedsPullRequest ReviewMode = iota
+	ReviewNoWork
+	ReviewBranch
+)
+
+// ReviewModeWithoutPullRequest classifies a task when no pull request decides its review.
+func (p *StoredPlan) ReviewModeWithoutPullRequest(id string) ReviewMode {
+	task := p.taskRow(id)
+	if task == nil {
+		return ReviewNeedsPullRequest
 	}
 	work := p.workGraph()
-	return task.SkipsMerge || !work.HasWork(&task)
+	switch {
+	case !work.HasWork(task):
+		return ReviewNoWork
+	case task.SkipsMerge:
+		return ReviewBranch
+	default:
+		return ReviewNeedsPullRequest
+	}
 }

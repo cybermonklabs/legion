@@ -407,14 +407,15 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		return
 	}
 	passOrFail := req.Verdict == "pass" || req.Verdict == "fail"
-	branchReview := !auxiliary && role == claim.RoleReviewer && of == phase.Reviewing &&
-		position.pullRequest == nil && !position.assignedReview && position.plan.CanReviewWithoutPullRequest(position.task)
-	noWorkReview := branchReview && position.plan.NoWork(position.task)
-	if branchReview && !passOrFail {
+	reviewMode := record.ReviewNeedsPullRequest
+	if !auxiliary && role == claim.RoleReviewer && of == phase.Reviewing {
+		reviewMode = position.reviewMode
+	}
+	if reviewMode != record.ReviewNeedsPullRequest && !passOrFail {
 		s.writeFailure(w, r, http.StatusBadRequest, "REVIEWER_VERDICT_REQUIRED", "A review with no pull request requires a verdict of pass or fail.")
 		return
 	}
-	if branchReview && !noWorkReview && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
+	if reviewMode == record.ReviewBranch && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
 		return
 	}
 	if role == claim.RoleTester && !passOrFail {
@@ -425,7 +426,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusBadRequest, "STEP_VERDICT_REQUIRED", fmt.Sprintf("a step of the role %s reports the verdict pass or fail; nothing was recorded", role))
 		return
 	}
-	if role != claim.RoleTester && !customStep && !auxiliary && !branchReview && req.Verdict != "" {
+	if role != claim.RoleTester && !customStep && !auxiliary && reviewMode == record.ReviewNeedsPullRequest && req.Verdict != "" {
 		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN",
 			"only a tester, a role of the issue's plan, or an extra attestation can report a verdict")
 		return
@@ -435,7 +436,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			"An extra attestation can name failed inputs, but cannot choose a return step.")
 		return
 	}
-	if noWorkReview && req.ReturnTo != nil {
+	if reviewMode == record.ReviewNoWork && req.ReturnTo != nil {
 		s.writeFailure(w, r, http.StatusConflict, "RETURN_REFUSED", "This review has no implementation to return. Send the report without returnTo.")
 		return
 	}
@@ -625,7 +626,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	var proof *intake.AttestationRead
 	githubUnread := false
 	if works {
-		if branchReview && !noWorkReview {
+		if reviewMode == record.ReviewBranch {
 			if c.ReviewLaunchGeneration != c.Generation || c.ReviewLaunchHead == "" || c.ReviewLaunchHead != req.Commit {
 				s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_OLD_HEAD", "Send the commit named in your current review task. Nothing was recorded.")
 				return

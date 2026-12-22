@@ -152,20 +152,24 @@ func (p *StoredPlan) PlanAttesters() map[string][]PlanAttester {
 
 // JoinInputs snapshots both the direct needs and the implementation inputs carried through
 // non-implementing needs, each once it stands passed for task (PassedFor). Empty heads are not
-// usable join inputs. A need that joins as nothing (JoinsAsNothing) is no input, as the workflow
-// core's joinInputs reads it.
+// usable join inputs. A need with nothing to join contributes no input.
 func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
-	row, ok := p.TaskOf(task)
-	if !ok {
+	row := p.taskRow(task)
+	if row == nil {
 		return nil, false
 	}
 	inputs := make(map[string]string, len(row.Needs))
-	for _, id := range slices.Concat(row.Needs, p.ImplementationInputs(task)) {
-		need, ok := p.TaskOf(id)
-		if ok && p.JoinsAsNothing(need) {
+	work := p.workGraph()
+	for _, id := range slices.Concat(row.Needs, p.implementationInputs(row.Needs)) {
+		need := p.taskRow(id)
+		if need == nil {
+			return nil, false
+		}
+		empty, merges := joinNeed(&work, need)
+		if empty {
 			continue
 		}
-		if !ok || !p.PassedFor(task, need) || need.PassedHead == "" {
+		if need.PassedHead == "" || !p.passedFor(task, need, merges) {
 			return nil, false
 		}
 		inputs[id] = need.PassedHead
@@ -176,34 +180,30 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 	return inputs, true
 }
 
-// JoinsAsNothing says whether need, a task of p that another task needs, has passed its steps
-// with nothing for a join to read: it was carried from an ended change whose work did not merge
-// (CarriedUnmerged), or it has no work at all (NoWork). A need that has not passed holds the join.
-func (p StoredPlan) JoinsAsNothing(need PlanTask) bool {
-	return need.CarriedUnmerged() || need.State.StepsPassed() && p.NoWork(need.Task)
-}
-
 // PassedFor says whether the work of need stands passed for task, which reads it: its steps passed
 // (StepsPassed). Of a need that merges by itself (TaskMerges), a task that attests it (AttestedInputs)
-// reads it once its last step passed, also while it waits at its merge's gate (AtMergeGate), since
-// that gate waits for the attestation; any other task reads it only once it merged (MergedByItself),
-// and then starts from the default branch, which holds that merge (JoinOf). So a task that needs a
-// task that merges by itself starts after that merge, unless it attests that task, and else after
-// the pass of the need's last step. A need carried from an ended change whose work did not merge
-// (CarriedUnmerged) stands as that change left it, passed.
+// reads it after its last step passed, even when the merge still waits for that attestation.
+// Any other task reads it only once it merged, and starts from the default branch (JoinOf).
+// A task that does not merge by itself is ready after its steps pass. That includes carried work
+// whose steps passed in an ended change but never merged.
 func (p *StoredPlan) PassedFor(task string, need PlanTask) bool {
-	if need.CarriedUnmerged() || !p.TaskMerges(need) || p.MergedByItself(need) {
-		return need.State.StepsPassed()
+	if need.CarriedUnmerged() {
+		return true
 	}
-	return p.attests(task, need.Task) && (need.State.StepsPassed() || p.AtMergeGate(need))
+	return p.passedFor(task, &need, p.TaskMerges(need))
 }
 
-// AtMergeGate says whether t, a task of p that merges by itself, waits at its merge's gate: its last
-// step passed and it waits there for the attestations its merge needs (StepWaitAttestation), as the
-// workflow core's WaitsAtMergeGate reads it.
-func (p *StoredPlan) AtMergeGate(t PlanTask) bool {
+func (p *StoredPlan) passedFor(task string, need *PlanTask, merges bool) bool {
+	if !merges || need.mergedByItself() {
+		return need.State.StepsPassed()
+	}
+	return p.attests(task, need.Task) && (need.State.StepsPassed() || p.atMergeGate(need))
+}
+
+// atMergeGate checks the position of a task already selected to merge by itself.
+func (p *StoredPlan) atMergeGate(t *PlanTask) bool {
 	return t.State == TaskRunning && t.StepWait == StepWaitAttestation && t.Place.Kind == PlaceStep &&
-		t.Place.Position == len(p.Steps[t.Task]) && p.TaskMerges(t)
+		t.Place.Position == len(p.Steps[t.Task])
 }
 
 // attests says whether a step of task attests the task input (AttestedInputs).

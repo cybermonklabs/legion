@@ -529,11 +529,15 @@ func (w *workflowRuntime) recordedReviewTarget(ctx context.Context, issue string
 			return err
 		}
 		stored, err := w.records.Plan(ctx, tx, issue, task.Generation())
-		if err != nil || !stored.CanReviewWithoutPullRequest(task.String()) {
+		if err != nil {
 			return err
 		}
-		if stored.NoWork(task.String()) {
+		switch stored.ReviewModeWithoutPullRequest(task.String()) {
+		case record.ReviewBranch:
+		case record.ReviewNoWork:
 			target.reviews = false
+			return nil
+		default:
 			return nil
 		}
 		planned, _ := stored.TaskOf(task.String())

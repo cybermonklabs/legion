@@ -1809,14 +1809,17 @@ func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, s TaskScope, row re
 // reportReviewRound uses only the report for a review with no pull request in its scope.
 func reportReviewRound(s TaskScope, row *record.PhaseRow, pulls roundPulls) (round, bool) {
 	if s.roundAt() != phase.Reviewing || pulls.own != nil || len(pulls.others) != 0 ||
-		row.HandoffRecord == "" || row.Verdict != "pass" && row.Verdict != "fail" ||
-		!s.plan.CanReviewWithoutPullRequest(s.walk.Task) {
+		row.HandoffRecord == "" || row.Verdict != "pass" && row.Verdict != "fail" {
+		return round{}, false
+	}
+	mode := s.plan.ReviewModeWithoutPullRequest(s.walk.Task)
+	if mode == record.ReviewNeedsPullRequest {
 		return round{}, false
 	}
 	// The existing attestation checks use this head. This local row is not stored as a
 	// GitHub decision.
 	row.Decision = &record.ReviewDecision{Head: row.HandoffCommit}
-	if row.Verdict == "fail" && !s.plan.NoWork(s.walk.Task) {
+	if row.Verdict == "fail" && mode == record.ReviewBranch {
 		return round{outcome: roundRejected, body: row.Summary}, true
 	}
 	return round{outcome: roundApproved}, true

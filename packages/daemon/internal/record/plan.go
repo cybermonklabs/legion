@@ -620,14 +620,22 @@ type StoredPlan struct {
 // TaskOf is the task of p whose id is id, and whether p holds one: a nil plan, of a generation with
 // no plan rows, holds none.
 func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
-	if p == nil {
+	task := p.taskRow(id)
+	if task == nil {
 		return PlanTask{}, false
 	}
-	at := slices.IndexFunc(p.Tasks, func(task PlanTask) bool { return task.Task == id })
-	if at < 0 {
-		return PlanTask{}, false
+	return *task, true
+}
+
+func (p *StoredPlan) taskRow(id string) *PlanTask {
+	if p != nil {
+		for i := range p.Tasks {
+			if p.Tasks[i].Task == id {
+				return &p.Tasks[i]
+			}
+		}
 	}
-	return p.Tasks[at], true
+	return nil
 }
 
 // Sinks returns the IDs of the tasks no task needs, independent of whether those tasks merge.
@@ -700,7 +708,7 @@ func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
 
 // Join is how the join of a task's needs is made, the work its first step starts on: Needs, each
 // need whose branch it merges, in the order of the task's needs; Merged, each need that merged by
-// itself (MergedByItself), whose work the default branch holds; FromDefault, whether it starts at
+// itself, whose work the default branch holds; FromDefault, whether it starts at
 // the issue's default branch, as it does where it merges no need or a need merged by itself, so the
 // task starts from current main, which holds that merge; and OnJoinBranch, whether it is made on
 // the task's join branch (JoinBranchOf) rather than its own branch, as it is wherever it merges a
@@ -714,23 +722,29 @@ type Join struct {
 
 // JoinOf is the join of task, a task of p, as the daemon's task_branch row makes it, its pull
 // request's base reads it (BaseOf) and its first step is told it (workflow's startsFrom). A need
-// that joins as nothing (JoinsAsNothing: carried from an ended change whose work did not merge, or
-// with no work) is no part of it, and a need that merged by itself is read on the default branch,
+// that joins as nothing (carried from an ended change without a merge, or with no work)
+// is no part of it, and a need that merged by itself is read on the default branch,
 // never on its own branch, which GitHub may have deleted with the merge. A need the plan does not
 // hold is an error naming it.
 func (p StoredPlan) JoinOf(issue Issue, task PlanTask) (Join, error) {
 	var join Join
+	work := p.workGraph()
 	for _, name := range task.Needs {
-		need, ok := p.TaskOf(name)
-		if !ok {
+		need := p.taskRow(name)
+		if need == nil {
 			return Join{}, fmt.Errorf("the join of task %s of %s: it needs %s, which its plan holds no task of", task.Task, issue.Key, name)
 		}
+		if !need.State.StepsPassed() {
+			join.Needs = append(join.Needs, *need)
+			continue
+		}
+		empty, merges := joinNeed(&work, need)
 		switch {
-		case p.JoinsAsNothing(need):
-		case p.MergedByItself(need):
-			join.Merged = append(join.Merged, need)
+		case empty:
+		case merges && need.mergedByItself():
+			join.Merged = append(join.Merged, *need)
 		default:
-			join.Needs = append(join.Needs, need)
+			join.Needs = append(join.Needs, *need)
 		}
 	}
 	join.FromDefault = len(join.Needs) == 0 || len(join.Merged) > 0
@@ -738,12 +752,9 @@ func (p StoredPlan) JoinOf(issue Issue, task PlanTask) (Join, error) {
 	return join, nil
 }
 
-// MergedByItself says whether need's own work is on its issue's default branch by its own merge in
-// the running change: it merges by itself (TaskMerges), and the take of that merge left it done
-// (the workflow core's takeMerge). A task carried from an ended change whose work did not merge
-// (EndedUnmerged) did not.
-func (p StoredPlan) MergedByItself(need PlanTask) bool {
-	return !need.EndedUnmerged && need.State == TaskDone && p.TaskMerges(need)
+// mergedByItself distinguishes a completed merge from carried work on a task selected to merge.
+func (t PlanTask) mergedByItself() bool {
+	return !t.EndedUnmerged && t.State == TaskDone
 }
 
 // Implements reports whether the task has a step of type implementation: the step that opens the

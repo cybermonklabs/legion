@@ -85,7 +85,7 @@ type completionPosition struct {
 	merges          bool
 	rows            []record.PhaseRow
 	pullRequest     *record.PullRequest
-	assignedReview  bool
+	reviewMode      record.ReviewMode
 	runs            []record.Run
 	entries         []record.Run
 	check           *record.ProductionCheck
@@ -273,13 +273,17 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 			if pr := pos.pullRequest; pr != nil && record.LeftBehind(issue, pr, s.renames.Same) {
 				pos.pullRequest = nil
 			}
-			if pos.pullRequest == nil && (pos.phase == phase.Reviewing || pos.completion == phase.Reviewing) &&
-				pos.plan.CanReviewWithoutPullRequest(pos.task) {
-				assignment, err := record.ActiveReviewAssignment(ctx, s.records, tx, key)
-				if err != nil {
-					return err
+			if pos.pullRequest == nil && (pos.phase == phase.Reviewing || pos.completion == phase.Reviewing) {
+				mode := pos.plan.ReviewModeWithoutPullRequest(pos.task)
+				if mode != record.ReviewNeedsPullRequest {
+					assignment, err := record.ActiveReviewAssignment(ctx, s.records, tx, key)
+					if err != nil {
+						return err
+					}
+					if assignment == nil {
+						pos.reviewMode = mode
+					}
 				}
-				pos.assignedReview = assignment != nil
 			}
 			if pr := pos.pullRequest; pr != nil {
 				// The task's worker is needed to judge an ask made at its implementation step.
