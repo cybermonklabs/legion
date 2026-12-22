@@ -139,9 +139,9 @@ const ASK_QUESTION_CONTRACT =
   "a grant, a setting of their own account) says what the act is, what it changes and how to do it, and gives no recommendation.";
 
 const ASK_OPTIONS_CONTRACT =
-  "Offer only real choices that obey the applicable constraints. Put each in a separate " +
-  "selectable option with a label and its consequence. Do not invent alternatives for a " +
-  "free-text question or a request for one act. " +
+  "The options field may be omitted. Offer only real choices that obey the applicable " +
+  "constraints. Put each in a separate selectable option with a label and its consequence. " +
+  "Do not invent alternatives for a free-text question or a request for one act. " +
   "For a request for one act, Done and Can't are optional completion responses.";
 
 const RELEASE_ASK_OPTIONS = [
