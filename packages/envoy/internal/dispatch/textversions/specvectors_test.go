@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -300,7 +301,7 @@ func TestTheSweepStoresAReplacedIssueVersionsSpecVectorOnce(t *testing.T) {
 				textversionstest.AppendEvents(t, tx, broker, issue.InsertVersion(t, tx, number, issue.Markdown+"\n\nThe audit confirms each rotation."))
 			})
 		}
-		if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+		if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 			t.Fatalf("fill the new spec versions: %v", err)
 		}
 		fill := testFiller(database, nil, io.Discard)
@@ -993,7 +994,7 @@ func TestTheSpecVectorPassNarrowsOnlyWithNoEarlierBuildOnFreshAndUpgradedSchemas
 			for n := 1; n <= 3; n++ {
 				textversionstest.WriteIssue(t, database, broker, n)
 			}
-			if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+			if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 				t.Fatalf("fill the fixture: %v", err)
 			}
 			keys, err := auth.ParseSigningKeys(processestest.MainProcessSigningKey)
@@ -1329,13 +1330,20 @@ func TestTheSpecVectorSweepNamesAVectorThatChanged(t *testing.T) {
 		}
 		// The second vector is nulled with its markdown, which its trigger makes it of: while the
 		// markdown stands, a trigger copies the vector into document_search, which holds no null
-		// one.
-		for index, statement := range []string{
-			`update artifact_versions set search = to_tsvector('english', 'a vector the pass never compared') where artifact_id = $1::uuid and number = $2`,
-			`update artifact_versions set markdown = null where artifact_id = $1::uuid and number = $2`,
+		// one. The update that sets the markdown null keeps the row's vector
+		// (artifact_versions_search keeps it, as for a row turned into a delta), so a statement of
+		// its own nulls the vector after it.
+		for _, change := range []struct {
+			version   int
+			statement string
+		}{
+			{0, `update artifact_versions set search = to_tsvector('english', 'a vector the pass never compared') where artifact_id = $1::uuid and number = $2`},
+			{1, `update artifact_versions set markdown = null where artifact_id = $1::uuid and number = $2`},
+			{1, `update artifact_versions set search = null where artifact_id = $1::uuid and number = $2`},
 		} {
-			if _, err := database.Pool.Exec(ctx, statement, changed[index].artifact, changed[index].number); err != nil {
-				t.Fatalf("change the vector of spec version %d of %s: %v", changed[index].number, changed[index].artifact, err)
+			version := changed[change.version]
+			if _, err := database.Pool.Exec(ctx, change.statement, version.artifact, version.number); err != nil {
+				t.Fatalf("change the vector of spec version %d of %s: %v", version.number, version.artifact, err)
 			}
 		}
 		var nulled bool
