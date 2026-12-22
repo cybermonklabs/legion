@@ -313,12 +313,14 @@ func passedAt(t Task, head string) Task {
 }
 
 // neverReturns says whether no return takes t's work back (R7): its work is on main (onMain), or
-// was before a fact that showed it fell (WasOnMain). Only the return rule reads it, each rule that
-// would send t's own work back: a move back of t is refused (backwardGuard), and so is a current
-// failure that would send it back (ownOnMainFailure) or that names only such tasks (onMainFailure);
-// a failure that names t among others leaves it (revocable), and the settle's last pass does not
-// return it (returnsLacking). Every other rule of merged work reads onMain alone, a rule that runs
-// an attester's step again (rejoinsUnread) or only tells a worker (tellLateReview) among them.
+// was before a fact that showed it fell (WasOnMain). The return rule reads it, each rule that would
+// send t's own work back: a move back of t is refused (backwardGuard), and so is a current failure
+// that would send it back (ownOnMainFailure) or that names only such tasks (onMainFailure); a
+// failure that names t among others leaves it (revocable), and the settle's last pass does not
+// return it (returnsLacking). So do the tells that would name a return of t: the tell of its failed
+// head to the tasks that need it (returnAttested) and the late review's (tellLateReview). Every
+// other rule of merged work reads onMain alone, the settle's rejoin of a task that implements
+// nothing (rejoinsUnread), which runs an attester's step again, among them.
 func neverReturns(t Task) bool {
 	return onMain(t) || t.WasOnMain
 }
@@ -881,14 +883,15 @@ func (st *stepping) keepAttestations(ti int, r Report, kept []Attestation) {
 
 // tellLateReview sends the report of a late review of the task at index ti to the worker of the
 // implementation step of each input its evidence of entry failed: the worker that took the work
-// back before the report existed. An input on main by its own pull request was never returned: its
-// worker hears nothing (LEGION 2026-12-17 22:48Z, (i)(b), INFRA-3570).
+// back before the report existed. An input whose work no return takes back (neverReturns: on main,
+// or WasOnMain) was never returned: its worker hears nothing (LEGION 2026-12-17 22:48Z, (i)(b),
+// INFRA-3570; CHECK 2026-12-22 16:13Z for WasOnMain).
 func (st *stepping) tellLateReview(ti int, entry int64, carried Handoff, row Row) {
 	t := st.s.Tasks[ti]
 	for _, id := range failedInputs(st.s, t, t.At, entry) {
 		input, _ := taskOf(st.s.Tasks, id)
 		place := lastImplementation(input)
-		if place == 0 || onMain(input) {
+		if place == 0 || neverReturns(input) {
 			continue
 		}
 		role := input.Line[place-1].Role
@@ -1078,7 +1081,9 @@ func (st *stepping) waitAttestation(ti int) {
 }
 
 // returnAttested sends each failed implementation input other than the attester itself back to its
-// last implementation step, provided it passed and is not on main. It reports whether the attester
+// last implementation step, provided it passed and no return takes its work back (revocable), and
+// tells the tasks that need each other failed input its failed head unless no return takes that
+// input's work back (neverReturns), since no repair of it comes. It reports whether the attester
 // waits at this step for those inputs. When its own work failed as well, returnWork returns it
 // separately by the ordinary return rule.
 func (st *stepping) returnAttested(ti int, carried Handoff) bool {
@@ -1102,7 +1107,7 @@ func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 		st.waitAttestation(ti)
 	}
 	for _, id := range failed {
-		if input, _ := taskOf(st.s.Tasks, id); onMain(input) {
+		if input, _ := taskOf(st.s.Tasks, id); neverReturns(input) {
 			continue
 		}
 		a, _ := evidenceOf(st.s.Evidence, id, t.ID, t.At)
