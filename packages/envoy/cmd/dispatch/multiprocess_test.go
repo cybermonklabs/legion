@@ -6536,10 +6536,8 @@ const closingAskResolved = `#ship-it urgency="med" multiple="false" state="resol
 // running servers. The close's own write of the ask block arms the settlement a settle delay
 // later on the process that made it (docs' publishLiveWrite), unless that process's close of the
 // document's room stops the timer first (closeRecordLocked). Then nothing need open the document:
-// the resumption arms a pending row once it is a minute old, a pass runs once a
-// docs.SettlementResumeInterval (one minute) on whichever process holds that period's lease, and
-// the settlement the pass arms runs a settle delay later. Four minutes holds the three, with room
-// for a loaded run.
+// a resumption pass arms an eligible pending row. A pass runs once per
+// docs.SettlementResumeInterval on whichever process holds the lease.
 const closedSettlementWithin = 4 * time.Minute
 
 // closingAskIssue is an issue whose spec is closingAskSpec, as the rows below have it before the
@@ -6742,6 +6740,13 @@ func TestTheRunningServersSettleAClosedIssuesDocument(t *testing.T) {
 		t.Fatalf("the close left the spec owing no settlement, so no settlement on the closed issue has anything to write")
 	}
 	requireAskWithdrawn(t, pair.a, issue.key, issue.askID, "after the close")
+	// Make the closed issue's debt eligible for the next real resumption pass without
+	// waiting for it to age. The test still allows the close's own timer to settle it first.
+	if _, err := pair.database.Pool.Exec(t.Context(), `
+		update doc_settlements_pending set marked_at = now() - interval '2 minutes' where artifact_id = $1
+	`, issue.artifactID); err != nil {
+		t.Fatalf("age the closed issue's pending settlement: %v", err)
+	}
 
 	pair.waitForNoSettlementOwedWithin(t, issue.artifactID, closedSettlementWithin, "the closed issue's spec")
 	newest := pair.a.newestVersionNumber(t, issue.artifactID)
