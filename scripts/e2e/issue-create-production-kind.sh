@@ -69,6 +69,8 @@ cleanup() {
 trap cleanup EXIT
 
 # Static binaries also run in the worker image's broker pod and driver container.
+# Dispatch needs the testhooks build for DISPATCH_IDENTITY_HEADER_TRUSTED, which the driver's
+# person calls use to prepare and inspect issues without supplying an agent credential.
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -buildvcs=false -trimpath -ldflags='-s -w' -o "$work/bin/cipherd" ./cmd/cipherd ||
   fail 'the broker did not build'
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -buildvcs=false -tags testhooks -o "$work/bin/dispatch-candidate" ./cmd/dispatch ||

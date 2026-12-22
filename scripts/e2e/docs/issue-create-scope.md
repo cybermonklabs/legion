@@ -8,6 +8,7 @@ A success must answer `201`, add only the requested issue to its project, and at
 ## Which fixture runs each check
 
 The [production kind launcher](issue-create-production-kind.md) runs the real Legion daemon, Kubernetes API, broker, listener and Dispatch.
+Both projects start their own listener processes from the same listener binary.
 Project A's architect and implementer launch in the same issue pod; the two controllers launch in their own pods, under their respective project's worker account.
 The real broker registers and trades the launched sessions' pod credentials.
 `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names only each project's controller pod for that project's account.
@@ -32,6 +33,7 @@ The kind launcher also boots a fresh Dispatch with the setting off and repeats (
 
 A control changes only the process it mutates, in a private source copy.
 The receiver compiles one driver, runs controls (a)–(e), then runs its candidate with the same driver before the kind launcher starts.
+The candidate repeats the assertions used by the controls on the unmodified receiver fixture.
 The controls require actual request and list evidence, not just a nonzero test exit.
 The single-route controls also require the unaffected route to keep refusing.
 Control (f) runs before the clean kind arms and reuses the child-view patch from the composed workflow proof.

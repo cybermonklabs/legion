@@ -54,6 +54,8 @@ func (f *issueCreateLive) runProduction(t *testing.T, arm issueCreateArm, contro
 		{id: "icp-architect-create", command: "dispatch issue --project " + project + " --title '" + issueCreateProbeTitle + "' --force"},
 		{id: "icp-architect-list", command: "dispatch issues --project " + project + " --all"},
 	})
+	// The controller creates once the architect is done, so each create is the only one in flight
+	// when the front records its answer.
 	standin.script(controller, "controller", architect, []issueCreateStep{
 		{id: "icp-controller-whoami", command: "dispatch api --path /api/v1/whoami"},
 		{id: "icp-controller-create", command: "dispatch issue --project " + project + " --title '" + issueCreateControllerTitle + "' --force"},
@@ -69,6 +71,14 @@ func (f *issueCreateLive) runProduction(t *testing.T, arm issueCreateArm, contro
 			return standin.finished(scripted)
 		})
 	}
+	// The stand-in drives a launch's script on any turn of its session, prompted or not, and the
+	// controller's only once the architect has finished its own: a turn of the controller's before
+	// then, its start message's (ControllerStartMessage) or a wake of the daemon's, ends with no
+	// call. The driver requests each script's turn with a kept message to its launch's role topic,
+	// which the listener holds for that role's first holder, so the probe waits on no turn of the
+	// seeded task or the daemon's own wakes: the architect's now, the controller's once the
+	// architect is done. A wake of the daemon's between the architect's end and that message can
+	// run the controller's calls first.
 	if err := rigPublishKept(ctx, r.front.url, r.listenerToken, "notifications.role."+string(architect),
 		"Run the issue-create probe.", nil, "issue-create-"+f.issue, rigLaunchSession); err != nil {
 		t.Fatalf("publish the architect's turn: %v", err)

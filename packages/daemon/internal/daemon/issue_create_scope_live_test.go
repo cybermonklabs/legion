@@ -54,13 +54,13 @@ func TestIssueCreateScopeKind(t *testing.T) {
 			dispatchCall(t, base, http.MethodPost, "/api/v1/projects", map[string]string{"key": scopeOtherProject, "name": "Second scope proof project"}, nil)
 			a.scopeProjects(t, in.project, scopeOtherProject)
 			a.scopeCredential(t, a.architect, in.project, "")
-			a.scopeCreates(t, "1", a.architect, in.project, "", http.StatusForbidden)
-			a.scopeCreates(t, "2", a.architect, in.project, a.issue, http.StatusForbidden)
+			a.scopeCreates(t, "1", a.architect, in.project, scopeOtherProject, "", http.StatusForbidden)
+			a.scopeCreates(t, "2", a.architect, in.project, scopeOtherProject, a.issue, http.StatusForbidden)
 			a.scopeCredential(t, a.implementer, in.project, "")
-			a.scopeCreates(t, "3", a.implementer, in.project, "", http.StatusForbidden)
+			a.scopeCreates(t, "3", a.implementer, in.project, scopeOtherProject, "", http.StatusForbidden)
 			a.scopeCredential(t, a.controller, in.project, "issue-create")
-			a.scopeCreates(t, "4", a.controller, in.project, "", http.StatusCreated)
-			a.scopeCreates(t, "5", a.controller, scopeOtherProject, "", http.StatusForbidden)
+			a.scopeCreates(t, "4", a.controller, in.project, scopeOtherProject, "", http.StatusCreated)
+			a.scopeCreates(t, "5", a.controller, scopeOtherProject, in.project, "", http.StatusForbidden)
 			issueCreatePods(t, a.r, a.client, "legion", in.controllerPod, firstMessagePodClaim(t, a.r, a.architect), firstMessagePodClaim(t, a.r, a.controller))
 			architect, implementer := firstMessagePodClaim(t, a.r, a.architect), firstMessagePodClaim(t, a.r, a.implementer)
 			if architect.Session == implementer.Session || architect.Locator.Sandbox.PodUID != implementer.Locator.Sandbox.PodUID {
@@ -76,14 +76,14 @@ func TestIssueCreateScopeKind(t *testing.T) {
 				}
 				runIssueCreate(t, other, issueCreateArm{name: "scope-b", namespace: "legion-other", modelFiles: modelFiles, board: a.r.scratch, front: a.front, controllerOnly: true}, func(b *issueCreateLive) {
 					b.scopeCredential(t, b.controller, scopeOtherProject, "issue-create")
-					b.scopeCreates(t, "6", b.controller, scopeOtherProject, "", http.StatusCreated)
+					b.scopeCreates(t, "6", b.controller, scopeOtherProject, in.project, "", http.StatusCreated)
 				})
 			})
 			before := firstMessagePodClaim(t, a.r, a.controller)
 			a.scopeRelaunchController(t, before, false)
-			a.scopeCreates(t, "9-resume", a.controller, in.project, "", http.StatusCreated)
+			a.scopeCreates(t, "9-resume", a.controller, in.project, scopeOtherProject, "", http.StatusCreated)
 			a.scopeRelaunchController(t, firstMessagePodClaim(t, a.r, a.controller), true)
-			a.scopeCreates(t, "9-fresh", a.controller, in.project, "", http.StatusCreated)
+			a.scopeCreates(t, "9-fresh", a.controller, in.project, scopeOtherProject, "", http.StatusCreated)
 		})
 	})
 	if control != "" {
@@ -97,7 +97,7 @@ func TestIssueCreateScopeKind(t *testing.T) {
 		runIssueCreate(t, in, issueCreateArm{name: "scope-off", setting: "off", dispatch: in.candidateDispatch, namespace: "legion", modelFiles: modelFiles}, func(f *issueCreateLive) {
 			dispatchCall(t, f.r.scratch.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": scopeOtherProject, "name": "Second scope proof project"}, nil)
 			f.scopeCredential(t, f.architect, in.project, "")
-			f.scopeCreates(t, "off-1", f.architect, in.project, "", http.StatusCreated)
+			f.scopeCreates(t, "off-1", f.architect, in.project, scopeOtherProject, "", http.StatusCreated)
 		})
 	})
 	if control == "" {
@@ -203,12 +203,8 @@ func (f *issueCreateLive) scopeList(t *testing.T, project string) []scopeIssue {
 	return list.Issues
 }
 
-func (f *issueCreateLive) scopeCreates(t *testing.T, number string, token claim.Token, project, parent string, want int) {
+func (f *issueCreateLive) scopeCreates(t *testing.T, number string, token claim.Token, project, other, parent string, want int) {
 	t.Helper()
-	other := scopeOtherProject
-	if other == project {
-		other = "ICPROBE"
-	}
 	for _, version := range []string{"v1", "v2"} {
 		id := "scope-create-" + number + "-" + version
 		path := "/api/" + version + "/issues"

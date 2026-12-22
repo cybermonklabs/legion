@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -123,7 +124,9 @@ func runIssueCreate(t *testing.T, in issueCreateInputs, arm issueCreateArm, use 
 	if arm.board == nil {
 		r = startFirstMessageRig(t, issueCreateProductionScript, "Issue creation proof", options)
 	} else {
-		r = startRig(t, rigOptions{script: issueCreateProductionScript, model: rigModelStandin, project: in.project, headListener: true})
+		// Reuse A's listener build rather than compiling after the proof has written evidence.
+		r = startRig(t, rigOptions{script: issueCreateProductionScript, model: rigModelStandin, project: in.project,
+			listenerBinary: testbuild.EnvoyBinary(t, "./cmd/listener")})
 		r.scratch = arm.board
 	}
 	controller := claim.ControllerToken(r.project)
@@ -168,9 +171,14 @@ func runIssueCreate(t *testing.T, in issueCreateInputs, arm issueCreateArm, use 
 	r.cfg.Runtime, r.cfg.ControllerLaunch = podConfig.Runtime, podConfig.ControllerLaunch
 	r.cfg.DaemonURL = podURLForward(t, in.host, r.cfg.DaemonURL)
 	r.cfg.EnvoyURL = podURLForward(t, in.host, r.front.url)
+	// The daemon and every pod call Dispatch through a front that records each answer's status and
+	// code; under Kubernetes no launch carries a Dispatch token, so the panes' bearer file has no
+	// reader, and the loader refuses it.
 	front := arm.front
 	if front == nil {
 		front = serveIssueCreateDispatchFront(t, in.host, r.scratch.base, filepath.Join(evidence, "dispatch-requests.jsonl"))
+		// The daemon and each role sign each Dispatch request for the front's origin, which Dispatch
+		// refuses unless DISPATCH_PROOF_ORIGINS names it.
 		r.scratch.acceptProofsAt(front.url)
 	}
 	r.cfg.DispatchURL, r.cfg.DispatchTokenBroker, r.cfg.DispatchTokenFile = front.url, true, ""
