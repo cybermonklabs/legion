@@ -5,6 +5,8 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // 20261221135801 take-in: an architect can reserve unclaimed work as a child of its live tree.
 // The admission hold distinguishes the Dispatch write still pending from a child that awaits a
 // selected plan; older callers read both as unclassified.
+// TAKE_IN_PENDING refuses an overlapping adoption before Dispatch settles the take-in.
+// AWAITING_PLAN refuses a task stop while the adopted issue still has no selected plan.
 const takeInContract = 20261221135801
 
 func init() {
