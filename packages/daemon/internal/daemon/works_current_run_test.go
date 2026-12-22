@@ -197,7 +197,7 @@ func TestAMergersTaskWaitsForNoJobOfTheImplementerInItsRetro(t *testing.T) {
 				}
 				merging.Wait()
 			}
-			if prompts := mergerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "merge the branch" {
+			if prompts := mergerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != supervise.MergingTask("merge the branch", key, false) {
 				t.Fatalf("the merger was prompted %+v, want its task once", prompts)
 			}
 			if made := rig.rt.CallsOf("AdoptWorkingCopy"); len(made) != adopted+1 || made[adopted].Identity.Name != "legion-merger[bot]" {
