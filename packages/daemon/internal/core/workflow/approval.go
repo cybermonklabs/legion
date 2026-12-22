@@ -112,9 +112,15 @@ func (st *stepping) rerunStart(view Task, step LineStep, claim, reason string) {
 // and no longer reserves the agent of the previous rerun. The start is told why the reruns are
 // owed as the task holds it (Task.RerunWhy), never the reason of whichever pull request the state
 // loaded, which can be another task's or a replacement's that never reset.
+//
+// It is the one start of a rerun, so a lingering tree starts no rerun at any of its callers (the
+// merge's entry, a rerun's pass, a reset that binds reruns, the replacement's reset among them, and
+// the settle's start of a carried rerun), as it releases no held retro (releaseHeldRetro) and starts
+// no held start (agentAvailable): where its merge cannot land, the settle's run end (runOver) ends
+// the rerun's run, and a start owed again would raise it anew at each fact. The reruns stay bound.
 func (st *stepping) oweRerun(ti int) {
 	t := st.s.Tasks[ti]
-	if len(t.Reruns) == 0 {
+	if st.s.Lingers || len(t.Reruns) == 0 {
 		return
 	}
 	place := t.Reruns[0]
