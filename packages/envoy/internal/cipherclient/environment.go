@@ -93,8 +93,10 @@ const (
 	identityDeviceLogin = "device-login"
 )
 
-// callTimeout bounds one call a client of this package makes to the broker, including the dial.
-const callTimeout = 30 * time.Second
+// callTimeout bounds one call a client of this package makes to the broker, including the dial,
+// and tradeTimeout one trade, the token endpoint being one request. They are variables only so
+// agent-secrets' test-only build can raise them (StretchTimeoutsForTest).
+var callTimeout, tradeTimeout = 30 * time.Second, 30 * time.Second
 
 // clientTransport is the transport HTTPClient's clients send over (SetTransport), nil for
 // http.DefaultTransport.
