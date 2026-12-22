@@ -27,22 +27,12 @@ var issueDepthCapSQL = strconv.Itoa(IssueDepthCap)
 
 // IssueAncestors is the parent chain of the issue key, parent first up to the root, read through
 // q: the issues above it on `child_of`, which is issues.parent_key (the graph_edges view's
-// child_of arm). A root issue, an issue no row has, and the empty key answer []. This is the
-// server's one recursive ancestor walk: an issue event's ancestors (api's issueAncestors), a
-// reparent's cycle refusal (api's validateIssueParent, which reads it from the proposed parent),
-// a block pointer's ancestor rule (docs' refuseBlockPointers) and the plan of a status change that
-// passes include_parent (api's readStatusChange) are all this query.
+// child_of arm). A root issue, an issue no row has, and the empty key answer [].
+// Reparenting uses this chain to refuse cycles. A reopen uses it to lock the ancestors it can move.
 //
-// It binds no visibility predicate and takes no acting person, because every caller is a rule of
-// a write - those four, the near-copy gate's exclusion of the new issue's chain and the scope a
-// result's check resolves in - and a rule that skipped an issue it may not see would let a cycle
-// through that issue, route an event short of its root, or leave an ancestor out of work above an
-// issue in work. The status change's plan moves each ancestor that is not in work into work, so
-// that the parent status rule (R24) holds. It names those ancestors to the caller who asked to
-// move them: its dry run and its answer list them. It leaves out an ancestor in a private project
-// that the caller's credential does not name (access.CredentialCovers), and each ancestor above
-// it, which the plan reaches only through it: it does not move those ancestors and names them
-// nowhere, and the parent status rule still judges the private one.
+// It binds no visibility predicate. Skipping a hidden issue could let a cycle through it,
+// route an event short of its root, or leave it closed above an issue that reopened.
+// The caller filters the answer after it has judged the whole chain.
 func IssueAncestors(ctx context.Context, q store.Queryer, key string) ([]string, error) {
 	ancestors := []string{}
 	if key == "" {
@@ -127,7 +117,7 @@ type IssueDescendant struct {
 // It binds no visibility predicate and takes no acting person, for the reason IssueAncestors
 // gives. Its caller is a rule of a write: the plan of a status change, which moves or unlinks
 // every open issue under the parent so that the parent status rule (R24) holds, and a plan that
-// skipped an issue it may not see would leave that issue open under a done parent. The plan names
+// skipped an issue it may not see would leave that issue open under a closed parent. The plan names
 // the issues it will move or unlink to the caller who asked to move or unlink them: its dry run and
 // its answer list them. It leaves out an issue in a private project that the caller's credential
 // does not name (access.CredentialCovers), and each issue below it, which the plan reaches only
