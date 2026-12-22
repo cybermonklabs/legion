@@ -28,13 +28,17 @@ func rpLine() []LineStep {
 	return []LineStep{{Phase: StepPhase, Role: "other", Claim: rpOther}, {Phase: StepPhase, Role: "next", Claim: rpNext}}
 }
 
-// rpState is LEG-7 with task a running at place at of line, its own pull request open at h2, and
-// runs (in the order putRun keeps); where withZ, task z also runs `next` at its own step 1, on the
-// agent next-2, with its run of entry 2, so some task runs next at step.
+// rpState is LEG-7 with task a testing an implemented input at h2. Its own pull request is open
+// at h2. Where withZ, task z also runs next at its own step 1 on a different agent.
 func rpState(line []LineStep, at int64, withZ bool, runs ...Run) State {
 	s := State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner,
 		PullRequest: PullRequest{State: PullRequestOpen, Head: "h2"}, MovedAt: 100,
-		Tasks: []Task{{ID: "a", Line: line, At: at, State: TaskRunning}}, Runs: runs}
+		Tasks: []Task{
+			{ID: "a", Line: line, At: at, State: TaskRunning, Needs: []string{"input"},
+				JoinedHead: "h2", JoinedInputs: []Input{{Key: "input", Head: "h2"}}},
+			{ID: "input", Line: []LineStep{{Phase: Implementing, Role: Implementer, Implements: true}},
+				At: 1, State: TaskDone, PassedHead: "h2"},
+		}, Runs: runs}
 	if withZ {
 		s.Tasks = append(s.Tasks, Task{ID: "z", Line: []LineStep{{Phase: StepPhase, Role: "next", Claim: rpNextZ}}, At: 1,
 			State: TaskRunning})

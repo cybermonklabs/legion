@@ -22,11 +22,8 @@ import (
 // step, one pass on, as the workflow core decides. The core's entry into the place clears the
 // place's rows, among them the row of the report the return carries, in the same apply that then
 // starts the step again with that report; the carrier reads the report from the row the entry
-// cleared. Task a has two custom testing steps, other at 1 and next at 2, and stands at 2, with
-// its own pull request open (its work is not on main); task z runs a step of next at its own place,
-// so next runs elsewhere too. Before the carrier read the cleared row, the route answered 500
-// FACT_APPLY_FAILED ("the record holds no completed row of that report") and nothing moved, so the
-// worker's retry met the same 500. A replay of the same report returns the task no second time.
+// cleared. Task a tests joined implementation work and stands at step 2 with a pull request open.
+// Task z also runs next. Replaying the report must not return a twice.
 func TestAFailAtAStepWithNoEarlierImplementationStepReturnsTheTaskToItOnce(t *testing.T) {
 	const key = "LEGION-208"
 	roles := plan.BuiltinRoles()
@@ -39,8 +36,10 @@ func TestAFailAtAStepWithNoEarlierImplementationStepReturnsTheTaskToItOnce(t *te
 		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: "owner", GivenAt: time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)}
 		tasks := []record.PlanTask{
-			{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskRunning,
+			{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", Needs: []string{"input"}, State: record.TaskRunning,
 				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
+			{Issue: key, Generation: 1, Task: "input", PlanVersion: 1, BlockText: "Implement the input.",
+				State: record.TaskDone, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
 			{Issue: key, Generation: 1, Task: "m", PlanVersion: 1, BlockText: "Task m.", Needs: []string{"a", "z"}, State: record.TaskWaiting},
 			{Issue: key, Generation: 1, Task: "z", PlanVersion: 1, BlockText: "Task z.", State: record.TaskRunning,
 				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
@@ -48,10 +47,11 @@ func TestAFailAtAStepWithNoEarlierImplementationStepReturnsTheTaskToItOnce(t *te
 		steps := []record.PlanStep{
 			{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "other", Type: plan.TypeTesting, Agent: "other"},
 			{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "next", Type: plan.TypeTesting, Agent: "next"},
+			{Issue: key, Generation: 1, Task: "input", Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
 			{Issue: key, Generation: 1, Task: "m", Position: 1, Role: "other", Type: plan.TypeTesting, Agent: "other"},
 			{Issue: key, Generation: 1, Task: "z", Position: 1, Role: "next", Type: plan.TypeTesting, Agent: "next-2"},
 		}
-		return record.NewStore().PutPlan(ctx, tx, version, tasks, steps)
+		return putReportPlacePlan(ctx, tx, version, tasks, steps)
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}
@@ -154,4 +154,16 @@ func TestAFailAtAStepWithNoEarlierImplementationStepReturnsTheTaskToItOnce(t *te
 	if n := failedSteps(); n != 1 {
 		t.Fatalf("after a replay of the same fail, the record queued %d failed step records of task a's step 2, want 1", n)
 	}
+}
+
+func putReportPlacePlan(ctx context.Context, tx pgx.Tx, version record.PlanVersion, tasks []record.PlanTask, steps []record.PlanStep) error {
+	records := record.NewStore()
+	if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+		return err
+	}
+	if err := records.SetPassedHead(ctx, tx, version.Issue, version.Generation, "input", headSHA); err != nil {
+		return err
+	}
+	return records.SetJoinedHeads(ctx, tx, version.Issue, version.Generation, "a", headSHA,
+		map[string]string{"input": headSHA})
 }

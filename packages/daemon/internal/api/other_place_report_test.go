@@ -21,11 +21,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// Task a of LEGION-208 walks the deployment's roles `other next`, both of the type testing, its own
-// pull request open, so its work is not on main; task z runs next at its own step 1, so some task
-// runs next at step. next's claim fails or passes a's step 2 while a stands at step 1, its next run
-// ended and its other run open, or fails it while a stands at step 2 waiting for its agent: the
-// workflow core refuses the completion 409 HANDOFF_NOT_CURRENT_STEP, unspent: a stays where it
+// Task a of LEGION-208 tests an implemented input with its own pull request open. Task z runs next
+// at its own step 1. The next claim fails or passes a's ended step 2 while a runs step 1, or fails
+// step 2 while a waits for its agent. The core refuses the completion
+// 409 HANDOFF_NOT_CURRENT_STEP, unspent: a stays where it
 // stands with no pass counted, no defect is recorded, nothing is queued, no event is marked
 // processed, and the owed route tells the claim it owes nothing, before the completion and after.
 //
@@ -66,8 +65,10 @@ func TestAnotherPlacesCompletionIsRefusedUnspent(t *testing.T) {
 				version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 					GivenBy: "owner", GivenAt: time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)}
 				tasks := []record.PlanTask{
-					{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskRunning,
+					{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", Needs: []string{"input"}, State: record.TaskRunning,
 						Place: record.TaskPlace{Kind: record.PlaceStep, Position: at}},
+					{Issue: key, Generation: 1, Task: "input", PlanVersion: 1, BlockText: "Implement the input.",
+						State: record.TaskDone, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
 					{Issue: key, Generation: 1, Task: "m", PlanVersion: 1, BlockText: "Task m.", Needs: []string{"a", "z"}, State: record.TaskWaiting},
 					{Issue: key, Generation: 1, Task: "z", PlanVersion: 1, BlockText: "Task z.", State: record.TaskRunning,
 						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
@@ -75,10 +76,11 @@ func TestAnotherPlacesCompletionIsRefusedUnspent(t *testing.T) {
 				steps := []record.PlanStep{
 					{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "other", Type: plan.TypeTesting, Agent: "other"},
 					{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "next", Type: plan.TypeTesting, Agent: "next"},
+					{Issue: key, Generation: 1, Task: "input", Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
 					{Issue: key, Generation: 1, Task: "m", Position: 1, Role: "other", Type: plan.TypeTesting, Agent: "other"},
 					{Issue: key, Generation: 1, Task: "z", Position: 1, Role: "next", Type: plan.TypeTesting, Agent: "next-2"},
 				}
-				return record.NewStore().PutPlan(ctx, tx, version, tasks, steps)
+				return putReportPlacePlan(ctx, tx, version, tasks, steps)
 			}); err != nil {
 				t.Fatalf("seed the plan of %s: %v", key, err)
 			}
