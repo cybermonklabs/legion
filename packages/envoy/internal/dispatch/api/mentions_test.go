@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -319,6 +320,19 @@ func TestACitationReachesNobody(t *testing.T) {
 		response := f.comment(t, mentionAlice, map[string]any{
 			"body": "![caption " + bobLink + "](image.png) Ask " + carolLink + ".",
 		})
+		written := decodeBody[model.Comment](t, response)
+		requireMentionPeople(t, response, mentionCarol)
+		f.threadRowCount(t, mentionBob, written.ID, 0)
+		f.threadRowCount(t, mentionCarol, written.ID, 1)
+	})
+
+	t.Run("reference image alt does not deliver but a nearby picker link does", func(t *testing.T) {
+		body := "![" + bobLink + "][logo] Ask " + carolLink + ".\n\n[logo]: /logo.png"
+		display := pmdoc.ReadForDisplay(body, pmdoc.DisplayBody)
+		if len(display.Children) == 0 || len(display.Children[0].Children) == 0 || display.Children[0].Children[0].Type != "image" {
+			t.Fatal("the comment display must draw the reference image")
+		}
+		response := f.comment(t, mentionAlice, map[string]any{"body": body})
 		written := decodeBody[model.Comment](t, response)
 		requireMentionPeople(t, response, mentionCarol)
 		f.threadRowCount(t, mentionBob, written.ID, 0)
