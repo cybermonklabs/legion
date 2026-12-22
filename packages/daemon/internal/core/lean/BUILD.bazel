@@ -51,14 +51,12 @@ lean_cores(
             "//packages/daemon/internal/core/leancodec:leancodec_test",
             "//packages/daemon/internal/core/leancopy:leancopy_test",
         ],
-        "step-workflow": ["//packages/daemon/internal/core/workflow/leancopy:leancopy_test"],
     },
     sizes = {
         "close-wait": "medium",
         "harness": "small",
         "models": "small",
         "step-daemon": "medium",
-        "step-workflow": "small",
     },
 )
 

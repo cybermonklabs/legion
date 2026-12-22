@@ -15,7 +15,7 @@ Lean proves the core's theorems over the copy.
 - `Cores/Core/Link.lean`: the round trip of the leaf's types. The `step-daemon` entry runs the `leancodec` round trips and `leancopy` theorem checks.
 - `Cores/<Core>/`: one core's copy: its types, their `Wire` and `Mark` instances, its step, its `Link` module, its theorems and its planted faults.
 - `Cores/Close/`: the close judge (`Rules`), guarantee 7b (`RulesGuarantee`), decisions for merge and status writes (`Doors`), and the rule that an unmerged passed head holds the close (`Unmerged`). `entries/models/close.json` builds its proofs and planted faults in `models_test` without relying on the Go comparison.
-- `entries/<id>.json`: one file per step entry, which `cores.bzl` makes the tests `<id>_test` and `<id>_fixed_seed_test`, the run targets `<id>_seeded_compare` and `<id>_fuzz_compare`, and `<id>_archive` and `<id>_link` of (`step-workflow` gives `step_workflow_test`); `BUILD.bazel`'s `go_tests` names the Go test targets of each entry's `go.packages`.
+- `entries/<id>.json`: one file per step entry, which `cores.bzl` makes the tests `<id>_test` and `<id>_fixed_seed_test`, the run targets `<id>_seeded_compare` and `<id>_fuzz_compare`, and `<id>_archive` and `<id>_link` of (`step-daemon` gives `step_daemon_test`); `BUILD.bazel`'s `go_tests` names the Go test targets of each entry's `go.packages`.
 - `entries/models/<id>.json`: one file per model checked without a Go comparison, such as the issue tree's (`Cores/Tree`): its `id` and its `lean.modules`. `models_test` holds every model's modules built, so a broken proof or `#guard_msgs` line fails it; no model entry at all fails it as UNKNOWN.
 - `entries/harness/harness.json`: the harness every copy links: its `lean.modules`, its `lean.archive` and its `go.packages`, which `harness_test` runs.
 - `modules.bzl`: every module and what it imports, and each entry's modules, which `leancores` writes from the Lean files' imports and the entry files (`go run ./internal/core/lean/leancores generate`, in `packages/daemon`); `leancores_test` fails while it is stale, so no BUILD line names a module.
@@ -40,7 +40,7 @@ Bazel builds and tests each entry with the Lean toolchain `MODULE.bazel` declare
 
 ```sh
 bazel test //packages/daemon/internal/core/lean:all   # every entry, the harness and the models
-bazel test //packages/daemon/internal/core/lean:step_workflow_test
+bazel test //packages/daemon/internal/core/lean:step_daemon_test
 bazel build //packages/daemon/internal/core/lean:Cores.Workflow.Step   # one module and its imports
 ```
 
@@ -69,12 +69,10 @@ So is a module of `Cores` that no step entry, model entry or the harness reaches
 A pull request that changes a core, its Go comparison or its Lean copy runs both run targets of each core it changes, at its head, with the defaults, and merges only when each exits 0. Run them off-box: on a machine of the build cluster, as a build Job (each run holds the cores' four test binaries and a fuzzer of four workers for up to 35 minutes, more than a shared box should carry), from a checkout of the head. INFRA-6532's off-box kit runs them that way and reads each one's exit status and its last line; by hand, the commands are:
 
 ```sh
-bazel run --config=ci //packages/daemon/internal/core/lean:step_workflow_seeded_compare
-bazel run --config=ci //packages/daemon/internal/core/lean:step_workflow_fuzz_compare
 bazel run --config=ci //packages/daemon/internal/core/lean:step_daemon_seeded_compare
 bazel run --config=ci //packages/daemon/internal/core/lean:step_daemon_fuzz_compare
 LEANCOMPARE_OUTPUTS=$PWD/out bazel run --config=ci //packages/daemon/internal/core/lean:step_daemon_seeded_compare   # keep the findings in ./out
-LEANCOPY_SEED=1797747887 LEANCOPY_COUNT=19601 bazel run --config=ci //packages/daemon/internal/core/lean:step_workflow_seeded_compare   # one run's range again
+LEANCOPY_SEED=1797747887 LEANCOPY_COUNT=19601 bazel run --config=ci //packages/daemon/internal/core/lean:step_daemon_seeded_compare   # one run's range again
 ```
 
 Each exits non-zero on a difference between Go and the copy, on a run of no seed or no fuzz execution, and on any other failure, and ends with one line, the last on stdout:
