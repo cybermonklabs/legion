@@ -843,7 +843,7 @@ const r4PreparedArchTitleEngineKey = "project_key=" + r4PreparedArchTitleProject
 // and :770 at H). So in raw-digest the engine's facts row that B's first sync left at its seed,
 // because B's digest equalled the seeded one, takes H's change-time update: B's own digest, and
 // as its changed_at the moment of the sync's import transaction, which each facts row that
-// transaction made holds as made_at (the insert's now(), :847 at B and :840 at H). And in
+// transaction made holds as made_at (the insert's now(), :873 at B and :866 at H). And in
 // cr-lf-equivalent, the update B's second sync made to that row because the engine's title changed
 // only from a lone CR to LF, each digest B's own, is one H never makes. Any other row stays as B
 // observed it, and a row that is not exactly such a case stays too, for the comparison to judge.

@@ -206,7 +206,7 @@ func beginR4WindowWithin(t *testing.T, pool *pgxpool.Pool, label string, bound t
 // beginR4WindowOnAPIHost is beginR4Window for a window on the API host's database, which waits
 // for no cursor worker (r4CursorWorkers). The module's only callers of textversions.Run and
 // legionfacts.Run are cmd/dispatch's startup_http.go:87 and startup_late_background.go:32, at W
-// 6cece6d2, :95 and :42 at B 8e79a101 and H, and the API host is a main of its own over routes.New
+// 6cece6d2, :95 and :43 at B da72fb0f and H, and the API host is a main of its own over routes.New
 // (testdata/identifier-refusals/apihost/main.go.txt), so the cursors a cmd/dispatch build seeded
 // its database with never move under it. No output its cases compare depends on either worker:
 // they compare the claim routes' answers, whose nil-Envoy 503 comes from api/issue_claim.go
@@ -1148,7 +1148,7 @@ func r4OwedWakesPending(ctx context.Context, s *identifierRoleStack) (string, []
 // send a case's intercept answered in the listener's place (r4AnswersInPlace). That proxy records
 // every send whose answer comes back through it, but such a send never reaches the listener, and a
 // listener reports a session's agent wake only from its own send route, off its own answer
-// (reportAgentWake, cmd/listener/api.go:1188 at W 6cece6d2, :1207 at B e8e1d26b, :1208 at H), so
+// (reportAgentWake, cmd/listener/api.go:1188 at W 6cece6d2, :1218 at B da72fb0f, :1219 at H), so
 // no build owes a wake for it.
 var (
 	r4InPlaceSendsMu sync.Mutex
@@ -1868,7 +1868,7 @@ func r4DeliveryPending(row map[string]any, _ identifierEffectSnapshot) bool {
 
 // identifierDeliveryOwedSQL holds for a pending delivery attempt, a comment_deliveries or
 // message_deliveries row, that something running ends: one a sender holds, its claim written
-// within the claim lease (comment_create.go:1164 at W 6cece6d2, :1161 at B 9021eea7 and H, and
+// within the claim lease (comment_create.go:1164 at W 6cece6d2, :1167 at B da72fb0f and H, and
 // message_delivery.go:774 at W, :780 at B, :781 at H, open their attempts claimed, and a mention
 // sender writes its claim again while the send waits on its lane), and one a write opened with no
 // claim within the lease, which its worker has yet to claim (messages.go:681 at W, :684 at B, :685
@@ -1877,10 +1877,10 @@ func r4DeliveryPending(row map[string]any, _ identifierEffectSnapshot) bool {
 // H), which the maintenance sweep runs once a day on a comparing stack
 // (identifierQuietBackground): no window owes it, and a window that sweep's pass starts inside
 // fails by name (identifierSweepsStartedIn). The lease is read as each build reads it,
-// model.DeliveryClaimLapseInterval, the same expression at W (model.go:3220), B and H (:3612): the
+// model.DeliveryClaimLapseInterval, the same expression at W (model.go:3220), B and H (:3662): the
 // setting dispatch.delivery_claim_lapse where a session carries it, which no connection of the
 // harness or of a stack's process does, else DeliveryClaimLapse, a minute at each (:3208 at W,
-// :3600 at B and H).
+// :3650 at B and H).
 var identifierDeliveryOwedSQL = `state = 'pending' and (claimed_at > now() - ` + model.DeliveryClaimLapseInterval +
 	` or (claimed_at is null and created_at > now() - ` + model.DeliveryClaimLapseInterval + `))`
 
@@ -2132,7 +2132,7 @@ type r4CursorWorker struct {
 // search_text_versions_fill over every event up to the safe horizon (textversions/fill.go:362
 // advanceCursorQuery, written at :544; the row is made at :658 and :700; at W, and :363, :548, :662
 // and :704 at B and H). The Legion facts loop (legionfacts.Run, started at
-// cmd/dispatch/startup_late_background.go:32 at W, :40 at B and H) is woken by the same commits
+// cmd/dispatch/startup_late_background.go:32 at W, :43 at B and H) is woken by the same commits
 // (legionfacts/consumer.go:291 at W, :319 at B and H) and moves issue_facts_cursor's events row over
 // every event up to the safe horizon (legionfacts/feeds.go readEventPage :271 at W, :280 at B and H;
 // advanceCursors :948 at W, :982 at B and H).
@@ -3013,9 +3013,9 @@ func identifierSlotValues(req identifierBuiltRequest, entries map[string]identif
 // identifierActSessions is each session B's act records for req where it records one (acts,
 // identifierRecordsAct), as B derives it from what req sent in a session slot of its route: the
 // ?session parameter's first value trimmed, or, where that is empty or absent, own, the session
-// req's credential proves itself (actingPerson, api/server.go:2600-2617 at B 9021eea7), and for a
+// req's credential proves itself (actingPerson, api/server.go:2645-2662 at B da72fb0f), and for a
 // body actor of kind session at an actor.id slot, its id trimmed, or that session again where the
-// trim is empty (actSessionFromBody, :2647-2667). A route with no session slot gets none.
+// trim is empty (actSessionFromBody, :2693-2713 at B). A route with no session slot gets none.
 func identifierActSessions(req identifierBuiltRequest, entries map[string]identifierInventoryEntry, own string, acts bool) []string {
 	route, _, target, ok := identifierRouteOf(req, entries)
 	if !acts || !ok {
@@ -3053,7 +3053,7 @@ func identifierActSessions(req identifierBuiltRequest, entries map[string]identi
 
 // identifierRecordsAct reports whether B records an act for req's credential: one carrying a token
 // or proving a session does, a person's browser cookie does not (actingPerson,
-// api/server.go:2600 at B 9021eea7), and a request sent with no credential of the stack's does
+// api/server.go:2645 at B da72fb0f), and a request sent with no credential of the stack's does
 // where its own headers carry one.
 func identifierRecordsAct(req identifierBuiltRequest) bool {
 	switch req.Credential {
@@ -3388,8 +3388,8 @@ func identifierPresentedToken(facts identifierRequestFacts, tokens []identifierW
 // identifierPersonalAct is, field for field, the actor B records for a request a personal token's
 // credential sent: the person the token's row names, proven, acting with the token's id, name and
 // scopes, a read-only token's without read and none for a credential holding legion-status
-// (personalTokenActor, api/agent_tokens.go:452-461, actScopes, api/server.go:1996-2001, and
-// actingPerson, :2594-2625, at B 9021eea7), and session where B records one, which a personal
+// (personalTokenActor, api/agent_tokens.go:447-456, actScopes, api/server.go:2032-2037, and
+// actingPerson, :2639-2670, at B da72fb0f), and session where B records one, which a personal
 // token never proves itself.
 func identifierPersonalAct(token identifierWindowToken, session string) map[string]any {
 	scopes := token.Scopes
@@ -3792,10 +3792,10 @@ func identifierPrimaryKeyValues(row identifierChangedRow) ([]identifierKeyPart, 
 
 // identifierEmbeddingWindowKinds is each kind refs.writeWindows writes into
 // embedding_window_states.kind, with the item kind whose id that build forms its owner_key from, or
-// "" for a document's, whose owner_key is its artifact id. At W 6cece6d2, B 9021eea7 and H the
-// insert writes $1 (refs/blocks.go:1351 at W, :1375 at B and H): DocumentWindowKind (:1118, written
-// with the artifact id at :1201 at W, :1225 at B and H), or ItemKind.WindowKind
-// (refs/item_blocks.go:114-119, written at :332, and at :1352 at W, :1493 at B and H) with
+// "" for a document's, whose owner_key is its artifact id. At W 6cece6d2, B da72fb0f and H the
+// insert writes $1 (refs/blocks.go:1351 at W, :1381 at B and H): DocumentWindowKind (:1118, written
+// with the artifact id at :1201 at W, :1224 at B and H), or ItemKind.WindowKind
+// (refs/item_blocks.go:114-119, written at :332, and at :1352 at W, :1581 at B and H) with
 // ItemKind.WindowOwnerKey's `<kind>/<uuid>` (:135-137).
 var identifierEmbeddingWindowKinds = map[string]string{
 	"document_block": "",
