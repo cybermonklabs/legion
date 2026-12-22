@@ -202,7 +202,8 @@ func wtobV3DocumentOwnRemoval(caseID, pattern, project, docTopic, session, wDoc,
 // builds stored the key, W with no header and B with WB-4a's copied headers, WB-4c's Vary and the
 // private recipients header naming its subscription.removed; each side read the removed session's
 // interests and unsubscribed it, and B then read the interests of each owner topic subject of that
-// event; each side's 204 carries Vary as its keyed layer sends it.
+// event; each side's 204 carries the Vary it sent, W's two lines from the writers outside its keyed
+// layer and B's one line merged with Prefer.
 func wtobV3KeyedOwnRemoval(o wtobV3OwnRemoval, key string) identifierWToBCase {
 	c := o.build()
 	c.Request.IdempotencyKey = key
@@ -237,50 +238,72 @@ func wtobV3KeyedOwnRemoval(o wtobV3OwnRemoval, key string) identifierWToBCase {
 
 // wtobV3TestWB12e holds WB-12e to the six own-session removals of own-session-subscriber-controls'
 // person-scope steps, each with its recorded values (r02-get, run
-// 20261220T191643Z-eaff8cee8ce5-0002): the v1 and v2 issue and document removals pass under WB-10a,
-// WB-12d, WB-13 and WB-12e, and the two keyed v2 removals with WB-4a and WB-4c beside them; the same
-// rules fail in B-to-H, and without WB-12e, or, under a key, without WB-4a or WB-4c; and each near
-// miss fails by name.
+// 20261220T191643Z-eaff8cee8ce5-0002). Each case passes under the rules it needs and beside the
+// others of WB-4a, WB-4c, WB-10a and WB-12d, and fails in B-to-H and without each rule it needs:
+// WB-12e and WB-13 everywhere, WB-10a on an issue, whose event B also publishes on its
+// project-keyed subject, and WB-4a and WB-4c under a key. WB-12d adds nothing to any of them: it
+// cuts B's act.session, and B's session actor carries no act. WB-10a adds nothing to a document
+// removal, whose event names no issue (wtobFxProjectSubject). Each near miss fails by name.
 func wtobV3TestWB12e(t *testing.T) {
 	builders := []wtobFxBuilder{wtobWB10aAnswer, wtobWB12dAnswer, wtobWB12eAnswer, wtobWB13Answer}
-	without := []wtobFxBuilder{wtobWB10aAnswer, wtobWB12dAnswer, wtobWB13Answer}
+	type rule struct {
+		id    string
+		build wtobFxBuilder
+	}
+	wb4a, wb4c, wb10a, wb12d, wb12e, wb13 := rule{"WB-4a", wtobWB4aAnswer}, rule{"WB-4c", wtobWB4cAnswer}, rule{"WB-10a", wtobWB10aAnswer},
+		rule{"WB-12d", wtobWB12dAnswer}, rule{"WB-12e", wtobWB12eAnswer}, rule{"WB-13", wtobWB13Answer}
+	all := []rule{wb4a, wb4c, wb10a, wb12d, wb12e, wb13}
+	without := func(rules []rule, id string) []wtobFxBuilder {
+		var out []wtobFxBuilder
+		for _, r := range rules {
+			if r.id != id {
+				out = append(out, r.build)
+			}
+		}
+		return out
+	}
 	recorded := wtobV3RecordedOwnRemoval()
 	const v2Issue, v2Project = "AR1574C85B-1", "AR1574C85B"
 	const v2Doc, v2DocW, v2DocB = "notifications.dispatch.document.AR01C3EAAF.own-de2efdb2-md", "d5d56251-8dfb-45c3-860f-6d481489501a", "d1288586-5451-4b5f-bcac-0891238e65cf"
+	issueKeyed := wtobV3IssueOwnRemoval("own-session-subscriber-controls/v2-issues/person-scope/ordinary-keyed",
+		"/api/v2/issues/{key}/subscribers/{session_id}", v2Issue, v2Project, "ar1os-2-person-scope-keyed", 4, [2]int64{14, 15}, [2]int64{20, 21})
+	documentKeyed := wtobV3DocumentOwnRemoval("own-session-subscriber-controls/v2-artifacts/person-scope/ordinary-keyed",
+		"/api/v2/artifacts/{id}/subscribers/{session_id}", "AR01C3EAAF", v2Doc, "ar1os-4-person-scope-keyed", v2DocW, v2DocB, 4, [2]int64{28, 29}, [2]int64{40, 41})
 	for _, tc := range []struct {
-		name string
-		o    wtobV3OwnRemoval
+		name    string
+		o       wtobV3OwnRemoval
+		c       identifierWToBCase
+		answers bool
+		needs   []rule
 	}{
-		{"the recorded v1 issue removal (b7ed98c7cc45ed8e)", recorded},
-		{"the recorded v1 document removal (fa3f20e660223987)", wtobV3DocumentOwnRemoval("own-session-subscriber-controls/v1-artifacts/person-scope/ordinary",
+		{name: "the recorded v1 issue removal (b7ed98c7cc45ed8e)", o: recorded, needs: []rule{wb10a, wb12e, wb13}},
+		{name: "the recorded v1 document removal (fa3f20e660223987)", o: wtobV3DocumentOwnRemoval("own-session-subscriber-controls/v1-artifacts/person-scope/ordinary",
 			"/api/v1/artifacts/{id}/subscribers/{session_id}", "ARC9DF59B6", "notifications.dispatch.document.ARC9DF59B6.own-3a5e97aa-md", "ar1os-3-person-scope-ordinary",
-			"224e5631-783d-4cc1-9172-e2359597642d", "dd58a410-668a-4f2c-b348-cefb4f6d9b56", 2, [2]int64{20, 21}, [2]int64{28, 29})},
-		{"the recorded v2 issue removal (ccf0d65312554a1f)", wtobV3IssueOwnRemoval("own-session-subscriber-controls/v2-issues/person-scope/ordinary",
-			"/api/v2/issues/{key}/subscribers/{session_id}", v2Issue, v2Project, "ar1os-2-person-scope-ordinary", 2, [2]int64{12, 13}, [2]int64{18, 19})},
-		{"the recorded v2 document removal (6a838565492e9ee5)", wtobV3DocumentOwnRemoval("own-session-subscriber-controls/v2-artifacts/person-scope/ordinary",
-			"/api/v2/artifacts/{id}/subscribers/{session_id}", "AR01C3EAAF", v2Doc, "ar1os-4-person-scope-ordinary", v2DocW, v2DocB, 2, [2]int64{26, 27}, [2]int64{38, 39})},
+			"224e5631-783d-4cc1-9172-e2359597642d", "dd58a410-668a-4f2c-b348-cefb4f6d9b56", 2, [2]int64{20, 21}, [2]int64{28, 29}), needs: []rule{wb12e, wb13}},
+		{name: "the recorded v2 issue removal (ccf0d65312554a1f)", o: wtobV3IssueOwnRemoval("own-session-subscriber-controls/v2-issues/person-scope/ordinary",
+			"/api/v2/issues/{key}/subscribers/{session_id}", v2Issue, v2Project, "ar1os-2-person-scope-ordinary", 2, [2]int64{12, 13}, [2]int64{18, 19}), needs: []rule{wb10a, wb12e, wb13}},
+		{name: "the recorded v2 document removal (6a838565492e9ee5)", o: wtobV3DocumentOwnRemoval("own-session-subscriber-controls/v2-artifacts/person-scope/ordinary",
+			"/api/v2/artifacts/{id}/subscribers/{session_id}", "AR01C3EAAF", v2Doc, "ar1os-4-person-scope-ordinary", v2DocW, v2DocB, 2, [2]int64{26, 27}, [2]int64{38, 39}), needs: []rule{wb12e, wb13}},
+		{name: "the recorded keyed v2 issue removal (11d8304cc0f8f50a)", o: issueKeyed, c: wtobV3KeyedOwnRemoval(issueKeyed, "ar1os-2-person-scope-2320-keyed"), answers: true,
+			needs: []rule{wb4a, wb4c, wb10a, wb12e, wb13}},
+		{name: "the recorded keyed v2 document removal (df5438bd2c4ec66e)", o: documentKeyed, c: wtobV3KeyedOwnRemoval(documentKeyed, "ar1os-4-person-scope-2834-keyed"), answers: true,
+			needs: []rule{wb4a, wb4c, wb12e, wb13}},
 	} {
-		wtobFxExpect(t, tc.name, true, tc.o.compare(t, compareWToB, tc.o.build(), false, builders...))
-		wtobFxExpect(t, tc.name+" in B-to-H", false, tc.o.compare(t, compareBToH, tc.o.build(), false, builders...))
-		wtobV3ExpectNamed(t, tc.name+" without WB-12e", "table:events", tc.o.compare(t, compareWToB, tc.o.build(), false, without...))
-	}
-
-	keyedBuilders := append(slices.Clone(builders), wtobWB4aAnswer, wtobWB4cAnswer)
-	for _, tc := range []struct {
-		name, key string
-		o         wtobV3OwnRemoval
-	}{
-		{"the recorded keyed v2 issue removal (11d8304cc0f8f50a)", "ar1os-2-person-scope-2320-keyed", wtobV3IssueOwnRemoval("own-session-subscriber-controls/v2-issues/person-scope/ordinary-keyed",
-			"/api/v2/issues/{key}/subscribers/{session_id}", v2Issue, v2Project, "ar1os-2-person-scope-keyed", 4, [2]int64{14, 15}, [2]int64{20, 21})},
-		{"the recorded keyed v2 document removal (df5438bd2c4ec66e)", "ar1os-4-person-scope-2834-keyed", wtobV3DocumentOwnRemoval("own-session-subscriber-controls/v2-artifacts/person-scope/ordinary-keyed",
-			"/api/v2/artifacts/{id}/subscribers/{session_id}", "AR01C3EAAF", v2Doc, "ar1os-4-person-scope-keyed", v2DocW, v2DocB, 4, [2]int64{28, 29}, [2]int64{40, 41})},
-	} {
-		c := wtobV3KeyedOwnRemoval(tc.o, tc.key)
-		wtobFxExpect(t, tc.name, true, tc.o.compare(t, compareWToB, c, true, keyedBuilders...))
-		wtobFxExpect(t, tc.name+" in B-to-H", false, tc.o.compare(t, compareBToH, c, true, keyedBuilders...))
-		wtobV3ExpectNamed(t, tc.name+" without WB-12e", "table:events", tc.o.compare(t, compareWToB, c, true, append(slices.Clone(without), wtobWB4aAnswer, wtobWB4cAnswer)...))
-		wtobFxExpect(t, tc.name+" without WB-4a", false, tc.o.compare(t, compareWToB, c, true, append(slices.Clone(builders), wtobWB4cAnswer)...))
-		wtobFxExpect(t, tc.name+" without WB-4c", false, tc.o.compare(t, compareWToB, c, true, append(slices.Clone(builders), wtobWB4aAnswer)...))
+		c := tc.c
+		if !tc.answers {
+			c = tc.o.build()
+		}
+		wtobFxExpect(t, tc.name, true, tc.o.compare(t, compareWToB, c, tc.answers, without(tc.needs, "")...))
+		wtobFxExpect(t, tc.name+" beside the rules it does not need", true, tc.o.compare(t, compareWToB, c, tc.answers, without(all, "")...))
+		wtobFxExpect(t, tc.name+" in B-to-H", false, tc.o.compare(t, compareBToH, c, tc.answers, without(tc.needs, "")...))
+		for _, r := range tc.needs {
+			res := tc.o.compare(t, compareWToB, c, tc.answers, without(tc.needs, r.id)...)
+			if r.id == "WB-12e" {
+				wtobV3ExpectNamed(t, tc.name+" without WB-12e", "table:events", res)
+				continue
+			}
+			wtobFxExpect(t, tc.name+" without "+r.id, false, res)
+		}
 	}
 
 	named := func(name string, edit func(o *wtobV3OwnRemoval)) {
@@ -505,11 +528,14 @@ func wtobV3ExpectNoEffects(t *testing.T, c identifierWToBCase, build wtobTestBui
 // wtobWB4cReplayRoutes are the keyed write routes of both builds whose row answers 204 (Shape
 // Status 204 in api/route_api_*.go at B and W), each as method, pattern and the path a case below
 // sends: every /api/v2 DELETE row so declared that /api/v2's rules bind, and every such POST, which
-// is a test hook here; keyedMethod keys both (api/request_keys.go:365-376 and
+// is a test hook here, at its /api/v1 path and at the /api/v2/_test path a hook also answers
+// (testHookRoutes and testHookV2Pattern, api/routes_versions.go:696-702,141-145 at B and
+// :661-667,141-145 at W). keyedMethod keys both (api/request_keys.go:365-376 and
 // api/decode_v2.go:295-297 at B, api/request_keys.go:349-360 at W), so B replays a B-created 204 of
 // each through replayStoredAnswer and deliverWriteAnswer. The daemon setting's row
-// (route_api_v2_projects_{key}_legion_daemon+delete.go) is of the INFRA-979 tree, which takes no key,
-// /api/v1 keys no DELETE or PUT, and the GitHub age hook is B's alone.
+// (route_api_v2_projects_{key}_legion_daemon+delete.go) is of the INFRA-979 tree, which takes no key;
+// a PUT or DELETE takes none at /api/v1 or at a hook's /api/v2/_test path, which is not decoded (only
+// a row's mount is, api/routes_versions.go:683 at B, :648 at W); and the GitHub age hook is B's alone.
 var wtobWB4cReplayRoutes = [][3]string{
 	{http.MethodDelete, "/api/v2/artifacts/{id}", "/api/v2/artifacts/d-1"},
 	{http.MethodDelete, "/api/v2/artifacts/{id}/subscribers/{session_id}", "/api/v2/artifacts/d-1/subscribers/ses-a"},
@@ -525,6 +551,10 @@ var wtobWB4cReplayRoutes = [][3]string{
 	{http.MethodPost, "/api/v1/artifacts/{id}/_test/hold-persistence", "/api/v1/artifacts/d-1/_test/hold-persistence"},
 	{http.MethodPost, "/api/v1/artifacts/{id}/_test/newer-content", "/api/v1/artifacts/d-1/_test/newer-content"},
 	{http.MethodPost, "/api/v1/artifacts/{id}/_test/outside-schema", "/api/v1/artifacts/d-1/_test/outside-schema"},
+	{http.MethodPost, "/api/v2/_test/artifacts/{id}/emptied-task", "/api/v2/_test/artifacts/d-1/emptied-task"},
+	{http.MethodPost, "/api/v2/_test/artifacts/{id}/hold-persistence", "/api/v2/_test/artifacts/d-1/hold-persistence"},
+	{http.MethodPost, "/api/v2/_test/artifacts/{id}/newer-content", "/api/v2/_test/artifacts/d-1/newer-content"},
+	{http.MethodPost, "/api/v2/_test/artifacts/{id}/outside-schema", "/api/v2/_test/artifacts/d-1/outside-schema"},
 }
 
 // wtobV3TestWB4cReplay holds the WB-4c amendment to the replay of

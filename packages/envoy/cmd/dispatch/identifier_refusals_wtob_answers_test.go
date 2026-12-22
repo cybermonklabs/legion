@@ -1377,14 +1377,16 @@ func wtobWB4cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 
 // wtobWB4cReplay permits the repeat, without the preference, of a key B created for a 204 that both
 // builds replay, on any keyed route (wtobWB4cReplayRoutes). B answers the kept answer of a key
-// through replayAnswer (keyAnswered, api/request_keys.go:1310-1311 at B), which rereads only a kept
-// post and otherwise calls replayStoredAnswer (:1495-1510), unless the route's own keyed replay
-// answers a key with a recovery point (keyRecovered, :1044-1045,1309). A route's keyed replay,
-// reread or resumes comes from keyedReplays (:225-239) or from its row's Replay, Reread, Resumes or
-// KeyedFor (:478-483), and no 204 row of api/route_api_*.go at B declares any of them, so B replays
-// every keyed 204 through replayStoredAnswer. That delivers the stored 204 through
-// deliverWriteAnswer, which merges the stored Vary lines and adds Prefer to a 2xx answer that is no
-// object (:1528-1537 and api/write_recipients.go:458-472 at B).
+// through replayAnswer (keyAnswered, api/request_keys.go:1310-1311 at B), unless the route resumes
+// its steps or its own keyed replay answers a key with a recovery point (:1042-1045,1309). A route's
+// keyed replay and resumes come from keyedReplays (:225-239, which v1Route copies onto an /api/v1
+// route, api/routes_versions.go:651 at B) or from its row's Replay, Resumes or KeyedFor (:478-483),
+// and no 204 row has any of them. replayAnswer rereads only a kept answer that names a post (:1497,
+// keyedAnswerPost, :298-299), which an empty 204 never does, whatever reread keyedRereads (:262-287,
+// copied at api/routes_versions.go:652) or a row gives the route, and otherwise calls
+// replayStoredAnswer (:1495-1510). So B replays every keyed 204 through replayStoredAnswer, which
+// delivers it through deliverWriteAnswer; that merges the stored Vary lines and adds Prefer to a 2xx
+// answer that is no object (:1528-1537 and api/write_recipients.go:458-472 at B).
 // W's replayStoredAnswer copies the headers its key stored (api/request_keys.go:1506-1515 at W):
 // those its handler set inside the keyed layer, which collects them apart (keyedAnswer.Header and
 // settleRequestKey, :1959-1971,1719-1729 at W), while both Vary lines come from writers outside it
