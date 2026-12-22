@@ -2148,6 +2148,297 @@ func TestAnInputACostLimitLeftUnseenStartsOneNextTurn(t *testing.T) {
 	}
 }
 
+// fenceDriverWrite takes the lease just before a matching write. The actual write still goes
+// to Postgres, which must refuse it under the old epoch.
+type fenceDriverWrite struct {
+	sessionlog.Log
+	t     *testing.T
+	kind  event.Kind
+	taken chan int64
+}
+
+func (l fenceDriverWrite) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error) {
+	if len(evs) != 1 || evs[0].Kind != l.kind {
+		return l.Log.Write(ctx, sid, epoch, evs...)
+	}
+	if err := l.Log.Release(ctx, sid, epoch); err != nil {
+		return nil, err
+	}
+	next, err := l.Log.Acquire(ctx, sid, "held until the first driver stops")
+	if err != nil {
+		return nil, err
+	}
+	seqs, err := l.Log.Write(ctx, sid, epoch, evs...)
+	if !errors.Is(err, sessionlog.ErrFenced) {
+		l.t.Errorf("%s write at epoch %d: got %v, want ErrFenced", evs[0].Kind, epoch, err)
+	}
+	l.taken <- next
+	return seqs, err
+}
+
+// A new driver stops a turn whose recorded spend reached the limit before a lease was lost.
+// It writes the missing cancel_applied once (or retains the one already committed), starts no
+// tool or model call for the old turn, and leaves a joined input that no reply saw for the next
+// turn. Control: omitting the resume check starts work on the old turn; checking during tail
+// replay queues a second cancellation when the first one already committed.
+func TestAResumedDriverStopsATurnLeftOverItsCostLimit(t *testing.T) {
+	t.Parallel()
+	for _, loss := range []string{"reply", "compaction", "after_cancel"} {
+		t.Run(loss, func(t *testing.T) {
+			r := newRig(t, rigOptions{lease: time.Minute})
+			const prompt = "You code."
+			r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [soft]\n---\n" + prompt + "\n")
+			unblock := filepath.Join(t.TempDir(), "joined")
+			var callsBeforeFence atomic.Int32
+			r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+				if req.system != prompt {
+					res := say("SUMMARY")
+					if loss == "compaction" {
+						res.Step.Usage.CostUSD = 1
+					}
+					return res, nil
+				}
+				if callsBeforeFence.Add(1) == 1 {
+					res := calls(toolCall{"first", "bash", fmt.Sprintf(`{"command":"until [ -f %s ]; do sleep 0.05; done; printf x"}`, unblock)})
+					res.Step.Usage.CostUSD = 1
+					return res, nil
+				}
+				res := calls(toolCall{"over", "bash", `{"command":"printf ran-after-the-limit"}`})
+				res.Step.Usage.CostUSD = 1
+				return res, nil
+			}
+
+			const limit = 2
+			taken := make(chan int64, 1)
+			_, stop := r.start("first", func(c *Config) {
+				c.CompactAt, c.CostLimit = 1, limit
+				// The fenced write, not lease renewal, must discover the loss of the lease.
+				c.Renew, c.Stop = time.Hour, 2*time.Hour
+				fenced := event.KindCancelApplied
+				if loss == "after_cancel" {
+					fenced = event.KindTurnEnded
+				}
+				c.Log = fenceDriverWrite{Log: r.log, t: t, kind: fenced, taken: taken}
+			})
+			sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+			first := r.send(sid, "first", "start the turn")
+			start := r.await(sid, "the first tool to start", kind(event.KindToolStarted))
+			wantInputs := []int64{first}
+			var joined int64
+			if loss == "compaction" {
+				joined = r.send(sid, "joined", "answer this too")
+			}
+			if err := os.WriteFile(unblock, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			takeover := testwait.Receive(t, "the first driver's write to be fenced", taken)
+			stop()
+			before := r.events(sid)
+			var committed int
+			for _, ev := range before {
+				switch ev.Kind {
+				case event.KindCancelApplied:
+					committed++
+				case event.KindToolPlanned:
+					if b := decode[event.ToolPlanned](t, ev); b.CallID == "t1s2_over" {
+						t.Errorf("the first driver planned the over-limit tool before losing its lease")
+					}
+				}
+			}
+			wantCommitted := 0
+			if loss == "after_cancel" {
+				wantCommitted = 1
+			}
+			if head := r.head(sid); head.OpenTurn != 1 || committed != wantCommitted {
+				t.Fatalf("before resume: open turn %d and %d cancellations, want turn 1 and %d; log %v",
+					head.OpenTurn, committed, wantCommitted, kinds(before))
+			}
+			if loss != "compaction" {
+				cp := decode[event.Checkpoint](t, r.await(sid, "a checkpoint with the first reply's spend", func(ev event.Event) bool {
+					return ev.Kind == event.KindCheckpoint && decode[event.Checkpoint](t, ev).Method == event.MethodSoft
+				}))
+				if cp.Turn == nil || cp.Turn.Usage.CostUSD != 1 {
+					t.Fatalf("checkpoint's turn: %+v, want $1 of the $2 limit before the tail", cp.Turn)
+				}
+			}
+			if err := r.log.Release(testwait.Context(t), sid, takeover); err != nil {
+				t.Fatal(err)
+			}
+
+			var ended atomic.Bool
+			var callsBeforeEnd atomic.Int32
+			r.start("second", func(c *Config) {
+				c.CostLimit = limit
+				c.Model = func(context.Context, agentloop.CallRequest) (agentloop.CallResult, error) {
+					if !ended.Load() {
+						callsBeforeEnd.Add(1)
+					}
+					return say("done"), nil
+				}
+				c.Stepped = func(_ uuid.UUID, _ core.State, e core.Event) {
+					if end, ok := e.(core.TurnEnded); ok && end.Turn == 1 {
+						ended.Store(true)
+					}
+				}
+			})
+			end := r.await(sid, "the resumed turn to end", turnEnded(1))
+			evs := r.events(sid)
+			if got := callsBeforeEnd.Load(); got != 0 {
+				t.Errorf("resumed over-limit turn made %d model calls, want none", got)
+			}
+			var cancellations int
+			cancelEpoch := end.Epoch
+			if loss == "after_cancel" {
+				cancelEpoch = start.Epoch
+			}
+			for _, ev := range evs {
+				switch ev.Kind {
+				case event.KindCancelApplied:
+					cancellations++
+					b := decode[event.CancelApplied](t, ev)
+					if b.Turn != 1 || b.Code != event.CodeCostLimit || ev.Epoch != cancelEpoch || ev.Seq >= end.Seq {
+						t.Errorf("unexpected cancellation at seq %d, epoch %d: %+v", ev.Seq, ev.Epoch, b)
+					}
+				case event.KindToolPlanned:
+					if ev.Epoch >= end.Epoch {
+						t.Errorf("resumed over-limit turn planned a tool at seq %d", ev.Seq)
+					}
+				case event.KindToolStarted:
+					if ev.Seq != start.Seq {
+						t.Errorf("resumed over-limit turn started a tool at seq %d", ev.Seq)
+					}
+				}
+			}
+			b := decode[event.TurnEnded](t, end)
+			if cancellations != 1 || end.Epoch <= takeover || b.Code != event.CodeCostLimit || b.Usage.CostUSD != limit ||
+				!slices.Equal(b.InputSeqs, wantInputs) {
+				t.Fatalf("resumed turn ended %s with %d cancellations, epoch %d, $%.2f and inputs %v; want cost_limit, 1 cancellation, epoch >%d, $%d and inputs %v",
+					b.Code, cancellations, end.Epoch, b.Usage.CostUSD, b.InputSeqs, takeover, limit, wantInputs)
+			}
+			if joined != 0 {
+				second := r.await(sid, "the joined input to start a new turn", func(ev event.Event) bool {
+					return ev.Kind == event.KindTurnStarted && decode[event.TurnStarted](t, ev).Turn == 2
+				})
+				if got := decode[event.TurnStarted](t, second).InputSeqs; !slices.Equal(got, []int64{joined}) {
+					t.Fatalf("turn 2 started with inputs %v, want the joined input %d alone", got, joined)
+				}
+			}
+		})
+	}
+}
+
+// A model reply that reaches the cost limit stops a pending retry or tool before either can start,
+// and its cancellation is recorded before a queued compaction can call the model. A final
+// answer from a fallback route still ends done. Controls: omit the check after an overflow,
+// queue the cancellation last, or judge each intermediate route reply as it is read.
+func TestTheLiveCostLimitPrecedesMoreWork(t *testing.T) {
+	t.Parallel()
+	const limit = 2
+	t.Run("overflow_retry", func(t *testing.T) {
+		r := newRig(t, rigOptions{lease: time.Minute})
+		r.agent("coder", "You code.")
+		var asked atomic.Int32
+		r.model.script = func(_ context.Context, _ request) (agentloop.CallResult, error) {
+			if asked.Add(1) == 1 {
+				res := agentloop.CallResult{Fault: agentloop.FaultLength, FinishRaw: "model_context_window_exceeded"}
+				res.Step.Usage = agentloop.Usage{Input: 10, Output: 10, CostUSD: limit, Metered: true}
+				return res, nil
+			}
+			return say("ran past the limit"), nil
+		}
+		r.start("driver", func(c *Config) { c.CostLimit = limit })
+		sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+		r.send(sid, "go", "go")
+		end := decode[event.TurnEnded](t, r.await(sid, "the overflow turn to end", turnEnded(1)))
+		if n := asked.Load(); n != 1 || end.Code != event.CodeCostLimit || end.Usage.CostUSD != limit {
+			t.Fatalf("the model was asked %d times; the turn ended %s at $%.2f, want one call and cost_limit at $%d",
+				n, end.Code, end.Usage.CostUSD, limit)
+		}
+	})
+	t.Run("queued_compaction", func(t *testing.T) {
+		r := newRig(t, rigOptions{lease: time.Minute})
+		const prompt = "You code."
+		r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [soft]\n---\n" + prompt + "\n")
+		inCall, release := make(chan struct{}), make(chan struct{})
+		var replies atomic.Int32
+		r.model.script = func(ctx context.Context, req request) (agentloop.CallResult, error) {
+			if req.system != prompt {
+				return say("SUMMARY"), nil
+			}
+			switch replies.Add(1) {
+			case 1:
+				res := calls(toolCall{"first", "bash", `{"command":"printf x"}`})
+				res.Step.Usage.CostUSD = 1
+				return res, nil
+			case 2:
+				close(inCall)
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return agentloop.CallResult{}, ctx.Err()
+				}
+				res := calls(toolCall{"over", "bash", `{"command":"printf ran-after-the-limit"}`})
+				res.Step.Usage.CostUSD = 1
+				return res, nil
+			default:
+				return say("done"), nil
+			}
+		}
+		r.start("driver", func(c *Config) { c.CostLimit = limit })
+		sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+		r.send(sid, "go", "go")
+		testwait.Receive(t, "the second model request", inCall)
+		if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, mustEvent(t, event.KindCompactRequested, event.AuthorGateway,
+			event.CompactRequested{DeliveryID: "compact-during-call", Method: event.MethodSoft}), sessionlog.AppendOpts{}); err != nil {
+			t.Fatal(err)
+		}
+		close(release)
+		end := r.await(sid, "the over-limit turn to end", turnEnded(1))
+		var cancels []int64
+		var checkpoint int64
+		for _, ev := range r.events(sid) {
+			switch ev.Kind {
+			case event.KindCancelApplied:
+				cancels = append(cancels, ev.Seq)
+			case event.KindCheckpoint:
+				if decode[event.Checkpoint](t, ev).Method == event.MethodSoft && checkpoint == 0 {
+					checkpoint = ev.Seq
+				}
+			}
+		}
+		if checkpoint == 0 {
+			t.Fatalf("no soft checkpoint answered the compact_requested; log %v", kinds(r.events(sid)))
+		}
+		if len(cancels) != 0 && checkpoint < cancels[0] {
+			t.Errorf("the soft checkpoint at seq %d committed before cancel_applied at seq %d", checkpoint, cancels[0])
+		}
+		if b := decode[event.TurnEnded](t, end); b.Code != event.CodeCostLimit || len(cancels) != 1 {
+			t.Fatalf("the turn ended %s with cancellations at %v, want cost_limit and one cancellation", b.Code, cancels)
+		}
+	})
+	t.Run("fallback_answers", func(t *testing.T) {
+		r := newRig(t, rigOptions{lease: time.Minute})
+		r.agent("coder", "You code.", "fake/m1", "fake/m2")
+		r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+			if req.model == "m1" {
+				res := agentloop.CallResult{Fault: agentloop.FaultRefusal, FinishRaw: "refusal"}
+				res.Step.Usage = agentloop.Usage{Input: 10, Output: 10, CostUSD: limit, Metered: true}
+				return res, nil
+			}
+			return say("answered by the fallback"), nil
+		}
+		r.start("driver", func(c *Config) { c.CostLimit = limit })
+		sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+		r.send(sid, "go", "go")
+		end := decode[event.TurnEnded](t, r.await(sid, "the fallback answer to end the turn", turnEnded(1)))
+		got := kinds(r.events(sid))
+		if end.Code != event.CodeDone || end.Model != "m2" || end.Usage.CostUSD != limit || slices.Contains(got, event.KindCancelApplied) {
+			t.Fatalf("the turn ended %s on %s at $%.2f; log %v; want done on m2 at $%d without cancel_applied",
+				end.Code, end.Model, end.Usage.CostUSD, got, limit)
+		}
+	})
+}
+
 // A model that gives every call the same id still has each call run once: the driver gives each a
 // session-unique id before it writes the reply. Control: a driver that keeps the model's ids takes
 // turn 2's call for turn 1's, plans nothing, and ends turn 2 with no tool run.
