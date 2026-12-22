@@ -189,7 +189,12 @@ class PageDataTest(unittest.TestCase):
             {'kind': 'tool_call', 'role': 'read', 'raw_line': 42, 'text': 'b', 'tool_call_id': 'same'},
             {'kind': 'tool_result', 'raw_line': 43, 'text': 'b output', 'tool_call_id': 'same'},
             {'kind': 'tool_call', 'role': 'read', 'raw_line': 44, 'text': 'c', 'tool_call_id': 'same (2)'},
-            {'kind': 'tool_result', 'raw_line': 45, 'text': 'c output', 'tool_call_id': 'same (2)'}]
+            {'kind': 'tool_result', 'raw_line': 45, 'text': 'c output', 'tool_call_id': 'same (2)'},
+            {'kind': 'tool_call', 'role': 'read', 'raw_line': 50, 'text': 'r.txt', 'tool_call_id': 'pair'},
+            {'kind': 'tool_call', 'role': 'bash', 'raw_line': 50, 'text': 'pwd', 'tool_call_id': 'pair'},
+            {'kind': 'tool_result', 'raw_line': 51, 'raw': {'content': 'r output', 'toolCallId': 'pair', 'toolName': 'read'}},
+            {'kind': 'tool_result', 'raw_line': 52, 'raw': {'content': 'r again', 'toolCallId': 'pair', 'toolName': 'read'}},
+            {'kind': 'tool_result', 'raw_line': 53, 'raw': {'content': 'pwd output', 'toolCallId': 'pair', 'toolName': 'bash'}}]
         [sample] = build_packet([(item, proposal(1))], 'fixture-week')['samples']
         messages = sample['messages']
         self.assertViewerShowsEveryResult(messages)
@@ -201,7 +206,7 @@ class PageDataTest(unittest.TestCase):
         self.assertEqual({shown[i]: text for i, text in results.items()},
                          {'x.txt': 'x output', 'ls': 'ls output', 'make check &': 'started',
                           'log.txt': 'now output', 'cut.txt': 'second try', 'a': 'a output', 'b': 'b output',
-                          'c': 'c output'})
+                          'c': 'c output', 'r.txt': 'r output', 'pwd': 'pwd output'})
         contents = [m['content'] for m in messages]
         for line, text in ((16, 'p output'), (17, 'q output')):
             self.assertIn(f'[Source line {line}]\n[Result of one of the tool calls twin above; the transcript gives them '
@@ -210,6 +215,8 @@ class PageDataTest(unittest.TestCase):
         self.assertEqual(contents[started + 1], '[Source line 21]\n[Result of the earlier tool call bg]\nfinished')
         now = contents.index('[Source line 25]\nnow output')
         self.assertEqual(contents[now + 1], '[Source line 24]\n[Result of the earlier tool call bg]\ncheck failed')
+        pwd = contents.index('[Source line 53]\npwd output')
+        self.assertEqual(contents[pwd + 1], '[Source line 52]\n[Result of the earlier tool call pair]\nr again')
 
     def test_export_keeps_long_parts_of_one_line_apart(self):
         from export import build_packet

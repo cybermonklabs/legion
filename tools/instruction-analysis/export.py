@@ -130,24 +130,25 @@ def _viewable(pairs):
     # Inspect's viewer groups the tool results that follow a message under that message, finds each
     # call's result by ID among them, and takes the first call of an ID and the first result of a
     # call. A repeated call ID gets a numbered copy, unused by any call of the sample, for each later
-    # call. A result goes under the one call of its message that it can belong to: the call of its
-    # ID with no result yet, or of those the one whose tool the result names. Any other result is
-    # shown after its group as text that names its call ID, so no result is placed under a call the
-    # transcript does not tie it to, and the group's other results keep their calls.
+    # call. A result goes under a call of its message only when exactly one call there can have given
+    # it: of the calls of its ID, the one whose tool the result names, or the only one, and only if
+    # that call has no result in the group yet. Any other result is shown after its group as text
+    # that names its call ID, so no result is placed under a call the transcript does not tie it to,
+    # and the group's other results keep their calls.
     used = {call['id'] for message, _ in pairs for call in message.get('tool_calls', [])}
     copies, tool, open_calls, answered, out, late = {}, {}, set(), set(), [], []
     for message, row in pairs:
         if message['role'] == 'tool':
             original = message['tool_call_id']
-            candidates = [i for i in copies.get(original, []) if i in open_calls and i not in answered]
-            named = [i for i in candidates if message.get('function') and tool[i] == message['function']]
-            match = named if len(named) == 1 else candidates
-            if len(match) == 1:
+            compatible = [i for i in copies.get(original, []) if i in open_calls]
+            named = [i for i in compatible if tool[i] == message.get('function')]
+            match = named or compatible
+            if len(match) == 1 and match[0] not in answered:
                 answered.add(match[0])
                 out.append(({**message, 'tool_call_id': match[0]}, row))
                 continue
             marker = 'Failed result' if 'error' in message else 'Result'
-            where = (f'one of the tool calls {original} above; the transcript gives them one ID' if match
+            where = (f'one of the tool calls {original} above; the transcript gives them one ID' if len(match) > 1
                      else f'the earlier tool call {original}')
             late.append(({'role': 'assistant', 'content': f'[{marker} of {where}]\n' + message['content']}, row))
             continue
