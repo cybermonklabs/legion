@@ -1037,6 +1037,40 @@ func TestARefusalCarriesABoundedPartOfWhatTheShimWrote(t *testing.T) {
 		})
 	})
 
+	for _, tc := range []struct {
+		name   string
+		answer func(id, reason string) shimwire.Frame
+	}{
+		{"the shim refuses an unpushed-work read", func(id, reason string) shimwire.Frame {
+			return shimwire.ReadUnpushedResult{ID: id, Error: reason}
+		}},
+		{"the harness refuses a forwarded unpushed-work read", func(id, reason string) shimwire.Frame {
+			return shimwire.Response{ID: id, Command: shimwire.TypeReadUnpushed, Error: reason}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			paneBubble(t, func(t *testing.T, h *harness) {
+				p := h.connect(testToken)
+				conn := h.conn()
+				wrote := mark + strings.Repeat("Q", 1<<20)
+				result := async(func() error {
+					_, err := conn.ReadUnpushed(context.Background(), runtime.UnpushedRead{Issue: "ACME-1"}, 3*time.Second)
+					return err
+				})
+				request := p.expect(shimwire.TypeReadUnpushed).(shimwire.ReadUnpushed)
+				p.sendChunked("unpushed-refused-1", mustJSON(t, tc.answer(request.ID, wrote)))
+				err := awaitResult(t, result)
+				var refused *RefusedError
+				if !errors.As(err, &refused) || refused.Command != shimwire.TypeReadUnpushed || refused.Outcome != "" {
+					t.Fatalf("ReadUnpushed = %v, want a read-unpushed refusal carrying no turn outcome", err)
+				}
+				paneusertest.CutToTheBound(t, refused.Reason, mark, "Q", len(wrote))
+				paneusertest.CutToTheBound(t, err.Error(), mark, "Q", len(wrote))
+			})
+		})
+	}
+
 	t.Run("a refusal of a workspace read the shim cut to its two ends", func(t *testing.T) {
 		t.Parallel()
 		lock := filepath.Join(t.TempDir(), "index.lock")
@@ -1421,6 +1455,77 @@ func TestAnUnansweredWorkspaceReadEndsAtItsBudgetAndTheRPCTimeout(t *testing.T) 
 	}
 	if h.conn() != conn {
 		t.Fatal("the claim's connection after the unanswered read is not the same open connection")
+	}
+}
+
+// A project release's read returns the shim's answer, not workspace data or a launch failure.
+func TestReadUnpushedAsksTheShimAndReadsItsResult(t *testing.T) {
+	asked := runtime.UnpushedRead{
+		Issue: "ACME-945", Merged: true, Sessions: []string{"019a3f2e.implementer", "ses_reviewer"},
+		MergedHeads: []string{"0123456789abcdef0123456789abcdef01234567"},
+	}
+	read := func(t *testing.T, answer func(id string) shimwire.Frame) (shimwire.ReadUnpushed, runtime.UnpushedWork, error) {
+		t.Helper()
+		h := startListener(t, harnessOptions{})
+		p := h.connect(testToken)
+		var work runtime.UnpushedWork
+		result := async(func() (err error) {
+			work, err = h.conn().ReadUnpushed(context.Background(), asked, 3*time.Second)
+			return err
+		})
+		request := p.expect(shimwire.TypeReadUnpushed).(shimwire.ReadUnpushed)
+		p.send(answer(request.ID))
+		return request, work, awaitResult(t, result)
+	}
+	t.Run("the shim's count and flag", func(t *testing.T) {
+		request, work, err := read(t, func(id string) shimwire.Frame {
+			return shimwire.ReadUnpushedResult{ID: id, OK: true, Commits: 2, WorkingCopyChanged: true}
+		})
+		if request.ID == "" || request.Issue != asked.Issue || !request.Merged || !slices.Equal(request.Sessions, asked.Sessions) ||
+			!slices.Equal(request.MergedHeads, asked.MergedHeads) || request.TimeoutMs != 3000 {
+			t.Fatalf("read-unpushed frame = %#v, want %+v within 3000 ms", request, asked)
+		}
+		if err != nil || work != (runtime.UnpushedWork{Commits: 2, WorkingCopyChanged: true}) {
+			t.Fatalf("ReadUnpushed = %#v, %v; want the shim's 2 commits and its changed working copy", work, err)
+		}
+	})
+	t.Run("a session name the frame's rule refuses", func(t *testing.T) {
+		h := startListener(t, harnessOptions{})
+		h.connect(testToken)
+		refused := runtime.UnpushedRead{Issue: "ACME-945", Sessions: []string{`ses") | all() | ("`}}
+		if _, err := h.conn().ReadUnpushed(context.Background(), refused, 3*time.Second); !errors.Is(err, shimwire.ErrMalformedFrame) {
+			t.Fatalf("ReadUnpushed of %+v = %v, want the frame refused as malformed before it is sent", refused, err)
+		}
+	})
+	for _, tc := range []struct {
+		name   string
+		reason string
+		answer func(id, reason string) shimwire.Frame
+	}{
+		{"the shim refuses the read", "worker-shim: LEGION_WORKSPACE is not set; no workspace to read for unpushed work",
+			func(id, reason string) shimwire.Frame {
+				return shimwire.ReadUnpushedResult{ID: id, Error: reason}
+			}},
+		{"an older shim forwards the read and OMP refuses the command it does not know", "Unknown command: read-unpushed",
+			func(id, reason string) shimwire.Frame {
+				return shimwire.Response{ID: id, Command: shimwire.TypeReadUnpushed, Success: false, Error: reason}
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, work, err := read(t, func(id string) shimwire.Frame { return tc.answer(id, tc.reason) })
+			var refused *RefusedError
+			if !errors.As(err, &refused) || refused.Command != shimwire.TypeReadUnpushed {
+				t.Fatalf("ReadUnpushed = %#v, %v; want a RefusedError naming %s", work, err, shimwire.TypeReadUnpushed)
+			}
+			if reason := runtime.RefusalReason(err); reason != tc.reason {
+				t.Fatalf("runtime.RefusalReason(%v) = %q, want the far side's words %q", err, reason, tc.reason)
+			}
+			for _, sentinel := range []error{runtime.ErrPromptRefused, runtime.ErrTokenRefused} {
+				if errors.Is(err, sentinel) {
+					t.Fatalf("a refused read is %v", sentinel)
+				}
+			}
+		})
 	}
 }
 
