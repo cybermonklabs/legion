@@ -188,14 +188,7 @@ func TestABootServesARecordedDefaultBranchThroughARateLimitAndReadsItAgainAfterT
 		return time.Now()
 	}
 	var reset atomic.Int64
-	limit := spendsOnce("zeta/tools", time.Minute, &reset)
-	readAgain := make(chan time.Time, 1)
-	github := newLimitedGitHub(t, limitedBoth, func(w http.ResponseWriter, repo string, read int) bool {
-		if repo == "zeta/tools" && read == 2 {
-			readAgain <- now()
-		}
-		return limit(w, repo, read)
-	})
+	github := newLimitedGitHub(t, limitedBoth, spendsOnce("zeta/tools", time.Minute, &reset))
 	logs := &syncBuffer{}
 	var armed atomic.Pointer[time.Time]
 	tick := make(chan time.Time, 1)
@@ -249,18 +242,23 @@ func TestABootServesARecordedDefaultBranchThroughARateLimitAndReadsItAgainAfterT
 	if due := w.heldDue(); deadline.Before(due) || deadline.Before(resetAt) || deadline.After(resetAt.Add(10*time.Second)) {
 		t.Fatalf("refresher armed at %s for a limit due at %s; want the reset at %s", deadline, due, resetAt)
 	}
+	releasedAt := time.Now()
 	advanced.Store(&deadline)
 	tick <- deadline
-	if at := testwait.Receive(t, "the refreshed GitHub read", readAgain); at.Before(resetAt) || at.After(resetAt.Add(10*time.Second)) {
-		t.Fatalf("GitHub was read again at %s; want one read soon after the limit's reset at %s", at, resetAt)
-	}
 
 	testwait.Eventually(t, "zeta/tools read from GitHub again after the limit's reset", func() bool {
 		kept, ok := w.defaultBranches.Kept("zeta/tools")
 		return ok && kept.DefaultBranch == "trunk"
 	})
-	if reads := github.readsOf("zeta/tools"); len(reads) != 2 {
+	reads := github.readsOf("zeta/tools")
+	if len(reads) != 2 {
 		t.Fatalf("GitHub was read for zeta/tools %d times; want the refused read and one more", len(reads))
+	}
+	// The simulated clock stops at deadline. Use the server's wall-clock arrival
+	// to include real delays between firing the tick and making the HTTP read.
+	latest := releasedAt.Add(resetAt.Add(10 * time.Second).Sub(deadline))
+	if reads[1].Before(releasedAt) || reads[1].After(latest) {
+		t.Fatalf("GitHub was read again at %s; want one read between %s and %s", reads[1], releasedAt, latest)
 	}
 	if !recordsOn(w, "zeta/tools") {
 		t.Fatal("zeta/tools is not recorded on after its read again")
