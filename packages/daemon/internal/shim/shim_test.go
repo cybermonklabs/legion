@@ -59,7 +59,7 @@ func TestMain(m *testing.M) {
 	}
 	// The tests run real git and jj, in the shim's workspace read (fixtureenv.MustGuard).
 	fixtureenv.MustGuard()
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // fakeOMPCopy is the path of this test binary, which a test runs as the fake OMP with fakeOMPEnv=1

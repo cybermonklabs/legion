@@ -57,7 +57,7 @@ func TestMain(m *testing.M) {
 		peer(mode)
 		return
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // serveMCP is a stdio MCP server whose one tool is addedTool.
