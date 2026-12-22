@@ -212,7 +212,7 @@ func TestCommandReviewReleasesOnlyExplicitlyTickedRows(t *testing.T) {
 		name  string
 		ticks []commandTick
 	}{
-		{name: "only_first_row_ticked", ticks: []commandTick{{Row: 0, Tick: true}}},
+		{name: "only_first_row_released", ticks: []commandTick{{Row: 0, Tick: true}, {Row: 2, Tick: true}}},
 		{name: "no_rows_sent"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -221,7 +221,9 @@ func TestCommandReviewReleasesOnlyExplicitlyTickedRows(t *testing.T) {
 			second := w.newChild(t, "Second chart", first)
 			change0 := e4Rename(t, first, "First public chart")
 			change1 := e4Rename(t, second, "Second public chart")
-			path, client := w.propose(t, "Publish the two charts", change0, change1)
+			third := w.newChild(t, "Third chart", first)
+			change2 := e4Rename(t, third, "Third public chart", 1)
+			path, client := w.propose(t, "Publish the three charts", change0, change1, change2)
 			plan := w.readPlan(t, path)
 			before := w.issues(t)
 			res := w.review(t, path, plan, tc.ticks...)
@@ -251,7 +253,7 @@ func TestCommandReviewReleasesOnlyExplicitlyTickedRows(t *testing.T) {
 				return
 			}
 
-			requireCommandStatus(t, "review with only the first row ticked", res, http.StatusOK)
+			requireCommandStatus(t, "review with an explicitly ticked dependent of an omitted row", res, http.StatusOK)
 			run, step := claimCommandRows(t, client, plan.Run, []int{0})
 			row := run.Rows[0]
 			answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
@@ -268,6 +270,7 @@ func TestCommandReviewReleasesOnlyExplicitlyTickedRows(t *testing.T) {
 				Row: &agentwire.PlanRow{Plan: plan.Number, Row: 1}, Tool: change1.Tool, Arguments: change1.Arguments})
 			requireAgentCode(t, err, agentwire.CodeWriteNotApproved)
 			e4IssueTitle(t, w.alice, second, "", "Second chart")
+			e4IssueTitle(t, w.alice, third, "", "Third chart")
 			w.unchanged(t, afterFirst)
 		})
 	}
@@ -293,6 +296,71 @@ func TestSignedCookieCommandApproval(t *testing.T) {
 	}
 	applyCommandRows(t, client, plan.Run, []int{0})
 	e4IssueTitle(t, w.alice, issue, "", "Published chart")
+}
+
+func TestSignedCookieCommandApprovalRechecksAfterThePlanFrame(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, revoke string
+	}{
+		{name: "unchanged"},
+		{name: "generation_revoked", revoke: `update user_sessions set generation = generation + 1 where login = $1`},
+		{name: "membership_ended", revoke: `update people set refresh_token = null, confirmed_at = null where email = $1`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newCommandWitness(t)
+			issue := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished chart")
+			path, client := w.propose(t, "Publish the chart title", e4Rename(t, issue, "Published chart"))
+			plan := w.readPlan(t, path)
+			before := w.issues(t)
+			ctx := t.Context()
+			holder, err := w.db.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(ctx)
+			if _, err := holder.Exec(ctx, `lock table going_run_events in share mode`); err != nil {
+				t.Fatal(err)
+			}
+			req := newDispatchRequest(t, http.MethodPut, path+"/plan-review", map[string]any{
+				"decision": "approve", "plan": plan.Number, "version": plan.Version, "rows": []commandTick{{Row: 0, Tick: true}},
+			}, "")
+			responses := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				res := httptest.NewRecorder()
+				w.alice.ServeHTTP(res, req)
+				responses <- res
+			}()
+			waitForDatabaseLocks(t, holder, 1)
+			if tc.revoke != "" {
+				if tag, err := holder.Exec(ctx, tc.revoke, commandWitnessAlice); err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("change the reviewer's sign-in: %s (%v)", tag, err)
+				}
+			}
+			if err := holder.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			res := awaitResponse(t, responses)
+			w.unchanged(t, before)
+			if tc.revoke == "" {
+				requireCommandStatus(t, "review with unchanged sign-in", res, http.StatusOK)
+				applyCommandRows(t, client, plan.Run, []int{0})
+				e4IssueTitle(t, w.alice, issue, "", "Published chart")
+				return
+			}
+			requireCommandStatus(t, "review after its sign-in ended", res, http.StatusConflict)
+			var state, version string
+			var keptApproval bool
+			if err := w.db.Pool.QueryRow(ctx, `select state, version, approver_kind is not null
+				from going_plans where run_id = $1::uuid and plan = $2`, plan.Run, plan.Number).
+				Scan(&state, &version, &keptApproval); err != nil {
+				t.Fatal(err)
+			}
+			if state != "waiting" || version != plan.Version || keptApproval {
+				t.Fatalf("refused review left a plan change: %s %s approval=%t", state, version, keptApproval)
+			}
+		})
+	}
 }
 
 func TestSignedCookieCommandUndo(t *testing.T) {

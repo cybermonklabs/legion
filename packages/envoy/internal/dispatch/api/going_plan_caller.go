@@ -315,6 +315,12 @@ func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallR
 		err = goingrun.PlanFrame(ctx, tx, req.Run, plan.Number, plan.State)
 	}
 	if err == nil {
+		if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
+			return refusal
+		}
+		err = goingrun.ResumePlan(ctx, tx, req.Run, "waiting")
+	}
+	if err == nil {
 		err = tx.Commit(ctx)
 	}
 	if err != nil {
@@ -337,7 +343,7 @@ func (s *server) confirmGoingApproval(ctx context.Context, q queryer, run string
 		return errGoingMutation
 	}
 	approval.kind = *kind
-	return s.confirmGoingSignIn(ctx, approval)
+	return s.confirmGoingSignInOn(ctx, q, approval)
 }
 
 func (s *server) serveGoingWrite(ctx context.Context, caller resolvedCaller, call goingplan.Call, mutation *goingRouteMutation) agentwire.CallAnswer {

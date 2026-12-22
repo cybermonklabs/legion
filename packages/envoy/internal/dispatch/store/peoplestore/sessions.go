@@ -11,6 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// RowQuerier reads a sign-in record on a pool or on the caller's transaction.
+type RowQuerier interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
 // PgSessionStore records the generation used to revoke signed browser sessions. Its errors say
 // what failed and never whose login it was, as PgPeopleStore's do: a caller that logs one and
 // means to name the person names the login beside it, as the sign-in routes' lines do, and one
@@ -56,8 +61,14 @@ func (s *PgSessionStore) CurrentSessionGeneration(ctx context.Context, login str
 	if s == nil || s.pool == nil {
 		return 0, false, errors.New("read session generation: Postgres pool required")
 	}
+	return s.CurrentSessionGenerationOn(ctx, s.pool, login)
+}
+
+// CurrentSessionGenerationOn rechecks the session on the connection already
+// held by a command transaction.
+func (s *PgSessionStore) CurrentSessionGenerationOn(ctx context.Context, q RowQuerier, login string) (int64, bool, error) {
 	var generation int64
-	if err := s.pool.QueryRow(ctx, `select generation from user_sessions where login = $1`, login).Scan(&generation); err != nil {
+	if err := q.QueryRow(ctx, `select generation from user_sessions where login = $1`, login).Scan(&generation); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return 0, false, nil
 		}

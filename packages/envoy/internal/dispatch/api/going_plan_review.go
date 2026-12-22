@@ -145,7 +145,7 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 	if _, err := s.goingGrantCallerOn(ctx, tx, id, until, true); err != nil {
 		return nil, errorf(apicode.GoingPlanChanged, "the run's original sign-in ended during review")
 	}
-	if err := s.confirmGoingSignIn(ctx, signIn); err != nil {
+	if err := s.confirmGoingSignInOn(ctx, tx, signIn); err != nil {
 		return nil, err
 	}
 	// Check access once more after any blocking frame append or sign-in check.
@@ -163,8 +163,12 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 }
 
 func (s *server) confirmGoingSignIn(ctx context.Context, grant goingGrant) error {
+	return s.confirmGoingSignInOn(ctx, nil, grant)
+}
+
+func (s *server) confirmGoingSignInOn(ctx context.Context, q queryer, grant goingGrant) error {
 	if grant.kind == goingGrantSignIn {
-		if err := s.goingSignInStands(ctx, grant, true); err != nil {
+		if err := s.goingSignInStands(ctx, q, grant, true); err != nil {
 			return errorf(apicode.GoingPlanChanged, "your sign-in ended")
 		}
 	}

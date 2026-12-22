@@ -61,7 +61,7 @@ func Review(ctx context.Context, plan Plan, ticks []Tick, backend Backend) (Plan
 			continue
 		}
 		tick, explicit := selected[i]
-		if explicit && !*tick.Tick || blockedByOmitted(row, next.Rows) {
+		if !explicit || !*tick.Tick || blockedByOmitted(row, next.Rows) {
 			next.Rows[i].State = "skipped"
 			continue
 		}

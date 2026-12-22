@@ -64,6 +64,11 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 	default:
 		return answer, goingAgentRefusal(agentwire.CodeBadRequest, "unsupported call kind %q", request.Kind)
 	}
+	// A refreshed row parked the run and cleared this very lease in its
+	// transaction. Report the review wait, not the stale lease it caused.
+	if refusal != nil && refusal.Code == agentwire.CodeRowWaits {
+		return agentwire.CallAnswer{}, refusal
+	}
 	if _, lost := a.authorizeCall(ctx, request); lost != nil {
 		return agentwire.CallAnswer{}, lost
 	}
