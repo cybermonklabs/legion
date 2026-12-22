@@ -9563,6 +9563,16 @@
       "test": "TestLean_Witnesses_SignOffSettleUnfixed_close_premises"
     },
     {
+      "name": "Workflow.Faults.SignOffBeforeJoin.plant_takes",
+      "module": "Cores.Workflow.Faults.SignOffBeforeJoin",
+      "test": "TestLean_Faults_SignOffBeforeJoin_plant_takes"
+    },
+    {
+      "name": "Workflow.Faults.SignOffBeforeJoin.copy_refuses",
+      "module": "Cores.Workflow.Faults.SignOffBeforeJoin",
+      "test": "TestLean_Faults_SignOffBeforeJoin_copy_refuses"
+    },
+    {
       "name": "Workflow.SignOffJoined.passHead_signOff",
       "module": "Cores.Workflow.SignOffJoined",
       "test": "TestLean_SignOffJoined_passHead_signOff"
@@ -9636,16 +9646,6 @@
       "name": "Workflow.Faults.SignOffRefused.plant_acceptance_alone",
       "module": "Cores.Workflow.Faults.SignOffRefused",
       "test": "TestLean_Faults_SignOffRefused_plant_acceptance_alone"
-    },
-    {
-      "name": "Workflow.Faults.SignOffBeforeJoin.plant_takes",
-      "module": "Cores.Workflow.Faults.SignOffBeforeJoin",
-      "test": "TestLean_Faults_SignOffBeforeJoin_plant_takes"
-    },
-    {
-      "name": "Workflow.Faults.SignOffBeforeJoin.copy_refuses",
-      "module": "Cores.Workflow.Faults.SignOffBeforeJoin",
-      "test": "TestLean_Faults_SignOffBeforeJoin_copy_refuses"
     },
     {
       "name": "Workflow.Faults.SignOffJoinedReplaces.copy_forward",

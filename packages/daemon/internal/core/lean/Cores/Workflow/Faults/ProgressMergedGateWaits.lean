@@ -373,7 +373,7 @@ private def reportOnGate (gate : Stepping → Nat → Bool × Stepping) (st0 : S
     if !runsAt s stands r.role then
       return reportOn.fin st (refuse st 409 "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue))
     else if r.entry > entry.entry then
-      return reportOn.fin st (refuse st 409 "HANDOFF_STALE_ENTRY" (unraisedEntryWords s.issue r.role stands entry.entry))
+      return reportOn.fin st (refuse st 409 "HANDOFF_STALE_ENTRY" (unraisedEntryWords s.issue r.role stands entry.entry r.entry))
     let (word, _) := handoffOf stands
     let clause := behindClause (word != "") r.commit s.pullRequest.head entry.movedBack
     if clause != "" then
@@ -390,7 +390,7 @@ private def reportOnGate (gate : Stepping → Nat → Bool × Stepping) (st0 : S
           st := (emit st { (default : Effect) with kind := EffectOweEntry, owe := { owed with resent := true } }).2
         else
           st := owe st EffectOweEntry owed
-      return reportOn.fin st (refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry clause))
+      return reportOn.fin st (refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause))
   let reported := reportedPhase s r stands
   if reported == stands && !reportPlaced s t place r then
     return reportOn.fin st (refuse st 409 "HANDOFF_NOT_CURRENT_STEP" (notCurrentStepWords r.role t.id s.issue t.«at» stands))
