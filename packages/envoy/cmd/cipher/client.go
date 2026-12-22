@@ -433,14 +433,12 @@ type RequestResult struct {
 	JudgeDeciding bool `json:"judge_deciding"`
 }
 
-// createRequestBody is POST /v1/requests's exact shape in the broker's HTTP API: a signed
-// request object plus one optional, unsigned field, session_id, used for wake and diagnostics.
-// The v8 top-level
-// "secrets"/"reason"/"issue" fields are gone — they live inside the signed request object instead,
-// as does a run's target (its one detail's locations).
+// createRequestBody carries the signed request, the optional session identifier for wake and
+// diagnostics, and the optional predecessor grant identifier for renewal.
 type createRequestBody struct {
 	Request   string  `json:"request"`
 	SessionID *string `json:"session_id"`
+	Replaces  string  `json:"replaces,omitempty"`
 }
 
 // CreateRequest builds and signs a credential-request object carrying one
@@ -452,6 +450,10 @@ type createRequestBody struct {
 // "print the response body verbatim" requirement. Each retry builds the signed object again so
 // it is current and names the key the session now holds.
 func (c *client) CreateRequest(ctx context.Context, signer Signer, names []string, reason string, lifetimeSeconds *int, sessionID string, locations []string) (RequestResult, []byte, error) {
+	return c.createRequest(ctx, signer, names, reason, lifetimeSeconds, sessionID, locations, "")
+}
+
+func (c *client) createRequest(ctx context.Context, signer Signer, names []string, reason string, lifetimeSeconds *int, sessionID string, locations []string, replaces string) (RequestResult, []byte, error) {
 	build := func() ([]byte, error) {
 		requestObject, err := signer.SignRequestObject(c.baseURL, names, reason, lifetimeSeconds, locations)
 		if err != nil {
@@ -461,7 +463,7 @@ func (c *client) CreateRequest(ctx context.Context, signer Signer, names []strin
 		if sessionID != "" {
 			sessionIDPtr = &sessionID
 		}
-		return json.Marshal(createRequestBody{Request: requestObject, SessionID: sessionIDPtr})
+		return json.Marshal(createRequestBody{Request: requestObject, SessionID: sessionIDPtr, Replaces: replaces})
 	}
 	raw, err := cipherclient.RetryPolicyStale(ctx, nil, "request a grant", func(ctx context.Context) ([]byte, error) {
 		_, raw, err := c.doProofBuilt(ctx, signer, http.MethodPost, "/v1/requests", build)
@@ -595,8 +597,7 @@ type AirlockRelease struct {
 	// one after another, all of which the trust bundle takes. The proxy signs a certificate for
 	// each host it carries a request to.
 	CACertificate string `json:"ca_certificate"`
-	// The password every proxy connection authenticates with: one of this grant's own
-	// placeholders, the first (name, slot) pair in sorted order.
+	// Send this in the proxy URL, not as the value of a held name.
 	ProxyPassword string `json:"proxy_password"`
 	// Each name the airlock holds back, by the name the command knows it as.
 	Names map[string]AirlockName `json:"names"`

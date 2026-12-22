@@ -18,8 +18,8 @@ import (
 
 // openOnScanClock opens the registry on conn as Open does, with options, and returns what Open
 // returned; a registry it returns is stopped when the test ends. Every Open of this package's tests
-// goes through it but the role claim scan's own cases (role_claim_scan_test.go) and
-// TestOpenFailsWhenTheRoleRevisionScanStalls, which move the scan's clock themselves.
+// goes through it but the role claim scan's own cases (role_claim_scan_test.go), which move the
+// scan's clock themselves.
 //
 // Open's role claim scan (scanRoleClaims) runs on a clocktest fake of the helper's own
 // (withRoleScanSeams), which nothing but the helper moves, so no timer of the scan's fires on the
@@ -97,8 +97,7 @@ func openOnScanClock(t testing.TB, ctx context.Context, conn *natsgo.Conn, optio
 // scanPace is what a driver of the role claim scan's fake clock reads of the scan through its seams
 // (began, counted): how many runs have begun, how many of their watches have been made or refused,
 // and the scan's start, which its deadline is roleClaimScanDeadline after. openOnScanClock keeps
-// one, and so does each of the scan's own cases and TestOpenFailsWhenTheRoleRevisionScanStalls
-// (scanProbe).
+// one, and so does each of the scan's own cases (scanProbe).
 type scanPace struct {
 	mu      sync.Mutex
 	runs    int
@@ -169,8 +168,7 @@ func (p *scanPace) nextPoll(now time.Time, armed []time.Time) (time.Time, bool) 
 }
 
 // anyPoll is nextPoll with no bound at the deadline, for a driver that moves the fake itself
-// (role_claim_scan_test.go, TestOpenFailsWhenTheRoleRevisionScanStalls), which may have moved the
-// fake past the deadline before its run ended.
+// (role_claim_scan_test.go), which may have moved the fake past the deadline before its run ended.
 func (p *scanPace) anyPoll(now time.Time, armed []time.Time) (time.Time, bool) {
 	between, deadline := p.between()
 	if !between {

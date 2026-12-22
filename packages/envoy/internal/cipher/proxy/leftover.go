@@ -29,11 +29,10 @@ type placeholderPrefix struct {
 	leftBounded bool
 }
 
-// placeholderPrefixes is the default prefix and every distinct placeholder_prefix the kinds part
-// names. The default remains first and unbounded; a kind prefix equal to it does not add a bounded
-// second interpretation.
+// placeholderPrefixes recognizes credentials that must not leave the proxy, including
+// placeholders with a prefix of their own and the Basic password.
 func placeholderPrefixes(rules proxyrules.Rules) []placeholderPrefix {
-	prefixes := []placeholderPrefix{{text: placeholder.Prefix}}
+	prefixes := []placeholderPrefix{{text: placeholder.Prefix}, {text: placeholder.ProxyPasswordPrefix}}
 	for _, kind := range rules.Kinds {
 		if kind.PlaceholderPrefix == "" || kind.PlaceholderPrefix == placeholder.Prefix {
 			continue
