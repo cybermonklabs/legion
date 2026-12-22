@@ -73,7 +73,8 @@ func (s *Postgres) EndRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, id, c
 	return written.RowsAffected() == 1, nil
 }
 
-// RunOfWait resolves a timer or news report to the stored run that owns its wait id.
+// RunOfWait resolves a wait's timer, and a send guard's check of a wait id, to the stored run that
+// owns that id. A news report reads its wait by its claim as well (RunOfClaimWait).
 func (s *Postgres) RunOfWait(ctx context.Context, tx pgx.Tx, issue, id string) (Run, bool, error) {
 	if issue == "" || id == "" {
 		return Run{}, false, errors.New("read a wait: its issue and id are required")

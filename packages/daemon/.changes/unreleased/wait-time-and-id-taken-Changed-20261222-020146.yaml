@@ -9,4 +9,4 @@ body: >-
   the retro's agent while that run is open (daemon API contract entry `20261222015927`).
 time: 2026-12-22T02:01:46Z
 custom:
-    Issue: INFRA-3570
+    Issue: wait-time-and-id-taken
