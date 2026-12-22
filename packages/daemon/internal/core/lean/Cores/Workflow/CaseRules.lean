@@ -439,7 +439,7 @@ theorem stepOfRole_rule (t : Task) (role : String) : stepOfRole t role = stepPla
   obtain ⟨a, b⟩ := F
   cases a <;> rfl
 
-/-- doc.go:465-467, r's run at its entry: the first run, in Runs' order, of r.Claim and r.Role at r.Entry, where r names
+/-- doc.go:466-467, r's run at its entry: the first run, in Runs' order, of r.Claim and r.Role at r.Entry, where r names
 a claim and r.Entry is above 0; none otherwise. -/
 def runAtEntryOf (runs : List Run) (r : Report) : Option Run :=
   if r.claim = "" ∨ r.entry ≤ 0 then none
@@ -549,7 +549,7 @@ theorem entryRun_rule (runs : List Run) (task : String) (place : Int64) (role : 
   exact forIn_pair (q := fun v : Run => v.task == task && v.place == place && v.role == role)
     (gt := fun a b : Run => decide (a.entry > b.entry)) runs none
 
-/-- doc.go:455-459, a running task runs its step at `place`, of `role` (LEGION's decision of 2026-12-19, #10082 design
+/-- doc.go:456-459, a running task runs its step at `place`, of `role` (LEGION's decision of 2026-12-19, #10082 design
 row 3, option (iii)): it does not wait for its agent (a held start raises no run while its agent is busy), and `Owed`
 holds no start of it at that place and role above the Entry of its run of the highest Entry there, 0 where it has none
 (a refused start, whose run the record does not hold). A task with no run there and nothing owed there runs its step. -/
@@ -1189,7 +1189,7 @@ theorem leftItsPhase_rule (s : State) (t : Task) (row : Row) (entry : Run) (r : 
         · exact hA h
         · exact hSW ⟨h1, h2⟩
 
-/-! ## The run, row and worker a report is read on (doc.go:460-473, rule 7)
+/-! ## The run, row and worker a report is read on (doc.go:470-473, rule 7)
 
 `copyEntry`, `copyRow` and `copyWorker` are `report`'s own lines (Step.lean, `report`: `entry`, `ran`, `row` and
 `worker`), written as functions of the task, the place `report` reads (`place`, `reportPlace`) and the role, so the rules
