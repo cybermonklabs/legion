@@ -13,7 +13,7 @@
 # --pg-bin DIR: PostgreSQL 18 binaries (otherwise use PG_BIN, or find pg_config on PATH).
 # --migrations-dir DIR: internal/dispatch/store/migrations from the run's main tree.
 # --rewrite-identity ID: rename the active embedder's vectors before rebuilding indexes.
-# --omit-table TABLE: test only; hide TABLE from the chosen night's listing and refuse it.
+# --omit-table TABLE: test only; hide a required TABLE from the chosen night's listing and refuse it.
 # --no-textsearch: test only; skip preload so the final extension probe fails without the library.
 # The report is replaced on each run. COPY and unknown migration version refusals name the
 # file and the reason. The last stdout line on success is DATABASE_URL=… .
@@ -31,16 +31,20 @@ fail() {
 }
 usage_error() { printf 'corpus-copy: %s\nSee the usage in corpus-copy.sh.\n' "$*" >&2; exit 2; }
 
-# schema_migrations supplies versions, not data. Both callers read the same inventory.
+# schema_migrations supplies versions, not data. Both callers read the same inventory. A line
+# `TABLE optional` names a table that a night may lack: a night without its file is still whole.
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 table_list="$here/corpus-copy-tables.txt"
-[[ -f $table_list && -r $table_list ]] && mapfile -t tables < "$table_list" &&
-  ((${#tables[@]})) || fail 'cannot read a nonempty corpus-copy-tables.txt'
-data_tables=("${tables[@]:1}")
+[[ -f $table_list && -r $table_list ]] && mapfile -t lines < "$table_list" &&
+  ((${#lines[@]})) || fail 'cannot read a nonempty corpus-copy-tables.txt'
+tables=() data_tables=()
 declare -A listed=()
-for table in "${tables[@]}"; do
-  [[ $table =~ ^[a-z_]+$ ]] || fail 'invalid table name in corpus-copy-tables.txt'
-  listed["$table"]=1
+for line in "${lines[@]}"; do
+  [[ $line =~ ^([a-z_]+)( optional)?$ ]] || fail 'invalid line in corpus-copy-tables.txt'
+  table=${BASH_REMATCH[1]} kind=required
+  [[ -z ${BASH_REMATCH[2]} ]] || kind=optional
+  tables+=("$table")
+  listed["$table"]=$kind
 done
 
 source_path= account= night= pg_data= port= migrate= migrations_dir= rewrite= report= omit=
@@ -79,7 +83,7 @@ done
 port=$((10#$port))
 night_pattern='^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
 [[ -z $night || $night =~ $night_pattern ]] || usage_error 'expected --night YYYY-MM-DD'
-[[ -z $omit || ( $omit =~ ^[a-z_]+$ && ${listed[$omit]:-} ) ]] || usage_error 'unknown --omit-table'
+[[ -z $omit || ( $omit =~ ^[a-z_]+$ && ${listed[$omit]:-} == required ) ]] || usage_error 'unknown or optional --omit-table'
 [[ -d $migrations_dir ]] || usage_error '--migrations-dir is not a directory'
 command -v "$migrate" >/dev/null || usage_error '--dispatch-migrate is not executable'
 if [[ $source_path == gs://* ]]; then
@@ -214,7 +218,7 @@ missing_files() {
   local table
   missing=()
   for table in "${tables[@]}"; do
-    [[ ${objects[$1/$table]+yes} ]] || missing+=("$table")
+    [[ ${listed[$table]} == optional || ${objects[$1/$table]+yes} ]] || missing+=("$table")
   done
 }
 choose_files() {
@@ -263,6 +267,8 @@ choose_files() {
     fi
   done
   for table in "${tables[@]}"; do
+    [[ ${objects[$chosen/$table]+yes} ]] || continue
+    [[ $table == schema_migrations ]] || data_tables+=("$table")
     item=${objects[$chosen/$table]}
     if [[ $source_path == gs://* ]]; then
       object=$prefix$chosen/$table.sql.gz
