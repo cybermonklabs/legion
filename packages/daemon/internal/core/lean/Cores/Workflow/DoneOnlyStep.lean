@@ -226,13 +226,13 @@ theorem reachAt_reached {s : State} {t : Core.Time} {r : Report} {st : Stepping}
     Reached s st := by
   induction h with
   | pre hp => exact (pre_noNew hN hp).reached
-  | moveOn c n w hp =>
+  | moveOn c n w _ hp =>
     have hP := pre_noNew hN hp
     exact ⟨_, hP, KeepsDone.moveOn hP.toKeeps (DoneBefore.self _ _)⟩
   | returnWork c reason n w hp =>
     have hP := pre_noNew hN hp
     exact ⟨_, hP, KeepsDone.returnWork hP.toKeeps (by rw [length_of_shape hP.2.2.1]; exact hti)⟩
-  | settleRound row before at' c n w hp =>
+  | settleRound row before at' c n w _ hp =>
     have hP := pre_noNew hN hp
     exact settleRound_reached hP (by rw [length_of_shape hP.2.2.1]; exact hti)
   | plain f hq hr ih =>

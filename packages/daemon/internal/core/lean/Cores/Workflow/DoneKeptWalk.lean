@@ -699,18 +699,64 @@ theorem KeepsPast.passAttested {a x : Stepping} {ti : Nat} (h : KeepsPast a x) :
     (TaskPast.congr (h.task ti) (passRecorded_shape x ti) (SettleFrame.passRecorded_state x ti)
       (C5Reach.passRecorded_at x ti))
 
+private theorem KeepsPast.rerunEarly {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    (h : KeepsPast a x) : KeepsPast a (rerunEarly x ti c n w).2 := by
+  cases ha : x.s.attests
+  · rw [rerunEarly_off ha]
+    exact h
+  · obtain ⟨b, hb, hout⟩ := SettleFrame.rerunEarly_shape x ti c n w
+    have hB : KeepsPast a b := by
+      rcases hb with rfl | rfl
+      · exact h
+      · rw [SettleFrame.recordPassHead_recorded]
+        exact KeepsPast.put h rfl rfl
+          (TaskPast.congr (h.task ti) (passRecorded_shape x ti)
+            (SettleFrame.passRecorded_state x ti) (C5Reach.passRecorded_at x ti))
+    have hTask (p : Int64) (running : Bool) :
+        TaskPast a.s ti { b.s.tasks.getD ti default with «at» := p, wait := "",
+          state := if running then TaskRunning else (b.s.tasks.getD ti default).state } :=
+      ⟨(hB.task ti).1, fun _ => Or.inr (Or.inl (h.2.1.symm.trans ha))⟩
+    have hPlace (p : Int64) (running : Bool) : KeepsPast a (SettleFrame.rerunPlace b ti p running) := by
+      unfold SettleFrame.rerunPlace
+      exact KeepsPast.put (KeepsPast.mootOwed hB) rfl rfl (hTask p running)
+    rcases hout with h0 | h0 | ⟨p, h0⟩
+    · rw [h0]; exact hB
+    · rw [h0]; exact hPlace _ false
+    · rw [h0]
+      have hi : ti < b.s.tasks.length := by
+        apply Decidable.byContradiction
+        intro hn
+        rw [← hB.2.2.1, ← h.2.2.1] at hn
+        rw [C5Reach.rerunEarly_outOfBounds (Nat.le_of_not_gt hn)] at h0
+        cases h0
+      refine KeepsPast.emit (KeepsPast.enter (hPlace p true) ?_)
+      show TaskPast a.s (taskIndex a.s.tasks (b.s.tasks.getD ti default).id).1 _
+      rw [← hB.index, Rows.taskIndex_nodup hB.nodup hi]
+      exact hTask p true
+
 /-- A move on: past the task's line, it writes the task's done state (`doneState`) there, past its last step; else
 it moves the task one place on, which is not past its line. -/
 theorem KeepsPast.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
     (h : KeepsPast a x) : KeepsPast a (moveOn x ti c n w) := by
-  have hp : KeepsPast a (Workflow.passAttested x ti).2 := KeepsPast.passAttested h
+  let q := rerunEarly x ti c n (workedEnd w)
+  have hR : KeepsPast a q.2 := KeepsPast.rerunEarly h
+  generalize he : q = r at hR
+  obtain ⟨ran, base⟩ := r
+  have he' : rerunEarly x ti c n (workedEnd w) = (ran, base) := he
+  cases ran
+  case true =>
+    rw [moveOn_reran he']
+    exact hR
+  have hp : KeepsPast a (Workflow.passAttested base ti).2 := KeepsPast.passAttested hR
   ok_unfold [Workflow.moveOn]
+  simp only [show (if w.result == "" then { w with result := ResultPassed } else w) = workedEnd w from rfl,
+    he', ↓pairMatch, Bool.false_eq_true, ↓reduceIte]
   repeat' kp_step
   all_goals
     rename_i hc
     first
       | exact TaskPast.past (hp.task ti) rfl hc
-      | (by_cases hti : ti < (Workflow.passAttested x ti).2.s.tasks.length
+      | (by_cases hti : ti < (Workflow.passAttested base ti).2.s.tasks.length
          · first
              | exact TaskPast.next (hp.task ti) hc
              | (show TaskPast a.s (taskIndex a.s.tasks _).1 _

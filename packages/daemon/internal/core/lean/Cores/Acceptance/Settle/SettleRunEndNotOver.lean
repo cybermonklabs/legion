@@ -191,11 +191,9 @@ theorem settle_passes_rejects : ¬ SettlePassesAt broken := by
   have h2 : (runEnds s0 [] none).1.length = 1 := by decide +kernel
   have h3 : SettleKeeps.carriedJoins s0.tasks = [] := by decide +kernel
   have hD1 : D.effects.length = 1 := by
-    rw [hDe]
-    show ([] ++ (runEnds s0 [] none).1 ++ SettleKeeps.numbered B.s.lastEffect (SettleKeeps.carriedJoins s0.tasks)).length = 1
-    rw [h3]
-    simp only [List.nil_append, SettleKeeps.numbered, List.append_nil]
-    exact h2
+    rw [hDe, h3]
+    cases hCo : C.s.outOfWorkflow <;>
+      simpa only [hCo, Bool.false_eq_true, ↓reduceIte, List.nil_append, SettleKeeps.numbered, List.append_nil] using h2
   have hE := congrArg (fun p => p.2.length) hS
   simp only at hE
   omega

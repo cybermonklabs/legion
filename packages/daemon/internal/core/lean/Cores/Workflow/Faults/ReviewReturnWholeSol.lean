@@ -47,11 +47,11 @@ def poisonedReturn : ReturnFn := fun st ti rt c reason ended worked =>
 theorem poisoned_return_rule : ReturnRule poisonedReturn := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
   have hcopy := return_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  cases hg : goesOn st.s (st.s.tasks.getD ti default) rt <;>
+  cases hg : returnGoesOn st (st.s.tasks.getD ti default) rt <;>
     simp only [hg, Bool.false_eq_true, ↓reduceIte] at hcopy ⊢
   all_goals
-    obtain ⟨hd, hp, hs, hc0, he, hn⟩ := hcopy
-    refine ⟨hd, hp, ?_, hc0, poison_ends he, ?_⟩
+    obtain ⟨hd, hp, hs, hc0, he, hn, hrows⟩ := hcopy
+    refine ⟨hd, hp, ?_, hc0, poison_ends he, ?_, hrows⟩
     · try intro hWorking
       change starts _ st < ((returnWork st ti rt c reason ended worked).effects.map poisonOpen).countP (isStart _)
       rw [poison_count]

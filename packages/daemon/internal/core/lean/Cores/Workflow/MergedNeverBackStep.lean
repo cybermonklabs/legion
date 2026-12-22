@@ -163,14 +163,19 @@ theorem step_keeps_contract {s : State} {e : Event} (hc : Rows.Contract s) :
     have hm : core u ∈ s.tasks.map core := by rw [← hcore]; exact List.mem_map_of_mem hu
     obtain ⟨v, hv, he⟩ := List.mem_map.1 hm
     exact ⟨v, hv, (core_eq he).2.2⟩
-  refine ⟨hk.2.1.trans hR.1, by rw [ids_of_core hcore]; exact hc.1, fun u hu => ?_, fun u hu => ?_⟩
+  refine ⟨hk.2.1.trans hR.1, by rw [ids_of_core hcore]; exact hc.1,
+    fun u hu => ?_, fun u hu => ?_, fun u hu => ?_⟩
   · obtain ⟨v, hv, hl⟩ := hline u hu
     show ∀ step ∈ u.line, _
     rw [← hl]
     exact hc.2.1 v hv
   · obtain ⟨v, hv, hl⟩ := hline u hu
     rw [← hl]
-    exact hc.2.2 v hv
+    exact hc.2.2.1 v hv
+  · obtain ⟨v, hv, hl⟩ := hline u hu
+    unfold Rows.TrailingEnginePhases
+    rw [← hl]
+    exact hc.2.2.2 v hv
 
 /-- A task on main in the output of a step that does not send it back was on main in its input: its own pull request's
 merge is kept, and the ancestry fact holds only where it held before. -/

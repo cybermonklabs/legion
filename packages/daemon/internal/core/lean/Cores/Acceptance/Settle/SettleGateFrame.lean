@@ -115,6 +115,7 @@ theorem gate_later {A B C D : Stepping} (hA : AttestationsRepeated gateBase A) (
   obtain ⟨-, -, -, -, hno, hlin, -⟩ := keeps4_fields hRW.1
   have hno' : A.s.openRuns = [] := by rw [hno]; decide +kernel
   have hlin' : A.s.lingers = false := by rw [hlin]; decide +kernel
+  have hout' : A.s.outOfWorkflow = false := by rw [hAb] <;> decide +kernel
   have hcj : SettleKeeps.carriedJoins A.s.tasks = [] := by rw [hT]; decide +kernel
   have hn : ∀ k, k < A.s.tasks.length → ¬ HeldAtRetro (A.s.tasks.getD k default) := by rw [hT]; decide +kernel
   have hrun : SettleRules.runEnds A.s A.effects none = ([], A.s.owed, A.s.lastEffect) := by
@@ -124,7 +125,7 @@ theorem gate_later {A B C D : Stepping} (hA : AttestationsRepeated gateBase A) (
   subst hB
   have hCB := later_same hC (fun k hk => hn k hk)
   subst hCB
-  rw [hD.2 hlin']
+  rw [hD.2 ⟨hlin', hout'⟩]
   simp only [hrun, hcj]
   refine ⟨hRW, hT, ?_⟩
   simp [SettleKeeps.numbered, SettleKeeps.lastOf]

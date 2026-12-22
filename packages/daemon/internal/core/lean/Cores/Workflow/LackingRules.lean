@@ -199,10 +199,10 @@ theorem contract_congr {a b : State} (hc : Contract a) (hl : b.tasks.length = a.
     (h : ∀ j < a.tasks.length, (b.tasks.getD j default).id = (a.tasks.getD j default).id ∧
       (b.tasks.getD j default).line = (a.tasks.getD j default).line) :
     Contract b ∧ b.tasks.map (·.id) = a.tasks.map (·.id) := by
-  obtain ⟨hnd, hsteps, hN⟩ := hc
+  obtain ⟨hnd, hsteps, hN, hTrailing⟩ := hc
   have hids : b.tasks.map (·.id) = a.tasks.map (·.id) :=
     ids_of_getD hl fun j hj => (h j hj).1
-  refine ⟨⟨by rw [hids]; exact hnd, fun u hu => ?_, fun u hu => ?_⟩, hids⟩
+  refine ⟨⟨by rw [hids]; exact hnd, fun u hu => ?_, fun u hu => ?_, fun u hu => ?_⟩, hids⟩
   · obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hu
     have hj' : j < a.tasks.length := by omega
     have hline := (h j hj').2
@@ -217,6 +217,14 @@ theorem contract_congr {a b : State} (hc : Contract a) (hl : b.tasks.length = a.
       Option.getD_some] at hline
     rw [hline]
     exact hN a.tasks[j] (List.getElem_mem hj')
+  · obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hu
+    have hj' : j < a.tasks.length := by omega
+    have hline := (h j hj').2
+    simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, List.getElem?_eq_getElem hj',
+      Option.getD_some] at hline
+    unfold Rows.TrailingEnginePhases
+    rw [hline]
+    exact hTrailing a.tasks[j] (List.getElem_mem hj')
 
 /-- Each task the settle's last pass returns implements: each of its cases reads it (`readLacksInput`, and `implements`
 beside `unreadable`). -/
@@ -342,8 +350,8 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
     · -- the pass returns the task at `n`
       have himp : implements (X n) = true := implements_of_returnsLacking hr
       have hXmem : X n ∈ st.s.tasks := getD_mem hn
-      have h0 : lastImplementation (X n) ≠ 0 := (lastImplementation_spec (X n) (hc.2.2 _ hXmem)).2 himp
-      have hstep := (lastImplementation_spec (X n) (hc.2.2 _ hXmem)).1 h0
+      have h0 : lastImplementation (X n) ≠ 0 := (lastImplementation_spec (X n) (hc.2.2.1 _ hXmem)).2 himp
+      have hstep := (lastImplementation_spec (X n) (hc.2.2.1 _ hXmem)).1 h0
       obtain ⟨ha, hrr, hm, -⟩ := hc.2.1 _ hXmem _ (mem_of_stepAt hstep.2) hstep.2
       have hguard : (returnsLacking st.s (st.s.tasks.getD n default) &&
           lastImplementation (lackingTask x (st.s.tasks.getD n default)) != 0) = true := by
@@ -514,7 +522,7 @@ theorem returnLacking_holds : HeldRecorded returnLacking := by
   obtain ⟨L, hL, -, hall⟩ := returnLacking_verifying st hc.1 hv
   rw [hL]
   have h0 : lastImplementation (st.s.tasks.getD j default) ≠ 0 :=
-    (lastImplementation_spec _ (hc.2.2 _ (getD_mem hj))).2 (implements_of_returnsLacking hr)
+    (lastImplementation_spec _ (hc.2.2.1 _ (getD_mem hj))).2 (implements_of_returnsLacking hr)
   exact (hall j hj).1 hr h0
 
 /-- The same companion over a rejoin `rj` (the copy's `rejoinAttester`, or a planted one): while a task verifies, a

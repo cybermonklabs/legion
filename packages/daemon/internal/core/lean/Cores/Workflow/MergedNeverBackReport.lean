@@ -365,7 +365,7 @@ theorem move_facts {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hc 
     have := congrArg List.length hK.1; simpa [C5Reach.Places] using this
   refine ⟨by rw [hlen]; exact hti, TaskOK.low_of (TaskOK.refl s _) (stepsPassed_running hm.1), ?_, ?_⟩
   · rw [hat, Rows.stepAt_congr hline]; exact hm.2
-  · rw [hline]; exact hc.2.2 _ (Rows.getD_mem hti)
+  · rw [hline]; exact hc.2.2.1 _ (Rows.getD_mem hti)
 
 /-- An `MReach` stepping is one the walk reached from the report's input. -/
 theorem mreach_keeps {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hc : Rows.Contract s)
@@ -425,7 +425,7 @@ theorem mout_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contract
     · rw [hw]; exact mout_refuse hk
   · obtain ⟨st, hR, hout⟩ := report_mfinishes (t := t) h
     rw [hout]
-    obtain ⟨r, hr, hk⟩ := KeepsMerged.settleAttestations (mreach_keeps hc (OfTask.bools h.1.1.1).2.1 hR) hc.2.2
+    obtain ⟨r, hr, hk⟩ := KeepsMerged.settleAttestations (mreach_keeps hc (OfTask.bools h.1.1.1).2.1 hR) hc.2.2.1
     exact mout_keepsR hr hk
 
 /-- A `Settle`, from a state whose tasks meet the rows' contract: the held verifying waits are given back where nothing
@@ -434,7 +434,7 @@ carried joins are asked, and the last pass returns. -/
 theorem mout_settle (s : State) (at_ : Core.Time) (hc : Rows.Contract s) : MOut s (settle s at_) := by
   unfold settle
   obtain ⟨r, hr, hk⟩ := KeepsMerged.settleAttestations
-    (KeepsMerged.releaseVerifying (KeepsMerged.refl { s, effects := [], «at» := at_ } hc.1)) hc.2.2
+    (KeepsMerged.releaseVerifying (KeepsMerged.refl { s, effects := [], «at» := at_ } hc.1)) hc.2.2.1
   exact mout_keepsR hr (KeepsMerged.returnLacking (KeepsMerged.joinCarried (KeepsMerged.releaseHeldRetro
     (KeepsMerged.endOverRuns hk))))
 
@@ -465,7 +465,7 @@ theorem pr_facts {s : State} (hc : Rows.Contract s) {id : String}
   have hti := (C5Frames.taskIndex_found hf).1
   exact ⟨hti, low_of_merged_guard h2,
     stepAt_ok_of_standing hs (by decide) (by decide) (by decide) (by decide) (by decide),
-    hc.2.2 _ (Rows.getD_mem hti)⟩
+    hc.2.2.1 _ (Rows.getD_mem hti)⟩
 
 /-- An event of the task's own pull request, from a state whose tasks meet the rows' contract: it moves on a task that
 stands at its implementation step, and not a passed task on main (LEGION's rules of 2026-12-17 22:52Z and 2026-12-18

@@ -297,7 +297,7 @@ theorem reportKeeps_of (parts : Parts) : EventKeeps step EventReport := by
 /-- The lemmas a report reads of the functions it calls (`ProgressEntryMoves`, `ProgressReportRound`,
 `ProgressAttestPass`). -/
 theorem parts : Parts :=
-  ⟨fun _ _ _ c n w h hi hr hok => ProgressEntry.moveOn_keeps h hi (Or.inl ⟨hr, hok⟩) (fun _ hx _ => hx) c n w,
+  ⟨fun _ _ _ c n w h hi hr hok => ProgressEntry.moveOn_running_keeps h hi hr hok (fun _ hx _ => hx) c n w,
    fun _ _ _ _ c reason n w h hi hr hok hto =>
      ProgressEntry.returnWork_keeps h hi ⟨hr, hok⟩ hto (fun _ hx _ => hx) c reason n w,
    fun _ _ _ row before at' c n w h hi hr hok => settleRound_keeps h hi hr hok row before at' c n w,

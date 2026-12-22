@@ -3,9 +3,9 @@ import Cores.Workflow.SettleAttest
 /-!
 # Three settles of the attestations that move a task wrongly, each refuted by `settle_moves`' rule
 
-doc.go lines 553 and 562-569: a task that waits for attestation at a step whose work stands moves on where the merge's
-gate is not read or opens, and waits for attestation where it is read and shut; a move on leaves its place (lines
-551-557). Each settle below is one pass of the copy's settle (`settlePass`, which `settleAttestations` repeats until a
+On these inputs no early rerun is due. A task that waits for attestation at a step whose work stands moves on
+where the merge's gate is not read or opens, and keeps waiting where it is read and shut. A move on leaves its
+place. Each settle below is one pass of the copy's settle (`settlePass`, which `settleAttestations` repeats until a
 pass changes nothing) with its move changed:
 
 - `holdsOpen` holds the task wherever the gate is read, open or shut; on `gateOpenCase` the rule ends `m`'s step.
@@ -96,7 +96,7 @@ theorem holdsOpen_refuted : ¬ Settles (settleWith holdsOpen) := by
   have h1 := hj 0 (by decide)
   unfold AttestRule at h1
   obtain ⟨-, -, h3, -⟩ := h1
-  obtain ⟨⟨f, hf, hk, ht, -⟩, -⟩ := h3 (by decide +kernel) (Or.inr (by decide +kernel))
+  obtain ⟨⟨f, hf, hk, ht, -⟩, -⟩ := h3 (by decide +kernel) (by rfl) (Or.inr (by decide +kernel))
   have hn : (settleWith holdsOpen gateOpenCase).effects.any
       (fun f => f.kind == EffectEndStep && f.step.task == "m") = false := by decide +kernel
   rw [hm, show gateOpenCase.effects = [] from rfl, List.nil_append] at hn
@@ -112,7 +112,7 @@ theorem ignoresGate_refuted : ¬ Settles (settleWith ignoresGate) := by
   have h1 := hj 0 (by decide)
   unfold AttestRule at h1
   obtain ⟨-, -, -, h4, -⟩ := h1
-  have hw := (h4 (by decide +kernel) (by decide +kernel) (by decide +kernel)).1
+  have hw := (h4 (by decide +kernel) (by rfl) (by decide +kernel) (by decide +kernel)).1
   have hn : ((settleWith ignoresGate gateCase).s.tasks.getD 0 default).wait ≠ WaitAttestation := by decide +kernel
   exact hn hw
 
@@ -124,7 +124,7 @@ theorem endsInPlace_refuted : ¬ Settles (settleWith endsInPlace) := by
   have h1 := hj 0 (by decide)
   unfold AttestRule at h1
   obtain ⟨-, -, h3, -⟩ := h1
-  obtain ⟨-, hmv⟩ := h3 (by decide +kernel) (Or.inl (by decide +kernel))
+  obtain ⟨-, hmv⟩ := h3 (by decide +kernel) (by rfl) (Or.inl (by decide +kernel))
   have hw := movedOn_last_wait hmv (by decide +kernel)
   have hn : ((settleWith endsInPlace soloCase).s.tasks.getD 0 default).wait = WaitAttestation := by decide +kernel
   rw [hn] at hw

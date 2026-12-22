@@ -460,9 +460,9 @@ def TasksContract (s : State) : Prop :=
 
 theorem tasksContract_key {a b : State} (ht : b.tasks.map key3 = a.tasks.map key3) (h : TasksContract a) :
     TasksContract b := by
-  obtain ⟨⟨r1, r2, r3⟩, ⟨rank, hr⟩, ⟨m1, m2⟩, hn⟩ := h
+  obtain ⟨⟨r1, r2, r3, r4⟩, ⟨rank, hr⟩, ⟨m1, m2⟩, hn⟩ := h
   have hm : ∀ {x y : Task}, x.line = y.line → merges x = merges y := fun e => by unfold merges; rw [e]
-  refine ⟨⟨by rw [ids_of_key ht]; exact r1, fun u hu => ?_, fun u hu => ?_⟩, ⟨rank, fun u hu n hn' => ?_⟩,
+  refine ⟨⟨by rw [ids_of_key ht]; exact r1, fun u hu => ?_, fun u hu => ?_, fun u hu => ?_⟩, ⟨rank, fun u hu n hn' => ?_⟩,
     ⟨fun u hu v hv hmu hmv => ?_, fun u hu v hv hmv => ?_⟩, fun u hu n hn' => ?_⟩
   · obtain ⟨t, htm, -, hl, -⟩ := mem_of_key ht hu
     unfold Rows.ImplementsAtSteps
@@ -471,6 +471,10 @@ theorem tasksContract_key {a b : State} (ht : b.tasks.map key3 = a.tasks.map key
   · obtain ⟨t, htm, -, hl, -⟩ := mem_of_key ht hu
     rw [← hl]
     exact r3 t htm
+  · obtain ⟨t, htm, -, hl, -⟩ := mem_of_key ht hu
+    unfold Rows.TrailingEnginePhases
+    rw [← hl]
+    exact r4 t htm
   · obtain ⟨t, htm, hid, -, hn⟩ := mem_of_key ht hu
     rw [← hid]
     exact hr t htm n (by rw [hn]; exact hn')

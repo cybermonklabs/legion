@@ -68,9 +68,101 @@ theorem ignoreNonFix_refused : ¬ ReturnRule ignoreNonFix := by
   intro h
   have hback := h testerFailing 0 0 default "" default default (by decide) (by decide) (by decide) (by decide)
     (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide) (fun h => absurd h (by decide))
-  simp only [show goesOn testerFailing.s (testerFailing.s.tasks.getD 0 default) 0 = false from rfl,
+  simp only [show returnGoesOn testerFailing (testerFailing.s.tasks.getD 0 default) 0 = false from rfl,
     Bool.false_eq_true, ↓reduceIte] at hback
   exact absurd hback.2.1 (by decide)
+
+/-- A first failure before two implementation steps; the early row is completed but not failed. -/
+def earlyFailing : Stepping :=
+  { s := { issue [task "b" [tester, coder, implementer] 1] [run "b" 1 Tester 1] with
+            attests := true,
+            rows := [{ (default : Row) with task := "b", place := 1, role := Tester,
+              completed := 100, verdict := VerdictPass }] },
+    effects := [], «at» := 200 }
+
+/-- The same step run again, after the task's last step passed. -/
+def rerunFailing : Stepping :=
+  { earlyFailing with
+    s.runs := earlyFailing.s.runs ++ [run "b" 3 Implementer 1, run "b" 1 Tester 2]
+    s.rows := earlyFailing.s.rows ++
+      [{ (default : Row) with task := "b", place := 3, role := Implementer,
+        completed := 150, verdict := VerdictPass }] }
+
+theorem earlyFailing_goesOn : returnGoesOn earlyFailing (earlyFailing.s.tasks.getD 0 default) 0 = true := rfl
+
+theorem rerunFailing_counts : returnGoesOn rerunFailing (rerunFailing.s.tasks.getD 0 default) 0 = false := rfl
+
+/-- The first failure stamps the row and enters step 2 without counting a pass or setting a return place. -/
+theorem first_failure_goes_on :
+    let out := returnWork earlyFailing 0 0 default "failure" default default
+    let T := out.s.tasks.getD 0 default
+    let ended := out.effects.getLast?.getD default
+    (rowAt out.s.rows "b" 1 Tester).verdict = VerdictFail ∧ T.«at» = 2 ∧
+      T.pass = (earlyFailing.s.tasks.getD 0 default).pass ∧
+      out.effects.countP (isStart "b") = 1 ∧
+      out.effects.any (fun e => isStart "b" e && e.owe.place == 2 && !e.owe.movedBack &&
+        e.owe.reason == "failure") = true ∧
+      ended.kind = EffectEndStep ∧ ended.step.result = ResultFailed ∧ ended.step.returnedTo = 0 := by
+  decide
+
+/-- A rerun failure stamps that same row, counts one pass, and enters and ends at place 3. -/
+theorem rerun_failure_returns_last :
+    let out := returnWork rerunFailing 0 0 default "failure" default default
+    let T := out.s.tasks.getD 0 default
+    let ended := out.effects.getLast?.getD default
+    (rowAt out.s.rows "b" 1 Tester).verdict = VerdictFail ∧ T.«at» = 3 ∧
+      T.pass = (rerunFailing.s.tasks.getD 0 default).pass + 1 ∧
+      out.effects.countP (isStart "b") = 1 ∧
+      out.effects.any (fun e => isStart "b" e && e.owe.place == 3 && e.owe.movedBack &&
+        e.owe.reason == "failure") = true ∧
+      ended.kind = EffectEndStep ∧ ended.step.result = ResultFailed ∧ ended.step.returnedTo = 3 := by
+  decide
+
+/-- Naming place 2 on the rerun bypasses the rerun route without suppressing the stamp. -/
+theorem explicit_target_bypasses_rerun :
+    let out := returnWork rerunFailing 0 2 default "failure" default default
+    let T := out.s.tasks.getD 0 default
+    let ended := out.effects.getLast?.getD default
+    (rowAt out.s.rows "b" 1 Tester).verdict = VerdictFail ∧ T.«at» = 2 ∧
+      T.pass = (rerunFailing.s.tasks.getD 0 default).pass + 1 ∧
+      out.effects.countP (isStart "b") = 1 ∧
+      out.effects.any (fun e => isStart "b" e && e.owe.place == 2 && e.owe.movedBack) = true ∧
+      ended.kind = EffectEndStep ∧ ended.step.result = ResultFailed ∧ ended.step.returnedTo = 2 := by
+  decide
+
+/-- Incorrectly send rerun failures forward, as if they were first failures. -/
+def rerunGoesOn : ReturnFn := fun st ti rt c reason ended worked =>
+  let T := st.s.tasks.getD ti default
+  if returnAgain st T rt then goOnTail (earlyFailureBase st T) ti c reason ended worked
+  else returnWork st ti rt c reason ended worked
+
+theorem rerunGoesOn_refused : ¬ ReturnRule rerunGoesOn := by
+  intro h
+  have hback := h rerunFailing 0 0 default "" default default (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide)
+    (fun h => absurd h (by decide))
+  simp only [rerunFailing_counts, Bool.false_eq_true, ↓reduceIte] at hback
+  exact absurd hback.2.1 (by decide)
+
+/-- Keep the move but undo the failed verdict written on the step it left. -/
+def dropEarlyFailure : ReturnFn := fun st ti rt c reason ended worked =>
+  let T := st.s.tasks.getD ti default
+  let role := (stepAt T T.«at»).1.role
+  let out := returnWork st ti rt c reason ended worked
+  if earlyAttesting st.s T T.«at» then
+    let row := rowAt out.s.rows T.id T.«at» role
+    { out with s.rows := putRow out.s.rows { row with
+        verdict := (rowAt st.s.rows T.id T.«at» role).verdict } }
+  else out
+
+theorem dropEarlyFailure_refused : ¬ ReturnRule dropEarlyFailure := by
+  intro h
+  have hgo := h earlyFailing 0 0 default "" default default (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide)
+    (fun h => absurd h (by decide))
+  simp only [earlyFailing_goesOn, ↓reduceIte] at hgo
+  have hverdict := congrArg (fun rows => (rowAt rows "b" 1 Tester).verdict) hgo.2.2.2.2.2.2
+  exact absurd hverdict (by decide)
 
 /-- info: 'Workflow.Faults.ReviewModelSol.copy_returns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms copy_returns

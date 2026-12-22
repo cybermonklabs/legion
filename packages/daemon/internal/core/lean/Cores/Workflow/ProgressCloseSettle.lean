@@ -821,7 +821,7 @@ theorem uncovered_input {Z : Stepping} {S : State} (hI : Inv S) (hP : PassReadHe
       have hws : SettleAttest.WaitsSettled Z.s v :=
         ⟨hrun, hwt, hreadyZ, stepAt_of_waiting hI hv.1 hrun hwt, workStands_of (hF.stepRow hv.1 hv.2.2) hns⟩
       have hfaV : (stepAt v (firstAttesting v)).2 = true :=
-        firstAttesting_ok v (line_pos_of_attesting hI hv.1 hv.2.2) (hI.1.1.2.2 v hv.1)
+        firstAttesting_ok v (line_pos_of_attesting hI hv.1 hv.2.2) (hI.1.1.2.2.1 v hv.1)
       -- the waiting rejoin takes an attester on main too (`Step.lean:500`): at the fixpoint it does not stand here,
       -- nor is it held for a verifying, since it waits for its attestation
       have hmv : SettleAttest.MovesOn Z.s v := by
@@ -896,7 +896,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     have hZa : Z.s.attests = true := hF.attests ▸ attests_of_attesting hI ht ha
     obtain ⟨r1, r2, r3⟩ := fix_rule Z hZN hZa hZl (hF.outOfWorkflow ▸ hactive) hF.fix (hF.oneMerge hI) j hj
     rw [hZj] at r1 r2 r3
-    have hfa := firstAttesting_ok t (line_pos_of_attesting hI ht ha) (hI.1.1.2.2 t ht)
+    have hfa := firstAttesting_ok t (line_pos_of_attesting hI ht ha) (hI.1.1.2.2.1 t ht)
     have hne := verifyingHeld_ne (holdable_of_attesting ha) hw
     have noR : ¬ SettleAttest.Rejoins Z.s t := fun h => by
       rcases r2 h with h' | h'
@@ -916,7 +916,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     · obtain ⟨u, hu, hid', -⟩ := implInput_task hI h; exact ⟨u, hu, hid'⟩
   obtain ⟨r1, rI, rW, r3⟩ := rule t ht ha hwV
   have hfa : (stepAt t (firstAttesting t)).2 = true :=
-    firstAttesting_ok t (line_pos_of_attesting hI ht ha) (hI.1.1.2.2 t ht)
+    firstAttesting_ok t (line_pos_of_attesting hI ht ha) (hI.1.1.2.2.1 t ht)
   have hattS : S.attests = true := attests_of_attesting hI ht ha
   -- the join `Z` reads of a ready join of `S`, and the row of its step
   have joinZ : (joinInputs S.tasks t).2 = true → joinInputs Z.s.tasks t = joinInputs S.tasks t :=

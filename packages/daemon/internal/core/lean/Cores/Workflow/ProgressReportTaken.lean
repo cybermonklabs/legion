@@ -55,9 +55,9 @@ theorem ReachAt.keeps_of (hpre : ∀ st, Pre s t r st → K st) (hplain : ∀ st
     {st : Stepping} (h : ReachAt s t r st) : K st := by
   induction h with
   | pre h => exact hpre _ h
-  | moveOn c n w hp => exact hmove _ c n w hp (hpre _ hp)
+  | moveOn c n w _ hp => exact hmove _ c n w hp (hpre _ hp)
   | returnWork c reason n w hp => exact hret _ c reason n w hp (hpre _ hp)
-  | settleRound row before at' c n w hp => exact hround _ row before at' c n w hp (hpre _ hp)
+  | settleRound row before at' c n w _ hp => exact hround _ row before at' c n w hp (hpre _ hp)
   | plain f _ _ ih => exact hplain _ f ih
   | ite _ _ iha ihb => split <;> assumption
 

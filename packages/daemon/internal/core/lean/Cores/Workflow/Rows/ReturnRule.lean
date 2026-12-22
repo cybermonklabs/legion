@@ -5,11 +5,13 @@ import Cores.Workflow.Rows.InputsOf
 
 `ReturnRule` states the return of a failed step of a task that implements, a fix or not:
 
-- a self-attesting failure that cannot return goes on to the next place without counting a return;
-- otherwise the work returns to the step the report names, the first earlier implementation step, or the
-  failed step itself; its count of returns rises by one;
+- a first self-attesting failure that cannot return goes on without counting a return;
+- a rerun failure that names no target goes back to the last implementation and counts one return;
+- otherwise the work returns to the named step, the first earlier implementation, or the failed
+  step itself, and counts one return;
 - a counted return or a forward move into a working step owes or holds its destination's start;
 - the phase-finished notice is told, or the owner is told that the task awaits its children;
+- the failed early row is stamped before normal entry at the destination;
 - no other task changes; the run ends failed, setting a return place only on a counted return.
 
 `return_rule` proves it of the copy's `returnWork`.
@@ -28,6 +30,11 @@ def ReturnsTo (t : Task) (rt dest : Int64) : Prop :=
   (0 < rt → dest = rt) ∧
   (¬ 0 < rt → (∃ j, ImplBefore t j) → ∃ j, dest = Int64.ofNat (j + 1) ∧ ImplBefore t j ∧ ∀ i < j, ¬ ImplBefore t i) ∧
   (¬ 0 < rt → (¬ ∃ j, ImplBefore t j) → dest = t.«at»)
+
+/-- A counted rerun failure goes to the last implementation; otherwise the ordinary return
+destination applies, including when the report names a place explicitly. -/
+def ReturnsAfterFailure (st : Stepping) (T : Task) (rt dest : Int64) : Prop :=
+  if returnAgain st T rt then dest = lastImplementation T else ReturnsTo T rt dest
 
 /-- The step's last effect ends its run failed, returning to `dest`. -/
 def EndsFailed (effects : List Effect) (dest : Int64) : Prop :=
@@ -51,21 +58,24 @@ def ReturnRule (rw : ReturnFn) : Prop :=
     Working (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» →
     (0 < rt → Working (st.s.tasks.getD ti default) rt) →
     let T := st.s.tasks.getD ti default
+    let B := earlyFailureBase st T
     let out := rw st ti rt c reason ended worked
     let T' := out.s.tasks.getD ti default
-    if goesOn st.s T rt then
+    if returnGoesOn st T rt then
       T'.«at» = T.«at» + 1 ∧ T'.pass = T.pass ∧
       (Working T (T.«at» + 1) → starts T.id st < starts T.id out) ∧
       (∀ j, j ≠ ti → out.s.tasks.getD j default = st.s.tasks.getD j default) ∧
       EndsFailed out.effects worked.returnedTo ∧
       (ended.kind ≠ "" → ∃ e ∈ out.effects, e.kind = EffectNotice ∧
-        (e.notice = ended ∨ (e.notice.kind = NoticeAwaitingChildren ∧ e.notice.task = T.id)))
+        (e.notice = ended ∨ (e.notice.kind = NoticeAwaitingChildren ∧ e.notice.task = T.id))) ∧
+      out.s.rows = (goOnTail B ti c reason ended worked).s.rows
     else
-      ReturnsTo T rt T'.«at» ∧ T'.pass = T.pass + 1 ∧ starts T.id st < starts T.id out ∧
+      ReturnsAfterFailure st T rt T'.«at» ∧ T'.pass = T.pass + 1 ∧ starts T.id st < starts T.id out ∧
       (∀ j, j ≠ ti → out.s.tasks.getD j default = st.s.tasks.getD j default) ∧
       EndsFailed out.effects T'.«at» ∧
       (ended.kind ≠ "" → ∃ e ∈ out.effects, e.kind = EffectNotice ∧
-        (e.notice = ended ∨ (e.notice.kind = NoticeAwaitingChildren ∧ e.notice.task = T.id)))
+        (e.notice = ended ∨ (e.notice.kind = NoticeAwaitingChildren ∧ e.notice.task = T.id))) ∧
+      out.s.rows = (backTail B ti T (returnDestination st T rt) c reason ended worked).s.rows
 
 /-! ## Effects kept and added -/
 
@@ -278,22 +288,42 @@ theorem working_dest (T : Task) (rt d : Int64) (hsteps : ImplementsAtSteps T) (h
       exact ⟨(hsteps _ (mem_of_getD_implements himp) himp).1, hre, hme⟩
     · rw [h3 hr hex]; exact hw
 
+theorem returnDestination_spec (st : Stepping) (T : Task) (rt : Int64)
+    (himp : implements T = true) (hok : (stepAt T T.«at»).2 = true)
+    (hN : T.line.length < 2 ^ 62) (hsteps : ImplementsAtSteps T) (hw : Working T T.«at»)
+    (hwrt : 0 < rt → Working T rt) :
+    ReturnsAfterFailure st T rt (returnDestination st T rt) ∧ Working T (returnDestination st T rt) := by
+  cases ha : returnAgain st T rt with
+  | false =>
+    simp only [ReturnsAfterFailure, returnDestination, ha, Bool.false_eq_true, ↓reduceIte]
+    have hr := (returnPlace_spec T rt hok hN).1
+    exact ⟨hr, working_dest T rt _ hsteps hN hw hwrt hr⟩
+  | true =>
+    simp only [ReturnsAfterFailure, returnDestination, ha, ↓reduceIte]
+    obtain ⟨hstep, hlast⟩ := lastImplementation_spec T hN
+    have hi := (hstep (hlast himp)).2
+    obtain ⟨ha, hr, hm, -⟩ := hsteps _ (mem_of_stepAt hi) hi
+    exact ⟨rfl, ha, hr, hm⟩
+
 theorem return_rule : ReturnRule returnWork := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
   simp only []
-  by_cases hgo : goesOn st.s (st.s.tasks.getD ti default) rt = true
+  have hne0 := (returnPlace_spec (st.s.tasks.getD ti default) rt hok hN).2
+  by_cases hgo : returnGoesOn st (st.s.tasks.getD ti default) rt = true
   · simp only [hgo, ↓reduceIte]
     let T := st.s.tasks.getD ti default
-    let m : Owed → Bool := fun o => o.task == T.id && o.place == T.«at»
-    let L := mootOwed st m Core.NoLongerWanted
+    let B := earlyFailureBase st T
+    let L := leftFrom B T (T.«at» + 1)
     let U : Task := { T with wait := "", «at» := T.«at» + 1 }
     let S : Stepping := { L with s.tasks := putTask L.s.tasks ti U }
     let E := enter S U false c reason ended
     let ef : Effect := { (default : Effect) with kind := EffectEndStep, step := { worked with result := ResultFailed } }
-    have hout : returnWork st ti rt c reason ended worked = (emit E ef).2 :=
-      returnWork_goesOn_eq st ti rt c reason ended worked (returnAttested_implements c himp) hgo
+    have hmove := returnWork_goesOn_eq st ti rt c reason ended worked
+      (returnAttested_implements c himp) hne0 hgo
+    have hout : returnWork st ti rt c reason ended worked = (emit E ef).2 := by
+      simpa only [goOnTail, earlyFailureBase_tasks] using hmove
     rw [hout]
-    have hL : L.s.tasks = st.s.tasks := mootOwed_tasks st m Core.NoLongerWanted
+    have hL : L.s.tasks = st.s.tasks := (leftFrom_tasks B T _).trans (earlyFailureBase_tasks st T)
     obtain ⟨hidx, hget⟩ := entryIndex_after_put L ti U (by rw [hL]; exact hfirst)
       (by rw [hL]; exact hti) (by rw [hL])
     have hk : key U = key (S.s.tasks.getD (taskIndex S.s.tasks U.id).1 default) := by rw [hidx, hget]
@@ -303,10 +333,12 @@ theorem return_rule : ReturnRule returnWork := by
       rw [emit_tasks, hfr.key_eq ti]
       exact congrArg key hget
     simp only [key, Prod.mk.injEq] at he
-    refine ⟨he.2.1, he.2.2.1, ?_, fun j hj => ?_, ?_, ?_⟩
+    refine ⟨he.2.1, he.2.2.1, ?_, fun j hj => ?_, ?_, ?_, ?_⟩
     · intro hw'
       have hs := enter_starts S U false c reason ended hk hw'.1 hw'.2.1 hw'.2.2
-      have hm := count_mootOwed (isStart T.id) (moot_not_start T.id) st m Core.NoLongerWanted
+      have hm : count (isStart T.id) L = count (isStart T.id) st :=
+        (count_leftFrom _ (moot_not_start T.id) B T _).trans
+          (congrArg (fun es => es.countP (isStart T.id)) (earlyFailureBase_effects st T))
       have hef : isStart T.id { ef with id := E.s.lastEffect + 1 } = false := by
         simp [isStart, ef, EffectEndStep, EffectOweTask, EffectAwaitAgent, EffectAwaitChildren]
       show count (isStart T.id) st < count (isStart T.id) (emit E ef).2
@@ -322,39 +354,36 @@ theorem return_rule : ReturnRule returnWork := by
       refine ⟨e, mem_emit_of_mem _ he, ?_⟩
       simp only [isTold, Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true] at hp
       exact hp
+    · exact (congrArg (fun x : Stepping => x.s.rows) (hout.symm.trans hmove))
   have hg := Bool.of_not_eq_true hgo
   simp only [hg, Bool.false_eq_true, ↓reduceIte]
-  generalize hTdef : st.s.tasks.getD ti default = T at himp hok hN hsteps hw hwrt hfirst
-  obtain ⟨hspec, hne⟩ := returnPlace_spec T rt hok hN
-  have heq := returnWork_eq st ti rt c reason ended worked
-    (returnAttested_implements c (by rw [hTdef]; exact himp)) (by rw [hTdef]; exact hne)
-    hg
-  rw [hTdef] at heq
-  let P := returnPlace T rt
-  have heq' : returnWork st ti rt c reason ended worked =
-      tailOf (leftFrom st T P) ti { T with wait := "", «at» := P, pass := T.pass + 1 } c reason ended
-        { worked with result := ResultFailed, returnedTo := P } := heq
-  have hLt : (leftFrom st T P).s.tasks = st.s.tasks := leftFrom_tasks st T P
-  generalize hLdef : leftFrom st T P = L at heq' hLt
+  have heq := returnWork_eq st ti rt c reason ended worked (returnAttested_implements c himp) hne0 hg
+  let T := st.s.tasks.getD ti default
+  obtain ⟨hspec, hwd⟩ := returnDestination_spec st T rt himp hok hN hsteps hw hwrt
+  let B := earlyFailureBase st T
+  let P := returnDestination st T rt
+  let L := leftFrom B T P
+  have hLt : L.s.tasks = st.s.tasks :=
+    (leftFrom_tasks B T P).trans (earlyFailureBase_tasks st T)
   have hLs : ∀ id, count (isStart id) L = count (isStart id) st := fun id => by
-    rw [← hLdef]; exact count_leftFrom _ (moot_not_start id) st T P
+    exact (count_leftFrom _ (moot_not_start id) B T P).trans
+      (congrArg (fun es => es.countP (isStart id)) (earlyFailureBase_effects st T))
   let T2 : Task := { T with wait := "", «at» := P, pass := T.pass + 1 }
   let w : StepRecord := { worked with result := ResultFailed, returnedTo := P }
   let E := enter { L with s.tasks := putTask L.s.tasks ti T2 } T2 true c reason ended
   let endE : Effect := { (default : Effect) with kind := EffectEndStep, step := w }
-  have hout : returnWork st ti rt c reason ended worked = (emit E endE).2 := heq'
+  have hout : returnWork st ti rt c reason ended worked = (emit E endE).2 := heq
   rw [hout]
-  have hwd : Working T P := working_dest T rt P hsteps hN hw hwrt hspec
   have hs : stepAt T2 T2.«at» = stepAt T P := rfl
   have hkk : (taskIndex L.s.tasks T2.id).1 = ti := by rw [hLt]; exact hfirst
   obtain ⟨hfr, hkey, hst⟩ := enterAt_spec L ti T2 c reason ended hkk (by rw [hLt]; exact hti)
-    (by rw [hLt, hTdef]) (by rw [hs]; exact hwd.1) (by rw [hs]; exact hwd.2.1) (by rw [hs]; exact hwd.2.2)
+    (by rw [hLt]) (by rw [hs]; exact hwd.1) (by rw [hs]; exact hwd.2.1) (by rw [hs]; exact hwd.2.2)
   have hk : key ((emit E endE).2.s.tasks.getD ti default) = key T2 := by rw [emit_tasks]; exact hkey
   simp only [key, Prod.mk.injEq] at hk
   have hat : ((emit E endE).2.s.tasks.getD ti default).«at» = P := hk.2.1
   have hendStart : isStart T.id { endE with id := E.s.lastEffect + 1 } = false := by
     simp [isStart, endE, EffectEndStep, EffectOweTask, EffectAwaitAgent, EffectAwaitChildren]
-  refine ⟨hat ▸ hspec, hk.2.2.1, ?_, fun j hj => ?_, ?_, ?_⟩
+  refine ⟨hat ▸ hspec, hk.2.2.1, ?_, fun j hj => ?_, ?_, ?_, ?_⟩
   · show count (isStart T.id) st < count (isStart T.id) (emit E endE).2
     rw [count_emit, hendStart, ← hLs]
     exact hst
@@ -368,6 +397,7 @@ theorem return_rule : ReturnRule returnWork := by
     refine ⟨e, mem_emit_of_mem _ he, ?_⟩
     simp only [isTold, Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true] at hp
     exact hp
+  · rfl
 
 /-- info: 'Workflow.Rows.ReturnRule.return_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms return_rule

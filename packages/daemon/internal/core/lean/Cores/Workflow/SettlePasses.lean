@@ -517,24 +517,29 @@ theorem lingers_released {st A B C : Stepping} (hK : SettleKeeps.Kept st A) (hl 
   have hBl : B.s.lingers = A.s.lingers := by rw [hB]
   rw [hC.1.2.2.2.1, hBl, hK.2.2.2.1, hl]
 
-/-- Where nothing is held at its retro, the later passes' effects and owed tasks are the run end's after the first
-pass's, then the carried joins. -/
+/-- Where nothing is held at its retro, the later effects are the run ends, then the carried joins
+unless the issue is out of workflow. -/
 theorem later_effects {st A B C D : Stepping} (hK : SettleKeeps.Kept st A) (hl : st.s.lingers = false)
     (hB : RunsEnded none A B) (hC : HeldReleased B C) (hD : JoinedAgain C D)
     (hn : ∀ k, k < A.s.tasks.length → ¬ HeldAtRetro (A.s.tasks.getD k default)) :
-    D.effects = A.effects ++ (runEnds A.s A.effects none).1 ++ numbered B.s.lastEffect (carriedJoins A.s.tasks) ∧
+    D.effects = A.effects ++ (runEnds A.s A.effects none).1 ++
+      (if C.s.outOfWorkflow then [] else numbered B.s.lastEffect (carriedJoins A.s.tasks)) ∧
       D.s.owed = (runEnds A.s A.effects none).2.1 := by
   have hBt : B.s.tasks = A.s.tasks := by rw [hB]
   have hCB : C = B := later_same hC (fun k hk => by rw [hBt] at hk ⊢; exact hn k hk)
   have hCl := lingers_released hK hl hB hC
-  rw [hD.2 hCl, hCB]
-  rw [hCB] at hCl
-  refine ⟨?_, ?_⟩
-  · show B.effects ++ numbered B.s.lastEffect (carriedJoins B.s.tasks) = _
-    rw [hBt]
-    rw [hB]
-  · show B.s.owed = _
-    rw [hB]
+  cases hCo : C.s.outOfWorkflow
+  · rw [hD.2 ⟨hCl, hCo⟩]
+    simp only [hCo, Bool.false_eq_true, ↓reduceIte]
+    rw [hCB]
+    refine ⟨?_, ?_⟩
+    · show B.effects ++ numbered B.s.lastEffect (carriedJoins B.s.tasks) = _
+      rw [hBt, hB]
+    · show B.s.owed = _
+      rw [hB]
+  · rw [hD.1 (Or.inr hCo)]
+    simp only [hCo, ↓reduceIte, List.append_nil]
+    rw [hCB, hB]
 
 /-- Where nothing is held at its retro, the later passes keep whether the plan attests as the first pass left it. -/
 theorem later_attests {st A B C D : Stepping} (hK : SettleKeeps.Kept st A) (hl : st.s.lingers = false)
@@ -544,9 +549,11 @@ theorem later_attests {st A B C D : Stepping} (hK : SettleKeeps.Kept st A) (hl :
   have hBt : B.s.tasks = A.s.tasks := by rw [hB]
   have hCB : C = B := later_same hC (fun k hk => by rw [hBt] at hk ⊢; exact hn k hk)
   have hCl := lingers_released hK hl hB hC
-  rw [hD.2 hCl, hCB]
-  show B.s.attests = A.s.attests
-  rw [hB]
+  cases hCo : C.s.outOfWorkflow
+  · rw [hD.2 ⟨hCl, hCo⟩, hCB]
+    show B.s.attests = A.s.attests
+    rw [hB]
+  · rw [hD.1 (Or.inr hCo), hCB, hB]
 
 /-! ### Fixtures -/
 

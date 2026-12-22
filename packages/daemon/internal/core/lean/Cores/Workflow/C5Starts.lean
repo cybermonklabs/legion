@@ -790,6 +790,18 @@ theorem KeepsStarts.rejoinAttester {a x : Stepping} {ti : Nat} {c : Bool} (h : K
   ok_unfold [Workflow.rejoinAttester]
   repeat' keeps_step
 
+private theorem KeepsStarts.recordPassHead {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
+    KeepsP a (recordPassHead x ti) := by
+  show KeepsP a _
+  ok_unfold [Workflow.recordPassHead]
+  repeat' keeps_step
+
+private theorem KeepsStarts.rerunEarly {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice}
+    {w : StepRecord} (h : KeepsStarts a x) : KeepsP a (rerunEarly x ti c n w) := by
+  show KeepsP a _
+  ok_unfold [Workflow.rerunEarly]
+  repeat' keeps_step
+
 theorem KeepsStarts.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
     (h : KeepsStarts a x) : KeepsStarts a (moveOn x ti c n w) := by
   ok_unfold [Workflow.moveOn]
@@ -1022,9 +1034,9 @@ theorem reachAt_keepsStarts {s : State} {t : Core.Time} {r : Report} {st : Stepp
     (h : C5Reach.ReachAt s t r st) : KeepsStarts { s, effects := [], «at» := t } st := by
   induction h with
   | pre hp => exact pre_keepsStarts hp
-  | moveOn c n w hp => exact KeepsStarts.moveOn (pre_keepsStarts hp)
+  | moveOn c n w _ hp => exact KeepsStarts.moveOn (pre_keepsStarts hp)
   | returnWork c reason n w hp => exact KeepsStarts.returnWork (pre_keepsStarts hp)
-  | settleRound row before at' c n w hp => exact KeepsStarts.settleRound (pre_keepsStarts hp)
+  | settleRound row before at' c n w _ hp => exact KeepsStarts.settleRound (pre_keepsStarts hp)
   | plain f _ _ ih => exact KeepsStarts.emit ih
   | ite _ _ iha ihb => exact keeps_ite iha ihb
 

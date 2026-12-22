@@ -350,6 +350,14 @@ def rowHandoff (p : Phase) (row : Row) : Handoff :=
     role := row.role, session := row.session, head := row.commit, verdict := row.verdict, summary := row.summary,
     body := row.report }
 
+/-- The rerun check at task `k`'s move in the settle, with the row's handoff and passed end. -/
+def settleRerun (st : Stepping) (k : Nat) (X : Stepping) : Bool × Stepping :=
+  let T := st.s.tasks.getD k default
+  let step := (stepAt T T.«at»).1
+  let row := stepRow st.s T
+  let ending := endingOf X.s T step.phase row (entryRun X.s.runs T.id T.«at» step.role).1
+  rerunEarly X k (rowHandoff step.phase row) ending.1 { ending.2 with result := ResultPassed }
+
 /-! ## The ancestry read the rounds ask -/
 
 /-- doc.go lines 320-322, the ancestry read of `t`'s head: its Task, join Attempt, and the Position and Entry of its
@@ -374,12 +382,15 @@ def AsksRead (s : State) (t : Task) (effs : List Effect) : Prop :=
 
 /-- doc.go lines 651-652, 551 and 562-569: where a task the settle's input `st` did not have done is made done. Its
 attestation was complete by the rounds' reading of the input; or it moved on by its own move; or another task `n`
-moved on where the merge's gate is read, and the gate's rounds on the stepping at `n`'s move make it done. -/
+moved on where the merge's gate is read. Its rounds run on the state prepared for the pass,
+after the rerun check and head recording. -/
 def DoneOrigin (st : Stepping) (k : Nat) : Prop :=
   ((finishedTasks st.s).getD k default).state = TaskDone ∨
   MovesOn st.s (st.s.tasks.getD k default) ∨
   ∃ n, n < st.s.tasks.length ∧ n ≠ k ∧ MovesOn st.s (st.s.tasks.getD n default) ∧
-    GateRead (st.s.tasks.getD n default) ∧ ((finishedTasks (settleAt st n).s).getD k default).state = TaskDone
+    ((GateRead (st.s.tasks.getD n default) ∧ ((finishedTasks (settleAt st n).s).getD k default).state = TaskDone) ∨
+     ∃ ready, settleRerun st n (settleAt st n) = (false, ready) ∧ GateRead (ready.s.tasks.getD n default) ∧
+       ((finishedTasks (recordPassHead ready n).2.s).getD k default).state = TaskDone)
 
 /-- Each task done in `x` and not in the input has a `DoneOrigin`. -/
 def DoneInv (st x : Stepping) : Prop :=

@@ -496,6 +496,19 @@ theorem endingOf_not_stopped (s : State) (t : Task) (stands : Phase) (row : Row)
   repeat' split
   all_goals (intro hc; exact absurd hc (by simp only [ResultStopped, ResultPassed, ResultFailed]; decide))
 
+private theorem AddsOwes.recordPassHead {a x : Stepping} {ti : Nat} (h : AddsOwes a x) :
+    AddsP a (recordPassHead x ti) := by
+  show AddsP a _
+  ok_unfold [Workflow.recordPassHead]
+  repeat' adds_step
+
+private theorem AddsOwes.rerunEarly {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice}
+    {w : StepRecord} (hw : w.result ≠ ResultStopped) (h : AddsOwes a x) :
+    AddsP a (rerunEarly x ti c n w) := by
+  show AddsP a _
+  ok_unfold [Workflow.rerunEarly]
+  repeat' adds_step
+
 theorem AddsOwes.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
     (hw : w.result ≠ ResultStopped) (h : AddsOwes a x) : AddsOwes a (moveOn x ti c n w) := by
   have hw' : ({ w with result := ResultPassed } : StepRecord).result ≠ ResultStopped := by

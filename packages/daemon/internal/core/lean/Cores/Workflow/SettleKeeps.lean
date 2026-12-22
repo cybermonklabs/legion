@@ -467,11 +467,12 @@ def lastOf : Core.EffectID → List Effect → Core.EffectID
   | last, [] => last
   | last, _ :: es => lastOf (last + 1) es
 
-/-- doc.go's fourth pass from the stepping `C`: where Lingers is false, each task `JoinsAgain` names is joined again
-in task order, and its JoinUnqueued becomes false; where the tree lingers, nothing. -/
+/-- doc.go's fourth pass from the stepping `C`: where the tree does not linger and the issue is in workflow,
+each task `JoinsAgain` names is joined again in task order, and its JoinUnqueued becomes false.
+Where the tree lingers or the issue is out of workflow, the stepping stays as it was. -/
 def JoinedAgain (C D : Stepping) : Prop :=
-  (C.s.lingers = true → D = C) ∧
-  (C.s.lingers = false →
+  (C.s.lingers = true ∨ C.s.outOfWorkflow = true → D = C) ∧
+  (C.s.lingers = false ∧ C.s.outOfWorkflow = false →
     D = { s := { C.s with tasks := C.s.tasks.map joinedTask, lastEffect := lastOf C.s.lastEffect (carriedJoins C.s.tasks) },
           effects := C.effects ++ numbered C.s.lastEffect (carriedJoins C.s.tasks),
           «at» := C.«at» })
@@ -547,11 +548,14 @@ theorem joinsSoFar_step (C : Stepping) (k : Nat) (hk : k < C.s.tasks.length) :
     rw [hT, hjt, ← List.drop_eq_getElem_cons hk]
 
 theorem joinedAgain_joinCarried (C : Stepping) : JoinedAgain C (joinCarried C) := by
-  refine ⟨fun h => ?_, fun h => ?_⟩
-  · unfold joinCarried
-    simp [h]
-  · unfold joinCarried
-    simp only [h, Bool.false_eq_true, ↓reduceIte, Std.Legacy.Range.forIn_eq_forIn_range', Id.run_bind,
+  constructor
+  · rintro (hl | ho)
+    · simp [joinCarried, hl]
+    · simp [joinCarried, ho]
+  · rintro ⟨hl, ho⟩
+    unfold joinCarried
+    have hg : (C.s.lingers || C.s.outOfWorkflow) = false := by simp [hl, ho]
+    simp only [hg, Bool.false_eq_true, ↓reduceIte, Std.Legacy.Range.forIn_eq_forIn_range', Id.run_bind,
       Id.run_pure]
     have hsize : [:C.s.tasks.length].size = C.s.tasks.length := by simp [Std.Legacy.Range.size]
     rw [hsize]
@@ -570,7 +574,7 @@ theorem joinedAgain_joinCarried (C : Stepping) : JoinedAgain C (joinCarried C) :
       · simp only [hj, decide_false, Bool.not_false, ↓reduceIte]
         rfl
     rw [hF]
-    simp only [joinsSoFar, List.take_length, List.drop_length, List.append_nil, h]
+    simp only [joinsSoFar, List.take_length, List.drop_length, List.append_nil]
     rfl
 
 /-- info: 'Workflow.SettleKeeps.joinedAgain_joinCarried' depends on axioms: [propext, Classical.choice, Quot.sound] -/

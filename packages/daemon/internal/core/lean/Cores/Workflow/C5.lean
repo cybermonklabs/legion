@@ -1809,6 +1809,15 @@ theorem gate_entered {st : Stepping} {ti : Nat} {x : Task}
   rw [key.1, key.2]
   exact hev
 
+private theorem Ok.recordPassHead {st : Stepping} {ti : Nat} (h : Ok s e A st) :
+    Ok s e A (Workflow.recordPassHead st ti).2 := by
+  rw [SettleFrame.recordPassHead_recorded]
+  refine ok_update h (C5Frames.lines_putTask h.lines ?_)
+  unfold SettleFrame.passRecorded
+  dsimp only
+  repeat' split
+  all_goals exact C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) rfl rfl
+
 set_option maxHeartbeats 1000000 in
 theorem Ok.passAttested {st : Stepping} {ti : Nat} (h : Ok s e A st)
     (hev : MergeEntered s e (st.s.tasks.getD ti default).id ((st.s.tasks.getD ti default).«at» + 1)) :
@@ -1819,8 +1828,9 @@ theorem Ok.passAttested {st : Stepping} {ti : Nat} (h : Ok s e A st)
       Ok s e A (Workflow.mergeAttested { st with s.tasks := putTask st.s.tasks ti X } j).2 := fun X j hid hl hps hpm =>
     Ok.mergeAttested (ok_update h (C5Frames.lines_putTask h.lines
       (C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) hid hl hps hpm)))
+  rw [SettleFrame.passAttested_eq, SettleFrame.recordThen_eq, SettleFrame.passGate_eq]
   show OkP s e A _
-  ok_unfold [Workflow.passAttested]
+  ok_unfold [SettleFrame.passRecorded]
   repeat' ok_step
   all_goals first
     | (refine gate_entered hev ?_ ?_ <;>
@@ -2472,6 +2482,15 @@ def MovesOn (s : State) (e : Event) (st : Stepping) (ti : Nat) : Prop :=
   C5Frames.DistinctTasks s → taskIndex st.s.tasks (st.s.tasks.getD ti default).id = (ti, true) ∧
     C5Frames.EnteredByEvent s e (st.s.tasks.getD ti default).id ((st.s.tasks.getD ti default).«at» + 1)
 
+/-- Ordinary movement from a resumed report starts at the prepared place, not the input's early
+place. The report prefix and the rerun check witness that position. -/
+theorem movesOn_reportResume {s : State} {e : Event} {ready : Stepping} {ti : Nat}
+    (he : e.kind = EventReport) (ht : Taken s e.report)
+    (hf : taskIndex ready.s.tasks (ready.s.tasks.getD ti default).id = (ti, true))
+    (hr : C5Frames.ReportResume s e.report (ready.s.tasks.getD ti default).id
+      (ready.s.tasks.getD ti default).«at») : MovesOn s e ready ti :=
+  fun _ => ⟨hf, C5Frames.enteredBy_reportResume he ht hr⟩
+
 /-- The index a task's id finds is still its own once the list's ids are kept. -/
 theorem index_kept {l l' : List Task} {i : Nat} (hids : l'.map (·.id) = l.map (·.id))
     (hti : taskIndex l (l.getD i default).id = (i, true)) : taskIndex l' (l'.getD i default).id = (i, true) := by
@@ -3054,7 +3073,7 @@ theorem ReachAt.ok {t : Core.Time} {st : Stepping} (hT : Taken s e.report) (he :
     Ok s e (putApplied s.applied { key := e.report.key, report := e.report.body }) st := by
   induction h with
   | pre hp => exact Pre.ok hT he hp
-  | moveOn c n w hp =>
+  | moveOn c n w hc hp =>
     refine Ok.moveOn (Pre.ok hT he hp) (fun hd => ?_)
     obtain ⟨hti, h1, h2, -⟩ := pre_src hT hp hd
     exact ⟨hti, Or.inl ⟨he, hT, Or.inl ⟨h1, Or.inl (by rw [h2])⟩⟩⟩
@@ -3070,7 +3089,7 @@ theorem ReachAt.ok {t : Core.Time} {st : Stepping} (hT : Taken s e.report) (he :
     · split
       · exact Or.inr (Or.inr (Or.inl (returnTarget_congr h3 h2)))
       · exact Or.inr (Or.inr (Or.inr h2))
-  | settleRound row before at' c n w hp =>
+  | settleRound row before at' c n w hc hp =>
     refine Ok.settleRound (Pre.ok hT he hp) fun hd => ?_
     obtain ⟨hti, h1, h2, h3⟩ := pre_src hT hp hd
     refine ⟨⟨he, hT, hp.kept.2.1⟩, hti, Or.inl ⟨he, hT, Or.inl ⟨h1, Or.inl (by rw [h2])⟩⟩,

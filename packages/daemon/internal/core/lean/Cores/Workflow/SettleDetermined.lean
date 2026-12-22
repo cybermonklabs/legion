@@ -16,18 +16,18 @@ These read the settle's pass; `ReportRuleSettle.settleRepeatsTo_iff` fixes the r
 tree, or a backlogged issue, the relation names its output: the input.
 Elsewhere the chain of the pass's steps (`SettleAttest.SettleChain`) names it, each part whole: it starts from the
 rounds whole (`RoundsWrite`, which the copy's finish is, `finishAttested_eq`); a rejoin is `rejoinedFrom`; a move
-starts from the pass recorded (`passedFrom`) and leaves its whole output at the input's time (`MovesFrom`: past the
-last place an `EntryOutput` whose task's state reads the input's Attests, else the whole `Entry`); a held move is the
-gate read, then the wait (`HeldMove`); any other task is left (`chain_determines`).
+starts an owed rerun, or uses the gate and ordinary move from the stepping the rerun check leaves (`MoveExact`).
+On an unchanged stepping, the ordinary move starts at `passedFrom` and the held move is the gate read, then the wait
+(`HeldMove`). Any other task is left (`chain_determines`).
 
 ## The relation before the restatement, kept as a record
 
 Before INFRA-6532 restated it, the relation did not fix its output: on an attesting plan whose tree does not linger
 it admitted outputs the copy never gives. That relation is kept here under `Old` names (`OldMovesBody`, `OldSettled`,
 and the parts they read: `OldMovesFrom`, `OldMovedOn`, `OldHeldMove`, `OldMovedStep`, `OldSettleStep`,
-`OldAttestRule`, `OldSettleChain`). The new relation is at least as strong (`oldMovesBody_of`, `oldSettled_of`), and
-each kernel-checked pair that showed a part free is restated: the old relation admits the copy's output and that
-output with the one part changed, the two differ in that part, and the new relation refuses the changed one.
+`OldAttestRule`, `OldSettleChain`). For moves where the rerun check leaves the stepping unchanged, the current
+relation implies it (`oldMovesBody_of`, `oldSettled_of`). Each witness to a part left free gives two outputs the
+historical relation admits, of which the current relation refuses the altered one.
 
 - `soloCase` (ProofsSettle.lean) has one task `x` that waits for attestation at its one place, its implementer row
   completed. The copy moves `x` past that place, passed, and emits its phase-finished notice and the end of its run
@@ -246,8 +246,8 @@ theorem oldHeld_of {X Y : Stepping} {k : Nat} (h : HeldMove X k Y) : OldHeldMove
   exact ⟨gateRead X k, (roundsFrame_gateRead X k).1, (roundsFrame_gateRead X k).2, e⟩
 
 theorem oldMovedStep_of {st : Stepping} {k : Nat} {X Y : Stepping} (h : MovedStep st k X Y)
-    (hX : X.s.attests = st.s.attests) : OldMovedStep st k X Y := by
-  unfold MovedStep at h
+    (hX : X.s.attests = st.s.attests) (hR : RerunKeepsWait st k X) : OldMovedStep st k X Y := by
+  have h := h.2 hR
   unfold OldMovedStep
   dsimp only at h ⊢
   refine ⟨fun g => ?_, fun g1 g2 => ?_⟩
@@ -257,11 +257,12 @@ theorem oldMovedStep_of {st : Stepping} {k : Nat} {X Y : Stepping} (h : MovedSte
     exact ⟨h1, h2, h3, oldHeld_of h4⟩
 
 theorem oldSettleStep_of {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleStep st k X Y)
-    (hX : X.s.attests = st.s.attests) : OldSettleStep st k X Y := by
+    (hX : X.s.attests = st.s.attests)
+    (hR : SettleAttest.MovesOn st.s (st.s.tasks.getD k default) → RerunKeepsWait st k X) : OldSettleStep st k X Y := by
   unfold SettleStep at h
   unfold OldSettleStep
   dsimp only at h ⊢
-  exact ⟨h.1, fun hm => oldMovedStep_of (h.2.1 hm) hX, h.2.2⟩
+  exact ⟨h.1, fun hm => oldMovedStep_of (h.2.1 hm) hX (hR hm), h.2.2⟩
 
 /-- An entry keeps whether the plan attests. -/
 theorem entry_attests {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
@@ -319,29 +320,56 @@ theorem step_attests {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleStep 
         simp only [hv, Bool.false_eq_true, ↓reduceIte]
         try rfl
   · by_cases hm : SettleAttest.MovesOn st.s (st.s.tasks.getD k default)
-    · have hM := h.2.1 hm
-      unfold MovedStep at hM
-      dsimp only at hM
-      by_cases hg : ¬ GateRead (st.s.tasks.getD k default) ∨ GateOpensAt X k
-      · obtain ⟨-, -, -, m⟩ := hM.1 hg
-        exact (movesFrom_attests m).trans (passedFrom_attests X k)
-      · have hg1 : GateRead (st.s.tasks.getD k default) := Decidable.byContradiction fun h => hg (Or.inl h)
-        have hg2 : ¬ GateOpensAt X k := fun h => hg (Or.inr h)
-        have e : Y = waitAttestation (gateRead X k) k := (hM.2 hg1 hg2).2.2.2
-        subst e
-        exact (waitAttestation_attests _ k).trans (keeps4_attests (roundsFrame_gateRead X k).1.1)
+    · have hM := (h.2.1 hm).1
+      have ha := settleRerun_attests st k X
+      cases hR : settleRerun st k X with
+      | mk ran ready =>
+        rw [hR] at ha
+        cases ran
+        · cases hp : (passAttested ready k).1
+          · obtain ⟨-, -, m⟩ := (hM.2 ready hR).1 hp
+            exact (movesFrom_attests m).trans ((passAttested_attests ready k).trans ha)
+          · rw [((hM.2 ready hR).2 hp).2]
+            split <;> exact (passAttested_attests ready k).trans ha
+        · rw [hM.1 ready hR]
+          exact ha
     · have e := h.2.2 hr hm
       subst e
       rfl
 
-theorem oldChain_of {st A : Stepping} (h : SettleChain st A) : OldSettleChain st A := by
+theorem oldChain_of {st A : Stepping} (h : SettleChain st A)
+    (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true) (hl : st.s.lingers = false)
+    (hactive : st.s.outOfWorkflow = false)
+    (hNo : ∀ k, k < st.s.tasks.length → SettleAttest.MovesOn st.s (st.s.tasks.getD k default) →
+      RerunKeepsWait st k (settleAt st k)) : OldSettleChain st A := by
   obtain ⟨X, hK, hAF, ht, hend, hs, hR⟩ := h
-  have hA : ∀ k, k ≤ (finishedTasks st.s).length → (X k).s.attests = st.s.attests := by
+  have hL := settle_loop st hN ha hl hactive
+  have hlen : (finishAttested st).s.tasks.length = (finishedTasks st.s).length :=
+    congrArg List.length (SettleAttest.finishAttested_tasks st)
+  have hlen' : (finishedTasks st.s).length = st.s.tasks.length :=
+    hlen.symm.trans (whole_finishAttested st).1.length
+  have hTurn : ∀ k, k ≤ (finishedTasks st.s).length → X k = settleAt st k := by
     intro k
     induction k with
-    | zero => intro _; exact keeps4_attests (roundsFrame_of_write hR).1
-    | succ k ih => intro hk; exact (step_attests (hs k (by omega))).trans (ih (by omega))
-  exact ⟨X, hK, hAF, ht, hend, fun k hk => oldSettleStep_of (hs k hk) (hA k (by omega)), roundsFrame_of_write hR⟩
+    | zero =>
+      intro _
+      change X 0 = finishAttested st
+      calc X 0 = roundsWritten (st.s.tasks.length + 1) st := hR
+        _ = finishAttested st := (finishAttested_eq st).symm
+    | succ k ih =>
+      intro hk
+      have hk' : k < (finishedTasks st.s).length := by omega
+      have hStep := hs k hk'
+      rw [ih (by omega)] at hStep
+      exact settleStep_unique hStep (hL.2.2.2.2.2.1 k (by rw [hlen]; exact hk'))
+  have hA : ∀ k, k ≤ (finishedTasks st.s).length → (X k).s.attests = st.s.attests := by
+    intro k hk
+    rw [hTurn k hk]
+    exact settleAt_attests st k
+  refine ⟨X, hK, hAF, ht, hend, fun k hk => oldSettleStep_of (hs k hk) (hA k (by omega)) ?_,
+    roundsFrame_of_write hR⟩
+  rw [hTurn k (by omega)]
+  exact hNo k (by rw [← hlen']; exact hk)
 
 theorem oldMovedOn_of {st : Stepping} {k : Nat} {outT : Task} {effs : List Effect} (h : MovedOn st k outT effs) :
     OldMovedOn st k outT effs := by
@@ -349,20 +377,27 @@ theorem oldMovedOn_of {st : Stepping} {k : Nat} {outT : Task} {effs : List Effec
   exact ⟨passedFrom (settleAt st k) k, s', effs', h1, h2, h3,
     oldMovesFrom_of h4 ((passedFrom_attests _ k).trans (settleAt_attests st k)), h5, h6⟩
 
-theorem oldRule_of {st : Stepping} {j : Nat} {outT : Task} {m : List Effect} (h : AttestRule st j outT m) :
+theorem oldRule_of {st : Stepping} {j : Nat} {outT : Task} {m : List Effect} (h : AttestRule st j outT m)
+    (hNo : SettleAttest.MovesOn st.s (st.s.tasks.getD j default) → RerunKeepsWait st j (settleAt st j)) :
     OldAttestRule st j outT m := by
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  exact ⟨h1, h2, fun a b => ⟨(h3 a b).1, oldMovedOn_of (h3 a b).2⟩, h4, h5, h6, h7⟩
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, -⟩ := h
+  exact ⟨h1, h2, fun a b => ⟨(h3 a (hNo a) b).1, oldMovedOn_of (h3 a (hNo a) b).2⟩,
+    fun a => h4 a (hNo a), h5, h6, h7⟩
 
-/-- Every output of `settle_moves`' relation is an output of the relation before the restatement. -/
-theorem oldMovesBody_of {st A : Stepping} (h : MovesBody st A) : OldMovesBody st A := by
+/-- The current relation implies the historical one for a settle whose moves leave the rerun check unchanged. -/
+theorem oldMovesBody_of {st A : Stepping} (h : MovesBody st A) (hN : (st.s.tasks.map (·.id)).Nodup)
+    (hNo : ∀ k, k < st.s.tasks.length → SettleAttest.MovesOn st.s (st.s.tasks.getD k default) →
+      RerunKeepsWait st k (settleAt st k)) : OldMovesBody st A := by
   obtain ⟨h1, h2, h3, h4, m, hm, hall, hr⟩ := h
   exact ⟨h1, h2, h3, h4, m, hm, hall, fun ha hl hactive =>
-    ⟨fun j hj => oldRule_of ((hr ha hl hactive).1 j hj), oldChain_of (hr ha hl hactive).2⟩⟩
+    ⟨fun j hj => oldRule_of ((hr ha hl hactive).1 j hj) (hNo j hj),
+      oldChain_of (hr ha hl hactive).2 hN ha hl hactive hNo⟩⟩
 
-/-- Every output of `AttestationsSettled` is an output of it before the restatement. -/
-theorem oldSettled_of {st A : Stepping} (h : AttestationsSettled st A) : OldSettled st A :=
-  ⟨h.1, oldMovesBody_of h.2⟩
+/-- So does the current relation that also keeps the settle's frame. -/
+theorem oldSettled_of {st A : Stepping} (h : AttestationsSettled st A) (hN : (st.s.tasks.map (·.id)).Nodup)
+    (hNo : ∀ k, k < st.s.tasks.length → SettleAttest.MovesOn st.s (st.s.tasks.getD k default) →
+      RerunKeepsWait st k (settleAt st k)) : OldSettled st A :=
+  ⟨h.1, oldMovesBody_of h.2 hN hNo⟩
 
 /-! ## The end of a step, read whatever ids its effects took -/
 
@@ -485,7 +520,11 @@ theorem soloOut_writes :
 theorem solo_copy : AttestationsSettled soloCase soloOut := copy_settled soloCase (by decide)
 
 /-- And in the relation before the restatement. -/
-theorem old_solo_copy : OldSettled soloCase soloOut := oldSettled_of solo_copy
+theorem old_solo_copy : OldSettled soloCase soloOut := by
+  refine oldSettled_of solo_copy (by decide) fun k hk _ => ?_
+  have : k = 0 := by change k < 1 at hk; omega
+  subst k
+  rfl
 
 /-- `x` past its one place, its wait left: passed (`b`) or done. -/
 def soloMoved (b : Bool) : Task := { soloTask with wait := "", state := if b then TaskPassed else TaskDone }
@@ -971,8 +1010,12 @@ theorem free_runs_owed :
       retroOut.s.runs ≠ holdOut.s.runs ∧ retroOut.s.owed ≠ holdOut.s.owed ∧
       ¬ AttestationsSettled retroCase holdOut :=
   have hr : retroOut.s.runs ≠ holdOut.s.runs := by decide +kernel
-  ⟨oldSettled_of (copy_settled retroCase (by decide)), retro_settled, hr, by decide +kernel,
-    settled_refused (by decide) (fun A => A.s.runs) hr⟩
+  have h0 : OldSettled retroCase retroOut := by
+    refine oldSettled_of (copy_settled retroCase (by decide)) (by decide) fun k hk _ => ?_
+    have : k = 0 := by change k < 1 at hk; omega
+    subst k
+    rfl
+  ⟨h0, retro_settled, hr, by decide +kernel, settled_refused (by decide) (fun A => A.s.runs) hr⟩
 
 /-- The relation before the restatement did not fix the settle: two outputs both in it, at one attesting input whose
 tree does not linger, differ. -/

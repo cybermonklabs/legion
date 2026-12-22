@@ -26,20 +26,28 @@ def returnPlaceWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Han
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let mut st := st
   let mut t := st.s.tasks.getD ti default
-  if goesOn st.s t returnTo then
-    st := mootOwed st (fun o => o.task == t.id && o.place == t.«at») Core.NoLongerWanted
-    t := { t with wait := "", «at» := t.«at» + 1 }
-    st := { st with s.tasks := putTask st.s.tasks ti t }
-    st := enter st t false carried reason ended
-    return (emit st { (default : Effect) with kind := EffectEndStep, step := { worked with result := ResultFailed } }).2
-  let target := returnPlace t returnTo
+  let mut target := returnPlace t returnTo
   if target == 0 then
     return st
+  if earlyAttesting st.s t t.«at» then
+    let row := rowAt st.s.rows t.id t.«at» (stepAt t t.«at»).1.role
+    if row.verdict != VerdictFail then
+      st := { st with s.rows := putRow st.s.rows { row with verdict := VerdictFail } }
+  let again := returnTo == 0 && rerunning st.s t
+  let back := again || !goesOn st.s t returnTo target
+  if again then
+    target := lastImplementation t
+  else if !back then
+    target := t.«at» + 1
+  st := leftFrom st t target
   t := { t with wait := "" }
-  let worked := { worked with result := ResultFailed, returnedTo := target }
-  t := { t with «at» := target, pass := t.pass + 1 }
+  let mut worked := { worked with result := ResultFailed }
+  if back then
+    worked := { worked with returnedTo := target }
+    t := { t with pass := t.pass + 1 }
+  t := { t with «at» := target }
   st := { st with s.tasks := putTask st.s.tasks ti t }
-  st := enter st t true carried reason ended
+  st := enter st t back carried reason ended
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
 

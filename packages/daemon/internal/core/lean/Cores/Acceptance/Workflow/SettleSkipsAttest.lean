@@ -80,8 +80,9 @@ theorem skip_fails_settle_passes :
     rw [hX0, hBt]; exact fun hh => hAs hh.2.1
   have hCB : C = B := by rw [← hXn, hR0.1 hnot, hX0]
   have hCl : C.s.lingers = false := by rw [hCB]; exact hBl
+  have hCo : C.s.outOfWorkflow = false := by rw [hCB]; exact hBo
   have hDw : (D.s.tasks.getD 0 default).wait = "" := by
-    rw [hD.2 hCl]
+    rw [hD.2 ⟨hCl, hCo⟩]
     show ((C.s.tasks.map joinedTask).getD 0 default).wait = ""
     rw [getD_map_task _ _ (by rw [hCB, hBlen]; decide), joinedTask_wait, hCB, hBt]
     exact hAw
