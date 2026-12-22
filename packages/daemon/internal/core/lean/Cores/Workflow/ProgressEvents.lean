@@ -171,6 +171,7 @@ theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core
       (s.tasks.getD ti default).«at» = start.place → (s.tasks.getD ti default).state = TaskRunning →
       (s.tasks.getD ti default).wait = "" → stepAt (s.tasks.getD ti default) start.place = (step, true) →
       claimOf s (s.tasks.getD ti default) start.place = start.claim → step.phase ≠ Merging →
+      startBusy s (s.tasks.getD ti default) step start.claim = false →
       ProgressEntry.Keeps (P.filter fun p => !(p.1 == start.task && p.2 == start.place))
         (enterReady { s, effects := [], «at» := at_ } (s.tasks.getD ti default) step start.claim start.movedBack
           start.report start.reason default true start.failed))
@@ -325,16 +326,19 @@ theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core
           have h2 : (w.episode != 0 && invalidAgentWait s w == "") = true := by simp [p4, p5]
           exact ⟨(s, []), b, by simp only [h1, h2, Bool.false_eq_true, ↓reduceIte]⟩
     split
-    · split
+    · rename_i hAgentFree
+      have hFree : startBusy s (s.tasks.getD ti default) step start.claim = false := by
+        simpa only [Bool.not_eq_true'] using hAgentFree
+      split
       · -- the agent is free and an owe of the start stands: nothing changes, and the owe carries the task
-        rename_i _ hany
+        rename_i hany
         obtain ⟨o, ho, hm⟩ := List.any_eq_true.mp hany
         simp only [Bool.and_eq_true, beq_iff_eq] at hm
         refine hstill fun u hu hu' _ => ?_
         obtain rfl := hsame u hu hu'
         refine carried_owed hrun hw (by rw [hstep]) ?_ ⟨o, ho, hm.1.1.1, hm.1.1.2⟩
         unfold phaseAt; rw [hstep]; exact hnm
-      · exact ⟨_, rfl, hfree ti step hlt hid hat hrun hw (by rw [hst, hok2]) hcl hnm⟩
+      · exact ⟨_, rfl, hfree ti step hlt hid hat hrun hw (by rw [hst, hok2]) hcl hnm hFree⟩
     · exact ⟨_, rfl, hbusy ti step _ hlt hid hat hrun hw (by rw [hst, hok2]) hcl hnm⟩
 
 /-- The busy hand-off's withdrawal of the owes and of the occupant keeps the tasks and what `claimOf` reads. -/

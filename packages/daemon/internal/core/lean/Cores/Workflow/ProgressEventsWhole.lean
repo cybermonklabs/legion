@@ -90,7 +90,7 @@ theorem eventKeeps_awaitAgent : EventKeeps step EventAwaitAgent := by
   rw [hpend]
   have h0 : ProgressEntry.Keeps P { s, effects := [], «at» := e.«at» } := ProgressEntry.Keeps.start h
   obtain ⟨st, heq, hK⟩ := awaitAgent_keeps_of (at_ := e.«at») h (hok.1 hk)
-    (fun ti step hlt hid' hat hrun hw hst hcl hnm => by
+    (fun ti step hlt hid' hat hrun hw hst hcl hnm _hAgentFree => by
       have hstep : stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at» = (step, true) := by
         rw [hat]; exact hst
       -- the task waits for nothing, its start exempt; it enters the start as the release of a wait enters it
