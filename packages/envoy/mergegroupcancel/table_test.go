@@ -179,6 +179,7 @@ func TestTypedInputsKeepBashParity(t *testing.T) {
 		{"omitted event", "", "", "", head, []int64{1, 2}},
 		{"valid replacement", "workflow_dispatch", "github-actions[bot]", title, head, []int64{1, 2}},
 		{"missing actor", "workflow_dispatch", "", title, head, []int64{1}},
+		{"wrong actor", "workflow_dispatch", "octocat", title, head, []int64{1}},
 		{"missing title", "workflow_dispatch", "github-actions[bot]", "", head, []int64{1}},
 		{"missing head", "workflow_dispatch", "github-actions[bot]", title, "", []int64{1}},
 		{"final newline", "workflow_dispatch", "github-actions[bot]", title + "\n", head, []int64{1}},
