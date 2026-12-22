@@ -1,5 +1,5 @@
 import { readdirSync } from "node:fs";
-import { basename, dirname, extname, join } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { compile } from "@tailwindcss/node";
 import { Scanner } from "@tailwindcss/oxide";
 import ts from "typescript";
@@ -298,12 +298,39 @@ function checkScript(
   visit(source);
 }
 
+/** Typed rules may resolve imports, but report only on the source file they are checking. */
+function checkTypedScripts(
+  scripts: readonly SourceFile[],
+  index: ScriptIndex,
+  sourceRoot: string,
+  rules: ReadonlyMap<string, DesignRule>,
+  push: Push
+): void {
+  const typed = [...rules].filter(([, rule]) => rule.typedScript !== undefined);
+  if (typed.length === 0 || scripts.length === 0) return;
+  const program = index.program(sourceRoot);
+  const checker = program.getTypeChecker();
+  for (const { path: file } of scripts) {
+    const source = program.getSourceFile(resolve(sourceRoot, file));
+    if (source === undefined || source.isDeclarationFile) continue;
+    for (const [rule, { typedScript }] of typed) {
+      for (const { at, text } of typedScript?.(source, checker) ?? []) {
+        if (at.getSourceFile() !== source) continue;
+        const position = at.getStart(source);
+        const line = source.getLineAndCharacterOfPosition(position).line + 1;
+        push({ file, line, text, rule });
+      }
+    }
+  }
+}
+
 /**
  * Every finding of the design rules in `files`: each class the scripts hold, compiled against
  * `stylesheet` (the path of the app's stylesheet, whose imports resolve from its directory); each
  * declaration and `@apply` of the stylesheets; and each script's elements and style writes.
  * `theme` names the tokens a value may read; the stylesheets of `themeFiles`, paths as `files`
- * gives them, define the theme's tokens, which no other file may. A comment
+ * gives them, define the theme's tokens, which no other file may.
+ * `sourceRoot` anchors relative script paths for resolving TypeScript imports. A comment
  * `design-allow <rule>: <reason>` that starts the line above a finding silences one finding of
  * that rule on that line; a mark with no reason silences nothing and is a finding of its own.
  */
@@ -311,7 +338,8 @@ export async function designViolations(
   files: readonly SourceFile[],
   theme: ThemeTokens,
   stylesheet: string,
-  themeFiles: readonly string[] = []
+  themeFiles: readonly string[] = [],
+  sourceRoot = dirname(resolve(stylesheet))
 ): Promise<DesignViolation[]> {
   const loaded = await rules();
   const found = new Map<string, DesignViolation>();
@@ -328,6 +356,7 @@ export async function designViolations(
     checkStylesheet(file, themeFiles.includes(file.path), theme, loaded, push);
   }
   for (const file of scripts) checkScript(file, index, loaded, push);
+  checkTypedScripts(scripts, index, resolve(sourceRoot), loaded, push);
 
   const marks = new Map(files.map((file) => [file.path, marksOf(file.text)]));
   for (const [file, byLine] of marks) {
