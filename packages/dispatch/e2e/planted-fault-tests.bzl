@@ -18,7 +18,9 @@ def planted_fault_tests(name, patches, command, directory, data):
             overlay = API_GENERATED,
             # Keep the dependency realpaths relative to the workspace, as bun_build does.
             store_in_copy = True,
-            tags = ["resources:memory:2600"],
+            # A fault can run the app, e2e and web test programs in sequence. Use the
+            # largest reservation, from //packages/dispatch:typecheck_test.
+            tags = ["resources:memory:4400"],
         )
         tests.append(":" + target)
     native.test_suite(name = name, tests = tests)
