@@ -303,6 +303,13 @@ func TestBaseMergedNoticeAcrossRetarget(t *testing.T) {
 				if pr := storedPullRequest(t, pool, bmRepo, secondaryNumber); pr == nil || pr.Base != mergedBase {
 					t.Fatalf("sibling after retarget = %+v, want on %s", pr, mergedBase)
 				}
+				var observed time.Time
+				var fact string
+				err := pool.QueryRow(t.Context(), `select base_merge_retargeted_at, base_merge_retarget_fact
+					from pull_requests where repo = $1 and number = $2`, bmRepo, secondaryNumber).Scan(&observed, &fact)
+				if err != nil || observed.IsZero() || fact != "intake.PullRequestSynchronized" {
+					t.Fatalf("sibling retarget provenance = %v, %q, %v; want the recorded synchronize fact", observed, fact, err)
+				}
 			}
 			if order.retargetFirst {
 				applyRetarget()
@@ -415,6 +422,9 @@ func TestBaseMergedNoticeSurvivesADependentCloseWithADeferredReopen(t *testing.T
 	apply("prerequisite merged", intake.PullRequestMerged{Repo: bmRepo, Number: 12,
 		Base: "main", MergeSHA: "merge-12", MergedAt: at.Add(time.Minute)})
 	assertNoticeCount(t, pool, record.BaseMergedNotice, 0)
+	apply("stale closure evidence", intake.BaseMergeClockReadDone{Repo: bmRepo, Number: 34, VerifiedClosedAt: at})
+	assertNoticeCount(t, pool, record.BaseMergedNotice, 0)
+	assertBaseMergeWaitCount(t, pool, 1)
 	apply("dependent reopened", intake.PullRequestOpened{Repo: bmRepo, Number: 34, Reopened: true,
 		Branch: "legion/" + bmX, Base: "main", HeadSHA: bmX + "-head", UpdatedAt: at.Add(2 * time.Second)})
 	told := noticesOf(t, pool, bmX, record.BaseMergedNotice)

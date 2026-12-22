@@ -188,7 +188,7 @@ func TestTheOpenDependentsOfABaseAreOneIndexedRead(t *testing.T) {
 	}
 }
 
-func TestBaseMergeWaitDeletesUseBothPairIndexes(t *testing.T) {
+func TestBaseMergeWaitOperationsUseBothPairIndexes(t *testing.T) {
 	ctx := t.Context()
 	st := migratedStore(t)
 	records := NewStore()
@@ -211,6 +211,17 @@ func TestBaseMergeWaitDeletesUseBothPairIndexes(t *testing.T) {
 			from generate_series(1, 300) b, generate_series(1, 5) n, generate_series(1, 5) d
 			union all select $1, 201, 'src-2', $1, 100101`, repo)
 		must(t, err)
+		_, err = tx.Exec(ctx, `update pull_requests set state = 'merged', merge_sha = 'merge', merged_at = '2026-12-01T00:00:00Z'
+			where repo = $1 and number = 301`, repo)
+		must(t, err)
+		// The already known older candidates make the measured retarget delete only. Each
+		// inserted wait would otherwise add a uniqueness-index probe to the scan counter.
+		_, err = tx.Exec(ctx, `update pull_requests set created_at = '2026-11-30T00:00:00Z'
+			where repo = $1 and number between 302 and 305`, repo)
+		must(t, err)
+		must(t, records.MarkBaseMergedNotified(ctx, tx,
+			&PullRequest{Repo: repo, Number: 301, Branch: "src-3", MergedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)},
+			&PullRequest{Repo: repo, Number: 100301}))
 	})
 	_, err := st.Pool().Exec(ctx, "analyze pull_requests, pull_request_base_merge_waits")
 	must(t, err)
@@ -251,6 +262,17 @@ func TestBaseMergeWaitDeletesUseBothPairIndexes(t *testing.T) {
 			next.Number = 102
 			return records.MarkBaseMergedNotified(ctx, tx, &next, &dependent)
 		}},
+		{"retarget consumes notice markers by dependent", "pull_request_base_merge_waits_dependent", func(tx pgx.Tx) error {
+			reads, err := records.RememberBaseMergeWait(ctx, tx, repo, "", 100301, "src-3", "main",
+				time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC), "intake.PullRequestSynchronized")
+			if len(reads) != 0 {
+				t.Errorf("retarget clock reads = %+v, want none for already known older candidates", reads)
+			}
+			return err
+		}},
+		{"clock completion updates each wait by source", "pull_request_base_merge_waits_pkey", func(tx pgx.Tx) error {
+			return records.RecordBaseMergeClock(ctx, tx, repo, "", 201, time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC))
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			meter := pgplan.New(t, "pull_request_base_merge_waits", openWrite)
@@ -285,10 +307,18 @@ func TestBaseMergeWaitDeletesUseBothPairIndexes(t *testing.T) {
 	var marker, unrelated, removed int
 	err = st.Pool().QueryRow(ctx, `select count(*) filter (where base_number = 102 and dependent_number = 100101 and notified),
 		count(*) filter (where base_number = 201 and dependent_number = 100101 and not notified),
-		count(*) filter (where base_number = 101 or (base_number between 103 and 105 and dependent_number = 100101))
+		count(*) filter (where base_number = 101 or (base_number between 103 and 105 and dependent_number = 100101)
+			or (dependent_number = 100301 and base_branch = 'src-3'))
 		from pull_request_base_merge_waits where base_repo = $1`, repo).Scan(&marker, &unrelated, &removed)
 	must(t, err)
 	if marker != 1 || unrelated != 1 || removed != 0 {
-		t.Fatalf("waits after both deletes: marker=%d, unrelated=%d, stale=%d; want 1, 1, 0", marker, unrelated, removed)
+		t.Fatalf("waits after retirement: marker=%d, unrelated=%d, stale=%d; want 1, 1, 0", marker, unrelated, removed)
+	}
+	var stamps int
+	err = st.Pool().QueryRow(ctx, `select count(*) from pull_request_base_merge_waits where base_repo = $1
+		and base_number = 201 and base_created_at = '2026-12-02T00:00:00Z'`, repo).Scan(&stamps)
+	must(t, err)
+	if stamps != 6 {
+		t.Fatalf("clock completion stamped %d waits, want the five ordinary waits and the cross-branch sentinel", stamps)
 	}
 }
