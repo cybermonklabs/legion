@@ -260,14 +260,8 @@ type sessionDelivery struct {
 	// once drives the first pass alone.
 	beforeRepairPlan func()
 	afterRepairPlan  func()
-	// afterStoredRowRead runs in a write of the stored row's filter after the bucket's newest
-	// interest row is read and before the consumer call that writes it: every pass of one
-	// (storedFilterStep), and the relay restart's own first write, whose row the restart reads
-	// (sessionRelays.storedFilter); nil unless a test sets it. A registration on another
-	// listener that stores its row in that window is what the write puts an older row's filter
-	// over, and only a test that can write there can build that order and prove the fence
-	// corrects it (fenceFilterWrite). It runs for every such read, so a test that moves the row
-	// once moves it under the first write alone.
+	// afterStoredRowRead lets tests change the registry after all reads for the filter plan but
+	// before its use, so the filter write and its fence can see different interest revisions.
 	afterStoredRowRead func()
 	// afterFilterUpdate runs in each pass of a write of the stored row's filter once the consumer
 	// call that writes it has returned, whatever it answered, and before the pass reads that

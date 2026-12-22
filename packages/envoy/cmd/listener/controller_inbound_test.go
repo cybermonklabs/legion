@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -377,7 +378,7 @@ func TestAStaleRelayDoesNotReplayAnIssueToANewController(t *testing.T) {
 func storeControllerHumanFrame(t *testing.T, client *bus.Client, topic string) contracts.Envelope {
 	t.Helper()
 	payload := `{"event":{"type":"message.created","actor":{"kind":"user","id":"ada@example.com"}}}`
-	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "Check the board.", Payload: &payload}, topic, "person-board")
+	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "Check the board.", Payload: &payload}, topic, "person-board-"+id.New())
 	if _, err := client.JS().Publish(topic, marshalListenerEnvelope(t, item)); err != nil {
 		t.Fatal(err)
 	}

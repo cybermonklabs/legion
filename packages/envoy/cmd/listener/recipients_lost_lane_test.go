@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"slices"
 	"sync"
@@ -163,11 +164,14 @@ func publishRecipientNotice(t *testing.T, rig *relayRig, topic string) laneNotic
 
 func publishActiveControllerRole(t *testing.T, rig *relayRig) string {
 	t.Helper()
-	body := fmt.Sprintf(`{"topic":%q,"source":"agent","source_session":%q,"message":"A message to the role."}`, contracts.RoleTopicPrefix+lostLaneRole, lostLaneSender)
-	answer := rig.post(t, "/v1/messages/publish", body)
+	useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
+	body := fmt.Sprintf(`{"topic":%q,"source":"dispatch","message":"A person's message to the role.","payload":"{\"event\":{\"type\":\"message.created\",\"actor\":{\"kind\":\"user\",\"id\":\"ada@example.com\"}}}","dispatch_post":{"kind":"message","id":"00000000-0000-4000-8000-000000000001"}}`, contracts.RoleTopicPrefix+lostLaneRole)
+	request := postJSON("/v1/messages/publish", body)
+	answer := httptest.NewRecorder()
+	rig.mux.ServeHTTP(answer, request.WithContext(withVerifiedPrincipal(request.Context(), rigDispatchPrincipal)))
 	var message listenerwire.PublishResponse
-	if err := json.Unmarshal([]byte(answer), &message); err != nil || message.EventID == "" {
-		t.Fatalf("publish to the active role returned %s, %v; want an event ID", answer, err)
+	if err := json.Unmarshal(answer.Body.Bytes(), &message); answer.Code != http.StatusOK || err != nil || message.EventID == "" {
+		t.Fatalf("publish to the active role returned %d %s, %v; want 200 and an event ID", answer.Code, answer.Body, err)
 	}
 	return message.EventID
 }
@@ -189,7 +193,7 @@ func requireNoticeCounts(t *testing.T, notice laneNotice, wantTotal, wantConnect
 // the shared wait (testwait.Receive).
 func receivedNotice(t *testing.T, rig *relayRig, standIn *sessionStandIn, sessionID, eventID string) bool {
 	t.Helper()
-	own, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	own := storeControllerHumanFrame(t, rig.harness.client, contracts.LegacyAgentSubject(sessionID))
 	received := false
 	for {
 		frame := testwait.Receive(t, fmt.Sprintf("UNKNOWN: %s's own message %s to reach its stand-in, without which its relay was not live and the notice's absence proves nothing", sessionID, own.EventID), standIn.frames)

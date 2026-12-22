@@ -57,6 +57,6 @@ func TestARelayRestartFiltersOnNoOtherSessionsInboxItsStoredRowNames(t *testing.
 	rig.storeEvent(t, contracts.LegacyAgentSubject(victim))
 	rig.storeEvent(t, victimNewForm)
 	rig.storeEvent(t, otherLane)
-	mine, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	mine := storeControllerHumanFrame(t, rig.harness.client, contracts.LegacyAgentSubject(sessionID))
 	requireFrames(t, standIn.collect(t, 1, 10*time.Second), mine)
 }

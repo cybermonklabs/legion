@@ -468,14 +468,14 @@ func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.
 			slog.String("session_id", sessionID), slog.String("after", after), slog.String("error", err.Error()))
 		return 0, filterWriteNotMade, err
 	}
-	if m.afterStoredRowRead != nil {
-		m.afterStoredRowRead()
-	}
 	filter, err := m.storedRowFilter(ctx, registry, sessionID, topics)
 	if err != nil {
 		m.logger.Warn("session consumer filter left unchanged: the session's interests could not be judged",
 			slog.String("session_id", sessionID), slog.String("after", after), slog.String("error", err.Error()))
 		return 0, filterWriteNotMade, err
+	}
+	if m.afterStoredRowRead != nil {
+		m.afterStoredRowRead()
 	}
 	err = m.consumers.UpdateFilter(ctx, sessionID, filter)
 	if m.afterFilterUpdate != nil {

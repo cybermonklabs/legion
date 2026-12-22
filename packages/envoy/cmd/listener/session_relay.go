@@ -2190,15 +2190,15 @@ func (m *sessionRelays) storedFilter(ctx context.Context, sessionID string) ([]s
 		}
 		return nil, 0, err
 	}
-	if m.delivery.afterStoredRowRead != nil {
-		m.delivery.afterStoredRowRead()
-	}
 	filtered, err := m.delivery.storedRowFilter(ctx, m.registry, sessionID, topics)
 	if err != nil {
 		if !errors.Is(err, bus.ErrRequestLostWithConnection) {
 			m.logger.Warn("session relay could not filter the session's stored interests; retrying", slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		}
 		return nil, 0, err
+	}
+	if m.delivery.afterStoredRowRead != nil {
+		m.delivery.afterStoredRowRead()
 	}
 	return filtered, revision, nil
 }
