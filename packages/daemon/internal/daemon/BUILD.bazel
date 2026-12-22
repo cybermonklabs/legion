@@ -85,6 +85,7 @@ go_library(
         "//packages/daemon/internal/stream",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
         "//packages/daemon/internal/workflow",
@@ -94,7 +95,6 @@ go_library(
         "//packages/envoy/cipherclient",
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
-        "//packages/envoy/dispatchblocks",
         "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
         "//packages/envoy/natsconn",
@@ -203,6 +203,7 @@ go_test(
         "exclusive-if-local",
         "x86_64",
     ],  # keep
+    tools = ["tmux"],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/alertline",
@@ -302,6 +303,7 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
         "//packages/daemon/internal/workflow",
@@ -318,7 +320,6 @@ go_test(
         "//packages/envoy/listenfd",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsgrant",
-        "//packages/envoy/poolguard",
         "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",
         "//packages/envoy/steprecord",
@@ -327,7 +328,6 @@ go_test(
         "//packages/envoy/testexec",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsstream",
-        "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
         "//packages/envoy/testtransport",
         "//packages/envoy/tlstimeout",
@@ -392,6 +392,8 @@ go_test_part(
 )
 
 # Like every group, it runs daemon_test's race binary (shared), with daemon_test's tags and data.
+# Every race group declares tmux. A daemon boot resolves it before installing the fake runtime,
+# and rebalancing can move a boot test to a different group.
 # keep
 go_test_part(
     name = "daemon_group1_test",
@@ -402,6 +404,7 @@ go_test_part(
     ],
     deadline = 1800,
     shared = True,
+    tools = ["tmux"],
 )
 
 # keep
@@ -419,6 +422,7 @@ go_test_part(
         "exclusive-if-local",
         "x86_64",
     ],
+    tools = ["tmux"],
 )
 
 # Groups 3 to 5, from daemon_test's own tests (test_groups.bzl, deal_test_groups.py, which deals
@@ -439,6 +443,7 @@ go_test_part(
         "exclusive-if-local",
         "x86_64",
     ],
+    tools = ["tmux"],
 )
 
 # keep
@@ -456,6 +461,7 @@ go_test_part(
         "exclusive-if-local",
         "x86_64",
     ],
+    tools = ["tmux"],
 )
 
 # keep
@@ -473,6 +479,7 @@ go_test_part(
         "exclusive-if-local",
         "x86_64",
     ],
+    tools = ["tmux"],
 )
 
 # The kept-decision property test, apart from daemon_test's other tests: it alone reads
@@ -670,17 +677,6 @@ harness_test(
     name = "step_models_chain_run_test",
     src = "step-models-chain-run.test.sh",
     data = ["step-models-chain-run.sh"],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "awaiting_catchup.go",
-    ],
-    visibility = [
-        "//packages/daemon/internal/workflow:__pkg__",
-    ],
 )
 
 # The approved-version news drivers approved-version-news-runs.test.ts of //scripts/e2e/lib reads

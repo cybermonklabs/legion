@@ -236,7 +236,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		word = ""
 	}
 	carried := Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
-		Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}
+		Verdict: row.Verdict, Summary: row.Summary, Body: row.Report, Record: row.Record}
 	if lateReview {
 		run, _ := reportedRun(s, r)
 		st.tellLateReview(ti, run.Entry, carried, row)

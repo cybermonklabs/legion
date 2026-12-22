@@ -40,6 +40,7 @@ package workflowstore
 
 import (
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -80,9 +81,11 @@ const (
 	StateLive         = "live"
 )
 
-// NoEvent is the source_event of every row this store writes: a step write appends no event, since
-// an event would feed the daemon's intake with facts it caused. `events.id` is a bigserial, so no
-// event ever carries 0.
+// NoEvent is the source_event of every row this store writes: no event of Dispatch's log causes a
+// write here, since the Legion daemon makes each one through the steps and plans routes. The event
+// of a run's or a plan's write, `step.recorded` or `plan.recorded`, is appended by that route
+// inside the write's own transaction (api/steps.go, commitRecordWrite). `events.id` is a
+// bigserial, so no event ever carries 0.
 const NoEvent int64 = 0
 
 // The three kinds of a run. StepKindStep is a step a plan names, at its place from 1; the retro and
@@ -157,6 +160,13 @@ const (
 	AttributeVersion    = "version"
 	AttributeTasks      = "tasks"
 )
+
+// RecordFields are the names of set, the attributes PutStep or PutPlan answers it set, that its
+// record carries, each the JSON name of a field of model.StepRecord or model.PlanRecord: every one
+// but AttributeProject, which only the node holds.
+func RecordFields(set []string) []string {
+	return slices.DeleteFunc(slices.Clone(set), func(name string) bool { return name == AttributeProject })
+}
 
 // The two sources of a plan: the owner's document, or the default steps of an issue whose owner
 // gave none, or whose experiment's group takes none from its owner.

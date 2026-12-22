@@ -24,8 +24,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"otherwise). Before the airlock a bearer caller names its own session, so a caller whose credential " +
 			"proves no session and acts for no person, such as the shared token, can name the session of the " +
 			"issue's project's daemon. " + stepAssigneeText + "A broker token that " +
-			"proves the session of the issue's project's daemon writes only while it holds legion-status. A closed " +
-			"issue takes it too, and no write appends an issue event. Answers 200 the record as it stands after the " +
+			"proves the session of the issue's project's daemon writes only while it holds legion-status. " +
+			stepEventText + " Answers 200 the record as it stands after the " +
 			"write, " + stepRecordText + "; a body every field of which the record holds as sent answers the record " +
 			"and writes nothing. A commit outside its form, duplicate or empty fix_checks entries, or checks named " +
 			"by a retro or merge are 400 STEP_INPUT; a check id holding U+0000 is 400 NUL_CHARACTER. An id whose record is a run of another issue is 409 " +

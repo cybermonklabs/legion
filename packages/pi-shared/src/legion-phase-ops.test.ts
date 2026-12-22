@@ -235,6 +235,41 @@ test("a look's report names its check and its look and is posted as it is, with 
   }
 });
 
+test.each([40, 64])("a merger reports %i-character GitHub commits", async (length) => {
+  const { ops, routes, posted, lookups } = runtime(
+    { ...implementer, role: "merger" },
+    stateAtPhase("merging")
+  );
+  const head = "1".repeat(length);
+  const mergeCommit = "2".repeat(length);
+  await expect(
+    executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Merged",
+      merged_pull_request: { repo: "acme/widgets", number: 41, head, merge_commit: mergeCommit },
+    })
+  ).resolves.toEqual({});
+  expect(routes).toEqual(["/legion/v1/grants", "/legion/v1/handoff/complete"]);
+  expect(lookups).toEqual([]);
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Merged",
+    verdict: "",
+    commit: head,
+    mergedPullRequest: { repo: "acme/widgets", number: 41, mergeCommit },
+  });
+
+  const control = runtime({ ...implementer, role: "tester" }, stateAtPhase("merging"));
+  await expect(
+    executePhaseOp(control.ops, {
+      op: "handoff_complete",
+      summary: "Merged",
+      merged_pull_request: { repo: "acme/widgets", number: 41, head, merge_commit: mergeCommit },
+    })
+  ).rejects.toThrow("Only the merger");
+  expect(control.routes).toEqual([]);
+});
+
 test.each(["done", "verifying"] as const)(
   "the tool prepares a phase completion without check_opened_at in %s",
   async (phase) => {
@@ -1494,7 +1529,7 @@ test("a root architect's handoff_complete with no plan rating is refused as unav
   }
   await expect(executePhaseOp(root.ops, { op: "handoff_complete", phase: "plan" })).rejects.toThrow(
     new Error(
-      `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks; ${refusal}`
+      `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks, merged_pull_request; ${refusal}`
     )
   );
   expect(root.routes).toEqual([]);
@@ -1554,7 +1589,7 @@ test("a field an op does not take is refused naming the fields the op takes", as
     ],
     [
       { op: "handoff_complete", summary: "x", phase: "plan", other: 1 },
-      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks',
+      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks, merged_pull_request',
     ],
   ] as const;
   for (const [input, message] of refusals) {

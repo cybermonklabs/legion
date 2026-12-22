@@ -291,7 +291,8 @@ def carried (s : State) (t : Core.Time) (r : Report) : Handoff :=
   let row := completedRow s t r
   let h := handoffOf (Case.reported s r)
   { word := if (!(h.1 != "" && h.2 == r.role)) = true then "" else h.1, version := row.version, role := row.role,
-    session := row.session, head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
+    session := row.session, head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report,
+    record := row.record }
 
 /-- The phase-finished notice of the step `T` leaves. -/
 def ended (s : State) (t : Core.Time) (r : Report) : Notice :=

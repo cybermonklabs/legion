@@ -50,9 +50,14 @@ import (
 // daemon and write, as the role-holders publish can (issue_role_holders.go). A credential that
 // acts for a person cannot, a personal agent token
 // among them, whatever scopes it holds, and a broker token that proves the daemon's session writes
-// only while it holds legion-status. Like the design gates'
-// publish the writes append no issue event and notify nobody, since an event would feed the
-// daemon's intake with facts it caused; and they read the issue with no open check, because the
+// only while it holds legion-status. A write that sets a field appends one step.recorded in the
+// write's own transaction, carrying the record the read of the issue's steps answers, but for its
+// plan_document, which is null since the write does not read the plan, and the fields that write
+// set (model.StepRecordedEventPayload); a write that sets no field appends none. The
+// event is a row no issue owns, which the outbox publishes on the record family alone
+// (contracts.DispatchRecordSubject): it never moves the issue's last_seq, so no expected_sequence
+// fence and no unread mark sees it, no issue event list holds it, and no Legion daemon receives
+// it. It is quiet and notifies nobody. The writes read the issue with no open check, because the
 // merge that closes an issue ends a step of it.
 //
 // The step write and the commits write take one more writer, for a run of role acceptance alone:
@@ -353,7 +358,8 @@ func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 // writeIssueStep is the one write of a step record, by actor to the issue
 // key, each of which the route has checked (requireIssueDaemon, requireStepWriter): the issue is
 // read, write (its ID, Issue and Project filled here from the path and the issue row) is written,
-// and the record is answered as the read lists it. assignee is a person's write of an acceptance
+// its step.recorded is appended in the same transaction where the write set a field, and the
+// record is answered as the read lists it. assignee is a person's write of an acceptance
 // (requireStepWriter): the transaction holds actor to the issue's assignee under the issue's lock
 // and writes only a run of role acceptance that actor made (workflowstore.PutOwnAcceptance). A
 // write of an id no record has that names no identity to make one is refused unmade: 400
@@ -400,7 +406,7 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 		}
 		put = workflowstore.PutOwnAcceptance
 	}
-	written, err := put(r.Context(), tx, write, actor, time.Now())
+	written, set, err := put(r.Context(), tx, write, actor, time.Now())
 	switch {
 	case errors.Is(err, workflowstore.ErrStepUnmade):
 		writeError(w, r, unmade, err.Error())
@@ -432,10 +438,34 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 		return
 	}
 	record := steps[index].Record()
+	s.commitRecordWrite(w, r, tx, actor, set, model.StepRecordedEventType, func(changed []string) any {
+		return model.StepRecordedEventPayload{StepRecord: record, Changed: changed}
+	}, record)
+}
+
+// commitRecordWrite is the tail of a write of a Legion record (writeIssueStep, putIssuePlanFrom):
+// where the write set a field its record carries, it appends eventType, the payload payloadOf
+// builds from those fields (workflowstore.RecordFields of set), in tx, as an event no issue owns:
+// the payload names its issue (events.eventOwnerKey's record case), so the append draws no
+// sequence of the issue and writes no row of it. Then it commits tx, publishes the event and
+// answers record. The append is in the write's own transaction, so the write and its event cannot
+// part: a transaction that rolls back takes both with it.
+func (s *server) commitRecordWrite(w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor, set []string, eventType string, payloadOf func(changed []string) any, record any) {
+	changed := workflowstore.RecordFields(set)
+	var appended []model.Event
+	if len(changed) > 0 {
+		event, err := s.appendEvent(r.Context(), tx, model.Event{Type: eventType, Actor: actor, Payload: payloadOf(changed)})
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		appended = append(appended, event)
+	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	s.publish(r.Context(), appended...)
 	WriteJSON(w, http.StatusOK, record)
 }
 
@@ -532,7 +562,9 @@ func refuseAllButTheAssignee(ctx context.Context, tx pgx.Tx, key string, actor m
 // lockRecordedIssue takes the owner lock of the issue key a record is written to, shared, then
 // reads the issue in a statement of its own and answers its project: a record write waits for the
 // issue's writer that holds the owner and holds off the next one, and two record writes do not
-// wait on each other. The store's write (workflowstore's putNode) then locks the record's own row,
+// wait on each other. The shared lock is enough because no part of a record write writes the
+// issue's row: its event is a row no issue owns (commitRecordWrite), so it draws no sequence of
+// the issue. The store's write (workflowstore's putNode) then locks the record's own row,
 // which only it writes, so the two are always taken in this order. The read has no open check, so
 // the merge that closes an issue still records its step. An issue Dispatch does not hold is
 // refused with a code of its own rather than loadIssue's NOT_FOUND: the daemon must tell a

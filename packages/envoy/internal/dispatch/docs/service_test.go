@@ -4074,10 +4074,9 @@ func TestReplaceCarriesAnAskTheBrowserLeftUnreadable(t *testing.T) {
 // elements one write may make (pmdoc.MaxDocumentElements), as an upload must: twenty asks over tables
 // whose spans took the render's whole budget would make some 400,000, and their upload is refused
 // when it is parsed, before any ask is checked.
+//
+//nolint:paralleltest // it holds what the whole process allocates across the asks' check (runtime.MemStats TotalAlloc) to 512 MiB, which the allocations of the tests beside it would add to.
 func TestAnUploadOfTheDocumentsOwnMarkdownKeepsAsksOverSpannedTables(t *testing.T) {
-	// Not parallel: it holds what the whole process allocates across the asks' check
-	// (runtime.MemStats TotalAlloc) to 512 MiB, which the allocations of the tests beside it would
-	// add to.
 	var source strings.Builder
 	for index := range 20 {
 		fmt.Fprintf(&source, ":::ask{#ask-%d urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich %d?\n\n- A\n- B\n:::\n\n", index, index)
@@ -6448,12 +6447,12 @@ func joinedReplaceText(service *Service, artifactID, markdown string, actor mode
 // joinedReplaceTextNaming is joinedReplaceText for a test that read the token itself: one
 // counting what a write reads, where this helper's own read would be one read more.
 func joinedReplaceTextNaming(service *Service, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error) {
-	var canonical string
+	var stored Stored
 	err := joinedWrite(service, func(ctx context.Context) (err error) {
-		canonical, err = service.ReplaceText(ctx, artifactID, markdown, actor, precondition)
+		stored, err = service.ReplaceText(ctx, artifactID, markdown, actor, precondition)
 		return err
 	})
-	return canonical, err
+	return stored.Markdown, err
 }
 
 // ownTextUpload is an upload of a document's own text with a line added, beside a browser's copy

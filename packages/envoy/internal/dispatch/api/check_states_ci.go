@@ -37,12 +37,11 @@ type checkStateHead struct {
 	taskBranch   bool
 }
 
-// checkStatePullRequest is one pull request at a subject's commit: its number, and isFormer, which
-// says the commit is a former head of it, where false says the commit is its current open head.
-// At a commit two pull requests share, the commit can be a former head of one and the current head
-// of the other, so each carries its own.
+// checkStatePullRequest is one pull request at a subject's commit. Its branch is the
+// current head ref, including for a former head.
 type checkStatePullRequest struct {
 	number   int
+	branch   string
 	isFormer bool
 }
 

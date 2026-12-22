@@ -341,6 +341,8 @@ structure Handoff where
   verdict : String
   summary : String
   body : String
+  /-- The reporting row's `record` (Go `Handoff.Record`), empty for the handoff from a testing check-state decision. -/
+  record : String := ""
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.FailedInput` (`attest.go`). -/
@@ -584,6 +586,7 @@ structure Report where
   mustRate : Bool
   ownClaim : Bool
   read : AttestationRead
+  place : Int64
   serial : Int64 := 0
   serialKnown : Bool := false
   deriving DecidableEq, Repr, Inhabited
