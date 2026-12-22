@@ -5782,6 +5782,8 @@ func (m *Machine) tryUnwritten(starting context.Context, l launchTry, err error)
 	return err
 }
 
+// relaunchAtProbe retries at the claim's probe interval, including recovery of a launch that
+// has no recorded process.
 func (m *Machine) relaunchAtProbe(l launchTry) {
 	m.relaunchAfter(l, m.deps.Timeouts.Probe)
 }
@@ -5789,7 +5791,8 @@ func (m *Machine) relaunchAtProbe(l launchTry) {
 // relaunchAfter leaves the launch launchTries was making to be tried again after delay
 // (relaunchLater), raised anew from the top (launchFromTop) and recorded under the kind that launch
 // waits under (pluginIntent.waitsUnder), so a retry of a launch of the stale-plugin lane keeps the
-// refresh credit that launch was admitted on.
+// refresh credit that launch was admitted on through the wait. The caller sets the delay and
+// supplies the intent only when the retry should keep that credit.
 func (m *Machine) relaunchAfter(l launchTry, delay time.Duration) {
 	m.relaunchLater(delay, l.intent.waitsUnder(), l.from, m.launchFromTop(l))
 }

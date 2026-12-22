@@ -17,9 +17,9 @@ import (
 // or the latest work of its claim. A delivery with generation zero uses the current generation.
 // An unrecorded issue is not workflow work, so the workflow does not refuse a start on it.
 // A task that names no plan task, as a release before deliveries named one queued it, is held to
-// the run it is provably of (unnamedTaskOf): the run its entry raised for its role where it keeps
-// an entry, else the one task whose steps its claim ran at the generation. A keyed agent's claim
-// that ran several tasks binds it to none, and it is dropped rather than sent to the task its
+// the run it is provably of (boundUnnamedTask): the run its entry raised for its role where it
+// keeps an entry, else the one task whose steps its claim ran at the generation. A keyed agent's
+// claim that ran several tasks binds it to none, and it is dropped rather than sent to the task its
 // claim runs now: neither the issue's phase nor the role's newest run says whose work it was.
 func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 	stands := true
@@ -41,7 +41,11 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 			entry = d.PhaseAssignmentEntry
 		}
 		if d.ID != "" && d.Phase != "" && d.PlanTask == "" {
-			task, bound, err := w.unnamedTaskOf(ctx, tx, c, d, generation)
+			role := d.Role
+			if role == "" {
+				role = c.Role
+			}
+			task, bound, err := boundUnnamedTask(ctx, tx, w.records, c.Issue, generation, c.Token, role, d.Entry)
 			if err != nil || !bound {
 				stands = false
 				return err
@@ -68,23 +72,25 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 	return stands, nil
 }
 
-// unnamedTaskOf is the plan task a task d that names none is of, read in tx, and true: the task of
-// the run of c's claim whose start raised d's entry for d's role (c's where d names none) at
-// generation, where d keeps an entry and that run is stored (record.Store.RunOfEntry), else the
-// one task whose steps c's claim ran at generation (record.Store.TasksOfClaim). It is "" and false
-// where neither binds d: the claim ran the steps of several tasks, or of none.
-func (w *workflowRuntime) unnamedTaskOf(ctx context.Context, tx pgx.Tx, c supervise.Claim, d supervise.Delivery, generation uint64) (string, bool, error) {
-	if d.Entry > 0 {
-		role := d.Role
-		if role == "" {
-			role = c.Role
-		}
-		run, found, err := w.records.RunOfEntry(ctx, tx, c.Issue, generation, c.Token, role, d.Entry)
+// boundUnnamedTask is the plan task a phase task or start that names none is provably of, read in
+// tx, and true: the task of the run of token's claim whose start raised entry for role at
+// generation of issue, where the task keeps an entry and that run is stored
+// (record.Store.RunOfEntry), else the one task whose steps the claim ran at generation
+// (record.Store.TasksOfClaim). It is "" and false where neither binds it: the claim ran the steps
+// of several tasks, or of none. The run the claim works now is no proof: a keyed agent's claim runs
+// another task once the first has ended, and that task's open run would take the old task's work.
+// The supervisor's check of a delivery or start (stepStands), the outbox's start fence
+// (outbox.supervise) and admission's read of an owed start (record's queuedStartStandsSQL) bind
+// such a task by this one rule.
+func boundUnnamedTask(ctx context.Context, tx pgx.Tx, records record.Store, issue string, generation uint64, token claim.Token,
+	role claim.Role, entry int64) (string, bool, error) {
+	if entry > 0 {
+		run, found, err := records.RunOfEntry(ctx, tx, issue, generation, token, role, entry)
 		if err != nil || found {
 			return run.Ref.Task().String(), found, err
 		}
 	}
-	tasks, err := w.records.TasksOfClaim(ctx, tx, c.Issue, generation, c.Token)
+	tasks, err := records.TasksOfClaim(ctx, tx, issue, generation, token)
 	if err != nil || len(tasks) != 1 {
 		return "", false, err
 	}

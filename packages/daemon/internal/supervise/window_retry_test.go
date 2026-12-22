@@ -3,8 +3,10 @@ package supervise
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -75,4 +77,99 @@ func TestWindowBootStartLeftSurvivesAFailedFinalLookRead(t *testing.T) {
 	failAt = 0
 	h.advance(testProbe)
 	h.wantStarts(testToken, 0)
+}
+
+// A fresh session asked in the window after a refused claim write stops nothing: its launch would
+// wait for the window's end, where no one makes it, so the asker is answered the window's wait
+// (writesHeldUntil) and the agent keeps running in its session, the process it runs and the claim
+// as they were. The asker asks again once the window is over, and the fresh session is made then.
+//
+// The negative control is the fresh session stopping the agent before its revive meets the window
+// (freshSessionOf reading no window): the process is stopped, and the claim is left with no process
+// and nothing to launch it.
+func TestAFreshSessionInTheWindowStopsNothing(t *testing.T) {
+	t.Parallel()
+	h, s := refusingHarness(t, queuedClaim())
+	h.reach(StateReady)
+	running := h.locator()
+	s.refuseCalls("PutClaim")
+	c := h.claim()
+	if err := h.m.EntryGiven(h.ctx, c.Role, c.GivenEntry+1); !errors.Is(err, s.err) {
+		t.Fatalf("the write that opens the window answered %v, want the store's refusal", err)
+	}
+	h.settle(h.m)
+	s.refuseWhere(nil)
+	stops, starts := len(h.calls("Stop")), h.starts(testToken)
+
+	err := h.handle(RequestFreshSession{Claim: testToken, By: AskedByOperator})
+	if !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("the fresh session inside the window answered %v, want the window's wait", err)
+	}
+	if got := h.claim(); got.State != StateReady || got.Locator == nil || *got.Locator != running || len(h.calls("Stop")) != stops {
+		t.Fatalf("after the fresh session inside the window the claim is %s with process %+v, %d stops; want it ready over %+v, nothing stopped",
+			got.State, got.Locator, len(h.calls("Stop"))-stops, running)
+	}
+	h.advance(testProbe)
+	h.must(RequestFreshSession{Claim: testToken, By: AskedByOperator})
+	if n := h.starts(testToken) - starts; n != 1 {
+		t.Fatalf("the fresh session asked again after the window started %d processes, want its one launch", n)
+	}
+}
+
+// Retiring a task while the boot's relaunch waits keeps that relaunch owed, in memory and in the
+// store, with its retry armed, and the relaunch is made once.
+func TestARetirementWhileTheBootsRelaunchWaitsKeepsItOwed(t *testing.T) {
+	t.Parallel()
+	for _, look := range []bool{false, true} {
+		t.Run(fmt.Sprintf("look=%t", look), func(t *testing.T) {
+			lookHolds := true
+			c := queuedClaim()
+			c.State, c.Generation = StateLaunching, 1
+			c.LaunchFrom = AutomaticLaunch()
+			c.Pending = &Delivery{ID: "outbox:58", Task: "old task", Phase: phase.Testing, Generation: 1, QueuedAt: epoch}
+			if look {
+				c.Pending.CheckLook = CheckLook{Look: 1, OpenedAt: epoch}
+				c.Pending.LookID = "look-1"
+			}
+			h, _ := refusingHarness(t, c, func(h *harness) {
+				h.deps.LookHolds = func(context.Context, string, CheckLook, string) (bool, error) {
+					return lookHolds, nil
+				}
+			})
+			if err := h.store.PutDelivery(h.ctx, testToken, *c.Pending); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := h.m.ReleaseUnfinishedLaunch(h.ctx); !ok || err != nil {
+				t.Fatalf("release unfinished launch: %t, %v", ok, err)
+			}
+			h.store.fail("AdmitClaim", context.DeadlineExceeded)
+			if err := h.handle(spawnUnfinished); err == nil {
+				t.Fatal("boot relaunch with unanswered admission returned no error")
+			}
+			h.store.fail("AdmitClaim", nil)
+			lookHolds = false
+			var retired bool
+			var err error
+			if look {
+				retired, err = h.m.RetireLookTask(h.ctx, c.Pending.CheckLook, false)
+			} else {
+				retired, err = h.m.RetireStoppedTask(h.ctx, phase.Testing, 1, 0)
+			}
+			if !retired || err != nil {
+				t.Fatalf("retiring task: %t, %v", retired, err)
+			}
+			stored := h.store.load(testToken)
+			if stored.State != StateQueued || stored.Pending != nil {
+				t.Fatalf("stored claim after retirement = %s, task %+v; want queued and no task", stored.State, stored.Pending)
+			}
+			// The boot's relaunch waits as its mark in the store (Claim.OwedBootRelaunch), the claim
+			// queued in memory as in the store and its retry armed.
+			if got := h.claim(); !got.OwedBootRelaunch() || got.Locator != nil || !stored.OwedBootRelaunch() || !h.armed(TimerBootRelaunch) {
+				t.Fatalf("live claim after retirement = %s (relaunch owed %t, stored %t), process %+v, retry armed %t; want the boot's relaunch owed in both and its retry armed",
+					got.State, got.OwedBootRelaunch(), stored.OwedBootRelaunch(), got.Locator, h.armed(TimerBootRelaunch))
+			}
+			h.advance(testProbe)
+			h.wantStarts(testToken, 1)
+		})
+	}
 }

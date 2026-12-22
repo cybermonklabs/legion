@@ -441,14 +441,22 @@ func queuedStartClaimSQL(row string) string {
 }
 
 // queuedStartStandsSQL reads the run fence of the queued row's task, claim and issue generation.
-// Admission projects this answer beside each owed row instead of comparing aggregate phases.
+// Admission projects this answer beside each owed row instead of comparing aggregate phases. It
+// serves only the start rows held for a slot (owedStartsSQL), each of which carries a task and a
+// phase (SuperviseRequest's validation). A row that names no plan task, as a release before starts
+// named one queued it, is fenced at the task the outbox binds it to (runfence.BoundTaskSQL, the
+// daemon's boundUnnamedTask), bound once per row, and a row that binds to no task stands for none.
 func queuedStartStandsSQL(row string) string {
 	generation := `coalesce((` + row + `.payload->>'generation')::bigint, 0)`
-	stands := runfence.StandsSQL(runfence.SQLScope{Issue: row + ".issue", Generation: generation,
+	scope := runfence.SQLScope{Issue: row + ".issue", Generation: generation,
 		Claim: queuedStartClaimSQL(row), Phase: row + ".payload->>'phase'", PlanTask: row + ".payload->>'planTask'",
-		Role: row + ".payload->>'role'", Entry: row + ".payload->>'entry'"})
-	return `exists (select 1 from issues current_issue where current_issue.key = ` + row + `.issue
-		and current_issue.generation = ` + generation + ` and ` + stands + `)`
+		Role: row + ".payload->>'role'", Entry: row + ".payload->>'entry'"}
+	bound := runfence.BoundTaskSQL(scope)
+	scope.PlanTask = "bound.task"
+	return `exists (select 1 from issues current_issue
+		cross join lateral (select ` + bound + ` as task offset 0) bound
+		where current_issue.key = ` + row + `.issue and current_issue.generation = ` + generation + `
+		and bound.task is not null and ` + runfence.StandsSQL(scope) + `)`
 }
 
 // runColumns is every column of step_starts in the order scanRun reads them, and the role that

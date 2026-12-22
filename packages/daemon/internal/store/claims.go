@@ -1337,18 +1337,25 @@ func (s *Store) StoredClaimMayRun(ctx context.Context, token claim.Token, row in
 // The phase work must stand in the same read as the claim, without consulting the issue's
 // displayed phase or another task on that claim. Only a fence stored with this launch's identity
 // (startFenceRecord: a workflow start's row, or an automatic launch's generation) supplies the role,
-// entry and work-free join permission.
+// entry and work-free join permission. An automatic launch whose stored start names no plan task
+// (a delivery an older daemon stored, which the reopened tree's admission carried over) is fenced
+// at the task its claim's history binds it to (runfence.BoundTaskSQL, the daemon's
+// boundUnnamedTask), and stands for none where none binds it: its blank task is no wildcard, so a
+// task opened on the claim after the start's own task ended does not stand for it. Every other
+// launch is fenced at its stored plan task.
 var admitTrySQL = func() string {
 	scope := runfence.SQLScope{
 		Issue: "c.issue", Generation: "i.generation", Claim: "c.token", Phase: "c.start_phase",
 		PlanTask: "c.start_plan_task", Role: "w.fence->>'role'", Entry: "w.fence->>'entry'",
 		ReportedJoin: "w.fence->>'reportedJoin' = 'true'",
 	}
+	bound := scope
+	bound.PlanTask = "bound.task"
 	return `select c.state, c.generation, c.stopped_start_row, c.launch_origin, c.launch_start_row,
 		coalesce(i.status, ''), c.start_phase, c.start_generation, c.start_plan_task, nullif(w.fence, '{}'::jsonb),
 		case when c.start_phase = '' or c.launch_origin = 'asked' then true
 		else i.key is not null and (c.start_generation = 0 or c.start_generation = i.generation)
-			and coalesce(r.stands, ` + runfence.StandsSQL(scope) + `) end,
+			and bound.task is not null and coalesce(r.stands, ` + runfence.StandsSQL(bound) + `) end,
 		coalesce(r.stands, false),
 		coalesce(i.dispatch_status = 'backlog' or i.ancestor_in_backlog or i.backlog_at is not null, false)
 		from claims c left join issues i on i.key = c.issue
@@ -1356,7 +1363,9 @@ var admitTrySQL = func() string {
 				and ((c.launch_origin = 'started' and c.launch_start_row > 0)
 					or (c.launch_origin = 'automatic' and c.launch_start_row = 0 and c.start_fence->>'generation' = c.generation::text))
 			then c.start_fence else '{}'::jsonb end as fence) w
-		cross join lateral (select case when c.start_phase = 'retro' then ` + runfence.RetainedRetroSQL(scope) + ` end as stands offset 0) r
+		cross join lateral (select case when c.launch_origin = 'automatic' and c.start_phase <> '' then ` + runfence.BoundTaskSQL(scope) + `
+			else coalesce(c.start_plan_task, '') end as task offset 0) bound
+		cross join lateral (select case when c.start_phase = 'retro' then ` + runfence.RetainedRetroSQL(bound) + ` end as stands offset 0) r
 		where c.token = $1`
 }()
 

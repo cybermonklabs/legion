@@ -330,7 +330,7 @@ func TestPodUpdateKeepReasonsNameTheSiblingClaim(t *testing.T) {
 				rig.s.launchRecord(podUpdateIssue, podUpdateRound, func(at *launchRound) { at.kept[siblingToken] = true })
 				reached, release := rig.holdNextResume(role, podUpdatePod)
 				defer release()
-				rig.sup.post(siblingToken, supervise.RequestSpawn{Claim: siblingToken, Exempt: true})
+				rig.sup.post(siblingToken, supervise.RequestSpawn{Claim: siblingToken, From: supervise.AskedLaunch(), Exempt: true})
 				testwait.Receive(t, "the sibling's kept launch to reach the runtime", reached)
 			}
 

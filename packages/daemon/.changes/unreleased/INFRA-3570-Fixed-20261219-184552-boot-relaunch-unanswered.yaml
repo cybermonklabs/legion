@@ -20,15 +20,21 @@ body: |-
     restart. Every launch now reads the role's row and its issue once more right before the
     runtime starts its process, so an end or an issue status written after the launch began also
     launches nothing; a status written after that read is met by the move's own end, which stops
-    the process. A person's retry or fresh session, or an operator's spawn, still starts a role a
+    the process. A workflow start that a stop or that read refuses before its role gets its task
+    no longer leaves the workflow core owing that start. A person's retry
+    or fresh session, or an operator's spawn, still starts a role a
     stop ended or whose issue left the workflow. A boot whose orphan reconciliation failed now
     tries it again at each orphan sweep until it succeeds, and then relaunches each launch of this
     run that the database left with no process recorded, instead of leaving it to the next restart.
     The claim keeps the unfinished launch's origin, exact workflow start row, and work across a
     restart or a refused write. A later start on the same claim cannot authorize an expired task
-    or entry. A retro, retro wake, check look, or checker wake uses its own record, not the
-    issue's status alone. A refused boot release does not reserve an extra pacing turn. A retry
-    during a refused-write window records no restart, even when the claim has nothing to clear.
+    or entry. A workflow start an older daemon queued without its plan task now goes only to the
+    task its entry or its claim's history in the issue's run proves it is for; where it keeps no
+    entry and that claim worked several tasks in the run, it is dropped, instead of going to the
+    task the claim works now. A retro, retro wake, check look, or checker wake uses its own
+    record, not the issue's status alone. A refused boot release does not reserve an extra
+    pacing turn. A retry during a refused-write window records no restart, even when the claim
+    has nothing to clear.
     If an operator takes over a paused launch, the claim records the retry before continuing.
     A launch refused while preparing a new Claude Code profile keeps the old session.
     Launches recorded by an older daemon have no start row the new daemon can trust. On
@@ -54,9 +60,9 @@ body: |-
     `supervise: the tree reopened at a later epoch while the claim's launch waited, and the claim
     holds a task of the open run; admitting it at the open epoch for that task`, and `supervise: the
     admission at the open epoch waits; trying the relaunch again at the probe interval`.
-    Four store migrations add the fields: `20261222063251_claims_relaunch_owed`,
-    `20261222063252_claims_stopped_start_row`, `20261222063253_claims_launch_from`,
-    and `20261222063254_claims_start_fence`.
+    Four store migrations add the fields: `20261222160527_claims_relaunch_owed`,
+    `20261222160528_claims_stopped_start_row`, `20261222160529_claims_launch_from`,
+    and `20261222160530_claims_start_fence`.
     Before you start an older daemon, stop every daemon on the database and run the rollback
     SQL in each migration's header. It drops the fields and removes the migration version.
     An older daemon can leave stale launch data if you skip this step.

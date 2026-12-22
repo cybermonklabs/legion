@@ -4534,10 +4534,13 @@ func (r *outbox) awaitFirstMessageTurn(row record.OutboxRow, issue string, token
 // the core still owes it until the outbox reports it (the core's queue: an owe leaves by delivery,
 // a report or a withdrawal), and a later start of the same task at that place, role and claim (a
 // re-admission's start of a mid-phase member, admit's startMidPhaseMembers) would be answered
-// "already owed" and lost. The core has one event by which the outbox closes an owe,
-// delivered, so it is the one sent; a row that reached its claim reports delivery only where the
-// claim has the task (supervise's own report), and none of these rows did. A row that carries no
-// owed effect tells the core nothing.
+// "already owed" and lost. It also serves a row that reached its claim and was refused before the
+// claim was given its task: StartedBy's stop fence (ErrStartStopped), and the launch's own judge or
+// the launch gate (ErrStartLeft, or ErrStartStopped from the gate's stop fence or a stop that cut
+// the launch short). The core has one event by which the outbox closes an owe, delivered, so it is
+// the one sent; a row that reached its claim reports delivery only where the claim has the task
+// (supervise's own report), and none of these rows did. A row that carries no owed effect tells
+// the core nothing.
 func (r *outbox) owedRowDropped(ctx context.Context, issue string, payload record.SuperviseRequest) error {
 	if payload.OwedEffect == 0 {
 		return nil
@@ -4659,25 +4662,41 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return r.retireStoppedTask(ctx, row, payload, issue, token)
 		}
 		// Resolve the row's own run, rather than letting another task on the same claim
-		// satisfy its phase or entry. Refuse it before recording a start or delivering work.
+		// satisfy its phase or entry. Refuse it before recording a start or delivering work. A row
+		// that gives a task and names no plan task, as a release before starts named one queued it,
+		// is first bound to the task its claim's history proves it is of (boundUnnamedTask), the
+		// rule the delivery's own check binds it by (stepStands), and judged and sent as a start of
+		// that task. The claim's one open run proves nothing: once the row's own task has ended, a
+		// keyed agent's claim may run another task, which would be handed the ended task's work. A
+		// row that binds to no task finishes unrun.
 		if payload.Phase != "" {
-			var stands bool
+			stands, binds, bound := false, true, payload.PlanTask
+			unnamed := bound == "" && startCarriesTask(payload)
 			if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+				fenced := payload
+				if unnamed {
+					var err error
+					if fenced.PlanTask, binds, err = boundUnnamedTask(ctx, tx, r.records, issue.Key, payload.Generation, token, payload.Role, payload.Entry); err != nil || !binds {
+						return err
+					}
+					bound = fenced.PlanTask
+				}
 				var err error
-				roleRun, stands, err = outboxStartStands(ctx, tx, r.records, issue.Key, token, payload)
+				roleRun, stands, err = outboxStartStands(ctx, tx, r.records, issue.Key, token, fenced)
 				return err
 			}); err != nil {
 				return fmt.Errorf("read whether the step of outbox row %d of %s stands: %w", row.ID, issue.Key, err)
 			}
+			if !binds {
+				r.log.Info("outbox start names no plan task and its claim's history binds it to none; finished without acting", "row", row.ID,
+					"issue", issue.Key, "phase", payload.Phase, "entry", payload.Entry, "role", payload.Role)
+				return r.owedRowDropped(ctx, issue.Key, payload)
+			}
+			payload.PlanTask = bound
 			if !stands {
 				r.log.Info("outbox start's run no longer stands; finished without acting", "row", row.ID, "issue", issue.Key,
 					"phase", payload.Phase, "task", payload.PlanTask, "entry", payload.Entry, "role", payload.Role)
 				return r.owedRowDropped(ctx, issue.Key, payload)
-			}
-			// Keep a legacy row on the run that authorized it if another task opens
-			// before this row's delivery reaches the worker.
-			if payload.PlanTask == "" {
-				payload.PlanTask = roleRun.Ref.Task().String()
 			}
 		}
 	}
@@ -4836,7 +4855,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// attempt that finds a head starts the role with that head. A start that carries no start
 		// at the branch skips all of this and waits for no head: a start of a next change whose run
 		// merged nothing in the issue's own repository carries none (workflow's nextChangeStartAt).
-		carriesTask := payload.Task != "" || payload.Awaiting != nil || payload.News
+		carriesTask := startCarriesTask(payload)
 		var startAt supervise.StartAt
 		if at := payload.StartAt; at != nil && carriesTask {
 			head, err := r.startMergedHead(ctx, issue, *at)
@@ -4889,7 +4908,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			work.Fence.Special = supervise.StartRetroWake
 		case payload.Phase != "":
 			work.Fence.ReportedJoin = startMayUseReportedJoin(payload)
-			if work.PlanTask == "" {
+			// A start that gives no task (a re-admission's start of a member's other role, admit's
+			// startMidPhaseMembers, or a reported join worker's) is pinned to the run the fence above
+			// judged, so the launch gate and each relaunch judge it at that task and never pick it
+			// again from the claim's runs. A row that gives a task was bound above (boundUnnamedTask).
+			if work.PlanTask == "" && !carriesTask {
 				work.PlanTask = roleRun.Ref.Task().String()
 			}
 			if work.Fence.Entry == 0 {
@@ -5055,7 +5078,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if errors.Is(err, supervise.ErrStartStopped) {
 				r.log.Info("outbox start ended by a stop written after it; finished without acting", "row", row.ID,
 					"issue", issue.Key, "role", payload.Role, "error", err)
-				return nil
+				return r.owedRowDropped(ctx, issue.Key, payload)
 			}
 			// The claim's unfinished launch is another start's, of other work: the machine recorded
 			// nothing of this start, and the row waits for that launch to start its process or end
@@ -5216,7 +5239,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			r.log.Info("outbox start serves a phase or a run the issue left before its claim was brought back; it starts no process for it", "row", row.ID,
 				"issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "readmissionTaken", payload.Readmission != nil, "error", brought)
-			return nil
+			return r.owedRowDropped(ctx, issue.Key, payload)
 		}
 		// A stop written after this row was recorded on the claim ended the start where its launch
 		// was to be made (supervise's launch gate, ErrStartStopped), or a stop cut its launch short:
@@ -5225,7 +5248,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if errors.Is(brought, supervise.ErrStartStopped) {
 			r.log.Info("outbox start ended by a stop written after it; finished without acting", "row", row.ID,
 				"issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "error", brought)
-			return nil
+			return r.owedRowDropped(ctx, issue.Key, payload)
 		}
 		if brought != nil {
 			return brought
@@ -6883,6 +6906,13 @@ func outboxStartStands(ctx context.Context, tx pgx.Tx, records record.Store, iss
 // startMayUseReportedJoin permits bringing a reported worker back without replaying its work.
 func startMayUseReportedJoin(payload record.SuperviseRequest) bool {
 	return payload.Op == "start" && payload.Task == "" && payload.Entry == 0 && !payload.News && !payload.ResumeTask
+}
+
+// startCarriesTask is whether payload gives its claim a task: work of its own, the wait a resume
+// answers, or news. Only such a row is delivered, and only such a row is bound to a task its claim
+// ran where it names none (boundUnnamedTask).
+func startCarriesTask(payload record.SuperviseRequest) bool {
+	return payload.Task != "" || payload.Awaiting != nil || payload.News
 }
 
 // startNewsOf is what a start carries of news of the approved design, or that the start finishes
