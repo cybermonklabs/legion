@@ -3,6 +3,7 @@ package storeaudit_test
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -241,7 +242,7 @@ func (c *cluster) runOnOwnHub(t *testing.T, list storesites.List, p storesites.P
 		fill = append(fill, reduced)
 	}
 	w := c.watch(t, acc, held)
-	r.during = w.during
+	r.during, r.sample = w.during, w.sample
 	res := c.execute(t, list, acc, r, fill)
 	t.Logf("own hub %s", w.report(res))
 	judgeRun(t, res)
@@ -402,10 +403,15 @@ func lessAbsentGrants(t *testing.T, list storesites.List, release storesites.Rel
 
 // ownHubWatch is what an own-hub run reads while it runs: when each start began, its output and the
 // durables bound in it, and the messages of Dispatch's issue subjects, which its outbox publishes.
+// conn and js are the account admin's, whose consumer requests read the durables.
 type ownHubWatch struct {
-	c      *cluster
-	acc    *runAccount
-	held   []string
+	acc  *runAccount
+	held []string
+	conn *nats.Conn
+	js   nats.JetStreamContext
+	// pulled are the durables a pull subscriber's request waited on at a sample of the current
+	// start's window.
+	pulled map[string]bool
 	starts []watchedStart
 	mu     sync.Mutex
 	events []watchedEvent
@@ -429,11 +435,15 @@ type watchedEvent struct {
 const outboxSubjects = "notifications.dispatch.>"
 
 // watch subscribes acc's admin to the outbox's subjects, once the account is filled, and answers
-// the watch whose during the run calls.
+// the watch whose sample and during the run calls.
 func (c *cluster) watch(t *testing.T, acc *runAccount, held []string) *ownHubWatch {
 	t.Helper()
-	w := &ownHubWatch{c: c, acc: acc, held: held}
 	conn := c.admin(t, acc, 0)
+	js, err := conn.JetStream(nats.MaxWait(10 * time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &ownHubWatch{acc: acc, held: held, conn: conn, js: js, pulled: map[string]bool{}}
 	if _, err := conn.Subscribe(outboxSubjects, func(msg *nats.Msg) {
 		w.mu.Lock()
 		defer w.mu.Unlock()
@@ -447,32 +457,59 @@ func (c *cluster) watch(t *testing.T, acc *runAccount, held []string) *ownHubWat
 	return w
 }
 
+// sampleEvery is how often a watch reads, through a start's window, the durables a pull
+// subscriber's request waits on. A pull subscriber holds its durable only while a request of it
+// waits there, and nats.go's legacy Fetch asks the server to end that wait a tenth of the fetch
+// early, up to 5 s, and returns, so that the subscriber can fetch again, only at the fetch's end
+// (js.go, Fetch): one read can fall between two fetches. Reads 2 s apart see each request that
+// waits 2 s or more, as a legacy fetch's does at its default wait of 5 s; the jetstream package's
+// Fetch and Consume ask again as the server ends a request, so theirs wait all but a round trip.
+const sampleEvery = 2 * time.Second
+
+// sample reads, at one time of a start's window, each durable a pull subscriber's request waits on
+// (num_waiting), which during counts as bound in the start.
+func (w *ownHubWatch) sample(t *testing.T, start int) {
+	t.Helper()
+	for _, info := range w.durables(t, start) {
+		if info.NumWaiting > 0 {
+			w.pulled[info.Stream+"/"+info.Name] = true
+		}
+	}
+}
+
 // during reads, at the end of a start's window while the process runs, each durable consumer of a
-// store the hub holds that a subscriber is bound to (push_bound). It reads through consumer
-// requests alone: a $JS.API.STREAM. request would read as the process's in the run's sources.
+// store the hub holds that a subscriber holds: one a push subscriber is bound to (push_bound), or
+// one a pull subscriber's request waits on (num_waiting) at this read or at a sample of the window.
 func (w *ownHubWatch) during(t *testing.T, start int, s *started) {
 	t.Helper()
-	conn := w.c.admin(t, w.acc, 0)
-	defer conn.Close()
-	js, err := conn.JetStream(nats.MaxWait(10 * time.Second))
-	if err != nil {
-		t.Fatal(err)
+	bound := w.pulled
+	w.pulled = map[string]bool{}
+	for _, info := range w.durables(t, start) {
+		if info.PushBound || info.NumWaiting > 0 {
+			bound[info.Stream+"/"+info.Name] = true
+		}
 	}
-	ws := watchedStart{began: s.began, output: s.Output.String()}
+	w.starts = append(w.starts, watchedStart{began: s.began, bound: slices.Sorted(maps.Keys(bound)), output: s.Output.String()})
+}
+
+// durables reads each durable consumer of each store the hub holds. A consumer the read answers
+// not found was deleted after the list, so no subscriber holds it.
+func (w *ownHubWatch) durables(t *testing.T, start int) []*nats.ConsumerInfo {
+	t.Helper()
+	var infos []*nats.ConsumerInfo
 	for _, stream := range w.held {
-		for name := range js.ConsumerNames(stream) {
-			info, err := js.ConsumerInfo(stream, name)
-			if err != nil {
+		for _, name := range listNames(t, w.conn, "$JS.API.CONSUMER.NAMES."+stream, 10*time.Second) {
+			info, err := w.js.ConsumerInfo(stream, name)
+			switch {
+			case errors.Is(err, nats.ErrConsumerNotFound):
+			case err != nil:
 				t.Errorf("read consumer %s of %s in %s at start %d: %v", name, stream, w.acc.name, start+1, err)
-				continue
-			}
-			if info.Config.Durable != "" && info.PushBound {
-				ws.bound = append(ws.bound, stream+"/"+name)
+			case info.Config.Durable != "":
+				infos = append(infos, info)
 			}
 		}
 	}
-	slices.Sort(ws.bound)
-	w.starts = append(w.starts, ws)
+	return infos
 }
 
 // servedAt is when start i of res served its point, or false where it served none.

@@ -275,13 +275,13 @@ func theMakersMakeEveryNeededStore(t *testing.T, name string) {
 // missingMessages are the messages p with the variable gives each store it needs under run that is
 // missing, by store: bus.ErrBucketMissing's for a copied bucket, and otherwise the error of a store
 // the variable leaves unmade, which names the variable's removal too where p makes the store with
-// the variable unset. It fails t where the repair the bus names for a store is not that of the
-// store's maker in the register. A store an operator step makes keeps the message of its own code,
-// which names no repair, so it has none.
-func missingMessages(t *testing.T, list storesites.List, p string, run storesites.Settings) map[string]string {
+// the variable unset, and is followed by the server's answer. It fails t where the repair the bus
+// names for a store is not that of the store's maker in the register. A store an operator step
+// makes keeps the message of its own code, which names no repair, so it has none.
+func missingMessages(t *testing.T, list storesites.List, p string, run storesites.Settings) map[string]missingMessage {
 	t.Helper()
 	unset := run.With(storesites.Settings{operatorMade: ""})
-	messages := map[string]string{}
+	messages := map[string]missingMessage{}
 	for _, store := range neededStores(list, p, run) {
 		maker, _ := makerOf(list, store)
 		var want bus.Repair
@@ -300,19 +300,45 @@ func missingMessages(t *testing.T, list storesites.List, p string, run storesite
 			t.Errorf("the bus names %q as the repair of a missing %s, whose maker in the register is %s", got, store, maker.Kind)
 		}
 		if want == bus.RepairBucketsCreate {
-			messages[store] = bus.ErrBucketMissing.Error()
+			messages[store] = missingMessage{text: bus.ErrBucketMissing.Error()}
 		} else {
-			messages[store] = missing.Error()
+			messages[store] = missingMessage{text: missing.Error(), answered: true}
 		}
 	}
 	return messages
 }
 
+// missingMessage is the message a process gives a missing store, and whether the server's answer
+// follows it as " (<answer>)".
+type missingMessage struct {
+	text     string
+	answered bool
+}
+
+func (m missingMessage) String() string {
+	if m.answered {
+		return m.text + " (<the server's answer>)"
+	}
+	return m.text
+}
+
 // namesMissing is whether line names one of the stores of messages and holds that store's message
-// whole: not as the head of the longer message that names the variable's removal too.
-func namesMissing(line string, messages map[string]string) bool {
+// whole, not as the head of the longer message that names the variable's removal too, and, where
+// the message has one, the server's answer after it.
+func namesMissing(line string, messages map[string]missingMessage) bool {
 	for store, message := range messages {
-		if len(namingLines(line, namesOf(store))) > 0 && strings.Contains(line, message) && !strings.Contains(line, message+", or remove") {
+		if len(namingLines(line, namesOf(store))) == 0 {
+			continue
+		}
+		if !message.answered {
+			if strings.Contains(line, message.text) && !strings.Contains(line, message.text+", or remove") {
+				return true
+			}
+			continue
+		}
+		_, after, found := strings.Cut(line, message.text+" (")
+		answer, _, closed := strings.Cut(after, ")")
+		if found && closed && answer != "" {
 			return true
 		}
 	}
