@@ -70,11 +70,7 @@ func runOwnedOmpProof(t *testing.T, proof func(string)) {
 	// That end bounds the wait for the supervisor below, as the launcher's re-entered children
 	// are bounded (launcher's reentry): a bound of this test's own would kill the proof before
 	// its report.
-	end := time.Now().Add(testwait.DefaultSpan + testwait.Margin)
-	if deadline, ok := t.Deadline(); ok && deadline.Add(-testwait.Margin).Before(end) {
-		end = deadline.Add(-testwait.Margin)
-	}
-	remaining := time.Until(end)
+	remaining := testwait.Bounded(t, testwait.DefaultSpan+testwait.Margin, testwait.Margin)
 	if remaining <= 0 {
 		t.Fatal("the proof deadline expired before the supervisor started")
 	}
