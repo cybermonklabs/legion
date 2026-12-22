@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -237,98 +237,108 @@ func whenWritten(ctx context.Context, path string, then func()) {
 	}()
 }
 
-// heldGhBound is the guard's bound on a gh REST read as holdGhReadBound hands it over: the bound
-// ghReadContext chose, and pass, which ends it as its deadline passing would.
+// heldGhBound is the guard's one bound on a gh REST read, held as a stand-in deadline
+// (holdGhReadBound): made closes once the guard has made it, and only then do bound, madeAt and
+// pass hold it. pass ends it as its deadline passing would.
 type heldGhBound struct {
-	bound time.Duration
-	pass  func(cause error)
+	made   chan struct{}
+	bound  time.Duration
+	madeAt time.Time
+	pass   func(cause error)
 }
 
-// holdGhReadBound makes rig's guard bound gh's REST read with a testwait.StandInDeadline
-// (Guard.ghReadDeadline) and hands each bound it makes to the channel it returns. The test passes
-// the bound at a fact of the run, such as the stand-in gh having printed GitHub's status line, so
-// a loaded machine that starts the stand-in late cannot reach the bound before that fact.
-func holdGhReadBound(rig *transportRig) <-chan heldGhBound {
-	made := make(chan heldGhBound, 1)
+// holdGhReadBound makes rig's guard bound its gh REST read with a testwait.StandInDeadline
+// (Guard.ghReadDeadline) in place of its timer, and holds that bound. The test passes it at a fact
+// of the run, such as the stand-in gh having printed GitHub's status line, so a loaded machine
+// that starts the stand-in late cannot reach the bound before that fact. A visibility read makes
+// one such bound; any later one keeps the guard's timer.
+func holdGhReadBound(rig *transportRig) *heldGhBound {
+	held := &heldGhBound{made: make(chan struct{})}
+	var taken atomic.Bool
 	rig.guard.ghReadDeadline = func(parent context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+		if !taken.CompareAndSwap(false, true) {
+			return context.WithTimeout(parent, bound)
+		}
 		ctx, pass, cancel := testwait.StandInDeadline(parent)
-		made <- heldGhBound{bound: bound, pass: pass}
+		held.bound, held.madeAt, held.pass = bound, time.Now(), pass
+		close(held.made)
 		return ctx, cancel
 	}
-	return made
+	return held
 }
 
-// pendingRead is a read running in a goroutine of its own (startRead): done closes once it has
-// answered, and only then do visibility and err hold its answer.
-type pendingRead struct {
-	done       chan struct{}
-	visibility Visibility
-	err        error
+// isMade is whether the guard has made the held bound.
+func (h *heldGhBound) isMade() bool {
+	select {
+	case <-h.made:
+		return true
+	default:
+		return false
+	}
 }
 
-func startRead(read func() (Visibility, error)) *pendingRead {
-	r := &pendingRead{done: make(chan struct{})}
+// heldRead is a read readHeld ran: the guard's bound on its gh REST read, made at madeAt and
+// passed at passedAt (zero where the test never passed it), and the read's answer.
+type heldRead struct {
+	bound            time.Duration
+	madeAt, passedAt time.Time
+	visibility       Visibility
+	err              error
+}
+
+// readHeld runs read in a goroutine of its own with rig's guard's bound on gh's REST read held
+// (holdGhReadBound), and waits for the guard to make that bound. Where passAt names a file, it
+// passes the bound once the stand-in has written it, which the stand-in does once fact is so; where
+// passAt is "", it never passes the bound. It then waits for the read's answer. It fails the test
+// where the read answers without making its bound, or without the file at passAt there.
+func readHeld(t *testing.T, rig *transportRig, passAt, fact string, read func() (Visibility, error)) heldRead {
+	t.Helper()
+	held := holdGhReadBound(rig)
+	var r heldRead
+	done := make(chan struct{})
 	go func() {
-		defer close(r.done)
+		defer close(done)
 		r.visibility, r.err = read()
 	}()
+	answered := func() bool {
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	}
+	// Each wait looks at done before it looks for the bound or the file: whatever of the two a read
+	// brings about, it brings about before it answers, so a look after done is seen closed sees it.
+	// Looked at the other way round, a read could make its bound and answer between the two looks,
+	// and the wait would fail a read that made its bound.
+	testwait.Until(t, "the guard's bound on gh's REST read", func() (struct{}, bool) {
+		over := answered()
+		if held.isMade() {
+			return struct{}{}, true
+		}
+		if over {
+			t.Fatalf("the read answered %q, %v without making its bound on gh's REST read", r.visibility, r.err)
+		}
+		return struct{}{}, false
+	})
+	r.bound, r.madeAt = held.bound, held.madeAt
+	if passAt != "" {
+		testwait.Until(t, fact, func() (struct{}, bool) {
+			over := answered()
+			if _, err := os.Stat(passAt); err == nil {
+				return struct{}{}, true
+			}
+			if over {
+				t.Fatalf("the read answered %q, %v before %s", r.visibility, r.err, fact)
+			}
+			return struct{}{}, false
+		})
+		r.passedAt = time.Now()
+		held.pass(nil)
+	}
+	testwait.Receive(t, "the visibility read's answer", done)
 	return r
-}
-
-// heldBound waits for the bound the read makes on gh's REST read (holdGhReadBound), and fails the
-// test where the read answers before it made one.
-func (r *pendingRead) heldBound(t *testing.T, made <-chan heldGhBound) heldGhBound {
-	t.Helper()
-	return testwait.Until(t, "the guard's bound on gh's REST read", func() (heldGhBound, bool) {
-		select {
-		case held := <-made:
-			return held, true
-		default:
-		}
-		select {
-		case <-r.done:
-			t.Fatalf("the read answered %q, %v before it made its bound on gh's REST read", r.visibility, r.err)
-		default:
-		}
-		return heldGhBound{}, false
-	})
-}
-
-// written waits for the file at path, which a stand-in writes once it has done what, and fails the
-// test where the read answers before the file is there.
-func (r *pendingRead) written(t *testing.T, what, path string) {
-	t.Helper()
-	testwait.Until(t, what, func() (error, bool) {
-		select {
-		case <-r.done:
-			t.Fatalf("the read answered %q, %v before %s", r.visibility, r.err, what)
-		default:
-		}
-		_, err := os.Stat(path)
-		return err, err == nil
-	})
-}
-
-func (r *pendingRead) answer(t *testing.T, what string) (Visibility, error) {
-	t.Helper()
-	testwait.Receive(t, what, r.done)
-	return r.visibility, r.err
-}
-
-// writtenAt is the moment a stand-in wrote to path with `date +%s.%N`.
-func writtenAt(t *testing.T, path string) time.Time {
-	t.Helper()
-	text, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read the moment the stand-in wrote: %v", err)
-	}
-	seconds, nanoseconds, ok := strings.Cut(strings.TrimSpace(string(text)), ".")
-	whole, wholeErr := strconv.ParseInt(seconds, 10, 64)
-	part, partErr := strconv.ParseInt(nanoseconds, 10, 64)
-	if !ok || len(nanoseconds) != 9 || wholeErr != nil || partErr != nil {
-		t.Fatalf("the stand-in wrote %q, want seconds and nanoseconds as `date +%%s.%%N` writes them", text)
-	}
-	return time.Unix(whole, part)
 }
 
 // deadlineOnceStarted is a caller's context with a deadline, which ends at that deadline but not
