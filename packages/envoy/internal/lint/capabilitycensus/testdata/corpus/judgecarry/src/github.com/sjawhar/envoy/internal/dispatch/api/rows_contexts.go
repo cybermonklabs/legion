@@ -38,6 +38,7 @@ func (s *server) judgeContexts(ctx context.Context, input string) (*ruleAtCall, 
 	ctx = claimContext(ctx, input)
 	ctx = refusalValueContext(ctx, input)
 	ctx = callerContext(ctx, input)
+	ctx = movedCallerContext(ctx, input)
 	if err := boundedRefusal(ctx, input); err != nil {
 		return nil, err
 	}
@@ -67,6 +68,13 @@ func refusalValueContext(ctx context.Context, state string) context.Context {
 // corpus: judgecarry/admitted-context-value
 func callerContext(ctx context.Context, state string) context.Context {
 	return context.WithValue(ctx, callerKey{}, callerName(state))
+}
+
+// A context derived with a plain string type as a value, which the tree's census table names with
+// a pin of its code from before an edit that moved it.
+// corpus: judgecarry/context-code-moved
+func movedCallerContext(ctx context.Context, state string) context.Context {
+	return context.WithValue(ctx, callerKey{}, callerName(state+"/moved"))
 }
 
 // A deferred cancel of context.WithCancel in a function with a named result.

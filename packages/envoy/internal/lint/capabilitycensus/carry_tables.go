@@ -1,17 +1,25 @@
 package capabilitycensus
 
-// carryHelpers are the carry helpers of the judges' walks (Census.CarryHelpers).
-var carryHelpers = map[string]string{
-	"api.server.judgeStep.refused":      "it answers an error of 500 or more as it stands, and any other as the step's denial with the code and message the call answers (deniedStep)",
-	"api.askOwnerAtCall":                "it names a closed issue's refusal or a deleted document's at-call with its own code, and answers any other error as it stands",
-	"api.heldUnlessNotFound":            "it answers a read's 404 as a row no one holds, which readStepTargets answers at-call TARGET_NOT_READABLE, and any other error as it stands",
-	"api.missingRowAtCall":              "it answers a read's pgx.ErrNoRows as the at-call it is handed, since the call reads the row again on its own transaction, and any other error as it stands",
-	"api.missingTargetUnreadable":       "it answers a read's pgx.ErrNoRows as errStepTargetUnreadable, which judgeStep answers at-call TARGET_NOT_READABLE, and any other error as it stands",
-	"api.refuseMissingArtifact":         "it answers a read's pgx.ErrNoRows as the write's ARTIFACT_NOT_FOUND (a clause Translations names), and any other error as it stands",
-	"api.refuseBoardRank":               "it answers each boardrank error as the write's RANK_INPUT or RANK_CONTENDED refusal (clauses Translations names), and any other error as it stands",
-	"api.carriedBlocksRefusal":          "it answers itemblocks' carried-blocks error as the write's INVALID_COMMENT (a clause Translations names), and any other error as it stands",
-	"api.claimAtCall":                   "it names the claim at-call where a session holds it and only its liveness decides, and answers any other error as it stands",
-	"api.server.judgeIssueWrite.atCall": "it answers the document work's pending at-call where one is held, which comes first in the write's order, and otherwise the at-call it is handed",
+// carryHelpers are the carry helpers of the judges' walks, each with the hash of its code, which
+// its reason reads (Census.CarryHelpers).
+var carryHelpers = map[string]CarryEntry{
+	"api.server.judgeStep.refused": {Reason: "it answers an error of 500 or more as it stands, and any other as the step's denial with the code and message the call answers (deniedStep)"},
+	"api.askOwnerAtCall":           {Reason: "it names a closed issue's refusal or a deleted document's at-call with its own code, and answers any other error as it stands"},
+	"api.heldUnlessNotFound": {Reason: "it answers a read's 404 as a row no one holds, which readStepTargets answers at-call TARGET_NOT_READABLE, and any other error as " +
+		"it stands"},
+	"api.missingRowAtCall": {Reason: "it answers a read's pgx.ErrNoRows as the at-call it is handed, since the call reads the row again on its own transaction, and " +
+		"any other error as it stands"},
+	"api.missingTargetUnreadable": {Reason: "it answers a read's pgx.ErrNoRows as errStepTargetUnreadable, which judgeStep answers at-call TARGET_NOT_READABLE, and " +
+		"any other error as it stands"},
+	"api.refuseMissingArtifact": {Reason: "it answers a read's pgx.ErrNoRows as the write's ARTIFACT_NOT_FOUND (a clause Translations names), and any other error as " +
+		"it stands"},
+	"api.refuseBoardRank": {Reason: "it answers each boardrank error as the write's RANK_INPUT or RANK_CONTENDED refusal (clauses Translations names), and any other " +
+		"error as it stands"},
+	"api.carriedBlocksRefusal": {Reason: "it answers itemblocks' carried-blocks error as the write's INVALID_COMMENT (a clause Translations names), and any other " +
+		"error as it stands"},
+	"api.claimAtCall": {Reason: "it names the claim at-call where a session holds it and only its liveness decides, and answers any other error as it stands"},
+	"api.server.judgeIssueWrite.atCall": {Reason: "it answers the document work's pending at-call where one is held, which comes first in the write's order, and " +
+		"otherwise the at-call it is handed"},
 }
 
 // carryTranslations are the clauses and the call sites of the judges' walks that answer an error
@@ -233,15 +241,34 @@ var carryResults = map[SiteKey]ResultCarry{
 }
 
 // carryRewrites are the defer statements on the judges' walks that change a result after a return
-// statement and change no answer (Census.Rewrites).
-var carryRewrites = map[SiteKey]string{
-	{Function: "pmdoc.parseMarkdownSource", Form: "(func() literal)", Ordinal: 1}: "the deferred literal sets the results only where the parse panicked, to the zero document and the ErrPanic error panicked returns (pmdoc/panic.go), so it changes no answer a return statement gives",
-	{Function: "pmdoc.findDecisionCard", Form: "(func() literal)", Ordinal: 1}:    "the deferred literal sets the results only where the read panicked, to the zero card and the ErrPanic error panicked returns (pmdoc/panic.go), so it changes no answer a return statement gives",
+// statement and change no answer, each with the hash of its function's code, which its reason
+// reads (Census.Rewrites).
+var carryRewrites = map[SiteKey]CarryEntry{
+	{Function: "pmdoc.parseMarkdownSource", Form: "(func() literal)", Ordinal: 1}: {Reason: "the deferred literal sets the results only where the parse panicked, " +
+		"to the zero document and the ErrPanic error panicked returns (pmdoc/panic.go), so it changes no answer a return statement gives"},
+	{Function: "pmdoc.findDecisionCard", Form: "(func() literal)", Ordinal: 1}: {Reason: "the deferred literal sets the results only where the read panicked, to " +
+		"the zero card and the ErrPanic error panicked returns (pmdoc/panic.go), so it changes no answer a return statement gives"},
 }
 
 // carryContexts are the functions on the judges' walks that return a context.Context they derive
-// with a cause or a value, each with why that context carries no refusal (Census.Contexts).
-var carryContexts = map[string]string{
-	"api.withHidden": "the value it derives the context with is hiddenNames, the ids and the issue keys a request names that its caller " +
-		"does not see: two lists of strings, which hold no error, no code and no at-call",
+// with a cause or a value, each with why that context carries no refusal and the hash of its code,
+// which that reads (Census.Contexts).
+var carryContexts = map[string]CarryEntry{
+	"api.withHidden": {Reason: "the value it derives the context with is hiddenNames, the ids and the issue keys a request names that its caller " +
+		"does not see: two lists of strings, which hold no error, no code and no at-call"},
 }
+
+// laterInterfaces are the interfaces whose values a judge's call between a translation's call and
+// its later call changes nothing of that the later call reads (Census.LaterInterfaces).
+var laterInterfaces = map[string]string{
+	"context.Context": "its methods, Deadline, Done, Err and Value, only read: a context's deadline, values and end come from its parents and from the " +
+		"cancel function its maker keeps, which no value of the interface hands on; the census reports each type of the served program that implements " +
+		"context.Context with an Err of its own (Package.Contexts, served.go)",
+	apiPath + ".queryer": "on a judge's walk a queryer is the capability check's read-only transaction, which judgeStep hands each judge, and the writes " +
+		"walk reports each statement sent on it that writes, takes a lock or ends the transaction, and each judge that reads a pool (writes.go); its " +
+		"methods only send statements, so a call of one, or a call handed the queryer, changes no row a later call reads on it",
+}
+
+// laterOutside are the functions outside the module that write nothing through what a judge's
+// call between a translation's call and its later call hands them (Census.LaterOutside).
+var laterOutside = map[string]string{}

@@ -1,6 +1,7 @@
 package program_test
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -210,6 +211,51 @@ func TestEachStatementKeepsTheConstantsItsSQLMayHold(t *testing.T) {
 func TestEachFieldAndMapATextTakesIsKept(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), fieldTexts, "github.com/sjawhar/envoy/internal/fields")
+}
+
+// Each declared function keeps what its body, and each function of the module it hands a
+// parameter to, does with what that parameter reaches (Package.Through): a write through a pointer,
+// a slice or an alias of either, a store, a call of a func value, a call outside the module or of
+// an interface's method, and a result; a write of its own copy and a read keep nothing.
+func TestWhatABodyDoesThroughEachParameterIsKept(t *testing.T) {
+	t.Parallel()
+	analysistest.Run(t, analysistest.TestData(), throughs, "github.com/sjawhar/envoy/internal/through/helpers", "github.com/sjawhar/envoy/internal/through")
+}
+
+// throughs reports, at the pass's own package clause, each record of Package.Through: "through
+// <function> <param>:" with " writes", " opens <names>" and " returns" where they apply.
+var throughs = &analysis.Analyzer{
+	Name:     "throughs",
+	Doc:      "reports what the summary of the pass's package keeps of what each body does through its parameters",
+	Requires: []*analysis.Analyzer{program.Analyzer},
+	Run: func(pass *analysis.Pass) (any, error) {
+		result := pass.ResultOf[program.Analyzer].(*program.Result)
+		for _, pkg := range result.Summary.Packages {
+			if pkg.Path != pass.Pkg.Path() {
+				continue
+			}
+			for _, fn := range pkg.Through {
+				for _, param := range fn.Params {
+					text := fmt.Sprintf("through %s %d:", fn.Name, param.Param)
+					if param.Writes {
+						text += " writes"
+					}
+					if len(param.Opens) > 0 {
+						var opens []string
+						for _, open := range param.Opens {
+							opens = append(opens, pkg.Strings[open])
+						}
+						text += " opens " + strings.Join(opens, " ")
+					}
+					if param.Returns {
+						text += " returns"
+					}
+					report.Absence(pass, token.NoPos, "%s", text)
+				}
+			}
+		}
+		return nil, nil
+	},
 }
 
 // fieldTexts reports, in the pass's own package, each TextFunc.Sent at its place, and at the
