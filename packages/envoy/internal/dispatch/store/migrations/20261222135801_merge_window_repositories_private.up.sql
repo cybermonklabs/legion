@@ -1,4 +1,4 @@
--- 20261222121420_merge_window_repositories_private.up.sql
+-- 20261222135801_merge_window_repositories_private.up.sql
 --
 -- Whether the reconcile's last complete read of each merge window repository found it private
 -- (GitHub's repository isPrivate):
