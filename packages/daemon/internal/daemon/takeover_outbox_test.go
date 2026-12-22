@@ -585,10 +585,11 @@ func testFormerRootTakeoverWithOmittedMember(t *testing.T, tc omittedTakeoverMem
 		t.Fatalf("record the kept-parent takeover of the old root alone: %v", err)
 	}
 	engine := workflow.New(r.records, workflow.Config{Project: "LEGION"}, quietLogger(), workflowtest.Core)
+	admission := admit.New(r.records, engine, 2, "LEGION", quietLogger())
 	var worker *supervise.Machine
 	if tc.liveClaim {
 		worker, _ = r.claimOf(omitted, claim.RoleTester, supervise.StateSuspended, supervise.SuspendedByDaemon)
-		r.runner.handlers = append(r.runner.handlers, engine, admit.New(r.records, engine, 2, "LEGION", quietLogger()))
+		r.runner.handlers = append(r.runner.handlers, engine, admission)
 	}
 	join := func(key string) {
 		t.Helper()
@@ -607,8 +608,11 @@ func testFormerRootTakeoverWithOmittedMember(t *testing.T, tc omittedTakeoverMem
 		r.assertTakeoverSourceClose(source.Key, 0, false)
 		fact := intake.DispatchIssue{Key: omitted.Key, Seq: 2, Type: "issue.updated", ResolvedRepo: omitted.GitHubRepo,
 			Title: omitted.Title, Rank: omitted.Rank, Parent: source.Key, Status: "done"}
-		if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", "omitted-member-done", fact, engine); err != nil {
+		if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", "omitted-member-done", fact, engine, admission); err != nil {
 			t.Fatalf("close the omitted member without ending a run: %v", err)
+		}
+		if closed := readIssue(t, r.pool, omitted.Key); closed == nil || closed.Phase != phase.Done || closed.Status != record.DoneStatus {
+			t.Fatalf("omitted member after Dispatch close = %+v, want done phase and status", closed)
 		}
 		if worker != nil {
 			if got := readIssue(t, r.pool, source.Key); got == nil || got.Tree != source.Key {
