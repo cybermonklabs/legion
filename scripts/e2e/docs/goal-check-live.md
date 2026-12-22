@@ -37,9 +37,13 @@ The goal notice still uses the real listener, and the driver reads the root's ph
 It reads the receipt at the listener, the architect's turn, the council transcripts and the new `goal-check.md` version.
 The first root starts with a faulty plan.
 During the council, the driver approves the next spec version, which replaces CSV export with newline-delimited JSON.
+The document header must name a spec version the council read, and a decision spec version, if recorded, must match the approval in force.
+The architect must reread the replacement specification before registering a changed plan.
 A fresh reader compares that approval with the exact plan versions Legion ran before and after the check.
 The plan verdict runs separately from the council transcript and document checks, so a failed council assertion does not hide the registered plan.
 The second root starts with a clean plan, which must stay unchanged.
+The scratch pull request contains the CSV export and a passing check of its timestamp, redaction, error and retry behavior.
+Staging verifies a completed implementer, tester and reviewer run for every done root task.
 The faulty run checks the document's first creation: one ordinary issue event that does not wake a session or enter the person's Inbox.
 The clean run updates an existing document and checks that the owner-topic event is quiet and reaches no recipients.
 
