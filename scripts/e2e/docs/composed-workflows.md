@@ -27,6 +27,7 @@ The proof needs Go, Bun after `bun install`, git, jj, jq, tar, awk, python3 and 
 `LEGION_TEST_PG_DSN` must name an isolated loopback PostgreSQL server with pgvector and permission to create and drop databases.
 Pinned writer capture also needs a `pg_dump` compatible with that PostgreSQL server.
 The `obsolete-holds` candidate case also needs psql, tmux and `LEGION_OMP_PATH`, an Oh My Pi that the released `legion-v28.13.1` checks when it boots, and curl where the release asset is not staged.
+With `LEGION_E2E_COMPOSED_SEED_DUMP` set, that case also writes `pg_dump` custom-format dumps of the `v-in-flight` seed to the evidence directory (`v87-seed-daemon.dump`, `v87-seed-dispatch.dump` and the paused copy's `v87-seed-paused-daemon.dump`, `v87-seed-paused-dispatch.dump`), taken as the earlier releases' writers and boots left it, before any control and before this release's first `Store.Migrate`; it then needs a `pg_dump` compatible with the server too.
 The proof starts no database.
 The shared [live-daemon harness](lib/live-daemon-proof.md#liblive-daemon-proofsh) starts NATS, using `LEGION_E2E_NATS_BIN` when supplied.
 Only agents/runtime, the external listener and GitHub's external API have substitutes.

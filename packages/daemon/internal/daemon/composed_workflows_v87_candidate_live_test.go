@@ -51,6 +51,15 @@ func proveV87EarlyCohort(t *testing.T) {
 	default:
 		t.Fatalf("v-in-flight has no seed %q (writers or %s)", seed, v87SeedCopy)
 	}
+	// LEGION_E2E_COMPOSED_SEED_DUMP keeps the seed as the earlier releases' writers and boots left
+	// it, before any control plant and before this release's first Store.Migrate, for other drivers
+	// to start from. Hosted runs leave it unset.
+	if os.Getenv("LEGION_E2E_COMPOSED_SEED_DUMP") != "" {
+		composedDump(t, "v87-seed-daemon.dump", db.daemon)
+		composedDump(t, "v87-seed-dispatch.dump", db.dispatch)
+		composedDump(t, "v87-seed-paused-daemon.dump", db.pausedDaemon)
+		composedDump(t, "v87-seed-paused-dispatch.dump", db.pausedDispatch)
+	}
 	control := os.Getenv("LEGION_E2E_COMPOSED_HOLDS_CONTROL")
 	if control == "v87-overlap" {
 		controlV87Overlap(t, db)
