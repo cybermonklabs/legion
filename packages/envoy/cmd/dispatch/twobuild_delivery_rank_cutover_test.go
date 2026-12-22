@@ -74,7 +74,7 @@ var rankCutoverDownMigration = filepath.Join("..", "..", "internal", "dispatch",
 func TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackRanksByBoardRankAlone(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
-	stamped := cmdtest.BuildStamped(t, "envoy-dispatch-rank-cutover", rankCutoverStamp)
+	stamped := cmdtest.BuildStamped(t, "envoy-dispatch-rank-cutover", rankCutoverStamp, serverTag)
 	// After the lane's template and the stamped build, so no slot is held while either waits. The
 	// row runs both builds' processes at once, and beside a previous build that reads the setting,
 	// proveDeliveryRankMigrationLocks boots that build a third time to migrate its own template.
