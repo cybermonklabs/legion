@@ -1,7 +1,5 @@
 package leakguardtest
 
-import "strings"
-
 // NoCurl is the curl path of a test's leak guard unless the test names a stand-in.
 // The path has no file, so the guard starts no curl: it refuses a read through curl as one it
 // cannot make, names this path and continues without curl.
@@ -18,9 +16,8 @@ import "strings"
 //   - A `legion` that a test builds links it with NoNetworkLinked.
 //     That binary has no other way to receive a stand-in.
 //     A test that needs a curl read builds a binary of its own.
-//     The `legion` that Bazel builds for the tmux runtime's real-tmux tests
-//     (//packages/daemon/cmd/legion:legion_test_nonetwork) writes this path in its x_defs, since
-//     Bazel cannot read this constant: a change here changes that target too.
+//     The CLI, tmux and pre-push fixtures that Bazel builds share the x_defs
+//     in cmd/legion/BUILD.bazel. Keep those literals in sync with these constants.
 const NoCurl = "/nonexistent/legion-test-names-no-curl"
 
 // NoGitHub is the origin of a test guard's Git reads with no credential (leakguard.Options.LsRemoteOrigin).
@@ -34,7 +31,7 @@ const NoCurl = "/nonexistent/legion-test-names-no-curl"
 // The guard then refuses the read without asking github.com.
 // With the ordinary origin and no stand-in git, GitHub's answer would decide the test.
 // cmd/legion's TestMain sets this origin, and NoNetworkLinked links it into a built `legion`.
-// The Bazel target that NoCurl's doc names writes it in its x_defs too.
+// The same Bazel x_defs set this value for the three standalone test fixtures.
 const NoGitHub = "file:///nonexistent/legion-test-names-no-github"
 
 // NoNetworkLinked links NoCurl as the guards' curl and NoGitHub as their anonymous Git origin in a test's built `legion`.
@@ -45,40 +42,3 @@ const NoGitHub = "file:///nonexistent/legion-test-names-no-github"
 // The linker uses only the last -ldflags, so other linked values must share that flag.
 // cmd/legion's TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuardRead walks this module's tests for builds of `legion` that lack it.
 const NoNetworkLinked = "-X main.leakguardCurl=" + NoCurl + " -X main.leakguardLsRemoteOrigin=" + NoGitHub
-
-// LegionLinkFlags is the -X flags that cmd/legion's tests link into each `legion` they build: NoNetworkLinked,
-// NoCurl as the curl of its record of a TLS handshake timeout (tlsTimeoutCurl) and stamps as that
-// record's stamps directory (tlsTimeoutStampDir), so no record probes a host or keeps a stamp of
-// the machine's; roleState as its role state volume (ghRoleStateBase), so it reaches no state of
-// the pod's; list as its trusted list (prepushRepositoriesFile) and check as its push step
-// (prepushCheckPath), so it reads no list and runs no push step of the pod's; and deadline, the
-// building test binary's deadline in RFC 3339 (programbound's linkedDeadline), so each bound the
-// built binary sets on a program it starts takes what is left of it, none where deadline is
-// empty. Callers pass their linked values as arguments.
-// Each -X assignment is one argument under Go's quoted.Split grammar. Whitespace-free
-// assignments need no quoting; quotes inside them and all backslashes are literal.
-func LegionLinkFlags(roleState, stamps, list, check, deadline string) string {
-	flags := NoNetworkLinked + " -X " + quoteLinkerAssignment("main.ghRoleStateBase="+roleState) +
-		" -X main.tlsTimeoutCurl=" + NoCurl + " -X " + quoteLinkerAssignment("main.tlsTimeoutStampDir="+stamps) +
-		" -X " + quoteLinkerAssignment("main.prepushRepositoriesFile="+list) + " -X " + quoteLinkerAssignment("main.prepushCheckPath="+check)
-	if deadline != "" {
-		flags += " -X " + quoteLinkerAssignment("github.com/sjawhar/legion/daemon/internal/programbound.linkedDeadline="+deadline)
-	}
-	return flags
-}
-
-// quoteLinkerAssignment quotes one complete name=value argument for Go's quoted.Split.
-// A whitespace-free assignment starts with its name, so quotes in the value are literal.
-// Quoted arguments have no escapes, so one quote delimiter must be absent.
-func quoteLinkerAssignment(assignment string) string {
-	if !strings.ContainsAny(assignment, " \t\n\r") {
-		return assignment
-	}
-	if !strings.ContainsRune(assignment, '\'') {
-		return "'" + assignment + "'"
-	}
-	if !strings.ContainsRune(assignment, '"') {
-		return `"` + assignment + `"`
-	}
-	panic("LegionLinkFlags: cannot quote assignment with whitespace and both quote kinds: " + assignment)
-}
