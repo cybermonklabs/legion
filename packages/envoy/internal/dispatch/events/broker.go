@@ -594,7 +594,8 @@ func Quiet(e model.Event) bool {
 		"architecture.synced", "architecture.sync_failed", "user_state.updated", "user_agent_state.updated",
 		"user_thread_state.updated", "decision.kept", "priority.updated",
 		"project.access_changed", "access_group.changed", "issue.role_holders_changed", "project.controller_changed",
-		"deploy.written", model.GitHubRepositoryInvalidatedEvent, model.StepRecordedEventType, model.PlanRecordedEventType:
+		"deploy.written", "merge_bot.group_recorded", "merge_window.stack_lending_changed", model.GitHubRepositoryInvalidatedEvent,
+		model.StepRecordedEventType, model.PlanRecordedEventType:
 		// Settings, importer and per-viewer bookkeeping: retained on their log and carried by
 		// the event feed, but nobody is woken by them. A Keep records that a person read a
 		// decision and agreed with it, which asks its agent for nothing. A priority's write is
@@ -610,9 +611,11 @@ func Quiet(e model.Event) bool {
 		// subscribed to that family. A repository's invalidation withdraws an open page's snippets
 		// of those repositories, and it asks nobody anything. A deploy's write on each project that
 		// names its repository records the deploy for the log's readers; the open issues that check
-		// its program live hear of it by deploy.recorded. This build writes no
-		// settings.repo_project.updated; the case stays for the events and outbox rows an earlier
-		// build wrote (outbox/publisher.go).
+		// its program live hear of it by deploy.recorded. A merge bot group's record and a change of
+		// the merge window's stack lending, on each project that names the repository, record which
+		// pull request waited for which, for the log's readers; the window's check runs tell the pull
+		// requests themselves. This build writes no settings.repo_project.updated; the case stays for
+		// the events and outbox rows an earlier build wrote (outbox/publisher.go).
 		return true
 	case "ask.edited":
 		// A version move of an approval request that an earlier version already moved since it was
