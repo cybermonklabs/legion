@@ -96,8 +96,10 @@ func (e *Engine) TakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn) (record
 		return refuse("TAKE_IN_PENDING", d.Holder+" is pending")
 	case core.AcquireHeld:
 		return refuse("TAKE_IN_HELD", d.Holder+" holds the work")
-	case core.AcquirePlanned:
-		return refuse("TAKE_IN_PLANNED", d.Holder+" is still in force")
+	case core.AcquireUnacknowledged:
+		return refuse("TAKE_IN_HELD", d.Holder+" holds the work until it acknowledges the takeover")
+	case core.AcquireTakeOver:
+		return refuse("TAKE_IN_HELD", "a takeover of work that runs or has another tree's plan is not built yet")
 	case core.AcquireChildren:
 		return refuse("TAKE_IN_CHILDREN", "open descendants require includeChildren: "+d.Holder)
 	case core.AcquireTake:
@@ -215,7 +217,7 @@ func (e *Engine) takeInMembers(ctx context.Context, tx pgx.Tx, issue record.Issu
 
 func (e *Engine) takeInHolders(ctx context.Context, tx pgx.Tx, project string, issue record.Issue, shown dispatch.Issue, c *takeInCensus, r *core.AcquireRequest) error {
 	if shown.Claim != nil {
-		r.Claims = append(r.Claims, core.AcquireClaim{Issue: issue.Key, Role: "Dispatch holder", Token: shown.Claim.Holder(), State: "claimed"})
+		r.Claims = append(r.Claims, core.AcquireClaim{Issue: issue.Key, Role: "Dispatch holder", Token: shown.Claim.Holder(), State: "claimed", Kind: core.AcquireHolds})
 	}
 	starts, err := e.store.TakeInStarts(ctx, tx, issue.Key)
 	if err != nil {
@@ -223,7 +225,7 @@ func (e *Engine) takeInHolders(ctx context.Context, tx pgx.Tx, project string, i
 	}
 	for _, start := range starts {
 		if issue.Tree == "" || start.Generation == issue.GenerationOf("start", start.Role) {
-			r.Starts = append(r.Starts, core.AcquireStart{Issue: issue.Key, Role: string(start.Role), Acting: start.Acting})
+			r.Starts = append(r.Starts, core.AcquireStart{Issue: issue.Key, Role: string(start.Role), Acting: start.Acting, Kind: acquireKind(start.Role)})
 		}
 	}
 	claims, err := e.store.IssueClaims(ctx, tx, project, issue.Key)
@@ -255,7 +257,7 @@ func (e *Engine) takeInHolders(ctx context.Context, tx pgx.Tx, project string, i
 			c.cleaning[issue.Tree] = cleaning
 		}
 		if cleaning {
-			r.Claims = append(r.Claims, core.AcquireClaim{Issue: issue.Key, Role: "cleanup", Token: issue.Tree, State: "running"})
+			r.Claims = append(r.Claims, core.AcquireClaim{Issue: issue.Key, Role: "cleanup", Token: issue.Tree, State: "running", Kind: core.AcquireHolds})
 		}
 	}
 	plans, err := e.store.PlansInForce(ctx, tx, issue.Key)
@@ -285,7 +287,17 @@ func (e *Engine) takeInHolders(ctx context.Context, tx pgx.Tx, project string, i
 
 func acquireClaim(issue string, role claim.Role, token claim.Token, c *record.RoleClaim) core.AcquireClaim {
 	held := supervise.Claim{State: c.State, Generation: c.Launch, LastStartRow: c.LastStartRow}
-	return core.AcquireClaim{Token: string(token), Issue: issue, Role: string(role), Session: c.Session, State: string(c.State), Unstarted: held.Unstarted()}
+	return core.AcquireClaim{Token: string(token), Issue: issue, Role: string(role), Session: c.Session, State: string(c.State),
+		Unstarted: held.Unstarted(), Kind: acquireKind(role)}
+}
+
+// acquireKind is what a claim or start of role is to the issue's work: its architect manages it,
+// and every other role works a step of it.
+func acquireKind(role claim.Role) core.AcquireKind {
+	if role == claim.RoleArchitect {
+		return core.AcquireManages
+	}
+	return core.AcquireWorks
 }
 
 func (e *Engine) takeInManager(ctx context.Context, tx pgx.Tx, project string, issue record.Issue, c *takeInCensus, r *core.AcquireRequest) error {
@@ -323,7 +335,7 @@ func (e *Engine) takeInManager(ctx context.Context, tx pgx.Tx, project string, i
 	if c := claims[token]; c != nil && c.State != supervise.StateRetired {
 		r.Claims = append(r.Claims, acquireClaim(key, claim.RoleArchitect, token, c))
 	} else {
-		r.Claims = append(r.Claims, core.AcquireClaim{Token: string(token), Issue: key, Role: string(claim.RoleArchitect), State: "managing live tree"})
+		r.Claims = append(r.Claims, core.AcquireClaim{Token: string(token), Issue: key, Role: string(claim.RoleArchitect), State: "managing live tree", Kind: core.AcquireManages})
 	}
 	return nil
 }
