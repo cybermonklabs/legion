@@ -18,6 +18,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/internal/heldport"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -42,12 +43,12 @@ var dockerProvider = map[string]any{
 }
 
 // holdListenerPort holds a loopback port the kernel chooses for one listener container and hands
-// its listening socket to every start and restart of the container (pulumitest.HoldPort), so no
+// its listening socket to every start and restart of the container (heldport.HoldPort), so no
 // other program can take the port while the test runs. Call it before pulumitest.NewStack: the
 // cleanups run in reverse, so the stack's destroy removes the container before the port is let go.
 func holdListenerPort(t *testing.T) int {
 	t.Helper()
-	return pulumitest.HoldPort(t).Addr().(*net.TCPAddr).Port
+	return heldport.HoldPort(t).Addr().(*net.TCPAddr).Port
 }
 
 // containerName returns a container name no other run uses.

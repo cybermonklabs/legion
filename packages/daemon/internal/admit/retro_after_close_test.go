@@ -271,7 +271,7 @@ func TestAChildsReadmissionPastItsTreesLingerQueuesTheClose(t *testing.T) {
 				t.Fatalf("%s after a person's done = %s, lingering %t; want it done with its tree lingering", root, closed.Phase, closed.Lingers())
 			}
 			if _, err := applyRankedFact(t, context.Background(), pool, "api", "retro-after-close:LEGION-1:1", intake.RetroReport{Issue: root,
-				Claim: roleToken(t, root, claim.RoleImplementer), Generation: 1, PlanRating: record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}},
+				Claim: roleToken(t, root, claim.RoleImplementer), Generation: 1, PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}},
 				engine, admission); err != nil {
 				t.Fatalf("the report of the root's retro: %v", err)
 			}

@@ -52,12 +52,10 @@ type CheckPassStands struct {
 // CheckResult is one result recorded against a `check` block of an issue's Verification
 // document (check_results). IssueKey is the issue it was recorded on, which may be a descendant
 // of CheckIssueKey, the issue whose Verification document holds the check. CheckVersion and
-// CheckSHA256 are the block's changed_version and text_sha256 when the result was recorded, so
-// a read can tell a result whose check has been reworded since: one whose check's digest and
-// version both moved, since a block respelled by another renderer version takes a new digest
-// and keeps its changed version (refs.BlockIndexing.KeepRespelled). CommitStands,
-// CheckWordsMoved and Retracted are read when the results are read and are absent from the
-// record's own answer. Role is the role that the recording session held on IssueKey when the
+// CheckSHA256 are the block's changed_version and text_sha256 when the result was recorded.
+// A block respelled by another renderer can have a new digest and keep its changed version
+// (refs.BlockIndexing.KeepRespelled). CommitStands, CheckWordsMoved and Retracted are
+// absent from the record's own answer. Role is the role that the recording session held on IssueKey when the
 // result was recorded, as the Legion daemon published it (issue_role_session_holders), and "" for a
 // session or a person that held none, or for a session whose credential did not prove it on a
 // project that records proven sessions; the role a request names is never stored.
@@ -110,12 +108,8 @@ type CheckResult struct {
 	// ObservedTree is the ProseMirror tree Observed is shown as, present only on the results read
 	// for a caller that sent `Dispatch-Trees: 1`.
 	ObservedTree DisplayTree `json:"observed_tree,omitempty"`
-	// CommitStands is where this result's commit stands against what its check compared with,
-	// and CheckWordsMoved whether the check's words moved after the result was recorded, which
-	// CheckSHA256 and CheckVersion beside the check's SHA256 and Version decide: the words moved
-	// where both differ (api's comparisonReader.answer says why). They are two facts and two
-	// fields: a result at the compared commit under an older wording is both, and one word for
-	// both would hide which.
+	// CommitStands is where the commit stands against the check's basis. CheckWordsMoved is
+	// independent: changing only branches can change the basis without changing the words.
 	CommitStands    *model.ResultCommitStands   `json:"commit_stands,omitempty"`
 	CheckWordsMoved *bool                       `json:"check_words_moved,omitempty"`
 	Retracted       *model.CheckResultRetracted `json:"retracted,omitempty"`
