@@ -27,8 +27,8 @@ import (
 const planTaskAttestsMigration = 20261221101726
 
 // storeBeforeTheLegacyWaitConversion applies the migrations stamped below legacyAgentWaitsMigration,
-// leaving legacy waits with agent_wait_effect = 0. It also applies planTaskAttestsMigration.
-// Migrate applies the conversion at deploy.
+// leaving legacy waits with agent_wait_effect = 0. It applies the later plan columns needed
+// by the fixture's current writer. Migrate applies the wait conversion at deploy.
 func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -43,7 +43,8 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyAgentWaitsMigration && migration.Version != planTaskAttestsMigration {
+		if migration.Version >= legacyAgentWaitsMigration && migration.Version != planTaskAttestsMigration &&
+			migration.Version != independentAttesterMigration {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
