@@ -685,8 +685,9 @@ def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) 
   let readyMoots := emitted (mootOf B.s.issue Core.EntrySuperseded) readyFrom (B.s.owed.filter matchesOwed)
   let readyLast := lastAfter readyFrom (B.s.owed.filter matchesOwed)
   let take := step.phase == Merging && takesMergeAtMove working waiting
-  let mergedBase := step.phase == Merging && waiting.pullState == PullRequestMerged && waiting.pullMergedIntoIssueBase
-  let closeHolds := step.phase == Merging && onMainByOwnPullRequest waiting
+  let merge := selectedPull waiting
+  let mergedBase := step.phase == Merging && merge.state == PullRequestMerged && merge.mergedIntoIssueBase
+  let closeHolds := step.phase == Merging && merge.mergedToMain
   let left := leftAgents B.s T'.id
   let toldLast := afterTold ended B.s.lastEffect
   let cleared := if (step.phase == Accepting) = true then
@@ -764,7 +765,8 @@ def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) 
     let entry := entryRun B.s.runs T'.id n step.role
     EntryOutput { B.s with
       tasks := B.s.tasks.set i { waiting with
-        state := if lastToFinish (B.s.tasks.set i waiting) waiting.id then TaskVerifying else TaskDone }, rows, owed,
+        state := if lastToFinish (B.s.tasks.set i waiting) waiting.id then TaskVerifying else TaskDone,
+        takenMerge := merge.key }, rows, owed,
       mergerOwed := mergerDebtAfterTake B.s.mergerOwed T'.id entry,
       agentWaiters := B.s.agentWaiters.filter (·.task != T'.id) }
       (afterTold ended readyLast + 1) left
@@ -772,7 +774,7 @@ def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) 
         [{ (default : Effect) with
           id := afterTold ended readyLast + 1, kind := EffectTakeMerge
           step := { (default : StepRecord) with task := T'.id, place := n, role := step.role, claim }
-          merge := { repo := waiting.pullRepo, number := waiting.pullNumber } }]) suffix s' effs) ∧
+          merge := merge.key }]) suffix s' effs) ∧
   (hold.2 = false → childrenHold B T' «from» = false → step.phase ≠ Accepting → ¬ busy → take = false →
       mergedBase = true →
     EntryOutput { B.s with
@@ -788,7 +790,7 @@ def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) 
     let close := if closeHolds then
       [{ (default : Effect) with
         id := afterTold ended (readyLast + 1 + 1) + 1, kind := EffectTellCloseHolds
-        merge := { repo := waiting.pullRepo, number := waiting.pullNumber } }] else []
+        merge := merge.key }] else []
     EntryOutput { B.s with
       tasks := B.s.tasks.set i waiting, rows
       runs := putRun B.s.runs { (default : Run) with
@@ -798,7 +800,8 @@ def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) 
       agentWaiters := B.s.agentWaiters.filter (·.task != T'.id) }
       (if closeHolds = true then afterTold ended (readyLast + 1 + 1) + 1 else afterTold ended (readyLast + 1 + 1))
       (startedAgents { B.s with runningAgents := left } T' step claim)
-      (B.effects ++ readyStarts ++ readyMoots ++ owedEffects working EffectOweTask (readyLast + 1) owe ++
+      (B.effects ++ readyStarts ++ readyMoots ++ owedEffects working EffectOweTask (readyLast + 1) owe
+        (if step.phase == Merging then merge.key else default) ++
         toldAt ended (readyLast + 1 + 1 + 1) ++ close) suffix s' effs)
 
 /-- The starts owed to the task `id` at `place`: those the task's leaving of `place` withdraws. -/
@@ -1029,8 +1032,9 @@ def StartFrom (B : Stepping) (j : Nat) (s' : State) (effs : List Effect) : Prop 
   let owed := B.s.owed.filter (fun o => !matchesOwed o)
   let last := lastAfter (B.s.lastEffect + 1) (B.s.owed.filter matchesOwed)
   let take := step.phase == Merging && takesMergeAtMove B.s waiting
-  let mergedBase := step.phase == Merging && waiting.pullState == PullRequestMerged && waiting.pullMergedIntoIssueBase
-  let closeHolds := step.phase == Merging && onMainByOwnPullRequest waiting
+  let merge := selectedPull waiting
+  let mergedBase := step.phase == Merging && merge.state == PullRequestMerged && merge.mergedIntoIssueBase
+  let closeHolds := step.phase == Merging && merge.mergedToMain
   (hold.2 = true →
     StartOutput { B.s with
         tasks := B.s.tasks.set ti { T₀ with
@@ -1046,14 +1050,15 @@ def StartFrom (B : Stepping) (j : Nat) (s' : State) (effs : List Effect) : Prop 
     let entry := entryRun B.s.runs T.id T.«at» step.role
     StartOutput { B.s with
         tasks := B.s.tasks.set ti { waiting with
-          state := if lastToFinish (B.s.tasks.set ti waiting) waiting.id then TaskVerifying else TaskDone },
+          state := if lastToFinish (B.s.tasks.set ti waiting) waiting.id then TaskVerifying else TaskDone,
+          takenMerge := merge.key },
         agentWaiters := waiters, rows, owed, mergerOwed := mergerDebtAfterTake B.s.mergerOwed T.id entry }
       B.effects
       ([closed] ++ moots ++
         [{ (default : Effect) with
           id := last + 1, kind := EffectTakeMerge
           step := { (default : StepRecord) with task := T.id, place := T.«at», role := step.role, claim := w.claim }
-          merge := { repo := waiting.pullRepo, number := waiting.pullNumber } }]) s' effs) ∧
+          merge := merge.key }]) s' effs) ∧
   (hold.2 = false → take = false → mergedBase = true →
     StartOutput { B.s with tasks := B.s.tasks.set ti waiting, agentWaiters := waiters, rows, owed }
       B.effects ([closed] ++ moots) s' effs) ∧
@@ -1066,7 +1071,7 @@ def StartFrom (B : Stepping) (j : Nat) (s' : State) (effs : List Effect) : Prop 
     let tellClose := if closeHolds then
       [{ (default : Effect) with
         id := last + 1 + 1 + 1, kind := EffectTellCloseHolds
-        merge := { repo := waiting.pullRepo, number := waiting.pullNumber } }] else []
+        merge := merge.key }] else []
     StartOutput { B.s with
         tasks := B.s.tasks.set ti waiting, agentWaiters := waiters, rows
         runs := putRun B.s.runs { (default : Run) with
@@ -1075,7 +1080,8 @@ def StartFrom (B : Stepping) (j : Nat) (s' : State) (effs : List Effect) : Prop 
         linked := if step.role == Reviewer then withoutLinkedDecisions B.s.linked else B.s.linked
         owed := owed ++ [{ effect := last + 1, claim := w.claim, task := T.id, place := T.«at», role := step.role, entry }]
         runningAgents := startedAgents B.s T step w.claim }
-      B.effects ([closed] ++ moots ++ owedEffects B.s EffectOweTask (last + 1) owe ++ tellClose) s' effs)
+      B.effects ([closed] ++ moots ++ owedEffects B.s EffectOweTask (last + 1) owe
+        (if step.phase == Merging then merge.key else default) ++ tellClose) s' effs)
 
 /-- The starting pass of an event that can start held starts, from the stepping `B` at the waiter `j` with `n`
 passes left, ending at `R`: in turn, each held start the event names whose agent is free is started (`StartFrom`) and
@@ -2185,12 +2191,13 @@ theorem takeMerge_eq (st : Stepping) (t : Task) (step : LineStep) (claim : Strin
       (emit (tellEnded { st with
           s.mergerOwed := mergerDebtAfterTake st.s.mergerOwed t.id (entryRun st.s.runs t.id t.«at» step.role),
           s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1
-            { t with state := if lastToFinish st.s.tasks t.id then TaskVerifying else TaskDone } } n)
+            { t with state := if lastToFinish st.s.tasks t.id then TaskVerifying else TaskDone,
+              takenMerge := (selectedPull t).key } } n)
         { (default : Effect) with
           kind := EffectTakeMerge
           step := { (default : StepRecord) with task := t.id, place := t.«at», role := step.role, claim }
-          merge := { repo := t.pullRepo, number := t.pullNumber } }).2 := by
-  unfold takeMerge
+          merge := (selectedPull t).key }).2 := by
+  unfold takeMerge takeSelectedMerge
   simp only [Id.run_pure, Id.run_bind, tellEnded_spec]
 
 
@@ -2244,8 +2251,8 @@ theorem enterReady_take (st : Stepping) (t : Task) (step : LineStep) (claim : St
 told. -/
 theorem enterReady_mergedBase (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) (ht : (step.phase == Merging && takesMergeAtMove st.s t) = false)
-    (hmb : (step.phase == Merging && t.pullState == PullRequestMerged &&
-      t.pullMergedIntoIssueBase) = true) :
+    (hmb : (step.phase == Merging && (selectedPull t).state == PullRequestMerged &&
+      (selectedPull t).mergedIntoIssueBase) = true) :
     let ms := startWithdrawals st.s.issue st.s.generation t.id Core.EntrySuperseded st.s.lastEffect st.s.agentWaiters
     let L0 := st.s.lastEffect + Int64.ofNat ms.length
     let er := enteredRow st.s t step
@@ -2275,8 +2282,8 @@ theorem enterReady_mergedBase (st : Stepping) (t : Task) (step : LineStep) (clai
 the issue's pull request merged outside its base, the close's hold told. -/
 theorem enterReady_owe (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) (ht : (step.phase == Merging && takesMergeAtMove st.s t) = false)
-    (hmb : (step.phase == Merging && t.pullState == PullRequestMerged &&
-      t.pullMergedIntoIssueBase) = false) :
+    (hmb : (step.phase == Merging && (selectedPull t).state == PullRequestMerged &&
+      (selectedPull t).mergedIntoIssueBase) = false) :
     let ms := startWithdrawals st.s.issue st.s.generation t.id Core.EntrySuperseded st.s.lastEffect st.s.agentWaiters
     let L0 := st.s.lastEffect + Int64.ofNat ms.length
     let er := enteredRow st.s t step
@@ -2297,13 +2304,14 @@ theorem enterReady_owe (st : Stepping) (t : Task) (step : LineStep) (claim : Str
               [{ effect := L + 1, claim, task := t.id, place := t.«at», role := step.role, entry }],
             lastEffect := L + 1 + 1 },
           effects := st.effects ++ ms ++ emitted (mootOf st.s.issue Core.EntrySuperseded) L0 (st.s.owed.filter m) ++
-            owedEffects st.s EffectOweTask (L + 1) o,
+            owedEffects st.s EffectOweTask (L + 1) o
+              (if step.phase == Merging then (selectedPull t).key else default),
           «at» := st.«at» } t step claim) n
     enterReady st t step claim mb c reason n false default fresh =
-      if (step.phase == Merging && onMainByOwnPullRequest t) = true then
+      if (step.phase == Merging && (selectedPull t).mergedToMain) = true then
         (emit f { (default : Effect) with
           kind := EffectTellCloseHolds
-          merge := { repo := t.pullRepo, number := t.pullNumber } }).2
+          merge := (selectedPull t).key }).2
       else f := by
   intro ms L0 er entry m L o f
   unfold enterReady
@@ -2347,8 +2355,8 @@ cleared, the old entry withdrawn, the phase told. -/
 theorem enterReady_agent_mergedBase (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
     (c : Handoff) (reason : String) (n : Notice) (failed : FailedInput)
     (ht : (step.phase == Merging && takesMergeAtMove st.s t) = false)
-    (hmb : (step.phase == Merging && t.pullState == PullRequestMerged &&
-      t.pullMergedIntoIssueBase) = true) :
+    (hmb : (step.phase == Merging && (selectedPull t).state == PullRequestMerged &&
+      (selectedPull t).mergedIntoIssueBase) = true) :
     let m := fun o : Owed => o.task == t.id && o.place == t.«at» && o.role == step.role
     enterReady st t step claim mb c reason n true failed fresh =
       tellEnded
@@ -2377,8 +2385,8 @@ hold told. -/
 theorem enterReady_agent_owe (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) (failed : FailedInput) {fresh : Bool}
     (ht : (step.phase == Merging && takesMergeAtMove st.s t) = false)
-    (hmb : (step.phase == Merging && t.pullState == PullRequestMerged &&
-      t.pullMergedIntoIssueBase) = false) :
+    (hmb : (step.phase == Merging && (selectedPull t).state == PullRequestMerged &&
+      (selectedPull t).mergedIntoIssueBase) = false) :
     let entry := max (highestEntry st.s.runs step.role) (roleEntry st.s.entries step.role) + 1
     let m := fun o : Owed => o.task == t.id && o.place == t.«at» && o.role == step.role
     let L := lastAfter st.s.lastEffect (st.s.owed.filter m)
@@ -2395,13 +2403,14 @@ theorem enterReady_agent_owe (st : Stepping) (t : Task) (step : LineStep) (claim
               [{ effect := L + 1, claim, task := t.id, place := t.«at», role := step.role, entry }],
             lastEffect := L + 1 + 1 },
           effects := st.effects ++ emitted (mootOf st.s.issue Core.EntrySuperseded) st.s.lastEffect (st.s.owed.filter m) ++
-            owedEffects st.s EffectOweTask (L + 1) o,
+            owedEffects st.s EffectOweTask (L + 1) o
+              (if step.phase == Merging then (selectedPull t).key else default),
           «at» := st.«at» } t step claim) n
     enterReady st t step claim mb c reason n true failed fresh =
-      if (step.phase == Merging && onMainByOwnPullRequest t) = true then
+      if (step.phase == Merging && (selectedPull t).mergedToMain) = true then
         (emit f { (default : Effect) with
           kind := EffectTellCloseHolds
-          merge := { repo := t.pullRepo, number := t.pullNumber } }).2
+          merge := (selectedPull t).key }).2
       else f := by
   intro entry m L o f
   simp only [f, o, L, m, entry]
@@ -2516,8 +2525,8 @@ theorem holdsStart_at (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : 
 theorem enterReady_at (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) : (enterReady st t step claim mb c reason n false default).«at» = st.«at» := by
   cases ht : (step.phase == Merging && takesMergeAtMove st.s t)
-  · cases hmb : (step.phase == Merging && t.pullState == PullRequestMerged &&
-        t.pullMergedIntoIssueBase)
+  · cases hmb : (step.phase == Merging && (selectedPull t).state == PullRequestMerged &&
+        (selectedPull t).mergedIntoIssueBase)
     · rw [enterReady_owe st t step claim mb c reason n ht hmb]
       dsimp only
       split <;> simp only [emit_eq, tellEnded_spec, rememberRunningAgent_at]
@@ -3713,7 +3722,7 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
           rw [enterReady_owe ({ X with s.runningAgents := ra, s.tasks := B.s.tasks.set i W } : Stepping) W _ _ mb c
             reason ended ht hm] at hE
           simp only [hWst, hWcl, hWrow] at hE
-          cases hch : ((stepAt T' W.«at»).1.phase == Merging && onMainByOwnPullRequest W)
+          cases hch : ((stepAt T' W.«at»).1.phase == Merging && (selectedPull W).mergedToMain)
           · simp only [X, hch, Bool.false_eq_true, ↓reduceIte] at hE ⊢
             rw [rememberRunningAgent_started, tellEnded_spec, startedAgents_id _ _ hwid hWat] at hE
             refine entryOutput_of_eq ?_ ?_
@@ -8064,7 +8073,8 @@ theorem entersFrom_ne {B : Stepping} {T' : Task} {s : State} {t : Core.Time} {r 
   let step := (stepAt T' T'.«at»).1
   let busy := AgentBusy working T' step (claimOf working T' T'.«at»)
   let take := step.phase == Merging && takesMergeAtMove working waiting
-  let merged := step.phase == Merging && waiting.pullState == PullRequestMerged && waiting.pullMergedIntoIssueBase
+  let merged := step.phase == Merging && (selectedPull waiting).state == PullRequestMerged &&
+    (selectedPull waiting).mergedIntoIssueBase
   rcases hr : (retroHoldOf B.s T').2 with _ | _
   · rcases hc : childrenHold B T' (ended s t r).phase with _ | _
     · by_cases ha : step.phase = Accepting
@@ -10499,7 +10509,8 @@ theorem StartFrom.frame {B : Stepping} {j : Nat} {s' : State} {effs : List Effec
   let T₀ := { T with wait := "" }
   let waiting := if HoldPoint T₀ then { T₀ with retroHeldTold := [] } else T₀
   let take := step.phase == Merging && takesMergeAtMove B.s waiting
-  let mergedBase := step.phase == Merging && waiting.pullState == PullRequestMerged && waiting.pullMergedIntoIssueBase
+  let mergedBase := step.phase == Merging && (selectedPull waiting).state == PullRequestMerged &&
+    (selectedPull waiting).mergedIntoIssueBase
   rcases hr : (retroHoldOf B.s T₀).2 with _ | _
   · by_cases ht : take = true
     · obtain ⟨hs, -⟩ := h2 hr ht
@@ -10608,14 +10619,13 @@ theorem starts (B : Stepping) (j : Nat)
       all_goals
         cases hch : ((stepAt (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default)
           (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default).«at»).1.phase ==
-          Merging && ((B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1
-            default).pullState == PullRequestMerged && !(B.s.tasks.getD (taskIndex B.s.tasks
-            (B.s.agentWaiters.getD j default).task).1 default).pullMergedIntoIssueBase))
+          Merging && (selectedPull (B.s.tasks.getD (taskIndex B.s.tasks
+            (B.s.agentWaiters.getD j default).task).1 default)).mergedToMain)
       all_goals
         have hch' : ((stepAt (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default)
           (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default).«at»).1.phase ==
-          Merging && (T.pullState == PullRequestMerged && !T.pullMergedIntoIssueBase)) = _ := hch
-      all_goals simp only [onMainByOwnPullRequest, hch, hch', Bool.false_eq_true, ↓reduceIte] at hS ⊢
+          Merging && (selectedPull T).mergedToMain) = _ := hch
+      all_goals simp only [hch, hch', Bool.false_eq_true, ↓reduceIte] at hS ⊢
       all_goals refine StartOutput.intro ?_ ?_ ?_ ?_ <;> rw [hS] <;>
         simp only [afterTold, toldAt, default_notice_kind, ↓reduceIte] <;> start_out hYti
   · -- The retro's hold.

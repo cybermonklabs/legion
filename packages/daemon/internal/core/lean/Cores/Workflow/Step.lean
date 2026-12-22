@@ -259,7 +259,8 @@ def takeSelectedMerge (st : Stepping) (t : Task) (step : LineStep) (record : Ste
   let debt := mergerDebtAfterTake st.s.mergerOwed t.id entry
   let merge := (selectedPull t).key
   let state := if lastToFinish st.s.tasks t.id then TaskVerifying else TaskDone
-  let mut st := { st with s.mergerOwed := debt,
+  let mut st := { st with
+    s.mergerOwed := debt
     s.tasks := putTask st.s.tasks ti { t with state, takenMerge := merge } }
   st := tellEnded st ended
   return (emit st { (default : Effect) with kind := EffectTakeMerge, step := record, merge }).2
@@ -283,7 +284,7 @@ def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mo
     if stands && !row.decision.person && row.decision.state != "" then
       st := { st with s.rows := putRow st.s.rows { row with decision := default } }
   st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
-  let merge := if step.phase == Merging then selectedPull t else default
+  let merge := selectedPull t
   if step.phase == Merging && takesMergeAtMove st.s t then
     return takeMerge st t step claim ended
   if step.phase == Merging && merge.state == PullRequestMerged && merge.mergedIntoIssueBase then
@@ -295,7 +296,7 @@ def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mo
     st := { st with s.linked := withoutLinkedDecisions st.s.linked }
   st := owe st EffectOweTask { (default : Owe) with
     claim, role := step.role, task := t.id, place := t.«at», phase := step.phase, entry, movedBack, report := carried,
-    reason, failed, fromAgentWait := fromAgent, fresh } merge.key
+    reason, failed, fromAgentWait := fromAgent, fresh } (if step.phase == Merging then merge.key else default)
   st := rememberRunningAgent st t step claim
   st := tellEnded st ended
   if step.phase == Merging && merge.mergedToMain then
@@ -966,7 +967,7 @@ def takeStanding (st : Stepping) (ti : Nat) (step : LineStep) : Stepping :=
     | some r => { record with claim := r.claim, entry := r.entry, generation := r.generation }
     | none => record
   let st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.RunEnd
-  takeSelectedMerge st (st.s.tasks.getD ti default) step record default
+  takeSelectedMerge st t step record default
 
 def standAtMerge (st : Stepping) (ti : Nat) (step : LineStep) : Stepping :=
   let t := st.s.tasks.getD ti default
@@ -988,9 +989,9 @@ def earlyOwnMerge (s : State) («at» : Core.Time) (p : PullRequestEvent) : Stat
   if p.cause == "merge_batch_round" then
     return (s', effects)
   let why := s!"pull request {pr.repo}#{pr.number} of {s.issue} merged while its task {goQuote t.id} was in {t.mergeNoticePhase}, not merging"
-  let st := (emit { s := s', effects, «at» } { (default : Effect) with kind := EffectNotice,
-    notice := { (default : Notice) with to := s.owner, kind := NoticePullRequestMerged, task := t.id,
-      role := Architect, why } }).2
+  let notice : Notice := { (default : Notice) with
+    to := s.owner, kind := NoticePullRequestMerged, task := t.id, role := Architect, why }
+  let st := (emit { s := s', effects, «at» } { (default : Effect) with kind := EffectNotice, notice }).2
   return (st.s, st.effects)
 
 def mergeObserved (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do

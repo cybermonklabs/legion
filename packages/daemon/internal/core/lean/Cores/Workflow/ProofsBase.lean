@@ -236,8 +236,9 @@ end Cases
 
 
 /-- The effect `id` that owes `o` as `kind`, and the open of its wait, whose episode is `id`. -/
-def owedEffects (s : State) (kind : EffectKind) (id : Core.EffectID) (o : Owe) : List Effect :=
-  [{ (default : Effect) with id, kind, owe := o },
+def owedEffects (s : State) (kind : EffectKind) (id : Core.EffectID) (o : Owe)
+    (merge : PullRequestKey := default) : List Effect :=
+  [{ (default : Effect) with id, kind, owe := o, merge },
    { (default : Effect) with
      id := id + 1, kind := EffectOpen,
      «open» := { kind := ObligationStep, subject := subjectOf s.issue o.task o.place o.role o.entry,
@@ -503,13 +504,13 @@ theorem emit_eq (st : Stepping) (e : Effect) :
        { s := { st.s with lastEffect := st.s.lastEffect + 1 },
          effects := st.effects ++ [{ e with id := st.s.lastEffect + 1 }], «at» := st.«at» }) := rfl
 
-theorem owe_eq (st : Stepping) (kind : EffectKind) (o : Owe) :
-    owe st kind o =
+theorem owe_eq (st : Stepping) (kind : EffectKind) (o : Owe) (merge : PullRequestKey := default) :
+    owe st kind o merge =
       { s := { st.s with
           lastEffect := st.s.lastEffect + 1 + 1,
           owed := st.s.owed ++ [{ effect := st.s.lastEffect + 1, claim := o.claim, task := o.task,
                                   place := o.place, role := o.role, entry := o.entry }] },
-        effects := st.effects ++ owedEffects st.s kind (st.s.lastEffect + 1) o, «at» := st.«at» } := by
+        effects := st.effects ++ owedEffects st.s kind (st.s.lastEffect + 1) o merge, «at» := st.«at» } := by
   simp [owe, emit, owedEffects]
 
 theorem rowOf_cons (x : Row) (rows : List Row) (task : String) (place : Int64) (role : String) :

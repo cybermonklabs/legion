@@ -48,23 +48,23 @@ def LinesOK (s : State) : Prop :=
     (∀ t ∈ s.tasks, ∀ step ∈ t.line, step.attests = true → step.phase ≠ Merging) ∧
     ∀ t ∈ s.tasks, t.line.length < 2 ^ 62
 
-/-- What a task's on-main fact reads: its own pull request merged to main (`onMainByOwnPullRequest`, from `pullState`
-and `pullMergedIntoIssueBase`, which no step writes), and the loader's ancestry fact with the passed head it was about
-(`passedHeadOnMain`, `passedHead`). -/
-def onMainFacts (t : Task) : Bool × Bool × String := (onMainByOwnPullRequest t, t.passedHeadOnMain, t.passedHead)
+/-- The facts that ordinary task writes preserve, including a prior selected merge take. -/
+def onMainFacts (t : Task) : Bool × Bool × String × PullRequestKey :=
+  (onMainByOwnPullRequest t, t.passedHeadOnMain, t.passedHead, t.takenMerge)
 
 theorem onMainFacts_of_fields {T T' : Task} (hps : T'.pullState = T.pullState)
     (hpm : T'.pullMergedIntoIssueBase = T.pullMergedIntoIssueBase)
-    (hph : T'.passedHeadOnMain = T.passedHeadOnMain) (hhd : T'.passedHead = T.passedHead) :
+    (hph : T'.passedHeadOnMain = T.passedHeadOnMain) (hhd : T'.passedHead = T.passedHead)
+    (htaken : T'.takenMerge = T.takenMerge) :
     onMainFacts T' = onMainFacts T := by
-  unfold onMainFacts onMainByOwnPullRequest; rw [hps, hpm, hph, hhd]
+  unfold onMainFacts onMainByOwnPullRequest; rw [hps, hpm, hph, hhd, htaken]
 
 /-- `T`, written at index `i` of a stepping from `a`: `a`'s task there in shape and own pull request merged to main as
 it, with the loader's ancestry fact only where `a`'s task holds it at the same passed head (the fact falls where the
 pass records a new passed head, `passAttested`, ProgressProof's control_flag_outlives_head, LEGION 20:47Z MNB-F), not
 passed where it merges, not waiting for its attestation or for a verifying at a merge (the release gives a task that
 waits for a verifying its attestation wait back, `releaseVerifying`), and, where it merges and is verifying
-or done, so in `a` or on main by its own pull request. -/
+or done, so in `a` or on main by its branch-ranked pull request or a selected merge it took. -/
 def TaskMain (a : State) (i : Nat) (T : Task) : Prop :=
   shape T = shape (a.tasks.getD i default) ∧
     (onMainByOwnPullRequest T = onMainByOwnPullRequest (a.tasks.getD i default) ∧
@@ -74,15 +74,17 @@ def TaskMain (a : State) (i : Nat) (T : Task) : Prop :=
     (merges T = true → T.state ≠ TaskPassed) ∧
     (T.wait = WaitAttestation ∨ T.wait = WaitVerifying → (stepAt T T.«at»).1.phase ≠ Merging) ∧
     (merges T = true → isDone T = true →
-      isDone (a.tasks.getD i default) = true ∨ onMainByOwnPullRequest T = true)
+      isDone (a.tasks.getD i default) = true ∨
+        (onMainByOwnPullRequest T || takenOwnMerge T) = true)
 
 theorem merges_of_shape {T T' : Task} (h : shape T' = shape T) : merges T' = merges T := by
   unfold merges; rw [(shape_eq h).2.2]
 
 theorem onMain_of_fields {T T' : Task} (hps : T'.pullState = T.pullState)
     (hpm : T'.pullMergedIntoIssueBase = T.pullMergedIntoIssueBase)
-    (hph : T'.passedHeadOnMain = T.passedHeadOnMain) : onMain T' = onMain T := by
-  unfold onMain onMainByOwnPullRequest; rw [hps, hpm, hph]
+    (hph : T'.passedHeadOnMain = T.passedHeadOnMain) (htaken : T'.takenMerge = T.takenMerge) :
+    onMain T' = onMain T := by
+  unfold onMain onMainByOwnPullRequest takenOwnMerge; rw [hps, hpm, hph, htaken]
 
 theorem isDone_of_state {T T' : Task} (h : T'.state = T.state) : isDone T' = isDone T := by
   unfold isDone; rw [h]
@@ -94,15 +96,15 @@ theorem TaskMain.facts {a : State} {i : Nat} {T T' : Task} (hT : TaskMain a i T)
       (T'.passedHeadOnMain = true → (a.tasks.getD i default).passedHeadOnMain = true ∧
         T'.passedHead = (a.tasks.getD i default).passedHead) := by
   simp only [onMainFacts, Prod.mk.injEq] at hps
-  obtain ⟨h1, h2, h3⟩ := hps
+  obtain ⟨h1, h2, h3, _⟩ := hps
   refine ⟨h1.trans hT.2.1.1, fun hf => ?_⟩
   obtain ⟨ha, hh⟩ := hT.2.1.2 (by rw [← h2]; exact hf)
   exact ⟨ha, h3.trans hh⟩
 
-theorem own_of_facts {T T' : Task} (hps : onMainFacts T' = onMainFacts T) :
-    onMainByOwnPullRequest T' = onMainByOwnPullRequest T := by
+theorem merged_of_facts {T T' : Task} (hps : onMainFacts T' = onMainFacts T) :
+    (onMainByOwnPullRequest T' || takenOwnMerge T') = (onMainByOwnPullRequest T || takenOwnMerge T) := by
   simp only [onMainFacts, Prod.mk.injEq] at hps
-  exact hps.1
+  simp only [takenOwnMerge, hps.1, hps.2.2.2]
 
 /-- A task that keeps the shape, on-main facts, state, wait and place of one `TaskMain` holds of. -/
 theorem TaskMain.congr {a : State} {i : Nat} {T T' : Task} (hT : TaskMain a i T) (hsh : shape T' = shape T)
@@ -113,7 +115,7 @@ theorem TaskMain.congr {a : State} {i : Nat} {T T' : Task} (hT : TaskMain a i T)
   · rw [hat, stepAt_shape hsh]; exact hT.2.2.2.2.1 (hw ▸ hwt)
   · rcases hT.2.2.2.2.2 (by rwa [merges_of_shape hsh] at hm) (by rwa [isDone_of_state hst] at hd) with h | h
     · exact Or.inl h
-    · exact Or.inr (by rw [own_of_facts hps]; exact h)
+    · exact Or.inr (by rw [merged_of_facts hps]; exact h)
 
 /-- A task that keeps its state and waits neither for its attestation nor for a verifying. -/
 theorem TaskMain.waitOff {a : State} {i : Nat} {T T' : Task} (hT : TaskMain a i T) (hsh : shape T' = shape T)
@@ -124,7 +126,7 @@ theorem TaskMain.waitOff {a : State} {i : Nat} {T T' : Task} (hT : TaskMain a i 
   · rw [hst]; exact hT.2.2.2.1 (by rwa [merges_of_shape hsh] at hm)
   · rcases hT.2.2.2.2.2 (by rwa [merges_of_shape hsh] at hm) (by rwa [isDone_of_state hst] at hd) with h | h
     · exact Or.inl h
-    · exact Or.inr (by rw [own_of_facts hps]; exact h)
+    · exact Or.inr (by rw [merged_of_facts hps]; exact h)
 
 /-- A task in a state that is not passed, verifying or done, waiting neither for its attestation nor for a verifying. -/
 theorem TaskMain.plain {a : State} {i : Nat} {T T' : Task} (hT : TaskMain a i T) (hsh : shape T' = shape T)
@@ -146,14 +148,13 @@ theorem TaskMain.stateSet {a : State} {i : Nat} {T T' : Task} (hT : TaskMain a i
   · rw [hd] at hd'
     exact absurd hd' (by kmn_dec)
 
-/-- A task made verifying or done where its own pull request merged to main, its wait and place kept. -/
-theorem TaskMain.ofOnMain {a : State} {i : Nat} {T T' : Task} (hT : TaskMain a i T) (hsh : shape T' = shape T)
-    (hps : onMainFacts T' = onMainFacts T) (hpm : T'.pullMergedIntoIssueBase = T.pullMergedIntoIssueBase)
-    (hs : T'.state ≠ TaskPassed) (hw : T'.wait = T.wait) (hat : T'.«at» = T.«at»)
-    (hon : onMainByOwnPullRequest T' = true) : TaskMain a i T' := by
-  refine ⟨hsh.trans hT.1, hT.facts hps, hpm.trans hT.2.2.1, fun _ => hs, fun hwt => ?_,
-    fun _ _ => Or.inr hon⟩
-  rw [hat, stepAt_shape hsh]; exact hT.2.2.2.2.1 (hw ▸ hwt)
+/-- A take preserves the loader's facts and records the selected merge as on-main evidence. -/
+theorem TaskMain.ofTake {a : State} {i : Nat} {T : Task} {state : TaskState} {merge : PullRequestKey}
+    (hT : TaskMain a i T) (hs : state ≠ TaskPassed) (hon : merge.named = true) :
+    TaskMain a i { T with state, takenMerge := merge } := by
+  refine ⟨hT.1, hT.2.1, hT.2.2.1, fun _ => hs, fun hwt => ?_, fun _ _ => Or.inr ?_⟩
+  · exact hT.2.2.2.2.1 hwt
+  · exact Bool.or_eq_true.mpr (Or.inr hon)
 
 /-- A task that does not merge, in any state, its wait and place kept. -/
 theorem TaskMain.unmerging {a : State} {i : Nat} {T T' : Task} (hT : TaskMain a i T) (hsh : shape T' = shape T)
@@ -182,6 +183,7 @@ and the loader's ancestry fact kept only at the passed head it was about; where 
 fact falls (ProgressProof's control_flag_outlives_head, LEGION 20:47Z MNB-F). -/
 theorem TaskMain.record {a : State} {i : Nat} {T T' : Task} (hT : TaskMain a i T) (hsh : shape T' = shape T)
     (hown : onMainByOwnPullRequest T' = onMainByOwnPullRequest T)
+    (htaken : T'.takenMerge = T.takenMerge)
     (hfl : T'.passedHeadOnMain = true → T.passedHeadOnMain = true ∧ T'.passedHead = T.passedHead)
     (hpm : T'.pullMergedIntoIssueBase = T.pullMergedIntoIssueBase)
     (hst : T'.state = T.state) (hw : T'.wait = T.wait) (hat : T'.«at» = T.«at») : TaskMain a i T' := by
@@ -194,7 +196,7 @@ theorem TaskMain.record {a : State} {i : Nat} {T T' : Task} (hT : TaskMain a i T
   · rw [hat, stepAt_shape hsh]; exact hT.2.2.2.2.1 (hw ▸ hwt)
   · rcases hT.2.2.2.2.2 (by rwa [merges_of_shape hsh] at hm) (by rwa [isDone_of_state hst] at hd) with h | h
     · exact Or.inl h
-    · exact Or.inr (by rw [hown]; exact h)
+    · exact Or.inr (by simp only [hown, takenOwnMerge, htaken]; exact h)
 theorem TaskMain.refl {a : State} {i : Nat} (hp : merges (a.tasks.getD i default) = true →
       (a.tasks.getD i default).state ≠ TaskPassed)
     (hw : (a.tasks.getD i default).wait = WaitAttestation ∨ (a.tasks.getD i default).wait = WaitVerifying →
@@ -473,7 +475,8 @@ theorem KeepsMain.emit {a x : Stepping} {f : Effect} (h : KeepsMain a x) : Keeps
 theorem KeepsMain.spend {a x : Stepping} {r : Report} (h : KeepsMain a x) : KeepsMain a (spend x r) :=
   KeepsMain.mk h rfl
 
-theorem KeepsMain.owe {a x : Stepping} {k : EffectKind} {o : Owe} (h : KeepsMain a x) : KeepsMain a (owe x k o) := by
+theorem KeepsMain.owe {a x : Stepping} {k : EffectKind} {o : Owe} {merge : PullRequestKey} (h : KeepsMain a x) :
+    KeepsMain a (owe x k o merge) := by
   rw [owe_eq]; exact KeepsMain.mk h rfl
 
 theorem KeepsMain.mootOwed {a x : Stepping} {m : Owed → Bool} {by_ : Core.Withdrawal} (h : KeepsMain a x) :
@@ -992,14 +995,18 @@ theorem KeepsMain.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handof
     | exact hti
     | kmn_close hti
 
-/-- The merge's take, of a task whose own work is on main. -/
-theorem KeepsMain.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim : String} {n : Notice}
-    (h : KeepsMain a x) (ht : EnterMain a t) (hon : onMainByOwnPullRequest t = true) :
-    KeepsMain a (takeMerge x t step claim n) := by
+/-- A selected merge take records the evidence it needs to make its own task verifying or done. -/
+theorem KeepsMain.takeSelectedMerge {a x : Stepping} {t : Task} {step : LineStep} {record : StepRecord} {n : Notice}
+    (h : KeepsMain a x) (ht : EnterMain a t) (hon : (selectedPull t).key.named = true) :
+    KeepsMain a (takeSelectedMerge x t step record n) := by
   have hti : TaskMain a.s (taskIndex x.s.tasks t.id).1 t := EnterMain.at_index h ht
-  ok_unfold [Workflow.takeMerge]
+  ok_unfold [Workflow.takeSelectedMerge]
   repeat' kmn_step
-  all_goals exact TaskMain.ofOnMain hti rfl rfl rfl (by first | kmn_dec | (split <;> kmn_dec)) rfl rfl hon
+  all_goals exact TaskMain.ofTake hti (by split <;> decide) hon
+
+theorem KeepsMain.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim : String} {n : Notice}
+    (h : KeepsMain a x) (ht : EnterMain a t) (hon : (selectedPull t).key.named = true) :
+    KeepsMain a (takeMerge x t step claim n) := KeepsMain.takeSelectedMerge h ht hon
 
 theorem KeepsMain.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
     (h : KeepsMain a x) (ht : EnterMain a t) : KeepsMain a (waitAgent x t step start since) := by
@@ -1010,9 +1017,9 @@ theorem KeepsMain.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start
     kmn_close ht
 
 theorem onMain_of_take {s : State} {t : Task} {step : LineStep}
-    (h : (step.phase == Merging && takesMergeAtMove s t) = true) : onMainByOwnPullRequest t = true := by
-  simp only [takesMergeAtMove, Bool.and_eq_true] at h
-  exact h.2.1
+    (h : (step.phase == Merging && takesMergeAtMove s t) = true) : (selectedPull t).key.named = true := by
+  simp only [takesMergeAtMove, MergeEntryPull.mergedToMain, Bool.and_eq_true] at h
+  exact h.2.1.1.1
 
 theorem KeepsMain.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
     {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} {fresh : Bool}
@@ -1188,6 +1195,12 @@ theorem passRecorded_kept (st : Stepping) (ti : Nat) :
         | simp_all
   · exact ⟨rfl, fun h => ⟨h, rfl⟩, rfl, rfl⟩
 
+theorem passRecorded_taken (st : Stepping) (ti : Nat) :
+    (SettleFrame.passRecorded st ti).1.takenMerge = (st.s.tasks.getD ti default).takenMerge := by
+  unfold SettleFrame.passRecorded
+  dsimp only
+  repeat' split <;> rfl
+
 theorem KeepsMain.passAttested {a x : Stepping} {ti : Nat} (h : KeepsMain a x) :
     KeepsMainP a (passAttested x ti) := by
   show KeepsMain a (Workflow.passAttested x ti).2
@@ -1196,7 +1209,8 @@ theorem KeepsMain.passAttested {a x : Stepping} {ti : Nat} (h : KeepsMain a x) :
   have hat := C5Reach.passRecorded_at x ti
   obtain ⟨hown, hfl, hpm, hw⟩ := passRecorded_kept x ti
   refine KeepsMain.passGate h
-    (TaskMain.record (h.task ti) (passRecorded_shape x ti) hown hfl hpm (SettleFrame.passRecorded_state x ti) hw hat)
+    (TaskMain.record (h.task ti) (passRecorded_shape x ti) hown (passRecorded_taken x ti) hfl hpm
+      (SettleFrame.passRecorded_state x ti) hw hat)
     fun hls => ?_
   rw [hat, Rows.stepAt_congr hline]
   unfold SettleFrame.lastStepOf at hls
@@ -1264,7 +1278,7 @@ theorem KeepsMain.applyOnMain {a x : Stepping} {at' : Core.Time} {ti : Nat} {c :
   have hm : KeepsMain a (Workflow.moveOn { x with s.movedAt := at' } ti c n w) :=
     KeepsMain.moveOn (KeepsMain.mk h rfl) hok hph
   unfold Workflow.applyOnMain
-  refine KeepsMain.put hm rfl (TaskMain.record (hm.task ti) rfl rfl ?_ rfl rfl rfl rfl)
+  refine KeepsMain.put hm rfl (TaskMain.record (hm.task ti) rfl rfl rfl ?_ rfl rfl rfl rfl)
   intro hf
   simp only [Bool.and_eq_true, beq_iff_eq] at hf
   exact ⟨hf.1, hf.2⟩
