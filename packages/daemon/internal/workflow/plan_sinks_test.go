@@ -79,6 +79,7 @@ func seedSinks(t *testing.T, pool *pgxpool.Pool, tc sinksCase) (*Engine, *locked
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: tc.passed, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, needs: tc.bNeeds,
 			state: record.TaskRunning, place: stepPlace(1)})
+	markedAsTheUpgradeMarks(t, pool, root.Key, root.Generation)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
 		if tc.attests {
@@ -425,6 +426,7 @@ func seedMergeShape(t *testing.T, shape mergeShape) (*pgxpool.Pool, *Engine, rec
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Merging)
 	seedTasks(t, pool, root.Key, root.Generation, shape.tasks...)
+	markedAsTheUpgradeMarks(t, pool, root.Key, root.Generation)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
 		if shape.attests {
@@ -459,6 +461,23 @@ func seedMergeShape(t *testing.T, shape mergeShape) (*pgxpool.Pool, *Engine, rec
 	rebooted(t, pool)
 	applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
 	return pool, engine, root, mergers
+}
+
+// markedAsTheUpgradeMarks marks the plan of key at generation as stored before intake recorded
+// needs (issue_plans.needs_unrecorded) where the upgrade would (store migration
+// 20261222060122_plan_needs_recorded): its version in force with two or more task rows and every
+// needs array empty. The seeds above write such rows directly, as a plan the release before stored.
+func markedAsTheUpgradeMarks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), `update issue_plans p set needs_unrecorded = true
+			where p.issue = $1 and p.generation = $2
+			and p.version = (select max(n.version) from issue_plans n where n.issue = p.issue and n.generation = p.generation)
+			and (select count(*) from plan_tasks t where t.issue = p.issue and t.generation = p.generation) >= 2
+			and not exists (select 1 from plan_tasks t where t.issue = p.issue and t.generation = p.generation and cardinality(t.needs) > 0)`,
+			key, int64(generation))
+		return err
+	})
 }
 
 // atMerge is task id, one implementer's step of an agent of its own, standing at its merge in state.
@@ -728,6 +747,10 @@ func TestAStartOfAHeldIssueWaitsForTheVersionThatEndsTheHold(t *testing.T) {
 			if err == nil && tag.RowsAffected() != 2 {
 				err = fmt.Errorf("emptied the needs of %d tasks of %s, want d's and z's", tag.RowsAffected(), root.Key)
 			}
+			if err != nil {
+				return err
+			}
+			_, err = tx.Exec(t.Context(), `update issue_plans set needs_unrecorded = true where issue = $1 and generation = $2`, root.Key, int64(root.Generation))
 			return err
 		})
 		rebooted(t, pool)

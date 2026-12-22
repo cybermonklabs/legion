@@ -26,9 +26,10 @@ import (
 // (record.StepWaitAgent with no held start of the core's, which the migration 20261218200127 then
 // opens with its three points). The plan's third task z needs x and y, so it is the plan's one task
 // that no task needs and the issue stands at testing, as the release before this one wrote it.
-// Where held is set, z is then removed, which leaves x and y both such tasks: the copy still stands
-// at testing, as that release left it, and the next write of the issue holds it
-// (record.HoldPlanSinks).
+// Where held is set, z is then removed, which leaves x and y both such tasks, and the version is
+// marked as stored before intake recorded needs (issue_plans.needs_unrecorded), as the upgrade marks
+// such a plan: the copy still stands at testing, as that release left it, and the next write of the
+// issue holds it (record.HoldPlanSinks).
 func seedWaitingPlan(t *testing.T, pool *store.Pool, records *record.Postgres, key string, held bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -72,7 +73,11 @@ func seedWaitingPlan(t *testing.T, pool *store.Pool, records *record.Postgres, k
 		if !held {
 			return nil
 		}
-		return records.DeleteTasks(ctx, tx, key, 1, []string{"z"})
+		if err := records.DeleteTasks(ctx, tx, key, 1, []string{"z"}); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "update issue_plans set needs_unrecorded = true where issue = $1 and generation = 1", key)
+		return err
 	}); err != nil {
 		t.Fatalf("seed %s with y's wait for k as an earlier release wrote it: %v", key, err)
 	}
