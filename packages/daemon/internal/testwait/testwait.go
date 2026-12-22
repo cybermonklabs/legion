@@ -291,13 +291,11 @@ func ReceiveWithin[T any](t *testing.T, bound time.Duration, what, why string, c
 	return zero
 }
 
-// timeoutFlag is the test binary's -test.timeout: the span flagDeadline adds to the process's
-// start. Its caller, Receive, reads it only once t.Deadline has reported a deadline, which only
-// that flag sets, so flagDeadline has one. BinaryDeadline reads that flag too, for a TestMain, and
-// adds it to the moment it is called.
+// timeoutFlag is the test binary's -test.timeout, as testing registers it (a time.Duration flag).
+// Its caller, Receive, reads it only once t.Deadline has reported a deadline, which only that flag
+// sets. BinaryDeadline reads that flag too, for a TestMain, and adds it to the moment it is called.
 func timeoutFlag() time.Duration {
-	deadline, _ := flagDeadline()
-	return deadline.Sub(started)
+	return flag.Lookup("test.timeout").Value.(flag.Getter).Get().(time.Duration)
 }
 
 // poll asks holds at the package's pace until it reports true. Once the wait's end (endOf) has
@@ -390,9 +388,13 @@ func lessMargin(deadline time.Time, bounded bool) (time.Time, bool) {
 	return deadline.Add(-Margin), true
 }
 
-// flagDeadline is the -timeout flag's span from the process's start, and false when the flag is
-// absent or 0.
+// flagDeadline is when go test's alarm rings as Run recorded it (shared.AlarmDeadline), once the
+// TestMain has run its tests through Run; before that, or in a binary whose TestMain does not, the
+// -timeout flag's span from the process's start. It is false when the flag is absent or 0.
 func flagDeadline() (time.Time, bool) {
+	if at, set := shared.AlarmDeadline(); set {
+		return at, true
+	}
 	timeout := flag.Lookup("test.timeout")
 	if timeout == nil {
 		return time.Time{}, false
