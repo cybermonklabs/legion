@@ -502,6 +502,8 @@ go_test(
         "run_start_test.go",
         "running_steps_readers_test.go",
         "runs_test.go",
+        "s5_early_merge_red_test.go",
+        "s5_merge_red_test.go",
         "scope_helpers_test.go",
         "second_pull_request_test.go",
         "seed_at_test.go",
