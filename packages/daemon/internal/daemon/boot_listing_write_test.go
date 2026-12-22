@@ -833,12 +833,11 @@ func TestABootListingJudgesTheNamedRequestersBearerClose(t *testing.T) {
 	}
 }
 
-// personsMoveReads counts the listing's authority reads and the targeted request lookup
-// that a resulting new change needs to publish its close decision.
+// personsMoveReads counts the listing's authority reads and the later close observations.
 type personsMoveReads struct {
 	record.Store
-	openDefects, openPersonRequests           atomic.Int64
-	carriedRequests, unrelatedCarriedRequests atomic.Int64
+	openDefects, openPersonRequests atomic.Int64
+	carriedRequests, observedClosed atomic.Int64
 }
 
 func (s *personsMoveReads) OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]record.Defect, error) {
@@ -853,15 +852,19 @@ func (s *personsMoveReads) OpenPersonRequests(ctx context.Context, tx pgx.Tx, ke
 
 func (s *personsMoveReads) OpenCarriedPersonRequest(ctx context.Context, tx pgx.Tx, issue string, generation uint64, requestID int64) (*record.Defect, error) {
 	s.carriedRequests.Add(1)
-	if issue != writeChild {
-		s.unrelatedCarriedRequests.Add(1)
-	}
 	return s.Store.OpenCarriedPersonRequest(ctx, tx, issue, generation, requestID)
 }
 
+func (s *personsMoveReads) SetObservedCloseWaits(ctx context.Context, tx pgx.Tx, issue string, waits bool, requester string) error {
+	if !waits && (issue == writeChild || issue == "CAPTURE-872" || issue == "CAPTURE-873") {
+		s.observedClosed.Add(1)
+	}
+	return s.Store.SetObservedCloseWaits(ctx, tx, issue, waits, requester)
+}
+
 // Three closed children with a newer listing cost one batched authority read and no full
-// defect reads. Only the child with a person's request needs an event log read and a
-// targeted lookup for the close decision of its next change.
+// defect reads. Only the child with a person's request needs an event log read. The
+// comment starts no change, so the close observations need no carried-request lookups.
 func TestABootListingReadsWhoseMoveDecidesOnceForTheListing(t *testing.T) {
 	t.Parallel()
 	reads := &personsMoveReads{Store: record.NewStore()}
@@ -881,6 +884,7 @@ func TestABootListingReadsWhoseMoveDecidesOnceForTheListing(t *testing.T) {
 			Role: record.RequesterPerson, Person: "a-person", ReportedAt: catchUpClock()})
 		return err
 	})
+	w.pool.ObserveIssueWrites(w.engine.RefreshCloseWaits)
 
 	if err := w.reconcile(context.Background()); err != nil {
 		t.Fatalf("reconcile: %v", err)
@@ -892,8 +896,11 @@ func TestABootListingReadsWhoseMoveDecidesOnceForTheListing(t *testing.T) {
 	if got := reads.openPersonRequests.Load(); got != 1 {
 		t.Fatalf("the listing read the open requests of a person %d times, want once", got)
 	}
-	if got, unrelated := reads.carriedRequests.Load(), reads.unrelatedCarriedRequests.Load(); got != 1 || unrelated != 0 {
-		t.Fatalf("the listing looked up %d carried requests (%d for other issues), want one for %s", got, unrelated, writeChild)
+	if got := reads.observedClosed.Load(); got != 3 {
+		t.Fatalf("the listing observed %d closed children for publication, want all three", got)
+	}
+	if got := reads.carriedRequests.Load(); got != 0 {
+		t.Fatalf("the listing looked up %d carried requests on children that stayed closed, want none", got)
 	}
 	for _, key := range append([]string{writeChild}, others...) {
 		want := 0

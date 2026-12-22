@@ -486,7 +486,7 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 				kept.Pending.Ran = tc.ran
 				seedWorkflowTree(t, cfg.PostgresDSN, project, startedAgainIssue(cfg, root, root, phase.Testing), kept)
 				writePrompt(t, cfg, tester)
-				seedMergeablePullRequest(t, pool, root)
+				seedMergeablePullRequest(t, pool, root, 42)
 				d := startDaemon(t, cfg, o)
 
 				before := stopTheWorker(t, pool, rt, d, root, tester)
@@ -541,13 +541,13 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 
 // seedMergeablePullRequest records the open pull request of issue that the merge below closes it
 // on: the one GitHub reports merged (intake.PullRequestMerged names the repository and number).
-func seedMergeablePullRequest(t *testing.T, pool *store.Pool, issue string) {
+func seedMergeablePullRequest(t *testing.T, pool *store.Pool, issue string, number int) {
 	t.Helper()
 	ctx := context.Background()
 	records := record.NewStore()
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue,
-			Repo: startedAgainRepo, Number: 42, Branch: "legion/" + issue, HeadSHA: "head", Failing: []string{}})
+			Repo: startedAgainRepo, Number: number, Branch: "legion/" + issue, HeadSHA: "head", Failing: []string{}})
 	}); err != nil {
 		t.Fatalf("record the pull request of %s: %v", issue, err)
 	}

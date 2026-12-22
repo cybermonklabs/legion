@@ -138,12 +138,14 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 				t.Helper()
 				standAtMerge(generation)
 				mergingPhase(t, pool, key)
-				seedMergeablePullRequest(t, pool, key)
+				// A new change has its own pull request, not another delivery of the previous merge.
+				number := 41 + int(generation)
+				seedMergeablePullRequest(t, pool, key, number)
 				applyFact(t, pool, "api", fmt.Sprintf("old-merge:%s:%d", key, generation),
-					intake.PullRequestMerged{Repo: startedAgainRepo, Number: 42, HeadSHA: "head", Base: "main",
-						MergeSHA: "0bada55e0bada55e0bada55e0bada55e0bada55e", MergedAt: time.Now()}, engine, admission)
-				if issue := readIssue(t, pool, key); issue.Generation != generation || issue.Phase != phase.Verifying || issue.Merge.Number != 42 {
-					t.Fatalf("the earlier run after its merge = %+v, want generation %d verifying at merge 42", issue, generation)
+					intake.PullRequestMerged{Repo: startedAgainRepo, Number: number, HeadSHA: "head", Base: "main",
+						MergeSHA: fmt.Sprintf("%040x", generation), MergedAt: time.Now()}, engine, admission)
+				if issue := readIssue(t, pool, key); issue.Generation != generation || issue.Phase != phase.Verifying || issue.Merge.Number != number {
+					t.Fatalf("the earlier run after its merge = %+v, want generation %d verifying at merge %d", issue, generation, number)
 				}
 				if held := slotHolders(t, pool); len(held) != 0 {
 					t.Fatalf("the admission slots are held by %v after %s merged, want none", held, key)
