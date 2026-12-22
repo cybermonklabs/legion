@@ -138,6 +138,8 @@ func TestTheStartAfterTheSignOffOfAnAcceptanceFirstTaskCarriesNoRowAndNoPhase(t 
 	t.Parallel()
 
 	signer := seedAcceptanceFirst(t, phase.Accepting)
+	const readHead = "acceptance-first-head"
+	signer.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: readHead})
 	before := signer.load(workflow.Event{})
 	if len(before.Tasks) != 1 || len(before.Tasks[0].Line) < 2 {
 		t.Fatalf("the issue loads the tasks %+v, want one task on a line of at least two places: this case proves nothing", before.Tasks)
@@ -149,7 +151,7 @@ func TestTheStartAfterTheSignOffOfAnAcceptanceFirstTaskCarriesNoRowAndNoPhase(t 
 		t.Fatalf("the issue loads the task at %d (%s, wait %q) on the line %+v, attesting %t; want it running with no wait at its first step, the owner's acceptance, on a line that ends with the merge, on a plan that does not attest: this case proves nothing",
 			task.At, task.State, task.Wait, task.Line, before.Attests)
 	}
-	signOff := owedStartOf(t, "the sign-off", workflowEffects(signer.apply("sign-off:acceptance-first", workflow.NewSignOff(0, plan.DefaultTask)).Effects))
+	signOff := owedStartOf(t, "the sign-off", workflowEffects(signer.apply("sign-off:acceptance-first", workflow.NewSignOff(0, plan.DefaultTask, readHead)).Effects))
 	if o := signOff.Owe; o.Place != 2 || o.Report != (workflow.Handoff{}) || o.Failed.Input != "" || o.Accepted != 0 || o.MovedBack || o.Reason != "" {
 		t.Fatalf("the sign-off owes the start %+v; want the start of place 2, after the acceptance, moved on with no reason, no failed input, no accepted place and an empty report, as an acceptance that is the task's first step hands on: this case proves nothing",
 			o)
