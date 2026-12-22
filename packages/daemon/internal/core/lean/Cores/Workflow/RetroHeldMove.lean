@@ -61,34 +61,59 @@ theorem holdRetro_words (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
       · subst hf; exact absurd hk hn
     · exact Or.inl hf
 
-/-- The hold of an entry, where one of the three holds on the acceptance holds the task: it holds the start, and the
-task it writes is held for its children carrying the move of the entry, `mb`. -/
+/-- A resting-root hold records the move on the task. A terminal child wait records it on the saved start instead. -/
 theorem holdsStart_sets_move (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) {reason : String}
     (hr : (retroHoldOf st.s t).2 = true) (h : (taskIndex st.s.tasks t.id).1 < st.s.tasks.length) :
+    let q := (holdsStart st t mb c n reason).2
+    let u := q.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
     (holdsStart st t mb c n reason).1 = true ∧
-      ((holdsStart st t mb c n reason).2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).state =
-        TaskHeldForChildren ∧
-      ((holdsStart st t mb c n reason).2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).retroHeldMovedBack =
-        mb := by
-  have hs : holdsStart st t mb c n reason =
-      (true, holdRetro st (taskIndex st.s.tasks t.id).1 { t with retroHeldMovedBack := mb } (retroHoldOf st.s t).1 n) := by
-    unfold holdsStart
-    simp only [hr, ↓reduceIte, Id.run_pure]
-  rw [hs]
-  have ht := holdRetro_task st _ { t with retroHeldMovedBack := mb } (retroHoldOf st.s t).1 n h
-  exact ⟨rfl, ht.1, ht.2.1⟩
+    (if (retroHoldOf st.s t).1.code == signOffRestingRoot then
+      u.state = TaskHeldForChildren ∧ u.retroHeldMovedBack = mb
+    else u.state = TaskAwaitingChildren ∧ ∃ f ∈ q.effects,
+      f.kind = EffectAwaitChildren ∧ f.owe.movedBack = mb ∧ f.owe.reason = reason ∧
+        f.children = completionChildren st.s) := by
+  dsimp only
+  by_cases hc : ((retroHoldOf st.s t).1.code == signOffRestingRoot) = true
+  · simp only [holdsStart, hr, hc, ↓reduceIte, Id.run_pure, true_and]
+    have ht := holdRetro_task st _ { t with retroHeldMovedBack := mb } (retroHoldOf st.s t).1 n h
+    exact ⟨ht.1, ht.2.1⟩
+  · have ht : (tellEnded st n).s.tasks = st.s.tasks := by unfold tellEnded; split <;> rfl
+    have hc' := Bool.eq_false_iff.mpr hc
+    simp only [holdsStart, hr, hc', Bool.false_eq_true, ↓reduceIte, Id.run_pure, true_and]
+    unfold awaitChildren
+    dsimp only [Id.run, pure, bind]
+    repeat' split
+    all_goals
+      simp only [emit, putTask, ht, List.getD_eq_getElem?_getD, List.getElem?_set_self h, Option.getD_some,
+        List.mem_append, List.mem_singleton]
+      exact ⟨True.intro, _, Or.inl (Or.inr rfl), rfl, rfl, rfl, rfl⟩
 
 /-- The hold's own notice is in the words of its move. -/
 theorem holdsStart_words (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) {reason : String}
     (hr : (retroHoldOf st.s t).2 = true) (hn : n.kind ≠ NoticeRetroHeld) :
     ∀ f ∈ (holdsStart st t mb c n reason).2.effects, f.notice.kind = NoticeRetroHeld →
       f ∈ st.effects ∨ f.notice.why = retroHeldWords st.s.issue (retroHoldOf st.s t).1 mb := by
-  have hs : holdsStart st t mb c n reason =
-      (true, holdRetro st (taskIndex st.s.tasks t.id).1 { t with retroHeldMovedBack := mb } (retroHoldOf st.s t).1 n) := by
-    unfold holdsStart
-    simp only [hr, ↓reduceIte, Id.run_pure]
-  rw [hs]
-  exact holdRetro_words st _ { t with retroHeldMovedBack := mb } (retroHoldOf st.s t).1 n hn
+  by_cases hc : ((retroHoldOf st.s t).1.code == signOffRestingRoot) = true
+  · simp only [holdsStart, hr, hc, ↓reduceIte, Id.run_pure]
+    exact holdRetro_words st _ { t with retroHeldMovedBack := mb } (retroHoldOf st.s t).1 n hn
+  · intro f hf hk
+    have hc' := Bool.eq_false_iff.mpr hc
+    simp only [holdsStart, hr, hc', Bool.false_eq_true, ↓reduceIte, Id.run_pure] at hf
+    unfold awaitChildren at hf
+    dsimp only [Id.run, pure, bind] at hf
+    repeat' split at hf
+    all_goals
+      simp only [emit, List.mem_append, List.mem_singleton] at hf
+      rcases hf with (hf | rfl) | rfl
+      · unfold tellEnded at hf
+        split at hf
+        · simp only [emit, List.mem_append, List.mem_singleton] at hf
+          rcases hf with hf | rfl
+          · exact Or.inl hf
+          · exact absurd hk hn
+        · exact Or.inl hf
+      · exact absurd (show (default : Notice).kind = NoticeRetroHeld from hk) (by decide)
+      · exact absurd (show NoticeAwaitingChildren = NoticeRetroHeld from hk) (by decide)
 
 /-- The settle's later tell of a hold (`releaseHeldRetro`'s `holdRetro` of the stored task) keeps the move the task
 carries, and holds the task still. -/
@@ -107,7 +132,8 @@ theorem holdRetro_issue (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
 /-- The re-tell's words are the hold's words for the same run: after the hold of an entry from the move `mb`, the
 settle's later tell of any hold `hold'` of the task tells it in the words of `mb`, as the hold told its own. -/
 theorem retell_after_hold (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) {reason : String}
-    (hr : (retroHoldOf st.s t).2 = true) (h : (taskIndex st.s.tasks t.id).1 < st.s.tasks.length)
+    (hr : (retroHoldOf st.s t).2 = true) (hc : ((retroHoldOf st.s t).1.code == signOffRestingRoot) = true)
+    (h : (taskIndex st.s.tasks t.id).1 < st.s.tasks.length)
     (hold' : RetroHold) :
     ∀ f ∈ (holdRetro (holdsStart st t mb c n reason).2 (taskIndex st.s.tasks t.id).1
         ((holdsStart st t mb c n reason).2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default) hold' default).effects,
@@ -117,8 +143,10 @@ theorem retell_after_hold (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (
   have hs : holdsStart st t mb c n reason =
       (true, holdRetro st (taskIndex st.s.tasks t.id).1 { t with retroHeldMovedBack := mb } (retroHoldOf st.s t).1 n) := by
     unfold holdsStart
-    simp only [hr, ↓reduceIte, Id.run_pure]
-  have hm := (holdsStart_sets_move st t mb c n (reason := reason) hr h).2.2
+    simp only [hr, hc, ↓reduceIte, Id.run_pure]
+  have hsMove := (holdsStart_sets_move st t mb c n (reason := reason) hr h).2
+  simp only [hc, ↓reduceIte] at hsMove
+  have hm := hsMove.2
   have hi : (holdsStart st t mb c n reason).2.s.issue = st.s.issue := by rw [hs]; exact holdRetro_issue _ _ _ _ _
   rcases holdRetro_words _ _ _ hold' default (by decide) f hf hk with h1 | h1
   · exact Or.inl h1
