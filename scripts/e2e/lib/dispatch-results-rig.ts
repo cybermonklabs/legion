@@ -1,5 +1,5 @@
 // The pieces of a driver that drives a real envoy-dispatch over HTTP, its own NATS and its own
-// database, which verification-results.ts and results-many-heads.ts share
+// database, which verification-results.ts uses
 // (scripts/e2e/docs/lib/dispatch-results-rig.md): one request with the status checked, the dev
 // sign-in's cookie, the role holders a project's Legion daemon publishes, a pull-request envelope
 // on the bus, the wait for the delivery intake's bind, one psql statement, one run of a

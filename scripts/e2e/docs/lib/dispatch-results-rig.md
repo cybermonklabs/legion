@@ -1,6 +1,6 @@
 # lib/dispatch-results-rig.ts
 
-The pieces of a driver that drives a real `envoy-dispatch` over HTTP, its own NATS and its own database, which `verification-results.ts` and `results-many-heads.ts` share.
+The pieces of a driver that drives a real `envoy-dispatch` over HTTP, its own NATS and its own database, which `verification-results.ts` uses.
 
 ```ts
 import {

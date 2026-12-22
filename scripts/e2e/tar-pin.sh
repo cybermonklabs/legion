@@ -28,9 +28,7 @@
 #
 # Run it from a checkout on an amd64 (x86_64) Linux host with docker, as
 #   bash scripts/e2e/tar-pin.sh
-# or on a GitHub-hosted runner as
-#   gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=tar-pin
-# and e2e.yaml's nightly runs it on main. Its three containers are images .github/ci-images.yaml
+# Its three containers are images .github/ci-images.yaml
 # pins by digest: the tar-build image, which the worker's tar stage starts from, compiles
 # packages/daemon/docker/tar/openat2-enosys.c statically into the run's work directory with the
 # stage's own gcc, with no network, so it downloads nothing and compiles what the stage compiles;
