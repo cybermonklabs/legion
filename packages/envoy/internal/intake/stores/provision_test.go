@@ -23,8 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+//nolint:paralleltest // the driver uses the exact declared reservations on its own server.
 func TestTheProvisioningDriverKeepsExistingStoresWithoutReservingThemAgain(t *testing.T) {
-	// Not parallel: the driver uses the exact declared reservations on its own server.
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "intake-provision", Target: "./testdata/provision"})
 	capacity := int64(stores.DeliveriesBytes + stores.BodiesBytes + 1<<20)
 	_, url := testnats.StartConfig(t, fmt.Sprintf("jetstream {\n max_file_store: %d\n max_memory_store: 16777216\n}\n", capacity), nil, true)
