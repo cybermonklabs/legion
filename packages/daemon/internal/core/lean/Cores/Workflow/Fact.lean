@@ -341,7 +341,7 @@ def answeredTask (s : State) (t : Task) (inputs : List Input) (digest : String) 
            readCompared := (readInputs s t).1, readComparedKnown := true }
 
 def capturedGateTask (t : Task) (head : String) (snapshot : List Input) : Task :=
-  { t with joinedHead := head, gateSnapshot := snapshot }
+  { t with joinedHead := head }
 
 def joinedTask (t : Task) (head : String) (inputs : List Input) (blocked : Bool) : Task := Id.run do
   let mut snapshot := t.gateSnapshot
