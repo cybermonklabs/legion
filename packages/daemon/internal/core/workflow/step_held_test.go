@@ -273,6 +273,37 @@ func atPullRequest(s State, pr PullRequest) State {
 	return with(s, func(s *State) { s.PullRequest = pr })
 }
 
+func TestMatchingPullRequestDoesNotLeavePassedTaskAtEarlyRerun(t *testing.T) {
+	pr := heldPullRequest("h2")
+	start := State{
+		Issue: issueKey, Tree: treeKey, Owner: owner, Attests: true, RunningAgentsKnown: true,
+		PullRequest: pr,
+		Tasks: []Task{{
+			ID: "a", At: 2, State: TaskPassed, PullState: PullRequestOpen, PullHead: "h2",
+			PassedHead: "h2", JoinedHead: "h2",
+			Line: []LineStep{
+				{Phase: Testing, Role: Tester, Claim: cTester, Type: TypeTesting, Attests: true},
+				{Phase: Implementing, Role: Implementer, Claim: cImplementer, Type: TypeImplementation, Implements: true},
+			},
+		}},
+		Rows: []Row{
+			{Task: "a", Place: 1, Role: Tester, Completed: 1, Verdict: VerdictFail},
+			{Task: "a", Place: 2, Role: Implementer, Completed: 2, Commit: "h2"},
+		},
+	}
+	event := pullRequestAt(3, pr, true, false)
+	// The live completion still owes its early rerun. The test must not pass by disabling reruns.
+	active := with(start, func(s *State) { s.Tasks[0].State = TaskRunning })
+	control, _ := Step(active, event)
+	if a := control.Tasks[0]; a.At != 1 || a.State != TaskRunning {
+		t.Fatalf("running control: task a at %d, state %s; want the early rerun running at 1", a.At, a.State)
+	}
+	got, effects := Step(start, event)
+	if a := got.Tasks[0]; a.State == TaskPassed && a.At != 2 {
+		t.Fatalf("matching PR left passed task a at %d, want it at the end or running the early rerun; effects: %+v", a.At, effects)
+	}
+}
+
 func heldSequences() []sequence {
 	closedAtCommit := heldPullRequest("h2")
 	closedAtCommit.State = PullRequestClosed
