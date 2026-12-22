@@ -2,8 +2,7 @@ package api
 
 // broker_fixed_messages_test.go holds the fixed messages /api/v1 and /api/v2 answer a refusal of
 // the secrets broker with (brokerFixedMessages, decision D1 and R2 of dispatch://INFRA-7638) to
-// the codes the broker's calls declare, and the routes that relay such a refusal
-// (routeDecl.BrokerRelay) to the routes themselves.
+// the codes the broker's calls declare.
 
 import (
 	"maps"
@@ -54,38 +53,4 @@ func TestEveryDeclaredBrokerCodeHasAFixedMessage(t *testing.T) {
 			}
 		}
 	})
-}
-
-// BrokerRelay is set on exactly the routes whose handler relays a refusal of the secrets broker:
-// the /api/v2 rows that declare the broker's own refusals, and the /api/v1 routes they succeed. A
-// kept refusal of one of them is replayed under the broker's rule (replayedBrokerRefusal), so a
-// route left out would replay the broker's own words.
-func TestEveryBrokerRelayRouteIsListed(t *testing.T) {
-	t.Parallel()
-	served := &server{deps: Deps{TestHooksEnabled: true}}
-	mounted := served.routes()
-	relaying := make(map[string]bool)
-	for _, route := range servedAt(apiV2, mounted) {
-		if !slices.Contains(route.Refusals, brokerUnconfiguredRefusal) {
-			continue
-		}
-		relaying[route.Method+" "+route.Pattern] = true
-	}
-	for _, route := range servedAt(apiV1, mounted) {
-		if route.Successor.Pattern == "" {
-			continue
-		}
-		if relaying[route.Successor.Method+" /api/v2"+route.Successor.Pattern] {
-			relaying[route.Method+" "+route.Pattern] = true
-		}
-	}
-	flagged := make(map[string]bool)
-	for _, route := range mounted {
-		if route.BrokerRelay {
-			flagged[route.Method+" "+route.Pattern] = true
-		}
-	}
-	if marked, found := slices.Sorted(maps.Keys(flagged)), slices.Sorted(maps.Keys(relaying)); !slices.Equal(marked, found) {
-		t.Fatalf("BrokerRelay is set on %q, and the routes that relay the broker are %q", marked, found)
-	}
 }

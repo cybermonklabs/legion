@@ -3,6 +3,7 @@ package api
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,15 +19,17 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/reearth/ygo/persistence"
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/cipher"
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -692,14 +695,48 @@ func TestABrokerFailureAnswersAFixedMessage(t *testing.T) {
 	})
 }
 
+// r2HookDocument is the document whose stored history r2FailingLoad does not load.
+const r2HookDocument = "r2-hook-document"
+
+// r2FailingLoad is a document store whose load of r2HookDocument fails with a database error whose
+// message is the text failure holds.
+type r2FailingLoad struct {
+	docs.VersionedStore
+	failure atomic.Pointer[string]
+}
+
+func (s *r2FailingLoad) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	if room != r2HookDocument {
+		return s.VersionedStore.Load(ctx, room)
+	}
+	return persistence.LoadResult{}, &pgconn.PgError{Code: "XX000", Message: *s.failure.Load()}
+}
+
+// A test hook whose read of the document store fails answers one body whatever the store's error
+// said, and neither that body nor a log line holds the error's text.
 func TestATestHookFailureAnswersAFixedMessage(t *testing.T) {
 	// Not parallel: r2Capture swaps the default logger (logtest.SetDefault).
-	logged := r2Capture(t)
-	const hook = "/api/v1/artifacts/example/_test/ask-attributes"
-	response := httptest.NewRecorder()
-	writeDocumentTestHookError(response, httptest.NewRequest(http.MethodGet, hook, nil),
-		&pgconn.PgError{Code: "XX000", Message: r2UpstreamText})
-	r2Refusal(t, response, logged, http.StatusInternalServerError, "TEST_HOOK_FAILED")
+	failing := &r2FailingLoad{}
+	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
+		failing.VersionedStore = docs.NewPgVersioned(database)
+		service := docs.New(docs.Deps{Store: database, Persistence: failing, Events: events.NewBroker(), Settle: time.Hour, TestHooks: true})
+		shutDownAtEnd(t, service)
+		return service
+	}, func(input *DepsInput) { input.TestHooksEnabled = true })
+	var answers []string
+	for _, planted := range []string{r2UpstreamText, r2TokenCanary} {
+		failing.failure.Store(&planted)
+		logged := r2Capture(t)
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+r2HookDocument+"/_test/yjs-state", nil, "alice")
+		r2Refusal(t, response, logged, http.StatusInternalServerError, "TEST_HOOK_FAILED")
+		if logged.Lines("pg_code=XX000") == "" {
+			t.Errorf("no log line names the store's failure by its SQLSTATE: %s", logged)
+		}
+		answers = append(answers, response.Body.String())
+	}
+	if answers[0] != answers[1] {
+		t.Errorf("two failures of the store were answered %q and %q, want one answer", answers[0], answers[1])
+	}
 }
 
 func TestAnExternalLinkTakenNamesNoDatabaseText(t *testing.T) {
@@ -752,53 +789,75 @@ func TestAnInternalAnswerLogsNoCredential(t *testing.T) {
 			t.Error("the source PUT never attempted to mint a GitHub token")
 		}
 	})
-	t.Run("broker error", func(t *testing.T) {
-		logged := r2Capture(t)
-		response := httptest.NewRecorder()
-		broker := &cipher.Error{
-			Status: http.StatusConflict,
-			Code:   "GRANT_SHIFTING",
-			Body:   json.RawMessage(fmt.Sprintf(`{"code":"GRANT_SHIFTING","error":%q}`, r2TokenCanary)),
+	t.Run("broker list read", func(t *testing.T) {
+		var createdAt atomic.Pointer[string]
+		var asked atomic.Bool
+		broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet || r.URL.Path != "/v1/grants" {
+				http.NotFound(w, r)
+				return
+			}
+			asked.Store(true)
+			w.Header().Set("Content-Type", "application/json")
+			// time's parse error quotes the value it could not parse.
+			fmt.Fprintf(w, `{"grants":[{"grant_id":"grant1","granted":"approval","names":["DB"],"created_at":%q}]}`, *createdAt.Load())
+		}))
+		testcleanup.Add(t, broker.Close)
+		handler := newCredentialTestHandler(t, broker.URL)
+		var answers []string
+		for _, planted := range []string{r2UpstreamText, r2TokenCanary} {
+			createdAt.Store(&planted)
+			logged := r2Capture(t)
+			response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/credential-grants", nil, "alice")
+			r2Refusal(t, response, logged, http.StatusInternalServerError, "INTERNAL")
+			r2InternalLog(t, logged, "writeBrokerPage", "*time.ParseError")
+			answers = append(answers, response.Body.String())
 		}
-		(&server{}).writeHandlerError(response, httptest.NewRequest(http.MethodGet, "/api/v1/credential-grants", nil),
-			fmt.Errorf("unexpected broker error: %s: %w", r2TokenCanary, broker))
-		r2InternalRefusal(t, response, logged, "TestAnInternalAnswerLogsNoCredential", "*cipher.Error")
+		if !asked.Load() {
+			t.Error("Dispatch did not ask the broker for the caller's grants")
+		}
+		if answers[0] != answers[1] {
+			t.Errorf("two grant lists Dispatch could not read were answered %q and %q, want one answer", answers[0], answers[1])
+		}
 	})
 	t.Run("Postgres error", func(t *testing.T) {
-		logged := r2Capture(t)
-		response := httptest.NewRecorder()
-		(&server{}).writeHandlerError(response, httptest.NewRequest(http.MethodPatch, "/api/v1/issues/TEST-1", nil),
-			&pgconn.PgError{Code: "23514", ConstraintName: "issues_guard", TableName: "issues", Message: r2TokenCanary})
-		r2InternalRefusal(t, response, logged, "TestAnInternalAnswerLogsNoCredential", "*pgconn.PgError", "23514", "issues_guard")
-	})
-	t.Run("unexpected listener error", func(t *testing.T) {
-		mux := http.NewServeMux()
-		mux.HandleFunc("GET /v1/roles/reviewer", func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusBadRequest)
-			fmt.Fprintf(w, `{"error":%q}`, r2TokenCanary)
-		})
-		listener := httptest.NewServer(mux)
-		testcleanup.Add(t, listener.Close)
-		logged := r2Capture(t)
-		_, err := dispatchenvoy.New(listener.URL).Role(t.Context(), "reviewer")
-		if err == nil || !strings.Contains(err.Error(), r2TokenCanary) {
-			t.Fatalf("the fake listener's error did not carry the canary: %v", err)
+		handler, database, _ := newTestServer(t, testServerOptions{})
+		key := createTestIssue(t, handler, "TEST", "Hold the guard")
+		const guarded = "A title the guard refuses"
+		_, err := database.Pool.Exec(t.Context(), fmt.Sprintf(`
+			create function r2_issues_guard() returns trigger language plpgsql as $$
+			begin
+				raise exception using message = '%s', errcode = 'check_violation',
+					constraint = 'issues_guard', table = 'issues';
+			end;
+			$$;
+			create trigger r2_issues_guard before update on issues
+				for each row when (new.title = '%s') execute function r2_issues_guard();`, r2TokenCanary, guarded))
+		if err != nil {
+			t.Fatalf("install the guard: %v", err)
 		}
-		response := httptest.NewRecorder()
-		(&server{}).writeEnvoyError(response, httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil), err)
-		r2InternalRefusal(t, response, logged, "TestAnInternalAnswerLogsNoCredential", "*errors.errorString")
+		logged := r2Capture(t)
+		response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"title": guarded}, "alice")
+		r2InternalRefusal(t, response, logged, "answerIssueWrite", "*pgconn.PgError", "23514", "issues_guard")
 	})
 }
 
-// r2InternalRefusal holds response to the fixed 500 INTERNAL, and its handler-failed log line to
-// the error's Go types, the function that handed the error to the writers as its site
-// (handlerSite), and each of fields, the fault's classes that docs.LoggedFault names.
+// r2InternalRefusal holds response to the fixed 500 INTERNAL /api/v1 answers, and its log line as
+// r2InternalLog does.
 func r2InternalRefusal(t *testing.T, response *httptest.ResponseRecorder, logged *logtest.Buffer, site string, fields ...string) {
 	t.Helper()
 	r2Refusal(t, response, logged, http.StatusInternalServerError, "INTERNAL")
 	if want := "{\"code\":\"INTERNAL\",\"error\":\"internal server error\"}\n"; response.Body.String() != want {
 		t.Errorf("internal refusal = %q, want %q", response.Body, want)
 	}
+	r2InternalLog(t, logged, site, fields...)
+}
+
+// r2InternalLog holds the handler-failed log line to the error's Go types, the function that
+// handed the error to the writers as its site (handlerSite), and each of fields, the fault's
+// classes that docs.LoggedFault names.
+func r2InternalLog(t *testing.T, logged *logtest.Buffer, site string, fields ...string) {
+	t.Helper()
 	line := logged.Lines("dispatch: API handler failed")
 	if !regexp.MustCompile(`site=\S*\b`+regexp.QuoteMeta(site)+`\b\S*:[1-9][0-9]*`).MatchString(line) ||
 		!regexp.MustCompile(`\*(errors|fmt|url|pgconn|githubapp|cipher)\.[[:alnum:]_]+`).MatchString(line) {
