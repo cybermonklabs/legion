@@ -381,15 +381,25 @@ the stepping before: no cause reads `owed` but the withdrawals, which only name 
 theorem enteredAs_owed_sub {X Y : Stepping} {t : Task} {c : Handoff} {reason : String} {ended : Notice}
     {A : List Effect} {ow : List Owed} {L : Core.EffectID} (hS : Y.s = { X.s with owed := ow, lastEffect := L })
     (hsub : ∀ o ∈ ow, o ∈ X.s.owed) (h : EnteredAs Y t c reason ended A) : EnteredAs X t c reason ended A := by
+  have hbusy : Busy (forgetRunningAgent Y t.id).s t ↔ Busy (forgetRunningAgent X t.id).s t := by
+    unfold forgetRunningAgent
+    rw [hS]
+    rfl
   unfold EnteredAs EntryEffects at h ⊢
-  obtain ⟨hC, hB, hR⟩ := h
-  rw [hS] at hC hB hR
-  dsimp only [forgetRunningAgent, leftAgents, taskFix, Busy, RunsAs, RunsUnder, WaitsAs, WaitValid, firstWithId] at hB hR ⊢
-  refine ⟨fun hc => hC hc, fun hc hb => ?_, fun hc hb => ?_⟩
-  · obtain ⟨ms, aa, op, tail, h1, h2, h3, h4, h5, h6⟩ := hB hc hb
-    exact ⟨ms, aa, op, tail, h1, fun x hx => mootOf_owed_sub hS hsub (h2 x hx), h3, h4, h5, h6⟩
-  · obtain ⟨ms, ot, op, tail, h1, h2, h3, h4, h5, h6⟩ := hR hc hb
-    exact ⟨ms, ot, op, tail, h1, fun x hx => mootOf_owed_sub hS hsub (h2 x hx), h3, h4, h5, h6⟩
+  rcases h with ⟨hC, hB, hR⟩
+  have hCH : ChildrenHold Y.s t ended.phase ↔ ChildrenHold X.s t ended.phase := by rw [hS]; rfl
+  refine ⟨?_, ?_, ?_⟩
+  · intro hc
+    have := hC (hCH.mpr hc)
+    simpa only [hS] using this
+  · intro hc hb
+    obtain ⟨ms, aa, op, tail, h1, h2, h3, h4, h5, h6⟩ := hB (hc ∘ hCH.mp) (hbusy.mpr hb)
+    exact ⟨ms, aa, op, tail, h1, fun x hx => mootOf_owed_sub hS hsub (h2 x hx), h3, h4,
+      by simpa only [hS] using h5, h6⟩
+  · intro hc hb
+    obtain ⟨ms, ot, op, tail, h1, h2, h3, h4, h5, h6⟩ := hR (hc ∘ hCH.mp) (hb ∘ hbusy.mp)
+    exact ⟨ms, ot, op, tail, h1, fun x hx => mootOf_owed_sub hS hsub (h2 x hx), h3,
+      by simpa only [hS] using h4, by simpa only [hS] using h5, h6⟩
 
 /-! ## The theorem -/
 

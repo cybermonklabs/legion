@@ -871,11 +871,6 @@ theorem moveOnPrimary_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice)
     · exact hF.same (same_emit _ _)
     · exact hF
 
-theorem moveOnPrimary_ids (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
-    (hj : j < st.s.tasks.length) (hN : (st.s.tasks.map (·.id)).Nodup) :
-    (moveOnPrimary st j c n w).s.tasks.map (·.id) = st.s.tasks.map (·.id) :=
-  (moveOnPrimary_frame st j c n w hj hN).1.2.2.1
-
 private theorem settlePure {α : Type} (x : α) : (pure x : Id α) = x := rfl
 private theorem settleRun {α : Type} (x : Id α) : Id.run x = x := rfl
 private theorem settleBind {α β : Type} (x : Id α) (f : α → Id β) : (x >>= f) = f x := rfl
@@ -888,10 +883,6 @@ private theorem same_ciTell (x : Stepping) (place : Int64) (t : Task) (why : Str
     · exact Same.refl _
     · exact same_emit _ _
 
-private theorem ciTell_tasks (x : Stepping) (place : Int64) (t : Task) (why : String) :
-    (ciTell x place t why).s.tasks = x.s.tasks :=
-  (same_ciTell x place t why).1
-
 private theorem same_ciOwner (x : Stepping) (t : Task) (head check detail : String) :
     Same x (ciOwner x t head check detail) := by
   unfold ciOwner
@@ -901,10 +892,6 @@ private theorem same_ciOwner (x : Stepping) (t : Task) (head check detail : Stri
   · simp only [h, ↓reduceIte]
     exact ⟨rfl, rfl, rfl, [_], rfl⟩
 
-private theorem ciOwner_tasks (x : Stepping) (t : Task) (head check : String) :
-    (ciOwner x t head check).s.tasks = x.s.tasks :=
-  (same_ciOwner x t head check "").1
-
 private theorem resumeCIPass_frame (x : Stepping) (i : Nat) (c : Handoff)
     (hi : i < x.s.tasks.length) (hn : (x.s.tasks.map (·.id)).Nodup) :
     Frame i x (resumeCIPass x i c) := by
@@ -913,11 +900,6 @@ private theorem resumeCIPass_frame (x : Stepping) (i : Nat) (c : Handoff)
   have hF := frame_set x i T rfl
   exact hF.trans (moveOnPrimary_frame _ _ _ _ _ (by rw [hF.1.length]; exact hi)
     (by rw [hF.1.2.2.1]; exact hn))
-
-private theorem resumeCIPass_ids (x : Stepping) (i : Nat) (c : Handoff)
-    (hi : i < x.s.tasks.length) (hn : (x.s.tasks.map (·.id)).Nodup) :
-    (resumeCIPass x i c).s.tasks.map (·.id) = x.s.tasks.map (·.id) :=
-  (resumeCIPass_frame x i c hi hn).1.2.2.1
 
 private theorem enterCI_written_frame (x : Stepping) (i : Nat) (task : Task) (back : Bool) (why : String)
     (hi : i < x.s.tasks.length) (hn : (x.s.tasks.map (·.id)).Nodup) (ht : (x.s.tasks.getD i default).id = task.id) :
@@ -935,23 +917,11 @@ private theorem enterCI_written_frame (x : Stepping) (i : Nat) (task : Task) (ba
   unfold enterCI
   refine (frame_set x i task ht).trans ⟨⟨hF.1.1, hF.1.2.1, hF.1.2.2.1, _, rfl⟩, hF.2⟩
 
-private theorem enterCI_written_ids (x : Stepping) (i : Nat) (task : Task) (back : Bool) (why : String)
-    (hi : i < x.s.tasks.length) (hn : (x.s.tasks.map (·.id)).Nodup) (ht : (x.s.tasks.getD i default).id = task.id) :
-    (enterCI { x with s.tasks := putTask x.s.tasks i task } task back why).s.tasks.map (·.id) =
-      x.s.tasks.map (·.id) :=
-  (enterCI_written_frame x i task back why hi hn ht).1.2.2.1
-
-private theorem wakeCIAttester_ids (x : Stepping) (i : Nat) (t : Task) (place : Int64) (why : String)
+private theorem wakeCIAttester_frame (x : Stepping) (i : Nat) (t : Task) (place : Int64) (why : String)
     (hi : i < x.s.tasks.length) (hn : (x.s.tasks.map (·.id)).Nodup) (ht : (x.s.tasks.getD i default).id = t.id) :
-    (wakeCIAttester x i t place why).s.tasks.map (·.id) = x.s.tasks.map (·.id) := by
+    Frame i x (wakeCIAttester x i t place why) := by
   unfold wakeCIAttester
-  rw [ciTell_tasks]
-  exact enterCI_written_ids _ _ _ _ _ hi hn ht
-
-theorem returnAfterCI_ids (x : Stepping) (i : Nat) (t : Task) (place : Int64) (why : String)
-    (hi : i < x.s.tasks.length) (hn : (x.s.tasks.map (·.id)).Nodup) (ht : (x.s.tasks.getD i default).id = t.id) :
-    (returnAfterCI x i t place why).s.tasks.map (·.id) = x.s.tasks.map (·.id) :=
-  enterCI_written_ids _ _ _ _ _ hi hn ht
+  exact (enterCI_written_frame _ _ _ _ _ hi hn ht).same (same_ciTell _ _ _ _)
 
 private theorem returnAfterCI_frame (x : Stepping) (i : Nat) (t : Task) (place : Int64) (why : String)
     (hi : i < x.s.tasks.length) (hn : (x.s.tasks.map (·.id)).Nodup) (ht : (x.s.tasks.getD i default).id = t.id) :
@@ -961,161 +931,251 @@ private theorem returnAfterCI_frame (x : Stepping) (i : Nat) (t : Task) (place :
 private theorem afterCIFix_frame (x : Stepping) (i : Nat)
     (hi : i < x.s.tasks.length) (hn : (x.s.tasks.map (·.id)).Nodup) :
     Frame i x (afterCIFix x i) := by
-  unfold afterCIFix
-  simp only [settleRun, settleBind, settlePure]
-  split
-  · split
+  let t := x.s.tasks.getD i default
+  have ht : x.s.tasks.getD i default = t := rfl
+  cases hf : t.ciFix with
+  | none => simpa only [afterCIFix, ht, hf, settleRun, settleBind, settlePure] using Frame.refl i x
+  | some f =>
+    simp only [afterCIFix, ht, hf, settleRun, settleBind, settlePure]
+    split
     · exact Frame.refl _ _
-    · split
-      · split <;> apply returnAfterCI_frame <;> first | exact hi | exact hn | rfl
-      · split <;> split
-        all_goals
-          first
-          | exact frame_set _ _ _ rfl
-          | refine (frame_set x i _ rfl).trans (resumeCIPass_frame _ _ _ ?_ ?_)
-            · simpa [putTask]
-            · rwa [map_id_set rfl]
-  · exact Frame.refl _ _
+    · generalize (if (f.head != f.endHead || f.received) && isStepPlace t (f.place + 1)
+        then earlierCIPlace f.returnTo (f.place + 1) else f.returnTo) = d
+      split
+      · split <;> exact returnAfterCI_frame _ _ _ _ _ hi hn rfl
+      · let put (u : Task) := { x with s.tasks := putTask x.s.tasks i u }
+        have land : ∀ (u : Task), u.id = t.id → Frame i x (put u) := fun u hu => frame_set _ _ _ hu.symm
+        have resume : ∀ (u : Task), u.id = t.id → Frame i x (resumeCIPass (put u) i f.stepReport) := by
+          intro u hu
+          have hF := land u hu
+          exact hF.trans (resumeCIPass_frame _ _ _ (by rw [hF.1.length]; exact hi)
+            (by rw [hF.1.2.2.1]; exact hn))
+        split <;> split <;> first | exact resume _ rfl | exact land _ rfl
 
 
-private theorem addFixChecks_ids (x : Stepping) (i : Nat) (f : CIFix) (t : Task) (failed : List String)
-    (ht : (x.s.tasks.getD i default).id = t.id) :
-    (addFixChecks x i f t failed).s.tasks.map (·.id) = x.s.tasks.map (·.id) := by
+private theorem addFixChecks_frame (x : Stepping) (i : Nat) (f : CIFix) (t : Task) (failed : List String)
+    (hi : i < x.s.tasks.length) (ht : (x.s.tasks.getD i default).id = t.id) :
+    Frame i x (addFixChecks x i f t failed) := by
   unfold addFixChecks
   simp only [settleRun, settleBind, settlePure]
   generalize hloop : (forIn failed (x, f) _ : Id (Stepping × CIFix)) = y
-  have hY : y.1.s.tasks = x.s.tasks := by
+  have hY : Same x y.1 := by
     rw [← hloop]
-    refine forIn_inv' (fun p : Stepping × CIFix => p.1.s.tasks = x.s.tasks) _ ?_ _ _ rfl
+    refine forIn_inv' (fun p : Stepping × CIFix => Same x p.1) _ ?_ _ _ (Same.refl x)
     rintro check ⟨a, fix⟩ ha
-    dsimp only [Id.run, pure, bind]
+    simp only [settleRun, settleBind, settlePure]
     repeat' split
     all_goals
-      exact ⟨_, Or.inl rfl, by simpa only [ciTell_tasks] using ha⟩
+      refine ⟨_, Or.inl rfl, ?_⟩
+      first | exact ha | exact ha.trans (same_ciTell _ _ _ _)
   obtain ⟨a, fix⟩ := y
-  dsimp only [Id.run, pure, bind] at hY ⊢
-  have hm : (putTask a.s.tasks i { t with ciFix := some fix }).map (·.id) = x.s.tasks.map (·.id) := by
-    rw [hY]
-    exact map_id_set ht
+  dsimp only at hY ⊢
+  let u := { t with ciFix := some fix }
+  let b := { a with s.tasks := putTask a.s.tasks i u }
+  have hu : (a.s.tasks.getD i default).id = u.id := by rw [hY.1]; exact ht
+  have hb : Frame i x b := (hY.whole.frame i).trans (frame_set a i u hu)
+  have hbi : i < a.s.tasks.length := by rwa [hY.1]
+  have hbId : (b.s.tasks.getD i default).id = t.id := by
+    change ((putTask a.s.tasks i u).getD i default).id = t.id
+    rw [putTask, getD_set_self hbi]
   split
-  · exact hm
+  · exact hb
   · split
-    · exact hm
-    · dsimp only [owe]
-      simp only [putTask, List.set_set]
-      rw [hY]
-      exact map_id_set ht
+    · exact hb
+    · have cont : ∀ (q : Stepping) (step : LineStep) (claim : String) (o : Owe),
+          Frame i x q → Frame i x (owe (rememberRunningAgent q { (default : Task) with id := t.id, «at» := f.place }
+            step claim) EffectOweTask o) :=
+        fun q step claim o hq => (hq.same (same_rememberRunningAgent _ _ _ _)).same (same_owe _ _ _)
+      apply cont
+      refine hb.trans ?_
+      apply frame_of_set
+      · rfl
+      · exact hbId
+      · rfl
+      · rfl
+      · exact ⟨[], by simp⟩
 
-private theorem ciAttester_ids (x : Stepping) (i : Nat) (t : Task) (head : String)
+private theorem ciAttester_frame (x : Stepping) (i : Nat) (t : Task) (head : String)
     (failed : List String) (finished : Bool) (hi : i < x.s.tasks.length) (hn : (x.s.tasks.map (·.id)).Nodup)
     (ht : (x.s.tasks.getD i default).id = t.id) :
-    (ciAttester x i t head failed finished).s.tasks.map (·.id) = x.s.tasks.map (·.id) := by
+    Frame i x (ciAttester x i t head failed finished) := by
   unfold ciAttester
-  simp only [Id.run_bind, Id.run_pure]
+  simp only [settleRun, settleBind, settlePure]
   generalize hloop : (forIn failed (x, ([] : List String)) _ : Id (Stepping × List String)) = y
-  have hY : y.1.s.tasks = x.s.tasks := by
+  have hY : Same x y.1 := by
     rw [← hloop]
-    refine forIn_inv' (fun p : Stepping × List String => p.1.s.tasks = x.s.tasks) _ ?_ _ _ rfl
+    refine forIn_inv' (fun p : Stepping × List String => Same x p.1) _ ?_ _ _ (Same.refl x)
     rintro check ⟨a, fresh⟩ ha
-    dsimp only [Id.run, pure, bind]
+    simp only [settleRun, settleBind, settlePure]
     repeat' split
-    all_goals exact ⟨_, Or.inl rfl, by simpa only [ciOwner_tasks] using ha⟩
+    all_goals
+      refine ⟨_, Or.inl rfl, ?_⟩
+      first | exact ha | exact ha.trans (same_ciOwner _ _ _ _ _)
   obtain ⟨a, fresh⟩ := y
   simp only [settleRun, settleBind, settlePure, Prod.fst, Prod.snd] at hY ⊢
   split
-  · rw [hY]
+  · exact hY.whole.frame _
   · split
-    · rw [hY]
+    · exact hY.whole.frame _
     · generalize hmarks : (forIn fresh a _ : Id Stepping) = b
-      have hB : b.s.tasks = x.s.tasks := by
+      have hB : Same x b := by
         rw [← hmarks]
-        refine forIn_inv' (fun z : Stepping => z.s.tasks = x.s.tasks) _ ?_ _ _ hY
+        refine forIn_inv' (Same x) _ ?_ _ _ hY
         intro check q hq
         exact ⟨_, Or.inl rfl, hq⟩
       split
-      · rw [wakeCIAttester_ids _ _ _ _ _ (by rwa [hB]) (by rwa [hB]) (by rwa [hB]), hB]
-      · rw [ciTell_tasks, hB]
+      · exact (hB.whole.frame i).trans (wakeCIAttester_frame _ _ _ _ _
+          (by rwa [hB.1]) (by rwa [hB.1]) (by rwa [hB.1]))
+      · exact (hB.whole.frame i).same (same_ciTell _ _ _ _)
 
-private theorem foldl_tasks {α : Type} (f : Stepping → α → Stepping)
-    (hf : ∀ x a, (f x a).s.tasks = x.s.tasks) (l : List α) (x : Stepping) :
-    (l.foldl f x).s.tasks = x.s.tasks := by
+private theorem foldl_same {α : Type} (f : Stepping → α → Stepping)
+    (hf : ∀ x a, Same x (f x a)) (l : List α) (x : Stepping) :
+    Same x (l.foldl f x) := by
   induction l generalizing x with
-  | nil => rfl
-  | cons a l ih => exact (ih (f x a)).trans (hf x a)
+  | nil => exact Same.refl _
+  | cons a l ih => exact (hf x a).trans (ih (f x a))
 
-private theorem tellCIStepFailures_tasks (x : Stepping) (t : Task) (head : String) (place entry : Int64)
-    (failed : List String) : (tellCIStepFailures x t head place entry failed).s.tasks = x.s.tasks := by
+private theorem same_tellCIStepFailures (x : Stepping) (t : Task) (head : String) (place entry : Int64)
+    (failed : List String) : Same x (tellCIStepFailures x t head place entry failed) := by
   unfold tellCIStepFailures
-  apply foldl_tasks
-  intro h check
-  change (if h.s.told.contains (ciMark h.s t ToldCIStep head (appendInt entry 0 ++ ":" ++ check)) then h
-    else ciTell { h with s.told := putTold h.s.told (ciMark h.s t ToldCIStep head (appendInt entry 0 ++ ":" ++ check)) }
-      place t (ciBrief t head [check])).s.tasks = h.s.tasks
-  split <;> simp only [ciTell_tasks]
+  apply foldl_same
+  intro q check
+  dsimp only
+  split
+  · exact Same.refl _
+  · exact same_ciTell _ _ _ _
 
-private theorem settleTaskCIWithoutFix_ids (x : Stepping) (i : Nat) (t : Task) (head : String)
+private theorem settleTaskCIWithoutFix_frame (x : Stepping) (i : Nat) (t : Task) (head : String)
     (failed : List String) (hi : i < x.s.tasks.length) (hn : (x.s.tasks.map (·.id)).Nodup)
     (ht : (x.s.tasks.getD i default).id = t.id) :
-    (settleTaskCIWithoutFix resumeCIPass x i t head failed).s.tasks.map (·.id) = x.s.tasks.map (·.id) := by
+    Frame i x (settleTaskCIWithoutFix resumeCIPass x i t head failed) := by
   unfold settleTaskCIWithoutFix
   simp only [settleRun, settleBind, settlePure]
   split
   · split
-    · exact resumeCIPass_ids _ _ _ hi hn
-    · rfl
+    · exact resumeCIPass_frame _ _ _ hi hn
+    · exact Frame.refl _ _
   · split
-    · rw [foldl_tasks _ (fun _ _ => ciOwner_tasks _ _ _ _)]; rfl
+    · exact (foldl_same _ (fun _ _ => same_ciOwner _ _ _ _ _) _ _).whole.frame _
     · split
-      · rw [tellCIStepFailures_tasks]
+      · exact (same_tellCIStepFailures _ _ _ _ _ _).whole.frame _
       · split
-        · exact ciAttester_ids _ _ _ _ _ _ hi hn ht
+        · exact ciAttester_frame _ _ _ _ _ _ hi hn ht
         · split
           · generalize hloop : (forIn failed (x, ([] : List String)) _ : Id (Stepping × List String)) = y
-            have hY : y.1.s.tasks = x.s.tasks := by
+            have hY : Same x y.1 := by
               rw [← hloop]
-              refine forIn_inv' (fun p : Stepping × List String => p.1.s.tasks = x.s.tasks) _ ?_ _ _ rfl
+              refine forIn_inv' (fun p : Stepping × List String => Same x p.1) _ ?_ _ _ (Same.refl x)
               rintro check ⟨a, fresh⟩ ha
-              dsimp only [Id.run, pure, bind]
+              simp only [settleRun, settleBind, settlePure]
               repeat' split
-              all_goals exact ⟨_, Or.inl rfl, by simpa only [ciOwner_tasks] using ha⟩
+              all_goals
+                refine ⟨_, Or.inl rfl, ?_⟩
+                first | exact ha | exact ha.trans (same_ciOwner _ _ _ _ _)
             obtain ⟨a, fresh⟩ := y
             simp only [settleRun, settleBind, settlePure, Prod.fst, Prod.snd] at hY ⊢
             split
-            · rw [hY]
+            · exact hY.whole.frame _
             · let first : Int64 := (t.line.findIdx? (·.implements)).elim 0 (fun n => Int64.ofNat (n + 1))
               let fix : CIFix := { (default : CIFix) with place := first, head, claim := claimOf a.s t first }
-              have h := addFixChecks_ids a i fix t fresh (by rwa [hY])
-              rw [hY] at h
-              repeat' split <;> simpa only [ciTell_tasks] using h
-          · rfl
+              have h := (hY.whole.frame i).trans (addFixChecks_frame a i fix t fresh (by rwa [hY.1]) (by rwa [hY.1]))
+              repeat' split
+              all_goals first
+                | exact h.same (same_ciTell _ _ _ _)
+                | exact (h.same (same_ciTell _ _ _ _)).same (same_ciTell _ _ _ _)
+                | exact h
+          · exact Frame.refl _ _
 
-theorem settleTaskCI_ids (x : Stepping) (i : Nat) (hi : i < x.s.tasks.length)
+private theorem settleTaskCI_frame (x : Stepping) (i : Nat) (hi : i < x.s.tasks.length)
     (hn : (x.s.tasks.map (·.id)).Nodup) :
-    (settleTaskCI resumeCIPass x i (x.s.tasks.getD i default)).s.tasks.map (·.id) = x.s.tasks.map (·.id) := by
+    Frame i x (settleTaskCI resumeCIPass x i (x.s.tasks.getD i default)) := by
   let t := x.s.tasks.getD i default
-  change (settleTaskCI resumeCIPass x i t).s.tasks.map (·.id) = _
+  change Frame i x (settleTaskCI resumeCIPass x i t)
   cases hf : t.ciFix with
   | none =>
     simp only [settleTaskCI, hf]
-    exact settleTaskCIWithoutFix_ids _ _ _ _ _ hi hn rfl
+    exact settleTaskCIWithoutFix_frame _ _ _ _ _ hi hn rfl
   | some f =>
     simp only [settleTaskCI, hf]
     split
-    · rfl
+    · exact Frame.refl _ _
     · split
       · let target := if f.received then earlierCIPlace f.returnTo f.place else f.returnTo
         let t' := { t with ciFix := none }
         let q := { x with s.tasks := putTask x.s.tasks i t' }
-        change (if target != 0 then returnAfterCI x i t' target _
-          else settleTaskCIWithoutFix resumeCIPass q i t' _ _).s.tasks.map (·.id) = _
+        change Frame i x (if target != 0 then returnAfterCI x i t' target _
+          else settleTaskCIWithoutFix resumeCIPass q i t' _ _)
         split
-        · exact returnAfterCI_ids _ _ _ _ _ hi hn rfl
-        · have h : q.s.tasks.map (·.id) = x.s.tasks.map (·.id) := map_id_set rfl
-          exact (settleTaskCIWithoutFix_ids _ _ _ _ _
-            (by simpa [q, putTask] using hi) (by rwa [h]) (by simp [q, putTask, getD_set_self hi])).trans h
+        · exact returnAfterCI_frame _ _ _ _ _ hi hn rfl
+        · have hF : Frame i x q := frame_set _ _ _ rfl
+          have hti : (q.s.tasks.getD i default).id = t'.id := by
+            change ((putTask x.s.tasks i t').getD i default).id = t'.id
+            rw [putTask, getD_set_self hi]
+          exact hF.trans (settleTaskCIWithoutFix_frame _ _ _ _ _
+            (by rw [hF.1.length]; exact hi) (by rw [hF.1.2.2.1]; exact hn) hti)
       · split
-        · exact addFixChecks_ids _ _ _ _ _ rfl
-        · rw [tellCIStepFailures_tasks]
+        · exact addFixChecks_frame _ _ _ _ _ hi rfl
+        · exact (same_tellCIStepFailures _ _ _ _ _ _).whole.frame _
+
+theorem settleTaskCI_ids (x : Stepping) (i : Nat) (hi : i < x.s.tasks.length)
+    (hn : (x.s.tasks.map (·.id)).Nodup) :
+    (settleTaskCI resumeCIPass x i (x.s.tasks.getD i default)).s.tasks.map (·.id) = x.s.tasks.map (·.id) :=
+  (settleTaskCI_frame x i hi hn).1.2.2.1
+
+private theorem parkCIPass_frame (x : Stepping) (i : Nat) (n : Notice) (w : StepRecord) :
+    Frame i x (parkCIPass x i (x.s.tasks.getD i default) n w) := by
+  unfold parkCIPass
+  have h : Frame i x (forgetRunningAgent
+      { x with s.tasks := putTask x.s.tasks i { x.s.tasks.getD i default with wait := WaitCI } }
+      (x.s.tasks.getD i default).id) :=
+    (frame_set _ _ _ rfl).same (same_forgetRunningAgent _ _)
+  split
+  · exact (h.same (same_emit _ _)).same (same_tellEnded _ _)
+  · exact h
+
+private theorem finishDeferred_frame (x : Stepping) (i : Nat) (u : Task) (w : StepRecord)
+    (hi : i < x.s.tasks.length) (hn : (x.s.tasks.map (·.id)).Nodup) (hu : (x.s.tasks.getD i default).id = u.id) :
+    let q := forgetRunningAgent { x with s.tasks := putTask x.s.tasks i u } u.id
+    let q := if w.entry > 0 then (emit q { (default : Effect) with kind := EffectEndStep, step := w }).2 else q
+    Frame i x (afterCIFix q i) := by
+  dsimp only
+  let q := forgetRunningAgent { x with s.tasks := putTask x.s.tasks i u } u.id
+  have hq : Frame i x q := (frame_set _ _ _ hu).same (same_forgetRunningAgent _ _)
+  have keep : ∀ q, Frame i x q → Frame i x (afterCIFix q i) := fun q h =>
+    h.trans (afterCIFix_frame q i (by rw [h.1.length]; exact hi) (by rw [h.1.2.2.1]; exact hn))
+  split
+  · exact keep _ (hq.same (same_emit _ _))
+  · exact keep _ hq
+
+private theorem deferCIPass_frame (x : Stepping) (i : Nat) (c : Handoff) (w : StepRecord) (y : Stepping)
+    (hi : i < x.s.tasks.length) (hn : (x.s.tasks.map (·.id)).Nodup)
+    (he : deferCITransition x i 0 c w = some y) : Frame i x y := by
+  unfold deferCITransition at he
+  simp only [settleRun, settleBind, settlePure, beq_self_eq_true, bne_self_eq_false, Bool.false_eq_true,
+    Bool.true_and, ↓reduceIte] at he
+  split at he
+  · split at he
+    · contradiction
+    · simp only [Option.some.injEq] at he
+      rw [← he]
+      exact finishDeferred_frame _ _ _ _ hi hn rfl
+  · contradiction
+
+private theorem moveOnCI_frame (x : Stepping) (i : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
+    (y : Stepping) (hi : i < x.s.tasks.length) (hn : (x.s.tasks.map (·.id)).Nodup)
+    (hy : moveOnCI x i c n w = some y) : Frame i x y := by
+  unfold moveOnCI at hy
+  split at hy
+  · rename_i q hq
+    simp only [Option.some.injEq] at hy
+    exact hy ▸ deferCIPass_frame _ _ _ _ _ hi hn hq
+  · split at hy
+    · simp only [Option.some.injEq] at hy
+      rw [← hy]
+      have hp := parkCIPass_frame x i n w
+      exact hp.trans (settleTaskCI_frame _ _ (by rw [hp.1.length]; exact hi)
+        (by rw [hp.1.2.2.1]; exact hn))
+    · contradiction
 
 theorem end_frame_worked {j : Nat} {st X : Stepping} (h : Frame j st X) (w : StepRecord) :
     let W := if (w.result == "") = true then { w with result := ResultPassed } else w
@@ -1126,15 +1186,31 @@ theorem end_frame_worked {j : Nat} {st X : Stepping} (h : Frame j st X) (w : Ste
   obtain ⟨hF, l, hl, f, hf, hk, ht⟩ := end_frame h W
   exact ⟨hF, l, hl, f, hf, hk, ht.trans (worked_task w)⟩
 
-theorem moveOn_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
+theorem moveOn_full_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
     (hj : j < st.s.tasks.length) (hN : (st.s.tasks.map (·.id)).Nodup) :
-    Frame j st (moveOn st j c n w) ∧
-    ((((moveOn st j c n w).s.tasks.getD j default).wait = WaitAttestation ∧
-      ((st.s.tasks.getD j default).state ≠ TaskPassed →
-        ((moveOn st j c n w).s.tasks.getD j default).state ≠ TaskPassed)) ∨
-     ∃ l, (moveOn st j c n w).effects = st.effects ++ l ∧ ∃ f ∈ l, f.kind = EffectEndStep ∧ f.step.task = w.task) := by
-  obtain ⟨hF, hH⟩ := passAttested_frame st j
+    Frame j st (moveOn st j c n w) := by
   unfold moveOn
+  split
+  · apply moveOnCI_frame _ _ _ _ _ _ hj hN
+    assumption
+  · exact moveOnPrimary_frame _ _ _ _ _ hj hN
+
+private theorem primaryMoveEnded {j : Nat} {st q : Stepping} (h : Frame j st q) (w : StepRecord) :
+    ∃ l, (emit q { (default : Effect) with kind := EffectEndStep, step := w }).2.effects =
+      st.effects ++ l ∧ ∃ f ∈ l, f.kind = EffectEndStep ∧ f.step.task = w.task :=
+  (end_frame h w).2
+
+private theorem moveOnPrimary_effects (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
+    (hj : j < st.s.tasks.length) (hN : (st.s.tasks.map (·.id)).Nodup)
+    (hrole : w.role ≠ "") :
+    (((moveOnPrimary st j c n w).s.tasks.getD j default).wait = WaitAttestation ∧
+      ((st.s.tasks.getD j default).state ≠ TaskPassed →
+        ((moveOnPrimary st j c n w).s.tasks.getD j default).state ≠ TaskPassed)) ∨
+      ∃ l, (moveOnPrimary st j c n w).effects = st.effects ++ l ∧
+        ∃ f ∈ l, f.kind = EffectEndStep ∧ f.step.task = w.task := by
+  obtain ⟨hF, hH⟩ := passAttested_frame st j
+  have hw : (w.role != "") = true := bne_iff_ne.mpr hrole
+  unfold moveOnPrimary
   dsimp only [Id.run, pure, bind]
   generalize passAttested st j = p at hF hH ⊢
   obtain ⟨held, st1⟩ := p
@@ -1151,7 +1227,8 @@ theorem moveOn_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : S
     · have hX := (hF2.trans ((same_forgetRunningAgent st2 T.id).whole.frame j)).trans
         ((frame_set _ j { T with state := doneState st2.s T } (by rw [forgetRunningAgent_tasks, hT2])).same
           (same_tellEnded _ n))
-      exact ⟨(end_frame_worked hX w).1, Or.inr (end_frame_worked hX w).2⟩
+      simp only [hw, ↓reduceIte]
+      exact Or.inr (primaryMoveEnded hX w)
     · have hY := hF2.trans (frame_set st2 j { T with «at» := T.«at» + 1 } (by rw [hT2]))
       have hN2 : ((putTask st2.s.tasks j { T with «at» := T.«at» + 1 }).map (·.id)).Nodup := by
         rw [putTask, map_id_set (by rw [hT2])]; exact hN1
@@ -1166,11 +1243,37 @@ theorem moveOn_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : S
         { T with «at» := T.«at» + 1 } false c "" n (by rw [hti]) hN2
       rw [hti] at hE
       have hX := hY.trans hE
-      exact ⟨(end_frame_worked hX w).1, Or.inr (end_frame_worked hX w).2⟩
+      simp only [hw, ↓reduceIte]
+      exact Or.inr (primaryMoveEnded hX w)
   · simp only [↓reduceIte]
     split
-    · exact ⟨hF.same (same_emit _ _), Or.inr (end_frame_worked hF w).2⟩
-    · exact ⟨hF, Or.inl (hH rfl hj)⟩
+    · exact Or.inr (primaryMoveEnded hF w)
+    · exact Or.inl (hH rfl hj)
+
+/-- The move's frame is unconditional; the ordinary ending witness holds for a named run.
+The CI branch is separately identified by the result of its exact transition. -/
+theorem moveOn_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
+    (hj : j < st.s.tasks.length) (hN : (st.s.tasks.map (·.id)).Nodup) :
+    let out := moveOn st j c n w
+    let worked := if w.result == "" then { w with result := ResultPassed } else w
+    Frame j st out ∧
+      match moveOnCI st j c n worked with
+      | some next => out = next
+      | none => w.role ≠ "" →
+          (((out.s.tasks.getD j default).wait = WaitAttestation ∧
+            ((st.s.tasks.getD j default).state ≠ TaskPassed → (out.s.tasks.getD j default).state ≠ TaskPassed)) ∨
+          ∃ l, out.effects = st.effects ++ l ∧ ∃ f ∈ l, f.kind = EffectEndStep ∧ f.step.task = w.task) := by
+  dsimp only
+  refine ⟨moveOn_full_frame st j c n w hj hN, ?_⟩
+  unfold moveOn
+  split
+  · rfl
+  · intro hr
+    have hr' : (if w.result == "" then { w with result := ResultPassed } else w).role ≠ "" := by
+      split <;> exact hr
+    have ht : (if w.result == "" then { w with result := ResultPassed } else w).task = w.task := by
+      split <;> rfl
+    simpa only [ht] using moveOnPrimary_effects st j c n _ hj hN hr'
 
 /-- A rejoin's leaf: owed tasks mooted, task `j` put back, its entered step's round cleared, and the `join` of its id
 emitted. -/
