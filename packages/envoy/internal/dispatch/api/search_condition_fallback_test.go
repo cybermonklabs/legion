@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The keyword half's fallback for a query whose conditions nothing meets (readBM25): a query that
@@ -81,17 +82,17 @@ func newFallbackWorldTraced(t *testing.T, options testServerOptions, recorder *b
 
 // firstReadHeld is a statement recorder that holds the first bm25 read it sees for by before it
 // sends it, so the search that makes the read has spent a known part of its bound before its
-// second read: the search measures what is left of its bound on the real clock (beginSearchScan's
-// deadline).
+// second read. The search runs on t's goroutine (serveSearch), so the hold is t's span.
 type firstReadHeld struct {
 	*backendStatements
+	t    testing.TB
 	by   time.Duration
 	held atomic.Bool
 }
 
 func (d *firstReadHeld) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if strings.Contains(data.SQL, searchBM25ReadMark) && d.held.CompareAndSwap(false, true) {
-		time.Sleep(d.by)
+		testwait.Span(d.t, d.by, "the search measures what is left of its bound on the process's clock from its transaction's begin (beginSearchScan's deadline): no state of the test, synctest.Wait or later action moves that clock, so only time spent before the first read is sent leaves the second read less")
 	}
 	return d.backendStatements.TraceQueryStart(ctx, conn, data)
 }
@@ -326,7 +327,7 @@ func TestSearchAnswersAnOperatorQueryWhoseWordsNoItemHoldsWithNothingNotBroadene
 func TestABroadenedReadTakesHalfOfWhatTheFirstReadLeft(t *testing.T) {
 	t.Parallel()
 	recorder := &backendStatements{}
-	held := &firstReadHeld{backendStatements: recorder}
+	held := &firstReadHeld{backendStatements: recorder, t: t}
 	w := newFallbackWorldTraced(t, testServerOptions{tracer: held}, recorder)
 	bound := w.served.statementBound()
 	w.served.searchExactRead = bound
