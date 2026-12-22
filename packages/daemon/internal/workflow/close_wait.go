@@ -1886,7 +1886,11 @@ func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key strin
 	if err != nil || issue == nil {
 		return err
 	}
-	writer, held, err := e.store.ArchitectIssueOfSession(ctx, tx, issue.Tree, fact.ActorSession)
+	managing, err := record.ReadManagingTree(ctx, e.store, tx, *issue)
+	if err != nil {
+		return err
+	}
+	writer, held, err := e.store.ArchitectIssueOfSession(ctx, tx, managing, fact.ActorSession)
 	if err != nil {
 		return err
 	}

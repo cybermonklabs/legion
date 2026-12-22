@@ -390,8 +390,18 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil {
 		return false, err
 	}
+	managing, err := record.ReadManagingTree(ctx, e.store, tx, issue)
+	if err != nil {
+		return false, err
+	}
+	if !agent && managing != issue.Tree {
+		agent, err = e.store.SessionClaimsTree(ctx, tx, managing, fact.ActorSession)
+		if err != nil {
+			return false, err
+		}
+	}
 	if agent {
-		if stands, err := e.owningArchitectsMove(ctx, tx, issue, fact); err != nil || stands {
+		if stands, err := e.owningArchitectsMove(ctx, tx, issue, managing, fact); err != nil || stands {
 			return false, err
 		}
 	} else {
@@ -441,20 +451,8 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 		Reason: fmt.Sprintf("session %s set %s to %s, and the daemon set it back to %s", fact.ActorSession, issue.Key, fact.Status, issue.Status)})
 }
 
-// owningArchitectsMove says whether fact, the write of a session that holds a claim in issue's
-// tree, is the owning architect's move of issue out of the workflow, which sessionStatusWrite does
-// not set back. Four conditions make it one:
-//   - The status is done, backlog, icebox or triage (record.OutOfWorkflow).
-//   - The issue is not the tree root, which leaves the workflow only by the architect's sign-off
-//     or close_root.
-//   - A done is of a child whose current generation's work has not merged: a merged child closes
-//     by its checks or a person (closesByChecks), so its architect's done is set back, and it is
-//     told why.
-//   - The session holds the architect claim of an issue of the tree, in any state
-//     (record.Store.ArchitectIssueOfSession), whose architect owns the issue (architectOwns).
-//
-// A move that stands writes its own log line, which names the architect's issue.
-func (e *Engine) owningArchitectsMove(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
+// A merged child's checks, not its architect's status write, decide its automatic close.
+func (e *Engine) owningArchitectsMove(ctx context.Context, tx pgx.Tx, issue record.Issue, managing string, fact intake.DispatchIssue) (bool, error) {
 	if !record.OutOfWorkflow(fact.Status) || claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return false, nil
 	}
@@ -464,12 +462,11 @@ func (e *Engine) owningArchitectsMove(ctx context.Context, tx pgx.Tx, issue reco
 			return false, err
 		}
 	}
-	architect, held, err := e.store.ArchitectIssueOfSession(ctx, tx, issue.Tree, fact.ActorSession)
+	architect, held, err := e.store.ArchitectIssueOfSession(ctx, tx, managing, fact.ActorSession)
 	if err != nil || !held {
 		return false, err
 	}
-	owns, err := e.architectOwns(ctx, tx, issue, architect)
-	if err != nil || !owns {
+	if owns, err := e.architectOwns(ctx, tx, issue, architect); err != nil || !owns {
 		return false, err
 	}
 	e.logOnCommit(ctx, "workflow: the owning architect's status on its child stands", "issue", issue.Key,
@@ -477,19 +474,16 @@ func (e *Engine) owningArchitectsMove(ctx context.Context, tx pgx.Tx, issue reco
 	return true, nil
 }
 
-// architectOwns says whether the architect of architect, an issue of issue's tree, owns issue by the
-// rule of the API's operations on a child (record.OwnsUnder). The tree root's architect owns every
-// issue of its tree, so it is answered with no read of the tree. A sub-architect is judged over the
-// tree's records.
 func (e *Engine) architectOwns(ctx context.Context, tx pgx.Tx, issue record.Issue, architect string) (bool, error) {
-	if claim.IsTreeRoot(architect, issue.Tree) {
-		return true, nil
-	}
-	members, err := e.treeMembers(ctx, tx, issue)
+	tree, err := record.ReadManagingTree(ctx, e.store, tx, issue)
 	if err != nil {
 		return false, err
 	}
-	return record.OwnsUnder(members, issue.Tree, architect, issue), nil
+	members, managers, err := record.ReadManagement(ctx, e.store, tx, tree)
+	if err != nil {
+		return false, err
+	}
+	return record.OwnsUnder(members, tree, architect, issue, managers), nil
 }
 
 // observedIssue is issue with everything an observation of fact records on it: its title, rank,

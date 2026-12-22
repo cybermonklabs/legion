@@ -827,7 +827,7 @@ func (w *workflowRuntime) owningArchitect(ctx context.Context, project string, c
 		if err != nil || issue == nil {
 			return err
 		}
-		walk, err := record.ReadOwnerWalk(ctx, w.records, tx, project, issue.Tree)
+		walk, err := record.ReadOwnerWalk(ctx, w.records, tx, project, *issue)
 		if err != nil {
 			return err
 		}

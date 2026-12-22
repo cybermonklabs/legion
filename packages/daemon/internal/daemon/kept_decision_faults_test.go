@@ -469,7 +469,7 @@ func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
 	if err != nil {
 		r.fatalf("read the tree of catch-up row %d for a seek: %v", c.row.ID, err)
 	}
-	architect, err := noticeArchitect(tree.project, tree.issues, issue, c.notice, r.runner.holdsItsRole)
+	architect, err := noticeArchitect(tree.project, tree.issues, issue, c.notice, r.runner.holdsItsRole, tree.managers)
 	if err != nil {
 		return false, 0
 	}

@@ -181,12 +181,6 @@ type ChildRequest struct {
 	Issue   string `json:"issue"`
 }
 
-// architectGrant is the grant of an owner, the role claim.OwnsPlan names, which the plan routes
-// take (planOwner) and which every operation of a tree's architect takes too (architectForIssue):
-// today those are one set of grants, since each owner is an architect and each architect owns the
-// plans of its tree's issues. A release that makes an owner of another role splits them here: the
-// plan routes keep this check, and a tree architect's operations take a check of the architect
-// role, which claim.OwnsPlan then no longer names.
 func (s *server) architectGrant(w http.ResponseWriter, r *http.Request, id string) (credential.Grant, bool) {
 	grant, ok := s.redeem(w, r, id)
 	if !ok {
@@ -234,46 +228,53 @@ func (s *server) recordedIssue(ctx context.Context, issue string) (*record.Issue
 	return recorded, err
 }
 
-// ownedIssue reads the issue record and whether architect owns it, an architect of its tree now
-// (record.ArchitectOfTree), in one read-only transaction: the one rule of who owns an issue, which
-// the workflow holds the giver of a stored plan to at the issue's first step. owned is false where
-// the daemon has not recorded the issue.
 func (s *server) ownedIssue(ctx context.Context, issue string, architect claim.Token) (recorded *record.Issue, owned bool, err error) {
-	recorded, _, owned, err = s.readOwnedIssue(ctx, issue, architect, false)
-	return recorded, owned, err
-}
-
-// ownedIssueInTree is ownedIssue that also answers members, every record of the issue's tree, read
-// in the same transaction and judged over (record.ArchitectOfTreeIn): what childOfTree judges the
-// rest of its request over, so that request reads the tree once.
-func (s *server) ownedIssueInTree(ctx context.Context, issue string, architect claim.Token) (recorded *record.Issue, members []record.Issue, owned bool, err error) {
-	return s.readOwnedIssue(ctx, issue, architect, true)
-}
-
-// readOwnedIssue is ownedIssue, and with tree ownedIssueInTree.
-func (s *server) readOwnedIssue(ctx context.Context, issue string, architect claim.Token, tree bool) (recorded *record.Issue, members []record.Issue, owned bool, err error) {
 	if s.pool == nil || s.records == nil {
-		return nil, nil, false, errors.New("record dependencies are unavailable")
+		return nil, false, errors.New("record dependencies are unavailable")
 	}
-	err = store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	err = store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if recorded, err = s.records.Issue(ctx, tx, issue); err != nil || recorded == nil {
 			return err
 		}
-		if tree {
-			if members, err = s.records.TreeIssues(ctx, tx, recorded.Tree); err != nil {
-				return err
-			}
-			owned, err = record.ArchitectOfTreeIn(architect, *recorded, members)
+		owned, err = record.ArchitectOfTree(ctx, s.records, tx, architect, *recorded)
+		return err
+	})
+	return recorded, owned, err
+}
+
+// A rerun's authority is in the managing tree; the existing run and its holds remain in the environment tree.
+func (s *server) ownedIssueInTree(ctx context.Context, issue string, grant credential.Grant) (recorded *record.Issue, environment []record.Issue, owned, under bool, err error) {
+	if s.pool == nil || s.records == nil {
+		return nil, nil, false, false, errors.New("record dependencies are unavailable")
+	}
+	err = store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if recorded, err = s.records.Issue(ctx, tx, issue); err != nil || recorded == nil {
+			return err
+		}
+		tree, err := record.ReadManagingTree(ctx, s.records, tx, *recorded)
+		if err != nil {
+			return err
+		}
+		members, managers, err := record.ReadManagement(ctx, s.records, tx, tree)
+		if err != nil {
+			return err
+		}
+		if owned, err = record.ArchitectOfTreeIn(grant.Claim, *recorded, members, managers); err != nil || !owned {
+			return err
+		}
+		if under = record.OwnsUnder(members, tree, grant.Issue, *recorded, managers); !under {
+			return nil
+		}
+		if tree != recorded.Tree {
+			environment, err = s.records.TreeIssues(ctx, tx, recorded.Tree)
 		} else {
-			owned, err = record.ArchitectOfTree(ctx, s.records, tx, architect, *recorded)
+			environment = slices.DeleteFunc(members, func(member record.Issue) bool { return member.Tree != tree })
 		}
 		return err
 	})
-	if err != nil || recorded == nil {
-		return nil, nil, false, err
-	}
-	return recorded, members, owned, nil
+	return recorded, environment, owned, under, err
 }
 
 // treeMembers is every record of tree, read in one short read-only transaction: what a handler
@@ -2720,16 +2721,17 @@ var (
 		notOwner: "close_root ends the tree root %s; its root architect closes it"}
 )
 
-// rootArchitectOf says whether grant acts on recorded, an issue of its tree, as a route that only
-// the tree root's own architect takes: recorded is the root, and the grant's architect owns it
-// (architectOwns), which for the root only its own architect does. It writes the route's 403
-// otherwise.
 func (s *server) rootArchitectOf(w http.ResponseWriter, r *http.Request, grant credential.Grant, recorded record.Issue, route rootRoute) bool {
-	if !claim.IsTreeRoot(recorded.Key, grant.Tree) {
+	if !claim.IsTreeRoot(recorded.Key, recorded.Tree) {
 		s.writeFailure(w, r, http.StatusForbidden, route.code, fmt.Sprintf(route.forChild, grant.Tree)+route.rule)
 		return false
 	}
-	owns, err := s.owns(r.Context(), grant, recorded)
+	var owns bool
+	err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		owns, err = record.ArchitectOfManagingRoot(ctx, s.records, tx, grant.Claim, recorded)
+		return err
+	})
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read issue tree membership")
 		return false
@@ -2988,12 +2990,12 @@ func (s *server) childOfTree(w http.ResponseWriter, r *http.Request) (treeChild,
 	if !s.issueOfOwnProject(w, r, req.Issue) {
 		return treeChild{}, false
 	}
-	recorded, members, owned, err := s.ownedIssueInTree(r.Context(), req.Issue, grant.Claim)
+	recorded, members, owned, under, err := s.ownedIssueInTree(r.Context(), req.Issue, grant)
 	if s.notOwned(w, r, recorded, owned, err) || s.notRecorded(w, r, recorded) {
 		return treeChild{}, false
 	}
 	child := *recorded
-	if !record.OwnsUnder(members, child.Tree, grant.Issue, child) {
+	if !under {
 		s.notUnder(w, r, "rerun_child", child.Key, grant)
 		return treeChild{}, false
 	}

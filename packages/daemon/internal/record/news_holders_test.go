@@ -23,7 +23,22 @@ func storedReaderRun(t *testing.T, tx pgx.Tx, issue string, place StepPlace, rol
 }
 
 // noPhaseRows holds no report or open run. Before a start, the assigned step name is its holder.
-type noPhaseRows struct{ Store }
+type noPhaseRows struct {
+	Store
+	members []Issue
+}
+
+func (s noPhaseRows) TreeIssues(context.Context, pgx.Tx, string) ([]Issue, error) {
+	return s.members, nil
+}
+
+func (noPhaseRows) IssueManagers(context.Context, pgx.Tx, []string) (map[string]Manager, error) {
+	return nil, nil
+}
+
+func (noPhaseRows) ManagedIssues(context.Context, pgx.Tx, string) ([]Issue, error) {
+	return nil, nil
+}
 
 func (noPhaseRows) Phases(context.Context, pgx.Tx, string) ([]PhaseRow, error) {
 	return nil, nil
@@ -208,7 +223,7 @@ func TestOnlyARunningAcceptanceStepIsHeldByTheOwningArchitect(t *testing.T) {
 			}
 			top := Issue{Key: root, Project: "LEGION", Tree: root, Phase: phase.AwaitingChildren}
 			claims := NewNewsClaims(top, &NewsFacts{Members: []Issue{top, member}}).WithLiveView(func(claim.Token) bool { return true })
-			holder, held, err := claims.HolderOf(t.Context(), nil, noPhaseRows{}, member, steps[0].RunsAsAgent)
+			holder, held, err := claims.HolderOf(t.Context(), nil, noPhaseRows{members: []Issue{top, member}}, member, steps[0].RunsAsAgent)
 			if err != nil {
 				t.Fatalf("the holder of %s's acceptance: %v", child, err)
 			}

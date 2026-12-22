@@ -30,7 +30,7 @@ func TestAParentlessChildsCloseAndStatusChangeReachTheTreeRoot(t *testing.T) {
 	}
 	for _, kind := range []NoticeKind{"child-closed", "child-status"} {
 		t.Run(string(kind), func(t *testing.T) {
-			if got := OwningIssue("legion", tree, tree[orphan], NoticeStartsAtParent(kind, claim.RoleArchitect), runs); got != root {
+			if got := OwningIssue("legion", tree, tree[orphan], NoticeStartsAtParent(kind, claim.RoleArchitect), runs, nil); got != root {
 				t.Fatalf("a %s notice of the parentless child %s goes to the architect of %s, want the tree root %s's", kind, orphan, got, root)
 			}
 		})
@@ -56,7 +56,7 @@ func TestEveryPhaseFinishedStartsAtItsIssue(t *testing.T) {
 	runs := func(token claim.Token) bool {
 		return token == architectToken(t, root) || token == architectToken(t, child)
 	}
-	if got := OwningIssue("legion", tree, tree[root], NoticeStartsAtParent("phase-finished", ""), runs); got != root {
+	if got := OwningIssue("legion", tree, tree[root], NoticeStartsAtParent("phase-finished", ""), runs, nil); got != root {
 		t.Errorf("the phase-finished of the gate's opening of the root %s goes to the architect of %s, want the root's own", root, got)
 	}
 }
@@ -85,7 +85,7 @@ func TestMergeNoticesStartAtDifferentIssues(t *testing.T) {
 		if fromParent != tc.fromParent {
 			t.Errorf("%s on %s: starts at parent = %t, want %t", tc.kind, tc.issue, fromParent, tc.fromParent)
 		}
-		if got := OwningIssue("legion", tree, tree[tc.issue], fromParent, runs); got != tc.want {
+		if got := OwningIssue("legion", tree, tree[tc.issue], fromParent, runs, nil); got != tc.want {
 			t.Errorf("%s on %s: architect owns %s, want %s", tc.kind, tc.issue, got, tc.want)
 		}
 	}

@@ -640,14 +640,11 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 			catchUp.Gates = append(catchUp.Gates, stated)
 		}
 	}
-	members, err := store.TreeIssues(ctx, tx, issue.Tree)
+	members, managers, err := record.ReadManagement(ctx, store, tx, issue.Tree)
 	if err != nil {
 		return record.CatchUpTree{}, "", err
 	}
-	owned := map[string]bool{issue.Key: true}
-	for _, under := range record.Beneath(issue, members) {
-		owned[under.Key] = true
-	}
+	owned := record.OwnedBeneath(issue, members, managers)
 	var stepKeys []string
 	for _, member := range members {
 		if owned[member.Key] && member.Phase == phase.Step {
@@ -731,7 +728,7 @@ func awaitingAcceptance(ctx context.Context, tx pgx.Tx, store record.Store, issu
 	if err != nil {
 		return nil, err
 	}
-	walk, err := record.ReadOwnerWalk(ctx, store, tx, project, issue.Tree)
+	walk, err := record.ReadOwnerWalkOfTree(ctx, store, tx, project, issue.Tree)
 	if err != nil {
 		return nil, err
 	}

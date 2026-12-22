@@ -16,23 +16,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-func (e *Engine) TakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn) (record.TakeIn, *intake.Refusal, error) {
+func (e *Engine) TakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn, earlier *record.TakeIn) (record.TakeIn, *intake.Refusal, error) {
 	refuse := func(code, reason string) (record.TakeIn, *intake.Refusal, error) {
 		return record.TakeIn{}, intake.TakeInRefused(f.Issue.Key, f.Tree, code, reason), nil
 	}
-	parent, err := e.store.Issue(ctx, tx, f.Parent)
-	if err != nil {
-		return record.TakeIn{}, nil, err
-	}
-	if parent == nil || parent.Tree != f.Tree || f.Parent == f.Issue.Key {
-		return refuse("ISSUE_OUTSIDE_TREE", f.Parent+" is not an eligible parent in that tree")
-	}
-	owned, err := record.ArchitectAbove(ctx, e.store, tx, f.Architect, *parent)
-	if err != nil {
-		return record.TakeIn{}, nil, err
-	}
-	if !owned {
-		return record.TakeIn{}, &intake.Refusal{Status: 403, Code: "ISSUE_OUTSIDE_TREE", Message: "the architect does not own " + f.Parent}, nil
+	if earlier != nil && (earlier.Issue != f.Issue.Key || earlier.Tree != f.Tree || earlier.Parent != f.Parent) {
+		return refuse("OPERATION_REUSED", "the operation belongs to a different takeover request")
 	}
 	architects, err := e.store.RoleClaims(ctx, tx, []claim.Token{f.Architect})
 	if err != nil {
@@ -60,14 +49,65 @@ func (e *Engine) TakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn) (record
 	if err != nil {
 		return record.TakeIn{}, nil, err
 	}
-	r := core.AcquireRequest{Issue: f.Issue.Key, Tree: f.Tree, Done: f.Issue.Status == record.DoneStatus, IncludeChildren: f.IncludeChildren}
+	keys := make([]string, 0, len(f.Descendants)+len(f.Chain)+2)
+	keys = append(keys, f.Issue.Key)
+	keys = append(keys, f.Chain...)
+	if f.Parent != "" {
+		keys = append(keys, f.Parent)
+	}
+	for _, child := range f.Descendants {
+		keys = append(keys, child.Key)
+	}
+	managers, err := e.store.IssueManagers(ctx, tx, keys)
+	if err != nil {
+		return record.TakeIn{}, nil, err
+	}
+	parent := root
+	if f.Parent != "" {
+		parent, err = e.store.Issue(ctx, tx, f.Parent)
+		if err != nil {
+			return record.TakeIn{}, nil, err
+		}
+		if parent == nil || record.ManagingTree(*parent, managers) != f.Tree || f.Parent == f.Issue.Key {
+			return refuse("ISSUE_OUTSIDE_TREE", f.Parent+" is not an eligible parent in that tree")
+		}
+		owned, err := record.ArchitectAbove(ctx, e.store, tx, f.Architect, *parent)
+		if err != nil {
+			return record.TakeIn{}, nil, err
+		}
+		if !owned {
+			return record.TakeIn{}, &intake.Refusal{Status: 403, Code: "ISSUE_OUTSIDE_TREE", Message: "the architect does not own " + f.Parent}, nil
+		}
+	}
+	manager := managers[f.Issue.Key]
+	revision, err := e.store.ManagementRevision(ctx, tx, f.Issue.Key)
+	if err != nil {
+		return record.TakeIn{}, nil, err
+	}
+	r := core.AcquireRequest{Issue: f.Issue.Key, Tree: f.Tree, Within: manager.Tree, Done: f.Issue.Status == record.DoneStatus,
+		IncludeChildren: f.IncludeChildren, Operation: f.Operation, Parent: f.Parent, Revision: revision}
 	if issuer != nil {
-		r.Within = issuer.Tree
+		r.Within = record.ManagingTree(*issuer, managers)
 		r.Done = r.Done || issuer.Status == record.DoneStatus
 	}
-	t := record.TakeIn{Operation: f.Operation, Issue: f.Issue.Key, Tree: f.Tree, Parent: f.Parent,
+	t := record.TakeIn{Operation: f.Operation, Issue: f.Issue.Key, Tree: f.Tree, Parent: f.Parent, Kind: record.TakeInKindTakeIn,
 		ExpectedParent: f.Issue.Parent, Session: f.Session, Task: f.Task, IncludeChildren: f.IncludeChildren}
+	if earlier != nil && earlier.Revision == r.Revision {
+		for _, session := range earlier.Acknowledged {
+			r.Acknowledgements = append(r.Acknowledgements, core.AcquireAcknowledgement{
+				Operation: earlier.Operation, Issue: earlier.Issue, Tree: earlier.Tree, Parent: earlier.Parent,
+				Revision: earlier.Revision, Session: session,
+			})
+		}
+	}
 	census := newTakeInCensus(f.Issue, issuer)
+	census.managers = managers
+	if census.managers == nil {
+		census.managers = make(map[string]record.Manager, len(keys))
+	}
+	for _, key := range keys {
+		census.managers[key] = managers[key]
+	}
 	for _, child := range f.Descendants {
 		r.Children = append(r.Children, child.Key)
 		if claim.KeyOfProject(parent.Project, child.Key) {
@@ -75,9 +115,10 @@ func (e *Engine) TakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn) (record
 			census.shown[child.Key] = child
 		}
 	}
+	takeoverIssues := len(census.reserved)
 	slices.Sort(r.Children)
 	if !r.Done && r.Within != r.Tree {
-		held, err := e.readTakeInCensus(ctx, tx, f, *parent, *root, census, &r)
+		held, err := e.readTakeInCensus(ctx, tx, f, *root, census, &r)
 		if err != nil {
 			return record.TakeIn{}, nil, err
 		}
@@ -89,6 +130,9 @@ func (e *Engine) TakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn) (record
 	switch d.Outcome {
 	case core.AcquireTaken:
 		t.State = record.TakeInTaken
+		if r.Revision != 0 {
+			t.Kind = record.TakeInKindTakeover
+		}
 		return t, nil, nil
 	case core.AcquireClosed:
 		return refuse("ISSUE_DONE", d.Holder)
@@ -97,12 +141,17 @@ func (e *Engine) TakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn) (record
 	case core.AcquireHeld:
 		return refuse("TAKE_IN_HELD", d.Holder+" holds the work")
 	case core.AcquireUnacknowledged:
-		return refuse("TAKE_IN_HELD", d.Holder+" holds the work until it acknowledges the takeover")
-	case core.AcquireTakeOver:
-		return refuse("TAKE_IN_HELD", "a takeover of work that runs or has another tree's plan is not built yet")
+		return refuse("TAKE_IN_HELD", fmt.Sprintf("%s holds the work until it acknowledges this takeover with acknowledge_takeover: operation %s, issue %s, tree %s, parent %s, revision %d",
+			d.Holder, f.Operation, f.Issue.Key, f.Tree, takeoverParent(f.Parent), r.Revision))
 	case core.AcquireChildren:
 		return refuse("TAKE_IN_CHILDREN", "open descendants require includeChildren: "+d.Holder)
-	case core.AcquireTake:
+	case core.AcquireTake, core.AcquireTakeOver:
+		if earlier != nil && earlier.Revision != r.Revision {
+			return refuse("ISSUE_CHANGED", fmt.Sprintf("the management revision is %d, not %d; use a new operation", r.Revision, earlier.Revision))
+		}
+		if d.Outcome == core.AcquireTake && f.Parent == "" {
+			return refuse("TAKE_IN_PARENT_REQUIRED", "an unplanned issue joins a tree as a child of a parent you name")
+		}
 		block, found, err := e.takeInBlock(ctx, tx, *parent, f.Task)
 		if err != nil {
 			return record.TakeIn{}, nil, err
@@ -110,30 +159,33 @@ func (e *Engine) TakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn) (record
 		if !found {
 			return refuse("TAKE_IN_TASK_NOT_FOUND", fmt.Sprintf("the plan in force for %s has no task %q", parent.Key, f.Task))
 		}
-		t.State, t.Issues, t.BlockID = record.TakeInPending, census.reserved, block
+		t.State, t.Issues, t.BlockID, t.Revision = record.TakeInPending, census.reserved, block, r.Revision
+		if d.Outcome == core.AcquireTakeOver {
+			t.Kind, t.Issues = record.TakeInKindTakeover, t.Issues[:takeoverIssues]
+			if earlier != nil {
+				t.Acknowledged = earlier.Acknowledged
+			}
+		}
 		return t, nil, nil
 	default:
 		return record.TakeIn{}, nil, fmt.Errorf("unexpected take-in decision %q", d.Outcome)
 	}
 }
 
-// takeInCensus is what one take-in reserves, in the order it finds it, and what it reads on the
-// way. Nothing the take-in reads writes, so one read of a record, of a tree's members, of a tree's
-// liveness or of its lifecycle answers for the whole take-in.
 type takeInCensus struct {
 	reserved []string
 	seen     map[string]bool
 	shown    map[string]dispatch.Issue
 	records  map[string]*record.Issue
 	walked   map[string]bool
-	live     map[string]bool
 	cleaning map[string]bool
+	managers map[string]record.Manager
 }
 
 func newTakeInCensus(issue dispatch.Issue, recorded *record.Issue) *takeInCensus {
 	c := &takeInCensus{seen: map[string]bool{}, shown: map[string]dispatch.Issue{issue.Key: issue},
 		records: map[string]*record.Issue{issue.Key: recorded}, walked: map[string]bool{},
-		live: map[string]bool{}, cleaning: map[string]bool{}}
+		cleaning: map[string]bool{}}
 	c.reserve(issue.Key)
 	return c
 }
@@ -145,11 +197,8 @@ func (c *takeInCensus) reserve(key string) {
 	}
 }
 
-// readTakeInCensus reads what holds each issue the take-in would move, and names an issue the
-// taking tree already manages. A member's own members are part of the members it was found with,
-// so they are not walked again.
-func (e *Engine) readTakeInCensus(ctx context.Context, tx pgx.Tx, f intake.TakeIn, parent, root record.Issue, c *takeInCensus, r *core.AcquireRequest) (string, error) {
-	project, err := claim.ProjectToken(parent.Project)
+func (e *Engine) readTakeInCensus(ctx context.Context, tx pgx.Tx, f intake.TakeIn, root record.Issue, c *takeInCensus, r *core.AcquireRequest) (string, error) {
+	project, err := claim.ProjectToken(root.Project)
 	if err != nil {
 		return "", err
 	}
@@ -165,10 +214,14 @@ func (e *Engine) readTakeInCensus(ctx context.Context, tx pgx.Tx, f intake.TakeI
 				return "", err
 			}
 		}
-		issue := record.Issue{Key: key, Project: parent.Project, Parent: c.shown[key].Parent}
+		issue := record.Issue{Key: key, Project: root.Project, Parent: c.shown[key].Parent}
 		if stored != nil {
 			issue = *stored
-			if issue.Tree == root.Tree {
+			managed, err := e.takeInManagingTree(ctx, tx, issue, c)
+			if err != nil {
+				return "", err
+			}
+			if managed == root.Tree {
 				return key + " is already managed in the taking tree", nil
 			}
 			if !c.walked[key] {
@@ -198,7 +251,14 @@ func (e *Engine) readTakeInCensus(ctx context.Context, tx pgx.Tx, f intake.TakeI
 		if err != nil {
 			return "", err
 		}
-		if ancestor != nil && ancestor.Tree != r.Tree && !c.seen[ancestor.Key] {
+		if ancestor != nil && !c.seen[ancestor.Key] {
+			managed, err := e.takeInManagingTree(ctx, tx, *ancestor, c)
+			if err != nil {
+				return "", err
+			}
+			if managed == r.Tree || r.Revision > 0 && managed != r.Within {
+				break
+			}
 			if err := e.takeInManager(ctx, tx, project, *ancestor, c, r); err != nil {
 				return "", err
 			}
@@ -216,6 +276,10 @@ func (e *Engine) takeInMembers(ctx context.Context, tx pgx.Tx, issue record.Issu
 }
 
 func (e *Engine) takeInHolders(ctx context.Context, tx pgx.Tx, project string, issue record.Issue, shown dispatch.Issue, c *takeInCensus, r *core.AcquireRequest) error {
+	managed, err := e.takeInManagingTree(ctx, tx, issue, c)
+	if err != nil {
+		return err
+	}
 	if shown.Claim != nil {
 		r.Claims = append(r.Claims, core.AcquireClaim{Issue: issue.Key, Role: "Dispatch holder", Token: shown.Claim.Holder(), State: "claimed", Kind: core.AcquireHolds})
 	}
@@ -224,6 +288,9 @@ func (e *Engine) takeInHolders(ctx context.Context, tx pgx.Tx, project string, i
 		return err
 	}
 	for _, start := range starts {
+		if start.Role == claim.RoleArchitect && managed != issue.Tree {
+			continue
+		}
 		if issue.Tree == "" || start.Generation == issue.GenerationOf("start", start.Role) {
 			r.Starts = append(r.Starts, core.AcquireStart{Issue: issue.Key, Role: string(start.Role), Acting: start.Acting, Kind: acquireKind(start.Role)})
 		}
@@ -233,6 +300,9 @@ func (e *Engine) takeInHolders(ctx context.Context, tx pgx.Tx, project string, i
 		return err
 	}
 	for _, candidate := range claims {
+		if candidate.Role == claim.RoleArchitect && managed != issue.Tree {
+			continue
+		}
 		run, err := e.store.RoleRun(ctx, tx, candidate.Token, issue, candidate.Role)
 		if err != nil {
 			return err
@@ -241,7 +311,7 @@ func (e *Engine) takeInHolders(ctx context.Context, tx pgx.Tx, project string, i
 			r.Claims = append(r.Claims, acquireClaim(issue.Key, candidate.Role, candidate.Token, run.Claim))
 		}
 	}
-	if issue.Tree != "" && issue.Tree != issue.Key {
+	if managed != "" && (managed != issue.Key || issue.Tree != managed) {
 		if err := e.takeInManager(ctx, tx, project, issue, c, r); err != nil {
 			return err
 		}
@@ -275,7 +345,10 @@ func (e *Engine) takeInHolders(ctx context.Context, tx pgx.Tx, project string, i
 				return err
 			}
 			if owner != nil {
-				key = owner.Tree
+				key, err = e.takeInManagingTree(ctx, tx, *owner, c)
+				if err != nil {
+					return err
+				}
 			}
 			if !slices.Contains(r.PlannedBy, key) {
 				r.PlannedBy = append(r.PlannedBy, key)
@@ -288,11 +361,10 @@ func (e *Engine) takeInHolders(ctx context.Context, tx pgx.Tx, project string, i
 func acquireClaim(issue string, role claim.Role, token claim.Token, c *record.RoleClaim) core.AcquireClaim {
 	held := supervise.Claim{State: c.State, Generation: c.Launch, LastStartRow: c.LastStartRow}
 	return core.AcquireClaim{Token: string(token), Issue: issue, Role: string(role), Session: c.Session, State: string(c.State),
-		Unstarted: held.Unstarted(), Kind: acquireKind(role)}
+		Unstarted: held.Unstarted() || role == claim.RoleArchitect && c.Session == "" && !supervise.HoldsRole(c.State, c.SuspendedBy),
+		Kind:      acquireKind(role)}
 }
 
-// acquireKind is what a claim or start of role is to the issue's work: its architect manages it,
-// and every other role works a step of it.
 func acquireKind(role claim.Role) core.AcquireKind {
 	if role == claim.RoleArchitect {
 		return core.AcquireManages
@@ -301,24 +373,9 @@ func acquireKind(role claim.Role) core.AcquireKind {
 }
 
 func (e *Engine) takeInManager(ctx context.Context, tx pgx.Tx, project string, issue record.Issue, c *takeInCensus, r *core.AcquireRequest) error {
-	if c.seen[issue.Tree] {
-		return nil
-	}
-	live, read := c.live[issue.Tree]
-	if !read {
-		root, err := e.store.Issue(ctx, tx, issue.Tree)
-		if err != nil {
-			return err
-		}
-		if root != nil {
-			if live, err = record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps); err != nil {
-				return err
-			}
-		}
-		c.live[issue.Tree] = live
-	}
-	if !live {
-		return nil
+	managed, err := e.takeInManagingTree(ctx, tx, issue, c)
+	if err != nil || managed == "" || managed == r.Tree {
+		return err
 	}
 	key, err := e.owningArchitect(ctx, tx, issue)
 	if err != nil {
@@ -334,10 +391,22 @@ func (e *Engine) takeInManager(ctx context.Context, tx pgx.Tx, project string, i
 	}
 	if c := claims[token]; c != nil && c.State != supervise.StateRetired {
 		r.Claims = append(r.Claims, acquireClaim(key, claim.RoleArchitect, token, c))
-	} else {
-		r.Claims = append(r.Claims, core.AcquireClaim{Token: string(token), Issue: key, Role: string(claim.RoleArchitect), State: "managing live tree", Kind: core.AcquireManages})
 	}
 	return nil
+}
+
+func (e *Engine) takeInManagingTree(ctx context.Context, tx pgx.Tx, issue record.Issue, census *takeInCensus) (string, error) {
+	if _, found := census.managers[issue.Key]; !found {
+		managers, err := e.store.IssueManagers(ctx, tx, []string{issue.Key})
+		if err != nil {
+			return "", err
+		}
+		census.managers[issue.Key] = managers[issue.Key]
+	}
+	if census.managers[issue.Key].Tree == "" {
+		return issue.Tree, nil
+	}
+	return record.ManagingTree(issue, census.managers), nil
 }
 
 func (e *Engine) takeInBlock(ctx context.Context, tx pgx.Tx, parent record.Issue, name string) (string, bool, error) {

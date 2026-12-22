@@ -9,12 +9,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
+type TakeInKind string
+
+const (
+	TakeInKindTakeIn   TakeInKind = "take_in"
+	TakeInKindTakeover TakeInKind = "takeover"
+)
+
 type TakeInState string
 
 const (
-	TakeInPending TakeInState = "pending"
-	TakeInTaken   TakeInState = "taken"
-	TakeInRefused TakeInState = "refused"
+	TakeInPending      TakeInState = "pending"
+	TakeInTaken        TakeInState = "taken"
+	TakeInRefused      TakeInState = "refused"
+	TakeInAcknowledged TakeInState = "acknowledged"
 )
 
 type TakeIn struct {
@@ -24,15 +32,18 @@ type TakeIn struct {
 	IncludeChildren                bool
 	Issues                         []string
 	State                          TakeInState
+	Kind                           TakeInKind
+	Revision                       uint64
+	Acknowledged                   []string
 	RefusalCode, RefusalMessage    string
 }
 
 func (s *Postgres) TakeIn(ctx context.Context, tx pgx.Tx, operation string) (*TakeIn, error) {
 	t := TakeIn{Operation: operation}
-	err := tx.QueryRow(ctx, `select issue, tree, parent, expected_parent, session, task, block_id, include_children, issues,
-		state, refusal_code, refusal_message from take_ins where operation = $1`, operation).Scan(
+	err := tx.QueryRow(ctx, `select issue, tree, coalesce(parent, ''), expected_parent, session, task, block_id, include_children, issues,
+		state, kind, revision, acknowledged, refusal_code, refusal_message from take_ins where operation = $1`, operation).Scan(
 		&t.Issue, &t.Tree, &t.Parent, &t.ExpectedParent, &t.Session, &t.Task, &t.BlockID, &t.IncludeChildren, &t.Issues,
-		&t.State, &t.RefusalCode, &t.RefusalMessage)
+		&t.State, &t.Kind, &t.Revision, &t.Acknowledged, &t.RefusalCode, &t.RefusalMessage)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -43,11 +54,31 @@ func (s *Postgres) TakeIn(ctx context.Context, tx pgx.Tx, operation string) (*Ta
 }
 
 func (s *Postgres) PutTakeIn(ctx context.Context, tx pgx.Tx, t TakeIn) error {
+	if t.Kind == "" {
+		t.Kind = TakeInKindTakeIn
+	}
+	if t.State == "" {
+		t.State = TakeInPending
+	}
 	tag, err := tx.Exec(ctx, `insert into take_ins (operation, issue, tree, parent, expected_parent, session, task,
-		block_id, include_children, issues, state) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'pending')`,
-		t.Operation, t.Issue, t.Tree, t.Parent, t.ExpectedParent, t.Session, t.Task, t.BlockID, t.IncludeChildren, t.Issues)
+		block_id, include_children, issues, state, kind, revision, acknowledged)
+		values ($1, $2, $3, nullif($4, ''), $5, $6, $7, $8, $9, $10, $11, $12, $13, coalesce($14::text[], '{}'))
+		on conflict (operation) do update set expected_parent = excluded.expected_parent, session = excluded.session,
+		task = excluded.task, block_id = excluded.block_id, include_children = excluded.include_children,
+		issues = excluded.issues, state = excluded.state, kind = excluded.kind, acknowledged = excluded.acknowledged
+		where take_ins.state = 'acknowledged'
+		and (take_ins.issue, take_ins.tree, take_ins.parent, take_ins.revision)
+		    is not distinct from (excluded.issue, excluded.tree, excluded.parent, excluded.revision)`,
+		t.Operation, t.Issue, t.Tree, t.Parent, t.ExpectedParent, t.Session, t.Task, t.BlockID, t.IncludeChildren,
+		t.Issues, t.State, t.Kind, t.Revision, t.Acknowledged)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("take-in operation %s already recorded", t.Operation)
+	}
 	noteRowsWritten(ctx, tag)
-	return err
+	return nil
 }
 
 func (s *Postgres) SettleTakeIn(ctx context.Context, tx pgx.Tx, t TakeIn, moved map[string]uint64) error {
@@ -61,9 +92,10 @@ func (s *Postgres) SettleTakeIn(ctx context.Context, tx pgx.Tx, t TakeIn, moved 
 	}
 	tag, err := tx.Exec(ctx, `update take_ins set state = $2, generation = $3, moved = $4,
 		refusal_code = $5, refusal_message = $6,
-		issues = case when $2 = 'taken' then array(select unnest(issues) union select jsonb_object_keys($4) order by 1) else issues end
+		issues = case when $2 <> 'taken' then issues when kind = 'takeover' then $7::text[]
+			else array(select unnest(issues) union select jsonb_object_keys($4) order by 1) end
 		where operation = $1 and state = 'pending'`,
-		t.Operation, t.State, generation, moved, t.RefusalCode, t.RefusalMessage)
+		t.Operation, t.State, generation, moved, t.RefusalCode, t.RefusalMessage, t.Issues)
 	noteRowsWritten(ctx, tag)
 	return err
 }
@@ -78,7 +110,7 @@ func (s *Postgres) TakeInHolds(ctx context.Context, tx pgx.Tx, issues []Issue) (
 	}
 	rows, err := tx.Query(ctx, `select i.key, t.tree, t.state from take_ins t
 		cross join unnest(t.issues) k(key) join issues i using (key)
-		where t.issues && $1::text[] and i.key = any($1::text[]) and t.state in ('pending','taken')
+		where t.issues && $1::text[] and i.key = any($1::text[]) and t.kind = 'take_in' and t.state in ('pending','taken')
 		and (t.state = 'pending' or (i.tree = t.tree and (t.moved->>i.key)::bigint <= i.generation and i.phase = 'admitted'))`, keys)
 	if err != nil {
 		return nil, nil, err
@@ -108,7 +140,7 @@ func (s *Postgres) TakeInHolds(ctx context.Context, tx pgx.Tx, issues []Issue) (
 func (s *Postgres) TakenIn(ctx context.Context, tx pgx.Tx, issue Issue) (bool, error) {
 	var taken bool
 	err := tx.QueryRow(ctx, `select exists (select 1 from take_ins
-		where state = 'taken' and issues @> array[$1::text] and tree = $2 and (moved->>$1)::bigint <= $3)`,
+		where kind = 'take_in' and state = 'taken' and issues @> array[$1::text] and tree = $2 and (moved->>$1)::bigint <= $3)`,
 		issue.Key, issue.Tree, issue.Generation).Scan(&taken)
 	return taken, err
 }
@@ -131,4 +163,73 @@ func (s *Postgres) TakeInStarts(ctx context.Context, tx pgx.Tx, issue string) ([
 		err := row.Scan(&start.Role, &start.Generation, &start.Acting)
 		return start, err
 	})
+}
+
+func (s *Postgres) ManagementRevision(ctx context.Context, tx pgx.Tx, issue string) (uint64, error) {
+	var revision uint64
+	err := tx.QueryRow(ctx, `select count(*) from take_ins where kind = 'takeover' and state = 'taken'
+		and issues @> array[$1::text]`, issue).Scan(&revision)
+	return revision, err
+}
+
+func (s *Postgres) PutTakeoverReading(ctx context.Context, tx pgx.Tx, issue, parent, status string, seq int64) error {
+	tag, err := tx.Exec(ctx, `update issues set parent = nullif($2, ''), status = $3, dispatch_status = $3, last_dispatch_seq = $4
+		where key = $1 and last_dispatch_seq <= $4`, issue, parent, status, seq)
+	if err == nil && tag.RowsAffected() != 0 {
+		noteIssueWrite(ctx, issue)
+	}
+	return err
+}
+
+func (s *Postgres) MoveTakeoverEnvironment(ctx context.Context, tx pgx.Tx, issue Issue, tree, project string) error {
+	oldTree := issue.Tree
+	tag, err := tx.Exec(ctx, `update issues set tree = $2, project = $3, linger_until = null, ancestry = '{}',
+		slot_binding_tree = case when slot_binding_tree = $4 and slot_binding_generation = generation then $2 else slot_binding_tree end
+		where key = $1 and tree = $4`, issue.Key, tree, project, oldTree)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 0 {
+		noteIssueWrite(ctx, issue.Key)
+	}
+	architectGeneration := issue.GenerationOf("start", claim.RoleArchitect)
+	issue.Tree = tree
+	_, err = tx.Exec(ctx, `update outbox
+		set payload = payload || jsonb_build_object('tree', $2::text, 'generation', $4::bigint)
+		where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'tree' = $3
+		  and payload->>'generation' = case when payload->>'role' = 'architect' then $5 else $6 end`,
+		issue.Key, tree, oldTree, issue.GenerationOf("start", claim.RoleArchitect),
+		fmt.Sprint(architectGeneration), fmt.Sprint(issue.Generation))
+	return err
+}
+
+func (s *Postgres) DeleteIssueManagers(ctx context.Context, tx pgx.Tx, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	tag, err := tx.Exec(ctx, `delete from issue_managers where issue = any($1)`, keys)
+	noteRowsWritten(ctx, tag)
+	return err
+}
+
+func (s *Postgres) TakeoversWaitingFor(ctx context.Context, tx pgx.Tx, issues []string) ([]string, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `select distinct operation::text from issue_managers where issue = any($1::text[])
+		or issue in (select tree from issues where key = any($1::text[])) order by 1`, issues)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+func (s *Postgres) TakeoverClaimsEnding(ctx context.Context, tx pgx.Tx, issues []string) ([]string, error) {
+	rows, err := tx.Query(ctx, `select distinct o.issue from outbox o join claims c on c.token = o.payload->>'claim'
+		where o.issue = any($1::text[]) and o.kind = 'supervise' and o.payload->>'op' = 'forget_session'
+		  and c.session = o.payload->>'session'`, issues)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }

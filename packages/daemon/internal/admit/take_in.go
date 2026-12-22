@@ -13,10 +13,18 @@ func (a *operation) reserveTakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeI
 	if f.Operation == "" {
 		return nil, nil, nil
 	}
-	if earlier, err := a.store.TakeIn(ctx, tx, f.Operation); err != nil || earlier != nil {
+	earlier, err := a.store.TakeIn(ctx, tx, f.Operation)
+	if err != nil {
 		return nil, nil, err
 	}
-	take, refused, err := a.engine.TakeIn(ctx, tx, f)
+	if earlier != nil && earlier.State != record.TakeInAcknowledged {
+		if earlier.Issue != f.Issue.Key || earlier.Tree != f.Tree || earlier.Parent != f.Parent ||
+			earlier.Session != f.Session || earlier.Task != f.Task || earlier.IncludeChildren != f.IncludeChildren {
+			return nil, intake.TakeInRefused(f.Issue.Key, f.Tree, "OPERATION_REUSED", "the operation belongs to a different take-in request"), nil
+		}
+		return nil, nil, nil
+	}
+	take, refused, err := a.engine.TakeIn(ctx, tx, f, earlier)
 	if err != nil || refused != nil || take.State == record.TakeInTaken {
 		return nil, refused, err
 	}
@@ -42,8 +50,21 @@ func (a *operation) settleTakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn
 		if err := a.store.SettleTakeIn(ctx, tx, *take, nil); err != nil {
 			return nil, nil, err
 		}
-		return nil, nil, a.enqueue(ctx, tx, take.Parent, record.Notice{Kind: record.TakeInRefusedNotice, Claim: f.Architect,
+		recipient := take.Parent
+		if recipient == "" {
+			recipient = take.Tree
+		}
+		return nil, nil, a.enqueue(ctx, tx, recipient, record.Notice{Kind: record.TakeInRefusedNotice, Claim: f.Architect,
 			Reason: fmt.Sprintf("Take-in of %s was refused: %s. %s", take.Issue, take.RefusalCode, take.RefusalMessage)}, a.now())
+	}
+	if take.Kind == record.TakeInKindTakeover {
+		take.Issues = f.Issues
+		moved, err := a.engine.TakeOver(ctx, tx, *take, f.Architect, f.Readings)
+		if err != nil {
+			return nil, nil, err
+		}
+		take.State = record.TakeInTaken
+		return nil, nil, a.store.SettleTakeIn(ctx, tx, *take, moved)
 	}
 	root, err := a.store.Issue(ctx, tx, take.Tree)
 	if err != nil {
@@ -58,6 +79,13 @@ func (a *operation) settleTakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn
 	}
 	moved, released, err := a.engine.AdoptTakenIn(ctx, tx, *root, *take, readings)
 	if err != nil {
+		return nil, nil, err
+	}
+	movedKeys := make([]string, 0, len(moved))
+	for key := range moved {
+		movedKeys = append(movedKeys, key)
+	}
+	if err := a.store.DeleteIssueManagers(ctx, tx, movedKeys); err != nil {
 		return nil, nil, err
 	}
 	take.State = record.TakeInTaken

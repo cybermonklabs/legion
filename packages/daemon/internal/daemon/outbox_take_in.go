@@ -2,50 +2,59 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func (r *outbox) takeIn(ctx context.Context, row record.OutboxRow, write record.TakeInWrite) error {
 	var take *record.TakeIn
-	var known map[string]bool
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		take, err = r.records.TakeIn(ctx, tx, write.Operation)
-		if err != nil || take == nil || take.State != record.TakeInPending {
-			return err
-		}
-		issues, err := r.records.IssuesOf(ctx, tx, r.dispatchProject, take.Issues)
-		if err != nil {
-			return err
-		}
-		known = make(map[string]bool, len(issues))
-		for _, issue := range issues {
-			known[issue.Key] = true
-		}
-		return nil
+		return err
 	}); err != nil || take == nil || take.State != record.TakeInPending {
 		return err
 	}
-	answer, err := r.dispatch.TakeIn(ctx, row.Issue, dispatch.TakeInRequest{
-		Parent: take.Parent, ExpectedParent: take.ExpectedParent, Tree: take.Tree, Session: take.Session,
-		Operation: take.Operation, BlockID: take.BlockID, IncludeChildren: take.IncludeChildren,
-	})
+	request := dispatch.TakeInRequest{ExpectedParent: take.ExpectedParent, Tree: take.Tree, Session: take.Session,
+		Operation: take.Operation, BlockID: take.BlockID, IncludeChildren: take.IncludeChildren}
+	if take.Parent != "" {
+		request.Parent = &take.Parent
+	}
+	receipt := dispatch.TakeInReceipt{Operation: take.Operation, Session: take.Session, BlockID: take.BlockID, Tree: take.Tree}
+	takeover := take.Kind == record.TakeInKindTakeover
+	if takeover {
+		request.Kind, request.ExpectedRevision, request.Acknowledged = string(take.Kind), take.Revision, take.Acknowledged
+		receipt.Kind, receipt.Revision = request.Kind, take.Revision+1
+	}
+	answer, err := r.dispatch.TakeIn(ctx, row.Issue, request)
 	fact := intake.TakeInSettled{Operation: take.Operation, Architect: write.Architect}
 	verdict := dispatch.VerdictOf(err)
 	committed := verdict == dispatch.Committed
 	permanent := verdict == dispatch.Refused || (err != nil && dispatch.NoRouteAtV2(err))
 	if committed {
+		if takeover {
+			answer.TakenIn, err = r.takeoverReceipt(ctx, take.Issue, take.Operation)
+			if err != nil {
+				return err
+			}
+		}
 		answer.Issue, err = r.dispatch.IssueRow(ctx, take.Issue)
 		permanent = takeInIssueMissing(err)
+	}
+	if !takeover && answer.TakenIn.Kind == string(record.TakeInKindTakeIn) {
+		receipt.Kind = answer.TakenIn.Kind
 	}
 	if err != nil {
 		var refused *dispatch.Error
@@ -57,17 +66,34 @@ func (r *outbox) takeIn(ctx context.Context, row record.OutboxRow, write record.
 			code = "HTTP_" + strconv.Itoa(refused.Status)
 		}
 		fact.Refusal = &intake.Refusal{Status: refused.Status, Code: code, Message: refused.Message}
-	} else if committed && (answer.Issue.Key != take.Issue || intake.ParentKey(answer.Issue.Parent) != take.Parent) {
-		fact.Refusal = &intake.Refusal{Status: http.StatusConflict, Code: "TAKE_IN_RECEIPT_MISMATCH",
-			Message: fmt.Sprintf("Dispatch committed operation %s, but the issue read names %q under %q, not %s under %s",
-				take.Operation, answer.Issue.Key, intake.ParentKey(answer.Issue.Parent), take.Issue, take.Parent)}
-	} else if parent := intake.ParentKey(answer.Issue.Parent); !committed && (answer.Issue.Key != take.Issue || parent != take.Parent ||
-		answer.TakenIn != (dispatch.TakeInReceipt{Operation: take.Operation, Session: take.Session, BlockID: take.BlockID, Tree: take.Tree})) {
+	} else if parent := intake.ParentKey(answer.Issue.Parent); answer.Issue.Key != take.Issue ||
+		take.Parent != "" && (!committed || !takeover) && parent != take.Parent ||
+		(!committed || takeover) && (!matchesTakeInReceipt(answer.TakenIn, receipt) ||
+			takeover && !slices.Contains(answer.TakenIn.Issues, take.Issue)) {
 		fact.Refusal = &intake.Refusal{Status: http.StatusBadGateway, Code: "TAKE_IN_RECEIPT_MISMATCH",
-			Message: fmt.Sprintf("Dispatch's receipt for issue %q (tree %q, parent %q, operation %q) does not match the reservation for %s in tree %s under %s (operation %s), or its architect or task block",
-				answer.Issue.Key, answer.TakenIn.Tree, parent, answer.TakenIn.Operation, take.Issue, take.Tree, take.Parent, take.Operation)}
+			Message: fmt.Sprintf("Dispatch's receipt for issue %q under %q (%+v) does not match the reservation for %s under %q (%+v)",
+				answer.Issue.Key, parent, answer.TakenIn, take.Issue, take.Parent, receipt)}
 	} else {
 		fact.Taken = true
+		keys := take.Issues
+		if takeover {
+			keys = answer.TakenIn.Issues
+			fact.Issues = keys
+		}
+		known, err := store.ReadOnly(ctx, r.pool, "read recorded take-in members", func(ctx context.Context, tx pgx.Tx) (map[string]bool, error) {
+			issues, err := r.records.IssuesOf(ctx, tx, r.dispatchProject, keys)
+			if err != nil {
+				return nil, err
+			}
+			known := make(map[string]bool, len(issues))
+			for _, issue := range issues {
+				known[issue.Key] = true
+			}
+			return known, nil
+		})
+		if err != nil {
+			return err
+		}
 		reading := intake.ObservedIssue(answer.Issue)
 		if !known[take.Issue] {
 			reading, err = r.prepareTakeIn(ctx, reading)
@@ -76,7 +102,7 @@ func (r *outbox) takeIn(ctx context.Context, row record.OutboxRow, write record.
 			}
 		}
 		fact.Readings = append(fact.Readings, reading)
-		for _, key := range take.Issues {
+		for _, key := range keys {
 			if key == take.Issue || known[key] {
 				continue
 			}
@@ -105,7 +131,70 @@ func (r *outbox) takeIn(ctx context.Context, row record.OutboxRow, write record.
 	return nil
 }
 
+func matchesTakeInReceipt(got, want dispatch.TakeInReceipt) bool {
+	return got.Operation == want.Operation && got.Session == want.Session && got.BlockID == want.BlockID &&
+		got.Tree == want.Tree && got.Kind == want.Kind && got.Revision == want.Revision
+}
+
+func (r *outbox) takeoverReceipt(ctx context.Context, key, operation string) (dispatch.TakeInReceipt, error) {
+	var after int64
+	for {
+		page, err := r.dispatch.EventsPage(ctx, key, after)
+		if err != nil {
+			return dispatch.TakeInReceipt{}, err
+		}
+		for _, raw := range page.Events {
+			var event struct {
+				Type    string `json:"type"`
+				Payload struct {
+					TakenIn dispatch.TakeInReceipt `json:"taken_in"`
+				} `json:"payload"`
+			}
+			if err := json.Unmarshal(raw, &event); err != nil {
+				return dispatch.TakeInReceipt{}, fmt.Errorf("read takeover receipt of %s: %w", key, err)
+			}
+			if event.Type == "issue.updated" && event.Payload.TakenIn.Operation == operation {
+				return event.Payload.TakenIn, nil
+			}
+		}
+		if !page.More {
+			return dispatch.TakeInReceipt{}, fmt.Errorf("Dispatch committed takeover %s but the event log of %s holds no receipt", operation, key)
+		}
+		after = page.Last
+	}
+}
+
 func takeInIssueMissing(err error) bool {
 	var refusal *dispatch.Error
 	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == dispatch.IssueNotFound
+}
+
+func (r *outbox) takeoverSession(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, token claim.Token) error {
+	machine, release, found, err := r.supervisor.MachineOf(ctx, token)
+	if err != nil {
+		return err
+	}
+	if release != nil {
+		defer release()
+	}
+	if found && machine.Claim().Session == payload.Session {
+		if payload.Op == "suspend" {
+			if _, stoppable := claimToStop(machine); !stoppable {
+				return nil
+			}
+			return machine.Handle(ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon, Reason: payload.Reason})
+		}
+		if err := machine.Handle(ctx, supervise.RequestForgetSession{Claim: token, Session: payload.Session, By: supervise.SuspendedByDaemon}); err != nil {
+			return err
+		}
+		if machine.Claim().Session == payload.Session {
+			return fmt.Errorf("takeover still waits for %s to forget session %s", token, payload.Session)
+		}
+	}
+	if payload.Op == "forget_session" {
+		_, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("takeover-claim-ended:%d", row.ID),
+			intake.TakeoverClaimEnded{Issue: row.Issue}, r.handlers...)
+		return err
+	}
+	return nil
 }

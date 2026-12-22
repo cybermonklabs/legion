@@ -3174,7 +3174,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	// A catch-up goes to the architect of its own issue and to no other (noticeArchitect), so it is
 	// judged against that architect's claim and that issue's generation: a child's catch-up is
 	// superseded by the child's architect's later launch, never by its tree root's.
-	architect, err := noticeArchitect(tree.project, tree.issues, issue, payload, r.holdsItsRole)
+	architect, err := noticeArchitect(tree.project, tree.issues, issue, payload, r.holdsItsRole, tree.managers)
 	if err != nil {
 		return fmt.Errorf("the architect of %s: %w", row.Issue, err)
 	}
@@ -4582,6 +4582,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	token, targetSlot, err := claim.ResolveSlot(r.project, row.Issue, payload.Role, payload.Claim)
 	if err != nil {
 		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
+	}
+	if payload.Session != "" {
+		return r.takeoverSession(ctx, row, payload, token)
 	}
 	if err := r.waitForMarkedMergerStart(ctx, row, issue, payload, token); err != nil {
 		return err

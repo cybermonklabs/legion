@@ -10,17 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// OwningArchitect is the architect claim of the issue the owner walk from issue ends at
-// (OwningIssue). It fails when that issue's key, or project, makes no claim token.
-func OwningArchitect(project string, tree map[string]Issue, issue Issue, fromParent bool, runs func(claim.Token) bool) (claim.Token, error) {
-	return claim.NewToken(project, OwningIssue(project, tree, issue, fromParent, runs), claim.RoleArchitect)
+func OwningArchitect(project string, tree map[string]Issue, issue Issue, fromParent bool, runs func(claim.Token) bool, managers map[string]Manager) (claim.Token, error) {
+	return claim.NewToken(project, OwningIssue(project, tree, issue, fromParent, runs, managers), claim.RoleArchitect)
 }
 
-// OwnerClaim is the claim of the owner of issue's acceptance by rule: the architect of issue
-// itself, whatever architect runs now. The start record of the acceptance names it, and the
-// notice owner-step reaches it and no architect above it (the daemon's noticeArchitect), so a
-// child's acceptance waits for the child's own architect while that claim does not hold its role.
-// An architect above keeps sign_off and request_backward_move on the issue in accepting.
+// An ordinary acceptance waits for the issue's own architect even if its claim does not hold the role.
 func OwnerClaim(issue Issue) (claim.Token, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
@@ -59,67 +53,45 @@ func NoticeStartsAtParent(kind NoticeKind, role claim.Role) bool {
 	return aboutItsArchitect || kind == "child-closed" || kind == "child-status" || kind == PRMergedIntoBaseNotice
 }
 
-// OwningIssue is the key of the issue whose architect owns issue: the nearest issue at or above
-// it, through its parents, whose architect claim holds its role (runs), else the tree root
-// (issue.Tree), whose architect is the tree's own claim. The daemon starts a child's architect
-// with the child's first phase, and starts a failed one again at the child's next phase start.
-// While a child's architect does not hold its role, which supervise.HoldsRole decides (and the
-// daemon's holdsRole over the machine's live view), the child's notices go on up to the architect
-// above it.
-// An issue whose key makes no claim token has no architect and owns nothing (TreeByKey), so a walk
-// that starts at one ends at the tree root.
-//
-// fromParent starts the walk at the issue's parent instead, for a notice the architect above the
-// issue must hear (NoticeStartsAtParent). Such a walk ends at the issue itself only when the issue
-// is the tree root: one from an issue with no parent ends at the tree root, and so does one whose
-// record's parents loop back to the issue.
-//
-// The walk stays inside the issue's tree: admission records a Dispatch re-parent as it comes and
-// leaves the issue's tree as it was (admit's recordObservation), except a root that never ran,
-// which joins its parent's live tree (workflow/adopt.go), so a parent that is not an issue of
-// tree — not recorded, or recorded in another tree — ends the walk at the tree root.
-//
-// project is the claim project token (claim.ProjectToken), and tree is the tree's issues by key
-// (TreeByKey). runs is the reader's own view of whether an architect's claim holds its role: the
-// daemon's outbox reads the machine's live view, which also knows a stop in flight, and a reader
-// in a transaction reads the claims the store records (ReadOwnerWalk). An issue the walk asks
-// runs about ends the walk there when project makes no claim project token, since it has no claim
-// to ask about; OwningArchitect then fails on it.
-func OwningIssue(project string, tree map[string]Issue, issue Issue, fromParent bool, runs func(claim.Token) bool) string {
-	if !claim.IsIssueKey(issue.Key) {
-		return issue.Tree
-	}
-	current := issue
-	seen := map[string]bool{}
-	if fromParent {
-		if issue.Parent == nil || claim.IsTreeRoot(issue.Key, issue.Tree) {
-			return issue.Tree
+func OwningIssue(project string, tree map[string]Issue, issue Issue, fromParent bool, runs func(claim.Token) bool, managers map[string]Manager) string {
+	root := ManagingTree(issue, managers)
+	var owner string
+	if claim.IsIssueKey(issue.Key) {
+		holdsRole := func(candidate Issue) bool {
+			if !isManagingArchitect(candidate, root, managers) || candidate.Key == root {
+				return false
+			}
+			token, err := claim.NewToken(project, candidate.Key, claim.RoleArchitect)
+			if err != nil || runs(token) {
+				owner = candidate.Key
+				return true
+			}
+			return false
 		}
+		if (!fromParent && holdsRole(issue)) || walkManagingParents(tree, managers, issue, root, holdsRole) {
+			return owner
+		}
+	}
+	if managesRoot(root, managers) {
+		return root
+	}
+	return ""
+}
+
+func walkManagingParents(tree map[string]Issue, managers map[string]Manager, issue Issue, root string, visit func(Issue) bool) bool {
+	seen := map[string]bool{issue.Key: true}
+	for issue.Parent != nil && issue.Key != root && !seen[*issue.Parent] {
 		parent, ok := tree[*issue.Parent]
-		if !ok {
-			return issue.Tree
+		if !ok || ManagingTree(parent, managers) != root {
+			return false
 		}
-		seen[issue.Key] = true
-		current = parent
+		if visit(parent) {
+			return true
+		}
+		seen[parent.Key] = true
+		issue = parent
 	}
-	for {
-		if claim.IsTreeRoot(current.Key, current.Tree) {
-			return issue.Tree
-		}
-		token, err := claim.NewToken(project, current.Key, claim.RoleArchitect)
-		if err != nil || runs(token) {
-			return current.Key
-		}
-		seen[current.Key] = true
-		if current.Parent == nil || seen[*current.Parent] {
-			return issue.Tree
-		}
-		parent, ok := tree[*current.Parent]
-		if !ok {
-			return issue.Tree
-		}
-		current = parent
-	}
+	return false
 }
 
 // TreeByKey is the tree the owner walk reads (OwningIssue, ArchitectRuns): members, the issues of
@@ -175,19 +147,23 @@ func ArchitectRuns(ctx context.Context, store Store, tx pgx.Tx, project string, 
 	}, nil
 }
 
-// OwnerWalk is the owner walk over one tree as a transaction reads it (ReadOwnerWalk), for as
-// many of the tree's issues as its reader asks about.
 type OwnerWalk struct {
-	project string
-	tree    map[string]Issue
-	runs    func(claim.Token) bool
+	project  string
+	tree     map[string]Issue
+	managers map[string]Manager
+	runs     func(claim.Token) bool
 }
 
-// ReadOwnerWalk reads in tx, once, what the owner walk over treeKey's tree weighs: the tree's
-// issues (Store.TreeIssues, as TreeByKey keeps them) and their architect claims as the store
-// records them (ArchitectRuns). project is the claim project token (claim.ProjectToken).
-func ReadOwnerWalk(ctx context.Context, store Store, tx pgx.Tx, project, treeKey string) (OwnerWalk, error) {
-	members, err := store.TreeIssues(ctx, tx, treeKey)
+func ReadOwnerWalk(ctx context.Context, store Store, tx pgx.Tx, project string, issue Issue) (OwnerWalk, error) {
+	tree, err := ReadManagingTree(ctx, store, tx, issue)
+	if err != nil {
+		return OwnerWalk{}, err
+	}
+	return ReadOwnerWalkOfTree(ctx, store, tx, project, tree)
+}
+
+func ReadOwnerWalkOfTree(ctx context.Context, store Store, tx pgx.Tx, project, root string) (OwnerWalk, error) {
+	members, managers, err := ReadManagement(ctx, store, tx, root)
 	if err != nil {
 		return OwnerWalk{}, err
 	}
@@ -196,16 +172,44 @@ func ReadOwnerWalk(ctx context.Context, store Store, tx pgx.Tx, project, treeKey
 	if err != nil {
 		return OwnerWalk{}, err
 	}
-	return OwnerWalk{project: project, tree: tree, runs: runs}, nil
+	return OwnerWalk{project: project, tree: tree, managers: managers, runs: runs}, nil
 }
 
-// Owner is the key of the issue whose architect owns issue, an issue of the walk's tree
-// (OwningIssue).
 func (w OwnerWalk) Owner(issue Issue, fromParent bool) string {
-	return OwningIssue(w.project, w.tree, issue, fromParent, w.runs)
+	return OwningIssue(w.project, w.tree, issue, fromParent, w.runs, w.managers)
 }
 
-// Architect is the architect claim that owns issue, an issue of the walk's tree (OwningArchitect).
 func (w OwnerWalk) Architect(issue Issue, fromParent bool) (claim.Token, error) {
-	return OwningArchitect(w.project, w.tree, issue, fromParent, w.runs)
+	return OwningArchitect(w.project, w.tree, issue, fromParent, w.runs, w.managers)
+}
+
+func OwnerStepArchitect(project string, tree map[string]Issue, issue Issue, runs func(claim.Token) bool, managers map[string]Manager) (claim.Token, error) {
+	if ManagingTree(issue, managers) != issue.Tree {
+		return OwningArchitect(project, tree, issue, true, runs, managers)
+	}
+	return claim.NewToken(project, issue.Key, claim.RoleArchitect)
+}
+
+func (w OwnerWalk) StepOwner(issue Issue) (claim.Token, error) {
+	return OwnerStepArchitect(w.project, w.tree, issue, w.runs, w.managers)
+}
+
+func ReadOwnerClaim(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (claim.Token, error) {
+	tree, err := ReadManagingTree(ctx, store, tx, issue)
+	if err != nil {
+		return "", err
+	}
+	own, err := OwnerClaim(issue)
+	if err != nil {
+		return "", err
+	}
+	if tree == issue.Tree {
+		return own, nil
+	}
+	project, _ := own.Project()
+	walk, err := ReadOwnerWalkOfTree(ctx, store, tx, project, tree)
+	if err != nil {
+		return "", err
+	}
+	return walk.StepOwner(issue)
 }

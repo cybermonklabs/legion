@@ -101,7 +101,7 @@ func appliedFactKinds(t *testing.T) []string {
 			WorkerBackgroundStalled WorkerSilent`,
 		"admit.go": `
 			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep Handover
-			LingerDeadline MergeRead OwedPass P0BoundChanged SignalDeadline TakeIn TakeInSettled TaskConfirmed`,
+			LingerDeadline MergeRead OwedPass P0BoundChanged SignalDeadline TakeIn TakeInSettled TakeoverAcknowledged TakeoverClaimEnded TaskConfirmed`,
 	}
 	for file, baseline := range baselines {
 		actual := bySource[file]
@@ -528,7 +528,7 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.ListenerWake{}, intake.PodBackstopDue{}, intake.WorkerSilent{}, intake.WorkerBackgroundStalled{},
 		intake.ControllerTick{}, intake.SignalDeadline{}, intake.ChildAdoption{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{},
 		intake.LingerDeadline{}, intake.OwedPass{},
-		intake.TakeIn{}, intake.TakeInSettled{},
+		intake.TakeIn{}, intake.TakeInSettled{}, intake.TakeoverAcknowledged{}, intake.TakeoverClaimEnded{},
 		// A role's agent taking its task: admission owes a pass for it and moves no phase.
 		intake.TaskConfirmed{},
 		intake.Handover{}, intake.CloseRoot{}, intake.ControllerMemoryGuardKill{}, intake.PendingBasisRead{},

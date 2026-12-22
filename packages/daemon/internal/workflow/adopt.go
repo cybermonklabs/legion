@@ -288,10 +288,24 @@ func (e *Engine) tellReparented(ctx context.Context, tx pgx.Tx, issue *record.Is
 		return err
 	}
 	parent, err := e.store.Issue(ctx, tx, fact.Parent)
-	if err != nil || parent == nil || parent.Tree == issue.Tree {
+	if err != nil || parent == nil {
 		return err
 	}
-	root, err := e.store.Issue(ctx, tx, parent.Tree)
+	managers, err := e.store.IssueManagers(ctx, tx, []string{issue.Key, parent.Key})
+	if err != nil {
+		return err
+	}
+	parentTree := record.ManagingTree(*parent, managers)
+	if parentTree == record.ManagingTree(*issue, managers) {
+		return nil
+	}
+	if fact.DaemonActor {
+		taking, err := treelifecycle.TakingIn(ctx, tx, []string{issue.Key})
+		if err != nil || taking == parentTree {
+			return err
+		}
+	}
+	root, err := e.store.Issue(ctx, tx, parentTree)
 	if err != nil || root == nil {
 		return err
 	}

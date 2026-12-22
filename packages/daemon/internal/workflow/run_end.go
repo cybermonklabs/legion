@@ -64,16 +64,18 @@ type runAt struct {
 // (EndRun), whose next change the settle judges again (changeAfterRunEnds). slotStarts is each issue
 // the settle wrote a start of that waits for a slot (SlotStartsAtSettle).
 type factRuns struct {
-	ends          map[runAt]StepEnd
-	closed        map[string]bool
-	unrested      []string
-	handOffs      []handOff
-	after         []afterStart
-	settled       bool
-	owesSlot      bool
-	parentChanged bool
-	endedRuns     map[string]bool
-	slotStarts    []string
+	ends               map[runAt]StepEnd
+	closed             map[string]bool
+	unrested           []string
+	handOffs           []handOff
+	after              []afterStart
+	settled            bool
+	owesSlot           bool
+	parentChanged      bool
+	endedRuns          map[string]bool
+	slotStarts         []string
+	closedTakeoverRuns []string
+	newTakeoverRuns    []record.StepRef
 }
 
 // afterStart is a part of a move of issue that reads the start the move made (afterStarts).
@@ -180,7 +182,10 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 			}
 		}
 		if len(own) == 0 && len(runs.unrested) == 0 && !runs.closedUnread(lingered) {
-			return e.giveStarts(ctx, tx, runs, "")
+			if err := e.giveStarts(ctx, tx, runs, ""); err != nil {
+				return err
+			}
+			return e.JoinAfterTakeover(ctx, tx, runs.closedTakeoverRuns, runs.newTakeoverRuns)
 		}
 		if err := e.settleBeside(ctx, tx, runs, own, settled, lingered); err != nil {
 			return err

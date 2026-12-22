@@ -100,6 +100,9 @@ func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, s TaskScop
 // the daemon's deliverNotice), as the daemon's send of a held task does. It is the one writer of
 // the notice.
 func (e *Engine) tellOwner(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, starts int64, task string) error {
+	if _, err := e.startTakenOverArchitect(ctx, tx, issue); err != nil {
+		return err
+	}
 	run := step.place.Notice(starts)
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.OwnerStepNotice, Role: claim.Role(step.role), Phase: step.at,
 		Reason: task, OwnerStep: &run})
@@ -132,6 +135,11 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err != nil {
 		return owedStep{}, false, err
 	}
+	return e.owedAcceptanceOn(ctx, tx, s)
+}
+
+func (e *Engine) owedAcceptanceOn(ctx context.Context, tx pgx.Tx, s TaskScope) (owedStep, bool, error) {
+	issue := s.issue
 	step, ok := ownersAcceptance(s)
 	if !ok {
 		return owedStep{}, false, nil
@@ -186,9 +194,9 @@ func (e *Engine) toldThisSession(ctx context.Context, tx pgx.Tx, issue record.Is
 	if told.Session == "" {
 		return told.Launch == launch, nil
 	}
-	owner, err := record.OwnerClaim(issue)
+	owner, err := record.ReadOwnerClaim(ctx, e.store, tx, issue)
 	if err != nil {
-		return false, nil
+		return false, err
 	}
 	session, _, err := e.store.ClaimSession(ctx, tx, owner)
 	if err != nil {
@@ -207,6 +215,9 @@ func (e *Engine) toldThisSession(ctx context.Context, tx pgx.Tx, issue record.Is
 // (claimReady) and the hand-over's catch-up (CatchUpTheTreesOwed). path names the writer in the
 // log line.
 func (e *Engine) tellOwedAfterCatchUp(ctx context.Context, tx pgx.Tx, issue record.Issue, launch uint64, path string) error {
+	if managing, err := record.ReadManagingTree(ctx, e.store, tx, issue); err != nil || managing != issue.Tree {
+		return err
+	}
 	owed, ok, err := e.owedOwnersStep(ctx, tx, issue)
 	if err != nil || !ok {
 		return err
@@ -231,6 +242,26 @@ func (e *Engine) tellOwedStep(ctx context.Context, tx pgx.Tx, issue record.Issue
 	}
 	e.logOnCommit(ctx, ownerToldAgainLine, "issue", issue.Key, "task", owed.step.place.Task, "kind", owed.step.place.Kind,
 		"place", owed.step.place.Place, "starts", owed.run.Ref.Starts(), "started", owed.run.StartedAt, "path", path)
+	return nil
+}
+
+// The original run and its authorship stay; only the reader of the acceptance changes.
+func (e *Engine) tellTakenOverAcceptance(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	scopes, err := e.scopes(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	for _, scope := range scopes {
+		owed, ok, err := e.owedAcceptanceOn(ctx, tx, scope)
+		if err != nil {
+			return err
+		}
+		if ok {
+			if err := e.tellOwedStep(ctx, tx, scope.issue, owed, "workflow handover"); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
@@ -287,9 +318,9 @@ func (e *Engine) ownerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerS
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	owner, err := record.OwnerClaim(*issue)
-	if err != nil {
-		return intake.Result{}, nil
+	owner, err := record.ReadOwnerClaim(ctx, e.store, tx, *issue)
+	if err != nil || fact.Claim != "" && fact.Claim != owner {
+		return intake.Result{}, err
 	}
 	run, err := e.store.RoleRun(ctx, tx, owner, *issue, claim.RoleArchitect)
 	if err != nil {
@@ -332,6 +363,9 @@ func (e *Engine) ownerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerS
 // owner's process, so no background work of its own runs while its pod is released. An owner arms
 // no reminder of its own, so no next reminder defers the backstop.
 func (e *Engine) ownerBackstopFired(ctx context.Context, tx pgx.Tx, issue *record.Issue, released supervise.Claim) error {
+	if managing, err := record.ReadManagingTree(ctx, e.store, tx, *issue); err != nil || managing != issue.Tree {
+		return err
+	}
 	owed, ok, err := e.owedOwnersStep(ctx, tx, *issue)
 	if err != nil {
 		return err
@@ -428,6 +462,9 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	}
 	if _, ok := ownersAcceptance(s); !ok {
 		return ownerElsewhere, nil
+	}
+	if managing, err := record.ReadManagingTree(ctx, e.store, tx, issue); err != nil || managing != issue.Tree {
+		return ownerElsewhere, err
 	}
 	owner, err := record.OwnerClaim(issue)
 	if err != nil {
@@ -542,6 +579,13 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 			if err != nil {
 				return err
 			}
+			continue
+		}
+		managing, err := record.ReadManagingTree(ctx, e.store, tx, issue)
+		if err != nil {
+			return err
+		}
+		if managing != issue.Tree {
 			continue
 		}
 		owner, err := record.OwnerClaim(issue)

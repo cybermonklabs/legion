@@ -7,20 +7,26 @@ import (
 )
 
 type TakeInRequest struct {
-	Parent          string  `json:"parent"`
-	ExpectedParent  *string `json:"expected_parent"`
-	Tree            string  `json:"tree"`
-	Session         string  `json:"session"`
-	Operation       string  `json:"operation"`
-	BlockID         string  `json:"block_id"`
-	IncludeChildren bool    `json:"include_children"`
+	Parent           *string  `json:"parent"`
+	ExpectedParent   *string  `json:"expected_parent"`
+	Tree             string   `json:"tree"`
+	Session          string   `json:"session"`
+	Operation        string   `json:"operation"`
+	BlockID          string   `json:"block_id"`
+	IncludeChildren  bool     `json:"include_children"`
+	Kind             string   `json:"kind,omitempty"`
+	ExpectedRevision uint64   `json:"-"`
+	Acknowledged     []string `json:"acknowledged,omitempty"`
 }
 
 type TakeInReceipt struct {
-	Operation string `json:"operation"`
-	Session   string `json:"session"`
-	BlockID   string `json:"block_id"`
-	Tree      string `json:"tree"`
+	Operation string   `json:"operation"`
+	Session   string   `json:"session"`
+	BlockID   string   `json:"block_id"`
+	Tree      string   `json:"tree"`
+	Kind      string   `json:"kind"`
+	Revision  uint64   `json:"revision"`
+	Issues    []string `json:"issues,omitempty"`
 }
 
 type TakeInAnswer struct {
@@ -33,7 +39,14 @@ func (c *HTTPClient) TakeIn(ctx context.Context, key string, req TakeInRequest) 
 		Issue   issueResponse `json:"issue"`
 		TakenIn TakeInReceipt `json:"taken_in"`
 	}
-	if err := c.requestKeyed(ctx, http.MethodPost, "/api/v2/issues/"+url.PathEscape(key)+"/take-in", req.Operation, req, &answer); err != nil {
+	body := struct {
+		TakeInRequest
+		ExpectedRevision *uint64 `json:"expected_revision,omitempty"`
+	}{TakeInRequest: req}
+	if req.Kind == "takeover" {
+		body.ExpectedRevision = &req.ExpectedRevision
+	}
+	if err := c.requestKeyed(ctx, http.MethodPost, "/api/v2/issues/"+url.PathEscape(key)+"/take-in", req.Operation, body, &answer); err != nil {
 		return TakeInAnswer{}, err
 	}
 	return TakeInAnswer{Issue: answer.Issue.issue(), TakenIn: answer.TakenIn}, nil

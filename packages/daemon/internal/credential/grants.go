@@ -38,11 +38,8 @@ var (
 // compare it through StillMatches, so a grant authenticates only while its claim holds the
 // capability that minted it.
 //
-// A controller grant (Controller) says who minted it, because a project's pause records who acted
-// (decision 19 of dispatch://INFRA-3759): Session is the controller session that minted it
-// (MintController), and Operator is set where the operator's bearer minted it instead
-// (MintOperatorController). Exactly one of the two is set on every controller grant, and neither
-// on a claim's.
+// Session and Operator identify controller grants. A claim grant binds its own session separately
+// because its claim token can outlive a change of session.
 type Grant struct {
 	ID         string
 	Issue      string
@@ -55,11 +52,14 @@ type Grant struct {
 	Operator   bool
 	Session    string
 
+	claimSession   string
 	capabilityHash []byte
 	// generation is the controller capability a controller grant is recorded under
 	// (MintController), which RevokeControllersBelow compares.
 	generation uint64
 }
+
+func (g Grant) ClaimSession() string { return g.claimSession }
 
 // Grants holds process-local grants. A daemon restart invalidates them by design.
 type Grants struct {
@@ -98,6 +98,7 @@ func (g *Grants) Mint(c supervise.Claim) (Grant, error) {
 		Tree:           c.Tree,
 		Role:           c.Role,
 		Claim:          c.Token,
+		claimSession:   c.Session,
 		ExpiresAt:      g.now().Add(ttl),
 		capabilityHash: append([]byte(nil), c.CapabilityHash...),
 	}

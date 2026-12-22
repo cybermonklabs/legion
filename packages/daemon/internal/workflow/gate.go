@@ -1829,7 +1829,7 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 			owedByNews = append(owedByNews, member)
 		}
 	}
-	settled, err := e.settleChildArchitectOpenings(ctx, tx, *root, members, owedByNews)
+	settled, err := e.settleChildArchitectOpenings(ctx, tx, *root, owedByNews)
 	if err != nil {
 		return err
 	}
@@ -1925,20 +1925,7 @@ func basisStepsOf(steps []record.DesignStep, gates map[record.DesignStep]record.
 	return onBasis
 }
 
-// settleChildArchitectOpenings settles the gate's opening as owed on the record of the accepting
-// step's agent of each member of owedByNews that a child's architect holds (acceptingStepAgent).
-// owedByNews is the members of root's tree (members, as tellGateMoved read them in tx) that stand
-// in accepting below the root and are owed news (openingDelivery). A child's architect holds such
-// a member where the owner walk from the member itself (record.OwningIssue) ends at an architect
-// other than the tree root's. That is the walk the reviewer's approval that moved the member there
-// was routed by, and the architect sign_off accepts it from. That architect holds the member's
-// phase as the root's architect holds a member it owns, so the task that carries the member's news
-// to it leads with the opening, as a phase worker's does, and it is sent no opened message
-// (tellGateMoved). A member the tree root's architect holds is passed over, since that architect is
-// told the opening once, on its own row. It answers how many records it settled, and reads the
-// architect claims the store records (record.ArchitectRuns) only where owedByNews holds a member.
-func (e *Engine) settleChildArchitectOpenings(ctx context.Context, tx pgx.Tx, root record.Issue,
-	members, owedByNews []record.Issue) (int, error) {
+func (e *Engine) settleChildArchitectOpenings(ctx context.Context, tx pgx.Tx, root record.Issue, owedByNews []record.Issue) (int, error) {
 	if len(owedByNews) == 0 {
 		return 0, nil
 	}
@@ -1946,14 +1933,27 @@ func (e *Engine) settleChildArchitectOpenings(ctx context.Context, tx pgx.Tx, ro
 	if err != nil {
 		return 0, err
 	}
-	tree := record.TreeByKey(members)
-	runs, err := record.ArchitectRuns(ctx, e.store, tx, project, tree)
+	keys := make([]string, 0, len(owedByNews))
+	for _, member := range owedByNews {
+		keys = append(keys, member.Key)
+	}
+	managers, err := e.store.IssueManagers(ctx, tx, keys)
 	if err != nil {
 		return 0, err
 	}
+	walks := make(map[string]record.OwnerWalk)
 	settled := 0
 	for _, member := range owedByNews {
-		if record.OwningIssue(project, tree, member, false, runs) == root.Tree {
+		managing := record.ManagingTree(member, managers)
+		walk, loaded := walks[managing]
+		if !loaded {
+			walk, err = record.ReadOwnerWalkOfTree(ctx, e.store, tx, project, managing)
+			if err != nil {
+				return 0, err
+			}
+			walks[managing] = walk
+		}
+		if owner := walk.Owner(member, false); owner == "" || owner == root.Tree {
 			continue
 		}
 		if err := e.store.SettleOpening(ctx, tx, member.Key, record.AudienceHolder, acceptingStepAgent(member), true); err != nil {

@@ -522,23 +522,16 @@ func Ancestors(issue Issue, byKey map[string]Issue) []Issue {
 	return above
 }
 
-// OwnsUnder says whether the architect of architectIssue, an issue of tree, owns target, an issue
-// of the same tree, for a move of target into or out of the workflow. members is the tree's
-// records (Store.TreeIssues). The tree root's architect owns every issue of its tree. A
-// sub-architect owns only the issues under its own issue through their recorded parents
-// (Ancestors), and not its own issue: an architect above it moves that issue, as one released it.
-// A chain that leaves the tree, or loops back on itself, ends at the root, so only the root's
-// architect owns an issue on such a chain.
-//
-// It is the one statement of that rule, and two readers ask it: the API's operations on a child
-// (api's childOfTree) and the engine's exception for the owning architect's status on a
-// child (workflow's sessionStatusWrite). Written twice, the API could refuse an architect a child
-// whose status the engine takes from that architect, or the other way round.
-func OwnsUnder(members []Issue, tree, architectIssue string, target Issue) bool {
-	if claim.IsTreeRoot(architectIssue, tree) {
-		return true
+func OwnsUnder(members []Issue, tree, architectIssue string, target Issue, managers map[string]Manager) bool {
+	if ManagingTree(target, managers) != tree {
+		return false
 	}
-	return target.Key != architectIssue && descends(target, architectIssue, byKey(members))
+	if claim.IsTreeRoot(architectIssue, tree) {
+		return managesRoot(tree, managers)
+	}
+	return walkManagingParents(byKey(members), managers, target, tree, func(parent Issue) bool {
+		return parent.Key == architectIssue && isManagingArchitect(parent, tree, managers)
+	})
 }
 
 // chainOf is the records an admission pass walks its parent chains over (Ancestors): the pass's

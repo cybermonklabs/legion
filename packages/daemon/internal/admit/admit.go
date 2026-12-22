@@ -448,7 +448,8 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 	}
 	op.endFact(ctx)
 	_, takeIn := fact.(intake.TakeIn)
-	return intake.Result{Refusal: refusal, Unspent: takeIn && refusal != nil}, nil
+	_, acknowledged := fact.(intake.TakeoverAcknowledged)
+	return intake.Result{Refusal: refusal, Unspent: (takeIn || acknowledged) && refusal != nil}, nil
 }
 
 // endPass ends each applied fact, boot reconciliation or repository recovery with its readers of
@@ -681,6 +682,19 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	}
 	if settled, ok := fact.(intake.TakeInSettled); ok {
 		return a.settleTakeIn(ctx, tx, settled)
+	}
+	if acknowledged, ok := fact.(intake.TakeoverAcknowledged); ok {
+		if acknowledged.Operation == "" {
+			return nil, nil, nil
+		}
+		refusal, err := a.engine.AcknowledgeTakeover(ctx, tx, acknowledged)
+		return nil, refusal, err
+	}
+	if ended, ok := fact.(intake.TakeoverClaimEnded); ok {
+		if ended.Issue == "" {
+			return nil, nil, nil
+		}
+		return nil, nil, a.engine.JoinAfterTakeover(ctx, tx, []string{ended.Issue}, nil)
 	}
 	if position, ok := fact.(intake.DispatchConsumerPosition); ok {
 		released, err := a.release(ctx, tx, position)

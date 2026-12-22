@@ -80,7 +80,7 @@ func TestAWalkFromAnIssueWhoseKeyMakesNoClaimTokenEndsAtTheTreeRoot(t *testing.T
 		return token == architectToken(t, root) || token == architectToken(t, parent)
 	}
 	for _, fromParent := range []bool{false, true} {
-		got, err := OwningArchitect("legion", tree, start, fromParent, runs)
+		got, err := OwningArchitect("legion", tree, start, fromParent, runs, nil)
 		if want := architectToken(t, root); err != nil || got != want {
 			t.Errorf("the walk from %s (from its parent: %t) ends at %s, %v; want the tree root's %s", keyless, fromParent, got, err, want)
 		}

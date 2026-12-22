@@ -20,7 +20,7 @@ import (
 type TakeInRequest struct {
 	GrantID         string `json:"grantId"`
 	Issue           string `json:"issue"`
-	Parent          string `json:"parent"`
+	Parent          string `json:"parent,omitempty"`
 	IncludeChildren bool   `json:"includeChildren"`
 	Task            string `json:"task,omitempty"`
 	Operation       string `json:"operation,omitempty"`
@@ -29,6 +29,7 @@ type TakeInRequest struct {
 type TakeInResponse struct {
 	Operation string             `json:"operation"`
 	State     record.TakeInState `json:"state"`
+	Kind      record.TakeInKind  `json:"kind,omitempty"`
 	Code      string             `json:"code,omitempty"`
 	Message   string             `json:"message,omitempty"`
 }
@@ -38,11 +39,11 @@ const AnswerTakeIn AnswerID = "take-in"
 func (s *server) takeIn(w http.ResponseWriter, r *http.Request) {
 	var req TakeInRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
-		field{"grantId", req.GrantID}, field{"issue", req.Issue}, field{"parent", req.Parent}) {
+		field{"grantId", req.GrantID}, field{"issue", req.Issue}) {
 		return
 	}
 	grant, ok := s.architectGrant(w, r, req.GrantID)
-	if !ok || !s.issueOfOwnProject(w, r, req.Issue) || !s.issueOfOwnProject(w, r, req.Parent) {
+	if !ok || !s.issueOfOwnProject(w, r, req.Issue) || req.Parent != "" && !s.issueOfOwnProject(w, r, req.Parent) {
 		return
 	}
 	machine, holds := s.claimHolds(grant)
@@ -63,17 +64,11 @@ func (s *server) takeIn(w http.ResponseWriter, r *http.Request) {
 	} else {
 		req.Operation = strings.ToLower(req.Operation)
 	}
-	parent, err := s.recordedIssue(r.Context(), req.Parent)
-	if err != nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the proposed parent")
+	if s.pool == nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "take-in records are unavailable")
 		return
 	}
-	if parent == nil || parent.Tree != grant.Tree {
-		s.writeFailure(w, r, http.StatusForbidden, "ISSUE_OUTSIDE_TREE", req.Parent+" is not in the architect's tree")
-		return
-	}
-	owned, err := s.owns(r.Context(), grant, *parent)
-	if s.notOwned(w, r, parent, owned, err) {
+	if req.Parent != "" && !s.takeInParent(w, r, grant, req.Parent) {
 		return
 	}
 	if s.answerTakeIn(w, r, req, grant, architect.Session, false) {
@@ -91,17 +86,9 @@ func (s *server) takeIn(w http.ResponseWriter, r *http.Request) {
 	fact := intake.TakeIn{Issue: issue, Operation: req.Operation, Tree: grant.Tree, Parent: req.Parent,
 		Session: architect.Session, Architect: grant.Claim, Task: req.Task, IncludeChildren: req.IncludeChildren}
 	if issue.Status != record.DoneStatus {
-		for key := intake.ParentKey(issue.Parent); key != "" && claim.KeyOfProject(claim.ProjectOfKey(req.Issue), key); {
-			if key == req.Issue || slices.Contains(fact.Chain, key) {
-				s.writeFailure(w, r, http.StatusConflict, "ISSUE_CHANGED", "Dispatch returned a cycle above "+req.Issue)
-				return
-			}
-			fact.Chain = append(fact.Chain, key)
-			ancestor, ok := read(w, r, key)
-			if !ok {
-				return
-			}
-			key = intake.ParentKey(ancestor.Parent)
+		fact.Chain, ok = s.takeInChain(w, r, issue, read)
+		if !ok {
+			return
 		}
 		fact.Descendants, ok = s.takeInDescendants(w, r, issue.Key, req.IncludeChildren, read)
 		if !ok {
@@ -112,6 +99,47 @@ func (s *server) takeIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.answerTakeIn(w, r, req, grant, architect.Session, true)
+}
+
+func (s *server) takeInParent(w http.ResponseWriter, r *http.Request, grant credential.Grant, key string) bool {
+	parent, err := store.ReadOnly(r.Context(), s.pool, "read take-in parent "+key, func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+		issue, err := s.records.Issue(ctx, tx, key)
+		if err != nil || issue == nil {
+			return nil, err
+		}
+		managing, err := record.ReadManagingTree(ctx, s.records, tx, *issue)
+		if err != nil || managing != grant.Tree {
+			return nil, err
+		}
+		return issue, nil
+	})
+	if err != nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the proposed parent")
+		return false
+	}
+	if parent == nil {
+		s.writeFailure(w, r, http.StatusForbidden, "ISSUE_OUTSIDE_TREE", key+" is not in the architect's tree")
+		return false
+	}
+	owned, err := s.owns(r.Context(), grant, *parent)
+	return !s.notOwned(w, r, parent, owned, err)
+}
+
+func (s *server) takeInChain(w http.ResponseWriter, r *http.Request, issue dispatch.Issue, read issueReader) ([]string, bool) {
+	var chain []string
+	for key := intake.ParentKey(issue.Parent); key != "" && claim.KeyOfProject(claim.ProjectOfKey(issue.Key), key); {
+		if key == issue.Key || slices.Contains(chain, key) {
+			s.writeFailure(w, r, http.StatusConflict, "ISSUE_CHANGED", "Dispatch returned a cycle above "+issue.Key)
+			return nil, false
+		}
+		chain = append(chain, key)
+		ancestor, ok := read(w, r, key)
+		if !ok {
+			return nil, false
+		}
+		key = intake.ParentKey(ancestor.Parent)
+	}
+	return chain, true
 }
 
 func (s *server) takeInDescendants(w http.ResponseWriter, r *http.Request, key string, include bool, read issueReader) ([]dispatch.Issue, bool) {
@@ -158,24 +186,65 @@ func (s *server) answerTakeIn(w http.ResponseWriter, r *http.Request, req TakeIn
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the take-in")
 		return true
 	}
-	answer := TakeInResponse{Operation: req.Operation, State: record.TakeInTaken}
+	answer := TakeInResponse{Operation: req.Operation, State: record.TakeInTaken, Kind: record.TakeInKindTakeIn}
 	if take == nil {
 		if !applied {
 			return false
 		}
-		recorded, err := s.recordedIssue(r.Context(), req.Issue)
-		if err != nil || recorded == nil || recorded.Tree != grant.Tree {
+		managing, takeover, err := managingTakeInAnswer(r.Context(), s, req.Issue)
+		if err != nil || managing != grant.Tree {
 			s.writeFailure(w, r, http.StatusConflict, "ISSUE_CHANGED", "no take-in was reserved and the issue is not in the architect's tree")
 			return true
 		}
+		if takeover {
+			answer.Kind = record.TakeInKindTakeover
+		}
 	} else {
-		if take.Issue != req.Issue || take.Parent != req.Parent || take.Tree != grant.Tree || take.Session != session ||
-			take.Task != req.Task || take.IncludeChildren != req.IncludeChildren {
+		if take.Issue != req.Issue || take.Parent != req.Parent || take.Tree != grant.Tree || take.State != record.TakeInAcknowledged &&
+			(take.Session != session || take.Task != req.Task || take.IncludeChildren != req.IncludeChildren) {
 			s.writeFailure(w, r, http.StatusConflict, "OPERATION_REUSED", "the operation belongs to a different take-in request")
 			return true
 		}
-		answer.State, answer.Code, answer.Message = take.State, take.RefusalCode, take.RefusalMessage
+		if take.State == record.TakeInAcknowledged {
+			if !applied {
+				return false
+			}
+			managing, _, err := managingTakeInAnswer(r.Context(), s, req.Issue)
+			if err != nil || managing != grant.Tree {
+				s.writeFailure(w, r, http.StatusConflict, "ISSUE_CHANGED", "the acknowledgement did not reserve this takeover")
+				return true
+			}
+			answer.Kind = record.TakeInKindTakeover
+		} else {
+			answer.Kind, answer.State, answer.Code, answer.Message = take.Kind, take.State, take.RefusalCode, take.RefusalMessage
+		}
 	}
 	s.writeAnswer(w, r, AnswerTakeIn, http.StatusOK, answer)
 	return true
+}
+
+func managingTakeInAnswer(ctx context.Context, s *server, issue string) (string, bool, error) {
+	type management struct {
+		tree     string
+		takeover bool
+	}
+	got, err := store.ReadOnly(ctx, s.pool, "read managing tree of "+issue, func(ctx context.Context, tx pgx.Tx) (management, error) {
+		recorded, err := s.records.Issue(ctx, tx, issue)
+		if err != nil {
+			return management{}, err
+		}
+		managers, err := s.records.IssueManagers(ctx, tx, []string{issue})
+		if err != nil {
+			return management{}, err
+		}
+		if manager, found := managers[issue]; found {
+			return management{tree: manager.Tree, takeover: true}, nil
+		}
+		if recorded == nil {
+			return management{}, nil
+		}
+		revision, err := s.records.ManagementRevision(ctx, tx, issue)
+		return management{tree: recorded.Tree, takeover: revision > 0}, err
+	})
+	return got.tree, got.takeover, err
 }

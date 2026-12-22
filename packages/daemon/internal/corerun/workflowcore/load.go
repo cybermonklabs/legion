@@ -52,7 +52,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err != nil {
 		return workflow.State{}, err
 	}
-	walk, err := record.ReadOwnerWalk(ctx, c.store, tx, project, issue.Tree)
+	walk, err := record.ReadOwnerWalk(ctx, c.store, tx, project, *issue)
 	if err != nil {
 		return workflow.State{}, err
 	}

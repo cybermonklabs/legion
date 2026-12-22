@@ -40,6 +40,11 @@ const maxOpenDefects = 20
 // The answer names the generation of the change that will carry the defect: the one after the
 // issue's, or the change that already carries the reason a report joined.
 func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.DefectReport) (intake.Result, error) {
+	if fact.Role == claim.RoleArchitect {
+		if refusal, err := intake.ArchitectSessionRefusal(ctx, e.store, tx, fact.By); err != nil || refusal != nil {
+			return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
+		}
+	}
 	issue, refusal, err := e.defectIssue(ctx, tx, fact.Issue, "this report of a defect recorded nothing")
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
@@ -147,6 +152,9 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 // no change (worksOpenChange); where the issue holds a stored wait, that wait names the withdrawal
 // among its withdrawals (waitNamesDefects).
 func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.DefectWithdrawal) (intake.Result, error) {
+	if refusal, err := intake.ArchitectSessionRefusal(ctx, e.store, tx, fact.By); err != nil || refusal != nil {
+		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
+	}
 	issue, refusal, err := e.defectIssue(ctx, tx, fact.Issue, "this withdrawal changed nothing")
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
@@ -244,17 +252,7 @@ func (e *Engine) mayReportDefect(ctx context.Context, tx pgx.Tx, issue record.Is
 	return open.Agent == fact.By && open.Generation == issue.Generation && record.RetroTaskHolds(issue, open.Generation), nil
 }
 
-// ownsBySignOff says whether architect owns issue by the rule of sign_off: an architect of the
-// issue's tree now (record.ArchitectOfTree) that is the issue's own architect or one above it
-// (record.ArchitectAbove), as the workflow judges sign_off under the fact lock (requestRefusal).
 func (e *Engine) ownsBySignOff(ctx context.Context, tx pgx.Tx, architect claim.Token, issue record.Issue) (bool, error) {
-	if architect == "" {
-		return false, nil
-	}
-	ofTree, err := record.ArchitectOfTree(ctx, e.store, tx, architect, issue)
-	if err != nil || !ofTree {
-		return false, err
-	}
 	return record.ArchitectAbove(ctx, e.store, tx, architect, issue)
 }
 

@@ -232,11 +232,11 @@ func (n Notice) validateObligation(issue string) error {
 	if err := n.Obligation.validate(); err != nil {
 		return err
 	}
-	if n.Kind == TakeInRefusedNotice {
+	if n.Kind == TakeInRefusedNotice || n.Kind == "child-status" && n.Claim != "" {
 		project, hasProject := n.Claim.Project()
 		_, role, valid := n.Claim.Cut()
 		if !hasProject || !valid || role != claim.Agent(claim.RoleArchitect) || !claim.KeyOfProject(project, issue) || n.Obligation != nil {
-			return fmt.Errorf("a take-in refusal notice requires an architect claim of the same project and no obligation")
+			return fmt.Errorf("a %s notice with a fixed recipient requires an architect claim of the same project and no obligation", n.Kind)
 		}
 		return nil
 	}
