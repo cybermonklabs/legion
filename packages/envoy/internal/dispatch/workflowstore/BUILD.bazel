@@ -36,6 +36,7 @@ go_test(
         "plans_test.go",
         "pull_request_test.go",
         "rating_test.go",
+        "record_fields_test.go",
         "runs_signal_test.go",
         "workflowstore_test.go",
     ],

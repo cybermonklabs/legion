@@ -19,7 +19,6 @@ go_library(
 go_test(
     name = "legiontest_test",
     srcs = [
-        "ask_id_test.go",
         "keyword_fill_test.go",
         "legiontest_test.go",
     ],

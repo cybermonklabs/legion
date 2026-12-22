@@ -145,12 +145,6 @@ type Spec struct {
 	// on with every other child closed, so hours 44 to 48 stand as nonzero `awaiting_children`
 	// hours on the root. Off by default so the golden files keep their recorded rows.
 	AwaitingChildren bool
-	// Verifying has each observed root wait in `verifying`, the phase a merged issue stands in while
-	// its close waits for the checks of its Verification document, from hour 52 of its history to its
-	// close at hour 56, in place of the `awaiting_merge` it would hold there. No role works that
-	// phase, so the hours are on the "no role" bar and under the board's own `verifying` column. Off
-	// by default so the golden files keep their recorded rows.
-	Verifying bool
 	// PlannedTree adds one tree the sampler never saw, older than every other tree and numbered
 	// after every other issue of the history, whose issues ran a plan of the steps
 	// plannedSteps: each issue Legion works in it carries the plan of its one run, written as the
@@ -478,9 +472,6 @@ func (s *seeding) tree(index int, plan treePlan) {
 		)
 	}
 	rootPhases = append(rootPhases, phaseMark{50, legion.PhaseAwaitingMerge})
-	if s.spec.Verifying {
-		rootPhases = append(rootPhases, phaseMark{52, legion.PhaseVerifying})
-	}
 	s.phases(root, at, append(rootPhases,
 		phaseMark{56, legion.PhaseDone},
 	))
@@ -1001,8 +992,8 @@ func (s *seeding) waiting(issue, kind string, since, answered time.Time) {
 // last_seq + 1, and events_issue_key_seq_key holds one event to each, so an issue left at 0 beside
 // events 1..n would refuse the next write the API makes to it.
 //
-// The events go in through insertEvents, the one insert into events this package holds, which
-// also nulls a keyword fill's stored reach (its doc says why).
+// The events go in through insertEvents, in a transaction of their own. It takes the writer's
+// xid before drawing an event id and also nulls a keyword fill's stored reach (its doc says why).
 func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 	exec := func(what, statement string, args ...any) error {
 		if _, err := pool.Exec(ctx, statement, args...); err != nil {
@@ -1046,7 +1037,9 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 			return err
 		}
 	}
-	if err := insertEvents(ctx, pool, s.rows.eventRows); err != nil {
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		return insertEvents(ctx, tx, s.rows.eventRows)
+	}); err != nil {
 		return fmt.Errorf("write the events of %s: %w", s.spec.Project, err)
 	}
 	if err := exec("handoffs", `
@@ -1065,19 +1058,19 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 		daemon := model.Actor{Kind: "session", ID: ciphertoken.LegionDaemonSessionPrefix + s.spec.Project}
 		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 			for index, issue := range s.rows.planIssues {
-				if _, err := workflowstore.PutPlan(ctx, tx, s.planWrite(issue, s.rows.planSteps[index]), daemon, s.rows.planAt[index]); err != nil {
+				if _, _, err := workflowstore.PutPlan(ctx, tx, s.planWrite(issue, s.rows.planSteps[index]), daemon, s.rows.planAt[index]); err != nil {
 					return err
 				}
 			}
 			for index, issue := range s.rows.runIssues {
 				started := s.stepWrite(issue)
 				started.StartedAt = new(s.rows.runStarted[index])
-				if _, err := workflowstore.PutStep(ctx, tx, started, daemon, s.rows.runStarted[index]); err != nil {
+				if _, _, err := workflowstore.PutStep(ctx, tx, started, daemon, s.rows.runStarted[index]); err != nil {
 					return err
 				}
 				ended := s.stepWrite(issue)
 				ended.Result, ended.ReturnedTo, ended.EndedAt = new(workflowstore.ResultFailed), new(1), new(s.rows.runEnded[index])
-				if _, err := workflowstore.PutStep(ctx, tx, ended, daemon, s.rows.runEnded[index]); err != nil {
+				if _, _, err := workflowstore.PutStep(ctx, tx, ended, daemon, s.rows.runEnded[index]); err != nil {
 					return err
 				}
 			}
@@ -1144,6 +1137,9 @@ type eventWriter interface {
 // the seq its caller gave it, and the caller keeps the issue's last_seq at the seq of its last
 // event.
 //
+// Its keyword-fill read takes writer's transaction id before the insert draws any event id,
+// as events.Broker.Append does, so the horizon can date the writer.
+//
 // The events are dated in the history's past. A keyword fill serving the database, as a server
 // does when a command loads a history into it through Write, may have stored a reach above
 // those dates, which says that every event up to it has its keyword rows. Its batches would then
@@ -1153,14 +1149,14 @@ type eventWriter interface {
 // lowering the reach; a seed of events dated in the past is a second case. The reach is nulled in
 // the same statement as the insert, and so in the same transaction, so no fill batch can store a
 // reach between the two. The fill computes the reach again once the events are committed.
-func insertEvents(ctx context.Context, writer eventWriter, events eventRows) error {
+func insertEvents(ctx context.Context, writer pgx.Tx, events eventRows) error {
 	statement := `
 		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 		select issue, seq, kind, actor::jsonb, payload::jsonb, false, at
 		from unnest($1::text[], $2::int[], $3::text[], $4::text[], $5::text[], $6::timestamptz[])
 			as seeded(issue, seq, kind, actor, payload, at)`
 	var keywordFill bool
-	if err := writer.QueryRow(ctx, `select to_regclass('public.search_text_versions_fill') is not null`).Scan(&keywordFill); err != nil {
+	if err := writer.QueryRow(ctx, `select to_regclass('public.search_text_versions_fill') is not null, pg_current_xact_id()`).Scan(&keywordFill, nil); err != nil {
 		return fmt.Errorf("read whether the database has a keyword fill: %w", err)
 	}
 	if keywordFill {

@@ -62,14 +62,17 @@ var planFact = []string{AttributeSource, AttributeArtifactID, AttributeVersion, 
 // replaces the default's fact whole. A task's needs and its attesters each name tasks of the plan,
 // and an attester's place counts from 1. The write that makes the node states its `part_of`
 // relation to the issue; an id whose node is part of another issue is refused ErrPlanOtherIssue.
-func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor, at time.Time) (Plan, error) {
+//
+// It answers the fields it set beside the plan, as PutStep answers a run's, so its caller can
+// append its event for them; a write that set none answers none.
+func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor, at time.Time) (Plan, []string, error) {
 	id, stated, err := write.attributes()
 	if err != nil {
-		return Plan{}, err
+		return Plan{}, nil, err
 	}
 	// A default plan states no document, so its version reads 0 (PlanWrite.Document).
 	version := write.Document.Version
-	written, _, err := putNode(ctx, tx, nodeWrite{
+	written, set, err := putNode(ctx, tx, nodeWrite{
 		kind: KindPlan, id: id, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,
 		replaces: func(held map[string]json.RawMessage) ([]string, error) {
 			heldVersion := 0
@@ -98,11 +101,15 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 	var other *nodeOfAnotherIssue
 	switch {
 	case errors.As(err, &other):
-		return Plan{}, fmt.Errorf("%w: plan %s is part of %s, and this write names %s", ErrPlanOtherIssue, id, other.issue, write.Issue)
+		return Plan{}, nil, fmt.Errorf("%w: plan %s is part of %s, and this write names %s", ErrPlanOtherIssue, id, other.issue, write.Issue)
 	case err != nil:
-		return Plan{}, err
+		return Plan{}, nil, err
 	}
-	return planFrom(id, written.attributes)
+	plan, err := planFrom(id, written.attributes)
+	if err != nil {
+		return Plan{}, nil, err
+	}
+	return plan, set, nil
 }
 
 // attributes checks every field the plan write states against its form and answers the write's
