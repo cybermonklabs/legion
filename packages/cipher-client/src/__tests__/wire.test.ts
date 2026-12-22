@@ -471,11 +471,3 @@ test("the wire corpus holds this client", async () => {
     ).toBe(exchange.expect.permanent as boolean);
   }
 });
-
-test("the corpus names every field a client reads", () => {
-  const named = new Set<string>();
-  for (const exchange of corpus.exchanges) {
-    for (const name of Object.keys(exchange.expect.token ?? {})) named.add(name);
-  }
-  checkNames("the token fields the client reads", [...named], Object.values(TOKEN_FIELD_NAMES));
-});

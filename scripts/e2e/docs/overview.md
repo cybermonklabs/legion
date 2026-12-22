@@ -13,6 +13,8 @@ standalone helpers they run, and the files they source, which `shellcheck` follo
 
 - [`lib/workflow.sh`](./lib/workflow.md#libworkflowsh)
 
+- [`lib/tmux-deployment.sh`](./lib/tmux-deployment.md#libtmux-deploymentsh)
+
 - [`lib/github-apps.sh`](./lib/github-apps.md#libgithub-appssh)
 
 - [`lib/claude-transcript.sh`](./lib/claude-transcript.md#libclaude-transcriptsh)
