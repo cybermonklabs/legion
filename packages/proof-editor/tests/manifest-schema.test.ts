@@ -254,7 +254,7 @@ test("an HTML paste drops each element the editor cannot create yet and keeps it
 });
 
 /** The version from which an editor creates a task's size, which also creates plan_role, a task's
- *  issue and a check's ci_repo and branches: this manifest's. */
+ * issue and a check's ci_repo and branches. */
 const sizeCreatableSince = 19;
 
 /** This manifest as the version before it declares it: its editor reads each element created
@@ -272,8 +272,9 @@ test("task skills and docs are created at 16, size is read from 16 and created f
     since: 16,
     creatable_since: sizeCreatableSince,
   });
-  expect(manifest.version).toBe(sizeCreatableSince);
-  const reader = await createHeadlessProof({ blockSchema: manifest });
+  const reader = await createHeadlessProof({
+    blockSchema: { ...manifest, version: sizeCreatableSince },
+  });
   for (const { written, minutes } of minutesAttributeValues.valid) {
     const doc = reader.parseMarkdown(
       `:::plan_task{#task size="${written}" skills="[&#x22;developing-ci&#x22;]" docs="[&#x22;README.md&#x22;]"}\nBody.\n:::`
@@ -430,6 +431,47 @@ test("this manifest's editor creates plan_role, a task's issue and a check's ci_
       }
     },
     { blockSchema: beforeSizeManifest }
+  );
+});
+
+test("the editor preserves a stored task pull request on a prose edit but cannot add one", async () => {
+  const pullRequest = "acme/widgets#41";
+  const markdown =
+    `Original prose.\n\n:::plan_task{#imported pull_request="${pullRequest}"}\nReview it.\n:::\n\n` +
+    ":::plan_task{#other}\nBuild it.\n:::\n";
+  await withMarksEditor(
+    markdown,
+    ({ handle, view }) => {
+      expect(blockOfType(view.state.doc, "plan_task").attrs.pull_request).toBe(pullRequest);
+      view.dispatch(view.state.tr.insertText(" (edited)", "Original prose.".length + 1));
+      expect(handle.getMarkdown()).toContain("Original prose. (edited)");
+      expect(handle.getMarkdown()).toContain(`pull_request="${pullRequest}"`);
+      expect(() => handle.setBlockAttributes("other", { pull_request: pullRequest })).toThrow(
+        'this editor cannot write "acme/widgets#41" into typed block "plan_task" attribute "pull_request" yet'
+      );
+    },
+    { blockSchema: manifest }
+  );
+});
+
+test("a stored task keeps its attestation target but the reader cannot introduce it", async () => {
+  const target = "dispatch://ACME-1/artifact/plan-md#b-build";
+  const markdown =
+    ":::plan_task{#build}\nBuild it.\n:::\n\n" +
+    `:::plan_task{#review attests="${target}"}\nReview it.\n:::\n`;
+  await withMarksEditor(
+    markdown,
+    ({ handle, view }) => {
+      const review = view.state.doc.child(1);
+      expect(review.attrs.attests).toEqual([target]);
+      view.dispatch(view.state.tr.insertText(" after review", 2 + "Build it".length));
+      expect(handle.getMarkdown()).toContain("Build it after review.");
+      expect(handle.getMarkdown()).toContain(`attests="${target}"`);
+      expect(() => handle.setBlockAttributes("build", { attests: [target] })).toThrow(
+        /cannot write .* into typed block "plan_task" attribute "attests" yet/
+      );
+    },
+    { blockSchema: manifest }
   );
 });
 
