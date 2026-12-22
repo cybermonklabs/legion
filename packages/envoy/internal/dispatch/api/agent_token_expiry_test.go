@@ -582,11 +582,12 @@ func TestATokenFromItsExpiryOnGets401TokenExpired(t *testing.T) {
 // seconds, and inside the time an entry stands (identity.IdentityCacheTTL), so the answer is not
 // too old to hand on. A second request joins the lookup (identity.Cache.JoinToken), and once the
 // lock is let go both requests are answered 401 TOKEN_EXPIRED: the lookup's deadline on the
-// cache's clock (KeptToken.ExpiresBy) has passed, whatever the read said. It runs alone, not in
-// parallel, since it waits for the two requests by the goroutines waiting in the cache's join.
+// cache's clock (KeptToken.ExpiresBy) has passed, whatever the read said.
 //
 // Control: personalTokenActor reading Expired alone answers both requests 200.
 func TestARequestJoinedToALookupPastTheTokensExpiryIsRefused(t *testing.T) {
+	// Not parallel: it counts the goroutines waiting in identity.Cache.join, which would count
+	// every parallel test's too.
 	_, database := newTestHandlerWithStore(t)
 	at := databaseNow(t, database.Pool).Add(time.Minute)
 	fake := clocktest.New(time.Now())
@@ -613,7 +614,7 @@ func TestARequestJoinedToALookupPastTheTokensExpiryIsRefused(t *testing.T) {
 	waitUntil(t, "the first request's write of the token's use to wait on the row lock", func() bool {
 		var waiting int
 		err := database.Pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity
-			where wait_event_type = 'Lock' and query like 'update `+kind.table+` set last_used_at%'`).Scan(&waiting)
+			where datname = current_database() and wait_event_type = 'Lock' and query like 'update `+kind.table+` set last_used_at%'`).Scan(&waiting)
 		return err == nil && waiting > 0
 	})
 	fake.Advance(left + time.Second)

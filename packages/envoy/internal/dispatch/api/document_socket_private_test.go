@@ -3,12 +3,12 @@ package api
 // document_socket_private_test.go holds the rows of c-ds-private: a document socket a
 // broker-issued token opens reads its room as the API reads the room's document for the same
 // token - under the token's caller as optionalActor decides it, with the token's credential and
-// its list (access.Resolve) - at its upgrade (seenDocumentSocket) and at every heartbeat
-// (documentSocketStillResolves), and never as the browser of the token's person. Each row builds a
-// private-document rig of its own (newPrivateDocumentRig, private_project_documents_test.go),
-// whose broker-token check asks a stub secrets broker, and opens its sockets through a server of
-// its own around the rig's handler. The rows of a sign-in's socket on the same rig are
-// private_project_document_socket_test.go's.
+// its list (access.Resolve) - at its upgrade (seenDocumentSocket) and once each roomReadInterval
+// after it (documentSocketStillReadsRoom), and never as the browser of the token's person. Each
+// row builds a private-document rig of its own (newPrivateDocumentRig,
+// private_project_documents_test.go), whose broker-token check asks a stub secrets broker, and
+// opens its sockets through a server of its own around the rig's handler. The rows of a sign-in's
+// socket on the same rig are private_project_document_socket_test.go's.
 
 import (
 	"context"
@@ -25,10 +25,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -162,21 +164,21 @@ func TestADocumentSocketReadsWhatItsTokenSeesNotItsPersonsBrowser(t *testing.T) 
 // broker-issued tokens of one key - one listing no project, one listing the private project alone
 // and one listing the public project - and her sign-in. Each reads its room at its upgrade, and
 // its socket stays open through the checks the row moves through before the first that reads the
-// project again, a roomReadInterval after the upgrade (paceRoomReads). Then the public project is
+// project again, a roomReadInterval after the upgrade (roomReadDue). Then the public project is
 // made private, with her as its owner, through the access package's write. By that check, the
 // first after, the sockets of the two tokens whose list does not name the project have closed as
 // a socket whose credential no longer reads its room closes: with no close frame
-// (documentSocketStillResolves, whileCallerResolves). The token listing the project and the
+// (documentSocketStillReadsRoom, whileCallerResolves). The token listing the project and the
 // sign-in still read it, and their sockets stay open through that check and the next. GET
 // /api/v1/artifacts/{id} of the document then answers the token listing no project 404 and the one
-// listing the project 200: the check holds each token to the API's reading of it. The checks are
-// on the server's clock, a fake the row moves one check at a time, each once every socket's check
-// of the one before has returned (checkedOneAtATime), as
-// TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject moves a sign-in's. They are
-// AffirmativeCacheTTL apart, and the verifier reads the same fake, so each check falls where the
-// verifier's kept answer ends and no token's socket wakes between the row's steps. The project
-// reads run beside the checks, so the row waits for the reads of the check after the change to
-// answer (server.roomReadsAnswered) before it reads the sockets.
+// listing the project 200: the project read holds each token to the API's reading of it. The
+// checks are on the server's clock, a fake the row moves one check at a time, each once every
+// socket's check of the one before and every project read it started have returned
+// (checkedThrough), as TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject moves a
+// sign-in's. They are AffirmativeCacheTTL apart, and the verifier reads the same fake, so each
+// check falls where the verifier's kept answer ends and no token's socket wakes between the row's
+// steps. Each of the four sockets starts a project read at the check after the change
+// (server.roomReadsStarted).
 //
 // Controls: a check that asks a token only whether the broker still holds it live (brokerTokenCheck
 // alone, as the live socket's callerStillResolves asks), or that reads a token's room as the
@@ -215,8 +217,8 @@ func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *tes
 		{"the socket of the sign-in", openRigRoom(t, server, document, http.Header{"X-Dispatch-User": {brokerTestPerson}}, brokerTestPerson)},
 	}
 	// Each socket's checks before the first that reads the project again have returned with the
-	// socket open (checkedOneAtATime).
-	next := checkedOneAtATime(t, rig.served, fake, opened.Add(check), int(roomReadInterval/check)-1, check, 4)
+	// socket open.
+	next := checkedThrough(t, rig.served, fake, opened.Add(check), int(roomReadInterval/check)-1, check, 4)
 	awaitArmedCountAt(t, fake, "the four sockets' check", next, 4)
 	for _, open := range slices.Concat(closing, staying) {
 		requireRoomOpen(t, open.what+", while the public project is public", open.peer)
@@ -231,16 +233,16 @@ func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *tes
 		_, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, brokerTestProject, model.ProjectPrivate, by)
 		return err
 	})
-	answered := rig.served.roomReadsAnswered.Load()
+	started := rig.served.roomReadsStarted.Load()
 	after := checkedThrough(t, rig.served, fake, next, 1, check, 4)
-	waitUntil(t, "the four sockets' project reads at the first check after the change to answer", func() bool {
-		return rig.served.roomReadsAnswered.Load() >= answered+4
-	})
+	if reads := rig.served.roomReadsStarted.Load() - started; reads != 4 {
+		t.Fatalf("the first check from roomReadInterval on started %d project reads, want one for each of the four sockets", reads)
+	}
 	for _, ended := range closing {
 		awaitRoomDropped(t, ended.what+" at the check after the public project went private outside its list", ended.peer)
 	}
 	// The two open sockets' checks of the two after that one have returned with them open.
-	after = checkedOneAtATime(t, rig.served, fake, after, 2, check, 2)
+	after = checkedThrough(t, rig.served, fake, after, 2, check, 2)
 	awaitArmedCountAt(t, fake, "the two open sockets' check", after, 2)
 	for _, open := range staying {
 		requireRoomOpen(t, open.what+", once the public project went private", open.peer)
@@ -265,7 +267,7 @@ func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *tes
 // open the socket of the private project's document, and GET /api/v1/artifacts/{id} of it answers
 // the listed person's token 200. After the first check, the owner takes the listed person off the
 // project's access list through the access package's write. The checks before the first that
-// reads the project again, a roomReadInterval after the upgrade (paceRoomReads), start no project
+// reads the project again, a roomReadInterval after the upgrade (roomReadDue), start no project
 // read (server.roomReadsStarted), and both sockets stay open through them. By that check the
 // listed person's token's socket has closed with no close frame, while the owner's token's socket
 // stays open through that check and the next. The same GET with the listed person's token then
@@ -320,7 +322,7 @@ func TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves(t *testi
 	})
 	// The checks after the removal and before the first that reads the project again start no
 	// project read, and both sockets stay open through them.
-	next = checkedOneAtATime(t, rig.served, fake, next, int(roomReadInterval/check)-2, check, 2)
+	next = checkedThrough(t, rig.served, fake, next, int(roomReadInterval/check)-2, check, 2)
 	if reads := rig.served.roomReadsStarted.Load() - started; reads != 0 {
 		t.Fatalf("the checks before %s had passed since the upgrade started %d project reads, want none: a token's socket reads its project once each roomReadInterval", roomReadInterval, reads)
 	}
@@ -328,17 +330,131 @@ func TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves(t *testi
 	requireRoomOpen(t, "the listed person's token's socket, before the first project read after its person left the list", byListed)
 	requireRoomOpen(t, "the owner's token's socket, while the list names the listed person", byOwner)
 
-	answered := rig.served.roomReadsAnswered.Load()
+	started = rig.served.roomReadsStarted.Load()
 	next = checkedThrough(t, rig.served, fake, next, 1, check, 2)
-	waitUntil(t, "both sockets' project reads at the first check from roomReadInterval on to answer", func() bool {
-		return rig.served.roomReadsAnswered.Load() >= answered+2
-	})
+	if reads := rig.served.roomReadsStarted.Load() - started; reads != 2 {
+		t.Fatalf("the first check from roomReadInterval on started %d project reads, want one for each of the two sockets", reads)
+	}
 	awaitRoomDropped(t, "the listed person's token's socket at the first project read after its person left the list", byListed)
 	// The owner's socket's checks of the two after that one have returned with it open.
-	checkedOneAtATime(t, rig.served, fake, next, 2, check, 1)
+	checkedThrough(t, rig.served, fake, next, 2, check, 1)
 	requireRoomOpen(t, "the owner's token's socket, once the listed person left the list", byOwner)
 	if answer := read(); answer.Code != http.StatusNotFound {
 		t.Errorf("GET /api/v1/artifacts/%s with the listed person's token, once its person left the list, answered %d %s, want 404: the project read and the API read the token apart",
 			document, answer.Code, cutBody(answer.Body.String()))
+	}
+}
+
+// lockArtifacts holds the artifacts table, which a document socket's project read reads
+// (artifactProject), under an ACCESS EXCLUSIVE lock until the test ends, so each read started from
+// then on waits on it.
+func lockArtifacts(t *testing.T, database *store.Store) {
+	t.Helper()
+	lock, err := database.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin the lock: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = lock.Rollback(context.Background()) })
+	if _, err := lock.Exec(context.Background(), `lock table public.artifacts in access exclusive mode`); err != nil {
+		t.Fatalf("lock the artifacts: %v", err)
+	}
+}
+
+// A broker-issued token's document socket closes at the first check at its kept answer's end once
+// the broker has revoked the token, though the socket's project read is held: the read runs beside
+// the checks (whileCallerResolves), so it holds back neither the check each second nor the wake at
+// the kept answer's end. The table the read reads is locked (lockArtifacts) from the check before
+// the first that reads the project again, a roomReadInterval after the upgrade (roomReadDue), with
+// the server's bound on a read long, so the read waits through the row. That check starts the read
+// (server.roomReadsStarted) and returns, the broker then revokes the token, and the row moves the
+// checks on, one at a time, to the end of the answer the verifier kept from that check: the check
+// there asks the broker and closes the socket with no close frame, while the read still waits
+// (server.roomReadsAnswered unmoved). The checks and the kept answers run on one fake the row
+// moves.
+//
+// Control: the project read run on the check loop, as each check once ran it, holds the loop at
+// the read, and the row fails at its wait for the check that started the read to return.
+func TestABrokerTokensDocumentSocketClosesAtItsKeptEndWhileItsProjectReadIsHeld(t *testing.T) {
+	t.Parallel()
+	const check = time.Second
+	fake := clocktest.New(time.Now())
+	opened := fake.Now()
+	rig := newDocumentSocketTokenRig(t, check, fake)
+	rig.served.socketCheckBound = time.Hour
+	rig.createSpec(t)
+	caller := newBrokerCaller(t)
+	const token = "a-token-revoked-while-its-project-read-is-held"
+	rig.broker.Says(token, liveNamedToken(caller.jkt))
+	peer := rig.openDocument(t, rig.artifactID, false, presentingAt(t, caller, rig.artifactID, token))
+
+	read := checkedThrough(t, rig.served, fake, opened.Add(check), int(roomReadInterval/check)-1, check, 1)
+	lockArtifacts(t, rig.database)
+	// The read waits on the lock through the row, so from the check that starts it the row waits
+	// on each check alone.
+	checkOnce := func(at time.Time) time.Time {
+		checked := rig.served.heartbeatChecks.Load()
+		after := driveHeartbeats(t, fake, at, 1, check, 1)
+		waitUntil(t, "the socket's check at "+at.Format(time.RFC3339Nano)+" to return", func() bool {
+			return rig.served.heartbeatChecks.Load() > checked
+		})
+		return after
+	}
+	started, answered := rig.served.roomReadsStarted.Load(), rig.served.roomReadsAnswered.Load()
+	next := checkOnce(read)
+	if reads := rig.served.roomReadsStarted.Load() - started; reads != 1 {
+		t.Fatalf("the check %s after the upgrade started %d project reads, want one", read.Sub(opened), reads)
+	}
+	rig.broker.Says(token, ciphertoken.Introspection{Active: false})
+	kept := read.Add(ciphertoken.AffirmativeCacheTTL)
+	for next.Before(kept) {
+		next = checkOnce(next)
+	}
+	awaitArmedAt(t, fake, "the check at the end of the answer the verifier kept from the reading check", next)
+	fake.Set(next)
+	testwait.Receive(t, "the document socket whose token the broker revoked to close at its kept answer's end while its project read is held", peer.connection().Ended)
+	if code := peer.connection().CloseFrame(); code != 0 {
+		t.Fatalf("the document socket whose token the broker revoked closed with a close frame of %d, want none: the broker's refusal, not the read's bound", code)
+	}
+	if reads := rig.served.roomReadsAnswered.Load() - answered; reads != 0 {
+		t.Fatalf("%d project reads answered before the socket closed, want none: the lock did not hold the read", reads)
+	}
+}
+
+// A document socket's project read that has not answered within the server's bound closes the
+// socket for a reopen, as a check past the bound does (boundedCheck): a broker-issued token's
+// socket has the table its project read reads locked (lockArtifacts) from the check before the
+// first that reads the project again, a roomReadInterval after the upgrade (roomReadDue), under
+// the server's own bound (defaultSocketCheckBound). That check starts the read, which waits on the
+// lock past the bound, and the socket closes with contracts.DocumentAdmissionRevokedCloseCode, on
+// which the provider reconnects and the reconnect's upgrade reads the project afresh.
+//
+// Controls: the project read run with no bound (readsRoom called on its goroutine itself) waits on
+// the lock, the socket stays open, and the row fails at its wait for the close. A read past its
+// bound closing the socket as a refusal (closeFor passing over errCheckPastBound) closes it with
+// no close frame, and the row fails at the frame.
+func TestADocumentSocketsProjectReadPastItsBoundClosesTheSocketForAReopen(t *testing.T) {
+	t.Parallel()
+	const check = time.Second
+	fake := clocktest.New(time.Now())
+	opened := fake.Now()
+	rig := newDocumentSocketTokenRig(t, check, fake)
+	rig.createSpec(t)
+	caller := newBrokerCaller(t)
+	const token = "a-token-whose-project-read-passes-its-bound"
+	rig.broker.Says(token, liveNamedToken(caller.jkt))
+	peer := rig.openDocument(t, rig.artifactID, false, presentingAt(t, caller, rig.artifactID, token))
+
+	read := checkedThrough(t, rig.served, fake, opened.Add(check), int(roomReadInterval/check)-1, check, 1)
+	lockArtifacts(t, rig.database)
+	started := rig.served.roomReadsStarted.Load()
+	awaitArmedAt(t, fake, "the check that reads the project again", read)
+	fake.Set(read)
+	testwait.Receive(t, "the document socket whose project read waits on the lock to close at the read's bound", peer.connection().Ended)
+	if reads := rig.served.roomReadsStarted.Load() - started; reads != 1 {
+		t.Fatalf("the check %s after the upgrade started %d project reads, want one", read.Sub(opened), reads)
+	}
+	if code := peer.connection().CloseFrame(); code != contracts.DocumentAdmissionRevokedCloseCode {
+		t.Fatalf("the document socket whose project read passed its bound closed with a close frame of %d, want %d, on which the provider reconnects",
+			code, contracts.DocumentAdmissionRevokedCloseCode)
 	}
 }

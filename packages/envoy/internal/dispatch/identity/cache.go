@@ -342,9 +342,11 @@ func (c *Cache) ForgetAll() {
 // IdentityCacheTTL or more after its Read, on the cache's clock, each caller that waited on it
 // reads once more, joining a read another such caller already runs, so a read that stalled across
 // a revocation another process wrote passes its answer from before it to no caller past the time
-// an entry of it would have stood (keep refuses that entry for the same reason). The second answer
-// is the caller's whatever its age, since its read began after the first one ended; the caller's
-// own context bounds how long it waits for it.
+// an entry of it would have stood (keep refuses that entry for the same reason). Where that second
+// read too answers as late, the caller gets errStaleAnswer and no third read: a database slow
+// enough to make two reads in a row outlive an entry admits nobody rather than an answer that may
+// predate a revocation. A refusal is the caller's whatever its age, since a refusal admits
+// nobody. The caller's own context bounds how long it waits for either read.
 //
 // A panic in read is its error: singleflight panics again a panic of a call that has waiters on a
 // goroutine of its own, which no request's recovery reaches. Each error join makes, that one and
@@ -357,37 +359,49 @@ func (c *Cache) join(ctx context.Context, key cacheKey, generation int64, read f
 	if c == nil {
 		return read(ctx, Read{})
 	}
-	for again := false; ; again = true {
-		start := c.startRead()
-		answers := c.flights.DoChan(flightKey(key, generation, start.drops), func() (joined any, err error) {
-			defer func() {
-				if recovered := recover(); recovered != nil {
-					stack := debug.Stack()
-					c.logger().Error("identity: a joined identity read panicked",
-						"panic", fmt.Sprint(recovered), "stack", string(stack))
-					err = fmt.Errorf("identity read panicked: %v\n%s", recovered, stack)
-				}
-			}()
-			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), identityReadTimeout)
-			defer cancel()
-			answer, err := read(readCtx, start)
-			if err != nil && errors.Is(readCtx.Err(), context.DeadlineExceeded) {
-				c.logger().Error("identity: a joined identity read ran past its bound",
-					"bound", identityReadTimeout, "error", err)
-				err = fmt.Errorf("identity read past its %s bound: %w", identityReadTimeout, err)
-			}
-			return flight{answer: answer, read: start}, err
-		})
-		select {
-		case joined := <-answers:
-			answered, _ := joined.Val.(flight)
-			if joined.Err == nil && !again && c.Reached(answered.read.After(IdentityCacheTTL)) {
-				continue
-			}
-			return answered.answer, joined.Err
-		case <-ctx.Done():
-			return nil, ctx.Err()
+	answer, stale, err := c.joinOnce(ctx, key, generation, read)
+	if stale {
+		if answer, stale, err = c.joinOnce(ctx, key, generation, read); stale {
+			return nil, errStaleAnswer
 		}
+	}
+	return answer, err
+}
+
+// errStaleAnswer is join's error for a caller whose read, and the read after it, each answered
+// IdentityCacheTTL or more after it began.
+var errStaleAnswer = fmt.Errorf("identity: two reads in a row answered %s or more after they began", IdentityCacheTTL)
+
+// joinOnce runs read for the caller, or joins the read of it another caller runs, as join says,
+// and answers its answer and error; stale reports an answer without error that came
+// IdentityCacheTTL or more, on the cache's clock, after its read began.
+func (c *Cache) joinOnce(ctx context.Context, key cacheKey, generation int64, read func(context.Context, Read) (any, error)) (answer any, stale bool, err error) {
+	start := c.startRead()
+	answers := c.flights.DoChan(flightKey(key, generation, start.drops), func() (joined any, err error) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				stack := debug.Stack()
+				c.logger().Error("identity: a joined identity read panicked",
+					"panic", fmt.Sprint(recovered), "stack", string(stack))
+				err = fmt.Errorf("identity read panicked: %v\n%s", recovered, stack)
+			}
+		}()
+		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), identityReadTimeout)
+		defer cancel()
+		answer, err := read(readCtx, start)
+		if err != nil && errors.Is(readCtx.Err(), context.DeadlineExceeded) {
+			c.logger().Error("identity: a joined identity read ran past its bound",
+				"bound", identityReadTimeout, "error", err)
+			err = fmt.Errorf("identity read past its %s bound: %w", identityReadTimeout, err)
+		}
+		return flight{answer: answer, read: start}, err
+	})
+	select {
+	case joined := <-answers:
+		answered, _ := joined.Val.(flight)
+		return answered.answer, joined.Err == nil && c.Reached(answered.read.After(IdentityCacheTTL)), joined.Err
+	case <-ctx.Done():
+		return nil, false, ctx.Err()
 	}
 }
 

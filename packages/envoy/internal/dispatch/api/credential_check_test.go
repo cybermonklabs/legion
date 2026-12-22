@@ -279,17 +279,21 @@ func (p *checkPair) endSignInAsMembershipDoes(t *testing.T) {
 }
 
 // socketChecksResolve moves reads.fake, the server's clock, through each check of the one socket
-// open on it from first up to next, not including next, each once the socket has armed it
-// (driveHeartbeats), and waits at each for that check's read of reads, the clock the check reads
-// first while the entry it resolves from stands: a check that skipped a beat, or one on a clock of
-// its own, never makes the read. The socket is open at each move, or the check before it would
-// have armed no more.
-func socketChecksResolve(t *testing.T, reads *verifierClock, first, next time.Time, check time.Duration) {
+// open on served from first up to next, not including next, one at a time (checkedThrough), and
+// waits at each for that check's read of reads, the clock the check reads first while the entry it
+// resolves from stands: a check that skipped a beat, or one on a clock of its own, never makes the
+// read. Each check has returned before the row moves on, so none reads a later moment than its own:
+// a personal token's check reads the clock again once it has found its entry
+// (identity.Cache.Reached), and that read made at next would be held there (socketClosesAtNext)
+// and keep the check at next from starting. The socket is open at each move, or the check before
+// it would have armed no more.
+func socketChecksResolve(t *testing.T, served *server, reads *verifierClock, first, next time.Time, check time.Duration) {
 	t.Helper()
-	for at := first; at.Before(next); at = at.Add(check) {
+	for at := first; at.Before(next); {
 		before := reads.reads.Load()
-		driveHeartbeats(t, reads.fake, at, 1, check, 1)
-		waitUntil(t, fmt.Sprintf("the check at %s to read its caller's entry", at.Format(time.RFC3339Nano)), func() bool {
+		moved := at
+		at = checkedThrough(t, served, reads.fake, at, 1, check, 1)
+		waitUntil(t, fmt.Sprintf("the check at %s to read its caller's entry", moved.Format(time.RFC3339Nano)), func() bool {
 			return reads.reads.Load() > before
 		})
 	}
@@ -458,7 +462,8 @@ func ended(done <-chan struct{}) bool {
 // while the lock still holds the lookup; the reopened upgrade would read the revocation.
 //
 // Control: a check with no bound (whileCallerResolves calling stillResolves itself) waits on the
-// lookup, and the row fails at its wait for the close.
+// lookup until the identity read's own bound (identityReadTimeout, ten seconds) ends it, and the
+// socket then closes with 1008, as for a refused caller: the row fails at the close code.
 func TestASocketCheckPastItsBoundClosesTheSocketForAReopen(t *testing.T) {
 	t.Parallel()
 	const check = time.Second
@@ -512,7 +517,7 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 		// The revocation committed with B's clock standing at the open: the row's bound is read
 		// from that moment.
 		next := opened.Add(entry)
-		socketChecksResolve(t, pair.b.reads, opened.Add(check), next, check)
+		socketChecksResolve(t, pair.b.served, pair.b.reads, opened.Add(check), next, check)
 		socketClosesAtNext(t, pair.b.reads, next, check, client.open, "the live socket")
 		if closed := client.closeError(t); closed.Code != gws.ClosePolicyViolation {
 			t.Fatalf("the live socket closed with %d %q at the first check after its caller's entry ended, want 1008", closed.Code, closed.Text)
@@ -531,7 +536,7 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 		peer := pair.b.openDocument(t, artifactID, pair.cookie)
 		end(t, pair)
 		next := opened.Add(identity.IdentityCacheTTL)
-		socketChecksResolve(t, pair.b.reads, opened.Add(check), next, check)
+		socketChecksResolve(t, pair.b.served, pair.b.reads, opened.Add(check), next, check)
 		socketClosesAtNext(t, pair.b.reads, next, check, func() bool { return !ended(peer.connection().Ended) }, "the document socket")
 		testwait.Receive(t, "the document socket's close at the first check after its cookie's entry ended", peer.connection().Ended)
 		// The room goes on without the peer: an edit after the close lands in the room.
@@ -655,7 +660,7 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 		// own expiry being an hour on (liveNamedToken).
 		hold := ciphertoken.AffirmativeCacheTTL
 		next := opened.Add(hold)
-		socketChecksResolve(t, rig.verifierClock, opened.Add(check), next, check)
+		socketChecksResolve(t, rig.served, rig.verifierClock, opened.Add(check), next, check)
 		socketClosesAtNext(t, rig.verifierClock, next, check, client.open, "the broker token's live socket")
 		if closed := client.closeError(t); closed.Code != gws.ClosePolicyViolation {
 			t.Fatalf("the broker token's live socket closed with %d %q, want 1008", closed.Code, closed.Text)
@@ -1292,7 +1297,7 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		client, socket := openSocket(t, rig, caller, token)
 		askedAtOpen := rig.broker.Count()
 		keptEnd := opened.Add(ciphertoken.AffirmativeCacheTTL)
-		socketChecksResolve(t, rig.verifierClock, opened.Add(check), keptEnd, check)
+		socketChecksResolve(t, rig.served, rig.verifierClock, opened.Add(check), keptEnd, check)
 		started, release := transport.hold(t)
 		awaitArmedAt(t, fake, "the check at the kept answer's end", keptEnd)
 		fake.Set(keptEnd)
@@ -1469,7 +1474,7 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		client, _ := openSocket(t, rig, caller, token)
 		keptEnd := opened.Add(ciphertoken.AffirmativeCacheTTL)
 
-		socketChecksResolve(t, rig.verifierClock, opened.Add(check), keptEnd, check)
+		socketChecksResolve(t, rig.served, rig.verifierClock, opened.Add(check), keptEnd, check)
 		rig.broker.Says(token, ciphertoken.Introspection{Active: false})
 		started, release := transport.hold(t)
 		awaitArmedAt(t, fake, "the check at the kept answer's end", keptEnd)
@@ -1500,7 +1505,7 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		client, socket := openSocket(t, rig, caller, token)
 		keptEnd := opened.Add(ciphertoken.AffirmativeCacheTTL)
 
-		socketChecksResolve(t, rig.verifierClock, opened.Add(check), keptEnd, check)
+		socketChecksResolve(t, rig.served, rig.verifierClock, opened.Add(check), keptEnd, check)
 		started, release := transport.hold(t)
 		awaitArmedAt(t, fake, "the check at the kept answer's end", keptEnd)
 		fake.Set(keptEnd)
@@ -1526,7 +1531,7 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		// alone, which a socket that did not wake there never arms. That check fires the
 		// introspection before its +11.5 s deadline.
 		lastHit := keptEnd.Add(5 * check)
-		socketChecksResolve(t, rig.verifierClock, keptEnd.Add(check), lastHit, check)
+		socketChecksResolve(t, rig.served, rig.verifierClock, keptEnd.Add(check), lastHit, check)
 		awaitArmedAt(t, fake, "the last cache-hit check before the renewed kept answer ends", lastHit)
 		beforeReads := rig.verifierClock.reads.Load()
 		fake.Set(lastHit)
@@ -1559,7 +1564,7 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		client, _ := openSocket(t, rig, caller, token)
 		keptEnd := opened.Add(ciphertoken.AffirmativeCacheTTL)
 
-		socketChecksResolve(t, rig.verifierClock, opened.Add(check), keptEnd, check)
+		socketChecksResolve(t, rig.served, rig.verifierClock, opened.Add(check), keptEnd, check)
 		transport.failWith(io.ErrUnexpectedEOF)
 		awaitArmedAt(t, fake, "the check at the kept answer's end", keptEnd)
 		fake.Set(keptEnd)
@@ -1642,7 +1647,7 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 				armed[0].Format(time.RFC3339Nano), first.Format(time.RFC3339Nano), armed)
 		}
 		asked := rig.broker.Count()
-		socketChecksResolve(t, rig.verifierClock, first, first.Add(check), check)
+		socketChecksResolve(t, rig.served, rig.verifierClock, first, first.Add(check), check)
 		if got := rig.broker.Count(); got != asked {
 			t.Fatalf("the socket's first check brought the broker to %d introspections, want %d: it reads the answer the upgrade left", got, asked)
 		}
@@ -1683,7 +1688,7 @@ func TestARequestJoinedToASocketChecksIntrospectionGetsTheBrokersAnswer(t *testi
 	})
 	askedBefore := rig.broker.Count()
 	keptEnd := opened.Add(ciphertoken.AffirmativeCacheTTL)
-	socketChecksResolve(t, rig.verifierClock, opened.Add(check), keptEnd, check)
+	socketChecksResolve(t, rig.served, rig.verifierClock, opened.Add(check), keptEnd, check)
 
 	// The socket's check at the kept answer's end misses the cache and opens the flight, which the
 	// broker stand-in holds.

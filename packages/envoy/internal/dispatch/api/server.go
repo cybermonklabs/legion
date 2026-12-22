@@ -256,14 +256,9 @@ type Deps struct {
 	// (whileCallerResolves), each closing at the first check that refuses the caller. The check
 	// reads the identity cache (IdentityCache) and a broker token's kept answer
 	// (ciphertoken.Verifier.LiveKeptUntil), so a check inside an entry's life costs no statement
-	// and no introspection; a revoked credential's socket closes at most one check after the
-	// identity cache's entry that still held it ends, and a check that cannot answer within
-	// socketCheckBound closes it for a reopen. A revoked broker token's socket closes at most one
-	// check after the verifier's kept answer (ciphertoken.AffirmativeCacheTTL) ends: the check at
-	// that end waits for the broker until then (brokerTokenStillLive), closing as a revoke on a
-	// not-live answer and for a reopen on none. That answer can start up to ciphertoken's
-	// introspectTimeout after the revoke, so at defaultCredentialCheck the socket closes within
-	// about six seconds of a revoke when the broker answers at once, and at most about 11 seconds.
+	// and no introspection. How soon a revoked credential's sockets close at
+	// defaultCredentialCheck is said there for a broker token, and at defaultSocketCheckBound for a
+	// sign-in and a personal token.
 	CredentialCheck time.Duration
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads and agents
 	// lists (routeRosterTTL, issue_route_status.go). Zero keeps five seconds; only a test process
@@ -461,10 +456,9 @@ type Deps struct {
 // its caller again, which is Deps.CredentialCheck.
 const defaultStreamHeartbeat = 15 * time.Second
 
-// defaultCredentialCheck is CredentialCheck when DepsInput leaves it zero: one second, so a
-// sign-in's or a personal token's revocation closes its sockets on every process at most the
-// identity cache's five seconds (identity.IdentityCacheTTL), and then one second after it commits.
-// A broker token's live socket and document socket close later: the answer each check reuses
+// defaultCredentialCheck is CredentialCheck when DepsInput leaves it zero: one second
+// (defaultSocketCheckBound says what that gives a sign-in and a personal token). A broker token's
+// live socket and document socket close later: the answer each check reuses
 // (ciphertoken.AffirmativeCacheTTL, five seconds) can start up to ciphertoken's introspectTimeout,
 // five seconds, after the revoke, and the check at that answer's end asks the broker again
 // (ciphertoken.Verifier.LiveKeptUntil) and waits for it at most one second more: a not-live answer
@@ -474,14 +468,21 @@ const defaultStreamHeartbeat = 15 * time.Second
 const defaultCredentialCheck = time.Second
 
 // defaultSocketCheckBound is how long one check of a socket's credential, and one read of a
-// document socket's project, may take before the socket closes for a reopen (whileCallerResolves).
-// A revocation another process writes reaches no answer read after it, and an answer read before
-// it stands at most identity.IdentityCacheTTL from its read's start, five seconds, kept or joined
-// (identity.Cache.join); the check after that falls within defaultCredentialCheck, one second, and
-// it ends within this bound, three seconds: so the socket closes within nine seconds of the
-// revocation, which leaves a second of the ten its sockets may stay open for the close to reach
-// the page. A read that takes longer than this is a pool or a lock holding the database back, not
-// a slow statement, and the reopened upgrade is judged afresh.
+// document socket's project, may take before the socket closes for a reopen (whileCallerResolves,
+// boundedCheck). It bounds how long a sign-in's or a personal token's sockets outlive its
+// revocation on another process. No answer read after the revocation admits the credential, and
+// an answer read before it serves no check once identity.IdentityCacheTTL, five seconds, has
+// passed since its read began, kept or joined: identity.Cache.join reads again for a caller whose
+// joined answer is that old, and refuses one whose second answer is too. The check after that
+// falls within defaultCredentialCheck, one second, and ends within this bound, three seconds: so
+// the socket closes within nine seconds of the revocation, which leaves a second of the ten for
+// the close to reach the page. An entry, a statement and the broker's answer come well inside it;
+// what does not is a pool or a lock holding the database back, or a sign-in's check that renews
+// its person's membership with the sign-in issuer, which it does at most once an hour per person
+// (identity.MembershipMaxAge) and which may take up to that refresh's own bound
+// (identity.Membership.Confirm). Such a check closes the socket for a reopen rather than keep it
+// open on a membership not yet judged again, and the reopened upgrade waits for the same refresh
+// under its own request's time.
 const defaultSocketCheckBound = 3 * time.Second
 
 // DepsInput contains raw boot values used to construct API dependencies.
@@ -1358,10 +1359,11 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	}
 	if websocket, ok := deps.Docs.(documentSocket); ok {
 		// The chain that admits a document socket, a sign-in or a broker-issued token, is
-		// documentSocketHandler's (document_socket.go). Its check re-checks the credential that
-		// admitted the socket and nothing the request carries beside it, with that credential's read
-		// of the document's project (documentSocketStillResolves), and the check of the document's
-		// project at the upgrade reads that same credential (seenDocumentSocket).
+		// documentSocketHandler's (document_socket.go). Its checks re-check the credential that
+		// admitted the socket and nothing the request carries beside it (documentSocketStillResolves),
+		// its project read asks that credential's read of the document's project again once each
+		// roomReadInterval (documentSocketStillReadsRoom), and the check of the document's project at
+		// the upgrade reads that same credential (seenDocumentSocket).
 		documentSocketPath.Handle(mux, s.documentSocketHandler(websocket))
 	}
 	liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
@@ -1670,15 +1672,14 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // a wider one: the live socket's is callerStillResolves, which resolves whichever credential
 // admitted it, and the document socket's is documentSocketStillResolves, which asks only of the
 // credential that admitted it - a broker-issued token, or the browser credential (a sign-in
-// cookie, or an Identity-Aware Proxy assertion) - with that credential's read of the document's
-// project, and never of a bearer sent beside the cookie. A check that resolved anything the
-// request carries would let a credential that admitted nothing keep the socket open once the one
-// that did had ended. The check runs beside the handler, which holds pooled connections of its
-// own while it admits and serves the socket, so it takes a mark of its own for the pool
-// (poolguard.ForConcurrentWorker), never the request's, which the handler may hold: on the
-// document socket it runs inside trackTransactions (poolguard.ErrNestedAcquire). It resolves on a
-// context detached from the access-log line, which names the caller the socket was admitted as
-// (accesslog.Detached).
+// cookie, or an Identity-Aware Proxy assertion) - and never of a bearer sent beside the cookie. A
+// check that resolved anything the request carries would let a credential that admitted nothing
+// keep the socket open once the one that did had ended. The check runs beside the handler, which
+// holds pooled connections of its own while it admits and serves the socket, so it takes a mark of
+// its own for the pool (poolguard.ForConcurrentWorker), never the request's, which the handler may
+// hold: on the document socket it runs inside trackTransactions (poolguard.ErrNestedAcquire). It
+// resolves on a context detached from the access-log line, which names the caller the socket was
+// admitted as (accesslog.Detached).
 //
 // The check is apart from the live socket's ping, which it sends every defaultStreamHeartbeat,
 // fifteen seconds, so a check each second (defaultCredentialCheck) costs the page no frame. It
@@ -1866,7 +1867,8 @@ func (credentialExpired) CloseCode() (int, string) {
 // cookie, or under DISPATCH_IDENTITY=iap the request's IAP assertion. It reads no Authorization
 // header. With no identity configured it is 500 IDENTITY_ERROR. It is the one read of a sign-in
 // that the API's caller (optionalActor), the document socket's credential rule
-// (refuseDocumentSocketCredential) and that socket's checks (signInStillReadsRoom) make.
+// (refuseDocumentSocketCredential), that socket's checks (documentSocketStillResolves) and its
+// project reads (signInStillReadsRoom) make.
 func (s *server) signInLogin(r *http.Request) (string, error) {
 	if s.deps.Identity == nil {
 		return "", errorf(apicode.IdentityError, "identity service unavailable")
@@ -1901,18 +1903,18 @@ func (s *server) signInStillReadsRoom(r *http.Request) error {
 	return nil
 }
 
-// roomReadInterval is how often an open document socket's checks read whether the credential that
-// admitted it still reads the project of the room's document (documentSocketStillReadsRoom):
-// fifteen seconds. The project read is statements, so it keeps that pace while the credential is
-// checked every CredentialCheck from memory.
+// roomReadInterval is how often an open document socket reads whether the credential that admitted
+// it still reads the project of the room's document (documentSocketStillReadsRoom): fifteen
+// seconds. The project read is statements, so it keeps that pace beside the checks, which judge
+// the credential every CredentialCheck from memory.
 const roomReadInterval = 15 * time.Second
 
 // roomReadPaceKey is the request-context key of a document socket's roomReadPace.
 type roomReadPaceKey struct{}
 
-// roomReadPace is when a document socket's checks next read its credential's project
-// (roomReadDue). Only the socket's one check loop reads and writes it, one check at a time
-// (whileCallerResolves), so it needs no lock.
+// roomReadPace is when a document socket next starts a read of its credential's project
+// (roomReadDue). Only the socket's one check loop reads and writes it (whileCallerResolves), so it
+// needs no lock.
 type roomReadPace struct{ next time.Time }
 
 // paceRoomReads puts a fresh roomReadPace on each document socket's request, outside

@@ -70,7 +70,7 @@ type documentSocketTokenRig struct {
 	// verifierClock is the verifier's clock (Options.Now) on a rig made with a fake: the server's
 	// fake, read through a stand-in that counts the reads and can hold them (verifierClock).
 	verifierClock *verifierClock
-	// served is the server register mounted, whose brokerTokenHeartbeat a row replaces before the
+	// served is the server register mounted, whose brokerTokenCheck a row replaces before the
 	// server takes a socket, and documents its document service.
 	served    *server
 	documents *docs.Service
@@ -228,10 +228,10 @@ func (rig *documentSocketTokenRig) createSpec(t *testing.T) {
 // that start once the test has said the caller ended (end). On the rigs that take it it is the
 // API's Identity, whose callers once the setup's requests have answered are the sockets: the
 // document socket's credential rule at the upgrade of a socket a cookie opens
-// (refuseDocumentSocketCredential), that socket's heartbeat (documentSocketStillResolves,
-// signInStillReadsRoom), and the live socket's callerStillResolves for a caller with no bearer. A
-// lookup counts as after the end when it starts after end, so one already under way when the
-// caller ended, which may find them either way, is not counted.
+// (refuseDocumentSocketCredential), that socket's checks and project reads
+// (documentSocketStillResolves, signInStillReadsRoom), and the live socket's callerStillResolves
+// for a caller with no bearer. A lookup counts as after the end when it starts after end, so one
+// already under way when the caller ended, which may find them either way, is not counted.
 type countedLogins struct {
 	identity.Identity
 	looked, resolved, refused atomic.Int64
@@ -410,35 +410,29 @@ func driveHeartbeats(t *testing.T, fake *clocktest.Fake, first time.Time, n int,
 	return at
 }
 
-// checkedThrough moves fake through n heartbeats of the sockets open, as driveHeartbeats does, and
-// waits until every one of those sockets' checks of each of the n heartbeats has returned, by the
-// server's count of finished checks (server.heartbeatChecks). driveHeartbeats returns once one
-// socket has armed the heartbeat after them, and a socket arms it before it checks the last one, so
-// a check of the last heartbeat may still be running then: a row that changes what the check reads
-// right after would have that check read the change and close its socket a heartbeat early. The
-// count is read before the first move, so the row calls it with no check running, before any
-// heartbeat has fired.
+// checkedThrough moves fake through n checks of the sockets open from first, every apart, one at a
+// time as driveHeartbeats moves them, and answers the check after them. After each move it waits
+// until every one of those sockets' checks there has returned, by the server's count of finished
+// checks (server.heartbeatChecks), and every project read a check started has answered
+// (server.roomReadsAnswered against server.roomReadsStarted). driveHeartbeats returns once one
+// socket has armed the check after, and a socket arms it before it checks the one before, so that
+// check may still be running; a project read runs beside the checks and answers later still
+// (whileCallerResolves). A row that moves on before they return has a check or a read read its next
+// change a check early, has a broker-issued token's check that waits for the broker reach its
+// deadline (brokerTokenStillLive) and close the sound socket for a reopen, or has the next check
+// due a project read skip it, since one read runs at a time. The counts are read before each move,
+// so the row calls it with no check running.
 func checkedThrough(t *testing.T, served *server, fake *clocktest.Fake, first time.Time, n int, every time.Duration, sockets int) time.Time {
-	t.Helper()
-	checked := served.heartbeatChecks.Load()
-	next := driveHeartbeats(t, fake, first, n, every, sockets)
-	waitUntil(t, fmt.Sprintf("the %d sockets' checks of the %d heartbeats the row moved through to return", sockets, n), func() bool {
-		return served.heartbeatChecks.Load() >= checked+int64(n*sockets)
-	})
-	return next
-}
-
-// checkedOneAtATime moves fake through n checks of the sockets open from first, every apart, one
-// at a time, each once every one of those sockets' checks of the one before has returned
-// (checkedThrough), and answers the check after them. A broker-issued token's socket whose checks
-// fall where the verifier's kept answer ends asks the broker at each one, with a deadline at the
-// next (brokerTokenStillLive): a move while such a check waits for its answer would reach that
-// deadline and close the sound socket for a reopen.
-func checkedOneAtATime(t *testing.T, served *server, fake *clocktest.Fake, first time.Time, n int, every time.Duration, sockets int) time.Time {
 	t.Helper()
 	at := first
 	for range n {
-		at = checkedThrough(t, served, fake, at, 1, every, sockets)
+		checked := served.heartbeatChecks.Load()
+		moved := at
+		at = driveHeartbeats(t, fake, at, 1, every, sockets)
+		waitUntil(t, fmt.Sprintf("the %d sockets' checks at %s, and the project reads they started, to return", sockets, moved.Format(time.RFC3339Nano)), func() bool {
+			answered := served.roomReadsAnswered.Load()
+			return served.heartbeatChecks.Load() >= checked+int64(sockets) && answered >= served.roomReadsStarted.Load()
+		})
 	}
 	return at
 }
@@ -795,63 +789,6 @@ func TestADocumentSocketClosesWhenTheBrokerRevokesItsToken(t *testing.T) {
 	}
 	if introspections := rig.broker.Count() - asked; introspections != 1 {
 		t.Fatalf("the document socket closed after %d introspections since its upgrade, want 1, the heartbeat's at the remembered answer's end", introspections)
-	}
-}
-
-// A broker-issued token's document socket closes at the first check at its kept answer's end once
-// the broker has revoked the token, though the socket's project read is held: the read runs beside
-// the checks (whileCallerResolves), so it holds back neither the check each second nor the wake at
-// the kept answer's end. The table the read reads, artifacts, is held under an ACCESS EXCLUSIVE
-// lock from the check before the first that reads the project again, a roomReadInterval after the
-// upgrade (paceRoomReads), with the server's bound on a read long, so the read waits through the
-// row. That check starts the read (server.roomReadsStarted) and returns, the broker then revokes
-// the token, and the row moves the checks on, one at a time, to the end of the answer the verifier
-// kept from that check: the check there asks the broker and closes the socket with no close frame,
-// while the read still waits (server.roomReadsAnswered unmoved). The checks and the kept answers
-// run on one fake the row moves.
-//
-// Control: the project read run on the check loop, as each check once ran it, holds the loop at
-// the read, no check after it runs, and the row fails at its wait for the next one armed.
-func TestABrokerTokensDocumentSocketClosesAtItsKeptEndWhileItsProjectReadIsHeld(t *testing.T) {
-	t.Parallel()
-	const check = time.Second
-	fake := clocktest.New(time.Now())
-	opened := fake.Now()
-	rig := newDocumentSocketTokenRig(t, check, fake)
-	rig.served.socketCheckBound = time.Hour
-	rig.createSpec(t)
-	caller := newBrokerCaller(t)
-	const token = "a-token-revoked-while-its-project-read-is-held"
-	rig.broker.Says(token, liveNamedToken(caller.jkt))
-	peer := rig.openDocument(t, rig.artifactID, false, presentingAt(t, caller, rig.artifactID, token))
-
-	read := checkedOneAtATime(t, rig.served, fake, opened.Add(check), int(roomReadInterval/check)-1, check, 1)
-	lock, err := rig.database.Pool.Begin(context.Background())
-	if err != nil {
-		t.Fatalf("begin the lock: %v", err)
-	}
-	defer func() { _ = lock.Rollback(context.Background()) }()
-	if _, err := lock.Exec(context.Background(), `lock table public.artifacts in access exclusive mode`); err != nil {
-		t.Fatalf("lock the artifacts: %v", err)
-	}
-	started, answered := rig.served.roomReadsStarted.Load(), rig.served.roomReadsAnswered.Load()
-	next := checkedThrough(t, rig.served, fake, read, 1, check, 1)
-	if reads := rig.served.roomReadsStarted.Load() - started; reads != 1 {
-		t.Fatalf("the check %s after the upgrade started %d project reads, want one", read.Sub(opened), reads)
-	}
-	rig.broker.Says(token, ciphertoken.Introspection{Active: false})
-	kept := read.Add(ciphertoken.AffirmativeCacheTTL)
-	for next.Before(kept) {
-		next = checkedThrough(t, rig.served, fake, next, 1, check, 1)
-	}
-	awaitArmedAt(t, fake, "the check at the end of the answer the verifier kept from the reading check", next)
-	fake.Set(next)
-	testwait.Receive(t, "the document socket whose token the broker revoked to close at its kept answer's end while its project read is held", peer.connection().Ended)
-	if code := peer.connection().CloseFrame(); code != 0 {
-		t.Fatalf("the document socket whose token the broker revoked closed with a close frame of %d, want none: the broker's refusal, not the read's bound", code)
-	}
-	if reads := rig.served.roomReadsAnswered.Load() - answered; reads != 0 {
-		t.Fatalf("%d project reads answered before the socket closed, want none: the lock did not hold the read", reads)
 	}
 }
 

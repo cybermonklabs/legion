@@ -27,9 +27,10 @@ body: |-
   its socket for a reopen the same way, and a document socket's read of its project, once each
   15 s, runs beside the checks under the same bound, so it delays no check. A joined identity
   read whose answer comes 5 s or more after the read began is read again rather than handed on,
-  and a personal token whose time left, as the database measured it, has run out by the time its
-  lookup's answer is used is refused `401 TOKEN_EXPIRED`. Concurrent introspections of one broker
-  token share one that runs on a context of its own (`ciphertoken.Verifier.known`, bounded at
+  and the caller is refused when that second read answers as late too. A personal token whose
+  time left, as the database measured it, has run out by the time its lookup's answer is used is
+  refused `401 TOKEN_EXPIRED`. Concurrent introspections of one broker token share one that runs
+  on a context of its own (`ciphertoken.Verifier.known`, bounded at
   5 s), so a caller that gives up ends only its own wait: a request joined to a socket check's
   introspection gets the broker's answer, and the answer is kept. A panic in that shared
   introspection no longer stops Dispatch or the Envoy listener: each caller waiting on it gets the

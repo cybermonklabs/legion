@@ -34,13 +34,14 @@ import (
 )
 
 // TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject: the document socket's
-// heartbeat holds the socket to the rule it opened by. A person taken off the private project's
+// project read holds the socket to the rule it opened by. A person taken off the private project's
 // access list, and a person whose project is made private, lose their open sockets at the first
-// heartbeat after, closed as a socket whose sign-in no longer resolves is closed: with no close
-// frame. The owner's socket stays open through that heartbeat and the ones after it. The socket's
-// checks read the project once each roomReadInterval (paceRoomReads), so the row sets its checks
-// that far apart, each of which reads it; they are on the server's clock, a fake the test moves
-// one check at a time (driveHeartbeats).
+// check after, closed as a socket whose sign-in no longer resolves is closed: with no close frame.
+// The owner's socket stays open through that check and the ones after it. A socket reads its
+// project once each roomReadInterval (roomReadDue), beside its checks, so the row sets its checks
+// that far apart, each of which starts a read; they are on the server's clock, a fake the test
+// moves one check at a time, each once every socket's check and project read there has returned
+// (checkedThrough).
 func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testing.T) {
 	t.Parallel()
 	const heartbeat = roomReadInterval
@@ -75,11 +76,11 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 	for _, peer := range []*docstest.Peer{listed, public, owner} {
 		select {
 		case <-peer.Ended:
-			t.Fatal("a socket closed before the heartbeat after its person's access changed")
+			t.Fatal("a socket closed before the check after its person's access changed")
 		default:
 		}
 	}
-	fake.Set(next)
+	after := checkedThrough(t, rig.served, fake, next, 1, heartbeat, 3)
 	for _, closing := range []struct {
 		what string
 		peer *docstest.Peer
@@ -87,13 +88,13 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 		{"the socket of the person taken off the private project's list", listed},
 		{"the unlisted person's socket of the project made private", public},
 	} {
-		testwait.Receive(t, closing.what+" to close at the heartbeat after its person stopped reading the project", closing.peer.Ended)
+		testwait.Receive(t, closing.what+" to close at the check after its person stopped reading the project", closing.peer.Ended)
 		dropped, err := closing.peer.DroppedWithoutCloseFrame()
 		if code := closing.peer.CloseFrame(); code != 0 || !dropped {
 			t.Errorf("%s closed with a close frame of %d (its last read: %v), want none, as a sign-in that no longer resolves closes it", closing.what, code, err)
 		}
 	}
-	driveHeartbeats(t, fake, next.Add(heartbeat), 2, heartbeat, 1)
+	checkedThrough(t, rig.served, fake, after, 2, heartbeat, 1)
 	select {
 	case <-owner.Ended:
 		t.Fatal("the owner's socket closed, though the owner reads the project")
