@@ -543,10 +543,7 @@ func proveObsoleteHoldsPlan(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixt
 			t.Fatal("v87 grandfathered plan stopped before continuing its stored entry")
 		}
 	}
-	now := readObsoleteHoldsEntry(t, r.st.Pool(), f.Issue, f.Task)
-	if !keptObsoleteHoldsEntry(t, r, f, now) {
-		t.Fatalf("obsolete-holds stored plan did not keep its implementing entry: stored %+v, now %+v", f.Entry, now)
-	}
+	assertKeptObsoleteHoldsEntry(t, r.st.Pool(), r.logs, f)
 	switch f.Form {
 	case "planner-blocks":
 		architect := r.workerForObsoleteHoldsClaim(f.Architect)
@@ -687,27 +684,46 @@ func proveObsoleteHoldsPlan(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixt
 	}
 }
 
-// keptObsoleteHoldsEntry says whether now, the open run of f's task, holds the entry f stored: the
-// same task, place, role, claim, entry, branch and entry text, at f's own run or at a later run of
-// that place started again at that entry. The one start again at an entry is a relaunch on another
-// role profile (workflow's splitAtProfile). A release before the profile recorded none for its
-// launches, which reads as the legacy roles, so the candidate's first launch of such a claim, on the
-// rebuilt roles, ends the stored run and opens the next one under the same claim and entry. Each run
-// from the stored one up to now must then be ended at now's claim, entry and text, and the daemon's
-// log must name that many such starts again of f's place.
-func keptObsoleteHoldsEntry(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixture, now obsoleteHoldsEntry) bool {
+// splitLogged bounds the wait for the daemon's line of a relaunch on another role profile once the
+// store holds the run it started: the daemon writes that line when the split's transaction commits
+// (workflow's logOnCommit), so it follows the run the read saw at once.
+const splitLogged = 5 * time.Second
+
+// assertKeptObsoleteHoldsEntry fails t unless the open run of f's task holds the entry f stored
+// (lostObsoleteHoldsEntry), printing both entries and what lost it. It answers the open run's entry.
+func assertKeptObsoleteHoldsEntry(t *testing.T, pool *store.Pool, logs *syncBuffer, f obsoleteHoldsFixture) obsoleteHoldsEntry {
+	t.Helper()
+	now := readObsoleteHoldsEntry(t, pool, f.Issue, f.Task)
+	if lost := lostObsoleteHoldsEntry(t, pool, logs, f, now); lost != "" {
+		t.Fatalf("obsolete-holds stored plan did not keep its implementing entry: stored %+v, now %+v: %s", f.Entry, now, lost)
+	}
+	return now
+}
+
+// lostObsoleteHoldsEntry says what keeps now, the open run of f's task, from holding the entry f
+// stored, and "" where it holds it: the same task, place, role, claim, entry, branch and entry text,
+// at f's own run or at a later run of that place started again at that entry. The one start again
+// at an entry is a relaunch on another role profile (workflow's splitAtProfile). A release before
+// the profile recorded none for its launches, which reads as the legacy roles, so the candidate's
+// first launch of such a claim, on the rebuilt roles, ends the stored run and opens the next one
+// under the same claim and entry. Each run from the stored one up to now must then be ended at now's
+// claim, entry and text, and logs, the daemon's JSON log, must name that many such starts again of
+// f's place. TestComposedWorkflowsObsoleteHoldsKeptEntry holds this to its two controls.
+func lostObsoleteHoldsEntry(t *testing.T, pool *store.Pool, logs *syncBuffer, f obsoleteHoldsFixture, now obsoleteHoldsEntry) string {
 	t.Helper()
 	at := now
 	at.Starts = f.Entry.Starts
-	if !sameObsoleteHoldsEntry(f.Entry, at) || now.Starts < f.Entry.Starts {
-		return false
+	switch {
+	case !sameObsoleteHoldsEntry(f.Entry, at):
+		return "the open run differs from the stored entry in its task, place, role, claim, entry, branch or entry text"
+	case now.Starts < f.Entry.Starts:
+		return "the open run counts fewer starts than the stored run"
+	case now.Starts == f.Entry.Starts:
+		return ""
 	}
 	again := now.Starts - f.Entry.Starts
-	if again == 0 {
-		return true
-	}
 	var ended int64
-	if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from step_starts s
+	if err := pool.QueryRow(t.Context(), `select count(*) from step_starts s
 		join step_starts o on (o.issue, o.generation, o.task, o.kind, o.place, o.starts) = (s.issue, s.generation, s.task, s.kind, s.place, $5)
 		where s.issue = $1 and s.task = $2 and s.kind = $3 and s.place = $4 and s.starts >= $6 and s.starts < $5
 			and s.run = 'ended' and s.claim = o.claim and s.entry = o.entry and s.entry_task = o.entry_task`,
@@ -715,14 +731,19 @@ func keptObsoleteHoldsEntry(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixt
 		t.Fatalf("read the runs of %s/%s from its stored run: %v", f.Issue, f.Task, err)
 	}
 	if ended != again {
-		return false
+		return fmt.Sprintf("%d of the %d runs from the stored run to the open one are ended at the open run's claim, entry and entry text", ended, again)
 	}
 	split := fmt.Sprintf(`"msg":"workflow: a relaunch on another role profile ends its agent's run and starts the step again","issue":%q,"task":%q,"kind":%q,"place":%d,`,
 		f.Issue, f.Task, f.Entry.Kind, f.Entry.Place)
-	testwait.Eventually(t, "the daemon's log to name each relaunch on another role profile that started "+f.Issue+"'s stored entry again", func() bool {
-		return int64(strings.Count(r.logs.String(), split)) == again
-	})
-	return true
+	var named int64
+	if !testwait.Holds(splitLogged, testwait.Poll, func() bool {
+		named = int64(strings.Count(logs.String(), split))
+		return named == again
+	}) {
+		return fmt.Sprintf("the daemon's log names %d relaunches on another role profile at %s %s/%s/%d, want %d",
+			named, f.Issue, f.Task, f.Entry.Kind, f.Entry.Place, again)
+	}
+	return ""
 }
 
 // v87PlanVersion gives markdown as the next version of f's plan document with the command line

@@ -183,6 +183,9 @@ It resumes the undecided entry once, advances the current-head approval without 
 Each case reads back the same technical handoff from Dispatch.
 The failed-claim case also lets the ordinary start's lease expire after a failed finish and requires replay to keep the first confirmed delivery and launch count.
 The plan cases take the same older unattested version with one warning, refuse a text-only later version, and finish on the original plan. The planner-block case keeps each original block under one default task.
+The `planner-blocks` writer predates role profiles, so the candidate's first launch of its implementer ends the stored run and starts the same step again under the same claim and entry (a relaunch on another role profile).
+The stored-entry check accepts that later run only when each run from the stored one is ended at the same claim, entry and entry text, and the daemon's log names that many relaunches on another role profile of the place.
+`TestComposedWorkflowsObsoleteHoldsKeptEntry` (`-tags e2e`, PostgreSQL only) checks this rule. With `LEGION_E2E_COMPOSED_KEPT_ENTRY_CONTROL=kept-entry-no-split-log` (no relaunch line) or `kept-entry-changed-text` (another entry text on the second start), it must fail with `obsolete-holds stored plan did not keep its implementing entry`.
 The receipt and archive records identify the loaded commits and executable digests.
 
 ### The seed: `--seed writers|real-copy`
