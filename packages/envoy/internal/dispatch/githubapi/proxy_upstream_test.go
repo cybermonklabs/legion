@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -172,7 +173,7 @@ func TestARateLimitIsServedFromTheKeptAnswer(t *testing.T) {
 // a 503 whose Retry-After is what the hold has left.
 func TestAHoldRecordedInGitHubRateLimitsIsServedFromTheKeptAnswer(t *testing.T) {
 	database := storetest.Open(t)
-	client, fake := newProxyRig(t, githubapp.WithLimits(ratelimit.New(database.Pool)))
+	client, fake := newProxyRig(t, githubapp.WithLimits(ratelimit.New(database.Pool, ratelimittest.Lanes(t, database.Pool))))
 	now := time.Now()
 	cache := clockedCache(&now)
 	var reads atomic.Int32
@@ -188,7 +189,7 @@ func TestAHoldRecordedInGitHubRateLimitsIsServedFromTheKeptAnswer(t *testing.T) 
 	const heldFor = 24 * time.Hour
 	ctx := testwait.Context(t)
 	scope := githubapp.InstallationScope(11)
-	if err := ratelimit.New(storetest.SecondProcess(t, database).Pool).Record(ctx, scope, heldFor); err != nil {
+	if err := ratelimit.New(storetest.SecondProcess(t, database).Pool, nil).Record(ctx, scope, heldFor); err != nil {
 		t.Fatalf("record a hold under %s: %v", scope, err)
 	}
 	now = now.Add(40 * time.Second)

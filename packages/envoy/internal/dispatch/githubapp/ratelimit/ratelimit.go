@@ -23,17 +23,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Store reads and writes github_rate_limits on a pool.
+// Store reads and writes github_rate_limits on a pool, and takes GraphQL slots through lanes.
 type Store struct {
-	pool *store.Pool
+	pool  *store.Pool
+	lanes *GraphQLLanes
 }
 
-// New returns the store on pool.
-func New(pool *store.Pool) *Store { return &Store{pool: pool} }
+// New returns the store on pool, which takes its GraphQL slots through lanes: the process's one
+// GraphQLLanes, which every Store of the process is given. A Store given none takes no slot.
+func New(pool *store.Pool, lanes *GraphQLLanes) *Store { return &Store{pool: pool, lanes: lanes} }
 
-// TakeGraphQLSlot acquires the installation's lane on the same pool all local clients share.
+// TakeGraphQLSlot takes the installation's slot in its lane (GraphQLLanes.TakeGraphQLSlot). With no
+// lanes it takes none, and its release does nothing.
 func (s *Store) TakeGraphQLSlot(ctx context.Context, installation int64, bulk bool) (func(), error) {
-	return s.pool.TakeGraphQLSlot(ctx, installation, bulk)
+	if s.lanes == nil {
+		return func() {}, nil
+	}
+	return s.lanes.TakeGraphQLSlot(ctx, installation, bulk)
 }
 
 // Limit is one scope's row as it was read or written.

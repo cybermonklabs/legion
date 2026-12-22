@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -20,7 +21,7 @@ func TestGitHubAuthorityUserScopesAndSuccessorHistory(t *testing.T) {
 	for _, transport := range []string{"rest", "graphql"} {
 		t.Run(transport, func(t *testing.T) {
 			database := storetest.Open(t)
-			limits := ratelimit.New(database.Pool)
+			limits := ratelimit.New(database.Pool, ratelimittest.Lanes(t, database.Pool))
 			var mu sync.Mutex
 			requests := 0
 			base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -114,7 +115,7 @@ func TestGitHubAuthorityUserScopesAndSuccessorHistory(t *testing.T) {
 func TestGitHubAuthorityUserSecondaryLimitsStayWithTheirUser(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	limits := ratelimit.New(database.Pool)
+	limits := ratelimit.New(database.Pool, ratelimittest.Lanes(t, database.Pool))
 	client := branchServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Retry-After", "60")
 		w.WriteHeader(http.StatusForbidden)

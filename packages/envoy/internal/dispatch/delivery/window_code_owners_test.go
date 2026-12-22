@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -260,7 +261,7 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 	// Use the test's deadline for the local HTTP fixture. A real HTTP timeout under load
 	// would start a retry on the reconcile's fake clock, which only the test can advance.
 	client := newAppClient(t, githubtest.Spec{Handle: fake.mux.ServeHTTP},
-		githubapp.WithLimits(ratelimit.New(pool)),
+		githubapp.WithLimits(ratelimit.New(pool, ratelimittest.Lanes(t, pool))),
 		githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	r := NewWindowReconcile(pool, client, &windowTestCI{}, repos, nil)
 	r.clock = clocktest.New(windowTestStart)

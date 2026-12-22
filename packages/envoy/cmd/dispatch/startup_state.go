@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
@@ -65,6 +66,10 @@ type startupState struct {
 	// histories is the set of history fills this process has read done, which the cut decorator
 	// binds each read at a cut by (openServerStore) and store.RunHistoryGate fills in.
 	histories *store.HistoryGate
+	// githubLanes are the GitHub GraphQL lanes every GitHub client of the process takes its slots
+	// through (ratelimit.New), whose two pools it declares beside the shared pool (openDatabase)
+	// and shutdown closes (processPools).
+	githubLanes *ratelimit.GraphQLLanes
 	// The purpose pools the process declares beside the shared pool (openDatabase), each opened at
 	// its first use: the health probe's, the listener pool every LISTEN and dedicated connection is
 	// dialled from (listenDial, store.Dedicated), the event horizon's and the lease pool. The

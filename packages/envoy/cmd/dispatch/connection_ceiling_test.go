@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -296,6 +297,7 @@ func TestDeclaredPurposePoolsSumToConnectionsPerProcess(t *testing.T) {
 	for _, purpose := range []store.Purpose{
 		store.SharedPurpose, docs.RoomsPurpose, docs.RoomAppendsPurpose, docs.CompactionPurpose, leasePurpose,
 		outbox.PoolPurpose, texttreefill.PoolPurpose, events.HorizonPurpose,
+		ratelimit.TargetedGraphQLPurpose, ratelimit.BulkGraphQLPurpose,
 	} {
 		if counted[purpose.Name] != 1 {
 			t.Errorf("the pool %q is counted %d times among the pools connectionsPerProcess sums (budgetedPools), want once", purpose.Name, counted[purpose.Name])

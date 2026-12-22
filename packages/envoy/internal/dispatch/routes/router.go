@@ -281,6 +281,9 @@ type AppContextOptions struct {
 	// declares, hands the document service too, and closes. See api.Deps.Listen.
 	Listen  *store.PurposePool
 	Horizon *store.PurposePool
+	// GitHubLimits are the rate limits the API's GitHub client obeys and takes its GraphQL slots
+	// through: main's one ratelimit.Store over the process's lanes. See api.DepsInput.GitHubLimits.
+	GitHubLimits githubapp.Limits
 	// ListenerRosterUncached is for end-to-end test processes only (cmd/dispatch:
 	// DISPATCH_TEST_ROSTER_UNCACHED); see api.DepsInput.
 	ListenerRosterUncached bool
@@ -435,6 +438,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		HorizonWarnEvery:         opts.HorizonWarnEvery,
 		Listen:                   opts.Listen,
 		Horizon:                  opts.Horizon,
+		GitHubLimits:             opts.GitHubLimits,
 		ListenerRosterUncached:   opts.ListenerRosterUncached,
 		OutboxPublishes:          opts.OutboxPublishes,
 		CIRecords:                opts.CIRecords,

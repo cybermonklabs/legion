@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -232,13 +233,13 @@ func TestFullGraphQLLaneReportsWhileOneHolderIsUnlocking(t *testing.T) {
 	registry := metrics.New()
 	gate := storetest.NewStatementGate()
 	database := storetest.TracedStore(t, storetest.Open(t), gate)
-	pool := database.Pool
-	pool.RegisterGitHubGraphQLMetrics(registry)
+	lanes := ratelimittest.Lanes(t, database.Pool)
+	lanes.RegisterMetrics(registry)
 	ctx := testwait.Context(t)
 
 	var releaseFourth func()
 	for _, installation := range []int64{7, 8, 9, 10} {
-		release, err := pool.TakeGraphQLSlot(ctx, installation, false)
+		release, err := lanes.TakeGraphQLSlot(ctx, installation, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -264,7 +265,7 @@ func TestFullGraphQLLaneReportsWhileOneHolderIsUnlocking(t *testing.T) {
 
 	short, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
 	defer cancel()
-	if release, err := pool.TakeGraphQLSlot(short, 11, false); !errors.Is(err, context.DeadlineExceeded) {
+	if release, err := lanes.TakeGraphQLSlot(short, 11, false); !errors.Is(err, context.DeadlineExceeded) {
 		if release != nil {
 			release()
 		}
@@ -272,7 +273,7 @@ func TestFullGraphQLLaneReportsWhileOneHolderIsUnlocking(t *testing.T) {
 	}
 	resumeUnlock()
 	testwait.Receive(t, "the fourth connection returning to the lane pool", released)
-	if release, err := pool.TakeGraphQLSlot(ctx, 11, false); err != nil {
+	if release, err := lanes.TakeGraphQLSlot(ctx, 11, false); err != nil {
 		t.Fatalf("fifth installation after the unlock: %v", err)
 	} else {
 		release()
@@ -321,10 +322,10 @@ func holdInstallations(t *testing.T, ctx context.Context, lane GraphQLLane, coun
 		}
 		_, _ = fmt.Fprint(w, `{"data":{"viewer":{"login":"dispatch"}}}`)
 	}})
-	database, a, b := twoProcesses(t, fake)
+	_, lanes, a, b := twoProcessesWithLanes(t, fake)
 	t.Cleanup(release)
 	if registry != nil {
-		database.Pool.RegisterGitHubGraphQLMetrics(registry)
+		lanes.RegisterMetrics(registry)
 	}
 	done := make(chan error, count)
 	for i := range count {
@@ -412,7 +413,7 @@ func TestAQueuedGraphQLReadRechecksTheAppCooldown(t *testing.T) {
 	gate.awaitQueue(t)
 	// Another installation met a secondary limit. The wait on this installation's
 	// GraphQL scope must be checked again. Its ordinary REST scope remains free.
-	if err := ratelimit.New(gate.pool).Record(gate.ctx, GraphQLScope, time.Minute); err != nil {
+	if err := ratelimit.New(gate.pool, nil).Record(gate.ctx, GraphQLScope, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	gate.release()

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -100,6 +101,7 @@ var healthPurpose = store.Purpose{Name: "health probe", Size: healthPoolSize, Ap
 var budgetedPools = []store.Purpose{
 	store.SharedPurpose, docs.RoomsPurpose, docs.RoomAppendsPurpose, leasePurpose, outbox.PoolPurpose,
 	docs.CompactionPurpose, texttreefill.PoolPurpose, events.HorizonPurpose,
+	ratelimit.TargetedGraphQLPurpose, ratelimit.BulkGraphQLPurpose,
 }
 
 // budgetFixed is what a process given a connection budget opens outside budgetedPools, whatever its
@@ -196,17 +198,19 @@ func (startup *startupState) openDatabase() {
 	// the listener pool every LISTEN and dedicated connection is dialled from (listenPurpose),
 	// both at their declared sizes, which no budget scales; and, at the
 	// sizes the budget gives them, the event horizon's (events.HorizonPurpose), which the API's and
-	// the document service's Horizons both observe through, and the lease pool (leasePurpose, over
-	// duty's name and sizes), which is handed out only as reservations (openLeasePool). The
-	// document service opens its own three (docs.RoomsPurpose and the others), the events outbox's
-	// (outbox.PoolPurpose) is opened where the outbox is built, and the display tree fill's
-	// (texttreefill.PoolPurpose) inside its Run, which closes it. Shutdown closes the others
-	// (closePool): the health pool last, once the shared pool has closed.
+	// the document service's Horizons both observe through, the lease pool (leasePurpose, over
+	// duty's name and sizes), which is handed out only as reservations (openLeasePool), and the two
+	// GitHub GraphQL lanes' (ratelimit.GraphQLLanes), which every GitHub client of the process
+	// takes its slots through. The document service opens its own three (docs.RoomsPurpose and the
+	// others), the events outbox's (outbox.PoolPurpose) is opened where the outbox is built, and the
+	// display tree fill's (texttreefill.PoolPurpose) inside its Run, which closes it. Shutdown closes
+	// the others (closePool): the health pool last, once the shared pool has closed.
 	startup.budget = budget
 	startup.health = store.NewPurposePool(database.Pool, healthPurpose)
 	startup.listen = store.NewPurposePool(database.Pool, listenPurpose)
 	startup.horizon = store.NewPurposePool(database.Pool, budget.Of(events.HorizonPurpose))
 	startup.leasePool = store.NewPurposePool(database.Pool, budget.Of(leasePurpose))
+	startup.githubLanes = ratelimit.NewGraphQLLanes(database.Pool, budget)
 	listen := startup.listen
 	startup.listenDial = func(ctx context.Context) (*pgx.Conn, error) {
 		return store.Hijack(ctx, database.Pool, listen)

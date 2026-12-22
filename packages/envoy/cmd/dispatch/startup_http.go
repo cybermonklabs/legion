@@ -292,7 +292,7 @@ func (state *startupState) serve() {
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	pools := processPools{shared: database.Pool, documents: documentService, features: []*store.PurposePool{state.listen, state.horizon},
-		leases: state.leaseCallers, health: state.health}
+		githubLanes: state.githubLanes, leases: state.leaseCallers, health: state.health}
 	if state.outboxPurpose != nil {
 		pools.features = append(pools.features, state.outboxPurpose)
 	}

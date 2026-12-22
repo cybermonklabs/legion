@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -540,7 +541,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			fake.mux.ServeHTTP(w, req)
 		},
 		Record: func(*http.Request) { state.requests.Add(1) },
-	}, githubapp.WithLimits(ratelimit.New(pool)), githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+	}, githubapp.WithLimits(ratelimit.New(pool, ratelimittest.Lanes(t, pool))), githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	r := NewWindowReconcile(pool, client, ci, repos, nil)
 	r.clock = clocktest.New(windowTestStart)
 	return r, state
@@ -836,7 +837,7 @@ func onInstallationTwo(t *testing.T, r *WindowReconcile, fake *windowTestGitHub)
 // none under the other scopes of the App and its two installations.
 func requireOnlyLimit(t *testing.T, r *WindowReconcile, scope string) {
 	t.Helper()
-	limits := ratelimit.New(r.pool)
+	limits := ratelimit.New(r.pool, nil)
 	for _, held := range []string{githubapp.AppScope, githubapp.GraphQLScope, githubapp.InstallationScope(1), githubapp.InstallationScope(2), "graphql:installation:1", "graphql:installation:2"} {
 		_, found, err := limits.InForce(t.Context(), held)
 		if err != nil {

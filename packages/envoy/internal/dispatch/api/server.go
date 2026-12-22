@@ -653,6 +653,11 @@ type DepsInput struct {
 	// Listen and Horizon are the process's listener pool and event horizon pool; see Deps.Listen.
 	Listen  *store.PurposePool
 	Horizon *store.PurposePool
+	// GitHubLimits are the rate limits the GitHub client obeys and records, and takes its GraphQL
+	// slots through: cmd/dispatch passes a ratelimit.Store over the process's one
+	// ratelimit.GraphQLLanes, which every GitHub client of the process shares. Nil, with a Store,
+	// obeys the rate limits on the Store's pool and takes no GraphQL slot.
+	GitHubLimits githubapp.Limits
 	// ListenerRosterUncached is for end-to-end test processes only; see
 	// Deps.ListenerRosterUncached.
 	ListenerRosterUncached bool
@@ -742,8 +747,11 @@ func NewDeps(input DepsInput) (Deps, error) {
 	// obeys and records the rate limits every process shares (github_rate_limits): GitHub budgets
 	// the App and each installation, not this process.
 	githubOptions := []githubapp.Option{githubapp.WithRateCounter(input.GitHubRate)}
-	if input.Store != nil {
-		githubOptions = append(githubOptions, githubapp.WithLimits(ratelimit.New(input.Store.Pool)))
+	switch {
+	case input.GitHubLimits != nil:
+		githubOptions = append(githubOptions, githubapp.WithLimits(input.GitHubLimits))
+	case input.Store != nil:
+		githubOptions = append(githubOptions, githubapp.WithLimits(ratelimit.New(input.Store.Pool, nil)))
 	}
 	github, err := githubapp.New(input.App, input.GitHubAPIBase, githubOptions...)
 	if err != nil {

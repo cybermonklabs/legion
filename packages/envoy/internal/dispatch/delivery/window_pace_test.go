@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 )
 
 // The fake GitHub takes 2.7 seconds per query. Both repositories need 55 queries. The old
@@ -119,7 +120,7 @@ func windowPacedPass(t *testing.T, httpTime, slotWait time.Duration, repos []win
 		mustEncode(t, w, map[string]any{"data": data})
 	})
 	fake.handle("GET /repos/{owner}/{repo}/rules/branches/main", func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, []any{}) })
-	limits := windowPacedSlots{Store: ratelimit.New(pool), pace: pace, delay: slotWait}
+	limits := windowPacedSlots{Store: ratelimit.New(pool, ratelimittest.Lanes(t, pool)), pace: pace, delay: slotWait}
 	client := fake.newHoldingClient(githubapp.WithLimits(limits), githubapp.WithRateLimitClock(pace))
 	r := NewWindowReconcile(pool, client, &windowTestCI{present: true}, names, nil)
 	r.clock = pace

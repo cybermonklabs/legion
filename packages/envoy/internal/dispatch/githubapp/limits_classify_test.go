@@ -52,7 +52,7 @@ func TestEachGitHubLimitAnswerIsClassifiedAndWaitedAsGitHubAsks(t *testing.T) {
 			database := storetest.Open(t)
 			_, pem := githubtest.Key(t)
 			client, err := New(&auth.AppConfig{ClientID: "Iv1.limits", PEM: pem}, base,
-				WithLimits(ratelimit.New(database.Pool)), WithRateLimitClock(clocktest.New(now)))
+				WithLimits(ratelimit.New(database.Pool, ratelimittest.Lanes(t, database.Pool))), WithRateLimitClock(clocktest.New(now)))
 			if err != nil {
 				t.Fatal(err)
 			}

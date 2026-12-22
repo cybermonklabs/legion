@@ -57,7 +57,7 @@ func (startup *startupState) startGitHubLoops() {
 		go gitHubReadCopy.Run(ctx, attempts.All, gitHubReadsWake, slog.Default())
 	}
 
-	sweeper, err := webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas, boot.RedeliveryHook, 0, gitHubCalls)
+	sweeper, err := webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas, boot.RedeliveryHook, 0, gitHubCalls, startup.githubLanes)
 	if err != nil {
 		slog.Error("dispatch: open webhook redelivery", "error", err)
 		os.Exit(1)
@@ -116,7 +116,7 @@ func (startup *startupState) startGitHubLoops() {
 	// merge state (internal/mergestate), and this loop reads them, five to a GraphQL query, and
 	// confirms each conflict with a second read a minute later for the listener to publish. It runs
 	// in every process with no lease, since each record is claimed for its read.
-	mergeReads, err := mergeStateLoop(natsClient, database, appCfg, boot.GitHubAPIBase, gitHubCalls)
+	mergeReads, err := mergeStateLoop(natsClient, database, appCfg, boot.GitHubAPIBase, gitHubCalls, startup.githubLanes)
 	if err != nil {
 		slog.Error("dispatch: open the merge-state reader", "error", err)
 		os.Exit(1)
@@ -159,7 +159,7 @@ func (startup *startupState) startGitHubLoops() {
 		// and count of calls to GitHub; a mode that writes refuses the start while a profile it
 		// needs is not served (openMergeBotWriter).
 		writer, err := openMergeBotWriter(ctx, boot, appCfg, mergeWindow, slog.Default(),
-			githubapp.WithLimits(ratelimit.New(database.Pool)), githubapp.WithRateCounter(gitHubCalls))
+			githubapp.WithLimits(ratelimit.New(database.Pool, startup.githubLanes)), githubapp.WithRateCounter(gitHubCalls))
 		if err != nil {
 			slog.Error("dispatch: open the merge bot's writer", "error", err)
 			os.Exit(1)
@@ -189,7 +189,7 @@ func (startup *startupState) startGitHubLoops() {
 	// claim on each event is the one exclusion between processes (mergecancel.Worker), so it
 	// reserves nothing of the lease pool. It runs only beside the App's key: without it the
 	// delivery intakes, which record the events it works, are idle (delivery.StartIntakes).
-	mergeGroupCancel, err := boot.mergeGroupCancelClient(ratelimit.New(database.Pool), gitHubCalls)
+	mergeGroupCancel, err := boot.mergeGroupCancelClient(ratelimit.New(database.Pool, startup.githubLanes), gitHubCalls)
 	if err != nil {
 		slog.Error("dispatch: build the merge-group cancel App client", "error", err)
 		os.Exit(1)

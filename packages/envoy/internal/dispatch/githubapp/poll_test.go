@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -253,7 +254,7 @@ func TestAPolledReadReadsPastTheGenericLimit(t *testing.T) {
 func TestAPolledReadsRateLimitIsRecorded(t *testing.T) {
 	fake := startLimitGitHub(t)
 	database := storetest.Open(t)
-	limits := ratelimit.New(database.Pool)
+	limits := ratelimit.New(database.Pool, ratelimittest.Lanes(t, database.Pool))
 	client := fake.newClient(t, WithLimits(limits))
 	ctx := context.Background()
 	token, err := client.RepositoryToken(ctx, "acme", "web")

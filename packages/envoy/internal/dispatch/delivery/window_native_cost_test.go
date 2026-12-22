@@ -42,7 +42,7 @@ func TestAWindowQueryCountsItsPriceItsTimeAndItsSlotWaitApart(t *testing.T) {
 				}
 				_, _ = fmt.Fprintf(w, `{"data":{"rateLimit":{"cost":%d}}}`, price)
 			})
-			limits := windowTestSlot{Limits: ratelimit.New(pool), clock: clock}
+			limits := windowTestSlot{Limits: ratelimit.New(pool, nil), clock: clock}
 			client := fake.newHoldingClient(githubapp.WithRateCounter(counter), githubapp.WithLimits(limits), githubapp.WithRateLimitClock(clock))
 			r := NewWindowReconcile(pool, client, &windowTestCI{}, []string{"acme/widgets"}, nil)
 			r.clock = clock
@@ -93,7 +93,7 @@ func TestWindowGraphQLRetryCountsEachRequestAndStopsAtAnUnsentSlotError(t *testi
 				}
 				_, _ = fmt.Fprint(w, `{"data":{"rateLimit":{"cost":7}}}`)
 			})
-			limits := windowTestSlot{Limits: ratelimit.New(pool), clock: pace.Fake, err: row.slotErr}
+			limits := windowTestSlot{Limits: ratelimit.New(pool, nil), clock: pace.Fake, err: row.slotErr}
 			client := fake.newHoldingClient(githubapp.WithLimits(limits), githubapp.WithRateLimitClock(pace))
 			r := NewWindowReconcile(pool, client, &windowTestCI{}, []string{"acme/widgets"}, nil)
 			r.clock = pace
@@ -124,7 +124,7 @@ func TestSearchGraphQLPageDoesNotRetryALocalSlotDeadline(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	})
 	var takes int
-	limits := windowTestSlot{Limits: ratelimit.New(pool), clock: pace.Fake, err: context.DeadlineExceeded, takes: &takes}
+	limits := windowTestSlot{Limits: ratelimit.New(pool, nil), clock: pace.Fake, err: context.DeadlineExceeded, takes: &takes}
 	client := fake.newHoldingClient(githubapp.WithLimits(limits), githubapp.WithRateLimitClock(pace))
 	_, err := SearchMergedPullRequests(ctx, pace, client, "acme", "widgets", []string{"octocat"}, windowTestStart.Add(-time.Hour), windowTestStart)
 	if !errors.Is(err, context.DeadlineExceeded) || takes != 1 {

@@ -2531,7 +2531,7 @@ func (p *writerProbes) total() int {
 func (r *ciSettlementRig) limitedReconciler(t *testing.T, client *githubapp.Client, wrap func(cireconcile.Writer) cireconcile.Writer) *cireconcile.Reconciler {
 	t.Helper()
 	reconciler := r.reconciler(t, client, wrap)
-	reconciler.Limits = ratelimit.New(r.database.Pool)
+	reconciler.Limits = ratelimit.New(r.database.Pool, nil)
 	if err := reconciler.Limits.Record(t.Context(), githubapp.AppScope, time.Hour); err != nil {
 		t.Fatalf("record an App-wide rate limit: %v", err)
 	}

@@ -421,7 +421,7 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 			}
 			limited := started[0]
 			gate.answer(limited, &discoveryRateLimited)
-			ledger := ratelimit.New(rig.stack.rig.database.Pool)
+			ledger := ratelimit.New(rig.stack.rig.database.Pool, nil)
 			testwait.Eventually(t, "the GitHub client to record the installation's rate limit", func() bool {
 				wait, _, err := ledger.Wait(t.Context(), githubapp.InstallationScope(standInInstallation))
 				return err == nil && wait > 0
@@ -858,7 +858,7 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 			notKnown(t, rig, read, head)
 			// The limit lapses, which the test makes so by deleting it from the ledger every
 			// process obeys, and GitHub answers the repository again.
-			ledger := ratelimit.New(rig.stack.rig.database.Pool)
+			ledger := ratelimit.New(rig.stack.rig.database.Pool, nil)
 			limit, found, err := ledger.Get(t.Context(), githubapp.InstallationScope(standInInstallation))
 			if err != nil || !found {
 				t.Fatalf("read the installation's rate limit: found %v, error %v; want the limit the repository's read met", found, err)
