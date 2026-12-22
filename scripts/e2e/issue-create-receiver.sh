@@ -12,10 +12,12 @@ stage=prerequisites
 work=''
 started=$SECONDS
 baseline_only=false
+scope=false
 case "${1:-}" in
   '') ;;
   --baseline-only) baseline_only=true; shift ;;
-  *) printf 'usage: bash scripts/e2e/issue-create-receiver.sh [--baseline-only]\n' >&2; exit 2 ;;
+  --scope) scope=true; shift ;;
+  *) printf 'usage: bash scripts/e2e/issue-create-receiver.sh [--baseline-only|--scope]\n' >&2; exit 2 ;;
 esac
 [ "$#" -eq 0 ] || exit 2
 # shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
@@ -82,7 +84,9 @@ absolute_binary() {
   printf '%s/%s\n' "$(cd "$(dirname "$1")" && pwd)" "$(basename "$1")"
 }
 stage=build
-if [ -z "$base_bin" ]; then
+if [ "$scope" = true ]; then
+  base_bin=''
+elif [ -z "$base_bin" ]; then
   # A fetch with a depth only into a shallow checkout (lib/merge-base.sh): one into a developer's
   # whole clone would make it, and every worktree that shares it, shallow.
   fetch_base_commit "$root" "$base_commit" || fail 'cannot fetch the compatible pre-migration producer'
@@ -113,11 +117,79 @@ run_case() {
     }
     export_databases
     export ISSUE_CREATE_BASE_BIN="$base_bin" ISSUE_CREATE_DISPATCH_BIN="$binary" ISSUE_CREATE_BROKER_BIN="$broker"
+    if [ "$scope" = true ]; then export ISSUE_CREATE_SCOPE_CASE="$label"; fi
     export ISSUE_CREATE_EVIDENCE_DIR="$evidence/$label" TMPDIR="$work/tmp"
     cd "$root/packages/envoy/cmd/dispatch"
     "$work/bin/receiver.test" -test.v -test.run '^TestIssueCreateReceiverLive$' -test.timeout 12m
   ) >"$evidence/$label.log" 2>&1
 }
+apply_control() {
+  local control=$1 fixture=$2
+  patch --batch --forward --fuzz=0 -p1 -d "$work/source" <"$fixture" || fail 'control patch did not apply'
+  binary=$dispatch_bin
+  broker=$broker_bin
+  if [[ $control = pod-name || $control = fixed-session ]]; then
+    broker=$work/bin/broker-$control
+    go -C "$work/source/packages/envoy" build -buildvcs=false -o "$broker" ./cmd/cipherd || fail 'control did not build; no behavioral result'
+  else
+    binary=$work/bin/dispatch-$control
+    go -C "$work/source/packages/envoy" build -buildvcs=false -tags testhooks -o "$binary" ./cmd/dispatch || fail 'control did not build; no behavioral result'
+  fi
+  patch --batch --fuzz=0 -R -p1 -d "$work/source" <"$fixture" || fail 'control source restore failed'
+}
+copy_control_sources() {
+  mkdir "$work/source"
+  (set -o pipefail; tar -C "$root" --exclude=.git --exclude=.jj --exclude=node_modules --exclude=.codegraph -cf - . | tar -x -C "$work/source") || fail 'copy receiver build inputs'
+}
+if [ "$scope" = true ]; then
+  stage='scope-control-sources'
+  copy_control_sources
+  for control in no-refusal skip-v1 v1-only other-project pod-name fixed-session; do
+    stage="scope-control-$control"
+    case "$control" in
+      no-refusal) probes='1-v1 1-v2'; prefix=scope ;;
+      skip-v1) probes='1-v1'; prefix=scope ;;
+      v1-only) probes='1-v2'; prefix=receiver ;;
+      other-project) probes='5-v1 5-v2'; prefix=receiver ;;
+      pod-name) probes='1-v1 1-v2'; prefix=receiver ;;
+      fixed-session) probes='9-fresh-v1 9-fresh-v2'; prefix=scope ;;
+    esac
+    apply_control "$control" "$root/scripts/e2e/testdata/issue-create-$prefix-$control.patch"
+    status=0
+    run_case "$control" "$binary" "$broker" || status=$?
+    log=$evidence/$control.log
+    print_log "$log"
+    [ "$status" -ne 0 ] || fail 'control unexpectedly passed'
+    grep -F -- '--- FAIL: TestIssueCreateReceiverLive' "$log" || fail 'the real receiver test did not fail'
+    grep -F -- 'ASSERT unrelated-public-project-read ok=true' "$log" || fail 'the receiver did not complete its independent read'
+    cause='"status":201,"made":true'
+    [ "$control" != fixed-session ] || cause='"status":403,"made":false,"refused":true'
+    for probe in $probes; do
+      grep -F -- "ASSERT scope-create-$probe FAIL" "$log" || fail "missing scope-create-$probe failure"
+      grep -F -- "ASSERT scope-create-$probe ok=false {$cause" "$log" || fail "scope-create-$probe failed for another reason"
+    done
+    case "$control" in
+      skip-v1) grep -F -- 'ASSERT scope-create-1-v2 ok=true' "$log" || fail 'the v1-only bypass also broke v2' ;;
+      v1-only) grep -F -- 'ASSERT scope-create-1-v1 ok=true' "$log" || fail 'the v2-only bypass also broke v1' ;;
+      pod-name) grep -F -- 'ASSERT role-key-real-credential-scopes ok=false {"status":200,"scopes":["issue-create"]' "$log" || fail 'the issue pod did not get the account-wide grant' ;;
+      fixed-session)
+        grep -F -- 'ASSERT replacement-key-real-credential-scopes ok=false {"status":200,"scopes":[]' "$log" || fail 'the replacement did not lose only the scope'
+        for path in v1 v2; do
+          grep -F -- "ASSERT scope-create-4-$path ok=true" "$log" || fail 'the fixed-session control also broke the original session'
+        done
+        ;;
+    esac
+    printf 'SCOPE CONTROL %s: PASS (%s)\n' "$control" "$probes"
+  done
+  stage='scope-candidate'
+  status=0
+  run_case candidate "$dispatch_bin" || status=$?
+  print_log "$evidence/candidate.log"
+  [ "$status" -eq 0 ] || fail "real-process scope candidate exited $status"
+  missing=$(go_tests_passed "$evidence/candidate.log" TestIssueCreateReceiverLive) || fail "$missing printed no PASS line"
+  run_end
+  exit 0
+fi
 stage=baseline
 status=0
 run_case baseline "$dispatch_bin" || status=$?
@@ -130,26 +202,12 @@ if [ "$baseline_only" = true ]; then
   exit 0
 fi
 
-# The existing patch convention, on a private source copy. Reverse each patch before the next
-# build; the checkout, producer and compiled driver are never changed by a control. A control
-# replaces the one real binary its patch mutates: the broker for pod-name, Dispatch otherwise.
-stage=control-sources
-mkdir "$work/source"
-(set -o pipefail; tar -C "$root" --exclude=.git --exclude=.jj --exclude=node_modules --exclude=.codegraph -cf - . | tar -x -C "$work/source") || fail 'copy receiver build inputs'
+stage='control-sources'
+copy_control_sources
 for control in v1-only owner unknown-off no-person backfill other-project pod-name; do
   stage="control-$control"
   fixture=$root/scripts/e2e/testdata/issue-create-receiver-$control.patch
-  patch --batch --fuzz=0 -p1 -d "$work/source" <"$fixture" || fail 'control patch did not apply'
-  binary=$dispatch_bin
-  broker=$broker_bin
-  if [ "$control" = pod-name ]; then
-    broker=$work/bin/broker-$control
-    go -C "$work/source/packages/envoy" build -buildvcs=false -o "$broker" ./cmd/cipherd || fail 'control did not build; no behavioral result'
-  else
-    binary=$work/bin/dispatch-$control
-    go -C "$work/source/packages/envoy" build -buildvcs=false -tags testhooks -o "$binary" ./cmd/dispatch || fail 'control did not build; no behavioral result'
-  fi
-  patch --batch --fuzz=0 -R -p1 -d "$work/source" <"$fixture" || fail 'control source restore failed'
+  apply_control "$control" "$fixture"
   status=0
   run_case "$control" "$binary" "$broker" || status=$?
   print_log "$evidence/$control.log"

@@ -529,6 +529,12 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 		r.id::uuid as id, r.issue_key, r.artifact_id::uuid as artifact_id, r.anchor,
 		r.ask_id::uuid as ask_id, r.reply_to::uuid as reply_to, r.replies_to_block
 		from ask_replies r`, `array(select distinct r.ask_id::uuid from ask_replies r where r.ask_id is not null)`, visibility)
+	var replySides string
+	if cut, ok := asof.CutFrom(ctx); ok {
+		replySides = bindFragment(inboxsql.CommentSideTablesAtCut, pageReplies, cut.Literal())
+	} else {
+		replySides = bindFragment(inboxsql.CommentSideTables, pageReplies)
+	}
 	columns := []string{
 		// The asks as listInbox reads them, each with the priority its issue resolves to, climbed
 		// once for the page from the issues of its asks (refs.IssuePriorityTerms), its identity
@@ -551,7 +557,7 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 		`array(select row(r.*, scopes.body_scope, scopes.block_scope)
 			from ask_replies r left join ` + replyScopes + ` scopes on scopes.id = r.id::uuid
 			order by r.thread_id::uuid, r.created_at, r.id::uuid)`,
-		`array(select row(side.*) from (` + bindFragment(inboxsql.CommentSideTables, pageReplies) + `) side)`,
+		`array(select row(side.*) from (` + replySides + `) side)`,
 		`array(select row(b.*) from ask_named b)`,
 		`array(select row(b.*) from comment_named b)`,
 		`array(select row(e.*) from ask_edits e)`,

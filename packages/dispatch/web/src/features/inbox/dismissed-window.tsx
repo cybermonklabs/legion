@@ -25,7 +25,7 @@ import { type InboxListRow, rowId } from "./list-row";
 const DISMISSED_ROW_GAP = 12;
 
 /** Estimates before the virtualizer has measured the short row or card. */
-export const DISMISSED_SHORT_ROW_PX = 58;
+export const DISMISSED_SHORT_ROW_PX = 56;
 export const DISMISSED_CARD_ROW_PX = 120;
 
 export interface DismissedWindowHandle {

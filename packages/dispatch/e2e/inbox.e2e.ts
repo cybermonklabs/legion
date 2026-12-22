@@ -54,11 +54,12 @@ import {
 import { expectInboxCount } from "./inbox-threads";
 import { onBody } from "./keyboard-issue";
 import { isLiveSocketUrl } from "./live-socket-watch";
+import { inboxRead } from "./pick-writes";
 import { spendPageClock } from "./round-trips";
 import { setCreatedAt } from "./seed";
 import { navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
-import { expect, type Locator, test } from "./test";
+import { type BrowserContext, expect, type Locator, test } from "./test";
 import { watchTraffic } from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
@@ -71,6 +72,15 @@ const session = {
   },
   as: "agent" as const,
 };
+
+/** Take the full server answer: the client rejects a list response without Dispatch-As-Of. */
+async function inboxSnapshot(reader: BrowserContext, waitingOn?: "anyone") {
+  const query = waitingOn === undefined ? "" : `?waiting_on=${waitingOn}`;
+  const response = await reader.request.get(`/api/v2/me/inbox${query}`);
+  expect(response.status(), "the signed-in Inbox snapshot").toBe(200);
+  expect(response.headers()["dispatch-as-of"], "the Inbox snapshot's server time").toBeTruthy();
+  return response;
+}
 
 test("ask cards show urgency accents and copy their session ID, title, and tmux target", async ({
   browser,
@@ -286,8 +296,8 @@ test("an event before a delayed Inbox response refreshes that ask's thread", asy
     { question: "Which delayed thread should refresh?" },
     session
   );
-  const snapshot = await getInbox();
   const alice = await asUser(browser, "alice");
+  const snapshot = await inboxSnapshot(alice);
   const page = await alice.newPage();
   // Every request the page sends from its load on, for the quiet after the snapshot lands.
   const traffic = watchTraffic(page);
@@ -300,7 +310,7 @@ test("an event before a delayed Inbox response refreshes that ask's thread", asy
   // Only the first response is held on the pre-event snapshot; a refresh the client issues
   // after the event reaches the real server, exactly as a browser's would.
   let heldFirstInbox = false;
-  await page.route("**/api/v1/inbox", async (route) => {
+  await page.route(inboxRead, async (route) => {
     if (heldFirstInbox) {
       await route.continue();
       return;
@@ -308,7 +318,7 @@ test("an event before a delayed Inbox response refreshes that ask's thread", asy
     heldFirstInbox = true;
     listRequested.resolve();
     await releaseList.promise;
-    await route.fulfill({ contentType: "application/json", json: snapshot });
+    await route.fulfill({ response: snapshot });
   });
 
   try {
@@ -361,8 +371,11 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
   await patchIssue(hiddenIssue.key, { assignee: "bob" });
   const visibleAsk = await createAsk(visibleIssue.key, { question: "Visible question" }, session);
   const hiddenAsk = await createAsk(hiddenIssue.key, { question: "Hidden question" }, session);
-  const snapshot = await getInbox();
+  // The list of two people's asks reads every open ask (`waiting_on=anyone`) and keeps theirs:
+  // bob's ask is in every answer of it, and off screen until the filter widens.
+  const listed = "/?assignee=alice&assignee=carol";
   const alice = await asUser(browser, "alice");
+  const snapshot = await inboxSnapshot(alice, "anyone");
   const page = await alice.newPage();
   let inboxReads = 0;
   let hiddenAskReads = 0;
@@ -371,14 +384,14 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
   const releaseList = Promise.withResolvers<void>();
   page.on("request", (request) => {
     if (request.method() !== "GET") return;
-    const path = new URL(request.url()).pathname;
-    if (path === "/api/v1/inbox") inboxReads += 1;
-    if (path === `/api/v1/asks/${hiddenAsk.id}`) hiddenAskReads += 1;
+    const url = new URL(request.url());
+    if (inboxRead(url)) inboxReads += 1;
+    if (url.pathname === `/api/v1/asks/${hiddenAsk.id}`) hiddenAskReads += 1;
   });
-  await page.goto("/");
+  await page.goto(listed);
   await expect(page.getByTestId(`ask-${visibleAsk.id}`)).toBeVisible();
   inboxReads = 0;
-  await page.route("**/api/v1/inbox", async (route) => {
+  await page.route(inboxRead, async (route) => {
     if (!holdInbox) {
       await route.fallback();
       return;
@@ -386,7 +399,7 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
     holdInbox = false;
     listRequested.resolve();
     await releaseList.promise;
-    await route.fulfill({ contentType: "application/json", json: snapshot });
+    await route.fulfill({ response: snapshot });
   });
 
   try {
@@ -442,8 +455,9 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
       session
     );
     await expect.poll(() => inboxReads).toBeGreaterThanOrEqual(2);
-    // Widening the filter is a client-side replace, so the page keeps everything it was
-    // holding - the marker this test is about included.
+    // Widening the filter to everyone keeps the read the page holds (`waiting_on=anyone`), so it
+    // is a client-side replace: the page keeps everything it was holding - the marker this test is
+    // about included.
     await clearAssigneeFilter(page);
     await closeAssigneeFilter(page);
     const hiddenCard = await askCard(page, hiddenAsk.id);
@@ -1268,9 +1282,7 @@ test("Nothing needs you stays on screen through a focus and a return to the Inbo
     );
     // The gap's whole-cache refresh refetches the inbox list; once that has answered, and the held
     // credential list has been asked again, every refetch the gap started is on the wire.
-    const refreshed = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === "/api/v1/inbox"
-    );
+    const refreshed = page.waitForResponse((response) => inboxRead(new URL(response.url())));
     forceGap = true;
     await disconnectLiveSockets();
     // The jump repeats because the 1012 close may not have reached the page when the first one
@@ -1728,9 +1740,10 @@ test("a stale Inbox body landing inside the debounce seeds a later card's thread
   await patchIssue(hiddenIssue.key, { assignee: "bob" });
   const visibleAsk = await createAsk(visibleIssue.key, { question: "Visible question" }, session);
   const hiddenAsk = await createAsk(hiddenIssue.key, { question: "Hidden question" }, session);
-  const snapshot = await getInbox();
-
+  // The list of two people's asks reads every open ask (`waiting_on=anyone`) and keeps theirs:
+  // bob's ask is in every answer of it, and off screen until the filter widens.
   const alice = await asUser(browser, "alice");
+  const snapshot = await inboxSnapshot(alice, "anyone");
   const page = await alice.newPage();
   let askReads = 0;
   page.on("request", (request) => {
@@ -1745,7 +1758,7 @@ test("a stale Inbox body landing inside the debounce seeds a later card's thread
     "websocket",
     (socket) => new URL(socket.url()).pathname === "/ws/live"
   );
-  await page.goto("/");
+  await page.goto("/?assignee=alice&assignee=carol");
   await expect(page.getByTestId(`ask-${visibleAsk.id}`)).toBeVisible();
   const socket = await liveSocket;
 
@@ -1753,16 +1766,16 @@ test("a stale Inbox body landing inside the debounce seeds a later card's thread
   const secondRequested = Promise.withResolvers<void>();
   const releaseSecond = Promise.withResolvers<void>();
   const releaseRest = Promise.withResolvers<void>();
-  await page.route("**/api/v1/inbox", async (route) => {
+  await page.route(inboxRead, async (route) => {
     inboxLoads += 1;
     if (inboxLoads === 1) {
       secondRequested.resolve();
       await releaseSecond.promise;
-      await route.fulfill({ contentType: "application/json", json: snapshot });
+      await route.fulfill({ response: snapshot });
       return;
     }
     await releaseRest.promise;
-    await route.fulfill({ contentType: "application/json", json: snapshot });
+    await route.fulfill({ response: snapshot });
   });
 
   try {
@@ -2071,13 +2084,16 @@ test("on a phone a question is asked back, another snoozed and a third declined 
 // @webkit: The Playwright configuration's focused-control-removal clause covers Un-snooze going
 // below; the doc of `components/focus-place.ts` states the hand-off rule.
 // SLOW(>=2s): seed an agent and a snoozed ask, receive its unsnooze, then show another tab's sidebar.
-test("a chip clicked with nothing taken off hands no focus on when a narrowing from another tab takes the chip away after a live update left the focus on the body @webkit", async ({
+test("a filter link opened in another tab does not hand focus on when the sidebar narrows the Inbox after a live update @webkit", async ({
   browser,
 }) => {
   const planner = listedSession(sessionIds.planner, `Planner ${"W".repeat(90)}`);
   await setLiveSessions([planner]);
   await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Keep the chip's click in its place" });
+  const issue = await createIssue({
+    project: "CORE",
+    title: "Keep the panel link's focus in place",
+  });
   const asker = {
     actor: {
       id: planner.session_id,
@@ -2095,45 +2111,38 @@ test("a chip clicked with nothing taken off hands no focus on when a narrowing f
     const preference = userPreferenceStorageKey("alice", "shell.sidebar");
     await other.evaluate((key) => localStorage.setItem(key, "hidden"), preference);
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: 2400 });
+    await page.setViewportSize({ height: 900, width: 1500 });
     await page.goto(`/?agent=${planner.session_id}`);
     await page.getByRole("button", { name: /^Snoozed \(1\)/ }).click();
     await selectRow(page, first.id);
     await expect(page.getByRole("button", { name: "Show sidebar" })).toBeVisible();
     const bar = controlRow(page.getByTestId("main-content"));
-    const chip = bar.getByRole("button", { name: `Remove Asks from ${planner.title} filter` });
-    const live = bar.getByRole("link", {
+    const trigger = bar.getByRole("button", { name: /^Filter.*1$/ });
+    await trigger.click();
+    const panel = page.getByRole("dialog", { name: "Filter", exact: true });
+    const remove = panel.getByRole("button", { name: `Remove Asks from ${planner.title} filter` });
+    const live = panel.getByRole("link", {
       exact: true,
       name: `Open live conversation with ${planner.title}`,
     });
-    await expect(chip).toBeVisible();
+    await expect(remove).toBeVisible();
     await expect(live).toBeVisible();
-    await page.evaluate(() => document.fonts.ready.then(() => undefined));
-    const geometry = await live.evaluate((link) => {
-      const box = link.parentElement;
-      const room = box?.parentElement?.parentElement;
-      if (box === null || room === undefined || room === null) {
-        throw new Error("The live link has no chip box or strip room");
-      }
-      return {
-        chip: box.getBoundingClientRect().width,
-        room: room.getBoundingClientRect().width,
-      };
+    const fit = await panel.evaluate((node) => {
+      const rect = node.getBoundingClientRect();
+      return (
+        rect.left >= 0 && rect.right <= window.innerWidth && node.scrollWidth <= node.clientWidth
+      );
     });
-    const width = Math.ceil(2400 - geometry.room + geometry.chip + 40);
-    expect(width, "the sidebar must be a column at the chosen viewport").toBeGreaterThanOrEqual(
-      1280
-    );
-    await page.setViewportSize({ height: 900, width });
-    await expect(chip).toBeVisible();
-    await expect(live).toBeVisible();
+    expect(fit, "the long agent name must not push the Filter panel outside the window").toBe(true);
     const viewport = page.viewportSize();
     const barWidth = await bar.evaluate((node) => node.getBoundingClientRect().width);
     const opened = alice.waitForEvent("page");
     await live.click({ modifiers: ["ControlOrMeta"] });
     await (await opened).close();
-    await expect(chip).toBeVisible();
+    await expect(trigger).toBeVisible();
     await expect(page).toHaveURL(new RegExp(`agent=${planner.session_id}`));
+    if (await panel.isVisible()) await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
 
     const unsnooze = inboxPane(page).getByRole("button", { name: /^Un-snooze / });
     await unsnooze.focus();
@@ -2142,7 +2151,7 @@ test("a chip clicked with nothing taken off hands no focus on when a narrowing f
     await unsnoozeAsk(first.id);
     await expect(unsnooze).toHaveCount(0);
     await expect.poll(() => onBody(page)).toBe(true);
-    await expect(chip).toBeVisible();
+    await expect(panel).toHaveCount(0);
     const offsets = await scrollOffsets(page);
     const before = await offsets();
 
@@ -2151,11 +2160,10 @@ test("a chip clicked with nothing taken off hands no focus on when a narrowing f
     await expect
       .poll(() => bar.evaluate((node) => node.getBoundingClientRect().width))
       .toBeLessThan(barWidth);
-    await expect(chip).toHaveCount(0);
-    await expect(live).toHaveCount(0);
-    await expect(bar.getByRole("button", { name: "1 more filter" })).toBeVisible();
+    await expect(trigger).toBeVisible();
+    await expect(panel).toHaveCount(0);
     expect(page.viewportSize()).toEqual(viewport);
-    await expectStillOnBody(page, offsets, before, "another tab's sidebar took the chip away");
+    await expectStillOnBody(page, offsets, before, "another tab's sidebar narrowed the Inbox");
   } finally {
     await alice.close();
   }
