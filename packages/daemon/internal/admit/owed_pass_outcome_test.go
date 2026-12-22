@@ -311,9 +311,10 @@ func TestAnOwedPassAfterAnOwedPassWhoseOutcomeIsUnknownRunsNoPassForANewerOwe(t 
 	r.wantCounts(t, "after the owed pass measured from the first", 2, 2)
 }
 
-// A cut tick pays and reports nothing. If the first status read says it aborted, the owed pass
-// runs at once. If the outcome is unknown, the next owed pass bounds the tick's end and leaves
-// the debt for the pass measured from that bound.
+// A cut tick pays and reports nothing. The proxy closes the connection without sending COMMIT,
+// but the one-second status read can end before PostgreSQL finishes rolling back.
+// If the read confirms the abort, the owed pass runs at once. If the outcome is unknown, the
+// next owed pass bounds the tick's end and leaves the debt for the pass measured from that bound.
 func TestAnOwedPassAfterAListedPassThatDidNotCommitRunsItsPass(t *testing.T) {
 	t.Parallel()
 	r := newOutcomeRig(t)
