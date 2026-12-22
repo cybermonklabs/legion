@@ -261,11 +261,10 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		l.note("the tester's pass after it: %s; %s reached merging, with its retro beside the merge", taken, returnRefused)
 	})
 
-	// The plugin of the release before. This daemon refuses a registration at any contract but its
-	// own (claim.StalePluginContract), and relaunches onto the current plugin a pane that speaks
-	// another contract once its turn ends after a boot (supervise's plugin-refresh wake). So a pane
-	// of the release before meets this daemon only as a pane registered under that release that
-	// outlives the upgrade, within the turn it was in: the tester registers and takes its task, its
+	// The plugin of the release before. This daemon accepts a registration on any contract and
+	// keeps the contract it records (R43): it restarts a pane on an older plugin only for work that
+	// needs a newer one. So a pane of the release before meets this daemon as a pane registered
+	// under that release that outlives the upgrade, within the turn it was in: the tester registers and takes its task, its
 	// claim's recorded contract is set to the release before's while no daemon runs, as that release
 	// left it, and within that one turn its client, of that release's tree, reads this daemon's
 	// answers. The daemon serves each client the shape of the contract its request states
@@ -345,12 +344,14 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		l.note("contract %d client state() of the held issue, shaped by the daemon to the contract the client states: %s", l.oldContract, heldState)
 		// The pane's own boot token and session, as it registered before the restart (a new session
 		// on that boot token is refused for that before its contract is read); the daemon that runs
-		// now launched nothing for it (each boot gets a fresh fake runtime).
+		// now launched nothing for it (each boot gets a fresh fake runtime). Its registration at its
+		// own contract stands (R43): the claim keeps that contract and its generation.
+		before := l.d.claim(tester.token)
 		registered := l.client(l.oldTree, tester, "register", map[string]any{"bootToken": tester.bootToken, "sessionId": tester.session,
 			"ompSessionFile": "/sessions/" + tester.session + ".jsonl", "agentId": tester.session, "pluginContract": l.oldContract}, nil)
-		if want := fmt.Sprintf("speaks daemon API contract %d; this daemon requires %d", l.oldContract, api.DaemonAPIVersion()); registered.OK ||
-			registered.Error != "LegionDaemonApiError" || registered.Status != http.StatusConflict || !strings.Contains(registered.Message, want) {
-			t.Fatalf("the contract %d client's own registration %s, want LegionDaemonApiError 409 saying it %s", l.oldContract, registered, want)
+		if after := l.d.claim(tester.token); !registered.OK || after.PluginContract != l.oldContract || after.Generation != before.Generation {
+			t.Fatalf("the contract %d client's own registration %s left %+v, want it accepted on contract %d at generation %d",
+				l.oldContract, registered, after, l.oldContract, before.Generation)
 		}
 		l.note("contract %d client register() at its own contract: %s", l.oldContract, registered)
 	})

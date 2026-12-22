@@ -33,7 +33,7 @@ func firstMessageRow(t *testing.T, rig *agentStartRig, token claim.Token, at tim
 	}, at)
 }
 
-func TestAFirstMessageStartWaitsUntilItsMessageStartsATurn(t *testing.T) {
+func TestAFirstMessageStartStaysWantedUntilItsFirstTurnEnds(t *testing.T) {
 	t.Parallel()
 	rig := newAgentStartRig(t, false)
 	putTwoStepPlan(t, rig)
@@ -59,6 +59,12 @@ func TestAFirstMessageStartWaitsUntilItsMessageStartsATurn(t *testing.T) {
 		if err := machine.Handle(context.Background(), event); err != nil {
 			t.Fatalf("apply %T: %v", event, err)
 		}
+	}
+	if err := rig.runner.execute(context.Background(), row); !errors.As(err, &waiting) || !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("first-message start during its first turn = %v, want a routine wait (wait.ErrWaiting)", err)
+	}
+	if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: token}); err != nil {
+		t.Fatalf("end the first message's turn: %v", err)
 	}
 	if err := rig.runner.execute(context.Background(), row); err != nil {
 		t.Fatalf("start after the message's turn = %v, want it to finish", err)

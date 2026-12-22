@@ -261,7 +261,6 @@ func TestPodUpdateSchedulerDoesNotWaitForOrphansOrAnotherReplacement(t *testing.
 		orphanEntered: make(chan struct{}), callEntered: make(chan struct{}), release: make(chan struct{})}
 	rig.s.runtime = blocked
 	rig.s.plan.orphanSweep = time.Second
-	rig.s.refreshGate = supervise.NewRefreshGate(0)
 	ctx, cancel := context.WithCancel(context.Background())
 	rig.s.wg.Add(2)
 	go func() { defer rig.s.wg.Done(); rig.s.reconcileOrphans(pg.Worker(ctx, pg.ClassSupervise)) }()

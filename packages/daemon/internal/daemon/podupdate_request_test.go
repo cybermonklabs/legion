@@ -573,7 +573,6 @@ func TestPodUpdateTheControllerAsksForOverAnOpenRoundIsAnsweredAtOnceWhileItsRep
 	rig.s.runtime = blocked
 	rig.s.plan.orphanSweep = time.Second
 	rig.s.podRoundRecordBound = 10 * time.Second
-	rig.s.refreshGate = supervise.NewRefreshGate(0)
 	ctx, cancel := context.WithCancel(context.Background())
 	rig.s.wg.Add(1)
 	go func() { defer rig.s.wg.Done(); rig.s.schedulePodUpdates(pg.Worker(ctx, pg.ClassSupervise)) }()

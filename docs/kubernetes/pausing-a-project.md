@@ -3,7 +3,9 @@
 A project can be paused and resumed as a whole.
 While it is paused, its daemon admits no issue, and it launches no session and hands none a task, except the controller's while the controller's own pause stands.
 Every other session stops with its conversation kept, and its pod stays.
-Each task, notice, start and wake that arrives meanwhile waits, and a resume lets the held work out through the wake pacing, so a resume starts no wave of sessions that each read their whole context again.
+Each task, notice, start and wake that arrives meanwhile waits.
+A resume releases held work at once when pacing is off, or through the wake pacing when a rate is set.
+Set `worker_wakes_per_minute` before resuming a large project if you need to bound that wave.
 A pause is not a drain: it cuts off no turn that runs when it begins.
 To stop one issue's work instead, move the issue to `backlog` in Dispatch, and back to `todo` to start the same work again; `legion claims stop --claim <token>` ends one agent at once.
 

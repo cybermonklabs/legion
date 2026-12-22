@@ -238,8 +238,8 @@ func TestTheRolesRowNowFollowsItsLatestRun(t *testing.T) {
 // carries none: each payload that names a claim decodes both, the claim it names kept and none
 // read as "", which its reader takes as its role's own token (ClaimOrOwn), and the claim an
 // encoded row names comes back from its decode. The notice is the controller's provider-errors
-// notice, the one kind that speaks for one claim of its role (NoticePerClaim), and the workspace
-// check is a role's, which a claim's shim reads.
+// notice, the one kind that speaks for one claim of its role, and the workspace check is a role's,
+// which a claim's shim reads.
 func TestAPayloadNamesTheClaimItsProducerHolds(t *testing.T) {
 	t.Parallel()
 	const keyed claim.Token = "legion-legion-legion-208-implementer"
@@ -372,10 +372,9 @@ func TestAPayloadRefusesAClaimThatIsNoClaimToken(t *testing.T) {
 // Three rows speak for no one claim of a role, and refuse a claim though it is a claim token: an
 // architect's notice of any kind, provider-errors among them, since only the controller's copy of
 // that notice speaks for one claim of its role; a controller notice of any kind but
-// provider-errors, the one kind that stands per claim of a role (NoticePerClaim; the other kind
-// it answers for, tree-stalled, names a root and no role); and a workspace check the pod's
-// launcher reads, which no claim's shim reads. Each is written where it names no claim, so the
-// refusal is of the claim.
+// provider-errors, the one kind that speaks for one claim of a role (tree-stalled names a root and
+// no role); and a workspace check the pod's launcher reads, which no claim's shim reads. Each is
+// written where it names no claim, so the refusal is of the claim.
 func TestARowThatSpeaksForNoClaimOfARoleRefusesAClaim(t *testing.T) {
 	t.Parallel()
 	const keyed claim.Token = "legion-legion-legion-208-implementer"

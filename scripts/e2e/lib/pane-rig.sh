@@ -791,8 +791,8 @@ state_dir: $state_dir
 operator_token_file: $work/operator-token
 nats_urls:
   - $nats_url
-# The wake pacing off: this run's waits are bounded, and at the default of 8 wakes a minute every
-# wake after the first would spend those waits queueing for its turn.
+# This run explicitly leaves the wake pacing off: its bounded waits must not be spent queueing for
+# a paced turn.
 worker_wakes_per_minute: 0
 probe_interval_seconds: 5
 # The stub registers no session, and a claim whose agent has not registered by the deadline is

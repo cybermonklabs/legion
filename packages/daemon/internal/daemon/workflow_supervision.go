@@ -1,8 +1,12 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -346,21 +350,12 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 //   - a run of a child's own architect's claim tells the architect above that child
 //     (record.NoticeStartsAtParent) and the controller.
 //
-// The machine counts the run and decides when to tell, and this names the notice kind, since
-// supervise records nothing of internal/record. An architect is told in a notice row, which the
-// notice executor delivers (deliverNotice): narrowing the work the provider keeps refusing is the
-// architect's. The controller is told in a row of its own, since compacting the agent's session
-// or starting that agent in a fresh session is the controller's, once for each outage: a run that
-// reaches the count while another claim of the project stands at it is the same outage, which the
-// controller has been told of (outageTold), so it tells the architect alone (design row 32 of
-// dispatch://INFRA-3570: a shared outage is one controller notice, not one per agent); and
-// admission's own check stops a second controller notice of the same claim while one still waits
-// in the outbox (TellController). The rows are one transaction.
-// The machine calls it inside its own decision, so the notices are queued on a goroutine of their
-// own, bounded by readyReleaseTimeout; a failure is logged and is not the daemon's end, since the
-// run goes on and the task is sent again either way.
+// The machine decides when a claim has reached the threshold. Its architect gets one notice for
+// that claim. The controller receives one notice naming the claims reported within one outbox
+// sweep interval. The architect's notice and the controller's membership commit together.
+// The callback runs inside the machine's decision, so the transaction runs in its own goroutine.
 func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason string) {
-	if c.Issue == "" || w.admission == nil {
+	if c.Issue == "" || w.admission == nil || !claim.KeyOfProject(w.dispatchProject, c.Issue) {
 		return
 	}
 	notice := record.Notice{Kind: record.ProviderErrorsNotice, Role: c.Role, Reason: reason}
@@ -372,18 +367,10 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 	// the notice's walk starts at the child's parent (record.NoticeStartsAtParent), so the
 	// architect above the child hears it, which is who can narrow that child's work.
 	tellsArchitect := !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree)
-	// The controller's notice is keyed by this claim, not by another agent of its role.
-	told := record.ControllerNotice(notice)
-	told.Claim = intake.NamedClaim(c)
-	tellsController := !w.outageTold(c.Token)
 	go func() {
-		// This goroutine runs beside the machine that started it and every other, so it takes a
-		// hold mark of its own (pg.Worker). The notices are their own transaction,
-		// so it owns the commit hook their writes register (projectRecords, pg.OnCommit), as
-		// ApplyFact does for a fact's rows: each row's lane is woken once the two commit.
-		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
+		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassFacts), readyReleaseTimeout)
 		defer cancel()
-		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := serializedTx(ctx, w.pool, "collect the project's provider errors", func(ctx context.Context, tx pgx.Tx) error {
 			if tellsArchitect {
 				row, err := record.NewOutboxRow(c.Issue, notice, time.Now().UTC())
 				if err != nil {
@@ -393,33 +380,69 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 					return err
 				}
 			}
-			if !tellsController {
-				return nil
-			}
-			return w.admission.TellController(ctx, tx, told, c.Issue)
+			return w.collectProviderErrors(ctx, tx, c, notice)
 		}); err != nil {
-			w.log.Warn("queue the provider-errors notices of a run of provider errors", "claim", c.Token, "tellsArchitect", tellsArchitect,
-				"tellsController", tellsController, "error", err)
+			w.log.Warn("queue the provider-errors notices of a run of provider errors", "claim", c.Token, "tellsArchitect", tellsArchitect, "error", err)
 		}
 	}()
 }
 
-// outageTold is whether another claim the daemon supervises stands in a run of provider-error
-// turns that has reached the count at which the daemon tells of it (supervise.Claim's
-// ProviderErrorsTold): the controller has then been told of the outage that run is part of, and
-// a second claim's run is that same outage. Each claim's published view is read
-// (supervise.Machine.Published), which waits on no machine. A daemon whose outbox has no
-// supervisor yet supervises no other claim.
-func (w *workflowRuntime) outageTold(token claim.Token) bool {
-	if w.outbox == nil || w.outbox.supervisor == nil {
-		return false
+// collectProviderErrors adds a member to a project row that has not reached its first due time.
+// The fact serializer orders callbacks, including the empty lookup before the first insert. The
+// row lock orders an append against the outbox's lease. A batch that can already be published or
+// is waiting for a retry is closed: changing its payload would change a published outbox key.
+func (w *workflowRuntime) collectProviderErrors(ctx context.Context, tx pgx.Tx, c supervise.Claim, notice record.Notice) error {
+	session, err := w.records.ControllerSession(ctx, tx, w.dispatchProject)
+	if err != nil || session == "" {
+		return err
 	}
-	for _, m := range w.outbox.supervisor.supervised() {
-		if c := m.Published(); c.Token != token && c.ProviderErrorsTold() {
-			return true
+	now, interval := time.Now, outboxLease
+	if w.outbox != nil {
+		if w.outbox.now != nil {
+			now = w.outbox.now
 		}
+		interval = w.outbox.sweepInterval()
 	}
-	return false
+	at := now().UTC()
+	member := record.ProviderErrorMember{Claim: c.Token, Reason: notice.Reason}
+	var id int64
+	var raw []byte
+	err = tx.QueryRow(ctx, `select id, payload from outbox
+		where project = $1 and kind = 'controller_notice' and payload->>'kind' = 'provider-errors'
+		and payload ? 'provider_errors' and attempts = 0 and lease_token = '' and next_at > $2
+		order by next_at, id limit 1 for update`, w.dispatchProject, at).Scan(&id, &raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		told := record.ControllerNotice(notice)
+		told.Claim = intake.NamedClaim(c)
+		told.ProviderErrors = []record.ProviderErrorMember{member}
+		row, err := record.NewOutboxRow(c.Issue, told, at.Add(interval))
+		if err != nil {
+			return err
+		}
+		return w.records.Enqueue(ctx, tx, row)
+	}
+	if err != nil {
+		return fmt.Errorf("read pending provider error notice: %w", err)
+	}
+	var told record.ControllerNotice
+	if err := json.Unmarshal(raw, &told); err != nil {
+		return fmt.Errorf("read membership of provider error notice %d: %w", id, err)
+	}
+	index, already := slices.BinarySearchFunc(told.ProviderErrors, member.Claim, func(held record.ProviderErrorMember, token claim.Token) int {
+		return cmp.Compare(held.Claim, token)
+	})
+	if already {
+		return nil
+	}
+	told.ProviderErrors = slices.Insert(told.ProviderErrors, index, member)
+	told.Claim, told.Role = "", ""
+	told.Reason = "These agents each reached the provider-error notice threshold during one reporting interval."
+	raw, err = json.Marshal(told)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `update outbox set payload = $2::jsonb where id = $1`, id, string(raw))
+	return err
 }
 
 // releaseReadied releases, until ctx ends, the waiting notices of the architects claimReady

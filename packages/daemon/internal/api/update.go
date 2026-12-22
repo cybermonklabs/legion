@@ -21,13 +21,12 @@ import (
 // the agent reads. An answer with no round at all would be an answer for every round in turn,
 // which is the one thing the round carries it to stop.
 //
-// It does not call refuseIfStaleClaim, and may not: the claims this route exists to hear from are
-// exactly the stale ones. A claim in an open update round is served on its previous contract
-// (staleClaim) so that it can finish its turn, push and signal here; refusing it would leave the
-// round no early answer from it, and the round would wait for its bound.
+// Like every claim route, it serves a claim on whatever plugin contract the claim records (R43):
+// the claims this route exists to hear from can be ones on an older plugin, which finish their
+// turn, push and signal here, and refusing one would leave the round no early answer from it.
 func (s *server) readyForUpdate(w http.ResponseWriter, r *http.Request) {
 	var req claim.ReadyForUpdateRequest
-	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
+	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r,
 		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID},
 		field{"secret", req.Secret}, field{"round", req.Round},
 	) || !s.requireGeneration(w, r, req.Generation) {

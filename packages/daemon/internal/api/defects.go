@@ -80,7 +80,7 @@ func defectCheckInvalid(check string) string {
 // (DEFECT_BEFORE_LAST_STEP, DEFECT_CALLER_NOT_ALLOWED, DEFECT_ISSUE_CLOSED, TREE_LINGERING).
 func (s *server) reportDefect(w http.ResponseWriter, r *http.Request) {
 	var req DefectReportRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}) {
+	if !s.readBody(w, r, &req, nil) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}) {
 		return
 	}
 	if !claim.IsIssueKey(req.Issue) {
@@ -138,7 +138,7 @@ func (s *server) reportDefect(w http.ResponseWriter, r *http.Request) {
 // refusal of a request a person made among them (DEFECT_REQUEST_OF_A_PERSON).
 func (s *server) withdrawDefect(w http.ResponseWriter, r *http.Request) {
 	var req DefectWithdrawRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) ||
+	if !s.readBody(w, r, &req, nil) ||
 		!s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}, field{"defect", req.Defect}) {
 		return
 	}

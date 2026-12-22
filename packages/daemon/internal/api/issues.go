@@ -33,7 +33,7 @@ type IssueStatusResponse struct{}
 // controller session or the operator that minted the grant.
 func (s *server) issueStatus(w http.ResponseWriter, r *http.Request) {
 	var req IssueStatusRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}, field{"status", req.Status}) {
+	if !s.readBody(w, r, &req, nil) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}, field{"status", req.Status}) {
 		return
 	}
 	if req.ExpectedSequence < 1 {

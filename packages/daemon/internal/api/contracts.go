@@ -492,17 +492,22 @@ func ContractRegistryError() error {
 // two are equal.
 func DaemonAPIVersion() int { return registry().version }
 
+// ContractNumber returns the registry number of entryID. An unknown entry has no number.
+func ContractNumber(entryID int) (int, bool) {
+	number, found := registry().numbers[entryID]
+	return number, found
+}
+
 // entryNumber is the number this build gives the entry whose id is id, which code that compares
 // a contract with an entry's reads, as `entryNumber(<x>Contract)`. An id the registry holds no
 // entry for — the id of an entry of this tree under a registry a test built without it — is
 // numbered one above this build's own contract: no caller this build serves is at or above it,
 // so the build serves as if the change had not arrived.
 func entryNumber(id int) int {
-	built := registry()
-	if number, ofAnEntry := built.numbers[id]; ofAnEntry {
+	if number, known := ContractNumber(id); known {
 		return number
 	}
-	return built.version + 1
+	return DaemonAPIVersion() + 1
 }
 
 // NumberedEntries is each entry of this build in the build's order, with its number.

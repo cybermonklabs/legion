@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -13,13 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// stalePassReadFailed is the line the stale-plugin pass writes for a claim whose read of whether
-// its launch installs a plugin failed (refreshStalePlugins).
-const stalePassReadFailed = "supervise: the stale-plugin pass could not read whether this claim's launch installs a plugin, so it decides nothing for the claim; the next sweep reads it again"
+const stalePassReadFailed = "supervise: the plugin refresh could not read which plugin this claim can install"
 
-// staleProbers are n stale idle probers, each of an issue of its own, with a recorded session and
-// a locator: claims the stale-plugin pass reads the plan of under Kubernetes, since prober is none
-// of Legion's roles.
+// staleProbers are idle custom roles on old plugins with marked work. The
+// Kubernetes sweep reads each issue's plan to find out if the role can install it.
 func staleProbers(t *testing.T, n int) []supervise.Claim {
 	t.Helper()
 	project, err := claim.ProjectToken("legion")
@@ -36,6 +34,10 @@ func staleProbers(t *testing.T, n int) []supervise.Claim {
 		claims = append(claims, supervise.Claim{
 			Token: token, Project: project, Tree: issue, Issue: issue, Role: "prober", Generation: 1,
 			State: supervise.StateIdle, Session: "ses_" + issue, PluginContract: api.DaemonAPIVersion() - 1, Locator: pluginTestLocator(token),
+			Pending: &supervise.Delivery{
+				ID: "outbox:probe", Task: "probe the change", QueuedAt: time.Now(),
+				MinPluginContract: api.DaemonAPIVersion(),
+			},
 		})
 	}
 	return claims
@@ -49,7 +51,7 @@ func stalePassSupervision(t *testing.T, logs *syncBuffer, read roleBackend) *sup
 	sup, _ := newPluginSupervisor(t, api.DaemonAPIVersion(), false)
 	return &supervision{
 		cfg: config.Config{Runtime: config.Runtime{Name: "kubernetes"}}, log: jsonLogger(logs), supervisor: sup,
-		plan: plan{pluginRelaunchable: false}, refreshGate: supervise.NewRefreshGate(0), backends: read,
+		plan: plan{pluginRelaunchable: false}, backends: read,
 	}
 }
 

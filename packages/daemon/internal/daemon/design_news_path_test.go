@@ -465,7 +465,8 @@ func (r *newsPathRig) connect(issue string, role claim.Role) (*supervise.Machine
 }
 
 // connectWorker is the worker of role on issue, under sup, coming up on the process its start
-// launched (newsPathRig.connect), its connection registered on sup's fake connections.
+// launched (newsPathRig.connect), its connection registered on sup's fake connections, and its
+// plugin declaring sup's contract, the plugin a launch installs.
 func connectWorker(t *testing.T, ctx context.Context, sup *supervisor, issue string, role claim.Role) (*supervise.Machine, *fake.Conn) {
 	t.Helper()
 	token := mustClaimToken(t, issue, role)
@@ -481,7 +482,7 @@ func connectWorker(t *testing.T, ctx context.Context, sup *supervisor, issue str
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: token, Generation: generation},
 		supervise.RequestRegister{Claim: token, Generation: generation, Session: session, SessionFile: "/tmp/" + session + ".jsonl",
-			CapabilityHash: []byte("capability-of-" + session)},
+			CapabilityHash: []byte("capability-of-" + session), PluginContract: sup.deps.PluginContract},
 		supervise.RequestReady{Claim: token, Generation: generation, Session: session},
 	} {
 		if err := machine.Handle(ctx, ev); err != nil {

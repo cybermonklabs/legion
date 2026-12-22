@@ -95,7 +95,9 @@ func (n ControllerNotice) validateObligation() error {
 // chain's bottom refusing deterministically costs one request every ten minutes. It is one of the
 // two kinds of these that an architect is told as well, in a notice row of its own, with
 // claim-write-refused below (validNoticeKinds; the daemon's providerErrorRunReached says which
-// architect, and for which run none). A tree-stalled notice names a root of the daemon's own
+// architect, and for which run none). The controller's row names every claim whose run reached
+// the count within one outbox sweep interval (ProviderErrors; the daemon's collectProviderErrors).
+// A tree-stalled notice names a root of the daemon's own
 // whose tree has stopped: nothing of the tree has moved for longer than
 // `stalled_tree_notice_hours`, no claim of it is at work, and it does not wait by design (admit's
 // tellStalledTrees says which trees are told). Its issue is that root,
@@ -103,8 +105,7 @@ func (n ControllerNotice) validateObligation() error {
 // the role whose turn it is and the state of its pull request, and what the controller is to
 // decide. It is told once for each stall: the daemon marks the root with the movement the notice
 // was told for, and tells again only once the tree moves past that mark. When admission sends
-// each of the others is its rule (admit.Admission.wakeController and its callers,
-// admit.Admission.TellController).
+// each of the others is its rule (admit.Admission.wakeController and its callers).
 //
 // A parked-decision notice names a person's decision on a tree Legion is not running, which
 // nobody inside the tree will hear: a spec decision the notice executor could not deliver to the
@@ -295,36 +296,6 @@ type ArchitectStall struct {
 // architect's notice, sent to the architect that owns the agent's issue while that architect holds
 // its role, and the controller's otherwise, in a controller notice row of the same kind.
 const AgentDecisionNotice NoticeKind = "agent-decision"
-
-// NoticePerClaim is whether one unpublished controller notice of kind stands per claim — the
-// issue, the role and the claim that name it (Notice.Claim, none for the role's own claim) —
-// rather than one per project (admit.Admission.wakeController reads it before it queues a wake).
-//
-// Two kinds answer true. A provider-errors notice names the claim whose turns keep ending in a
-// provider error. It is told at exactly the sixth turn in a row and once for each run
-// (supervise.Claim's ProviderErrorRun says what ends a run), and the daemon tells the controller
-// once for each outage, not once for each claim the outage reaches (internal/daemon's
-// outageTold). A notice told for a new outage while an earlier outage's notice of another claim
-// still waits unsent is a notice of its own, so the claim is part of the key; two claims of one
-// issue — an issue's architect and its worker — are two such claims.
-//
-// A tree-stalled notice names one root whose tree has stopped, and carries no role: the stall
-// is the whole tree's and not one agent's. So its key is the issue alone, which is what an
-// empty role gives it — the role is a term the pending read leaves out when the caller names
-// none (Store.ControllerNoticePending) — and the issue is the tree's root. It is keyed that way
-// because a project can have two trees stopped at once, which is the very shape its controller
-// most needs to read: keyed per project, the second tree's notice would be dropped for as long
-// as the first tree's waited in the outbox, and no pass could tell the controller of it until
-// that first notice was published.
-//
-// Every other kind that wakeController queues says something about the project — a free slot, a
-// todo issue, the day's tick — which one wake carries however many facts find it pending. A
-// memory-guard-kill notice never passes through that rule: the workflow writes one row for each
-// kill. Nor does a claim-write-refused notice: the workflow queues its row in the fact that tells
-// the refusal, which the daemon applies once for each claim, generation, SQLSTATE and constraint.
-func NoticePerClaim(kind NoticeKind) bool {
-	return kind == ProviderErrorsNotice || kind == TreeStalledNotice
-}
 
 // PRMergedIntoBaseNotice is the architect's notice of a merge into another Legion issue's branch:
 // a non-default branch recorded as the head of another issue's pull request in the same project

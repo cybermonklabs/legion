@@ -50,10 +50,9 @@ import (
 // work of the stored run that this claim works. Each task answers its own worker's ready.
 //
 // The catch-up a start writes in place of a launch (intake.ClaimReady.Paced) is a wake of the
-// architect — it reads its whole context when the catch-up arrives, which is what the per-minute
-// cap counts — so it takes its turn in the daemon's pacing: it is written held, with no due
-// moment (record.CatchUpHeldAt), and joins the pacing's queue once this fact commits
-// (Config.HoldCatchUp), whose let-out makes it due (dispatch://INFRA-5682 R1). The join is the
+// architect, which the pacing bounds as it bounds a launch, so it takes its turn in the daemon's
+// pacing: it is written held, with no due moment (record.CatchUpHeldAt), and joins the pacing's
+// queue once this fact commits (Config.HoldCatchUp), whose let-out makes it due. The join is the
 // commit's hook rather than a step of the fact, so a fact that rolls back spends no turn, and a
 // start row that runs again after a crash joins once: the fact applies once for the row that
 // wrote it. A launch's own ready is held to nothing, since the launch took its turn at the

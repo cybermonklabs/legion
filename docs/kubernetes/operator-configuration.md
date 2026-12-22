@@ -192,18 +192,10 @@ each issue's pod (every role of it alike) and the image probe's.
   Give a role of the deployment its model in the settings, as `roles.<name>.model`: Legion lists that model, and compares the `model` of a role block with the listed models.
   A model that only a role's Oh My Pi overlay names is neither compared nor listed; the step record shows the model that each session ran.
 
-- **The pace of the wakes the daemon causes** is the operator's, as two top-level `legion.yaml` keys:
-  `worker_wakes_per_minute` (8 by default) and `worker_wake_burst` (1 by default), a token bucket over the role processes the daemon starts and the tasks and notices it queues to wake a session that already runs (`internal/wakepace`), as [The daemon's Kubernetes request rate](the-daemons-kubernetes-request-rate.md#the-daemons-kubernetes-request-rate) is one over its requests to the API server.
-  Each wake has its session read its whole context again, which the provider charges as uncached input:
-  a mean of 576,083 tokens, a median of 493,636 and a ninetieth percentile of 1,327,888, measured over the 261 sessions one roll woke in a single moment on 2026-11-04.
-  The rate is a ceiling and not the rate a wave keeps:
-  each wake waits its turn and then a random part of up to one interval more, so a long wave sustains about two thirds of the rate, which is about 5 a minute at the default of 8.
-  The defaults' arithmetic: 8 a minute with a burst of 1 holds any minute to 9 paced wakes, which at the mean is 5.2M tokens, split over the two Anthropic organizations one gateway key reaches, against an acceptance bar of 8M an organization a minute.
-  They also leave room beside the pod-update round rate of INFRA-1116:
-  one round opening a minute costs up to about 3.4M, which with 5.2M of wakes and a median minute of about 0.55M is about 9.2M over two organizations.
-  The rate is per daemon, so an operator whose contexts grow, and one who runs two deployments against one Anthropic organization, divides it.
-  A rate of 0 turns the pacing off:
-  nothing is paced then and no bound of this kind holds, which is what the live proofs under `scripts/e2e` set.
+- **The pace of the wakes the daemon causes** is off unless the deployment sets a positive `worker_wakes_per_minute` in `legion.yaml`.
+  With no key or with `0`, each wake runs when due.
+  A positive rate bounds each daemon's worker launches and wakes of existing sessions.
+  `worker_wake_burst` defaults to 1. After the burst, each turn can wait up to one additional interval of jitter.
   What the pacing holds at any moment is on the state's `wakesWaiting`, which `legion state` prints as its `wakes waiting:` line.
 
 - **The order those wakes go out in** is the daemon's: each paced wake waits in one of two queues in front of that bucket (`Pacer`, `internal/wakepace/pacer.go`).
@@ -271,8 +263,13 @@ each issue's pod (every role of it alike) and the image probe's.
     A waiting launch an operator's retry or task runs before its turn names its `dueAtJoin` and a negative `laterThanDue`.
     A message wake that the pacing lets out more than 45 minutes after its mark writes its `supervise: wake ran` line as a warning, with `lateForMessage`.
 
-  - A `catch-up` that waited names the same wait fields, `laterThanDue` counted to the moment the outbox publishes it.
+  - A `catch-up` names `row`, the outbox row the pacing held. A re-held copy names the original row.
+    A `catch-up` that waited names the same wait fields, with `laterThanDue` measured to publication.
     It names `letOutAt` but no `joinedAt`, since its notice records no join.
+
+  - Before `legion daemon started`, each held row restored to the queue or made due at once logs `wake: restored a held catch-up into the pacing`.
+    The line names `row`, `issue` and `heldFrom`, or `payloadError` if the payload cannot be decoded.
+    The catch-up's `supervise: wake ran` names the same row. With pacing off it reports `paced: false` and no queue or wait fields.
 
 - **The merger's start after an architect's sign-off** is the one start of the merger that its sign-off puts in the first queue.
   The owner's sign-off is recorded on the acceptance's step (`step_starts.sign_off_generation`), and the task's first move into `merging` at that run's generation takes it, also where GitHub already merged the pull request, so that move's start of the merger, and no later one, is marked.

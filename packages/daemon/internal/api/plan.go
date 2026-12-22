@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -164,7 +165,7 @@ func (s *server) writeRefusal(w http.ResponseWriter, r *http.Request, refusal *i
 // registration given again reads it again.
 func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	var req PlanRegisterRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
+	if !s.readBody(w, r, &req, nil) || !s.requireFailureFields(w, r,
 		field{"grantId", req.GrantID},
 		field{"issue", req.Issue},
 		field{"artifactId", req.ArtifactID},
@@ -426,6 +427,28 @@ func (s *server) releaseWouldTake(w http.ResponseWriter, r *http.Request, grant 
 	return false
 }
 
+// heldAnswer is a writer that keeps the one answer written to it, its status and body, so that a
+// route can choose which answer goes out once the reads that wrote to it have ended. Its header is
+// the route's own, so what the answer's writer sets there is set on the route's answer.
+type heldAnswer struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (h *heldAnswer) Header() http.Header { return h.header }
+
+func (h *heldAnswer) WriteHeader(status int) {
+	if h.status == 0 {
+		h.status = status
+	}
+}
+
+func (h *heldAnswer) Write(b []byte) (int, error) {
+	h.WriteHeader(http.StatusOK)
+	return h.body.Write(b)
+}
+
 // TaskStopRequest is stop_task: the owner of a recorded issue stops one task of the plan Legion
 // runs for it, so that a later version of the plan may change that task.
 type TaskStopRequest struct {
@@ -446,7 +469,7 @@ type TaskStopRequest struct {
 // task stopped, which changes nothing.
 func (s *server) stopTask(w http.ResponseWriter, r *http.Request) {
 	var req TaskStopRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
+	if !s.readBody(w, r, &req, nil) || !s.requireFailureFields(w, r,
 		field{"grantId", req.GrantID},
 		field{"issue", req.Issue},
 		field{"task", req.Task},

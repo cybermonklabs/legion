@@ -46,17 +46,6 @@ type supervision struct {
 	// alerts is the daemon's one writer of fleet alert lines. Boot loads it before the worker
 	// stream listens. The worker stream and the reach keeper will open their lines through it.
 	alerts *fleetalert.Writer
-	// refreshGate is the daemon's one stale-plugin refresh gate, the same object every machine of
-	// this supervision holds on its Deps (supervise.RefreshGate, built in run and handed to
-	// openSupervision beside the wake limiter). Supervision keeps the reference because the
-	// refresh pass is its own: each sweep corrects the gate from the wakes the machines publish
-	// (waitingWakes) and then asks it for each stale claim it is about to post
-	// (refreshStalePlugins). openSupervision sets it beside the other fields that run the claims,
-	// so every supervision the daemon runs holds one, never nil: a test that builds one by hand
-	// and runs the refresh pass gives it supervise.NewRefreshGate(0), the gate of a daemon that
-	// paces nothing, which grants every refresh. The state fixtures' supervision (newSupervision
-	// alone) holds none, since the state route never reads it.
-	refreshGate supervise.RefreshAdmitter
 	// backends is the harness a role runs on for a claim of an issue (roleBackends), for the two
 	// readers that hold no resolution of the claim's role: the stale-plugin rule (noPluginInstall)
 	// and the API's compaction route (api.Options.Backend). The launch resolves the role itself
@@ -72,10 +61,6 @@ type supervision struct {
 	// and the pod-update walk for a start that waits in a slot of another name (readPodPlanRoles);
 	// nil in a supervision a test builds by hand reads no plan.
 	planRole planRoleReader
-	// afterRefreshAdmit is a test's seam between Admit and supervisor.post in
-	// refreshStalePlugins, run for each admitted claim with no lock held; nil runs nothing. A
-	// test sets it on the supervision it builds by hand, and no production path sets it.
-	afterRefreshAdmit func(claim.Token, *supervise.RefreshCredit)
 	// pauses is the project's pause (projectPause), nil without a workflow: the boot loads its
 	// flag before it restores any claim, and asks the stop of every claim it finds live while the
 	// project is paused (start).
@@ -318,17 +303,11 @@ func shimAddress(bound, advertiseHost string) (string, error) {
 // (supervise.WakePace). The rate and the burst go with them for the line every wake writes, never
 // for that decision.
 //
-// refreshGate is the daemon's one stale-plugin refresh gate, threaded exactly as pacer is and
-// from the same place (run builds both, from the one rate): it goes on the machines' Deps, so
-// every machine of this daemon asks the same gate, and the supervision keeps the same reference,
-// because the refresh pass corrects it from the wakes those machines publish and asks it for
-// each claim it posts (refreshStalePlugins, waitingWakes).
-//
 // pauses is the project's pause (projectPause, nil without a workflow): the machines read its flag
 // (Deps.Paused, the service's one atomic load); it reads the machines this supervisor holds for
 // its catch-up and its resume.
 func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
-	pacer *wakepace.Pacer, interval time.Duration, refreshGate supervise.RefreshAdmitter, pauses *projectPause) (*supervision, error) {
+	pacer *wakepace.Pacer, interval time.Duration, pauses *projectPause) (*supervision, error) {
 	// The boot builds a machine for every claim of the project, queued and failed ones too, so an
 	// operator's retry of a failed claim, and an outbox start of a queued role, find its machine after a
 	// restart. It reads them in one statement through claims_project (store.EveryClaimOfProject),
@@ -467,7 +446,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			Rate:     cfg.WorkerWakesPerMinute,
 			Burst:    cfg.WorkerWakeBurst,
 		},
-		RefreshGate:        refreshGate,
 		PodStarts:          podStarts(cfg, p.clock, p.podLoadSettle),
 		PluginContract:     api.DaemonAPIVersion(),
 		PluginRelaunchable: p.pluginRelaunchable,
@@ -486,7 +464,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	supervisionOf := newSupervision(cfg, log, p, rt, sup, claims, reports)
 	supervisionOf.stream, supervisionOf.tokens, supervisionOf.reportStore, supervisionOf.pauses = listener, tokens, st, pauses
 	supervisionOf.alerts = alerts
-	supervisionOf.refreshGate = refreshGate
 	supervisionOf.cancel, supervisionOf.draining, supervisionOf.endDrain, supervisionOf.decided = cancel, draining, endDrain, api.NewRouteDecisions()
 	supervisionOf.stopping, supervisionOf.beginStop, supervisionOf.sessionStops = stopping, beginStop, &sessionStops
 	supervisionOf.backends, supervisionOf.planRole = backends, planRole
@@ -504,7 +481,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 // (repositoryCachesOf), the supervisor, the claims and their sessions' stored capability reports
 // (reportsOfClaims). The state route reads nothing else the boot gives a supervision
 // (stateSource); the image probe's report comes after, from run. openSupervision builds the
-// daemon's supervision with it and adds what runs the claims, the refresh gate among them, and the
+// daemon's supervision with it and adds what runs the claims, and the
 // state fixtures build theirs with it (TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds),
 // so a field set here reaches the fixtures as it reaches the daemon's state.
 func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runtime, sup *supervisor, claims []supervise.Claim,
@@ -627,7 +604,7 @@ func (p plan) tellBootCall(ctx context.Context, call string, began time.Time) {
 // after that reconciliation proves any pre-crash pane absent or reaped; a failed listing leaves it
 // unfinished until the bounded retry succeeds. The relaunches run after hellos are
 // resolved, on a goroutine of their own, so start returns, and the API serves, without waiting for
-// any (relaunchUnfinished): every re-adopted claim on another plugin contract is posted its boot
+// any (relaunchUnfinished): each stale claim that moves without a task is posted its boot
 // stale-plugin relaunch (refreshStalePlugins) before any claim is relaunched, but for one whose
 // record says its end is decided (recordedDeaths), which is relaunched for that end in the
 // unfinished launches' own pass and order, on this daemon's contract; a claim a refused attempt

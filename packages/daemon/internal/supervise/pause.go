@@ -66,11 +66,6 @@ func (m *Machine) launchMet() bool { return m.wake != nil || m.relaunch != nil }
 // the gate again (relaunchUnfinished in internal/daemon); one whose process runs keeps its state,
 // since the launch held is to replace that process.
 //
-// A launch of the stale-plugin lane keeps the credit of the refresh gate it was admitted on while
-// this gate holds it, since that launch is still owed (laneLaunchOwed): the pause's end that
-// drops the wake gives the credit back as its decision ends, and the let-out takes the wake into
-// the pacing, or runs it, with that same credit (pauseStopDue, letOutHeldLaunch, endRefreshLane).
-//
 // The decision ends in a state its own row names (Handle), and no row that launches names the
 // end's queued. So the claim's end is posted for its next decision (TimerPause, armed at once), as
 // the machine posts itself every event it owes itself, and is made there (pauseStopDue). A report
@@ -156,11 +151,6 @@ func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
 // place of its own: a wake the pacing let out, whose turn met the pause, writes its one wake line
 // now (runWake). Its callers are the gate's own end finding no pause open (pauseStopDue) and
 // resumePause.
-//
-// A launch of the stale-plugin lane goes out with the refresh credit it kept through the hold, so
-// the wake this puts in the pacing is one the refresh gate admitted, and a launch this runs now
-// gives the credit back as its decision ends unless it leaves itself still owed (laneLaunchOwed,
-// endRefreshLane).
 func (m *Machine) letOutHeldLaunch(ctx context.Context) error {
 	waiting := m.wake
 	waiting.pause = 0
