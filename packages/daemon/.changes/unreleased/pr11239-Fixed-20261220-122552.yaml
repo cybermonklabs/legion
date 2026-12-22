@@ -1,0 +1,22 @@
+kind: Fixed
+body: |-
+  A task's pass, the owner's acceptance included, now carries across a merge of main pushed to
+  its pull request after that pass, whatever the merge changes: the merge's gate and a review's
+  approval stand at the head of the pass and at each later head to which only merges of main lead
+  from it. Before, such a push left the task waiting at its gate for good. The workflow core asks
+  Dispatch's forward-merge read (`base_merges_only`) of the pair and reads its answer; a commit
+  that is not a merge of main makes the pass stale, so the task returns to its implementation
+  step, or joins again where it implements nothing. A response from a Dispatch built before
+  `base_merges_only`, which holds no such field, decides nothing: the task waits and the read is
+  retried. The ancestry read of a task reads its joined head, whatever its branch holds now.
+  Deploy only where the merge window's conflict worker computes `base_merges_only`: Dispatch
+  sends the field always, so an older worker reaches this daemon as an explicit false, which
+  sends a task whose pass a merge of main carries back to its implementation step.
+  Rollback: follow docs/rollbacks/sections/rolling-back-the-release-that-asks-a-carry-read.md:
+  with the project's daemon stopped, delete its queued Carry reads with store's
+  forward_merge_carry_way_back.sql, which the release before refuses to decode, then start the
+  earlier release; a task whose pull request moved after its pass then waits at its merge's gate
+  again, as before.
+time: 2026-12-20T12:25:52Z
+custom:
+  Issue: pr11239
