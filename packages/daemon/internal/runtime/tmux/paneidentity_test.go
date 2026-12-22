@@ -514,6 +514,24 @@ func TestAnAdoptedBrokerPaneLetGoReleasesItsRegistration(t *testing.T) {
 	}
 }
 
+// The process watch owns the registration: a renewal kept for an incarnation the runtime no longer
+// watches — a sweep found the pane gone between the watch's publication and the renewal, at a
+// launch or at an adoption — ends at once and is released, whichever caller kept it.
+func TestARenewalKeptForAPaneNoLongerWatchedIsReleasedAtOnce(t *testing.T) {
+	t.Parallel()
+	b, url := newPaneBrokerLog(t)
+	f, _ := brokerPaneRuntime(t, b, url, nil)
+	token := claim.Token("legion-omp-legion-43-tester")
+	reg := paneRegistration{Session: "01a29f00-0000-7000-8000-000000000001", Thumbprint: strings.Repeat("A", 43), Generation: 4}
+
+	f.keepPaneSession(token, "4242/99", reg, false)
+
+	testwait.Eventually(t, "the unwatched pane's registration released", func() bool { return len(b.received("release")) == 1 })
+	if got := b.received("release")[0].body["session"]; got != reg.Session {
+		t.Errorf("the broker released %v, want the unwatched pane's session %s", got, reg.Session)
+	}
+}
+
 // A runtime under dispatch_token_broker that has no box identity to give its panes is refused when
 // it is built, naming what is missing, rather than at each launch: no machine identity, no broker,
 // and no Dispatch to trade for.
