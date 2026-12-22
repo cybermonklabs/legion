@@ -492,8 +492,13 @@ theorem waitReady_iff (s : State) (j : Nat) : WaitReady s j ↔ agentWaitReady s
   have he : (ok && (if aux then !aTaskVerifies s.tasks else t.state == TaskRunning)) = true := by
     cases ha : aux <;> simp_all [ha, Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true',
       beq_iff_eq, not_or, Classical.not_not]
+  have hguard : (!true || !aux && t.state != TaskRunning || aux && aTaskVerifies s.tasks) = false := by
+    rw [← valid]
+    exact Bool.eq_false_iff.mpr hg
+  have he' : (if aux then !aTaskVerifies s.tasks else t.state == TaskRunning) = true := by
+    simpa only [valid, Bool.true_and] using he
   simp (config := { zetaDelta := true }) only
-    [hg, Bool.false_eq_true, ↓reduceIte, taskWithId_eq, hti, valid, he, true_and, Option.getD_some]
+    [taskWithId_eq, hti, valid, he', hguard, Bool.true_and, Bool.false_eq_true, ↓reduceIte, Option.getD_some]
   let step := (stepAt t w.place).1
   let agent : AgentIdentity := if !aux && (stepAt t w.place).2 then startIdentity s t step w.claim
     else ⟨w.agent, w.claimAgent⟩
@@ -508,8 +513,10 @@ theorem waitReady_iff (s : State) (j : Nat) : WaitReady s j ↔ agentWaitReady s
     cases hb : aux <;>
       simp [heldAgent, hb, auxiliaryStartHeld, Bool.or_eq_true, holdsForStep_iff, mergerHeld_iff]
   by_cases hheld : heldAgent = true
-  · simp [hold_iff, hheld, heldAgent, agent, step, aux, t]
-  simp only [hold_iff, hheld, Bool.false_eq_true, ↓reduceIte, not_false_eq_true, true_and, Id.run_bind]
+  · simp (config := { zetaDelta := true }) only
+      [hold_iff, hheld, ↓reduceIte, Id.run_pure, Bool.false_eq_true, not_true_eq_false, false_and]
+  simp (config := { zetaDelta := true }) only
+    [hold_iff, hheld, ↓reduceIte, not_false_eq_true, true_and, Id.run_bind]
   let E := fun e : AgentWaiter => Q e ∧ SameAgent agent ⟨e.agent, e.claimAgent⟩
   rw [forIn_congr _ _ (g := fun e _ =>
     if decide (E e) = true then pure (ForInStep.done (some false, ())) else pure (ForInStep.yield (none, ()))) ?_,
