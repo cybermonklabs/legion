@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -863,6 +864,67 @@ func TestADuplicateReusesItsInstanceOnlyWithinOneRefillTime(t *testing.T) {
 	_, entries := r.balance(senderA)
 	if !slices.Contains(entries, held{key: keyOf(t, senderA, publication), instance: later, open: true}) || len(entries) != 2 {
 		t.Errorf("after the resend the record holds the entries %+v, want the other publication's and the resend's under %s", entries, later)
+	}
+}
+
+// A duplicate reuses its reservation only once a write of the sender's record, conditional on the
+// sequence it read, is stored with the reservation still in it, since the entry it read can be one
+// a refund has since removed: at one message a minute and a burst of 1, X is reserved, and between
+// the duplicate's read of the record and its decision a test writer settles X as refused, which
+// removes X's entry. The duplicate's write on what it read is refused, and it reads again and
+// charges X anew: it answers a new instance, the record holds X's entry open under that instance
+// alone, and a third publication's reservation is refused. With no writer in between, half a
+// refill time after Y is reserved, Y's duplicate answers Y's instance after one write of the
+// record, conditional on the sequence it read, which leaves the balance and Y's entry, with the
+// time it was made, as they were.
+func TestADuplicateReusesItsReservationOnlyAfterARewriteCommits(t *testing.T) {
+	r := newBudgetRig(t, 0, 0)
+	limit := senderbudget.Limit{PerMinute: 1, Burst: 1}
+	budget, writer := r.budget(limit), r.budget(limit)
+	x := id.New()
+	removed := counted(t, budget, senderA, x)
+	refunds := 0
+	senderbudget.SetAfterRead(budget, func(context.Context, string, uint64) {
+		if refunds > 0 {
+			return
+		}
+		refunds++
+		if !settled(t, writer, senderA, x, removed, listenerwire.CatchupSettleRefused) {
+			t.Fatalf("the test writer's settle of X as refused answered no refund")
+		}
+	})
+	again := counted(t, budget, senderA, x)
+	if refunds != 1 {
+		t.Fatalf("the test writer refunded X %d times before its duplicate answered, want once", refunds)
+	}
+	if again == removed {
+		t.Errorf("the duplicate whose entry a refund removed answered the refunded instance %s, want a new one", removed)
+	}
+	want := []held{{key: keyOf(t, senderA, x), instance: again, open: true}}
+	if balance, entries := r.balance(senderA); balance != 0 || !slices.Equal(entries, want) {
+		t.Errorf("after the duplicate the record holds the balance %d and the entries %+v, want 0 and %+v", balance, entries, want)
+	}
+	if reservation := reserved(t, budget, senderA, id.New()); !reservation.Limited {
+		t.Errorf("a third publication's reservation answered %+v, want it limited", reservation)
+	}
+
+	senderbudget.SetAfterRead(budget, nil)
+	y := id.New()
+	instance := counted(t, budget, senderB, y)
+	read, before, _ := r.written(senderB)
+	r.clock.advance(30 * time.Second)
+	if again := counted(t, budget, senderB, y); again != instance {
+		t.Errorf("the duplicate with no writer in between answered the instance %s, want its reservation's %s", again, instance)
+	}
+	msg, after, _ := r.written(senderB)
+	if msg.Sequence != read.Sequence+1 {
+		t.Errorf("the duplicate left the record at %d, want one write after the %d it read", msg.Sequence, read.Sequence)
+	}
+	if condition := msg.Header.Get(jetstream.ExpectedLastSubjSeqHeader); condition != strconv.FormatUint(read.Sequence, 10) {
+		t.Errorf("the duplicate's write was conditional on the last sequence %q, want %d, the one it read", condition, read.Sequence)
+	}
+	if after.Balance != before.Balance || !reflect.DeepEqual(after.Entries, before.Entries) {
+		t.Errorf("the duplicate's write holds %s, want the balance and the entries of %s", msg.Data, read.Data)
 	}
 }
 

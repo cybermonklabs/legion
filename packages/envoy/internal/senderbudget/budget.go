@@ -21,7 +21,8 @@
 // record larger, the instance its writer drew, which a settle names, and the time it was made on
 // the balance's clock. An entry lives one refill time, the time an empty budget takes to refill to
 // the burst rounded up to whole seconds (refillTime): within it a duplicate reservation reuses the
-// entry and its instance, and at its end an entry still open is settled as charged, since its
+// entry and its instance, once a write of the record conditional on the sequence it read is stored
+// with the entry still in it, and at its end an entry still open is settled as charged, since its
 // publish may have stored the message, and every entry is dropped. So a record holds only the
 // charges taken within the last refill time.
 //
@@ -105,6 +106,11 @@ type Budget struct {
 	// record's sender and the last sequence the write names: a test holds a write there to change
 	// the key under it.
 	beforeWrite func(ctx context.Context, sender string, last uint64)
+	// afterRead, nil but in a test of this package (export_test.go), is called after each read of
+	// a record that a reservation decides on, before it decides, with the record's sender and the
+	// last sequence the read found: a test changes the key there, so the decision rests on a read
+	// the key has moved past.
+	afterRead func(ctx context.Context, sender string, last uint64)
 }
 
 // CheckBurst refuses a sender rate of perMinute messages a minute whose effective burst, burst
@@ -168,9 +174,13 @@ type Reservation struct {
 // not AgentSource are not counted, read nothing and write nothing. A publication the sender's
 // record holds an entry for, made within one refill time, is counted again with that entry's
 // instance and no new charge; the horizon runs from the entry's making, and no later write
-// extends it. Otherwise the record's balance, brought to now (advance), lends one message to a
-// new open entry under a new instance of 128 random bits, or, empty, refuses it Limited with no
-// write, with the wait until the budget holds one message again (retryAfter).
+// extends it. It is counted again only once the record as read, brought to now with that entry
+// unchanged, is written conditional on the sequence read and stored, since the entry read can be
+// one a refund has removed since: a write refused or unconfirmed reads the record again and
+// decides on it, so an entry a refund removed is charged anew under a new instance. Otherwise the
+// record's balance, brought to now (advance), lends one message to a new open entry under a new
+// instance of 128 random bits, or, empty, refuses it Limited with no write, with the wait until
+// the budget holds one message again (retryAfter).
 //
 // The record is read at the leader of the bucket's stream and written conditional on the key's
 // last sequence (write), so reservations on two replicas at once cannot both spend one message: a
@@ -178,7 +188,8 @@ type Reservation struct {
 // conditional on a record that expired after it was read, which the stream refuses as it refuses
 // one that lost: the read after it finds no record and writes conditional on 0. A write whose
 // acknowledgement did not come is resolved by reading the record: one that holds the publication
-// is reserved, under the instance it holds. ctx bounds every read and write.
+// under the instance this reservation drew is reserved under it with no further write. ctx bounds
+// every read and write.
 func (b *Budget) Reserve(ctx context.Context, sender, publicationID, source string) (Reservation, error) {
 	if b.limit.PerMinute == 0 || sender == "" || source != AgentSource {
 		return Reservation{}, nil
@@ -194,21 +205,30 @@ func (b *Budget) Reserve(ctx context.Context, sender, publicationID, source stri
 		if err != nil {
 			return Reservation{}, err
 		}
+		if b.afterRead != nil {
+			b.afterRead(ctx, sender, last)
+		}
 		b.advance(&r, now)
+		reserved := instance
 		if i := slices.IndexFunc(r.entries, func(e entry) bool { return e.key == key }); i >= 0 {
-			return Reservation{Counted: true, Instance: r.entries[i].instance}, nil
-		}
-		if r.balance < 1 {
+			reserved = r.entries[i].instance
+			if reserved == instance {
+				// No settle can name an instance not yet answered, so no refund can have removed
+				// the entry this reservation's own unconfirmed write stored.
+				return Reservation{Counted: true, Instance: instance}, nil
+			}
+		} else if r.balance < 1 {
 			return Reservation{Limited: true, RetryAfter: b.retryAfter(r, now)}, nil
+		} else {
+			r.balance--
+			r.entries = append(r.entries, entry{key: key, instance: instance, made: now, open: true})
 		}
-		r.balance--
-		r.entries = append(r.entries, entry{key: key, instance: instance, made: now, open: true})
 		written, err := b.write(ctx, sender, r, last, empty)
 		if err != nil {
 			return Reservation{}, err
 		}
 		if written == writeStored {
-			return Reservation{Counted: true, Instance: instance}, nil
+			return Reservation{Counted: true, Instance: reserved}, nil
 		}
 	}
 }

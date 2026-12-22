@@ -15,6 +15,13 @@ func SetBeforeWrite(b *Budget, hook func(ctx context.Context, sender string, las
 	b.beforeWrite = hook
 }
 
+// SetAfterRead makes b call hook after each read of a record that a reservation decides on,
+// before it decides, with the record's sender and the last sequence the read found
+// (Budget.afterRead). A test sets it before it reserves on b.
+func SetAfterRead(b *Budget, hook func(ctx context.Context, sender string, last uint64)) {
+	b.afterRead = hook
+}
+
 // LastBySubject is the leader read the budget makes of a key (bus.Client.LastBySubject), made on
 // the connection of js, for a test that reads a record as the budget reads it, with its headers.
 func LastBySubject(ctx context.Context, js jetstream.JetStream, stream, subject string) (*jetstream.RawStreamMsg, error) {
