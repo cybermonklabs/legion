@@ -45,19 +45,11 @@ def agentRunning (s : State) (except : String) (identity : AgentIdentity) : Bool
         return true
     return false
   for task in s.tasks do
-    let mut place := task.«at»
-    let mut step := (stepAt task place).1
-    let mut ok := (stepAt task place).2
-    if ok && task.state == TaskHeldForChildren && step.phase == Merging && !task.ownersRetro then
-      place := lastImplementation task
-      let next := stepAt task place
-      step := next.1
-      ok := next.2
-    if !ok || task.id == except || (task.state != TaskRunning && task.state != TaskHeld &&
-        task.state != TaskHeldForChildren) || task.wait != "" ||
+    let (step, ok) := stepAt task task.«at»
+    if !ok || task.id == except || task.state != TaskRunning || task.wait != "" ||
         step.owner || step.phase == Merging then
       continue
-    if agentsMatch identity (agentOfStep step (claimOf s task place)) then
+    if agentsMatch identity (agentOfStep step (claimOf s task task.«at»)) then
       return true
   return false
 
@@ -72,17 +64,6 @@ def rememberRunningAgent (st : Stepping) (t : Task) (step : LineStep) (claim : S
       { task := t.id, place := t.«at», agent := a.planned, claimAgent := a.claim }
     { st with s.runningAgents := put st.s.runningAgents occupant fun a b => compare a.task b.task }
 
-def rememberHeldRetroAgent (st : Stepping) (task : String) : Stepping := Id.run do
-  if !st.s.runningAgentsKnown then return st
-  let (i, ok) := taskIndex st.s.tasks task
-  if !ok then return st
-  let t := st.s.tasks.getD i default
-  if t.state != TaskHeldForChildren || t.ownersRetro then return st
-  let place := lastImplementation t
-  let (step, ok) := stepAt t place
-  if ok then return rememberRunningAgent st t step (claimOf st.s t place)
-  return st
-
 def agentWaitSubject (issue : String) (w : AgentWaiter) : String :=
   s!"{issue}/{w.task}/{w.place}/{w.role}/agent-wait"
 
@@ -92,8 +73,7 @@ def invalidAgentWait (s : State) (w : AgentWaiter) : Core.Withdrawal := Id.run d
   if !ok then return Core.TaskWithdrawn
   let t := s.tasks.getD ti default
   if t.wait != WaitAgent || t.«at» != w.place then return Core.EntrySuperseded
-  if t.state != TaskRunning && t.state != TaskAwaitingChildren && t.state != TaskHeldForChildren &&
-      t.state != TaskHeld then return Core.EntrySuperseded
+  if t.state != TaskRunning && t.state != TaskAwaitingChildren then return Core.EntrySuperseded
   let (step, ok) := stepAt t w.place
   if !ok || step.role != w.role || claimOf s t w.place != w.claim then return Core.NoLongerWanted
   if w.episode != 0 then
@@ -361,9 +341,8 @@ def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (rea
     (fresh : Bool := false) : Stepping := Id.run do
   let st := clearSignOff (forgetRunningAgent st t.id) t
   let (holds, st) := holdsStart st t movedBack carried ended reason
-  if holds then return rememberHeldRetroAgent st t.id
+  if holds then return st
   let mut st := st
-  let t := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
   let step := (stepAt t t.«at»).1
   let claim := claimOf st.s t t.«at»
   if step.phase == Accepting then
@@ -683,7 +662,7 @@ then, over the tasks the finish left, each stale join rejoined, and each wait fo
 on (its merge's gate read on the way), or rejoined where the task implements nothing and its work was rejected, its
 reviewer's row holds no report on this join, or its join is no longer current. -/
 def settlePass (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
+  if !st.s.attests then
     return st
   let mut st := finishAttested st
   let settled := st.s
@@ -784,7 +763,7 @@ task that merges at the merge's gate, where it waits for its attestation at the 
 cybermonklabs/legion#11047, M1: the core takes the sign-off's move on every plan). A hold refuses every sign-off, and a
 task that stands anywhere else is left. Each round of the attestation settle begins with this pass (`attestRound`). -/
 def settleSignOffs (st : Stepping) : Stepping := Id.run do
-  if st.s.lingers || signOffHeld st.s then
+  if signOffHeld st.s then
     return st
   let mut st := st
   for ti in [0:st.s.tasks.length] do
@@ -882,18 +861,17 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
   -- merging, or merged at another head, ends the hold as the refusal the completion would have had then. LEGION
   -- 20:12Z: where the task's work is on main, it ends by applying the task's step as work on main.
   if pr.state == PullRequestClosed || pr.state == PullRequestMerged && row.commit != pr.head then
-    if !s.lingers then
-      if onMain t || mergedToMain pr then
-        let (word, _) := handoffOf Implementing
-        let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
-        st := applyOnMain st «at» ti { word, version := row.version, role := row.role, session := row.session,
-                                       head := row.commit, verdict := row.verdict, summary := row.summary,
-                                       body := row.report, record := row.record } ended worked (mainHead t pr)
-      else
-        st := endHold st ti (settledPullRequestWords t.id row.commit pr)
-          (endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2
+    if onMain t || mergedToMain pr then
+      let (word, _) := handoffOf Implementing
+      let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
+      st := applyOnMain st «at» ti { word, version := row.version, role := row.role, session := row.session,
+                                     head := row.commit, verdict := row.verdict, summary := row.summary,
+                                     body := row.report, record := row.record } ended worked (mainHead t pr)
+    else
+      st := endHold st ti (settledPullRequestWords t.id row.commit pr)
+        (endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2
   else if row.commit == pr.head then
-    if !s.lingers && appliesImplementation pr then
+    if appliesImplementation pr then
       let (word, _) := handoffOf Implementing
       st := { st with s.movedAt := «at» }
       let (entry, _) := entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role
@@ -1023,18 +1001,16 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
           st := owe st EffectOweEntry owed
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
-  -- Rule 9a: phase alone would also read as current a report of another place of `t` whose phase is `t`'s, or one
-  -- another task running `r.role` makes current, so past this rule a report of `t`'s phase is of `t`'s active place and
-  -- of `t`'s own current run there.
-  if reported == stands && !reportPlaced s t place r then
-    return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" (notCurrentStepWords r.role t.id s.issue t.«at» stands)
   let current := reported == stands
+  let lateReview := current && lateReviewReport s t row entry r
+  -- Rule 9a (`workflow/step.go`): current reports must name the active entry, which must not be ended
+  -- unless this is a late review. Leave the key unspent when refusing it.
+  if current && (!reportPlaced s t place r || entry.ended && !lateReview) then
+    return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" (notCurrentStepWords r.role t.id s.issue t.«at» stands)
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if writesAcceptance s t row then
     return refuseSpent st r "ACCEPTANCE_IS_SIGN_OFF" (signOffWords s.issue)
-  if s.lingers then
-    return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
   if r.returnTo > 0 then
     let mut site := stepOfRole t r.role
     if current then
@@ -1045,7 +1021,6 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let (words, fenced) := mergedForwardRefusal s t r reported current
   if fenced then
     return refuseSpent st r "HANDOFF_HEAD_MERGED_FORWARD" words
-  let lateReview := current && lateReviewReport s t row entry r
   let (kept, code, words) := attestationOf s t row entry r current lateReview
   if code != "" then
     return refuse st 409 code words
@@ -1151,7 +1126,6 @@ def agentAvailable (s : State) (at_ : Core.Time) (generation : Int64)
           st := mootAgentWait st i by_
           continue
       i := i + 1
-  if st.s.lingers then return (st.s, st.effects)
   let mut i := 0
   for _ in st.s.agentWaiters do
     let w := st.s.agentWaiters.getD i default
@@ -1171,9 +1145,7 @@ def agentAvailable (s : State) (at_ : Core.Time) (generation : Int64)
     st := { st with s.tasks := putTask st.s.tasks ti t }
     let (holds, st') := holdsStart st t w.start.movedBack w.start.report default w.start.reason
     st := st'
-    if holds then
-      st := rememberHeldRetroAgent st t.id
-      continue
+    if holds then continue
     let t := st.s.tasks.getD ti default
     st := enterReady st t step w.claim w.start.movedBack w.start.report w.start.reason default true w.start.failed
       w.start.fresh
@@ -1380,7 +1352,7 @@ places that run as step where `to` is step and is no one place, in the engine's 
 the requester running the task's step; the task's work not on main (no step changes a task
 whose work is on main, except to close it; read by the copy's one predicate of it, `onMain`, which is also true of a
 task whose passed head a person merged outside its pull request, so
-`MergedNeverBack.NoneSentBack` holds of the move back too); the tree not lingering; a worker's move of the entry its
+`MergedNeverBack.NoneSentBack` holds of the move back too); a worker's move of the entry its
 role stands on, by the claim that works the step. The two earlier steps are named by their plans' words (`stepWord`),
 as the engine's `backwardRefusal` names them. -/
 def backwardGuard (s : State) (b : Backward) (ti : Nat) (target : Int64) (two : List Int64) : BackwardJudged :=
@@ -1402,8 +1374,6 @@ def backwardGuard (s : State) (b : Backward) (ti : Nat) (target : Int64) (two : 
           (if roles.length == 0 then "no role's" else theRoles roles ++ "'s") b.role b.to }
   else if onMain t then
     .refused { status := 409, code := "BACKWARD_REFUSED", words := backwardMergedWords b.role s.issue b.to }
-  else if s.lingers then
-    .refused { status := 409, code := "TREE_LINGERING", words := backwardLingeringWords s.tree b.role b.to s.issue }
   else if b.entry != 0 && b.entry < (backwardEntry s t b.role).1.entry then
     .refused
       { status := 409, code := "BACKWARD_REFUSED",
@@ -1481,15 +1451,8 @@ def backward (s : State) («at» : Core.Time) (b : Backward) : State × List Eff
     let st := applyBackward { s, effects := [], «at» } ti target b
     (st.s, st.effects)
 
-/-- Go's `retryRole`: the role a retry reads as the one working `t`'s `step`: the retro's role, the implementer, for a
-parent held for its children, which waits before its retro on either line (the retro at its own place, and beside the
-merge, where it stands at its merge); else the step's own role. -/
-def retryRole (t : Task) (step : LineStep) : String :=
-  if t.state == TaskHeldForChildren then Implementer else step.role
-
-/-- Go's `retryScope`: the task a retry is of: the task it names, else the task of its claim's run of its role of the
-highest entry, else the first task whose step at its place its role works (`retryRole`: running, or held before its
-retro); else the first task, whose works check refuses it. -/
+/-- Retry selects the named task, the task of the claim's latest run of its role, or the first
+running task of that role. With no match, the standing check refuses the retry. -/
 def retryScope (s : State) (r : Retry) : Nat := Id.run do
   if r.task != "" then
     let (ti, ok) := taskIndex s.tasks r.task
@@ -1505,7 +1468,7 @@ def retryScope (s : State) (r : Retry) : Nat := Id.run do
   let mut i := 0
   for t in s.tasks do
     let (step, ok) := stepAt t t.«at»
-    if ok && (t.state == TaskRunning || t.state == TaskHeldForChildren) && retryRole t step == r.role then
+    if ok && t.state == TaskRunning && step.role == r.role then
       return i
     i := i + 1
   return 0
@@ -1620,7 +1583,7 @@ def retryOwe (s : State) (t : Task) (step : LineStep) (r : Retry) : Owe :=
 
 /-- Go's `retryJudge`: what the one restart of the worker of a step decides.
 The role must work the task's step (`PHASE_NOT_RESTARTED`), as `retryRole` reads it; a parent held
-before its retro is refused as its hold says, to the implementer, on either line; a lingering tree moves nothing; a retry
+before its retro is refused as its hold says, to the implementer, on either line; a retry
 asked for one claim is refused where another claim
 works the step now. A start held for a busy agent stays held: a fresh retry holds it again fresh, from the time it waits
 since, where it was not fresh (Fresh := old ∨ new), and a plain retry, or a fresh one of a start held fresh, changes
@@ -1629,18 +1592,14 @@ entry: re-sent where the core owes it already, so one owe stands for it, else ow
 asks for a fresh session (`Owe.fresh`, which the sessions core reads at the start). Where no run of that step was ever
 entered (a store from before runs), the retry owes the step's start as a move's entry does (`enter`: a new entry, its
 owe with its open, fresh as the retry asks), as the engine's restart of the phase did.
-An open child that holds the step's phase holds the retried start for the children first (`childrenHold`,
-`awaitChildren`), its reason the retry's, as the engine's retry of the phase did. A task that waits for its join or its
-attestation is refused. -/
+An open child can hold the retried start unless this is an open, entered run moved from retro or merging.
+A task that waits for its join or its attestation is refused. -/
 def retryJudge (s : State) («at» : Core.Time) (r : Retry) : Restart :=
   let ti := retryScope s r
   let t := s.tasks.getD ti default
   let step := (stepAt t t.«at»).1
-  let works := (stepAt t t.«at»).2 && retryRole t step == r.role &&
-    (t.state == TaskRunning || t.state == TaskHeldForChildren)
-  if s.outOfWorkflow || !works then .refused 409 "PHASE_NOT_RESTARTED" (phaseNotRestartedWords r.role s.issue (stoodAt t))
-  else if t.state == TaskHeldForChildren then .refused 409 "HELD_FOR_CHILDREN" (retryHeldParentWords s t)
-  else if s.lingers then .refused 409 "TREE_LINGERING" (restartLingeringWords s.tree r.role s.issue)
+  let works := (stepAt t t.«at»).2 && step.role == r.role && t.state == TaskRunning
+  if s.outOfWorkflow || !works then .refused 409 "PHASE_NOT_RESTARTED" (phaseNotRestartedWords r.role s.issue (standing t))
   else if r.claim != "" && isIssueKey s.issue && stepWorker s t r.role != r.claim then
     .refused 409 "PHASE_NOT_RESTARTED" (stepMovedWords r.role s.issue (stepWorker s t r.role) r.claim)
   else if t.wait == WaitAgent then
@@ -1649,13 +1608,16 @@ def retryJudge (s : State) («at» : Core.Time) (r : Retry) : Restart :=
         claim := claimOf s t t.«at», role := step.role, task := t.id, place := t.«at», phase := step.phase, fresh := true }
       (heldStart s t (stepWorker s t r.role) r.reason «at»).1
   else if !runsFreeAt s.tasks t.id t.«at» then
-    .refused 409 "PHASE_NOT_RESTARTED" (phaseNotRestartedWords r.role s.issue (stoodAt t))
-  else if childrenHold { s, effects := [], «at» } t step.phase then .awaitChildren ti r.reason
-  else if !(entryRun s.runs t.id t.«at» r.role).2 || (entryRun s.runs t.id t.«at» r.role).1.entry == 0 then
-    .enter ti r.fresh r.reason
-  else if owes s.owed (stepWorker s t r.role) (entryRun s.runs t.id t.«at» r.role).1 then
-    .resend (retryOwe s t step r)
-  else .reowe (retryOwe s t step r) none
+    .refused 409 "PHASE_NOT_RESTARTED" (phaseNotRestartedWords r.role s.issue (standing t))
+  else
+    let found := entryRun s.runs t.id t.«at» r.role
+    let run := found.1
+    let ran := found.2
+    let fromAccepted := ran && run.entry != 0 && !run.ended && (run.fromPhase == Retro || run.fromPhase == Merging)
+    if !fromAccepted && childrenHold { s, effects := [], «at» } t step.phase then .awaitChildren ti r.reason
+    else if !ran || run.entry == 0 then .enter ti r.fresh r.reason
+    else if owes s.owed (stepWorker s t r.role) run then .resend (retryOwe s t step r)
+    else .reowe (retryOwe s t step r) none
 
 /-- Go's `retry`. -/
 def retry (s : State) («at» : Core.Time) (r : Retry) : State × List Effect := restartOut s «at» (retryJudge s «at» r)
@@ -1674,10 +1636,10 @@ core owes no task for that entry, the entry is owed again to the claim with its 
 to a desired worker with no running session stands, told to the issue's architect. Each such end is a
 point the core keeps (`State.lostWorkers`): once `w.limit` of them, this one counted, fall at that claim's run,
 whenever each fell, the entry is not owed again, and the architect is told that the restarts stopped. A limit of 0 bounds
-nothing. Nothing else changes: no hold, no new entry, and in a lingering tree or an issue out of the workflow nothing at
+nothing. Nothing else changes: no hold, no new entry, and in an issue out of the workflow nothing at
 all. -/
 def workerLostJudge (s : State) («at» : Core.Time) (w : WorkerLost) : Restart :=
-  if s.lingers || s.outOfWorkflow || w.claim == "" then .nothing
+  if s.outOfWorkflow || w.claim == "" then .nothing
   else match lostRun s w with
     | none => .nothing
     | some run =>
@@ -1700,7 +1662,7 @@ def workerLost (s : State) («at» : Core.Time) (w : WorkerLost) : State × List
 
 /-- Go's `stepStanding` (`settle.go`). -/
 def stepStanding (t : Task) : Int64 × Bool :=
-  if (t.state != TaskRunning && t.state != TaskHeld) || t.wait != "" then (0, false)
+  if t.state != TaskRunning || t.wait != "" then (0, false)
   else if !(stepAt t t.«at»).2 then (0, false)
   else (t.«at», true)
 
@@ -1716,8 +1678,7 @@ def runOver (s : State) (r : OpenRun) (starting : Option StartPlace) : Bool :=
     else
       let t := s.tasks.getD ti default
       let (place, stands) := stepStanding t
-      if !stands || place != r.place then true
-      else s.lingers && ((stepAt t place).1.phase != Merging || s.mergeCannotLand)
+      !stands || place != r.place
 
 /-- Go's `endedInStep` (`settle.go`): an end_step of `r`'s task and place among the first `settled`
 effects, those written before `endOverRuns` began. -/
@@ -1766,31 +1727,8 @@ def lastReport (s : State) (t : Task) : Handoff :=
     { word, version := row.version, role := row.role, session := row.session, head := row.commit,
       verdict := row.verdict, summary := row.summary, body := row.report, record := row.record }
 
-/-- Go's `releaseHeldRetro` (`settle.go`). -/
-def releaseHeldRetro (st : Stepping) : Stepping := Id.run do
-  if st.s.outOfWorkflow || st.s.lingers || st.s.treeWaits then
-    return st
-  let mut st := st
-  for ti in [0:st.s.tasks.length] do
-    let t := st.s.tasks.getD ti default
-    if !(stepAt t t.«at»).2 || t.state != TaskHeldForChildren then
-      continue
-    if !(heldBefore t).2 then
-      continue
-    let (hold, holds) := retroHoldOf st.s t
-    if holds then
-      st := holdRetro st ti t hold default
-      continue
-    let t := { t with state := TaskRunning, retroHeldMovedBack := false }
-    st := { st with s.tasks := putTask st.s.tasks ti t }
-    st := { st with s.movedAt := st.«at» }
-    st := enter st t false (lastReport st.s t) "" default
-  return st
-
 /-- Go's `joinCarried` (`settle.go`). -/
 def joinCarried (st : Stepping) : Stepping := Id.run do
-  if st.s.lingers then
-    return st
   let mut st := st
   for ti in [0:st.s.tasks.length] do
     let t := st.s.tasks.getD ti default
@@ -1813,7 +1751,7 @@ current (`passedHeadCurrent`) and its steps run again. -/
 def passMoved (s : State) (t : Task) : Bool :=
   (t.state == TaskPassed || waitsAtMergeGate t) && readStands s t && movedFrom t t.joinedHead
 
-/-- Go's `returnsLacking`: the settle's last pass returns task `t` of `s`: the plan attests, the tree does not linger,
+/-- Go's `returnsLacking`: the settle's last pass returns task `t` of `s`: the plan attests,
 `t`'s own pull request did not merge to main (it would stand as on main, `standsOnMain`, or as merged at the merge's
 gate, `mergeAttested`; a merge into another issue's branch is no merge of its work), `t` passed, or merges and waits for
 attestation at the merge's gate, which has not merged it, and `t` is in one of the pass's cases: its own head's read
@@ -1821,19 +1759,19 @@ stands and lacks an input (`readLacksInput`); or it implements and cannot be rea
 the current generation (`unreadable`); or it implements and its pass went stale (`passMoved`). If it has an
 implementation place, the pass holds it instead while a task in the pass's initial state verifies (`returnLacking`). -/
 def returnsLacking (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMain t &&
+  s.attests && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
     (readLacksInput s t || implements t && unreadable s t || implements t && passMoved s t)
 
 /-- Go's `rejoinsUnread`: the settle's last pass rejoins task `t` of `s` (`rejoinAttester`: a new join, its own step
-runs again): the plan attests, the tree does not linger, `t`'s own pull request did not merge to main (it stands as on
+runs again): the plan attests, `t`'s own pull request did not merge to main (it stands as on
 main and holds no task, or as merged at the merge's gate), `t` passed, or merges and waits for attestation at the
 merge's gate, implements nothing, and cannot be read (`unreadable`: with no run in the generation no read of its head is
 ever asked, so its gate would stay shut, and the rejoin runs its step again, whose run lets the read be asked) or its
 pass went stale (`passMoved`). With a nonempty line the pass calls `rejoinAttester`, which holds the task if its
 attesting step exists and a task verifies. -/
 def rejoinsUnread (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMain t &&
+  s.attests && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
     !implements t && (unreadable s t || passMoved s t)
 
@@ -1857,7 +1795,7 @@ in a tree that does not linger, of a task whose work is not on main, its joined 
 merge's gate (the gate reads it, `passedHeadCurrent`), and its review's approved head where it waits for its
 attestation at a review (the settle reads it, `settleAttestations`). -/
 def forwardWaits (s : State) (t : Task) : String × Bool :=
-  if !s.attests || s.lingers || onMain t then ("", false)
+  if !s.attests || onMain t then ("", false)
   else if t.state == TaskPassed || t.state == TaskRunning && waitsAtMergeGate t then
     (t.joinedHead, forwardDue t t.joinedHead)
   else if t.state != TaskRunning || t.wait != WaitAttestation || !(stepAt t t.«at»).2 ||
@@ -1878,7 +1816,7 @@ to main stays: it stands as on main and holds no task, or stands as merged at th
 selected, including when the line is empty, a due read of whether only merges of main lead from its head to its pull
 request's head (`forwardWaits`) is asked (`readForward`), once per step. -/
 def returnLacking (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
+  if !st.s.attests then
     return st
   let s0 := st.s
   let mut st := st
@@ -1895,12 +1833,11 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
       st := readForward st t (forwardWaits s0 t).1
   return st
 
-/-- Go's `settle` (`settle.go`): where no task verifies, the end of each wait for a verifying (`releaseVerifying`)
-first, then the attestation settle, whose rounds end with the owner's sign-offs, then the run end, the release, the
-carried joins and the return of the tasks a read cannot serve. -/
+/-- End verifying waits where no task verifies, settle the attestations, end runs, join carried tasks,
+then return tasks whose own read lacks an input. -/
 def settle (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations (releaseVerifying st)) none)))
+  let st := returnLacking (joinCarried (endOverRuns (settleAttestations (releaseVerifying st)) none))
   (st.s, st.effects)
 
 /-- Go's `settleStart` (`settle.go`): the run end alone, before a start runs `starting` again. -/

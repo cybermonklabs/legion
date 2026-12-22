@@ -47,7 +47,7 @@ theorem stationary_is_not_a_settle :
     exact absurd hw (by decide +kernel)
   refine ⟨hRule _, ?_⟩
   rintro ⟨-, -, -, -, -, m, -, -, hr⟩
-  exact hRule m ((hr rfl rfl).1 0 (by decide))
+  exact hRule m ((hr rfl).1 0 (by decide))
 
 theorem actual_move_changes_task_but_admitted_output_does_not :
     stationary.s.tasks = before.s.tasks ∧

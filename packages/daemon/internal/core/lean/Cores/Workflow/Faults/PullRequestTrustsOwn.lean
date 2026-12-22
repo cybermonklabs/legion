@@ -30,18 +30,17 @@ def trustedPullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEve
     return (st.s, [])
   let pr := p.pullRequest
   if pr.state == PullRequestClosed || pr.state == PullRequestMerged && row.commit != pr.head then
-    if !s.lingers then
-      if onMain t || mergedToMain pr then
-        let (word, _) := handoffOf Implementing
-        let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1
-        st := applyOnMain st «at» ti { word, version := row.version, role := row.role, session := row.session,
-                                       head := row.commit, verdict := row.verdict, summary := row.summary,
-                                       body := row.report, record := row.record } ended worked (mainHead t pr)
-      else
-        st := endHold st ti (settledPullRequestWords t.id row.commit pr)
-          (endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1).2
+    if onMain t || mergedToMain pr then
+      let (word, _) := handoffOf Implementing
+      let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1
+      st := applyOnMain st «at» ti { word, version := row.version, role := row.role, session := row.session,
+                                     head := row.commit, verdict := row.verdict, summary := row.summary,
+                                     body := row.report, record := row.record } ended worked (mainHead t pr)
+    else
+      st := endHold st ti (settledPullRequestWords t.id row.commit pr)
+        (endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1).2
   else if row.commit == pr.head then
-    if !s.lingers && appliesImplementation pr then
+    if appliesImplementation pr then
       let (word, _) := handoffOf Implementing
       st := { st with s.movedAt := «at» }
       let (entry, _) := entryRun s.runs t.id row.place Implementer

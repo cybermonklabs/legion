@@ -45,9 +45,6 @@ theorem enter_fields (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
     have hr' : ((stepAt t t.«at»).1.phase == Retro) = false := by simpa using hr
     have hm' : ((stepAt t t.«at»).1.phase == Merging) = false := by simpa using hm
     simp [hr', hm']
-  have hretro : ∀ x : Stepping, (retroHoldOf x.s t).2 = false := fun x => by
-    unfold retroHoldOf
-    simp [hheld]
   have hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default) := by rw [hkk, hget]
   have hf := holdsStart_frame (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended (reason := reason)
     (by rw [clearSignOff_tasks, forgetRunningAgent_tasks]; exact hk)
@@ -55,8 +52,7 @@ theorem enter_fields (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
   -- the task at `k` after the holds
   have hH : Entered t
       ((holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended reason).2.s.tasks.getD k default) := by
-    unfold holdsStart
-    simp only [Id.run_bind, Id.run_pure, id_pure, id_run, hretro, Bool.false_eq_true, ↓reduceIte, hheld,
+    simp only [holdsStart, terminalHold, Bool.false_eq_true, ↓reduceIte, hheld,
       Bool.false_and, clearSignOff_tasks, forgetRunningAgent_tasks, hkk]
     split
     · unfold awaitChildren
@@ -76,7 +72,7 @@ theorem enter_fields (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
   have hl2 : k < st2.s.tasks.length := by rw [hf.1]; exact hkl
   rw [hi]
   split
-  · rw [rememberHeldRetroAgent_tasks]; exact hH
+  · exact hH
   · split
     · simp only [tellEnded_tasks]; exact hH
     · split

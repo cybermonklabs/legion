@@ -638,7 +638,7 @@ theorem byRank_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
         · exact free_next hI hC hR hB hV hu huF hau huu
     rcases hb with hun | ⟨hrun, hwt, hmt⟩
     · by_cases hall : ∀ m ∈ t.needs, ∃ u ∈ s.tasks, u.id = m ∧ NeedDone s u
-      · exact NextMove.startReady hI.2.1.1 hun hall
+      · exact NextMove.startReady hun hall
       · obtain ⟨m, hm, hno⟩ : ∃ m ∈ t.needs, ¬ ∃ u ∈ s.tasks, u.id = m ∧ NeedDone s u :=
           Classical.byContradiction fun h => hall fun m hm =>
             Classical.byContradiction fun hno => h ⟨m, hm, hno⟩

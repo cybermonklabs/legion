@@ -159,20 +159,16 @@ def standing (t : Task) : Phase :=
   if t.state == TaskRunning || t.state == TaskPassed then
     let (step, ok) := stepAt t t.«at»
     if ok then step.phase else Admitted
-  else if t.state == TaskHeldForChildren || t.state == TaskHeld then Held
+  else if t.state == TaskHeld then Held
   else if t.state == TaskAwaitingChildren then AwaitingChildren
   else if t.state == TaskVerifying then Verifying
   else Done
-
-def stoodAt (t : Task) : Phase :=
-  let (step, ok) := stepAt t t.«at»
-  if ok && t.state == TaskHeldForChildren then step.phase else standing t
 
 def workingRoles (tasks : List Task) (p : Phase) : List String := Id.run do
   let mut roles : List String := []
   for u in tasks do
     let (step, ok) := stepAt u u.«at»
-    if ok && (u.state == TaskRunning || u.state == TaskHeldForChildren) && step.phase == p then
+    if ok && u.state == TaskRunning && step.phase == p then
       roles := roles ++ [step.role]
   return roles
 
@@ -254,7 +250,7 @@ def leftItsPhase (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) :
   if terminalChildWait s t then
     return r.role == Reviewer && entry.place == stepCount t && entry.place + 1 == t.«at» &&
       ranUnreported row entry r.claim
-  let «at» := stoodAt t
+  let «at» := standing t
   if r.role == Merger && «at» == Verifying && s.mergerOwed then
     return ranUnreported row entry r.claim
   if «at» == Admitted then
@@ -319,7 +315,7 @@ def scopeTask (s : State) (r : Report) : String := Id.run do
     return run.task
   for t in s.tasks do
     let (step, ok) := stepAt t t.«at»
-    if ok && (t.state == TaskHeld || t.state == TaskHeldForChildren) && step.role == r.role then
+    if ok && t.state == TaskHeld && step.role == r.role then
       return t.id
   if r.ownClaim then
     for t in s.tasks do

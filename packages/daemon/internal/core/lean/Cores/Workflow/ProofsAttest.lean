@@ -381,16 +381,6 @@ theorem rememberRunningAgent_eq (q : Stepping) (t : Task) (step : LineStep) (cla
   · exact ⟨q.s.runningAgents, rfl⟩
   · exact ⟨_, rfl⟩
 
-/-- `rememberHeldRetroAgent` changes only the running agents. -/
-theorem rememberHeldRetroAgent_eq (q : Stepping) (task : String) :
-    ∃ ra, rememberHeldRetroAgent q task = { q with s.runningAgents := ra } := by
-  unfold rememberHeldRetroAgent
-  simp only [Id.run_bind, Id.run_pure]
-  repeat' split
-  all_goals first
-    | exact ⟨q.s.runningAgents, rfl⟩
-    | exact rememberRunningAgent_eq _ _ _ _
-
 /-- What `mootAgentTask` keeps: everything but the agent waits, the last effect's id and the effects it
 appends. -/
 def AgentMoots (q p : Stepping) : Prop :=

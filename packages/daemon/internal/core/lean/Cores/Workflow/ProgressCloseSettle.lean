@@ -77,7 +77,6 @@ structure CloseRel (A S : State) : Prop where
     (S.tasks.getD j default).wait ≠ WaitVerifying
   evidence : S.evidence = A.evidence
   attests : S.attests = A.attests
-  lingers : S.lingers = A.lingers
   outOfWorkflow : S.outOfWorkflow = A.outOfWorkflow
   runs : ∀ id p, (latestRunAt A.runs id p).2 = true → (latestRunAt S.runs id p).2 = true
 
@@ -463,7 +462,7 @@ theorem line_pos_of_attesting {s : State} (hI : Inv s) {t : Task} (ht : t ∈ s.
 /-- The close's result `S` read against the stepping `Z` the settle of the attestations leaves, where one more pass of
 the settle changes nothing of `Z` (`fix`, `settleFix_fixpoint`): each task as `Z` had it, moved, or held by the last
 pass for a verifying (`CloseLeaves`: the carried joins, the last pass's returns, rejoins and holds, the engine's acts
-and the release), the evidence, the plan's attests, the tree's lingers and whether the issue is out of the workflow
+and the release), the evidence, the plan's attests setting and whether the issue is out of the workflow
 kept, and the rows of each attesting task of `S` kept. Where no task of `Z` verifies, no task is held and none waits
 for a verifying (`unverified`). -/
 structure FixRel (Z : Stepping) (S : State) : Prop where
@@ -471,7 +470,6 @@ structure FixRel (Z : Stepping) (S : State) : Prop where
   moved : ∀ j, CloseLeaves (Z.s.tasks.getD j default) (S.tasks.getD j default)
   evidence : S.evidence = Z.s.evidence
   attests : S.attests = Z.s.attests
-  lingers : S.lingers = Z.s.lingers
   outOfWorkflow : S.outOfWorkflow = Z.s.outOfWorkflow
   rows : ∀ j, Attesting (S.tasks.getD j default) → ∀ p r,
     rowOf S.rows (S.tasks.getD j default).id p r = rowOf Z.s.rows (S.tasks.getD j default).id p r
@@ -809,12 +807,11 @@ theorem uncovered_input {Z : Stepping} {S : State} (hI : Inv S) (hP : PassReadHe
       obtain ⟨j, hjZ, -, hZj⟩ := hF.attesting hv.1 hv.2.2 hwv
       have hZN : (Z.s.tasks.map (·.id)).Nodup := by rw [← hF.views.ids]; exact hN
       have hZa : Z.s.attests = true := hF.attests ▸ attests_of_attesting hI hv.1 hv.2.2
-      have hZl : Z.s.lingers = false := hF.lingers ▸ hI.2.1.1
       have hreadyZ : SettleAttest.JoinReady Z.s v := by
         unfold SettleAttest.JoinReady
         rw [hF.joinInputs_eq hI hv.1 hready]
         exact hready
-      have hrule := fix_rule Z hZN hZa hZl hF.fix (hF.oneMerge hI) j hjZ
+      have hrule := fix_rule Z hZN hZa hF.fix (hF.oneMerge hI) j hjZ
       rw [hZj] at hrule
       have hns : ¬ WorkUnstood S v := fun h => hX.workNotStanding ⟨v, hv.1, hv.2.1, hrun, hwt, hready, h⟩
       have hws : SettleAttest.WaitsSettled Z.s v :=
@@ -878,12 +875,10 @@ where each wait for a verifying has a task that verifies (`VerifyingStands`, wha
 theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : PassReadHead S) (hX : Excluded S)
     (hR : CloseRel A S) (hF : FixRel Z S) (hVS : VerifyingStands S) : AttestSettled S := by
   have hN := nodup_of_inv hI
-  have hl : S.lingers = false := hI.2.1.1
   have hNK : ∀ t ∈ S.tasks, ∀ n ∈ t.needs, ∃ u ∈ S.tasks, u.id = n := hI.1.2.2.2.2.2.2.2.2.2
   have hV := hR.views
   have hVZ := hF.views
   have hZN : (Z.s.tasks.map (·.id)).Nodup := by rw [← hVZ.ids]; exact hN
-  have hZl : Z.s.lingers = false := hF.lingers ▸ hl
   -- what one more pass of the settle leaves of an attesting task that waits for no verifying
   have rule : ∀ t ∈ S.tasks, Attesting t → t.wait ≠ WaitVerifying →
       (t.state = TaskPassed → ¬ SettleAttest.AttestationComplete Z.s t) ∧
@@ -892,7 +887,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     intro t ht ha hw
     obtain ⟨j, hj, -, hZj⟩ := hF.attesting ht ha hw
     have hZa : Z.s.attests = true := hF.attests ▸ attests_of_attesting hI ht ha
-    obtain ⟨r1, r2, r3⟩ := fix_rule Z hZN hZa hZl hF.fix (hF.oneMerge hI) j hj
+    obtain ⟨r1, r2, r3⟩ := fix_rule Z hZN hZa hF.fix (hF.oneMerge hI) j hj
     rw [hZj] at r1 r2 r3
     have hfa := firstAttesting_ok t (line_pos_of_attesting hI ht ha) (hI.1.1.2.2 t ht)
     have hne := verifyingHeld_ne (holdable_of_attesting ha) hw
@@ -1051,7 +1046,6 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
   obtain ⟨hRL, hRJ⟩ := hR.attesting k haS hwS
   rw [hAk] at hRL hRJ
   have hattA : A.attests = true := hR.attests ▸ hattS
-  have hlA : A.lingers = false := hR.lingers ▸ hl
   have hNoRun : (latestRunAt S.runs t.id t.«at»).2 = false → (latestRunAt A.runs t.id t.«at»).2 = false := by
     intro h
     cases h' : (latestRunAt A.runs t.id t.«at»).2
@@ -1230,14 +1224,14 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
         cases himp : implements t
         · have hrj : rejoinsUnread A t = true := by
             unfold rejoinsUnread
-            simp only [hattA, hlA, hOn, himp, hunr, hg]
+            simp only [hattA, hOn, himp, hunr, hg]
             rfl
           have := hRJ hrj
           rw [hfa] at this
           exact absurd this (by decide)
         · have hrl : returnsLacking A t = true := by
             unfold returnsLacking
-            simp [hattA, hlA, hOn, himp, hunr, hg]
+            simp [hattA, hOn, himp, hunr, hg]
           rw [hRL] at hrl; exact absurd hrl (by decide)
       · exact noRead ⟨hDone, hc, hrn⟩
     · rfl
@@ -1252,7 +1246,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
         cases himp : implements t
         · exact rI ⟨himp, hReadyZ, hJCZ.trans hj, Or.inl hp, at_ne_zero_of_passed hI ht hp⟩
         · have hrl : returnsLacking A t = true := by
-            unfold returnsLacking; simp [hattA, hlA, hOn, hp, hLack himp hrs (Or.inl hj)]
+            unfold returnsLacking; simp [hattA, hOn, hp, hLack himp hrs (Or.inl hj)]
           rw [hRL] at hrl; exact absurd hrl (by decide)
       · rfl
     have hCAHt : containsAttestationHeads S t = true := by
@@ -1263,7 +1257,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
           · exact hX.testerMissingAttestationHead ⟨t, ht, hOA, hp, himp, hm, hc⟩
           · exact hX.mergeMissingAttestationHead ⟨t, ht, hOA, himp, hm, hc⟩
         · have hrl : returnsLacking A t = true := by
-            unfold returnsLacking; simp [hattA, hlA, hOn, hp, hLack himp hrs (Or.inr hc)]
+            unfold returnsLacking; simp [hattA, hOn, hp, hLack himp hrs (Or.inr hc)]
           rw [hRL] at hrl; exact absurd hrl (by decide)
       · rfl
     exact r1 hp ⟨hDoneZ, hJCZ.trans hJCt, hTAZ, hACZ, hCAHZ.trans hCAHt, hPCZ.trans (hPHC hOn (Or.inl hp) hrs)⟩
@@ -1287,7 +1281,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
           cases himp : implements t
           · exact rW ⟨himp, hws, Or.inr (Or.inr (hJCZ.trans hj))⟩
           · have hrl : returnsLacking A t = true := by
-              unfold returnsLacking; simp [hattA, hlA, hOn, hrun, hwt, hm, hLack himp hrs (Or.inl hj)]
+              unfold returnsLacking; simp [hattA, hOn, hrun, hwt, hm, hLack himp hrs (Or.inl hj)]
             rw [hRL] at hrl; exact absurd hrl (by decide)
         · rfl
       have hCAHt : containsAttestationHeads S t = true := by
@@ -1296,7 +1290,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
           cases himp : implements t
           · exact hX.mergeMissingAttestationHead ⟨t, ht, hOA, himp, hm, hc⟩
           · have hrl : returnsLacking A t = true := by
-              unfold returnsLacking; simp [hattA, hlA, hOn, hrun, hwt, hm, hLack himp hrs (Or.inr hc)]
+              unfold returnsLacking; simp [hattA, hOn, hrun, hwt, hm, hLack himp hrs (Or.inr hc)]
             rw [hRL] at hrl; exact absurd hrl (by decide)
         · rfl
       exact hshut ⟨hAllZ, Or.inr ⟨hDoneZ, hJCZ.trans hJCt, hTAZ, hACZ, hCAHZ.trans hCAHt,

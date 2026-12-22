@@ -23,11 +23,11 @@ open Workflow Workflow.UnreadRules Workflow.LackingRules Workflow.Rows Workflow.
 
 /-- The copy's `rejoinsUnread` before main's 22fa0ba1: a passed task only. -/
 def oldRejoinsUnread (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMain t && t.state == TaskPassed && !implements t && unreadable s t
+  s.attests && !onMain t && t.state == TaskPassed && !implements t && unreadable s t
 
 /-- The settle's last pass with that rejoin. -/
 def passedOnlyPass (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
+  if !st.s.attests then
     return st
   let s0 := st.s
   let mut st := st
