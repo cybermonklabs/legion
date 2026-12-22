@@ -287,6 +287,14 @@ func TestARepositoryRenameDropsOnlyTheCollidingBranchsRow(t *testing.T) {
 		must(t, writeIssue(ctx, tx, records, holder))
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "LEGION-2", Repo: to, Number: 8, Branch: "legion/LEGION-208.b",
 			HeadSHA: "head-holder", State: PullRequestOpen}))
+		for task, number := range map[string]int{"a": 7, "b": 8} {
+			place := StepPlace{Task: task, Kind: PlaceStep, Place: 1}
+			start := runStart(place, "legion-legion-legion-208-implementer", planGivenAt)
+			start.PullRequestRead = true
+			start.Entry.GivenPull = PullRequestSnapshot{Known: true, Repo: from, Number: number}
+			_, err := records.StartRun(ctx, tx, taskOf(t, tx, planIssue, generation, task).ID, place.TaskPlace(), start)
+			must(t, err)
+		}
 	})
 	var written RenameWrite
 	inTx(t, st, func(tx pgx.Tx) {
@@ -308,6 +316,16 @@ func TestARepositoryRenameDropsOnlyTheCollidingBranchsRow(t *testing.T) {
 		must(t, tx.QueryRow(ctx, `select repo || ' ' || number || ' ' || branch from pull_requests where issue = 'LEGION-2'`).Scan(&kept))
 		if want := to + " 8 legion/LEGION-208.b"; kept != want {
 			t.Fatalf("LEGION-2's pull request after the rename = %q, want %q as it was", kept, want)
+		}
+		for task, want := range map[string]StepPullRequest{"a": {Repo: to, Number: 7}, "b": {Repo: from, Number: 8}} {
+			run, found, err := records.LatestRun(ctx, tx, planIssue, StepPlace{Task: task, Kind: PlaceStep, Place: 1})
+			if err != nil || !found {
+				t.Fatalf("read the run of task %s: found=%t, err=%v", task, found, err)
+			}
+			ended := end(t, tx, run.Ref)
+			if got := RunPullRequestOf(ended); got == nil || *got != want {
+				t.Errorf("the ended run of task %s names %+v, want %+v", task, got, want)
+			}
 		}
 		if got := rowsText(t, tx, `select repo || ' ' || number from cleared_pull_requests where issue = $1`, planIssue); !reflect.DeepEqual(got, []string{to + " 8"}) {
 			t.Fatalf("the clocks of %s after the rename = %v, want b's #8 alone, under %s", planIssue, got, to)

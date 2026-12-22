@@ -42,9 +42,8 @@
     "scripts": {
       "entry": [
         // bun test runs each, in a Bazel target that a test leg of ci.yaml runs: *.test.ts in the
-        // bun_test_* targets of //scripts, e2e/lib in //scripts/e2e/lib:bun_test (the root
-        // package.json's test:e2e-lib) and :bun_test_worker_tar, and dispatch, conflicts and
-        // sessions in each directory's :bun_test.
+        // bun_test_* targets of //scripts and //scripts/e2e/lib, and dispatch, conflicts
+        // and sessions in each directory's :bun_test.
         "**/*.test.ts",
         // conflicts/README.md gives its commands.
         "conflicts/measure.ts",
@@ -78,6 +77,7 @@
         // scripts/e2e/docs/lib/dispatch-thread-pages.md gives its command.
         "e2e/lib/dispatch-thread-pages.ts",
         // h2-settings.test.ts runs this as a process.
+        // scripts/e2e/docs/lib/h2-settings.md gives its command.
         "e2e/lib/h2-settings.ts",
         // docs/site/src/content/docs/legion/running-legion.md gives its command.
         "github-apps/create.ts",

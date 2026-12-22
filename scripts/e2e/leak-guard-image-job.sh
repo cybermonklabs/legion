@@ -79,10 +79,9 @@
 #     remote, which shows it tells a push the guard checked from one the guard never saw.
 #
 # The control is main's published image of the base the change merges onto
-# (`git merge-base <head> origin/main`), driven by the same Job with the same probe. A base need not
-# have an image of its own: main's images come from release.yaml's `worker_image` job, which runs
-# only on a push to main that changes a file release.yaml's `paths` names, so a merge that changed
-# none has none. Pass as `--control`, by digest, main's image of the newest commit at or below the
+# (`git merge-base <head> origin/main`), driven by the same Job with the same probe. release.yaml's
+# `worker_image` job builds on every main push but pushes its `sha-` tag only for a tested tree.
+# Pass as `--control`, by digest, main's image of the newest commit at or below the
 # base that has one, where no commit after it up to the base changes a file the image build reads:
 # its Bazel target's data. That image was built from the base's own image
 # inputs. Its digest is in that commit's `Release Packages` run (.github/workflows/release.yaml),
