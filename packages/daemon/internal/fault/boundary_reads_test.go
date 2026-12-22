@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -15,10 +16,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/testcheckout"
 
 	"github.com/sjawhar/legion/daemon/internal/testtypes"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -212,7 +215,7 @@ func planted(err error) bool {
 		})
 	})
 
-	rows, errs := inventory.reads(fset)
+	rows, errs := inventory.reads(t, fset)
 	for _, err := range errs {
 		t.Errorf("%v", err)
 	}
@@ -258,7 +261,19 @@ func listDaemonInventory() (daemonInventory, error) {
 		return daemonInventory{}, err
 	}
 	inv := daemonInventory{root: filepath.Join(dir, "..", "..")}
-	cmd := exec.Command("go", "list", "-f", "{{.ImportPath}}\t{{.Dir}}\t{{join .Imports \" \"}}", "./...")
+	goPath := "go"
+	if runfiles := os.Getenv("TEST_SRCDIR"); runfiles != "" {
+		prefix := filepath.Clean(runfiles) + string(os.PathSeparator)
+		goPath, err = exec.LookPath(goPath)
+		if err != nil || !strings.HasPrefix(filepath.Clean(goPath), prefix) {
+			return daemonInventory{}, fmt.Errorf("Bazel must provide go from runfiles: resolved %q (%v)", goPath, err)
+		}
+		cc, cgo := os.Getenv("CC"), os.Getenv("CGO_ENABLED")
+		if cgo != "1" || !strings.HasPrefix(filepath.Clean(cc), prefix) {
+			return daemonInventory{}, fmt.Errorf("Bazel must provide the C compiler from runfiles and enable cgo: CC=%q CGO_ENABLED=%q", cc, cgo)
+		}
+	}
+	cmd := exec.Command(goPath, "list", "-f", "{{.ImportPath}}\t{{.Dir}}\t{{join .Imports \" \"}}", "./...")
 	cmd.Dir = inv.root
 	out, err := cmd.Output()
 	if err != nil {
@@ -293,8 +308,9 @@ func listDaemonInventory() (daemonInventory, error) {
 // reads type-checks each package of the inventory and answers the boundary reads of each, in the
 // inventory's order, and why each package that did not check did not. GOMAXPROCS workers check
 // packages beside each other, each through an importer of its own over the one lookup, since the
-// gc importer keeps the packages it has imported in a map that no lock guards.
-func (inv daemonInventory) reads(fset *token.FileSet) (rows []string, errs []error) {
+// gc importer keeps the packages it has imported in a map that no lock guards. The check fails t
+// where the workers have not checked every package by the end of checkSpan.
+func (inv daemonInventory) reads(t *testing.T, fset *token.FileSet) (rows []string, errs []error) {
 	type result struct {
 		rows []string
 		err  error
@@ -315,11 +331,13 @@ func (inv daemonInventory) reads(fset *token.FileSet) (rows []string, errs []err
 			}
 		})
 	}
-	for i := range inv.packages {
-		next <- i
-	}
-	close(next)
-	workers.Wait()
+	testwait.Returns(t, "the workers to type-check every package of the inventory", func() {
+		for i := range inv.packages {
+			next <- i
+		}
+		close(next)
+		workers.Wait()
+	}, checkSpan)
 	for _, r := range results {
 		if r.err != nil {
 			errs = append(errs, r.err)
@@ -328,6 +346,10 @@ func (inv daemonInventory) reads(fset *token.FileSet) (rows []string, errs []err
 	}
 	return rows, errs
 }
+
+// checkSpan bounds reads' type-check of every daemon package: pure CPU over the whole module,
+// which on a loaded machine, or one with few CPUs for its GOMAXPROCS workers, takes minutes.
+const checkSpan = testwait.Span(15 * time.Minute)
 
 type plantedBoundaryRead struct {
 	line int

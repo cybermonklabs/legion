@@ -73,7 +73,11 @@ func postgresCancelPacketProxy(t *testing.T, upstream string) *cancelPacketProxy
 			}()
 		}
 	}()
-	t.Cleanup(func() { _ = listener.Close(); <-p.acceptDone; p.connections.Wait() })
+	t.Cleanup(func() {
+		_ = listener.Close()
+		<-p.acceptDone
+		testwait.Returns(t, "every proxied connection's goroutine to end", p.connections.Wait)
+	})
 	return p
 }
 
@@ -108,7 +112,7 @@ func TestMigrationTimeoutSendsPostgresCancelRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	conn, unmark, err := st.Pool().acquire(ctx)
+	conn, unmark, err := st.PG().Acquire(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

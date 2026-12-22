@@ -84,6 +84,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -218,7 +219,7 @@ func newRetroLive(t *testing.T) *retroLive {
 	}
 	p.js = workflowJetStream(t, natsURL)
 	ctx := context.Background()
-	if p.st, err = store.Open(ctx, p.cfg.PostgresDSN); err != nil {
+	if p.st, err = testpg.OpenStore(ctx, p.cfg.PostgresDSN); err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(p.st.Close)
@@ -308,7 +309,7 @@ func (r *retroLive) run(name string, body func()) {
 		body()
 		completed = true
 	}()
-	<-done
+	testwait.Receive(r.t, "the step "+name+" to end", done)
 	switch {
 	case failure != nil:
 		fmt.Printf("FAIL %s at %s\n", name, failure.at)
