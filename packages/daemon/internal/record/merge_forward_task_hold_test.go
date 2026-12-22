@@ -1,7 +1,6 @@
 package record
 
 import (
-	"context"
 	"testing"
 
 	"github.com/jackc/pgx/v5"

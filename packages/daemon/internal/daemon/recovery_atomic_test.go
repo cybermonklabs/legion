@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	atomicRecoveryIssue      = "TEST-201"
+	atomicRecoveryIssue      = "LEGION-201"
 	atomicRecoveryGeneration = 3
 	atomicRecoveryEntry      = 11
 	atomicRecoveryLaunch     = 71
@@ -234,8 +234,8 @@ func TestRecoveryNeverActsOnAConflictingWorkerBinding(t *testing.T) {
 		{"task identity", func(run *recoveryRun) { run.payload.PlanTask = "another-task" }},
 		{"missing plan task on planned work", func(run *recoveryRun) { run.payload.PlanTask = "" }},
 		{"numbered entry", func(run *recoveryRun) { run.payload.Entry++ }},
-		{"tree", func(run *recoveryRun) { run.payload.Tree = "TEST-202" }},
-		{"claim", func(run *recoveryRun) { run.payload.Claim = "legion-test-test-201-implementer-2" }},
+		{"tree", func(run *recoveryRun) { run.payload.Tree = "LEGION-202" }},
+		{"claim", func(run *recoveryRun) { run.payload.Claim = "legion-legion-legion-201-implementer-2" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -314,7 +314,7 @@ func TestRecoveryNeverActsOnANewerFailedLaunch(t *testing.T) {
 func TestRecoveryPayloadRequiresTheFailedWorkerBinding(t *testing.T) {
 	t.Parallel()
 	bound := record.SuperviseRequest{
-		Op: "fresh_session", Tree: atomicRecoveryIssue, Role: claim.RoleImplementer, Claim: "legion-test-test-201-implementer",
+		Op: "fresh_session", Tree: atomicRecoveryIssue, Role: claim.RoleImplementer, Claim: "legion-legion-legion-201-implementer",
 		Generation: atomicRecoveryGeneration, PlanTask: "default", Entry: atomicRecoveryEntry,
 		Recovery: &record.RecoveryRef{Case: record.RecoveryFailedWorker, Step: 1, FailedLaunch: atomicRecoveryLaunch},
 	}

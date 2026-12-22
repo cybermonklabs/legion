@@ -40,6 +40,7 @@ var statementOwners = map[string]string{
 	"internal/record/store_outbox_queue.go:enqueueDesignGatesSQL":        "internal/record/store_outbox_queue.go:EnqueueDesignGates",
 	"internal/record/store_outbox_queue.go:supersedeTaskBranchHeadsSQL":  "internal/record/store_outbox_queue.go:supersedeTaskBranchHeads",
 	"internal/record/store_outbox_queue.go:enqueueStartSQL":              "internal/record/store_outbox_queue.go:EnqueueStart",
+	"internal/record/store_outbox_queue.go:dropTreeRecoveryRestartsSQL":  "internal/record/store_outbox_queue.go:DropTreeRecoveryRestarts",
 	"internal/record/store_outbox_queue.go:dropStatusWritesSQL":          "internal/record/store_outbox_queue.go:DropStatusWrites",
 	"internal/record/store_outbox_queue.go:dropSetBacksOverSQL":          "internal/record/store_outbox_queue.go:DropSetBacksOver",
 	"internal/record/store_outbox_queue.go:dropEndedCorePointsSQL":       "internal/record/store_outbox_queue.go:DropEndedCorePoints",
@@ -56,7 +57,6 @@ var statementOwners = map[string]string{
 	"internal/record/intake_failures.go:countIntakeGiveUpSQL":            "internal/record/intake_failures.go:countIntakeGiveUp",
 	"internal/record/rename.go:renameIssueRepositoryOutboxSQL":           "internal/record/rename.go:RenameIssueRepository",
 	"internal/record/run_retro.go:dropRetroQueuedSQL":                    "internal/record/run_retro.go:DropRetroQueued",
-	"internal/store/release_cancel.go:dropWakesUnderReleaseSQL":          "internal/store/release_cancel.go:dropWakesUnderRelease",
 	"internal/store/role_holders.go:enqueueRoleHoldersSQL":               "internal/store/role_holders.go:EnqueueRoleHolders",
 }
 

@@ -77,8 +77,9 @@ func TestTheDaemonRecoveryMigrationAndItsWayBack(t *testing.T) {
 	if got := rowsAsText(t, st, `select recovery_restart::text from slots`); !slices.Equal(got, []string{"0"}) {
 		t.Fatalf("ordinary slots after the upgrade = %v, want [0]", got)
 	}
-	if got := rowsAsText(t, st, `select tgname::text from pg_trigger where tgrelid = 'recoveries'::regclass and not tgisinternal`); !slices.Equal(got, []string{"recoveries_tree_fence"}) {
-		t.Fatalf("triggers on recoveries after the upgrade = %v, want [recoveries_tree_fence]", got)
+	if got, want := rowsAsText(t, st, `select tgname::text from pg_trigger where tgrelid = 'recoveries'::regclass and not tgisinternal order by tgname`),
+		[]string{"recoveries_tree_fence", "recoveries_truncate_fence"}; !slices.Equal(got, want) {
+		t.Fatalf("triggers on recoveries after the upgrade = %v, want %v", got, want)
 	}
 	checkPauseOps("after the upgrade", "compact", "fresh_session", "start")
 	upgraded := databaseState(t, st)
