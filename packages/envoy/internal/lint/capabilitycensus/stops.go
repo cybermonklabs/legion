@@ -290,14 +290,14 @@ type Census struct {
 	// its function, of the code the writers answer pgx.ErrNoRows with. An entry whose function
 	// makes no such use is a fault.
 	NotFoundReads map[string]string
-	// CarryHelpers are the carry helpers of the judges' walks (carry.go), each with its reason: a
-	// function, or "<function>.<local>" for a local of a declared function of package api bound
-	// once to a function literal, that a judge hands an error or an at-call to and whose result
-	// it carries, as it would carry the error. Each return statement of a helper's own body
-	// answers the parameter itself in its error position, or a ruleAtCallOf(...), deniedStep(...),
-	// inputRefusedStep(...), atCallStep(...) or unreadableTargetStep() in its first, or is a
-	// clause Translations names; any other is a fault.
-	CarryHelpers map[string]string
+	// CarryHelpers are the carry helpers of the judges' walks (carry.go), each with its reason and
+	// the code it pins (CarryEntry): a function, or "<function>.<local>" for a local of a declared
+	// function of package api bound once to a function literal, that a judge hands an error or an
+	// at-call to and whose result it carries, as it would carry the error. Each return statement
+	// of a helper's own body answers the parameter itself in its error position, or a
+	// ruleAtCallOf(...), deniedStep(...), inputRefusedStep(...), atCallStep(...) or
+	// unreadableTargetStep() in its first, or is a clause Translations names; any other is a fault.
+	CarryHelpers map[string]CarryEntry
 	// Translations are the clauses of a function on a judge's walk that test an error or an
 	// at-call and answer something else for it, which a judge carries as that answer (judgeStep's
 	// errStepTargetUnreadable to unreadableTargetStep()): by site, the form the clause's
@@ -308,8 +308,9 @@ type Census struct {
 	// dropped error to, and the code of its function (Translation).
 	Translations map[SiteKey]Translation
 	// Joins are the errors.Join calls a judge's walk carries an error through, by site (the form
-	// "errors.Join"), each with why a join of two refusals cannot answer the other's code there.
-	Joins map[SiteKey]string
+	// "errors.Join"), each with why a join of two refusals cannot answer the other's code there,
+	// and the code it pins (CarryEntry).
+	Joins map[SiteKey]CarryEntry
 	// Results are the calls on a judge's walk whose result reaches an error, an error type,
 	// apicode.Code or *ruleAtCall through a part of it, or is an interface other than error that
 	// an error can be the value of (any), by site (the form the function the call names, or its
@@ -317,19 +318,50 @@ type Census struct {
 	// function (ResultCarry).
 	Results map[SiteKey]ResultCarry
 	// Contexts are the functions on a judge's walk that return a context.Context they derive with
-	// a cause or a value, each with why that context carries no refusal.
-	Contexts map[string]string
+	// a cause or a value, each with why that context carries no refusal, and the code it pins
+	// (CarryEntry).
+	Contexts map[string]CarryEntry
 	// Rewrites are the defer statements on a judge's walk that change a result after a return
 	// statement and change no answer, by site (the form of the deferred call, as Results names
-	// one, and its ordinal among the function's defer statements of that form), each with why.
-	Rewrites map[SiteKey]string
+	// one, and its ordinal among the function's defer statements of that form), each with why,
+	// and the code it pins (CarryEntry).
+	Rewrites map[SiteKey]CarryEntry
+	// LaterInterfaces are the interfaces, by "<path>.<name>" ("error" for error), whose values a
+	// judge's call between a translation's call and its later call (Translation.Later) can be
+	// handed, or call a method of, with no change to what the later call reads through them, each
+	// with its reason, which holds on a judge's walk alone: the census reads them so only there
+	// (carry_entries.go).
+	LaterInterfaces map[string]string
+	// LaterOutside are the functions and methods outside the module, by program.TextName, and the
+	// methods of interfaces, by "<interface>.<method>", that such a call between can hand what
+	// the later call reads, each with what it does with what it is handed (LaterCallee). Such a
+	// callee needs an entry only where a type of value it is handed can write is one the later
+	// call's memory holds (carry_reach.go).
+	LaterOutside map[string]LaterCallee
+}
+
+// LaterCallee is an entry of Census.LaterOutside, read in the callee's source at the version
+// go.mod names: Reason, which names the file and the lines it rests on; Writes, each parameter of
+// its signature, -1 for the receiver, through which it can write what it is handed, as deep as
+// that value's type reaches; and Runs, by name, each method of its operands' types it can call,
+// with an operand as the method's receiver or an argument. What its result holds of its operands
+// is program.ResultHolds' word, which the program's summary reads too. A method of the module so
+// run, of a type an operand holds or, through an interface the operand holds, of a type of the
+// module a conversion gives that interface, is judged by its own record
+// (program.Program.ThroughNamed), and its write counts only where a type of value its receiver or
+// argument reaches is one the later call's memory holds.
+type LaterCallee struct {
+	Reason string
+	Writes []int
+	Runs   []string
 }
 
 // Translation is an entry of Census.Translations. Reason says why the judge carries the site's
 // answer as it does. Later, where the reason leaves the error the site drops to a later call that
 // the entry's function's caller makes, names that call's function: in each function on a judge's
 // walk, each call of the entry's function that carries is followed by a call of Later with the
-// same arguments, on every path to the function's return, whose result it carries (carry.go).
+// same arguments, which nothing between the two calls changes, on every path to the function's
+// return, whose result it carries (carry_entries.go).
 // Code pins the hash of the entry's function's code (declarationHash; a literal's own code,
 // checker.literalCode), so an edit of the code the reason reads fails the entry until it is read
 // again. A reason whose function goes on to answer the error itself names no Later: that answer
@@ -342,6 +374,14 @@ type Translation struct {
 // result that can hold a refusal, and Code, the hash of the entry's function's code, which it
 // pins as a Translation does.
 type ResultCarry struct {
+	Reason, Code string
+}
+
+// CarryEntry is an entry of Census.CarryHelpers, Joins, Contexts or Rewrites: Reason, why the
+// entry holds, and Code, the hash of the code of the entry's function that the reason reads,
+// which it pins as a Translation does: a helper's own function or literal, and the function that
+// holds a site.
+type CarryEntry struct {
 	Reason, Code string
 }
 
@@ -548,19 +588,21 @@ var Stops = Census{
 		"api.server.gateCredentialCreationStates", "api.server.gateApproveOnlyStates", "api.server.gateV2Authorities",
 		"api.server.readV2UploadLayer", "api.server.withinSeenDocument", "api.server.reportsContextEndLayer",
 	},
-	Seams:          testSeams,
-	BatchCallbacks: batchCallbacks,
-	RequestScoped:  requestScoped,
-	NotFoundReads:  notFoundReads,
-	Mappings:       mappings,
-	CarryHelpers:   carryHelpers,
-	Translations:   carryTranslations,
-	Results:        carryResults,
-	Rewrites:       carryRewrites,
-	Contexts:       carryContexts,
-	DepsFields:     depsFields,
-	MainHashes:     mainHashes,
-	Implementers:   implementers,
+	Seams:           testSeams,
+	BatchCallbacks:  batchCallbacks,
+	RequestScoped:   requestScoped,
+	NotFoundReads:   notFoundReads,
+	Mappings:        mappings,
+	CarryHelpers:    carryHelpers,
+	Translations:    carryTranslations,
+	Results:         carryResults,
+	Rewrites:        carryRewrites,
+	Contexts:        carryContexts,
+	LaterInterfaces: laterInterfaces,
+	LaterOutside:    laterOutside,
+	DepsFields:      depsFields,
+	MainHashes:      mainHashes,
+	Implementers:    implementers,
 }
 
 // stopsHeld is what each stop of Stops holds (Census.Held). CAPABILITY_CENSUS_HELD_OUT=<path>

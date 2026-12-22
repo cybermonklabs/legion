@@ -247,6 +247,7 @@ func (k *keepReader) checks(sequence []ast.Stmt, pending []*types.Var, primary *
 							settledHere = append(settledHere, other)
 						}
 					}
+					k.claimOrTests(clause.cond, settledHere)
 				} else {
 					for _, variable := range open {
 						acc[variable] = append(acc[variable], site)
@@ -291,6 +292,22 @@ func leftmost(cond ast.Expr) ast.Expr {
 		binary, ok := ast.Unparen(cond).(*ast.BinaryExpr)
 		if !ok || binary.Op != token.LOR {
 			return ast.Unparen(cond)
+		}
+		cond = binary.X
+	}
+}
+
+// claimOrTests claims each operand of cond's || chain past the leftmost that tests one of carried
+// for a value (nilTest): the clause's return answers each of them, so that test is one of its
+// tests.
+func (k *keepReader) claimOrTests(cond ast.Expr, carried []*types.Var) {
+	for {
+		binary, ok := ast.Unparen(cond).(*ast.BinaryExpr)
+		if !ok || binary.Op != token.LOR {
+			return
+		}
+		if k.nilTest(binary.Y, carried) != nil {
+			k.claimTest(binary.Y)
 		}
 		cond = binary.X
 	}
