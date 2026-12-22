@@ -5,14 +5,14 @@
 # TestACloseIsTakenOnceEveryCheckPasses: refuse despite all checks passing.
 # TestAReopenIsNotJudgedByTheChecks: run the close gate before a reopen.
 # TestTheOutageEndClosesAnIssueWithNoChecks: require checks to end the outage.
-# TestARepeatedCloseOfAnAlreadyClosedIssueReadsNoChecks: judge a repeat close before the locked ISSUE_CLOSED check.
+# TestARepeatedCloseOfAnAlreadyClosedIssueReadsNoChecks: read checks on repeat close. Red 20261222T203231Z-ddadcb6c756d-9a1b/pod.log:36; reverted green :48.
 # TestLinkingAMergedPullRequestWithoutVerificationCanCloseInOnePatch: refuse the new merged link even with no Verification document.
-# TestACloseCanLearnBranchMembershipAndFinish: treat a positive branch answer learned by this close as stale.
+# TestACloseCanLearnBranchMembershipAndFinish: treat the close's own branch discovery as stale. Red 20261222T203232Z-ddadcb6c756d-a7df/pod.log:36; reverted green :48.
 # TestARefusalStatusAlsoAnswersThePlainErrorBody: omit ErrorBody from an explicit status response.
 # TestAClearedMergedChildRecoversItsMergeFromDispatch preserves recovery after a person closes.
-# Omit the fixture pass: 20261222T180606Z-f045435a0761-b90a/pod.log:15571.
+# Store the head as the recovered merge commit. Red 20261222T203232Z-ddadcb6c756d-ef05/pod.log:62; reverted green :74.
 # TestANextChangesBranchWithLaterCommitsTellsTheOwnerToMergeItsBase preserves the person-close and branch assertions.
-# Omit the fixture pass: 20261222T180606Z-f045435a0761-b90a/pod.log:17964.
+# Drop the merged-head flag from the next planner task. Red 20261222T203231Z-ddadcb6c756d-4092/pod.log:62; reverted green :74.
 # TestARequestOnAMergedIssueEndsWithNoPullRequestOnAFreshAssessment preserves the end-marker assertion.
 # Replace the shared hold: 20261222T190457Z-397941b319c7-92b8/pod.log:375. All three green: 20261222T191513Z-1f2c3faa0d1a-c395.
 # TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows preserves the priority guard.
