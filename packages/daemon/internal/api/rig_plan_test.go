@@ -133,8 +133,7 @@ func decodeRigPlanRequest(data []byte) (rigPlanRequest, error) {
 // of the tree root LEGION-208, recorded at admitted in its first run, whose latest version is
 // req.LatestVersion, and answers what register_plan answers the root's architect for that version.
 // The route answers on the daemon's own workflow (newWorkflowHarness), which judges the version
-// after the route's checks, attestation among it, so the answer is the one a label's daemon
-// gives. The route and the workflow judge against Legion's roles and the request's roles alike.
+// after the route's checks. Both judge against Legion's roles and the request's roles.
 func rigPlanCheck(t *testing.T, req rigPlanRequest) rigPlanAnswer {
 	t.Helper()
 	roles := plan.BuiltinRoles()
