@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { userTextMessage } from "@legion/pi-shared/context-request";
-import { type RereadMemory, rereadMessages } from "./context-reread";
+import { HANDOFF_PROMPT, userTextMessage } from "@legion/pi-shared/context-request";
+import { type RereadMemory, rereadMessages, withFreshReread } from "./context-reread";
 
 const entry = "test-reread";
 const marker = "Test runtime:";
@@ -31,21 +31,12 @@ const request = {
   },
 };
 
-function memory(due = false): RereadMemory {
-  return { text: newerText, due, readAt: undefined };
+function memory(): RereadMemory {
+  return { text: newerText, due: false, readAt: undefined };
 }
 
-test("keeps only the newer recorded read at its own anchor", async () => {
-  expect(await rereadMessages(request, memory(), { entry, marker, keep: "newest" })).toEqual([
-    first,
-    second,
-    userTextMessage(newerText),
-    third,
-  ]);
-});
-
-test("rebuilds both recorded reads if the caller keeps all of them", async () => {
-  expect(await rereadMessages(request, memory(), { entry, marker, keep: "all" })).toEqual([
+test("rebuilds both recorded reads in place", async () => {
+  expect(await rereadMessages(request, memory(), { entry, marker })).toEqual([
     first,
     userTextMessage(olderText),
     second,
@@ -54,19 +45,31 @@ test("rebuilds both recorded reads if the caller keeps all of them", async () =>
   ]);
 });
 
-test("a new read replaces all recorded reads in newest mode", async () => {
-  const text = `${marker} after restart`;
-  const entries: unknown[] = [];
-  const restarted = {
-    ...request,
-    read: async () => ({ text, failed: false }),
-    record: (_entry: string, data: unknown) => entries.push(data),
-  };
-  expect(await rereadMessages(restarted, memory(true), { entry, marker, keep: "newest" })).toEqual([
+test("fresh-only placement never restores a recorded copy", async () => {
+  expect(await withFreshReread(request, async () => undefined)).toBeUndefined();
+  const text = `${marker} fresh`;
+  expect(await withFreshReread(request, async () => text)).toEqual([
     first,
     second,
     third,
     userTextMessage(text),
   ]);
-  expect(entries).toEqual([{ after: "user@3", text }]);
+});
+
+test("a handoff helper does not read a due context or replay a recorded copy", async () => {
+  const handoff = {
+    role: "user",
+    attribution: "agent",
+    timestamp: 4,
+    content: [{ type: "text", text: HANDOFF_PROMPT }],
+  };
+  const directed = {
+    ...request,
+    messages: [...request.messages, handoff, userTextMessage("Another hook's request-only note")],
+  };
+  expect(
+    await withFreshReread(directed, async () => {
+      throw new Error("the handoff helper must not read");
+    })
+  ).toBeUndefined();
 });

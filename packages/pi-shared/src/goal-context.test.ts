@@ -87,7 +87,19 @@ function fixture({ defaultTask = false, taskCount = 300, requirementCount = 60 }
   };
   const docs = new Map<string, unknown>([
     [atIssue, { primary_artifact_id: "spec" }],
-    [atReviews, [{ version: 3, state: "approved", kind: "person" }]],
+    [
+      atReviews,
+      [
+        {
+          version: 4,
+          state: "approved",
+          kind: "plan_review",
+          actor: { kind: "user", id: "reviewer" },
+        },
+        { version: 4, state: "approved", actor: { kind: "session", id: "worker" } },
+        { version: 3, state: "approved", kind: "person", actor: { kind: "user", id: "owner" } },
+      ],
+    ],
     [atVersion("spec", 3), spec(3, requirementCount)],
     [atVersion("spec", 4), spec(4, requirementCount)],
     [atVersion("spec", 5), spec(5, requirementCount)],
@@ -157,9 +169,14 @@ test("the approved spec and selected plans are read at their immutable versions,
   expect(calls).not.toContain(atVersion("spec", 4));
 
   docs.set(atReviews, [
-    { version: 5, state: "approved", kind: "person" },
-    { version: 4, state: "changes_requested", kind: "person" },
-    { version: 3, state: "approved", kind: "person" },
+    { version: 5, state: "approved", kind: "person", actor: { kind: "user", id: "owner" } },
+    {
+      version: 4,
+      state: "changes_requested",
+      kind: "person",
+      actor: { kind: "user", id: "owner" },
+    },
+    { version: 3, state: "approved", kind: "person", actor: { kind: "user", id: "owner" } },
   ]);
   const after = await textOf(input);
   expect(after).toContain("Approved spec version: 5");
