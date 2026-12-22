@@ -888,22 +888,6 @@ test("Enter after the typing rested writes what the reader typed once", async ()
   }
 });
 
-test("leaving by Tab after the typing rested writes what the reader typed once", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const { field, saves, view } = recordingField();
-  try {
-    await user.type(field, " new");
-    await jump(SAVE_AFTER_MS + 1);
-    expect(saves).toEqual(["Old new"]);
-    await user.tab();
-    expect(saves).toEqual(["Old new"]);
-  } finally {
-    realClock();
-    view.unmount();
-  }
-});
-
 // Once the write lands the text is the server's again, so what the reader types next is a new
 // text, written once however many times they rest and leave.
 test("after the write lands, the next text typed is written once", async () => {

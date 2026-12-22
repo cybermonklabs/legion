@@ -1,20 +1,27 @@
 package pmdoc
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
 )
 
+func readFixtureUpdate(t *testing.T, fx fixture) (*Node, error) {
+	t.Helper()
+	doc := crdt.New()
+	if err := crdt.ApplyUpdateV1(doc, fx.YjsUpdateV1, nil); err != nil {
+		t.Fatalf("apply the browser update of fixture %s: %v", fx.Name, err)
+	}
+	return Read(doc.GetXmlFragment("prosemirror"))
+}
+
 func TestReadMatchesProseMirrorJSON(t *testing.T) {
 	t.Parallel()
-	for _, fx := range loadFixtures(t) {
+	for _, fx := range append(loadFixtures(t), loadFixtureFile(t, "plan-with-pull-request.json")...) {
 		t.Run(fx.Name, func(t *testing.T) {
-			doc := crdt.New()
-			if err := crdt.ApplyUpdateV1(doc, fx.YjsUpdateV1, nil); err != nil {
-				t.Fatalf("apply browser update: %v", err)
-			}
-			got, err := Read(doc.GetXmlFragment("prosemirror"))
+			got, err := readFixtureUpdate(t, fx)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -37,9 +44,11 @@ func TestReadMatchesProseMirrorJSON(t *testing.T) {
 // attribute: plan_task's merges at 10, its parent at 6, ask's shaped at 11, the version of the
 // release before the one that took an ask's answer out of the markdown, check's ci_repo at 13,
 // plan_task's size, which version 16 reads beside skills and docs, at 15, and plan_task's issue,
-// which version 17 reads, at 16.
+// which version 17 reads, at 16. The test also checks plan_task's pull_request, which version 20
+// reads, at 19; and the staged fixture, which a build of 19 refuses.
+//
+//nolint:paralleltest // it installs the process-wide manifest at each version.
 func TestOlderManifestsReadTypedBlockYjsFixtures(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest at each version.
 	fixtures := loadFixtures(t)
 	trees := make([]*Node, len(fixtures))
 	for i, fx := range fixtures {
@@ -52,7 +61,15 @@ func TestOlderManifestsReadTypedBlockYjsFixtures(t *testing.T) {
 	for _, tc := range []struct {
 		block, attribute string
 		version          int
-	}{{"plan_task", "merges", 10}, {"plan_task", "parent", 6}, {"ask", "shaped", 11}, {"check", "ci_repo", 13}, {"plan_task", "size", 15}, {"plan_task", "issue", 16}} {
+	}{
+		{"plan_task", "merges", 10},
+		{"plan_task", "parent", 6},
+		{"ask", "shaped", 11},
+		{"check", "ci_repo", 13},
+		{"plan_task", "size", 15},
+		{"plan_task", "issue", 16},
+		{"plan_task", "pull_request", 19},
+	} {
 		t.Run(tc.block+"."+tc.attribute, func(t *testing.T) {
 			attribute := Element{Kind: AttributeElement, Block: tc.block, Name: tc.attribute}
 			if versions, declared := attribute.Versions(); !declared || versions.Since != tc.version+1 {
@@ -77,14 +94,28 @@ func TestOlderManifestsReadTypedBlockYjsFixtures(t *testing.T) {
 			}
 			t.Cleanup(restore)
 			for _, fx := range holding {
-				doc := crdt.New()
-				if err := crdt.ApplyUpdateV1(doc, fx.YjsUpdateV1, nil); err != nil {
-					t.Fatalf("apply the browser update of fixture %s: %v", fx.Name, err)
-				}
-				if _, err := Read(doc.GetXmlFragment("prosemirror")); err != nil {
+				if _, err := readFixtureUpdate(t, fx); err != nil {
 					t.Errorf("version %d reading fixture %s: %v", tc.version, fx.Name, err)
 				}
 			}
 		})
 	}
+	t.Run("staged pull_request", func(t *testing.T) {
+		attribute := Element{Kind: AttributeElement, Block: "plan_task", Name: "pull_request"}
+		versions, declared := attribute.Versions()
+		if !declared {
+			t.Fatalf("the manifest declares no %s", attribute)
+		}
+		version := versions.Since - 1
+		restore, err := UseManifestForTest(manifestAsOf(t, version))
+		if err != nil {
+			t.Fatalf("install manifest at version %d: %v", version, err)
+		}
+		t.Cleanup(restore)
+		for _, fx := range loadFixtureFile(t, "plan-with-pull-request.json") {
+			if _, err := readFixtureUpdate(t, fx); !errors.Is(err, ErrUnknownElement) || !strings.Contains(err.Error(), "pull_request") {
+				t.Errorf("version %d reading staged fixture %s: %v, want ErrUnknownElement naming pull_request", version, fx.Name, err)
+			}
+		}
+	})
 }

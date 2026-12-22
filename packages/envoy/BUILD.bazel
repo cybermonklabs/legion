@@ -30,17 +30,6 @@ exports_files(
 # keep
 exports_files(
     [
-        ".changes/unreleased/pr4183-Added-20261116-091606.yaml",
-    ],
-    visibility = [
-        "//packages/envoy/cmd/spec-check:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
         ".gitignore",
     ],
     visibility = [
@@ -607,10 +596,7 @@ go_code_rules_vet(
     ],
 )
 
-# The module's Go files for gofmt: every *.go file of :tree, test files and testdata among them,
-# the files gofmt -l reads (bazel/tree_files.bzl), so an edit to any other file of the module
-# leaves the check cached. The check that every TestMain runs its tests through testwait.Run
-# (//packages/envoy/testwait:testwait_test) reads them too.
+# The Go sources read by //packages/envoy/testwait:testwait_test.
 # keep
 tree_files(
     name = "gofmt_files",
@@ -619,31 +605,18 @@ tree_files(
     visibility = ["//packages/envoy/testwait:__pkg__"],
 )
 
-# The module's tree for gofmt: bazel/go/gofmt-check.sh over every file gofmt reads (:gofmt_files).
 # keep
 sh_binary(
     name = "gofmt_command",
     srcs = ["//bazel/go:gofmt-check.sh"],
-    data = [
-        ":gofmt_files",
-        "//:bazel_pins",
-    ],
+    visibility = ["//packages/envoy:__subpackages__"],
 )
 
-# Job test-x86_64: `gofmt -l` of packages/envoy, which fails naming each file gofmt would change,
-# with the SDK's gofmt (the gofmt tool, built from the source of the SDK go.work selects), in the
-# tree of :gofmt_command's declared files (source_tree), in the sandbox.
-# .github/ci-notes/ci-job-envoy-go-build.md names this label.
+# Every Bazel package in the Envoy directory, including infra, checks its Go files independently.
 # keep
-with_tools_test(
+test_suite(
     name = "gofmt",
-    args = ["packages/envoy"],
-    tags = ["x86_64"],
-    test = ":gofmt_command",
-    tools = [
-        "gofmt",
-        "source_tree",
-    ],
+    tests = [":envoy_gofmt_subtree"],
 )
 
 # Job test-x86_64: scripts/pack-envoy-binaries.sh, run from this directory: for each envoy target of
@@ -1012,9 +985,10 @@ tree_names(
     visibility = ["//packages/envoy/internal/lint:__subpackages__"],
 )
 
-# The guides' layout target reads this package's architecture.
+# The guides' line-break test (//scripts:bun_test_semantic_line_breaks_guides) reads this package's
+# architecture.
 # keep
 exports_files(
     ["ARCHITECTURE.md"],
-    visibility = ["//:__pkg__"],
+    visibility = ["//scripts:__pkg__"],
 )

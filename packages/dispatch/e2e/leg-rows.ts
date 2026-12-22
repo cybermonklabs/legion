@@ -1,8 +1,7 @@
 /** Whether the legs of a sharded run ran each row of their selection exactly once: the check the
  *  merge job of .github/workflows/dispatch-browser.yaml and ci-ok's browser row accounting
  *  (`e2e/tools/dispatch-browser-target-rows.ts`) make over the row lists each browser target
- *  writes (`e2e/shard-reporter.ts`), and the one `e2e/__tests__/shard-split.test.ts` makes over
- *  its listings.
+ *  writes (`e2e/shard-reporter.ts`).
  *
  * Why it is needed beside the merge job's count. That job compares the rows the legs printed with
  * the rows the merged report holds, and both count only what the legs ran: a file that no leg

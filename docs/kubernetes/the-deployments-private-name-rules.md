@@ -22,12 +22,20 @@ It also checks REST writes that upload or delete repository contents, create Git
 It decodes base64 contents, blobs, and file additions in `createCommitOnBranch`, including additions supplied as arrays of fields.
 For REST fields that use a placeholder, supply the complete text with `--raw-field` instead.
 It scans the expanded command for a GitHub CLI alias and does not run shell aliases.
+For duplicate keys in a GraphQL JSON body, the wrapper uses the last value to select the operation and resolve its destinations, as GitHub does.
+It follows graphql-ruby's block delimiters and whitespace rules.
+It keeps backslashes, carriage returns within lines, and tabs after common leading spaces are removed.
+When at least five quotes end a block string, GitHub keeps the first two in the value and closes the block on the next three.
+If no other delimiter closes the block, GitHub can close it on the last three-quote run preceded by a backslash and keep that backslash in the value.
+It refuses a comment with non-ignored text after a carriage return and before a line feed or the end of the request.
+Use a line feed or a CRLF line ending to end a comment without ambiguity.
+It refuses a GraphQL call if it cannot identify the operation.
 On a GraphQL mutation with a match, the wrapper uses at most one read to resolve the target node IDs and named commit repositories.
 It refuses an explicitly named Legion repository without a read.
 It refuses the mutation unless the read proves that every destination is outside Legion.
 If a typed field expands a placeholder, the wrapper also requires proof that every destination is outside Legion.
 Use `--raw-field` to send the complete text instead.
-This check does not apply to the daemon's own GitHub client.
+This check does not apply to the daemon's own GitHub client (`packages/daemon/internal/ghtool`).
 It reads `PRIVATE_NAMES_GITLEAKS_CONFIG`, or `gitleaks/private-names.toml` under `$XDG_CONFIG_HOME` if nonempty and `$HOME/.config` otherwise.
 Install the deployment's rules file at that path before deploying workers with this check.
 The wrapper refuses the write if it cannot read or compile the file, or if a rule matches.
@@ -168,7 +176,19 @@ The shared check can fetch a tip of the destination the clone lacks, such as its
 A failure of the visibility read or of the read of what the push adds then refuses the push before the shared check runs, where in a clone with no promisor remote it refuses it after; a rule file that cannot be used refuses it after the shared check in any clone.
 The guard lists the files with its reads' own walk of the push: one `git diff-tree --stdin -r --raw -z --no-renames --root` of every commit of at most one parent, the listing above of each merge, and one `git diff-tree` of each tree a ref is at; it finds the ones the clone lacks with one `git cat-file --batch-check` under `GIT_NO_LAZY_FETCH=1`, and fetches only full object ids.
 A partial clone that lacks none of the files fetches nothing.
-The fetch decides nothing: the reads then read every file, and a fetch that fails prints one `legion leak-check:` line, after which the guard's own reads fetch each file the clone lacks as they read it, and the shared check, from `leak-check-v56`, fetches what its reads lack in batches of its own from the clone's first promisor remote and refuses the push, exit 2, where such a fetch fails too.
+The fetch decides nothing but a stall: the reads then read every file, and a fetch that fails prints one `legion leak-check:` line, after which the guard's own reads fetch each file the clone lacks as they read it, and the shared check fetches what its reads lack itself; a fetch the watch below stops refuses the push before the shared check runs, since the check would wait on the same promisor.
+
+The guard's batch fetch and its read of the records are each stopped once they have gone 2 minutes with no progress: no output of a git of theirs reached the guard and no git of theirs exited, no record reached the rules, and no pack of their own arriving in the repository (`objects/pack/tmp_pack_*`) was written or finished, in that time.
+The push is then refused as a setup failure, and `legion leak-check pre-push` exits 2.
+git's fetch of an object a partial clone lacks has no bound of its own, so a promisor that takes the fetch and never answers would otherwise hold the push until a signal.
+There the message names the promisor remote, the command that shows whether it answers, and the git that waited, such as ``this partial clone's promisor remote, origin, which git fetches each object the clone lacks from, sent nothing for 120 s; `git ls-remote origin` shows whether it answers, and the push can be made again once it does: from origin: git fetch ran 120 s and was stopped after 120 s with no answer``; with several promisor remotes it names them in the order git asks them and ends `the push can be made again once they answer`, and in a full clone it begins `no git of the read answered for 120 s`.
+A fetch still receiving its pack is progress, so a slow promisor is not stopped, and neither is a read that keeps getting answers, however long the whole push takes to read.
+A pack that finishes starts the 2 minutes again, since the git that asked for it may compare what it fetched before it prints: the guard looks at the pack directory every 5 seconds while it reads, and a pack of their own that one look finds written within the last 2 minutes and the next look finds gone counts, wherever its end falls, unless they made other progress between the two looks.
+A pack is their own where a look finds it held open by a process of their gits' process groups, a lazy fetch's `index-pack` among them; the guard asks each process `/proc` lists for its process group and reads `/proc/<pid>/fd` of those in the groups, and a pack stays their own once `index-pack` closes it and until it is renamed.
+In an object store several worktrees share, another worktree's fetch writes its own `tmp_pack_*` there, and however long it runs it delays no stop.
+Where `/proc` cannot be read, or the open files of a process in their groups cannot, every `tmp_pack_*` counts at that look, and other worktrees' fetches can then delay a stop for as long as they keep coming.
+A git of theirs that works for 2 minutes and prints nothing and receives no pack in that time, such as the rename detection of a commit's listing (`git diff-tree -M`) over thousands of files, is stopped as well.
+A shared public leak check reads the same push, and the guard gives it no such bound: where the batch fetch fetched the files it finds them present, and where the clone still lacks one, it fetches it with no bound.
 
 A gh call has these records:
 
