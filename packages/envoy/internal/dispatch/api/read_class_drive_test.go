@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -678,6 +679,7 @@ func TestKeyedIssueGETsHidePrivateIssueLikeMissing(t *testing.T) {
 	}))
 	public := createInteractionIssue(t, handler, "OPEN", "Visible issue census control", "Public notes")
 	world.as(t, "alice", http.MethodPatch, "/api/v1/issues/"+private, map[string]any{"parent": public.Key}, http.StatusOK)
+	world.as(t, "alice", http.MethodPatch, "/api/v1/issues/"+private, map[string]any{"priority": 1}, http.StatusOK)
 	createReferenceAPIComment(t, handler, public.Key, "Related issue: dispatch://"+private)
 	newRelated := func(title, parent string, blockers []string) model.Issue {
 		return decodeBody[model.Issue](t, world.as(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
@@ -805,6 +807,36 @@ func TestKeyedIssueGETsHidePrivateIssueLikeMissing(t *testing.T) {
 			got := caller.read(path)
 			if got.Code != http.StatusOK || containsPrivateContent(got.Body.String()) {
 				t.Errorf("%s related GET %s = %d %.200s", caller.name, path, got.Code, got.Body.String())
+			}
+		}
+	}
+	for _, suffix := range []string{"/artifacts?include_deleted=x", "/artifacts/" + world.values["notesSlug"] + "/versions/0"} {
+		for _, caller := range callers {
+			hidden := caller.read("/api/v1/issues/" + private + suffix)
+			absent := caller.read("/api/v1/issues/" + missing + suffix)
+			if hidden.Code != http.StatusBadRequest || hidden.Code != absent.Code || hidden.Body.String() != absent.Body.String() {
+				t.Errorf("%s invalid artifact read %s: hidden %d %s; missing %d %s",
+					caller.name, suffix, hidden.Code, hidden.Body.String(), absent.Code, absent.Body.String())
+			}
+		}
+	}
+	for _, path := range []string{"/api/v1/issues/" + related.Key, "/api/v2/issues/" + related.Key,
+		withAsOf(t, "/api/v1/issues/"+related.Key, cut)} {
+		owner := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+		var fields struct {
+			Priority *int    `json:"resolved_priority"`
+			From     *string `json:"priority_from"`
+		}
+		if owner.Code != http.StatusOK || json.Unmarshal(owner.Body.Bytes(), &fields) != nil ||
+			fields.Priority == nil || *fields.Priority != 1 || fields.From == nil || *fields.From != private {
+			t.Errorf("owner inherited priority control for %s: %d %s", path, owner.Code, owner.Body.String())
+		}
+		for _, caller := range callers {
+			got := caller.read(path)
+			fields.Priority, fields.From = nil, nil
+			if got.Code != http.StatusOK || json.Unmarshal(got.Body.Bytes(), &fields) != nil ||
+				fields.Priority != nil || fields.From != nil {
+				t.Errorf("%s inherited priority leaked for %s: %d %s", caller.name, path, got.Code, got.Body.String())
 			}
 		}
 	}
