@@ -3938,8 +3938,7 @@ Compare the right rows:
 - Postgres CPU counts only the stack's postmaster, its children and its exited children. The
   report summed every process named `postgres` on the box.
 - The request generator caps at 25,000 requests in flight. The report capped at 4,000.
-- Dispatch is built from this checkout. The report built a branch whose shared pool held 64
-  connections; main's `sharedPoolSize` is 63, one of the 64 now going to `healthRetirementAllowance`.
+- Dispatch is built from this checkout and uses its configured shared connection pool size.
 
 ## Running on a cluster copy
 

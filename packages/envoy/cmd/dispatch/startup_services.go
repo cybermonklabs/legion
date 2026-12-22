@@ -213,6 +213,7 @@ func (startup *startupState) configureRuntime() {
 		startup.exitBoot()
 	}
 	built.BrokerTokens = brokerTokens
+	database.Pool.RegisterGitHubGraphQLMetrics(met)
 	registerStreamMetric(met, startup.presence)
 	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_entries", "Number of cached (document, version) entries in the question-blocks cache", func() int64 {
 		entries, _ := refs.DefaultQuestionBlocksCache().Stats()
