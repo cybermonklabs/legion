@@ -109,12 +109,41 @@ func collectionPass(t *testing.T, c *catchup.CollectorForTest) {
 }
 
 // staysAfterCollection reports whether subject is a key of envoy_context_records that no collection
-// deletes: h.sync, the generation key a pass creates, and served, which a replica stores at its
-// start.
+// deletes: h.sync, the generation key a pass creates, served, which a replica stores at its start,
+// and the rate slot keys q.<i>, which the replicas write.
 func staysAfterCollection(subject string) bool {
 	key := strings.TrimPrefix(subject, "$KV."+native.ContextRecordsBucket+".")
 	_, generation := listenerwire.ParseCatchupGenerationKey(key)
-	return generation || subject == native.ContextSyncKeySubject || key == listenerwire.CatchupServedKey
+	_, slot := catchup.ParseRateSlotKey(key)
+	return generation || slot || subject == native.ContextSyncKeySubject || key == listenerwire.CatchupServedKey
+}
+
+// A collection pass skips the rate slot keys as it skips h.sync: with q.0 and q.71 stored more than
+// 72 hours before the replica's clock, a whole pass ends with no key it counts as unnamed, and
+// neither slot key is written, refreshed or deleted.
+func TestACollectionPassSkipsSlotKeysAsItSkipsTheSyncKey(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	// The replica's own slot clock never moves, so the slot keys in the bucket are the test's alone.
+	stillSlots := newSlotSeam(catchuptest.NewRunClock().Clock(1))
+	a := r.start("a", 0, replicaConfig{now: clock.now, slots: stillSlots.hooks()})
+	ctx := testnats.Context(t)
+	stored := map[string]uint64{}
+	for _, key := range []string{"q.0", "q.71"} {
+		ack, err := r.js.Publish(ctx, "$KV."+native.ContextRecordsBucket+"."+key, []byte("another-instance"))
+		if err != nil {
+			t.Fatalf("store the slot key %s: %v", key, err)
+		}
+		stored[key] = ack.Sequence
+	}
+	clock.advance(73 * time.Hour)
+	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
+	for key, sequence := range stored {
+		msg, err := catchup.LastBySubject(ctx, r.js, catchuptest.ContextRecordsStream, "$KV."+native.ContextRecordsBucket+"."+key)
+		if err != nil || msg.Sequence != sequence {
+			t.Errorf("after a collection pass the slot key %s holds %+v (%v), want its message at %d", key, msg, err, sequence)
+		}
+	}
 }
 
 func TestCollectionKeepsTheAcceptedSetAndFollowsAfterEarlierRecordsExpire(t *testing.T) {

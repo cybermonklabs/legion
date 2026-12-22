@@ -42,6 +42,10 @@
                 "value": "nats://envoy-nats.envoy.svc.cluster.local:4222"
               },
               {
+                "name": "ENVOY_CATCHUP_IDENTITY",
+                "value": "example-catchup"
+              },
+              {
                 "name": "ENVOY_CATCHUP_NATS_TOKEN_FILE",
                 "value": "/var/run/secrets/envoy/nats-token"
               },

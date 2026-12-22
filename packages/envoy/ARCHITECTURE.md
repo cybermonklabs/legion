@@ -172,6 +172,8 @@ The four share one module, which pins their dependency versions, and one image; 
   Work that writes no context record and sends no message content stays on the reconnecting storage client, such as the queue's pull, the sender budget, the collector's scan, and the pull and acknowledgement of `catchup-retirements`.
   The context-record attempts, the dead-letter records, the sender notices, the witnesses and the confirmation records go on the pinned connection.
 
+- Catch-up admits stored reads only at the rate of the leased slots `q.0` to `q.71` of `envoy_context_records` that a replica holds inside their cutoffs, and every read and write of a slot goes on the pinned connection.
+
 - Context-history scans use positive source progress and a consistent recovery epoch to prove their end: a missing message alone authorizes no replacement or repeated change.
   A mailbox read completes by reaching its captured tail or proving that no matching message remains through it, never from a consumer's pending count, which can lag the stream.
   An empty subject index proves absence, not expiry; only the context's watermark decides whether to report a retention gap.

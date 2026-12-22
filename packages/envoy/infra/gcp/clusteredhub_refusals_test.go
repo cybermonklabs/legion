@@ -367,6 +367,9 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			[]string{"users[0].githubWebhook is set beside machineId"}},
 		{"a session user with no nkey", func(a *A) { a.SessionUser.NKey = "" }, "sessionUser", []string{"sessionUser.nkey is required"}},
 		{"a session user named as a user", func(a *A) { a.SessionUser.Name = "example-host-a" }, "sessionUser", []string{"name repeats users[0]"}},
+		{"a catch-up with no identity", func(a *A) { withCatchup(a).Identity = "" }, "catchup.identity", []string{"catchup.identity is required"}},
+		{"a catch-up identity of two tokens", func(a *A) { withCatchup(a).Identity = "catchup.rig" }, "catchup.identity",
+			[]string{`catchup.identity "catchup.rig" must be one NATS subject token`}},
 		// The clustered hub names its listener's user after the listener's machineId, an input the
 		// listener holds, so a user of users taking that name names the listener, as core does.
 		{"a user named after the listener's machine id", func(a *A) { a.Users[1].Name = "envoy-hub" }, "tailnet.listener",

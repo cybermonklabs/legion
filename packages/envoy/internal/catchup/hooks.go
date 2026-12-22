@@ -167,6 +167,28 @@ type hooks struct {
 	// among them, before the replica uses it, so a test sets the bus's recorder of conditional
 	// writes (bus.Client.RecordConditionalSendsForTest) on every connection the replica writes on.
 	clientDialed func(client *bus.Client)
+	// slotClock is the monotonic clock the replica's rate slots run on, nil for the process's own
+	// (processClock): a test steps it by hand at a rate of its own (catchuptest.RateClock).
+	slotClock monotonic
+	// rateSlotCreate is asked before each create of a never-written rate slot, with the slot: true
+	// sends that create as one PutKey with no expectation, as the server's fail-open check on a
+	// store error would let a create land over a value (nats-io/nats-server#9072).
+	rateSlotCreate func(slot int) (dropExpectation bool)
+	// rateSlotWriting is asked before each write of a rate slot, with the slot and the write's
+	// kind, and answers what becomes of it: sent, sent with its answer lost, or lost unsent.
+	rateSlotWriting func(slot int, kind slotWriteKind) slotFault
+	// rateSlotWritten is told what each write of a rate slot came to.
+	rateSlotWritten func(slot int, kind slotWriteKind, outcome slotOutcome)
+	// rateSlotReading answers each leader read of a rate slot in a take round in place of what the
+	// leader answered, as a deposed leader answers a revision already replaced.
+	rateSlotReading func(slot int, read slotRead) slotRead
+	// pingAnswers takes the place of the instance ids a ping of the slots' shares collected, so a
+	// test drops the replies between replicas.
+	pingAnswers func(ids []string) []string
+	// slotTarget takes the place of the share of the replica of rank among n, for each replica a
+	// take round hands slots to, where it answers true, so a test sets the holdings a settle run
+	// starts from.
+	slotTarget func(n, rank int) (int, bool)
 }
 
 func (h hooks) runStarted(ctx context.Context, request listenerwire.CatchupQueuedRequest) {
@@ -317,4 +339,24 @@ func (h hooks) servedTick(ctx context.Context, d time.Duration) (<-chan time.Tim
 	}
 	t := time.NewTimer(d)
 	return t.C, func() { t.Stop() }
+}
+
+// monotonic is the clock a replica's rate slots run on: a span that only moves forward, at the rate
+// of the process's monotonic clock, and a wake once it has passed d from now. The slots' wait,
+// renewal and cutoff rest on its rate alone, never on a wall clock, a server's timer or a clock
+// offset (R3).
+type monotonic interface {
+	Now() time.Duration
+	After(d time.Duration) <-chan struct{}
+}
+
+// processClock is the process's monotonic clock, from start.
+type processClock struct{ start time.Time }
+
+func (c processClock) Now() time.Duration { return time.Since(c.start) }
+
+func (c processClock) After(d time.Duration) <-chan struct{} {
+	ch := make(chan struct{})
+	time.AfterFunc(d, func() { close(ch) })
+	return ch
 }

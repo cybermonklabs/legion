@@ -119,6 +119,10 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 		)
 	}
 	rows = append(rows,
+		row{catchup.IdentitySetting + " unset", func(environ map[string]string) { delete(environ, catchup.IdentitySetting) }, []string{catchup.IdentitySetting}},
+		row{catchup.IdentitySetting + "=", set(catchup.IdentitySetting, ""), []string{catchup.IdentitySetting}},
+		row{catchup.IdentitySetting + "=a.b", set(catchup.IdentitySetting, "a.b"), []string{catchup.IdentitySetting}},
+		row{catchup.IdentitySetting + "=a>", set(catchup.IdentitySetting, "a>"), []string{catchup.IdentitySetting}},
 		row{catchup.ContextCapSetting + " unset", func(environ map[string]string) { delete(environ, catchup.ContextCapSetting) }, []string{catchup.ContextCapSetting}},
 		row{catchup.ContextCapSetting + "=0", set(catchup.ContextCapSetting, "0"), []string{catchup.ContextCapSetting}},
 		row{catchup.ContextCapSetting + "=1", set(catchup.ContextCapSetting, "1"), []string{catchup.ContextCapSetting}},

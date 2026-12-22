@@ -22,6 +22,9 @@ const (
 	servingSendConn
 	// servingRecordForm holds while every record the replica reads is of a form it knows.
 	servingRecordForm
+	// servingReplyPrefix holds while the hub lets the answering connection take answers under the
+	// reply prefix the catch-up identity names (checkReplyPrefix).
+	servingReplyPrefix
 	servingCauses
 )
 
@@ -35,6 +38,8 @@ func (c servingCause) String() string {
 		return "sending_connection"
 	case servingRecordForm:
 		return "record_form"
+	case servingReplyPrefix:
+		return "reply_prefix"
 	}
 	return fmt.Sprintf("cause_%d", c)
 }

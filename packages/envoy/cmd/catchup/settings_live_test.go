@@ -47,6 +47,7 @@ var credentialHealthURL = (&url.URL{Scheme: "http", User: url.UserPassword("oper
 // for a required row its absence.
 var malformed = map[string][]string{
 	catchup.NATSURLsSetting:           {unset, "", " , ", "nats://127.0.0.1:99999", "http://127.0.0.1:4222", "nats://user@127.0.0.1:4222/@path"},
+	catchup.IdentitySetting:           {unset, "", "catchup.rig", "catchup-*", "catchup rig"},
 	catchup.NATSTokenFileSetting:      {unset, "", "/nonexistent/catchup-token", "<an empty file>"},
 	catchup.HealthPortSetting:         {"", "0", "65536", "99999", "-1", "http"},
 	catchup.ContextCapSetting:         {unset, "", "0", "1", "-2", "two", "+3", " 4", "65"},
@@ -245,6 +246,7 @@ func validSettings(t *testing.T) map[string]string {
 	}
 	return map[string]string{
 		catchup.NATSURLsSetting:      "nats://" + testport.Refused(t),
+		catchup.IdentitySetting:      "catchup-test",
 		catchup.NATSTokenFileSetting: writeFile(t, "token", "a.projected.token"),
 		catchup.HealthPortSetting:    port,
 		catchup.ContextCapSetting:    "2",

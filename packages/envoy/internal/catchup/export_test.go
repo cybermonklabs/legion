@@ -184,6 +184,12 @@ func LeaseHooksForTest(cfg Config) Hooks {
 // HandlersRunning is how many of s's endpoint handlers run now.
 func HandlersRunning(s *Service) int64 { return s.inFlight.Load() }
 
+// SlotCoverForTest reports whether s covers its rate slot slot now, by its own slot clock
+// (rateSlots.coversSlot).
+func SlotCoverForTest(s *Service, slot int) bool {
+	return s.slots.coversSlot(slot, s.slots.clock.Now())
+}
+
 // OwedObservationsRunning is how many of s's tail checks' oldest-owed observations run now, each
 // counted from before its check's answer, and false for a service whose Config SetHooks did not
 // give the count.

@@ -181,6 +181,10 @@ type replica struct {
 // replicaConfig is what a replica runs with beyond the cluster's environment.
 type replicaConfig struct {
 	hooks catchup.Hooks
+	// slots are the replica's rate slots' hooks, its slot clock among them.
+	slots catchup.SlotHooks
+	// step is the replica's reader of Dispatch's native removal step, catchuptest.StepOn when nil.
+	step catchup.DispatchStep
 	// now is the replica's clock, time.Now when nil.
 	now func() time.Time
 	// histories is the replica's reader of the sessions' verified transition histories, a fresh
@@ -254,6 +258,10 @@ func (r *rig) made(name string, member int, config replicaConfig) *replica {
 			c.HubGate = config.hubGate
 		}
 		catchup.SetHooks(c, config.hooks)
+		catchup.SetSlotHooks(c, config.slots)
+		if config.step != nil {
+			c.Step = config.step
+		}
 	}, env...)
 	if config.responseThreshold != 0 {
 		catchup.SetResponseThresholdForTest(service, config.responseThreshold)

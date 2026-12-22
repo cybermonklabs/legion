@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/pulumi/pulumi-go-provider/infer"
@@ -29,6 +30,7 @@ import (
 // name the pod renders to a row of that table.
 const (
 	catchupNATSURLsSetting          = "ENVOY_CATCHUP_NATS_URLS"
+	catchupIdentitySetting          = "ENVOY_CATCHUP_IDENTITY"
 	catchupNATSTokenFileSetting     = "ENVOY_CATCHUP_NATS_TOKEN_FILE"
 	catchupHealthPortSetting        = "ENVOY_CATCHUP_HEALTH_PORT"
 	catchupContextCapSetting        = "ENVOY_CATCHUP_CONTEXT_CAP"
@@ -101,6 +103,12 @@ type ClusteredHubCatchupArgs struct {
 	// without authCallout, whose auth service alone admits a token, and holding whitespace or a
 	// control character anywhere, since the broker trims its own audience.
 	NatsAudience string `pulumi:"natsAudience"`
+	// The catch-up identity that the deployed grant of catchup-answer names,
+	// ENVOY_CATCHUP_IDENTITY: the answering connection takes the answers to its own requests under
+	// _INBOX_envoy.catchup.<identity>, the one inbox family that grant lets it subscribe, and a
+	// replica whose identity the grant does not name serves nothing. Required, one NATS subject
+	// token; the deployment that first runs catch-up gives it the identity its grant names.
+	Identity string `pulumi:"identity"`
 	// The cap must be from 2 to listenerwire.CatchupSlotsMax, as envoy-catchup requires.
 	ContextCap int `pulumi:"contextCap"`
 	// D, Q and R, each a Go duration such as 5m: ENVOY_CATCHUP_READ_BOUND,
@@ -156,7 +164,7 @@ func catchupSeedFields(c *ClusteredHubCatchupArgs) []struct{ path, value string 
 		return nil
 	}
 	fields := []struct{ path, value string }{
-		{"catchup.image", c.Image}, {"catchup.natsAudience", c.NatsAudience},
+		{"catchup.image", c.Image}, {"catchup.natsAudience", c.NatsAudience}, {"catchup.identity", c.Identity},
 	}
 	for _, d := range []struct {
 		path  string
@@ -175,7 +183,8 @@ func catchupSeedFields(c *ClusteredHubCatchupArgs) []struct{ path, value string 
 
 // newClusteredHubCatchup resolves the catch-up service: nil without catchup. It refuses, each a
 // core.InputError naming the input, an image not pinned by digest, fewer than two replicas, no
-// natsAudience, one without authCallout or one checkNatsAudience refuses, a context cap below two
+// natsAudience, one without authCallout or one checkNatsAudience refuses, no identity or one that is
+// not one NATS subject token, a context cap below two
 // or above listenerwire.CatchupSlotsMax, a duration that is not a Go duration at or above its row's
 // minimum, a page bound below one byte, the sender limit core.CheckSenderLimit refuses, and a
 // dispatchHealthUrl that is not an absolute http or https URL with a host and no user. The rule
@@ -185,8 +194,8 @@ func catchupSeedFields(c *ClusteredHubCatchupArgs) []struct{ path, value string 
 // these.
 //
 // The environment holds the rows in the table's order: the hub's client Service as the store
-// account's servers, the token file at natsTokenFile, the health port, the context cap and the
-// drain limit the pod's grace holds, and each optional row exactly when it is given.
+// account's servers, the identity, the token file at natsTokenFile, the health port, the context
+// cap and the drain limit the pod's grace holds, and each optional row exactly when it is given.
 func newClusteredHubCatchup(args *ClusteredNatsHubArgs, s clusteredHubSettings) (*clusteredHubCatchup, error) {
 	c := args.Catchup
 	if c == nil {
@@ -209,6 +218,13 @@ func newClusteredHubCatchup(args *ClusteredNatsHubArgs, s clusteredHubSettings) 
 	if err := checkNatsAudience("catchup.natsAudience", c.NatsAudience); err != nil {
 		return nil, err
 	}
+	if c.Identity == "" {
+		return nil, core.InputErrorf("catchup.identity", "catchup.identity is required: the catch-up identity the deployed grant of catchup-answer names, under whose reply prefix envoy-catchup takes the answers to its own requests as %s", catchupIdentitySetting)
+	}
+	if strings.ContainsAny(c.Identity, ".*> \t\r\n") {
+		return nil, core.InputErrorf("catchup.identity", "catchup.identity %q must be one NATS subject token, with no dot, wildcard or white space: envoy-catchup reads it as %s and refuses to start on any other",
+			c.Identity, catchupIdentitySetting)
+	}
 	if c.ContextCap < clusteredHubCatchupMinContextCap {
 		return nil, core.InputErrorf("catchup.contextCap", "catchup.contextCap %d must be at least %d: %s, the most contexts one session holds at once, which envoy-catchup requires",
 			c.ContextCap, clusteredHubCatchupMinContextCap, catchupContextCapSetting)
@@ -219,6 +235,7 @@ func newClusteredHubCatchup(args *ClusteredNatsHubArgs, s clusteredHubSettings) 
 	}
 	env := []string{
 		catchupNATSURLsSetting + "=" + s.serviceURL,
+		catchupIdentitySetting + "=" + c.Identity,
 		catchupNATSTokenFileSetting + "=" + natsCredentialDir + "/" + natsTokenFile,
 		catchupHealthPortSetting + "=" + strconv.Itoa(clusteredHubCatchupHealthPort),
 		catchupContextCapSetting + "=" + strconv.Itoa(c.ContextCap),

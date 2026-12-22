@@ -279,6 +279,10 @@ func (c collector) scan(ctx context.Context) (*collectionPass, error) {
 		if _, generation := listenerwire.ParseCatchupGenerationKey(key); generation || key == native.ContextSyncKey || key == listenerwire.CatchupServedKey {
 			continue
 		}
+		// A rate slot key (R3) is no context's key and lives for the bucket's life.
+		if _, slot := parseRateSlotKey(key); slot {
+			continue
+		}
 		// A session's read-fence key names no head; deleteReadFence removes it with the session's
 		// last head.
 		if token, _, _ := strings.Cut(key, "."); token == native.ContextReadFenceKeyToken {

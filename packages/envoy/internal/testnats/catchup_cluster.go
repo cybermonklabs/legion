@@ -303,16 +303,20 @@ func (c *CatchupCluster) reportOutOfRoom(t testing.TB) {
 
 // CatchupAnswererGrant is the grant the catch-up cluster's callout gives an answering user
 // (natscred.CatchupAnswerUser): it publishes answers, on catchupImportReplies and envoyInboxes,
-// the frames of a sending connection on the session live subjects, and the request for its own
-// user on $SYS.REQ.USER.INFO, and subscribes only to the catch-up endpoints, the NATS Services
-// discovery subjects ($SRV.>) and its identity's own replies (CatchupReplyPrefix), where that
-// request's answer comes.
+// the frames of a sending connection on the session live subjects, the request for its own user on
+// $SYS.REQ.USER.INFO and the ping of catch-up's replicas on $SRV.PING.envoy-catchup, and
+// subscribes only to the catch-up endpoints, the NATS Services discovery subjects ($SRV.>) and its
+// identity's own replies (CatchupReplyPrefix), where those requests' answers come.
 func CatchupAnswererGrant() Grant {
 	return Grant{
-		Publish:   GrantRules{Allow: []string{catchupImportReplies, envoyInboxes, native.SessionLivePrefix + ">", "$SYS.REQ.USER.INFO"}},
+		Publish:   GrantRules{Allow: []string{catchupImportReplies, envoyInboxes, native.SessionLivePrefix + ">", "$SYS.REQ.USER.INFO", catchupPing}},
 		Subscribe: GrantRules{Allow: []string{native.CatchupPrefix + ">", "$SRV.>", CatchupReplyPrefix + ".>"}},
 	}
 }
+
+// catchupPing is the NATS Services ping of the catch-up service, envoy-catchup, through which a
+// replica counts the replicas that share the rate slots.
+const catchupPing = "$SRV.PING.envoy-catchup"
 
 // CatchupStorageGrant is the grant the catch-up cluster's callout gives a storage user
 // (natscred.CatchupStoreUser): it publishes the live subjects, the queue subjects of

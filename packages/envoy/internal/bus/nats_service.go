@@ -7,12 +7,21 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/micro"
 )
+
+// ErrPingRefused is PingService's refusal by the server: of the subscription of its reply inbox,
+// which the client's inbox prefix names (WithInboxPrefix), or of the publish of its ping. It wraps
+// the server's own text, which names the subject it refused.
+var ErrPingRefused = errors.New("bus: the server refused the ping's reply inbox or its publish")
 
 // ServiceConfig names a service: its name and version (a semantic version), which NATS Services'
 // discovery requests answer, its description, and the queue group each of its endpoints
@@ -108,6 +117,90 @@ func (s *Service) Stop() error {
 	s.cancel()
 	if err := s.service.Stop(); err != nil {
 		return fmt.Errorf("bus: stop the NATS service: %w", err)
+	}
+	return nil
+}
+
+// ID is the instance id NATS Services' discovery names the service by, which its answers to
+// $SRV.PING, $SRV.INFO and $SRV.STATS carry: one for each AddService, so a service added again on
+// the same connection has another.
+func (s *Service) ID() string { return s.service.Info().ID }
+
+// PingService asks NATS Services' discovery which instances of the service name answer
+// ($SRV.PING.<name>), and answers the id of each one whose answer arrives within wait of the ping,
+// each once, in sorted order; an answer that names another service is left out. The answers come
+// to one inbox under the client's inbox prefix. The server reports its refusal of that inbox's
+// subscription, or of the ping's publish, on the connection and in no answer, so each is sent and
+// flushed before the next step, and a refusal of either is ErrPingRefused, with nothing collected.
+// ctx bounds the flushes and the wait.
+func (c *Client) PingService(ctx context.Context, name string, wait time.Duration) ([]string, error) {
+	named := func(err error) error { return fmt.Errorf("bus: ping the NATS service %s: %w", name, err) }
+	conn, err := c.liveConnection()
+	if err != nil {
+		return nil, named(err)
+	}
+	inbox := conn.NewInbox()
+	before := conn.LastError()
+	sub, err := conn.SubscribeSync(inbox)
+	if err != nil {
+		return nil, named(Reconnecting(err))
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+	if err := c.flushRefusing(ctx, conn, before, func(err error) bool {
+		refusal, ok := readSubscriptionRefusal(err)
+		return ok && refusal.subject == inbox
+	}); err != nil {
+		return nil, named(err)
+	}
+	ping, err := micro.ControlSubject(micro.PingVerb, name, "")
+	if err != nil {
+		return nil, named(err)
+	}
+	before = conn.LastError()
+	if err := conn.PublishRequest(ping, inbox, nil); err != nil {
+		return nil, named(Reconnecting(err))
+	}
+	sent := time.Now()
+	if err := c.flushRefusing(ctx, conn, before, func(err error) bool {
+		subject, ok := RefusedPublishSubject(err)
+		return ok && subject == ping
+	}); err != nil {
+		return nil, named(err)
+	}
+	collect, cancel := context.WithDeadline(ctx, sent.Add(wait))
+	defer cancel()
+	var ids []string
+	for {
+		msg, err := sub.NextMsgWithContext(collect)
+		if err != nil {
+			break
+		}
+		var answer micro.Ping
+		if json.Unmarshal(msg.Data, &answer) != nil || answer.Type != micro.PingResponseType || answer.Name != name || answer.ID == "" {
+			continue
+		}
+		if !slices.Contains(ids, answer.ID) {
+			ids = append(ids, answer.ID)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, named(err)
+	}
+	slices.Sort(ids)
+	return ids, nil
+}
+
+// flushRefusing flushes conn under ctx (flushBound) and answers ErrPingRefused, with the server's
+// text, where the error conn recorded since before is one refused says is the refusal of what the
+// caller just sent.
+func (c *Client) flushRefusing(ctx context.Context, conn *nats.Conn, before error, refused func(error) bool) error {
+	flushCtx, cancel := c.flushBound(ctx)
+	defer cancel()
+	if err := conn.FlushWithContext(flushCtx); err != nil {
+		return Reconnecting(err)
+	}
+	if after := conn.LastError(); !sameError(after, before) && refused(after) {
+		return fmt.Errorf("%w: %w", ErrPingRefused, after)
 	}
 	return nil
 }

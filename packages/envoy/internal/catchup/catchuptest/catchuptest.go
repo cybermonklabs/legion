@@ -250,7 +250,8 @@ func EndpointSubjects() []string {
 }
 
 // Environ is the catch-up program's environment for cluster: the URL of each of its members, the
-// file holding the cluster's token, which its callout admits as either catch-up kind
+// catch-up identity its answering grant names (testnats.CatchupIdentity), the file holding the
+// cluster's token, which its callout admits as either catch-up kind
 // (testnats.CatchupCluster.TokenFile), the context cap ContextCap, and the /healthz address of a
 // fake Dispatch that reports the native removal step on (DispatchStepOn), then each name=value of
 // extra, whose entry for a name wins over one before it (catchup.ReadSettings).
@@ -258,6 +259,7 @@ func Environ(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) []
 	t.Helper()
 	environ := []string{
 		catchup.NATSURLsSetting + "=" + cluster.URL(),
+		catchup.IdentitySetting + "=" + testnats.CatchupIdentity,
 		catchup.NATSTokenFileSetting + "=" + cluster.TokenFile(),
 		catchup.ContextCapSetting + "=" + strconv.Itoa(ContextCap),
 		catchup.DispatchHealthURLSetting + "=" + DispatchStepOn(t).URL,

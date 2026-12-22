@@ -328,6 +328,7 @@ func TestTheStartRefusesAnEffectiveBurstAbove2000(t *testing.T) {
 	environ := func(sender ...string) []string {
 		return append([]string{
 			catchup.NATSURLsSetting + "=nats://127.0.0.1:4222",
+			catchup.IdentitySetting + "=catchup-test",
 			catchup.NATSTokenFileSetting + "=" + tokenFile,
 			catchup.ContextCapSetting + "=2",
 		}, sender...)
@@ -394,7 +395,7 @@ func TestStartRefusesAPageBoundBelowOneSourceAtTheDeployedLimit(t *testing.T) {
 func TestANewReplicaServesItsContextRecordsSeriesBeforeItStarts(t *testing.T) {
 	service, err := catchup.New(catchup.Config{
 		Settings: catchup.Values{
-			NATSURLs: []string{"nats://127.0.0.1:4222"}, NATSTokenFile: "token",
+			NATSURLs: []string{"nats://127.0.0.1:4222"}, Identity: "catchup-test", NATSTokenFile: "token",
 			HealthPort: 8080, ContextCap: 2, ReadBound: time.Minute, MaxQueueAge: time.Minute,
 			ResponseThreshold: time.Hour, DrainLimit: time.Second, LandingWait: time.Second,
 		},

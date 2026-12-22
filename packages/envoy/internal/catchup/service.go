@@ -144,6 +144,9 @@ type Service struct {
 	// hubGate makes the gate of the hub check (Config.HubGate), and hub is that check (checkHub).
 	hubGate bus.HubGateMaker
 	hub     hubCheck
+	// slots are the replica's leased rate slots (rateSlots), which its loop takes and renews
+	// while it serves.
+	slots *rateSlots
 	// workMu orders the starts and stops of the queue's and the owner retirements' consumptions
 	// (takeWork, dropWork), which run only while the replica serves.
 	workMu sync.Mutex
@@ -324,6 +327,16 @@ func New(cfg Config) (*Service, error) {
 	// A replica serves only once its start check and the first run of its hub check have passed.
 	s.gate.notHolding[servingStartWait] = true
 	s.gate.notHolding[servingHubCheck] = true
+	s.gate.notHolding[servingReplyPrefix] = true
+	slotClock := cfg.hooks.slotClock
+	if slotClock == nil {
+		slotClock = processClock{start: time.Now()}
+	}
+	s.slots = newRateSlots(s, slotClock)
+	s.onStopServing(s.slots.dropAll)
+	s.registry.NewGaugeFunc(SlotsHeldSeries, "Rate slots the replica holds inside their cutoffs now, 0 while it holds none.", func() int64 {
+		return int64(s.slots.held(slotClock.Now()))
+	})
 	s.onStopServing(func(context.Context) { s.goTracked(s.dropWork) })
 	s.registry.NewGaugeFunc(StartWaitingSeries, "1 while the replica's hub check passes and it waits at its start for Dispatch to report its native removal step on or for fan-out to own its partitions, 0 otherwise.", func() int64 {
 		if s.causeHolds(servingHubCheck) {
@@ -429,7 +442,7 @@ func (s *Service) start(ctx context.Context) error {
 	if s.hooks.answerURLs != nil {
 		answerURLs = s.hooks.answerURLs
 	}
-	answer, err := s.connect(answerURLs, ServiceName+"-answer", IdentityAnswer, bus.WithConnectInBackground(), bus.WithoutStreamSubjects())
+	answer, err := s.connect(answerURLs, ServiceName+"-answer", IdentityAnswer, bus.WithConnectInBackground(), bus.WithoutStreamSubjects(), bus.WithInboxPrefix(catchupReplyPrefix(s.settings.Identity)))
 	if err != nil {
 		return err
 	}
@@ -459,6 +472,14 @@ func (s *Service) start(ctx context.Context) error {
 		return err
 	}
 	s.checkHub(ctx)
+	if err := s.checkReplyPrefix(ctx, answer); err != nil {
+		return err
+	}
+	slotsCtx, stopSlots := serviceboot.FromStop(context.WithoutCancel(ctx), s.stop)
+	s.goTracked(func() {
+		defer stopSlots()
+		s.slots.run(slotsCtx)
+	})
 	for _, client := range []*bus.Client{store, answer} {
 		watchCtx, stopWatching := serviceboot.FromStop(context.WithoutCancel(ctx), s.stop)
 		s.goTracked(func() {
@@ -466,6 +487,11 @@ func (s *Service) start(ctx context.Context) error {
 			s.watchHub(watchCtx, client)
 		})
 	}
+	prefixCtx, stopPrefix := serviceboot.FromStop(context.WithoutCancel(ctx), s.stop)
+	s.goTracked(func() {
+		defer stopPrefix()
+		s.watchReplyPrefix(prefixCtx, answer)
+	})
 	budget, err := senderbudget.New(store, s.guardAPI(store), senderbudget.Limit{PerMinute: s.settings.SenderMessagesPerMinute, Burst: s.settings.SenderMessageBurst}, s.now)
 	if err != nil {
 		return &startRefusal{err}
@@ -850,7 +876,7 @@ func (s *Service) Handler() http.Handler {
 			}
 			health := s.Health()
 			status := http.StatusOK
-			if health.Status == listenerwire.HealthUnhealthy || (path == "/readyz" && (health.Status != listenerwire.HealthHealthy || !s.causeHolds(servingHubCheck))) {
+			if health.Status == listenerwire.HealthUnhealthy || (path == "/readyz" && (health.Status != listenerwire.HealthHealthy || !s.causeHolds(servingHubCheck) || !s.causeHolds(servingReplyPrefix))) {
 				status = http.StatusServiceUnavailable
 			}
 			w.Header().Set("Content-Type", "application/json")

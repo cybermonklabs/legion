@@ -52,7 +52,7 @@ func TestTheInPackageTestServiceSetsItsHubRule(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	settings := Values{
-		NATSURLs: []string{url}, NATSTokenFile: "token",
+		NATSURLs: []string{url}, Identity: "catchup-test", NATSTokenFile: "token",
 		HealthPort: 8080, ContextCap: 2, ReadBound: time.Minute, MaxQueueAge: time.Minute,
 		ResponseThreshold: time.Hour, DrainLimit: time.Second, LandingWait: time.Second,
 	}
