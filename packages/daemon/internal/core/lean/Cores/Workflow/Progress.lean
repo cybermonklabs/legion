@@ -4,18 +4,16 @@ import Cores.Workflow.Rows.Inputs
 /-!
 # Progress: after every fact, every open task of an issue that wants agents has a next move
 
-INFRA-6532, shape A as LEGION agreed it on 2026-12-17 at 22:45Z (dispatch://INFRA-3570/comment/09acc0d3-4179-4a5c-b1ec-ff50373308a7,
-the operator's frame of 22:17Z: "the model makes guarantees about the correctness of the system, and not just that it
-happens to match the code"), with M8 as LEGION decided it at 23:07Z.
+The guarantee is about the correctness of the system, each part of it named by a requirement (the R numbers below),
+and not only that the model matches the code.
 
 A **fact** is what the engine applies to one issue in one transaction (`Fact.lean`, shared with the no-obsolete-hold
 invariant): its acts (the engine's writes, `EngineWrite`, and the core's events), then its close, in the order Go runs
-it with LEGION's fix of the held start (`closeFact`: `workflow/run_end.go:161-197` and
-`corerun/workflowcore/events.go:65-81` at #10082's head 0d2156a2, the hand-offs before the `AgentAvailable` as on main,
-`run_end.go:125-144` at 6ad3bb3e; Main's decisions of 2026-12-18 and 2026-12-19): the core's `Settle`, the engine's acts
-at the end of that apply and the hand-offs they queued (`CloseAct`: the run ends and starts the `Settle` queued, the start
-of each task it made ready, and the hand-off of each start queued), `AgentAvailable` at the issue's generation, then the
-engine's acts after it (that apply's end and the hand-off of each start it queues).
+it (`closeFact`: the engine's `SettleFact`, `workflow/run_end.go`, which gives the hand-offs before the
+`AgentAvailable`): the core's `Settle`, the engine's acts at the end of that apply and the hand-offs they queued
+(`CloseAct`: the run ends and starts the `Settle` queued, the start of each task it made ready, and the hand-off of each
+start queued), `AgentAvailable` at the issue's generation, then the engine's acts after it (that apply's end and the
+hand-off of each start it queues).
 
 A task is **open** when the core has not finished it: it is not verifying or done, and its own pull request did not
 merge to main after its steps passed (`Finished`, which is the copy's `inputDone`: R7, R12, R24).
@@ -27,7 +25,7 @@ lemmas, `ProgressRelease.lean`):
 - M2 `held`: the start is held because its agent does another step (R6; the held start row of R7,
   dispatch://INFRA-6532/ask/bbf64aa1-900e-47bb-9c09-b7d4782148d2): something holds the agent (`Blocked`: a running step,
   or an earlier held start), and each task that holds that agent can move itself. A held start whose agent is free is
-  no move (Main, 2026-12-19): the close's last `AgentAvailable` leaves none (`HeldBlocked`).
+  no move: the close's last `AgentAvailable` starts it (doc.go:405-408) and leaves none (`HeldBlocked`).
 - M3 `report`: the run of its step is open and its report is owed (R17, R34, R42's silence sweep).
 - M4 `read`: the read of its own head is due (R24).
 - M5 `join`: its join is asked (R8, R24).
@@ -36,9 +34,10 @@ lemmas, `ProgressRelease.lean`):
 - M7 `notice`: a notice is owed to someone who can act (R13, R42), under the hypothesis `reaches` that the notice reaches
   them, which the notice core proves (t-notices).
 - M8 `mergeQueued`: its merge waits in GitHub's merge queue (R13: "It waits for what GitHub waits for"; R40 and R42 put
-  a queue entry still for 180 minutes on the controller's list). LEGION, 2026-12-17 23:07Z.
+  a queue entry still for 180 minutes on the controller's list). A merging place takes only a merge already made
+  (doc.go:703-706).
 - M6 `needsWait` and M9 `startReady` (R7): a task that has not started waits on a need that can move, or, every need
-  done, the engine starts it (Main, 2026-12-18).
+  done, the engine starts it (`startReady`, `workflow/tasks.go`).
 - `heldByVerifying`: it waits for the verifying that holds its rejoin or its return (`WaitVerifying`), and a task
   verifies, so its move is the end of that verifying: the owner's decided wait 1, merged work with a check not yet
   passed, on the controller's hourly list for 24 hours.
@@ -197,8 +196,8 @@ inductive NoticeOwed (s : State) (t : Task) : Notice → Prop
       NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePullRequestMissing, task := t.id, place := t.«at» }
   /-- R24: the task stands at its merge and its own pull request merged into another issue's branch, which is no merge
   of its work; the engine tells the architect (`workflow/pullrequest.go:1062-1064` at daemon-cutover 8ddf85a2). The
-  task's own pull request, as the move into a merge reads it since the take rule (LEGION 2026-12-18 01:51Z, which #10082
-  carries: `enterReady` reads `t.pullState` and `t.pullMergedIntoIssueBase`). -/
+  task's own pull request, as the move into a merge reads it (doc.go:713-717: `enterReady` reads `t.pullState` and
+  `t.pullMergedIntoIssueBase`). -/
   | mergedIntoIssueBase : Idle t → phaseAt t = Merging → t.pullState = PullRequestMerged →
       t.pullMergedIntoIssueBase = true →
       NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePhaseFinished, task := t.id, place := t.«at» }
@@ -208,16 +207,17 @@ inductive NoticeOwed (s : State) (t : Task) : Notice → Prop
   `TellCloseHolds`, `workflow/core_doors.go`, and `takeMerge`, `workflow/pullrequest.go`). -/
   | closeHeld : Idle t → phaseAt t = Merging → onMainByOwnPullRequest t = true → s.closeHeld = true →
       NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePhaseFinished, task := t.id, place := t.«at» }
-  /-- R13 (LEGION 2026-12-18 08:34Z, decision 7): the task stands at its merge and its own pull request closed unmerged:
-  the engine tells the architect once at the close (`pr-closed-unmerged`, or `pr-closed-others-open` where another open
-  pull request holds the close; `workflow/pullrequest.go:1663-1687, 1937-1938` at daemon-cutover 3e5132c7), whose
-  decision it is to reopen, reassign or cancel (`:1616-1618`). -/
+  /-- R13 (`lastClosed` and `tellOthersOpen`, `workflow/pullrequest.go`): the task stands at its merge and its own pull
+  request closed unmerged: the engine tells the architect once at the close (`pr-closed-unmerged`, or
+  `pr-closed-others-open` where another open pull request holds the close;
+  `workflow/pullrequest.go:1663-1687, 1937-1938` at daemon-cutover 3e5132c7), whose decision it is to reopen, reassign
+  or cancel (`:1616-1618`). -/
   | pullRequestClosed : Idle t → phaseAt t = Merging → t.pullState = PullRequestClosed →
       NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePullRequestClosed, task := t.id, place := t.«at» }
 
-/-- M8 (LEGION, 2026-12-17 23:07Z): the task stands at its merge and its own pull request is open, so its merge waits
-for GitHub's merge queue (R13); a queue entry still for 180 minutes is on the controller's list (R40, R42). The task's
-own pull request, as the move into a merge reads it since the take rule (LEGION 2026-12-18 01:51Z). -/
+/-- M8: the task stands at its merge and its own pull request is open, so its merge waits for GitHub's merge queue (R13;
+a merging place takes only a merge already made, doc.go:703-706); a queue entry still for 180 minutes is on the
+controller's list (R40, R42). The task's own pull request, as the move into a merge reads it (doc.go:703-704). -/
 def MergeQueued (_s : State) (t : Task) : Prop :=
   Idle t ∧ phaseAt t = Merging ∧ t.pullState = PullRequestOpen
 
@@ -229,11 +229,12 @@ instance (s : State) (t : Task) : Decidable (MergeQueued s t) := by unfold Merge
 inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   /-- M1: its start is owed. This counts row 3's wait (`RefusedStart`): a start the engine refused because the
   deployment no longer defines the step's role or model stays owed, the controller told once, and the step waits for
-  the deployment or a plan version to define its role again (LEGION 2026-12-19 04:37Z). -/
+  the deployment or a plan version to define its role again (`refuseLostStart`, `workflow/core_doors.go`;
+  doc.go:444-446). -/
   | owed {t : Task} : Idle t → StartOwed s t → NextMove reaches s t
   /-- M2: the held start's agent is held (`Blocked`: an occupant of the running steps, or an earlier held start, holds
-  it; Main's decision of 2026-12-19, LEGION's held-start fix: a held start whose agent is free is no move, as no fact
-  starts it before the next one), and each task that holds it can move. The blockers are well founded: an earlier held
+  it; a held start whose agent is free is no move, as no fact starts it before the next one, doc.go:405-408), and each
+  task that holds it can move. The blockers are well founded: an earlier held
   start that blocks `t` stands at a lower index (`EarlierHolds`: `j < i`), and its task's move is a smaller `NextMove`
   (the type is inductive), so every chain of held starts blocking each other is finite and ends in a held start a
   running step blocks, whose task moves (`HeldChain.chain_ends`); no held start blocks itself through a chain
@@ -270,7 +271,7 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   `record/project.go`; the same on main 6ad3bb3e, `engine_phase_start.go:425-427`, `project.go:2074, 2078`). -/
   | startReady {t : Task} : s.lingers = false → Unstarted t → (∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
       NextMove reaches s t
-  /-- The verifying holds it (LEGION's rule and ruling (a)): it passed, or runs and waited for its
+  /-- The verifying holds it (doc.go:760-762): it passed, or runs and waited for its
   attestation, and now waits for the verifying that holds its rejoin or its return (`WaitVerifying`, Go's
   `waitVerifying`), and a task verifies; the settle after that verifying ends gives it back its wait
   (`releaseVerifying`). Its move is the end of that verifying: the owner's decided wait 1, merged work with a check
@@ -325,8 +326,8 @@ re-admission's carry hold it too, `workflow/plan_sinks.go`), whose Go test is `T
 (`corerun/workflowcore/merge_contract_test.go`). A plan whose needs are recorded loads, whatever its sinks
 (`TestTheLoaderLoadsAPlanWhoseNeedsAreRecorded`), so for it the contract rests on intake and the writers, not on the load:
 rows of such a plan with several sinks, written past the writers, would load. The loader gives a plan of several sinks
-otherwise only of an issue in verifying or at done, or
-one whose one sink at its merge takes the merge with every other sink done (LEGION, 2026-12-20), where no task runs at a
+otherwise only of an issue in verifying or at done, or one whose one sink at its merge takes the merge with every other
+sink done (`record.MergingTaskOf`, `record/plan.go`), where no task runs at a
 place that is no merge, so the contract asks one sink only where the merge is ahead. The one exception is the delivery of
 an owe (`EventDelivered`): the load gives it the state of a held issue, plan and all, since it closes the owe its effect
 id names and steps no work of the issue, and a refused delivery would leave the owe open with nothing to close it
@@ -418,12 +419,12 @@ def NoHolds (s : State) : Prop :=
 
 /-! ## What a task carries from one fact to the next -/
 
-/-- What a running task that waits for nothing carries between facts, which the next fact's settle cannot recompute:
-its owed start (M1), the open run of its step (M3, or the report taken that M7 and M8 read), its acceptance, its
-merge into another issue's branch (M7), its merge whose own pull request is open (M8: a new pull request of the task
-after a closed one, Main 2026-12-18), or that it has not started (place 0: M6's wait on its needs, or the engine's
-start of it, M9). The merge cases read the task's own pull request, as the move into a merge does since the take rule
-(LEGION 2026-12-18 01:51Z, which #10082 carries). -/
+/-- What a running task that waits for nothing carries between facts, which the next fact's settle cannot recompute: its
+owed start (M1), the open run of its step (M3, or the report taken that M7 and M8 read), its acceptance, its merge into
+another issue's branch (M7), its merge whose own pull request is open (M8: a new pull request of the task after a closed
+one, since PullState is the pull request of its own branch, doc.go:82), or that it has not started (place 0: M6's wait
+on its needs, or the engine's start of it, M9). The merge cases read the task's own pull request, as the move into a
+merge does (doc.go:703-704, 713). -/
 def IdleCarried (s : State) (t : Task) : Prop :=
   StartOwed s t ∨ OpenRunAt s t ∨ phaseAt t = Accepting ∨
     (phaseAt t = Merging ∧ t.pullState = PullRequestMerged ∧ t.pullMergedIntoIssueBase = true) ∨
@@ -644,8 +645,8 @@ def ActsOK (stepFn : State → Event → State × List Effect) (guard : State �
     (∃ Q R, EngineWrite s s' Q R ∧ Contract s' ∧ NoHolds s' ∧ Occupants s' ∧
       ActsOK stepFn guard final s' ((P ++ Q).filter fun p => p ∉ R) acts)
 
-/-- The contract on the close of a fact, from the state `s` its acts left (`closeFact`, `Fact.lean`), in the order of
-LEGION's fix of the held start (Main's decision of 2026-12-19): the `Settle` mints ids above 0; the engine's acts `mid`
+/-- The contract on the close of a fact, from the state `s` its acts left (`closeFact`, `Fact.lean`), in Go's order (the
+engine's `SettleFact`, `workflow/run_end.go`): the `Settle` mints ids above 0; the engine's acts `mid`
 (the end of its apply and every hand-off it queued) are `CloseAct`s meeting the contract on acts, which gives every start
 they owe before the `AgentAvailable` (`ActsOK`: none owed at its end); the `AgentAvailable` mints ids above 0; and the
 engine's acts `post` after it (that apply's own end) are `AvailAct`s meeting the contract on acts; and `mid` is in Go's
