@@ -1215,8 +1215,9 @@ type Store interface {
 	PlanAdded(ctx context.Context, tx pgx.Tx, issue string, generation uint64, artifactID string, version int) ([]string, error)
 	// CarryPlan copies each version with its givers, added-task records and defined roles.
 	// With carried, tasks retain their places, holds, counts, branches, joins and waiting starts,
-	// and the generation retains every branch name it gave. Without carried, tasks wait at no act
-	// with cleared runtime state. It writes nothing where from has no plan rows.
+	// the generation retains every branch name it gave, and each task keeps its taken-merge witness
+	// (TakenMergeSource), the one task of a run with no plan rows too. Without carried, tasks wait at
+	// no act with cleared runtime state. Nothing else is written where from has no plan rows.
 	CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error
 	// MarkEndedUnmerged marks each of tasks of the plan of issue at generation as carried from an
 	// ended change whose work did not merge (PlanTask.EndedUnmerged), the write the next change a

@@ -1695,11 +1695,12 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 // holds, counts, branches, joins, the base each task started on (PlanTask.StartedBase), the start
 // a step waiting for its join keeps, and each task's witness that its work is on main
 // (TakenMergeSource, carryTakenMerges: a task that keeps another witness on generation to fails the
-// carry); a step's wait for its agent is the workflow core's, of the generation that opened it, and
-// is not carried, and neither is the task an earlier generation's verifying stood over
-// (PlanTask.VerifyingOver): the new generation's own entry into verifying names its own. The issue
-// retains its own wait for children.
-// Without carried, tasks wait at no act with cleared runtime state.
+// carry), which a carried run with no plan rows keeps too, the one thing its carry writes; a step's
+// wait for its agent is the workflow core's, of the generation that opened it, and is not carried,
+// and neither is the task an earlier generation's verifying stood over (PlanTask.VerifyingOver): the
+// new generation's own entry into verifying names its own. The issue retains its own wait for
+// children. Without carried, tasks wait at no act with cleared runtime state, and nothing is
+// written where from has no plan rows.
 // Runs retain their own start counts, and KeyNames remains the issue's across generations.
 func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error {
 	describe := fmt.Sprintf("carry the plan of %s from generation %d to %d", issue, from, to)
@@ -1711,11 +1712,19 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		exists (select 1 from issue_plans where issue = $1 and generation = $3)`, issue, int64(from), int64(to)).Scan(&held, &taken); err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
+	if held && taken {
+		return fmt.Errorf("%s: generation %d holds a plan already", describe, to)
+	}
+	if carried {
+		// The witness each task keeps that its work is on main stays its witness in the carried run,
+		// that of the one task of a run with no plan rows among them: the mark is the generation's
+		// and needs no plan row.
+		if err := carryTakenMerges(ctx, s, tx, issue, from, to); err != nil {
+			return fmt.Errorf("%s: %w", describe, err)
+		}
+	}
 	if !held {
 		return nil
-	}
-	if taken {
-		return fmt.Errorf("%s: generation %d holds a plan already", describe, to)
 	}
 	tasks := `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges, steps_by_default, state)
 		select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default, 'waiting'
@@ -1747,10 +1756,6 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		// generation's start is handed to the core again. A join's wait is carried.
 		names = append(names, `update plan_tasks set `+endsStepWait+`
 			where issue = $1 and generation = $3 and generation <> $2 and step_wait = '`+string(StepWaitAgent)+`'`)
-		// The witness each task keeps that its work is on main stays its witness in the carried run.
-		if err := carryTakenMerges(ctx, s, tx, issue, from, to); err != nil {
-			return fmt.Errorf("%s: %w", describe, err)
-		}
 	}
 	for _, statement := range append([]string{
 		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers, added, needs_unrecorded)
