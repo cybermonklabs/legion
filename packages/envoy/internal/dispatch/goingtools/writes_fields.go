@@ -126,7 +126,7 @@ var fieldWrites = map[string]fieldWrite{
 		routes: []Route{
 			{
 				Method: http.MethodPost, Pattern: Issue + "/comments", Path: map[string]string{"key": "issue"},
-				Relations: []string{"owned_by", "anchored_to", "mentions"},
+				Relations:  []string{"owned_by", "anchored_to", "mentions"},
 				UndoRoutes: []string{http.MethodPut + " " + suggestionState},
 			},
 			{
