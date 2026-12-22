@@ -2,7 +2,6 @@ package compact
 
 import (
 	"context"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -65,13 +64,7 @@ func (m remote) Run(ctx context.Context, in Input) (Result, error) {
 		}
 		output = min(output, limit)
 	}
-	history := window.History
-	switch {
-	case len(history) == 0:
-		history = window.Input
-	case len(window.Input) != 0:
-		history = slices.Concat(history, window.Input)
-	}
+	history := compactionHistory(window.History, window.Input)
 	reply, err := in.Models(ctx, agentloop.CallRequest{
 		Model: route.Model, System: window.System, History: history, Tools: window.Tools,
 		ToolChoice: window.ToolChoice, ToolChanges: window.ToolChanges,
@@ -157,7 +150,4 @@ func remoteFrameReference(item event.Item) bool {
 	return false
 }
 
-//go:embed prompts/handoff-summary-context.md
-var summaryContext string
-
-var remoteSummaryContext = strings.ReplaceAll(summaryContext, "handoff document", "compaction summary")
+var remoteSummaryContext = strings.ReplaceAll(handoffSummaryContext, "handoff document", "compaction summary")

@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "compact",
     srcs = [
+        "handoff.go",
         "method.go",
         "newwindow.go",
         "order.go",
@@ -12,7 +13,10 @@ go_library(
         "shake.go",
         "soft.go",
     ],
-    embedsrcs = ["prompts/handoff-summary-context.md"],
+    embedsrcs = [
+        "prompts/handoff-document.md",
+        "prompts/handoff-summary-context.md",
+    ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/compact",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
@@ -36,16 +40,19 @@ go_library(
 go_test(
     name = "compact_test",
     srcs = [
+        "handoff_test.go",
         "newwindow_test.go",
         "remote_test.go",
         "render_test.go",
         "runner_test.go",
     ],
-    data = [
+    data = glob(["testdata/**"]) + [
+        "//packages/daemon/internal/agentsession/e2e/mockmodel",
         "//packages/envoy/agentloop:testdata/compaction-anthropic.sse",
         "//packages/envoy/agentloop:testdata/compaction-openai.sse",
-    ] + glob(["testdata/**"]),
+    ],  # keep
     embed = [":compact"],
+    env = {"LEGION_HARNESS_E2E_MOCKMODEL": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/mockmodel)"},  # keep
     deps = [
         "//packages/daemon/internal/agentsession/agentdef",
         "//packages/daemon/internal/agentsession/event",

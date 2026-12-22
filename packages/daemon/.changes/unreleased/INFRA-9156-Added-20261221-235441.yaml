@@ -4,6 +4,7 @@ body: |-
     A checkpoint retains a readable opening for other models. OpenAI Responses skips a second
     remote compaction while the same model is replaying its previous native item, so the readable
     opening does not grow across successive remote checkpoints.
+    The handoff method asks the model for a summary without letting it call tools.
 time: 2026-12-21T23:54:41Z
 custom:
     Issue: INFRA-9156
