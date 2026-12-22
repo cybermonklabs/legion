@@ -179,12 +179,12 @@ func TestTheIssueChildrenReadEveryIssueThroughTheParentIndex(t *testing.T) {
 	requireChildrenIssueScans(t, plan)
 
 	const answer = `issues i join rollup r on r.root = i.key`
-	control := strings.Replace(issueChildrenStatement, answer, answer+`
+	control := strings.Replace(issueChildrenForViewer, answer, answer+`
 		join lateral (select key from issues walked where walked.key = i.key offset 0) second_read on true`, 1)
-	if control == issueChildrenStatement {
+	if control == issueChildrenForViewer {
 		t.Fatal("the control did not add a second read of a walked child")
 	}
-	controlPlan := planWithoutSeqScans(t, fixture.database, control, fixture.root)
+	controlPlan := planWithoutSeqScans(t, fixture.database, control, fixture.root, coreChildViewer())
 	explaintest.RequireControlFails(t, "a second read of a walked child", "the control",
 		"the blocker lookup from a second read of a walked child", controlPlan,
 		func(tb testing.TB) { requireChildrenIssueScans(tb, controlPlan) })
