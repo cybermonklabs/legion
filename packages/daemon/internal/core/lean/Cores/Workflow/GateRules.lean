@@ -191,6 +191,8 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
       (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
       !joinedCurrent settled.tasks t && t.«at» != 0 then
     return .yield (rejoinAttester st ti)
+  if ready && t.state == TaskRunning && staleListedJoin settled t then
+    return .yield (rejoinAttester st ti)
   let (step, ok) := stepAt t t.«at»
   if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
     return .yield st
@@ -300,6 +302,33 @@ def RejoinsListed (s : State) (t : Task) : Prop :=
 
 instance (s : State) (t : Task) : Decidable (ListedRetry s t) := by unfold ListedRetry; infer_instance
 
+/-- The exact stale-head branch in `settlePass`: the running task has a stale listed join and can rejoin. -/
+def RejoinsStaleListed (s : State) (t : Task) : Prop :=
+  JoinReady s t ∧ t.state = TaskRunning ∧ staleListedJoin s t = true
+
+theorem RejoinsStaleListed.of_guard {s : State} {t : Task}
+    (h : ((joinInputs s.tasks t).2 && t.state == TaskRunning && staleListedJoin s t) = true) :
+    RejoinsStaleListed s t := by
+  simp only [Bool.and_eq_true, beq_iff_eq] at h
+  exact ⟨h.1.1, h.1.2, h.2⟩
+
+theorem RejoinsStaleListed.implements {s : State} {t : Task} (h : RejoinsStaleListed s t) :
+    implements t = true := by
+  have hc := h.2.2
+  unfold staleListedJoin at hc
+  simp only [Bool.and_eq_true] at hc
+  exact hc.1.1.1.1.1
+
+theorem RejoinsStaleListed.wait {s : State} {t : Task} (h : RejoinsStaleListed s t) : t.wait = "" := by
+  have hc := h.2.2
+  unfold staleListedJoin at hc
+  simp only [Bool.and_eq_true, beq_iff_eq] at hc
+  exact hc.1.1.2
+
+instance (s : State) (t : Task) : Decidable (RejoinsStaleListed s t) := by
+  unfold RejoinsStaleListed
+  infer_instance
+
 /-- doc.go lines 737-740: any other such task, at reviewing only on an approval of its pull request's head unless its
 own pull request merged to main. -/
 def MovesOn (s : State) (t : Task) : Prop :=
@@ -331,17 +360,18 @@ instance (s : State) (t : Task) : Decidable (RejoinsWaiting s t) := by unfold Re
 instance (s : State) (t : Task) : Decidable (MovesOn s t) := by unfold MovesOn; infer_instance
 instance (s : State) (t : Task) : Decidable (RejoinsUnjoined s t) := by unfold RejoinsUnjoined; infer_instance
 
-/-- The settle's rejoin cases, the three a task that implements nothing goes back to its first attesting place in:
-idle with a stale join (`RejoinsIdle`), waiting at a step whose work stands and sends it back (`RejoinsWaiting`), and
-waiting before its first join at a step whose work does not stand (`RejoinsUnjoined`). -/
-def Rejoins (s : State) (t : Task) : Prop := RejoinsIdle s t ∨ RejoinsWaiting s t ∨ RejoinsUnjoined s t ∨ RejoinsListed s t
+/-- Ordinary non-implementing rejoins and the two ready listed-input branches in the settle pass. -/
+def Rejoins (s : State) (t : Task) : Prop :=
+  RejoinsIdle s t ∨ RejoinsWaiting s t ∨ RejoinsUnjoined s t ∨ RejoinsListed s t ∨ RejoinsStaleListed s t
 
 instance (s : State) (t : Task) : Decidable (Rejoins s t) := by unfold Rejoins; infer_instance
 
 theorem Rejoins.idle {s : State} {t : Task} (h : RejoinsIdle s t) : Rejoins s t := Or.inl h
 theorem Rejoins.waiting {s : State} {t : Task} (h : RejoinsWaiting s t) : Rejoins s t := Or.inr (Or.inl h)
 theorem Rejoins.unjoined {s : State} {t : Task} (h : RejoinsUnjoined s t) : Rejoins s t := Or.inr (Or.inr (Or.inl h))
-theorem Rejoins.listed {s : State} {t : Task} (h : RejoinsListed s t) : Rejoins s t := Or.inr (Or.inr (Or.inr h))
+theorem Rejoins.listed {s : State} {t : Task} (h : RejoinsListed s t) : Rejoins s t := Or.inr (Or.inr (Or.inr (Or.inl h)))
+theorem Rejoins.staleListed {s : State} {t : Task} (h : RejoinsStaleListed s t) : Rejoins s t :=
+  Or.inr (Or.inr (Or.inr (Or.inr h)))
 
 def rejoinPlace (t : Task) : Int64 := firstAttesting t
 

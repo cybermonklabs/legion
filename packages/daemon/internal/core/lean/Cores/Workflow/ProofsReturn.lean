@@ -281,6 +281,16 @@ theorem runEntries_put_other (runs : List Run) (run : Run) (id : String) (place 
   · have htask := Std.LawfulEqOrd.eq_of_compare (Ordering.then_eq_eq.mp (hf rfl).2).1
     exact hset runs i (by simp [p, htask, hne])
 
+private def entryFrameControl : List Run :=
+  [{ (default : Run) with task := "t", place := 2, role := "tester", entry := 1 }]
+
+example :
+    let foreignRun := { (default : Run) with task := "u", place := 2, role := "tester", entry := 2 }
+    let same := { foreignRun with task := "t" }
+    (entryRun (putRun entryFrameControl foreignRun) "t" 2 "tester").1.entry = 1 ∧
+      (entryRun (putRun entryFrameControl same) "t" 2 "tester").1.entry = 2 := by
+  decide +kernel
+
 /-- The guard reads the target's id and implementation flag, the evidence, and the entry number at the
 current step. Moving a different task, or writing a non-entry field on a run, is not a new retry. -/
 theorem attestedInputs_same_targets {a b : State} (ha : a.attests = b.attests)
@@ -1014,6 +1024,16 @@ theorem failedInputs_eq_filter (s : State) (t : Task) (place entry : Int64) :
   unfold p failedEvidence
   cases evidenceOf s.evidence id t.id place
   split <;> rfl
+
+theorem retriesListedInput_congr {a b : State} (t : Task) (role : String)
+    (hids : attestedInputs a t t.«at» = attestedInputs b t t.«at»)
+    (hevidence : a.evidence = b.evidence)
+    (hentry : (entryRun a.runs t.id t.«at» role).1.entry =
+      (entryRun b.runs t.id t.«at» role).1.entry) :
+    retriesListedInput a t role = retriesListedInput b t role := by
+  unfold retriesListedInput
+  rw [hentry, failedInputs_eq_filter, failedInputs_eq_filter, hids]
+  simp only [failedEvidence, hevidence]
 
 theorem failedExternalFor_ne_own (st : Stepping) (ti : Nat) (id : String)
     (hm : id ∈ failedExternalFor st ti) : id ≠ (st.s.tasks.getD ti default).id := by

@@ -1148,9 +1148,17 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
         simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_iff_ne] using hAt
       navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl', hF',
         hAt']
-      split
-      · exact Or.inr (Or.inr ⟨_, _, by assumption, by simp only [Case.late, fc, Bool.true_and], g2, rfl⟩)
-      · exact Or.inr (Or.inl ⟨_, _, _, rfl⟩)
+      let ac := attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true
+        (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)
+      change RefShape s t r (refuse (if staleRefusalRejoin s (Case.task s r) ac.2.1
+        then rejoinAttester { s, effects := [], «at» := t } (Case.index s r) else { s, effects := [], «at» := t })
+        409 ac.2.1 ac.2.2)
+      by_cases hg : staleRefusalRejoin s (Case.task s r) ac.2.1 = true
+      · rw [if_pos hg]
+        refine Or.inr (Or.inr ⟨ac.2.1, ac.2.2, hg, ?_, g2, rfl⟩)
+        simp only [ac, Case.late, fc, Bool.true_and]
+      · rw [if_neg hg]
+        exact Or.inr (Or.inl ⟨409, ac.2.1, ac.2.2, rfl⟩)
     have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1 != "") = false := by
       simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_eq_false_iff_eq,
         Decidable.not_not] using hAt
@@ -1209,9 +1217,16 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
         simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_iff_ne] using hAt
       navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl', hF',
         hAt']
-      split
-      · exact Or.inr (Or.inr ⟨_, _, by assumption, by simp only [Case.late, fc, Bool.false_and], g2, rfl⟩)
-      · exact Or.inr (Or.inl ⟨_, _, _, rfl⟩)
+      let ac := attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false
+      change RefShape s t r (refuse (if staleRefusalRejoin s (Case.task s r) ac.2.1
+        then rejoinAttester { s, effects := [], «at» := t } (Case.index s r) else { s, effects := [], «at» := t })
+        409 ac.2.1 ac.2.2)
+      by_cases hg : staleRefusalRejoin s (Case.task s r) ac.2.1 = true
+      · rw [if_pos hg]
+        refine Or.inr (Or.inr ⟨ac.2.1, ac.2.2, hg, ?_, g2, rfl⟩)
+        simp only [ac, Case.late, fc, Bool.false_and]
+      · rw [if_neg hg]
+        exact Or.inr (Or.inl ⟨409, ac.2.1, ac.2.2, rfl⟩)
     have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1 != "") = false := by
       simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_eq_false_iff_eq,
         Decidable.not_not] using hAt

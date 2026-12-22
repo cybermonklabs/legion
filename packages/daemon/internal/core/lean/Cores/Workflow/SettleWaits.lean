@@ -419,6 +419,15 @@ theorem waits_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits
         exact hidle.1.1.1.1
       exact ⟨_, rfl, hrej false ((hW.2 n).rejoinSource (Or.inr hni))⟩
     split
+    · rename_i hs
+      simp only [Bool.and_eq_true, beq_iff_eq] at hs
+      refine ⟨_, rfl, stale_rejoin_step hx.1 hn hs.1.1 hs.1.2 hs.2 (fun _ _ _ _ => hW.2 n), ?_⟩
+      refine hx.2.frame (rejoin_frame x n false).1 fun _ hw => ?_
+      rcases rejoin_task x n hxl false with he | ⟨he, -⟩ | ⟨-, -, -, he⟩
+      · rw [he]; exact .same
+      · rw [he] at hw; exact absurd hw (by decide)
+      · rw [he] at hw; exact absurd hw (by decide)
+    split
     · exact ⟨_, rfl, hx.1.skip, hx.2⟩
     rename_i hB
     obtain ⟨hr, hw⟩ := guard_bools hB
@@ -468,6 +477,26 @@ example :
 example :
     let out := (settlePass (laterListedFailure VerdictPass)).s.tasks.getD 1 default
     out.«at» = 3 ∧ out.wait ≠ WaitAttestation := by
+  decide +kernel
+
+private def staleListedHead (joined : String) (inputState : String) : Stepping :=
+  let st := laterListedFailure VerdictPass
+  let input := { st.s.tasks.getD 0 default with state := inputState }
+  let t := { st.s.tasks.getD 1 default with
+    «at» := 3, wait := "", joinedHead := "t1", joinedInputs := [{ key := "a", head := joined }] }
+  { st with s.tasks := [input, t] }
+
+-- A running attester whose input advanced is rejoined at the first attesting step, not its current one.
+example :
+    let out := (settlePass (staleListedHead "a0" TaskDone)).s.tasks.getD 1 default
+    out.«at» = 2 ∧ out.wait = WaitJoin := by
+  decide +kernel
+
+-- Neither an unchanged input nor an unfinished input queues that join.
+example :
+    let unchanged := (settlePass (staleListedHead "a1" TaskDone)).s.tasks.getD 1 default
+    let unfinished := (settlePass (staleListedHead "a0" TaskRunning)).s.tasks.getD 1 default
+    unchanged.«at» = 3 ∧ unchanged.wait = "" ∧ unfinished.«at» = 3 ∧ unfinished.wait = "" := by
   decide +kernel
 
 end SettleWaits
