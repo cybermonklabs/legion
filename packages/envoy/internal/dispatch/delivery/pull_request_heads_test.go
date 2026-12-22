@@ -2184,6 +2184,44 @@ func TestABranchAnswerAlreadyStoredSurvivesAnUnreadableRepository(t *testing.T) 
 	}
 }
 
+func TestAStaleCompareCannotOverwriteStoredBranchMembership(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo, branch = "acme/widgets", "main"
+	asked := time.Now()
+	var compares atomic.Int32
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{"full_name": repo, "default_branch": branch})
+	})
+	fake.handle("GET /repos/acme/widgets/compare/{basehead}", func(w http.ResponseWriter, r *http.Request) {
+		if compares.Add(1) == 1 {
+			// The compare was asked before a merge recorded that the branch held the commit.
+			if err := writeBranchCommit(r.Context(), pool, repo, branch, landedCommit, true, asked.Add(time.Second)); err != nil {
+				t.Errorf("write branch membership while compare is in flight: %v", err)
+				http.Error(w, "failed to record the merge", http.StatusInternalServerError)
+				return
+			}
+		}
+		mustEncode(t, w, map[string]any{"status": "diverged"})
+	})
+	branches := &Branches{}
+	client := fake.newTestClient()
+	if got := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, repo, branch, landedCommit, asked, nil); got != BranchDoesNotCarry {
+		t.Fatalf("in-flight compare = %v, want its stale no", got)
+	}
+	stored, held, err := readBranchCommit(ctx, pool, repo, branch, landedCommit)
+	if err != nil || !held || !stored.OnBranch {
+		t.Fatalf("stored branch membership after a stale no = %+v, held %t, error %v; want the concurrent yes", stored, held, err)
+	}
+	if got := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, repo, branch, landedCommit, asked.Add(time.Minute), nil); got != BranchCarries {
+		t.Fatalf("next branch read = %v, want carries", got)
+	}
+	if got := compares.Load(); got != 1 {
+		t.Errorf("asked GitHub for %d comparisons, want only the initial read", got)
+	}
+}
+
 // A read of the repository that fails for a reason other than the App not seeing it, here a 500,
 // is an answer of its own (RepositoryReadFailed) rather than the App's refusal, and it holds no
 // later read off GitHub. The steps of the read that met it believe it: a walk of the default

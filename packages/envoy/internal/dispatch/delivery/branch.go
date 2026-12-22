@@ -817,6 +817,7 @@ func writeBranchCommit(ctx context.Context, db refs.Execer, repoFull, branch, sh
 		insert into branch_commits (repo, branch, sha, on_branch, checked_at)
 		values (lower($1), $2, $3, $4, $5)
 		on conflict (repo, branch, sha) do update set on_branch = excluded.on_branch, checked_at = excluded.checked_at
+		where not branch_commits.on_branch or excluded.on_branch
 	`, repoFull, branch, sha, onBranch, now)
 	if err != nil {
 		return fmt.Errorf("record whether %s@%s is on %s: %w", repoFull, sha, branch, err)
