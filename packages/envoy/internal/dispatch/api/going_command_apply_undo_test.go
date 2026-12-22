@@ -151,9 +151,6 @@ func (w commandWitness) propose(t *testing.T, words string, changes ...agentwire
 		Step: 2, Call: 1, Kind: agentwire.KindRoute, Tool: changes[0].Tool, Arguments: changes[0].Arguments,
 		Row: &agentwire.PlanRow{Plan: plan.Plan, Row: 0}})
 	requireAgentCode(t, err, agentwire.CodeWriteNotApproved)
-	if err := client.End(t.Context(), agentwire.EndRequest{Run: id, LeaseToken: request.LeaseToken, State: agentwire.StateWaiting}); err != nil {
-		t.Fatal(err)
-	}
 	return commandBarRuns + "/" + id, client
 }
 
