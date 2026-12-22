@@ -309,9 +309,11 @@ go_test(
         "resources:memory:3000",
         "x86_64",
     ],  # keep
+    # tmux: `legion config check` refuses a daemon whose PATH holds none, as boot does.
     tools = [
         "go",
         "source_tree",
+        "tmux",
     ],  # keep
     deps = [
         "//packages/daemon/internal/admit",
