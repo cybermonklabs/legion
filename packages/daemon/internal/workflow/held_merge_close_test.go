@@ -436,7 +436,7 @@ func TestAChildStoppedAfterItsMergeEntersVerifying(t *testing.T) {
 	rig.seedRoot(phase.Implementing, "in_progress")
 	rig.seedChild(waitChild, phase.Admitted, "todo")
 	seedArchitectClaim(t, rig.pool, waitRoot)
-	mustTake(t, "version 1", rig.fact(ownersPlan(t, waitChild, waitGeneration, 1, givenTask(t, "Build the widget.", "implementer"))))
+	mustTake(t, "version 1", rig.fact(ownersPlan(t, waitChild, waitGeneration, 1, givenTask(t, "Build the widget.", "implementer reviewer"))))
 	firstStep(t, rig.pool, rig.engine, waitChild)
 	rig.fact(intake.PullRequestOpened{Repo: waitRepo, Number: waitChildNumber, Branch: claim.IssueBranch(waitChild), Base: "main", HeadSHA: headTwo,
 		UpdatedAt: rig.now})
