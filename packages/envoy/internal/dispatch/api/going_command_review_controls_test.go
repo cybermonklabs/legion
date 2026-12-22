@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -419,7 +420,7 @@ func TestConcurrentSignedCookieCommandUndoRecordsOneEffect(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer holder.Rollback(ctx)
-	if _, err := holder.Exec(ctx, `select key from issues where key = $1 for no key update`, issue); err != nil {
+	if err := store.LockOwner(ctx, holder, store.IssueOwner(issue)); err != nil {
 		t.Fatal(err)
 	}
 	responses := make(chan *httptest.ResponseRecorder, 2)
