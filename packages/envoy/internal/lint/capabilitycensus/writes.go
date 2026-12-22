@@ -758,7 +758,7 @@ func (w *writesWalk) edge(callee *node, site writeSite) {
 	}
 	if _, entry := w.table.ValueMethods[callee.name]; entry && (site.byValue || w.pinsCalls) {
 		if w.pinsCalls {
-			w.items[heldName(site.caller)+" runs "+callee.name]++
+			w.items[site.caller.name+" runs "+callee.name]++
 		} else {
 			w.valueMet[callee.name] = true
 		}
@@ -2038,7 +2038,7 @@ func (w *writesWalk) outside(n *node, where place, call outsideCall, via string)
 		through = " through " + via
 	}
 	if w.pinsCalls {
-		w.items[heldName(n)+" calls "+call.String()+through]++
+		w.items[n.name+" calls "+call.String()+through]++
 		return
 	}
 	w.report(n, where, "it calls "+call.String()+through+", outside the module, which Census.ResultOnly does not name as computing only its result nor "+
@@ -2081,7 +2081,7 @@ func (w *writesWalk) runMethods(n *node, where place, call outsideCall) {
 		}
 		w.ran[key] = true
 		if w.pinsCalls {
-			w.items[heldName(n)+" runs the methods "+key+" runs"]++
+			w.items[n.name+" runs the methods "+key+" runs"]++
 			continue
 		}
 		w.runNamed(n, where, names)
