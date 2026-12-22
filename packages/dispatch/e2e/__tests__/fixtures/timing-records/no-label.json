@@ -1,0 +1,134 @@
+{
+  "mode": "gate",
+  "seed": "production",
+  "samples": 20,
+  "layouts": ["desktop"],
+  "startedAt": "2026-12-16T05:20:01.120Z",
+  "endedAt": "2026-12-16T05:31:44.903Z",
+  "placement": {
+    "job": "legion-rt-unlabelled",
+    "runId": "20261216T050000Z-0123456789ab-0005",
+    "label": {
+      "key": "theorem.dev/timing-set",
+      "value": ""
+    },
+    "node": "node-d",
+    "cpuRequestMillis": 6000,
+    "instanceType": "c4d-highmem-32-lssd",
+    "cpuModel": "AMD EPYC 9B45",
+    "builtCommit": "0123456789abcdef0123456789abcdef01234567",
+    "side": "candidate",
+    "timed": true,
+    "calibration": {
+      "before": { "ms": 61.0, "runs": [86.4, 61.0, 60.6, 61.7, 60.8], "check": 105824335 },
+      "after": { "ms": 62.1, "runs": [63.5, 62.1, 61.6, 62.9, 61.7], "check": 105824335 }
+    },
+    "startedAt": "2026-12-16T05:03:00Z",
+    "endedAt": "2026-12-16T05:42:00Z",
+    "pressure": {
+      "start": {
+        "at": "2026-12-16T05:20:01.118Z",
+        "node": {
+          "io": {
+            "some": {
+              "avg10": 0.12,
+              "avg60": 0.3,
+              "avg300": 0.25,
+              "total": 182734
+            },
+            "full": {
+              "avg10": 0,
+              "avg60": 0.01,
+              "avg300": 0.02,
+              "total": 20411
+            }
+          },
+          "cpu": {
+            "some": {
+              "avg10": 0.12,
+              "avg60": 0.3,
+              "avg300": 0.25,
+              "total": 182734
+            },
+            "full": null
+          }
+        },
+        "cgroup": {
+          "io": {
+            "some": {
+              "avg10": 0.12,
+              "avg60": 0.3,
+              "avg300": 0.25,
+              "total": 182734
+            },
+            "full": {
+              "avg10": 0,
+              "avg60": 0.01,
+              "avg300": 0.02,
+              "total": 20411
+            }
+          },
+          "cpu": {
+            "some": {
+              "avg10": 0.12,
+              "avg60": 0.3,
+              "avg300": 0.25,
+              "total": 182734
+            },
+            "full": {
+              "avg10": 0,
+              "avg60": 0.01,
+              "avg300": 0.02,
+              "total": 20411
+            }
+          }
+        }
+      },
+      "end": {
+        "at": "2026-12-16T05:31:44.910Z",
+        "node": {
+          "io": {
+            "some": {
+              "avg10": 0.12,
+              "avg60": 0.3,
+              "avg300": 0.25,
+              "total": 182734
+            },
+            "full": {
+              "avg10": 0,
+              "avg60": 0.01,
+              "avg300": 0.02,
+              "total": 20411
+            }
+          },
+          "cpu": {
+            "some": {
+              "avg10": 0.12,
+              "avg60": 0.3,
+              "avg300": 0.25,
+              "total": 182734
+            },
+            "full": null
+          }
+        },
+        "cgroup": {
+          "io": null,
+          "cpu": {
+            "some": {
+              "avg10": 0.12,
+              "avg60": 0.3,
+              "avg300": 0.25,
+              "total": 182734
+            },
+            "full": {
+              "avg10": 0,
+              "avg60": 0.01,
+              "avg300": 0.02,
+              "total": 20411
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,7 +1,7 @@
 /** The document test hooks of one Dispatch process of two-process mode, called at that process's
- *  own port rather than through the round-robin proxy, which sends every `/_test/` request to both
- *  processes and answers with A's (`e2e/round-robin-proxy.ts`): a row that reads one process's room
- *  or holds one process's appends reaches that process alone.
+ *  own port rather than through the round-robin proxy, which sends a process-local `/_test/`
+ *  request to both processes and answers with one of them (`e2e/round-robin-proxy.ts`): a row that
+ *  reads one process's room or holds one process's appends reaches that process alone.
  *
  *  Under dev sign-in every request must name the dashboard origin as its `Host`
  *  (`routes/devsignin.go`, `requireHost`), and the proxy's origin is the dashboard's, so each
