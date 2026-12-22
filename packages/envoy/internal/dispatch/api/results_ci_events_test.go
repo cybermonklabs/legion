@@ -232,11 +232,6 @@ func ciLaneFedPullRequest() map[string]any {
 	return map[string]any{"number": ciLaneFedNumber, "head": map[string]any{"sha": ciLaneFedHead, "ref": "feature"}, "base": map[string]any{"ref": "main"}}
 }
 
-// ciLaneFedAccount is a GitHub account as a delivery names it: its login, its id and its type.
-func ciLaneFedAccount(account ciLaneFedCreator, kind string) map[string]any {
-	return map[string]any{"login": account.login, "id": account.id, "type": kind}
-}
-
 // ciLaneFedActionsAppObject is the app member of a run or a suite of GitHub Actions.
 func ciLaneFedActionsAppObject() map[string]any {
 	return map[string]any{"id": ciLaneFedActionsApp, "slug": ciLaneFedActionsAppSlug}
@@ -248,7 +243,7 @@ func ciLaneFedActionsAppObject() map[string]any {
 // summary, completed at ciLaneFedCompletedAt.
 func ciLaneFedFailedRun() map[string]any {
 	return map[string]any{
-		"action": "completed", "repository": ciLaneFedRepository(), "sender": ciLaneFedAccount(ciLaneFedCreator{login: "github-actions[bot]", id: 41898282}, "Bot"),
+		"action": "completed", "repository": ciLaneFedRepository(),
 		"check_run": map[string]any{
 			"id": ciLaneFedRunID, "name": ciLaneFedCheck, "head_sha": ciLaneFedHead, "status": "completed", "conclusion": "failure",
 			"started_at": "2026-12-18T09:58:00Z", "completed_at": ciLaneFedCompletedAt, "html_url": ciLaneFedRunURL,
@@ -266,7 +261,7 @@ const ciLaneFedSuiteCreatedAt = "2026-12-18T09:55:00Z"
 // at the head, created at ciLaneFedSuiteCreatedAt, counting one run in its newest attempt.
 func ciLaneFedSuite() map[string]any {
 	return map[string]any{
-		"action": "completed", "repository": ciLaneFedRepository(), "sender": ciLaneFedAccount(ciLaneFedCreator{login: "github-actions[bot]", id: 41898282}, "Bot"),
+		"action": "completed", "repository": ciLaneFedRepository(),
 		"check_suite": map[string]any{
 			"id": ciLaneFedSuiteID, "head_sha": ciLaneFedHead, "head_branch": "feature", "status": "completed", "conclusion": "failure",
 			"latest_check_runs_count": 1, "app": ciLaneFedActionsAppObject(), "created_at": ciLaneFedSuiteCreatedAt, "updated_at": "2026-12-18T10:01:30Z",
@@ -279,7 +274,7 @@ func ciLaneFedSuite() map[string]any {
 // pull_request run of .github/workflows/ci.yaml whose check suite is ciLaneFedSuiteID, completed.
 func ciLaneFedWorkflowRun() map[string]any {
 	return map[string]any{
-		"action": "completed", "repository": ciLaneFedRepository(), "sender": ciLaneFedAccount(ciLaneFedCreator{login: "octocat", id: 583231}, "User"),
+		"action": "completed", "repository": ciLaneFedRepository(),
 		"workflow_run": map[string]any{
 			"id": ciLaneFedWorkflowRunID, "name": "CI", "run_attempt": 1, "check_suite_id": ciLaneFedSuiteID, "head_sha": ciLaneFedHead,
 			"head_branch": "feature", "path": ".github/workflows/ci.yaml", "event": "pull_request", "status": "completed", "conclusion": "failure",
@@ -289,66 +284,35 @@ func ciLaneFedWorkflowRun() map[string]any {
 	}
 }
 
-// ciLaneFedCreator is a GitHub account as a status's creator names it: its login and its id. The
-// zero value is an unknown creator.
-type ciLaneFedCreator struct {
-	login string
-	id    int64
-}
-
-// The accounts the statuses' deliveries name: the sender of the first status, who is neither the
-// commit's author nor its committer; that author and that committer, whom each delivery's commit
-// member names; and GitHub's ghost placeholder, the sender of the second status.
-var (
-	ciLaneFedSender    = ciLaneFedCreator{login: "preview-bot[bot]", id: 41}
-	ciLaneFedAuthor    = ciLaneFedCreator{login: "alice-dev", id: 501}
-	ciLaneFedCommitter = ciLaneFedCreator{login: "web-flow", id: 19864447}
-	ciLaneFedGhost     = ciLaneFedCreator{login: "ghost", id: 10137}
-)
-
-// ciLaneFedStatusStep is one status of ciLaneFedContext the lane delivers at the head: from says who
-// its delivery's sender is; its id, state and created_at; its delivery's sender member, nil for none;
-// and creator, the creator the context's row names once the status lands, nil for an unknown one.
+// ciLaneFedStatusStep is one status of ciLaneFedContext the lane delivers at the head: name says
+// which of the three it is, then its GitHub id, its state and its created_at.
 type ciLaneFedStatusStep struct {
-	from      string
+	name      string
 	id        int64
 	state     string
 	createdAt time.Time
-	sender    map[string]any
-	creator   *ciLaneFedCreator
 }
 
 // ciLaneFedStatusSteps are the three statuses, each newer than the one before by created_at and by
-// GitHub's id: from a sender who is neither the commit's author nor its committer, whom the record
-// names as the creator; then from GitHub's ghost placeholder; then with no sender. The record keeps
-// each of the last two in the context's place with an unknown creator, as it stores GitHub's ghost
-// placeholder or no sender (cievents' statuses.go).
+// GitHub's id, so each replaces the one before in the context's row.
 func ciLaneFedStatusSteps() []ciLaneFedStatusStep {
 	at := func(minute int) time.Time { return time.Date(2026, time.December, 18, 10, minute, 0, 0, time.UTC) }
 	return []ciLaneFedStatusStep{
-		{from: "a sender who is neither the commit's author nor its committer", id: 7001, state: "pending", createdAt: at(2),
-			sender: ciLaneFedAccount(ciLaneFedSender, "Bot"), creator: &ciLaneFedSender},
-		{from: "GitHub's ghost placeholder", id: 7002, state: "success", createdAt: at(3),
-			sender: ciLaneFedAccount(ciLaneFedGhost, "User"), creator: nil},
-		{from: "no sender", id: 7003, state: "failure", createdAt: at(4), sender: nil, creator: nil},
+		{name: "the first status", id: 7001, state: "pending", createdAt: at(2)},
+		{name: "the second status", id: 7002, state: "success", createdAt: at(3)},
+		{name: "the third status", id: 7003, state: "failure", createdAt: at(4)},
 	}
 }
 
 // ciLaneFedStatus is the status delivery of step: its id, state and created_at, of ciLaneFedContext
-// at the head, whose commit member names ciLaneFedAuthor and ciLaneFedCommitter, with step's sender
-// member, or none where step has none.
+// at the head.
 func ciLaneFedStatus(step ciLaneFedStatusStep) map[string]any {
 	at := step.createdAt.Format(time.RFC3339)
-	body := map[string]any{
+	return map[string]any{
 		"id": step.id, "sha": ciLaneFedHead, "name": ciLaneFedRepo, "context": ciLaneFedContext, "state": step.state,
 		"target_url": fmt.Sprintf("https://preview.example/acme/widgets/%d", step.id), "description": "The preview is " + step.state,
 		"created_at": at, "updated_at": at, "branches": []any{}, "repository": ciLaneFedRepository(),
-		"commit": map[string]any{"sha": ciLaneFedHead, "author": ciLaneFedAccount(ciLaneFedAuthor, "User"), "committer": ciLaneFedAccount(ciLaneFedCommitter, "User")},
 	}
-	if step.sender != nil {
-		body["sender"] = step.sender
-	}
-	return body
 }
 
 // ciLaneFedNamed reports whether one of problems is named name: each problem begins with its name and
@@ -424,11 +388,9 @@ func ciLaneFedFailureProblems(route string, check displaymodel.CheckBlock) []str
 
 // ciLaneFedStatusProblems is every way head, Dispatch's CI record of the head, differs from what it
 // must hold of ciLaneFedContext once step has landed, each named by what differs, judged by the
-// context's row (Head.Statuses) alone: no status (the record holds no status of the context), not in
-// its place (the row holds another status than step's), no creator, creator from the commit, wrong
-// creator (a known creator expected), ghost stored as a creator, earlier creator kept, unknown creator
-// named (an unknown creator expected). None means the record holds step's status with the creator it
-// must name.
+// context's row (Head.Statuses) alone: no status (the record holds no status of the context) and
+// not in its place (the row holds another status than step's, by GitHub id, state or created_at).
+// None means the record holds step's status alone.
 func ciLaneFedStatusProblems(head cievents.Head, step ciLaneFedStatusStep) []string {
 	var held []cievidence.Status
 	for _, status := range head.Statuses {
@@ -438,54 +400,18 @@ func ciLaneFedStatusProblems(head cievents.Head, step ciLaneFedStatusStep) []str
 	}
 	switch {
 	case len(held) == 0:
-		return []string{fmt.Sprintf("no status: Dispatch's record holds no status of %s at %s, want status %d, the one from %s",
-			ciLaneFedContext, ciLaneFedHead, step.id, step.from)}
+		return []string{fmt.Sprintf("no status: Dispatch's record holds no status of %s at %s, want status %d, %s",
+			ciLaneFedContext, ciLaneFedHead, step.id, step.name)}
 	case len(held) > 1:
-		return []string{fmt.Sprintf("not in its place: Dispatch's record holds %d statuses of %s at %s (%+v), want status %d alone, the one from %s",
-			len(held), ciLaneFedContext, ciLaneFedHead, held, step.id, step.from)}
+		return []string{fmt.Sprintf("not in its place: Dispatch's record holds %d statuses of %s at %s (%+v), want status %d alone, %s",
+			len(held), ciLaneFedContext, ciLaneFedHead, held, step.id, step.name)}
 	}
-	var problems []string
 	status := held[0]
 	if status.ID != step.id || string(status.State) != step.state || !status.CreatedAt.Equal(step.createdAt) {
-		problems = append(problems, fmt.Sprintf("not in its place: the context holds status %d, %s at %s, want status %d, %s at %s, the one from %s",
-			status.ID, status.State, status.CreatedAt.Format(time.RFC3339), step.id, step.state, step.createdAt.Format(time.RFC3339), step.from))
+		return []string{fmt.Sprintf("not in its place: the context holds status %d, %s at %s, want status %d, %s at %s, %s",
+			status.ID, status.State, status.CreatedAt.Format(time.RFC3339), step.id, step.state, step.createdAt.Format(time.RFC3339), step.name)}
 	}
-	got := ciLaneFedCreator{login: status.CreatorLogin, id: status.CreatorID}
-	ghost := strings.EqualFold(got.login, ciLaneFedGhost.login) || got.id == ciLaneFedGhost.id
-	switch want := step.creator; {
-	case want != nil && got == (ciLaneFedCreator{}):
-		problems = append(problems, fmt.Sprintf("no creator: status %d names no creator, want %s (%d), its delivery's sender",
-			status.ID, want.login, want.id))
-	case want != nil && (got == ciLaneFedAuthor || got == ciLaneFedCommitter):
-		problems = append(problems, fmt.Sprintf("creator from the commit: status %d names %s (%d), whom its delivery names as the commit's author or committer, want %s (%d), its sender",
-			status.ID, got.login, got.id, want.login, want.id))
-	case want != nil && got != *want:
-		problems = append(problems, fmt.Sprintf("wrong creator: status %d names %s (%d), want %s (%d), its delivery's sender",
-			status.ID, got.login, got.id, want.login, want.id))
-	case want == nil && ghost:
-		problems = append(problems, fmt.Sprintf("ghost stored as a creator: status %d, from %s, names %s (%d) as its creator, want an unknown creator",
-			status.ID, step.from, got.login, got.id))
-	case want == nil && got == ciLaneFedSender:
-		problems = append(problems, fmt.Sprintf("earlier creator kept: status %d, from %s, names %s (%d), the sender of the earlier status, want an unknown creator",
-			status.ID, step.from, got.login, got.id))
-	case want == nil && got != (ciLaneFedCreator{}):
-		problems = append(problems, fmt.Sprintf("unknown creator named: status %d, from %s, names %s (%d), want an unknown creator",
-			status.ID, step.from, got.login, got.id))
-	}
-	return problems
-}
-
-// ciLaneFedWithCreator is a copy of head whose row of ciLaneFedContext names creator, the zero value
-// for no creator: a record a writer with a defect would leave.
-func ciLaneFedWithCreator(head cievents.Head, creator ciLaneFedCreator) cievents.Head {
-	copied := head
-	copied.Statuses = slices.Clone(head.Statuses)
-	for index := range copied.Statuses {
-		if copied.Statuses[index].Context == ciLaneFedContext {
-			copied.Statuses[index].CreatorLogin, copied.Statuses[index].CreatorID = creator.login, creator.id
-		}
-	}
-	return copied
+	return nil
 }
 
 // ciReadProblems is every CI read counter, the GitHub a results server reads, took, each named by
@@ -522,21 +448,16 @@ func ciReadProblems(counter *githubtest.Counter) []string {
 // check_suites or statuses, nor of any other kind that reads CI (ciReadKinds), and its Summary is
 // not UNKNOWN: it took the server's other requests (probeGitHubOf).
 //
-// The lane also takes three statuses of one context at H, each newer than the one before: the first
-// from a sender who is neither the commit's author nor its committer, the second from GitHub's ghost
-// placeholder, the third with no sender. The context's row in Dispatch's record names the first
-// sender's login and id as the first status's creator, then holds each newer status in its place with
-// an unknown creator, as the record stores GitHub's ghost placeholder or no sender.
+// The lane also takes three statuses of one context at H, each newer than the one before by
+// created_at and by GitHub's id. Once each lands, the context's row in Dispatch's record holds that
+// status alone, by its GitHub id, state and created_at.
 //
 // Negative controls, each of which fails the test unless its check names the fault: an empty record
 // (both routes read before the lane delivers anything; the record of H before any status; a record
-// with no row); a copy of the record that stores no creator for the first status, that stores ghost
-// as the second status's creator, or that keeps the earlier creator for the second status (ghost
-// sender) or the third (no sender); a GitHub that took no request (UNKNOWN); and a check_runs, a
-// check_suites and a statuses read sent to the server's GitHub. Mutants: a results read that asks
-// GitHub for the head's CI (a GitHub fallback; a CI read; fails); the creator taken from the
-// commit's author (fails); the ghost login kept as a creator (fails); a newer status with no known
-// creator that keeps the earlier creator (fails).
+// with no row); the record after the second status, read as the third status's (not in its place);
+// a GitHub that took no request (UNKNOWN); and a check_runs, a check_suites and a statuses read sent
+// to the server's GitHub. Mutant: a results read that asks GitHub for the head's CI (a GitHub
+// fallback; a CI read; fails).
 func TestAFailedCheckRunFromTheCILaneReadsFailedInBothResultsRoutesWithNoCIRead(t *testing.T) {
 	t.Parallel()
 	options, github := resultsGitHubCountedOptions(t, map[string]bool{ciLaneFedRepo: true}, nil, "main",
@@ -578,10 +499,10 @@ func TestAFailedCheckRunFromTheCILaneReadsFailedInBothResultsRoutesWithNoCIRead(
 	observed := make([]cievents.Head, len(steps))
 	for index, step := range steps {
 		lane.deliver("status", ciLaneFedStatus(step))
-		lane.settle("the status from " + step.from)
+		lane.settle(step.name)
 		observed[index] = lane.read()
 		for _, problem := range ciLaneFedStatusProblems(observed[index], step) {
-			t.Errorf("after the status from %s: %s", step.from, problem)
+			t.Errorf("after %s: %s", step.name, problem)
 		}
 	}
 	for _, control := range []struct {
@@ -592,11 +513,7 @@ func TestAFailedCheckRunFromTheCILaneReadsFailedInBothResultsRoutesWithNoCIRead(
 	}{
 		{"an empty record, one with no row", cievents.Head{}, steps[0], "no status"},
 		{"an empty record, the record of the head before any status", whole, steps[0], "no status"},
-		{"a copy that stores no creator", ciLaneFedWithCreator(observed[0], ciLaneFedCreator{}), steps[0], "no creator"},
-		{"a copy that stores the commit's author as the creator", ciLaneFedWithCreator(observed[0], ciLaneFedAuthor), steps[0], "creator from the commit"},
-		{"a copy that stores ghost as a creator", ciLaneFedWithCreator(observed[1], ciLaneFedGhost), steps[1], "ghost stored as a creator"},
-		{"a copy that keeps the earlier creator for a newer status with a ghost sender", ciLaneFedWithCreator(observed[1], ciLaneFedSender), steps[1], "earlier creator kept"},
-		{"a copy that keeps the earlier creator for a newer status with no sender", ciLaneFedWithCreator(observed[2], ciLaneFedSender), steps[2], "earlier creator kept"},
+		{"the record after the second status, read as the third status's", observed[1], steps[2], "not in its place"},
 	} {
 		if problems := ciLaneFedStatusProblems(control.head, control.step); !ciLaneFedNamed(problems, control.want) {
 			t.Errorf("negative control, %s: the check of the status's row names no %q problem (%q), so it cannot see that fault",

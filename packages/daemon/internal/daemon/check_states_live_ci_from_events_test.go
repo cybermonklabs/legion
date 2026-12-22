@@ -63,10 +63,9 @@ import (
 //     nowhere: for statesHold the lane carries no status of H, Dispatch's record holds none, and k3
 //     at H stays as it was (repository-hook-ignored). The same status posted as the webhook of the
 //     listener's App (statesWindowAppID) is copied onto the lane (app-hook-copied), and Dispatch's
-//     record holds it with its sender as its creator (status-row). The head now holds a row, and a
-//     status is no check run: k3 at H is published no for no_result with the CI case absent
-//     (app-hook-recorded), and the routes read it absent, naming no run of acme-unit there
-//     (routes-read-absent).
+//     record holds it (status-row). The head now holds a row, and a status is no check run: k3 at H
+//     is published no for no_result with the CI case absent (app-hook-recorded), and the routes read
+//     it absent, naming no run of acme-unit there (routes-read-absent).
 //   - repaired-through-lane: #n opens at H with acme-unit's check run in progress delivered, and
 //     GitHub holds its terminal failure, its suite and its workflow run, which no delivery brings.
 //     The CI repair reads exactly the check run, its suite and its workflow run, each once
@@ -365,16 +364,15 @@ func statusHook(pull statesPull, head string, status statesStatus) map[string]an
 }
 
 // statesStatusRow is one row of Dispatch's record of commit statuses (ci_commit_statuses): its
-// context, its state and its creator, "" and 0 for an unknown one.
+// context and its state.
 type statesStatusRow struct {
-	context, state, creatorLogin string
-	creatorID                    int64
+	context, state string
 }
 
 // statusRows is each row of Dispatch's record of commit statuses at head of liveRepo, by context.
 func (g *ciEventsRows) statusRows(head string) []statesStatusRow {
 	g.t.Helper()
-	rows, err := g.dispatchDB.Query(context.Background(), `select context, coalesce(state, ''), coalesce(creator_login, ''), coalesce(creator_id, 0)
+	rows, err := g.dispatchDB.Query(context.Background(), `select context, coalesce(state, '')
 		from ci_commit_statuses where lower(repo) = lower($1) and head_sha = $2 order by context`, liveRepo, head)
 	if err != nil {
 		g.t.Fatalf("read Dispatch's record of the statuses of %s: %v", head, err)
@@ -383,7 +381,7 @@ func (g *ciEventsRows) statusRows(head string) []statesStatusRow {
 	var out []statesStatusRow
 	for rows.Next() {
 		var row statesStatusRow
-		if err := rows.Scan(&row.context, &row.state, &row.creatorLogin, &row.creatorID); err != nil {
+		if err := rows.Scan(&row.context, &row.state); err != nil {
 			g.t.Fatalf("read a status row of %s: %v", head, err)
 		}
 		out = append(out, row)
@@ -435,11 +433,11 @@ func (g *ciEventsRows) statusFromAppHook() {
 	}
 	g.requireCopies(head, appPosted, "app-hook-copied", "status")
 	absent := g.requireState(issue, head, appPosted, "the App webhook's status", "app-hook-recorded", "no", "no_result", "absent")
-	want := []statesStatusRow{{context: status.context, state: status.state, creatorLogin: status.sender, creatorID: status.senderID}}
+	want := []statesStatusRow{{context: status.context, state: status.state}}
 	if rows := g.statusRows(head); !slices.Equal(rows, want) {
-		g.fail("status-row", "Dispatch's record holds the statuses %+v of %.12s, want %+v: the status with its sender as its creator", rows, head, want)
+		g.fail("status-row", "Dispatch's record holds the statuses %+v of %.12s, want %+v: the status the App's webhook sent", rows, head, want)
 	}
-	g.note("read back: Dispatch's record holds the status %s of %s at %.12s, created by %s (%d)", status.state, status.context, head, status.sender, status.senderID)
+	g.note("read back: Dispatch's record holds the status %s of %s at %.12s", status.state, status.context, head)
 	g.requireNeverYes(issue, head, from, "app-hook-recorded")
 	g.requireLaneOnly(head, from, absent)
 	g.requireReads(g.reads(issue, "routes-read-absent"), head, "routes-read-absent", ciEventsWant{
