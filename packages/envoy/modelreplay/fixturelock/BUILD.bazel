@@ -51,7 +51,7 @@ with_tools_test(
         "//tests/models:model_reads",
         "//tools/models/cmd/models",
     ],
-    deadline = 1500,
+    deadline = 900,
     tags = [
         "block-network",
         "cpu:16",
@@ -107,7 +107,6 @@ with_tools_test(
 with_tools_test(
     name = "formal_model_fixture_sim",
     size = "medium",
-    timeout = "long",
     args = [
         "--",
         "env",
