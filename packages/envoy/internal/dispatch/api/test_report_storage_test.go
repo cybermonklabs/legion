@@ -135,6 +135,25 @@ func TestAGroupReportMarksEachMembersIssue(t *testing.T) {
 	}
 }
 
+func TestAForkReportMarksItsParentPullRequestAndPublishesEvidence(t *testing.T) {
+	t.Parallel()
+	r, marks := testReportStorageRig(t, 2)
+	const parent = "acme-upstream/widgets"
+	testReportVerification(t, r, "ACME-1", marksVerification)
+	marks.head(t, parent, 70, testReportCommit, "open", "ACME-1")
+	marks.head(t, "acme/widgets", 70, testReportOtherCommit, "open", "ACME-2")
+	marks.exec(t, `update pull_request_heads set read_via = 'acme/widgets' where repo = $1 and number = 70`, parent)
+	marks.exec(t, `delete from check_states_owed where issue_key in ('ACME-1', 'ACME-2')`)
+
+	receipt := requireTestReport(t, r, storageFixture("pull_request"), reportTest("one", "ACME-1", "k1"))
+	var owed []string
+	if err := r.db.Pool.QueryRow(t.Context(), `select array_agg(distinct issue_key order by issue_key)
+		from check_states_owed where issue_key in ('ACME-1', 'ACME-2')`).Scan(&owed); err != nil || !slices.Equal(owed, []string{"ACME-1"}) {
+		t.Fatalf("fork report marked %v, want only the parent pull request's issue ACME-1: %v", owed, err)
+	}
+	requireReportEvents(t, r, []string{fmt.Sprintf("ACME-1:%d:%s:100:1:pull_request", receipt.ReportID, testReportCommit)})
+}
+
 func TestAnEvidenceChangeAtAnOpenHeadAppendsTheIssuesEvent(t *testing.T) {
 	t.Parallel()
 	r, marks := testReportStorageRig(t, 1)

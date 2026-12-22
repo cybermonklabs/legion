@@ -20,13 +20,14 @@ func testReportBranchScope(doc checkapply.Doc, block, repo string) func(string) 
 }
 
 type testReportHeadKey struct {
-	repo   string
-	number int
-	commit string
+	repo    string
+	rowRepo string
+	number  int
+	commit  string
 }
 
 func reportHeadKey(head delivery.AttributedHead) testReportHeadKey {
-	return testReportHeadKey{strings.ToLower(head.Repo), head.Number, head.HeadSHA}
+	return testReportHeadKey{strings.ToLower(head.Repo), strings.ToLower(head.RowRepo()), head.Number, head.HeadSHA}
 }
 
 type testReportCandidate struct {
@@ -63,11 +64,13 @@ func loadTestReportHeads(ctx context.Context, q queryer, heads []delivery.Attrib
 		return nil, nil
 	}
 	repos := make([]string, len(heads))
+	rowRepos := make([]string, len(heads))
 	numbers := make([]int, len(heads))
 	commits := make([]string, len(heads))
 	open := make([]bool, len(heads))
 	for i, head := range heads {
 		repos[i], numbers[i], commits[i], open[i] = strings.ToLower(head.Repo), head.Number, head.HeadSHA, head.Open
+		rowRepos[i] = strings.ToLower(head.RowRepo())
 	}
 	rows, err := q.Query(ctx, `
 		with issue_default as (
@@ -77,10 +80,10 @@ func loadTestReportHeads(ctx context.Context, q queryer, heads []delivery.Attrib
 			join project_default_repo_ids pin on pin.project = p.key and pin.repo = lower(p.default_repo)
 			where i.key = $6
 		), pulls as (
-			select p.*, check_states_repo_spellings(p.repo) as spellings,
+			select p.*, check_states_repo_spellings(p.row_repo) as row_spellings,
 				coalesce(d.repo_id, 0) as repository_id, coalesce(d.owner_id, 0) as repository_owner_id
-			from unnest($1::text[], $2::int[], $3::text[], $4::boolean[]) with ordinality
-			  as p(repo, number, head, open, idx)
+			from unnest($1::text[], $2::int[], $3::text[], $4::boolean[], $7::text[]) with ordinality
+			  as p(repo, number, head, open, row_repo, idx)
 			left join issue_default d on d.repo = p.repo
 			where exists (
 				select from test_reports r where lower(r.repository) = p.repo and ($5::text = '' or r.project = $5)
@@ -90,20 +93,20 @@ func loadTestReportHeads(ctx context.Context, q queryer, heads []delivery.Attrib
 			from pulls p
 			union all
 			select p.idx, f.head_sha, 'pull_request', null, true, f.event_at
-			from pulls p join pull_request_former_heads f on lower(f.repo) = any(p.spellings) and f.number = p.number
+			from pulls p join pull_request_former_heads f on lower(f.repo) = any(p.row_spellings) and f.number = p.number
 			cross join lateral (
 				select max(greatest(h.closed_at, h.opened_at)) as cutoff
-				from pull_request_heads h where lower(h.repo) = any(p.spellings) and h.number = p.number
+				from pull_request_heads h where lower(h.repo) = any(p.row_spellings) and h.number = p.number
 			) lifetime
 			where p.open and (lifetime.cutoff is null or f.event_at > lifetime.cutoff)
 			union all
 			select p.idx, h.merge_commit_sha, 'main', null, false, h.merged_at
-			from pulls p join pull_request_heads h on lower(h.repo) = any(p.spellings) and h.number = p.number
+			from pulls p join pull_request_heads h on lower(h.repo) = any(p.row_spellings) and h.number = p.number
 			where not p.open and h.state = 'merged' and h.head_sha = p.head and h.merge_commit_sha <> ''
 			union all
 			select p.idx, st.sha, 'group', push.run, false, push.intended_at
 			from pulls p
-			join merge_bot_stagings st on lower(st.repo) = any(p.spellings)
+			join merge_bot_stagings st on lower(st.repo) = any(p.row_spellings)
 				and st.members @> jsonb_build_array(jsonb_build_object('number', p.number, 'head', p.head))
 			join merge_bot_staging_pushes push on push.repo = st.repo and push.staging = st.id
 			where st.sha is not null and push.run is not null and push.sent_at is not null
@@ -118,7 +121,7 @@ func loadTestReportHeads(ctx context.Context, q queryer, heads []delivery.Attrib
 		where (r.repository_id, r.repository_owner_id) = (
 			coalesce(nullif(p.repository_id, 0), issuer.repo_id, r.repository_id),
 			coalesce(nullif(p.repository_owner_id, 0), issuer.owner_id, r.repository_owner_id)
-		)`, repos, numbers, commits, open, project, issue)
+		)`, repos, numbers, commits, open, project, issue, rowRepos)
 	if err != nil {
 		return nil, fmt.Errorf("read test report candidates: %w", err)
 	}
