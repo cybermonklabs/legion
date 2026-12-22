@@ -30,8 +30,17 @@ func dockerTestImage(t *testing.T) string {
 
 func TestIntegrationDockerMountReadsARootHoldingAColon(t *testing.T) {
 	image := dockerTestImage(t)
+	// Docker resolves a mount's source on the daemon's own host, and Bazel's sandbox gives the test
+	// a /tmp of its own, where t.TempDir is, which that host's /tmp is not. TEST_TMPDIR, where Bazel
+	// sets it, is a directory of the host's at the same path on both sides
+	// (packages/dispatch/e2e/visual-run.sh), so the mounted roots go there.
+	parent, err := os.MkdirTemp(os.Getenv("TEST_TMPDIR"), "quality-docker-mount-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(parent) })
 	for _, name := range []string{"a:b,c", `a,b"c`} {
-		root := filepath.Join(t.TempDir(), name)
+		root := filepath.Join(parent, name)
 		if err := os.MkdirAll(root, 0o755); err != nil {
 			t.Fatal(err)
 		}
