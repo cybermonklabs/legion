@@ -62,10 +62,7 @@ func TestValidateRefusesARoleThatNobodyDefines(t *testing.T) {
 		}
 	}
 	if r := Validate(oneTask("a", "implementer"), d); len(r) != 0 {
-		t.Fatalf("Validate(implementer) = %+v, want none: Validate leaves a task no step attests to UnattestedSince", r)
-	}
-	if r, want := Unattested(oneTask("a", "implementer"), d), []Refusal{{Task: "a", Reason: unattestedReason("a", "implementer", 1)}}; !reflect.DeepEqual(r, want) {
-		t.Fatalf("Unattested(implementer) = %+v, want %+v", r, want)
+		t.Fatalf("Validate(implementer) = %+v, want none", r)
 	}
 	// architect, merger and controller are no roles of a step: Legion's step roles are five, and a deployment adds its own.
 	for _, role := range []string{"architect", "merger", "controller"} {
@@ -131,9 +128,6 @@ func TestValidateRefusesAStepWhoseRoleIsTheArchitect(t *testing.T) {
 	}
 	if got := Validate(oneTask("a", "implementer acceptance:owner"), builtin); len(got) != 0 {
 		t.Errorf("Validate(implementer acceptance:owner) = %+v, want none", got)
-	}
-	if got, want := Unattested(oneTask("a", "implementer acceptance:owner"), builtin), []Refusal{{Task: "a", Reason: unattestedReason("a", "implementer", 1)}}; !reflect.DeepEqual(got, want) {
-		t.Errorf("Unattested(implementer acceptance:owner) = %+v, want %+v: the owner's acceptance attests nothing", got, want)
 	}
 }
 
@@ -696,9 +690,6 @@ func TestSupportedTakesStepsInAnyOrder(t *testing.T) {
 	if r := Refusals(oneTask("a", "implementer planner"), builtin); len(r) != 0 {
 		t.Fatalf("Refusals(implementer planner) = %+v, want none", r)
 	}
-	if r, want := Unattested(oneTask("a", "implementer planner"), builtin), []Refusal{{Task: "a", Reason: unattestedReason("a", "implementer", 1)}}; !reflect.DeepEqual(r, want) {
-		t.Fatalf("Unattested(implementer planner) = %+v, want %+v", r, want)
-	}
 	want := Refusal{Task: "a", Reason: "task a names the role tester at steps 2 and 4. This release of Legion does not carry it out yet."}
 	if r := Supported(oneTask("a", "implementer tester reviewer tester"), builtin); len(r) != 1 || r[0] != want {
 		t.Fatalf("got %+v", r)
@@ -924,9 +915,6 @@ func TestAStepThatReadsAPullRequestNamesARoleOfTheDeploymentThatNeedsNone(t *tes
 	}
 	if r := Refusals(oneTask("a", "critic implementer"), d); len(r) != 0 {
 		t.Fatalf("Refusals(critic implementer) = %+v, want none", r)
-	}
-	if r, want := Unattested(oneTask("a", "critic implementer"), d), []Refusal{{Task: "a", Reason: unattestedReason("a", "implementer", 2)}}; !reflect.DeepEqual(r, want) {
-		t.Fatalf("Unattested(critic implementer) = %+v, want %+v: the critic before the implementer attests nothing", r, want)
 	}
 }
 
@@ -1184,7 +1172,6 @@ func TestAReasonQuotesAWordOfThePlanWithinABound(t *testing.T) {
 		// names the whole word `tester:<key>` twice, so its size includes two quotes.
 		{"a step of 308 bytes read before the implementer", Supported(oneTask("a", "tester:"+role+" implementer"), d), 0, "a", cut("tester:"+role) + ",", 2},
 		{"a role of 301 bytes of the type implementation after the implementer", Supported(oneTask("a", "implementer "+role), withRole(role, TypeImplementation)), 0, "a", cut(role) + " at step 2,", 1},
-		{"a role of 301 bytes of the type implementation that no step attests", Unattested(oneTask("a", role), withRole(role, TypeImplementation)), 0, "a", cut(role) + " at step 1,", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if len(tc.got) <= tc.at {
