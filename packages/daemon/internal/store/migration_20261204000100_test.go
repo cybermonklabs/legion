@@ -34,7 +34,7 @@ var taskHeldAddedFields = []string{"PlanTask"}
 // The held-start checkpoint precedes the step-run conversion, but ReadClaim needs these later,
 // independent claim and delivery columns without changing the historical plan-task shape.
 var claimReadVersions = []int{claimProcessLifetimeVersion, stepRunWaitsVersion, 20261210175931, 20261211074433, 20261211130303, claimPodReplacementHoldVersion,
-	deliveryShimRecordVersion, claimStartObligationVersion}
+	deliveryShimRecordVersion, claimStartObligationVersion, claimWakePlaceVersion, claimAnsweredModelVersion, backgroundSinceVersion}
 
 // decodeWithout decodes payload strictly (DisallowUnknownFields, as every release before the
 // outbox decoder tolerated unknown keys did) into shape's type without the fields added: the type

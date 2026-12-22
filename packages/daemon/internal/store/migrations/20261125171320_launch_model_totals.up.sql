@@ -20,7 +20,7 @@
 --
 -- The way back below is one transaction, so a run that fails changes nothing. It runs with every
 -- daemon of the database stopped, before the earlier image is pinned
--- (docs/kubernetes.md, "Rolling back the release that counts each step's models"). The release
+-- (docs/rollbacks/20261125171320_launch_model_totals.md, "Rolling back the release that counts each step's models"). The release
 -- before decodes a step_record row strictly, so the update takes off the two keys it refuses. The
 -- drops take the column and the table. The delete makes the roll forward apply this migration
 -- again.

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -227,6 +228,55 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("the settle step refuses an ask that names no node", func(t *testing.T) {
 		assertSettleRefusesAnUnmarkedAsk(t, runs[1])
 	})
+}
+
+func TestDocumentWindowCountSkipsDuplicateBlockIDs(t *testing.T) {
+	document := drawnDocument{
+		title: "Example",
+		indexed: []indexedVersion{{number: 1, markdown: "# One\n# Two\n", blocks: []model.ArtifactBlock{
+			{ID: "heading", Type: "heading", From: 0, To: 6},
+			{ID: "heading", Type: "heading", From: 6, To: 12},
+		}}},
+	}
+	if count := documentWindowCount(document); count != 1 {
+		t.Errorf("document window count = %d, want 1 for two headings with the same id", count)
+	}
+}
+
+func TestPlanCountsEveryKindTheSeedWrites(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	planned, err := planSearch(ctx, newSizes(testScale))
+	if err != nil {
+		t.Fatalf("plan the seed: %v", err)
+	}
+	database := storetest.Open(t)
+	seedAtOnce(t, testScale, database)
+
+	// Match embedqueue's issueItems and windowItems, not the set of rows with vectors.
+	rows, err := database.Pool.Query(ctx, `
+		select 'issue' as kind, count(*) from issues i
+		where issue_embedding_text(i.title, issue_embedding_spec(i.key)) ~ '[^[:space:]]'
+		union all
+		select kind, count(*) from embeddings
+		where kind in `+refs.WindowKinds+` and text_snapshot ~ '[^[:space:]]'
+		group by kind
+	`)
+	if err != nil {
+		t.Fatalf("read seeded coverage counts: %v", err)
+	}
+	seeded := map[string]int{}
+	var kind string
+	var count int
+	if _, err := pgx.ForEachRow(rows, []any{&kind, &count}, func() error {
+		seeded[kind] = count
+		return nil
+	}); err != nil {
+		t.Fatalf("read seeded coverage counts: %v", err)
+	}
+	if !maps.Equal(planned.Kinds, seeded) {
+		t.Errorf("planned counts = %v, seeded coverage counts = %v", planned.Kinds, seeded)
+	}
 }
 
 // assertWindowVectors holds the vectors of the four window kinds to the seed's rule
@@ -560,6 +610,48 @@ func TestSeedWithoutMigratingBuildsNoSearchIndex(t *testing.T) {
 			}
 			if len(built) != 0 {
 				t.Errorf("Seed without migrating left the search indexes %q; want none", built)
+			}
+		})
+	}
+}
+
+// TestSeedThatMigratesRetiresTheRetiredIndexes holds Seed with Migrate true to dropping the indexes
+// this release retires (store.RetireIndexes), as a server does once it serves: migration 0072
+// builds embeddings_cosine on an empty database. storetest's template has already dropped it, so
+// each row builds it again first, as that migration built it, and Seed then runs over a migrated
+// database that holds no row. With Migrate true the graph is gone after the seed and the HNSW
+// indexes of embeddings are the three per-kind graphs alone; with Migrate false, the control, which
+// --no-migrate leaves to its caller, the graph stands, so a reading that could not see it fails.
+func TestSeedThatMigratesRetiresTheRetiredIndexes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		migrate bool
+		want    []string
+	}{
+		{"migrating", true, []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}},
+		{"control: not migrating", false, []string{"embeddings_cosine", "embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := storetest.Open(t)
+			for _, statement := range store.RetiredIndexRebuildsForTest() {
+				if _, err := database.Pool.Exec(ctx, statement); err != nil {
+					t.Fatalf("rebuild %q: %v", statement, err)
+				}
+			}
+			if err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Scale: oldSchemaScale, Migrate: row.migrate, Out: io.Discard}); err != nil {
+				t.Fatalf("Seed: %v", err)
+			}
+			var graphs []string
+			if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(c.relname::text order by c.relname), '{}')
+				from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am am on am.oid = c.relam
+				where i.indrelid = 'public.embeddings'::regclass and am.amname = 'hnsw'`).Scan(&graphs); err != nil {
+				t.Fatalf("read the HNSW indexes of embeddings: %v", err)
+			}
+			if !slices.Equal(graphs, row.want) {
+				t.Fatalf("after the seed the HNSW indexes of embeddings are %q; want %q", graphs, row.want)
 			}
 		})
 	}

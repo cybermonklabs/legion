@@ -7,6 +7,7 @@
 // listener's interests, the step before its flush, so the flush is waiting when the close lands.
 import { expect, test } from "bun:test"
 import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { settled } from "@legion/test-fixtures/wait"
 import { nkeys } from "nats"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines"
@@ -91,7 +92,6 @@ function whileRunning(
   run: ReopenServer,
   what: string,
   condition: () => Promise<boolean>,
-  waitMs: number = PROCESS_WAIT_MS,
 ): Promise<void> {
   return waitFor(
     async () => {
@@ -102,7 +102,6 @@ function whileRunning(
     },
     what,
     run.state,
-    waitMs,
   )
 }
 
@@ -110,6 +109,7 @@ for (const host of HOSTS) {
   test(
     `${host.name}: a connection closed for good while the start's flush waits is replaced, the session starts on the new one and registers with its relay, and the server keeps running`,
     async () => {
+      useRowGuard(ROW_TIMEOUT_MS)
       const run = await startWithPendingFlush(host)
       const { broker, stderr } = run
       try {
@@ -159,17 +159,18 @@ for (const host of HOSTS) {
         // The control of the counts above: the same outage after the session's first accepted
         // registration is no start race. The hub closes the connection for good and refuses each
         // dial for a while, so a registration finds no relay subject and the session is told at
-        // once: the row waits a quarter of the start race's bound for it, so a loss held as the
-        // start race fails here. The hub admits again, and the accepted registration tells the
+        // once: the row requires it within a quarter of the start race's bound, so a loss held as
+        // the start race fails here. The hub admits again, and the accepted registration tells the
         // session that it receives again.
         broker.refuseConnects = true
         await broker.closeClients()
+        const closed = performance.now()
         await whileRunning(
           run,
           "the lost relay told",
           async () => count(stderr(), RECEIVES_NOTHING) === 1,
-          INBOUND_FIRST_OPEN_BOUND_MS / 4,
         )
+        expect(performance.now() - closed).toBeLessThan(INBOUND_FIRST_OPEN_BOUND_MS / 4)
         broker.refuseConnects = false
         await whileRunning(run, "the relay's return told", async () => {
           return count(stderr(), RECEIVES_AGAIN) === 1
@@ -185,6 +186,7 @@ for (const host of HOSTS) {
   test(
     `${host.name}: a stop while that replacement is dialed ends the dial, and the server exits 0 leaving no connection open`,
     async () => {
+      useRowGuard(ROW_TIMEOUT_MS)
       const run = await startWithPendingFlush(host)
       const { broker, server, stderr } = run
       try {
@@ -241,7 +243,6 @@ for (const host of HOSTS) {
           async () => broker.liveConnections === 0,
           "no connection left open",
           run.state,
-          PROCESS_WAIT_MS,
         )
       } finally {
         await run.stop()

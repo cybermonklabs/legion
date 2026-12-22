@@ -169,7 +169,7 @@ func architectClaim(t *testing.T, sup *supervisor, issue string, state supervise
 func createArchitectClaim(t *testing.T, sup *supervisor, issue string, state supervise.ClaimState, source supervise.SuspendSource) claim.Token {
 	t.Helper()
 	token := mustClaimToken(t, issue, claim.RoleArchitect)
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: "LEGION-1", Issue: issue, Role: claim.RoleArchitect,
 		State: state, SuspendedBy: source,
 	}, ""); err != nil {
@@ -190,6 +190,7 @@ func leasedOutboxRow(t *testing.T, pool *store.Pool, records record.Store, row r
 	}); err != nil {
 		t.Fatalf("enqueue the row: %v", err)
 	}
+	row.CreatedAt = rowCreatedAt(t, pool, row.ID)
 	row.LeaseToken = leaseOutboxRow(t, pool, row.ID)
 	return row
 }
@@ -306,7 +307,7 @@ func TestANoticeGoesToTheOwningArchitectsRoleTopicAlone(t *testing.T) {
 	}
 	want := architectTopic(t, "LEGION-2")
 	_, delivered := publisher.snapshot()
-	if len(delivered) != 1 || delivered[0].topic != want || delivered[0].key != record.OutboxKey(row.ID) {
+	if len(delivered) != 1 || delivered[0].topic != want || delivered[0].key != record.OutboxPublishKey(row.ID, row.CreatedAt) {
 		t.Fatalf("notice publishes = %+v, want one to %s under the row's key", delivered, want)
 	}
 	for _, issue := range []string{"LEGION-1", "LEGION-2", "LEGION-3"} {
@@ -1364,6 +1365,7 @@ func TestAKeptDecisionIsToldOnceWhenAReHeldCatchUpOutlivesItsLease(t *testing.T)
 	l.publisher.answer = fmt.Errorf("publish notice: listener returned 504 Gateway Timeout: %w",
 		notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses-architect"})
 	l.publisher.hook = func() error { return l.drop(1) }
+	key := rowKey(t, l.pool, l.row.ID)
 	if err := l.runner.runRow(ctx, l.row); err != nil {
 		t.Fatalf("run the catch-up on its lane: %v", err)
 	}
@@ -1377,7 +1379,7 @@ func TestAKeptDecisionIsToldOnceWhenAReHeldCatchUpOutlivesItsLease(t *testing.T)
 	l.toldOnce(t)
 	copied := false
 	for _, published := range l.publisher.published() {
-		copied = copied || published.key == record.OutboxKey(l.row.ID)
+		copied = copied || published.key == key
 	}
 	if !copied {
 		t.Fatalf("no catch-up was published under the key of row %d: the re-hold queued no copy of it", l.row.ID)

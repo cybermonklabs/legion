@@ -270,7 +270,7 @@ type SuperviseRequest struct {
 	// other request carries none: nil is no
 	// fence, and the zero moment is a fence that any turn passes. A release before this field
 	// refuses a row that carries it (DisallowUnknownFields), so a rollback waits for such rows to
-	// run (docs/kubernetes.md, "Rolling back the release that keeps no saved workspace").
+	// run (docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md, "Rolling back the release that keeps no saved workspace").
 	TurnStart *time.Time `json:"turnStart,omitempty"`
 	// CheckLook is the look of the issue's production check a start starts, 0 for a phase start.
 	// A check start runs after the close, where the issue has no phase and its tree may linger, so
@@ -288,7 +288,7 @@ type SuperviseRequest struct {
 	// checking role and which travels to the claim's delivery (supervise.RequestDeliver.LookID).
 	// Only a start of a look carries one, and a start of a look that an older daemon queued
 	// carries none. A release before this key refuses a row that carries it
-	// (DisallowUnknownFields), so the way back (docs/kubernetes.md, "Rolling back the release
+	// (DisallowUnknownFields), so the way back (docs/rollbacks/20261127171352_production_check_look_id.md, "Rolling back the release
 	// whose look report gives its look id") takes it off every supervise row of the project that
 	// rolls back.
 	LookID string `json:"lookId,omitempty"`
@@ -365,7 +365,7 @@ type SuperviseRequest struct {
 	// (store's retellStarts). A pause's owed launch carries no task and no detail. Every other
 	// request carries none. A release before this key refuses a row that carries it
 	// (DisallowUnknownFields), so a rollback strips it from each queued start first
-	// (docs/kubernetes.md, "Rolling back idle release").
+	// (docs/rollbacks/20261120210000_issue_release_committed.md, "Rolling back idle release").
 	WakeDetail string `json:"wakeDetail,omitempty"`
 	// ExitWake marks the start of a wake of a tree root's architect that its own exit suspended
 	// (workflow's listenerWakeExited, the one writer that sets it). Its task says that the

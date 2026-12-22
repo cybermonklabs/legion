@@ -237,6 +237,11 @@ def walk() -> list[Path]:
     return found
 
 
+# The Bazel target //.github/scripts:check_bun_version holds only the files these three lists
+# keep, and the files this gate opens by path (PIN_FILE, CI_IMAGES, MISE_PATHS, MODULE.bazel), as
+# written in _WALK_CHECKS of .github/scripts/families/tree_checks.bzl. A change to what this gate
+# reads changes that entry too, or the target never sees the new files and passes without reading
+# them.
 files = walk()
 workflows = [
     path
@@ -361,7 +366,7 @@ for workflow in workflows:
     try:
         document = yaml.load(content, Loader=LineLoader)
     except yaml.YAMLError as error:
-        # One named line, never a traceback: this gate runs on every pull request, and a file
+        # One named line, never a traceback: this gate runs in every merge group, and a file
         # it cannot parse is that file's problem to report, not a crash for everyone.
         problems.append(f"::error file={workflow}::{workflow} is not valid YAML: {one_line(error)}")
         continue

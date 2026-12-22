@@ -141,11 +141,14 @@ func (r *outbox) endMergeForwardAsk(ctx context.Context, row record.OutboxRow, p
 			return err
 		}
 		launch = 0
-		if held := r.supervisedClaim(token); !record.ClaimEnded(held.State) {
+		held, err := r.heldClaim(ctx, tx, token)
+		if err != nil {
+			return err
+		}
+		if !record.ClaimEnded(held.State) {
 			launch = held.Generation
 		}
-		var err error
-		asked, err = workflow.MergeForwardAskEnded(ctx, r.records, tx, row.Issue, payload, token, delivered, told, launch, r.now().UTC())
+		asked, err = workflow.MergeForwardAskEnded(ctx, r.records, r.log, tx, row.Issue, payload, token, delivered, told, launch, r.now().UTC())
 		return err
 	}); err != nil {
 		return fmt.Errorf("end the merge-forward ask of %s to its %s: %w", row.Issue, payload.Role, err)

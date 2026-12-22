@@ -11,6 +11,7 @@ go_library(
 go_test(
     name = "outboxread_test",
     srcs = ["outboxread_test.go"],
+    services = ["postgres"],
     deps = [
         ":outboxread",
         "//packages/daemon/internal/testpg",
