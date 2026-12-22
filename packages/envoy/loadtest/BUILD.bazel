@@ -207,13 +207,26 @@ filegroup(
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
-# Exercise the event markers produced for one run and read by the commit trigger.
+# Exercise marker encoding and isolation between runs without a database.
 # gazelle:exclude marker_test.go
 # keep
 go_test(
     name = "loadtest_marker_test",
     srcs = ["marker_test.go"],
     embed = [":loadtest_lib"],
+)
+
+# gazelle:exclude marker_trigger_test.go
+# keep
+go_test(
+    name = "loadtest_marker_trigger_test",
+    srcs = ["marker_trigger_test.go"],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
 )
 
 # Job test-x86_64: cluster.sh's seven parts (fakes kubectl, gh and curl; no cluster): harness.sh
