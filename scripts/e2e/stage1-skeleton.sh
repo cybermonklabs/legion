@@ -5,19 +5,13 @@
 # by the password, and opens its store behind a proxy that resets its first two connections, by
 # trying again 1 s and then 2 s later. A second `legion start` of its project on the same
 # database, while it serves, waits on the project's hold and does not serve, and boots once the
-# first daemon has stopped, which frees the hold. Every step is fatal — no `|| true` outside the
-# cleanup a trap must never fail on — and the run leaves no container, no daemon, no proxy, and
-# nothing in the real state home.
-#
-# Everything it takes is this run's own: its work directory, its container name, its project keys
-# and its ports. Two runs on one box (a CI job and a devbox session, or two sessions) do not
-# collide, and neither reports the other as a leftover.
+# first daemon has stopped, which frees the hold.
 #
 # The daemon supervises its agents under tmux, so it refuses to start without what a launch
 # needs: tmux on PATH, an operator token file for the spawn surface, and an OMP to run, which its
 # plugin gate holds to this daemon's contract before anything else. This proof launches no agent,
 # so the OMP it names is a stub that answers the gate's load probe and nothing else, under a home
-# of the run's own that holds the checkout's plugin manifest where the gate reads it.
+# of the run's own that holds the plugin manifests where the gate reads them.
 set -euo pipefail
 
 pid=
@@ -37,8 +31,11 @@ proxy_pid=
 proxy_port=
 second_port=
 ok=
-container=legion-e2e-pg-$$
-work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e.XXXXXXXX")
+container=
+scratch=${TMPDIR:-/tmp}
+# The port keepers bind Unix sockets. Bazel's nested scratch path can exceed Linux's 107-byte limit.
+if [ -n "${TEST_SRCDIR:-}" ]; then scratch=/tmp; fi
+work=$(mktemp -d "$scratch/legion-e2e.XXXXXXXX")
 # lib/rig.sh's process helpers log each service to $evidence/logs/<name>.log.
 evidence=$work
 timeout_hook=
@@ -55,7 +52,7 @@ cleanup() {
   if [ -n "${retry_keeper_pid:-}" ]; then kill -TERM "$retry_keeper_pid" 2>/dev/null || true; fi
   if [ -n "${second_daemon_pid:-}" ]; then kill -TERM "$second_daemon_pid" 2>/dev/null || true; fi
   if [ -n "${second_keeper_pid:-}" ]; then kill -TERM "$second_keeper_pid" 2>/dev/null || true; fi
-  docker rm -f -v "$container" >/dev/null 2>&1 || true
+  if [ -n "$container" ]; then docker rm -f -v "$container" >/dev/null 2>&1 || true; fi
   if [ -n "${ok:-}" ]; then
     rm -rf "$work"
   else
@@ -95,10 +92,6 @@ stop_daemon() {
 root=$(cd "$(dirname "$0")/../.." && pwd)
 trap cleanup EXIT
 mkdir -p "$work/state" "$work/xdg" "$work/home"
-# The daemon runs from here, so mise resolves its tmux from here too, whatever directory the run
-# was started from.
-cd "$root/packages/daemon"
-# lib/rig.sh's real_bin_path calls it inside $(…), which would swallow a message on stdout.
 fail() {
   echo "$*" >&2
   exit 1
@@ -158,33 +151,43 @@ readyz_200() {
 }
 # shellcheck source-path=SCRIPTDIR source=lib/rig.sh
 . "$root/scripts/e2e/lib/rig.sh"
-# A devbox's first tmux can be a wrapper script or a mise shim. mise runs it from the daemon's
-# working directory, under this run's own HOME (pane_home, below) and its own XDG_STATE_HOME
-# (below), where mise holds no trust record of the operator's configs. From a working
-# directory under the operator's real HOME, mise then finds that HOME's config as a parent
-# directory's config with no trust record, so it exits 1. The daemon's boot scrubs its private tmux
-# server's environment (`tmux show-environment`) and reads that exit as a failure, not as no
-# server, so boot refuses.
-# So when the first tmux is a script or mise itself, the run's PATH starts with the real binary
-# (lib/rig.sh, real_bin_path): the one mise names, else, where mise pins no tmux, the first real
-# tmux on PATH; any other failure of mise, and no real tmux, fail loudly. Each daemon's PATH then
-# starts with its own launcher directory (legion_path, below), and that real binary stands right
-# behind it.
-# CI's tmux is the runner's apt binary, which this leaves alone. mise reads which configs are
-# trusted under XDG_STATE_HOME, so this runs before the run moves that.
-first_tmux=$(command -v tmux || true)
-mise_bin=$(command -v mise || true)
-if [ -n "$first_tmux" ] && {
-  [ "$(head -c 2 "$first_tmux")" = "#!" ] || {
-    [ -n "$mise_bin" ] && [ "$(readlink -f "$first_tmux")" = "$(readlink -f "$mise_bin")" ]
-  }
-}; then
-  PATH="$(real_bin_path "$work/realbin" tmux):$PATH"
-fi
-command -v tmux >/dev/null || {
-  echo "tmux is required: the Go daemon supervises under tmux and refuses to start without it"
-  exit 1
+# The hosted proof also invokes this script directly from a checkout. Its tmux must not be a mise
+# shim: the daemon's isolated HOME has no trust record for the operator's mise config.
+host_legion() {
+  cd "$root/packages/daemon"
+  local first_tmux mise_bin
+  first_tmux=$(command -v tmux || true)
+  mise_bin=$(command -v mise || true)
+  if [ -n "$first_tmux" ] && {
+    [ "$(head -c 2 "$first_tmux")" = "#!" ] || {
+      [ -n "$mise_bin" ] && [ "$(readlink -f "$first_tmux")" = "$(readlink -f "$mise_bin")" ]
+    }
+  }; then
+    PATH="$(real_bin_path "$work/realbin" tmux):$PATH"
+  fi
+  command -v tmux >/dev/null || fail "tmux is required for a direct stage 1 run"
+  go build -o "$work/legion" ./cmd/legion
+  bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" | sed 's/^/   /'
 }
+
+if [ -n "${TEST_SRCDIR:-}" ]; then
+  postgres_dsn=${LEGION_TEST_PG_DSN:?the stage 1 target must declare the postgres service}
+  binary="$TEST_SRCDIR/${LEGION_STAGE1_BIN:?the stage 1 target must declare the legion binary}"
+  [ -x "$binary" ] || fail "the declared legion binary is not executable: $binary"
+  ln -s "$binary" "$work/legion"
+  [ -x "${LEGION_TEST_TMUX:?the stage 1 target must declare tmux}" ] ||
+    fail "the declared tmux is not executable: $LEGION_TEST_TMUX"
+  export LEGION_TMUX_PATH="$LEGION_TEST_TMUX"
+  # The test's manifest stands in for the plugin; it must speak the selected daemon's contract.
+  contracts=$("$work/legion" version --contracts)
+  read -r field contract <<<"$contracts"
+  [[ $field == contract && $contract =~ ^[1-9][0-9]*$ ]] ||
+    fail "legion version --contracts did not report a positive contract number"
+else
+  host_legion
+  postgres_dsn=${LEGION_E2E_PG_DSN:-}
+  contract=$(bash "$root/scripts/daemon-contract.sh")
+fi
 export XDG_STATE_HOME="$work/xdg" # the registry lands here, never in the devbox's real one
 # daemon_boot counts per project; a fresh key makes boots==1 true on any store. The key, and the
 # proxied daemon's key, which is this one with R after it, are each a Dispatch project key of at
@@ -195,14 +198,11 @@ project="E2E$(( ($$ + $(date +%s)) % 1000000 ))"
 # names that port, and each start serves on a copy of the socket (LEGION_LISTEN_FD), so the restart
 # serves the same port and nothing else can take it in between.
 keep_port daemon_keeper port
-go build -o "$work/legion" ./cmd/legion
-bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" | sed 's/^/   /'
 
-# CI passes its service's DSN; the devbox brings its own container on an ephemeral port.
-if [ -z "${LEGION_E2E_PG_DSN:-}" ]; then
-  docker ps >/dev/null # a broken docker is a failure of this run, not of the daemon
-  # ghcr.io/cybermonklabs/legion/ci, the copy of PostgreSQL 18 (.github/ci-images.yaml), the major
-  # version CI's service and Cloud SQL run
+# Direct runs without a supplied server start their own. The Bazel service is required above.
+if [ -z "$postgres_dsn" ]; then
+  container=legion-e2e-pg-$$
+  docker ps >/dev/null
   docker run -d --name "$container" --cpus 2 --memory 2g --mount type=tmpfs,destination=/var/lib/postgresql \
     -e POSTGRES_USER=legion -e POSTGRES_PASSWORD=legion \
     -e POSTGRES_DB=legion -p 127.0.0.1::5432 ghcr.io/cybermonklabs/legion/ci@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4 >/dev/null
@@ -217,24 +217,17 @@ if [ -z "${LEGION_E2E_PG_DSN:-}" ]; then
     sleep 0.5
   done
   pgport=$(docker port "$container" 5432/tcp | head -1 | sed 's/.*://')
-  LEGION_E2E_PG_DSN="postgres://legion:legion@127.0.0.1:$pgport/legion"
+  postgres_dsn="postgres://legion:legion@127.0.0.1:$pgport/legion"
 fi
 
-# The Postgres both paths name, read once from the DSN with urllib.parse, so no step reads
-# $pgport, which CI never sets (its service is localhost:5432, ci.yaml's test-x86_64). The host
-# comes back twice: bare, for the proxy's socket.create_connection (step 2), and in the address,
-# host:port, that step 1's DSN writes and its grep reads, with a host that holds a colon in
-# brackets, since urlsplit's hostname drops an IPv6 host's brackets and the daemon's refusal names
-# the host as net.JoinHostPort writes it (internal/store's target). The user, the password and the
-# database come back percent-encoded, as a DSN spells them, for the two steps that write a DSN of
-# their own. The DSN reaches python3 in its environment, never in its arguments, which
-# /proc/<pid>/cmdline shows.
-pg=$(DSN=$LEGION_E2E_PG_DSN python3 -c '
+# The proxy needs the bare hostname; the refusal names host:port, with IPv6 hosts bracketed as
+# net.JoinHostPort writes them. Keep the password out of the process's arguments.
+pg=$(DSN=$postgres_dsn python3 -c '
 import os, sys, urllib.parse as p
 dsn = p.urlsplit(os.environ["DSN"])
 parts = [p.quote(p.unquote(part or ""), safe="") for part in (dsn.username, dsn.password, dsn.path[1:])]
 if not dsn.hostname or not all(parts):
-    sys.exit("LEGION_E2E_PG_DSN must name a host, a user, a password and a database: steps 1 and 2 write DSNs of them")
+    sys.exit("the Postgres DSN must name a host, a user, a password and a database")
 port = dsn.port or 5432
 address = f"[{dsn.hostname}]:{port}" if ":" in dsn.hostname else f"{dsn.hostname}:{port}"
 print(dsn.hostname, port, address, *parts, sep="\n")')
@@ -253,8 +246,7 @@ wrong_login="$pg_user:hunter2"
 # the Envoy entry's file to a manifest of that name) — says why anything else should never have
 # run. The gate's contract probe reads the pi-legion manifest where Oh My Pi finds it under the
 # pane's HOME and default profile: the daemon runs with HOME=$work/home and neither profile
-# variable. The stub manifest uses the checkout's name, version and computed contract. It has
-# no skill files: the probe below stands in for skill discovery, not an installed plugin.
+# variable. The probe stands in for skill discovery, not an installed plugin.
 # The gate also asks the load probe for
 # the task agents and skills the role prompts name (LEGION_PROMPT_AGENTS, LEGION_PROMPT_SKILLS)
 # and whether each of those agents' models resolves (LEGION_AGENT_MODELS), and the stub answers
@@ -286,20 +278,11 @@ chmod 0755 "$work/omp"
 export LEGION_OMP_PATH="$work/omp"
 plugins="$work/home/.omp/plugins/node_modules/@sjawhar"
 mkdir -p "$plugins/pi-legion" "$plugins/pi-envoy"
-contract=$(bash "$root/scripts/daemon-contract.sh")
 jq --argjson contract "$contract" '{name, version, legion: {daemonApiVersion: $contract}}' \
   "$root/packages/pi-legion/package.json" >"$plugins/pi-legion/package.json"
 jq '{name, version}' "$root/packages/pi-envoy/package.json" >"$plugins/pi-envoy/package.json"
-# PATH is handed over by value, as the other e2e scripts hand theirs to the services they start
-# through held-port.py: start_kept runs `python3` by name (lib/rig.sh), and the first python3 can
-# be a version manager's shim that starts the interpreter with a PATH of its own. mise 2026.10.11's
-# python3 shim, in a mise-activated environment, put that environment's PATH in front of the
-# entries put first, so the daemon held-port.py starts would find that environment's tmux before
-# the real one put first above.
-# Each daemon's PATH leads with the launcher directory under that daemon's own state directory,
-# which boot holds every tmux daemon's PATH to (legion_path, lib/rig.sh): the directory is the
-# daemon's to write at its first boot, and nothing here makes it. Step 2's daemon and step 4's
-# second daemon each have a state directory of their own, so each has a PATH of its own.
+# Boot requires the launcher directory to lead each daemon's PATH. Pass it explicitly through
+# held-port.py so a Python shim on a direct run cannot put the operator's tools ahead of it.
 pane_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/state")")
 retry_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/retry-state")")
 second_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/second-state")")
@@ -317,7 +300,7 @@ second_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_p
 cat >"$work/legion.yaml" <<EOF
 project: $project
 port: $port
-postgres_dsn: $LEGION_E2E_PG_DSN
+postgres_dsn: $postgres_dsn
 state_dir: $work/state
 operator_token_file: $work/operator-token
 admission_p0_bound: 3
