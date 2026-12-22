@@ -75,7 +75,7 @@ const (
 // reads through and a streamed listing holds one connection of while it streams (store's
 // sharedPoolSize, internal/dispatch/store/pool.go): the budget the most streams held at one time
 // are reported beside.
-const dispatchSharedPool = 64
+const dispatchSharedPool = 56
 
 // unmeasured is the failure of a row the log holds no line of: a row with nothing to judge fails,
 // and is never a pass.

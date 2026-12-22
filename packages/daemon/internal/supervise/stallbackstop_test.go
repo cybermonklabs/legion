@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testtypes"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // backstopBound is the bound the daemon's sweep would hand this claim's role: four hours for an
@@ -546,7 +547,7 @@ func TestTheBackstopTellsTheOwnerOfAReplacementThePacingParkedOnce(t *testing.T)
 	}
 
 	h.clock.Advance(wakeInterval + wakePart)
-	stalled.Wait()
+	testwait.Returns(t, "the stalled claim's machine's decisions in flight to end", stalled.Wait)
 
 	h.wantStarts(secondToken, 1)
 	if c := stalled.Claim(); c.State != StateLaunching {

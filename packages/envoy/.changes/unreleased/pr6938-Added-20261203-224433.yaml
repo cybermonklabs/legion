@@ -18,11 +18,8 @@ body: |-
   `issues`, so an event's update of its issue changes no indexed column and can stay a heap-only
   update: statement triggers on `events` keep the table for every writer, a process of the release
   before included, and the boot fills it for the events stored before them. The
-  `/api/v2` issue list now lists and counts only the issues of projects its reader may see, and
-  `GET /api/v2/projects/{key}/issues` answers `404 PROJECT_NOT_FOUND` for a project the reader may
-  not see, and so does `GET /api/v2/projects/{key}/asks/waiting-count`, whose count answered such a
-  project before; `GET /api/v1/projects/{key}/asks/waiting-count` still answers such a project. No
-  row of the `/api/v2` issue list names or counts
+  `/api/v2` issue list now lists and counts only the issues of projects its reader may see. No row
+  of the `/api/v2` issue list names or counts
   an issue its reader may not see: a row whose parent the reader may not see answers no `parent`,
   `parent=` and `ancestor=` of such an issue answer what a
   key of no issue answers, `blocked_by`, `needs` and `progress` list and count only the issues the

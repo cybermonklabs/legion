@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -119,12 +120,11 @@ func makeInboxFixtureProjectPrivate(t *testing.T, database *store.Store, deps De
 // Alice owns the private project; Bob is neither its owner nor a member.
 //
 // For alice and for bob: the waiting count's body is the bytes `{"count":N}` and a newline, N
-// asksWaitingOn over their Inbox's rows; each project's count at /api/v1 answers 200 and those bytes
-// with N asksWaitingOn over their Inbox's rows of that project, the project bob may not see
-// included; each project's count at /api/v2 answers the status their read of that project's issues
-// (GET /api/v2/projects/{key}/issues) answers, and where that is 200, the same bytes; the
-// per-session read answers sessionAskCounts over their Inbox's rows; and the unread count of GET
-// /api/v1/me/replies at limit 1, the read the Inbox number adds, is the total its whole read
+// asksWaitingOn over their Inbox's rows; each project's count, at /api/v1 and at /api/v2, answers
+// the status their read of that project's issues (GET /api/v2/projects/{key}/issues) answers, and
+// where that is 200, the same bytes with N asksWaitingOn over their Inbox's rows of that project;
+// the per-session read answers sessionAskCounts over their Inbox's rows; and the unread count of
+// GET /api/v1/me/replies at limit 1, the read the Inbox number adds, is the total its whole read
 // answers. The answered ask, the closed issue's ask and the dismissed thread are in no answer: no
 // Inbox row, no session entry or issue key, and no thread of the replies.
 func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
@@ -342,29 +342,32 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 			}
 
 			for _, project := range []string{countsPublicProject, countsPrivateProject} {
-				rows := inboxOf("/api/v1/inbox?project=" + project)
-				atV1 := "/api/v1/projects/" + project + "/asks/waiting-count"
-				holdCount(atV1, read(atV1), rows, project, now)
-				if project == countsPrivateProject {
-					t.Logf("%s's /api/v1/inbox lists %d asks of the private project %s, of which %d wait on %s",
-						login, len(rows), project, asksWaitingOn(rows, login, now), login)
-				}
-				target := "/api/v2/projects/" + project + "/asks/waiting-count"
-				count := dispatchRequest(t, handler, http.MethodGet, target, nil, login)
 				issues := dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/"+project+"/issues", nil, login)
-				if count.Code != issues.Code {
-					t.Errorf("GET %s as %s answered %d %s, want the %d GET /api/v2/projects/%s/issues answers %s",
-						target, login, count.Code, count.Body.String(), issues.Code, project, login)
-					continue
-				}
-				if issues.Code != http.StatusOK {
-					if got, want := responseCode(t, count), responseCode(t, issues); got != want {
-						t.Errorf("GET %s as %s refused %s, want the %s its read of the project's issues refuses", target, login, got, want)
+				var rows []inboxCountRow
+				if issues.Code == http.StatusOK {
+					rows = inboxOf("/api/v1/inbox?project=" + project)
+					if project == countsPrivateProject {
+						t.Logf("%s's /api/v1/inbox lists %d asks of the private project %s, of which %d wait on %s",
+							login, len(rows), project, asksWaitingOn(rows, login, now), login)
 					}
-					t.Logf("%s's reads of %s's count and issues both answer %d", login, project, issues.Code)
-					continue
 				}
-				holdCount(target, count.Body.Bytes(), rows, project, now)
+				for _, version := range []string{"v1", "v2"} {
+					target := "/api/" + version + "/projects/" + project + "/asks/waiting-count"
+					count := dispatchRequest(t, handler, http.MethodGet, target, nil, login)
+					if count.Code != issues.Code {
+						t.Errorf("GET %s as %s answered %d %s, want the %d GET /api/v2/projects/%s/issues answers %s",
+							target, login, count.Code, count.Body.String(), issues.Code, project, login)
+						continue
+					}
+					if issues.Code != http.StatusOK {
+						if got, want := responseCode(t, count), responseCode(t, issues); got != want {
+							t.Errorf("GET %s as %s refused %s, want the %s its read of the project's issues refuses", target, login, got, want)
+						}
+						t.Logf("%s's reads of GET %s and of %s's issues both answer %d", login, target, project, issues.Code)
+						continue
+					}
+					holdCount(target, count.Body.Bytes(), rows, project, now)
+				}
 			}
 		})
 	}
@@ -501,8 +504,13 @@ func TestTheInboxRepliesAndBulkReadOmitAHiddenProject(t *testing.T) {
 	checkUnread(public, true)
 	checkUnread(private, true)
 	seedMember(t, database, deps, "bob", "restricted", "")
-	if page := getMyReplies(t, handler, "bob", "?limit=1"); page.Total != 0 || len(page.Rows) != 0 {
-		t.Errorf("a restricted member with no project access saw %d rows and a reply count of %d", len(page.Rows), page.Total)
+	// The sight gate holds GET /api/v1/me/replies by no statement yet (sightUntilPrivate), so it
+	// refuses a restricted member before the read holds the rows to the projects that member sees;
+	// INFRA-7414's Wave E, which moves the route to its class, restores the empty page here.
+	if response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/replies?limit=1", nil, "bob"); response.Code != http.StatusForbidden ||
+		!strings.Contains(response.Body.String(), apicode.RestrictedMember.Name()) {
+		t.Errorf("a restricted member's read of its replies answered %d %s, want the gate's 403 %s",
+			response.Code, response.Body.String(), apicode.RestrictedMember.Name())
 	}
 	seedMember(t, database, deps, "bob", "full", "")
 	held := beginGateHold(t, database, "Bob's Inbox marks")
@@ -580,8 +588,11 @@ func TestTheAskReadDoesNotMixOldAccessWithNewAsks(t *testing.T) {
 
 			var askID string
 			commits.Arm(func() {
-				makeInboxFixtureProjectPrivate(t, database, deps)
+				// The session's shared agent token sees the public projects alone (access.Resolve), and
+				// the sight gate holds the ask create to that, so the ask is opened while the project
+				// is still public. Both writes commit after the read of Bob's access, as the test needs.
 				askID = openAskAs(t, writer, issue.Key, "session-snapshot-ask", "Is the checklist ready?")
+				makeInboxFixtureProjectPrivate(t, database, deps)
 			})
 			response := dispatchRequest(t, handler, http.MethodGet, tc.path, nil, "bob")
 			if !commits.Fired() || askID == "" {
