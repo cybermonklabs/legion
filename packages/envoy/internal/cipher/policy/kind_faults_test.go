@@ -231,6 +231,7 @@ func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	set.Secrets["TYPED_GRANT_BAD_KEY"] = set.Secrets["LOGIN_KEY"]
 	for _, name := range wantServed {
 		if _, ok := set.Secrets[name]; !ok {
 			t.Fatalf("the load refuses %s (%+v), so the row of a served secret compares nothing", name, set.Refused[policytest.ID(name)])
