@@ -482,7 +482,7 @@ That layer takes a place right after them.
 A layer that waits for a layer below it that cannot be freed in the pass, one with no approval for instance, or that is Not judged, takes no next place and is left out of the count.
 A line of a pull request that waits for a layer below it names that layer and that the pull request cannot enter the queue before it, and no number that moves as the queue does, so the queue's moves patch nothing of it.
 
-A head whose conclusion changes, whose posted run is not confirmed, or that has no posted run gets a new run.
+For `merge-window`, a head whose conclusion changes, whose posted run is not confirmed, or that has no posted run gets a new run.
 A change to the title or summary alone patches the confirmed run's title and summary, which the posted verdict's row then keeps.
 So a change of the holders the title names makes no new run, and the CI settlement that wakes a Legion merger comes only when the verdict does.
 A head where every pull request gives way gets no patch of its summary alone: that summary names each conflict question the window could not ask and the latest answer of each unread fact, so while GitHub is unread every pull request that comes, goes or changes rewrites it at each such head, and the run's conclusion and title, which are what a merge reads, stay.
@@ -518,14 +518,7 @@ A read that another attempt of the head brings settles no attempt that is not ye
 So a write whose answer was lost costs at most two complete reads of its own: the next pass's, and, where that pass came within two minutes of the write, one more five minutes later (`mergewindow.PassInterval`).
 A read that fails moves the head's next read five minutes on; a head that a pass's read budget does not reach, or that falls past the pass's 60 heads (`publicationReadsPerPass`), stays due for the next pass.
 Create and patch attempts share limits of 60 per rolling minute and 480 per rolling hour across every repository and replica on one App installation, below GitHub's [secondary limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#about-secondary-rate-limits) of 80 content-generating requests a minute and 500 an hour.
-For named checks such as `Dispatch verification`, the publisher records each posted run by repository, head commit, and check name in `check_run_verdicts`.
-`check_run_post_attempts` records their write attempts.
-The installation limit counts attempts from both `check_run_post_attempts` and `merge_window_post_attempts`.
-For those checks, a first run at a pull request head, including a run replacing another App's, uses at most half of either limit; a first run on an active merge group can use the full limit.
-When a named check's conclusion changes, the publisher completes the current App's existing run in place with the new conclusion, title, and summary instead of creating a second run at that commit.
-If only the title or summary changes, it patches the existing run's output.
-The publisher sends new merge-group runs first, then updates to existing runs, then other new runs.
-In each group of new runs, it sends successes before failures.
+The [named check publisher](#the-named-check-publisher) shares both limits with the window.
 
 Reservations are atomic in Postgres; refused requests count, but requests held locally before sending do not.
 Among the merge window's planned new runs of an installation, those that free a pull request (a success) post first, and the holds (a failure) after them; every new run posts before every patch.
@@ -594,6 +587,41 @@ The deployment and GitHub ruleset stay unchanged until those changes are approve
 GitHub holds each merge-group commit to every required check for 180 minutes (the ruleset's `check_response_timeout_minutes`), so once the check is required a Dispatch down that long fails every merge group; a merge group's success needs no read and no worker.
 Until a ruleset requires `merge-window`, GitHub shows the check on approved pull requests but does not block a merge on its result.
 In this shadow mode, a Legion merger still waits before adding a pull request to the merge queue if the window holds it.
+
+### The named check publisher
+
+The publisher records posted runs by repository, head commit, and check name in `check_run_verdicts` and records write attempts in `check_run_post_attempts`.
+The installation limit counts attempts in both `check_run_post_attempts` and `merge_window_post_attempts`, so this build needs the migration even for window writes.
+During a rolling deployment, an older build counts only `merge_window_post_attempts`.
+No Dispatch server process calls the named check publisher yet.
+
+A call is for one `owner/name` repository and one named check, under a publication lease, with at most one decision per head.
+Each decision must conclude `success` or `failure`, and each success must supply a check that the decision is still current.
+An invalid call fails before a GitHub request or database write, and an empty call does nothing.
+
+The publisher creates a run if the current App has none for the named check at that head, without replacing the window's run or another named check's run.
+If an existing current-App run has a changed conclusion or is unconfirmed, the publisher completes that run in place with the intended conclusion and output.
+If only the title or summary of a confirmed run changes, it patches the output.
+If the conclusion and output of a confirmed run are unchanged, it makes no GitHub write and records only a changed decision revision, after checking that a success is still current.
+Conclusion updates, output patches, and new runs on active merge groups can use the full shared limit.
+A new run outside an active merge group, including a run replacing another App's, can use only half of each limit.
+New merge-group runs go first, then updates and output patches, then other new runs.
+Within each group of new runs, successes go first, while among updates and output patches, failures go first.
+
+The publisher uses the window's recovery rules above for lost creates and their `external_id`, lost-lease receipts, runs GitHub says are gone or owned by another App, send deadlines, settling attempts, and read backoff, with its own attempt table.
+A head that leaves the batch keeps its unresolved attempts and any hold.
+Every named write holds its head from before it is sent until 75 seconds after the reservation, and a lost answer moves the hold to 15 seconds after that answer.
+A held head, or one whose runs are unread, gets no new run or success, but a failure update of a known run still goes out at once.
+The read after the hold checks for a late write, and the publisher restores the intended result in place if that write changed the run.
+Each call allows at most 60 observation requests over at most 60 unresolved heads due for a read, with the rest left due.
+
+After recording an attempt and just before sending any success write, the publisher checks that the decision is still current.
+It skips a superseded success and returns the unsent reservation, and an error from the current-decision check stops the call.
+A refused reservation, a GitHub rate limit, or a rejected checks token also stops later writes in that call.
+The publisher drops a rejected token and mints a replacement on a later call.
+Other GitHub write failures leave the head due while later writes go on.
+The publisher reports when the shared limit frees, when GitHub's rate-limit wait or a failed-mint backoff ends, or when an unresolved attempt is next due for a read.
+The token-mint backoff stays in the publisher's process, rather than in the window's stored backoff.
 
 ### The one removal of a queue's tail
 
