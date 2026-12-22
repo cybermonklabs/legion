@@ -117,11 +117,6 @@ type runConfig struct {
 	// Dispatch must run with (gomaxprocsRefusal).
 	serverCPUs, generatorCPUs string
 	serverCPUCount            int
-	// cgroupRoot is where the pod's cgroup files are read: cpu.max or cgroup v1's quota files for
-	// meta.json's cpu_quota (podCPUQuota), cpu.stat at the window's start and end for the
-	// throttling summary.json records (readCPUThrottle). runLoad sets cgroupCPURoot; a test points
-	// it at files of its own.
-	cgroupRoot string
 	// boxBusyBefore is the box's busy fraction read before Dispatch started (run-step.sh reads it
 	// with `loadgen box-busy` before its reset); negative means collectMeta reads it itself.
 	boxBusyBefore float64
@@ -483,7 +478,7 @@ func runLoad(args []string) error {
 		loopListeners: loopEndpoints, driverTopics: *driverTopics, receiptDeadline: *receiptDeadline,
 		buildCommit: *buildCommit, buildDirty: *buildDirty, boxBusyBefore: *boxBusyBefore, busyGate: gate,
 		serverCPUs: serverCPUs, serverCPUCount: serverCPUCount, generatorCPUs: os.Getenv("LOADTEST_GENERATOR_CPUS"),
-		cgroupRoot: cgroupCPURoot, xactInterval: *xactInterval,
+		xactInterval: *xactInterval,
 		// Fewer editors than documents edit only as many documents as there are editors.
 		editors:  editorConfig{editors: *editors, rate: *editorRate, docs: min(*editorDocs, max(*editors, 1))},
 		args:     recordedArgs(fs),
@@ -1498,12 +1493,12 @@ func (st *step) startProbes(ctx context.Context, pulls *pullSpy) *probes {
 		}
 		// cpu.stat first: a file read, at the window's edge, where the rooms' read goes to the
 		// database.
-		p.throttleStart = readCPUThrottle(st.cfg.cgroupRoot)
+		p.throttleStart = readCPUThrottle(cgroupCPURoot)
 		p.roomsStart = readWindow(ctx, st.cfg.ep)
 		if !sleepUntil(ctx, st.winEnd) {
 			return
 		}
-		p.throttleEnd = readCPUThrottle(st.cfg.cgroupRoot)
+		p.throttleEnd = readCPUThrottle(cgroupCPURoot)
 		p.roomsEnd = readWindow(ctx, st.cfg.ep)
 	})
 	if st.cfg.editors.editors > 0 {
@@ -2046,7 +2041,7 @@ func collectMeta(ctx context.Context, cfg runConfig, lg *log.Logger) metaFile {
 	}
 	// The quota of the pod loadgen runs in, beside how busy the box was before the step: on the
 	// local stack a pinned server is throttled with the rest of that pod once they together pass it.
-	m.CPUQuota, m.QuotaCPUs = podCPUQuota(cfg.cgroupRoot)
+	m.CPUQuota, m.QuotaCPUs = podCPUQuota(cgroupCPURoot)
 	m.GOMAXPROCS, m.GOMAXPROCSError = readDispatchGOMAXPROCS(cfg.ep.pids["dispatch"])
 	if cfg.serverCPUs != "" {
 		m.ServerCPUCount = &cfg.serverCPUCount

@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  `agent-secrets` identifies its release or build commit in the User-Agent header of broker API requests. Broker access logs can now distinguish clients with different builds.
+time: 2026-12-22T03:55:45Z

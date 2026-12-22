@@ -46,9 +46,9 @@ func TestAServerThatCannotOpenAListenerFailsItsStartAtOnce(t *testing.T) {
 // first asker fails naming the planted failure with that cleanup run, and the second gets a server
 // its client reaches. It counts the starts, so a server some earlier test had started cannot pass
 // for one the second asker started.
+//
+//nolint:paralleltest // it takes the package's shared server aside and sets startShared, which every other test's URL reads, to a start that fails once.
 func TestALaterTestStartsTheSharedServerAnEarlierStartFailedToStart(t *testing.T) {
-	// Not parallel: it takes the package's shared server aside and sets startShared, which every
-	// other test's URL reads, to a start that fails once.
 	sharedMu.Lock()
 	aside, asideCleanup := shared, sharedCleanup
 	shared, sharedCleanup = nil, nil
