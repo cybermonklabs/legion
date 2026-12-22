@@ -16,6 +16,7 @@ SINGLE_NODE_REVIEW_APP_ID=<review App id> SINGLE_NODE_REVIEW_APP_SECRET=<its bro
 **CI does not run this script.**
 It runs on a devbox from the operator's own Oh My Pi session, whose `gh` is the proof human (`require_proof_human`, [`lib/workflow.sh`](lib/workflow.md#libworkflowsh)).
 Run it in the foreground of that session, or as a service the session holds: each App's `token_command` asks the secrets broker as that session, and a run detached from it (`setsid nohup … &`) loses that identity and is refused.
+The broker refuses a request that names no session, and the daemon runs each `token_command` with the run's own `HOME` and XDG directories and none of the session's variables, so each command first sets the driver's `HOME`, the broker's machine audience and helper socket, and `OMP_SESSION_ID` (`SN_OMP_SESSION_ID` when it is set, else the driver's own), and unsets `XDG_CONFIG_HOME` and `XDG_STATE_HOME`.
 
 ## What is the run's own
 
@@ -23,7 +24,7 @@ Each run makes a project key of its own, `SN<digits>`, and every branch it touch
 Its Postgres and NATS are docker containers of its own, named by the script's pid, with the limits [the overview](overview.md#running-the-proofs) gives.
 Its Envoy listener, Dispatch, daemon, tmux server, state directory and Oh My Pi profile are under its work directory, and every process carries its mark (`LEGION_E2E_RUN`).
 Nothing is shared with another run but the test repository and the secrets broker.
-The daemon starts without the operator's own Oh My Pi session, Envoy, NATS, Dispatch, Legion and GitHub routing variables (`PI_*`, `OMP_*`, `OMPCODE`, `ENVOY_*`, `NATS_*`, `DISPATCH_*`, `LEGION_*` but the run's own inputs, `GH_CONFIG_DIR`, `GH_TOKEN`, `GH_HOST`, `GIT_CONFIG_*`), which every pane would otherwise inherit from it; the driver keeps them, since its `gh` is the proof human.
+The daemon starts without the operator's own Oh My Pi session, Envoy, NATS, Dispatch, Legion and GitHub routing variables (`PI_*`, `OMP_*`, `OMPCODE`, `ENVOY_*`, `NATS_*`, `DISPATCH_*`, `LEGION_*` but the run's own inputs, `GH_CONFIG_DIR`, `GH_TOKEN`, `GH_HOST`, `GIT_CONFIG_*`) and without `SN_OMP_SESSION_ID`, which every pane would otherwise inherit from it; the driver keeps them, since its `gh` is the proof human.
 An operator's `NATS_AUTH=broker` in a pane has the agent's plugin trade a machine identity the rig's broker does not prove, and the agent exits at its first turn; the rig's NATS takes no credential.
 
 ## The scenarios
@@ -79,6 +80,8 @@ A run fails at once when the daemon gives up the architect's claim before it ans
   Each App is proved against GitHub before the run writes anything (`read_app_logins`).
 
 - `SINGLE_NODE_REPOSITORY`, the test repository (`sjawhar/legion-smoke` by default), and `SINGLE_NODE_EVIDENCE_DIR`, the evidence directory (a fresh one under `TMPDIR` by default).
+
+- `SN_OMP_SESSION_ID`, optional, the Oh My Pi session each App's `token_command` names to the secrets broker in place of the driver's own `OMP_SESSION_ID` (above); the daemon starts without it.
 
 ## What the run does
 

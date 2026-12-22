@@ -117,12 +117,13 @@ unset DISPATCH_TOKEN
 # session file, settings, Envoy identity or GitHub credential for its own, and a NATS_AUTH=broker
 # has each agent's plugin trade a machine identity the rig's broker does not prove, and exit. The
 # rig's NATS takes no credential. The driver keeps them, since its gh is the proof human; the
-# daemon starts without them.
+# daemon starts without them, and without SN_OMP_SESSION_ID, the session the role Apps' token
+# commands name to the secrets broker (github_apps_client_preamble).
 session_unsets=()
 for name in $(compgen -e); do
   case $name in
     LEGION_E2E_* | LEGION_OMP_PATH) ;;
-    PI_* | OMP_* | OMPCODE | ENVOY_* | NATS_* | DISPATCH_* | LEGION_* | GH_CONFIG_DIR | GH_TOKEN | GH_HOST | GIT_CONFIG_COUNT | GIT_CONFIG_KEY_* | GIT_CONFIG_VALUE_*)
+    PI_* | OMP_* | OMPCODE | ENVOY_* | NATS_* | DISPATCH_* | LEGION_* | GH_CONFIG_DIR | GH_TOKEN | GH_HOST | GIT_CONFIG_COUNT | GIT_CONFIG_KEY_* | GIT_CONFIG_VALUE_* | SN_OMP_SESSION_ID)
       session_unsets+=(-u "$name") ;;
   esac
 done
@@ -290,7 +291,7 @@ start_webhook_answer() {
 # Both role Apps take their installation tokens from the secrets broker's github-app secrets, as a
 # deployed daemon's token_command does (docs/deployment.md), with no key on the box. The review App
 # is another App than the implement App, since GitHub refuses an App's approval of a pull request
-# that App opened.
+# that App opened. Each token_command runs github_apps_client_preamble before its agent-secrets.
 write_role_apps() {
   local role id secret
   {
@@ -298,7 +299,7 @@ write_role_apps() {
     for role in implement review; do
       id=${role}_app_id secret=${role}_app_secret
       printf '  %s:\n    app_id: "%s"\n    token_command: %s\n' "$role" "${!id}" \
-        "$(printf '%s%s' "$dispatch_broker_client_preamble" "$(app_token_command "${!secret}")" | jq -Rs .)"
+        "$(printf '%s%s' "$github_apps_client_preamble" "$(app_token_command "${!secret}")" | jq -Rs .)"
     done
   } >"$work/github-apps.yaml"
 }
@@ -719,7 +720,14 @@ if [ "$model_route" = key-file ]; then
   model_key_preflight "$model_base_url" "$work/agent-model-key" "$work/agent-key-header" "LEGION_E2E_ANTHROPIC_KEY_FILE"
   rm -f "$work/agent-model-key"
 fi
-github_apps_client_preamble=$dispatch_broker_client_preamble
+# The broker refuses a request that names no session. The daemon runs each token_command with the
+# run's omp HOME and XDG dirs and none of the session variables (session_unsets), so the command
+# first gets this shell's broker back (dispatch_broker_client_preamble), this shell's HOME, the
+# broker's machine audience and helper socket, and OMP_SESSION_ID (SN_OMP_SESSION_ID overrides it),
+# with the run's XDG dirs unset, so its agent-secrets finds the session. read_app_logins runs the
+# same commands, so the run's proof of each App asks as that session too.
+github_apps_client_preamble=$dispatch_broker_client_preamble$(printf 'export HOME=%q AGENT_SECRETS_MACHINE_AUDIENCE=%q AGENT_SECRETS_HELPER_SOCK=%q OMP_SESSION_ID=%q; unset XDG_CONFIG_HOME XDG_STATE_HOME; ' \
+  "$HOME" "${AGENT_SECRETS_MACHINE_AUDIENCE:-agent-secrets-vm}" "${AGENT_SECRETS_HELPER_SOCK:-}" "${SN_OMP_SESSION_ID:-${OMP_SESSION_ID:-}}")
 write_role_apps
 read_app_logins
 realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
