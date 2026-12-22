@@ -4,17 +4,18 @@
 # Legion a plan of several tasks with register_plan, and the whole daemon gives each task its own
 # branch and working copy, has two agents work at one time in two directories, starts a task that
 # needs others from the join of their work, tells the first step of a task whose needs conflict to
-# repair that join on its join branch, and makes every launch and every adoption of a working copy
-# of an issue in that issue's one pod. The driver
+# repair that join on its join branch, and makes every launch of an agent of an issue in that
+# issue's one pod. The driver
 # (packages/daemon/internal/daemon/task_copies_live_test.go, which this script builds with
 # `-tags e2e`) builds and starts the real Dispatch server from this checkout's packages/envoy on a
 # database of its own, boots the whole daemon with dispatch_url at it under the Kubernetes
 # runtime's fake over two issues of one project, gives each issue's plan.md through Dispatch and
 # register_plan through the daemon's API as the issue's architect does, and plays each agent of
 # each step over the fake runtime. Each issue's pod is a directory of the driver's own: its start
-# makes the issue's clone and the issue's own working copy, each adoption of a task's branch makes
-# that task's working copy beside it from the branch as GitHub holds it, as the shim of the issue's
-# pod makes it, and each agent works in the directory its task names with the real git. GitHub is a
+# makes the issue's clone and the issue's own working copy, each agent whose task offers
+# `legion working-copy --branch <task branch>` runs it, which makes that task's working copy beside
+# the issue's from the branch as GitHub holds it, as that command does in the issue's pod, and each
+# agent works in the directory its task names with the real git. GitHub is a
 # fake API over a real git repository, so each task's branch, the join of its needs and each pull
 # request is one git can read; a person's review is an envelope on the run's broker. Each check
 # prints `== <name>`, what it observed and one line `ok <name>`, `FAIL <name>`, or
@@ -24,8 +25,8 @@
 #     nothing, c and d `implementer:cd reviewer:r`, c needing b and d needing a and c, and e
 #     `tester` needing d; once the gate opens, a's and b's first steps are taken by two agents,
 #     both in a turn at one time, a's in the issue's own working copy, on legion/<KEY>, and b's in
-#     the one of legion/<KEY>.b, which the adoption of that branch made: two directories; each
-#     implementer then commits in the directory its task names;
+#     the one of legion/<KEY>.b, which b's agent's `legion working-copy --branch legion/<KEY>.b`
+#     made: two directories; each implementer then commits in the directory its task names;
 #   - d-starts-from-the-join: the walk of every step the daemon gives until e's first step; the
 #     last commits of a, of b and of c are each an ancestor of the commit d's working copy started
 #     at, the join of a's work and c's, which started from b's, and the last commit of each other
@@ -36,18 +37,18 @@
 #     it as told in d's working copy and pushes its own work, and the join branch then holds a's
 #     and c's last commits and x.txt with both lines and no conflict marker, and d's own work
 #     starts from it;
-#   - one-pod: on each issue, every launch of an agent went into the issue's one pod, every
-#     adoption of a working copy by a claim of the issue went to a process in that pod, Legion
-#     asked for no other pod, and each agent that took a step of the issue was launched once, and
-#     once more for each time the daemon started it again as a reviewer at a new head in its
-#     session.
+#   - one-pod: on each issue, every launch of an agent went into the issue's one pod, Legion asked
+#     for no other pod, and each agent that took a step of the issue was launched once, and once
+#     more for each time the daemon started it again as a reviewer at a new head in its session,
+#     so every `legion working-copy` its tasks named ran in that pod.
 # TASK_COPIES_CONTROL names one control, a change of the driver's input that one check must fail
 # on; a run with a control never passes, and ends at that check:
 #   rows-deleted           the example issue's plan rows deleted once its plan is given:
 #                          two-tasks-two-copies reads no task and ends UNKNOWN;
-#   adoption-drops-branch  every adoption reaches the pod's shim naming no branch, so it makes the
+#   working-copy-drops-branch
+#                          every role runs `legion working-copy` naming no branch, so it makes the
 #                          issue's own working copy alone: two-tasks-two-copies fails on b's step,
-#                          told a directory no adoption made;
+#                          told a directory no run of the command made;
 #   no-needs               c needs nothing, and e needs b and d: d-starts-from-the-join fails on
 #                          b's last commit, which d's start lacks;
 #   starts-unrecorded      the commit d's working copy started at forgotten before the read:
@@ -88,9 +89,9 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 case "${TASK_COPIES_CONTROL:-}" in
-  '' | rows-deleted | adoption-drops-branch | no-needs | starts-unrecorded | no-repair | lasts-unrecorded | implementer-gone | calls-unread) ;;
+  '' | rows-deleted | working-copy-drops-branch | no-needs | starts-unrecorded | no-repair | lasts-unrecorded | implementer-gone | calls-unread) ;;
   *)
-    echo "FAIL prerequisites: TASK_COPIES_CONTROL is \"$TASK_COPIES_CONTROL\"; the controls are rows-deleted, adoption-drops-branch, no-needs, starts-unrecorded, no-repair, lasts-unrecorded, implementer-gone and calls-unread" >&2
+    echo "FAIL prerequisites: TASK_COPIES_CONTROL is \"$TASK_COPIES_CONTROL\"; the controls are rows-deleted, working-copy-drops-branch, no-needs, starts-unrecorded, no-repair, lasts-unrecorded, implementer-gone and calls-unread" >&2
     exit 2
     ;;
 esac
