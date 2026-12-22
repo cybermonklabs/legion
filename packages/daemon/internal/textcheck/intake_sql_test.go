@@ -173,7 +173,7 @@ func eachLiteral(node ast.Node, found func(text string, at token.Pos)) {
 			var others []ast.Expr
 			joined(node, &parts, &others)
 			if len(parts) > 0 {
-				found(strings.Join(parts, " "), node.Pos())
+				found(strings.Join(parts, ""), node.Pos())
 			}
 			for _, other := range others {
 				ast.Inspect(other, visit)
@@ -208,7 +208,7 @@ func joined(expr ast.Expr, parts *[]string, others *[]ast.Expr) {
 			return
 		}
 	}
-	*parts = append(*parts, "")
+	*parts = append(*parts, " ")
 	*others = append(*others, expr)
 }
 
