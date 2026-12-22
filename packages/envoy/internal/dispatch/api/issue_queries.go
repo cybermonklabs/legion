@@ -1870,6 +1870,16 @@ func appendActorJSON(out []byte, actor *model.Actor) []byte {
 			out = append(out, `"scopes":`...)
 			out = appendJSONStringSlice(out, a.Scopes)
 		}
+		if a.Agent != "" {
+			comma()
+			out = append(out, `"agent":`...)
+			out = appendJSONString(out, a.Agent)
+		}
+		if a.Run != "" {
+			comma()
+			out = append(out, `"run":`...)
+			out = appendJSONString(out, a.Run)
+		}
 		out = append(out, '}')
 	}
 	if actor.Proven {

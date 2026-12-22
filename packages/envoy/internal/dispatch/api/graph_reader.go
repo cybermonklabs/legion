@@ -44,18 +44,16 @@ func (s *server) actingReader(w http.ResponseWriter, r *http.Request) (model.Act
 		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, false
 	}
-	return actor.Recorded(), true
+	return actor, true
 }
 
 // actingViewer is actingReader beside what the request's caller may read now: the viewer the
 // sight gate resolved and carried (viewerAt), else access.Resolve over the live credential
-// optionalActor resolved, which Recorded drops. The recorded actor is what a read compares an
-// item's author with (refs' visibility registry), and the viewer is the projects the credential
-// reads (access.ProjectClause), so a read that binds both answers no item its author keeps to
-// themselves and no item of a project the caller may not read. The viewer is read with no cut
-// (viewerOf), so a read at a past time holds its items to today's access. A credential that does
-// not resolve is refused as actingReader refuses it, and a viewer that cannot be read is a failed
-// read.
+// optionalActor resolved. It keeps the credential for command-bar runs' person-scope check;
+// the recorded actor is what a read compares an item's author with (refs' visibility registry).
+// The viewer holds the projects the credential may read now (access.ProjectClause), even for
+// a request with a past-time cut. A credential that does not resolve is refused as actingReader
+// refuses it, and a viewer that cannot be read is a failed read.
 func (s *server) actingViewer(w http.ResponseWriter, r *http.Request) (model.Actor, model.Viewer, bool) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
@@ -67,7 +65,7 @@ func (s *server) actingViewer(w http.ResponseWriter, r *http.Request) (model.Act
 		s.writeHandlerError(w, r, err)
 		return model.Actor{}, model.Viewer{}, false
 	}
-	return actor.Recorded(), viewer, true
+	return actor, viewer, true
 }
 
 // readsProjectOf answers whether the object r's path names belongs to a project the caller of r
@@ -277,7 +275,7 @@ func (s *server) requestReader(r *http.Request) model.Actor {
 	if err != nil {
 		return model.Actor{}
 	}
-	return actor.Recorded()
+	return actor
 }
 
 // everyReader is who a read of the graph answers for when what it reads is kept or sent where
