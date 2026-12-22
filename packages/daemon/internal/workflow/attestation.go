@@ -315,14 +315,23 @@ func (e *Engine) returnAttestedEvidence(ctx context.Context, tx pgx.Tx, s TaskSc
 			return err
 		}
 		input, _ := stored.TaskOf(id)
-		if input.State != record.TaskPassed {
-			// Another attester already returned this input, or it is done. Never start it twice.
+		if input.State != record.TaskPassed && input.State != record.TaskDone {
+			// Another attester may already have returned this input.
 			continue
+		}
+		if input.State == record.TaskDone {
+			merged, err := e.ownPullRequestMerged(ctx, tx, *current, stored, input)
+			if err != nil {
+				return err
+			}
+			if merged {
+				continue
+			}
 		}
 		// While the issue's merged work verifies, a failed passed input stays passed and waits
 		// for that verifying. The settle clears the wait when no task verifies (releaseVerifying).
 		if current.OwnState == record.IssueVerifying {
-			if input.StepWait != record.StepWaitVerifying {
+			if input.State == record.TaskPassed && input.StepWait != record.StepWaitVerifying {
 				since := e.now()
 				if err := e.store.SetStepWait(ctx, tx, s.issue.Key, s.issue.Generation, id, record.StepWaitVerifying, &since); err != nil {
 					return err
