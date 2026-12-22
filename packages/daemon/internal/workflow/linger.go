@@ -729,7 +729,7 @@ func (e *Engine) mergesOfRunWithOwn(ctx context.Context, tx pgx.Tx, issue record
 				}
 				readPlan = true
 			}
-			if planned && !runNamesPullRequest(named, e.cfg.RepositoryRenames, pr.Repo, pr.Number) {
+			if planned && !runNamesPullRequest(named, e.cfg.RepositoryRenames.Same, pr.Repo, pr.Number) {
 				unnamedSnapshot = unnamedSnapshot || pr == snapshot
 				continue
 			}

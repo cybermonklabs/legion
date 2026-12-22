@@ -1248,7 +1248,7 @@ func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, p
 		if err != nil {
 			return false, err
 		}
-		if planned && !runNamesPullRequest(named, e.cfg.RepositoryRenames, pr.Repo, pr.Number) {
+		if planned && !runNamesPullRequest(named, e.cfg.RepositoryRenames.Same, pr.Repo, pr.Number) {
 			return false, nil
 		}
 	}
