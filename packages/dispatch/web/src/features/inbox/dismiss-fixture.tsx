@@ -27,6 +27,7 @@ import type {
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { answersPage } from "./done-fixture";
 import { Inbox } from "./Inbox";
+import { mockCommentThreadReads } from "./inbox-fixture";
 
 /** The read mark every thread read of these files answers with. */
 export const AS_OF = "2026-10-12T02:00:00Z";
@@ -53,12 +54,12 @@ export function seedInbox(
     spyOn(api, "listMyAgreements").mockResolvedValue({ limit: 200, offset: 0, rows: [], total: 0 })
   );
   restores.push(spyOn(api, "getMyAgentState").mockResolvedValue({}));
-  // The reading column reads the issue behind the thread row it is on, with that issue's
-  // comments and subscribers: answered here, since no test of these files asserts them.
+  // The reading column reads the issue, its subscribers and the selected thread's root.
+  // These tests only exercise Dismiss, so no comment bodies are seeded.
   restores.push(
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails)
   );
-  restores.push(spyOn(api, "listComments").mockResolvedValue([]));
+  restores.push(mockCommentThreadReads([]));
   restores.push(spyOn(api, "getIssueSubscribers").mockResolvedValue([]));
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(inboxQuery().queryKey, [...asks]);

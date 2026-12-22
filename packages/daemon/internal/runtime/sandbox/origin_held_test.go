@@ -288,7 +288,7 @@ func newDepthFetchFixture(t *testing.T, tc depthFetchCase) *originFixture {
 func (f *originFixture) readAllWork() (string, bool, []string, error) {
 	return workspace.ReadAllWork(func(args ...string) (string, error) {
 		return workspace.RunCommand(context.Background(), procgroup.NoReaper, time.Minute, time.Now(), f.env, f.ws, nil, args)
-	}, "jj", f.ws, nil)
+	}, "jj", f.ws, f.t.TempDir(), nil)
 }
 
 // The read through a pod's launcher, where no role process runs (PodWorkspaceWork), is weighed
@@ -566,7 +566,7 @@ func (f *originFixture) commit(message string) string {
 func (f *originFixture) readWork(heads []string) (string, bool, []string, error) {
 	return workspace.ReadWork(func(args ...string) (string, error) {
 		return workspace.RunCommand(context.Background(), procgroup.NoReaper, time.Minute, time.Now(), f.env, f.ws, nil, args)
-	}, "jj", f.ws, heads)
+	}, "jj", f.ws, f.t.TempDir(), heads)
 }
 
 // read is readWork answered as a shim answers it (shimwire.AnswerWorkspaceWork): the first

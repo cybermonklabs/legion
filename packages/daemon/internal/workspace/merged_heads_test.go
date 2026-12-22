@@ -16,7 +16,7 @@ import (
 // read a shim and the launcher make, and the launcher's read of a disk a pause holds unused.
 var mergedReads = []struct {
 	name string
-	read func(run func(args ...string) (string, error), jj, dir string, mergedHeads []string, global ...string) (string, bool, []string, error)
+	read func(run func(args ...string) (string, error), jj, dir, tempDir string, mergedHeads []string, global ...string) (string, bool, []string, error)
 }{
 	{"ReadWork", ReadWork},
 	{"ReadAllWork", ReadAllWork},
@@ -74,11 +74,11 @@ func (f *mergedFixture) fetch() {
 
 // readIn is read in the issue's own working copy, given mergedHeads, through the runner a shim's
 // read uses (RunCommand under the fixture's environment): the working copy's change and the work.
-func (f *mergedFixture) readIn(read func(run func(args ...string) (string, error), jj, dir string, mergedHeads []string, global ...string) (string, bool, []string, error), mergedHeads ...string) (bool, []string) {
+func (f *mergedFixture) readIn(read func(run func(args ...string) (string, error), jj, dir, tempDir string, mergedHeads []string, global ...string) (string, bool, []string, error), mergedHeads ...string) (bool, []string) {
 	f.t.Helper()
 	_, changed, work, err := read(func(args ...string) (string, error) {
 		return RunCommand(context.Background(), procgroup.NoReaper, testTimeout, time.Now(), setupEnvironment(), f.issue.Dir, nil, args)
-	}, "jj", f.issue.Dir, mergedHeads)
+	}, "jj", f.issue.Dir, f.t.TempDir(), mergedHeads)
 	if err != nil {
 		f.t.Fatalf("the read given the merged heads %q: %v", mergedHeads, err)
 	}
@@ -106,7 +106,7 @@ func TestAnOriginTagReadFailureFailsTheWorkspaceRead(t *testing.T) {
 		}
 		return RunCommand(context.Background(), procgroup.NoReaper, testTimeout, time.Now(), setupEnvironment(), f.issue.Dir, nil, args)
 	}
-	if _, _, _, err := ReadWork(run, "jj", f.issue.Dir, nil); !errors.Is(err, unavailable) {
+	if _, _, _, err := ReadWork(run, "jj", f.issue.Dir, t.TempDir(), nil); !errors.Is(err, unavailable) {
 		t.Fatalf("the ordinary read after the tag query fails = %v, want %v", err, unavailable)
 	}
 }
@@ -331,7 +331,7 @@ func TestAReadRefusesAMergedHeadThatIsNoCommitIDBeforeAnyCommand(t *testing.T) {
 			_, _, _, err := read.read(func(...string) (string, error) {
 				ran++
 				return "", nil
-			}, "jj", "/legion/workspaces/acme/widgets/widgets-42", []string{head, bad})
+			}, "jj", "/legion/workspaces/acme/widgets/widgets-42", "", []string{head, bad})
 			if err == nil || !strings.Contains(err.Error(), `"`+bad+`" is not a commit id`) || ran != 0 {
 				t.Errorf("%s given the merged head %q: %v after %d commands, want it refused by name before any", read.name, bad, err, ran)
 			}

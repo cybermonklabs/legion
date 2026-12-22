@@ -87,10 +87,6 @@
     "packages/pi-legion/scripts/skill-scenarios/model-standin.test.ts": {
       "category": "timing-as-subject",
       "reason": "Its row tests that the spawned stand-in server still answers 11 s after the request, past Bun's default idle timeout of 10 s: the span is the subject."
-    },
-    "scripts/e2e/lib/dispatch-thread-pages.test.ts": {
-      "category": "outside-process-or-server",
-      "reason": "Delays loopback HTTP answers to a real spawned probe child process measuring page read latency on its own clock."
     }
   }
 }
