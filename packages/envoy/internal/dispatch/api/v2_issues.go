@@ -744,10 +744,13 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		return
 	}
 	if inSQL {
+		s.shapeComponentsReasons(r, issues)
 		WriteJSON(w, http.StatusOK, newPage(issues, total, filters.pageQuery))
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(issues, filters.pageQuery))
+	answer := pageOf(issues, filters.pageQuery)
+	s.shapeComponentsReasons(r, answer.Items)
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 // createIssueV2 answers POST /api/v2/issues: the create POST /api/v1/issues makes

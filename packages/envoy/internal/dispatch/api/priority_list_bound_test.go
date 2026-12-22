@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cputest"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -137,23 +137,23 @@ func (request priorityListRequest) target(corpus listCorpus) string {
 
 // listed holds answer, the request's answer to target, to the issues the request answers, and
 // returns the issues it lists: the list, or the page's.
-func (request priorityListRequest) listed(t *testing.T, target string, answer *httptest.ResponseRecorder) []model.IssueSummary {
+func (request priorityListRequest) listed(t *testing.T, target string, answer *httptest.ResponseRecorder) []displaymodel.IssueSummary {
 	t.Helper()
 	switch {
 	case request.v2:
-		listed := decodeBody[page[model.IssueSummary]](t, answer)
+		listed := decodeBody[page[displaymodel.IssueSummary]](t, answer)
 		if len(listed.Items) != priorityListPage || listed.Total != request.answers {
 			t.Fatalf("%s answers %d issues of %d, want %d of %d", target, len(listed.Items), listed.Total, priorityListPage, request.answers)
 		}
 		return listed.Items
 	case request.paged:
-		page := decodeBody[model.IssueSummaryPage](t, answer)
+		page := decodeBody[displaymodel.IssueSummaryPage](t, answer)
 		if len(page.Issues) != priorityListPage || page.Total != request.answers {
 			t.Fatalf("%s answers %d issues of %d, want %d of %d", target, len(page.Issues), page.Total, priorityListPage, request.answers)
 		}
 		return page.Issues
 	}
-	issues := decodeBody[[]model.IssueSummary](t, answer)
+	issues := decodeBody[[]displaymodel.IssueSummary](t, answer)
 	if len(issues) != request.answers {
 		t.Fatalf("%s answers %d issues, want %d", target, len(issues), request.answers)
 	}
