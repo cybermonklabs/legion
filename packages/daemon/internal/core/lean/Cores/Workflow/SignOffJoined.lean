@@ -14,8 +14,7 @@ with no implementer (ClassifyB's `TestTheOwnersSignOffOfATaskThatImplementsNothi
   The sign-off's head is the accepted step's commit, else an approved review's head, else the pull request's head
   (`workflow/engine_transition.go`'s head block): empty, and the fact fails "record the passed head of task b: no
   commit" (`record/attestations.go`'s `SetPassedHead`).
-- `acceptance:owner` alone: the fact fails "has no step before its acceptance" (`workflow/engine_acceptance.go`'s
-  `acceptedRoleOn`).
+- `acceptance:owner` alone: the fact fails "has no step before its acceptance".
 
 LEGION's rule (2026-12-19 06:55:33Z, its order fixed at 2026-12-20 04:37:26Z): no new plan refusal; the owner's sign-off
 of a task that implements nothing passes, in order, the head the accepted step names (its commit, or the reviewer's
